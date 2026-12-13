@@ -1084,7 +1084,7 @@ PY
     fi
 
     if ! python3 - "$work_dir/api-deploy.json" "$NAMESPACE" "$seed_pod" "$seed_secret" "$ENV_NAME" <<'PY' | "$KUBECTL_BIN" -n "$NAMESPACE" apply -f - >/dev/null 2>"$work_dir/seed.err"
-import copy, json, sys
+import copy, json, os, sys
 deploy_path, ns, pod_name, secret_name, env_name = sys.argv[1:6]
 deploy = json.load(open(deploy_path, encoding="utf-8"))
 tmpl_spec = copy.deepcopy(((deploy.get("spec") or {}).get("template") or {}).get("spec") or {})
@@ -1096,6 +1096,12 @@ c["name"] = "hugo-cloud-seed"
 c["args"] = ["seed", "--env", env_name]
 for drop_key in ("livenessProbe", "readinessProbe", "startupProbe", "ports", "lifecycle"):
     c.pop(drop_key, None)
+injected_keys = {
+    k for k in ("HUGO_BOOTSTRAP_ADMIN_PASSWORD", "HUGO_BOOTSTRAP_ADMIN_EMAIL", "HUGO_GOOGLE_OIDC_CLIENT_ID")
+    if os.environ.get(k, "")
+}
+if isinstance(c.get("env"), list) and injected_keys:
+    c["env"] = [e for e in c["env"] if not (isinstance(e, dict) and e.get("name") in injected_keys)]
 env_from = list(c.get("envFrom") or [])
 env_from.append({"secretRef": {"name": secret_name}})
 c["envFrom"] = env_from

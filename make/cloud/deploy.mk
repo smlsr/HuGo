@@ -184,8 +184,8 @@ cloud-up: ## Stand up ENV=<env> end to end: tf-apply, kube, secrets, vertex, dep
 			echo "error: terraform env directory not found: $${env_dir}" >&2; \
 			exit 2; \
 		fi; \
-		rm -f "$${env_dir}/zz_adopt_cloudbuild_import.tf"; \
-		trap 'rm -f "$${env_dir}/zz_adopt_cloudbuild_import.tf"' EXIT; \
+		rm -f "$${env_dir}/zz_adopt_cloudbuild_import.tf" "$${env_dir}/zz_adopt_data_secrets_import.tf"; \
+		trap 'rm -f "$${env_dir}/zz_adopt_cloudbuild_import.tf" "$${env_dir}/zz_adopt_data_secrets_import.tf"' EXIT; \
 		if ! command -v "$${tf_bin}" >/dev/null 2>&1; then \
 			echo "error: $${tf_bin} not found on PATH; install Terraform >= 1.7.0 and retry" >&2; \
 			exit 1; \
@@ -211,6 +211,9 @@ cloud-up: ## Stand up ENV=<env> end to end: tf-apply, kube, secrets, vertex, dep
 		if [ -z "$${tf_plan_file}" ] && [ -f scripts/cloud/adopt-cloudbuild.sh ]; then \
 			bash scripts/cloud/adopt-cloudbuild.sh --dir "$${env_dir}" --project "$${project}" --tf-bin "$${tf_bin}" --gcloud-bin "$${gcloud_bin}"; \
 		fi; \
+		if [ -z "$${tf_plan_file}" ] && [ -f scripts/cloud/adopt-data-secrets.sh ]; then \
+			bash scripts/cloud/adopt-data-secrets.sh --dir "$${env_dir}" --project "$${project}" --env "$${env_name}" --tf-bin "$${tf_bin}" --gcloud-bin "$${gcloud_bin}"; \
+		fi; \
 		apply_args=(apply -input=false); \
 		if [ -n "$${tf_plan_file}" ]; then \
 			case "$${tf_plan_file}" in \
@@ -222,7 +225,7 @@ cloud-up: ## Stand up ENV=<env> end to end: tf-apply, kube, secrets, vertex, dep
 			apply_args+=(-auto-approve); \
 		fi; \
 		"$${tf_bin}" -chdir="$${env_dir}" "$${apply_args[@]}"; \
-		rm -f "$${env_dir}/zz_adopt_cloudbuild_import.tf"; \
+		rm -f "$${env_dir}/zz_adopt_cloudbuild_import.tf" "$${env_dir}/zz_adopt_data_secrets_import.tf"; \
 	else \
 		$(MAKE) --no-print-directory tf-apply ENV="$${env_name}" $${scope_vars[@]+"$${scope_vars[@]}"}; \
 	fi; \
@@ -346,8 +349,8 @@ cloud-down: ## Tear down Helm release and Terraform infrastructure for ENV=<env>
 		exit 2; \
 	fi; \
 	tmp_kc=""; \
-	rm -f "$${env_dir}/zz_adopt_cloudbuild_import.tf"; \
-	trap 'rm -f "$${tmp_kc:-}" "$${env_dir}/zz_adopt_cloudbuild_import.tf"' EXIT; \
+	rm -f "$${env_dir}/zz_adopt_cloudbuild_import.tf" "$${env_dir}/zz_adopt_data_secrets_import.tf"; \
+	trap 'rm -f "$${tmp_kc:-}" "$${env_dir}/zz_adopt_cloudbuild_import.tf" "$${env_dir}/zz_adopt_data_secrets_import.tf"' EXIT; \
 	if ! command -v "$${tf_bin}" >/dev/null 2>&1; then \
 		echo "error: $${tf_bin} not found on PATH; install Terraform >= 1.7.0 and retry" >&2; \
 		exit 1; \

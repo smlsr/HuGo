@@ -532,11 +532,15 @@ assert g["redirect_uris"] == [
     "https://hugoai.smldev.net/",
 ], g
 assert g["enabled"] is True, g
+assert g["provider_preset"] == "google", g
+assert g["jit_provision"] is True, g
+assert g["jit_default_plan_id"] == "free", g
 PY
-  ok "AC3 phase (e) disables fake IdP and PATCHes Google OIDC to accounts.google.com with Secret Manager client_id + gsm:hugo-google-oidc-client-secret"
+  ok "AC3 phase (e) disables fake IdP and PATCHes Google OIDC to accounts.google.com with Secret Manager client_id + gsm:hugo-google-oidc-client-secret + google preset/JIT"
 else
-  bad "AC3 phase (e) disables fake IdP and PATCHes Google OIDC to accounts.google.com with Secret Manager client_id + gsm:hugo-google-oidc-client-secret"
+  bad "AC3 phase (e) disables fake IdP and PATCHes Google OIDC to accounts.google.com with Secret Manager client_id + gsm:hugo-google-oidc-client-secret + google preset/JIT"
 fi
+assert_contains "AC3 phase (e) grants hugo-dev-api GSA secretAccessor on hugo-google-oidc-client-secret" "$CALL_LOG" "GCLOUD secrets add-iam-policy-binding hugo-google-oidc-client-secret --project=hugo-517401 --member=serviceAccount:hugo-dev-api@hugo-517401.iam.gserviceaccount.com --role=roles/secretmanager.secretAccessor"
 
 # Verify release.json carries all 7 images with real digests
 if python3 - "$REL_OUT" <<'PY'; then
@@ -943,6 +947,7 @@ GCLOUD_BIN="${STUB_BIN}/gcloud" \
     | base64 | tr -d '\r\n' > "$SEALED_B64"
 
   UNSEAL_OUT="${TMP_DIR}/unseal.out"
+  : > "$CALL_LOG"
   if TEST_CALL_LOG="$CALL_LOG" \
   TEST_SECRETS_DIR="$SEAL_GSM" \
   SEALED_GOOGLE_OIDC_SECRET_FILE="$SEALED_B64" \
@@ -952,6 +957,7 @@ GCLOUD_BIN="${STUB_BIN}/gcloud" \
     bash "${ROOT_DIR}/scripts/cloud/dev-deploy.sh" --unseal-only >"$UNSEAL_OUT" 2>&1; then
     assert_eq "AC8 unseal stores exact client_secret without trailing newline" "$(cat "${SEAL_GSM}/hugo-google-oidc-client-secret")" "$PLAIN_GOOGLE_SECRET"
     assert_eq "AC8 unseal stores client_id in hugo-google-oidc-client-id" "$(cat "${SEAL_GSM}/hugo-google-oidc-client-id")" "358682625795-mat97iqmpfq3lq790re44ic8l42v4c6d.apps.googleusercontent.com"
+    assert_contains "AC8 unseal grants hugo-dev-api GSA secretAccessor on hugo-google-oidc-client-secret" "$CALL_LOG" "GCLOUD secrets add-iam-policy-binding hugo-google-oidc-client-secret --project=hugo-517401 --member=serviceAccount:hugo-dev-api@hugo-517401.iam.gserviceaccount.com --role=roles/secretmanager.secretAccessor"
     assert_not_contains "AC8 unseal output never prints plaintext client_secret" "$UNSEAL_OUT" "$PLAIN_GOOGLE_SECRET"
     assert_not_contains "AC8 unseal output never prints private key" "$UNSEAL_OUT" "PRIVATE KEY"
     if [ -s "${SEAL_GSM}/hugo-admin-password" ]; then
@@ -962,6 +968,34 @@ GCLOUD_BIN="${STUB_BIN}/gcloud" \
   else
     cat "$UNSEAL_OUT" >&2
     bad "AC8 --unseal-only failed"
+  fi
+
+  # AC8b: --unseal-only skips secretAccessor binding cleanly when hugo-dev-api GSA does not exist yet (pre-first-tf-apply)
+  NOGSA_BIN="${TMP_DIR}/nogsa-bin"
+  mkdir -p "$NOGSA_BIN"
+  cat > "${NOGSA_BIN}/gcloud" <<EOF
+#!/usr/bin/env bash
+if [ "\${1:-}" = "iam" ] && [ "\${2:-}" = "service-accounts" ] && [ "\${3:-}" = "describe" ]; then
+  exit 1
+fi
+exec "${STUB_BIN}/gcloud" "\$@"
+EOF
+  chmod +x "${NOGSA_BIN}/gcloud"
+  : > "$CALL_LOG"
+  if TEST_CALL_LOG="$CALL_LOG" \
+  TEST_SECRETS_DIR="$SEAL_GSM" \
+  SEALED_GOOGLE_OIDC_SECRET_FILE="$SEALED_B64" \
+  SEAL_GOOGLE_OIDC_CLIENT_ID_FILE="$SEAL_CID_FILE" \
+  SUMMARY_OUT="$SUMMARY_FILE" \
+  GCLOUD_BIN="${NOGSA_BIN}/gcloud" \
+    bash "${ROOT_DIR}/scripts/cloud/dev-deploy.sh" --unseal-only >"${TMP_DIR}/unseal-nogsa.out" 2>&1; then
+    assert_contains "AC8b pre-tf-apply --unseal-only skips IAM cleanly when hugo-dev-api GSA does not exist yet" \
+      "${TMP_DIR}/unseal-nogsa.out" "does not exist yet (Terraform module.data will bind on tf-apply)"
+    assert_not_contains "AC8b pre-tf-apply --unseal-only does not call add-iam-policy-binding on hugo-google-oidc-client-secret" \
+      "$CALL_LOG" "add-iam-policy-binding hugo-google-oidc-client-secret"
+  else
+    cat "${TMP_DIR}/unseal-nogsa.out" >&2
+    bad "AC8b pre-tf-apply --unseal-only failed when GSA was absent"
   fi
 else
   cat "$SEAL_OUT" >&2
@@ -1131,6 +1165,338 @@ else
 fi
 kill "$VERTEX_MOCK_PID" 2>/dev/null || true
 wait "$VERTEX_MOCK_PID" 2>/dev/null || true
+
+# ---------------------------------------------------------------------------
+# AC11: Google OIDC reconciliation preserves Google JIT & idempotency (never POST fallback on 404)
+# ---------------------------------------------------------------------------
+OIDC_FIX_DIR="${TMP_DIR}/oidc-fix"
+mkdir -p "${OIDC_FIX_DIR}/bin"
+OIDC_FIX_LOG="${OIDC_FIX_DIR}/requests.log"
+
+cat > "${OIDC_FIX_DIR}/bin/curl" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+method="GET"
+body=""
+data_arg=""
+url=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -X) method="$2"; shift 2 ;;
+    -o) body="$2"; shift 2 ;;
+    --data|--data-binary) data_arg="$2"; shift 2 ;;
+    -K|-H|-w|--max-time|-D) shift 2 ;;
+    -*) shift ;;
+    *) url="$1"; shift ;;
+  esac
+done
+payload=""
+if [[ "$data_arg" == @* ]]; then
+  payload="$(cat "${data_arg#@}")"
+fi
+printf '%s %s %s\n' "$method" "$url" "$payload" >> "${TEST_OIDC_REQ_LOG}"
+if [[ "$url" == *"/api/v1/oidc-providers"* ]]; then
+  if [ "$method" = "GET" ]; then
+    [ -n "$body" ] && [ "$body" != "/dev/null" ] && printf '%s\n' "${TEST_OIDC_LIST_JSON}" > "$body"
+    printf '200'
+    exit 0
+  fi
+  if [ "$method" = "PATCH" ]; then
+    if [ "${TEST_OIDC_PATCH_404:-0}" = "1" ]; then
+      [ -n "$body" ] && [ "$body" != "/dev/null" ] && printf '{"code":"not_found"}\n' > "$body"
+      printf '404'
+      exit 0
+    fi
+    [ -n "$body" ] && [ "$body" != "/dev/null" ] && printf '{"id":"%s","idp":"google"}\n' "${url##*/}" > "$body"
+    printf '200'
+    exit 0
+  fi
+  printf '500'
+  exit 0
+fi
+printf '200'
+EOF
+chmod +x "${OIDC_FIX_DIR}/bin/curl"
+
+# AC11a: Existing non-canonical disabled idp=google row is PATCHed in place (zero POSTs)
+: > "$OIDC_FIX_LOG"
+if TEST_CALL_LOG="$CALL_LOG" \
+TEST_SECRETS_DIR="$TEST_SECRETS_DIR" \
+TEST_OIDC_REQ_LOG="$OIDC_FIX_LOG" \
+TEST_OIDC_LIST_JSON='{"items":[{"id":"01J00000000000000000000999","idp":"google","issuer":"https://accounts.google.com","client_id":"old-cid","enabled":false,"provider_preset":"google","jit_provision":true}]}' \
+CLOUD_OIDC_API_URL="http://127.0.0.1:18080" \
+RELEASE_JSON="$REL_OUT" \
+SUMMARY_OUT="$SUMMARY_FILE" \
+TF_ENVS_DIR="$FAKE_ENVS" \
+GCLOUD_BIN="${STUB_BIN}/gcloud" \
+TF_BIN="${FAKE_BIN}/terraform" \
+MAKE_BIN="${STUB_BIN}/make" \
+CURL_BIN="${OIDC_FIX_DIR}/bin/curl" \
+HUGO_BIN="${STUB_BIN}/hugo" \
+  bash "${ROOT_DIR}/scripts/cloud/dev-deploy.sh" \
+    --skip-tf --skip-images --skip-deploy --skip-tls-wait --skip-ready --skip-playwright >"${OIDC_FIX_DIR}/ac11a.out" 2>&1; then
+  assert_contains "AC11a PATCHes existing non-canonical idp=google row ID in place" "$OIDC_FIX_LOG" "PATCH http://127.0.0.1:18080/api/v1/oidc-providers/01J00000000000000000000999"
+  assert_contains "AC11a PATCH carries provider_preset=google and jit_provision=true" "$OIDC_FIX_LOG" '"provider_preset": "google"'
+  assert_not_contains "AC11a never issues POST /api/v1/oidc-providers" "$OIDC_FIX_LOG" "POST "
+else
+  cat "${OIDC_FIX_DIR}/ac11a.out" >&2
+  bad "AC11a non-canonical idp=google reconciliation exited non-zero"
+fi
+
+# AC11b: Duplicate enabled stray idp=google row is disabled BEFORE enabling canonical row 01J...281
+: > "$OIDC_FIX_LOG"
+if TEST_CALL_LOG="$CALL_LOG" \
+TEST_SECRETS_DIR="$TEST_SECRETS_DIR" \
+TEST_OIDC_REQ_LOG="$OIDC_FIX_LOG" \
+TEST_OIDC_LIST_JSON='{"items":[{"id":"01J00000000000000000000281","idp":"google","issuer":"https://hugo.localtest.me/fake/idp/google","client_id":"hugo-web-google","enabled":false,"provider_preset":"google","jit_provision":true},{"id":"01J00000000000000000000888","idp":"google","issuer":"https://accounts.google.com","client_id":"dup","enabled":true,"provider_preset":"custom","jit_provision":false}]}' \
+CLOUD_OIDC_API_URL="http://127.0.0.1:18080" \
+RELEASE_JSON="$REL_OUT" \
+SUMMARY_OUT="$SUMMARY_FILE" \
+TF_ENVS_DIR="$FAKE_ENVS" \
+GCLOUD_BIN="${STUB_BIN}/gcloud" \
+TF_BIN="${FAKE_BIN}/terraform" \
+MAKE_BIN="${STUB_BIN}/make" \
+CURL_BIN="${OIDC_FIX_DIR}/bin/curl" \
+HUGO_BIN="${STUB_BIN}/hugo" \
+  bash "${ROOT_DIR}/scripts/cloud/dev-deploy.sh" \
+    --skip-tf --skip-images --skip-deploy --skip-tls-wait --skip-ready --skip-playwright >"${OIDC_FIX_DIR}/ac11b.out" 2>&1; then
+  if python3 - "$OIDC_FIX_LOG" <<'PY'; then
+import sys
+lines = [l.strip() for l in open(sys.argv[1], encoding="utf-8") if l.strip()]
+patches = [l for l in lines if l.startswith("PATCH ")]
+assert len(patches) == 2, patches
+assert "/01J00000000000000000000888" in patches[0] and '"enabled":false' in patches[0], patches
+assert "/01J00000000000000000000281" in patches[1] and '"enabled": true' in patches[1], patches
+assert not any(l.startswith("POST ") for l in lines), lines
+PY
+    ok "AC11b disables stray duplicate idp=google row strictly before enabling canonical 01J...281"
+  else
+    bad "AC11b disables stray duplicate idp=google row strictly before enabling canonical 01J...281"
+  fi
+else
+  cat "${OIDC_FIX_DIR}/ac11b.out" >&2
+  bad "AC11b duplicate idp=google cleanup exited non-zero"
+fi
+
+# AC11c: Missing seeded Google row fails fast with actionable error and NEVER falls back to POST
+: > "$OIDC_FIX_LOG"
+set +e
+TEST_CALL_LOG="$CALL_LOG" \
+TEST_SECRETS_DIR="$TEST_SECRETS_DIR" \
+TEST_OIDC_REQ_LOG="$OIDC_FIX_LOG" \
+TEST_OIDC_LIST_JSON='{"items":[]}' \
+CLOUD_OIDC_API_URL="http://127.0.0.1:18080" \
+RELEASE_JSON="$REL_OUT" \
+SUMMARY_OUT="$SUMMARY_FILE" \
+TF_ENVS_DIR="$FAKE_ENVS" \
+GCLOUD_BIN="${STUB_BIN}/gcloud" \
+TF_BIN="${FAKE_BIN}/terraform" \
+MAKE_BIN="${STUB_BIN}/make" \
+CURL_BIN="${OIDC_FIX_DIR}/bin/curl" \
+HUGO_BIN="${STUB_BIN}/hugo" \
+  bash "${ROOT_DIR}/scripts/cloud/dev-deploy.sh" \
+    --skip-tf --skip-images --skip-deploy --skip-tls-wait --skip-ready --skip-playwright >"${OIDC_FIX_DIR}/ac11c.out" 2>&1
+rc_ac11c=$?
+set -e
+assert_eq "AC11c missing seeded Google row exits 1 instead of POST fallback" "$rc_ac11c" "1"
+assert_contains "AC11c error directs operator to make cloud-seed" "${OIDC_FIX_DIR}/ac11c.out" "refusing POST fallback"
+assert_not_contains "AC11c never calls POST /api/v1/oidc-providers" "$OIDC_FIX_LOG" "POST "
+
+# AC11d: PATCH 404 on canonical Google row fails fast with zero POST fallback
+: > "$OIDC_FIX_LOG"
+set +e
+TEST_CALL_LOG="$CALL_LOG" \
+TEST_SECRETS_DIR="$TEST_SECRETS_DIR" \
+TEST_OIDC_REQ_LOG="$OIDC_FIX_LOG" \
+TEST_OIDC_LIST_JSON='{"items":[{"id":"01J00000000000000000000281","idp":"google","enabled":true}]}' \
+TEST_OIDC_PATCH_404=1 \
+CLOUD_OIDC_API_URL="http://127.0.0.1:18080" \
+RELEASE_JSON="$REL_OUT" \
+SUMMARY_OUT="$SUMMARY_FILE" \
+TF_ENVS_DIR="$FAKE_ENVS" \
+GCLOUD_BIN="${STUB_BIN}/gcloud" \
+TF_BIN="${FAKE_BIN}/terraform" \
+MAKE_BIN="${STUB_BIN}/make" \
+CURL_BIN="${OIDC_FIX_DIR}/bin/curl" \
+HUGO_BIN="${STUB_BIN}/hugo" \
+  bash "${ROOT_DIR}/scripts/cloud/dev-deploy.sh" \
+    --skip-tf --skip-images --skip-deploy --skip-tls-wait --skip-ready --skip-playwright >"${OIDC_FIX_DIR}/ac11d.out" 2>&1
+rc_ac11d=$?
+set -e
+assert_eq "AC11d PATCH 404 exits 1 instead of POST fallback" "$rc_ac11d" "1"
+assert_contains "AC11d PATCH 404 error explains provider_preset/jit_provision protection" "${OIDC_FIX_DIR}/ac11d.out" "refusing POST fallback"
+assert_not_contains "AC11d PATCH 404 never calls POST /api/v1/oidc-providers" "$OIDC_FIX_LOG" "POST "
+
+# ---------------------------------------------------------------------------
+# AC12: Pre-tf-apply Terraform adoption of hugo-google-oidc-client-secret (adopt-data-secrets.sh)
+# ---------------------------------------------------------------------------
+ADOPT_DIR="${TMP_DIR}/adopt-data-secrets"
+mkdir -p "${ADOPT_DIR}/bin" "${ADOPT_DIR}/env-pregke" "${ADOPT_DIR}/env-postgke"
+ADOPT_TF_LOG="${ADOPT_DIR}/tf.log"
+: > "$ADOPT_TF_LOG"
+
+cat > "${ADOPT_DIR}/env-pregke/main.tf" <<'EOF'
+module "data" {
+  source = "../../modules/data"
+}
+provider "kubernetes" {}
+EOF
+cp "${ADOPT_DIR}/env-pregke/main.tf" "${ADOPT_DIR}/env-postgke/main.tf"
+
+cat > "${ADOPT_DIR}/bin/gcloud" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "${1:-}" = "secrets" ] && [ "${2:-}" = "describe" ] && [ "${3:-}" = "hugo-google-oidc-client-secret" ]; then
+  printf 'projects/hugo-517401/secrets/hugo-google-oidc-client-secret\n'
+  exit 0
+fi
+exit 1
+EOF
+chmod +x "${ADOPT_DIR}/bin/gcloud"
+
+cat > "${ADOPT_DIR}/bin/terraform" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'TF %s\n' "$*" >> "${TEST_ADOPT_TF_LOG}"
+case " $* " in
+  *" state list "*)
+    printf '%s\n' "${TEST_ADOPT_STATE_LIST:-}"
+    exit 0
+    ;;
+esac
+exit 0
+EOF
+chmod +x "${ADOPT_DIR}/bin/terraform"
+
+# AC12a: Pre-GKE env emits declarative import block zz_adopt_data_secrets_import.tf
+TEST_ADOPT_TF_LOG="$ADOPT_TF_LOG" TEST_ADOPT_STATE_LIST="" \
+  bash "${ROOT_DIR}/scripts/cloud/adopt-data-secrets.sh" \
+    --dir "${ADOPT_DIR}/env-pregke" --project hugo-517401 --env dev \
+    --tf-bin "${ADOPT_DIR}/bin/terraform" --gcloud-bin "${ADOPT_DIR}/bin/gcloud" >/dev/null
+assert_contains "AC12a pre-GKE stages declarative import to module.data manifest[HUGO_GOOGLE_OIDC_CLIENT_SECRET]" \
+  "${ADOPT_DIR}/env-pregke/zz_adopt_data_secrets_import.tf" \
+  'to = module.data.google_secret_manager_secret.manifest["HUGO_GOOGLE_OIDC_CLIENT_SECRET"]'
+assert_contains "AC12a pre-GKE stages GCP secret resource ID" \
+  "${ADOPT_DIR}/env-pregke/zz_adopt_data_secrets_import.tf" \
+  'id = "projects/hugo-517401/secrets/hugo-google-oidc-client-secret"'
+
+# AC12b: Post-GKE env runs direct terraform import when secret not yet in state
+: > "$ADOPT_TF_LOG"
+TEST_ADOPT_TF_LOG="$ADOPT_TF_LOG" TEST_ADOPT_STATE_LIST="module.gke.google_container_cluster.main" \
+  bash "${ROOT_DIR}/scripts/cloud/adopt-data-secrets.sh" \
+    --dir "${ADOPT_DIR}/env-postgke" --project hugo-517401 --env dev \
+    --tf-bin "${ADOPT_DIR}/bin/terraform" --gcloud-bin "${ADOPT_DIR}/bin/gcloud" >/dev/null
+assert_contains "AC12b post-GKE imports pre-existing secret into Terraform state" \
+  "$ADOPT_TF_LOG" \
+  'import -input=false module.data.google_secret_manager_secret.manifest["HUGO_GOOGLE_OIDC_CLIENT_SECRET"] projects/hugo-517401/secrets/hugo-google-oidc-client-secret'
+assert_eq "AC12b post-GKE does not leave declarative import block file" \
+  "$([ ! -e "${ADOPT_DIR}/env-postgke/zz_adopt_data_secrets_import.tf" ] && echo clean || echo dirty)" "clean"
+
+# AC12c: Already-in-state secret is a clean no-op
+: > "$ADOPT_TF_LOG"
+TEST_ADOPT_TF_LOG="$ADOPT_TF_LOG" \
+TEST_ADOPT_STATE_LIST=$'module.gke.google_container_cluster.main\nmodule.data.google_secret_manager_secret.manifest["HUGO_GOOGLE_OIDC_CLIENT_SECRET"]' \
+  bash "${ROOT_DIR}/scripts/cloud/adopt-data-secrets.sh" \
+    --dir "${ADOPT_DIR}/env-postgke" --project hugo-517401 --env dev \
+    --tf-bin "${ADOPT_DIR}/bin/terraform" --gcloud-bin "${ADOPT_DIR}/bin/gcloud" >/dev/null
+assert_not_contains "AC12c skips import when secret is already in Terraform state" "$ADOPT_TF_LOG" "import -input=false"
+
+# AC12d: make/cloud/tf.mk cleans stale zz_adopt_data_secrets_import.tf and wires adopt-data-secrets.sh
+assert_contains "AC12d make/cloud/tf.mk invokes adopt-data-secrets.sh" "${ROOT_DIR}/make/cloud/tf.mk" "scripts/cloud/adopt-data-secrets.sh"
+assert_contains "AC12d make/cloud/deploy.mk invokes adopt-data-secrets.sh" "${ROOT_DIR}/make/cloud/deploy.mk" "scripts/cloud/adopt-data-secrets.sh"
+touch "${FAKE_ENVS}/dev/zz_adopt_data_secrets_import.tf"
+if TEST_TF_LOG="$TF_LOG" TEST_GCLOUD_LOG="$GCLOUD_LOG" \
+  HUGO_TF_SKIP_ADOPT=1 \
+  make --no-print-directory -C "$ROOT_DIR" tf-apply \
+    ENV=dev PROJECT=hugo-517401 REGION=us-central1 NO_IMPERSONATE=1 TF_AUTO_APPROVE=1 \
+    TF_ENVS_DIR="$FAKE_ENVS" TF_BIN="${FAKE_BIN}/terraform" GCLOUD_BIN="${FAKE_BIN}/gcloud" \
+  && [ ! -e "${FAKE_ENVS}/dev/zz_adopt_data_secrets_import.tf" ]; then
+  ok "AC12d tf-apply removes stale zz_adopt_data_secrets_import.tf"
+else
+  bad "AC12d tf-apply removes stale zz_adopt_data_secrets_import.tf"
+fi
+
+# ---------------------------------------------------------------------------
+# AC13: SKIP_DEPLOY=1 initializes KUBECONFIG via make kube exactly once before GKE phases
+# ---------------------------------------------------------------------------
+# AC13a: SKIP_DEPLOY=1 with BOTH run_seed and run_ready_and_public_smoke calls make kube once strictly before cloud-seed & cloud_ready
+: > "$CALL_LOG"
+rm -f "$OIDC_PATCH_LOG"
+printf '2' > "$TLS_COUNT_FILE"
+if TEST_CALL_LOG="$CALL_LOG" \
+TEST_TLS_COUNT_FILE="$TLS_COUNT_FILE" \
+TEST_BUCKET_CREATED_FILE="$BUCKET_CREATED_FILE" \
+TEST_GCS_DIR="$INDEXED_DIR" \
+TEST_SECRETS_DIR="$TEST_SECRETS_DIR" \
+TEST_OIDC_PATCH_LOG="$OIDC_PATCH_LOG" \
+TEST_EXPECTED_VER="$TEST_VER" \
+CLOUD_OIDC_API_URL="http://127.0.0.1:18080" \
+INFERENCE_BIFROST_URL="http://127.0.0.1:18081" \
+READY_SCRIPT="${STUB_BIN}/ready-ok.sh" \
+RELEASE_JSON="$REL_OUT" \
+SUMMARY_OUT="$SUMMARY_FILE" \
+TF_ENVS_DIR="$FAKE_ENVS" \
+GCLOUD_BIN="${STUB_BIN}/gcloud" \
+TF_BIN="${FAKE_BIN}/terraform" \
+MAKE_BIN="${STUB_BIN}/make" \
+CURL_BIN="${STUB_BIN}/curl" \
+HUGO_BIN="${STUB_BIN}/hugo" \
+  bash "${ROOT_DIR}/scripts/cloud/dev-deploy.sh" \
+    --skip-tf --skip-images --skip-deploy --skip-tls-wait --skip-playwright >"${TMP_DIR}/ac13a.out" 2>&1; then
+  if python3 - "$CALL_LOG" <<'PY'; then
+import sys
+lines = [l.strip() for l in open(sys.argv[1], encoding="utf-8") if l.strip()]
+kube_idx = [i for i, l in enumerate(lines) if " kube ENV=dev" in l]
+seed_idx = [i for i, l in enumerate(lines) if " cloud-seed ENV=dev" in l]
+ready_idx = [i for i, l in enumerate(lines) if l.startswith("READY env=dev")]
+assert len(kube_idx) == 1, f"expected exactly 1 make kube call, got {kube_idx}: {lines}"
+assert seed_idx and ready_idx, f"expected cloud-seed and READY calls in {lines}"
+assert kube_idx[0] < seed_idx[0] < ready_idx[0], f"order mismatch: kube={kube_idx} seed={seed_idx} ready={ready_idx}"
+PY
+    ok "AC13a SKIP_DEPLOY=1 initializes kubeconfig exactly once before cloud-seed and cloud_ready"
+  else
+    bad "AC13a SKIP_DEPLOY=1 initializes kubeconfig exactly once before cloud-seed and cloud_ready"
+  fi
+else
+  cat "${TMP_DIR}/ac13a.out" >&2
+  bad "AC13a SKIP_DEPLOY=1 seed+ready run exited non-zero"
+fi
+
+# AC13b: SKIP_DEPLOY=1 + SKIP_SEED=1 still runs make kube once before cloud_ready
+: > "$CALL_LOG"
+if TEST_CALL_LOG="$CALL_LOG" \
+TEST_TLS_COUNT_FILE="$TLS_COUNT_FILE" \
+TEST_BUCKET_CREATED_FILE="$BUCKET_CREATED_FILE" \
+TEST_GCS_DIR="$INDEXED_DIR" \
+TEST_SECRETS_DIR="$TEST_SECRETS_DIR" \
+TEST_EXPECTED_VER="$TEST_VER" \
+INFERENCE_BIFROST_URL="http://127.0.0.1:18081" \
+READY_SCRIPT="${STUB_BIN}/ready-ok.sh" \
+RELEASE_JSON="$REL_OUT" \
+SUMMARY_OUT="$SUMMARY_FILE" \
+TF_ENVS_DIR="$FAKE_ENVS" \
+GCLOUD_BIN="${STUB_BIN}/gcloud" \
+TF_BIN="${FAKE_BIN}/terraform" \
+MAKE_BIN="${STUB_BIN}/make" \
+CURL_BIN="${STUB_BIN}/curl" \
+  bash "${ROOT_DIR}/scripts/cloud/dev-deploy.sh" \
+    --skip-tf --skip-images --skip-deploy --skip-seed --skip-tls-wait --skip-playwright >"${TMP_DIR}/ac13b.out" 2>&1; then
+  if python3 - "$CALL_LOG" <<'PY'; then
+import sys
+lines = [l.strip() for l in open(sys.argv[1], encoding="utf-8") if l.strip()]
+kube_idx = [i for i, l in enumerate(lines) if " kube ENV=dev" in l]
+ready_idx = [i for i, l in enumerate(lines) if l.startswith("READY env=dev")]
+assert len(kube_idx) == 1, f"expected exactly 1 make kube call, got {kube_idx}: {lines}"
+assert ready_idx and kube_idx[0] < ready_idx[0], f"kube must run before READY: {lines}"
+PY
+    ok "AC13b SKIP_DEPLOY=1 + SKIP_SEED=1 initializes kubeconfig once before cloud_ready"
+  else
+    bad "AC13b SKIP_DEPLOY=1 + SKIP_SEED=1 initializes kubeconfig once before cloud_ready"
+  fi
+else
+  cat "${TMP_DIR}/ac13b.out" >&2
+  bad "AC13b SKIP_DEPLOY=1 + SKIP_SEED=1 ready-only run exited non-zero"
+fi
 
 printf '\nSummary: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

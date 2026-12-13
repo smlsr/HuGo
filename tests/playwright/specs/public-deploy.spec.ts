@@ -361,7 +361,14 @@ test.describe('CR-021: Public cloud dev deployment and live verification', () =>
       await expect(page.getByTestId('shell-main')).toBeVisible();
       await expect(page.getByTestId('ui-version')).toBeVisible();
 
-      const meResp = await page.request.get(`${targetBaseURL}/api/v1/me`);
+      const loginJson = (await loginResp.json().catch(() => null)) as {
+        access_token?: string;
+        token?: string;
+      } | null;
+      const loginToken = loginJson?.access_token || loginJson?.token || '';
+      const meResp = await page.request.get(`${targetBaseURL}/api/v1/me`, {
+        headers: loginToken ? { Authorization: `Bearer ${loginToken}` } : undefined,
+      });
       expect(meResp.status()).toBe(200);
 
       expect(pageErrors).toEqual([]);

@@ -29,7 +29,7 @@ tf-init: ## Initialize Terraform for ENV impersonating hugo-installer
 		echo "error: terraform env directory not found: $${env_dir}" >&2; \
 		exit 2; \
 	fi; \
-	rm -f "$${env_dir}/zz_adopt_cloudbuild_import.tf"; \
+	rm -f "$${env_dir}/zz_adopt_cloudbuild_import.tf" "$${env_dir}/zz_adopt_data_secrets_import.tf"; \
 	if ! command -v "$${tf_bin}" >/dev/null 2>&1; then \
 		echo "error: $${tf_bin} not found on PATH; install Terraform >= 1.7.0 and retry" >&2; \
 		exit 1; \
@@ -148,8 +148,8 @@ tf-plan: ## Run Terraform plan for ENV impersonating hugo-installer
 		echo "error: terraform env directory not found: $${env_dir}" >&2; \
 		exit 2; \
 	fi; \
-	rm -f "$${env_dir}/zz_adopt_cloudbuild_import.tf"; \
-	trap 'rm -f "$${env_dir}/zz_adopt_cloudbuild_import.tf"' EXIT; \
+	rm -f "$${env_dir}/zz_adopt_cloudbuild_import.tf" "$${env_dir}/zz_adopt_data_secrets_import.tf"; \
+	trap 'rm -f "$${env_dir}/zz_adopt_cloudbuild_import.tf" "$${env_dir}/zz_adopt_data_secrets_import.tf"' EXIT; \
 	if ! command -v "$${tf_bin}" >/dev/null 2>&1; then \
 		echo "error: $${tf_bin} not found on PATH; install Terraform >= 1.7.0 and retry" >&2; \
 		exit 1; \
@@ -254,6 +254,9 @@ tf-plan: ## Run Terraform plan for ENV impersonating hugo-installer
 	if [ -f scripts/cloud/adopt-cloudbuild.sh ]; then \
 		bash scripts/cloud/adopt-cloudbuild.sh --dir "$${env_dir}" --project "$${project}" --tf-bin "$${tf_bin}" --gcloud-bin "$${GCLOUD_BIN:-gcloud}"; \
 	fi; \
+	if [ -f scripts/cloud/adopt-data-secrets.sh ]; then \
+		bash scripts/cloud/adopt-data-secrets.sh --dir "$${env_dir}" --project "$${project}" --env "$${env_name}" --tf-bin "$${tf_bin}" --gcloud-bin "$${GCLOUD_BIN:-gcloud}"; \
+	fi; \
 	plan_args=(plan -input=false); \
 	if [ "$${tf_detailed_exitcode}" = "1" ]; then \
 		plan_args+=(-detailed-exitcode); \
@@ -266,7 +269,7 @@ tf-plan: ## Run Terraform plan for ENV impersonating hugo-installer
 		plan_args+=("-out=$${tf_plan_out}"); \
 	fi; \
 	"$${tf_bin}" -chdir="$${env_dir}" "$${plan_args[@]}"; \
-	rm -f "$${env_dir}/zz_adopt_cloudbuild_import.tf"
+	rm -f "$${env_dir}/zz_adopt_cloudbuild_import.tf" "$${env_dir}/zz_adopt_data_secrets_import.tf"
 
 tf-apply: ## Run Terraform apply for ENV impersonating hugo-installer
 	@set -euo pipefail; \
@@ -303,8 +306,8 @@ tf-apply: ## Run Terraform apply for ENV impersonating hugo-installer
 		echo "error: terraform env directory not found: $${env_dir}" >&2; \
 		exit 2; \
 	fi; \
-	rm -f "$${env_dir}/zz_adopt_cloudbuild_import.tf"; \
-	trap 'rm -f "$${env_dir}/zz_adopt_cloudbuild_import.tf"' EXIT; \
+	rm -f "$${env_dir}/zz_adopt_cloudbuild_import.tf" "$${env_dir}/zz_adopt_data_secrets_import.tf"; \
+	trap 'rm -f "$${env_dir}/zz_adopt_cloudbuild_import.tf" "$${env_dir}/zz_adopt_data_secrets_import.tf"' EXIT; \
 	if ! command -v "$${tf_bin}" >/dev/null 2>&1; then \
 		echo "error: $${tf_bin} not found on PATH; install Terraform >= 1.7.0 and retry" >&2; \
 		exit 1; \
@@ -411,6 +414,9 @@ tf-apply: ## Run Terraform apply for ENV impersonating hugo-installer
 	if [ -z "$${tf_plan_file}" ] && [ -f scripts/cloud/adopt-cloudbuild.sh ]; then \
 		bash scripts/cloud/adopt-cloudbuild.sh --dir "$${env_dir}" --project "$${project}" --tf-bin "$${tf_bin}" --gcloud-bin "$${GCLOUD_BIN:-gcloud}"; \
 	fi; \
+	if [ -z "$${tf_plan_file}" ] && [ -f scripts/cloud/adopt-data-secrets.sh ]; then \
+		bash scripts/cloud/adopt-data-secrets.sh --dir "$${env_dir}" --project "$${project}" --env "$${env_name}" --tf-bin "$${tf_bin}" --gcloud-bin "$${GCLOUD_BIN:-gcloud}"; \
+	fi; \
 	apply_args=(apply -input=false); \
 	if [ -n "$${tf_plan_file}" ]; then \
 		case "$${tf_plan_file}" in \
@@ -422,7 +428,7 @@ tf-apply: ## Run Terraform apply for ENV impersonating hugo-installer
 		apply_args+=(-auto-approve); \
 	fi; \
 	"$${tf_bin}" -chdir="$${env_dir}" "$${apply_args[@]}"; \
-	rm -f "$${env_dir}/zz_adopt_cloudbuild_import.tf"
+	rm -f "$${env_dir}/zz_adopt_cloudbuild_import.tf" "$${env_dir}/zz_adopt_data_secrets_import.tf"
 
 kube: ## Configure kubeconfig for ENV GKE cluster impersonating hugo-installer (zero static keys)
 	@set -euo pipefail; \

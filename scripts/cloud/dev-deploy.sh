@@ -318,6 +318,7 @@ TF_VERTEX_REGIONS=""
 TF_VERTEX_QUOTA=""
 TF_BLOBS_BUCKET=""
 TF_PLUGINS_BUCKET=""
+TF_API_GSA=""
 
 load_tf_outputs() {
   [ -d "$TF_ENV_DIR" ] || return 0
@@ -345,7 +346,10 @@ b_names = val("bucket_names")
 b_names = b_names if isinstance(b_names, dict) else {}
 blobs = val("blobs_bucket_name") or b_names.get("blobs") or ""
 plugins = val("plugins_bucket_name") or b_names.get("plugins") or ""
-for item in (bucket, cert, ip, v_reg, v_quota, blobs, plugins):
+w_emails = val("workload_service_account_emails")
+w_emails = w_emails if isinstance(w_emails, dict) else {}
+api_gsa = str(w_emails.get("api") or "")
+for item in (bucket, cert, ip, v_reg, v_quota, blobs, plugins, api_gsa):
     print(item.strip() if isinstance(item, str) else "")
 ' 2>/dev/null || true)"
   if [ -n "$parsed" ]; then
@@ -358,6 +362,7 @@ for item in (bucket, cert, ip, v_reg, v_quota, blobs, plugins):
       IFS= read -r TF_VERTEX_QUOTA || true
       IFS= read -r TF_BLOBS_BUCKET || true
       IFS= read -r TF_PLUGINS_BUCKET || true
+      IFS= read -r TF_API_GSA || true
     } <<<"$parsed"
     if [ -n "$tf_bucket" ]; then
       RELEASES_BUCKET="$tf_bucket"
@@ -472,10 +477,13 @@ PY
       --bucket "$RELEASES_BUCKET"
 }
 
-# Phase (d): Configure kubeconfig, bootstrap secrets, render Vertex Bifrost config, deploy Helm (SKIP_PUBLIC_SMOKE=1).
-run_deploy() {
-  local rel_target="${RESOLVED_REL:-latest}"
-  log "Phase (d): Configuring GKE kubeconfig for hugo-${ENV_NAME}-gke"
+KUBECONFIG_READY="0"
+
+ensure_kubeconfig() {
+  if [ "$KUBECONFIG_READY" = "1" ]; then
+    return 0
+  fi
+  log "Configuring GKE kubeconfig for hugo-${ENV_NAME}-gke"
   "$MAKE_BIN" --no-print-directory -C "$REPO_ROOT" kube \
     ENV="$ENV_NAME" \
     PROJECT="$PROJECT_ID" \
@@ -483,6 +491,13 @@ run_deploy() {
     NO_IMPERSONATE="$NO_IMPERSONATE" \
     TF_ENVS_DIR="$TF_ENVS_DIR" \
     GCLOUD_BIN="$GCLOUD_BIN"
+  KUBECONFIG_READY="1"
+}
+
+# Phase (d): Configure kubeconfig, bootstrap secrets, render Vertex Bifrost config, deploy Helm (SKIP_PUBLIC_SMOKE=1).
+run_deploy() {
+  local rel_target="${RESOLVED_REL:-latest}"
+  ensure_kubeconfig
 
   log "Phase (d): Bootstrapping GCP Secret Manager entries from Terraform outputs"
   local data_args=(
@@ -611,6 +626,7 @@ open_cloud_oidc_api_base() {
     CLOUD_OIDC_API_BASE="${CLOUD_OIDC_API_URL%/}"
     return 0
   fi
+  ensure_kubeconfig
   if command -v "$KUBECTL_BIN" >/dev/null 2>&1; then
     local pf_port=""
     pf_port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
@@ -676,6 +692,9 @@ ensure_dev_bifrost_ready_env() {
     return 0
   fi
 
+  if [ -z "$DEV_BIFROST_URL" ]; then
+    ensure_kubeconfig
+  fi
   if [ -z "$DEV_BIFROST_URL" ] && command -v "$KUBECTL_BIN" >/dev/null 2>&1; then
     local bf_port=""
     bf_port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
@@ -853,7 +872,7 @@ gsm_put_secret_if_changed() {
 # grants `hugo-cloud-api` GSA secretAccessor on it when present, and loads it into DEV_ADMIN_PASSWORD
 # without ever printing it or placing it on argv.
 ensure_dev_admin_password() {
-  local api_gsa="${HUGO_API_GSA:-hugo-${ENV_NAME}-api@${PROJECT_ID}.iam.gserviceaccount.com}"
+  local api_gsa="${HUGO_API_GSA:-${TF_API_GSA:-hugo-${ENV_NAME}-api@${PROJECT_ID}.iam.gserviceaccount.com}}"
   if [ -n "$DEV_ADMIN_PASSWORD" ]; then
     mask_secret "$DEV_ADMIN_PASSWORD"
     return 0
@@ -963,6 +982,27 @@ ensure_seal_keypair() {
   log "Exported RSA seal public key PEM to ${SEAL_PUBKEY_OUT}"
 }
 
+# Ensures the `hugo-cloud-api` workload GSA holds `roles/secretmanager.secretAccessor` on
+# `hugo-google-oidc-client-secret` when both the secret and GSA exist (covers `--unseal-only`
+# and `SKIP_TF=1` runs without waiting for Terraform `module.data` IAM reconciliation).
+ensure_google_oidc_secret_accessor_iam() {
+  local api_gsa="${HUGO_API_GSA:-${TF_API_GSA:-hugo-${ENV_NAME}-api@${PROJECT_ID}.iam.gserviceaccount.com}}"
+  if ! "$GCLOUD_BIN" secrets describe "$GOOGLE_OIDC_CLIENT_SECRET_ID" --project="$PROJECT_ID" >/dev/null 2>&1; then
+    return 0
+  fi
+  if ! "$GCLOUD_BIN" iam service-accounts describe "$api_gsa" --project="$PROJECT_ID" >/dev/null 2>&1; then
+    log "Skipping secretAccessor binding on ${GOOGLE_OIDC_CLIENT_SECRET_ID}: service account ${api_gsa} does not exist yet (Terraform module.data will bind on tf-apply)"
+    return 0
+  fi
+  "$GCLOUD_BIN" secrets add-iam-policy-binding "$GOOGLE_OIDC_CLIENT_SECRET_ID" \
+    --project="$PROJECT_ID" \
+    --member="serviceAccount:${api_gsa}" \
+    --role="roles/secretmanager.secretAccessor" >/dev/null 2>"${work_dir}/oidc-iam.err" || {
+    redact_stream <"${work_dir}/oidc-iam.err" >&2 || true
+    die "failed to grant roles/secretmanager.secretAccessor on ${GOOGLE_OIDC_CLIENT_SECRET_ID} to ${api_gsa}"
+  }
+}
+
 # Unseals `.deploy/sealed-google-oidc-secret.b64` in RAM using `hugo-bootstrap-seal-privkey` from
 # GCP Secret Manager and stores the plaintext client secret (no trailing newline, masked) into
 # `hugo-google-oidc-client-secret`, plus stores non-secret `client_id` into `hugo-google-oidc-client-id`.
@@ -980,9 +1020,11 @@ unseal_google_oidc_secrets_if_present() {
   fi
 
   if [ ! -r "$SEALED_GOOGLE_OIDC_SECRET_FILE" ]; then
+    ensure_google_oidc_secret_accessor_iam
     return 0
   fi
   if [ "$FORCE_ROTATE_SEALED_OIDC_SECRET" != "1" ] && gsm_has_enabled_version "$GOOGLE_OIDC_CLIENT_SECRET_ID"; then
+    ensure_google_oidc_secret_accessor_iam
     log "Secret Manager secret ${GOOGLE_OIDC_CLIENT_SECRET_ID} already has an enabled version; skipping unseal (set FORCE_ROTATE_SEALED_OIDC_SECRET=1 to rotate)"
     return 0
   fi
@@ -1034,6 +1076,7 @@ PY
     die "failed to store unsealed secret into ${GOOGLE_OIDC_CLIENT_SECRET_ID}"
   }
   unset plain_secret
+  ensure_google_oidc_secret_accessor_iam
   log "Unsealed and stored ${GOOGLE_OIDC_CLIENT_SECRET_ID} version in Secret Manager (${PROJECT_ID})"
 }
 
@@ -1098,12 +1141,15 @@ reconcile_cloud_google_oidc() {
     printf '{"items":[]}\n' >"$list_body"
   fi
 
-  local fake_ids="" google_ids="" has_canonical_google="0"
+  local fake_ids="" google_ids="" has_canonical_google="0" target_google_id="" extra_google_enabled_ids="" target_google_jit_ok="1"
   {
     IFS= read -r fake_ids || true
     IFS= read -r google_ids || true
     IFS= read -r has_canonical_google || true
-  } <<<"$(python3 - "$list_body" "$GOOGLE_OIDC_PROVIDER_ID" <<'PY' 2>/dev/null || printf '\n\n0\n'
+    IFS= read -r target_google_id || true
+    IFS= read -r extra_google_enabled_ids || true
+    IFS= read -r target_google_jit_ok || true
+  } <<<"$(python3 - "$list_body" "$GOOGLE_OIDC_PROVIDER_ID" <<'PY' 2>/dev/null || printf '\n\n0\n\n\n1\n'
 import json, sys
 doc = json.load(open(sys.argv[1], encoding="utf-8"))
 items = doc.get("items") if isinstance(doc, dict) else []
@@ -1112,6 +1158,7 @@ if not isinstance(items, list):
 canonical = sys.argv[2]
 fake_enabled = []
 google_enabled = []
+google_candidates = []
 has_canon = "0"
 for item in items:
     if not isinstance(item, dict):
@@ -1119,15 +1166,36 @@ for item in items:
     pid = str(item.get("id") or "").strip()
     idp = str(item.get("idp") or "").strip().lower()
     enabled = bool(item.get("enabled"))
+    preset = str(item.get("provider_preset") or "").strip().lower()
+    jit_raw = item.get("jit_provision")
     if pid == canonical:
         has_canon = "1"
     if idp == "fake" and enabled and pid:
         fake_enabled.append(pid)
     if (idp == "google" or pid == canonical) and enabled and pid:
         google_enabled.append(pid)
+    if (idp == "google" or pid == canonical) and pid:
+        # Rank canonical seeded row first, then existing google-preset JIT rows, then enabled rows.
+        is_canon = 1 if pid == canonical else 0
+        is_jit_preset = 1 if (preset == "google" and jit_raw is True) else 0
+        is_enabled = 1 if enabled else 0
+        google_candidates.append(((is_canon, is_jit_preset, is_enabled), pid, preset, jit_raw))
+
+target_id = ""
+target_jit_ok = "1"
+if google_candidates:
+    google_candidates.sort(key=lambda entry: entry[0], reverse=True)
+    _, target_id, preset, jit_raw = google_candidates[0]
+    if target_id != canonical and ((preset and preset != "google") or jit_raw is False):
+        target_jit_ok = "0"
+
+extra_enabled = [pid for pid in google_enabled if pid != target_id]
 print(" ".join(fake_enabled))
 print(" ".join(google_enabled))
 print(has_canon)
+print(target_id)
+print(" ".join(extra_enabled))
+print(target_jit_ok)
 PY
 )"
 
@@ -1148,8 +1216,36 @@ PY
   fi
 
   if [ "$DEV_GOOGLE_OIDC_READY" = "1" ]; then
+    ensure_google_oidc_secret_accessor_iam
+
+    if [ -z "$target_google_id" ]; then
+      if [ "$list_code" = "200" ]; then
+        rm -f "$auth_cfg" "$payload_file" "$list_body"
+        die "Phase (e): no seeded Google OIDC provider row found in GET /api/v1/oidc-providers (expected canonical preset ${GOOGLE_OIDC_PROVIDER_ID} from seed/manifests/281-google-oidc-preset.yaml); refusing POST fallback because POST creates provider_preset='custom' with jit_provision=false — run 'make cloud-seed ENV=${ENV_NAME}' first"
+      fi
+      target_google_id="$GOOGLE_OIDC_PROVIDER_ID"
+    fi
+
+    # Disable any extra enabled `idp=google` rows before enabling target_google_id to prevent 409 ErrDuplicateEnabledIDP.
+    if [ -n "$extra_google_enabled_ids" ]; then
+      printf '{"enabled":false}\n' >"$payload_file"
+      local egid="" egcode=""
+      for egid in $extra_google_enabled_ids; do
+        egcode="$(patch_oidc_provider "$api_base" "$egid" "$payload_file" "$auth_cfg" "$resp_body")"
+        if [ "$egcode" != "200" ] && [ "$egcode" != "404" ]; then
+          rm -f "$auth_cfg" "$payload_file" "$list_body"
+          redact_stream <"${work_dir}/oidc-patch.err" >&2 || true
+          redact_stream <"$resp_body" >&2 || true
+          die "Phase (e): disabling duplicate enabled Google OIDC provider ${egid} failed with HTTP ${egcode}"
+        fi
+        log "Phase (e): Disabled duplicate enabled Google OIDC provider ${egid}"
+      done
+    fi
+
     # `internal/secrets/gsm/gsm.go` resolves `gsm:<secret-id>` against GOOGLE_CLOUD_PROJECT (`hugo-517401`)
     # directly as `/v1/projects/<project>/secrets/<secret-id>/versions/latest:access`.
+    # PATCH updates the seeded row in place so `provider_preset='google'` and `jit_provision=true`
+    # from `seed/manifests/281-google-oidc-preset.yaml` are preserved idempotently across reruns.
     local target_secret_ref="gsm:${GOOGLE_OIDC_CLIENT_SECRET_ID}"
     python3 - "$payload_file" "$DEV_GOOGLE_OIDC_CLIENT_ID" "$target_secret_ref" "$PUBLIC_BASE_URL" <<'PY'
 import json, sys
@@ -1163,49 +1259,28 @@ payload = {
         f"{base}/",
     ],
     "enabled": True,
+    "provider_preset": "google",
+    "jit_provision": True,
+    "jit_default_plan_id": "free",
 }
 with open(out, "w", encoding="utf-8") as fh:
     json.dump(payload, fh)
 PY
     local code=""
-    code="$(patch_oidc_provider "$api_base" "$GOOGLE_OIDC_PROVIDER_ID" "$payload_file" "$auth_cfg" "$resp_body")"
-    if [ "$code" = "404" ]; then
-      # Row 01J00000000000000000000281 was omitted by seed; create via POST /api/v1/oidc-providers.
-      python3 - "$payload_file" "$DEV_GOOGLE_OIDC_CLIENT_ID" "$target_secret_ref" "$PUBLIC_BASE_URL" <<'PY'
-import json, sys
-out, cid, sref, base = sys.argv[1:5]
-payload = {
-    "idp": "google",
-    "issuer": "https://accounts.google.com",
-    "client_id": cid,
-    "secret_ref": sref,
-    "redirect_uris": [
-        f"{base}/api/v1/auth/sso/callback",
-        f"{base}/",
-    ],
-    "enabled": True,
-}
-with open(out, "w", encoding="utf-8") as fh:
-    json.dump(payload, fh)
-PY
-      local post_idem="dev-deploy-google-oidc-create-$(date -u +%Y%m%dT%H%M%SZ)-$$"
-      code="$("$CURL_BIN" -sS --max-time 15 \
-        -X POST \
-        -K "$auth_cfg" \
-        -H "Content-Type: application/json" \
-        -H "Idempotency-Key: ${post_idem}" \
-        --data @"$payload_file" \
-        -o "$resp_body" \
-        -w '%{http_code}' \
-        "${api_base}/api/v1/oidc-providers" 2>"${work_dir}/oidc-patch.err" || echo "000")"
-    fi
+    code="$(patch_oidc_provider "$api_base" "$target_google_id" "$payload_file" "$auth_cfg" "$resp_body")"
     rm -f "$auth_cfg" "$payload_file" "$list_body"
-    if [ "$code" != "200" ] && [ "$code" != "201" ]; then
+    if [ "$code" = "404" ]; then
+      die "Phase (e): Google OIDC preset row ${target_google_id} returned HTTP 404; refusing POST fallback because POST allocates a random ULID with provider_preset='custom' and jit_provision=false — run 'make cloud-seed ENV=${ENV_NAME}' so seed/manifests/281-google-oidc-preset.yaml seeds canonical row ${GOOGLE_OIDC_PROVIDER_ID}"
+    fi
+    if [ "$code" != "200" ]; then
       redact_stream <"${work_dir}/oidc-patch.err" >&2 || true
       redact_stream <"$resp_body" >&2 || true
-      die "Phase (e): reconciling Google OIDC provider ${GOOGLE_OIDC_PROVIDER_ID} failed with HTTP ${code}"
+      die "Phase (e): reconciling Google OIDC provider ${target_google_id} failed with HTTP ${code}"
     fi
-    log "Phase (e): Reconciled cloud Google OIDC provider ${GOOGLE_OIDC_PROVIDER_ID} (issuer=https://accounts.google.com, redirect_uris=[${PUBLIC_BASE_URL}/api/v1/auth/sso/callback, ${PUBLIC_BASE_URL}/], secret_ref=${target_secret_ref}, enabled=true)"
+    if [ "$target_google_jit_ok" = "0" ]; then
+      log "Phase (e): warning: reconciled non-canonical Google OIDC row ${target_google_id} without seeded provider_preset=google/jit_provision=true; run 'make cloud-seed ENV=${ENV_NAME}' to ensure canonical preset ${GOOGLE_OIDC_PROVIDER_ID}"
+    fi
+    log "Phase (e): Reconciled cloud Google OIDC provider ${target_google_id} (issuer=https://accounts.google.com, provider_preset=google, jit_provision=true, redirect_uris=[${PUBLIC_BASE_URL}/api/v1/auth/sso/callback, ${PUBLIC_BASE_URL}/], secret_ref=${target_secret_ref}, enabled=true)"
   else
     # Either hugo-google-oidc-client-id or hugo-google-oidc-client-secret is absent in Secret Manager:
     # disable idp=google so /login never renders a broken Google SSO button.
@@ -1240,6 +1315,7 @@ run_seed() {
     return 0
   fi
 
+  ensure_kubeconfig
   unseal_google_oidc_secrets_if_present
   ensure_dev_admin_password
   resolve_dev_google_oidc_secrets
@@ -1300,6 +1376,7 @@ wait_for_tls_and_https() {
 
 run_ready_and_public_smoke() {
   local rel_target="${RESOLVED_REL:-latest}"
+  ensure_kubeconfig
   ensure_dev_bifrost_ready_env
   log "Phase (f): Running cloud_ready.sh (make ready ENV=${ENV_NAME})"
   local ready_args=(
