@@ -1563,7 +1563,7 @@ run_public_playwright() {
   HUGO_BOOTSTRAP_ADMIN_PASSWORD="$DEV_ADMIN_PASSWORD" \
   HUGO_BOOTSTRAP_ADMIN_EMAIL="$DEV_ADMIN_EMAIL" \
   HUGO_GOOGLE_OIDC_CLIENT_ID="$pw_google_cid" \
-    "$PNPM_BIN" --dir "$REPO_ROOT" --filter playwright exec playwright test "${project_args[@]}" "${spec_args[@]}"
+    "$PNPM_BIN" --dir "$REPO_ROOT" --filter playwright exec playwright test ${project_args[@]+"${project_args[@]}"} ${spec_args[@]+"${spec_args[@]}"}
 }
 
 write_summary() {
