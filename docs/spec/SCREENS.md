@@ -23,13 +23,16 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 
 ## S01 Sign in
 
-- Route: `/login` · Clients: FW · Tickets: FL-LOGIN, WEB-LOGIN, CAP-AUTH-GMAIL-JIT, CAP-AUTH-WEB-LOOPBACK
-- Job: Pick an identity provider (enterprise SSO or Google/Gmail via `ssokit` OIDC) and sign in; complete web-login handoff for desktop/CLI/mobile apps on `/auth/app-complete`; test-token login in non-prod.
-- Binds to: `listPublicAuthProviders`, `ssoStart`, `ssoCallback`, `login`, `chooseAccount`, `getMe`, `completeAppAuthHandoff`
+- Route: `/login` · Clients: FW · Tickets: FL-LOGIN, WEB-LOGIN, CAP-AUTH-GMAIL-JIT, CAP-AUTH-WEB-LOOPBACK, CR-022
+- Job: Sign in with username/email + password (`passwordLogin`), pick an optional identity provider (enterprise SSO or Google/Gmail via `ssokit` OIDC) when configured, or complete web-login handoff for desktop/CLI/mobile apps on `/auth/app-complete`; test-token login in non-prod. Password sign-in keeps `S01` ready even when `0` OIDC providers are active (`CR-022`).
+- Binds to: `passwordLogin`, `listPublicAuthProviders`, `ssoStart`, `ssoCallback`, `login`, `chooseAccount`, `getMe`, `completeAppAuthHandoff`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
 | --- | --- |
+| `login-identifier-input` | accepts username or email for first-party password sign-in (`CR-022`) |
+| `login-password-input` | accepts password for first-party password sign-in (`CR-022`) |
+| `login-password-submit` | submits `POST /api/v1/auth/password/login`, issuing a session (`200`) or multi-account chooser (`202`) without refreshing on `401` (`CR-022`) |
 | `login-sso` | redirects to the configured enterprise OIDC IdP |
 | `login-google` | redirects through `ssokit` Google/Gmail OIDC (`start_url` from `GET /api/v1/auth/providers` with `return_to`), signing into an existing verified-email account or JIT-creating a personal account (`apps/web/src/components/google-login-button/`, `CR-017`) |
 | `login-google-retry` | retries `GET /api/v1/auth/providers` when the Google login button is in the `error` state (`CAP-AUTH-GMAIL-JIT`) |

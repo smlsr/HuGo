@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	generatedMatrixPairCount = 125
+	generatedMatrixPairCount = 126
 	generatedMatrixRoleCount = 6
 )
 
@@ -116,6 +116,7 @@ var generatedMatrixCells = []Cell{
 	{Role: "owner", Obj: "plugin", Act: "read", Allow: true},
 	{Role: "owner", Obj: "policy", Act: "admin", Allow: true},
 	{Role: "owner", Obj: "policy", Act: "read", Allow: true},
+	{Role: "owner", Obj: "profile", Act: "write", Allow: true},
 	{Role: "owner", Obj: "prompt", Act: "admin", Allow: true},
 	{Role: "owner", Obj: "prompt", Act: "read", Allow: true},
 	{Role: "owner", Obj: "prompt", Act: "write", Allow: true},
@@ -241,6 +242,7 @@ var generatedMatrixCells = []Cell{
 	{Role: "admin", Obj: "plugin", Act: "read", Allow: true},
 	{Role: "admin", Obj: "policy", Act: "admin", Allow: true},
 	{Role: "admin", Obj: "policy", Act: "read", Allow: true},
+	{Role: "admin", Obj: "profile", Act: "write", Allow: true},
 	{Role: "admin", Obj: "prompt", Act: "admin", Allow: true},
 	{Role: "admin", Obj: "prompt", Act: "read", Allow: true},
 	{Role: "admin", Obj: "prompt", Act: "write", Allow: true},
@@ -366,6 +368,7 @@ var generatedMatrixCells = []Cell{
 	{Role: "member", Obj: "plugin", Act: "read", Allow: true},
 	{Role: "member", Obj: "policy", Act: "admin", Allow: false},
 	{Role: "member", Obj: "policy", Act: "read", Allow: true},
+	{Role: "member", Obj: "profile", Act: "write", Allow: true},
 	{Role: "member", Obj: "prompt", Act: "admin", Allow: false},
 	{Role: "member", Obj: "prompt", Act: "read", Allow: true},
 	{Role: "member", Obj: "prompt", Act: "write", Allow: true},
@@ -491,6 +494,7 @@ var generatedMatrixCells = []Cell{
 	{Role: "viewer", Obj: "plugin", Act: "read", Allow: true},
 	{Role: "viewer", Obj: "policy", Act: "admin", Allow: false},
 	{Role: "viewer", Obj: "policy", Act: "read", Allow: true},
+	{Role: "viewer", Obj: "profile", Act: "write", Allow: true},
 	{Role: "viewer", Obj: "prompt", Act: "admin", Allow: false},
 	{Role: "viewer", Obj: "prompt", Act: "read", Allow: true},
 	{Role: "viewer", Obj: "prompt", Act: "write", Allow: false},
@@ -616,6 +620,7 @@ var generatedMatrixCells = []Cell{
 	{Role: "approver", Obj: "plugin", Act: "read", Allow: false},
 	{Role: "approver", Obj: "policy", Act: "admin", Allow: false},
 	{Role: "approver", Obj: "policy", Act: "read", Allow: false},
+	{Role: "approver", Obj: "profile", Act: "write", Allow: true},
 	{Role: "approver", Obj: "prompt", Act: "admin", Allow: false},
 	{Role: "approver", Obj: "prompt", Act: "read", Allow: false},
 	{Role: "approver", Obj: "prompt", Act: "write", Allow: false},
@@ -741,6 +746,7 @@ var generatedMatrixCells = []Cell{
 	{Role: "operator", Obj: "plugin", Act: "read", Allow: false},
 	{Role: "operator", Obj: "policy", Act: "admin", Allow: false},
 	{Role: "operator", Obj: "policy", Act: "read", Allow: false},
+	{Role: "operator", Obj: "profile", Act: "write", Allow: false},
 	{Role: "operator", Obj: "prompt", Act: "admin", Allow: false},
 	{Role: "operator", Obj: "prompt", Act: "read", Allow: false},
 	{Role: "operator", Obj: "prompt", Act: "write", Allow: false},

@@ -167,8 +167,8 @@ func (s *Store) Get(ctx context.Context, ref string) (string, error) {
 	startGen := s.keyGen[cacheKey]
 	s.mu.RUnlock()
 
-	secretID := s.resolveSecretID(parsed)
-	val, err := s.backend.AccessLatest(ctx, s.project, secretID)
+	project, secretID := s.resolveTarget(parsed)
+	val, err := s.backend.AccessLatest(ctx, project, secretID)
 	if err != nil {
 		if errors.Is(err, ports.ErrNotFound) {
 			return "", fmt.Errorf("gsm: secret %q: %w", parsed.Key, ports.ErrNotFound)
@@ -209,9 +209,9 @@ func (s *Store) Put(ctx context.Context, ref string, value string) error {
 	}
 
 	cacheKey := parsed.String()
-	secretID := s.resolveSecretID(parsed)
+	project, secretID := s.resolveTarget(parsed)
 
-	if err := s.backend.AddVersion(ctx, s.project, secretID, value); err != nil {
+	if err := s.backend.AddVersion(ctx, project, secretID, value); err != nil {
 		return fmt.Errorf("gsm: write secret %q: %w", parsed.Key, err)
 	}
 
@@ -254,14 +254,54 @@ func (s *Store) ClearCache() {
 	s.mu.Unlock()
 }
 
-func (s *Store) resolveSecretID(parsed ports.SecretRef) string {
+func (s *Store) resolveTarget(parsed ports.SecretRef) (string, string) {
 	if parsed.Scheme == ports.SecretSchemeGSM {
-		if mapped, ok := s.secretIDs[parsed.Key]; ok && mapped != "" {
-			return mapped
+		if proj, sid, ok := parseGSMResourcePath(parsed.Key); ok {
+			return proj, sid
 		}
-		return sanitizeSecretID(parsed.Key)
+		if mapped, ok := s.secretIDs[parsed.Key]; ok && mapped != "" {
+			return s.project, mapped
+		}
+		return s.project, sanitizeSecretID(parsed.Key)
 	}
-	return string(parsed.Scheme) + "--" + sanitizeSecretID(parsed.Key)
+	return s.project, string(parsed.Scheme) + "--" + sanitizeSecretID(parsed.Key)
+}
+
+// parseGSMResourcePath parses canonical GCP Secret Manager resource names:
+//   - projects/<project>/secrets/<secret_id>
+//   - projects/<project>/secrets/<secret_id>/versions/<version>
+func parseGSMResourcePath(key string) (project, secretID string, ok bool) {
+	parts := strings.Split(strings.Trim(key, "/"), "/")
+	if len(parts) != 4 && len(parts) != 6 {
+		return "", "", false
+	}
+	if parts[0] != "projects" || parts[2] != "secrets" {
+		return "", "", false
+	}
+	proj := strings.TrimSpace(parts[1])
+	sid := strings.TrimSpace(parts[3])
+	if proj == "" || sid == "" || !isSafeGSMPathSegment(proj) || !isSafeGSMPathSegment(sid) {
+		return "", "", false
+	}
+	if len(parts) == 6 {
+		if parts[4] != "versions" {
+			return "", "", false
+		}
+		ver := strings.TrimSpace(parts[5])
+		if ver == "" || !isSafeGSMPathSegment(ver) {
+			return "", "", false
+		}
+	}
+	return proj, sid, true
+}
+
+func isSafeGSMPathSegment(seg string) bool {
+	for i := 0; i < len(seg); i++ {
+		if !isGSMSafeByte(seg[i]) {
+			return false
+		}
+	}
+	return len(seg) > 0
 }
 
 // sanitizeSecretID encodes keys into valid GCP Secret Manager IDs ([A-Za-z0-9_-]).

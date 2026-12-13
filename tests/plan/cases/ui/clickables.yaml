@@ -1,6 +1,21 @@
 clickables:
 - screen: S01
   route: /login
+  testid: login-identifier-input
+  expect: accepts username or email for password sign-in
+  persona: owner@acme.test
+- screen: S01
+  route: /login
+  testid: login-password-input
+  expect: accepts password for password sign-in
+  persona: owner@acme.test
+- screen: S01
+  route: /login
+  testid: login-password-submit
+  expect: signs in with username or email and password and opens the roster or workspace chooser
+  persona: owner@acme.test
+- screen: S01
+  route: /login
   testid: login-sso
   expect: redirects to the IdP
   persona: owner@acme.test

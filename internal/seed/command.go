@@ -15,8 +15,11 @@ import (
 
 	"github.com/spf13/cobra"
 
+	secretsgsm "github.com/hugo-ai/hugo/internal/secrets/gsm"
+	googlejitstore "github.com/hugo-ai/hugo/internal/store/googlejit"
 	"github.com/hugo-ai/hugo/internal/store/migrate"
 	"github.com/hugo-ai/hugo/internal/telemetry"
+	"github.com/hugo-ai/hugo/pkg/ports"
 )
 
 var (
@@ -229,7 +232,28 @@ func runSeedCommand(ctx context.Context, stdout io.Writer, deps CommandDeps, opt
 		return err
 	}
 
-	report, err := runner.Run(ctx, RunOptions{Reset: opts.reset})
+	effectiveEnv := resolveEffectiveSeedEnv(opts.envName, envFile, deps.LookupEnv)
+	lookupWithFile := makeSeedLookup(envFile, deps.LookupEnv)
+	baseURL, _ := lookupWithFile("HUGO_BASE_URL")
+	gcpProject, _ := lookupWithFile("HUGO_GCP_PROJECT")
+	var secretsStore ports.Secrets
+	if !googlejitstore.IsLocalOrTestEnv(effectiveEnv) && strings.TrimSpace(gcpProject) != "" {
+		if gsmStore, gsmErr := secretsgsm.New(secretsgsm.Config{
+			Project:      strings.TrimSpace(gcpProject),
+			StrictScheme: false,
+		}); gsmErr == nil {
+			secretsStore = gsmStore
+		}
+	}
+
+	report, err := runner.Run(ctx, RunOptions{
+		Reset:      opts.reset,
+		Env:        effectiveEnv,
+		BaseURL:    strings.TrimSpace(baseURL),
+		GCPProject: strings.TrimSpace(gcpProject),
+		LookupEnv:  lookupWithFile,
+		Secrets:    secretsStore,
+	})
 	if err != nil {
 		return err
 	}
@@ -284,6 +308,47 @@ func resolveGuardedEnvs(flagEnvName, envFile string, lookupEnv func(string) (str
 		}
 	}
 	return []string{"local"}
+}
+
+func resolveEffectiveSeedEnv(flagEnvName, envFile string, lookupEnv func(string) (string, bool)) string {
+	if v := strings.TrimSpace(flagEnvName); v != "" {
+		return strings.ToLower(v)
+	}
+	if lookupEnv != nil {
+		if v, ok := lookupEnv("HUGO_ENV"); ok && strings.TrimSpace(v) != "" {
+			return strings.ToLower(strings.TrimSpace(v))
+		}
+	}
+	if strings.TrimSpace(envFile) != "" {
+		if vals, err := migrate.ParseEnvFile(envFile); err == nil {
+			if v := strings.TrimSpace(vals["HUGO_ENV"]); v != "" {
+				return strings.ToLower(v)
+			}
+		}
+	}
+	return "local"
+}
+
+func makeSeedLookup(envFile string, lookupEnv func(string) (string, bool)) func(string) (string, bool) {
+	var fileVals map[string]string
+	if strings.TrimSpace(envFile) != "" {
+		if parsed, err := migrate.ParseEnvFile(envFile); err == nil {
+			fileVals = parsed
+		}
+	}
+	return func(key string) (string, bool) {
+		if lookupEnv != nil {
+			if v, ok := lookupEnv(key); ok && strings.TrimSpace(v) != "" {
+				return v, true
+			}
+		}
+		if fileVals != nil {
+			if v, ok := fileVals[key]; ok && strings.TrimSpace(v) != "" {
+				return v, true
+			}
+		}
+		return "", false
+	}
 }
 
 func safeEnvLabel(env string) string {

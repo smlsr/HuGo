@@ -160,3 +160,13 @@ Non-secret and secret configuration keys reserved for the `CR-014` implementatio
 | `HUGO_PEER_REQUEST_TTL` | `24h` | cloud / bot | no | `ROOMS-02`; held peer request expiry otherwise |
 | `HUGO_BOARD_MAX_OPEN_TASK_TOPICS` | `200` | cloud | no | `ROOMS-05`; open task topics per board |
 | `HUGO_BOARD_COMMUNITY_ENABLED` | `true` | cloud | no | `ROOMS-05`; enables community board creation and discovery |
+
+## First-party password sign-in & cloud OIDC hygiene keys (`CR-022`)
+
+| Key | Default | Scope | Secret | Notes |
+| --- | --- | --- | --- | --- |
+| `HUGO_BOOTSTRAP_ADMIN_PASSWORD` | none | cloud / seed | yes | Optional operator-supplied password (`secret_id: hugo-bootstrap-admin-password`, `required_in: []`) used by `hugo-cloud seed` in non-local cloud environments to idempotently upsert Argon2id credentials for the bootstrap admin (`admin`) and seeded operator personas |
+| `HUGO_BOOTSTRAP_ADMIN_EMAIL` | `admin@hugoai.smldev.net` | cloud / seed | no | Email address for the cloud bootstrap admin user created when `HUGO_BOOTSTRAP_ADMIN_PASSWORD` is configured |
+| `HUGO_BOOTSTRAP_ADMIN_USERNAME` | `admin` | cloud / seed | no | Case-insensitive login username for the cloud bootstrap admin user (`user_password_credentials.username`) |
+| `HUGO_GOOGLE_OIDC_CLIENT_ID` | none (`hugo-web-google` in `local`/`test`) | cloud / seed | yes | Optional Google OAuth 2.0 Web Client ID (`secret_id: hugo-google-oidc-client-id`, `required_in: []`) reconciling `idp=google` to `https://accounts.google.com` + `<BASE_URL>/api/v1/auth/sso/callback` and `<BASE_URL>/`; placeholder values (`hugo-web-google`, `*-placeholder.apps.googleusercontent.com`) are suppressed outside `local`/`test` |
+| `HUGO_GOOGLE_OIDC_SECRET_REF` | `gsm:projects/<HUGO_GCP_PROJECT>/secrets/hugo-google-oidc-client-secret/versions/latest` (cloud) or `env:HUGO_GOOGLE_OIDC_CLIENT_SECRET` | cloud / seed | no | Explicit secret reference stored on `oidc_providers.secret_ref` for `idp=google`; full `gsm:projects/<proj>/secrets/<id>/versions/<ver>` resource refs are supported by `internal/secrets/gsm` |

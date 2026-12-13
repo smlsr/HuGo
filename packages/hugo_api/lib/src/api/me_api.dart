@@ -9,9 +9,11 @@ import 'dart:convert';
 import 'package:hugo_api/src/deserialize.dart';
 import 'package:dio/dio.dart';
 
+import 'package:hugo_api/src/model/change_my_password_request.dart';
 import 'package:hugo_api/src/model/linked_auth_method_list.dart';
 import 'package:hugo_api/src/model/me.dart';
 import 'package:hugo_api/src/model/my_permissions.dart';
+import 'package:hugo_api/src/model/password_updated.dart';
 import 'package:hugo_api/src/model/problem.dart';
 import 'package:hugo_api/src/model/user_profile.dart';
 import 'package:hugo_api/src/model/user_profile_update_request.dart';
@@ -22,6 +24,107 @@ class MeApi {
   final Dio _dio;
 
   const MeApi(this._dio);
+
+  /// Set or rotate my password
+  /// Sets or rotates the authenticated user&#39;s Argon2id password credential in &#x60;user_password_credentials&#x60; (&#x60;CR-022&#x60;).  - Enforced by the shared Casbin enforcer (&#x60;x-authz: {obj: profile, act: write}&#x60;)   in domain &#x60;acct:&lt;account_id&gt;&#x60;. - When the caller already has a password credential, &#x60;current_password&#x60; is   required and verified in constant time (missing or wrong password returns   uniform &#x60;401 invalid_credentials&#x60; logged at &#x60;INFO&#x60; without credentials). - Enforces &#x60;new_password&#x60; length between 12 and 128 characters   (&#x60;422 validation_failed&#x60; with RFC 6901 &#x60;pointer: \&quot;/new_password\&quot;&#x60;). - Clears &#x60;must_change_password&#x60; and writes a hash-chained &#x60;audit_events&#x60;   row in the same database transaction. 
+  ///
+  /// Parameters:
+  /// * [changeMyPasswordRequest] 
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [PasswordUpdated] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<PasswordUpdated>> changeMyPassword({ 
+    required ChangeMyPasswordRequest changeMyPasswordRequest,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/me/password';
+    final _options = Options(
+      method: r'PUT',
+      headers: <String, dynamic>{
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      contentType: 'application/json',
+      validateStatus: validateStatus,
+    );
+
+    dynamic _bodyData;
+
+    try {
+      _bodyData = jsonEncode(changeMyPasswordRequest);
+
+    } catch(error, stackTrace) {
+      throw DioException(
+         requestOptions: _options.compose(
+          _dio.options,
+          _path,
+        ),
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    final _response = await _dio.request<Object>(
+      _path,
+      data: _bodyData,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    PasswordUpdated? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<PasswordUpdated, PasswordUpdated>(rawData, 'PasswordUpdated', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<PasswordUpdated>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
 
   /// Get me
   /// Returns the authenticated caller&#39;s identity and active tenant account context (&#x60;sub&#x60;, &#x60;user_id&#x60;, &#x60;id&#x60;, &#x60;email&#x60;, &#x60;display_name&#x60;, &#x60;account_id&#x60;, &#x60;account_slug&#x60;, &#x60;acct&#x60;, &#x60;domain&#x60;, and &#x60;session_id&#x60;).  - Enforced by the shared Casbin enforcer (&#x60;x-authz: {obj: self, act: read}&#x60;)   in domain &#x60;acct:&lt;account_id&gt;&#x60;. - Unauthenticated callers receive &#x60;401 invalid_credentials&#x60;; callers   addressing another tenant&#39;s account receive &#x60;404 not_found&#x60; with an   audit row omitting the target name; visible but unpermitted callers   receive &#x60;403 forbidden&#x60;. 

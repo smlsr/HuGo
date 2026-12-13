@@ -1,22 +1,13 @@
 import { useMemo } from 'react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import {
-  Link,
-  Outlet,
-  RouterProvider,
-  createBrowserHistory,
-  createRootRoute,
-  createRoute,
-  createRouter,
-  type RouterHistory,
-} from '@tanstack/react-router';
-import { VersionFooter } from './components/VersionFooter';
+import type { QueryClient } from '@tanstack/react-query';
+import type { RouterHistory } from '@tanstack/react-router';
 import {
   UI_BUILD_INFO,
   type FleetHealthClient,
   type UiBuildInfo,
 } from './lib/buildinfo';
-import { HealthPage } from './pages/HealthPage';
+import { WebAppShell } from './app/router';
+import type { HugoApiClientOptions } from './app/api';
 
 export interface AppProps {
   buildInfo?: UiBuildInfo;
@@ -25,102 +16,84 @@ export interface AppProps {
   queryClient?: QueryClient;
 }
 
-function HomePage({
-  buildInfo,
-  client,
-}: {
-  buildInfo: UiBuildInfo;
-  client?: FleetHealthClient;
-}) {
-  return (
-    <main className="mx-auto max-w-4xl px-6 py-12 text-slate-100">
-      <div className="flex items-center gap-3">
-        <img
-          src="/hugo-lockup-dark.svg"
-          alt="HuGo"
-          data-testid="brand-lockup"
-          className="h-12 w-auto"
-        />
-        <h1 className="sr-only">HUGO</h1>
-      </div>
-      <p className="mt-4 text-sm text-slate-400">
-        Web workspace initialized with build-time version stamping.
-      </p>
-      <div className="mt-6">
-        <Link
-          to="/health"
-          className="inline-flex items-center rounded-lg border border-slate-700 bg-slate-800 px-4 py-2 text-sm font-medium text-slate-100 hover:bg-slate-700"
-        >
-          Open System Health
-        </Link>
-      </div>
-      <VersionFooter buildInfo={buildInfo} client={client} />
-    </main>
-  );
-}
+function createAppFetch(
+  client?: FleetHealthClient,
+): (input: Request) => Promise<Response> {
+  return async (input: Request): Promise<Response> => {
+    const parsed = new URL(input.url, 'http://localhost');
 
-function buildRouter(
-  buildInfo: UiBuildInfo,
-  client: FleetHealthClient | undefined,
-  history: RouterHistory | undefined,
-) {
-  const rootRoute = createRootRoute({
-    component: () => (
-      <div className="min-h-screen bg-slate-950 text-slate-100">
-        <Outlet />
-      </div>
-    ),
-  });
+    if (client) {
+      if (parsed.pathname === '/api/v1/healthz') {
+        const result = await client.GET('/api/v1/healthz', {
+          params: {
+            query: {
+              all: parsed.searchParams.get('all') === 'true',
+            },
+          },
+          signal: input.signal,
+        });
+        if (result.response) {
+          return result.response;
+        }
+        return new Response(
+          result.data !== undefined ? JSON.stringify(result.data) : '',
+          {
+            status: result.data !== undefined ? 200 : 503,
+            headers: { 'Content-Type': 'application/json' },
+          },
+        );
+      }
+      if (parsed.pathname === '/api/v1/me') {
+        return new Response(
+          JSON.stringify({ status: 401, code: 'invalid_credentials' }),
+          {
+            status: 401,
+            headers: { 'Content-Type': 'application/json' },
+          },
+        );
+      }
+      if (parsed.pathname === '/api/v1/auth/providers') {
+        return new Response(JSON.stringify({ items: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+    }
 
-  const indexRoute = createRoute({
-    getParentRoute: () => rootRoute,
-    path: '/',
-    component: () => <HomePage buildInfo={buildInfo} client={client} />,
-  });
+    if (parsed.pathname === '/api/v1/healthz' && input.method === 'GET') {
+      return globalThis.fetch(`${parsed.pathname}${parsed.search}`, {
+        method: input.method,
+        headers: input.headers,
+        credentials: input.credentials,
+        signal: input.signal,
+      });
+    }
 
-  const healthRoute = createRoute({
-    getParentRoute: () => rootRoute,
-    path: '/health',
-    component: () => <HealthPage buildInfo={buildInfo} client={client} />,
-  });
-
-  const routeTree = rootRoute.addChildren([indexRoute, healthRoute]);
-
-  return createRouter({
-    routeTree,
-    history: history ?? createBrowserHistory(),
-    defaultNotFoundComponent: () => <HomePage buildInfo={buildInfo} client={client} />,
-  });
+    return globalThis.fetch(input);
+  };
 }
 
 export function App({
   buildInfo = UI_BUILD_INFO,
   client,
   history,
-  queryClient: externalQueryClient,
+  queryClient,
 }: AppProps) {
-  const queryClient = useMemo(
-    () =>
-      externalQueryClient ??
-      new QueryClient({
-        defaultOptions: {
-          queries: {
-            retry: false,
-          },
-        },
-      }),
-    [externalQueryClient],
-  );
-
-  const router = useMemo(
-    () => buildRouter(buildInfo, client, history),
-    [buildInfo, client, history],
+  const apiOptions = useMemo<HugoApiClientOptions>(
+    () => ({
+      fetch: createAppFetch(client),
+      ...(client ? { allowCookieRefresh: false } : {}),
+    }),
+    [client],
   );
 
   return (
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>
+    <WebAppShell
+      buildInfo={buildInfo}
+      apiOptions={apiOptions}
+      history={history}
+      queryClient={queryClient}
+    />
   );
 }
 

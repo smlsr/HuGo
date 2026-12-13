@@ -28,6 +28,7 @@ import (
 	authzgrants "github.com/hugo-ai/hugo/internal/authz/grants"
 	authzload "github.com/hugo-ai/hugo/internal/authz/load"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
+	googlejitstore "github.com/hugo-ai/hugo/internal/store/googlejit"
 	"github.com/hugo-ai/hugo/internal/store/migrate"
 )
 
@@ -151,11 +152,31 @@ func (s *PostgresStore) AfterSeed(ctx context.Context, report Report) error {
 	}
 	state, _ := ctx.Value(pgTxContextKey{}).(*pgTxState)
 	resetGrants := state.wasReset("grants")
-	if !seededGrants && !resetGrants {
+	opts := runOptionsFromContext(ctx)
+	nonLocalEnv := !googlejitstore.IsLocalOrTestEnv(opts.Env)
+	hasBootstrap := ResolveBootstrapAdminPassword(ctx, opts) != ""
+	if !seededGrants && !resetGrants && !nonLocalEnv && !hasBootstrap {
 		return nil
 	}
 
 	runSync := func(txCtx context.Context, tx *sql.Tx) error {
+		if nonLocalEnv {
+			if _, err := PurgeFakeOIDCProvidersTx(txCtx, tx); err != nil {
+				return classifyAfterSeedError("purge fake oidc providers", err)
+			}
+		}
+		bootstrapChanged := false
+		if hasBootstrap {
+			var err error
+			bootstrapChanged, err = UpsertBootstrapAdminTx(txCtx, tx, true, opts)
+			if err != nil {
+				return classifyAfterSeedError("upsert bootstrap admin", err)
+			}
+		}
+		if !seededGrants && !resetGrants && !bootstrapChanged {
+			return nil
+		}
+
 		var policyChanged, grantsChanged bool
 		if seededGrants {
 			var err error
@@ -300,6 +321,20 @@ func syncCasbinGrantsTx(ctx context.Context, tx *sql.Tx) (bool, error) {
 		return false, err
 	}
 	_ = grantRows.Close()
+
+	// Preserve active Platform Admin bindings (`role:operator`, `*`) so syncing
+	// Casbin `g` rules from `grants` never wipes `platform_admins` records.
+	platformAdminUIDs, err := collectPlatformAdminRulesTx(ctx, tx, true)
+	if err != nil {
+		return false, err
+	}
+	for _, uid := range platformAdminUIDs {
+		desired[authzgrants.Rule{
+			Subject: "user:" + uid,
+			Role:    "role:operator",
+			Domain:  "*",
+		}] = struct{}{}
+	}
 
 	existingRows, err := tx.QueryContext(ctx, `
 		SELECT id, COALESCE(v0, ''), COALESCE(v1, ''), COALESCE(v2, ''), COALESCE(v3, ''), COALESCE(v4, ''), COALESCE(v5, '')

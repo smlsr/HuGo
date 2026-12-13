@@ -504,3 +504,28 @@ func TestGSMValidationStrictSchemeAndErrorSanitization(t *testing.T) {
 		t.Fatalf("error leaked secret or token: %v", err)
 	}
 }
+
+func TestGSMStore_ResourcePathSecretRef(t *testing.T) {
+	ctx := context.Background()
+	backend := newMemoryBackend()
+	backend.setDirect("hugo-517401", "hugo-google-oidc-client-secret", "GOCSPX-real-test-secret")
+	backend.setDirect("hugo-517401", "hugo-google-oidc-client-id", "358682625795-mat97iqmpfq3lq790re44ic8l42v4c6d.apps.googleusercontent.com")
+
+	store, err := gsm.New(gsm.Config{
+		Project: "default-proj",
+		Backend: backend,
+	})
+	if err != nil {
+		t.Fatalf("gsm.New: %v", err)
+	}
+
+	gotSecret, err := store.Get(ctx, "gsm:projects/hugo-517401/secrets/hugo-google-oidc-client-secret/versions/latest")
+	if err != nil || gotSecret != "GOCSPX-real-test-secret" {
+		t.Fatalf("Get resource path secret = (%q, %v), want GOCSPX-real-test-secret", gotSecret, err)
+	}
+
+	gotID, err := store.Get(ctx, "gsm:projects/hugo-517401/secrets/hugo-google-oidc-client-id")
+	if err != nil || gotID != "358682625795-mat97iqmpfq3lq790re44ic8l42v4c6d.apps.googleusercontent.com" {
+		t.Fatalf("Get resource path client_id = (%q, %v)", gotID, err)
+	}
+}
