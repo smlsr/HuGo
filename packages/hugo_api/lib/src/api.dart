@@ -42,6 +42,7 @@ import 'package:hugo_api/src/api/policies_api.dart';
 import 'package:hugo_api/src/api/public_api.dart';
 import 'package:hugo_api/src/api/push_api.dart';
 import 'package:hugo_api/src/api/registry_api.dart';
+import 'package:hugo_api/src/api/research_api.dart';
 import 'package:hugo_api/src/api/routines_api.dart';
 import 'package:hugo_api/src/api/runs_api.dart';
 import 'package:hugo_api/src/api/scim_api.dart';
@@ -405,5 +406,11 @@ class HugoApi {
   /// by doing that all interceptors will not be executed
   TunnelApi getTunnelApi() {
     return TunnelApi(dio);
+  }
+
+  /// Get ResearchApi instance, base route and serializer can be overridden by a given but be careful,
+  /// by doing that all interceptors will not be executed
+  ResearchApi getResearchApi() {
+    return ResearchApi(dio);
   }
 }

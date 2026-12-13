@@ -70,6 +70,7 @@ import 'package:hugo_api/src/model/create_credential_request.dart';
 import 'package:hugo_api/src/model/create_model_profile_request.dart';
 import 'package:hugo_api/src/model/create_platform_admin_request.dart';
 import 'package:hugo_api/src/model/create_platform_secret_request.dart';
+import 'package:hugo_api/src/model/create_research_bundle_request.dart';
 import 'package:hugo_api/src/model/credential.dart';
 import 'package:hugo_api/src/model/credential_kind.dart';
 import 'package:hugo_api/src/model/credential_list.dart';
@@ -92,6 +93,8 @@ import 'package:hugo_api/src/model/event_stream_subscribed_frame.dart';
 import 'package:hugo_api/src/model/event_stream_unsubscribe_frame.dart';
 import 'package:hugo_api/src/model/fleet_report.dart';
 import 'package:hugo_api/src/model/fleet_service_row.dart';
+import 'package:hugo_api/src/model/gatherer_note.dart';
+import 'package:hugo_api/src/model/gatherer_source.dart';
 import 'package:hugo_api/src/model/health_info.dart';
 import 'package:hugo_api/src/model/inference_model.dart';
 import 'package:hugo_api/src/model/integration_decision_request.dart';
@@ -268,6 +271,14 @@ import 'package:hugo_api/src/model/registry_listing.dart';
 import 'package:hugo_api/src/model/registry_plugin.dart';
 import 'package:hugo_api/src/model/registry_version_summary.dart';
 import 'package:hugo_api/src/model/reject_knowledge_proposal_request.dart';
+import 'package:hugo_api/src/model/research_artifact_format.dart';
+import 'package:hugo_api/src/model/research_bundle.dart';
+import 'package:hugo_api/src/model/research_bundle_detail.dart';
+import 'package:hugo_api/src/model/research_bundle_list.dart';
+import 'package:hugo_api/src/model/research_contradiction.dart';
+import 'package:hugo_api/src/model/research_note_confidence.dart';
+import 'package:hugo_api/src/model/research_source_kind.dart';
+import 'package:hugo_api/src/model/research_status.dart';
 import 'package:hugo_api/src/model/restart_computer_browser_request.dart';
 import 'package:hugo_api/src/model/revoke_platform_secret_request.dart';
 import 'package:hugo_api/src/model/rotate_credential_request.dart';
@@ -1378,6 +1389,32 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return WebhookEndpoint.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'WriteComputerFileRequest':
           return WriteComputerFileRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'CreateResearchBundleRequest':
+          return CreateResearchBundleRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'GathererNote':
+          return GathererNote.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'GathererSource':
+          return GathererSource.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ResearchArtifactFormat':
+          
+          
+        case 'ResearchBundle':
+          return ResearchBundle.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ResearchBundleDetail':
+          return ResearchBundleDetail.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ResearchBundleList':
+          return ResearchBundleList.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ResearchContradiction':
+          return ResearchContradiction.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ResearchNoteConfidence':
+          
+          
+        case 'ResearchSourceKind':
+          
+          
+        case 'ResearchStatus':
+          
+          
         default:
           RegExpMatch? match;
 
