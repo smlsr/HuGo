@@ -141,7 +141,15 @@ fi
 
 TMP_DIR="$(mktemp -d)"
 chmod 700 "$TMP_DIR"
-trap 'rm -rf "$TMP_DIR"' EXIT
+cleanup_tmp() {
+  if [ -n "${TMP_DIR:-}" ]; then
+    rm -rf -- "$TMP_DIR" 2>/dev/null || true
+  fi
+}
+trap cleanup_tmp EXIT
+trap 'cleanup_tmp; trap - HUP; kill -HUP $$' HUP
+trap 'cleanup_tmp; trap - INT; kill -INT $$' INT
+trap 'cleanup_tmp; trap - TERM; kill -TERM $$' TERM
 
 scrub() {
   if [ -r "$REDACT_PY" ] && command -v python3 >/dev/null 2>&1; then
@@ -235,6 +243,7 @@ if [ "$DRY_RUN" -eq 0 ] && [ -n "$GCP_SA_KEY_FILE" ]; then
   export CLOUDSDK_CONFIG="${TMP_DIR}/gcloud-cfg"
   mkdir -p "$CLOUDSDK_CONFIG"
   chmod 700 "$CLOUDSDK_CONFIG"
+  unset CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE
   export GOOGLE_APPLICATION_CREDENTIALS="$GCP_SA_KEY_FILE"
   if ! CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT="" "$GCLOUD_BIN" auth activate-service-account --key-file "$GCP_SA_KEY_FILE" --quiet >/dev/null 2>"$TMP_DIR/err"; then
     echo "error: gcloud auth activate-service-account failed:" >&2

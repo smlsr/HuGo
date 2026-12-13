@@ -63,6 +63,10 @@ make_fake_gcloud() {
 #!/usr/bin/env bash
 set -euo pipefail
 st="${FAKE_GCLOUD_STATE:?}"
+if [ -n "${CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE:-}" ] && [ ! -r "$CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE" ]; then
+  echo "ERROR: unreadable CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE: ${CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE}" >&2
+  exit 1
+fi
 printf '%s\n' "$*" >>"${st}/calls.log"
 case "$1 $2" in
   "auth activate-service-account")
@@ -77,7 +81,7 @@ case "$1 $2" in
     done
     [ -n "$key_file" ] && [ -f "$key_file" ] || { echo "missing key file" >&2; exit 1; }
     mode="$(stat -c '%a' "$key_file" 2>/dev/null || stat -f '%Lp' "$key_file")"
-    printf 'CLOUDSDK_CONFIG=%s KEY_FILE=%s MODE=%s GAC=%s\n' "${CLOUDSDK_CONFIG:-}" "$key_file" "$mode" "${GOOGLE_APPLICATION_CREDENTIALS:-}" >>"${st}/auth.log"
+    printf 'CLOUDSDK_CONFIG=%s KEY_FILE=%s MODE=%s GAC=%s OVERRIDE=%s\n' "${CLOUDSDK_CONFIG:-}" "$key_file" "$mode" "${GOOGLE_APPLICATION_CREDENTIALS:-}" "${CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE:-}" >>"${st}/auth.log"
     ;;
   "config get-value")
     cat "${st}/active_account" 2>/dev/null || true
@@ -176,22 +180,88 @@ assert doc["site_domain"] == "hugo.example.org", doc
 assert doc["bootstrap_operator_email"] == "owner@acme.test", f"lost bootstrap_operator_email: {doc}"
 PY
 
-  # GCP_SA activation: isolated CLOUDSDK_CONFIG, 0600 key cleaned up on exit, project_id inferred.
+  # GCP_SA activation: isolated CLOUDSDK_CONFIG, 0600 key cleaned up on exit, project_id inferred,
+  # and inherited CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE is cleared for gcloud and impersonation.sh.
   local sa_state="${work}/sa-state"
   mkdir -p "$sa_state"
   export FAKE_GCLOUD_STATE="$sa_state"
   local sa_json='{"type":"service_account","project_id":"hugo-517401","client_email":"deployer@hugo-517401.iam.gserviceaccount.com","private_key":"-----BEGIN PRIVATE KEY-----\nMIIFAKEKEYMATERIAL\n-----END PRIVATE KEY-----\n"}'
-  out="$(GCP_SA="$sa_json" bash "$PROVISION" --env dev --site-domain hugoai.smldev.net \
+  out="$(CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE="/nonexistent/caller-cred.json" GCP_SA="$sa_json" \
+    bash "$PROVISION" --env dev --site-domain hugoai.smldev.net \
     --tf-envs-dir "${work}/envs" --gcloud-bin "${work}/bin/gcloud" 2>&1)"
-  assert_contains "$out" "EDGE_IP=34.120.10.20" "GCP_SA inferred project_id and reserved IP"
+  assert_contains "$out" "EDGE_IP=34.120.10.20" "GCP_SA inferred project_id and reserved IP despite caller override"
   assert_not_contains "$out" "MIIFAKEKEYMATERIAL" "GCP_SA private_key must never leak"
-  local auth_line key_path cfg_dir
+  local auth_line key_path cfg_dir override_val
   auth_line="$(cat "${sa_state}/auth.log")"
   assert_contains "$auth_line" "MODE=600" "GCP_SA key file must be 0600"
+  override_val="$(sed -nE 's/.*OVERRIDE=([^ ]*).*/\1/p' <<<"$auth_line")"
+  [ -z "$override_val" ] || fail "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE must be unset when GCP_SA is active, got: ${override_val}"
   key_path="$(sed -nE 's/.*KEY_FILE=([^ ]+).*/\1/p' <<<"$auth_line")"
   cfg_dir="$(sed -nE 's/.*CLOUDSDK_CONFIG=([^ ]+).*/\1/p' <<<"$auth_line")"
   [ -n "$key_path" ] && [ ! -e "$key_path" ] || fail "GCP_SA temp key file not cleaned up: ${key_path}"
   [ -n "$cfg_dir" ] && [ ! -e "$cfg_dir" ] || fail "GCP_SA temp CLOUDSDK_CONFIG not cleaned up: ${cfg_dir}"
+
+  # Inherited CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE pointing to another SA must not confuse impersonation.sh.
+  local caller_cred="${work}/caller-other-sa.json"
+  printf '{"type":"service_account","client_email":"other-sa@hugo-517401.iam.gserviceaccount.com"}\n' >"$caller_cred"
+  : >"${sa_state}/calls.log"
+  CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE="$caller_cred" GCP_SA="$sa_json" \
+    IMPERSONATE_SA="other-sa@hugo-517401.iam.gserviceaccount.com" \
+    bash "$PROVISION" --env dev --site-domain hugoai.smldev.net \
+    --tf-envs-dir "${work}/envs" --gcloud-bin "${work}/bin/gcloud" >/dev/null 2>&1
+  calls="$(cat "${sa_state}/calls.log")"
+  assert_contains "$calls" "--impersonate-service-account=other-sa@hugo-517401.iam.gserviceaccount.com" "impersonation.sh must ignore cleared caller override"
+
+  : >"${sa_state}/calls.log"
+  CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE="$caller_cred" GCP_SA="$sa_json" \
+    IMPERSONATE_SA="deployer@hugo-517401.iam.gserviceaccount.com" \
+    bash "$PROVISION" --env dev --site-domain hugoai.smldev.net \
+    --tf-envs-dir "${work}/envs" --gcloud-bin "${work}/bin/gcloud" >/dev/null 2>&1
+  calls="$(cat "${sa_state}/calls.log")"
+  assert_not_contains "$calls" "--impersonate-service-account=" "impersonation.sh must detect self-impersonation from staged GCP_SA"
+
+  # SIGTERM cleans up staged GCP_SA key file and isolated CLOUDSDK_CONFIG before terminating.
+  local sig_state="${work}/sig-state" sig_bin="${work}/sig-bin"
+  mkdir -p "$sig_state" "$sig_bin"
+  cat >"${sig_bin}/gcloud" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+st="${FAKE_SIG_STATE:?}"
+case "$1 $2" in
+  "auth activate-service-account") exit 0 ;;
+  "services list")
+    printf 'KEY_FILE=%s\nCLOUDSDK_CONFIG=%s\n' "${GOOGLE_APPLICATION_CREDENTIALS:-}" "${CLOUDSDK_CONFIG:-}" >"${st}/paths"
+    : >"${st}/ready"
+    for _ in $(seq 1 100); do
+      [ -f "${st}/signaled" ] && break
+      sleep 0.05
+    done
+    exit 0 ;;
+  *) exit 0 ;;
+esac
+EOF
+  chmod +x "${sig_bin}/gcloud"
+  local sig_pid sig_rc=0 sig_key="" sig_cfg=""
+  FAKE_SIG_STATE="$sig_state" GCP_SA="$sa_json" \
+    bash "$PROVISION" --env dev --site-domain hugoai.smldev.net \
+    --tf-envs-dir "${work}/envs" --gcloud-bin "${sig_bin}/gcloud" >/dev/null 2>&1 &
+  sig_pid=$!
+  for _ in $(seq 1 100); do
+    [ -f "${sig_state}/ready" ] && break
+    sleep 0.05
+  done
+  [ -f "${sig_state}/ready" ] || fail "SIGTERM test: fake gcloud never reached ready state"
+  sig_key="$(sed -nE 's/^KEY_FILE=(.*)$/\1/p' "${sig_state}/paths")"
+  sig_cfg="$(sed -nE 's/^CLOUDSDK_CONFIG=(.*)$/\1/p' "${sig_state}/paths")"
+  [ -n "$sig_key" ] && [ -f "$sig_key" ] || fail "SIGTERM test: expected staged key file to exist before signal: ${sig_key}"
+  [ -n "$sig_cfg" ] && [ -d "$sig_cfg" ] || fail "SIGTERM test: expected isolated CLOUDSDK_CONFIG to exist before signal: ${sig_cfg}"
+  kill -TERM "$sig_pid" 2>/dev/null || true
+  : >"${sig_state}/signaled"
+  wait "$sig_pid" || sig_rc=$?
+  [ "$sig_rc" -eq 143 ] || fail "SIGTERM test: expected exit status 143 (SIGTERM), got ${sig_rc}"
+  [ ! -e "$sig_key" ] || fail "SIGTERM leaked staged GCP_SA key file: ${sig_key}"
+  [ ! -e "$sig_cfg" ] || fail "SIGTERM leaked isolated CLOUDSDK_CONFIG: ${sig_cfg}"
+  [ ! -e "$(dirname "$sig_key")" ] || fail "SIGTERM leaked TMP_DIR: $(dirname "$sig_key")"
 
   # Malformed GCP_SA fails closed without leaking raw secret content or calling gcloud.
   local bad_rc=0
