@@ -95,7 +95,7 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 
 - Route: `/bots/:botId/panel` · Clients: FW · Tickets: FL-BOT-PANEL, WEB-BOT-PANEL
 - Job: Configure one bot: computer, routines, attached multi-file skills, memory/knowledge switch, A2A delegation allowlist, credential grants, tools, model and approval mode.
-- Binds to: `getBot`, `updateBot`, `putBotInstructions`, `getBotGrants`, `putBotGrants`, `setBotPlacement`, `exportBot`
+- Binds to: `getBot`, `updateBot`, `putBotInstructions`, `getBotGrants`, `putBotGrants`, `setBotPlacement`, `exportBot`, `listInferenceModels`, `listModelProfiles`, `listComputers`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |

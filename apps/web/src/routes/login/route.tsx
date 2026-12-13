@@ -172,6 +172,7 @@ export function LoginRoute({
   );
   const [selectedIdp, setSelectedIdp] = useState<string | undefined>(undefined);
   const callbackProcessedRef = useRef<string | null>(null);
+  const postLoginNavigatedRef = useRef(false);
 
   const showCookieChooser = !chooser && urlChooseAccount && !cookieChooserDismissed;
   const chooserVisible = chooser !== null || showCookieChooser;
@@ -182,17 +183,41 @@ export function LoginRoute({
     persistHandoffAndStripHash(safeHandoff);
   }, [safeHandoff]);
 
+  const completePostLoginNavigation = useCallback(() => {
+    if (postLoginNavigatedRef.current) {
+      return;
+    }
+    postLoginNavigatedRef.current = true;
+    const stashedReturnPath = takePendingLoginReturnPath();
+    if (safeHandoff) {
+      onExternalRedirect(`/auth/app-complete?handoff=${encodeURIComponent(safeHandoff)}`);
+      return;
+    }
+    const targetPath = safeRedirect ?? stashedReturnPath ?? '/';
+    if (targetPath.startsWith('/auth/app-complete')) {
+      onExternalRedirect(targetPath);
+      return;
+    }
+    try {
+      const parsed = new URL(targetPath, 'http://localhost');
+      const searchEntries = Object.fromEntries(parsed.searchParams.entries());
+      void navigate({
+        to: parsed.pathname,
+        ...(Object.keys(searchEntries).length > 0 ? { search: searchEntries } : {}),
+        replace: true,
+      });
+    } catch {
+      void navigate({ to: '/', replace: true });
+    }
+  }, [navigate, onExternalRedirect, safeHandoff, safeRedirect]);
+
   // Redirect already-authenticated sessions straight to destination (or native app handoff).
   useEffect(() => {
     if (auth.status !== 'authenticated') {
       return;
     }
-    if (safeHandoff) {
-      onExternalRedirect(`/auth/app-complete?handoff=${encodeURIComponent(safeHandoff)}`);
-      return;
-    }
-    void navigate({ to: safeRedirect ?? '/', replace: true });
-  }, [auth.status, safeHandoff, safeRedirect, navigate, onExternalRedirect]);
+    completePostLoginNavigation();
+  }, [auth.status, completePostLoginNavigation]);
 
   // Complete OIDC callback when redirected back with `code` + `state`.
   useEffect(() => {
@@ -223,12 +248,7 @@ export function LoginRoute({
         await auth.refreshAuth();
         if (cancelled) return;
         setCallbackPending(false);
-        takePendingLoginReturnPath();
-        if (safeHandoff) {
-          onExternalRedirect(`/auth/app-complete?handoff=${encodeURIComponent(safeHandoff)}`);
-        } else {
-          void navigate({ to: safeRedirect ?? '/', replace: true });
-        }
+        completePostLoginNavigation();
       })
       .catch((err: unknown) => {
         if (cancelled) return;
@@ -248,11 +268,8 @@ export function LoginRoute({
     auth,
     callbackCode,
     callbackState,
-    navigate,
-    onExternalRedirect,
+    completePostLoginNavigation,
     online,
-    safeHandoff,
-    safeRedirect,
     tokenStore,
   ]);
 
@@ -336,12 +353,7 @@ export function LoginRoute({
           tokenStore.setTokens(tokens);
         }
         await auth.refreshAuth();
-        takePendingLoginReturnPath();
-        if (safeHandoff) {
-          onExternalRedirect(`/auth/app-complete?handoff=${encodeURIComponent(safeHandoff)}`);
-        } else {
-          void navigate({ to: safeRedirect ?? '/', replace: true });
-        }
+        completePostLoginNavigation();
       } catch (err: unknown) {
         setAuthError(
           err instanceof Error && err.message
@@ -355,11 +367,8 @@ export function LoginRoute({
       chooseAccountMutation,
       chooser,
       showCookieChooser,
-      navigate,
-      onExternalRedirect,
+      completePostLoginNavigation,
       online,
-      safeHandoff,
-      safeRedirect,
       tokenStore,
     ],
   );

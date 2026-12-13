@@ -47,13 +47,16 @@ import {
   useChatBotQuery,
   useChatConversationsQuery,
   useChatMessagesQuery,
+  useChatModelProfilesQuery,
   useCreateConversationMutation,
+  useCreateModelProfileMutation,
   useInferenceModelsQuery,
   useRunUsageQuery,
   useSendMessageMutation,
   useUploadAttachmentMutation,
   type InferenceModel,
   type ModelSelection,
+  type SavedModelProfile,
 } from './queries';
 
 export type ModelLockMode =
@@ -95,19 +98,6 @@ export interface ChatRouteProps {
   /** Optional custom SSE event subscriber (tests inject deterministic run event streams). */
   subscribeRunEvents?: RunEventSubscriber;
 }
-
-const DEFAULT_SAVED_PROFILES: readonly SavedModelProfileOption[] = [
-  {
-    id: 'profile_fast',
-    name: 'Fast & concise',
-    description: 'Low-latency replies for quick checks and summaries',
-  },
-  {
-    id: 'profile_deep',
-    name: 'Deep reasoning',
-    description: 'Thorough multi-step analysis with higher reasoning effort',
-  },
-];
 
 const EFFORT_LEVELS: readonly ReasoningEffortLevel[] = [
   'low',
@@ -245,6 +235,7 @@ export function ChatRoute({
     hasPermission('run', 'write') || hasPermission('conversation', 'write');
   const canAnswerApproval = hasPermission('approval', 'answer');
   const canWriteProfile = hasPermission('model_profile', 'write');
+  const canReadProfile = hasPermission('model_profile', 'read') || canWriteProfile;
   const canStartResearch =
     hasPermission('research', 'write') || hasPermission('conversation', 'write');
 
@@ -252,11 +243,16 @@ export function ChatRoute({
   const conversationsQuery = useChatConversationsQuery(botId, online);
   const messagesQuery = useChatMessagesQuery(conversationId, online);
   const modelsQuery = useInferenceModelsQuery(online);
+  const modelProfilesQuery = useChatModelProfilesQuery(
+    botId,
+    initialSavedProfiles === undefined && canReadProfile && online,
+  );
 
   const sendMessageMutation = useSendMessageMutation();
   const createConversationMutation = useCreateConversationMutation();
   const cancelRunMutation = useCancelRunMutation();
   const uploadAttachmentMutation = useUploadAttachmentMutation();
+  const createModelProfileMutation = useCreateModelProfileMutation(botId);
 
   const [optimisticMessages, setOptimisticMessages] = useState<
     Array<{ id: string; message: MessageCreatedData; resolvedModel?: string }>
@@ -270,6 +266,10 @@ export function ChatRoute({
   const [pendingAttachments, setPendingAttachments] = useState<
     Array<{ ref: string; name: string; mimeType: string }>
   >([]);
+  const attachmentUploadsRef = useRef<
+    Map<File, Promise<{ ref: string; name: string; mimeType: string; sha256: string }>>
+  >(new Map());
+  const uploadGenerationRef = useRef(0);
 
   // CR-009 Research Mode state
   const [researchMode, setResearchMode] = useState(false);
@@ -287,9 +287,21 @@ export function ChatRoute({
     allowProfile && (modelPolicy?.allowCustomProfileText ?? true);
   const maxEffort: ReasoningEffortLevel = modelPolicy?.maxReasoningEffort ?? 'max';
 
-  const [profiles, setProfiles] = useState<SavedModelProfileOption[]>(() => [
-    ...(initialSavedProfiles ?? DEFAULT_SAVED_PROFILES),
-  ]);
+  const [extraProfiles, setExtraProfiles] = useState<SavedModelProfileOption[]>([]);
+  const profiles = useMemo<SavedModelProfileOption[]>(() => {
+    const base: readonly SavedModelProfile[] =
+      initialSavedProfiles ?? modelProfilesQuery.data ?? [];
+    if (extraProfiles.length === 0) {
+      return [...base];
+    }
+    const merged: SavedModelProfileOption[] = [...base];
+    for (const item of extraProfiles) {
+      if (!merged.some((p) => p.id === item.id)) {
+        merged.push(item);
+      }
+    }
+    return merged;
+  }, [initialSavedProfiles, modelProfilesQuery.data, extraProfiles]);
   const [selection, setSelection] = useState<ModelSelection>({ mode: 'cloud' });
   const [selectorOpen, setSelectorOpen] = useState(false);
   const [manualSearch, setManualSearch] = useState('');
@@ -312,6 +324,8 @@ export function ChatRoute({
       return;
     }
     prevConvKeyRef.current = nextKey;
+    uploadGenerationRef.current += 1;
+    attachmentUploadsRef.current.clear();
     setOptimisticMessages([]);
     setLiveState(emptyLiveState());
     setActiveRunId(null);
@@ -351,188 +365,195 @@ export function ChatRoute({
   const usageRunId = activeRunId ?? lastCompletedRunId;
   const runUsageQuery = useRunUsageQuery(usageRunId, usageOpen && online);
 
-  const handleStreamEvent = useCallback((event: HugoEvent) => {
-    const eventType = event.type as string;
-    if (eventType === 'run.metadata') {
-      const data = event.data as unknown as Record<string, unknown> | undefined;
-      const resolved =
-        typeof data?.resolved_model === 'string' ? data.resolved_model : null;
-      if (resolved) {
-        setLiveState((prev) => ({ ...prev, resolvedModel: resolved }));
+  const finalizeRunStream = useCallback((finishedId?: string | null) => {
+    setLiveState((prev) => {
+      if (prev.streamingText.trim() !== '') {
+        const finalId = prev.streamingEntryId ?? `reply-${finishedId ?? Date.now()}`;
+        setOptimisticMessages((existing) =>
+          existing.some((m) => m.id === finalId)
+            ? existing
+            : [
+                ...existing,
+                {
+                  id: finalId,
+                  message: {
+                    id: finalId,
+                    role: 'assistant',
+                    blocks: [{ kind: 'text', text: prev.streamingText }],
+                  },
+                  resolvedModel: prev.resolvedModel ?? undefined,
+                },
+              ],
+        );
       }
-      const status = typeof data?.status === 'string' ? data.status : '';
-      if (status === 'finished' || status === 'failed' || status === 'cancelled') {
-        setActiveRunId(null);
-        setResearchStageIndex(null);
-      }
-      return;
+      return {
+        ...prev,
+        streamingEntryId: null,
+        streamingText: '',
+      };
+    });
+    if (finishedId) {
+      setLastCompletedRunId(finishedId);
     }
-    switch (event.type) {
-      case 'run.started': {
+    setActiveRunId((prev) => (!finishedId || prev === finishedId ? null : prev));
+    setResearchStageIndex((prev) => (prev !== null ? RESEARCH_STAGES.length - 1 : null));
+  }, []);
+
+  const handleStreamEvent = useCallback(
+    (event: HugoEvent) => {
+      const eventType = event.type as string;
+      if (eventType === 'run.metadata') {
         const data = event.data as unknown as Record<string, unknown> | undefined;
         const resolved =
           typeof data?.resolved_model === 'string' ? data.resolved_model : null;
         if (resolved) {
           setLiveState((prev) => ({ ...prev, resolvedModel: resolved }));
         }
-        break;
+        // Do NOT clear `activeRunId` on initial `run.metadata`: terminal-run replay
+        // emits `run.metadata` first, followed by replayed frames and stream EOF.
+        return;
       }
-      case 'run.delta': {
-        const delta = event.data.text ?? '';
-        setLiveState((prev) => ({
-          ...prev,
-          streamingEntryId: prev.streamingEntryId ?? `stream-${event.run_id ?? 'run'}`,
-          streamingText: `${prev.streamingText}${delta}`,
-        }));
-        break;
+      if (eventType === 'run.completed' || eventType === 'run.done') {
+        finalizeRunStream(event.run_id ?? activeRunId);
+        return;
       }
-      case 'message.created': {
-        const data = event.data as MessageCreatedData;
-        setLiveState((prev) => ({
-          ...prev,
-          streamingEntryId: null,
-          streamingText: '',
-        }));
-        setOptimisticMessages((prev) => {
-          if (prev.some((m) => m.id === data.id)) return prev;
-          return [
+      switch (event.type) {
+        case 'run.started': {
+          const data = event.data as unknown as Record<string, unknown> | undefined;
+          const resolved =
+            typeof data?.resolved_model === 'string' ? data.resolved_model : null;
+          if (resolved) {
+            setLiveState((prev) => ({ ...prev, resolvedModel: resolved }));
+          }
+          break;
+        }
+        case 'run.delta': {
+          const delta = event.data.text ?? '';
+          setLiveState((prev) => ({
             ...prev,
-            {
-              id: data.id,
-              message: data,
-            },
-          ];
-        });
-        break;
-      }
-      case 'tool.started': {
-        const data = event.data as ToolStartedData;
-        setLiveState((prev) => ({
-          ...prev,
-          activities: [...prev.activities, { state: 'running', data }],
-        }));
-        break;
-      }
-      case 'tool.finished': {
-        const raw = event.data as ToolFinishedData;
-        const data: ToolFinishedData = {
-          ...raw,
-          outcome: raw.outcome ?? 'ok',
-        };
-        setLiveState((prev) => {
-          const idx = prev.activities.findIndex((a) => a.data.call_id === data.call_id);
-          if (idx === -1) {
-            return {
-              ...prev,
-              activities: [...prev.activities, { state: 'finished', data }],
-            };
-          }
-          const next = [...prev.activities];
-          next[idx] = { state: 'finished', data };
-          return { ...prev, activities: next };
-        });
-        break;
-      }
-      case 'approval.requested': {
-        const data = event.data as ApprovalRequestedData;
-        setLiveState((prev) =>
-          prev.approvals.some((a) => a.id === data.id)
-            ? prev
-            : { ...prev, approvals: [...prev.approvals, data] },
-        );
-        break;
-      }
-      case 'question.asked': {
-        const data = event.data as QuestionAskedData;
-        setLiveState((prev) =>
-          prev.questions.some((q) => q.id === data.id)
-            ? prev
-            : { ...prev, questions: [...prev.questions, data] },
-        );
-        break;
-      }
-      case 'skill.proposed': {
-        const data = event.data as SkillProposedData;
-        setLiveState((prev) =>
-          prev.draftSkills.some((s) => s.id === data.id)
-            ? prev
-            : { ...prev, draftSkills: [...prev.draftSkills, data] },
-        );
-        break;
-      }
-      case 'plugin.installed': {
-        const data = event.data as PluginInstalledData & {
-          permissions?: string[];
-          description?: string;
-        };
-        setLiveState((prev) =>
-          prev.installs.some((p) => p.name === data.name && p.version === data.version)
-            ? prev
-            : {
-                ...prev,
-                installs: [
-                  ...prev.installs,
-                  {
-                    ...data,
-                    permissions: Array.isArray(data.permissions) ? data.permissions : [],
-                    description: data.description,
-                  },
-                ],
-              },
-        );
-        break;
-      }
-      case 'signin.requested': {
-        const data = event.data as SigninRequestedData;
-        setLiveState((prev) =>
-          prev.signIns.some((s) => s.request_id === data.request_id)
-            ? prev
-            : { ...prev, signIns: [...prev.signIns, data] },
-        );
-        break;
-      }
-      case 'run.finished':
-      case 'run.cancelled':
-      case 'run.failed':
-      case 'run.interrupted': {
-        const finishedId = event.run_id ?? activeRunId;
-        setLiveState((prev) => {
-          if (prev.streamingText.trim() !== '') {
-            const finalId = prev.streamingEntryId ?? `reply-${finishedId ?? Date.now()}`;
-            setOptimisticMessages((existing) =>
-              existing.some((m) => m.id === finalId)
-                ? existing
-                : [
-                    ...existing,
-                    {
-                      id: finalId,
-                      message: {
-                        id: finalId,
-                        role: 'assistant',
-                        blocks: [{ kind: 'text', text: prev.streamingText }],
-                      },
-                      resolvedModel: prev.resolvedModel ?? undefined,
-                    },
-                  ],
-            );
-          }
-          return {
+            streamingEntryId: prev.streamingEntryId ?? `stream-${event.run_id ?? 'run'}`,
+            streamingText: `${prev.streamingText}${delta}`,
+          }));
+          break;
+        }
+        case 'message.created': {
+          const data = event.data as MessageCreatedData;
+          setLiveState((prev) => ({
             ...prev,
             streamingEntryId: null,
             streamingText: '',
-          };
-        });
-        if (finishedId) {
-          setLastCompletedRunId(finishedId);
+          }));
+          setOptimisticMessages((prev) => {
+            if (prev.some((m) => m.id === data.id)) return prev;
+            return [
+              ...prev,
+              {
+                id: data.id,
+                message: data,
+              },
+            ];
+          });
+          break;
         }
-        setActiveRunId(null);
-        setResearchStageIndex((prev) => (prev !== null ? RESEARCH_STAGES.length - 1 : null));
-        break;
+        case 'tool.started': {
+          const data = event.data as ToolStartedData;
+          setLiveState((prev) => ({
+            ...prev,
+            activities: [...prev.activities, { state: 'running', data }],
+          }));
+          break;
+        }
+        case 'tool.finished': {
+          const raw = event.data as ToolFinishedData;
+          const data: ToolFinishedData = {
+            ...raw,
+            outcome: raw.outcome ?? 'ok',
+          };
+          setLiveState((prev) => {
+            const idx = prev.activities.findIndex((a) => a.data.call_id === data.call_id);
+            if (idx === -1) {
+              return {
+                ...prev,
+                activities: [...prev.activities, { state: 'finished', data }],
+              };
+            }
+            const next = [...prev.activities];
+            next[idx] = { state: 'finished', data };
+            return { ...prev, activities: next };
+          });
+          break;
+        }
+        case 'approval.requested': {
+          const data = event.data as ApprovalRequestedData;
+          setLiveState((prev) =>
+            prev.approvals.some((a) => a.id === data.id)
+              ? prev
+              : { ...prev, approvals: [...prev.approvals, data] },
+          );
+          break;
+        }
+        case 'question.asked': {
+          const data = event.data as QuestionAskedData;
+          setLiveState((prev) =>
+            prev.questions.some((q) => q.id === data.id)
+              ? prev
+              : { ...prev, questions: [...prev.questions, data] },
+          );
+          break;
+        }
+        case 'skill.proposed': {
+          const data = event.data as SkillProposedData;
+          setLiveState((prev) =>
+            prev.draftSkills.some((s) => s.id === data.id)
+              ? prev
+              : { ...prev, draftSkills: [...prev.draftSkills, data] },
+          );
+          break;
+        }
+        case 'plugin.installed': {
+          const data = event.data as PluginInstalledData & {
+            permissions?: string[];
+            description?: string;
+          };
+          setLiveState((prev) =>
+            prev.installs.some((p) => p.name === data.name && p.version === data.version)
+              ? prev
+              : {
+                  ...prev,
+                  installs: [
+                    ...prev.installs,
+                    {
+                      ...data,
+                      permissions: Array.isArray(data.permissions) ? data.permissions : [],
+                      description: data.description,
+                    },
+                  ],
+                },
+          );
+          break;
+        }
+        case 'signin.requested': {
+          const data = event.data as SigninRequestedData;
+          setLiveState((prev) =>
+            prev.signIns.some((s) => s.request_id === data.request_id)
+              ? prev
+              : { ...prev, signIns: [...prev.signIns, data] },
+          );
+          break;
+        }
+        case 'run.finished':
+        case 'run.cancelled':
+        case 'run.failed':
+        case 'run.interrupted': {
+          finalizeRunStream(event.run_id ?? activeRunId);
+          break;
+        }
+        default:
+          break;
       }
-      default:
-        break;
-    }
-  }, [activeRunId]);
+    },
+    [activeRunId, finalizeRunStream],
+  );
 
   const streamAbortRef = useRef<AbortController | null>(null);
 
@@ -544,39 +565,74 @@ export function ChatRoute({
     if (subscribeRunEvents) {
       return subscribeRunEvents(activeRunId, handleStreamEvent);
     }
+    const currentRunId = activeRunId;
     const controller = new AbortController();
     streamAbortRef.current = controller;
-    void consumeRunEventStream(api, activeRunId, handleStreamEvent, controller.signal).catch(
-      () => {
-        // Stream cancellation or network close is handled cleanly.
-      },
-    );
+    void consumeRunEventStream(api, currentRunId, handleStreamEvent, controller.signal)
+      .then(() => {
+        if (!controller.signal.aborted) {
+          finalizeRunStream(currentRunId);
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          finalizeRunStream(currentRunId);
+        }
+      });
     return () => {
       controller.abort();
       if (streamAbortRef.current === controller) {
         streamAbortRef.current = null;
       }
     };
-  }, [activeRunId, online, subscribeRunEvents, api, handleStreamEvent]);
+  }, [activeRunId, online, subscribeRunEvents, api, handleStreamEvent, finalizeRunStream]);
+
+  const ensureFileUploaded = useCallback(
+    (file: File) => {
+      const existing = attachmentUploadsRef.current.get(file);
+      if (existing) {
+        return existing;
+      }
+      const promise = uploadAttachmentMutation
+        .mutateAsync({ file, botId: botId || undefined })
+        .catch((err: unknown) => {
+          attachmentUploadsRef.current.delete(file);
+          throw err;
+        });
+      attachmentUploadsRef.current.set(file, promise);
+      return promise;
+    },
+    [uploadAttachmentMutation, botId],
+  );
 
   const handleAttachFiles = useCallback(
     async (files: File[]) => {
       if (!online || files.length === 0) return;
       setActionError(null);
+      const gen = uploadGenerationRef.current;
       try {
-        const uploaded = await Promise.all(
-          files.map((file) =>
-            uploadAttachmentMutation.mutateAsync({ file, botId: botId || undefined }),
-          ),
-        );
-        setPendingAttachments((prev) => [...prev, ...uploaded]);
+        const uploaded = await Promise.all(files.map((file) => ensureFileUploaded(file)));
+        if (uploadGenerationRef.current !== gen) {
+          return;
+        }
+        setPendingAttachments((prev) => {
+          const next = [...prev];
+          for (const item of uploaded) {
+            if (!next.some((existing) => existing.ref === item.ref && existing.name === item.name)) {
+              next.push(item);
+            }
+          }
+          return next;
+        });
       } catch (err: unknown) {
-        setActionError(
-          err instanceof Error ? err.message : 'Unable to upload attachment.',
-        );
+        if (uploadGenerationRef.current === gen) {
+          setActionError(
+            err instanceof Error ? err.message : 'Unable to upload attachment.',
+          );
+        }
       }
     },
-    [online, uploadAttachmentMutation, botId],
+    [online, ensureFileUploaded],
   );
 
   const handleSend = useCallback(
@@ -587,13 +643,11 @@ export function ChatRoute({
       setActionError(null);
       setQueuedNotice(false);
 
-      let attachmentsToSend = [...pendingAttachments];
-      if (files.length > 0 && attachmentsToSend.length === 0) {
+      let attachmentsToSend: Array<{ ref: string; name: string; mimeType: string }> = [];
+      if (files.length > 0) {
         try {
           attachmentsToSend = await Promise.all(
-            files.map((file) =>
-              uploadAttachmentMutation.mutateAsync({ file, botId: botId || undefined }),
-            ),
+            files.map((file) => ensureFileUploaded(file)),
           );
         } catch (err: unknown) {
           setActionError(
@@ -601,7 +655,15 @@ export function ChatRoute({
           );
           return;
         }
+        for (const file of files) {
+          attachmentUploadsRef.current.delete(file);
+        }
+      } else {
+        attachmentsToSend = [...pendingAttachments];
       }
+
+      uploadGenerationRef.current += 1;
+      setPendingAttachments([]);
 
       const optimisticId = `local-${Date.now()}`;
       const userBlocks: MessageCreatedData['blocks'] = [];
@@ -618,7 +680,6 @@ export function ChatRoute({
           message: { id: optimisticId, role: 'user', blocks: userBlocks },
         },
       ]);
-      setPendingAttachments([]);
       if (researchMode) {
         setResearchStageIndex(0);
       }
@@ -647,6 +708,8 @@ export function ChatRoute({
           setLastCompletedRunId(outcome.runId);
         }
       } catch (err: unknown) {
+        setOptimisticMessages((prev) => prev.filter((m) => m.id !== optimisticId));
+        setResearchStageIndex(null);
         setActionError(
           err instanceof Error ? err.message : 'Unable to send message.',
         );
@@ -656,9 +719,8 @@ export function ChatRoute({
       canWriteConversation,
       online,
       conversationId,
-      botId,
       pendingAttachments,
-      uploadAttachmentMutation,
+      ensureFileUploaded,
       researchMode,
       lockedAuto,
       selection,
@@ -714,29 +776,52 @@ export function ChatRoute({
 
   const handleSaveInlineProfile = useCallback(async () => {
     const trimmed = customProfileText.trim();
-    if (!trimmed || !canWriteProfile || savingProfile) {
+    if (!trimmed || !canWriteProfile || savingProfile || !online) {
       return;
     }
+    setActionError(null);
     setSavingProfile(true);
     try {
+      const fallbackModelRef = modelsQuery.data?.[0]
+        ? formatCanonicalModelRef(modelsQuery.data[0])
+        : 'cloud:hugo/smart';
       const saved = onSaveInlineProfile
         ? await onSaveInlineProfile(trimmed)
-        : {
-            id: `profile_${Date.now()}`,
-            name: trimmed.slice(0, 32),
-            description: trimmed,
-          };
-      setProfiles((prev) => [...prev, saved]);
+        : await createModelProfileMutation.mutateAsync({
+            name: trimmed.slice(0, 48),
+            instructions: trimmed,
+            fallbackModelRef,
+            defaultReasoningEffort: selection.reasoning_effort ?? 'auto',
+          });
+      if (onSaveInlineProfile) {
+        setExtraProfiles((prev) =>
+          prev.some((p) => p.id === saved.id) ? prev : [...prev, saved],
+        );
+      }
       updateSelection((prev) => ({
         mode: 'profile',
         profile_id: saved.id,
         reasoning_effort: prev.reasoning_effort,
       }));
       setCustomProfileText('');
+    } catch (err: unknown) {
+      setActionError(
+        err instanceof Error ? err.message : 'Unable to save model profile.',
+      );
     } finally {
       setSavingProfile(false);
     }
-  }, [customProfileText, canWriteProfile, savingProfile, onSaveInlineProfile, updateSelection]);
+  }, [
+    customProfileText,
+    canWriteProfile,
+    savingProfile,
+    online,
+    modelsQuery.data,
+    onSaveInlineProfile,
+    createModelProfileMutation,
+    selection.reasoning_effort,
+    updateSelection,
+  ]);
 
   // Build unified timeline entries combining server messages, optimistic messages, streaming turn, tool rows, and inline cards.
   const timelineEntries = useMemo<ChatTimelineEntry[]>(() => {
@@ -1388,30 +1473,42 @@ export function ChatRoute({
 
                   {selection.mode === 'profile' && allowProfile && (
                     <div className="space-y-2">
-                      <div className="flex flex-wrap gap-2">
-                        {profiles.map((profile) => (
-                          <Button
-                            key={profile.id}
-                            data-testid="model-profile-pick"
-                            data-profile-id={profile.id}
-                            variant={
-                              selection.profile_id === profile.id
-                                ? 'primary'
-                                : 'default'
-                            }
-                            size="sm"
-                            onClick={() =>
-                              updateSelection((prev) => ({
-                                mode: 'profile',
-                                profile_id: profile.id,
-                                reasoning_effort: prev.reasoning_effort,
-                              }))
-                            }
-                          >
-                            {profile.name}
-                          </Button>
-                        ))}
-                      </div>
+                      {profiles.length > 0 ? (
+                        <div className="flex flex-wrap gap-2">
+                          {profiles.map((profile) => (
+                            <Button
+                              key={profile.id}
+                              data-testid="model-profile-pick"
+                              data-profile-id={profile.id}
+                              variant={
+                                selection.profile_id === profile.id
+                                  ? 'primary'
+                                  : 'default'
+                              }
+                              size="sm"
+                              onClick={() =>
+                                updateSelection((prev) => ({
+                                  mode: 'profile',
+                                  profile_id: profile.id,
+                                  reasoning_effort: prev.reasoning_effort,
+                                }))
+                              }
+                            >
+                              {profile.name}
+                            </Button>
+                          ))}
+                        </div>
+                      ) : (
+                        <p
+                          data-testid="model-profiles-empty"
+                          className="m-0 text-xs"
+                          style={{ color: 'var(--hugo-ink-secondary)' }}
+                        >
+                          {modelProfilesQuery.isPending
+                            ? 'Loading saved model profiles…'
+                            : 'No saved model profiles yet. Enter routing instructions below or open Manage profiles.'}
+                        </p>
+                      )}
 
                       {allowCustomProfileText && (
                         <div className="flex flex-wrap items-center gap-2">

@@ -31,6 +31,7 @@ const OWNER_PERMS: readonly PermissionCheck[] = [
   { obj: 'run', act: 'write' },
   { obj: 'approval', act: 'read' },
   { obj: 'approval', act: 'answer' },
+  { obj: 'model_profile', act: 'read' },
   { obj: 'model_profile', act: 'write' },
   { obj: 'research', act: 'write' },
   { obj: 'self', act: 'read' },
@@ -460,31 +461,69 @@ describe('WEB-CHAT (S03 Chat + CR-009 Research + CR-010 Model Selector)', () => 
     expect(sentBodies[1]?.selection_id).toBeUndefined();
     expect(sentBodies[1]?.selection).toEqual({ mode: 'cloud' });
 
-    // Explicit staged-only send (no typed blocks) sends `{ selection_id }` alone and retries once on 410
-    const stagedBodies: Array<Record<string, unknown>> = [];
-    const stagedApi = {
+    // Explicit staged-only send (no typed blocks): on HTTP 410, surface stage_expired cleanly and NEVER resend `{ blocks: [] }` (422)
+    const stagedOnlyBodies: Array<Record<string, unknown>> = [];
+    const stagedOnlyApi = {
       POST: vi.fn(async (_path: string, opts: { body: Record<string, unknown> }) => {
-        stagedBodies.push(opts.body);
-        if (stagedBodies.length === 1) {
+        stagedOnlyBodies.push(opts.body);
+        return { response: new Response(null, { status: 410 }), data: undefined };
+      }),
+    } as unknown as ApiClient;
+    await expect(
+      sendConversationMessage(stagedOnlyApi, {
+        conversationId: 'conv_1',
+        text: '',
+        stagedSelectionId: 'sel_staged_1',
+        selection: { mode: 'cloud' },
+      }),
+    ).rejects.toThrow(/410/);
+    expect(stagedOnlyBodies).toEqual([{ selection_id: 'sel_staged_1' }]);
+
+    // Explicit staged send with non-empty fallback blocks retries once with `{ blocks, selection }` on HTTP 410
+    const stagedFallbackBodies: Array<Record<string, unknown>> = [];
+    const stagedFallbackApi = {
+      POST: vi.fn(async (_path: string, opts: { body: Record<string, unknown> }) => {
+        stagedFallbackBodies.push(opts.body);
+        if (stagedFallbackBodies.length === 1) {
           return { response: new Response(null, { status: 410 }), data: undefined };
         }
         return { response: new Response(null, { status: 202 }), data: { message_id: 'm2' } };
       }),
     } as unknown as ApiClient;
-    const outcome = await sendConversationMessage(stagedApi, {
+    const outcome = await sendConversationMessage(stagedFallbackApi, {
       conversationId: 'conv_1',
-      text: '',
-      stagedSelectionId: 'sel_staged_1',
+      text: 'Fallback retry text',
+      stagedSelectionId: 'sel_staged_2',
       selection: { mode: 'cloud' },
     });
     expect(outcome.retriedAfterStageExpired).toBe(true);
-    expect(stagedBodies[0]).toEqual({ selection_id: 'sel_staged_1' });
-    expect(stagedBodies[1]).toEqual({ blocks: [], selection: { mode: 'cloud' } });
+    expect(stagedFallbackBodies[0]).toEqual({ selection_id: 'sel_staged_2' });
+    expect(stagedFallbackBodies[1]).toEqual({
+      blocks: [{ kind: 'text', text: 'Fallback retry text' }],
+      selection: { mode: 'cloud' },
+    });
   });
 
   it('AC-CR010-1: Exercises inline model selector (CLOUD, PROFILE, MANUAL, effort, save inline, manage profiles) and Auto Lockdown read-only badge', async () => {
     const user = userEvent.setup();
     const sentSelections: unknown[] = [];
+    const createdProfiles: Array<{ body: Record<string, unknown>; idempotencyKey: string | null }> = [];
+    const serverProfiles = [
+      {
+        id: '01J0PROF000000000000000001',
+        name: 'Adaptive NEON',
+        description: 'Fast routing for routine questions',
+        instructions: 'Route routine questions to fast models',
+        scope: 'account',
+      },
+      {
+        id: '01J0PROF000000000000000002',
+        name: 'Deep Reasoning',
+        description: 'Multi-step analysis with high effort',
+        instructions: 'Use deep reasoning models for architecture tasks',
+        scope: 'account',
+      },
+    ];
 
     const stubFetch = vi.fn(async (input: Request): Promise<Response> => {
       const url = new URL(input.url, 'http://localhost');
@@ -513,6 +552,25 @@ describe('WEB-CHAT (S03 Chat + CR-009 Research + CR-010 Model Selector)', () => 
       }
       if (url.pathname === '/api/v1/inference/models') {
         return jsonResponse({ items: SEEDED_MODELS });
+      }
+      if (url.pathname === '/api/v1/model-profiles' && input.method === 'GET') {
+        return jsonResponse({ items: serverProfiles });
+      }
+      if (url.pathname === '/api/v1/model-profiles' && input.method === 'POST') {
+        const body = (await input.json()) as Record<string, unknown>;
+        createdProfiles.push({
+          body,
+          idempotencyKey: input.headers.get('Idempotency-Key'),
+        });
+        const created = {
+          id: '01J0PROF000000000000000003',
+          name: String(body.name ?? 'Saved profile'),
+          description: String(body.description ?? ''),
+          instructions: String(body.instructions ?? ''),
+          scope: String(body.scope ?? 'user'),
+        };
+        serverProfiles.push(created);
+        return jsonResponse(created, 201);
       }
       return jsonResponse({}, 404);
     });
@@ -545,16 +603,30 @@ describe('WEB-CHAT (S03 Chat + CR-009 Research + CR-010 Model Selector)', () => 
     await user.click(pill);
     expect(screen.getByTestId('model-selector-popover')).toBeInTheDocument();
 
-    // Switch to PROFILE, enter custom profile text, and save inline
+    // Switch to PROFILE, verify server profiles loaded, enter custom profile text, and save via POST /api/v1/model-profiles
     await user.click(screen.getByTestId('model-mode-profile'));
+    await waitFor(() => {
+      expect(screen.getAllByTestId('model-profile-pick')).toHaveLength(2);
+    });
     await user.type(
       screen.getByTestId('model-profile-custom-input'),
       'Prioritize concise security reviews',
     );
     await user.click(screen.getByTestId('model-profile-save-inline'));
     await waitFor(() => {
-      expect(screen.getAllByTestId('model-profile-pick').length).toBeGreaterThanOrEqual(3);
+      expect(screen.getAllByTestId('model-profile-pick')).toHaveLength(3);
     });
+    expect(createdProfiles).toHaveLength(1);
+    expect(createdProfiles[0]?.idempotencyKey).toMatch(/^model-profile-/);
+    expect(createdProfiles[0]?.body).toMatchObject({
+      scope: 'user',
+      instructions: 'Prioritize concise security reviews',
+    });
+    expect(
+      screen
+        .getAllByTestId('model-profile-pick')
+        .some((el) => el.getAttribute('data-profile-id') === '01J0PROF000000000000000003'),
+    ).toBe(true);
 
     // Switch to MANUAL and pick cloud:xai/grok-4 + medium effort
     await user.click(screen.getByTestId('model-mode-manual'));
@@ -981,5 +1053,144 @@ describe('WEB-CHAT (S03 Chat + CR-009 Research + CR-010 Model Selector)', () => 
       new AbortController().signal,
     );
     expect(received.map((e) => e.type)).toEqual(['run.metadata', 'run.delta']);
+  });
+
+  it('AC-R2a: Preserves SSE replay past initial run.metadata and finalizes on EOF, uploads partial-batch/in-flight files without leaks, and removes failed optimistic bubbles', async () => {
+    const user = userEvent.setup();
+    const sentPayloads: Array<{ blocks?: Array<Record<string, unknown>> }> = [];
+    const blobInitCalls: string[] = [];
+    const secondUploadGate: { release: (() => void) | null } = { release: null };
+    let failNextMessageSend = false;
+
+    const encoder = new TextEncoder();
+    const stubFetch = vi.fn(async (input: Request): Promise<Response> => {
+      const url = new URL(input.url, 'http://localhost');
+      if (url.pathname === '/api/v1/healthz') {
+        return jsonResponse({ status: 'ok', version: STUB_BUILD_INFO.version, allUp: true });
+      }
+      if (url.pathname === '/api/v1/me') {
+        return jsonResponse({ id: 'usr_owner', email: 'owner@acme.test', name: 'Owner' });
+      }
+      if (url.pathname === '/api/v1/me/permissions') {
+        return jsonResponse({ permissions: OWNER_PERMS });
+      }
+      if (url.pathname === '/api/v1/bots/bot_atlas') {
+        return jsonResponse({ id: 'bot_atlas', name: 'atlas', version: 1 });
+      }
+      if (url.pathname === '/api/v1/bots/bot_atlas/conversations') {
+        return jsonResponse({ items: [{ id: 'conv_r2', title: 'R2 Regression Chat' }] });
+      }
+      if (url.pathname === '/api/v1/inference/models') {
+        return jsonResponse({ items: SEEDED_MODELS });
+      }
+      if (url.pathname === '/api/v1/model-profiles') {
+        return jsonResponse({ items: [] });
+      }
+      if (url.pathname === '/api/v1/blobs/uploads' && input.method === 'POST') {
+        const body = (await input.json()) as { sha256: string; content_type: string };
+        blobInitCalls.push(body.sha256);
+        if (blobInitCalls.length === 2) {
+          await new Promise<void>((resolve) => {
+            secondUploadGate.release = resolve;
+          });
+        }
+        return jsonResponse({
+          sha256: body.sha256,
+          content_type: body.content_type,
+          exists: true,
+        });
+      }
+      if (url.pathname === '/api/v1/conversations/conv_r2/messages') {
+        if (input.method === 'POST') {
+          if (failNextMessageSend) {
+            return jsonResponse({ status: 500, detail: 'upstream error' }, 500);
+          }
+          const body = (await input.json()) as { blocks?: Array<Record<string, unknown>> };
+          sentPayloads.push(body);
+          return jsonResponse({ run_id: `run_replay_${sentPayloads.length}` }, 200);
+        }
+        return jsonResponse({ items: [] });
+      }
+      if (url.pathname === '/api/v1/runs/run_replay_1/events') {
+        // Terminal run replay: initial `run.metadata` has status "done", followed by replayed delta, then EOF without `run.finished`
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(
+              encoder.encode(
+                'event: run.metadata\r\ndata: {"run_id":"run_replay_1","status":"done","resolved_model":"cloud:xai/grok-4"}\r\n\r\n' +
+                  'id: 2\r\nevent: run.delta\r\ndata: {"text":"Replayed reply after metadata"}\r\n\r\n',
+              ),
+            );
+            controller.close();
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream' },
+        });
+      }
+      if (url.pathname.startsWith('/api/v1/runs/') && url.pathname.endsWith('/events')) {
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.close();
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+        );
+      }
+      return jsonResponse({}, 404);
+    });
+
+    render(
+      <WebAppShell
+        buildInfo={STUB_BUILD_INFO}
+        history={createMemoryHistory({ initialEntries: ['/bots/bot_atlas/c/conv_r2'] })}
+        queryClient={makeQueryClient()}
+        apiOptions={{ fetch: stubFetch }}
+      />,
+    );
+
+    expect(await screen.findByTestId('screen-chat')).toBeInTheDocument();
+
+    // #4: Upload File A (completes), then attach File B (in-flight), then send -> BOTH files are sent and File A is not uploaded twice
+    const fileA = new File(['alpha-content'], 'a.txt', { type: 'text/plain' });
+    const fileB = new File(['beta-content'], 'b.txt', { type: 'text/plain' });
+    const fileInput = await screen.findByTestId('attach-file-input');
+    await user.upload(fileInput, fileA);
+    await waitFor(() => expect(blobInitCalls).toHaveLength(1));
+
+    await user.upload(fileInput, fileB);
+    await waitFor(() => expect(blobInitCalls).toHaveLength(2));
+
+    await user.type(screen.getByTestId('composer-input'), 'Send both files');
+    const sendPromise = user.click(screen.getByTestId('composer-send'));
+    secondUploadGate.release?.();
+    await sendPromise;
+
+    await waitFor(() => expect(sentPayloads).toHaveLength(1));
+    expect(blobInitCalls).toHaveLength(2);
+    const imageBlocks = (sentPayloads[0]?.blocks ?? []).filter((b) => b.kind === 'image');
+    expect(imageBlocks).toHaveLength(2);
+    expect(new Set(imageBlocks.map((b) => b.ref)).size).toBe(2);
+
+    // #1: Replay past initial `run.metadata` ("done") renders replayed delta and cleans up activeRunId on EOF
+    expect(await screen.findByText('Replayed reply after metadata')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByTestId('chat-status-pill')).toHaveTextContent('Ready');
+    });
+
+    // Next send without files does NOT leak previous attachments
+    await user.type(screen.getByTestId('composer-input'), 'Plain follow-up');
+    await user.click(screen.getByTestId('composer-send'));
+    await waitFor(() => expect(sentPayloads).toHaveLength(2));
+    expect((sentPayloads[1]?.blocks ?? []).filter((b) => b.kind === 'image')).toHaveLength(0);
+
+    // Failed send removes its optimistic user bubble cleanly instead of leaving a phantom message
+    failNextMessageSend = true;
+    await user.type(screen.getByTestId('composer-input'), 'This turn fails');
+    await user.click(screen.getByTestId('composer-send'));
+    expect(await screen.findByTestId('chat-action-error')).toBeInTheDocument();
+    expect(screen.queryByText('This turn fails')).not.toBeInTheDocument();
   });
 });

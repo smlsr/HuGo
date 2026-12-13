@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type {
   EventMessageBlock,
   HugoEvent,
@@ -13,13 +13,156 @@ export type ModelSelection = components['schemas']['ModelSelection'];
 export type InferenceModel = components['schemas']['InferenceModel'];
 export type RunUsageReceipt = components['schemas']['RunUsageReceipt'];
 
+export interface SavedModelProfile {
+  id: string;
+  name: string;
+  description: string;
+  scope?: string;
+  instructions?: string;
+}
+
 export const chatBotQueryKey = (botId: string) => ['chat', 'bot', botId] as const;
 export const chatConversationsQueryKey = (botId: string) =>
   ['chat', 'conversations', botId] as const;
 export const chatMessagesQueryKey = (conversationId: string) =>
   ['chat', 'messages', conversationId] as const;
 export const chatModelsQueryKey = ['chat', 'inference-models'] as const;
+export const chatModelProfilesQueryKey = (botId: string) =>
+  ['chat', 'model-profiles', botId] as const;
 export const chatRunUsageQueryKey = (runId: string) => ['chat', 'run-usage', runId] as const;
+
+type UntypedApiClient = {
+  GET: (
+    url: string,
+    init?: {
+      params?: { query?: Record<string, string | undefined> };
+      signal?: AbortSignal;
+    },
+  ) => Promise<{ data?: unknown; response: Response }>;
+  POST: (
+    url: string,
+    init?: {
+      body?: unknown;
+      headers?: Record<string, string>;
+      signal?: AbortSignal;
+    },
+  ) => Promise<{ data?: unknown; response: Response }>;
+};
+
+function parseModelProfileItem(raw: unknown): SavedModelProfile | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const rec = raw as Record<string, unknown>;
+  const id = typeof rec.id === 'string' ? rec.id.trim() : '';
+  const name = typeof rec.name === 'string' ? rec.name.trim() : '';
+  if (!id || !name) return null;
+  const instructions =
+    typeof rec.instructions === 'string' ? rec.instructions.trim() : undefined;
+  const description =
+    (typeof rec.description === 'string' && rec.description.trim() !== ''
+      ? rec.description.trim()
+      : instructions) ?? '';
+  const scope = typeof rec.scope === 'string' ? rec.scope : undefined;
+  return { id, name, description, scope, instructions };
+}
+
+function slugifyProfileName(name: string): string {
+  const base = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40);
+  const suffix = Math.random().toString(36).slice(2, 8);
+  return `${base || 'profile'}-${suffix}`;
+}
+
+export async function fetchChatModelProfiles(
+  api: ApiClient,
+  botId?: string,
+  signal?: AbortSignal,
+): Promise<SavedModelProfile[]> {
+  const client = api as unknown as UntypedApiClient;
+  const { data, response } = await client.GET('/api/v1/model-profiles', {
+    ...(botId ? { params: { query: { bot_id: botId } } } : {}),
+    signal,
+  });
+  if (response.status === 404) {
+    return [];
+  }
+  if (!response.ok || !data) {
+    throw new Error(`Unable to load model profiles (HTTP ${response.status}).`);
+  }
+  const rawItems = Array.isArray(data)
+    ? data
+    : Array.isArray((data as Record<string, unknown>).items)
+      ? ((data as Record<string, unknown>).items as unknown[])
+      : [];
+  const parsed: SavedModelProfile[] = [];
+  for (const item of rawItems) {
+    const profile = parseModelProfileItem(item);
+    if (profile) parsed.push(profile);
+  }
+  return parsed;
+}
+
+export function useChatModelProfilesQuery(botId: string, enabled = true) {
+  const api = useApiClient();
+  return useQuery({
+    queryKey: chatModelProfilesQueryKey(botId),
+    queryFn: ({ signal }) => fetchChatModelProfiles(api, botId || undefined, signal),
+    enabled,
+    staleTime: 30_000,
+  });
+}
+
+export interface CreateModelProfileInput {
+  name: string;
+  instructions: string;
+  fallbackModelRef?: string;
+  defaultReasoningEffort?: NonNullable<ModelSelection['reasoning_effort']>;
+}
+
+export function useCreateModelProfileMutation(botId: string) {
+  const api = useApiClient();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (input: CreateModelProfileInput): Promise<SavedModelProfile> => {
+      const client = api as unknown as UntypedApiClient;
+      const trimmedInstructions = input.instructions.trim();
+      const trimmedName = (input.name.trim() || trimmedInstructions.slice(0, 48)).slice(0, 64);
+      const { data, response } = await client.POST('/api/v1/model-profiles', {
+        body: {
+          scope: 'user',
+          name: trimmedName,
+          slug: slugifyProfileName(trimmedName),
+          description: trimmedInstructions.slice(0, 160),
+          instructions: trimmedInstructions,
+          fallback_model_ref: input.fallbackModelRef ?? 'cloud:hugo/smart',
+          default_reasoning_effort: input.defaultReasoningEffort ?? 'auto',
+        },
+        headers: {
+          'Idempotency-Key': createIdempotencyKey('model-profile'),
+        },
+      });
+      if (!response.ok || !data) {
+        throw new Error(`Unable to save model profile (HTTP ${response.status}).`);
+      }
+      const saved = parseModelProfileItem(data);
+      if (!saved) {
+        throw new Error('Server returned an invalid model profile payload.');
+      }
+      return saved;
+    },
+    onSuccess: (saved) => {
+      queryClient.setQueryData<SavedModelProfile[]>(
+        chatModelProfilesQueryKey(botId),
+        (prev) => {
+          const list = prev ?? [];
+          return list.some((p) => p.id === saved.id) ? list : [...list, saved];
+        },
+      );
+    },
+  });
+}
 
 export interface ParsedConversationMessage {
   id: string;
@@ -270,8 +413,9 @@ export interface SendMessageInput {
 /**
  * Posts a user turn via `POST /api/v1/conversations/{conversationId}/messages` with an
  * `Idempotency-Key`. Typed sends always transmit `{ blocks, selection? }` and never
- * `selection_id`. When an explicit staged re-run (`stagedSelectionId` with no typed
- * blocks) returns `410 stage_expired`, retries once cleanly if inline fallback exists.
+ * `selection_id`. When an explicit staged send (`stagedSelectionId`) returns `410
+ * stage_expired`, retries once cleanly ONLY when non-empty fallback `blocks` exist;
+ * when `blocks.length === 0`, surfaces the `410` error cleanly instead of sending `{ blocks: [] }`.
  */
 export async function sendConversationMessage(
   api: ApiClient,
@@ -285,19 +429,20 @@ export async function sendConversationMessage(
     blocks.push({ kind: 'image', ref: att.ref, mime_type: att.mimeType });
   }
 
-  const isStagedOnly = blocks.length === 0 && Boolean(input.stagedSelectionId);
+  const useStagedFirst = Boolean(input.stagedSelectionId);
 
-  const execute = async (useStagedOnly: boolean) => {
-    const body: Record<string, unknown> = useStagedOnly && input.stagedSelectionId
-      ? {
-          selection_id: input.stagedSelectionId,
-          ...(input.researchMode ? { mode: 'research' } : {}),
-        }
-      : {
-          blocks,
-          ...(input.selection ? { selection: input.selection } : {}),
-          ...(input.researchMode ? { mode: 'research' } : {}),
-        };
+  const execute = async (useStaged: boolean) => {
+    const body: Record<string, unknown> =
+      useStaged && input.stagedSelectionId
+        ? {
+            selection_id: input.stagedSelectionId,
+            ...(input.researchMode ? { mode: 'research' } : {}),
+          }
+        : {
+            blocks,
+            ...(input.selection ? { selection: input.selection } : {}),
+            ...(input.researchMode ? { mode: 'research' } : {}),
+          };
     return api.POST('/api/v1/conversations/{conversationId}/messages', {
       params: { path: { conversationId: input.conversationId } },
       body,
@@ -307,10 +452,15 @@ export async function sendConversationMessage(
     });
   };
 
-  let res = await execute(isStagedOnly);
+  let res = await execute(useStagedFirst);
   let retriedAfterStageExpired = false;
 
-  if (res.response.status === 410 && isStagedOnly) {
+  if (res.response.status === 410 && useStagedFirst) {
+    if (blocks.length === 0) {
+      throw new Error(
+        'The staged selection expired (HTTP 410). Please re-enter or re-upload your message and try again.',
+      );
+    }
     retriedAfterStageExpired = true;
     res = await execute(false);
   }

@@ -36,6 +36,7 @@ export async function fetchChannels(
 export async function fetchPendingApprovals(
   api: ApiClient,
   signal?: AbortSignal,
+  canReadRuns = false,
 ): Promise<Approval[]> {
   const { data, response } = await api.GET('/api/v1/approvals', {
     params: { query: { status: 'open' } },
@@ -48,7 +49,8 @@ export async function fetchPendingApprovals(
     return [];
   }
   const items = Array.isArray(data.items) ? data.items : [];
-  // Resolve bot_id via getRun(run_id) when an approval lacks detail.bot_id.
+  // Resolve bot_id via getRun(run_id) when an approval lacks detail.bot_id and the
+  // caller holds `run:read` (approver personas hold approval:read without run:read).
   const runBotCache = new Map<string, string | undefined>();
   const enriched: Approval[] = [];
   for (const item of items) {
@@ -56,7 +58,7 @@ export async function fetchPendingApprovals(
     const hasBotId =
       (typeof detail.bot_id === 'string' && detail.bot_id.trim() !== '') ||
       (typeof detail.botId === 'string' && detail.botId.trim() !== '');
-    if (!hasBotId && typeof item.run_id === 'string' && item.run_id.trim() !== '') {
+    if (canReadRuns && !hasBotId && typeof item.run_id === 'string' && item.run_id.trim() !== '') {
       const runId = item.run_id.trim();
       let resolvedBotId = runBotCache.get(runId);
       if (!runBotCache.has(runId)) {
@@ -114,11 +116,12 @@ export function useRosterChannelsQuery(enabled = true) {
 export function useRosterApprovalsQuery(
   enabled = true,
   refetchInterval: number | false = false,
+  canReadRuns = false,
 ) {
   const api = useApiClient();
   return useQuery({
-    queryKey: ROSTER_APPROVALS_QUERY_KEY,
-    queryFn: ({ signal }) => fetchPendingApprovals(api, signal),
+    queryKey: [...ROSTER_APPROVALS_QUERY_KEY, canReadRuns ? 'with-runs' : 'no-runs'] as const,
+    queryFn: ({ signal }) => fetchPendingApprovals(api, signal, canReadRuns),
     enabled,
     staleTime: 10_000,
     refetchInterval,

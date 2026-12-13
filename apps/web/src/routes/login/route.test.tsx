@@ -478,4 +478,93 @@ describe('WEB-LOGIN (S01 Sign in)', () => {
 
     window.history.replaceState(null, '', '/');
   });
+
+  it('AC-R2c: Preserves stashed hugo.login.return_path across /login?choose_account=1 multi-account selection (handoff and deep links)', async () => {
+    const user = userEvent.setup();
+    const handoffUlid = '01J0HAND0FF000000000000009';
+    const redirects: string[] = [];
+    let authed = false;
+
+    const stubFetch = vi.fn(async (input: Request): Promise<Response> => {
+      const url = new URL(input.url, 'http://localhost');
+      if (url.pathname === '/api/v1/healthz') {
+        return jsonResponse({ status: 'ok', version: STUB_BUILD_INFO.version, allUp: true });
+      }
+      if (url.pathname === '/api/v1/me') {
+        return authed
+          ? jsonResponse({ id: 'usr_1', email: 'multi@acme.test', name: 'Multi User' })
+          : jsonResponse({ status: 401, code: 'invalid_credentials' }, 401);
+      }
+      if (url.pathname === '/api/v1/me/permissions') {
+        return jsonResponse({ permissions: [{ obj: 'bot', act: 'read' }] });
+      }
+      if (url.pathname === '/api/v1/auth/providers') {
+        return jsonResponse({ items: [] });
+      }
+      if (url.pathname === '/api/v1/auth/choose-account') {
+        authed = true;
+        return jsonResponse({
+          access_token: 'tok_multi_2',
+          token_type: 'Bearer',
+          expires_in: 3600,
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    // Case 1: Stashed loopback handoff recovered when /login?choose_account=1 lacks ?handoff=
+    window.sessionStorage.setItem(
+      LOGIN_RETURN_PATH_STORAGE_KEY,
+      `/auth/app-complete?handoff=${handoffUlid}`,
+    );
+
+    const { unmount } = render(
+      <WebAppShell
+        buildInfo={STUB_BUILD_INFO}
+        history={createMemoryHistory({ initialEntries: ['/login?choose_account=1'] })}
+        queryClient={makeQueryClient()}
+        apiOptions={{ fetch: stubFetch, allowCookieRefresh: false }}
+        screens={{
+          S01: () => <LoginRoute onExternalRedirect={(u) => redirects.push(u)} />,
+        }}
+      />,
+    );
+
+    await user.type(await screen.findByTestId('login-account-id-input'), 'acct_acme');
+    await user.click(screen.getByTestId('login-account-submit'));
+
+    await waitFor(() => {
+      expect(redirects).toContain(`/auth/app-complete?handoff=${handoffUlid}`);
+    });
+    expect(window.sessionStorage.getItem(LOGIN_RETURN_PATH_STORAGE_KEY)).toBeNull();
+    unmount();
+
+    // Case 2: Stashed deep link recovered when /login?choose_account=1 lacks ?redirect=
+    authed = false;
+    window.sessionStorage.setItem(
+      LOGIN_RETURN_PATH_STORAGE_KEY,
+      '/bots/bot_atlas/panel',
+    );
+    const history2 = createMemoryHistory({ initialEntries: ['/login?choose_account=1'] });
+
+    render(
+      <WebAppShell
+        buildInfo={STUB_BUILD_INFO}
+        history={history2}
+        queryClient={makeQueryClient()}
+        apiOptions={{ fetch: stubFetch, allowCookieRefresh: false }}
+        screens={{
+          S01: () => <LoginRoute onExternalRedirect={(u) => redirects.push(u)} />,
+          S05: () => <div data-testid="deep-link-bot-panel">Bot Panel Deep Link</div>,
+        }}
+      />,
+    );
+
+    await user.type(await screen.findByTestId('login-account-id-input'), 'acct_acme');
+    await user.click(screen.getByTestId('login-account-submit'));
+
+    expect(await screen.findByTestId('deep-link-bot-panel')).toBeInTheDocument();
+    expect(history2.location.pathname).toBe('/bots/bot_atlas/panel');
+    expect(window.sessionStorage.getItem(LOGIN_RETURN_PATH_STORAGE_KEY)).toBeNull();
+  });
 });

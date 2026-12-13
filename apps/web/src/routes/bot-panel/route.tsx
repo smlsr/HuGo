@@ -24,6 +24,7 @@ import {
   useBotDetailQuery,
   useBotGrantsQuery,
   useBotPanelComputersQuery,
+  useBotPanelModelProfilesQuery,
   useBotPanelModelsQuery,
   useExportBotMutation,
   usePutGrantsMutation,
@@ -246,10 +247,13 @@ export function BotPanelRoute({
 
   const canWriteBot = hasPermission('bot', 'write');
   const canReadComputers = hasPermission('computer', 'read');
+  const canReadProfiles =
+    hasPermission('model_profile', 'read') || hasPermission('model_profile', 'write');
 
   const botQuery = useBotDetailQuery(botId, online);
   const grantsQuery = useBotGrantsQuery(botId, online);
   const modelsQuery = useBotPanelModelsQuery(online);
+  const modelProfilesQuery = useBotPanelModelProfilesQuery(botId, online && canReadProfiles);
   const computersQuery = useBotPanelComputersQuery(online && canReadComputers);
 
   const putInstructions = usePutInstructionsMutation(botId);
@@ -379,26 +383,46 @@ export function BotPanelRoute({
     [bot, canWriteBot, online, updateBot],
   );
 
+  const availableProfiles = useMemo(
+    () => modelProfilesQuery.data ?? [],
+    [modelProfilesQuery.data],
+  );
+  const hasSelectableProfile = Boolean(
+    defaultSelection.profile_id || availableProfiles.length > 0,
+  );
+
   const handleDefaultSelectionChange = useCallback(
     async (nextMode: ModelSelection['mode']) => {
       if (!bot || !canWriteBot || !online || selectionLocked || updateBot.isPending) return;
       setFeedback(null);
-      const nextSelection: ModelSelection =
-        nextMode === 'manual'
-          ? {
-              mode: 'manual',
-              model_ref:
-                defaultSelection.model_ref ??
-                (modelsQuery.data?.[0]
-                  ? formatCanonicalModelRef(modelsQuery.data[0])
-                  : 'local:fake/fake-smart'),
-            }
-          : nextMode === 'profile'
-            ? {
-                mode: 'profile',
-                profile_id: defaultSelection.profile_id ?? 'profile_fast',
-              }
-            : { mode: 'cloud' };
+      let nextSelection: ModelSelection;
+      if (nextMode === 'manual') {
+        nextSelection = {
+          mode: 'manual',
+          model_ref:
+            defaultSelection.model_ref ??
+            (modelsQuery.data?.[0]
+              ? formatCanonicalModelRef(modelsQuery.data[0])
+              : 'local:fake/fake-smart'),
+        };
+      } else if (nextMode === 'profile') {
+        const resolvedProfileId =
+          defaultSelection.profile_id ?? availableProfiles[0]?.id;
+        if (!resolvedProfileId) {
+          setFeedback({
+            tone: 'error',
+            message:
+              'No saved model profiles are available yet. Create a profile before selecting PROFILE mode.',
+          });
+          return;
+        }
+        nextSelection = {
+          mode: 'profile',
+          profile_id: resolvedProfileId,
+        };
+      } else {
+        nextSelection = { mode: 'cloud' };
+      }
       try {
         await updateBot.mutateAsync({
           default_selection: nextSelection,
@@ -427,7 +451,35 @@ export function BotPanelRoute({
       defaultSelection.model_ref,
       defaultSelection.profile_id,
       modelsQuery.data,
+      availableProfiles,
     ],
+  );
+
+  const handleDefaultProfilePick = useCallback(
+    async (profileId: string) => {
+      if (!bot || !canWriteBot || !online || selectionLocked || updateBot.isPending) return;
+      if (!profileId) return;
+      setFeedback(null);
+      try {
+        await updateBot.mutateAsync({
+          default_selection: { mode: 'profile', profile_id: profileId },
+          base_version: bot.version,
+        });
+        setFeedback({
+          tone: 'ok',
+          message: 'Default model profile saved.',
+        });
+      } catch (err: unknown) {
+        setFeedback({
+          tone: 'error',
+          message:
+            err instanceof Error
+              ? err.message
+              : 'Unable to save default model profile.',
+        });
+      }
+    },
+    [bot, canWriteBot, online, selectionLocked, updateBot],
   );
 
   const handleModelRoleChange = useCallback(
@@ -775,10 +827,44 @@ export function BotPanelRoute({
                       }}
                     >
                       <option value="cloud">CLOUD Auto</option>
-                      <option value="profile">PROFILE</option>
+                      <option value="profile" disabled={!hasSelectableProfile}>
+                        {hasSelectableProfile ? 'PROFILE' : 'PROFILE (no saved profiles)'}
+                      </option>
                       <option value="manual">MANUAL (cloud:* / local:*)</option>
                     </select>
                   </label>
+                  {defaultSelection.mode === 'profile' && availableProfiles.length > 0 && (
+                    <label className="inline-flex items-center gap-3 text-sm">
+                      <span style={{ color: 'var(--hugo-ink-secondary)' }}>
+                        Model profile
+                      </span>
+                      <select
+                        data-testid="bot-selection-profile-pick"
+                        aria-label="Default model profile"
+                        value={defaultSelection.profile_id ?? availableProfiles[0]?.id ?? ''}
+                        disabled={
+                          !canWriteBot ||
+                          !online ||
+                          selectionLocked ||
+                          updateBot.isPending
+                        }
+                        onChange={(e) => void handleDefaultProfilePick(e.target.value)}
+                        className="hugo-focus-ring border px-3 py-1.5 text-sm disabled:opacity-50"
+                        style={{
+                          backgroundColor: 'var(--hugo-fill-control)',
+                          borderColor: 'var(--hugo-fill-border-strong)',
+                          color: 'var(--hugo-ink-primary)',
+                          borderRadius: 'var(--hugo-radius-md)',
+                        }}
+                      >
+                        {availableProfiles.map((profile) => (
+                          <option key={profile.id} value={profile.id}>
+                            {profile.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
                 </CardContent>
               </Card>
 

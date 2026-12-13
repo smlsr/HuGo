@@ -669,4 +669,70 @@ describe('WEB-ROSTER (S02 Roster + CR-009 Attention Rim)', () => {
     expect(botsFetched).toBe(false);
     expect(streamSubscribed).toBe(false);
   });
+
+  it('AC-R2d: Approver persona with approval:read but without run:read never calls GET /api/v1/runs/{runId} for approvals lacking detail.bot_id', async () => {
+    const runGetCalls: string[] = [];
+    const approverFetch = vi.fn(async (input: Request): Promise<Response> => {
+      const url = new URL(input.url, 'http://localhost');
+      if (url.pathname === '/api/v1/healthz') {
+        return jsonResponse({ status: 'ok', version: STUB_BUILD_INFO.version, allUp: true });
+      }
+      if (url.pathname === '/api/v1/me') {
+        return jsonResponse({ id: 'usr_approver', email: 'approver@acme.test', name: 'Approver' });
+      }
+      if (url.pathname === '/api/v1/me/permissions') {
+        return jsonResponse({
+          permissions: [
+            { obj: 'bot', act: 'read' },
+            { obj: 'approval', act: 'read' },
+            { obj: 'approval', act: 'answer' },
+            { obj: 'event', act: 'read' },
+            { obj: 'self', act: 'read' },
+          ],
+        });
+      }
+      if (url.pathname === '/api/v1/bots') {
+        return jsonResponse({ items: [SEEDED_BOTS[0]] });
+      }
+      if (url.pathname === '/api/v1/approvals') {
+        return jsonResponse({
+          items: [
+            {
+              id: 'apr_no_bot_id_1',
+              status: 'open',
+              run_id: 'run_forbidden_1',
+              detail: {},
+            },
+          ],
+        });
+      }
+      if (url.pathname.startsWith('/api/v1/runs/')) {
+        runGetCalls.push(url.pathname);
+        return jsonResponse({ status: 403, code: 'forbidden' }, 403);
+      }
+      return jsonResponse({}, 404);
+    });
+
+    render(
+      <WebAppShell
+        buildInfo={STUB_BUILD_INFO}
+        history={createMemoryHistory({ initialEntries: ['/'] })}
+        queryClient={makeQueryClient()}
+        apiOptions={{ fetch: approverFetch }}
+        screens={{
+          S02: () => <RosterRoute disableWebSocket />,
+        }}
+      />,
+    );
+
+    expect(await screen.findByTestId('screen-roster')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(
+        approverFetch.mock.calls.some((call) =>
+          new URL(call[0].url, 'http://localhost').pathname === '/api/v1/approvals',
+        ),
+      ).toBe(true);
+    });
+    expect(runGetCalls).toHaveLength(0);
+  });
 });

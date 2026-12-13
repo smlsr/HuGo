@@ -629,4 +629,126 @@ describe('WEB-BOT-PANEL (S05 Bot panel + CR-010 default_selection + CR-007 brows
     expect(normalizeApprovalMode('normal')).toBe('auto');
     expect(normalizeApprovalMode('full_auto')).toBe('full');
   });
+
+  it('AC-R2b: Loads real tenant model profiles from GET /api/v1/model-profiles, disables PROFILE when none exist, and sends real profile ULIDs', async () => {
+    const user = userEvent.setup();
+    const patchBodies: Array<Record<string, unknown>> = [];
+    let profilesResponse: Array<{ id: string; name: string; description: string }> = [];
+
+    const stubFetch = vi.fn(async (input: Request): Promise<Response> => {
+      const url = new URL(input.url, 'http://localhost');
+      if (url.pathname === '/api/v1/healthz') {
+        return jsonResponse({ status: 'ok', version: STUB_BUILD_INFO.version, allUp: true });
+      }
+      if (url.pathname === '/api/v1/me') {
+        return jsonResponse({ id: 'usr_owner', email: 'owner@acme.test', name: 'Owner' });
+      }
+      if (url.pathname === '/api/v1/me/permissions') {
+        return jsonResponse({
+          permissions: [
+            ...OWNER_PERMS,
+            { obj: 'model_profile', act: 'read' },
+          ],
+        });
+      }
+      if (url.pathname === '/api/v1/bots/bot_atlas' && input.method === 'GET') {
+        return jsonResponse({
+          id: 'bot_atlas',
+          name: 'atlas',
+          instructions: 'Initial.',
+          approval_mode: 'ask',
+          default_selection: { mode: 'cloud' },
+          placement: 'local',
+          version: 1,
+        });
+      }
+      if (url.pathname === '/api/v1/bots/bot_atlas' && input.method === 'PATCH') {
+        const body = (await input.json()) as Record<string, unknown>;
+        patchBodies.push(body);
+        return jsonResponse({
+          id: 'bot_atlas',
+          name: 'atlas',
+          instructions: 'Initial.',
+          approval_mode: 'ask',
+          default_selection: body.default_selection ?? { mode: 'cloud' },
+          placement: 'local',
+          version: patchBodies.length + 1,
+        });
+      }
+      if (url.pathname === '/api/v1/bots/bot_atlas/grants') {
+        return jsonResponse({ grants: [] });
+      }
+      if (url.pathname === '/api/v1/inference/models') {
+        return jsonResponse({ items: [] });
+      }
+      if (url.pathname === '/api/v1/model-profiles') {
+        return jsonResponse({ items: profilesResponse });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    // Case 1: Zero profiles -> PROFILE option disabled, never sends hardcoded 'profile_fast'
+    const { unmount } = render(
+      <WebAppShell
+        buildInfo={STUB_BUILD_INFO}
+        history={createMemoryHistory({ initialEntries: ['/bots/bot_atlas/panel'] })}
+        queryClient={makeQueryClient()}
+        apiOptions={{ fetch: stubFetch }}
+      />,
+    );
+
+    const tabs1 = await screen.findAllByTestId('panel-tab');
+    await user.click(tabs1.find((t) => t.getAttribute('data-tab') === 'models')!);
+    const defaultSelect1 = await screen.findByTestId('bot-selection-default');
+    const profileOption1 = defaultSelect1.querySelector('option[value="profile"]') as HTMLOptionElement;
+    expect(profileOption1.disabled).toBe(true);
+    expect(patchBodies).toHaveLength(0);
+    unmount();
+
+    // Case 2: Loaded server profiles -> PROFILE sends real ULID and allows switching profiles
+    profilesResponse = [
+      {
+        id: '01J0PROF000000000000000010',
+        name: 'Adaptive NEON',
+        description: 'Default org routing',
+      },
+      {
+        id: '01J0PROF000000000000000011',
+        name: 'Deep Coding',
+        description: 'High reasoning for engineering tasks',
+      },
+    ];
+
+    render(
+      <WebAppShell
+        buildInfo={STUB_BUILD_INFO}
+        history={createMemoryHistory({ initialEntries: ['/bots/bot_atlas/panel'] })}
+        queryClient={makeQueryClient()}
+        apiOptions={{ fetch: stubFetch }}
+      />,
+    );
+
+    const tabs2 = await screen.findAllByTestId('panel-tab');
+    await user.click(tabs2.find((t) => t.getAttribute('data-tab') === 'models')!);
+    const defaultSelect2 = await screen.findByTestId('bot-selection-default');
+    await waitFor(() => {
+      const opt = defaultSelect2.querySelector('option[value="profile"]') as HTMLOptionElement;
+      expect(opt.disabled).toBe(false);
+    });
+
+    await user.selectOptions(defaultSelect2, 'profile');
+    await waitFor(() => expect(patchBodies).toHaveLength(1));
+    expect(patchBodies[0]?.default_selection).toEqual({
+      mode: 'profile',
+      profile_id: '01J0PROF000000000000000010',
+    });
+
+    const profilePick = await screen.findByTestId('bot-selection-profile-pick');
+    await user.selectOptions(profilePick, '01J0PROF000000000000000011');
+    await waitFor(() => expect(patchBodies).toHaveLength(2));
+    expect(patchBodies[1]?.default_selection).toEqual({
+      mode: 'profile',
+      profile_id: '01J0PROF000000000000000011',
+    });
+  });
 });

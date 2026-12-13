@@ -13,7 +13,70 @@ export const botPanelBotQueryKey = (botId: string) => ['bot-panel', 'bot', botId
 export const botPanelGrantsQueryKey = (botId: string) =>
   ['bot-panel', 'grants', botId] as const;
 export const botPanelModelsQueryKey = ['bot-panel', 'inference-models'] as const;
+export const botPanelModelProfilesQueryKey = (botId: string) =>
+  ['bot-panel', 'model-profiles', botId] as const;
 export const botPanelComputersQueryKey = ['bot-panel', 'computers'] as const;
+
+export interface BotPanelModelProfile {
+  id: string;
+  name: string;
+  description?: string;
+  scope?: string;
+}
+
+type UntypedApiClient = {
+  GET: (
+    url: string,
+    init?: {
+      params?: { query?: Record<string, string | undefined> };
+      signal?: AbortSignal;
+    },
+  ) => Promise<{ data?: unknown; response: Response }>;
+};
+
+export async function fetchBotPanelModelProfiles(
+  api: ApiClient,
+  botId?: string,
+  signal?: AbortSignal,
+): Promise<BotPanelModelProfile[]> {
+  const client = api as unknown as UntypedApiClient;
+  const { data, response } = await client.GET('/api/v1/model-profiles', {
+    ...(botId ? { params: { query: { bot_id: botId } } } : {}),
+    signal,
+  });
+  if (response.status === 404) {
+    return [];
+  }
+  if (!response.ok || !data) {
+    throw new Error(`Unable to load model profiles (HTTP ${response.status}).`);
+  }
+  const rawItems = Array.isArray(data)
+    ? data
+    : Array.isArray((data as Record<string, unknown>).items)
+      ? ((data as Record<string, unknown>).items as unknown[])
+      : [];
+  const parsed: BotPanelModelProfile[] = [];
+  for (const entry of rawItems) {
+    if (!entry || typeof entry !== 'object') continue;
+    const rec = entry as Record<string, unknown>;
+    const id = typeof rec.id === 'string' ? rec.id.trim() : '';
+    const name = typeof rec.name === 'string' ? rec.name.trim() : '';
+    if (!id || !name) continue;
+    const description =
+      typeof rec.description === 'string' && rec.description.trim() !== ''
+        ? rec.description.trim()
+        : typeof rec.instructions === 'string'
+          ? rec.instructions.trim()
+          : undefined;
+    parsed.push({
+      id,
+      name,
+      description,
+      scope: typeof rec.scope === 'string' ? rec.scope : undefined,
+    });
+  }
+  return parsed;
+}
 
 export interface BotGrantItem {
   kind: string;
@@ -173,6 +236,16 @@ export function useBotPanelModelsQuery(enabled = true) {
     queryFn: ({ signal }) => fetchBotPanelModels(api, signal),
     enabled,
     staleTime: 60_000,
+  });
+}
+
+export function useBotPanelModelProfilesQuery(botId: string, enabled = true) {
+  const api = useApiClient();
+  return useQuery({
+    queryKey: botPanelModelProfilesQueryKey(botId),
+    queryFn: ({ signal }) => fetchBotPanelModelProfiles(api, botId || undefined, signal),
+    enabled,
+    staleTime: 30_000,
   });
 }
 

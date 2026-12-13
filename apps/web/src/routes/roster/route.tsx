@@ -245,6 +245,7 @@ export function RosterRoute({
   const canReadBots = permissionsLoaded && hasPermission('bot', 'read');
   const canReadChannels = permissionsLoaded && hasPermission('channel', 'read');
   const canReadApprovals = permissionsLoaded && hasPermission('approval', 'read');
+  const canReadRuns = permissionsLoaded && hasPermission('run', 'read');
   const canReadEvents = permissionsLoaded && hasPermission('event', 'read');
   const canWriteConversations = permissionsLoaded && hasPermission('conversation', 'write');
 
@@ -255,7 +256,11 @@ export function RosterRoute({
 
   const botsQuery = useRosterBotsQuery(canReadBots && online, pollInterval);
   const channelsQuery = useRosterChannelsQuery(canReadChannels && online);
-  const approvalsQuery = useRosterApprovalsQuery(canReadApprovals && online, pollInterval);
+  const approvalsQuery = useRosterApprovalsQuery(
+    canReadApprovals && online,
+    pollInterval,
+    canReadRuns,
+  );
   const openBotConversation = useOpenBotConversationMutation();
 
   const [searchText, setSearchText] = useState('');
