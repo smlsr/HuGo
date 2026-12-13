@@ -1177,8 +1177,7 @@ func (f failingAuditAppender) Append(_ context.Context, _ approvals.AuditEvent) 
 }
 
 func TestBugbotR2_AppliersSQLiteMaxOpenConns1NoDeadlockAndRollback(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	setupCtx := context.Background()
 
 	env := setupPlatformTestEnv(t)
 	sqlDB, err := env.store.DB().DB()
@@ -1190,7 +1189,7 @@ func TestBugbotR2_AppliersSQLiteMaxOpenConns1NoDeadlockAndRollback(t *testing.T)
 	// supplied alongside separate store instances sharing the same SQLite DB.
 	sqlDB.SetMaxOpenConns(1)
 
-	if err := env.store.DB().WithContext(ctx).Exec(`
+	if err := env.store.DB().WithContext(setupCtx).Exec(`
 		CREATE TABLE IF NOT EXISTS plans (
 			id TEXT PRIMARY KEY,
 			name TEXT NOT NULL,
@@ -1199,12 +1198,17 @@ func TestBugbotR2_AppliersSQLiteMaxOpenConns1NoDeadlockAndRollback(t *testing.T)
 	`).Error; err != nil {
 		t.Fatalf("create plans table: %v", err)
 	}
-	if err := prodcapstore.ApplySQLiteCloudTables(ctx, sqlDB); err != nil {
+	if err := prodcapstore.ApplySQLiteCloudTables(setupCtx, sqlDB); err != nil {
 		t.Fatalf("prodcapstore.ApplySQLiteCloudTables: %v", err)
 	}
-	if err := meter.ApplySQLiteSchema(ctx, env.store.DB()); err != nil {
+	if err := meter.ApplySQLiteSchema(setupCtx, env.store.DB()); err != nil {
 		t.Fatalf("meter.ApplySQLiteSchema: %v", err)
 	}
+
+	// Start the deadlock-detection deadline after DDL setup so slow -race
+	// migrations on busy CI workers never trip before applier execution starts.
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
 
 	compStore, err := computers.NewStore(env.store.DB(), computers.DialectSQLite)
 	if err != nil {
