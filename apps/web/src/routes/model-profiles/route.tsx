@@ -148,6 +148,46 @@ function resolveCompatibleAllowedModes(
   }
 }
 
+function findPolicyForScope(
+  bundle: AccountModelPolicyBundle | undefined,
+  botId: string,
+  roleName: string,
+): AccountModelPolicy | undefined {
+  if (!bundle) {
+    return undefined;
+  }
+  const cleanBot = botId.trim();
+  const cleanRole = roleName.trim().toLowerCase();
+  if (!cleanBot && !cleanRole) {
+    return bundle.default_policy ?? undefined;
+  }
+  return (bundle.items ?? []).find(
+    (item) =>
+      (Boolean(item.bot_id) || Boolean(item.role_name)) &&
+      (item.bot_id ?? '') === cleanBot &&
+      (item.role_name ?? '').toLowerCase() === cleanRole,
+  );
+}
+
+function upsertPolicyInBundle(
+  prev: AccountModelPolicyBundle | undefined,
+  saved: AccountModelPolicy,
+): AccountModelPolicyBundle {
+  const prevItems = prev?.items ?? [];
+  const matchesSavedScope = (item: AccountModelPolicy) =>
+    item.id === saved.id ||
+    ((item.bot_id ?? '') === (saved.bot_id ?? '') &&
+      (item.role_name ?? '').toLowerCase() === (saved.role_name ?? '').toLowerCase());
+  const nextItems = prevItems.some(matchesSavedScope)
+    ? prevItems.map((item) => (matchesSavedScope(item) ? saved : item))
+    : [...prevItems, saved];
+  const isSavedDefault = !saved.bot_id && !saved.role_name;
+  return {
+    default_policy: isSavedDefault ? saved : prev?.default_policy,
+    items: nextItems,
+  };
+}
+
 export interface ModelProfilesScreenProps {
   /** Select initial active tab (`profiles` for `/models/profiles`, `governance` for `/portal/model-governance`). */
   initialTab?: 'profiles' | 'governance';
@@ -209,10 +249,9 @@ export function ModelProfilesScreen({
   const [overrideBotIdDraft, setOverrideBotIdDraft] = useState<string>('');
   const [overrideRoleDraft, setOverrideRoleDraft] = useState<string>('');
   const [policyDraftDirty, setPolicyDraftDirty] = useState<boolean>(false);
-  const [hydratedPolicySnapshot, setHydratedPolicySnapshot] = useState<{
-    scopeKey: string;
-    policy?: AccountModelPolicy;
-  } | null>(null);
+  const [frozenPolicyBundle, setFrozenPolicyBundle] = useState<AccountModelPolicyBundle | null>(
+    null,
+  );
   const hydratedPolicyKeyRef = useRef<string | null>(null);
 
   const [notice, setNotice] = useState<string | null>(null);
@@ -232,7 +271,6 @@ export function ModelProfilesScreen({
 
   const profiles = profilesQuery.data?.items ?? [];
   const catalogItems = catalogQuery.data?.items ?? [];
-  const defaultPolicy = policyBundleQuery.data?.default_policy ?? undefined;
   const policyOverrides = useMemo(
     () =>
       (policyBundleQuery.data?.items ?? []).filter(
@@ -281,77 +319,73 @@ export function ModelProfilesScreen({
   const cleanOverrideRole = overrideRoleDraft.trim();
   const isDefaultPolicyScope = !cleanOverrideBotId && !cleanOverrideRole;
 
-  const targetExisting: AccountModelPolicy | undefined = useMemo(() => {
-    if (isDefaultPolicyScope) {
-      return defaultPolicy;
-    }
-    return policyOverrides.find(
-      (ov) =>
-        (ov.bot_id ?? '') === cleanOverrideBotId &&
-        (ov.role_name ?? '').toLowerCase() === cleanOverrideRole.toLowerCase(),
-    );
-  }, [isDefaultPolicyScope, defaultPolicy, policyOverrides, cleanOverrideBotId, cleanOverrideRole]);
+  const targetExisting: AccountModelPolicy | undefined = useMemo(
+    () => findPolicyForScope(policyBundleQuery.data, cleanOverrideBotId, cleanOverrideRole),
+    [policyBundleQuery.data, cleanOverrideBotId, cleanOverrideRole],
+  );
 
   const targetPolicyScopeKey = `${cleanOverrideBotId}::${cleanOverrideRole.toLowerCase()}`;
   const targetPolicyHydrationKey = targetExisting
     ? `${targetPolicyScopeKey}::${targetExisting.id}@${targetExisting.version}:${targetExisting.updated_at}`
     : `${targetPolicyScopeKey}::new`;
 
-  const applyPolicyDraft = useCallback(
-    (policy: AccountModelPolicy | undefined, scopeKey: string) => {
-      setHydratedPolicySnapshot({ scopeKey, policy });
-      if (!policy) {
-        setLockModeDraft('unrestricted');
-        setLockedProfileIdDraft('');
-        setAllowLocalDraft(true);
-        setAllowCustomTextDraft(true);
-        setMaxEffortDraft('max');
-        setMaxCostTierDraft('unlimited');
-        setDefaultCloudModelDraft('');
-        setAllowedCloudModelsDraft('');
-        return;
-      }
-      setLockModeDraft(policy.lock_mode);
-      setLockedProfileIdDraft(policy.locked_profile_id ?? '');
-      setAllowLocalDraft(policy.allow_local_byok);
-      setAllowCustomTextDraft(policy.allow_custom_profile_text);
-      setMaxEffortDraft(policy.max_reasoning_effort);
-      setMaxCostTierDraft(policy.max_cost_tier);
-      setDefaultCloudModelDraft(policy.default_cloud_model ?? '');
-      setAllowedCloudModelsDraft((policy.allowed_cloud_models ?? []).join(', '));
-    },
-    [],
-  );
+  const applyPolicyDraft = useCallback((policy: AccountModelPolicy | undefined) => {
+    if (!policy) {
+      setLockModeDraft('unrestricted');
+      setLockedProfileIdDraft('');
+      setAllowLocalDraft(true);
+      setAllowCustomTextDraft(true);
+      setMaxEffortDraft('max');
+      setMaxCostTierDraft('unlimited');
+      setDefaultCloudModelDraft('');
+      setAllowedCloudModelsDraft('');
+      return;
+    }
+    setLockModeDraft(policy.lock_mode);
+    setLockedProfileIdDraft(policy.locked_profile_id ?? '');
+    setAllowLocalDraft(policy.allow_local_byok);
+    setAllowCustomTextDraft(policy.allow_custom_profile_text);
+    setMaxEffortDraft(policy.max_reasoning_effort);
+    setMaxCostTierDraft(policy.max_cost_tier);
+    setDefaultCloudModelDraft(policy.default_cloud_model ?? '');
+    setAllowedCloudModelsDraft((policy.allowed_cloud_models ?? []).join(', '));
+  }, []);
+
+  const markPolicyDraftDirty = useCallback(() => {
+    if (!policyDraftDirty && policyBundleQuery.data) {
+      setFrozenPolicyBundle(policyBundleQuery.data);
+    }
+    setPolicyDraftDirty(true);
+  }, [policyDraftDirty, policyBundleQuery.data]);
 
   useEffect(() => {
     if (!policyBundleQuery.data || policyDraftDirty) {
       return;
     }
+    setFrozenPolicyBundle(policyBundleQuery.data);
     if (hydratedPolicyKeyRef.current === targetPolicyHydrationKey) {
       return;
     }
     hydratedPolicyKeyRef.current = targetPolicyHydrationKey;
-    applyPolicyDraft(targetExisting, targetPolicyScopeKey);
+    applyPolicyDraft(targetExisting);
   }, [
     policyBundleQuery.data,
     policyDraftDirty,
     targetExisting,
-    targetPolicyScopeKey,
     targetPolicyHydrationKey,
     applyPolicyDraft,
   ]);
 
-  const effectiveBasePolicy: AccountModelPolicy | undefined =
-    hydratedPolicySnapshot && hydratedPolicySnapshot.scopeKey === targetPolicyScopeKey
-      ? hydratedPolicySnapshot.policy
-      : targetExisting;
-  const expectedPolicyVersion: number | undefined = effectiveBasePolicy
-    ? effectiveBasePolicy.version
-    : hydratedPolicySnapshot &&
-        hydratedPolicySnapshot.scopeKey === targetPolicyScopeKey &&
-        targetExisting
-      ? 0
-      : undefined;
+  const baselinePolicyBundle: AccountModelPolicyBundle | undefined = policyDraftDirty
+    ? (frozenPolicyBundle ?? undefined)
+    : (policyBundleQuery.data ?? frozenPolicyBundle ?? undefined);
+  const effectiveBasePolicy: AccountModelPolicy | undefined = useMemo(
+    () => findPolicyForScope(baselinePolicyBundle, cleanOverrideBotId, cleanOverrideRole),
+    [baselinePolicyBundle, cleanOverrideBotId, cleanOverrideRole],
+  );
+  const expectedPolicyVersion: number | undefined = baselinePolicyBundle
+    ? (effectiveBasePolicy?.version ?? 0)
+    : undefined;
 
   const resolvedActiveTab: 'profiles' | 'governance' = useMemo(() => {
     if (activeTab === 'profiles' && !canReadProfiles && canReadPolicy) {
@@ -648,33 +682,19 @@ export function ModelProfilesScreen({
         max_cost_tier: maxCostTierDraft,
         ...(expectedPolicyVersion !== undefined ? { version: expectedPolicyVersion } : {}),
       });
-      queryClient.setQueryData<AccountModelPolicyBundle>(
+      const updatedBundle = queryClient.setQueryData<AccountModelPolicyBundle>(
         modelProfilesKeys.policyBundle(),
-        (prev) => {
-          const prevItems = prev?.items ?? [];
-          const matchesSavedScope = (item: AccountModelPolicy) =>
-            item.id === saved.id ||
-            ((item.bot_id ?? '') === (saved.bot_id ?? '') &&
-              (item.role_name ?? '').toLowerCase() === (saved.role_name ?? '').toLowerCase());
-          const nextItems = prevItems.some(matchesSavedScope)
-            ? prevItems.map((item) => (matchesSavedScope(item) ? saved : item))
-            : [...prevItems, saved];
-          const isSavedDefault = !saved.bot_id && !saved.role_name;
-          return {
-            default_policy: isSavedDefault ? saved : prev?.default_policy,
-            items: nextItems,
-          };
-        },
+        (prev) => upsertPolicyInBundle(prev, saved),
       );
       setOverrideBotIdDraft('');
       setOverrideRoleDraft('');
       setPolicyDraftDirty(false);
+      setFrozenPolicyBundle(updatedBundle ?? null);
       if (isDefaultPolicyScope) {
         const defaultScopeKey = '::';
         hydratedPolicyKeyRef.current = `${defaultScopeKey}::${saved.id}@${saved.version}:${saved.updated_at}`;
-        applyPolicyDraft(saved, defaultScopeKey);
+        applyPolicyDraft(saved);
       } else {
-        setHydratedPolicySnapshot(null);
         hydratedPolicyKeyRef.current = null;
       }
       setNotice(
@@ -771,7 +791,7 @@ export function ModelProfilesScreen({
             onClick={() => {
               setConflictMessage(null);
               setPolicyDraftDirty(false);
-              setHydratedPolicySnapshot(null);
+              setFrozenPolicyBundle(policyBundleQuery.data ?? null);
               hydratedPolicyKeyRef.current = null;
               void queryClient.invalidateQueries({ queryKey: modelProfilesKeys.all });
             }}
@@ -1280,7 +1300,7 @@ export function ModelProfilesScreen({
                             value={lockModeDraft}
                             onChange={(e) => {
                               setLockModeDraft(e.target.value as ModelLockMode);
-                              setPolicyDraftDirty(true);
+                              markPolicyDraftDirty();
                             }}
                             className="w-full border px-2 py-2 text-sm disabled:opacity-50"
                             style={{
@@ -1313,7 +1333,7 @@ export function ModelProfilesScreen({
                             value={lockedProfileIdDraft}
                             onChange={(e) => {
                               setLockedProfileIdDraft(e.target.value);
-                              setPolicyDraftDirty(true);
+                              markPolicyDraftDirty();
                             }}
                             className="w-full border px-2 py-2 text-sm disabled:opacity-50"
                             style={{
@@ -1345,7 +1365,7 @@ export function ModelProfilesScreen({
                             value={maxEffortDraft}
                             onChange={(e) => {
                               setMaxEffortDraft(e.target.value as ModelReasoningEffort);
-                              setPolicyDraftDirty(true);
+                              markPolicyDraftDirty();
                             }}
                             className="w-full border px-2 py-2 text-sm disabled:opacity-50"
                             style={{
@@ -1374,7 +1394,7 @@ export function ModelProfilesScreen({
                             value={maxCostTierDraft}
                             onChange={(e) => {
                               setMaxCostTierDraft(e.target.value as ModelCostTier);
-                              setPolicyDraftDirty(true);
+                              markPolicyDraftDirty();
                             }}
                             className="w-full border px-2 py-2 text-sm disabled:opacity-50"
                             style={{
@@ -1406,7 +1426,7 @@ export function ModelProfilesScreen({
                             value={defaultCloudModelDraft}
                             onChange={(e) => {
                               setDefaultCloudModelDraft(e.target.value);
-                              setPolicyDraftDirty(true);
+                              markPolicyDraftDirty();
                             }}
                           />
                         </div>
@@ -1423,7 +1443,7 @@ export function ModelProfilesScreen({
                             value={allowedCloudModelsDraft}
                             onChange={(e) => {
                               setAllowedCloudModelsDraft(e.target.value);
-                              setPolicyDraftDirty(true);
+                              markPolicyDraftDirty();
                             }}
                           />
                         </div>
@@ -1437,7 +1457,7 @@ export function ModelProfilesScreen({
                           disabled={!canAdminPolicy || !online}
                           onCheckedChange={(checked) => {
                             setAllowLocalDraft(checked);
-                            setPolicyDraftDirty(true);
+                            markPolicyDraftDirty();
                           }}
                         />
                         <Switch
@@ -1447,7 +1467,7 @@ export function ModelProfilesScreen({
                           disabled={!canAdminPolicy || !online}
                           onCheckedChange={(checked) => {
                             setAllowCustomTextDraft(checked);
-                            setPolicyDraftDirty(true);
+                            markPolicyDraftDirty();
                           }}
                         />
                       </div>
@@ -1525,8 +1545,11 @@ export function ModelProfilesScreen({
                                     setOverrideBotIdDraft(nextBotId);
                                     setOverrideRoleDraft(nextRole);
                                     setPolicyDraftDirty(false);
+                                    if (policyBundleQuery.data) {
+                                      setFrozenPolicyBundle(policyBundleQuery.data);
+                                    }
                                     hydratedPolicyKeyRef.current = nextKey;
-                                    applyPolicyDraft(ov, nextScopeKey);
+                                    applyPolicyDraft(ov);
                                   }}
                                 >
                                   Edit
