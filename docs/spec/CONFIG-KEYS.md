@@ -41,6 +41,7 @@ Precedence: flag > environment > `config/<env>.env` > default. Secrets come only
 | `HUGO_BOX_TOKEN`, `HUGO_COMPUTER_ID`, `HUGO_COMPANION_LINK` | set at companion create | companion | yes |
 | `FLY_API_TOKEN`, `E2B_API_KEY` | none (fakes locally) | cloud / bot | yes |
 | `BILLING_WEBHOOK_SECRET`, `MAIL_INBOUND_SECRET` | generated locally | cloud | yes |
+| `HUGO_GOOGLE_OIDC_CLIENT_SECRET` | `fake-google-oidc-client-secret-local` locally (`hugo-fakes`); operator-supplied (`provided`, optional) in cloud | cloud | yes |
 | `APNS_KEY`, `FCM_CREDENTIALS`, `WEBPUSH_VAPID_PRIVATE` | none (fake push locally) | cloud | yes |
 | `HUGO_SKIP_CI` | unset | dev | no |
 | `HUGO_MODULE`, `HUGO_REPO`, `HUGO_IMPORT_NS` | pack tools only | tools | no |

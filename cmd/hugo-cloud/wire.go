@@ -6,6 +6,7 @@ import (
 
 	"github.com/hugo-ai/hugo/internal/auth/apikeys"
 	authdevices "github.com/hugo-ai/hugo/internal/auth/devices"
+	googlejitauth "github.com/hugo-ai/hugo/internal/auth/googlejit"
 	provideradmin "github.com/hugo-ai/hugo/internal/auth/provideradmin"
 	authproviders "github.com/hugo-ai/hugo/internal/auth/providers"
 	scimgroups "github.com/hugo-ai/hugo/internal/auth/scim/groups"
@@ -18,6 +19,7 @@ import (
 	approvalsapi "github.com/hugo-ai/hugo/internal/cloud/api/approvals"
 	"github.com/hugo-ai/hugo/internal/cloud/api/assignments"
 	cloudaudit "github.com/hugo-ai/hugo/internal/cloud/api/audit"
+	cloudauthproviders "github.com/hugo-ai/hugo/internal/cloud/api/authproviders"
 	botsapi "github.com/hugo-ai/hugo/internal/cloud/api/bots"
 	cloudchannels "github.com/hugo-ai/hugo/internal/cloud/api/channels"
 	"github.com/hugo-ai/hugo/internal/cloud/api/computerctl"
@@ -155,4 +157,6 @@ func init() {
 	register(versiongate.WireApp)
 	register(placement.WireApp)
 	register(profileapi.WireApp)
+	register(googlejitauth.WireApp)
+	register(cloudauthproviders.WireApp)
 }
