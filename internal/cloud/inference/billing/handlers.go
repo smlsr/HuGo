@@ -1396,13 +1396,18 @@ func (h *Handler) handlePutBillingBudget(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
+	updatedBy := strings.TrimSpace(principal.UserID)
+	if updatedBy == "" {
+		updatedBy = strings.TrimPrefix(strings.TrimSpace(principal.Subject), "user:")
+	}
+
 	saved, err := h.budgets.PutIfVersion(ctx, ports.UsageBudget{
 		AccountID:          principal.AccountID,
 		BotID:              botID,
 		MonthlyLimitMicros: reqBody.MonthlyLimitMicros,
 		AlertThresholdPct:  thresholdPct,
 		HardStopEnabled:    hardStop,
-		UpdatedBy:          principal.Subject,
+		UpdatedBy:          updatedBy,
 	}, baseVersion)
 	if err != nil {
 		if errors.Is(err, ports.ErrConflict) {

@@ -98,7 +98,7 @@ func InstallTokenMiddleware(expectedToken string, logger *slog.Logger) func(http
 			presented := extractPresentedToken(r)
 			if !ConstantTimeTokenEqual(presented, expectedToken) {
 				if logger != nil {
-					logger.WarnContext(
+					logger.InfoContext(
 						r.Context(),
 						"inf.inf_hugod_skeleton",
 						slog.String("account_id", ""),

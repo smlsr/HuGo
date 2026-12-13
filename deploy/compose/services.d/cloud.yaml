@@ -38,6 +38,8 @@ services:
     command: ["serve", "--role", "api"]
     restart: unless-stopped
     depends_on:
+      caddy:
+        condition: service_healthy
       postgres:
         condition: service_healthy
       redis:
@@ -46,7 +48,10 @@ services:
         condition: service_completed_successfully
     expose:
       - "8080"
+    volumes:
+      - caddy_ca:/etc/hugo-ca:ro
     environment:
+      SSL_CERT_DIR: /etc/ssl/certs:/etc/hugo-ca
       HUGO_ENV: ${HUGO_ENV:-local}
       HUGO_ROLE: api
       HUGO_SERVICE_NAME: hugo-cloud-api
@@ -171,3 +176,7 @@ services:
       FCM_CREDENTIALS: ${FCM_CREDENTIALS:-}
       WEBPUSH_VAPID_PRIVATE: ${WEBPUSH_VAPID_PRIVATE:-}
     healthcheck: *hugo-cloud-healthcheck
+
+volumes:
+  caddy_ca:
+    name: ${COMPOSE_PROJECT_NAME:-hugo}_caddy_ca

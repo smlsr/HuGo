@@ -20,6 +20,7 @@ services:
       HUGO_DATA_DIR: /data
       HUGOD_SOCKET: /run/hugo/hugod.sock
       HUGOD_LISTEN_ADDR: 127.0.0.1:7717
+      KMS_KEY_TOKENS: ${KMS_KEY_TOKENS:-}
       OTEL_EXPORTER_OTLP_ENDPOINT: http://hugo-otel-collector:4317
       OTEL_EXPORTER_OTLP_INSECURE: "true"
     volumes:

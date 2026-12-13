@@ -129,6 +129,7 @@ func init() {
 	register(authweb.WireApp)
 	register(authzload.WireApp)
 	register(capabilities.WireCloud)
+	register(wirePolicyAndAudit)
 	register(vault.WireCloud)
 	register(browserrouter.WireCloud)
 	register(prodcapstore.WireCloud)

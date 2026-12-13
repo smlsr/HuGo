@@ -75,6 +75,9 @@ ZAP_TSV_LEVEL_RE = re.compile(r"^\S+\t([A-Za-z]+)\t")
 NGINX_LEVEL_RE = re.compile(
     r"^\d{4}/\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2}\s+\[([a-zA-Z]+)\]\s+\d+#\d+:"
 )
+NGINX_ACCESS_LOG_RE = re.compile(
+    r'^\S+\s+\S+\s+\S+\s+\[\d{2}/[A-Za-z]{3}/\d{4}:\d{2}:\d{2}:\d{2}\s+[+-]\d{4}\]\s+"[A-Z]+\s+[^"]*\s+HTTP/[0-9.]+"\s+(\d{3})\s+(?:\d+|-)(?:\s|$)'
+)
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[a-zA-Z]")
 _CTRL_WS_RE = re.compile(r"[\r\n\t]+")
@@ -1031,6 +1034,13 @@ def _classify_structured_text_line(line: str) -> tuple[str | None, bool]:
         sev, explicit = classify_severity_text(nginx_match.group(1))
         if explicit:
             return sev, True
+
+    nginx_access_match = NGINX_ACCESS_LOG_RE.match(stripped)
+    if nginx_access_match:
+        status_code = int(nginx_access_match.group(1))
+        if status_code >= 500:
+            return "ERROR", True
+        return None, True
 
     logfmt_match = LOGFMT_LEVEL_RE.search(stripped)
     if logfmt_match:
