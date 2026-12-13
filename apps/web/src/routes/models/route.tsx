@@ -731,7 +731,7 @@ export function ModelsRoute() {
                           value={googleMode}
                           disabled={!online}
                           onChange={(e) => setGoogleMode(e.target.value as GoogleEngineMode)}
-                          className="hugo-focus-ring w-full border px-2 py-1.5 text-xs"
+                          className="hugo-focus-ring w-full border px-3.5 py-2 text-xs"
                           style={{
                             borderRadius: 'var(--hugo-radius-sm)',
                             backgroundColor: 'var(--hugo-fill-subtle)',
@@ -883,7 +883,7 @@ export function ModelsRoute() {
                             </span>
                             <StatusPill tone="info" label={scopeLabel} />
                             <span
-                              className="border px-1.5 py-0.5 text-xs font-medium"
+                              className="border px-2.5 py-0.5 text-xs font-medium"
                               style={{
                                 borderColor: 'var(--hugo-fill-border-strong)',
                                 borderRadius: 'var(--hugo-radius-sm)',
@@ -894,7 +894,7 @@ export function ModelsRoute() {
                             </span>
                             {tier && (
                               <span
-                                className="border px-1.5 py-0.5 text-xs"
+                                className="border px-2.5 py-0.5 text-xs"
                                 style={{
                                   borderColor: 'var(--hugo-fill-border)',
                                   borderRadius: 'var(--hugo-radius-sm)',
@@ -920,7 +920,7 @@ export function ModelsRoute() {
                             {capabilities.map((cap) => (
                               <span
                                 key={cap}
-                                className="border px-1.5 py-0.5 text-xs"
+                                className="hugo-pill border px-3 py-1 text-xs"
                                 style={{
                                   borderColor: 'var(--hugo-fill-border-strong)',
                                   borderRadius: 'var(--hugo-radius-pill)',
@@ -1136,7 +1136,7 @@ export function ModelsRoute() {
                     const nextMeta = ENGINE_CATALOG.find((item) => item.id === next);
                     setEngineBaseUrl(nextMeta?.defaultBaseUrl ?? '');
                   }}
-                  className="hugo-focus-ring w-full border px-2.5 py-2 text-sm"
+                  className="hugo-focus-ring w-full border px-3.5 py-2 text-sm"
                   style={{
                     borderRadius: 'var(--hugo-radius-md)',
                     backgroundColor: 'var(--hugo-fill-subtle)',

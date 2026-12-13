@@ -11,6 +11,7 @@ import {
   DialogClose,
   DialogContent,
   DialogRoot,
+  EntityLabel,
   Input,
   ScreenState,
   StatusPill,
@@ -582,13 +583,27 @@ export function RunTransferAttachmentsScreen({
           <p className="mt-1 text-sm" style={{ color: 'var(--hugo-ink-secondary)' }}>
             {effectiveRunId ? (
               <>
-                Run <code className="font-mono">{effectiveRunId}</code> — transfer between host and
-                companion, manage attachments, and inspect routine outputs.
+                Run{' '}
+                <EntityLabel
+                  id={effectiveRunId}
+                  displayName={runQuery.data?.task_name}
+                  fallbackLabel="Active run"
+                />{' '}
+                — transfer between host and companion, manage attachments, and inspect routine
+                outputs.
               </>
             ) : activeRoutineLookup ? (
               <>
-                Routine <code className="font-mono">{activeRoutineLookup.routineId}</code> · Fire{' '}
-                <code className="font-mono">{activeRoutineLookup.fireId}</code>
+                Routine{' '}
+                <EntityLabel
+                  id={activeRoutineLookup.routineId}
+                  fallbackLabel="Routine"
+                />{' '}
+                · Fire{' '}
+                <EntityLabel
+                  id={activeRoutineLookup.fireId}
+                  fallbackLabel="Routine fire"
+                />
               </>
             ) : (
               'Inspect routine outputs, transfers, and content-addressed attachments.'
@@ -710,7 +725,11 @@ export function RunTransferAttachmentsScreen({
                         }}
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="font-mono text-xs">{tr.id}</span>
+                          <EntityLabel
+                            id={tr.id}
+                            displayName={`Transfer (${tr.mode})`}
+                            className="text-xs font-medium"
+                          />
                           <div className="flex items-center gap-1.5">
                             <StatusPill tone="idle" label={tr.mode} />
                             <StatusPill
@@ -721,7 +740,17 @@ export function RunTransferAttachmentsScreen({
                           </div>
                         </div>
                         <div className="text-xs" style={{ color: 'var(--hugo-ink-secondary)' }}>
-                          {tr.source_device_id ?? 'host'} → {tr.target_device_id ?? 'host'}
+                          {tr.source_device_id ? (
+                            <EntityLabel id={tr.source_device_id} fallbackLabel="Source device" />
+                          ) : (
+                            'host'
+                          )}{' '}
+                          →{' '}
+                          {tr.target_device_id ? (
+                            <EntityLabel id={tr.target_device_id} fallbackLabel="Target device" />
+                          ) : (
+                            'host'
+                          )}
                           {tr.from_fence !== undefined && tr.to_fence !== undefined
                             ? ` · fence ${tr.from_fence} → ${tr.to_fence}`
                             : ''}
@@ -1089,7 +1118,7 @@ export function RunTransferAttachmentsScreen({
                 aria-label="Target placement"
                 value={targetPlacement}
                 onChange={(e) => setTargetPlacement(e.target.value as RunTransferPlacement)}
-                className="w-full border px-2 py-1.5 text-sm"
+                className="w-full border px-3.5 py-2 text-sm"
               >
                 <option value="companion">Companion device</option>
                 <option value="host">Host server</option>
@@ -1109,7 +1138,7 @@ export function RunTransferAttachmentsScreen({
                 aria-label="Transfer mode"
                 value={transferMode}
                 onChange={(e) => setTransferMode(e.target.value as RunTransferMode)}
-                className="w-full border px-2 py-1.5 text-sm"
+                className="w-full border px-3.5 py-2 text-sm"
               >
                 <option value="checkpoint">Checkpoint</option>
                 <option value="live">Live</option>

@@ -7,6 +7,7 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
+  EntityLabel,
   Input,
   ScreenState,
   StatusPill,
@@ -90,6 +91,15 @@ export function DevicesRoute() {
     () => (reauthQuery.data ?? []).filter((req) => req.status === 'pending'),
     [reauthQuery.data],
   );
+  const deviceNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const d of devicesQuery.data ?? []) {
+      if (d.id && d.name) {
+        map.set(d.id, d.name);
+      }
+    }
+    return map;
+  }, [devicesQuery.data]);
 
   if (permissionsLoaded && !canRead) {
     return (
@@ -183,7 +193,9 @@ export function DevicesRoute() {
           <Card key={id} data-testid="device-row" data-device-id={id}>
             <CardHeader>
               <div>
-                <CardTitle>{device.name || id}</CardTitle>
+                <CardTitle>
+                  <EntityLabel id={id} displayName={device.name} fallbackLabel="Device" />
+                </CardTitle>
                 <CardDescription>
                   {(device.kind || 'device').toUpperCase()}
                   {device.version ? ` · v${device.version}` : ''}
@@ -301,7 +313,7 @@ export function DevicesRoute() {
                   setDeviceKind(e.target.value as '' | 'desktop' | 'server' | 'companion')
                 }
                 disabled={!online || approveMutation.isPending}
-                className="hugo-focus-ring border px-2.5 py-2 text-sm"
+                className="hugo-focus-ring border px-3.5 py-2 text-sm"
                 style={{
                   borderRadius: 'var(--hugo-radius-md)',
                   backgroundColor: 'var(--hugo-fill-subtle)',
@@ -361,7 +373,14 @@ export function DevicesRoute() {
               >
                 <div className="space-y-0.5 text-sm">
                   <div className="font-medium">
-                    {req.device_name || req.device_id || req.id}
+                    <EntityLabel
+                      id={req.device_id || req.id}
+                      displayName={
+                        req.device_name ||
+                        (req.device_id ? deviceNameById.get(req.device_id) : undefined)
+                      }
+                      fallbackLabel="Linked device"
+                    />
                   </div>
                   <div className="text-xs" style={{ color: 'var(--hugo-ink-secondary)' }}>
                     {req.reason} · Expires {req.expires_at}
