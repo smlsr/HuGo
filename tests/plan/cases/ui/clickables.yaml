@@ -366,6 +366,16 @@ clickables:
   persona: owner@acme.test
 - screen: S17
   route: /models
+  testid: engine-google-mode-pick
+  expect: switches Google Gemini backend mode between google_vertex and google_ai_studio
+  persona: owner@acme.test
+- screen: S17
+  route: /models
+  testid: models-profiles-tab
+  expect: opens S38 Model Profiles & Governance (/models/profiles)
+  persona: owner@acme.test
+- screen: S17
+  route: /models
   testid: apikey-create
   expect: key shown once
   persona: owner@acme.test
@@ -373,6 +383,16 @@ clickables:
   route: /models
   testid: apikey-revoke
   expect: key listed revoked
+  persona: owner@acme.test
+- screen: S18
+  route: /bots/:botId/memory
+  testid: memory-layer-tab
+  expect: switches active knowledge layer across agent_knowledge, task_knowledge, and global_knowledge
+  persona: owner@acme.test
+- screen: S18
+  route: /bots/:botId/memory
+  testid: memory-journal-open
+  expect: opens learning changelog panel showing before/after diffs and run provenance
   persona: owner@acme.test
 - screen: S18
   route: /bots/:botId/memory

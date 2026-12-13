@@ -3,6 +3,11 @@ import 'package:go_router/go_router.dart';
 import 'package:hugo_ui/hugo_ui.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../features/companions/screen.dart';
+import '../features/device_link/screen.dart';
+import '../features/devices/screen.dart';
+import '../features/memory/screen.dart';
+import '../features/models/screen.dart';
 import '../platform/build_info.dart';
 import 'auth_state.dart';
 import 'logging.dart';
@@ -28,6 +33,7 @@ abstract final class HugoRoutes {
   static const String companions = '/companions'; // S15
   static const String devices = '/devices'; // S16
   static const String models = '/models'; // S17
+  static const String modelProfiles = '/models/profiles'; // S38
   static const String botMemory = '/bots/:botId/memory'; // S18
   static const String channel = '/channels/:channelId'; // S19
   static const String audit = '/audit'; // S20
@@ -147,6 +153,7 @@ class HugoScreenRegistry {
     this.companionsBuilder,
     this.devicesBuilder,
     this.modelsBuilder,
+    this.modelProfilesBuilder,
     this.botMemoryBuilder,
     this.channelBuilder,
     this.auditBuilder,
@@ -171,6 +178,7 @@ class HugoScreenRegistry {
   final ScreenBuilder? companionsBuilder;
   final ScreenBuilder? devicesBuilder;
   final ScreenBuilder? modelsBuilder;
+  final ScreenBuilder? modelProfilesBuilder;
   final ScreenBuilder? botMemoryBuilder;
   final ScreenBuilder? channelBuilder;
   final ScreenBuilder? auditBuilder;
@@ -315,12 +323,7 @@ final hugoRouterProvider = Provider<GoRouter>((ref) {
             builder: (BuildContext context, GoRouterState state) {
               final botId = state.pathParameters['botId'] ?? '';
               return registry.botMemoryBuilder?.call(context, state) ??
-                  HugoShellPlaceholderScreen(
-                    screenKey: const Key('bot-memory-page'),
-                    screenId: 'S18',
-                    title: 'Memory · $botId',
-                    subtitle: 'Read, edit, and undo what this bot remembers.',
-                  );
+                  MemoryScreen(botId: botId);
             },
           ),
           GoRoute(
@@ -413,36 +416,30 @@ final hugoRouterProvider = Provider<GoRouter>((ref) {
             path: HugoRoutes.companions,
             builder: (BuildContext context, GoRouterState state) =>
                 registry.companionsBuilder?.call(context, state) ??
-                const HugoShellPlaceholderScreen(
-                  screenKey: Key('companions-page'),
-                  screenId: 'S15',
-                  title: 'Companions',
-                  subtitle:
-                      'Create, wake, sleep, resize, and manage companion computers.',
-                ),
+                const CompanionsScreen(),
           ),
           GoRoute(
             path: HugoRoutes.devices,
             builder: (BuildContext context, GoRouterState state) =>
                 registry.devicesBuilder?.call(context, state) ??
-                const HugoShellPlaceholderScreen(
-                  screenKey: Key('devices-page'),
-                  screenId: 'S16',
-                  title: 'Devices',
-                  subtitle:
-                      'Inspect linked hosts, companions, phones, and browsers.',
-                ),
+                const DevicesScreen(),
           ),
           GoRoute(
             path: HugoRoutes.models,
             builder: (BuildContext context, GoRouterState state) =>
                 registry.modelsBuilder?.call(context, state) ??
+                const ModelsScreen(),
+          ),
+          GoRoute(
+            path: HugoRoutes.modelProfiles,
+            builder: (BuildContext context, GoRouterState state) =>
+                registry.modelProfilesBuilder?.call(context, state) ??
                 const HugoShellPlaceholderScreen(
-                  screenKey: Key('models-page'),
-                  screenId: 'S17',
-                  title: 'Models and inference',
+                  screenKey: Key('model-profiles-page'),
+                  screenId: 'S38',
+                  title: 'Model profiles & governance',
                   subtitle:
-                      'Configure engines, provider keys, model roles, and HUGO Inference.',
+                      'Manage curated profiles, cost caps, and Auto Lockdown policies.',
                 ),
           ),
           GoRoute(
@@ -486,12 +483,8 @@ final hugoRouterProvider = Provider<GoRouter>((ref) {
             path: HugoRoutes.link,
             builder: (BuildContext context, GoRouterState state) =>
                 registry.linkBuilder?.call(context, state) ??
-                const HugoShellPlaceholderScreen(
-                  screenKey: Key('link-device-page'),
-                  screenId: 'S30',
-                  title: 'Link a device',
-                  subtitle:
-                      'Approve a device or extension by entering its code or scanning a QR.',
+                DeviceLinkScreen(
+                  initialCode: state.uri.queryParameters['code'],
                 ),
           ),
         ],
