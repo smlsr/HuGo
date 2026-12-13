@@ -206,6 +206,7 @@ cloud-up: ## Stand up ENV=<env> end to end: tf-apply, kube, secrets, vertex, dep
 				bash scripts/cloud/adopt-edge.sh --dir "$${env_dir}" --project "$${project}" --env "$${env_name}" --tf-bin "$${tf_bin}" --gcloud-bin "$${gcloud_bin}"; \
 			fi; \
 		fi; \
+		trap 'rm -f "$${env_dir}/zz_adopt_cloudbuild_import.tf"' EXIT; \
 		if [ -z "$${tf_plan_file}" ] && [ -f scripts/cloud/adopt-cloudbuild.sh ]; then \
 			bash scripts/cloud/adopt-cloudbuild.sh --dir "$${env_dir}" --project "$${project}" --tf-bin "$${tf_bin}" --gcloud-bin "$${gcloud_bin}"; \
 		fi; \
@@ -220,6 +221,7 @@ cloud-up: ## Stand up ENV=<env> end to end: tf-apply, kube, secrets, vertex, dep
 			apply_args+=(-auto-approve); \
 		fi; \
 		"$${tf_bin}" -chdir="$${env_dir}" "$${apply_args[@]}"; \
+		rm -f "$${env_dir}/zz_adopt_cloudbuild_import.tf"; \
 	else \
 		$(MAKE) --no-print-directory tf-apply ENV="$${env_name}" $${scope_vars[@]+"$${scope_vars[@]}"}; \
 	fi; \
@@ -417,6 +419,7 @@ cloud-down: ## Tear down Helm release and Terraform infrastructure for ENV=<env>
 			echo "note: cluster $${cluster_name} not reachable in $${project}/$${kube_region}; skipping helm uninstall" >&2; \
 		fi; \
 	fi; \
+	rm -f "$${env_dir}/zz_adopt_cloudbuild_import.tf"; \
 	export TF_VAR_project_id="$${project}"; \
 	if [ -n "$${region}" ]; then export TF_VAR_region="$${region}"; fi; \
 	if [ "$${TF_SKIP_INIT:-0}" != "1" ]; then \

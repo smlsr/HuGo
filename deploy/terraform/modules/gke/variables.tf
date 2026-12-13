@@ -160,9 +160,9 @@ variable "kms_key_ids" {
 }
 
 variable "storage_object_admin_buckets" {
-  description = "Optional list of GCS bucket names (blobs, plugins from INF-TF-DATA) on which api, scheduler, and worker receive least-privilege roles/storage.objectAdmin."
-  type        = list(string)
-  default     = []
+  description = "Optional map of logical bucket keys (for example blobs, plugins from INF-TF-DATA) to GCS bucket names on which api, scheduler, and worker receive least-privilege roles/storage.objectAdmin."
+  type        = map(string)
+  default     = {}
 }
 
 variable "grant_project_secret_accessor" {

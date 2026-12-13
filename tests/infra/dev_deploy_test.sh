@@ -132,6 +132,19 @@ TEST_TF_LOG="$TF_LOG" TEST_GCLOUD_LOG="$GCLOUD_LOG" \
 assert_contains "AC1 tf-apply runs init + apply without impersonation" "$TF_LOG" "IMP=UNSET ARGS=-chdir=${FAKE_ENVS}/dev apply -input=false -auto-approve"
 assert_not_contains "AC1 tf-apply omits impersonate_service_account" "$TF_LOG" "impersonate_service_account"
 
+# Stale zz_adopt_cloudbuild_import.tf must be cleaned up by tf-apply EXIT trap.
+touch "${FAKE_ENVS}/dev/zz_adopt_cloudbuild_import.tf"
+TEST_TF_LOG="$TF_LOG" TEST_GCLOUD_LOG="$GCLOUD_LOG" \
+  HUGO_TF_SKIP_ADOPT=1 \
+  make --no-print-directory -C "$ROOT_DIR" tf-apply \
+    ENV=dev PROJECT=hugo-517401 REGION=us-central1 NO_IMPERSONATE=1 TF_AUTO_APPROVE=1 \
+    TF_ENVS_DIR="$FAKE_ENVS" TF_BIN="${FAKE_BIN}/terraform" GCLOUD_BIN="${FAKE_BIN}/gcloud"
+if [ ! -e "${FAKE_ENVS}/dev/zz_adopt_cloudbuild_import.tf" ]; then
+  ok "AC1 tf-apply removes zz_adopt_cloudbuild_import.tf on exit"
+else
+  bad "AC1 tf-apply removes zz_adopt_cloudbuild_import.tf on exit"
+fi
+
 : > "$GCLOUD_LOG"
 TEST_TF_LOG="$TF_LOG" TEST_GCLOUD_LOG="$GCLOUD_LOG" \
   make --no-print-directory -C "$ROOT_DIR" kube \
@@ -201,7 +214,10 @@ if [ "${1:-}" = "storage" ] && [ "${2:-}" = "objects" ] && [ "${3:-}" = "describ
     echo "1"
     exit 0
   fi
-  echo "HTTPError 404: matched no objects" >&2
+  bkt="${4#gs://}"
+  bkt="${bkt%%/*}"
+  enc="${rel//\//%2F}"
+  echo "ERROR: (gcloud.storage.objects.describe) gs://${bkt}/${enc} not found: 404." >&2
   exit 1
 fi
 if [ "${1:-}" = "storage" ] && [ "${2:-}" = "cp" ]; then

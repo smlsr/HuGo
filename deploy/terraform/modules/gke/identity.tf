@@ -87,8 +87,8 @@ locals {
 
   workload_storage_bindings = merge([
     for workload_key, spec in local.workload_specs : {
-      for idx, bucket in var.storage_object_admin_buckets :
-      "${workload_key}:${idx}" => {
+      for bucket_key, bucket in var.storage_object_admin_buckets :
+      "${workload_key}:${bucket_key}" => {
         workload_key = workload_key
         bucket       = bucket
       }
@@ -152,4 +152,35 @@ resource "google_storage_bucket_iam_member" "workload_storage" {
   bucket = each.value.bucket
   role   = "roles/storage.objectAdmin"
   member = "serviceAccount:${local.workload_gsa_emails[each.value.workload_key]}"
+}
+
+# Preserve existing index-keyed bindings provisioned before logical bucket map keys were introduced.
+moved {
+  from = google_storage_bucket_iam_member.workload_storage["api:0"]
+  to   = google_storage_bucket_iam_member.workload_storage["api:blobs"]
+}
+
+moved {
+  from = google_storage_bucket_iam_member.workload_storage["api:1"]
+  to   = google_storage_bucket_iam_member.workload_storage["api:plugins"]
+}
+
+moved {
+  from = google_storage_bucket_iam_member.workload_storage["scheduler:0"]
+  to   = google_storage_bucket_iam_member.workload_storage["scheduler:blobs"]
+}
+
+moved {
+  from = google_storage_bucket_iam_member.workload_storage["scheduler:1"]
+  to   = google_storage_bucket_iam_member.workload_storage["scheduler:plugins"]
+}
+
+moved {
+  from = google_storage_bucket_iam_member.workload_storage["worker:0"]
+  to   = google_storage_bucket_iam_member.workload_storage["worker:blobs"]
+}
+
+moved {
+  from = google_storage_bucket_iam_member.workload_storage["worker:1"]
+  to   = google_storage_bucket_iam_member.workload_storage["worker:plugins"]
 }

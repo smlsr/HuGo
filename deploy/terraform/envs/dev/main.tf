@@ -48,18 +48,21 @@ module "data" {
 module "gke" {
   source = "../../modules/gke"
 
-  project_id                         = var.project_id
-  region                             = var.region
-  env                                = "dev"
-  enabled_services                   = module.foundation.enabled_services
-  vpc_id                             = module.foundation.vpc_id
-  subnet_id                          = module.foundation.subnet_id
-  pods_secondary_range_name          = module.foundation.pods_secondary_range_name
-  services_secondary_range_name      = module.foundation.services_secondary_range_name
-  artifact_registry_repository_id    = module.foundation.artifact_registry_repository_id
-  grant_artifact_registry_reader     = true
-  kms_key_ids                        = module.foundation.kms_key_ids
-  storage_object_admin_buckets       = [module.data.blobs_bucket_name, module.data.plugins_bucket_name]
+  project_id                      = var.project_id
+  region                          = var.region
+  env                             = "dev"
+  enabled_services                = module.foundation.enabled_services
+  vpc_id                          = module.foundation.vpc_id
+  subnet_id                       = module.foundation.subnet_id
+  pods_secondary_range_name       = module.foundation.pods_secondary_range_name
+  services_secondary_range_name   = module.foundation.services_secondary_range_name
+  artifact_registry_repository_id = module.foundation.artifact_registry_repository_id
+  grant_artifact_registry_reader  = true
+  kms_key_ids                     = module.foundation.kms_key_ids
+  storage_object_admin_buckets = {
+    blobs   = module.data.blobs_bucket_name
+    plugins = module.data.plugins_bucket_name
+  }
   grant_project_secret_accessor      = var.gke_grant_project_secret_accessor
   master_ipv4_cidr_block             = var.gke_master_ipv4_cidr_block
   enable_private_endpoint            = var.gke_enable_private_endpoint

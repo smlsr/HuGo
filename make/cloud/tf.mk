@@ -248,6 +248,7 @@ tf-plan: ## Run Terraform plan for ENV impersonating hugo-installer
 	if [ -f scripts/cloud/adopt-edge.sh ]; then \
 		bash scripts/cloud/adopt-edge.sh --dir "$${env_dir}" --project "$${project}" --env "$${env_name}" --tf-bin "$${tf_bin}" --gcloud-bin "$${GCLOUD_BIN:-gcloud}"; \
 	fi; \
+	trap 'rm -f "$${env_dir}/zz_adopt_cloudbuild_import.tf"' EXIT; \
 	if [ -f scripts/cloud/adopt-cloudbuild.sh ]; then \
 		bash scripts/cloud/adopt-cloudbuild.sh --dir "$${env_dir}" --project "$${project}" --tf-bin "$${tf_bin}" --gcloud-bin "$${GCLOUD_BIN:-gcloud}"; \
 	fi; \
@@ -262,7 +263,8 @@ tf-plan: ## Run Terraform plan for ENV impersonating hugo-installer
 		esac; \
 		plan_args+=("-out=$${tf_plan_out}"); \
 	fi; \
-	"$${tf_bin}" -chdir="$${env_dir}" "$${plan_args[@]}"
+	"$${tf_bin}" -chdir="$${env_dir}" "$${plan_args[@]}"; \
+	rm -f "$${env_dir}/zz_adopt_cloudbuild_import.tf"
 
 tf-apply: ## Run Terraform apply for ENV impersonating hugo-installer
 	@set -euo pipefail; \
@@ -402,6 +404,7 @@ tf-apply: ## Run Terraform apply for ENV impersonating hugo-installer
 			bash scripts/cloud/adopt-edge.sh --dir "$${env_dir}" --project "$${project}" --env "$${env_name}" --tf-bin "$${tf_bin}" --gcloud-bin "$${GCLOUD_BIN:-gcloud}"; \
 		fi; \
 	fi; \
+	trap 'rm -f "$${env_dir}/zz_adopt_cloudbuild_import.tf"' EXIT; \
 	if [ -z "$${tf_plan_file}" ] && [ -f scripts/cloud/adopt-cloudbuild.sh ]; then \
 		bash scripts/cloud/adopt-cloudbuild.sh --dir "$${env_dir}" --project "$${project}" --tf-bin "$${tf_bin}" --gcloud-bin "$${GCLOUD_BIN:-gcloud}"; \
 	fi; \
@@ -415,7 +418,8 @@ tf-apply: ## Run Terraform apply for ENV impersonating hugo-installer
 	elif [ "$${tf_auto_approve}" = "1" ]; then \
 		apply_args+=(-auto-approve); \
 	fi; \
-	"$${tf_bin}" -chdir="$${env_dir}" "$${apply_args[@]}"
+	"$${tf_bin}" -chdir="$${env_dir}" "$${apply_args[@]}"; \
+	rm -f "$${env_dir}/zz_adopt_cloudbuild_import.tf"
 
 kube: ## Configure kubeconfig for ENV GKE cluster impersonating hugo-installer (zero static keys)
 	@set -euo pipefail; \
