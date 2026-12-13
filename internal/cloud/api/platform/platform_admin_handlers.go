@@ -613,6 +613,7 @@ func (h *Handler) writePlatformAdminError(w http.ResponseWriter, r *http.Request
 	case errors.Is(err, platformsvc.ErrAlreadyActive),
 		errors.Is(err, platformsvc.ErrAlreadyRevoked),
 		errors.Is(err, platformsvc.ErrVersionConflict),
+		errors.Is(err, platformsvc.ErrUserIDEmailMismatch),
 		errors.Is(err, ports.ErrConflict):
 		h.logOutcome(ctx, "conflict")
 		httpx.ErrorContext(w, ctx, http.StatusConflict, httpx.CodeConflict, err)

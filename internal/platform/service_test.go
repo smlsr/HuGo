@@ -914,3 +914,309 @@ func TestBugbotR2_UpdateAdminBackfillEmptyUserIDChecksActiveUserConflict(t *test
 		t.Fatalf("VerifyChain: %v", err)
 	}
 }
+
+func TestBugbotR3_EnsurePlatformAdminUserMismatchFailsClosed(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "platform_r3_uid_email_mismatch.db")
+	st, err := platformadmin.Open(ctx, platformadmin.DialectSQLite, dbPath)
+	if err != nil {
+		t.Fatalf("platformadmin.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	sqlDB, err := st.DB().DB()
+	if err != nil {
+		t.Fatalf("st.DB().DB(): %v", err)
+	}
+	if err := platformadmin.ApplySQLiteSchema(ctx, sqlDB); err != nil {
+		t.Fatalf("ApplySQLiteSchema: %v", err)
+	}
+	if err := st.DB().Exec(`
+		CREATE TABLE IF NOT EXISTS users (
+			id TEXT PRIMARY KEY,
+			email TEXT NOT NULL UNIQUE,
+			display_name TEXT,
+			auth_type TEXT NOT NULL,
+			idp TEXT,
+			idp_subject TEXT,
+			password_hash TEXT,
+			status TEXT NOT NULL,
+			created_at TIMESTAMP NOT NULL
+		);
+		CREATE TABLE IF NOT EXISTS casbin_rule (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			ptype TEXT, v0 TEXT, v1 TEXT, v2 TEXT, v3 TEXT, v4 TEXT, v5 TEXT
+		);
+	`).Error; err != nil {
+		t.Fatalf("create users/casbin_rule tables: %v", err)
+	}
+
+	wrapper, err := vault.NewLocalKeyRingFromString("test-kms-v1:" + hex.EncodeToString([]byte(strings.Repeat("M", 32))))
+	if err != nil {
+		t.Fatalf("NewLocalKeyRingFromString: %v", err)
+	}
+	cipher, err := vault.NewEnvelopeCipher(wrapper)
+	if err != nil {
+		t.Fatalf("NewEnvelopeCipher: %v", err)
+	}
+	now := time.Date(2026, 12, 12, 21, 0, 0, 0, time.UTC)
+	clk := fakes.NewFakeClock(now)
+
+	syncer := NewStoreGrantSyncer(st, nil, clk)
+	svc, err := NewService(Config{
+		Store:       st,
+		Cipher:      cipher,
+		Clock:       clk,
+		GrantSyncer: syncer,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	uidA := "01J00000000000000000USERA1"
+	uidB := "01J00000000000000000USERB2"
+	uidC := "01J00000000000000000USERC3"
+	for _, u := range []corestore.User{
+		{ID: uidA, Email: "alice-user@hugo.test", AuthType: "oidc", Status: "active", CreatedAt: now},
+		{ID: uidB, Email: "bob-user@hugo.test", AuthType: "oidc", Status: "active", CreatedAt: now},
+		{ID: uidC, Email: "carol-revoked@hugo.test", AuthType: "oidc", Status: "active", CreatedAt: now},
+	} {
+		if err := st.DB().Create(&u).Error; err != nil {
+			t.Fatalf("seed user %s: %v", u.Email, err)
+		}
+	}
+	// Seed a revoked platform admin row for carol-revoked@hugo.test so uidC belongs to a revoked user.
+	revokedAt := now.Add(-time.Hour)
+	revokedBy := "seed"
+	if _, err := st.Admins().Upsert(ctx, platformadmin.PlatformAdmin{
+		ID:            "plat-admin-carol-revoked",
+		UserID:        uidC,
+		Email:         "carol-revoked@hugo.test",
+		CanonicalRole: platformadmin.CanonicalPlatformRole,
+		RoleLabel:     "revoked",
+		Status:        platformadmin.AdminStatusRevoked,
+		CreatedBy:     "seed",
+		UpdatedBy:     "seed",
+		CreatedAt:     now.Add(-2 * time.Hour),
+		UpdatedAt:     revokedAt,
+		RevokedAt:     &revokedAt,
+		RevokedBy:     &revokedBy,
+	}); err != nil {
+		t.Fatalf("seed revoked carol admin: %v", err)
+	}
+
+	assertZeroOperatorGrants := func(t *testing.T, label string) {
+		t.Helper()
+		var cnt int64
+		if err := st.DB().Model(&corestore.CasbinRule{}).Where("ptype = ? AND v1 = ?", "g", "role:operator").Count(&cnt).Error; err != nil {
+			t.Fatalf("%s: count casbin grants: %v", label, err)
+		}
+		if cnt != 0 {
+			t.Fatalf("%s: expected 0 role:operator casbin grants, got %d", label, cnt)
+		}
+	}
+	assertUserCount := func(t *testing.T, label string, want int64) {
+		t.Helper()
+		var cnt int64
+		if err := st.DB().Model(&corestore.User{}).Count(&cnt).Error; err != nil {
+			t.Fatalf("%s: count users: %v", label, err)
+		}
+		if cnt != want {
+			t.Fatalf("%s: users count = %d, want %d", label, cnt, want)
+		}
+	}
+
+	// 1a. CreateOrPromoteAdmin: existing email (user A) + user_id naming non-admin user B -> ErrUserIDEmailMismatch.
+	if _, err := svc.CreateOrPromoteAdmin(ctx, CreateAdminInput{
+		Actor:  "operator@hugo.test",
+		Email:  "alice-user@hugo.test",
+		UserID: uidB,
+	}); !errors.Is(err, ErrUserIDEmailMismatch) {
+		t.Fatalf("CreateOrPromoteAdmin(email=A, user_id=B) err = %v, want ErrUserIDEmailMismatch", err)
+	}
+
+	// 1b. CreateOrPromoteAdmin: existing email (user A) + fresh UUID -> ErrUserIDEmailMismatch.
+	if _, err := svc.CreateOrPromoteAdmin(ctx, CreateAdminInput{
+		Actor:  "operator@hugo.test",
+		Email:  "alice-user@hugo.test",
+		UserID: "550e8400-e29b-41d4-a716-446655440000",
+	}); !errors.Is(err, ErrUserIDEmailMismatch) {
+		t.Fatalf("CreateOrPromoteAdmin(email=A, user_id=fresh-uuid) err = %v, want ErrUserIDEmailMismatch", err)
+	}
+
+	// 2a. CreateOrPromoteAdmin: brand-new email + user_id naming existing non-admin user B -> ErrUserIDEmailMismatch.
+	if _, err := svc.CreateOrPromoteAdmin(ctx, CreateAdminInput{
+		Actor:  "operator@hugo.test",
+		Email:  "spoofed-new@hugo.test",
+		UserID: uidB,
+	}); !errors.Is(err, ErrUserIDEmailMismatch) {
+		t.Fatalf("CreateOrPromoteAdmin(email=new, user_id=B) err = %v, want ErrUserIDEmailMismatch", err)
+	}
+
+	// 2b. CreateOrPromoteAdmin: brand-new email + user_id naming existing revoked user C -> ErrUserIDEmailMismatch.
+	if _, err := svc.CreateOrPromoteAdmin(ctx, CreateAdminInput{
+		Actor:  "operator@hugo.test",
+		Email:  "spoofed-revoked@hugo.test",
+		UserID: uidC,
+	}); !errors.Is(err, ErrUserIDEmailMismatch) {
+		t.Fatalf("CreateOrPromoteAdmin(email=new, user_id=revoked-C) err = %v, want ErrUserIDEmailMismatch", err)
+	}
+
+	// 2c. CreateOrPromoteAdmin: re-promoting revoked carol-revoked@hugo.test with mismatched user_id=uidB -> ErrUserIDEmailMismatch.
+	if _, err := svc.CreateOrPromoteAdmin(ctx, CreateAdminInput{
+		Actor:  "operator@hugo.test",
+		Email:  "carol-revoked@hugo.test",
+		UserID: uidB,
+	}); !errors.Is(err, ErrUserIDEmailMismatch) {
+		t.Fatalf("CreateOrPromoteAdmin(revoked email=C, user_id=B) err = %v, want ErrUserIDEmailMismatch", err)
+	}
+
+	assertZeroOperatorGrants(t, "after mismatched CreateOrPromoteAdmin calls")
+	assertUserCount(t, "after mismatched CreateOrPromoteAdmin calls", 3)
+
+	// 3. UpdateAdmin: both mismatch directions on revoked-row reactivation (while uidB is non-admin)
+	// AND active-row metadata update.
+	revokedMismatchRows := []platformadmin.PlatformAdmin{
+		{
+			ID:            "plat-admin-rev-emailA-uidB",
+			UserID:        uidB,
+			Email:         "alice-user@hugo.test",
+			CanonicalRole: platformadmin.CanonicalPlatformRole,
+			RoleLabel:     "revoked",
+			Status:        platformadmin.AdminStatusRevoked,
+			CreatedBy:     "seed",
+			UpdatedBy:     "seed",
+			CreatedAt:     now.Add(-time.Hour),
+			UpdatedAt:     now.Add(-time.Hour),
+			RevokedAt:     &revokedAt,
+			RevokedBy:     &revokedBy,
+		},
+		{
+			ID:            "plat-admin-rev-emailA-uuid",
+			UserID:        "550e8400-e29b-41d4-a716-446655440000",
+			Email:         "alice-user-uuid@hugo.test",
+			CanonicalRole: platformadmin.CanonicalPlatformRole,
+			RoleLabel:     "revoked",
+			Status:        platformadmin.AdminStatusRevoked,
+			CreatedBy:     "seed",
+			UpdatedBy:     "seed",
+			CreatedAt:     now.Add(-time.Hour),
+			UpdatedAt:     now.Add(-time.Hour),
+			RevokedAt:     &revokedAt,
+			RevokedBy:     &revokedBy,
+		},
+		{
+			ID:            "plat-admin-rev-emailNew-uidB",
+			UserID:        uidB,
+			Email:         "brandnew-revoked@hugo.test",
+			CanonicalRole: platformadmin.CanonicalPlatformRole,
+			RoleLabel:     "revoked",
+			Status:        platformadmin.AdminStatusRevoked,
+			CreatedBy:     "seed",
+			UpdatedBy:     "seed",
+			CreatedAt:     now.Add(-time.Hour),
+			UpdatedAt:     now.Add(-time.Hour),
+			RevokedAt:     &revokedAt,
+			RevokedBy:     &revokedBy,
+		},
+	}
+	// Seed user for alice-user-uuid@hugo.test with a different ULID so fresh UUID mismatches it.
+	if err := st.DB().Create(&corestore.User{
+		ID:        "01J00000000000000000USERD4",
+		Email:     "alice-user-uuid@hugo.test",
+		AuthType:  "oidc",
+		Status:    "active",
+		CreatedAt: now,
+	}).Error; err != nil {
+		t.Fatalf("seed user alice-user-uuid: %v", err)
+	}
+	for _, row := range revokedMismatchRows {
+		r := row
+		if err := st.DB().Create(&r).Error; err != nil {
+			t.Fatalf("seed mismatched row %s: %v", r.ID, err)
+		}
+	}
+
+	activeStatus := platformadmin.AdminStatusActive
+	if _, err := svc.UpdateAdmin(ctx, UpdateAdminInput{
+		Actor:   "operator@hugo.test",
+		AdminID: "plat-admin-rev-emailA-uidB",
+		Status:  &activeStatus,
+	}); !errors.Is(err, ErrUserIDEmailMismatch) {
+		t.Fatalf("UpdateAdmin(reactivate email=A, user_id=B) err = %v, want ErrUserIDEmailMismatch", err)
+	}
+	if _, err := svc.UpdateAdmin(ctx, UpdateAdminInput{
+		Actor:   "operator@hugo.test",
+		AdminID: "plat-admin-rev-emailA-uuid",
+		Status:  &activeStatus,
+	}); !errors.Is(err, ErrUserIDEmailMismatch) {
+		t.Fatalf("UpdateAdmin(reactivate email=D, user_id=fresh-uuid) err = %v, want ErrUserIDEmailMismatch", err)
+	}
+	if _, err := svc.UpdateAdmin(ctx, UpdateAdminInput{
+		Actor:   "operator@hugo.test",
+		AdminID: "plat-admin-rev-emailNew-uidB",
+		Status:  &activeStatus,
+	}); !errors.Is(err, ErrUserIDEmailMismatch) {
+		t.Fatalf("UpdateAdmin(reactivate email=new, user_id=B) err = %v, want ErrUserIDEmailMismatch", err)
+	}
+
+	// Now seed an already-active row with mismatched user_id=uidB and verify metadata UpdateAdmin fails closed.
+	activeMismatched := platformadmin.PlatformAdmin{
+		ID:            "plat-admin-act-emailNew-uidB",
+		UserID:        uidB,
+		Email:         "brandnew-active@hugo.test",
+		CanonicalRole: platformadmin.CanonicalPlatformRole,
+		RoleLabel:     "Platform Admin",
+		Status:        platformadmin.AdminStatusActive,
+		CreatedBy:     "seed",
+		UpdatedBy:     "seed",
+		CreatedAt:     now.Add(-time.Hour),
+		UpdatedAt:     now.Add(-time.Hour),
+	}
+	if err := st.DB().Create(&activeMismatched).Error; err != nil {
+		t.Fatalf("seed active mismatched row: %v", err)
+	}
+	note := "should not apply"
+	if _, err := svc.UpdateAdmin(ctx, UpdateAdminInput{
+		Actor:   "operator@hugo.test",
+		AdminID: "plat-admin-act-emailNew-uidB",
+		Note:    &note,
+	}); !errors.Is(err, ErrUserIDEmailMismatch) {
+		t.Fatalf("UpdateAdmin(active note email=new, user_id=B) err = %v, want ErrUserIDEmailMismatch", err)
+	}
+
+	// Verify zero users inserted, zero role:operator grants created, and rows remained unchanged.
+	assertZeroOperatorGrants(t, "after mismatched UpdateAdmin calls")
+	assertUserCount(t, "after mismatched UpdateAdmin calls", 4)
+	if got, err := st.Admins().Get(ctx, "plat-admin-rev-emailNew-uidB"); err != nil || got.Status != platformadmin.AdminStatusRevoked {
+		t.Fatalf("revoked row mutated unexpectedly: status=%q err=%v", got.Status, err)
+	}
+	if got, err := st.Admins().Get(ctx, "plat-admin-act-emailNew-uidB"); err != nil || got.Note != "" {
+		t.Fatalf("active mismatched row mutated unexpectedly: note=%q err=%v", got.Note, err)
+	}
+
+	// Verify refusal audits for all 9 mismatch refusals exist on a valid chain without leaking emails.
+	audits, err := st.Audit().List(ctx, 50)
+	if err != nil {
+		t.Fatalf("Audit().List: %v", err)
+	}
+	createRefusals, updateRefusals := 0, 0
+	for _, ev := range audits {
+		if ev.Outcome == "deny" && ev.Reason == "user_id_email_mismatch" {
+			if strings.Contains(ev.Actor, "@") || strings.Contains(ev.ResourceID, "@") {
+				t.Errorf("refusal audit %s leaked email: actor=%q resource_id=%q", ev.ID, ev.Actor, ev.ResourceID)
+			}
+			switch ev.Action {
+			case "platform.admin.create":
+				createRefusals++
+			case "platform.admin.update":
+				updateRefusals++
+			}
+		}
+	}
+	if createRefusals != 5 || updateRefusals != 4 {
+		t.Fatalf("refusal audit counts = (create=%d update=%d), want (5, 4)", createRefusals, updateRefusals)
+	}
+	if _, err := st.Audit().VerifyChain(ctx); err != nil {
+		t.Fatalf("VerifyChain: %v", err)
+	}
+}

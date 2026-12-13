@@ -70,12 +70,13 @@ var (
 
 // Domain sentinel errors mapped cleanly to RFC 9457 Problem responses by HTTP handlers.
 var (
-	ErrLastActiveAdmin   = errors.New("platform: cannot remove or revoke the last active platform admin")
-	ErrAlreadyActive     = errors.New("platform: platform admin is already active")
-	ErrAlreadyRevoked    = errors.New("platform: resource is already revoked")
-	ErrVersionConflict   = errors.New("platform: maintenance version conflict")
-	ErrKMSUnavailable    = errors.New("platform: kms envelope cipher unavailable")
-	ErrCrossPlaneRefused = errors.New("platform: tenant/byok credentials are forbidden on platform secret plane")
+	ErrLastActiveAdmin     = errors.New("platform: cannot remove or revoke the last active platform admin")
+	ErrAlreadyActive       = errors.New("platform: platform admin is already active")
+	ErrAlreadyRevoked      = errors.New("platform: resource is already revoked")
+	ErrVersionConflict     = errors.New("platform: maintenance version conflict")
+	ErrKMSUnavailable      = errors.New("platform: kms envelope cipher unavailable")
+	ErrCrossPlaneRefused   = errors.New("platform: tenant/byok credentials are forbidden on platform secret plane")
+	ErrUserIDEmailMismatch = errors.New("platform: user_id does not match user email")
 
 	// errTxRollbackConflict is an unexported rollback sentinel returned from
 	// InSerializedTx closures when a 409 conflict is detected so any provisional
@@ -476,6 +477,7 @@ func (s *Service) CreateOrPromoteAdmin(ctx context.Context, in CreateAdminInput)
 
 	var out AdminView
 	var conflictExistingID string
+	mismatchTargetID := "platform_admin"
 
 	err := s.store.InSerializedTx(ctx, advisoryLockAdmins, func(txCtx context.Context) error {
 		existing, err := s.store.Admins().GetByEmail(txCtx, email)
@@ -495,14 +497,20 @@ func (s *Service) CreateOrPromoteAdmin(ctx context.Context, in CreateAdminInput)
 		aliasOf := ""
 		if existed {
 			adminID = existing.ID
+			mismatchTargetID = existing.ID
 			createdAt = existing.CreatedAt
 			createdBy = existing.CreatedBy
 			aliasOf = existing.AliasOf
 		}
 
 		userID := strings.TrimSpace(in.UserID)
-		if existed && userID == "" {
-			userID = existing.UserID
+		if existed {
+			existingUID := strings.TrimSpace(existing.UserID)
+			if userID == "" {
+				userID = existingUID
+			} else if existingUID != "" && userID != existingUID {
+				return fmt.Errorf("%w: requested user_id does not match existing platform admin record", ErrUserIDEmailMismatch)
+			}
 		}
 		// Check distinct active user_id BEFORE provisioning any user row so a
 		// conflicting caller-supplied user_id never hits a users PK duplicate or
@@ -600,6 +608,12 @@ func (s *Service) CreateOrPromoteAdmin(ctx context.Context, in CreateAdminInput)
 		})
 		return AdminView{}, fmt.Errorf("%w: admin %s is already active", ErrAlreadyActive, conflictExistingID)
 	}
+	if errors.Is(err, ErrUserIDEmailMismatch) {
+		_, _ = s.recordRefusalAudit(ctx, actor, "platform.admin.create", "platform_admin", mismatchTargetID, "user_id_email_mismatch", platformadmin.JSONMap{
+			"mode": mode,
+		})
+		return AdminView{}, err
+	}
 	if err != nil {
 		return AdminView{}, err
 	}
@@ -657,6 +671,10 @@ func (s *Service) UpdateAdmin(ctx context.Context, in UpdateAdminInput) (AdminVi
 	var blockedLastAdmin bool
 	var conflictExistingID string
 	var grantChanged bool
+	var desiredStatusForAudit string
+	if in.Status != nil {
+		desiredStatusForAudit = strings.ToLower(strings.TrimSpace(*in.Status))
+	}
 
 	err := s.store.InSerializedTx(ctx, advisoryLockAdmins, func(txCtx context.Context) error {
 		cur, err := s.store.Admins().Get(txCtx, adminID)
@@ -751,27 +769,36 @@ func (s *Service) UpdateAdmin(ctx context.Context, in UpdateAdminInput) (AdminVi
 				grantChanged = true
 			}
 		}
-		if next.Status == platformadmin.AdminStatusActive && strings.TrimSpace(next.UserID) == "" {
-			userID := ""
-			if s.grantSyncer != nil {
-				resolvedUID, uErr := s.grantSyncer.EnsurePlatformAdminUser(txCtx, next.Email, "", "")
-				if uErr != nil {
+		if next.Status == platformadmin.AdminStatusActive {
+			if strings.TrimSpace(next.UserID) == "" {
+				userID := ""
+				if s.grantSyncer != nil {
+					resolvedUID, uErr := s.grantSyncer.EnsurePlatformAdminUser(txCtx, next.Email, "", "")
+					if uErr != nil {
+						return uErr
+					}
+					userID = resolvedUID
+				}
+				if userID == "" {
+					userID = platformadmin.NewULID(s.clock)
+				}
+				if activeOwner, uErr := s.store.Admins().GetActiveByUserID(txCtx, userID); uErr == nil && activeOwner.ID != cur.ID {
+					conflictExistingID = activeOwner.ID
+					return errTxRollbackConflict
+				} else if uErr != nil && !errors.Is(uErr, ports.ErrNotFound) {
 					return uErr
 				}
-				userID = resolvedUID
+				next.UserID = userID
+				grantOperatorGrant = true
+				grantChanged = true
+			} else if !grantOperatorGrant && s.grantSyncer != nil {
+				// Verify stored user_id still matches the email in `users` so an
+				// inconsistent active record fails closed rather than preserving a
+				// cross-user binding.
+				if _, uErr := s.grantSyncer.EnsurePlatformAdminUser(txCtx, next.Email, "", next.UserID); uErr != nil {
+					return uErr
+				}
 			}
-			if userID == "" {
-				userID = platformadmin.NewULID(s.clock)
-			}
-			if activeOwner, uErr := s.store.Admins().GetActiveByUserID(txCtx, userID); uErr == nil && activeOwner.ID != cur.ID {
-				conflictExistingID = activeOwner.ID
-				return errTxRollbackConflict
-			} else if uErr != nil && !errors.Is(uErr, ports.ErrNotFound) {
-				return uErr
-			}
-			next.UserID = userID
-			grantOperatorGrant = true
-			grantChanged = true
 		}
 		next.UpdatedBy = actor
 		next.UpdatedAt = now
@@ -833,6 +860,14 @@ func (s *Service) UpdateAdmin(ctx context.Context, in UpdateAdminInput) (AdminVi
 			"conflicting_admin_id": conflictExistingID,
 		})
 		return AdminView{}, fmt.Errorf("%w: user is already an active platform admin (%s)", ErrAlreadyActive, conflictExistingID)
+	}
+	if errors.Is(err, ErrUserIDEmailMismatch) {
+		meta := platformadmin.JSONMap{}
+		if desiredStatusForAudit != "" {
+			meta["desired_status"] = desiredStatusForAudit
+		}
+		_, _ = s.recordRefusalAudit(ctx, actor, "platform.admin.update", "platform_admin", adminID, "user_id_email_mismatch", meta)
+		return AdminView{}, err
 	}
 	if err != nil {
 		return AdminView{}, err

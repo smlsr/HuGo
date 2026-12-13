@@ -1521,3 +1521,94 @@ func TestBugbotR2_PlatformContractShardsAllFourPass(t *testing.T) {
 		t.Fatalf("expected both removePlatformAdmin cases executed across 4 shards (catalog=%v platform=%v total=%d)", seenRemoveCatalog, seenRemovePlatform, totalPlatformCases)
 	}
 }
+
+func TestBugbotR3_PlatformAdminHTTPUserIDEmailMismatchReturns409AndZeroGrants(t *testing.T) {
+	ctx := context.Background()
+	env := setupPlatformAdminTestEnv(t)
+	now := env.clock.Now().UTC()
+
+	// Seed a revoked mismatched platform admin row for PATCH verification.
+	revokedAt := now.Add(-time.Hour)
+	revokedBy := "seed"
+	if err := env.paStore.DB().Create(&platformadmin.PlatformAdmin{
+		ID:            "plat-admin-r3-mismatch-rev",
+		UserID:        acmeMemberUserID,
+		Email:         "spoofed-reactivate@hugo.test",
+		CanonicalRole: platformadmin.CanonicalPlatformRole,
+		RoleLabel:     "revoked",
+		Status:        platformadmin.AdminStatusRevoked,
+		CreatedBy:     "seed",
+		UpdatedBy:     "seed",
+		CreatedAt:     now.Add(-2 * time.Hour),
+		UpdatedAt:     revokedAt,
+		RevokedAt:     &revokedAt,
+		RevokedBy:     &revokedBy,
+	}).Error; err != nil {
+		t.Fatalf("seed mismatched revoked row: %v", err)
+	}
+
+	// 1. POST with existing email (member@acme.test) + wrong user_id (acmeViewerUserID) -> 409 Conflict.
+	req1, rec1 := env.do(http.MethodPost, "/api/v1/platform/admins", "operator@hugo.test", nil, map[string]any{
+		"email":   "member@acme.test",
+		"user_id": acmeViewerUserID,
+	})
+	if rec1.Code != http.StatusConflict {
+		t.Fatalf("POST mismatch (existing email + other user_id) status = %d, want 409 (body=%s)", rec1.Code, rec1.Body.String())
+	}
+	env.assertOpenAPIResponse(req1, rec1)
+
+	// 2. POST with existing email (member@acme.test) + fresh UUID -> 409 Conflict.
+	req2, rec2 := env.do(http.MethodPost, "/api/v1/platform/admins", "operator@hugo.test", nil, map[string]any{
+		"email":   "member@acme.test",
+		"user_id": "550e8400-e29b-41d4-a716-446655440000",
+	})
+	if rec2.Code != http.StatusConflict {
+		t.Fatalf("POST mismatch (existing email + fresh UUID) status = %d, want 409 (body=%s)", rec2.Code, rec2.Body.String())
+	}
+	env.assertOpenAPIResponse(req2, rec2)
+
+	// 3. POST with brand-new email + existing non-admin user_id (acmeMemberUserID) -> 409 Conflict.
+	req3, rec3 := env.do(http.MethodPost, "/api/v1/platform/admins", "operator@hugo.test", nil, map[string]any{
+		"email":   "brandnew-spoof@hugo.test",
+		"user_id": acmeMemberUserID,
+	})
+	if rec3.Code != http.StatusConflict {
+		t.Fatalf("POST mismatch (new email + existing user_id) status = %d, want 409 (body=%s)", rec3.Code, rec3.Body.String())
+	}
+	env.assertOpenAPIResponse(req3, rec3)
+
+	// 4. PATCH reactivating revoked mismatched admin -> 409 Conflict.
+	req4, rec4 := env.do(http.MethodPatch, "/api/v1/platform/admins/plat-admin-r3-mismatch-rev", "operator@hugo.test", nil, map[string]any{
+		"status": "active",
+	})
+	if rec4.Code != http.StatusConflict {
+		t.Fatalf("PATCH reactivate mismatch status = %d, want 409 (body=%s)", rec4.Code, rec4.Body.String())
+	}
+	env.assertOpenAPIResponse(req4, rec4)
+
+	// 5. Neither member@acme.test nor viewer@acme.test received role:operator; both still get 403!
+	for _, persona := range []string{"member@acme.test", "viewer@acme.test"} {
+		_, rec := env.do(http.MethodGet, "/api/v1/platform/maintenance", persona, nil, nil)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("%s unexpectedly accessed /api/v1/platform/maintenance: status=%d (body=%s)", persona, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 6. Confirm all 4 user_id_email_mismatch refusal audits were persisted on a valid SHA-256 chain.
+	audits, err := env.paStore.Audit().List(ctx, 50)
+	if err != nil {
+		t.Fatalf("Audit().List: %v", err)
+	}
+	mismatchAudits := 0
+	for _, ev := range audits {
+		if ev.Outcome == "deny" && ev.Reason == "user_id_email_mismatch" {
+			mismatchAudits++
+		}
+	}
+	if mismatchAudits != 4 {
+		t.Fatalf("user_id_email_mismatch refusal audit count = %d, want 4", mismatchAudits)
+	}
+	if _, err := env.paStore.Audit().VerifyChain(ctx); err != nil {
+		t.Fatalf("VerifyChain: %v", err)
+	}
+}
