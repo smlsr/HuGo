@@ -260,11 +260,15 @@ if "://" in dsn:
     db = u.path.lstrip("/")
     if db:
         cfg["PGDATABASE"] = urllib.parse.unquote(db)
-    qs = urllib.parse.parse_qs(u.query, keep_blank_values=False)
-    for qk, vals in qs.items():
-        mapped = LIBPQ_MAP.get(qk.strip().lower())
-        if mapped and vals:
-            cfg[mapped] = vals[-1]
+    for part in u.query.split("&"):
+        if not part or "=" not in part:
+            continue
+        raw_k, raw_v = part.split("=", 1)
+        qk = urllib.parse.unquote(raw_k).strip().lower()
+        qv = urllib.parse.unquote(raw_v)
+        mapped = LIBPQ_MAP.get(qk)
+        if mapped and qv != "":
+            cfg[mapped] = qv
 else:
     for k, v in parse_kv_dsn(dsn).items():
         mapped = LIBPQ_MAP.get(k)

@@ -792,6 +792,37 @@ func TestVERDEPLOYDRILLS_AC4_DryRunAndOperationalDrillsBackupMigrationSecretUpgr
 				t.Errorf("KV postgres drill missing %q in capture:\n%s", want, kvText)
 			}
 		}
+
+		// Case 3: RFC 3986 URI query decoding preserves literal '+' AND decodes '%2B' to '+' (never spaces).
+		binPlus, capPlus := makeMockPGTools(t)
+		plusEnv := append([]string{
+			"PATH=" + binPlus + string(os.PathListSeparator) + os.Getenv("PATH"),
+			"DATABASE_URL=postgresql://plususer@/plusdb?host=db+1.internal&password=p%2Bw+42&sslmode=verify-full&sslrootcert=/etc/ca+prod%2B1.pem&options=-c%20timezone%3DUTC+0%2B1&sslcert=",
+		}, ambientHostile...)
+		code, stdout, stderr = runScript(t, root, "scripts/drills/backup_restore.sh", plusEnv, "--mode", "postgres", "--json")
+		if code != 0 {
+			t.Fatalf("postgres '+' URI drill exited %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+		}
+		plusTextBytes, err := os.ReadFile(capPlus)
+		if err != nil {
+			t.Fatalf("read plus capture: %v", err)
+		}
+		plusText := string(plusTextBytes)
+		for _, want := range []string{
+			"PGHOST=db+1.internal",
+			"PGUSER=plususer",
+			"PGDATABASE=plusdb",
+			"PGSSLMODE=verify-full",
+			"PGSSLROOTCERT=/etc/ca+prod+1.pem",
+			"PGSSLCERT= ",
+			"PGOPTIONS=-c timezone=UTC+0+1",
+			"PGPASS_MODE=600",
+			"PGPASS_CONTENT=*:*:*:*:p+w+42",
+		} {
+			if !strings.Contains(plusText, want) {
+				t.Errorf("RFC3986 '+' URI postgres drill missing %q in capture:\n%s", want, plusText)
+			}
+		}
 	})
 
 	t.Run("shell_migration_rollback_sqlite", func(t *testing.T) {
@@ -826,17 +857,59 @@ func TestVERDEPLOYDRILLS_AC4_DryRunAndOperationalDrillsBackupMigrationSecretUpgr
 		if err := os.WriteFile(filepath.Join(tmpMig, "bot", "0001_init.sql"), []byte(validBotSQL), 0o644); err != nil {
 			t.Fatalf("write bot sql: %v", err)
 		}
-		// Safe cloud migration containing PostgreSQL E'...' literal with escaped \' and '-- DROP TABLE' -> must pass!
-		safeCloudSQL := "-- +goose Up\nCREATE TABLE ok_tbl (id TEXT PRIMARY KEY, note TEXT DEFAULT E'it\\'s -- DROP TABLE safe');\n"
+		// Safe cloud migration containing PostgreSQL E'...' literal with escaped \' and '-- DROP TABLE',
+		// plus identifiers containing '$' without a matching closing $tag$ -> must pass!
+		safeCloudSQL := "-- +goose Up\nCREATE TABLE ok_tbl (id TEXT PRIMARY KEY, note TEXT DEFAULT E'it\\'s -- DROP TABLE safe');\nCREATE TABLE foo$bar$baz (id TEXT PRIMARY KEY);\nSELECT '$unclosed$' AS tag_literal;\n"
 		if err := os.WriteFile(filepath.Join(tmpMig, "0001_init.sql"), []byte(safeCloudSQL), 0o644); err != nil {
 			t.Fatalf("write safe cloud sql: %v", err)
 		}
 		if code, stdout, stderr := runScript(t, root, "scripts/drills/migration_rollback.sh", nil, "--mode", "sqlite", "--migrations-dir", tmpMig, "--json"); code != 0 {
-			t.Fatalf("expected quoted '--' and E'...' migration to pass, code=%d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+			t.Fatalf("expected quoted '--', E'...', and '$' identifier migration to pass, code=%d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+		}
+
+		badDoFile := filepath.Join(tmpMig, "0002_bad.sql")
+
+		// Unmatched single quote inside dollar-quoted literal MUST NOT swallow outer DROP TABLE!
+		if err := os.WriteFile(badDoFile, []byte("-- +goose Up\nINSERT INTO ok_tbl(id) VALUES ($$it's ok$$); DROP TABLE users;\n"), 0o644); err != nil {
+			t.Fatalf("write unmatched-quote $$ sql: %v", err)
+		}
+		if code, _, stderr := runScript(t, root, "scripts/drills/migration_rollback.sh", nil, "--mode", "static", "--migrations-dir", tmpMig); code == 0 || !strings.Contains(stderr, "DROP TABLE") {
+			t.Fatalf("expected VALUES ($$it's ok$$); DROP TABLE users; to fail closed, code=%d stderr=%s", code, stderr)
+		}
+
+		// Unclosed block comment inside dollar-quoted literal MUST NOT swallow outer DROP TABLE!
+		if err := os.WriteFile(badDoFile, []byte("-- +goose Up\nINSERT INTO ok_tbl(id) VALUES ($$/* unclosed$$); DROP TABLE users;\n"), 0o644); err != nil {
+			t.Fatalf("write unclosed-comment $$ sql: %v", err)
+		}
+		if code, _, stderr := runScript(t, root, "scripts/drills/migration_rollback.sh", nil, "--mode", "static", "--migrations-dir", tmpMig); code == 0 || !strings.Contains(stderr, "DROP TABLE") {
+			t.Fatalf("expected VALUES ($$/* unclosed$$); DROP TABLE users; to fail closed, code=%d stderr=%s", code, stderr)
+		}
+
+		// Dynamic EXECUTE 'DROP TABLE x' inside PL/pgSQL dollar-quoted function body -> MUST fail closed!
+		if err := os.WriteFile(badDoFile, []byte("-- +goose Up\nCREATE FUNCTION drop_it() RETURNS void LANGUAGE plpgsql AS $$ BEGIN EXECUTE 'DROP TABLE x'; END; $$;\n"), 0o644); err != nil {
+			t.Fatalf("write EXECUTE DROP TABLE $$ sql: %v", err)
+		}
+		if code, _, stderr := runScript(t, root, "scripts/drills/migration_rollback.sh", nil, "--mode", "static", "--migrations-dir", tmpMig); code == 0 || !strings.Contains(stderr, "DROP TABLE") {
+			t.Fatalf("expected AS $$ BEGIN EXECUTE 'DROP TABLE x'; END; $$ to fail closed, code=%d stderr=%s", code, stderr)
+		}
+
+		// Identifiers containing matching '$bar$' substrings MUST NOT swallow DROP TABLE between them!
+		if err := os.WriteFile(badDoFile, []byte("-- +goose Up\nCREATE TABLE foo$bar$baz (id INT); DROP TABLE foo$bar$baz;\n"), 0o644); err != nil {
+			t.Fatalf("write dollar-ident sql: %v", err)
+		}
+		if code, _, stderr := runScript(t, root, "scripts/drills/migration_rollback.sh", nil, "--mode", "static", "--migrations-dir", tmpMig); code == 0 || !strings.Contains(stderr, "DROP TABLE") {
+			t.Fatalf("expected DROP TABLE between foo$bar$baz identifiers to fail closed, code=%d stderr=%s", code, stderr)
+		}
+
+		// Lone unclosed $tag$ token (no closing delimiter) MUST NOT swallow following DROP TABLE!
+		if err := os.WriteFile(badDoFile, []byte("-- +goose Up\nSELECT $unclosed$ + 1; DROP TABLE users;\n"), 0o644); err != nil {
+			t.Fatalf("write lone $tag$ sql: %v", err)
+		}
+		if code, _, stderr := runScript(t, root, "scripts/drills/migration_rollback.sh", nil, "--mode", "static", "--migrations-dir", tmpMig); code == 0 || !strings.Contains(stderr, "DROP TABLE") {
+			t.Fatalf("expected DROP TABLE after unclosed $tag$ to fail closed, code=%d stderr=%s", code, stderr)
 		}
 
 		// Destructive DDL inside PostgreSQL dollar-quoted DO $$ ... $$ block -> MUST fail closed!
-		badDoFile := filepath.Join(tmpMig, "0002_bad.sql")
 		if err := os.WriteFile(badDoFile, []byte("-- +goose Up\nDO $$ BEGIN DROP TABLE ok_tbl; END $$;\n"), 0o644); err != nil {
 			t.Fatalf("write DO $$ sql: %v", err)
 		}

@@ -215,21 +215,28 @@ def scan_sql(sql: str, *, blank_string_literals: bool = False) -> str:
             continue
 
         # PostgreSQL dollar-quoted block ($tag$...$tag$):
-        # Preserve verbatim during execution, but keep body visible during DDL auditing
-        # so destructive DDL inside DO $$ ... $$ or PL/pgSQL functions cannot hide.
-        if ch == "$":
+        # Only a '$' not preceded by an identifier character can open a dollar quote,
+        # and only when a matching closing tag exists. Preserve verbatim during execution;
+        # during DDL auditing (blank_string_literals=True), recursively scan ONLY the
+        # bounded body [i+len(tag):end_pos] with blank_string_literals=False so:
+        #   - unmatched quotes/comments inside $$...$$ cannot escape into outer SQL
+        #     (e.g. VALUES ($$it's ok$$); DROP TABLE users;),
+        #   - comments inside DO $$ ... $$ are still stripped, AND
+        #   - dynamic DDL like AS $$ BEGIN EXECUTE 'DROP TABLE x'; END; $$ is still caught.
+        if ch == "$" and not (prev.isalnum() or prev == "_"):
             m = re.match(r"\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$", sql[i:])
             if m:
                 tag = m.group(0)
-                if blank_string_literals:
-                    out.append(" ")
-                    i += len(tag)
-                    continue
                 end_pos = sql.find(tag, i + len(tag))
                 if end_pos != -1:
-                    j = end_pos + len(tag)
-                    out.append(sql[i:j])
-                    i = j
+                    if blank_string_literals:
+                        body = sql[i + len(tag) : end_pos]
+                        out.append(" ")
+                        out.append(scan_sql(body, blank_string_literals=False))
+                        out.append(" ")
+                    else:
+                        out.append(sql[i : end_pos + len(tag)])
+                    i = end_pos + len(tag)
                     continue
 
         # Single-line SQL comment (-- ... \n)
