@@ -75,18 +75,19 @@ func (e *ValidationError) Unwrap() error {
 }
 
 func untrustedParts(v any) (string, *Untrusted) {
+	if v == nil {
+		return "", nil
+	}
+	if rv := reflect.ValueOf(v); rv.Kind() == reflect.Ptr && rv.IsNil() {
+		return "", nil
+	}
 	switch u := v.(type) {
 	case Untrusted:
 		cp := u
 		return u.Value, &cp
 	case *Untrusted:
-		if u == nil {
-			return "", nil
-		}
 		cp := *u
 		return u.Value, &cp
-	case nil:
-		return "", nil
 	case string:
 		return u, nil
 	default:
@@ -169,7 +170,7 @@ func AllowlistFuncMap() template.FuncMap {
 				return v.Format(layout)
 			default:
 				s, wrap := untrustedParts(val)
-				if t, err := time.Parse(time.RFC3339, strings.TrimSpace(s)); err == nil {
+				if t, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(s)); err == nil {
 					return rewrap(wrap, t.Format(layout))
 				}
 				return rewrap(wrap, s)
@@ -946,53 +947,60 @@ func prepareRuntimeVars(slot catalog.Slot, in map[string]any) map[string]any {
 	return out
 }
 
-// normalizeVar converts Go structs (by exported field name, flattening
-// anonymous embedded structs), string-keyed typed maps (-> map[string]any),
-// and non-[]byte slices/arrays (-> []any), while passing primitives, Untrusted,
-// time.Time, json.Number, and fmt.Stringer values through unchanged.
+// normalizeVar dereferences pointer chains (returning nil for typed-nil pointers
+// before any type assertion or fmt.Stringer check), preserves primitives,
+// Untrusted, time.Time, json.Number, and []byte as dereferenced values,
+// flattens Go structs with exported fields (including those implementing
+// fmt.Stringer) into map[string]any, and converts string-keyed maps and
+// non-[]byte slices/arrays recursively.
 func normalizeVar(v any) any {
 	if v == nil {
 		return nil
 	}
-	switch v.(type) {
-	case Untrusted, *Untrusted, time.Time, *time.Time, json.Number, []byte,
-		string, bool,
-		int, int8, int16, int32, int64,
-		uint, uint8, uint16, uint32, uint64, uintptr,
-		float32, float64:
-		return v
-	}
-	if _, ok := v.(fmt.Stringer); ok {
-		return v
-	}
 
 	rv := reflect.ValueOf(v)
+	var nonNilPtrStringer fmt.Stringer
 	for rv.Kind() == reflect.Ptr {
 		if rv.IsNil() {
 			return nil
 		}
+		if nonNilPtrStringer == nil {
+			if s, ok := rv.Interface().(fmt.Stringer); ok {
+				nonNilPtrStringer = s
+			}
+		}
 		rv = rv.Elem()
-		iface := rv.Interface()
-		switch iface.(type) {
-		case Untrusted, time.Time, json.Number, []byte:
-			return iface
-		}
-		if _, ok := iface.(fmt.Stringer); ok {
-			return iface
-		}
+	}
+	val := rv.Interface()
+
+	switch val.(type) {
+	case Untrusted, time.Time, json.Number, []byte,
+		string, bool,
+		int, int8, int16, int32, int64,
+		uint, uint8, uint16, uint32, uint64, uintptr,
+		float32, float64:
+		return val
 	}
 
 	switch rv.Kind() {
 	case reflect.Struct:
 		out := make(map[string]any)
 		flattenStructInto(rv, out)
+		if len(out) == 0 {
+			if _, ok := val.(fmt.Stringer); ok {
+				return val
+			}
+			if nonNilPtrStringer != nil {
+				return nonNilPtrStringer
+			}
+		}
 		return out
 	case reflect.Map:
 		if rv.IsNil() {
 			return map[string]any(nil)
 		}
 		if rv.Type().Key().Kind() != reflect.String {
-			return v
+			return val
 		}
 		out := make(map[string]any, rv.Len())
 		iter := rv.MapRange()
@@ -1005,7 +1013,7 @@ func normalizeVar(v any) any {
 			return []any(nil)
 		}
 		if rv.Type().Elem().Kind() == reflect.Uint8 {
-			return v
+			return val
 		}
 		out := make([]any, rv.Len())
 		for i := 0; i < rv.Len(); i++ {
@@ -1014,7 +1022,7 @@ func normalizeVar(v any) any {
 		return out
 	case reflect.Array:
 		if rv.Type().Elem().Kind() == reflect.Uint8 {
-			return v
+			return val
 		}
 		out := make([]any, rv.Len())
 		for i := 0; i < rv.Len(); i++ {
@@ -1022,7 +1030,13 @@ func normalizeVar(v any) any {
 		}
 		return out
 	default:
-		return v
+		if _, ok := val.(fmt.Stringer); ok {
+			return val
+		}
+		if nonNilPtrStringer != nil {
+			return nonNilPtrStringer
+		}
+		return val
 	}
 }
 
@@ -1080,16 +1094,39 @@ func zeroForVarType(t catalog.VarType) any {
 	}
 }
 
-// wrapUntrustedDeep recursively wraps non-empty strings and non-Untrusted
-// fmt.Stringer values inside Untrusted, while keeping "" and non-string scalars
-// unwrapped so {{if .Field}} remains falsy on empty strings.
+// wrapUntrustedDeep recursively wraps non-empty strings, time.Time (formatted
+// as RFC3339Nano so AllowlistFuncMap["date"] continues to work while keeping
+// output wrapped in Untrusted), and non-Untrusted fmt.Stringer values inside
+// Untrusted, while returning nil safely for typed-nil pointers and keeping ""
+// and non-string scalars unwrapped so {{if .Field}} remains falsy on empty strings.
 func wrapUntrustedDeep(v any, src string) any {
 	if v == nil {
 		return nil
 	}
-	switch t := v.(type) {
-	case Untrusted, *Untrusted:
-		return v
+	rv := reflect.ValueOf(v)
+	var nonNilPtrStringer fmt.Stringer
+	for rv.Kind() == reflect.Ptr {
+		if rv.IsNil() {
+			return nil
+		}
+		if nonNilPtrStringer == nil {
+			if s, ok := rv.Interface().(fmt.Stringer); ok {
+				nonNilPtrStringer = s
+			}
+		}
+		rv = rv.Elem()
+	}
+	val := rv.Interface()
+
+	switch t := val.(type) {
+	case Untrusted:
+		return t
+	case time.Time:
+		return Untrusted{
+			Value:  t.UTC().Format(time.RFC3339Nano),
+			Source: src,
+			Trust:  "untrusted",
+		}
 	case string:
 		if t == "" {
 			return ""
@@ -1122,7 +1159,29 @@ func wrapUntrustedDeep(v any, src string) any {
 			Trust:  "untrusted",
 		}
 	default:
-		return v
+		if nonNilPtrStringer != nil {
+			s := nonNilPtrStringer.String()
+			if s == "" {
+				return ""
+			}
+			return Untrusted{
+				Value:  s,
+				Source: src,
+				Trust:  "untrusted",
+			}
+		}
+		if rv.Kind() == reflect.String {
+			s := rv.String()
+			if s == "" {
+				return ""
+			}
+			return Untrusted{
+				Value:  s,
+				Source: src,
+				Trust:  "untrusted",
+			}
+		}
+		return val
 	}
 }
 

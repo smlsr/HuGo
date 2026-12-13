@@ -308,6 +308,70 @@ func TestAC2_TaintedProposalPolicyAskStillReported(t *testing.T) {
 		}
 	})
 
+	t.Run("sticky_taint_checker_with_prop_tainted_false_still_maps_approval", func(t *testing.T) {
+		repo := &fakeKnowledgeRepo{}
+		tr := taint.New()
+		aw := &noopPolicyAuditWriter{}
+		eng := engine.New(engine.WithTaintChecker(tr), engine.WithAuditWriter(aw))
+		guard := taint.NewGuard(eng, tr, taint.WithGuardAuditWriter(aw))
+
+		const (
+			acctID = "01J0000000000000000000ACME"
+			botID  = "01J0SEED0000000000000B0T01"
+			runID  = "01J0RUN0000000000000000101"
+		)
+		// Mark run tainted in sticky TaintChecker while passing req.Tainted=false.
+		_, _ = tr.RecordToolResult(ports.WithAccount(context.Background(), acctID), taint.ToolObservation{
+			AccountID: acctID, BotID: botID, RunID: runID, ToolName: "web_fetch",
+		})
+
+		svc, err := knowledge.NewService(knowledge.Config{
+			Repo:         repo,
+			Policy:       guard,
+			TaintChecker: tr,
+			Clock:        clk,
+		})
+		if err != nil {
+			t.Fatalf("knowledge.NewService: %v", err)
+		}
+		adapter := &learn.KnowledgeServiceAdapter{Service: svc}
+
+		var evs []learn.ProposalEvent
+		sc := sidecall.New(sidecall.Config{
+			Caller: sidecall.ModelCallerFunc(func(_ context.Context, _ sidecall.ModelRequest) (string, error) {
+				return `{"proposals":[{"key":"ops/sticky-note","title":"Sticky Note","summary":"From web","content":"Remember sticky rule."}]}`, nil
+			}),
+		})
+		lrn := learn.New(learn.Config{
+			SideCalls: sc,
+			Knowledge: adapter,
+			Events: learn.EventSinkFunc(func(_ context.Context, ev learn.ProposalEvent) {
+				evs = append(evs, ev)
+			}),
+		})
+		out := lrn.Run(ports.WithAccount(context.Background(), acctID), learn.Request{
+			AccountID:          acctID,
+			BotID:              botID,
+			RunID:              runID,
+			CompletedUserTurns: 10,
+			Tainted:            false, // explicitly false; sticky TaintChecker triggers ApprovalRequiredError
+			Transcript:         "Web fetch occurred earlier in run.",
+		})
+		if len(out.MemoryProposals) != 1 {
+			t.Fatalf("expected 1 retained proposal on sticky-taint ApprovalRequiredError, got %+v", out.MemoryProposals)
+		}
+		p := out.MemoryProposals[0]
+		if p.Status != "proposed" || p.EntryID != "" || !p.Tainted || !p.RequiresReview {
+			t.Fatalf("unexpected retained proposal: %+v", p)
+		}
+		if len(evs) != 1 || !evs[0].Tainted || !evs[0].RequiresReview {
+			t.Fatalf("expected 1 run.learning.proposed event, got %+v", evs)
+		}
+		if len(repo.entries) != 0 {
+			t.Fatalf("expected 0 silently persisted entries, got %d", len(repo.entries))
+		}
+	})
+
 	repo := &fakeKnowledgeRepo{}
 	tracker := taint.New()
 	auditWriter := &noopPolicyAuditWriter{}

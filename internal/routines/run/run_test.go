@@ -1319,6 +1319,14 @@ func (f failingMemoryApplier) ApplyToRun(_ context.Context, _ *loop.ToolRegistry
 	return f.err
 }
 
+type funcMemoryApplier struct {
+	fn func(ctx context.Context, reg *loop.ToolRegistry, r *loop.Run) error
+}
+
+func (f funcMemoryApplier) ApplyToRun(ctx context.Context, reg *loop.ToolRegistry, r *loop.Run) error {
+	return f.fn(ctx, reg, r)
+}
+
 func TestHydrateFailureRoutesHandleFailure(t *testing.T) {
 	ctx := ports.WithAccount(context.Background(), acctAcme)
 	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 15, 0, 0, 0, time.UTC))
@@ -1365,14 +1373,19 @@ func TestHydrateFailureRoutesHandleFailure(t *testing.T) {
 		}
 	})
 
-	// Case 2: Cancelled context during Hydrate returns StatusCancelled without counting a failure.
+	// Case 2: Cancelled context DURING Hydrate returns StatusCancelled without counting a failure.
 	t.Run("hydrate_cancelled_returns_cancelled", func(t *testing.T) {
 		stubLoop := &stubLoopExecutor{}
 		cctx, cancel := context.WithCancel(ctx)
-		cancel()
+		defer cancel()
+		var applyCalls atomic.Int32
 		hyd := hydrate.New(hydrate.Config{
-			Memory: failingMemoryApplier{err: context.Canceled},
-			Clock:  clk,
+			Memory: funcMemoryApplier{fn: func(hctx context.Context, _ *loop.ToolRegistry, _ *loop.Run) error {
+				applyCalls.Add(1)
+				cancel()
+				return hctx.Err()
+			}},
+			Clock: clk,
 		})
 		exec, err := run.NewExecutor(run.Config{
 			Loop:     stubLoop,
@@ -1388,11 +1401,17 @@ func TestHydrateFailureRoutesHandleFailure(t *testing.T) {
 			Trigger:    baseTrigger(""),
 			BaseModels: baseModels(),
 		})
+		if applyCalls.Load() != 1 {
+			t.Fatalf("ApplyToRun calls = %d, want 1 (cancellation must happen during Hydrate)", applyCalls.Load())
+		}
 		if res.Status != fire.StatusCancelled {
 			t.Fatalf("status = %q, want %q", res.Status, fire.StatusCancelled)
 		}
 		if res.ConsecutiveFailures != 0 {
 			t.Fatalf("cancelled hydrate must not increment ConsecutiveFailures; got %d", res.ConsecutiveFailures)
+		}
+		if stubLoop.CallCount() != 0 {
+			t.Fatalf("loop should not run when hydrate is cancelled; got %d runs", stubLoop.CallCount())
 		}
 	})
 }

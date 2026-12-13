@@ -155,7 +155,7 @@ func (a KnowledgeServiceAdapter) ProposeMemory(ctx context.Context, accountID, b
 	})
 	if err != nil {
 		var apprErr *knowledge.ApprovalRequiredError
-		if errors.Is(err, knowledge.ErrTaintedRequiresPolicy) || (prop.Tainted && errors.As(err, &apprErr)) {
+		if errors.Is(err, knowledge.ErrTaintedRequiresPolicy) || errors.As(err, &apprErr) {
 			return "", fmt.Errorf("%w: %v", ErrProposalNeedsApproval, err)
 		}
 		return "", err

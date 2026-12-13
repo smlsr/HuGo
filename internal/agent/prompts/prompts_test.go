@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hugo-ai/hugo/internal/agent/contextasm"
 	"github.com/hugo-ai/hugo/internal/agent/prompts"
@@ -719,5 +720,152 @@ func TestRenderStructVars(t *testing.T) {
 	}
 	if strings.Contains(res.Text, "&lt;untrusted_content") {
 		t.Fatalf("struct untrusted field was double-fenced: %q", res.Text)
+	}
+}
+
+type panicOnNilStringer struct {
+	label string
+}
+
+func (p *panicOnNilStringer) String() string {
+	return "label=" + p.label // intentionally dereferences p; panics if called on typed nil
+}
+
+type stringerStructWithFields struct {
+	Title string
+	Body  string
+}
+
+func (s stringerStructWithFields) String() string {
+	return "COLLAPSED_STRINGER"
+}
+
+func TestNormalizeAndWrapTypedNilPointers(t *testing.T) {
+	slot := catalog.Slot{
+		ID:        "test.typed.nil",
+		Placement: collab.PlacementUserPrefix,
+		Vars: []catalog.SlotVar{
+			{Name: "TrustedTime", Type: catalog.VarDatetime, Trust: catalog.TrustTrusted},
+			{Name: "TrustedStr", Type: catalog.VarString, Trust: catalog.TrustTrusted},
+			{Name: "UntrustedTime", Type: catalog.VarDatetime, Trust: catalog.TrustUntrusted},
+			{Name: "UntrustedStr", Type: catalog.VarString, Trust: catalog.TrustUntrusted},
+			{Name: "UntrustedWrap", Type: catalog.VarString, Trust: catalog.TrustUntrusted},
+		},
+		DefaultTemplate: `TT={{date "2006-01-02" .TrustedTime}}|TS={{default "fallback" .TrustedStr}}|UT={{fence (date "2006-01-02" .UntrustedTime) "ut"}}|US={{fence (default "ufallback" .UntrustedStr) "us"}}|UW={{fence .UntrustedWrap "uw"}}`,
+	}
+
+	var nilTime *time.Time
+	var nilStringer *panicOnNilStringer
+	var nilUntrusted *render.Untrusted
+
+	res, err := render.Render(slot, slot.DefaultTemplate, map[string]any{
+		"TrustedTime":   nilTime,
+		"TrustedStr":    nilStringer,
+		"UntrustedTime": nilTime,
+		"UntrustedStr":  nilStringer,
+		"UntrustedWrap": nilUntrusted,
+	}, nil)
+	if err != nil {
+		t.Fatalf("Render with typed-nil pointers failed: %v", err)
+	}
+	if !strings.Contains(res.Text, "TT=|TS=fallback|") {
+		t.Fatalf("trusted typed-nil pointers did not render safely: %q", res.Text)
+	}
+	if !strings.Contains(res.Text, "ufallback") {
+		t.Fatalf("untrusted typed-nil pointer did not default safely: %q", res.Text)
+	}
+	if strings.Contains(res.Text, "<nil>") || strings.Contains(res.Text, "0x") {
+		t.Fatalf("typed-nil pointer leaked raw pointer/nil formatting: %q", res.Text)
+	}
+}
+
+func TestNormalizePointerPrimitivesUntrusted(t *testing.T) {
+	slot := catalog.Slot{
+		ID:        "test.ptr.primitives",
+		Placement: collab.PlacementUserPrefix,
+		Vars: []catalog.SlotVar{
+			{Name: "Msg", Type: catalog.VarString, Trust: catalog.TrustUntrusted},
+			{Name: "Empty", Type: catalog.VarString, Trust: catalog.TrustUntrusted},
+			{Name: "Count", Type: catalog.VarInt, Trust: catalog.TrustTrusted},
+			{Name: "Flag", Type: catalog.VarBool, Trust: catalog.TrustTrusted},
+		},
+		DefaultTemplate: `C={{.Count}}|F={{.Flag}}|T={{fence (truncate .Msg 5) "t"}}|U={{fence (upper .Msg) "u"}}|E={{if .Empty}}NONEMPTY{{else}}EMPTY{{end}}`,
+	}
+	msg := "hello world"
+	msgPtr := &msg
+	msgPtrPtr := &msgPtr
+	empty := ""
+	count := 42
+	flag := true
+
+	res, err := render.Render(slot, slot.DefaultTemplate, map[string]any{
+		"Msg":   msgPtrPtr,
+		"Empty": &empty,
+		"Count": &count,
+		"Flag":  &flag,
+	}, nil)
+	if err != nil {
+		t.Fatalf("Render pointer primitives: %v", err)
+	}
+	if strings.Contains(res.Text, "0x") {
+		t.Fatalf("pointer address leaked into rendered output: %q", res.Text)
+	}
+	if !strings.Contains(res.Text, "C=42|F=true|") {
+		t.Fatalf("trusted *int/*bool did not dereference: %q", res.Text)
+	}
+	if !strings.Contains(res.Text, "\nhello\n</untrusted_content>") || !strings.Contains(res.Text, "\nHELLO WORLD\n</untrusted_content>") {
+		t.Fatalf("untrusted *string did not dereference through truncate/upper/fence: %q", res.Text)
+	}
+	if !strings.HasSuffix(res.Text, "|E=EMPTY") {
+		t.Fatalf("empty *string should be falsy: %q", res.Text)
+	}
+	if strings.Contains(res.Text, "&lt;untrusted_content") {
+		t.Fatalf("untrusted *string double-fenced: %q", res.Text)
+	}
+}
+
+func TestUntrustedTimeAndStringerStruct(t *testing.T) {
+	when := time.Date(2026, 12, 13, 15, 45, 30, 0, time.UTC)
+	slot := catalog.Slot{
+		ID:        "test.untrusted.time.stringer",
+		Placement: collab.PlacementUserPrefix,
+		Vars: []catalog.SlotVar{
+			{Name: "TrustedWhen", Type: catalog.VarDatetime, Trust: catalog.TrustTrusted},
+			{Name: "UntrustedWhen", Type: catalog.VarDatetime, Trust: catalog.TrustUntrusted},
+			{Name: "UntrustedWhenPtr", Type: catalog.VarDatetime, Trust: catalog.TrustUntrusted},
+			{Name: "Item", Type: catalog.VarObject, Trust: catalog.TrustUntrusted},
+		},
+		DefaultTemplate: `TW={{date "2006-01-02" .TrustedWhen}}|UW={{fence (date "2006-01-02" .UntrustedWhen) "uw"}}|UWP={{fence (date "2006-01-02" .UntrustedWhenPtr) "uwp"}}|TITLE={{fence .Item.Title "title"}}`,
+	}
+
+	res, err := render.Render(slot, slot.DefaultTemplate, map[string]any{
+		"TrustedWhen":      &when,
+		"UntrustedWhen":    when,
+		"UntrustedWhenPtr": &when,
+		"Item":             &stringerStructWithFields{Title: "Quarterly Report", Body: "details"},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Render untrusted time & stringer struct: %v", err)
+	}
+	if !strings.Contains(res.Text, "TW=2026-12-13|") {
+		t.Fatalf("trusted *time.Time date failed: %q", res.Text)
+	}
+	if got := strings.Count(res.Text, "\n2026-12-13\n</untrusted_content>"); got != 2 {
+		t.Fatalf("untrusted time.Time / *time.Time did not format cleanly via date inside fence (count=%d):\n%s", got, res.Text)
+	}
+	if !strings.Contains(res.Text, "\nQuarterly Report\n</untrusted_content>") {
+		t.Fatalf("untrusted fmt.Stringer struct did not expose flattened exported field Title:\n%s", res.Text)
+	}
+	if strings.Contains(res.Text, "COLLAPSED_STRINGER") {
+		t.Fatalf("untrusted struct with exported fields was collapsed via String():\n%s", res.Text)
+	}
+	if strings.Contains(res.Text, "&lt;untrusted_content") {
+		t.Fatalf("double-fenced untrusted output:\n%s", res.Text)
+	}
+	dateFn := render.AllowlistFuncMap()["date"].(func(string, any) any)
+	gotDate := dateFn("2006-01-02", render.Untrusted{Source: "uw", Trust: "untrusted", Value: when.UTC().Format(time.RFC3339Nano)})
+	uDate, ok := gotDate.(render.Untrusted)
+	if !ok || uDate.Value != "2026-12-13" {
+		t.Fatalf("date on Untrusted timestamp = %#v (%T), want render.Untrusted{Value:\"2026-12-13\"}", gotDate, gotDate)
 	}
 }
