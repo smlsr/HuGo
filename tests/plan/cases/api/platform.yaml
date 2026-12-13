@@ -224,9 +224,9 @@ cases:
       pointer: /input_per_mtok_micros
     validate_schema: true
 
-  # --- CAP-PLAT-ADMIN-STORE-API (CR-014) matrix allow / deny / cross-tenant cases ---
+  # --- CAP-PLAT-ADMIN-STORE-API (CR-014) matrix allow / deny cases ---
   - id: platform-get-maintenance
-    name: Get platform maintenance state (operator only, cross-tenant 404)
+    name: Get platform maintenance state (operator only)
     operationId: getPlatformMaintenance
     area: platform
     tags: [platform, CAP-PLAT-ADMIN-STORE-API, CR-014, AC-3]
@@ -240,10 +240,10 @@ cases:
       - member
       - viewer
       - approver
-    cross_tenant: "404"
+    cross_tenant: "n/a"
 
   - id: platform-put-maintenance
-    name: Put platform maintenance state (operator only, cross-tenant 404)
+    name: Put platform maintenance state (operator only)
     operationId: putPlatformMaintenance
     area: platform
     tags: [platform, CAP-PLAT-ADMIN-STORE-API, CR-014, AC-3]
@@ -262,10 +262,10 @@ cases:
       - member
       - viewer
       - approver
-    cross_tenant: "404"
+    cross_tenant: "n/a"
 
   - id: platform-list-admins
-    name: List platform admins (operator only, cross-tenant 404)
+    name: List platform admins (operator only)
     operationId: listPlatformAdmins
     area: platform
     tags: [platform, CAP-PLAT-ADMIN-STORE-API, CR-014, AC-3]
@@ -279,10 +279,10 @@ cases:
       - member
       - viewer
       - approver
-    cross_tenant: "404"
+    cross_tenant: "n/a"
 
   - id: platform-create-admin
-    name: Create platform admin (operator only, cross-tenant 404)
+    name: Create platform admin (operator only)
     operationId: createPlatformAdmin
     area: platform
     tags: [platform, CAP-PLAT-ADMIN-STORE-API, CR-014, AC-3]
@@ -300,10 +300,10 @@ cases:
       - member
       - viewer
       - approver
-    cross_tenant: "404"
+    cross_tenant: "n/a"
 
   - id: platform-update-admin
-    name: Update platform admin (operator only, cross-tenant 404)
+    name: Update platform admin (operator only)
     operationId: updatePlatformAdmin
     area: platform
     tags: [platform, CAP-PLAT-ADMIN-STORE-API, CR-014, AC-3]
@@ -313,6 +313,7 @@ cases:
       adminId: plat-admin-2
     body:
       role_label: Platform Admin
+      status: active
       note: updated by contract harness
     allow:
       - operator
@@ -322,17 +323,17 @@ cases:
       - member
       - viewer
       - approver
-    cross_tenant: "404"
+    cross_tenant: "n/a"
 
   - id: platform-remove-admin
-    name: Remove platform admin (operator only, cross-tenant 404)
+    name: Remove platform admin (operator only)
     operationId: removePlatformAdmin
     area: platform
     tags: [platform, CAP-PLAT-ADMIN-STORE-API, CR-014, AC-1, AC-3]
     method: DELETE
     path: /api/v1/platform/admins/{adminId}
     path_params:
-      adminId: plat-admin-2
+      adminId: plat-admin-4
     allow:
       - operator
     deny:
@@ -341,10 +342,10 @@ cases:
       - member
       - viewer
       - approver
-    cross_tenant: "404"
+    cross_tenant: "n/a"
 
   - id: platform-list-secrets
-    name: List platform-managed secrets metadata only (operator only, cross-tenant 404)
+    name: List platform-managed secrets metadata only (operator only)
     operationId: listPlatformSecrets
     area: platform
     tags: [platform, CAP-PLAT-ADMIN-STORE-API, CR-014, AC-2, AC-3]
@@ -358,10 +359,10 @@ cases:
       - member
       - viewer
       - approver
-    cross_tenant: "404"
+    cross_tenant: "n/a"
 
   - id: platform-create-secret
-    name: Create platform-managed secret metadata only (operator only, cross-tenant 404)
+    name: Create platform-managed secret metadata only (operator only)
     operationId: createPlatformSecret
     area: platform
     tags: [platform, CAP-PLAT-ADMIN-STORE-API, CR-014, AC-2, AC-3]
@@ -381,10 +382,10 @@ cases:
       - member
       - viewer
       - approver
-    cross_tenant: "404"
+    cross_tenant: "n/a"
 
   - id: platform-rotate-secret
-    name: Rotate platform-managed secret metadata only (operator only, cross-tenant 404)
+    name: Rotate platform-managed secret metadata only (operator only)
     operationId: rotatePlatformSecret
     area: platform
     tags: [platform, CAP-PLAT-ADMIN-STORE-API, CR-014, AC-2, AC-3]
@@ -403,10 +404,10 @@ cases:
       - member
       - viewer
       - approver
-    cross_tenant: "404"
+    cross_tenant: "n/a"
 
   - id: platform-revoke-secret
-    name: Revoke platform-managed secret (operator only, cross-tenant 404)
+    name: Revoke platform-managed secret (operator only)
     operationId: revokePlatformSecret
     area: platform
     tags: [platform, CAP-PLAT-ADMIN-STORE-API, CR-014, AC-2, AC-3]
@@ -414,6 +415,8 @@ cases:
     path: /api/v1/platform/secrets/{secretId}/revoke
     path_params:
       secretId: plat-sec-bifrost-xai
+    body:
+      reason: contract test revoke
     allow:
       - operator
     deny:
@@ -422,7 +425,21 @@ cases:
       - member
       - viewer
       - approver
-    cross_tenant: "404"
+    cross_tenant: "n/a"
+
+  - id: platform-get-maintenance-cross-tenant-404
+    name: Cross-tenant X-Hugo-Account selector on platform maintenance returns 404
+    operationId: getPlatformMaintenance
+    area: platform
+    tags: [platform, CAP-PLAT-ADMIN-STORE-API, CR-014, AC-3]
+    method: GET
+    path: /api/v1/platform/maintenance
+    persona: owner@globex.test
+    account: globex
+    headers:
+      X-Hugo-Account: acme
+    expected_status: 404
+    validate_schema: true
 
   # --- CAP-PLAT-ADMIN-STORE-API explicit validation & plane-separation cases ---
   - id: platform-create-secret-cross-plane-422

@@ -198,14 +198,14 @@ func TestAC1_GetBotsOverUnixSocketWithInstallTokenReturns200(t *testing.T) {
 	}
 
 	// Still-planned operations continue returning 501 problem+json with x-ticket.
-	plannedReq, err := http.NewRequest(http.MethodGet, "http://hugod.local/api/v1/billing/usage?limit=10", nil)
+	plannedReq, err := http.NewRequest(http.MethodGet, "http://hugod.local/api/v1/billing/balance", nil)
 	if err != nil {
-		t.Fatalf("NewRequest GET /api/v1/billing/usage?limit=10: %v", err)
+		t.Fatalf("NewRequest GET /api/v1/billing/balance: %v", err)
 	}
 	plannedReq.Header.Set("Authorization", "Bearer "+token)
 	plannedResp, err := client.Do(plannedReq)
 	if err != nil {
-		t.Fatalf("GET /api/v1/billing/usage?limit=10 over Unix socket: %v", err)
+		t.Fatalf("GET /api/v1/billing/balance over Unix socket: %v", err)
 	}
 	plannedBody, _ := io.ReadAll(plannedResp.Body)
 	_ = plannedResp.Body.Close()

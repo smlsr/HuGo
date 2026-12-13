@@ -415,6 +415,7 @@ Class | Method | HTTP request | Description
  - [RegisterPushTokenRequest](doc/RegisterPushTokenRequest.md)
  - [RegistryPlugin](doc/RegistryPlugin.md)
  - [RestartComputerBrowserRequest](doc/RestartComputerBrowserRequest.md)
+ - [RevokePlatformSecretRequest](doc/RevokePlatformSecretRequest.md)
  - [RotateCredentialRequest](doc/RotateCredentialRequest.md)
  - [RotatePlatformSecretRequest](doc/RotatePlatformSecretRequest.md)
  - [Routine](doc/Routine.md)

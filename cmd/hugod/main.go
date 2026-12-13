@@ -428,8 +428,8 @@ func runProbe(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		fmt.Fprintf(stderr, "probe loopback authorized /api/v1/bots failed: %v\n", err)
 		return 1
 	}
-	if err := checkPlanned(ctx, sockClient, "http://hugod/api/v1/billing/usage?limit=10", token); err != nil {
-		fmt.Fprintf(stderr, "probe socket authorized planned /api/v1/billing/usage?limit=10 failed: %v\n", err)
+	if err := checkPlanned(ctx, sockClient, "http://hugod/api/v1/billing/balance", token); err != nil {
+		fmt.Fprintf(stderr, "probe socket authorized planned /api/v1/billing/balance failed: %v\n", err)
 		return 1
 	}
 

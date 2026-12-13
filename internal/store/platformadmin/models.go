@@ -465,3 +465,25 @@ func NewULID(clk ports.Clock) string {
 	out[25] = ulidAlphabet[raw[15]&31]
 	return string(out[:])
 }
+
+// nextMonotonicAuditID returns an audit ID strictly lexicographically greater
+// than prevID. When prevID is composed of Crockford Base32 characters (such as
+// any standard 26-char ULID), it performs an exact +1 increment in Crockford
+// Base32; otherwise it increments the rightmost digit/character to the next
+// strictly greater Crockford Base32 character so ORDER BY id ASC always matches
+// hash-chain append order even under cross-replica clock skew or clock steps.
+func nextMonotonicAuditID(prevID string) string {
+	buf := []byte(prevID)
+	for i := len(buf) - 1; i >= 0; i-- {
+		for j := 0; j < len(ulidAlphabet); j++ {
+			if ulidAlphabet[j] > buf[i] {
+				buf[i] = ulidAlphabet[j]
+				for k := i + 1; k < len(buf); k++ {
+					buf[k] = ulidAlphabet[0]
+				}
+				return string(buf)
+			}
+		}
+	}
+	return prevID + string(ulidAlphabet[0])
+}

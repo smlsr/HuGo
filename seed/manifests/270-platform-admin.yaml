@@ -26,6 +26,22 @@ sections:
         idp_subject: fake-sub-platform-admin-hugo
         status: active
         created_at: "2026-12-12T00:00:00Z"
+      - id: 2856EJR08JS322846NB0DV64BN
+        email: ops-removable-1@hugo.test
+        display_name: Hugo Removable Platform Admin 1
+        auth_type: oidc
+        idp: fake
+        idp_subject: fake-sub-ops-removable-1-hugo
+        status: active
+        created_at: "2026-12-12T00:00:00Z"
+      - id: 7WXY1QJK5DWF18QXG1QRBQ6QC4
+        email: ops-removable-2@hugo.test
+        display_name: Hugo Removable Platform Admin 2
+        auth_type: oidc
+        idp: fake
+        idp_subject: fake-sub-ops-removable-2-hugo
+        status: active
+        created_at: "2026-12-12T00:00:00Z"
 
   - entity: casbin_rule
     natural_key: [ptype, v0, v1, v2, v3, v4, v5]
@@ -39,6 +55,20 @@ sections:
         v5: null
       - ptype: g
         v0: user:6KRQXBQ7PR79HJ0E2MT76VY48Q
+        v1: role:operator
+        v2: "*"
+        v3: null
+        v4: null
+        v5: null
+      - ptype: g
+        v0: user:2856EJR08JS322846NB0DV64BN
+        v1: role:operator
+        v2: "*"
+        v3: null
+        v4: null
+        v5: null
+      - ptype: g
+        v0: user:7WXY1QJK5DWF18QXG1QRBQ6QC4
         v1: role:operator
         v2: "*"
         v3: null
@@ -71,6 +101,36 @@ sections:
         alias_of: operator@hugo.test
         status: active
         note: User-facing Platform Admin alias over canonical operator grant (D-075)
+        last_active_at: "2026-12-12T00:00:00Z"
+        created_by: seed
+        created_at: "2026-12-12T00:00:00Z"
+        updated_by: seed
+        updated_at: "2026-12-12T00:00:00Z"
+        revoked_at: null
+        revoked_by: null
+      - id: plat-admin-3
+        user_id: 2856EJR08JS322846NB0DV64BN
+        email: ops-removable-1@hugo.test
+        canonical_role: operator
+        role_label: Platform Admin
+        alias_of: ""
+        status: active
+        note: Dedicated removable Platform Admin fixture for catalog contract verification
+        last_active_at: "2026-12-12T00:00:00Z"
+        created_by: seed
+        created_at: "2026-12-12T00:00:00Z"
+        updated_by: seed
+        updated_at: "2026-12-12T00:00:00Z"
+        revoked_at: null
+        revoked_by: null
+      - id: plat-admin-4
+        user_id: 7WXY1QJK5DWF18QXG1QRBQ6QC4
+        email: ops-removable-2@hugo.test
+        canonical_role: operator
+        role_label: Platform Admin
+        alias_of: ""
+        status: active
+        note: Dedicated removable Platform Admin fixture for platform area contract verification
         last_active_at: "2026-12-12T00:00:00Z"
         created_by: seed
         created_at: "2026-12-12T00:00:00Z"

@@ -235,7 +235,7 @@ func TestAC1_AC2_RouterAuthAndPlannedResponses(t *testing.T) {
 
 	// AC1: planned route over Unix socket with install token returns 501 problem+json not_implemented.
 	t.Run("AC1_SocketWithInstallTokenReturns501NotImplemented", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "http://hugod.local/api/v1/billing/usage?limit=10", nil)
+		req := httptest.NewRequest(http.MethodGet, "http://hugod.local/api/v1/billing/balance", nil)
 		req = req.WithContext(WithTransport(req.Context(), TransportSocket))
 		req.Header.Set("Authorization", "Bearer "+token)
 

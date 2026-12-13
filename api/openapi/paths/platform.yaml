@@ -1379,7 +1379,28 @@
       description: Platform secret identifier.
       schema:
         type: string
+    - name: reason
+      in: query
+      required: false
+      description: Optional audit reason for revoking the secret.
+      schema:
+        type: string
+        maxLength: 500
+    - name: plane
+      in: query
+      required: false
+      description: Optional plane isolation guard; if provided must be `platform_managed`.
+      schema:
+        type: string
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: false
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/RevokePlatformSecretRequest'
+          example:
+            reason: decommissioned provider key
     responses:
       '200':
         description: OK
@@ -1419,6 +1440,8 @@
         $ref: '../hugo.v1.yaml#/components/responses/NotFound'
       '409':
         $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
       '429':
         $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
       '500':
