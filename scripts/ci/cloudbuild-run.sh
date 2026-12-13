@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Turnkey Google Cloud Build CI driver for HUGO (CR-015, docs/spec/CICD.md).
-# Invoked by `.github/workflows/fast.yml` (`cloud-build` job on `ubuntu-slim`) using `GCP_SA`.
+# Invoked by `.github/workflows/fast.yml` (`cloud-build` job on `ubuntu-latest`) using `GCP_SA`.
 #
 # Responsibilities:
 #   1. Idempotent turnkey bootstrap in GCP project `hugo-517401` (enables cloudbuild/storage APIs

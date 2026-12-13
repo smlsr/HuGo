@@ -654,8 +654,12 @@ cw_if = str((cw.get("jobs") or {}).get("warm-go-cache", {}).get("if", ""))
 assert "vars.HUGO_CI_BACKEND == 'github'" in cw_if, f"cache-warm.yml warm-go-cache must be gated behind vars.HUGO_CI_BACKEND == 'github': {cw_if!r}"
 
 # Check cloud-build job wiring.
+# GitHub's single-CPU `ubuntu-slim` runner enforces a hard 15-minute job execution cap that
+# `timeout-minutes` cannot extend; because Cloud Build runs up to 45m (`timeout: 2700s`),
+# `cloud-build` must use `ubuntu-latest` (never `ubuntu-slim`).
 cb_job = wf["jobs"]["cloud-build"]
-assert cb_job["runs-on"] == "ubuntu-slim"
+assert cb_job["runs-on"] == "ubuntu-latest", f"cloud-build must use ubuntu-latest (ubuntu-slim hard-caps jobs at 15m): got {cb_job['runs-on']!r}"
+assert 45 <= int(cb_job["timeout-minutes"]) <= 60, f"cloud-build timeout-minutes must cover Cloud Build 2700s timeout: {cb_job['timeout-minutes']!r}"
 uses_list = [str(s.get("uses", "")) for s in cb_job["steps"]]
 assert any(u.startswith("google-github-actions/auth@") for u in uses_list), f"missing GCP auth action: {uses_list}"
 assert any(u.startswith("google-github-actions/setup-gcloud@") for u in uses_list), f"missing setup-gcloud action: {uses_list}"
