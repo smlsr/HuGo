@@ -60,8 +60,35 @@ export interface DraftStep {
   title: string;
   prompt: string;
   depends_on: string[];
+  /** Stable localId references used by the DAG editor so transient step_key edits never drop or hijack edges. */
+  depends_on_ids?: string[];
   timeout_sec: number;
   on_failure: StepFailureMode;
+}
+
+let nextDraftStepSeq = 1;
+
+function syncDraftStepDependencies(steps: readonly DraftStep[]): DraftStep[] {
+  const byLocalId = new Map<string, DraftStep>();
+  for (const s of steps) {
+    byLocalId.set(s.localId, s);
+  }
+  return steps.map((s) => {
+    if (!s.depends_on_ids) return s;
+    const validIds = s.depends_on_ids.filter((id) => id !== s.localId && byLocalId.has(id));
+    const derivedKeys = Array.from(
+      new Set(
+        validIds
+          .map((id) => byLocalId.get(id)?.step_key.trim() ?? '')
+          .filter(Boolean),
+      ),
+    );
+    return {
+      ...s,
+      depends_on_ids: validIds,
+      depends_on: derivedKeys,
+    };
+  });
 }
 
 const TRIGGER_KINDS: readonly TriggerKind[] = [
@@ -155,8 +182,7 @@ function parseCronToken(
     return DOW_NAME_MAP[upper]!;
   }
   if (!/^\d+$/.test(upper)) return null;
-  let val = Number.parseInt(upper, 10);
-  if (kind === 'dow' && val === 7) val = 0;
+  const val = Number.parseInt(upper, 10);
   if (val < min || val > max) return null;
   return val;
 }
@@ -191,10 +217,7 @@ function parseCronField(
       const bounds = base.split('-');
       if (bounds.length !== 2) return null;
       const parsedStart = parseCronToken(bounds[0]!, min, max, kind);
-      const parsedEnd =
-        kind === 'dow' && bounds[1]!.trim() === '7'
-          ? 6
-          : parseCronToken(bounds[1]!, min, max, kind);
+      const parsedEnd = parseCronToken(bounds[1]!, min, max, kind);
       if (parsedStart === null || parsedEnd === null || parsedStart > parsedEnd) return null;
       start = parsedStart;
       end = parsedEnd;
@@ -219,7 +242,7 @@ function parseFullCron(cron: string): ParsedCron | null {
   const hours = parseCronField(parts[1]!, 0, 23, 'num');
   const doms = parseCronField(parts[2]!, 1, 31, 'num');
   const months = parseCronField(parts[3]!, 1, 12, 'month');
-  const dows = parseCronField(parts[4]!, 0, 6, 'dow');
+  const dows = parseCronField(parts[4]!, 0, 7, 'dow');
   if (!minutes || !hours || !doms || !months || !dows) return null;
   return {
     minutes,
@@ -380,6 +403,102 @@ export function validateScheduleTrigger(trigger: DraftTrigger): string | null {
   return null;
 }
 
+function isRepeatedDSTFallbackMinute(
+  ts: number,
+  parts: { year: number; month: number; day: number; hour: number; minute: number },
+  formatter: Intl.DateTimeFormat,
+): boolean {
+  for (const delta of [60 * 60_000, 30 * 60_000]) {
+    const prev = getZonedDateParts(new Date(ts - delta), formatter);
+    if (
+      prev.year === parts.year &&
+      prev.month === parts.month &&
+      prev.day === parts.day &&
+      prev.hour === parts.hour &&
+      prev.minute === parts.minute
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function parseOnceTimestampInZone(
+  rawAt: string,
+  formatter: Intl.DateTimeFormat,
+): Date | null {
+  const trimmed = rawAt.trim();
+  if (!trimmed) return null;
+
+  if (/(?:[zZ]|[+-]\d{2}:?\d{2})$/.test(trimmed)) {
+    const parsed = new Date(trimmed);
+    if (Number.isNaN(parsed.getTime())) return null;
+    return new Date(Math.floor(parsed.getTime() / 60_000) * 60_000);
+  }
+
+  const m = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?$/.exec(trimmed);
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const hour = Number(m[4]);
+  const minute = Number(m[5]);
+  const second = m[6] !== undefined ? Number(m[6]) : 0;
+  if (
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31 ||
+    hour > 23 ||
+    minute > 59 ||
+    second > 59
+  ) {
+    return null;
+  }
+  const check = new Date(Date.UTC(year, month - 1, day));
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() + 1 !== month ||
+    check.getUTCDate() !== day
+  ) {
+    return null;
+  }
+
+  const targetWallUtc = Date.UTC(year, month - 1, day, hour, minute, 0);
+  let guess = targetWallUtc;
+  for (let i = 0; i < 4; i += 1) {
+    const zonedParts = getZonedDateParts(new Date(guess), formatter);
+    const zonedWallUtc = Date.UTC(
+      zonedParts.year,
+      zonedParts.month - 1,
+      zonedParts.day,
+      zonedParts.hour,
+      zonedParts.minute,
+      0,
+    );
+    const diff = targetWallUtc - zonedWallUtc;
+    if (diff === 0) {
+      for (const delta of [60 * 60_000, 30 * 60_000]) {
+        const earlier = guess - delta;
+        const earlierParts = getZonedDateParts(new Date(earlier), formatter);
+        if (
+          earlierParts.year === year &&
+          earlierParts.month === month &&
+          earlierParts.day === day &&
+          earlierParts.hour === hour &&
+          earlierParts.minute === minute
+        ) {
+          guess = earlier;
+          break;
+        }
+      }
+      return new Date(Math.floor(guess / 60_000) * 60_000);
+    }
+    guess += diff;
+  }
+  return new Date(Math.floor(guess / 60_000) * 60_000);
+}
+
 /**
  * Computes the next three upcoming fire times for a routine from its `schedule`
  * or `once` trigger, mirroring backend `ParseScheduleSpec` semantics and evaluating
@@ -410,8 +529,8 @@ export function computeNextThreeFireTimes(
   if (sched.kind === 'once') {
     const rawAt = readStringProp(spec, 'at') ?? readStringProp(spec, 'run_at');
     if (!rawAt) return [];
-    const atDate = new Date(rawAt);
-    if (Number.isNaN(atDate.getTime()) || atDate.getTime() <= now.getTime()) {
+    const atDate = parseOnceTimestampInZone(rawAt, formatter);
+    if (!atDate || atDate.getTime() <= now.getTime()) {
       return [];
     }
     return [`${atDate.toISOString().replace('.000Z', 'Z')} (${resolvedTz})`];
@@ -469,7 +588,9 @@ export function computeNextThreeFireTimes(
     }
 
     if (parsed.minutes.has(parts.minute)) {
-      results.push(`${d.toISOString().replace('.000Z', 'Z')} (${resolvedTz})`);
+      if (!isRepeatedDSTFallbackMinute(ts, parts, formatter)) {
+        results.push(`${d.toISOString().replace('.000Z', 'Z')} (${resolvedTz})`);
+      }
       ts += 60_000;
       continue;
     }
@@ -638,12 +759,14 @@ function buildDefaultTrigger(index: number, kind: TriggerKind = 'schedule'): Dra
 }
 
 function buildDefaultStep(index: number): DraftStep {
+  nextDraftStepSeq += 1;
   return {
-    localId: `step-${Date.now()}-${index}`,
+    localId: `step-${Date.now()}-${nextDraftStepSeq}-${index}`,
     step_key: `step_${index + 1}`,
     title: `Step ${index + 1}`,
     prompt: 'Gather updates and summarize findings.',
     depends_on: [],
+    depends_on_ids: [],
     timeout_sec: 60,
     on_failure: 'continue',
   };
@@ -652,12 +775,14 @@ function buildDefaultStep(index: number): DraftStep {
 export function serializeDraftTriggers(triggers: readonly DraftTrigger[]) {
   return triggers.map((t) => {
     if (t.kind === 'schedule') {
-      const tz = t.tz.trim() || 'UTC';
       const trimmedCron = t.cron.trim();
+      const { tzFromCron } = extractCronTzPrefix(trimmedCron);
+      const explicitTz = t.tz.trim();
       if (
         t.preset === 'custom' ||
         trimmedCron !== cronForPreset(t.preset, t.hour, t.minute)
       ) {
+        const tz = explicitTz || tzFromCron || 'UTC';
         return {
           kind: t.kind,
           spec: {
@@ -672,7 +797,7 @@ export function serializeDraftTriggers(triggers: readonly DraftTrigger[]) {
           preset: t.preset,
           hour: t.hour,
           minute: t.minute,
-          tz,
+          tz: explicitTz || 'UTC',
         },
       };
     }
@@ -884,6 +1009,7 @@ export function RoutinesRoute() {
           title: 'Check calendar',
           prompt: "Fetch today's meetings and conflicts.",
           depends_on: [],
+          depends_on_ids: [],
           timeout_sec: 60,
           on_failure: 'continue',
         },
@@ -893,6 +1019,7 @@ export function RoutinesRoute() {
           title: 'Triage inbox',
           prompt: 'Summarize overnight priority emails.',
           depends_on: [],
+          depends_on_ids: [],
           timeout_sec: 60,
           on_failure: 'continue',
         },
@@ -902,6 +1029,7 @@ export function RoutinesRoute() {
           title: 'Compile briefing',
           prompt: 'Synthesize consolidated morning briefing.',
           depends_on: ['calendar', 'inbox'],
+          depends_on_ids: ['step-calendar', 'step-inbox'],
           timeout_sec: 120,
           on_failure: 'abort',
         },
@@ -917,65 +1045,44 @@ export function RoutinesRoute() {
     setDraftSteps((prev) => [...prev, buildDefaultStep(prev.length)]);
   };
 
-  const handleToggleStepDependency = (stepLocalId: string, depKey: string) => {
-    const normalizedDep = depKey.trim();
-    if (!normalizedDep) return;
+  const handleToggleStepDependency = (stepLocalId: string, depLocalId: string) => {
+    if (!depLocalId || depLocalId === stepLocalId) return;
     setDraftSteps((prev) =>
-      prev.map((step) => {
-        if (step.localId !== stepLocalId) return step;
-        const normalizedExisting = step.depends_on.map((k) => k.trim()).filter(Boolean);
-        const exists = normalizedExisting.includes(normalizedDep);
-        return {
-          ...step,
-          depends_on: exists
-            ? normalizedExisting.filter((k) => k !== normalizedDep)
-            : [...normalizedExisting, normalizedDep],
-        };
-      }),
+      syncDraftStepDependencies(
+        prev.map((step) => {
+          if (step.localId !== stepLocalId) return step;
+          const existingIds = step.depends_on_ids ?? [];
+          const exists = existingIds.includes(depLocalId);
+          return {
+            ...step,
+            depends_on_ids: exists
+              ? existingIds.filter((id) => id !== depLocalId)
+              : [...existingIds, depLocalId],
+          };
+        }),
+      ),
     );
   };
 
   const handleRenameStepKey = (stepLocalId: string, nextRawKey: string) => {
-    const nextTrimmed = nextRawKey.trim();
-    setDraftSteps((prev) => {
-      const target = prev.find((s) => s.localId === stepLocalId);
-      const oldKeys = new Set(
-        target ? [target.step_key, target.step_key.trim()].filter(Boolean) : [],
-      );
-      return prev.map((s) => {
-        if (s.localId === stepLocalId) {
-          return { ...s, step_key: nextRawKey };
-        }
-        if (oldKeys.size === 0) return s;
-        const updatedDeps = s.depends_on
-          .map((dep) => {
-            const trimmedDep = dep.trim();
-            if (oldKeys.has(dep) || oldKeys.has(trimmedDep)) {
-              return nextTrimmed;
-            }
-            return trimmedDep;
-          })
-          .filter(Boolean);
-        return { ...s, depends_on: Array.from(new Set(updatedDeps)) };
-      });
-    });
+    setDraftSteps((prev) =>
+      syncDraftStepDependencies(
+        prev.map((s) => (s.localId === stepLocalId ? { ...s, step_key: nextRawKey } : s)),
+      ),
+    );
   };
 
   const handleRemoveStep = (stepLocalId: string) => {
-    setDraftSteps((prev) => {
-      const target = prev.find((s) => s.localId === stepLocalId);
-      const removedKeys = new Set(
-        target ? [target.step_key, target.step_key.trim()].filter(Boolean) : [],
-      );
-      return prev
-        .filter((s) => s.localId !== stepLocalId)
-        .map((s) => ({
-          ...s,
-          depends_on: s.depends_on
-            .map((dep) => dep.trim())
-            .filter((dep) => dep !== '' && !removedKeys.has(dep)),
-        }));
-    });
+    setDraftSteps((prev) =>
+      syncDraftStepDependencies(
+        prev
+          .filter((s) => s.localId !== stepLocalId)
+          .map((s) => ({
+            ...s,
+            depends_on_ids: (s.depends_on_ids ?? []).filter((id) => id !== stepLocalId),
+          })),
+      ),
+    );
   };
 
   const handleSaveRoutine = async () => {
@@ -1146,7 +1253,18 @@ export function RoutinesRoute() {
     }
   };
 
+  const webhookLoading = webhookQuery.isLoading || webhookQuery.isPending;
   const webhookUnavailable = webhookQuery.data?.status === 'unimplemented';
+  const webhookError = webhookQuery.isError;
+  const webhookReadyForRotate =
+    !webhookLoading && !webhookUnavailable && !webhookError && webhookQuery.isSuccess;
+  const webhookState: 'loading' | 'unimplemented' | 'error' | 'ready' = webhookLoading
+    ? 'loading'
+    : webhookUnavailable
+      ? 'unimplemented'
+      : webhookError
+        ? 'error'
+        : 'ready';
   const webhookInfo = formatWebhookInfo(webhookQuery.data?.endpoint);
   const stepRunsPage = runStepsQuery.data;
   const stepRuns = stepRunsPage?.items ?? [];
@@ -1657,7 +1775,9 @@ export function RoutinesRoute() {
                             ) : (
                               otherSteps.map((dep) => {
                                 const depKey = dep.step_key.trim();
-                                const checked = step.depends_on.some((k) => k.trim() === depKey && depKey !== '');
+                                const checked = step.depends_on_ids
+                                  ? step.depends_on_ids.includes(dep.localId)
+                                  : step.depends_on.some((k) => k.trim() === depKey && depKey !== '');
                                 return (
                                   <label
                                     key={dep.localId}
@@ -1673,9 +1793,8 @@ export function RoutinesRoute() {
                                       data-step-key={step.step_key.trim()}
                                       data-dep-key={depKey}
                                       checked={checked}
-                                      disabled={!depKey}
                                       onChange={() =>
-                                        handleToggleStepDependency(step.localId, depKey)
+                                        handleToggleStepDependency(step.localId, dep.localId)
                                       }
                                     />
                                     <code>{depKey || '(unnamed)'}</code>
@@ -1935,6 +2054,7 @@ export function RoutinesRoute() {
                     {/* Webhook endpoint & one-time rotation */}
                     <div
                       data-testid="routine-webhook-panel"
+                      data-webhook-state={webhookState}
                       className="space-y-2 border p-3"
                       style={{
                         backgroundColor: 'var(--hugo-surface-panel)',
@@ -1946,14 +2066,20 @@ export function RoutinesRoute() {
                         <div>
                           <div className="text-sm font-semibold">Webhook ingress</div>
                           <div className="text-xs" style={{ color: 'var(--hugo-ink-secondary)' }}>
-                            {webhookUnavailable
-                              ? 'Webhook rotation not available yet.'
-                              : webhookInfo
-                                ? `Endpoint: ${webhookInfo.url} (${webhookInfo.signatureHeader})`
-                                : 'Rotate to provision or refresh the HMAC-SHA256 webhook secret.'}
+                            {webhookLoading
+                              ? 'Checking webhook endpoint availability…'
+                              : webhookUnavailable
+                                ? 'Webhook rotation not available yet.'
+                                : webhookError
+                                  ? webhookQuery.error instanceof Error
+                                    ? webhookQuery.error.message
+                                    : 'Unable to check webhook endpoint.'
+                                  : webhookInfo
+                                    ? `Endpoint: ${webhookInfo.url} (${webhookInfo.signatureHeader})`
+                                    : 'Rotate to provision or refresh the HMAC-SHA256 webhook secret.'}
                           </div>
                         </div>
-                        {!webhookUnavailable && (
+                        {webhookReadyForRotate && (
                           <PermissionGate require={{ obj: 'routine', act: 'write' }}>
                             <Button
                               size="sm"

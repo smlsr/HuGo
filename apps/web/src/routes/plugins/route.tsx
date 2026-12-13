@@ -335,6 +335,7 @@ export function PluginsRoute() {
   const needVersionsFallback =
     Boolean(updateTarget?.registryName) &&
     !registryDetailQuery.isPending &&
+    !registryDetailQuery.isError &&
     (!registryDetailQuery.data || !(registryDetailQuery.data.versions?.length));
   const versionsQuery = useRegistryVersionsQuery(updateTarget?.registryName, needVersionsFallback);
 
@@ -354,16 +355,6 @@ export function PluginsRoute() {
     }
     return map;
   }, [installed]);
-
-  const registryBySlug = useMemo(() => {
-    const map = new Map<string, RegistryPlugin>();
-    for (const item of registryItems) {
-      if (item.name) {
-        map.set(canonicalInstalledName(item.name), item);
-      }
-    }
-    return map;
-  }, [registryItems]);
 
   const primaryError = installedQuery.error ?? registryQuery.error;
   let screenState: ScreenLifecycleState = 'ready';
@@ -450,15 +441,33 @@ export function PluginsRoute() {
     if (!plugin.name) return;
     setActionError(null);
     setActionNotice(null);
-    const matchingRegistry = registryBySlug.get(canonicalInstalledName(plugin.name));
+    const targetSlug = canonicalInstalledName(plugin.name);
+    const pubLower = plugin.publisher?.trim().toLowerCase();
+    const matchingRegistry = registryItems.find((item) => {
+      if (!item.name || canonicalInstalledName(item.name) !== targetSlug) {
+        return false;
+      }
+      if (!pubLower) return true;
+      const ns = item.namespace?.trim().toLowerCase();
+      const domain = item.verified_domain?.trim().toLowerCase();
+      if (!ns && !domain) return true;
+      return ns === pubLower || domain === pubLower;
+    });
     setUpdateTarget({
       installed: plugin,
       registryName: matchingRegistry?.name ?? plugin.name,
     });
   };
 
+  const updateVersionsLoading =
+    Boolean(updateTarget) &&
+    (registryDetailQuery.isPending || (needVersionsFallback && versionsQuery.isLoading));
+
+  const updateVersionsError =
+    registryDetailQuery.error ?? (needVersionsFallback ? versionsQuery.error : null);
+
   const latestUpdateVersion = useMemo<RegistryVersionSummary | null>(() => {
-    if (!updateTarget) return null;
+    if (!updateTarget || updateVersionsLoading || updateVersionsError) return null;
     const installedVer = updateTarget.installed.version ?? '0.0.0';
     const detail = registryDetailQuery.data;
     const candidateList: RegistryVersionSummary[] =
@@ -497,25 +506,25 @@ export function PluginsRoute() {
       };
     }
 
-    const reg = registryBySlug.get(canonicalInstalledName(updateTarget.installed.name));
-    const regVer = reg && !reg.revoked ? (reg.latest_version ?? reg.version)?.trim() : undefined;
-    const regDigest = reg && !reg.revoked ? reg.digest?.trim() : undefined;
-    if (reg && regVer && regDigest && compareSemver(regVer, installedVer) > 0) {
-      return {
-        version: regVer,
-        digest: regDigest,
-        blob_sha: reg.blob_sha ?? '',
-        permissions: reg.permissions,
-        price_micros: reg.price_micros ?? 0,
-        revoked: false,
-        published_at: reg.published_at ?? '',
-      };
-    }
     return null;
-  }, [updateTarget, registryDetailQuery.data, versionsQuery.data, registryBySlug]);
+  }, [
+    updateTarget,
+    updateVersionsLoading,
+    updateVersionsError,
+    registryDetailQuery.data,
+    versionsQuery.data,
+  ]);
 
-  const updateVersionsLoading =
-    registryDetailQuery.isPending || (needVersionsFallback && versionsQuery.isLoading);
+  const updateDiffState: 'loading' | 'error' | 'unlisted' | 'available' | 'up_to_date' =
+    updateVersionsLoading
+      ? 'loading'
+      : updateVersionsError
+        ? 'error'
+        : !registryDetailQuery.data && (versionsQuery.data?.length ?? 0) === 0
+          ? 'unlisted'
+          : latestUpdateVersion
+            ? 'available'
+            : 'up_to_date';
 
   const updatePermissionDiff = useMemo<PermissionDiff | null>(() => {
     if (!updateTarget || !latestUpdateVersion) return null;
@@ -700,38 +709,85 @@ export function PluginsRoute() {
 
       {/* Update Permission Diff Card */}
       {updateTarget && canAdmin && (
-        <Card data-testid="plugin-permission-diff">
+        <Card data-testid="plugin-permission-diff" data-update-state={updateDiffState}>
           <CardHeader>
             <div>
               <CardTitle>
-                {latestUpdateVersion
-                  ? `Update ${updateTarget.installed.name}: ${updateTarget.installed.version} → ${latestUpdateVersion.version}`
-                  : `${updateTarget.installed.name} (${updateTarget.installed.version}) is up to date`}
+                {updateDiffState === 'loading'
+                  ? `Checking updates for ${updateTarget.installed.name} (${updateTarget.installed.version})…`
+                  : updateDiffState === 'error'
+                    ? `Unable to check updates for ${updateTarget.installed.name}`
+                    : updateDiffState === 'unlisted'
+                      ? `${updateTarget.installed.name} (${updateTarget.installed.version}) is not listed in the registry`
+                      : updateDiffState === 'available' && latestUpdateVersion
+                        ? `Update ${updateTarget.installed.name}: ${updateTarget.installed.version} → ${latestUpdateVersion.version}`
+                        : `${updateTarget.installed.name} (${updateTarget.installed.version}) is up to date`}
               </CardTitle>
               <CardDescription>
-                {latestUpdateVersion
-                  ? 'Review permission changes before approving the new signed digest.'
-                  : 'No newer non-revoked version is available in the registry.'}
+                {updateDiffState === 'loading'
+                  ? 'Fetching signed version metadata from the plugin registry.'
+                  : updateDiffState === 'error'
+                    ? 'Registry lookup failed; cannot verify whether a newer version is available.'
+                    : updateDiffState === 'unlisted'
+                      ? `No registry entry found for "${updateTarget.registryName}". Update availability cannot be verified.`
+                      : updateDiffState === 'available'
+                        ? 'Review permission changes before approving the new signed digest.'
+                        : 'No newer non-revoked version is available in the registry.'}
               </CardDescription>
             </div>
             <StatusPill
               tone={
-                updatePermissionDiff && updatePermissionDiff.added.length > 0 ? 'warn' : 'ok'
+                updateDiffState === 'loading'
+                  ? 'info'
+                  : updateDiffState === 'error'
+                    ? 'error'
+                    : updateDiffState === 'unlisted'
+                      ? 'warn'
+                      : updateDiffState === 'available' &&
+                          updatePermissionDiff &&
+                          updatePermissionDiff.added.length > 0
+                        ? 'warn'
+                        : 'ok'
               }
               label={
-                !latestUpdateVersion
-                  ? 'Up to date'
-                  : updatePermissionDiff && updatePermissionDiff.added.length > 0
-                    ? `${updatePermissionDiff.added.length} new permissions`
-                    : 'No permission escalation'
+                updateDiffState === 'loading'
+                  ? 'Checking…'
+                  : updateDiffState === 'error'
+                    ? 'Lookup failed'
+                    : updateDiffState === 'unlisted'
+                      ? 'Not in registry'
+                      : updateDiffState === 'up_to_date'
+                        ? 'Up to date'
+                        : updatePermissionDiff && updatePermissionDiff.added.length > 0
+                          ? `${updatePermissionDiff.added.length} new permissions`
+                          : 'No permission escalation'
               }
             />
           </CardHeader>
 
           <CardContent className="space-y-3 text-xs">
-            {updateVersionsLoading ? (
+            {updateDiffState === 'loading' ? (
               <ScreenState state="loading" />
-            ) : !latestUpdateVersion ? (
+            ) : updateDiffState === 'error' ? (
+              <ScreenState
+                state="error"
+                errorMessage={
+                  updateVersionsError instanceof Error
+                    ? updateVersionsError.message
+                    : 'Unable to load registry plugin details.'
+                }
+                onRetry={() => {
+                  void registryDetailQuery.refetch();
+                  if (needVersionsFallback) {
+                    void versionsQuery.refetch();
+                  }
+                }}
+              />
+            ) : updateDiffState === 'unlisted' ? (
+              <p className="m-0" style={{ color: 'var(--hugo-ink-secondary)' }}>
+                This installed plugin is not currently listed in the registry, so update availability could not be determined.
+              </p>
+            ) : updateDiffState === 'up_to_date' || !latestUpdateVersion ? (
               <p className="m-0" style={{ color: 'var(--hugo-ink-secondary)' }}>
                 Already running the latest non-revoked version ({updateTarget.installed.version}). No update available.
               </p>
@@ -813,7 +869,7 @@ export function PluginsRoute() {
             <Button
               variant="primary"
               data-testid="plugin-update-confirm"
-              disabled={!latestUpdateVersion || updateMutation.isPending}
+              disabled={updateVersionsLoading || !latestUpdateVersion || updateMutation.isPending}
               onClick={() => void handleConfirmUpdate()}
             >
               {updateMutation.isPending ? 'Updating…' : 'Approve & update'}

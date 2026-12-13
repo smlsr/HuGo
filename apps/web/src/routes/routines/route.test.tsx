@@ -216,7 +216,7 @@ describe('WEB-ROUTINES S11 Routines', () => {
     expect(within(runsList).getByText(/fire_manual_001/)).toBeInTheDocument();
 
     // 4. webhook-rotate -> new secret shown once, then dismissible
-    await user.click(screen.getByTestId('webhook-rotate'));
+    await user.click(await screen.findByTestId('webhook-rotate'));
     expect(await screen.findByTestId('webhook-secret-once')).toBeInTheDocument();
     expect(screen.getByTestId('webhook-secret-value')).toHaveTextContent(
       'whsec_rotated_secret_once_999',
@@ -666,7 +666,7 @@ describe('WEB-ROUTINES S11 Routines', () => {
     expect(screen.getByText(/No scheduled fires/)).toBeInTheDocument();
 
     // #16: Missing server secret shows explicit error and does NOT render fabricated whsec_
-    await user.click(screen.getByTestId('webhook-rotate'));
+    await user.click(await screen.findByTestId('webhook-rotate'));
     expect(await screen.findByTestId('routines-action-error')).toHaveTextContent(
       /Webhook rotation not available yet/i,
     );
@@ -683,7 +683,7 @@ describe('WEB-ROUTINES S11 Routines', () => {
     );
     expect(screen.queryByTestId('webhook-rotate')).not.toBeInTheDocument();
 
-    // #15, #18, #19: Custom cron + DAG step rename/remove & empty-DAG save block
+    // #15, #18, #19, R2 #3: Custom cron + DAG step rename (clear -> transient collision -> final key) preserves downstream depends_on
     await user.click(screen.getByTestId('routine-new'));
     const cronInput = screen.getByLabelText('Trigger 1 cron');
     await user.clear(cronInput);
@@ -691,11 +691,23 @@ describe('WEB-ROUTINES S11 Routines', () => {
     expect(screen.getByLabelText('Trigger 1 preset')).toHaveValue('custom');
 
     await user.click(screen.getByTestId('routine-workflow-mode-dag'));
-    // Rename "calendar" to "cal_fetch" and verify compile step dependency updates cleanly (no unknown-step error)
     const step1Key = screen.getByLabelText('Step 1 key');
+    // Backspace to empty, transiently collide with "inbox", then rename to "cal_fetch"
+    await user.clear(step1Key);
+    await user.type(step1Key, 'inbox');
     await user.clear(step1Key);
     await user.type(step1Key, 'cal_fetch');
     expect(screen.queryByTestId('routine-dag-cycle-error')).not.toBeInTheDocument();
+    // Both cal_fetch and inbox must remain checked on compile step
+    const compileCheckboxes = screen
+      .getAllByTestId('routine-step-depends')
+      .filter((el) => el.getAttribute('data-step-key') === 'compile') as HTMLInputElement[];
+    expect(compileCheckboxes).toHaveLength(2);
+    expect(compileCheckboxes.every((cb) => cb.checked)).toBe(true);
+    expect(compileCheckboxes.map((cb) => cb.getAttribute('data-dep-key'))).toEqual([
+      'cal_fetch',
+      'inbox',
+    ]);
 
     // Remove all 3 steps -> empty DAG error & disabled routine-save
     const removeButtons = () => screen.getAllByText('Remove step');
@@ -716,5 +728,120 @@ describe('WEB-ROUTINES S11 Routines', () => {
     expect(createdPayloads[0]!.triggers).toEqual([
       { kind: 'schedule', spec: { cron: '15 6 * * *', tz: 'America/New_York' } },
     ]);
+  });
+
+  it('Bugbot R2 #4-#7: cron DOW 5-7/7-5, CRON_TZ serialization, DST fall-back & naive once TZ, and webhook pending gate', async () => {
+    // R2 #4: DOW 5-7 includes Sunday (0); 7-5 is rejected
+    const friSatSun = computeNextThreeFireTimes(
+      {
+        id: 'r_dow',
+        triggers: [{ kind: 'schedule', spec: { cron: '0 9 * * 5-7', tz: 'UTC' } }],
+      },
+      new Date('2026-12-11T08:00:00Z'), // Friday 08:00Z
+    );
+    expect(friSatSun).toEqual([
+      '2026-12-11T09:00:00Z (UTC)', // Fri
+      '2026-12-12T09:00:00Z (UTC)', // Sat
+      '2026-12-13T09:00:00Z (UTC)', // Sun (7 -> 0)
+    ]);
+    const reversedDow = computeNextThreeFireTimes(
+      {
+        id: 'r_dow_bad',
+        triggers: [{ kind: 'schedule', spec: { cron: '0 9 * * 7-5', tz: 'UTC' } }],
+      },
+      new Date('2026-12-11T08:00:00Z'),
+    );
+    expect(reversedDow).toEqual([]);
+
+    // R2 #5: serializeDraftTriggers preserves CRON_TZ when tz field is blank
+    const serialized = serializeDraftTriggers([
+      {
+        localId: 't_cron_tz',
+        kind: 'schedule',
+        preset: 'custom',
+        cron: 'CRON_TZ=America/New_York 30 8 * * 1-5',
+        hour: 8,
+        minute: 30,
+        tz: '',
+        header: 'X-Hugo-Signature',
+        source: 'webhook',
+      },
+    ]);
+    expect(serialized).toEqual([
+      {
+        kind: 'schedule',
+        spec: {
+          cron: 'CRON_TZ=America/New_York 30 8 * * 1-5',
+          tz: 'America/New_York',
+        },
+      },
+    ]);
+
+    // R2 #6a: Autumn DST fall-back (America/New_York 2026-11-01 01:30 repeats at 05:30Z EDT and 06:30Z EST)
+    // Must fire ONCE on Nov 1 at 05:30Z and skip the repeated 06:30Z EST occurrence
+    const dstFallBack = computeNextThreeFireTimes(
+      {
+        id: 'r_dst',
+        triggers: [{ kind: 'schedule', spec: { cron: '30 1 * * *', tz: 'America/New_York' } }],
+      },
+      new Date('2026-11-01T04:55:00Z'),
+    );
+    expect(dstFallBack).toEqual([
+      '2026-11-01T05:30:00Z (America/New_York)',
+      '2026-11-02T06:30:00Z (America/New_York)',
+      '2026-11-03T06:30:00Z (America/New_York)',
+    ]);
+
+    // R2 #6b: Timezone-naive `once` timestamp interpreted in resolvedTz (America/New_York UTC-5 in Dec)
+    const naiveOnce = computeNextThreeFireTimes(
+      {
+        id: 'r_once_naive',
+        triggers: [{ kind: 'once', spec: { at: '2026-12-20T09:00', tz: 'America/New_York' } }],
+      },
+      new Date('2026-12-12T00:00:00Z'),
+    );
+    expect(naiveOnce).toEqual(['2026-12-20T14:00:00Z (America/New_York)']);
+
+    // R2 #7: Hide webhook-rotate while GET /webhook is still pending
+    let resolveWebhook!: (res: Response) => void;
+    const pendingWebhook = new Promise<Response>((resolve) => {
+      resolveWebhook = resolve;
+    });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = input instanceof Request ? input : new Request(String(input), init);
+      const url = new URL(req.url, 'https://hugo.localtest.me');
+      if (url.pathname === '/api/v1/bots') {
+        return jsonResponse({ items: [{ id: 'bot_atlas', name: 'atlas', status: 'online' }] });
+      }
+      if (url.pathname === '/api/v1/bots/bot_atlas/routines') {
+        return jsonResponse({
+          items: [{ id: 'rtn_slow_wh', bot_id: 'bot_atlas', name: 'slow-wh', enabled: true, triggers: [] }],
+        });
+      }
+      if (url.pathname === '/api/v1/routines/rtn_slow_wh') {
+        return jsonResponse({ id: 'rtn_slow_wh', bot_id: 'bot_atlas', name: 'slow-wh', enabled: true, triggers: [] });
+      }
+      if (url.pathname === '/api/v1/routines/rtn_slow_wh/runs') {
+        return jsonResponse({ items: [] });
+      }
+      if (url.pathname === '/api/v1/routines/rtn_slow_wh/webhook') {
+        return pendingWebhook;
+      }
+      return jsonResponse({}, 404);
+    });
+
+    renderRoutines(fetchMock as unknown as typeof fetch);
+    const panel = await screen.findByTestId('routine-webhook-panel');
+    expect(panel).toHaveAttribute('data-webhook-state', 'loading');
+    expect(screen.queryByTestId('webhook-rotate')).not.toBeInTheDocument();
+
+    resolveWebhook(new Response(null, { status: 501 }));
+    await waitFor(() => {
+      expect(screen.getByTestId('routine-webhook-panel')).toHaveAttribute(
+        'data-webhook-state',
+        'unimplemented',
+      );
+    });
+    expect(screen.queryByTestId('webhook-rotate')).not.toBeInTheDocument();
   });
 });

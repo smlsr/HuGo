@@ -473,4 +473,105 @@ describe('WEB-PLUGINS S13 Plugins and Registry', () => {
       },
     });
   });
+
+  it('Bugbot R2 #1-#2: shows loading, error, and unlisted states in update diff without stale registry fallback', async () => {
+    const user = userEvent.setup();
+    let resolveSlowDetail!: (res: Response) => void;
+    const slowDetailPromise = new Promise<Response>((resolve) => {
+      resolveSlowDetail = resolve;
+    });
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = input instanceof Request ? input : new Request(String(input), init);
+      const url = new URL(req.url, 'https://hugo.localtest.me');
+      const method = req.method.toUpperCase();
+      if (url.pathname === '/api/v1/plugins' && method === 'GET') {
+        return jsonResponse({
+          items: [
+            { name: 'slow-plugin', version: '1.0.0', digest: 'sha256:100', publisher: 'acme.test' },
+            { name: 'err-plugin', version: '1.0.0', digest: 'sha256:100', publisher: 'acme.test' },
+            { name: 'unlisted-plugin', version: '1.0.0', digest: 'sha256:100', publisher: 'acme.test' },
+          ],
+        });
+      }
+      if (url.pathname === '/api/v1/registry/plugins' && method === 'GET') {
+        // Search results contain a newer version, which must NOT be used while detail is loading or failed/unlisted
+        return jsonResponse({
+          items: [
+            {
+              name: 'acme/slow-plugin',
+              namespace: 'acme',
+              verified_domain: 'acme.test',
+              latest_version: '9.9.9',
+              digest: 'sha256:999',
+              revoked: false,
+            },
+            {
+              name: 'other-org/unlisted-plugin',
+              namespace: 'other-org',
+              verified_domain: 'other.test',
+              latest_version: '8.8.8',
+              digest: 'sha256:888',
+              revoked: false,
+            },
+          ],
+        });
+      }
+      if (url.pathname === '/api/v1/registry/plugins/acme%2Fslow-plugin' && method === 'GET') {
+        return slowDetailPromise;
+      }
+      if (url.pathname === '/api/v1/registry/plugins/err-plugin' && method === 'GET') {
+        return jsonResponse({ detail: 'Registry lookup forbidden' }, 403);
+      }
+      if (url.pathname.includes('unlisted-plugin') && method === 'GET') {
+        return jsonResponse({ detail: 'Not found' }, 404);
+      }
+      return jsonResponse({}, 404);
+    });
+
+    renderPlugins(fetchMock as unknown as typeof fetch);
+    const installedList = await screen.findByTestId('plugins-installed-list');
+    const updateButtons = within(installedList).getAllByTestId('plugin-update');
+
+    // 1. Loading state: must NOT fall back to 9.9.9 from search results; confirm stays disabled
+    await user.click(updateButtons[0]!);
+    const diffCard = await screen.findByTestId('plugin-permission-diff');
+    expect(diffCard).toHaveAttribute('data-update-state', 'loading');
+    expect(diffCard).toHaveTextContent('Checking…');
+    expect(diffCard).not.toHaveTextContent('9.9.9');
+    expect(screen.getByTestId('plugin-update-confirm')).toBeDisabled();
+
+    // Resolve slow detail as up-to-date (same 1.0.0) -> still must NOT fall back to search's 9.9.9
+    resolveSlowDetail(
+      jsonResponse({
+        name: 'acme/slow-plugin',
+        latest_version: '1.0.0',
+        digest: 'sha256:100',
+        versions: [{ version: '1.0.0', digest: 'sha256:100', blob_sha: 'a'.repeat(64), revoked: false }],
+      }),
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('plugin-permission-diff')).toHaveAttribute('data-update-state', 'up_to_date');
+    });
+    expect(screen.getByTestId('plugin-permission-diff')).not.toHaveTextContent('9.9.9');
+    expect(screen.getByTestId('plugin-update-confirm')).toBeDisabled();
+
+    // 2. HTTP 403 error state: shows Lookup failed, NOT "Up to date"
+    await user.click(updateButtons[1]!);
+    await waitFor(() => {
+      expect(screen.getByTestId('plugin-permission-diff')).toHaveAttribute('data-update-state', 'error');
+    });
+    expect(screen.getByTestId('plugin-permission-diff')).toHaveTextContent('Lookup failed');
+    expect(screen.getByTestId('plugin-permission-diff')).not.toHaveTextContent('Up to date');
+    expect(screen.getByTestId('plugin-update-confirm')).toBeDisabled();
+
+    // 3. Unlisted (404) state: publisher mismatch does not hijack other-org/unlisted-plugin; shows Not in registry
+    await user.click(updateButtons[2]!);
+    await waitFor(() => {
+      expect(screen.getByTestId('plugin-permission-diff')).toHaveAttribute('data-update-state', 'unlisted');
+    });
+    expect(screen.getByTestId('plugin-permission-diff')).toHaveTextContent('Not in registry');
+    expect(screen.getByTestId('plugin-permission-diff')).not.toHaveTextContent('8.8.8');
+    expect(screen.getByTestId('plugin-update-confirm')).toBeDisabled();
+  });
 });

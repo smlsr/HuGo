@@ -38,14 +38,15 @@ test.describe('WEB-ROUTINES S11 Routines', () => {
       await page.getByTestId('routine-pause').click();
       await page.getByTestId('routine-run-now').click();
       await expect(page.getByTestId('routine-runs-list')).toBeVisible();
+      const webhookPanel = page.getByTestId('routine-webhook-panel');
+      await expect(webhookPanel).toBeVisible();
+      await expect(webhookPanel).not.toHaveAttribute('data-webhook-state', 'loading');
       const rotateBtn = page.getByTestId('webhook-rotate');
       if ((await rotateBtn.count()) > 0) {
         await rotateBtn.click();
         await expect(page.getByTestId('webhook-secret-once')).toBeVisible();
       } else {
-        await expect(page.getByTestId('routine-webhook-panel')).toContainText(
-          'Webhook rotation not available yet',
-        );
+        await expect(webhookPanel).toContainText('Webhook rotation not available yet');
       }
     });
   });
