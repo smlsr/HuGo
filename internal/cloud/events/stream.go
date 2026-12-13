@@ -1324,11 +1324,79 @@ func (a *accountBusHub) onPresenceDelivery(d PresenceDelivery) {
 
 // --- Client WebSocket Connection ---
 
+type durableCursorUpdate struct {
+	sub      *streamSub
+	deviceID string
+	seq      int64
+}
+
+// ephemeralWriteState tracks the WebSocket flush lifecycle of an accepted
+// PresenceHub delivery so that if the matching authoritative durable copy
+// subsequently arrives on `events.<account_id>`, durable cursor advancement
+// attaches to the already-queued (or already-flushed) PresenceHub frame
+// without writing a duplicate WebSocket frame or advancing writtenPerDevice
+// before the frame actually flushes to the socket.
+type ephemeralWriteState struct {
+	mu      sync.Mutex // leaf lock: never acquires any other mutex while held
+	flushed bool
+	failed  bool
+	updates []durableCursorUpdate
+}
+
+func (st *ephemeralWriteState) attachDurableUpdate(sub *streamSub, deviceID string, seq int64) {
+	if st == nil || sub == nil || seq <= 0 {
+		return
+	}
+	st.mu.Lock()
+	if st.failed {
+		st.mu.Unlock()
+		return
+	}
+	if st.flushed {
+		st.mu.Unlock()
+		sub.advanceWritten(deviceID, seq)
+		return
+	}
+	st.updates = append(st.updates, durableCursorUpdate{
+		sub:      sub,
+		deviceID: deviceID,
+		seq:      seq,
+	})
+	st.mu.Unlock()
+}
+
+func (st *ephemeralWriteState) markFlushed() []durableCursorUpdate {
+	if st == nil {
+		return nil
+	}
+	st.mu.Lock()
+	if st.failed || st.flushed {
+		st.mu.Unlock()
+		return nil
+	}
+	st.flushed = true
+	updates := st.updates
+	st.updates = nil
+	st.mu.Unlock()
+	return updates
+}
+
+func (st *ephemeralWriteState) markFailed() {
+	if st == nil {
+		return
+	}
+	st.mu.Lock()
+	st.failed = true
+	st.updates = nil
+	st.mu.Unlock()
+}
+
 type outboundFrame struct {
 	payload         []byte
-	durableDeviceID string       // source device_id (only set when durableSeq > 0)
-	durableSeq      int64        // > 0 only for persisted/sequenced durable device events advancing resumable cursor
-	durableSubs     []*streamSub // subscriptions whose written cursor advances once this frame is written
+	durableDeviceID string               // source device_id (only set when durableSeq > 0)
+	durableSeq      int64                // > 0 only for persisted/sequenced durable device events advancing resumable cursor
+	durableSubs     []*streamSub         // subscriptions whose written cursor advances once this frame is written
+	ephemeralState  *ephemeralWriteState // non-nil for PresenceHub deliveries so late durable echoes can attach cursor updates
 }
 
 type seqKey struct {
@@ -1369,7 +1437,7 @@ type streamSub struct {
 	liveBuffer    []liveEvent
 	seenSeq       map[seqKey]struct{}
 	ephemeralRing [][32]byte
-	ephemeralSeen map[[32]byte]struct{}
+	ephemeralSeen map[[32]byte]*ephemeralWriteState
 	cursor        int64
 
 	// Per-subscription durable written cursor state (leaf lock: never acquires
@@ -1395,7 +1463,7 @@ func newStreamSub(streamKey, botID, convID, computerID string, since SinceCursor
 		since:            since,
 		replaying:        true,
 		seenSeq:          make(map[seqKey]struct{}),
-		ephemeralSeen:    make(map[[32]byte]struct{}),
+		ephemeralSeen:    make(map[[32]byte]*ephemeralWriteState),
 		cursor:           since.maxSeq(),
 		hasComposite:     hasComposite,
 		scalarFloor:      since.fallbackSeq(),
@@ -1479,9 +1547,9 @@ func (s *streamSub) matches(env gen.EventEnvelope, computerID string) bool {
 	return true
 }
 
-func (s *streamSub) recordEphemeralLocked(sig [32]byte) bool {
-	if _, dup := s.ephemeralSeen[sig]; dup {
-		return false
+func (s *streamSub) recordEphemeralLocked(sig [32]byte, state *ephemeralWriteState) (*ephemeralWriteState, bool) {
+	if existing, dup := s.ephemeralSeen[sig]; dup {
+		return existing, false
 	}
 	if len(s.ephemeralRing) >= ephemeralDedupCap {
 		oldest := s.ephemeralRing[0]
@@ -1489,11 +1557,17 @@ func (s *streamSub) recordEphemeralLocked(sig [32]byte) bool {
 		s.ephemeralRing = s.ephemeralRing[1:]
 	}
 	s.ephemeralRing = append(s.ephemeralRing, sig)
-	s.ephemeralSeen[sig] = struct{}{}
-	return true
+	s.ephemeralSeen[sig] = state
+	return state, true
 }
 
-func (s *streamSub) acceptLiveLocked(ev liveEvent) (accept bool, durableSeq int64) {
+type liveAcceptResult struct {
+	sendFrame       bool
+	durableSeq      int64
+	cursorOnlyState *ephemeralWriteState
+}
+
+func (s *streamSub) acceptLiveLocked(ev liveEvent, ephState *ephemeralWriteState) liveAcceptResult {
 	sig := eventSignature(ev.envelope)
 
 	if ev.ephemeral {
@@ -1506,35 +1580,47 @@ func (s *streamSub) acceptLiveLocked(ev liveEvent) (accept bool, durableSeq int6
 		// by full envelope content signature so duplicate ephemeral deliveries
 		// or dual-topic echoes of a committed envelope are still suppressed
 		// without colliding with durable (device_id, seq) events.
-		if !s.recordEphemeralLocked(sig) {
-			return false, 0
+		if _, inserted := s.recordEphemeralLocked(sig, ephState); !inserted {
+			return liveAcceptResult{}
 		}
-		return true, 0
+		return liveAcceptResult{sendFrame: true}
 	}
 
 	if ev.envelope.Seq > 0 {
 		if !s.since.allows(ev.envelope.DeviceID, ev.envelope.Seq) {
-			return false, 0
+			return liveAcceptResult{}
 		}
 		key := seqKey{deviceID: ev.envelope.DeviceID, seq: ev.envelope.Seq}
 		if _, dup := s.seenSeq[key]; dup {
-			return false, 0
+			return liveAcceptResult{}
 		}
 		s.seenSeq[key] = struct{}{}
 		if ev.envelope.Seq > s.cursor {
 			s.cursor = ev.envelope.Seq
 		}
-		if !s.recordEphemeralLocked(sig) {
-			return false, 0
+		prevState, inserted := s.recordEphemeralLocked(sig, nil)
+		if !inserted {
+			// The identical payload was already accepted via PresenceHub on
+			// this subscription. Suppress the duplicate WebSocket frame, but
+			// return the prior PresenceHub delivery's write state so durable
+			// cursor tracking (noteDevice + flush-ordered advanceWritten) still
+			// runs without skipping this device on slow_consumer eviction.
+			if prevState != nil {
+				return liveAcceptResult{
+					durableSeq:      ev.envelope.Seq,
+					cursorOnlyState: prevState,
+				}
+			}
+			return liveAcceptResult{}
 		}
-		return true, ev.envelope.Seq
+		return liveAcceptResult{sendFrame: true, durableSeq: ev.envelope.Seq}
 	}
 
 	// Durable-topic cloud-generated unsequenced event (e.g. run.interrupted, seq == 0).
-	if !s.recordEphemeralLocked(sig) {
-		return false, 0
+	if _, inserted := s.recordEphemeralLocked(sig, nil); !inserted {
+		return liveAcceptResult{}
 	}
-	return true, 0
+	return liveAcceptResult{sendFrame: true}
 }
 
 type clientConn struct {
@@ -1558,6 +1644,7 @@ type clientConn struct {
 
 func (c *clientConn) enqueue(frame outboundFrame) bool {
 	if c.evicted.Load() || c.ctx.Err() != nil {
+		frame.ephemeralState.markFailed()
 		return false
 	}
 	if frame.durableSeq > 0 && frame.durableDeviceID != "" {
@@ -1569,6 +1656,7 @@ func (c *clientConn) enqueue(frame outboundFrame) bool {
 	case c.sendCh <- frame:
 		return true
 	default:
+		frame.ephemeralState.markFailed()
 		c.triggerSlowConsumer()
 		return false
 	}
@@ -1576,6 +1664,7 @@ func (c *clientConn) enqueue(frame outboundFrame) bool {
 
 func (c *clientConn) enqueueBlocking(frame outboundFrame) bool {
 	if c.evicted.Load() || c.ctx.Err() != nil {
+		frame.ephemeralState.markFailed()
 		return false
 	}
 	if frame.durableSeq > 0 && frame.durableDeviceID != "" {
@@ -1596,10 +1685,13 @@ func (c *clientConn) enqueueBlocking(frame outboundFrame) bool {
 	case c.sendCh <- frame:
 		return true
 	case <-c.evictCh:
+		frame.ephemeralState.markFailed()
 		return false
 	case <-c.ctx.Done():
+		frame.ephemeralState.markFailed()
 		return false
 	case <-timer.C:
+		frame.ephemeralState.markFailed()
 		c.triggerSlowConsumer()
 		return false
 	}
@@ -1737,6 +1829,7 @@ func (c *clientConn) writeLoop() {
 			return
 		case frame := <-c.sendCh:
 			if c.evicted.Load() {
+				frame.ephemeralState.markFailed()
 				c.finishSlowConsumerEviction()
 				return
 			}
@@ -1744,6 +1837,7 @@ func (c *clientConn) writeLoop() {
 			err := c.ws.Write(wctx, websocket.MessageText, frame.payload)
 			cancel()
 			if err != nil {
+				frame.ephemeralState.markFailed()
 				if errors.Is(err, context.DeadlineExceeded) {
 					c.triggerSlowConsumer()
 					c.finishSlowConsumerEviction()
@@ -1755,6 +1849,11 @@ func (c *clientConn) writeLoop() {
 			if frame.durableSeq > 0 {
 				for _, sub := range frame.durableSubs {
 					sub.advanceWritten(frame.durableDeviceID, frame.durableSeq)
+				}
+			}
+			if frame.ephemeralState != nil {
+				for _, u := range frame.ephemeralState.markFlushed() {
+					u.sub.advanceWritten(u.deviceID, u.seq)
 				}
 			}
 		case <-pingCh:
@@ -2006,10 +2105,16 @@ func (c *clientConn) activateSubscription(streamKey, botID, convID, computerID s
 		sub.seenSeq[k] = struct{}{}
 	}
 	for _, sig := range replaySigs {
-		sub.recordEphemeralLocked(sig)
+		sub.recordEphemeralLocked(sig, nil)
 	}
 	if replayCursor > sub.cursor {
 		sub.cursor = replayCursor
+	}
+
+	type pendingCursorAttach struct {
+		state    *ephemeralWriteState
+		deviceID string
+		seq      int64
 	}
 
 	drainBuffered := func() bool {
@@ -2017,22 +2122,41 @@ func (c *clientConn) activateSubscription(streamKey, botID, convID, computerID s
 			rawBatch := sub.liveBuffer
 			sub.liveBuffer = nil
 			frames := make([]outboundFrame, 0, len(rawBatch))
+			var cursorAttaches []pendingCursorAttach
 			for _, live := range rawBatch {
-				ok, durableSeq := sub.acceptLiveLocked(live)
-				if !ok {
-					continue
+				var ephState *ephemeralWriteState
+				if live.ephemeral {
+					ephState = &ephemeralWriteState{}
 				}
-				frame := outboundFrame{payload: live.rawJSON}
-				if durableSeq > 0 {
-					frame.durableDeviceID = live.envelope.DeviceID
-					frame.durableSeq = durableSeq
-					frame.durableSubs = []*streamSub{sub}
+				res := sub.acceptLiveLocked(live, ephState)
+				if res.sendFrame {
+					frame := outboundFrame{payload: live.rawJSON}
+					if res.durableSeq > 0 {
+						frame.durableDeviceID = live.envelope.DeviceID
+						frame.durableSeq = res.durableSeq
+						frame.durableSubs = []*streamSub{sub}
+					} else if live.ephemeral {
+						frame.ephemeralState = ephState
+					}
+					frames = append(frames, frame)
+				} else if res.cursorOnlyState != nil {
+					cursorAttaches = append(cursorAttaches, pendingCursorAttach{
+						state:    res.cursorOnlyState,
+						deviceID: live.envelope.DeviceID,
+						seq:      res.durableSeq,
+					})
 				}
-				frames = append(frames, frame)
 			}
 			sub.mu.Unlock()
-			for _, frame := range frames {
+			for _, att := range cursorAttaches {
+				sub.noteDevice(att.deviceID)
+				att.state.attachDurableUpdate(sub, att.deviceID, att.seq)
+			}
+			for i, frame := range frames {
 				if !c.enqueueBlocking(frame) {
+					for _, rem := range frames[i+1:] {
+						rem.ephemeralState.markFailed()
+					}
 					sub.mu.Lock()
 					sub.replaying = false
 					sub.cancelled = true
@@ -2157,11 +2281,22 @@ func (c *clientConn) deliverLive(ev liveEvent) {
 	}
 	c.subsMu.RUnlock()
 
+	type pendingLiveAttach struct {
+		sub   *streamSub
+		state *ephemeralWriteState
+		seq   int64
+	}
+
 	var (
-		shouldSend  bool
-		durableSeq  int64
-		durableSubs []*streamSub
+		shouldSend     bool
+		durableSeq     int64
+		durableSubs    []*streamSub
+		cursorAttaches []pendingLiveAttach
+		ephState       *ephemeralWriteState
 	)
+	if ev.ephemeral {
+		ephState = &ephemeralWriteState{}
+	}
 	for _, sub := range subs {
 		if !sub.matches(ev.envelope, ev.computerID) {
 			continue
@@ -2175,6 +2310,11 @@ func (c *clientConn) deliverLive(ev liveEvent) {
 			maxBuf := max(c.h.sendQueueSize*4, 1024)
 			if len(sub.liveBuffer) >= maxBuf {
 				sub.mu.Unlock()
+				ephState.markFailed()
+				for _, att := range cursorAttaches {
+					att.sub.noteDevice(ev.envelope.DeviceID)
+					att.state.attachDurableUpdate(att.sub, ev.envelope.DeviceID, att.seq)
+				}
 				c.triggerSlowConsumer()
 				return
 			}
@@ -2182,17 +2322,28 @@ func (c *clientConn) deliverLive(ev liveEvent) {
 			sub.mu.Unlock()
 			continue
 		}
-		ok, dSeq := sub.acceptLiveLocked(ev)
+		res := sub.acceptLiveLocked(ev, ephState)
 		sub.mu.Unlock()
-		if ok {
+		if res.sendFrame {
 			shouldSend = true
-			if dSeq > 0 {
-				if dSeq > durableSeq {
-					durableSeq = dSeq
+			if res.durableSeq > 0 {
+				if res.durableSeq > durableSeq {
+					durableSeq = res.durableSeq
 				}
 				durableSubs = append(durableSubs, sub)
 			}
+		} else if res.cursorOnlyState != nil {
+			cursorAttaches = append(cursorAttaches, pendingLiveAttach{
+				sub:   sub,
+				state: res.cursorOnlyState,
+				seq:   res.durableSeq,
+			})
 		}
+	}
+
+	for _, att := range cursorAttaches {
+		att.sub.noteDevice(ev.envelope.DeviceID)
+		att.state.attachDurableUpdate(att.sub, ev.envelope.DeviceID, att.seq)
 	}
 
 	if shouldSend {
@@ -2201,6 +2352,8 @@ func (c *clientConn) deliverLive(ev liveEvent) {
 			frame.durableDeviceID = ev.envelope.DeviceID
 			frame.durableSeq = durableSeq
 			frame.durableSubs = durableSubs
+		} else if ev.ephemeral {
+			frame.ephemeralState = ephState
 		}
 		c.enqueue(frame)
 	}

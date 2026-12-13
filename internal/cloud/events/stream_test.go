@@ -3015,3 +3015,395 @@ func TestBugbotR2_3_CompositeEvictionCursorPreservesScalarFloor(t *testing.T) {
 		t.Fatalf("quiet dev3 replayed seqs = %v, want [206 207] (cursor=%q)", gotDev3Seqs, cursorStr)
 	}
 }
+
+// TestBugbotR3_1_PresenceHubFirstThenDurableAdvancesWrittenPerDeviceWithoutDuplicateFrame
+// verifies Bugbot Round 3 finding 1: when a committed `bot.presence` or
+// `computer.state` envelope fans out concurrently to both PresenceHub and
+// `events.<account_id>` and the PresenceHub copy arrives FIRST:
+//  1. The client receives exactly 1 WebSocket frame (zero duplicates when the
+//     durable `events.<account_id>` copy arrives second).
+//  2. Durable cursor tracking (`seenSeq`, `noteDevice`, `writtenPerDevice`)
+//     still attaches to the prior PresenceHub delivery's flush lifecycle so
+//     subsequent `slow_consumer` eviction emits a composite cursor including
+//     `devB:5` (never omitting Device B behind Device A's higher scalar seq,
+//     and never leaving Device B stale at 0) and reconnect replays unread
+//     Device B events (`6, 7`) with zero skips and zero duplicates.
+func TestBugbotR3_1_PresenceHubFirstThenDurableAdvancesWrittenPerDeviceWithoutDuplicateFrame(t *testing.T) {
+	cases := []struct {
+		name  string
+		topic string
+		build func(at time.Time) (gen.EventEnvelope, map[string]any)
+	}{
+		{
+			name:  "bot_presence_dual_topic",
+			topic: cloudevents.TopicBotPresence,
+			build: func(at time.Time) (gen.EventEnvelope, map[string]any) {
+				payload := map[string]any{
+					"bot_id":    acmeBotAtlasID,
+					"device_id": acmeDevice2ID,
+					"online":    true,
+					"state":     "online",
+				}
+				rawData, _ := json.Marshal(payload)
+				return gen.EventEnvelope{
+					Type:      cloudevents.TopicBotPresence,
+					AccountID: acmeAccountID,
+					DeviceID:  acmeDevice2ID,
+					BotID:     acmeBotAtlasID,
+					Seq:       5,
+					Fence:     1,
+					At:        at,
+					Data:      rawData,
+				}, payload
+			},
+		},
+		{
+			name:  "computer_state_dual_topic",
+			topic: cloudevents.TopicComputerState,
+			build: func(at time.Time) (gen.EventEnvelope, map[string]any) {
+				payload := map[string]any{
+					"computer_id": acmeComp1ID,
+					"state":       "running",
+					"provider":    "docker",
+				}
+				rawData, _ := json.Marshal(payload)
+				return gen.EventEnvelope{
+					Type:      cloudevents.TopicComputerState,
+					AccountID: acmeAccountID,
+					DeviceID:  acmeDevice2ID,
+					Seq:       5,
+					Fence:     1,
+					At:        at,
+					Data:      rawData,
+				}, payload
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := setupEventFixture(t)
+			ctx := ports.WithAccount(context.Background(), acmeAccountID)
+			if err := fx.devicesStore.Devices.Put(ctx, devices.Device{
+				ID:        acmeDevice2ID,
+				AccountID: acmeAccountID,
+				Name:      "Acme Secondary",
+				Kind:      devices.DeviceKindDesktop,
+				PublicKey: bytes.Repeat([]byte{0x47}, 32),
+				CreatedAt: fx.clock.Now(),
+			}); err != nil {
+				t.Fatalf("seed acme device 2: %v", err)
+			}
+
+			srv, _ := fx.newServer(t, func(cfg *cloudevents.Config) {
+				cfg.SendQueueSize = 4
+				cfg.WriteTimeout = 3 * time.Second
+				cfg.CloseGrace = 2 * time.Second
+			})
+			tok := fx.mintToken(t, "owner@acme.test", "acme")
+
+			slowConn, _, err := dialWS(t, srv.URL+"/api/v1/events", tok, nil)
+			if err != nil {
+				t.Fatalf("dial slowConn: %v", err)
+			}
+			slowConn.SetReadLimit(1 << 20)
+			defer slowConn.Close(websocket.StatusNormalClosure, "done")
+
+			// Subscribe with scalar since=0.
+			sendJSONFrame(t, slowConn, map[string]any{
+				"type":   "subscribe",
+				"bot_id": acmeBotAtlasID,
+				"since":  0,
+			})
+			if ack := readJSONFrame(t, slowConn); ack["type"] != "subscribed" {
+				t.Fatalf("expected subscribed, got %+v", ack)
+			}
+
+			// Seed committed devB:5 in device_events, then publish the
+			// PresenceHub copy FIRST and confirm the client receives it.
+			evAt := fx.clock.Now().Add(time.Second).UTC()
+			env, payload := tc.build(evAt)
+			fx.seedDeviceEvent(t, acmeAccountID, acmeDevice2ID, 5, env.Type, env.BotID, "", payload)
+			rawEnv, err := json.Marshal(env)
+			if err != nil {
+				t.Fatalf("marshal envelope: %v", err)
+			}
+			if err := fx.bus.Publish(context.Background(), tc.topic, rawEnv); err != nil {
+				t.Fatalf("publish presence topic %s: %v", tc.topic, err)
+			}
+			first := readJSONFrame(t, slowConn)
+			if first["type"] != tc.topic || first["device_id"] != acmeDevice2ID || int64(first["seq"].(float64)) != 5 {
+				t.Fatalf("expected PresenceHub frame (%s, dev2, seq=5), got %+v", tc.topic, first)
+			}
+
+			// Now publish the identical authoritative durable copy on
+			// events.<account_id> SECOND. Ping/pong proves ZERO duplicate WS
+			// frame was enqueued while durable cursor tracking attaches.
+			if err := fx.bus.Publish(context.Background(), "events."+acmeAccountID, rawEnv); err != nil {
+				t.Fatalf("publish durable account topic: %v", err)
+			}
+			sendJSONFrame(t, slowConn, map[string]any{"type": "ping"})
+			if pong := readJSONFrame(t, slowConn); pong["type"] != "pong" {
+				t.Fatalf("expected pong (zero duplicate frame after durable echo), got %+v", pong)
+			}
+
+			// Now deliver a durable event on Device A at seq=50 and read it.
+			fx.seedDeviceEvent(t, acmeAccountID, acmeDevice1ID, 50, "message.created", acmeBotAtlasID, acmeConv1ID, nil)
+			fx.publishIngestBusEvent(t, acmeAccountID, acmeDevice1ID, 50, "message.created", acmeBotAtlasID, acmeConv1ID, nil)
+			if fa := readJSONFrame(t, slowConn); fa["device_id"] != acmeDevice1ID || int64(fa["seq"].(float64)) != 50 {
+				t.Fatalf("expected dev1 seq=50, got %+v", fa)
+			}
+
+			// Seed unread durable Device B events at seq=6, 7 (both < 50!)
+			// that have NOT been delivered to slowConn yet.
+			fx.seedDeviceEvent(t, acmeAccountID, acmeDevice2ID, 6, "message.created", acmeBotAtlasID, acmeConv1ID, nil)
+			fx.seedDeviceEvent(t, acmeAccountID, acmeDevice2ID, 7, "message.created", acmeBotAtlasID, acmeConv1ID, nil)
+
+			// Stop reading on slowConn and burst large Device A frames
+			// (51..350) to trigger slow_consumer eviction.
+			bigPad := strings.Repeat("r", 64*1024)
+			for seq := int64(51); seq <= 350; seq++ {
+				fx.publishIngestBusEvent(t, acmeAccountID, acmeDevice1ID, seq, "message.created", acmeBotAtlasID, acmeConv1ID, map[string]any{"pad": bigPad})
+			}
+
+			var rawCursor json.RawMessage
+			var gotErr bool
+			var closeStatus websocket.StatusCode
+			for {
+				rctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				_, data, rerr := slowConn.Read(rctx)
+				cancel()
+				if rerr != nil {
+					closeStatus = websocket.CloseStatus(rerr)
+					break
+				}
+				var m map[string]json.RawMessage
+				if err := json.Unmarshal(data, &m); err != nil {
+					t.Fatalf("unmarshal frame: %v", err)
+				}
+				var frameType, code string
+				_ = json.Unmarshal(m["type"], &frameType)
+				_ = json.Unmarshal(m["code"], &code)
+				if frameType == "error" && code == cloudevents.ErrCodeSlowConsumer {
+					gotErr = true
+					rawCursor = m["cursor"]
+				}
+			}
+			if !gotErr || closeStatus != cloudevents.SlowConsumerCloseCode {
+				t.Fatalf("expected slow_consumer + 4429, got err=%v status=%d", gotErr, closeStatus)
+			}
+
+			// Eviction cursor MUST be composite and include dev2:5 alongside dev1>=50!
+			var cursorStr string
+			if err := json.Unmarshal(rawCursor, &cursorStr); err != nil {
+				t.Fatalf("expected composite cursor string preserving dev2:5, got raw=%s (%v)", string(rawCursor), err)
+			}
+			parsed, err := cloudevents.ParseSinceRaw(rawCursor)
+			if err != nil {
+				t.Fatalf("ParseSinceRaw(%s): %v", string(rawCursor), err)
+			}
+			if parsed.PerDevice[acmeDevice2ID] != 5 || parsed.PerDevice[acmeDevice1ID] < 50 {
+				t.Fatalf("eviction cursor %q failed to preserve dev2:5 and dev1>=50: parsed=%+v", cursorStr, parsed)
+			}
+
+			// Reconnect using the exact returned composite cursor and verify
+			// Device B replays ONLY unread seqs [6, 7] (no duplicate 5, no skipped 6/7!).
+			resumeConn, _, err := dialWS(t, srv.URL+"/api/v1/events", tok, nil)
+			if err != nil {
+				t.Fatalf("dial resumeConn: %v", err)
+			}
+			defer resumeConn.Close(websocket.StatusNormalClosure, "done")
+
+			sendJSONFrame(t, resumeConn, map[string]any{
+				"type":   "subscribe",
+				"bot_id": acmeBotAtlasID,
+				"since":  cursorStr,
+			})
+			var dev2Replayed []int64
+			for {
+				f := readJSONFrame(t, resumeConn)
+				if f["type"] == "subscribed" {
+					break
+				}
+				if f["device_id"] == acmeDevice2ID {
+					dev2Replayed = append(dev2Replayed, int64(f["seq"].(float64)))
+				}
+			}
+			if len(dev2Replayed) != 2 || dev2Replayed[0] != 6 || dev2Replayed[1] != 7 {
+				t.Fatalf("dev2 replayed seqs = %v, want [6 7] (cursor=%q)", dev2Replayed, cursorStr)
+			}
+		})
+	}
+
+	// Also verify back-to-back PresenceHub -> durable arrival WITHOUT waiting
+	// for a client read in between (exercising in-flight attachment before
+	// writeLoop flushes): regardless of whether dev2:5 flushed before eviction
+	// or was dropped on eviction, slowConn + resumeConn observe every dev2
+	// sequence [5, 6, 7] without gaps or duplicates.
+	t.Run("inflight_presence_then_durable_under_eviction_gapless_and_deduped", func(t *testing.T) {
+		fx := setupEventFixture(t)
+		ctx := ports.WithAccount(context.Background(), acmeAccountID)
+		if err := fx.devicesStore.Devices.Put(ctx, devices.Device{
+			ID:        acmeDevice2ID,
+			AccountID: acmeAccountID,
+			Name:      "Acme Secondary",
+			Kind:      devices.DeviceKindDesktop,
+			PublicKey: bytes.Repeat([]byte{0x48}, 32),
+			CreatedAt: fx.clock.Now(),
+		}); err != nil {
+			t.Fatalf("seed acme device 2: %v", err)
+		}
+
+		srv, _ := fx.newServer(t, func(cfg *cloudevents.Config) {
+			cfg.SendQueueSize = 4
+			cfg.WriteTimeout = 3 * time.Second
+			cfg.CloseGrace = 2 * time.Second
+		})
+		tok := fx.mintToken(t, "owner@acme.test", "acme")
+
+		slowConn, _, err := dialWS(t, srv.URL+"/api/v1/events", tok, nil)
+		if err != nil {
+			t.Fatalf("dial slowConn: %v", err)
+		}
+		slowConn.SetReadLimit(1 << 20)
+		defer slowConn.Close(websocket.StatusNormalClosure, "done")
+
+		sendJSONFrame(t, slowConn, map[string]any{
+			"type":   "subscribe",
+			"bot_id": acmeBotAtlasID,
+			"since":  0,
+		})
+		if ack := readJSONFrame(t, slowConn); ack["type"] != "subscribed" {
+			t.Fatalf("expected subscribed, got %+v", ack)
+		}
+
+		// Deliver and read dev1:50 first so dev1 is already at seq=50.
+		fx.seedDeviceEvent(t, acmeAccountID, acmeDevice1ID, 50, "message.created", acmeBotAtlasID, acmeConv1ID, nil)
+		fx.publishIngestBusEvent(t, acmeAccountID, acmeDevice1ID, 50, "message.created", acmeBotAtlasID, acmeConv1ID, nil)
+		if fa := readJSONFrame(t, slowConn); fa["device_id"] != acmeDevice1ID || int64(fa["seq"].(float64)) != 50 {
+			t.Fatalf("expected dev1 seq=50, got %+v", fa)
+		}
+
+		// Seed dev2:5,6,7 in DB.
+		presPayload := map[string]any{
+			"bot_id":    acmeBotAtlasID,
+			"device_id": acmeDevice2ID,
+			"online":    true,
+			"state":     "online",
+		}
+		rawData, _ := json.Marshal(presPayload)
+		env := gen.EventEnvelope{
+			Type:      cloudevents.TopicBotPresence,
+			AccountID: acmeAccountID,
+			DeviceID:  acmeDevice2ID,
+			BotID:     acmeBotAtlasID,
+			Seq:       5,
+			Fence:     1,
+			At:        fx.clock.Now().Add(time.Second).UTC(),
+			Data:      rawData,
+		}
+		fx.seedDeviceEvent(t, acmeAccountID, acmeDevice2ID, 5, env.Type, env.BotID, "", presPayload)
+		fx.seedDeviceEvent(t, acmeAccountID, acmeDevice2ID, 6, "message.created", acmeBotAtlasID, acmeConv1ID, nil)
+		fx.seedDeviceEvent(t, acmeAccountID, acmeDevice2ID, 7, "message.created", acmeBotAtlasID, acmeConv1ID, nil)
+		rawEnv, err := json.Marshal(env)
+		if err != nil {
+			t.Fatalf("marshal envelope: %v", err)
+		}
+
+		// Stop reading on slowConn; publish PresenceHub + durable copy of dev2:5
+		// back-to-back, then burst dev1:51..350 to trigger slow_consumer eviction.
+		if err := fx.bus.Publish(context.Background(), cloudevents.TopicBotPresence, rawEnv); err != nil {
+			t.Fatalf("publish bot.presence: %v", err)
+		}
+		if err := fx.bus.Publish(context.Background(), "events."+acmeAccountID, rawEnv); err != nil {
+			t.Fatalf("publish events.<acct>: %v", err)
+		}
+		bigPad := strings.Repeat("r", 64*1024)
+		for seq := int64(51); seq <= 350; seq++ {
+			fx.publishIngestBusEvent(t, acmeAccountID, acmeDevice1ID, seq, "message.created", acmeBotAtlasID, acmeConv1ID, map[string]any{"pad": bigPad})
+		}
+
+		dev2SlowCount := make(map[int64]int)
+		var rawCursor json.RawMessage
+		var gotErr bool
+		var closeStatus websocket.StatusCode
+		for {
+			rctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_, data, rerr := slowConn.Read(rctx)
+			cancel()
+			if rerr != nil {
+				closeStatus = websocket.CloseStatus(rerr)
+				break
+			}
+			var m map[string]json.RawMessage
+			if err := json.Unmarshal(data, &m); err != nil {
+				t.Fatalf("unmarshal frame: %v", err)
+			}
+			var frameType, code, devID string
+			var seq int64
+			_ = json.Unmarshal(m["type"], &frameType)
+			_ = json.Unmarshal(m["code"], &code)
+			_ = json.Unmarshal(m["device_id"], &devID)
+			_ = json.Unmarshal(m["seq"], &seq)
+			if frameType == "error" && code == cloudevents.ErrCodeSlowConsumer {
+				gotErr = true
+				rawCursor = m["cursor"]
+				continue
+			}
+			if devID == acmeDevice2ID && seq > 0 {
+				dev2SlowCount[seq]++
+			}
+		}
+		if !gotErr || closeStatus != cloudevents.SlowConsumerCloseCode {
+			t.Fatalf("expected slow_consumer + 4429, got err=%v status=%d", gotErr, closeStatus)
+		}
+		if dev2SlowCount[5] > 1 {
+			t.Fatalf("slowConn received duplicate dev2:5 frames (%d)", dev2SlowCount[5])
+		}
+
+		var cursorStr string
+		if err := json.Unmarshal(rawCursor, &cursorStr); err != nil {
+			t.Fatalf("expected composite cursor string preserving dev2, got raw=%s (%v)", string(rawCursor), err)
+		}
+		parsed, err := cloudevents.ParseSinceRaw(rawCursor)
+		if err != nil {
+			t.Fatalf("ParseSinceRaw(%s): %v", string(rawCursor), err)
+		}
+		if _, hasDev2 := parsed.PerDevice[acmeDevice2ID]; !hasDev2 {
+			t.Fatalf("eviction cursor %q omitted dev2 entirely: parsed=%+v", cursorStr, parsed)
+		}
+		if dev2SlowCount[5] == 0 && parsed.PerDevice[acmeDevice2ID] >= 5 {
+			t.Fatalf("eviction cursor %q advanced dev2 to %d even though dev2:5 never flushed to slowConn", cursorStr, parsed.PerDevice[acmeDevice2ID])
+		}
+
+		resumeConn, _, err := dialWS(t, srv.URL+"/api/v1/events", tok, nil)
+		if err != nil {
+			t.Fatalf("dial resumeConn: %v", err)
+		}
+		defer resumeConn.Close(websocket.StatusNormalClosure, "done")
+
+		sendJSONFrame(t, resumeConn, map[string]any{
+			"type":   "subscribe",
+			"bot_id": acmeBotAtlasID,
+			"since":  cursorStr,
+		})
+		seenAll := make(map[int64]bool)
+		for seq := range dev2SlowCount {
+			seenAll[seq] = true
+		}
+		for {
+			f := readJSONFrame(t, resumeConn)
+			if f["type"] == "subscribed" {
+				break
+			}
+			if f["device_id"] == acmeDevice2ID {
+				seenAll[int64(f["seq"].(float64))] = true
+			}
+		}
+		for _, wantSeq := range []int64{5, 6, 7} {
+			if !seenAll[wantSeq] {
+				t.Fatalf("missed dev2 seq=%d across slowConn+resumeConn (slowCount=%v, cursor=%q)", wantSeq, dev2SlowCount, cursorStr)
+			}
+		}
+	})
+}
