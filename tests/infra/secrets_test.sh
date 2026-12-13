@@ -10,7 +10,7 @@ set -euo pipefail
 
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 unset ENV PROJECT GCP_PROJECT GOOGLE_CLOUD_PROJECT IMPERSONATE_SA HUGO_IMPERSONATE_SA
-unset DATABASE_URL REDIS_URL FLY_API_TOKEN E2B_API_KEY APNS_KEY FCM_CREDENTIALS WEBPUSH_VAPID_PRIVATE
+unset DATABASE_URL REDIS_URL FLY_API_TOKEN E2B_API_KEY APNS_KEY FCM_CREDENTIALS WEBPUSH_VAPID_PRIVATE HUGO_GOOGLE_OIDC_CLIENT_SECRET
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 BOOTSTRAP="${ROOT}/scripts/secrets/bootstrap.sh"
@@ -177,7 +177,7 @@ run_test() {
   (
     set -euo pipefail
     unset ENV PROJECT GCP_PROJECT GOOGLE_CLOUD_PROJECT IMPERSONATE_SA HUGO_IMPERSONATE_SA
-    unset DATABASE_URL REDIS_URL FLY_API_TOKEN E2B_API_KEY APNS_KEY FCM_CREDENTIALS WEBPUSH_VAPID_PRIVATE
+    unset DATABASE_URL REDIS_URL FLY_API_TOKEN E2B_API_KEY APNS_KEY FCM_CREDENTIALS WEBPUSH_VAPID_PRIVATE HUGO_GOOGLE_OIDC_CLIENT_SECRET
     "$name"
   )
   rc=$?
@@ -217,9 +217,10 @@ EOF
   assert_contains "$out1" "created: BIFROST_ADMIN_KEY (hugo-bifrost-admin-key)" "run1 output"
   assert_contains "$out1" "created: BILLING_WEBHOOK_SECRET (hugo-billing-webhook-secret)" "run1 output"
   assert_contains "$out1" "created: MAIL_INBOUND_SECRET (hugo-mail-inbound-secret)" "run1 output"
+  assert_contains "$out1" "created: HUGO_GOOGLE_OIDC_CLIENT_SECRET (hugo-google-oidc-client-secret)" "run1 output"
   assert_contains "$out1" "created: DATABASE_URL (hugo-database-url)" "run1 output"
   assert_contains "$out1" "created: REDIS_URL (hugo-redis-url)" "run1 output"
-  assert_contains "$out1" "created=6 existing=0" "run1 summary"
+  assert_contains "$out1" "created=7 existing=0" "run1 summary"
 
   # Confirm impersonation SA from backend.hcl was used and no secret appeared in gcloud argv or output.
   local log1
@@ -241,7 +242,7 @@ EOF
 
   local run1_adds
   run1_adds="$(grep -c 'secrets versions add ' "$log" || true)"
-  assert_eq "$run1_adds" "6" "run1 versions added"
+  assert_eq "$run1_adds" "7" "run1 versions added"
 
   # Verify SESSION_SIGNING_KEY in cloud Secret Manager is a 64-char lowercase hex Ed25519 seed.
   local cloud_signing_key
@@ -260,7 +261,7 @@ EOF
   assert_contains "$out2" "exists: SESSION_SIGNING_KEY (hugo-session-signing-key)" "run2 output"
   assert_contains "$out2" "exists: DATABASE_URL (hugo-database-url)" "run2 output"
   assert_contains "$out2" "exists: REDIS_URL (hugo-redis-url)" "run2 output"
-  assert_contains "$out2" "created=0 existing=6" "run2 summary"
+  assert_contains "$out2" "created=0 existing=7" "run2 summary"
 
   local run2_adds run2_creates
   run2_adds="$(grep -c 'secrets versions add ' "$log" || true)"
@@ -273,7 +274,7 @@ EOF
   local loc_out1
   loc_out1="$(bash "$BOOTSTRAP" ENV=local LOCAL_ENV_FILE="$local_env" 2>&1)"
   [ -f "$local_env" ] || fail "local mode did not create ${local_env}"
-  assert_contains "$loc_out1" "env=local created=6 existing=0" "local run1 summary"
+  assert_contains "$loc_out1" "env=local created=7 existing=0" "local run1 summary"
 
   local perms
   perms="$(stat -c '%a' "$local_env")"
@@ -284,7 +285,7 @@ EOF
 
   # Verify no local secret value leaked in output, and SESSION_SIGNING_KEY is 64-char lowercase hex.
   local key val
-  for key in KMS_KEY_DATA KMS_KEY_TOKENS SESSION_SIGNING_KEY BIFROST_ADMIN_KEY BILLING_WEBHOOK_SECRET MAIL_INBOUND_SECRET; do
+  for key in KMS_KEY_DATA KMS_KEY_TOKENS SESSION_SIGNING_KEY BIFROST_ADMIN_KEY BILLING_WEBHOOK_SECRET MAIL_INBOUND_SECRET HUGO_GOOGLE_OIDC_CLIENT_SECRET; do
     val="$(awk -F= -v k="$key" '$1 == k {sub(/^[^=]*=/, ""); print; exit}' "$local_env")"
     [ -n "$val" ] || fail "missing generated local secret for ${key}"
     if [[ ! "$val" =~ ^[0-9a-f]{64}$ ]]; then
@@ -299,7 +300,7 @@ EOF
   loc_out2="$(ENV=local bash "$BOOTSTRAP" LOCAL_ENV_FILE="$local_env" 2>&1)"
   sha_after="$(sha256sum "$local_env" | awk '{print $1}')"
   assert_eq "$sha_after" "$sha_before" "local.env idempotent sha256"
-  assert_contains "$loc_out2" "env=local created=0 existing=6" "local run2 summary"
+  assert_contains "$loc_out2" "env=local created=0 existing=7" "local run2 summary"
 }
 
 # AC-2: Given a `provided` secret is missing, when it runs, then it exits 2 naming the key
@@ -391,6 +392,7 @@ expected_keys = {
     "BIFROST_ADMIN_KEY",
     "BILLING_WEBHOOK_SECRET",
     "MAIL_INBOUND_SECRET",
+    "HUGO_GOOGLE_OIDC_CLIENT_SECRET",
     "HUGO_BOX_TOKEN",
     "HUGO_COMPUTER_ID",
     "HUGO_COMPANION_LINK",
@@ -521,7 +523,7 @@ PY
       DATABASE_URL="postgres://${env_name}@db/hugo" \
       REDIS_URL="redis://${env_name}@redis:6379/0" \
       bash "$BOOTSTRAP" --env="$env_name" 2>&1)"
-    assert_contains "$eout1" "env=${env_name} project=demo-proj created=6 existing=0" "--env=${env_name} run1"
+    assert_contains "$eout1" "env=${env_name} project=demo-proj created=7 existing=0" "--env=${env_name} run1"
     assert_contains "$eout1" "optional-unset: FLY_API_TOKEN" "--env=${env_name} optional provider secret"
 
     local eseed
@@ -535,7 +537,7 @@ PY
     eout2="$(PATH="${ebin}:$PATH" FAKE_GCLOUD_STATE="$estate" FAKE_GCLOUD_LOG="$elog" \
       FAKE_GCLOUD_PROJECT="demo-proj" \
       bash "$BOOTSTRAP" --env="$env_name" 2>&1)"
-    assert_contains "$eout2" "env=${env_name} project=demo-proj created=0 existing=6" "--env=${env_name} run2"
+    assert_contains "$eout2" "env=${env_name} project=demo-proj created=0 existing=7" "--env=${env_name} run2"
     assert_eq "$(grep -c 'secrets versions add ' "$elog" || true)" "0" "--env=${env_name} run2 versions added"
   done
 

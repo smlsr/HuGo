@@ -8,10 +8,16 @@ package googlejit_test
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"log/slog"
+	"math/big"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -39,6 +45,7 @@ import (
 	cloudauthproviders "github.com/hugo-ai/hugo/internal/cloud/api/authproviders"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	secretsenv "github.com/hugo-ai/hugo/internal/secrets/env"
+	"github.com/hugo-ai/hugo/internal/seed"
 	"github.com/hugo-ai/hugo/internal/store/approvals"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	googlejitstore "github.com/hugo-ai/hugo/internal/store/googlejit"
@@ -756,4 +763,577 @@ func canonicalProblemKey(t *testing.T, body []byte) []byte {
 	delete(prob, "instance")
 	out, _ := json.Marshal(prob)
 	return out
+}
+
+// TestSeededGoogleProviderStartRedirects302WithLocalEnvSecret verifies that the
+// seeded `seed/manifests/281-google-oidc-preset.yaml` record's `secret_ref`
+// resolves cleanly from a `config/local.env.example`-rendered local environment
+// so `GET /api/v1/auth/sso/start?idp=google` returns 302 redirecting to the
+// fake Google IdP authorize endpoint (and never 503 upstream_unavailable).
+func TestSeededGoogleProviderStartRedirects302WithLocalEnvSecret(t *testing.T) {
+	ctx := context.Background()
+	root := repoRoot(t)
+	clk := fakes.NewFakeClock(time.Now().UTC().Truncate(time.Second))
+
+	// 1. Load seeded Google provider fields directly from seed/manifests/281-google-oidc-preset.yaml.
+	manifests, err := seed.LoadManifests(os.DirFS(filepath.Join(root, "seed", "manifests")))
+	if err != nil {
+		t.Fatalf("LoadManifests: %v", err)
+	}
+	var seededRec seed.Record
+	for _, m := range manifests {
+		if m.File != "281-google-oidc-preset.yaml" {
+			continue
+		}
+		for _, sec := range m.NormalizedSections() {
+			if sec.Entity == "oidc_providers" && len(sec.Records) > 0 {
+				seededRec = sec.Records[0]
+			}
+		}
+	}
+	if seededRec == nil {
+		t.Fatal("281-google-oidc-preset.yaml oidc_providers record not found")
+	}
+	seededIDP, _ := seededRec["idp"].(string)
+	seededClientID, _ := seededRec["client_id"].(string)
+	seededSecretRef, _ := seededRec["secret_ref"].(string)
+	if seededIDP != "google" || seededClientID == "" || seededSecretRef == "" {
+		t.Fatalf("unexpected seeded google record: idp=%q client_id=%q secret_ref=%q", seededIDP, seededClientID, seededSecretRef)
+	}
+
+	// 2. Render config/local.env.example exactly like deploy/compose/core/preflight.sh ensure-env
+	// (replacing every __GENERATE_HEX32__ marker in the template before ParseEnv parses it).
+	rawEnvBytes, err := os.ReadFile(filepath.Join(root, "config", "local.env.example"))
+	if err != nil {
+		t.Fatalf("read config/local.env.example: %v", err)
+	}
+	rendered := string(rawEnvBytes)
+	for strings.Contains(rendered, "__GENERATE_HEX32__") {
+		var b [32]byte
+		if _, err := rand.Read(b[:]); err != nil {
+			t.Fatalf("rand.Read: %v", err)
+		}
+		rendered = strings.Replace(rendered, "__GENERATE_HEX32__", hex.EncodeToString(b[:]), 1)
+	}
+	envMap, err := secretsenv.ParseEnv(strings.NewReader(rendered))
+	if err != nil {
+		t.Fatalf("ParseEnv(rendered config/local.env.example): %v", err)
+	}
+	parsedRef, err := ports.ParseSecretRef(seededSecretRef)
+	if err != nil {
+		t.Fatalf("ParseSecretRef(%q): %v", seededSecretRef, err)
+	}
+	if strings.TrimSpace(envMap[parsedRef.Key]) == "" || strings.Contains(envMap[parsedRef.Key], "__GENERATE") {
+		t.Fatalf("config/local.env.example did not provide generated secret for %q", parsedRef.Key)
+	}
+
+	buildStartServer := func(t *testing.T, secStore ports.Secrets) (*httptest.Server, string, string) {
+		t.Helper()
+		dbPath := filepath.Join(t.TempDir(), "seeded_start.db")
+		cs, err := corestore.Open(ctx, corestore.Config{Dialect: corestore.DialectSQLite, DSN: dbPath, Clock: clk})
+		if err != nil {
+			t.Fatalf("corestore.Open: %v", err)
+		}
+		t.Cleanup(func() { _ = cs.Close() })
+		if err := corestore.MigrateSQLite(ctx, cs.SQLDB()); err != nil {
+			t.Fatalf("MigrateSQLite: %v", err)
+		}
+		if err := googlejitstore.EnsureSchema(ctx, cs.DB()); err != nil {
+			t.Fatalf("EnsureSchema: %v", err)
+		}
+		if err := cs.DB().Create(&corestore.Account{
+			ID: testAcmeAccountID, Name: "Acme Robotics", Slug: "acme", PlanID: "pro", CreatedAt: clk.Now(),
+		}).Error; err != nil {
+			t.Fatalf("create acme account: %v", err)
+		}
+
+		googleDir, err := idpgoogle.LoadDirectory(filepath.Join(root, "fixtures", "data", "idp", "google_users.yaml"))
+		if err != nil {
+			t.Fatalf("LoadDirectory: %v", err)
+		}
+		var idpHandler *idpgoogle.Handler
+		idpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			idpHandler.ServeHTTP(w, r)
+		}))
+		t.Cleanup(idpSrv.Close)
+		idpHandler, err = idpgoogle.NewHandler(idpgoogle.Config{
+			Directory: googleDir,
+			Issuer:    idpSrv.URL + "/fake/idp/google",
+			Audience:  seededClientID,
+			Now:       clk.Now,
+		})
+		if err != nil {
+			t.Fatalf("idpgoogle.NewHandler: %v", err)
+		}
+
+		var rawKMSKey [32]byte
+		if _, err := rand.Read(rawKMSKey[:]); err != nil {
+			t.Fatalf("rand key: %v", err)
+		}
+		ring, err := vault.NewLocalKeyRing("v1", map[string][]byte{"v1": rawKMSKey[:]})
+		if err != nil {
+			t.Fatalf("NewLocalKeyRing: %v", err)
+		}
+		stateStore, err := authproviders.NewStateStoreFromCore(cs, ring, authproviders.WithStateClock(clk))
+		if err != nil {
+			t.Fatalf("NewStateStoreFromCore: %v", err)
+		}
+		provStore, err := authproviders.NewStore(cs.DB(), secStore)
+		if err != nil {
+			t.Fatalf("authproviders.NewStore: %v", err)
+		}
+
+		var apiHandler http.Handler
+		apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			apiHandler.ServeHTTP(w, r)
+		}))
+		t.Cleanup(apiSrv.Close)
+		callbackURI := apiSrv.URL + authweb.CallbackPath
+		landingURI := apiSrv.URL + "/"
+
+		if _, err := provStore.Put(ports.WithAccount(ctx, testAcmeAccountID), provider.Provider{
+			ID:           "01J00000000000000000000281",
+			Org:          testAcmeAccountID,
+			IDP:          seededIDP,
+			Issuer:       idpSrv.URL + "/fake/idp/google",
+			ClientID:     seededClientID,
+			SecretRef:    seededSecretRef,
+			RedirectURIs: []string{callbackURI, landingURI},
+			Enabled:      true,
+		}); err != nil {
+			t.Fatalf("provStore.Put: %v", err)
+		}
+
+		dir, err := directory.New(directory.Config{DB: cs.DB(), Clock: clk})
+		if err != nil {
+			t.Fatalf("directory.New: %v", err)
+		}
+		scopeChecker, err := directory.DefaultScopePolicy()
+		if err != nil {
+			t.Fatalf("DefaultScopePolicy: %v", err)
+		}
+		authKit, err := kit.New(kit.Config{
+			Providers: provStore,
+			States:    stateStore,
+			Secrets:   provStore.SecretResolver(),
+			Directory: dir,
+			Policy:    scopeChecker.PolicyFunc(),
+			Now:       clk.Now,
+			NewID:     directory.NewID,
+		})
+		if err != nil {
+			t.Fatalf("kit.New: %v", err)
+		}
+		sessions, err := authweb.NewSessionService(authweb.SessionConfig{
+			DB:         cs.DB(),
+			SigningKey: envMap["SESSION_SIGNING_KEY"],
+			Env:        "local",
+			Issuer:     apiSrv.URL,
+			Clock:      clk,
+		})
+		if err != nil {
+			t.Fatalf("NewSessionService: %v", err)
+		}
+		webHandler, err := authweb.NewHandler(authweb.HandlerConfig{
+			Kit:      authKit,
+			Parties:  provider.Parties(provStore),
+			Sessions: sessions,
+			BaseURL:  apiSrv.URL,
+			Clock:    clk,
+		})
+		if err != nil {
+			t.Fatalf("authweb.NewHandler: %v", err)
+		}
+		mux := chi.NewRouter()
+		gen.HandlerFromMux(authweb.WrapServer(nil, webHandler), mux)
+		apiHandler = mux
+		return apiSrv, idpSrv.URL + "/fake/idp/google/authorize", callbackURI
+	}
+
+	noRedirect := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+	t.Run("local_env_populated_returns_302_redirect", func(t *testing.T) {
+		secStore := secretsenv.New(
+			secretsenv.WithLookupFunc(func(string) (string, bool) { return "", false }),
+			secretsenv.WithDefaults(envMap),
+		)
+		apiSrv, wantAuthorizePrefix, callbackURI := buildStartServer(t, secStore)
+
+		resp, err := noRedirect.Get(apiSrv.URL + "/api/v1/auth/sso/start?idp=google&return_to=" + url.QueryEscape(callbackURI))
+		if err != nil {
+			t.Fatalf("GET sso/start: %v", err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != http.StatusFound {
+			t.Fatalf("GET /api/v1/auth/sso/start?idp=google status = %d, want 302; body=%s", resp.StatusCode, string(body))
+		}
+		loc := resp.Header.Get("Location")
+		if !strings.HasPrefix(loc, wantAuthorizePrefix+"?") {
+			t.Fatalf("Location = %q, want prefix %q", loc, wantAuthorizePrefix+"?")
+		}
+		parsedLoc, err := url.Parse(loc)
+		if err != nil {
+			t.Fatalf("parse Location: %v", err)
+		}
+		if gotClient := parsedLoc.Query().Get("client_id"); gotClient != seededClientID {
+			t.Errorf("authorize client_id = %q, want %q", gotClient, seededClientID)
+		}
+		if gotMethod := parsedLoc.Query().Get("code_challenge_method"); gotMethod != "S256" {
+			t.Errorf("authorize code_challenge_method = %q, want S256", gotMethod)
+		}
+	})
+
+	t.Run("missing_client_secret_fails_closed_503", func(t *testing.T) {
+		emptySecStore := secretsenv.New(
+			secretsenv.WithLookupFunc(func(string) (string, bool) { return "", false }),
+			secretsenv.WithDefaults(map[string]string{}),
+		)
+		apiSrv, _, callbackURI := buildStartServer(t, emptySecStore)
+
+		resp, err := noRedirect.Get(apiSrv.URL + "/api/v1/auth/sso/start?idp=google&return_to=" + url.QueryEscape(callbackURI))
+		if err != nil {
+			t.Fatalf("GET sso/start: %v", err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusServiceUnavailable {
+			body, _ := io.ReadAll(resp.Body)
+			t.Fatalf("missing secret status = %d, want 503; body=%s", resp.StatusCode, string(body))
+		}
+	})
+}
+
+// TestAC3_MissingEmailWithPreferredUsernameFallbackRejected401 verifies end-to-end
+// through ssokit's real Browser.Complete + Validator.Validate that an ID token
+// setting `email_verified: true` and `preferred_username: "attacker@gmail.com"`
+// while omitting the `email` claim is rejected with canonical `401 invalid_credentials`,
+// creates zero user/account/identity rows, and logs zero PII or tokens.
+func TestAC3_MissingEmailWithPreferredUsernameFallbackRejected401(t *testing.T) {
+	ctx := context.Background()
+	clk := fakes.NewFakeClock(time.Now().UTC().Truncate(time.Second))
+
+	logBuf := &syncLogBuffer{}
+	logger := slog.New(slog.NewJSONHandler(logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+	// 1. Stand up a real RS256 OIDC IdP whose /token endpoint omits `email` and sets
+	// `preferred_username: "attacker@gmail.com"` + `email_verified: true`.
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("rsa.GenerateKey: %v", err)
+	}
+	const keyID = "preferred-username-attack-kid"
+	const attackerEmail = "attacker@gmail.com"
+	const attackerSub = "google-sub-preferred-username-attack"
+
+	var (
+		codeMu    sync.Mutex
+		codeNonce = map[string]string{}
+		idpIssuer string
+	)
+	idpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/.well-known/openid-configuration":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"issuer":                                idpIssuer,
+				"authorization_endpoint":                idpIssuer + "/authorize",
+				"token_endpoint":                        idpIssuer + "/token",
+				"jwks_uri":                              idpIssuer + "/jwks",
+				"response_types_supported":              []string{"code"},
+				"subject_types_supported":               []string{"public"},
+				"id_token_signing_alg_values_supported": []string{"RS256"},
+			})
+		case "/jwks":
+			eBytes := big.NewInt(int64(rsaKey.PublicKey.E)).Bytes()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"keys": []map[string]any{{
+					"kty": "RSA",
+					"use": "sig",
+					"alg": "RS256",
+					"kid": keyID,
+					"n":   base64.RawURLEncoding.EncodeToString(rsaKey.PublicKey.N.Bytes()),
+					"e":   base64.RawURLEncoding.EncodeToString(eBytes),
+				}},
+			})
+		case "/authorize":
+			q := r.URL.Query()
+			code := "attack-auth-code-1"
+			codeMu.Lock()
+			codeNonce[code] = q.Get("nonce")
+			codeMu.Unlock()
+			redir, _ := url.Parse(q.Get("redirect_uri"))
+			rq := redir.Query()
+			rq.Set("code", code)
+			rq.Set("state", q.Get("state"))
+			redir.RawQuery = rq.Encode()
+			http.Redirect(w, r, redir.String(), http.StatusFound)
+		case "/token":
+			_ = r.ParseForm()
+			code := r.FormValue("code")
+			codeMu.Lock()
+			nonce := codeNonce[code]
+			codeMu.Unlock()
+			now := clk.Now()
+			hdrBytes, _ := json.Marshal(map[string]any{"alg": "RS256", "typ": "JWT", "kid": keyID})
+			// Intentionally omit "email" while setting "preferred_username" and "email_verified": true.
+			claimBytes, _ := json.Marshal(map[string]any{
+				"iss":                idpIssuer,
+				"sub":                attackerSub,
+				"aud":                "hugo-web-google",
+				"iat":                now.Unix(),
+				"exp":                now.Add(time.Hour).Unix(),
+				"nonce":              nonce,
+				"email_verified":     true,
+				"preferred_username": attackerEmail,
+				"name":               "Attacker Name",
+			})
+			signingInput := base64.RawURLEncoding.EncodeToString(hdrBytes) + "." + base64.RawURLEncoding.EncodeToString(claimBytes)
+			sum := sha256.Sum256([]byte(signingInput))
+			sig, err := rsa.SignPKCS1v15(rand.Reader, rsaKey, crypto.SHA256, sum[:])
+			if err != nil {
+				http.Error(w, "sign error", http.StatusInternalServerError)
+				return
+			}
+			idToken := signingInput + "." + base64.RawURLEncoding.EncodeToString(sig)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token": "fake-access-token",
+				"token_type":   "Bearer",
+				"expires_in":   3600,
+				"id_token":     idToken,
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(idpSrv.Close)
+	idpIssuer = idpSrv.URL
+
+	// 2. Wire corestore, googlejit store, ssokit Kit, and authweb Handler against the attack IdP.
+	dbPath := filepath.Join(t.TempDir(), "pref_username_attack.db")
+	botMig, err := migrate.OpenBot(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("migrate.OpenBot: %v", err)
+	}
+	if _, err := botMig.Up(ctx); err != nil {
+		_ = botMig.Close()
+		t.Fatalf("migrate Up: %v", err)
+	}
+	_ = botMig.Close()
+
+	cs, err := corestore.Open(ctx, corestore.Config{Dialect: corestore.DialectSQLite, DSN: dbPath, Clock: clk, Logger: logger})
+	if err != nil {
+		t.Fatalf("corestore.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+	if err := corestore.MigrateSQLite(ctx, cs.SQLDB()); err != nil {
+		t.Fatalf("MigrateSQLite: %v", err)
+	}
+	if err := googlejitstore.EnsureSchema(ctx, cs.DB()); err != nil {
+		t.Fatalf("EnsureSchema: %v", err)
+	}
+	if err := cs.DB().Create(&corestore.Account{
+		ID: testAcmeAccountID, Name: "Acme Robotics", Slug: "acme", PlanID: "pro", CreatedAt: clk.Now(),
+	}).Error; err != nil {
+		t.Fatalf("create acme account: %v", err)
+	}
+	// Seed an existing SSO user with attackerEmail to prove preferred_username cannot hijack an existing user either.
+	existingName := "Legit Victim"
+	if err := cs.DB().Create(&corestore.User{
+		ID: "01J00000000000000000000099", Email: attackerEmail, DisplayName: &existingName, AuthType: "sso", Status: "active", CreatedAt: clk.Now(),
+	}).Error; err != nil {
+		t.Fatalf("create victim user: %v", err)
+	}
+	if err := cs.DB().Create(&corestore.Membership{
+		ID: "01J00000000000000000000199", AccountID: testAcmeAccountID, UserID: "01J00000000000000000000099", CreatedAt: clk.Now(),
+	}).Error; err != nil {
+		t.Fatalf("create victim membership: %v", err)
+	}
+
+	if _, err := authzload.LoadDefaultGORM(ctx, cs.DB(), authzload.WithLogger(logger)); err != nil {
+		t.Fatalf("LoadDefaultGORM: %v", err)
+	}
+	enf, err := authzenforcer.New(authzenforcer.Config{DB: cs.DB(), Clock: clk, Logger: logger})
+	if err != nil {
+		t.Fatalf("authzenforcer.New: %v", err)
+	}
+	t.Cleanup(func() { _ = enf.Close(context.Background()) })
+
+	var rawKMSKey [32]byte
+	if _, err := rand.Read(rawKMSKey[:]); err != nil {
+		t.Fatalf("rand key: %v", err)
+	}
+	ring, err := vault.NewLocalKeyRing("v1", map[string][]byte{"v1": rawKMSKey[:]})
+	if err != nil {
+		t.Fatalf("NewLocalKeyRing: %v", err)
+	}
+	stateStore, err := authproviders.NewStateStoreFromCore(cs, ring, authproviders.WithStateClock(clk), authproviders.WithStateLogger(logger))
+	if err != nil {
+		t.Fatalf("NewStateStoreFromCore: %v", err)
+	}
+	secrets := secretsenv.New(secretsenv.WithDefaults(map[string]string{
+		"HUGO_GOOGLE_OIDC_CLIENT_SECRET": testClientSecret,
+	}))
+	provStore, err := authproviders.NewStore(cs.DB(), secrets, authproviders.WithLogger(logger))
+	if err != nil {
+		t.Fatalf("authproviders.NewStore: %v", err)
+	}
+
+	var apiHandler http.Handler
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		apiHandler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(apiSrv.Close)
+	callbackURI := apiSrv.URL + authweb.CallbackPath
+
+	if _, err := provStore.Put(ports.WithAccount(ctx, testAcmeAccountID), provider.Provider{
+		ID:           corestore.NewULID(),
+		Org:          testAcmeAccountID,
+		IDP:          "google",
+		Issuer:       idpIssuer,
+		ClientID:     "hugo-web-google",
+		SecretRef:    "env:HUGO_GOOGLE_OIDC_CLIENT_SECRET",
+		RedirectURIs: []string{callbackURI, apiSrv.URL + "/"},
+		Enabled:      true,
+	}); err != nil {
+		t.Fatalf("provStore.Put: %v", err)
+	}
+
+	syncer, err := grants.New(grants.Config{DB: cs.DB(), Enforcer: enf, Clock: clk, Logger: logger})
+	if err != nil {
+		t.Fatalf("grants.New: %v", err)
+	}
+	jitStore, err := googlejitstore.New(cs.DB(), googlejitstore.WithGrantSyncer(syncer), googlejitstore.WithClock(clk), googlejitstore.WithLogger(logger))
+	if err != nil {
+		t.Fatalf("googlejitstore.New: %v", err)
+	}
+	if err := jitStore.SetProviderMetadata(ctx, testAcmeAccountID, "google", googlejitstore.ProviderMeta{
+		ProviderPreset:   "google",
+		JITProvision:     true,
+		JITDefaultPlanID: "free",
+	}); err != nil {
+		t.Fatalf("SetProviderMetadata: %v", err)
+	}
+
+	dir, err := directory.New(directory.Config{DB: cs.DB(), Clock: clk, Logger: logger})
+	if err != nil {
+		t.Fatalf("directory.New: %v", err)
+	}
+	scopeChecker, err := directory.DefaultScopePolicy()
+	if err != nil {
+		t.Fatalf("DefaultScopePolicy: %v", err)
+	}
+	authKit, err := kit.New(kit.Config{
+		Providers: provStore,
+		States:    stateStore,
+		Secrets:   provStore.SecretResolver(),
+		Directory: dir,
+		Policy:    scopeChecker.PolicyFunc(),
+		Now:       clk.Now,
+		NewID:     directory.NewID,
+		Logger:    logger,
+	})
+	if err != nil {
+		t.Fatalf("kit.New: %v", err)
+	}
+	sessions, err := authweb.NewSessionService(authweb.SessionConfig{
+		DB:         cs.DB(),
+		SigningKey: "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+		Env:        "test",
+		Issuer:     apiSrv.URL,
+		Clock:      clk,
+		Logger:     logger,
+	})
+	if err != nil {
+		t.Fatalf("NewSessionService: %v", err)
+	}
+	jitSvc, err := googlejitauth.New(googlejitauth.Config{Kit: authKit, Store: jitStore, Logger: logger})
+	if err != nil {
+		t.Fatalf("googlejitauth.New: %v", err)
+	}
+	webHandler, err := authweb.NewHandler(authweb.HandlerConfig{
+		Kit:              authKit,
+		Parties:          provider.Parties(provStore),
+		Sessions:         sessions,
+		BaseURL:          apiSrv.URL,
+		Clock:            clk,
+		Logger:           logger,
+		CallbackResolver: jitSvc,
+	})
+	if err != nil {
+		t.Fatalf("authweb.NewHandler: %v", err)
+	}
+	mux := chi.NewRouter()
+	gen.HandlerFromMux(authweb.WrapServer(nil, webHandler), mux)
+	apiHandler = mux
+
+	// 3. Execute full start -> authorize -> callback flow and assert canonical 401 refusal.
+	jar, _ := cookiejar.New(nil)
+	noRedirect := &http.Client{
+		Jar:           jar,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	logBuf.Reset()
+
+	startResp, err := noRedirect.Get(apiSrv.URL + "/api/v1/auth/sso/start?idp=google&return_to=" + url.QueryEscape(callbackURI))
+	if err != nil {
+		t.Fatalf("GET sso/start: %v", err)
+	}
+	defer startResp.Body.Close()
+	if startResp.StatusCode != http.StatusFound {
+		b, _ := io.ReadAll(startResp.Body)
+		t.Fatalf("sso/start status = %d, want 302; body=%s", startResp.StatusCode, string(b))
+	}
+
+	authResp, err := noRedirect.Get(startResp.Header.Get("Location"))
+	if err != nil {
+		t.Fatalf("GET /authorize: %v", err)
+	}
+	defer authResp.Body.Close()
+	if authResp.StatusCode != http.StatusFound {
+		b, _ := io.ReadAll(authResp.Body)
+		t.Fatalf("/authorize status = %d, want 302; body=%s", authResp.StatusCode, string(b))
+	}
+
+	cbReq, _ := http.NewRequest(http.MethodGet, authResp.Header.Get("Location"), nil)
+	cbReq.Header.Set("Accept", "application/json")
+	cbResp, err := noRedirect.Do(cbReq)
+	if err != nil {
+		t.Fatalf("GET sso/callback: %v", err)
+	}
+	defer cbResp.Body.Close()
+	cbBody, _ := io.ReadAll(cbResp.Body)
+
+	assertCanonical401(t, "missing email with preferred_username fallback", cbResp.StatusCode, cbBody)
+
+	// Confirm the attacker subject was never bound and no new user was provisioned.
+	var identityCount int64
+	if err := cs.DB().Table("identities").Where("subject = ?", attackerSub).Count(&identityCount).Error; err != nil {
+		t.Fatalf("count identities: %v", err)
+	}
+	if identityCount != 0 {
+		t.Fatalf("identities count for attacker subject = %d, want 0", identityCount)
+	}
+	var userCount int64
+	if err := cs.DB().Table("users").Count(&userCount).Error; err != nil {
+		t.Fatalf("count users: %v", err)
+	}
+	if userCount != 1 {
+		t.Fatalf("users count = %d, want 1 (no JIT user provisioned)", userCount)
+	}
+
+	// Confirm zero email, token, or secret leaked into logs or audit_events.
+	logs := logBuf.String()
+	for _, forbidden := range []string{attackerEmail, testClientSecret, "eyJ"} {
+		if strings.Contains(logs, forbidden) {
+			t.Fatalf("logs leaked forbidden string %q:\n%s", forbidden, logs)
+		}
+	}
+	var audits []approvals.AuditEvent
+	if err := cs.DB().Find(&audits).Error; err != nil {
+		t.Fatalf("list audit_events: %v", err)
+	}
+	rawAudits, _ := json.Marshal(audits)
+	if strings.Contains(string(rawAudits), attackerEmail) {
+		t.Fatalf("audit_events leaked %q: %s", attackerEmail, string(rawAudits))
+	}
 }

@@ -86,25 +86,25 @@ func ExtractVerifiedClaims(verifiedIDToken string, ident sso.Identity) (Verified
 	issuer := strings.TrimSpace(raw.Iss)
 	subject := strings.TrimSpace(ident.Subject)
 	rawSub := strings.TrimSpace(raw.Sub)
-	if issuer == "" || subject == "" || (rawSub != "" && rawSub != subject) {
+	if issuer == "" || subject == "" || rawSub == "" || rawSub != subject {
 		return VerifiedClaims{}, ErrInvalidClaims
 	}
 
-	email, ok := NormalizeEmail(ident.Email)
+	// Require the raw JWT `email` claim itself to be explicitly present and
+	// non-empty; never accept ssokit's fallback from `preferred_username`.
+	rawEmail, ok := NormalizeEmail(raw.Email)
 	if !ok {
 		return VerifiedClaims{}, ErrInvalidClaims
 	}
-	if rawEmail := strings.TrimSpace(raw.Email); rawEmail != "" {
-		normRaw, ok := NormalizeEmail(rawEmail)
-		if !ok || normRaw != email {
-			return VerifiedClaims{}, ErrInvalidClaims
-		}
+	identEmail, ok := NormalizeEmail(ident.Email)
+	if !ok || identEmail != rawEmail {
+		return VerifiedClaims{}, ErrInvalidClaims
 	}
 
 	return VerifiedClaims{
 		Issuer:        issuer,
 		Subject:       subject,
-		Email:         email,
+		Email:         rawEmail,
 		EmailVerified: true,
 		Name:          SanitizeDisplayName(raw.Name),
 		Picture:       SanitizePictureURL(raw.Picture),

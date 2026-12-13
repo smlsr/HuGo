@@ -81,7 +81,7 @@ test_AC1_make_up_idempotent_under_15s() {
   # Verify generated secret keys are distinct 64-char hex strings.
   local secrets_seen=""
   local key val
-  for key in KMS_KEY_DATA KMS_KEY_TOKENS SESSION_SIGNING_KEY BIFROST_ADMIN_KEY BILLING_WEBHOOK_SECRET MAIL_INBOUND_SECRET; do
+  for key in KMS_KEY_DATA KMS_KEY_TOKENS SESSION_SIGNING_KEY BIFROST_ADMIN_KEY BILLING_WEBHOOK_SECRET MAIL_INBOUND_SECRET HUGO_GOOGLE_OIDC_CLIENT_SECRET; do
     val="$(awk -F= -v k="$key" '$1 == k { sub(/^[^=]*=/, ""); print; exit }' "$ENV_FILE")"
     if ! printf '%s' "$val" | grep -Eq '^[0-9a-f]{64}$'; then
       fail "generated secret $key is not a 64-char hex string"
@@ -268,7 +268,7 @@ EOF
     ENGINE_ACP_CLAUDE_ENABLED SEED_DEMO \
     HUGO_BOX_TOKEN HUGO_COMPUTER_ID HUGO_COMPANION_LINK \
     FLY_API_TOKEN E2B_API_KEY \
-    BILLING_WEBHOOK_SECRET MAIL_INBOUND_SECRET \
+    BILLING_WEBHOOK_SECRET MAIL_INBOUND_SECRET HUGO_GOOGLE_OIDC_CLIENT_SECRET \
     APNS_KEY FCM_CREDENTIALS WEBPUSH_VAPID_PRIVATE \
     HUGO_SKIP_CI HUGO_MODULE HUGO_REPO HUGO_IMPORT_NS; do
     grep -Eq "^#?[[:space:]]*${key}=" "$REPO_ROOT/config/local.env.example" ||

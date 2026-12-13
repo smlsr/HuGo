@@ -15,6 +15,7 @@ import (
 
 	"github.com/hugo-ai/hugo/internal/seed"
 	"github.com/hugo-ai/hugo/pkg/ports"
+	"go.yaml.in/yaml/v4"
 )
 
 func googleOIDCRepoRoot(t *testing.T) string {
@@ -193,5 +194,132 @@ func TestSeedGoogleOIDCPresetIdempotent(t *testing.T) {
 	}
 	if r3.RowsReset == 0 || r3.RowsChanged != r1.RowsChanged {
 		t.Fatalf("Run #3 reset=%d changed=%d, want reset>0 changed=%d", r3.RowsReset, r3.RowsChanged, r1.RowsChanged)
+	}
+}
+
+// TestSeedGoogleOIDCPresetSecretWiredAcrossManifestEnvAndCompose proves that
+// the seeded google provider's secret_ref (`env:HUGO_GOOGLE_OIDC_CLIENT_SECRET`)
+// is declared in scripts/secrets/manifest.yaml, generated in config/local.env.example,
+// and forwarded to hugo-cloud-api in deploy/compose/services.d/cloud.yaml so
+// GET /api/v1/auth/sso/start?idp=google resolves the secret on a freshly seeded stack.
+func TestSeedGoogleOIDCPresetSecretWiredAcrossManifestEnvAndCompose(t *testing.T) {
+	root := googleOIDCRepoRoot(t)
+
+	manifests, err := seed.LoadManifests(os.DirFS(filepath.Join(root, "seed", "manifests")))
+	if err != nil {
+		t.Fatalf("LoadManifests: %v", err)
+	}
+	var secretRef string
+	for _, m := range manifests {
+		if m.File != "281-google-oidc-preset.yaml" {
+			continue
+		}
+		for _, sec := range m.NormalizedSections() {
+			if sec.Entity == "oidc_providers" && len(sec.Records) > 0 {
+				secretRef, _ = sec.Records[0]["secret_ref"].(string)
+			}
+		}
+	}
+	parsed, err := ports.ParseSecretRef(secretRef)
+	if err != nil {
+		t.Fatalf("ParseSecretRef(%q): %v", secretRef, err)
+	}
+	if parsed.Scheme != ports.SecretSchemeEnv || parsed.Key == "" {
+		t.Fatalf("seeded google secret_ref = %+v, want non-empty env: secret ref", parsed)
+	}
+	secretKey := parsed.Key
+
+	// 1. scripts/secrets/manifest.yaml declares the key with local generation and hugo-cloud-api consumer.
+	rawManifest, err := os.ReadFile(filepath.Join(root, "scripts", "secrets", "manifest.yaml"))
+	if err != nil {
+		t.Fatalf("read scripts/secrets/manifest.yaml: %v", err)
+	}
+	var secManifest struct {
+		Secrets []struct {
+			Key        string   `yaml:"key"`
+			EnvVar     string   `yaml:"env_var"`
+			SecretID   string   `yaml:"secret_id"`
+			Generator  string   `yaml:"generator"`
+			Envs       []string `yaml:"envs"`
+			RequiredIn []string `yaml:"required_in"`
+			Consumers  []string `yaml:"consumers"`
+		} `yaml:"secrets"`
+	}
+	if err := yaml.Unmarshal(rawManifest, &secManifest); err != nil {
+		t.Fatalf("unmarshal secrets manifest: %v", err)
+	}
+	foundManifest := false
+	for _, entry := range secManifest.Secrets {
+		if entry.Key != secretKey {
+			continue
+		}
+		foundManifest = true
+		if entry.EnvVar != secretKey {
+			t.Errorf("manifest env_var = %q, want %q", entry.EnvVar, secretKey)
+		}
+		if entry.Generator != "random32" {
+			t.Errorf("manifest generator = %q, want random32", entry.Generator)
+		}
+		hasLocalEnv := false
+		for _, e := range entry.Envs {
+			if e == "local" {
+				hasLocalEnv = true
+			}
+		}
+		if !hasLocalEnv {
+			t.Errorf("manifest envs = %v, want local included", entry.Envs)
+		}
+		hasLocalReq := false
+		for _, e := range entry.RequiredIn {
+			if e == "local" {
+				hasLocalReq = true
+			}
+		}
+		if !hasLocalReq {
+			t.Errorf("manifest required_in = %v, want local included", entry.RequiredIn)
+		}
+		hasCloudAPI := false
+		for _, c := range entry.Consumers {
+			if c == "hugo-cloud-api" {
+				hasCloudAPI = true
+			}
+		}
+		if !hasCloudAPI {
+			t.Errorf("manifest consumers = %v, want hugo-cloud-api", entry.Consumers)
+		}
+	}
+	if !foundManifest {
+		t.Fatalf("scripts/secrets/manifest.yaml missing secret key %q referenced by 281-google-oidc-preset.yaml", secretKey)
+	}
+
+	// 2. config/local.env.example declares the key with __GENERATE_HEX32__ so make up populates it.
+	rawEnvExample, err := os.ReadFile(filepath.Join(root, "config", "local.env.example"))
+	if err != nil {
+		t.Fatalf("read config/local.env.example: %v", err)
+	}
+	wantEnvLine := secretKey + "=__GENERATE_HEX32__"
+	if !strings.Contains(string(rawEnvExample), wantEnvLine) {
+		t.Errorf("config/local.env.example missing %q", wantEnvLine)
+	}
+
+	// 3. deploy/compose/services.d/cloud.yaml wires the key into hugo-cloud-api.environment.
+	rawCompose, err := os.ReadFile(filepath.Join(root, "deploy", "compose", "services.d", "cloud.yaml"))
+	if err != nil {
+		t.Fatalf("read deploy/compose/services.d/cloud.yaml: %v", err)
+	}
+	var compose struct {
+		Services map[string]struct {
+			Environment map[string]string `yaml:"environment"`
+		} `yaml:"services"`
+	}
+	if err := yaml.Unmarshal(rawCompose, &compose); err != nil {
+		t.Fatalf("unmarshal deploy/compose/services.d/cloud.yaml: %v", err)
+	}
+	apiSvc, ok := compose.Services["hugo-cloud-api"]
+	if !ok {
+		t.Fatal("deploy/compose/services.d/cloud.yaml missing hugo-cloud-api service")
+	}
+	if got, ok := apiSvc.Environment[secretKey]; !ok || !strings.Contains(got, secretKey) {
+		t.Errorf("hugo-cloud-api environment missing %q forwarding (got=%q ok=%v)", secretKey, got, ok)
 	}
 }
