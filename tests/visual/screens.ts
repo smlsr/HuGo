@@ -715,7 +715,11 @@ function cookieDomainMatchesHost(cookieDomain: string, targetHost: string): bool
   return host === raw;
 }
 
-export function isValidCachedStorageState(statePath: string, baseURL: string): boolean {
+export function isValidCachedStorageState(
+  statePath: string,
+  baseURL: string,
+  expectedEmail?: string,
+): boolean {
   if (!fs.existsSync(statePath)) {
     return false;
   }
@@ -757,10 +761,17 @@ export function isValidCachedStorageState(statePath: string, baseURL: string): b
     }
     if (Array.isArray(raw.origins)) {
       const originEntry = raw.origins.find((entry) => entry.origin === targetOrigin);
-      const metaEntry = originEntry?.localStorage?.find((item) => item.name === 'hugo_verify_persona');
+      const metaEntry = originEntry?.localStorage?.find((item) => item.name === 'hugo.auth.persona');
       if (metaEntry && typeof metaEntry.value === 'string') {
         try {
-          const meta = JSON.parse(metaEntry.value) as { exp?: unknown };
+          const meta = JSON.parse(metaEntry.value) as { email?: unknown; exp?: unknown };
+          if (
+            expectedEmail &&
+            typeof meta.email === 'string' &&
+            meta.email.toLowerCase() !== expectedEmail.toLowerCase()
+          ) {
+            return false;
+          }
           if (typeof meta.exp === 'number' && meta.exp * 1000 <= minValidUntilMs) {
             return false;
           }
@@ -840,7 +851,7 @@ export async function openVisualPersonaContext(
 
   const authDir = path.join(REPO_ROOT, 'tests', 'playwright', '.auth');
   const statePath = path.join(authDir, `${visualPersonaSlug(persona)}.json`);
-  if (isValidCachedStorageState(statePath, baseURL)) {
+  if (isValidCachedStorageState(statePath, baseURL, persona)) {
     return browser.newContext({
       baseURL,
       viewport,
@@ -869,6 +880,9 @@ export async function openVisualPersonaContext(
   });
   try {
     const cleanBase = baseURL.replace(/\/+$/, '');
+    const targetParsed = new URL(cleanBase);
+    const targetOrigin = targetParsed.origin;
+    const targetHost = targetParsed.hostname.toLowerCase();
     const idpSlug = process.env.HUGO_FAKE_IDP_SLUG?.trim() || 'fake';
     const startUrl =
       `${cleanBase}/api/v1/auth/sso/start?idp=${encodeURIComponent(idpSlug)}` +
@@ -880,10 +894,53 @@ export async function openVisualPersonaContext(
         `SSO sign-in for ${persona} failed at ${startUrl}: HTTP ${resp ? resp.status() : 'no-response'}`,
       );
     }
-    const authCookies = await ctx.cookies(cleanBase);
+    // Include both `/` (`hugo_session`) and `/api/v1/auth` (`hugo_refresh` HttpOnly cookie).
+    const minValidUntilMs = Date.now() + 60_000;
+    const authCookies = (await ctx.cookies([cleanBase, `${cleanBase}/api/v1/auth`])).filter(
+      (cookie) =>
+        cookieDomainMatchesHost(cookie.domain, targetHost) &&
+        cookie.value.length > 0 &&
+        (cookie.expires === -1 || cookie.expires * 1000 > minValidUntilMs),
+    );
     if (authCookies.length === 0) {
-      throw new Error(`SSO sign-in for ${persona} completed at ${loginPage.url()} without setting session cookies on ${cleanBase}`);
+      throw new Error(
+        `SSO sign-in for ${persona} completed at ${loginPage.url()} without setting valid session/refresh cookies on ${cleanBase}`,
+      );
     }
+    let landedOrigin = '';
+    try {
+      landedOrigin = new URL(loginPage.url()).origin;
+    } catch {
+      landedOrigin = '';
+    }
+    if (landedOrigin !== targetOrigin) {
+      const homeResp = await loginPage.goto(`${cleanBase}/`, { waitUntil: 'domcontentloaded' });
+      if (!homeResp || homeResp.status() >= 400) {
+        throw new Error(
+          `Opening ${cleanBase}/ after SSO callback failed: HTTP ${homeResp ? homeResp.status() : 'no-response'}`,
+        );
+      }
+    }
+    const primaryCookie =
+      authCookies.find((c) => c.name === 'hugo_refresh' || c.name === 'hugo_session') ??
+      authCookies[0];
+    const nowSec = Math.floor(Date.now() / 1000);
+    const expiresSec =
+      primaryCookie && primaryCookie.expires > nowSec + 60
+        ? Math.floor(primaryCookie.expires)
+        : nowSec + 15 * 60;
+    await loginPage.evaluate(
+      ({ email, exp }) => {
+        if (!window.localStorage.getItem('hugo.auth.persona')) {
+          window.localStorage.setItem(
+            'hugo.auth.persona',
+            JSON.stringify({ email, exp, mode: 'oidc-sso' }),
+          );
+          window.localStorage.setItem('hugo.auth.mode', 'oidc-sso');
+        }
+      },
+      { email: persona, exp: expiresSec },
+    );
     fs.mkdirSync(authDir, { recursive: true });
     const tmpPath = `${statePath}.${process.pid}.${Date.now()}.tmp`;
     try {
