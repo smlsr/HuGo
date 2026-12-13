@@ -206,10 +206,6 @@ export function SsoProvidersRoute() {
       .split(/\r?\n/)
       .map((line) => line.trim())
       .filter(Boolean);
-    const allowedDomains = form.allowedDomainsText
-      .split(/[,\n]/)
-      .map((d) => d.trim().toLowerCase())
-      .filter(Boolean);
     const secretRef = form.secretRef.trim();
 
     if (!idp || !issuer || !clientId) {
@@ -233,13 +229,14 @@ export function SsoProvidersRoute() {
     try {
       let saved: OidcProvider;
       if (form.mode === 'edit' && form.providerId) {
+        // Omit disabled/unpersisted fields (allowed_domains, provider_preset, jit_provision,
+        // jit_default_plan_id) so partial-update PATCH preserves any stored values (G-048).
         const body: OidcProviderUpdateRequest = {
           idp,
           issuer,
           client_id: clientId,
           redirect_uris: redirectUris,
           enabled: form.enabled,
-          allowed_domains: allowedDomains,
           ...(secretRef ? { secret_ref: secretRef } : {}),
         };
         saved = await updateMutation.mutateAsync({ providerId: form.providerId, body });
@@ -250,7 +247,6 @@ export function SsoProvidersRoute() {
           client_id: clientId,
           redirect_uris: redirectUris,
           enabled: form.enabled,
-          allowed_domains: allowedDomains,
           ...(secretRef ? { secret_ref: secretRef } : {}),
         };
         saved = await createMutation.mutateAsync(body);

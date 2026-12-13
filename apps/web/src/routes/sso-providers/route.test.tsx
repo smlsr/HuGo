@@ -112,7 +112,7 @@ describe('WEB-SSO-PROVIDERS (S26 /portal/sso)', () => {
     expect(container.textContent).not.toContain('okta-client-secret');
   });
 
-  it('AC2: disables/labels unpersisted OIDC controls, rejects raw secrets client-side, edits existing provider, and sends clean allowed_domains: []', async () => {
+  it('AC2: disables/labels unpersisted OIDC controls, rejects raw secrets client-side, edits existing provider, and omits disabled unpersisted fields from PATCH', async () => {
     const user = userEvent.setup();
     const providers = [
       {
@@ -121,6 +121,7 @@ describe('WEB-SSO-PROVIDERS (S26 /portal/sso)', () => {
         issuer: 'https://hugo.localtest.me/fake/idp',
         client_id: 'hugo-web',
         redirect_uris: ['https://hugo.localtest.me/api/v1/auth/sso/callback'],
+        allowed_domains: ['acme.test'],
         enabled: true,
       },
     ];
@@ -177,7 +178,8 @@ describe('WEB-SSO-PROVIDERS (S26 /portal/sso)', () => {
     );
     expect(patchCalled).toBe(false);
 
-    // Clear secret input and update client_id cleanly; PATCH sends clean allowed_domains: [].
+    // Clear secret input and update client_id cleanly; PATCH omits disabled/unpersisted fields
+    // so partial-update semantics never clear stored allowed_domains.
     await user.clear(screen.getByTestId('oidc-secret-ref'));
     const clientInput = screen.getByTestId('oidc-client-id');
     await user.clear(clientInput);
@@ -187,7 +189,10 @@ describe('WEB-SSO-PROVIDERS (S26 /portal/sso)', () => {
     expect(await screen.findByText('hugo-web-v2')).toBeInTheDocument();
     expect(patchCalled).toBe(true);
     expect(lastPatchBody).not.toBeNull();
-    expect(lastPatchBody!['allowed_domains']).toEqual([]);
+    expect(lastPatchBody).not.toHaveProperty('allowed_domains');
+    expect(lastPatchBody).not.toHaveProperty('provider_preset');
+    expect(lastPatchBody).not.toHaveProperty('jit_provision');
+    expect(lastPatchBody).not.toHaveProperty('jit_default_plan_id');
   });
 
   it('AC3: probes an OIDC provider via oidc-test, disables all oidc-test buttons while in flight, and surfaces HTTP 503 unreachable issuer cleanly', async () => {
