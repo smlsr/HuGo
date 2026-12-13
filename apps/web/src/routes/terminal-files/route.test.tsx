@@ -803,4 +803,155 @@ describe('WEB-TERMINAL-FILES (S08) terminal, files, and processes', () => {
     expect(writeBodies[0]?.encoding).toBe('base64');
     expect(writeBodies[0]?.content).toBe('iVBORwA=');
   });
+
+  it('R3(#1): disables upload while file.arrayBuffer() is pending, clears failed reads cleanly, and ignores stale reads after newer pick or reset', async () => {
+    const user = userEvent.setup();
+    const writeBodies: Array<Record<string, unknown>> = [];
+
+    const stubFetch = vi.fn(async (req: Request) => {
+      const url = new URL(req.url, 'http://localhost');
+      if (url.pathname === '/api/v1/computers/01J0SEED000000000000CMP001') {
+        return new Response(
+          JSON.stringify({
+            id: '01J0SEED000000000000CMP001',
+            name: 'Atlas box',
+            state: 'running',
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.pathname.endsWith('/files')) {
+        return new Response(JSON.stringify({ path: '.', items: [] }), { status: 200 });
+      }
+      if (url.pathname.endsWith('/files/content') && req.method === 'PUT') {
+        const body = (await req.json()) as Record<string, unknown>;
+        writeBodies.push(body);
+        return new Response(
+          JSON.stringify({
+            computer_id: '01J0SEED000000000000CMP001',
+            path: String(body.path ?? ''),
+            bytes_written: 4,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.pathname.endsWith('/processes')) {
+        return new Response(JSON.stringify({ items: [] }), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    renderTerminalFiles({
+      fetchImpl: stubFetch,
+      webSocketFactory: (url) => new MockTerminalWebSocket(url) as unknown as WebSocket,
+    });
+
+    const uploadBtn = await screen.findByTestId('file-upload');
+    const fileInput = screen.getByTestId('file-upload-input') as HTMLInputElement;
+    const pathInput = screen.getByTestId('file-upload-path') as HTMLInputElement;
+
+    // 1. Pick File A (resolves immediately)
+    const fileA = new File([new Uint8Array([0x41, 0x41])], 'first.bin', {
+      type: 'application/octet-stream',
+    });
+    await user.upload(fileInput, fileA);
+    expect(await screen.findByTestId('file-upload-picked-summary')).toHaveTextContent(
+      'first.bin (2 B)',
+    );
+    expect(pathInput).toHaveValue('first.bin');
+
+    // 2. Pick File B with a deferred arrayBuffer() -> immediately clears File A, does NOT set uploadName yet, disables upload
+    let resolveFileB!: (buf: ArrayBuffer) => void;
+    const fileB = new File([new Uint8Array([0x42, 0x42, 0x42])], 'second.bin', {
+      type: 'application/octet-stream',
+    });
+    vi.spyOn(fileB, 'arrayBuffer').mockImplementation(
+      () =>
+        new Promise<ArrayBuffer>((resolve) => {
+          resolveFileB = resolve;
+        }),
+    );
+
+    await user.upload(fileInput, fileB);
+    expect(screen.queryByTestId('file-upload-picked-summary')).not.toBeInTheDocument();
+    expect(pathInput).toHaveValue('first.bin');
+    expect(uploadBtn).toBeDisabled();
+    expect(uploadBtn).toHaveTextContent('Reading file…');
+
+    // Attempting to click disabled Upload while pending must not issue a PUT
+    await user.click(uploadBtn);
+    expect(writeBodies).toHaveLength(0);
+
+    // Resolve File B -> populates name + summary, re-enables upload, and submits File B's bytes
+    await act(async () => {
+      resolveFileB(new Uint8Array([0x42, 0x42, 0x42]).buffer);
+    });
+    expect(await screen.findByTestId('file-upload-picked-summary')).toHaveTextContent(
+      'second.bin (3 B)',
+    );
+    expect(pathInput).toHaveValue('second.bin');
+    expect(uploadBtn).not.toBeDisabled();
+
+    await user.click(uploadBtn);
+    await waitFor(() => {
+      expect(writeBodies).toHaveLength(1);
+    });
+    expect(writeBodies[0]?.path).toBe('second.bin');
+    expect(writeBodies[0]?.encoding).toBe('base64');
+    expect(writeBodies[0]?.content).toBe('QkJC');
+
+    // 3. Pick unreadable file whose arrayBuffer() rejects -> clears uploadName, pickedFile, and input.value
+    await user.type(screen.getByTestId('file-upload-content'), 'fallback text');
+    const badFile = new File([new Uint8Array([0x01])], 'unreadable.bin', {
+      type: 'application/octet-stream',
+    });
+    vi.spyOn(badFile, 'arrayBuffer').mockRejectedValue(new Error('Permission denied'));
+
+    await user.upload(fileInput, badFile);
+    expect(await screen.findByTestId('file-error')).toHaveTextContent(
+      'Unable to read selected file.',
+    );
+    expect(pathInput).toHaveValue('');
+    expect(fileInput.value).toBe('');
+    expect(screen.queryByTestId('file-upload-picked-summary')).not.toBeInTheDocument();
+    expect(uploadBtn).not.toBeDisabled();
+
+    // Clicking Upload after rejection must NOT upload fallback text under unreadable.bin
+    await user.click(uploadBtn);
+    expect(writeBodies).toHaveLength(1);
+    expect(screen.getByTestId('file-error')).toHaveTextContent(
+      'Choose a file or enter a filename before uploading.',
+    );
+
+    // 4. Stale slow pick resolving after a newer fast pick completes must not overwrite or flip reading state
+    let resolveSlow!: (buf: ArrayBuffer) => void;
+    const slowFile = new File([new Uint8Array([0x53, 0x53])], 'slow.bin', {
+      type: 'application/octet-stream',
+    });
+    vi.spyOn(slowFile, 'arrayBuffer').mockImplementation(
+      () =>
+        new Promise<ArrayBuffer>((resolve) => {
+          resolveSlow = resolve;
+        }),
+    );
+    const fastFile = new File([new Uint8Array([0x46, 0x46])], 'fast.bin', {
+      type: 'application/octet-stream',
+    });
+
+    await user.upload(fileInput, slowFile);
+    expect(uploadBtn).toBeDisabled();
+    await user.upload(fileInput, fastFile);
+    expect(await screen.findByTestId('file-upload-picked-summary')).toHaveTextContent(
+      'fast.bin (2 B)',
+    );
+    expect(pathInput).toHaveValue('fast.bin');
+    expect(uploadBtn).not.toBeDisabled();
+
+    // Late resolution of slowFile is ignored
+    await act(async () => {
+      resolveSlow(new Uint8Array([0x53, 0x53]).buffer);
+    });
+    expect(screen.getByTestId('file-upload-picked-summary')).toHaveTextContent('fast.bin (2 B)');
+    expect(pathInput).toHaveValue('fast.bin');
+  });
 });

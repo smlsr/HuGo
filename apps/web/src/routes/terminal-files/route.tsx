@@ -116,6 +116,7 @@ export function TerminalFilesScreen({
   const [uploadName, setUploadName] = useState<string>('');
   const [uploadContent, setUploadContent] = useState<string>('');
   const [pickedFile, setPickedFile] = useState<PickedUploadFile | null>(null);
+  const [isReadingFile, setIsReadingFile] = useState<boolean>(false);
   const [uploadPending, setUploadPending] = useState<boolean>(false);
   const [uploadStatus, setUploadStatus] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -359,16 +360,18 @@ export function TerminalFilesScreen({
   const handleFilePickerChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const seq = ++pickRequestSeqRef.current;
     const file = event.target.files?.[0];
-    if (!file) {
-      setPickedFile(null);
-      return;
-    }
-    setUploadName(file.name);
+    setPickedFile(null);
     setUploadError(null);
     setUploadStatus(null);
+    if (!file) {
+      setIsReadingFile(false);
+      return;
+    }
+    setIsReadingFile(true);
     try {
       const buffer = await file.arrayBuffer();
       if (pickRequestSeqRef.current !== seq) return;
+      setUploadName(file.name);
       setPickedFile({
         name: file.name,
         size: file.size,
@@ -376,13 +379,22 @@ export function TerminalFilesScreen({
       });
     } catch {
       if (pickRequestSeqRef.current !== seq) return;
+      setUploadName('');
       setPickedFile(null);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+      }
       setUploadError('Unable to read selected file.');
+    } finally {
+      if (pickRequestSeqRef.current === seq) {
+        setIsReadingFile(false);
+      }
     }
   };
 
   const handleClearPickedFile = () => {
     pickRequestSeqRef.current += 1;
+    setIsReadingFile(false);
     setPickedFile(null);
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
@@ -390,7 +402,7 @@ export function TerminalFilesScreen({
   };
 
   const handleUploadFile = async () => {
-    if (!canControl || isOffline || uploadPending) return;
+    if (!canControl || isOffline || uploadPending || isReadingFile) return;
     const trimmedName = uploadName.trim();
     if (!trimmedName) {
       setUploadError('Choose a file or enter a filename before uploading.');
@@ -415,6 +427,8 @@ export function TerminalFilesScreen({
         setUploadError(errInfo?.message ?? `Upload failed (HTTP ${res.status}).`);
       } else {
         setUploadStatus(`Uploaded ${res.data.path} (${formatBytes(res.data.bytes_written)}).`);
+        pickRequestSeqRef.current += 1;
+        setIsReadingFile(false);
         setUploadName('');
         setUploadContent('');
         setPickedFile(null);
@@ -652,17 +666,21 @@ export function TerminalFilesScreen({
                             aria-label="Upload filename"
                             placeholder="notes.txt"
                             value={uploadName}
-                            disabled={!canControl || isOffline || uploadPending}
+                            disabled={!canControl || isOffline || uploadPending || isReadingFile}
                             onChange={(e) => setUploadName(e.target.value)}
                           />
                           <Button
                             data-testid="file-upload"
                             variant="primary"
                             size="sm"
-                            disabled={!canControl || isOffline || uploadPending}
+                            disabled={!canControl || isOffline || uploadPending || isReadingFile}
                             onClick={() => void handleUploadFile()}
                           >
-                            {uploadPending ? 'Uploading…' : 'Upload file'}
+                            {uploadPending
+                              ? 'Uploading…'
+                              : isReadingFile
+                                ? 'Reading file…'
+                                : 'Upload file'}
                           </Button>
                         </div>
                         {pickedFile ? (
@@ -696,7 +714,7 @@ export function TerminalFilesScreen({
                             placeholder="File content…"
                             rows={3}
                             value={uploadContent}
-                            disabled={!canControl || isOffline || uploadPending}
+                            disabled={!canControl || isOffline || uploadPending || isReadingFile}
                             onChange={(e) => setUploadContent(e.target.value)}
                             className="hugo-focus-ring w-full border px-3 py-2 text-xs font-mono"
                             style={{
