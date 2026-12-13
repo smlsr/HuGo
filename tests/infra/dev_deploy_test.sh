@@ -724,12 +724,28 @@ cat > "${DIAG_DIR}/bin/kubectl" <<'EOF'
 set -euo pipefail
 echo "KUBECTL $*" >> "$DIAG_ORDER_LOG"
 case " $* " in
+  *" logs "*hugo-cloud-api-abc*--previous=true*)
+    echo "[pod/hugo-cloud-api-abc/api] previous-crash: api panic before restart token=ya29.a0AfB_UnreadyPrevSecret"
+    echo 'Error from server (BadRequest): previous terminated container "init-wait" in pod "hugo-cloud-api-abc" not found' >&2
+    exit 1
+    ;;
+  *" logs "*hugo-cloud-api-abc*)
+    echo "[pod/hugo-cloud-api-abc/api] current: waiting on readiness probe"
+    exit 0
+    ;;
   *" logs "*--previous=true*)
+    echo "[pod/hugo-cloud-migrate-xyz/hugo-cloud-migrate] previous-crash: migrate failed on prior attempt dsn=postgres://hugo:PrevSecretPass42@10.0.0.5:5432/hugo"
+    echo 'Error from server (BadRequest): previous terminated container "init-migrate" in pod "hugo-cloud-migrate-xyz" not found' >&2
     exit 1
     ;;
   *" logs "*)
     echo "[pod/hugo-cloud-migrate-xyz/hugo-cloud-migrate] error: migrate: up (postgres): partial migration error (type:sql,version:16): ERROR: syntax error at or near \"CASE\" (SQLSTATE 42601)"
     echo "leaked-dsn=postgres://hugo:SuperSecretPass99@10.0.0.5:5432/hugo?sslmode=require token=ya29.a0AfB_LiveSecretTok"
+    exit 0
+    ;;
+  *" -n hugo get pods -o jsonpath="*"|"*)
+    echo "hugo-cloud-migrate-xyz|Failed|False"
+    echo "hugo-cloud-api-abc|Running|False"
     exit 0
     ;;
   *" get job hugo-cloud-migrate "*)
@@ -764,19 +780,26 @@ set -e
 assert_eq "AC6 deploy.sh exits 1 on failed pre-install hook" "$rc_diag" "1"
 assert_contains "AC6 prints hugo-cloud-migrate diagnostics header" "$DIAG_ERR" "k8s diagnostics (namespace=hugo, kind=helm, target=hugo-cloud-migrate; before rollback)"
 assert_contains "AC6 surfaces redacted migrate SQL failure in stderr" "$DIAG_ERR" "partial migration error (type:sql,version:16)"
+assert_contains "AC6 prints partial selector previous logs despite non-zero kubectl exit" "$DIAG_ERR" "previous-crash: migrate failed on prior attempt"
+assert_contains "AC6 prints partial unready-pod previous logs despite non-zero kubectl exit" "$DIAG_ERR" "previous-crash: api panic before restart"
 assert_not_contains "AC6 redacts Postgres password from pod logs" "$DIAG_ERR" "SuperSecretPass99"
+assert_not_contains "AC6 redacts Postgres password from previous logs" "$DIAG_ERR" "PrevSecretPass42"
 assert_not_contains "AC6 redacts OAuth token from pod logs" "$DIAG_ERR" "ya29.a0AfB_LiveSecretTok"
+assert_not_contains "AC6 redacts OAuth token from unready previous logs" "$DIAG_ERR" "ya29.a0AfB_UnreadyPrevSecret"
 if python3 - "$DIAG_ORDER_LOG" <<'PY'; then
 import sys
 lines = [l.strip() for l in open(sys.argv[1], encoding="utf-8") if l.strip()]
 k_logs = [i for i, l in enumerate(lines) if l.startswith("KUBECTL ") and " logs " in l]
 uninst = [i for i, l in enumerate(lines) if l == "HELM_UNINSTALL"]
+assert len(k_logs) == 4, f"expected 4 kubectl logs calls (target current/prev + unready current/prev), got {len(k_logs)}: {[lines[i] for i in k_logs]}"
+for idx in k_logs:
+    assert "--ignore-errors=true" in lines[idx], f"missing --ignore-errors=true in: {lines[idx]}"
 assert k_logs and uninst, f"expected kubectl logs and helm uninstall in {lines}"
 assert max(k_logs) < min(uninst), f"kubectl logs ({k_logs}) must run before helm uninstall ({uninst})"
 PY
-  ok "AC6 kubectl diagnostics run strictly before helm uninstall"
+  ok "AC6 all 4 kubectl logs calls pass --ignore-errors=true and run strictly before helm uninstall"
 else
-  bad "AC6 kubectl diagnostics run strictly before helm uninstall"
+  bad "AC6 all 4 kubectl logs calls pass --ignore-errors=true and run strictly before helm uninstall"
 fi
 
 printf '\nSummary: %d passed, %d failed\n' "$pass" "$fail"

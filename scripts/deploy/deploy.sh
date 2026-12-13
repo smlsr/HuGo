@@ -796,10 +796,11 @@ dump_k8s_failure_diagnostics() {
 
     if [ -n "$target" ]; then
       printf '[container logs (%s, current)]\n' "$selector"
-      "$KUBECTL_BIN" -n "$ns" logs -l "$selector" --all-containers=true --prefix=true --tail=120 --request-timeout=15s 2>&1 || true
+      "$KUBECTL_BIN" -n "$ns" logs -l "$selector" --all-containers=true --ignore-errors=true --prefix=true --tail=120 --request-timeout=15s 2>&1 || true
 
       local prev_logs=""
-      if prev_logs="$("$KUBECTL_BIN" -n "$ns" logs -l "$selector" --all-containers=true --previous=true --prefix=true --tail=120 --request-timeout=15s 2>/dev/null)" && [ -n "$prev_logs" ]; then
+      prev_logs="$("$KUBECTL_BIN" -n "$ns" logs -l "$selector" --all-containers=true --ignore-errors=true --previous=true --prefix=true --tail=120 --request-timeout=15s 2>/dev/null || true)"
+      if [ -n "$prev_logs" ]; then
         printf '[container logs (%s, previous)]\n' "$selector"
         printf '%s\n' "$prev_logs"
       fi
@@ -831,9 +832,10 @@ dump_k8s_failure_diagnostics() {
           "$KUBECTL_BIN" -n "$check_ns" get pod "$pod_name" \
             -o 'jsonpath=init=[{range .status.initContainerStatuses[*]}{.name}:ready={.ready},restarts={.restartCount},state={.state},lastState={.lastState};{end}] containers=[{range .status.containerStatuses[*]}{.name}:ready={.ready},restarts={.restartCount},state={.state},lastState={.lastState};{end}]{"\n"}' \
             --request-timeout=15s 2>&1 || true
-          "$KUBECTL_BIN" -n "$check_ns" logs "$pod_name" --all-containers=true --prefix=true --tail=80 --request-timeout=15s 2>&1 || true
+          "$KUBECTL_BIN" -n "$check_ns" logs "$pod_name" --all-containers=true --ignore-errors=true --prefix=true --tail=80 --request-timeout=15s 2>&1 || true
           local unready_prev=""
-          if unready_prev="$("$KUBECTL_BIN" -n "$check_ns" logs "$pod_name" --all-containers=true --previous=true --prefix=true --tail=80 --request-timeout=15s 2>/dev/null)" && [ -n "$unready_prev" ]; then
+          unready_prev="$("$KUBECTL_BIN" -n "$check_ns" logs "$pod_name" --all-containers=true --ignore-errors=true --previous=true --prefix=true --tail=80 --request-timeout=15s 2>/dev/null || true)"
+          if [ -n "$unready_prev" ]; then
             printf '[unready pod %s/%s previous logs]\n' "$check_ns" "$pod_name"
             printf '%s\n' "$unready_prev"
           fi
