@@ -108,7 +108,11 @@ export function ExtensionTabConsentPage({
   const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const canControlBrowser = hasCapability(userPermissions, 'browser', 'write');
+  const canControlBrowser = hasCapability(
+    userPermissions,
+    'computer',
+    'control',
+  );
 
   const pendingBlockDecision = pendingRequest
     ? evaluateSiteBlocklist(pendingRequest.url, extraBlockedDomains)
@@ -130,6 +134,8 @@ export function ExtensionTabConsentPage({
       if (loadPermissionsRef.current) {
         const perms = await loadPermissionsRef.current();
         setUserPermissions(perms);
+      } else {
+        setUserPermissions(null);
       }
       const active = await consent.listActiveGrants();
       setGrants(active);
@@ -152,10 +158,22 @@ export function ExtensionTabConsentPage({
   useEffect(() => {
     void refresh();
     const unsub = consent.subscribe((all) => {
-      const active = all.filter((g) => g.active && !g.revokedAt);
+      const nowMs = Date.now();
+      const active = all.filter((g) => {
+        if (!g.active || g.revokedAt) return false;
+        if (g.expiresAt) {
+          const parsed = Date.parse(g.expiresAt);
+          if (Number.isFinite(parsed) && parsed <= nowMs) {
+            return false;
+          }
+        }
+        return true;
+      });
       setGrants(active);
       if (!hasPendingRef.current && active.length === 0) {
         setView((prev) => (prev.kind === 'ready' ? { kind: 'empty' } : prev));
+      } else if (active.length > 0) {
+        setView((prev) => (prev.kind === 'empty' ? { kind: 'ready' } : prev));
       }
     });
     return unsub;
@@ -426,7 +444,7 @@ export function ExtensionTabConsentPage({
                     }}
                   >
                     Permission required: your account does not have browser
-                    control permission (`browser:write`).
+                    control permission (`computer:control`).
                   </div>
                 )}
 

@@ -166,16 +166,203 @@ export const BUILTIN_BLOCK_CATEGORIES: readonly BuiltinBlockCategory[] = [
       '169.254.169.254',
       '169.254.170.2',
       '100.100.100.200',
+      '192.0.0.192',
       'fd00:ec2::254',
     ],
   },
 ] as const;
 
 const SENSITIVE_QUERY_PARAM_RE =
-  /^(?:token|access_token|refresh_token|id_token|code|secret|password|passwd|pwd|api_?key|auth|session|session_id|sig|signature|credential|jwt|bearer)$/i;
+  /(?:token|secret|key|sig|signature|credential|password|passwd|pwd|auth|code|session|jwt|bearer|x-amz-|x-goog-)/i;
 
 function normalizeHost(rawHost: string): string {
   return rawHost.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+}
+
+/**
+ * Normalizes a custom blocklist entry that may include a scheme, port, or path
+ * (for example `https://example.com:8443/path`) into a bare lowercase host pattern.
+ */
+function normalizeBlockPattern(rawPattern: string): string {
+  let trimmed = rawPattern.trim().toLowerCase();
+  if (!trimmed) {
+    return '';
+  }
+  const schemeIdx = trimmed.indexOf('://');
+  if (schemeIdx !== -1) {
+    trimmed = trimmed.slice(schemeIdx + 3);
+  }
+  const slashIdx = trimmed.search(/[/?#]/);
+  if (slashIdx !== -1) {
+    trimmed = trimmed.slice(0, slashIdx);
+  }
+  const atIdx = trimmed.lastIndexOf('@');
+  if (atIdx !== -1) {
+    trimmed = trimmed.slice(atIdx + 1);
+  }
+  if (trimmed.startsWith('[')) {
+    const closeIdx = trimmed.indexOf(']');
+    if (closeIdx !== -1) {
+      trimmed = trimmed.slice(1, closeIdx);
+    }
+  } else {
+    const colonIdx = trimmed.indexOf(':');
+    if (colonIdx !== -1 && trimmed.indexOf(':', colonIdx + 1) === -1) {
+      trimmed = trimmed.slice(0, colonIdx);
+    }
+  }
+  return normalizeHost(trimmed);
+}
+
+function parseIpv4Octets(host: string): readonly [number, number, number, number] | null {
+  const parts = host.split('.');
+  if (parts.length !== 4) return null;
+  const nums: number[] = [];
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return null;
+    const n = Number(part);
+    if (!Number.isInteger(n) || n < 0 || n > 255) return null;
+    nums.push(n);
+  }
+  return [nums[0]!, nums[1]!, nums[2]!, nums[3]!];
+}
+
+function isBlockedIpv4(octets: readonly [number, number, number, number]): {
+  readonly blocked: boolean;
+  readonly pattern?: string;
+} {
+  const [a, b, c, d] = octets;
+  // Unspecified 0.0.0.0
+  if (a === 0 && b === 0 && c === 0 && d === 0) {
+    return { blocked: true, pattern: '0.0.0.0' };
+  }
+  // Full IPv4 link-local / cloud metadata range 169.254.0.0/16
+  if (a === 169 && b === 254) {
+    return { blocked: true, pattern: '169.254.0.0/16' };
+  }
+  // Oracle Cloud IMDS 192.0.0.192
+  if (a === 192 && b === 0 && c === 0 && d === 192) {
+    return { blocked: true, pattern: '192.0.0.192' };
+  }
+  // Alibaba Cloud IMDS 100.100.100.200
+  if (a === 100 && b === 100 && c === 100 && d === 200) {
+    return { blocked: true, pattern: '100.100.100.200' };
+  }
+  return { blocked: false };
+}
+
+function expandIpv6Groups(raw: string): number[] | null {
+  const zoneIdx = raw.indexOf('%');
+  const clean = (zoneIdx === -1 ? raw : raw.slice(0, zoneIdx)).toLowerCase();
+  if (!clean.includes(':')) return null;
+
+  // Handle embedded dotted IPv4 tail (e.g. ::ffff:169.254.169.254).
+  let addr = clean;
+  const lastColon = addr.lastIndexOf(':');
+  const tail = addr.slice(lastColon + 1);
+  if (tail.includes('.')) {
+    const octets = parseIpv4Octets(tail);
+    if (!octets) return null;
+    const hi = ((octets[0] << 8) | octets[1]).toString(16);
+    const lo = ((octets[2] << 8) | octets[3]).toString(16);
+    addr = `${addr.slice(0, lastColon + 1)}${hi}:${lo}`;
+  }
+
+  const halves = addr.split('::');
+  if (halves.length > 2) return null;
+
+  const parsePart = (part: string): number[] | null => {
+    if (!part) return [];
+    const segs = part.split(':');
+    const out: number[] = [];
+    for (const seg of segs) {
+      if (!/^[0-9a-f]{1,4}$/.test(seg)) return null;
+      out.push(Number.parseInt(seg, 16));
+    }
+    return out;
+  };
+
+  const left = parsePart(halves[0] ?? '');
+  if (!left) return null;
+  if (halves.length === 1) {
+    return left.length === 8 ? left : null;
+  }
+  const right = parsePart(halves[1] ?? '');
+  if (!right) return null;
+  const missing = 8 - (left.length + right.length);
+  if (missing < 0) return null;
+  return [...left, ...new Array<number>(missing).fill(0), ...right];
+}
+
+function checkBlockedIpHost(host: string): {
+  readonly blocked: boolean;
+  readonly pattern?: string;
+} {
+  const v4 = parseIpv4Octets(host);
+  if (v4) {
+    return isBlockedIpv4(v4);
+  }
+  const v6 = expandIpv6Groups(host);
+  if (!v6) {
+    return { blocked: false };
+  }
+  // Unspecified ::
+  if (v6.every((g) => g === 0)) {
+    return { blocked: true, pattern: '::' };
+  }
+  // IPv6 link-local fe80::/10 (top 10 bits == 1111111010 => 0xfe80..0xfebf)
+  if ((v6[0]! & 0xffc0) === 0xfe80) {
+    return { blocked: true, pattern: 'fe80::/10' };
+  }
+  // AWS IPv6 IMDS fd00:ec2::254
+  if (
+    v6[0] === 0xfd00 &&
+    v6[1] === 0x0ec2 &&
+    v6[2] === 0 &&
+    v6[3] === 0 &&
+    v6[4] === 0 &&
+    v6[5] === 0 &&
+    v6[6] === 0 &&
+    v6[7] === 0x0254
+  ) {
+    return { blocked: true, pattern: 'fd00:ec2::254' };
+  }
+  // IPv4-mapped IPv6 ::ffff:0:0/96 (both dotted and hex normalized by URL parser)
+  if (
+    v6[0] === 0 &&
+    v6[1] === 0 &&
+    v6[2] === 0 &&
+    v6[3] === 0 &&
+    v6[4] === 0 &&
+    v6[5] === 0xffff
+  ) {
+    const mapped: [number, number, number, number] = [
+      (v6[6]! >> 8) & 0xff,
+      v6[6]! & 0xff,
+      (v6[7]! >> 8) & 0xff,
+      v6[7]! & 0xff,
+    ];
+    const check = isBlockedIpv4(mapped);
+    if (check.blocked) {
+      return { blocked: true, pattern: `::ffff:${check.pattern}` };
+    }
+  }
+  return { blocked: false };
+}
+
+/**
+ * Wraps untrusted web page text inside escaped `<untrusted_content>` delimiters
+ * so the model and policy layer strictly distinguish browser DOM content from
+ * user or system instructions. Any literal delimiter tags inside content are
+ * escaped so untrusted page text can never break out of the boundary.
+ */
+export function wrapUntrustedContent(source: string, content: string): string {
+  const safeSource = source.replace(/["<>]/g, '').trim() || 'browser';
+  const escaped = content.replace(
+    /<\s*(\/?)\s*untrusted_content/gi,
+    (_m, slash: string) => `&lt;${slash}untrusted_content`,
+  );
+  return `<untrusted_content source="${safeSource}">\n${escaped}\n</untrusted_content>`;
 }
 
 /**
@@ -278,12 +465,32 @@ export function evaluateSiteBlocklist(
     };
   }
 
+  if (parsed.username !== '' || parsed.password !== '') {
+    return {
+      blocked: true,
+      category: 'invalid_url',
+      reason: 'Blocked by site policy: URLs with embedded credentials are not allowed.',
+    };
+  }
+
   const host = normalizeHost(parsed.hostname);
   if (!host) {
     return {
       blocked: true,
       category: 'invalid_url',
       reason: 'Blocked by site policy: page URL has no hostname.',
+    };
+  }
+
+  const ipBlock = checkBlockedIpHost(host);
+  if (ipBlock.blocked) {
+    return {
+      blocked: true,
+      category: 'cloud_metadata',
+      pattern: ipBlock.pattern,
+      host,
+      origin: parsed.origin,
+      reason: `Blocked by non-overridable site policy: link-local, unspecified, or metadata address (${ipBlock.pattern}) is restricted.`,
     };
   }
 
@@ -303,15 +510,15 @@ export function evaluateSiteBlocklist(
   }
 
   for (const pattern of extraBlockedDomains) {
-    const trimmedPattern = pattern.trim();
-    if (trimmedPattern && matchHostPattern(host, trimmedPattern)) {
+    const normalizedPattern = normalizeBlockPattern(pattern);
+    if (normalizedPattern && matchHostPattern(host, normalizedPattern)) {
       return {
         blocked: true,
         category: 'custom_blocklist',
-        pattern: trimmedPattern,
+        pattern: normalizedPattern,
         host,
         origin: parsed.origin,
-        reason: `Blocked by site policy: ${trimmedPattern} is on the configured blocklist.`,
+        reason: `Blocked by site policy: ${normalizedPattern} is on the configured blocklist.`,
       };
     }
   }
@@ -324,8 +531,8 @@ export function evaluateSiteBlocklist(
 }
 
 /**
- * Strips embedded credentials and sensitive query parameters from a URL before
- * attaching it as source metadata or recording it in a demonstration event.
+ * Strips embedded credentials, URL fragments, and sensitive query parameters
+ * from a URL before attaching it as source metadata or recording it in an event.
  */
 export function sanitizeSourceUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim();
@@ -334,15 +541,22 @@ export function sanitizeSourceUrl(rawUrl: string): string {
   }
   try {
     const parsed = new URL(trimmed);
-    parsed.username = '';
-    parsed.password = '';
-    for (const key of Array.from(parsed.searchParams.keys())) {
-      if (SENSITIVE_QUERY_PARAM_RE.test(key)) {
-        parsed.searchParams.set(key, '[REDACTED]');
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      parsed.username = '';
+      parsed.password = '';
+      parsed.hash = '';
+      for (const key of Array.from(parsed.searchParams.keys())) {
+        if (SENSITIVE_QUERY_PARAM_RE.test(key)) {
+          parsed.searchParams.set(key, '[REDACTED]');
+        }
       }
+      return parsed.toString();
     }
-    return parsed.toString();
   } catch {
-    return trimmed.replace(/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s:@]+):([^/\s@]+)@/g, '$1[REDACTED]@');
+    // Fall through to fallback sanitizer below.
   }
+  const withoutHash = trimmed.split('#')[0] ?? '';
+  return withoutHash
+    .replace(/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s:@?#]+):([^/\s@?#]+)@/g, '$1[REDACTED]@')
+    .replace(/(^|[\s/"'<>])([^/\s:@?#]+):([^/\s@?#]+)@/g, '$1[REDACTED]@');
 }

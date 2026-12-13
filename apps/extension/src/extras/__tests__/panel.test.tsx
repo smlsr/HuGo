@@ -46,7 +46,7 @@ async function buildApi(handlers: {
             { obj: 'teach', act: 'write' },
             { obj: 'mcp_server', act: 'write' },
             { obj: 'routine', act: 'write' },
-            { obj: 'chat', act: 'write' },
+            { obj: 'conversation', act: 'write' },
           ],
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },

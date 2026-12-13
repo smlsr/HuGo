@@ -2,10 +2,12 @@ import '@hugo/tokens/css';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
+  ExtensionConnection,
   createDefaultExtensionStorage,
   createDefaultOriginPermissionManager,
   createDefaultSessionStorage,
 } from '../../src/core/index.ts';
+import { ExtensionApiClient } from '../../src/send/index.ts';
 import {
   ExtensionTabConsentPage,
   TabConsentManager,
@@ -36,8 +38,17 @@ function parsePendingRequestFromSearch(
 
 const local = createDefaultExtensionStorage();
 const sessionStorage = createDefaultSessionStorage(local);
-const consent = new TabConsentManager({ sessionStorage });
 const permissionsManager = createDefaultOriginPermissionManager();
+const connection = new ExtensionConnection({
+  storage: local,
+  permissions: permissionsManager,
+});
+const api = new ExtensionApiClient({
+  storage: local,
+  connection,
+  permissions: permissionsManager,
+});
+const consent = new TabConsentManager({ sessionStorage });
 const pendingRequest = parsePendingRequestFromSearch(window.location.search);
 
 const root = document.getElementById('root');
@@ -48,6 +59,10 @@ if (root) {
         consent={consent}
         pendingRequest={pendingRequest}
         permissionsManager={permissionsManager}
+        loadPermissions={async () => {
+          const res = await api.getMyPermissions();
+          return res.ok ? res.data : null;
+        }}
       />
     </StrictMode>,
   );

@@ -15,8 +15,11 @@ import {
   ExtensionTeachRecorder,
   TEACH_EVENT_KINDS,
   TEACH_MAX_DURATION_MS,
+  buildTargetDescriptor,
   normalizeEventsToReplay,
+  redactTeachEvent,
   redactTeachUrl,
+  sanitizeTeachStartUrl,
   serializeEventsJsonl,
   type TeachRecorderEvent,
 } from '../teach.ts';
@@ -348,5 +351,72 @@ describe('EXT-EXTRAS teach recorder and compiler schema parity', () => {
       expect(r.headers['idempotency-key']).toBeTruthy();
     }
     expect((postReqs[0].body as Record<string, unknown>).target_mode).toBe('extension');
+  });
+
+  it('Bugbot R1c regressions (#30, #31, #32): protectedMode suppresses clicks & taints elements via WeakSet, editable controls never leak textContent into target.name/text, and start_url strips credentials without [REDACTED]@', () => {
+    // #32: sanitizeTeachStartUrl strips embedded userinfo completely (never emitting [REDACTED]@)
+    expect(
+      sanitizeTeachStartUrl('https://alice:hunter2@app.acme.test/leads?token=abc&ok=1#frag'),
+    ).toBe('https://app.acme.test/leads?token=[REDACTED]&ok=1');
+
+    // #31: textarea / contenteditable / role=textbox never fall back to textContent for target.name or target.text
+    document.body.innerHTML = `
+      <textarea id="ta-note">typed secret textarea content</textarea>
+      <div id="ce-box" role="textbox" contenteditable="true">typed contenteditable secret</div>
+      <input id="protected-field" type="text" />
+      <button id="protected-btn" type="button">Protected Submit</button>
+    `;
+    const ta = document.getElementById('ta-note')!;
+    const ce = document.getElementById('ce-box') as HTMLElement;
+    Object.defineProperty(ce, 'isContentEditable', { value: true });
+    const taTarget = buildTargetDescriptor(ta, document);
+    expect(taTarget.name).not.toContain('typed secret');
+    expect(taTarget.text).toBeUndefined();
+    const ceTarget = buildTargetDescriptor(ce, document);
+    expect(ceTarget.name).not.toContain('typed contenteditable');
+    expect(ceTarget.text).toBeUndefined();
+
+    const redactedEv = redactTeachEvent({
+      at: '2026-12-12T10:00:00Z',
+      kind: 'input',
+      sensitive: true,
+      target: {
+        role: 'textbox',
+        name: 'my-secret-value',
+        text: 'my-secret-value',
+      },
+      value: 'my-secret-value',
+    });
+    expect(redactedEv.value).toBeUndefined();
+    expect(redactedEv.target?.text).toBeUndefined();
+    expect(redactedEv.target?.name).toBe('');
+
+    // #30: protectedMode suppresses onClick AND taints touched element so subsequent edits after exiting protectedMode remain redacted
+    const recorder = new ExtensionTeachRecorder({
+      document,
+      getUrl: () => 'https://hugo.localtest.me/fake/sites/crm',
+    });
+    expect(recorder.start()).toEqual({ ok: true });
+
+    const field = document.getElementById('protected-field') as HTMLInputElement;
+    const btn = document.getElementById('protected-btn')!;
+
+    recorder.setProtectedMode(true);
+    btn.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    field.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    field.value = 'secret-during-protected';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    recorder.setProtectedMode(false);
+
+    // Editing the same field after exiting protected mode stays sensitive & redacted
+    field.value = 'secret-after-protected';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+
+    const events = recorder.stop('completed');
+    const jsonl = serializeEventsJsonl(events);
+    expect(events.some((e) => e.kind === 'click')).toBe(false);
+    expect(jsonl).not.toContain('secret-during-protected');
+    expect(jsonl).not.toContain('secret-after-protected');
+    expect(events.some((e) => e.kind === 'input' && e.sensitive === true)).toBe(true);
   });
 });

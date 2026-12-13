@@ -4,6 +4,7 @@ export {
   type ConsentChangeListener,
   type ConsentCheckResult,
   type ConsentGrantResult,
+  type TabConsentClient,
   type TabConsentGrant,
   type TabConsentManagerOptions,
 } from './consent-store.ts';

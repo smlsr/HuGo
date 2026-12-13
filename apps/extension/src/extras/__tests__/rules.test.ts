@@ -142,10 +142,21 @@ describe('EXT-EXTRAS page rules and watch-this-page shortcut', () => {
     expect(tooFast.ok).toBe(false);
     if (!tooFast.ok) expect(tooFast.reason).toBe('invalid_interval');
 
-    // Succeeds on allowed site and strips embedded credentials + sensitive query params.
-    const created = await watchThisPage(api, {
+    // Refuses URLs with embedded credentials (site policy Finding #6).
+    const credBlocked = await watchThisPage(api, {
       botId: 'bot_atlas',
       url: 'https://user:secret@hugo.localtest.me/fake/sites/crm/leads?token=abc&view=open',
+      title: 'CRM Leads',
+      interval: '15m',
+      accountId: 'acct_acme',
+    });
+    expect(credBlocked.ok).toBe(false);
+    if (!credBlocked.ok) expect(credBlocked.reason).toBe('blocked_site');
+
+    // Succeeds on allowed site and strips sensitive query params & fragments.
+    const created = await watchThisPage(api, {
+      botId: 'bot_atlas',
+      url: 'https://hugo.localtest.me/fake/sites/crm/leads?token=abc&view=open#secret_hash',
       title: 'CRM Leads',
       interval: '15m',
       accountId: 'acct_acme',

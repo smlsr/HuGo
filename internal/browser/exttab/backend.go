@@ -27,7 +27,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/url"
 	"slices"
 	"strings"
@@ -36,6 +35,7 @@ import (
 	"time"
 
 	"github.com/hugo-ai/hugo/internal/browser/sitepolicy"
+	"github.com/hugo-ai/hugo/internal/browser/snapshot"
 	"github.com/hugo-ai/hugo/internal/buildinfo"
 	"github.com/hugo-ai/hugo/internal/policy/taint"
 	"github.com/hugo-ai/hugo/internal/telemetry"
@@ -338,6 +338,14 @@ func (b *Backend) GrantConsent(grant ConsentGrant) error {
 	if botID == "" {
 		return fmt.Errorf("%w: bot_id is required", ports.ErrInvalidInput)
 	}
+	accountID := strings.TrimSpace(grant.AccountID)
+	if accountID == "" {
+		return fmt.Errorf("%w: account_id is required", ports.ErrInvalidInput)
+	}
+	sessionID := strings.TrimSpace(grant.SessionID)
+	if sessionID == "" {
+		return fmt.Errorf("%w: session_id is required", ports.ErrInvalidInput)
+	}
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -351,7 +359,8 @@ func (b *Backend) GrantConsent(grant ConsentGrant) error {
 	grant.Origin = origin
 	grant.TabID = tabID
 	grant.BotID = botID
-	grant.SessionID = strings.TrimSpace(grant.SessionID)
+	grant.AccountID = accountID
+	grant.SessionID = sessionID
 	if grant.GrantedAt.IsZero() {
 		grant.GrantedAt = b.now().UTC()
 	}
@@ -359,13 +368,13 @@ func (b *Backend) GrantConsent(grant ConsentGrant) error {
 	grant.RevokedAt = nil
 
 	copyGrant := grant
-	b.grants[grantKey(copyGrant.SessionID, copyGrant.BotID, copyGrant.TabID, copyGrant.Origin)] = &copyGrant
+	b.grants[grantKey(copyGrant.AccountID, copyGrant.SessionID, copyGrant.BotID, copyGrant.TabID, copyGrant.Origin)] = &copyGrant
 	b.emitLog(context.Background(), copyGrant.AccountID, copyGrant.BotID, "", "grant_consent", "consent_granted", "")
 	return nil
 }
 
-// RevokeTab immediately revokes all active consent grants for tabID and clears
-// the visible tab control banner.
+// RevokeTab immediately revokes all active consent grants for tabID, cancels
+// any in-flight operations targeting tabID, and clears the visible banner.
 func (b *Backend) RevokeTab(ctx context.Context, tabID string) error {
 	tid := strings.TrimSpace(tabID)
 	if tid == "" {
@@ -380,7 +389,15 @@ func (b *Backend) RevokeTab(ctx context.Context, tabID string) error {
 			g.RevokedAt = &t
 		}
 	}
+	sessions := make([]*Session, 0, len(b.sessions))
+	for _, s := range b.sessions {
+		sessions = append(sessions, s)
+	}
 	b.mu.Unlock()
+
+	for _, s := range sessions {
+		s.cancelAndClearBannerForTab(tid)
+	}
 
 	b.emitLog(ctx, "", "", "", "revoke_tab", "consent_revoked", "")
 	return b.updateBanner(ctx, tid, BannerState{
@@ -391,8 +408,9 @@ func (b *Backend) RevokeTab(ctx context.Context, tabID string) error {
 	})
 }
 
-// RevokeSession immediately revokes every consent grant scoped to sessionID
-// and clears visible banners on affected tabs.
+// RevokeSession immediately revokes every consent grant scoped to sessionID,
+// cancels its in-flight operations, and clears visible banners on tabs that no
+// longer have another active session grant.
 func (b *Backend) RevokeSession(ctx context.Context, sessionID string) error {
 	sid := strings.TrimSpace(sessionID)
 	if sid == "" {
@@ -409,10 +427,21 @@ func (b *Backend) RevokeSession(ctx context.Context, sessionID string) error {
 			affectedTabs[g.TabID] = struct{}{}
 		}
 	}
+	sess := b.sessions[sid]
+	tabsToClear := make([]string, 0, len(affectedTabs))
+	for tid := range affectedTabs {
+		if !b.hasActiveGrantForTabLocked(tid) {
+			tabsToClear = append(tabsToClear, tid)
+		}
+	}
 	b.mu.Unlock()
 
+	if sess != nil {
+		sess.cancelAndClearBannerForTab("")
+	}
+
 	var firstErr error
-	for tid := range affectedTabs {
+	for _, tid := range tabsToClear {
 		if err := b.updateBanner(ctx, tid, BannerState{
 			Active:    false,
 			SessionID: sid,
@@ -428,7 +457,7 @@ func (b *Backend) RevokeSession(ctx context.Context, sessionID string) error {
 }
 
 // RevokeAll immediately revokes every active tab consent grant across all
-// sessions and clears every visible control banner.
+// sessions, cancels all in-flight operations, and clears every visible banner.
 func (b *Backend) RevokeAll(ctx context.Context) error {
 	revokedAt := b.now().UTC()
 	affectedTabs := make(map[string]struct{})
@@ -446,7 +475,15 @@ func (b *Backend) RevokeAll(ctx context.Context) error {
 			affectedTabs[tid] = struct{}{}
 		}
 	}
+	sessions := make([]*Session, 0, len(b.sessions))
+	for _, s := range b.sessions {
+		sessions = append(sessions, s)
+	}
 	b.mu.Unlock()
+
+	for _, s := range sessions {
+		s.cancelAndClearBannerForTab("")
+	}
 
 	var firstErr error
 	for tid := range affectedTabs {
@@ -504,23 +541,32 @@ func (b *Backend) Open(ctx context.Context, req ports.BrowserOpenRequest) (ports
 		}
 	}
 
+	accountID := strings.TrimSpace(req.AccountID)
+	botID := strings.TrimSpace(req.BotID)
+	if accountID == "" || botID == "" {
+		return nil, fmt.Errorf("%w: account_id and bot_id are required", ports.ErrInvalidInput)
+	}
+
 	sessID := fmt.Sprintf("exttab-sess-%d", b.seq.Add(1))
 	sess := &Session{
 		id:             sessID,
 		backend:        b,
-		accountID:      strings.TrimSpace(req.AccountID),
-		botID:          strings.TrimSpace(req.BotID),
+		accountID:      accountID,
+		botID:          botID,
 		runID:          strings.TrimSpace(req.RunID),
 		screenshotMode: req.ScreenshotMode,
 		refMap:         make(map[string]string),
+		activeOps:      make(map[uint64]inFlightOp),
 	}
 	if sess.screenshotMode == "" {
 		sess.screenshotMode = ports.BrowserScreenshotOnDemand
 	}
 
-	// Register session-scoped consent grants for any non-blocked (origin, tab)
-	// pairs explicitly authorized in req.OriginAllowlist and req.TabAllowlist.
-	if len(req.OriginAllowlist) > 0 && len(req.TabAllowlist) > 0 {
+	// Pre-validate session-scoped allowlist grants before acquiring b.mu so
+	// insertion of both the session and its grants is atomic with b.closed.
+	var pendingGrants []ConsentGrant
+	if sess.accountID != "" && sess.botID != "" && len(req.OriginAllowlist) > 0 && len(req.TabAllowlist) > 0 {
+		grantedAt := b.now().UTC()
 		for _, rawOrigin := range req.OriginAllowlist {
 			origin, err := normalizeOrigin(rawOrigin)
 			if err != nil {
@@ -535,21 +581,35 @@ func (b *Backend) Open(ctx context.Context, req ports.BrowserOpenRequest) (ports
 				if tid == "" {
 					continue
 				}
-				_ = b.GrantConsent(ConsentGrant{
+				pendingGrants = append(pendingGrants, ConsentGrant{
+					ID:        fmt.Sprintf("extgrant-%d", b.seq.Add(1)),
 					AccountID: sess.accountID,
 					BotID:     sess.botID,
 					SessionID: sess.id,
 					TabID:     tid,
 					Origin:    origin,
+					GrantedAt: grantedAt,
+					Active:    true,
 				})
 			}
 		}
 	}
 
 	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return nil, ports.ErrBackendUnavailable
+	}
 	b.sessions[sess.id] = sess
+	for i := range pendingGrants {
+		g := pendingGrants[i]
+		b.grants[grantKey(g.AccountID, g.SessionID, g.BotID, g.TabID, g.Origin)] = &g
+	}
 	b.mu.Unlock()
 
+	for _, g := range pendingGrants {
+		b.emitLog(ctx, g.AccountID, g.BotID, sess.runID, "grant_consent", "consent_granted", "")
+	}
 	b.emitLog(ctx, sess.accountID, sess.botID, sess.runID, "open", "ok", "")
 	return sess, nil
 }
@@ -600,11 +660,42 @@ func (b *Backend) updateBanner(ctx context.Context, tabID string, state BannerSt
 	return nil
 }
 
-func (b *Backend) hasConsent(sessionID, botID, tabID, origin string) (*ConsentGrant, bool) {
-	now := b.now().UTC()
-	b.mu.Lock()
-	defer b.mu.Unlock()
+// activateBannerIfConsented atomically verifies that the caller's consent grant
+// is still active before recording an active banner, preventing a concurrently
+// revoked session from re-enabling a cleared banner.
+func (b *Backend) activateBannerIfConsented(
+	ctx context.Context,
+	accountID, sessionID, botID, tabID, origin string,
+	state BannerState,
+) error {
+	tid := strings.TrimSpace(tabID)
+	if state.UpdatedAt.IsZero() {
+		state.UpdatedAt = b.now().UTC()
+	}
+	state.TabID = tid
+	state.Active = true
 
+	b.mu.Lock()
+	if _, ok := b.hasConsentLocked(accountID, sessionID, botID, tid, origin); !ok {
+		b.mu.Unlock()
+		return ErrConsentRequired
+	}
+	b.bannerByTab[tid] = state
+	b.bannerHistory = append(b.bannerHistory, state)
+	obs := b.cfg.BannerObserver
+	b.mu.Unlock()
+
+	if obs != nil {
+		obs(state)
+	}
+	if b.transport != nil && tid != "" {
+		return b.transport.SetBanner(ctx, tid, state)
+	}
+	return nil
+}
+
+func (b *Backend) hasActiveGrantForTabLocked(tabID string) bool {
+	now := b.now().UTC()
 	for _, g := range b.grants {
 		if !g.Active || g.RevokedAt != nil {
 			continue
@@ -612,19 +703,44 @@ func (b *Backend) hasConsent(sessionID, botID, tabID, origin string) (*ConsentGr
 		if g.ExpiresAt != nil && !now.Before(*g.ExpiresAt) {
 			continue
 		}
-		if g.TabID != tabID || g.Origin != origin {
+		if g.TabID == tabID {
+			return true
+		}
+	}
+	return false
+}
+
+func (b *Backend) hasActiveGrantForTab(tabID string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.hasActiveGrantForTabLocked(tabID)
+}
+
+func (b *Backend) hasConsentLocked(accountID, sessionID, botID, tabID, origin string) (*ConsentGrant, bool) {
+	if accountID == "" || sessionID == "" || botID == "" || tabID == "" || origin == "" {
+		return nil, false
+	}
+	now := b.now().UTC()
+	for _, g := range b.grants {
+		if !g.Active || g.RevokedAt != nil {
 			continue
 		}
-		if g.BotID != "" && botID != "" && g.BotID != botID {
+		if g.ExpiresAt != nil && !now.Before(*g.ExpiresAt) {
 			continue
 		}
-		if g.SessionID != "" && g.SessionID != sessionID {
+		if g.AccountID != accountID || g.SessionID != sessionID || g.BotID != botID || g.TabID != tabID || g.Origin != origin {
 			continue
 		}
 		cp := *g
 		return &cp, true
 	}
 	return nil, false
+}
+
+func (b *Backend) hasConsent(accountID, sessionID, botID, tabID, origin string) (*ConsentGrant, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.hasConsentLocked(accountID, sessionID, botID, tabID, origin)
 }
 
 func (b *Backend) emitLog(ctx context.Context, accountID, botID, runID, action, outcome, errCode string) {
@@ -648,6 +764,11 @@ func (b *Backend) emitLog(ctx context.Context, accountID, botID, runID, action, 
 	b.logger.LogAttrs(ctx, slog.LevelInfo, LogEvent, attrs...)
 }
 
+type inFlightOp struct {
+	tabID  string
+	cancel context.CancelFunc
+}
+
 // Session implements ports.BrowserSession over consented MV3 extension tabs.
 type Session struct {
 	id             string
@@ -666,6 +787,8 @@ type Session struct {
 	refMap        map[string]string // stable key -> ref
 	nextRefSeq    int
 	lastSnapNodes []ports.BrowserNode
+	opSeq         uint64
+	activeOps     map[uint64]inFlightOp
 }
 
 var _ ports.BrowserSession = (*Session)(nil)
@@ -673,7 +796,97 @@ var _ ports.BrowserSession = (*Session)(nil)
 func (s *Session) ID() string                            { return s.id }
 func (s *Session) BackendKind() ports.BrowserBackendKind { return s.backend.Kind() }
 func (s *Session) RemoteSessionID() string               { return s.id }
-func (s *Session) RemoteContextID() string               { return s.activeTabID }
+func (s *Session) RemoteContextID() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.activeTabID
+}
+
+func (s *Session) beginTabOp(ctx context.Context, tabID string) (context.Context, func()) {
+	opCtx, cancel := context.WithCancel(ctx)
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		cancel()
+		return opCtx, func() {}
+	}
+	s.opSeq++
+	id := s.opSeq
+	if s.activeOps == nil {
+		s.activeOps = make(map[uint64]inFlightOp)
+	}
+	s.activeOps[id] = inFlightOp{tabID: tabID, cancel: cancel}
+	s.mu.Unlock()
+
+	return opCtx, func() {
+		s.mu.Lock()
+		delete(s.activeOps, id)
+		s.mu.Unlock()
+		cancel()
+	}
+}
+
+func (s *Session) cancelAndClearBannerForTab(tabID string) {
+	s.mu.Lock()
+	if tabID == "" || s.activeTabID == tabID {
+		s.activeBanner = false
+	}
+	cancels := make([]context.CancelFunc, 0, len(s.activeOps))
+	for id, op := range s.activeOps {
+		if tabID == "" || op.tabID == tabID {
+			cancels = append(cancels, op.cancel)
+			delete(s.activeOps, id)
+		}
+	}
+	s.mu.Unlock()
+
+	for _, cancel := range cancels {
+		cancel()
+	}
+}
+
+func tabLiveOrigin(t ExtensionTab) (origin string, isBlank bool) {
+	trimmedURL := strings.TrimSpace(t.URL)
+	if trimmedURL != "" {
+		if strings.EqualFold(trimmedURL, "about:blank") {
+			return "", true
+		}
+		if norm, err := normalizeOrigin(trimmedURL); err == nil {
+			return norm, false
+		}
+		return "", false
+	}
+	if strings.TrimSpace(t.Origin) != "" {
+		if norm, err := normalizeOrigin(t.Origin); err == nil {
+			return norm, false
+		}
+	}
+	return "", true
+}
+
+func (s *Session) verifyReturnedURL(ctx context.Context, tabID, rawURL string) (string, error) {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return "", nil
+	}
+	blocked, reason, err := s.backend.sitePolicy.IsBlocked(ctx, trimmed)
+	if err != nil {
+		return "", err
+	}
+	if blocked {
+		s.backend.emitLog(ctx, s.accountID, s.botID, s.runID, "post_site_check", "blocked_site", "site_blocked")
+		return "", fmt.Errorf("%w: %s", ports.ErrSiteBlocked, reason)
+	}
+	origin, err := normalizeOrigin(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("%w: invalid returned url", ports.ErrSiteBlocked)
+	}
+	if _, ok := s.backend.hasConsent(s.accountID, s.id, s.botID, tabID, origin); !ok {
+		s.backend.emitLog(ctx, s.accountID, s.botID, s.runID, "post_consent_check", "consent_required", "consent_required")
+		return "", ErrConsentRequired
+	}
+	return origin, nil
+}
 
 func (s *Session) ensureOpen() error {
 	s.mu.Lock()
@@ -727,29 +940,37 @@ func (s *Session) resolveConsentedTab(ctx context.Context, targetURL string) (Ex
 
 	for i := range tabs {
 		t := tabs[i]
-		tabOrigin := t.Origin
-		if tabOrigin == "" && t.URL != "" {
-			if norm, normErr := normalizeOrigin(t.URL); normErr == nil {
-				tabOrigin = norm
-			}
-		}
-
-		checkOrigin := tabOrigin
-		if targetOrigin != "" {
-			checkOrigin = targetOrigin
-		}
-		if checkOrigin == "" {
-			continue
-		}
+		tabOrigin, isBlank := tabLiveOrigin(t)
 
 		// Re-verify site blocklist on the tab's live URL even if consented earlier.
-		if t.URL != "" {
-			if blocked, _, _ := s.backend.sitePolicy.IsBlocked(ctx, t.URL); blocked {
+		if trimmedURL := strings.TrimSpace(t.URL); trimmedURL != "" && !isBlank {
+			if blocked, _, _ := s.backend.sitePolicy.IsBlocked(ctx, trimmedURL); blocked {
 				continue
 			}
 		}
 
-		if _, ok := s.backend.hasConsent(s.id, s.botID, t.ID, checkOrigin); !ok {
+		var checkOrigin string
+		if targetOrigin != "" {
+			// When navigating an existing non-blank tab, require active consent
+			// on BOTH its current live origin AND the target origin so a bot can
+			// never hijack an unconsented personal tab.
+			if !isBlank {
+				if tabOrigin == "" {
+					continue
+				}
+				if _, ok := s.backend.hasConsent(s.accountID, s.id, s.botID, t.ID, tabOrigin); !ok {
+					continue
+				}
+			}
+			checkOrigin = targetOrigin
+		} else {
+			if tabOrigin == "" {
+				continue
+			}
+			checkOrigin = tabOrigin
+		}
+
+		if _, ok := s.backend.hasConsent(s.accountID, s.id, s.botID, t.ID, checkOrigin); !ok {
 			continue
 		}
 
@@ -771,8 +992,14 @@ func (s *Session) resolveConsentedTab(ctx context.Context, targetURL string) (Ex
 		return ExtensionTab{}, ErrConsentRequired
 	}
 
+	currentBanner := s.backend.BannerState(chosen.ID)
 	s.mu.Lock()
-	needBanner := !s.activeBanner || s.activeTabID != chosen.ID || s.activeOrigin != chosenOrigin
+	needBanner := !currentBanner.Active ||
+		currentBanner.SessionID != s.id ||
+		currentBanner.Origin != chosenOrigin ||
+		!s.activeBanner ||
+		s.activeTabID != chosen.ID ||
+		s.activeOrigin != chosenOrigin
 	s.activeTabID = chosen.ID
 	s.activeOrigin = chosenOrigin
 	if chosen.URL != "" {
@@ -781,15 +1008,23 @@ func (s *Session) resolveConsentedTab(ctx context.Context, targetURL string) (Ex
 	s.mu.Unlock()
 
 	if needBanner {
-		if err := s.backend.updateBanner(ctx, chosen.ID, BannerState{
-			Active:    true,
-			BotID:     s.botID,
-			SessionID: s.id,
-			TabID:     chosen.ID,
-			Origin:    chosenOrigin,
-			Message:   fmt.Sprintf("HuGo (%s) is controlling this tab (%s)", s.botID, chosenOrigin),
-			UpdatedAt: s.backend.now().UTC(),
-		}); err != nil {
+		if err := s.backend.activateBannerIfConsented(
+			ctx,
+			s.accountID,
+			s.id,
+			s.botID,
+			chosen.ID,
+			chosenOrigin,
+			BannerState{
+				Active:    true,
+				BotID:     s.botID,
+				SessionID: s.id,
+				TabID:     chosen.ID,
+				Origin:    chosenOrigin,
+				Message:   fmt.Sprintf("HuGo (%s) is controlling this tab (%s)", s.botID, chosenOrigin),
+				UpdatedAt: s.backend.now().UTC(),
+			},
+		); err != nil {
 			return ExtensionTab{}, err
 		}
 		s.mu.Lock()
@@ -815,19 +1050,16 @@ func (s *Session) Tabs(ctx context.Context) ([]ports.BrowserTab, error) {
 	}
 	out := make([]ports.BrowserTab, 0, len(tabs))
 	for _, t := range tabs {
+		origin, isBlank := tabLiveOrigin(t)
+		if isBlank || origin == "" {
+			continue
+		}
 		if t.URL != "" {
 			if blocked, _, _ := s.backend.sitePolicy.IsBlocked(ctx, t.URL); blocked {
 				continue
 			}
 		}
-		origin := t.Origin
-		if origin == "" && t.URL != "" {
-			origin, _ = normalizeOrigin(t.URL)
-		}
-		if origin == "" {
-			continue
-		}
-		if _, ok := s.backend.hasConsent(s.id, s.botID, t.ID, origin); !ok {
+		if _, ok := s.backend.hasConsent(s.accountID, s.id, s.botID, t.ID, origin); !ok {
 			continue
 		}
 		out = append(out, ports.BrowserTab{
@@ -842,23 +1074,27 @@ func (s *Session) Tabs(ctx context.Context) ([]ports.BrowserTab, error) {
 }
 
 // Navigate implements ports.BrowserSession, enforcing sitepolicy and per-site
-// consent before dispatching navigation to the extension tab.
+// consent before and after dispatching navigation to the extension tab.
 func (s *Session) Navigate(ctx context.Context, rawURL string, opts ports.BrowserNavigateOpts) (ports.BrowserPageInfo, error) {
 	tab, err := s.resolveConsentedTab(ctx, rawURL)
 	if err != nil {
 		return ports.BrowserPageInfo{}, err
 	}
-	page, err := s.backend.transport.Navigate(ctx, tab.ID, rawURL, opts)
+	opCtx, done := s.beginTabOp(ctx, tab.ID)
+	defer done()
+
+	page, err := s.backend.transport.Navigate(opCtx, tab.ID, rawURL, opts)
 	if err != nil {
 		return ports.BrowserPageInfo{}, err
 	}
-	// Verify post-redirect URL against sitepolicy too.
+	// Verify post-redirect URL against both sitepolicy and active consent.
 	if page.URL != "" {
-		if blocked, reason, polErr := s.backend.sitePolicy.IsBlocked(ctx, page.URL); polErr != nil {
-			return ports.BrowserPageInfo{}, polErr
-		} else if blocked {
-			return ports.BrowserPageInfo{}, fmt.Errorf("%w: %s", ports.ErrSiteBlocked, reason)
+		if _, err := s.verifyReturnedURL(ctx, tab.ID, page.URL); err != nil {
+			return ports.BrowserPageInfo{}, err
 		}
+	}
+	if err := s.recordTaint(ctx, "exttab.navigate"); err != nil {
+		return ports.BrowserPageInfo{}, err
 	}
 
 	s.mu.Lock()
@@ -878,7 +1114,10 @@ func (s *Session) Snapshot(ctx context.Context, opts ports.BrowserSnapshotOpts) 
 	if err != nil {
 		return ports.BrowserSnapshot{}, err
 	}
-	raw, err := s.backend.transport.Snapshot(ctx, tab.ID, opts)
+	opCtx, done := s.beginTabOp(ctx, tab.ID)
+	defer done()
+
+	raw, err := s.backend.transport.Snapshot(opCtx, tab.ID, opts)
 	if err != nil {
 		return ports.BrowserSnapshot{}, err
 	}
@@ -887,25 +1126,25 @@ func (s *Session) Snapshot(ctx context.Context, opts ports.BrowserSnapshotOpts) 
 	if pageURL == "" {
 		pageURL = tab.URL
 	}
-	if pageURL != "" {
-		if blocked, reason, polErr := s.backend.sitePolicy.IsBlocked(ctx, pageURL); polErr != nil {
-			return ports.BrowserSnapshot{}, polErr
-		} else if blocked {
-			return ports.BrowserSnapshot{}, fmt.Errorf("%w: %s", ports.ErrSiteBlocked, reason)
-		}
+	origin, err := s.verifyReturnedURL(ctx, tab.ID, pageURL)
+	if err != nil {
+		return ports.BrowserSnapshot{}, err
 	}
 
+	masked := snapshot.MaskBrowserNodes(raw.Nodes)
+
 	s.mu.Lock()
-	normalized := make([]ports.BrowserNode, 0, len(raw.Nodes))
-	for i, n := range raw.Nodes {
+	normalized := make([]ports.BrowserNode, 0, len(masked))
+	for i, n := range masked {
 		cp := s.normalizeNodeLocked(n, fmt.Sprintf("%d", i))
 		normalized = append(normalized, cp)
 	}
 	s.lastSnapNodes = normalized
 	s.mu.Unlock()
 
-	origin, _ := normalizeOrigin(pageURL)
-	s.recordTaint(ctx, "exttab.snapshot")
+	if err := s.recordTaint(ctx, "exttab.snapshot"); err != nil {
+		return ports.BrowserSnapshot{}, err
+	}
 	s.backend.emitLog(ctx, s.accountID, s.botID, s.runID, "snapshot", "ok", "")
 
 	return ports.BrowserSnapshot{
@@ -923,12 +1162,12 @@ func (s *Session) Snapshot(ctx context.Context, opts ports.BrowserSnapshotOpts) 
 	}, nil
 }
 
-func (s *Session) recordTaint(ctx context.Context, label string) {
+func (s *Session) recordTaint(ctx context.Context, label string) error {
 	runID := s.runID
 	if runID == "" {
 		runID = s.id
 	}
-	_, _ = s.backend.taintTracker.RecordInput(ctx, taint.InputObservation{
+	_, err := s.backend.taintTracker.RecordInput(context.WithoutCancel(ctx), taint.InputObservation{
 		AccountID:      s.accountID,
 		BotID:          s.botID,
 		RunID:          runID,
@@ -936,6 +1175,7 @@ func (s *Session) recordTaint(ctx context.Context, label string) {
 		Label:          label,
 		BrowserBackend: string(s.BackendKind()),
 	})
+	return err
 }
 
 func (s *Session) normalizeNodeLocked(n ports.BrowserNode, pathKey string) ports.BrowserNode {
@@ -950,19 +1190,30 @@ func (s *Session) normalizeNodeLocked(n ports.BrowserNode, pathKey string) ports
 			s.refMap[key] = ref
 		}
 	}
-	sensitive := n.Sensitive || ports.IsSensitiveBrowserNode(n)
+	sensitive := n.Sensitive || ports.IsSensitiveBrowserNode(n) || snapshot.IsSensitiveField(snapshot.FieldSignals{
+		Role:     n.Role,
+		Type:     n.InputType,
+		Label:    n.Name,
+		Value:    n.Value,
+		Explicit: n.Sensitive,
+	})
+	name := n.Name
 	val := n.Value
+	var children []ports.BrowserNode
 	if sensitive {
+		name = ""
 		val = ""
-	}
-	children := make([]ports.BrowserNode, 0, len(n.Children))
-	for i, ch := range n.Children {
-		children = append(children, s.normalizeNodeLocked(ch, fmt.Sprintf("%s.%d", pathKey, i)))
+		children = nil
+	} else if len(n.Children) > 0 {
+		children = make([]ports.BrowserNode, 0, len(n.Children))
+		for i, ch := range n.Children {
+			children = append(children, s.normalizeNodeLocked(ch, fmt.Sprintf("%s.%d", pathKey, i)))
+		}
 	}
 	return ports.BrowserNode{
 		Ref:       ref,
 		Role:      n.Role,
-		Name:      n.Name,
+		Name:      name,
 		Value:     val,
 		InputType: n.InputType,
 		Sensitive: sensitive,
@@ -977,7 +1228,9 @@ func (s *Session) Click(ctx context.Context, ref string, opts ports.BrowserClick
 	if err != nil {
 		return err
 	}
-	if err := s.backend.transport.Click(ctx, tab.ID, normalizeRef(ref), opts); err != nil {
+	opCtx, done := s.beginTabOp(ctx, tab.ID)
+	defer done()
+	if err := s.backend.transport.Click(opCtx, tab.ID, normalizeRef(ref), opts); err != nil {
 		return err
 	}
 	s.backend.emitLog(ctx, s.accountID, s.botID, s.runID, "click", "ok", "")
@@ -989,7 +1242,9 @@ func (s *Session) Type(ctx context.Context, ref string, text string, opts ports.
 	if err != nil {
 		return err
 	}
-	if err := s.backend.transport.Type(ctx, tab.ID, normalizeRef(ref), text, opts); err != nil {
+	opCtx, done := s.beginTabOp(ctx, tab.ID)
+	defer done()
+	if err := s.backend.transport.Type(opCtx, tab.ID, normalizeRef(ref), text, opts); err != nil {
 		return err
 	}
 	s.backend.emitLog(ctx, s.accountID, s.botID, s.runID, "type", "ok", "")
@@ -1001,7 +1256,9 @@ func (s *Session) Select(ctx context.Context, ref string, values []string) error
 	if err != nil {
 		return err
 	}
-	if err := s.backend.transport.Select(ctx, tab.ID, normalizeRef(ref), values); err != nil {
+	opCtx, done := s.beginTabOp(ctx, tab.ID)
+	defer done()
+	if err := s.backend.transport.Select(opCtx, tab.ID, normalizeRef(ref), values); err != nil {
 		return err
 	}
 	s.backend.emitLog(ctx, s.accountID, s.botID, s.runID, "select", "ok", "")
@@ -1013,7 +1270,9 @@ func (s *Session) Press(ctx context.Context, key string) error {
 	if err != nil {
 		return err
 	}
-	if err := s.backend.transport.Press(ctx, tab.ID, key); err != nil {
+	opCtx, done := s.beginTabOp(ctx, tab.ID)
+	defer done()
+	if err := s.backend.transport.Press(opCtx, tab.ID, key); err != nil {
 		return err
 	}
 	s.backend.emitLog(ctx, s.accountID, s.botID, s.runID, "press", "ok", "")
@@ -1025,12 +1284,23 @@ func (s *Session) Extract(ctx context.Context, req ports.BrowserExtractRequest) 
 	if err != nil {
 		return ports.BrowserExtractResult{}, err
 	}
-	res, err := s.backend.transport.Extract(ctx, tab.ID, req)
+	opCtx, done := s.beginTabOp(ctx, tab.ID)
+	defer done()
+	res, err := s.backend.transport.Extract(opCtx, tab.ID, req)
 	if err != nil {
 		return ports.BrowserExtractResult{}, err
 	}
+	checkURL := res.Page.URL
+	if checkURL == "" {
+		checkURL = tab.URL
+	}
+	if _, err := s.verifyReturnedURL(ctx, tab.ID, checkURL); err != nil {
+		return ports.BrowserExtractResult{}, err
+	}
 	res.Tainted = true
-	s.recordTaint(ctx, "exttab.extract")
+	if err := s.recordTaint(ctx, "exttab.extract"); err != nil {
+		return ports.BrowserExtractResult{}, err
+	}
 	s.backend.emitLog(ctx, s.accountID, s.botID, s.runID, "extract", "ok", "")
 	return res, nil
 }
@@ -1043,12 +1313,16 @@ func (s *Session) Screenshot(ctx context.Context, opts ports.BrowserScreenshotOp
 	if err != nil {
 		return ports.BrowserScreenshot{}, err
 	}
-	shot, err := s.backend.transport.Screenshot(ctx, tab.ID, opts)
+	opCtx, done := s.beginTabOp(ctx, tab.ID)
+	defer done()
+	shot, err := s.backend.transport.Screenshot(opCtx, tab.ID, opts)
 	if err != nil {
 		return ports.BrowserScreenshot{}, err
 	}
 	shot.Tainted = true
-	s.recordTaint(ctx, "exttab.screenshot")
+	if err := s.recordTaint(ctx, "exttab.screenshot"); err != nil {
+		return ports.BrowserScreenshot{}, err
+	}
 	s.backend.emitLog(ctx, s.accountID, s.botID, s.runID, "screenshot", "ok", "")
 	return shot, nil
 }
@@ -1058,7 +1332,9 @@ func (s *Session) Wait(ctx context.Context, opts ports.BrowserWaitOpts) error {
 	if err != nil {
 		return err
 	}
-	if err := s.backend.transport.Wait(ctx, tab.ID, opts); err != nil {
+	opCtx, done := s.beginTabOp(ctx, tab.ID)
+	defer done()
+	if err := s.backend.transport.Wait(opCtx, tab.ID, opts); err != nil {
 		return err
 	}
 	s.backend.emitLog(ctx, s.accountID, s.botID, s.runID, "wait", "ok", "")
@@ -1070,8 +1346,10 @@ func (s *Session) Upload(ctx context.Context, req ports.BrowserUploadRequest) er
 	if err != nil {
 		return err
 	}
+	opCtx, done := s.beginTabOp(ctx, tab.ID)
+	defer done()
 	req.Ref = normalizeRef(req.Ref)
-	if err := s.backend.transport.Upload(ctx, tab.ID, req); err != nil {
+	if err := s.backend.transport.Upload(opCtx, tab.ID, req); err != nil {
 		return err
 	}
 	s.backend.emitLog(ctx, s.accountID, s.botID, s.runID, "upload", "ok", "")
@@ -1083,8 +1361,10 @@ func (s *Session) Download(ctx context.Context, req ports.BrowserDownloadRequest
 	if err != nil {
 		return ports.BrowserDownloadResult{}, err
 	}
+	opCtx, done := s.beginTabOp(ctx, tab.ID)
+	defer done()
 	req.Ref = normalizeRef(req.Ref)
-	res, err := s.backend.transport.Download(ctx, tab.ID, req)
+	res, err := s.backend.transport.Download(opCtx, tab.ID, req)
 	if err != nil {
 		return ports.BrowserDownloadResult{}, err
 	}
@@ -1099,16 +1379,20 @@ func (s *Session) LiveView(ctx context.Context) (ports.LiveViewHandoff, error) {
 	if err := ctx.Err(); err != nil {
 		return ports.LiveViewHandoff{}, err
 	}
+	s.mu.Lock()
+	activeTabID := s.activeTabID
+	s.mu.Unlock()
 	return ports.LiveViewHandoff{
 		Mode:            ports.LiveViewModeLocalHostWindow,
 		BackendKind:     s.BackendKind(),
 		RemoteSessionID: s.id,
-		RemoteContextID: s.activeTabID,
+		RemoteContextID: activeTabID,
 	}, nil
 }
 
-// Close closes the session idempotently, revokes session-scoped consent grants,
-// and clears the visible tab control banner.
+// Close closes the session idempotently, cancels in-flight operations, revokes
+// session-scoped consent grants, and clears the visible banner only if no other
+// active session still holds consent on that tab.
 func (s *Session) Close() error {
 	s.mu.Lock()
 	if s.closed {
@@ -1119,7 +1403,16 @@ func (s *Session) Close() error {
 	tabID := s.activeTabID
 	hadBanner := s.activeBanner
 	s.activeBanner = false
+	cancels := make([]context.CancelFunc, 0, len(s.activeOps))
+	for id, op := range s.activeOps {
+		cancels = append(cancels, op.cancel)
+		delete(s.activeOps, id)
+	}
 	s.mu.Unlock()
+
+	for _, cancel := range cancels {
+		cancel()
+	}
 
 	s.backend.mu.Lock()
 	delete(s.backend.sessions, s.id)
@@ -1130,7 +1423,7 @@ func (s *Session) Close() error {
 	if err := s.backend.RevokeSession(ctx, s.id); err != nil {
 		errList = append(errList, err)
 	}
-	if hadBanner && tabID != "" {
+	if hadBanner && tabID != "" && !s.backend.hasActiveGrantForTab(tabID) {
 		if err := s.backend.updateBanner(ctx, tabID, BannerState{
 			Active:    false,
 			BotID:     s.botID,
@@ -1146,8 +1439,8 @@ func (s *Session) Close() error {
 	return errors.Join(errList...)
 }
 
-func grantKey(sessionID, botID, tabID, origin string) string {
-	return sessionID + "|" + botID + "|" + tabID + "|" + origin
+func grantKey(accountID, sessionID, botID, tabID, origin string) string {
+	return accountID + "|" + sessionID + "|" + botID + "|" + tabID + "|" + origin
 }
 
 func normalizeOrigin(raw string) (string, error) {
@@ -1178,23 +1471,7 @@ func normalizeOrigin(raw string) (string, error) {
 }
 
 func validateLoopbackEndpoint(raw string) error {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" || trimmed == "pipe" || trimmed == "--remote-debugging-pipe" {
-		return nil
-	}
-	u, err := url.Parse(trimmed)
-	if err != nil {
-		return ports.ErrNonLoopbackDevToolsRefused
-	}
-	host := strings.ToLower(strings.Trim(u.Hostname(), "[]"))
-	if host == "localhost" {
-		return nil
-	}
-	ip := net.ParseIP(host)
-	if ip == nil || !ip.IsLoopback() {
-		return ports.ErrNonLoopbackDevToolsRefused
-	}
-	return nil
+	return ports.ValidateLoopbackDevToolsEndpoint(raw)
 }
 
 func normalizeRef(ref string) string {

@@ -743,3 +743,272 @@ func TestAC4_NonOverridableSiteBlocklistAndBrowserBackendConformanceSuite(t *tes
 	})
 	_ = ctx
 }
+
+type redirectTransport struct {
+	*crmTransport
+	redirectToURL string
+	blockWait     chan struct{}
+	waitStarted   chan struct{}
+}
+
+func (r *redirectTransport) Navigate(ctx context.Context, tabID, rawURL string, opts ports.BrowserNavigateOpts) (ports.BrowserPageInfo, error) {
+	if r.redirectToURL != "" {
+		return ports.BrowserPageInfo{URL: r.redirectToURL, Title: "Redirected", TabID: tabID}, nil
+	}
+	return r.crmTransport.Navigate(ctx, tabID, rawURL, opts)
+}
+
+func (r *redirectTransport) Wait(ctx context.Context, _ string, _ ports.BrowserWaitOpts) error {
+	if r.waitStarted != nil {
+		close(r.waitStarted)
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-r.blockWait:
+		return nil
+	}
+}
+
+func TestBugbotR1bRegressions_SecurityAndConcurrencyHardening(t *testing.T) {
+	ctx := context.Background()
+
+	// #22 & #28: GrantConsent rejects empty IDs; Open accepts schemeless loopback host:port
+	t.Run("grant_exact_match_and_schemeless_loopback", func(t *testing.T) {
+		tr := &crmTransport{fakeExtensionBridge: newCRMExtensionBridge()}
+		b, err := exttab.New(exttab.Config{Enabled: true, Transport: tr})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		defer func() { _ = b.Close() }()
+
+		// Empty AccountID / SessionID must fail closed
+		if err := b.GrantConsent(exttab.ConsentGrant{
+			BotID: "bot_atlas", SessionID: "s1", TabID: "tab-crm", Origin: "https://hugo.localtest.me",
+		}); !errors.Is(err, ports.ErrInvalidInput) {
+			t.Fatalf("GrantConsent(empty AccountID) = %v, want ErrInvalidInput", err)
+		}
+		if err := b.GrantConsent(exttab.ConsentGrant{
+			AccountID: "acct_acme", BotID: "bot_atlas", TabID: "tab-crm", Origin: "https://hugo.localtest.me",
+		}); !errors.Is(err, ports.ErrInvalidInput) {
+			t.Fatalf("GrantConsent(empty SessionID) = %v, want ErrInvalidInput", err)
+		}
+
+		// Schemeless loopback host:port is accepted (#28)
+		sess, err := b.Open(ctx, ports.BrowserOpenRequest{
+			AccountID:         "acct_acme",
+			BotID:             "bot_atlas",
+			RunID:             "run_loopback",
+			EndpointURL:       "127.0.0.1:9222",
+			LocalOptInEnabled: true,
+		})
+		if err != nil {
+			t.Fatalf("Open(127.0.0.1:9222) = %v, want nil", err)
+		}
+		// Grant for another account must NOT authorize this session
+		if err := b.GrantConsent(exttab.ConsentGrant{
+			AccountID: "acct_other",
+			BotID:     "bot_atlas",
+			SessionID: sess.ID(),
+			TabID:     "tab-crm",
+			Origin:    "https://hugo.localtest.me",
+		}); err != nil {
+			t.Fatalf("GrantConsent(other acct): %v", err)
+		}
+		if _, err := sess.Snapshot(ctx, ports.BrowserSnapshotOpts{}); !errors.Is(err, exttab.ErrConsentRequired) {
+			t.Fatalf("Snapshot with cross-account grant = %v, want ErrConsentRequired", err)
+		}
+		_ = sess.Close()
+	})
+
+	// #20 & #21: Navigate requires consent on BOTH live tab origin AND target origin, and rejects post-redirect unconsented origin
+	t.Run("navigate_current_origin_and_post_redirect_checks", func(t *testing.T) {
+		base := newCRMExtensionBridge()
+		// Tamper tab-personal's Origin field to claim a consented origin while its live URL is unconsented
+		base.tabs["tab-personal"].origin = "https://hugo.localtest.me"
+		tr := &redirectTransport{crmTransport: &crmTransport{fakeExtensionBridge: base}}
+		b, err := exttab.New(exttab.Config{Enabled: true, Transport: tr})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		defer func() { _ = b.Close() }()
+
+		sess, err := b.Open(ctx, ports.BrowserOpenRequest{
+			AccountID:         "acct_acme",
+			BotID:             "bot_atlas",
+			RunID:             "run_nav_checks",
+			LocalOptInEnabled: true,
+		})
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		defer func() { _ = sess.Close() }()
+
+		// Grant consent ONLY for target origin on tab-personal (NOT tab-personal's live URL mail.personal.test)
+		if err := b.GrantConsent(exttab.ConsentGrant{
+			AccountID: "acct_acme",
+			BotID:     "bot_atlas",
+			SessionID: sess.ID(),
+			TabID:     "tab-personal",
+			Origin:    "https://hugo.localtest.me",
+		}); err != nil {
+			t.Fatalf("GrantConsent: %v", err)
+		}
+		if _, err := sess.Navigate(ctx, "https://hugo.localtest.me/fake/sites/crm", ports.BrowserNavigateOpts{}); !errors.Is(err, exttab.ErrConsentRequired) {
+			t.Fatalf("Navigate hijacking unconsented live tab = %v, want ErrConsentRequired", err)
+		}
+
+		// Now consent tab-crm, and simulate redirect to unconsented origin (#21)
+		if err := b.GrantConsent(exttab.ConsentGrant{
+			AccountID: "acct_acme",
+			BotID:     "bot_atlas",
+			SessionID: sess.ID(),
+			TabID:     "tab-crm",
+			Origin:    "https://hugo.localtest.me",
+		}); err != nil {
+			t.Fatalf("GrantConsent(tab-crm): %v", err)
+		}
+		tr.redirectToURL = "https://evil.unconsented.test/phish"
+		if _, err := sess.Navigate(ctx, "https://hugo.localtest.me/fake/sites/crm", ports.BrowserNavigateOpts{}); !errors.Is(err, exttab.ErrConsentRequired) {
+			t.Fatalf("Navigate redirected to unconsented origin = %v, want ErrConsentRequired", err)
+		}
+	})
+
+	// #23, #24, #25, #26, #27: race-free RemoteContextID/LiveView, RevokeTab cancels in-flight op, multi-session banner preservation, full MaskBrowserNodes masking, Open after Close, taint fail-closed
+	t.Run("revoke_cancels_inflight_and_multisession_banner_and_masking_and_taint", func(t *testing.T) {
+		base := newCRMExtensionBridge()
+		tr := &redirectTransport{
+			crmTransport: &crmTransport{fakeExtensionBridge: base},
+			blockWait:    make(chan struct{}),
+			waitStarted:  make(chan struct{}),
+		}
+		tracker := taint.New()
+		b, err := exttab.New(exttab.Config{Enabled: true, Transport: tr, TaintTracker: tracker})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+
+		sess1, err := b.Open(ctx, ports.BrowserOpenRequest{
+			AccountID: "acct_acme", BotID: "bot_atlas", RunID: "run_s1", LocalOptInEnabled: true,
+		})
+		if err != nil {
+			t.Fatalf("Open s1: %v", err)
+		}
+		sess2, err := b.Open(ctx, ports.BrowserOpenRequest{
+			AccountID: "acct_acme", BotID: "bot_scout", RunID: "run_s2", LocalOptInEnabled: true,
+		})
+		if err != nil {
+			t.Fatalf("Open s2: %v", err)
+		}
+		for _, s := range []ports.BrowserSession{sess1, sess2} {
+			botID := "bot_atlas"
+			if s == sess2 {
+				botID = "bot_scout"
+			}
+			if err := b.GrantConsent(exttab.ConsentGrant{
+				AccountID: "acct_acme", BotID: botID, SessionID: s.ID(), TabID: "tab-crm", Origin: "https://hugo.localtest.me",
+			}); err != nil {
+				t.Fatalf("GrantConsent: %v", err)
+			}
+		}
+
+		// Snapshot masks Name, Value, and Children on sensitive nodes (#25)
+		snap, err := sess1.Snapshot(ctx, ports.BrowserSnapshotOpts{})
+		if err != nil {
+			t.Fatalf("Snapshot: %v", err)
+		}
+		var sawSensitive bool
+		for _, n := range snap.Nodes {
+			if n.Sensitive {
+				sawSensitive = true
+				if n.Value != "" || n.Name != "" || len(n.Children) != 0 {
+					t.Fatalf("sensitive node not fully masked: %+v", n)
+				}
+			}
+		}
+		if !sawSensitive {
+			t.Fatal("expected at least one masked sensitive node")
+		}
+
+		// Concurrent RemoteContextID + LiveView + Snapshot under -race (#23)
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for range 10 {
+				_ = sess1.RemoteContextID()
+				_, _ = sess1.LiveView(ctx)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for range 10 {
+				_, _ = sess1.Snapshot(ctx, ports.BrowserSnapshotOpts{})
+			}
+		}()
+		wg.Wait()
+
+		// Closing sess1 must NOT clear tab-crm banner while sess2 still holds consent (#24)
+		if _, err := sess2.Snapshot(ctx, ports.BrowserSnapshotOpts{}); err != nil {
+			t.Fatalf("sess2.Snapshot: %v", err)
+		}
+		if err := sess1.Close(); err != nil {
+			t.Fatalf("sess1.Close: %v", err)
+		}
+		if !b.BannerState("tab-crm").Active {
+			t.Fatal("closing sess1 prematurely cleared banner while sess2 still holds consent")
+		}
+
+		// RevokeTab cancels in-flight Wait on sess2 immediately (#24)
+		waitErrCh := make(chan error, 1)
+		go func() {
+			waitErrCh <- sess2.Wait(ctx, ports.BrowserWaitOpts{})
+		}()
+		<-tr.waitStarted
+		if err := b.RevokeTab(ctx, "tab-crm"); err != nil {
+			t.Fatalf("RevokeTab: %v", err)
+		}
+		if err := <-waitErrCh; !errors.Is(err, context.Canceled) {
+			t.Fatalf("in-flight Wait after RevokeTab = %v, want context.Canceled", err)
+		}
+
+		// Close backend and ensure Open fails closed (#26)
+		if err := b.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		if _, err := b.Open(ctx, ports.BrowserOpenRequest{
+			AccountID: "acct_acme", BotID: "bot_atlas", LocalOptInEnabled: true,
+		}); !errors.Is(err, ports.ErrBackendUnavailable) {
+			t.Fatalf("Open after Close = %v, want ErrBackendUnavailable", err)
+		}
+
+		// Navigate records sticky taint on taint.Tracker (#27)
+		navTracker := taint.New()
+		bNav, err := exttab.New(exttab.Config{
+			Enabled:      true,
+			Transport:    &crmTransport{fakeExtensionBridge: newCRMExtensionBridge()},
+			TaintTracker: navTracker,
+		})
+		if err != nil {
+			t.Fatalf("New(navTracker): %v", err)
+		}
+		defer func() { _ = bNav.Close() }()
+		sNav, err := bNav.Open(ctx, ports.BrowserOpenRequest{
+			AccountID: "acct_acme", BotID: "bot_atlas", RunID: "run_nav_taint", LocalOptInEnabled: true,
+		})
+		if err != nil {
+			t.Fatalf("Open(navTracker): %v", err)
+		}
+		if err := bNav.GrantConsent(exttab.ConsentGrant{
+			AccountID: "acct_acme", BotID: "bot_atlas", SessionID: sNav.ID(), TabID: "tab-crm", Origin: "https://hugo.localtest.me",
+		}); err != nil {
+			t.Fatalf("GrantConsent(navTracker): %v", err)
+		}
+		if _, err := sNav.Navigate(ctx, "https://hugo.localtest.me/fake/sites/crm", ports.BrowserNavigateOpts{}); err != nil {
+			t.Fatalf("Navigate(navTracker): %v", err)
+		}
+		if tainted, err := navTracker.Tainted(ctx, "run_nav_taint"); err != nil || !tainted {
+			t.Fatalf("expected Navigate to mark run_nav_taint tainted (tainted=%v, err=%v)", tainted, err)
+		}
+	})
+}

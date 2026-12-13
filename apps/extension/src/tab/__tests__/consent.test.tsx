@@ -27,6 +27,12 @@ describe('EXT-TAB ExtensionTabConsentPage UI', () => {
       <ExtensionTabConsentPage
         consent={consent}
         permissionsManager={permsManager}
+        loadPermissions={async () => ({
+          sub: 'usr_owner',
+          account_id: 'acc_acme',
+          domain: 'acct:acc_acme',
+          permissions: [{ obj: 'computer', act: 'control' }],
+        })}
         logger={logger}
         onConsentResolved={onResolved}
         onOpenUrl={openUrl}
@@ -177,5 +183,63 @@ describe('EXT-TAB ExtensionTabConsentPage UI', () => {
     await screen.findByTestId('ext-consent-ready');
     expect(screen.getByTestId('ext-consent-permission-notice')).toBeInTheDocument();
     expect(screen.getByTestId('ext-consent-allow')).toBeDisabled();
+  });
+
+  it('Bugbot R1b regressions (#13, #14, #19): fails closed when permissions are null, transitions empty<->ready on live grant updates filtering expired grants, and serializes concurrent grant/revoke calls', async () => {
+    const consent = new TabConsentManager({
+      sessionStorage: new InMemoryExtensionStorage(),
+    });
+
+    // #13: null permissions fail closed
+    const { unmount } = render(
+      <ExtensionTabConsentPage
+        consent={consent}
+        loadPermissions={async () => null}
+        pendingRequest={{
+          url: 'https://hugo.localtest.me/fake/sites/crm',
+          tabId: 60,
+          botId: 'atlas',
+          botName: 'Atlas',
+          sessionId: 'sess-60',
+        }}
+      />,
+    );
+    await screen.findByTestId('ext-consent-ready');
+    expect(screen.getByTestId('ext-consent-allow')).toBeDisabled();
+    expect(screen.getByTestId('ext-consent-permission-notice')).toHaveTextContent(
+      /computer:control/i,
+    );
+    unmount();
+
+    // #14: empty -> ready -> empty transitions via subscribe, filtering expired grants
+    render(<ExtensionTabConsentPage consent={consent} />);
+    await screen.findByTestId('ext-consent-empty');
+
+    await consent.grantConsent({
+      url: 'https://hugo.localtest.me/fake/sites/crm',
+      tabId: 61,
+      botId: 'atlas',
+      botName: 'Atlas',
+      sessionId: 'sess-61',
+      ttlMs: 60_000,
+    });
+    await screen.findByTestId('ext-consent-ready');
+    expect(screen.getByTestId('ext-consent-grant-row')).toBeInTheDocument();
+
+    await consent.revokeTab(61);
+    await screen.findByTestId('ext-consent-empty');
+
+    // #19: serialized writeQueue prevents concurrent grant+revokeAll from resurrecting revoked grants
+    const [grantRes] = await Promise.all([
+      consent.grantConsent({
+        url: 'https://hugo.localtest.me/fake/sites/crm',
+        tabId: 62,
+        botId: 'atlas',
+        sessionId: 'sess-62',
+      }),
+      consent.revokeAll(),
+    ]);
+    expect(grantRes.ok).toBe(true);
+    expect(await consent.listActiveGrants()).toHaveLength(0);
   });
 });

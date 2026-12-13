@@ -52,6 +52,19 @@ export type ConsentCheckResult =
 
 export type ConsentChangeListener = (grants: readonly TabConsentGrant[]) => void;
 
+export interface TabConsentClient {
+  checkConsent(params: {
+    readonly url: string;
+    readonly tabId: number;
+    readonly botId: string;
+    readonly sessionId: string;
+    readonly runId?: string;
+    readonly extraBlockedDomains?: readonly string[];
+  }): Promise<ConsentCheckResult>;
+  revokeTab(tabId: number): Promise<number>;
+  subscribe(listener: ConsentChangeListener): () => void;
+}
+
 export interface TabConsentManagerOptions {
   readonly sessionStorage?: ExtensionStorage;
   readonly logger?: ExtTabLogger;
@@ -79,18 +92,28 @@ function isExpired(expiresAt: string | undefined, nowMs: number): boolean {
  * session storage. Non-overridable sensitive sites are always rejected before
  * granting or honoring consent, and revocation takes effect immediately.
  */
-export class TabConsentManager {
+export class TabConsentManager implements TabConsentClient {
   private readonly storage: ExtensionStorage;
   private readonly logger: ExtTabLogger;
   private readonly buildInfo: ExtensionBuildInfo;
   private readonly now: () => number;
   private readonly listeners = new Set<ConsentChangeListener>();
+  private writeQueue: Promise<unknown> = Promise.resolve();
 
   constructor(options: TabConsentManagerOptions = {}) {
     this.storage = options.sessionStorage ?? new InMemoryExtensionStorage();
     this.logger = options.logger ?? new ConsoleTabLogger();
     this.buildInfo = options.buildInfo ?? EXTENSION_BUILD_INFO;
     this.now = options.now ?? (() => Date.now());
+  }
+
+  private runSerialized<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.writeQueue.then(fn, fn);
+    this.writeQueue = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
   }
 
   subscribe(listener: ConsentChangeListener): () => void {
@@ -141,84 +164,86 @@ export class TabConsentManager {
     readonly ttlMs?: number;
     readonly extraBlockedDomains?: readonly string[];
   }): Promise<ConsentGrantResult> {
-    const botId = params.botId.trim();
-    const sessionId = params.sessionId.trim();
-    if (!botId || !sessionId || !Number.isFinite(params.tabId)) {
-      return {
-        ok: false,
-        code: 'invalid_input',
-        reason: 'Bot ID, session ID, and tab ID are required to grant consent.',
-      };
-    }
+    return this.runSerialized(async () => {
+      const botId = params.botId.trim();
+      const sessionId = params.sessionId.trim();
+      if (!botId || !sessionId || !Number.isFinite(params.tabId)) {
+        return {
+          ok: false,
+          code: 'invalid_input',
+          reason: 'Bot ID, session ID, and tab ID are required to grant consent.',
+        };
+      }
 
-    const decision = evaluateSiteBlocklist(
-      params.url,
-      params.extraBlockedDomains,
-    );
-    if (decision.blocked || !decision.origin) {
+      const decision = evaluateSiteBlocklist(
+        params.url,
+        params.extraBlockedDomains,
+      );
+      if (decision.blocked || !decision.origin) {
+        this.logger.emit(
+          createTabLogEvent(
+            {
+              action: 'grant_consent',
+              outcome: 'blocked_site',
+              account_id: params.accountId,
+              bot_id: botId,
+              error_code: decision.category ?? 'blocked_site',
+            },
+            this.buildInfo,
+          ),
+        );
+        return {
+          ok: false,
+          code: 'blocked_site',
+          ...(decision.category ? { category: decision.category } : {}),
+          reason:
+            decision.reason ??
+            'Blocked by non-overridable site policy: consent cannot be granted for this site.',
+        };
+      }
+
+      const nowMs = this.now();
+      const grant: TabConsentGrant = {
+        id: nextGrantId(),
+        origin: decision.origin,
+        tabId: params.tabId,
+        botId,
+        botName: (params.botName ?? '').trim() || botId,
+        sessionId,
+        accountId: params.accountId ?? '',
+        grantedAt: new Date(nowMs).toISOString(),
+        ...(params.ttlMs && params.ttlMs > 0
+          ? { expiresAt: new Date(nowMs + params.ttlMs).toISOString() }
+          : {}),
+        active: true,
+      };
+
+      const existing = await this.readAll();
+      const filtered = existing.filter(
+        (item) =>
+          !(
+            item.origin === grant.origin &&
+            item.tabId === grant.tabId &&
+            item.botId === grant.botId &&
+            item.sessionId === grant.sessionId
+          ),
+      );
+      await this.writeAll([...filtered, grant]);
+
       this.logger.emit(
         createTabLogEvent(
           {
             action: 'grant_consent',
-            outcome: 'blocked_site',
-            account_id: params.accountId,
-            bot_id: botId,
-            error_code: decision.category ?? 'blocked_site',
+            outcome: 'consent_granted',
+            account_id: grant.accountId,
+            bot_id: grant.botId,
           },
           this.buildInfo,
         ),
       );
-      return {
-        ok: false,
-        code: 'blocked_site',
-        ...(decision.category ? { category: decision.category } : {}),
-        reason:
-          decision.reason ??
-          'Blocked by non-overridable site policy: consent cannot be granted for this site.',
-      };
-    }
 
-    const nowMs = this.now();
-    const grant: TabConsentGrant = {
-      id: nextGrantId(),
-      origin: decision.origin,
-      tabId: params.tabId,
-      botId,
-      botName: (params.botName ?? '').trim() || botId,
-      sessionId,
-      accountId: params.accountId ?? '',
-      grantedAt: new Date(nowMs).toISOString(),
-      ...(params.ttlMs && params.ttlMs > 0
-        ? { expiresAt: new Date(nowMs + params.ttlMs).toISOString() }
-        : {}),
-      active: true,
-    };
-
-    const existing = await this.readAll();
-    const filtered = existing.filter(
-      (item) =>
-        !(
-          item.origin === grant.origin &&
-          item.tabId === grant.tabId &&
-          item.botId === grant.botId &&
-          item.sessionId === grant.sessionId
-        ),
-    );
-    await this.writeAll([...filtered, grant]);
-
-    this.logger.emit(
-      createTabLogEvent(
-        {
-          action: 'grant_consent',
-          outcome: 'consent_granted',
-          account_id: grant.accountId,
-          bot_id: grant.botId,
-        },
-        this.buildInfo,
-      ),
-    );
-
-    return { ok: true, grant };
+      return { ok: true, grant };
+    });
   }
 
   async checkConsent(params: {
@@ -293,84 +318,90 @@ export class TabConsentManager {
   }
 
   async revokeGrant(grantId: string): Promise<boolean> {
-    const all = await this.readAll();
-    const revokedAt = new Date(this.now()).toISOString();
-    let changed = false;
-    let revokedGrant: TabConsentGrant | undefined;
-    const next = all.map((g) => {
-      if (g.id === grantId && g.active) {
-        changed = true;
-        revokedGrant = g;
-        return { ...g, active: false, revokedAt };
+    return this.runSerialized(async () => {
+      const all = await this.readAll();
+      const revokedAt = new Date(this.now()).toISOString();
+      let changed = false;
+      let revokedGrant: TabConsentGrant | undefined;
+      const next = all.map((g) => {
+        if (g.id === grantId && g.active) {
+          changed = true;
+          revokedGrant = g;
+          return { ...g, active: false, revokedAt };
+        }
+        return g;
+      });
+      if (changed) {
+        await this.writeAll(next);
+        this.logger.emit(
+          createTabLogEvent(
+            {
+              action: 'revoke_consent',
+              outcome: 'consent_revoked',
+              account_id: revokedGrant?.accountId,
+              bot_id: revokedGrant?.botId,
+            },
+            this.buildInfo,
+          ),
+        );
       }
-      return g;
+      return changed;
     });
-    if (changed) {
-      await this.writeAll(next);
-      this.logger.emit(
-        createTabLogEvent(
-          {
-            action: 'revoke_consent',
-            outcome: 'consent_revoked',
-            account_id: revokedGrant?.accountId,
-            bot_id: revokedGrant?.botId,
-          },
-          this.buildInfo,
-        ),
-      );
-    }
-    return changed;
   }
 
   async revokeTab(tabId: number): Promise<number> {
-    const all = await this.readAll();
-    const revokedAt = new Date(this.now()).toISOString();
-    let count = 0;
-    const next = all.map((g) => {
-      if (g.tabId === tabId && g.active) {
-        count += 1;
-        return { ...g, active: false, revokedAt };
+    return this.runSerialized(async () => {
+      const all = await this.readAll();
+      const revokedAt = new Date(this.now()).toISOString();
+      let count = 0;
+      const next = all.map((g) => {
+        if (g.tabId === tabId && g.active) {
+          count += 1;
+          return { ...g, active: false, revokedAt };
+        }
+        return g;
+      });
+      if (count > 0) {
+        await this.writeAll(next);
+        this.logger.emit(
+          createTabLogEvent(
+            {
+              action: 'revoke_tab',
+              outcome: 'consent_revoked',
+            },
+            this.buildInfo,
+          ),
+        );
       }
-      return g;
+      return count;
     });
-    if (count > 0) {
-      await this.writeAll(next);
-      this.logger.emit(
-        createTabLogEvent(
-          {
-            action: 'revoke_tab',
-            outcome: 'consent_revoked',
-          },
-          this.buildInfo,
-        ),
-      );
-    }
-    return count;
   }
 
   async revokeAll(): Promise<number> {
-    const all = await this.readAll();
-    const revokedAt = new Date(this.now()).toISOString();
-    let count = 0;
-    const next = all.map((g) => {
-      if (g.active) {
-        count += 1;
-        return { ...g, active: false, revokedAt };
+    return this.runSerialized(async () => {
+      const all = await this.readAll();
+      const revokedAt = new Date(this.now()).toISOString();
+      let count = 0;
+      const next = all.map((g) => {
+        if (g.active) {
+          count += 1;
+          return { ...g, active: false, revokedAt };
+        }
+        return g;
+      });
+      if (count > 0) {
+        await this.writeAll(next);
+        this.logger.emit(
+          createTabLogEvent(
+            {
+              action: 'revoke_all',
+              outcome: 'consent_revoked',
+            },
+            this.buildInfo,
+          ),
+        );
       }
-      return g;
+      return count;
     });
-    if (count > 0) {
-      await this.writeAll(next);
-      this.logger.emit(
-        createTabLogEvent(
-          {
-            action: 'revoke_all',
-            outcome: 'consent_revoked',
-          },
-          this.buildInfo,
-        ),
-      );
-    }
-    return count;
   }
 }

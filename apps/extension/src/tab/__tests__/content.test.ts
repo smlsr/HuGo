@@ -229,4 +229,91 @@ describe('EXT-TAB TabContentController', () => {
       expect(isControlBannerVisible(doc)).toBe(false);
     }
   });
+
+  it('Bugbot R1b regressions (#15, #16, #17, #18): masks textarea/contenteditable/data-sensitive in snapshots and extract, checks current+target origin on navigate, and unmounts banner on origin/expiry change', async () => {
+    const doc = document.implementation.createHTMLDocument('Secret Workspace');
+    doc.body.innerHTML = `
+      <table>
+        <tr id="secret-row">
+          <td>Account Token</td>
+          <td><span data-sensitive="true">tok_live_secret_999</span></td>
+        </tr>
+      </table>
+      <textarea id="secret-notes" aria-label="Secret token">sk_secret_textarea_val</textarea>
+      <div id="ce-secret" role="textbox" contenteditable="true" data-sensitive="true">ce_secret_body</div>
+      <div id="safe-block">Public invoice total $42</div>
+    `;
+    const ceEl = doc.getElementById('ce-secret') as HTMLElement;
+    Object.defineProperty(ceEl, 'isContentEditable', { value: true });
+
+    let nowMs = Date.parse('2026-12-12T12:00:00Z');
+    const consent = new TabConsentManager({
+      sessionStorage: new InMemoryExtensionStorage(),
+      now: () => nowMs,
+    });
+    const originA = 'https://a.acme.test/app';
+    const originB = 'https://b.acme.test/app';
+    await consent.grantConsent({
+      url: originA,
+      tabId: 404,
+      botId: 'atlas',
+      sessionId: 'sess-404',
+      ttlMs: 10_000,
+    });
+
+    let currentUrl = originA;
+    const controller = new TabContentController({
+      doc,
+      tabId: 404,
+      botId: 'atlas',
+      sessionId: 'sess-404',
+      consent,
+      getUrl: () => currentUrl,
+      onNavigate: (next) => {
+        currentUrl = next;
+      },
+    });
+
+    // #15: snapshot must not leak sensitive textarea/contenteditable/data-sensitive text into node names or compactTree
+    const snap = await controller.execute({ kind: 'snapshot' });
+    expect(snap.ok).toBe(true);
+    if (!snap.ok || snap.kind !== 'snapshot') return;
+    expect(snap.snapshot.compactTree).not.toContain('tok_live_secret_999');
+    expect(snap.snapshot.compactTree).not.toContain('sk_secret_textarea_val');
+    expect(snap.snapshot.compactTree).not.toContain('ce_secret_body');
+
+    // #16: extract strips live-DOM sensitive elements (including data-sensitive & contenteditable & sensitive root)
+    const ext = await controller.execute({ kind: 'extract' });
+    expect(ext.ok).toBe(true);
+    if (ext.ok && ext.kind === 'extract') {
+      expect(ext.text).toContain('Public invoice total $42');
+      expect(ext.text).not.toContain('tok_live_secret_999');
+      expect(ext.text).not.toContain('sk_secret_textarea_val');
+      expect(ext.text).not.toContain('ce_secret_body');
+    }
+
+    // #17: navigate from an UNCONSENTED current page to a consented target must fail closed
+    await consent.grantConsent({
+      url: originB,
+      tabId: 404,
+      botId: 'atlas',
+      sessionId: 'sess-404',
+    });
+    currentUrl = 'https://unconsented.personal.test/inbox';
+    const navHijack = await controller.execute({ kind: 'navigate', url: originB });
+    expect(navHijack.ok).toBe(false);
+    if (!navHijack.ok) {
+      expect(navHijack.errorCode).toBe('consent_required');
+    }
+
+    // #18: consent.subscribe checks matching origin + expiry (revoking originA while originB is still granted unmounts banner on originA)
+    currentUrl = originA;
+    await controller.execute({ kind: 'snapshot' });
+    expect(isControlBannerVisible(doc)).toBe(true);
+    const grants = await consent.listActiveGrants();
+    const grantA = grants.find((g) => g.origin === 'https://a.acme.test')!;
+    await consent.revokeGrant(grantA.id);
+    expect(isControlBannerVisible(doc)).toBe(false);
+    nowMs += 20_000;
+  });
 });

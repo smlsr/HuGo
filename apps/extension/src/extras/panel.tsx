@@ -160,7 +160,7 @@ export function ExtensionExtrasPanel({
   const canTeach = hasCapability(permissions, 'teach', 'write');
   const canMcpOAuth = hasCapability(permissions, 'mcp_server', 'write');
   const canWatch = hasCapability(permissions, 'routine', 'write');
-  const canRunSkill = hasCapability(permissions, 'chat', 'write');
+  const canRunSkill = hasCapability(permissions, 'conversation', 'write');
 
   const blockCheck = evaluateSiteBlocklist(currentTabUrl);
 

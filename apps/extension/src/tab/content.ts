@@ -7,7 +7,7 @@ import {
   sanitizeSourceUrl,
 } from '../send/blocklist.ts';
 import {
-  type TabConsentManager,
+  type TabConsentClient,
 } from './consent-store.ts';
 import {
   ConsoleTabLogger,
@@ -317,7 +317,59 @@ function isInteractiveRole(role: string): boolean {
   );
 }
 
-function getAccessibleName(el: Element, doc: Document): string {
+function isValueBearingControl(el: Element): boolean {
+  const tag = el.tagName.toUpperCase();
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+    return true;
+  }
+  if ((el as HTMLElement).isContentEditable === true) {
+    return true;
+  }
+  const role = (el.getAttribute('role') ?? '').toLowerCase().trim();
+  return (
+    role === 'textbox' ||
+    role === 'searchbox' ||
+    role === 'combobox' ||
+    role === 'listbox' ||
+    role === 'spinbutton'
+  );
+}
+
+const REDACT_MARKER_ATTR = 'data-hugo-sensitive-redact-tmp';
+
+function extractSafeText(root: Element, doc: Document, maxLen: number): string {
+  if (isSensitiveElement(root, doc)) {
+    return '';
+  }
+  const marked: Element[] = [];
+  const all = Array.from(root.querySelectorAll('*'));
+  for (const child of all) {
+    if (
+      child.id === HUGO_TAB_BANNER_ID ||
+      isSensitiveElement(child, doc)
+    ) {
+      child.setAttribute(REDACT_MARKER_ATTR, '1');
+      marked.push(child);
+    }
+  }
+  try {
+    const clone = root.cloneNode(true) as Element;
+    clone.querySelector(`#${HUGO_TAB_BANNER_ID}`)?.remove();
+    clone.querySelectorAll(`[${REDACT_MARKER_ATTR}="1"]`).forEach((node) => {
+      node.remove();
+    });
+    clone.querySelectorAll('script,style,noscript').forEach((node) => {
+      node.remove();
+    });
+    return clampText(clone.textContent ?? '', maxLen);
+  } finally {
+    for (const child of marked) {
+      child.removeAttribute(REDACT_MARKER_ATTR);
+    }
+  }
+}
+
+function getAccessibleName(el: Element, doc: Document, sensitive = false): string {
   const label = getElementLabel(el, doc);
   if (label) return label;
 
@@ -325,19 +377,27 @@ function getAccessibleName(el: Element, doc: Document): string {
   if (tag === 'INPUT') {
     const input = el as HTMLInputElement;
     const t = (el.getAttribute('type') ?? input.type ?? 'text').toLowerCase();
-    if (t === 'button' || t === 'submit' || t === 'reset') {
+    if (!sensitive && (t === 'button' || t === 'submit' || t === 'reset')) {
       return clampText(input.value ?? '');
     }
     const placeholder = clampText(el.getAttribute('placeholder') ?? '');
     if (placeholder) return placeholder;
+    return '';
   }
 
   if (tag === 'TEXTAREA') {
     const placeholder = clampText(el.getAttribute('placeholder') ?? '');
     if (placeholder) return placeholder;
+    return '';
   }
 
-  return clampText(el.textContent ?? '');
+  if (sensitive || isValueBearingControl(el)) {
+    const placeholder = clampText(el.getAttribute('placeholder') ?? '');
+    if (placeholder) return placeholder;
+    return '';
+  }
+
+  return extractSafeText(el, doc, 160);
 }
 
 function buildElementSignature(el: Element, role: string, name: string, index: number): string {
@@ -453,12 +513,30 @@ export interface TabContentControllerOptions {
   readonly botName?: string;
   readonly sessionId: string;
   readonly runId?: string;
-  readonly consent: TabConsentManager;
+  readonly consent: TabConsentClient;
   readonly getUrl?: () => string;
   readonly onNavigate?: (nextUrl: string) => void;
   readonly extraBlockedDomains?: readonly string[];
   readonly logger?: ExtTabLogger;
   readonly buildInfo?: ExtensionBuildInfo;
+}
+
+function tryOriginOf(rawUrl: string): string | undefined {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.origin;
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function isGrantExpired(expiresAt: string | undefined, nowMs: number): boolean {
+  if (!expiresAt) return false;
+  const parsed = Date.parse(expiresAt);
+  return Number.isFinite(parsed) && parsed <= nowMs;
 }
 
 /**
@@ -475,7 +553,7 @@ export class TabContentController {
   private readonly botName: string;
   private readonly sessionId: string;
   private readonly runId: string;
-  private readonly consent: TabConsentManager;
+  private readonly consent: TabConsentClient;
   private readonly getUrl: () => string;
   private readonly onNavigate?: (nextUrl: string) => void;
   private readonly extraBlockedDomains: readonly string[];
@@ -504,14 +582,20 @@ export class TabContentController {
     this.buildInfo = options.buildInfo ?? EXTENSION_BUILD_INFO;
 
     this.unsubscribeConsent = this.consent.subscribe((grants) => {
-      const stillActive = grants.some(
-        (g) =>
-          g.active &&
-          !g.revokedAt &&
-          g.tabId === this.tabId &&
-          g.botId === this.botId &&
-          g.sessionId === this.sessionId,
-      );
+      const currentOrigin = tryOriginOf(this.getUrl());
+      const nowMs = Date.now();
+      const stillActive =
+        Boolean(currentOrigin) &&
+        grants.some(
+          (g) =>
+            g.active &&
+            !g.revokedAt &&
+            !isGrantExpired(g.expiresAt, nowMs) &&
+            g.origin === currentOrigin &&
+            g.tabId === this.tabId &&
+            g.botId === this.botId &&
+            g.sessionId === this.sessionId,
+        );
       if (!stillActive) {
         hideControlBanner(this.doc);
         this.logger.emit(
@@ -599,7 +683,8 @@ export class TabContentController {
       const role = getElementRole(el);
       if (!role) continue;
 
-      const name = getAccessibleName(el, this.doc);
+      const sensitive = isSensitiveElement(el, this.doc);
+      const name = getAccessibleName(el, this.doc, sensitive);
       if (!name && !isInteractiveRole(role)) {
         continue;
       }
@@ -614,7 +699,6 @@ export class TabContentController {
       }
       this.refToElement.set(ref, el);
 
-      const sensitive = isSensitiveElement(el, this.doc);
       let value = '';
       if (!sensitive) {
         const tag = el.tagName.toUpperCase();
@@ -656,6 +740,40 @@ export class TabContentController {
 
   async execute(action: TabActionRequest): Promise<TabActionResult> {
     if (action.kind === 'navigate') {
+      const currentUrl = (this.getUrl() ?? '').trim();
+      if (currentUrl && currentUrl.toLowerCase() !== 'about:blank') {
+        const currentBlock = evaluateSiteBlocklist(
+          currentUrl,
+          this.extraBlockedDomains,
+        );
+        if (currentBlock.blocked) {
+          hideControlBanner(this.doc);
+          return {
+            ok: false,
+            errorCode: 'blocked_site',
+            message:
+              currentBlock.reason ??
+              'Blocked by non-overridable site policy: current tab cannot be controlled.',
+          };
+        }
+        const currentConsent = await this.consent.checkConsent({
+          url: currentUrl,
+          tabId: this.tabId,
+          botId: this.botId,
+          sessionId: this.sessionId,
+          runId: this.runId,
+          extraBlockedDomains: this.extraBlockedDomains,
+        });
+        if (!currentConsent.allowed) {
+          hideControlBanner(this.doc);
+          return {
+            ok: false,
+            errorCode: currentConsent.code,
+            message: currentConsent.reason,
+          };
+        }
+      }
+
       const targetBlock = evaluateSiteBlocklist(
         action.url,
         this.extraBlockedDomains,
@@ -679,11 +797,17 @@ export class TabContentController {
       this.sigToRef.clear();
       this.refToElement.clear();
       this.nextRefSeq = 1;
+      const sanitizedTarget = sanitizeSourceUrl(action.url);
+      const postOrigin = tryOriginOf(this.getUrl());
+      const title =
+        postOrigin && postOrigin === targetBlock.origin
+          ? (this.doc.title ?? '').trim() || sanitizedTarget
+          : sanitizedTarget;
       return {
         ok: true,
         kind: 'navigate',
-        url: sanitizeSourceUrl(action.url),
-        title: (this.doc.title ?? '').trim() || sanitizeSourceUrl(action.url),
+        url: sanitizedTarget,
+        title,
         bannerVisible: isControlBannerVisible(this.doc),
         tainted: true,
       };
@@ -807,15 +931,7 @@ export class TabContentController {
             message: `Extract ref ${action.ref ?? ''} not found.`,
           };
         }
-        const clone = root.cloneNode(true) as Element;
-        clone.querySelector(`#${HUGO_TAB_BANNER_ID}`)?.remove();
-        clone.querySelectorAll('input,textarea,select').forEach((field) => {
-          if (isSensitiveElement(field, this.doc)) {
-            (field as HTMLInputElement).value = '';
-            field.textContent = '';
-          }
-        });
-        const text = clampText(clone.textContent ?? '', 16000);
+        const text = extractSafeText(root, this.doc, 16000);
         return {
           ok: true,
           kind: 'extract',

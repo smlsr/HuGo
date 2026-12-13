@@ -390,10 +390,10 @@ export class ExtensionMcpOAuthHelper {
     // Hand state + code directly to hugod / cloud callback endpoint.
     // The extension never exchanges or stores any token locally.
     try {
-      const qs = new URLSearchParams({ state: returnedState, code });
       const callbackRes = await this.api.request<McpOAuthCallbackResult>({
         method: 'GET',
-        path: `/api/v1/mcp/oauth/callback?${qs.toString()}`,
+        path: '/api/v1/mcp/oauth/callback',
+        query: { state: returnedState, code },
         publicAuth: true,
       });
 

@@ -738,7 +738,7 @@ Present across every Web screen, Flutter Desktop/Mobile app, Browser Extension p
 
 - Entrypoint: `sidepanel.html` · Client: Browser extension (MV3 Chrome/Edge) · Ticket: `EXT-SEND`
 - Job: Chat with any bot alongside the active page, attach the active page as untrusted context (`tainted: true`), or send pages, selections, links, images, and screenshots via context menus.
-- Binds to: `listBots`, `getMyPermissions`, `listConversations`, `createConversation`, `listMessages`, `sendMessage`, `cancelRun`, `createBlobUpload`
+- Binds to: `listBots`, `getMyPermissions` (`conversation:write`), `listConversations`, `createConversation`, `listMessages`, `sendMessage`, `cancelRun`, `createBlobUpload`
 - States: loading (`ext-sidepanel-loading`), empty (`ext-sidepanel-empty`), error (`ext-sidepanel-error`), ready (`ext-sidepanel-ready`), offline (`ext-sidepanel-offline`)
 
 | Clickable (test id) | Result |
@@ -754,7 +754,7 @@ Present across every Web screen, Flutter Desktop/Mobile app, Browser Extension p
 
 - Entrypoint: `consent.html` + unlisted content script `tab-content.js` · Client: Browser extension (MV3 Chrome/Edge) · Ticket: `EXT-TAB`
 - Job: Grant, inspect, and immediately revoke per-site, per-session consent for a bot to act inside the person's own tab under a visible top banner (`ext-tab-banner`).
-- Binds to: `getMyPermissions`, `TabConsentManager` (`chrome.storage.session`), `internal/browser/exttab` (`ports.BrowserBackend`)
+- Binds to: `getMyPermissions` (`computer:control`), `TabConsentManager` (`chrome.storage.session`), `internal/browser/exttab` (`ports.BrowserBackend`)
 - States: loading (`ext-consent-loading`), empty (`ext-consent-empty`), error (`ext-consent-error`), ready (`ext-consent-ready`), offline (`ext-consent-offline`)
 
 | Clickable (test id) | Result |
@@ -771,7 +771,7 @@ Present across every Web screen, Flutter Desktop/Mobile app, Browser Extension p
 
 - Entrypoint: `extras.html` · Client: Browser extension (MV3 Chrome/Edge) · Ticket: `EXT-EXTRAS`
 - Job: Record DOM-semantic Teach demonstrations from the person's tab using the Go `internal/teach/recorder.Event` schema, complete MCP OAuth 2.1 flows via `chrome.identity.launchWebAuthFlow`, match page rules offering skills, and create URL-watch routines via the Watch-this-page shortcut.
-- Binds to: `getMyPermissions`, `startTeachSession`, `stopTeachSession`, `getTeachDraft`, `saveTeachDraft`, `startMcpOAuth`, `mcpOAuthCallback`, `createRoutine`, `createConversation`, `sendMessage`
+- Binds to: `getMyPermissions` (`teach:write`, `mcp_server:write`, `routine:write`, `conversation:write`), `startTeachSession`, `stopTeachSession`, `getTeachDraft`, `saveTeachDraft`, `startMcpOAuth`, `mcpOAuthCallback`, `createRoutine`, `createConversation`, `sendMessage`
 - States: loading (`ext-extras-loading`), empty (`ext-extras-empty`), error (`ext-extras-error`), ready (`ext-extras-ready`), offline (`ext-extras-offline`)
 
 | Clickable (test id) | Result |

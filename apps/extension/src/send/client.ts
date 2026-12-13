@@ -39,6 +39,10 @@ export type ListConversationsResponse =
 export type ListSkillsResponse =
   operations['listSkills']['responses'][200]['content']['application/json'];
 
+export type SendMessageBlock = EventMessageBlock & {
+  readonly blob_sha?: string;
+};
+
 export interface SidePanelMessageRecord {
   readonly id: string;
   readonly conversation_id: string;
@@ -89,8 +93,8 @@ export function generateIdempotencyKey(prefix = 'ext'): string {
 
 /**
  * Checks Casbin `(obj, act)` capability presence from `GET /api/v1/me/permissions`.
- * Never checks role names; fails closed when permissions are loaded and the pair
- * is absent.
+ * Never checks role names; fails closed (`false`) when permissions are unloaded
+ * (`null`/`undefined`) or the capability pair is absent.
  */
 export function hasCapability(
   permissions: MyPermissions | null | undefined,
@@ -98,7 +102,7 @@ export function hasCapability(
   act: string,
 ): boolean {
   if (!permissions) {
-    return true;
+    return false;
   }
   const list = permissions.permissions ?? [];
   return list.some(
@@ -242,6 +246,7 @@ export class ExtensionApiClient {
   async request<T>(params: {
     readonly method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
     readonly path: string;
+    readonly query?: Readonly<Record<string, string>>;
     readonly body?: unknown;
     readonly idempotencyKey?: string;
     readonly headers?: Readonly<Record<string, string>>;
@@ -292,6 +297,7 @@ export class ExtensionApiClient {
     params: {
       readonly method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
       readonly path: string;
+      readonly query?: Readonly<Record<string, string>>;
       readonly body?: unknown;
       readonly idempotencyKey?: string;
       readonly headers?: Readonly<Record<string, string>>;
@@ -314,6 +320,9 @@ export class ExtensionApiClient {
           type: 'api',
           method: params.method,
           path: params.path,
+          ...(params.query && Object.keys(params.query).length > 0
+            ? { query: { ...params.query } }
+            : {}),
           headers,
           ...(params.body !== undefined ? { body: params.body } : {}),
         },
@@ -331,12 +340,21 @@ export class ExtensionApiClient {
           errorCode: resp.error?.code ?? `http_${resp.status}`,
         };
       }
+      const normalizedHeaders: Record<string, string> = {};
+      if (resp.headers) {
+        for (const [k, v] of Object.entries(resp.headers)) {
+          normalizedHeaders[k.toLowerCase()] = v;
+        }
+      }
       return {
         ok: true,
         status: resp.status,
         transport: 'native',
         accountId: '',
         data: resp.body as T,
+        ...(Object.keys(normalizedHeaders).length > 0
+          ? { headers: normalizedHeaders }
+          : {}),
       };
     } catch {
       return {
@@ -358,6 +376,7 @@ export class ExtensionApiClient {
     params: {
       readonly method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
       readonly path: string;
+      readonly query?: Readonly<Record<string, string>>;
       readonly body?: unknown;
       readonly idempotencyKey?: string;
       readonly headers?: Readonly<Record<string, string>>;
@@ -406,7 +425,12 @@ export class ExtensionApiClient {
     }
 
     try {
-      const url = `${cloudBaseUrl.replace(/\/+$/, '')}${params.path}`;
+      const base = `${cloudBaseUrl.replace(/\/+$/, '')}${params.path}`;
+      const queryEntries = params.query ? Object.entries(params.query) : [];
+      const url =
+        queryEntries.length > 0
+          ? `${base}${base.includes('?') ? '&' : '?'}${new URLSearchParams(queryEntries).toString()}`
+          : base;
       const response = await this.fetchFn(url, {
         method: params.method,
         headers,
@@ -551,7 +575,7 @@ export class ExtensionApiClient {
   async sendMessage(
     conversationId: string,
     body: {
-      readonly blocks: readonly EventMessageBlock[];
+      readonly blocks: readonly SendMessageBlock[];
       readonly text?: string;
       readonly origin?: string;
       readonly source_url?: string;
@@ -578,13 +602,21 @@ export class ExtensionApiClient {
     const headers = res.headers ?? {};
     const bodyObj =
       res.data && typeof res.data === 'object' ? res.data : {};
+    const bodyMessageId =
+      typeof bodyObj.message_id === 'string' && bodyObj.message_id.trim() !== ''
+        ? bodyObj.message_id
+        : typeof bodyObj.id === 'string'
+          ? bodyObj.id
+          : '';
     const messageId =
-      headers['x-hugo-message-id'] ??
-      (typeof bodyObj.message_id === 'string' ? bodyObj.message_id : '') ??
-      (typeof bodyObj.id === 'string' ? bodyObj.id : '');
+      (headers['x-hugo-message-id'] && headers['x-hugo-message-id'].trim() !== ''
+        ? headers['x-hugo-message-id']
+        : bodyMessageId);
+    const bodyRunId = typeof bodyObj.run_id === 'string' ? bodyObj.run_id : '';
     const runId =
-      headers['x-hugo-run-id'] ??
-      (typeof bodyObj.run_id === 'string' ? bodyObj.run_id : '');
+      (headers['x-hugo-run-id'] && headers['x-hugo-run-id'].trim() !== ''
+        ? headers['x-hugo-run-id']
+        : bodyRunId);
     return {
       ...res,
       data: {
@@ -595,18 +627,43 @@ export class ExtensionApiClient {
     };
   }
 
-  async createBlobUpload(payload: {
-    readonly sha256: string;
-    readonly size_bytes: number;
-    readonly mime_type: string;
-    readonly finalize?: boolean;
-  }): Promise<ApiCallOutcome<BlobUploadResponse>> {
+  async createBlobUpload(
+    payload: {
+      readonly sha256: string;
+      readonly size: number;
+      readonly content_type: string;
+      readonly finalize?: boolean;
+    },
+    idempotencyKey?: string,
+  ): Promise<ApiCallOutcome<BlobUploadResponse>> {
+    const prefix = payload.finalize ? 'ext-blob-finalize' : 'ext-blob-init';
     return this.request<BlobUploadResponse>({
       method: 'POST',
       path: '/api/v1/blobs/uploads',
-      idempotencyKey: this.idempotencyKeyFn('ext-blob'),
+      idempotencyKey: idempotencyKey ?? this.idempotencyKeyFn(prefix),
       body: payload,
     });
+  }
+
+  async putBlobBytes(
+    uploadUrl: string,
+    bytes: Uint8Array,
+    contentType: string,
+    uploadHeaders?: Readonly<Record<string, string>>,
+  ): Promise<boolean> {
+    try {
+      const res = await this.fetchFn(uploadUrl, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': contentType,
+          ...(uploadHeaders ?? {}),
+        },
+        body: bytes as unknown as BodyInit,
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
   }
 
   async cancelRun(runId: string): Promise<ApiCallOutcome<Record<string, unknown>>> {

@@ -167,8 +167,9 @@ describe('EXT-EXTRAS MCP OAuth sign-in helper', () => {
           };
         }
         if (
-          typeof payload.path === 'string' &&
-          payload.path.startsWith('/api/v1/mcp/oauth/callback?')
+          payload.path === '/api/v1/mcp/oauth/callback' &&
+          payload.query?.state === 'st_good_123' &&
+          payload.query?.code === 'secret_auth_code_999'
         ) {
           return {
             id: payload.id,
@@ -211,7 +212,11 @@ describe('EXT-EXTRAS MCP OAuth sign-in helper', () => {
     expect(res.ok).toBe(true);
     expect(res.status).toBe('connected');
     expect(nativeCalls.length).toBe(2);
-    expect(nativeCalls[1].path).toBe('/api/v1/mcp/oauth/callback?state=st_good_123&code=secret_auth_code_999');
+    expect(nativeCalls[1].path).toBe('/api/v1/mcp/oauth/callback');
+    expect(nativeCalls[1].query).toEqual({
+      state: 'st_good_123',
+      code: 'secret_auth_code_999',
+    });
     expect(storageSetSpy).not.toHaveBeenCalled();
     // Never log authorization codes or tokens.
     expect(JSON.stringify(logs)).not.toContain('secret_auth_code_999');

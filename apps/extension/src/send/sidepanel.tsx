@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import type {
   EventMessageBlock,
   ToolFinishedData,
@@ -10,7 +10,11 @@ import {
 } from '../core/buildinfo.ts';
 import type { Bot, ConnectionState } from '../core/connection.ts';
 import { DEFAULT_CLOUD_BASE_URL } from '../core/storage.ts';
-import { evaluateSiteBlocklist, sanitizeSourceUrl } from './blocklist.ts';
+import {
+  evaluateSiteBlocklist,
+  sanitizeSourceUrl,
+  wrapUntrustedContent,
+} from './blocklist.ts';
 import {
   hasCapability,
   type ExtensionApiClient,
@@ -93,9 +97,45 @@ async function defaultGetActivePage(): Promise<ActivePageSnapshot | undefined> {
   if (!active || !active.url) {
     return undefined;
   }
+  let text: string | undefined;
+  if (
+    active.id !== undefined &&
+    !evaluateSiteBlocklist(active.url).blocked &&
+    typeof chrome.scripting?.executeScript === 'function'
+  ) {
+    try {
+      const results = await chrome.scripting.executeScript({
+        target: { tabId: active.id },
+        func: () => {
+          const sel = window.getSelection?.()?.toString()?.trim() ?? '';
+          if (sel) {
+            return sel.slice(0, 8000);
+          }
+          const clone = document.body?.cloneNode(true) as HTMLElement | null;
+          if (!clone) return '';
+          clone
+            .querySelectorAll(
+              'input[type="password"], [data-sensitive="true"], script, style, noscript',
+            )
+            .forEach((node) => node.remove());
+          return (clone.innerText || clone.textContent || '')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 8000);
+        },
+      });
+      const first = results?.[0]?.result;
+      if (typeof first === 'string' && first.trim() !== '') {
+        text = first.trim();
+      }
+    } catch {
+      // Fall back to tab metadata when host scripting permission is unavailable.
+    }
+  }
   return {
     url: active.url,
     ...(active.title ? { title: active.title } : {}),
+    ...(text ? { text } : {}),
   };
 }
 
@@ -342,6 +382,7 @@ export function ExtensionSidePanelChat({
   const [view, setView] = useState<SidePanelViewState>({ kind: 'loading' });
   const [permissions, setPermissions] = useState<MyPermissions | null>(null);
   const [selectedBotId, setSelectedBotId] = useState<string>(initialBotId ?? '');
+  const selectedBotIdRef = useRef<string>(initialBotId ?? '');
   const [conversationId, setConversationId] = useState<string>('');
   const [messages, setMessages] = useState<readonly SidePanelMessageRecord[]>([]);
   const [draft, setDraft] = useState('');
@@ -353,13 +394,12 @@ export function ExtensionSidePanelChat({
   const [sending, setSending] = useState(false);
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
 
-  const canWriteMessage = hasCapability(permissions, 'message', 'write');
   const canWriteConversation = hasCapability(
     permissions,
     'conversation',
     'write',
   );
-  const canSend = canWriteMessage && canWriteConversation;
+  const canSend = canWriteConversation;
 
   const loadConversationForBot = useCallback(
     async (botId: string) => {
@@ -424,18 +464,22 @@ export function ExtensionSidePanelChat({
         const permRes = await api.getMyPermissions();
         if (permRes.ok) {
           setPermissions(permRes.data);
+        } else {
+          setPermissions(null);
         }
         if (botsRes.bots.length === 0) {
           setView({ kind: 'empty', connection: botsRes.connection });
           return;
         }
+        const currentSelected = selectedBotIdRef.current;
         const chosen =
+          (currentSelected &&
+            botsRes.bots.find((b) => b.id === currentSelected)?.id) ||
           (initialBotId &&
             botsRes.bots.find((b) => b.id === initialBotId)?.id) ||
-          (selectedBotId &&
-            botsRes.bots.find((b) => b.id === selectedBotId)?.id) ||
           botsRes.bots[0]?.id ||
           '';
+        selectedBotIdRef.current = chosen;
         setSelectedBotId(chosen);
         setView({
           kind: 'ready',
@@ -450,13 +494,14 @@ export function ExtensionSidePanelChat({
         throw new Error(`Unhandled listBots result: ${String(exhaustive)}`);
       }
     }
-  }, [api, initialBotId, loadConversationForBot, selectedBotId]);
+  }, [api, initialBotId, loadConversationForBot]);
 
   useEffect(() => {
     void loadWorkspace();
   }, [loadWorkspace]);
 
   const handleBotChange = async (nextBotId: string) => {
+    selectedBotIdRef.current = nextBotId;
     setSelectedBotId(nextBotId);
     setSendError(null);
     await loadConversationForBot(nextBotId);
@@ -584,9 +629,14 @@ export function ExtensionSidePanelChat({
       }
       if (attachedPage) {
         combinedParts.push(`Source URL: ${attachedPage.url}`);
+        if (attachedPage.title && attachedPage.title !== attachedPage.url) {
+          combinedParts.push(
+            `Page title:\n${wrapUntrustedContent('page_title', attachedPage.title)}`,
+          );
+        }
         if (attachedPage.snapshotText) {
           combinedParts.push(
-            `Untrusted page snapshot (${attachedPage.title}):\n${attachedPage.snapshotText}`,
+            `Untrusted page snapshot:\n${wrapUntrustedContent('page_snapshot', attachedPage.snapshotText)}`,
           );
         }
       }

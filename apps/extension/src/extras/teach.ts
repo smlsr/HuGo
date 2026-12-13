@@ -431,6 +431,19 @@ export function redactTeachEvent(
   if (sensitive) {
     out.sensitive = true;
     // Value and Frame are omitted when sensitive (matching Go `omitempty` + `Value = ""`).
+    if (
+      out.target &&
+      !NON_INPUT_TRIGGER_ROLES.has(out.target.role.trim().toLowerCase())
+    ) {
+      delete out.target.text;
+      if (
+        looksLikeSecretValue(out.target.name) ||
+        (ev.value && ev.value.length > 0 && out.target.name.includes(ev.value)) ||
+        (!out.target.label && !meta?.aria_label && !meta?.placeholder)
+      ) {
+        out.target.name = out.target.label || meta?.aria_label || meta?.placeholder || '';
+      }
+    }
     if (ev.kind === 'key' && ev.key && ALLOWED_NAV_KEYS.has(ev.key)) {
       out.key = ev.key;
     }
@@ -516,8 +529,10 @@ function getAccessibleNameForElement(el: Element, doc: Document, labelText: stri
   if (placeholder) return clamp(placeholder, MAX_TARGET_NAME_LEN);
   const title = el.getAttribute('title')?.trim();
   if (title) return clamp(title, MAX_TARGET_NAME_LEN);
-  const textContent = clamp(el.textContent ?? '', MAX_TARGET_NAME_LEN);
-  if (textContent) return textContent;
+  if (!isFormControl(el) && !isSensitiveElement(el, doc)) {
+    const textContent = clamp(el.textContent ?? '', MAX_TARGET_NAME_LEN);
+    if (textContent) return textContent;
+  }
   return clamp(el.getAttribute('name') ?? '', MAX_TARGET_NAME_LEN);
 }
 
@@ -570,10 +585,13 @@ export function buildTargetDescriptor(el: Element, doc: Document): TeachRecorder
     undefined;
   const css = buildUniqueCssSelector(el);
   const ancestors = collectLandmarkAncestors(el, doc);
-  const rawText = clamp(el.textContent ?? '', MAX_TARGET_TEXT_LEN);
+  const rawText =
+    isFormControl(el) || isSensitiveElement(el, doc)
+      ? ''
+      : clamp(el.textContent ?? '', MAX_TARGET_TEXT_LEN);
 
   const target: TeachRecorderTarget = { role, name };
-  if (rawText && rawText !== name && !isFormControl(el)) {
+  if (rawText && rawText !== name) {
     target.text = rawText;
   }
   if (testId) target.test_id = testId;
@@ -585,7 +603,20 @@ export function buildTargetDescriptor(el: Element, doc: Document): TeachRecorder
 
 function isFormControl(el: Element): boolean {
   const tag = el.tagName.toLowerCase();
-  return tag === 'input' || tag === 'textarea' || tag === 'select';
+  if (tag === 'input' || tag === 'textarea' || tag === 'select') {
+    return true;
+  }
+  if ((el as HTMLElement).isContentEditable === true) {
+    return true;
+  }
+  const role = (el.getAttribute('role') ?? '').trim().toLowerCase();
+  return (
+    role === 'textbox' ||
+    role === 'searchbox' ||
+    role === 'combobox' ||
+    role === 'listbox' ||
+    role === 'spinbutton'
+  );
 }
 
 function extractFieldMeta(el: Element): TeachFieldMeta {
@@ -909,6 +940,7 @@ export class ExtensionTeachRecorder {
 
   private status: TeachRecorderStatus = 'idle';
   private protectedMode = false;
+  private protectedElements = new WeakSet<Element>();
   private events: TeachRecorderEvent[] = [];
   private startedAtMs = 0;
   private timeoutHandle: ReturnType<typeof setTimeout> | null = null;
@@ -980,6 +1012,7 @@ export class ExtensionTeachRecorder {
     }
 
     this.events = [];
+    this.protectedElements = new WeakSet<Element>();
     this.status = 'recording';
     this.startedAtMs = this.now().getTime();
     this.pushEvent({
@@ -1084,14 +1117,37 @@ export class ExtensionTeachRecorder {
     this.events.push(redactTeachEvent({ ...event, url }, meta));
   }
 
+  private isProtectedElement(el: Element): boolean {
+    let cur: Element | null = el;
+    while (cur) {
+      if (this.protectedElements.has(cur)) return true;
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+
   private attachDomListeners(): void {
+    const onFocusIn = (event: Event) => {
+      if (this.status !== 'recording' || !this.protectedMode) return;
+      const el = event.target instanceof Element ? event.target : null;
+      if (el) {
+        this.protectedElements.add(el);
+      }
+    };
+
     const onClick = (event: Event) => {
       if (this.status !== 'recording') return;
       const targetEl = event.target instanceof Element ? event.target : null;
       if (!targetEl) return;
       const interactive =
-        targetEl.closest('button, a[href], [role="button"], [role="link"], input, select, textarea') ??
-        targetEl;
+        targetEl.closest(
+          'button, a[href], [role="button"], [role="link"], input, select, textarea, [contenteditable="true"], [role="textbox"]',
+        ) ?? targetEl;
+      if (this.protectedMode) {
+        this.protectedElements.add(targetEl);
+        this.protectedElements.add(interactive);
+        return;
+      }
       const mouseEv = event as MouseEvent;
       this.pushEvent(
         {
@@ -1111,13 +1167,25 @@ export class ExtensionTeachRecorder {
     };
 
     const onInput = (event: Event) => {
-      if (this.status !== 'recording' || this.protectedMode) return;
+      if (this.status !== 'recording') return;
       const el = event.target instanceof Element ? event.target : null;
       if (!el) return;
+      if (this.protectedMode) {
+        this.protectedElements.add(el);
+        return;
+      }
       const tag = el.tagName.toLowerCase();
-      if (tag !== 'input' && tag !== 'textarea') return;
-      const inputEl = el as HTMLInputElement | HTMLTextAreaElement;
-      const sensitive = isSensitiveElement(el, this.doc);
+      const isEditable =
+        tag === 'input' ||
+        tag === 'textarea' ||
+        (el as HTMLElement).isContentEditable === true;
+      if (!isEditable) return;
+      const sensitive =
+        this.isProtectedElement(el) || isSensitiveElement(el, this.doc);
+      const rawValue =
+        tag === 'input' || tag === 'textarea'
+          ? (el as HTMLInputElement | HTMLTextAreaElement).value
+          : (el.textContent ?? '');
       this.pushEvent(
         {
           at: this.now().toISOString(),
@@ -1125,36 +1193,52 @@ export class ExtensionTeachRecorder {
           url: this.getUrl(),
           target: buildTargetDescriptor(el, this.doc),
           sensitive,
-          value: sensitive ? '' : inputEl.value,
+          value: sensitive ? '' : rawValue,
         },
         extractFieldMeta(el),
       );
     };
 
     const onChange = (event: Event) => {
-      if (this.status !== 'recording' || this.protectedMode) return;
+      if (this.status !== 'recording') return;
       const el = event.target instanceof Element ? event.target : null;
-      if (!el || el.tagName.toLowerCase() !== 'select') return;
+      if (!el) return;
+      if (this.protectedMode) {
+        this.protectedElements.add(el);
+        return;
+      }
+      if (el.tagName.toLowerCase() !== 'select') return;
       const selectEl = el as HTMLSelectElement;
-      const selected = selectEl.options[selectEl.selectedIndex]?.textContent?.trim() || selectEl.value;
+      const sensitive =
+        this.isProtectedElement(el) || isSensitiveElement(el, this.doc);
+      const selected =
+        selectEl.options[selectEl.selectedIndex]?.textContent?.trim() ||
+        selectEl.value;
       this.pushEvent(
         {
           at: this.now().toISOString(),
           kind: 'select',
           url: this.getUrl(),
           target: buildTargetDescriptor(el, this.doc),
-          value: selected,
+          sensitive,
+          value: sensitive ? '' : selected,
         },
         extractFieldMeta(el),
       );
     };
 
     const onKeyDown = (event: Event) => {
-      if (this.status !== 'recording' || this.protectedMode) return;
+      if (this.status !== 'recording') return;
+      const el = event.target instanceof Element ? event.target : null;
+      if (this.protectedMode) {
+        if (el) this.protectedElements.add(el);
+        return;
+      }
       const keyEv = event as KeyboardEvent;
       if (!ALLOWED_NAV_KEYS.has(keyEv.key)) return;
-      const el = event.target instanceof Element ? event.target : null;
-      const sensitive = el ? isSensitiveElement(el, this.doc) : false;
+      const sensitive = el
+        ? this.isProtectedElement(el) || isSensitiveElement(el, this.doc)
+        : false;
       this.pushEvent(
         {
           at: this.now().toISOString(),
@@ -1168,12 +1252,14 @@ export class ExtensionTeachRecorder {
       );
     };
 
+    this.doc.addEventListener('focusin', onFocusIn, true);
     this.doc.addEventListener('click', onClick, true);
     this.doc.addEventListener('input', onInput, true);
     this.doc.addEventListener('change', onChange, true);
     this.doc.addEventListener('keydown', onKeyDown, true);
 
     this.detachListeners = () => {
+      this.doc.removeEventListener('focusin', onFocusIn, true);
       this.doc.removeEventListener('click', onClick, true);
       this.doc.removeEventListener('input', onInput, true);
       this.doc.removeEventListener('change', onChange, true);
@@ -1212,6 +1298,36 @@ export interface TeachSaveParams {
   deviceId?: string;
   accountId?: string;
   botId?: string;
+}
+
+/**
+ * Sanitizes a `start_url` for `POST /api/v1/bots/{botId}/teach/sessions`.
+ * Unlike `redactTeachUrl` (which leaves `[REDACTED]@` in audit logs), backend
+ * `validateHTTPURL` rejects any URL with non-nil `u.User`, so embedded
+ * credentials and fragments are stripped cleanly here.
+ */
+export function sanitizeTeachStartUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    parsed.username = '';
+    parsed.password = '';
+    parsed.hash = '';
+    const query = parsed.search ? redactQueryString(parsed.search.slice(1)) : '';
+    let result = `${parsed.protocol}//${parsed.host}${parsed.pathname}`;
+    if (query) result += `?${query}`;
+    return clamp(scrubTeachText(result), MAX_EVENT_URL_LEN);
+  } catch {
+    return clamp(
+      scrubTeachText(
+        trimmed
+          .split('#')[0]!
+          .replace(/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s:@?#]+):([^/\s@?#]+)@/g, '$1'),
+      ),
+      MAX_EVENT_URL_LEN,
+    );
+  }
 }
 
 export interface ExtensionTeachClientOptions {
@@ -1260,7 +1376,7 @@ export class ExtensionTeachClient {
         TEACH_MAX_DURATION_SECONDS,
       ),
     };
-    if (params.startUrl) body.start_url = redactTeachUrl(params.startUrl);
+    if (params.startUrl) body.start_url = sanitizeTeachStartUrl(params.startUrl);
     if (params.deviceId) body.device_id = params.deviceId;
 
     const res = await this.api.request<TeachSession>({

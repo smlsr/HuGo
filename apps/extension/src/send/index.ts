@@ -4,6 +4,7 @@ export {
   evaluateSiteBlocklist,
   matchHostPattern,
   sanitizeSourceUrl,
+  wrapUntrustedContent,
   type SiteBlockCategory,
   type SiteBlockDecision,
 } from './blocklist.ts';
@@ -21,6 +22,7 @@ export {
   type McpOAuthStartResponse,
   type MyPermissions,
   type Routine,
+  type SendMessageBlock,
   type SidePanelMessageRecord,
   type Skill,
   type TeachSession,

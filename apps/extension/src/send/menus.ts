@@ -1,12 +1,13 @@
-import type { EventMessageBlock } from '@hugo/api-client-ts';
 import type { Bot } from '../core/connection.ts';
 import {
   evaluateSiteBlocklist,
   sanitizeSourceUrl,
+  wrapUntrustedContent,
   type SiteBlockCategory,
 } from './blocklist.ts';
 import {
   type ExtensionApiClient,
+  type SendMessageBlock,
   generateIdempotencyKey,
 } from './client.ts';
 import {
@@ -63,7 +64,7 @@ export type SendToBotResult =
       readonly messageId: string;
       readonly runId: string;
       readonly sourceUrl: string;
-      readonly blocks: readonly EventMessageBlock[];
+      readonly blocks: readonly SendMessageBlock[];
       readonly attachments: readonly SendAttachment[];
     }
   | {
@@ -133,14 +134,61 @@ function clampText(text: string | undefined, maxLen = MAX_EXCERPT_CHARS): string
   return `${cleaned.slice(0, maxLen)}…`;
 }
 
-async function computeSha256Hex(input: string): Promise<string | undefined> {
+function decodeDataUrlToBytes(
+  dataUrl: string,
+  fallbackMimeType = 'image/png',
+): { readonly bytes: Uint8Array; readonly contentType: string } | undefined {
+  const match = /^data:([^;,]+)?(?:;charset=[^;,]+)?(;base64)?,(.*)$/is.exec(
+    dataUrl.trim(),
+  );
+  if (!match) {
+    return undefined;
+  }
+  const contentType = (match[1] ?? '').trim() || fallbackMimeType;
+  const isBase64 = Boolean(match[2]);
+  const payload = match[3] ?? '';
+  try {
+    if (isBase64) {
+      const normalized = payload.replace(/\s+/g, '');
+      if (typeof atob === 'function') {
+        const binary = atob(normalized);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i += 1) {
+          bytes[i] = binary.charCodeAt(i);
+        }
+        return { bytes, contentType };
+      }
+      const nodeBuffer = (
+        globalThis as {
+          Buffer?: { from(input: string, encoding: string): Uint8Array };
+        }
+      ).Buffer;
+      if (nodeBuffer) {
+        return {
+          bytes: Uint8Array.from(nodeBuffer.from(normalized, 'base64')),
+          contentType,
+        };
+      }
+      return undefined;
+    }
+    return {
+      bytes: new TextEncoder().encode(decodeURIComponent(payload)),
+      contentType,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+async function computeSha256HexBytes(bytes: Uint8Array): Promise<string | undefined> {
   const subtle = globalThis.crypto?.subtle;
   if (!subtle) {
     return undefined;
   }
   try {
-    const encoded = new TextEncoder().encode(input);
-    const digest = await subtle.digest('SHA-256', encoded);
+    const copy = new Uint8Array(bytes.byteLength);
+    copy.set(bytes);
+    const digest = await subtle.digest('SHA-256', copy.buffer);
     return Array.from(new Uint8Array(digest))
       .map((b) => b.toString(16).padStart(2, '0'))
       .join('');
@@ -156,7 +204,7 @@ export function buildContextMenuSpecs(
     {
       id: CONTEXT_MENU_ROOT_ID,
       title: 'Send to HUGO',
-      contexts: ['page', 'selection', 'link', 'image'],
+      contexts: ['page', 'selection', 'link', 'image', 'action'],
     },
   ];
 
@@ -246,24 +294,29 @@ export function buildSendMessagePayload(
   screenshotBlobSha?: string,
 ): {
   readonly text: string;
-  readonly blocks: readonly EventMessageBlock[];
+  readonly blocks: readonly SendMessageBlock[];
   readonly attachments: readonly SendAttachment[];
   readonly conversationTitle: string;
 } {
   const title = (request.pageTitle ?? '').trim();
   const note = clampText(request.note, 2000);
-  const blocks: EventMessageBlock[] = [];
+  const blocks: SendMessageBlock[] = [];
   const attachments: SendAttachment[] = [];
 
   let header = '';
   switch (request.kind) {
     case 'page': {
       const excerpt = clampText(request.pageText);
+      const wrappedTitle = title ? wrapUntrustedContent('page_title', title) : '';
+      const wrappedExcerpt = excerpt
+        ? wrapUntrustedContent('page_snapshot', excerpt)
+        : '';
       header = [
-        `Sent page from browser: ${title || sanitizedSourceUrl}`,
+        `Sent page from browser: ${sanitizedSourceUrl}`,
+        wrappedTitle ? `Page title:\n${wrappedTitle}` : '',
         `Source URL: ${sanitizedSourceUrl}`,
         note ? `Note: ${note}` : '',
-        excerpt ? `\nUntrusted page content:\n${excerpt}` : '',
+        wrappedExcerpt ? `\nUntrusted page content:\n${wrappedExcerpt}` : '',
       ]
         .filter(Boolean)
         .join('\n');
@@ -280,11 +333,16 @@ export function buildSendMessagePayload(
     }
     case 'selection': {
       const selection = clampText(request.selectionText);
+      const wrappedTitle = title ? wrapUntrustedContent('page_title', title) : '';
+      const wrappedSelection = selection
+        ? wrapUntrustedContent('page_selection', selection)
+        : '';
       header = [
-        `Sent selection from ${title || sanitizedSourceUrl}`,
+        `Sent selection from ${sanitizedSourceUrl}`,
+        wrappedTitle ? `Page title:\n${wrappedTitle}` : '',
         `Source URL: ${sanitizedSourceUrl}`,
         note ? `Note: ${note}` : '',
-        selection ? `\nSelected text:\n${selection}` : '',
+        wrappedSelection ? `\nSelected text:\n${wrappedSelection}` : '',
       ]
         .filter(Boolean)
         .join('\n');
@@ -302,11 +360,16 @@ export function buildSendMessagePayload(
     case 'link': {
       const linkUrl = sanitizeSourceUrl(request.linkUrl ?? '');
       const linkText = clampText(request.linkText, 512);
+      const wrappedTitle = title ? wrapUntrustedContent('page_title', title) : '';
+      const wrappedLinkText = linkText
+        ? wrapUntrustedContent('link_text', linkText)
+        : '';
       header = [
-        `Sent link from ${title || sanitizedSourceUrl}`,
+        `Sent link from ${sanitizedSourceUrl}`,
+        wrappedTitle ? `Page title:\n${wrappedTitle}` : '',
         `Source URL: ${sanitizedSourceUrl}`,
         `Link URL: ${linkUrl}`,
-        linkText ? `Link text: ${linkText}` : '',
+        wrappedLinkText ? `Link text:\n${wrappedLinkText}` : '',
         note ? `Note: ${note}` : '',
       ]
         .filter(Boolean)
@@ -326,11 +389,16 @@ export function buildSendMessagePayload(
     case 'image': {
       const imageUrl = sanitizeSourceUrl(request.imageUrl ?? '');
       const imageAlt = clampText(request.imageAlt, 512);
+      const wrappedTitle = title ? wrapUntrustedContent('page_title', title) : '';
+      const wrappedAlt = imageAlt
+        ? wrapUntrustedContent('image_alt', imageAlt)
+        : '';
       header = [
-        `Sent image from ${title || sanitizedSourceUrl}`,
+        `Sent image from ${sanitizedSourceUrl}`,
+        wrappedTitle ? `Page title:\n${wrappedTitle}` : '',
         `Source URL: ${sanitizedSourceUrl}`,
         `Image URL: ${imageUrl}`,
-        imageAlt ? `Alt text: ${imageAlt}` : '',
+        wrappedAlt ? `Alt text:\n${wrappedAlt}` : '',
         note ? `Note: ${note}` : '',
       ]
         .filter(Boolean)
@@ -354,31 +422,29 @@ export function buildSendMessagePayload(
     }
     case 'screenshot': {
       const mimeType = request.screenshotMimeType || 'image/png';
-      const ref = screenshotBlobSha
-        ? `blob:${screenshotBlobSha}`
-        : request.screenshotDataUrl || sanitizedSourceUrl;
+      const wrappedTitle = title ? wrapUntrustedContent('page_title', title) : '';
       header = [
-        `Sent screenshot of ${title || sanitizedSourceUrl}`,
+        `Sent screenshot of ${sanitizedSourceUrl}`,
+        wrappedTitle ? `Page title:\n${wrappedTitle}` : '',
         `Source URL: ${sanitizedSourceUrl}`,
         note ? `Note: ${note}` : '',
       ]
         .filter(Boolean)
         .join('\n');
       blocks.push({ kind: 'text', text: header });
-      blocks.push({
-        kind: 'image',
-        ref,
-        mime_type: mimeType,
-      });
+      if (screenshotBlobSha) {
+        blocks.push({
+          kind: 'image',
+          blob_sha: screenshotBlobSha,
+          mime_type: mimeType,
+        });
+      }
       attachments.push({
         kind: 'screenshot',
         source_url: sanitizedSourceUrl,
         ...(title ? { title } : {}),
         mime_type: mimeType,
         ...(screenshotBlobSha ? { blob_sha256: screenshotBlobSha } : {}),
-        ...(request.screenshotDataUrl
-          ? { data_url: request.screenshotDataUrl }
-          : {}),
         tainted: true,
       });
       break;
@@ -507,22 +573,146 @@ export async function sendToBot(
   const sanitizedSourceUrl = sanitizeSourceUrl(request.sourceUrl);
 
   let screenshotBlobSha: string | undefined;
-  if (request.kind === 'screenshot' && request.screenshotDataUrl) {
-    const sha = await computeSha256Hex(request.screenshotDataUrl);
-    if (sha) {
-      const uploadRes = await api.createBlobUpload({
+  let resolvedScreenshotMime = request.screenshotMimeType || 'image/png';
+  if (request.kind === 'screenshot') {
+    const failScreenshot = (
+      kind: 'unpaired' | 'offline' | 'permission_required' | 'error',
+      errorCode: string,
+      reason: string,
+      status?: number,
+    ): SendToBotResult => {
+      logger.emit(
+        createSendLogEvent(
+          {
+            action: 'send_to_bot',
+            outcome:
+              kind === 'unpaired'
+                ? 'unpaired'
+                : kind === 'offline'
+                  ? 'offline'
+                  : kind === 'permission_required'
+                    ? 'permission_denied'
+                    : 'error',
+            bot_id: request.botId,
+            send_kind: request.kind,
+            status,
+            error_code: errorCode,
+          },
+          buildInfo,
+        ),
+      );
+      return {
+        ok: false,
+        kind,
+        sendKind: request.kind,
+        ...(status !== undefined ? { status } : {}),
+        reason,
+        errorCode,
+      };
+    };
+
+    if (!request.screenshotDataUrl) {
+      return failScreenshot(
+        'error',
+        'missing_screenshot_data',
+        'Screenshot image data is required before sending.',
+      );
+    }
+    const decoded = decodeDataUrlToBytes(
+      request.screenshotDataUrl,
+      resolvedScreenshotMime,
+    );
+    if (!decoded || decoded.bytes.byteLength === 0) {
+      return failScreenshot(
+        'error',
+        'invalid_screenshot_data',
+        'Screenshot data URL could not be decoded for blob upload.',
+      );
+    }
+    resolvedScreenshotMime = decoded.contentType;
+    const sha = await computeSha256HexBytes(decoded.bytes);
+    if (!sha) {
+      return failScreenshot(
+        'error',
+        'blob_hash_failed',
+        'Unable to compute SHA-256 digest for screenshot blob upload.',
+      );
+    }
+    const initRes = await api.createBlobUpload(
+      {
         sha256: sha,
-        size_bytes: request.screenshotDataUrl.length,
-        mime_type: request.screenshotMimeType || 'image/png',
-      });
-      if (uploadRes.ok) {
-        screenshotBlobSha = uploadRes.data?.sha256 || sha;
+        size: decoded.bytes.byteLength,
+        content_type: decoded.contentType,
+      },
+      generateIdempotencyKey('ext-blob-init'),
+    );
+    if (!initRes.ok) {
+      return failScreenshot(
+        initRes.kind,
+        initRes.errorCode ?? 'blob_upload_init_failed',
+        initRes.message,
+        initRes.status,
+      );
+    }
+    const uploadData = initRes.data as
+      | {
+          readonly sha256?: string;
+          readonly exists?: boolean;
+          readonly upload_url?: string;
+          readonly upload_headers?: Record<string, string>;
+        }
+      | undefined;
+    if (uploadData?.exists) {
+      screenshotBlobSha = uploadData.sha256 || sha;
+    } else if (uploadData?.upload_url) {
+      const putOk = await api.putBlobBytes(
+        uploadData.upload_url,
+        decoded.bytes,
+        decoded.contentType,
+        uploadData.upload_headers,
+      );
+      if (!putOk) {
+        return failScreenshot(
+          'error',
+          'blob_put_failed',
+          'Failed to upload screenshot bytes to signed storage URL.',
+        );
       }
+      const finalRes = await api.createBlobUpload(
+        {
+          sha256: sha,
+          size: decoded.bytes.byteLength,
+          content_type: decoded.contentType,
+          finalize: true,
+        },
+        generateIdempotencyKey('ext-blob-finalize'),
+      );
+      if (!finalRes.ok) {
+        return failScreenshot(
+          finalRes.kind,
+          finalRes.errorCode ?? 'blob_finalize_failed',
+          finalRes.message,
+          finalRes.status,
+        );
+      }
+      screenshotBlobSha = finalRes.data?.sha256 || sha;
+    } else {
+      return failScreenshot(
+        'error',
+        'blob_upload_missing_url',
+        'Blob upload service did not return an upload URL or existing blob.',
+      );
     }
   }
 
+  const effectiveRequest =
+    request.kind === 'screenshot' &&
+    resolvedScreenshotMime !== request.screenshotMimeType
+      ? { ...request, screenshotMimeType: resolvedScreenshotMime }
+      : request;
+
   const built = buildSendMessagePayload(
-    request,
+    effectiveRequest,
     sanitizedSourceUrl,
     screenshotBlobSha,
   );
