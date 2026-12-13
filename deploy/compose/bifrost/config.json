@@ -11,7 +11,26 @@
     "disable_auth_on_inference": true
   },
   "governance": {
-    "is_vk_mandatory": true
+    "is_vk_mandatory": true,
+    "routing_rules": [
+      {
+        "id": "hugo-router-fast",
+        "name": "HUGO fast model selector classifier alias",
+        "enabled": true,
+        "priority": 1,
+        "scope": "global",
+        "cel_expression": "model == \"hugo/router-fast\" || model == \"router-fast\" || model == \"fake-router-fast\"",
+        "targets": [
+          {
+            "provider": "openai",
+            "model": "fake-router-fast",
+            "provider_key_name": "hugo-fake-llm",
+            "weight": 1.0
+          }
+        ],
+        "fallbacks": []
+      }
+    ]
   },
   "providers": {
     "openai": {
@@ -21,8 +40,13 @@
           "value": "sk-hugo-fake-llm",
           "models": [
             "fake-fast",
-            "fake-smart"
+            "fake-smart",
+            "fake-router-fast"
           ],
+          "aliases": {
+            "hugo/router-fast": "fake-router-fast",
+            "router-fast": "fake-router-fast"
+          },
           "weight": 1.0
         }
       ],

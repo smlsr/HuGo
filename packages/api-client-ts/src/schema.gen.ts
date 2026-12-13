@@ -701,10 +701,45 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List bots */
+        /**
+         * List bots
+         * @description Returns a deterministically ordered, cursor-paginated page of active
+         *     (non-deleted) bots owned by the caller's active tenant account, served
+         *     from the cloud store copy (available when paired devices are offline per
+         *     `DOMAIN-FLOWS.md` F4). Emits an RFC 8288 `Link: <...>; rel="next"` header
+         *     when additional pages exist.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: bot, act: read}`).
+         *     - Supports optional exact-match filters via query parameters (`placement`,
+         *       `approval_mode`, `name`, `computer_id`, `memory_on`).
+         */
         get: operations["listBots"];
         put?: never;
-        /** Create bot */
+        /**
+         * Create bot
+         * @description Creates a new bot in the caller's tenant account, validates optional
+         *     `default_selection` (`cloud | profile | manual`) against
+         *     `account_model_policies` (`403 model_policy_violation` on policy denial;
+         *     `404` for cross-tenant or missing `profile_id`), persists the cloud copy,
+         *     and enqueues an ordered `bot.create` command for the target device so
+         *     writes succeed even when the bot is offline (`DOMAIN-FLOWS.md` F4).
+         *
+         *     Accepted JSON fields:
+         *     - `name` (string, required, 1..128 chars)
+         *     - `id` (optional 26-char Crockford ULID)
+         *     - `avatar` (optional string)
+         *     - `instructions` (optional string, standing SOUL.md instructions)
+         *     - `models` (optional JSON object mapping roles to engine/model specs)
+         *     - `default_selection` (optional `ModelSelection`: `cloud | profile | manual`)
+         *     - `computer_id` (optional 26-char ULID)
+         *     - `placement` (optional: `host`, `companion`, `host_with_failover`, `local`, `cloud`, `hybrid`; default `host`)
+         *     - `approval_mode` (optional: `ask`, `auto`, `full`, `safe`, `normal`, `ask_all`, `full_auto`; default `ask`)
+         *     - `memory_on` (optional boolean; default `true`)
+         *     - `device_id` (optional target device ULID for initial command routing)
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+         *     - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+         */
         post: operations["createBot"];
         delete?: never;
         options?: never;
@@ -721,7 +756,17 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Import bot */
+        /**
+         * Import bot
+         * @description Imports a bot definition (flat template or `{bot, grants}` envelope) into
+         *     the caller's tenant account, excluding any credentials or cross-tenant
+         *     identifiers, validates optional `default_selection` against org policy,
+         *     atomically persists the bot and its non-secret `bot_grants`, and enqueues
+         *     an ordered `bot.import` command for device sync (`DOMAIN-FLOWS.md` F4).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+         *     - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+         */
         post: operations["importBot"];
         delete?: never;
         options?: never;
@@ -736,15 +781,44 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get bot */
+        /**
+         * Get bot
+         * @description Fetches one active bot by ULID (or unique tenant-scoped name) from the
+         *     cloud store copy. Cross-tenant bot identifiers return `404 not_found`
+         *     with no existence leak.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: bot, act: read}`).
+         */
         get: operations["getBot"];
         put?: never;
         post?: never;
-        /** Delete bot */
+        /**
+         * Delete bot
+         * @description Soft-deletes a bot in the caller's tenant account and enqueues an ordered
+         *     `bot.delete` command for device sync (`DOMAIN-FLOWS.md` F4).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: bot, act: admin}` — `owner` and
+         *       `admin` allowed; `member`, `viewer`, `approver` receive `403 forbidden`).
+         *     - Cross-tenant `botId` returns `404 not_found` with no existence leak.
+         *     - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+         */
         delete: operations["deleteBot"];
         options?: never;
         head?: never;
-        /** Update bot */
+        /**
+         * Update bot
+         * @description Partially updates a bot in the caller's tenant account, enforcing
+         *     optimistic concurrency when `version` / `base_version` is supplied
+         *     (`409 conflict`), validating optional `default_selection` against
+         *     `account_model_policies` (`403 model_policy_violation` on policy denial;
+         *     `404` for cross-tenant or missing `profile_id`), bumping `version`, and
+         *     enqueueing an ordered `bot.update` command for device sync
+         *     (`DOMAIN-FLOWS.md` F4).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+         *     - Cross-tenant `botId` returns `404 not_found`.
+         *     - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+         */
         patch: operations["updateBot"];
         trace?: never;
     };
@@ -756,7 +830,16 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Put bot instructions */
+        /**
+         * Put bot instructions
+         * @description Replaces a bot's standing `SOUL.md` instructions (`instructions`, `soul`,
+         *     or `content`), optionally checks `version`/`base_version` for optimistic
+         *     concurrency (`409 conflict`), bumps `version`, and enqueues an ordered
+         *     `bot.instructions.put` command for device sync (`DOMAIN-FLOWS.md` F4).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+         *     - Cross-tenant `botId` returns `404 not_found`.
+         */
         put: operations["putBotInstructions"];
         post?: never;
         delete?: never;
@@ -772,9 +855,25 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get bot grants */
+        /**
+         * Get bot grants
+         * @description Returns the bot projection with its current non-secret `grants` array from
+         *     `bot_grants`, served from the cloud copy (`DOMAIN-FLOWS.md` F4).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: bot, act: read}`).
+         *     - Cross-tenant `botId` returns `404 not_found`.
+         */
         get: operations["getBotGrants"];
-        /** Put bot grants */
+        /**
+         * Put bot grants
+         * @description Atomically replaces the bot's non-secret `bot_grants` set, bumps the bot's
+         *     `version`, and enqueues an ordered `bot.grants.put` command for device
+         *     sync (`DOMAIN-FLOWS.md` F4). Accepts `grants` (or `items`) as an array of
+         *     `{kind, ref}` entries or a category map (`{mcp: [...], skills: [...]}`).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+         *     - Cross-tenant `botId` returns `404 not_found`.
+         */
         put: operations["putBotGrants"];
         post?: never;
         delete?: never;
@@ -791,7 +890,17 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Set bot placement */
+        /**
+         * Set bot placement
+         * @description Updates a bot's execution placement (`host`, `companion`,
+         *     `host_with_failover`, or local aliases `local`, `cloud`, `hybrid`),
+         *     optional `computer_id` and `device_id`, bumps `version`, and enqueues an
+         *     ordered `bot.placement.set` command for device sync (`DOMAIN-FLOWS.md` F4,
+         *     F5).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+         *     - Cross-tenant `botId` or `device_id` returns `404 not_found`.
+         */
         put: operations["setBotPlacement"];
         post?: never;
         delete?: never;
@@ -809,7 +918,16 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Export bot */
+        /**
+         * Export bot
+         * @description Exports a portable, secret-free bot definition (including standing
+         *     instructions, model role mappings, `default_selection`, non-secret
+         *     capability grants, and `exported_at` timestamp; credentials, API keys,
+         *     connections, and tenant IDs are strictly excluded) from the cloud copy.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: bot, act: read}`).
+         *     - Cross-tenant `botId` returns `404 not_found`.
+         */
         post: operations["exportBot"];
         delete?: never;
         options?: never;
@@ -835,6 +953,64 @@ export interface paths {
          * @description Creates a new conversation for a bot in the caller's tenant account. Supports optional `kind` (`direct`, `channel`, `thread`, `routine`), `title`, `channel_id`, `parent_id`, and CR-010 model selection (`selection` inline override or `selection_id` staged reference). Queues a command and returns `202` when a host-placed bot is offline and command queueing is active.
          */
         post: operations["createConversation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/bots/{botId}/conversations/{conversationId}/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create a conversation run from a staged selection or inline prompt (F22 Step 2A)
+         * @description Implements F22 Step 2A (`POST /api/v1/bots/{botId}/conversations/{conversationId}/runs`).
+         *     Accepts `{selection_id}` alone (atomically consuming the encrypted staged
+         *     prompt via Redis `GETDEL`, zero prompt re-upload; returns `410 stage_expired`
+         *     or `410 stage_already_consumed` on expiry/replay) or an inline
+         *     `prompt_payload` / `blocks` / `text` with optional `selection` for 1-RTT
+         *     execution. Persists the user message and run with pinned CR-010 selection
+         *     metadata (`selection_id`, `selection_mode`, `profile_id`, `resolved_model`,
+         *     `reasoning_effort`), forwards to an online bot (`200 OK`) or enqueues a
+         *     durable offline command (`202 Accepted` with `X-Hugo-Command-Id`).
+         *     Cross-tenant `botId` or `conversationId` returns `404 not_found`.
+         */
+        post: operations["createConversationRun"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/bots/{botId}/runs/select": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Pre-flight model selection and prompt staging for a bot run (F22 Step 1)
+         * @description Implements F22 Step 1 (`POST /api/v1/bots/{botId}/runs/select`). Evaluates
+         *     the requested `ModelSelection` (`cloud`, `profile`, or `manual`) against
+         *     the caller's `EffectiveModelPolicy`, optionally mints a new persisted
+         *     `conversation_id` when omitted, stages the encrypted `prompt_payload` into
+         *     the tenant-isolated short-lived Redis store (`60s` default TTL) so Step 2
+         *     avoids prompt re-upload, writes a `model_selection_receipts` row, and
+         *     emits `model.selection.resolved` (never carrying prompt content). Rejects
+         *     disallowed modes/models (including `cloud_auto_only` Auto Lockdown) with
+         *     `403 model_policy_violation` and an `audit_events` row. Rejects payloads
+         *     exceeding the staging byte cap with `413 stage_payload_too_large`.
+         */
+        post: operations["selectRunModel"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2622,7 +2798,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List inference models */
+        /**
+         * List inference models
+         * @description Returns enabled platform-managed HUGO Inference catalog entries from `price_list`, including logical aliases (`hugo/fast`, `hugo/smart`), pinned provider models (including `xai`), capabilities, and micro-dollar rates.
+         */
         get: operations["listInferenceModels"];
         put?: never;
         post?: never;
@@ -2641,7 +2820,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Create chat completion */
+        /**
+         * Create chat completion
+         * @description OpenAI-compatible platform-managed chat completions proxy routed via Bifrost with the caller account's virtual key. Enforces Casbin (`inference:use`), per-account and per-key rate limits, monthly budget and prepaid credit reservation, unbuffered SSE streaming or JSON passthrough, and exact usage settlement even on client disconnect. Rejects tenant BYOK credential injection and `local:*` model references.
+         */
         post: operations["createChatCompletion"];
         delete?: never;
         options?: never;
@@ -2658,7 +2840,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Create response */
+        /**
+         * Create response
+         * @description OpenAI Responses API compatible platform-managed inference proxy routed via Bifrost with prepaid credit reservation, SSE or JSON passthrough, and exact usage settlement.
+         */
         post: operations["createResponse"];
         delete?: never;
         options?: never;
@@ -2675,8 +2860,259 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Create embedding */
+        /**
+         * Create embedding
+         * @description OpenAI-compatible platform-managed embeddings proxy routed via Bifrost with prepaid credit reservation and exact usage settlement.
+         */
         post: operations["createEmbedding"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/inference/select": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Pre-flight model selection and staging for inference clients (F22 Step 1)
+         * @description Standalone F22 Step 1 endpoint for `hugo-cli`, `hugod`, and SDK inference
+         *     clients holding `inference:use`. Resolves `cloud:*` or `local:*` target
+         *     under the caller's `EffectiveModelPolicy`, optionally stages an encrypted
+         *     `prompt_payload` in Redis, records a `model_selection_receipts` row, and
+         *     emits `model.selection.resolved` (never carrying prompt content).
+         */
+        post: operations["selectInferenceModel"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/inference/selections/{selectionId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Immediately evict a staged prompt for a selection receipt
+         * @description Immediately deletes the encrypted staged prompt stored under
+         *     `selectionId` (for example after local execution dispatch or user
+         *     cancellation). Enforces tenant and caller ownership isolation (`404 not_found`
+         *     for cross-tenant receipts). Enforced by Casbin (`x-authz: {obj: inference, act: use}`).
+         */
+        delete: operations["evictStagedSelection"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/model-profiles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List visible model profiles
+         * @description Returns natural-language `model_profiles` visible to the signed-in caller
+         *     within the active tenant account (account-scoped, bot-scoped, and the
+         *     caller's own user-scoped profiles; admins holding `model_profile:admin`
+         *     may inspect all user-scoped profiles in the tenant). Supports optional
+         *     filtering by `scope` and `bot_id`, plus opaque cursor pagination.
+         *     Enforced by Casbin (`x-authz: {obj: model_profile, act: read}`).
+         */
+        get: operations["listModelProfiles"];
+        put?: never;
+        /**
+         * Create a model profile
+         * @description Creates a natural-language `model_profiles` record (`scope`: `user`,
+         *     `bot`, or `account`). Creating an `account`-scoped profile or setting
+         *     `locked_by_org: true` requires `model_profile:admin` in addition to
+         *     `model_profile:write`. Blocked unconditionally when the calling run is
+         *     tainted (`403 taint_hard_block`, `POL-TAINT`). Emits `model.profile.changed`.
+         */
+        post: operations["createModelProfile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/model-profiles/{profileId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get a model profile
+         * @description Returns a single `model_profiles` record by ULID within the caller's
+         *     tenant. Cross-tenant or invisible user-scoped profiles return `404 not_found`
+         *     with an email-free refusal audit row.
+         */
+        get: operations["getModelProfile"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete a model profile
+         * @description Soft-deletes a `model_profiles` record. Deleting an `account`-scoped or
+         *     `locked_by_org` profile (or another user's `user`-scoped profile) requires
+         *     `model_profile:admin`. Returns `409 profile_in_use` when referenced by an
+         *     active `account_model_policies.locked_profile_id`. Blocked when tainted
+         *     (`403 taint_hard_block`). Emits `model.profile.changed`.
+         */
+        delete: operations["deleteModelProfile"];
+        options?: never;
+        head?: never;
+        /**
+         * Update a model profile
+         * @description Applies an optimistic-concurrency update (`version` must match the stored
+         *     row or `409 conflict` is returned). Modifying an `account`-scoped profile,
+         *     a `locked_by_org` profile, toggling `locked_by_org`, or modifying another
+         *     user's `user`-scoped profile requires `model_profile:admin`. Blocked when
+         *     the calling run is tainted (`403 taint_hard_block`). Emits
+         *     `model.profile.changed`.
+         */
+        patch: operations["updateModelProfile"];
+        trace?: never;
+    };
+    "/api/v1/model-profiles:test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Dry-run a model profile against a sample prompt
+         * @description Evaluates a stored (`profile_id`) or inline (`profile_text`) natural-language
+         *     model profile against a sample prompt using `ModelSelector.TestProfile`.
+         *     Does not stage the prompt or persist a selection receipt. Cross-tenant
+         *     `profile_id` or `bot_id` returns `404 not_found`.
+         */
+        post: operations["testModelProfile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/model-policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get account model governance policy and overrides
+         * @description Returns the active account's default `account_model_policies` row (if
+         *     configured) and all per-bot / per-role governance overrides within the
+         *     caller's tenant. Enforced by Casbin (`x-authz: {obj: model_policy, act: read}`).
+         */
+        get: operations["getAccountModelPolicy"];
+        /**
+         * Upsert account model governance policy or override
+         * @description Creates or updates the account-default `account_model_policies` row
+         *     (`bot_id` and `role_name` omitted) or a scoped per-bot / per-role
+         *     override. Enforces optimistic concurrency (`version` mismatch returns
+         *     `409 conflict`), validates tenant ownership of `bot_id` and
+         *     `locked_profile_id` (`404 not_found` cross-tenant), blocks tainted runs
+         *     unconditionally (`403 taint_hard_block`), and emits `model.policy.changed`.
+         *     Enforced by Casbin (`x-authz: {obj: model_policy, act: admin}`).
+         */
+        put: operations["putAccountModelPolicy"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/model-policy/overrides/{overrideId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete a scoped model policy override
+         * @description Deletes a non-default per-bot or per-role `account_model_policies`
+         *     override by ULID. Refuses deletion of the account default policy with
+         *     `422 validation_failed`. Cross-tenant overrides return `404 not_found`.
+         *     Blocked when tainted (`403 taint_hard_block`). Emits `model.policy.changed`.
+         *     Enforced by Casbin (`x-authz: {obj: model_policy, act: admin}`).
+         */
+        delete: operations["deleteAccountModelPolicyOverride"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/model-policy/effective": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Resolve effective model governance policy
+         * @description Computes the strictest-wins `EffectiveModelPolicy` intersection across the
+         *     account default policy, optional `bot_id` override, and the caller's
+         *     assigned Casbin domain roles (or an explicit `role_name` query parameter
+         *     when the caller holds `model_policy:admin`). Cross-tenant `bot_id` returns
+         *     `404 not_found`.
+         */
+        get: operations["getEffectiveModelPolicy"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/models/catalog": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List permitted cloud and local selectable models
+         * @description Returns the unified selectable model catalog (`cloud:<provider>/<model>`
+         *     plus any eligible `local:` candidates) filtered by the caller's resolved
+         *     `EffectiveModelPolicy`, alongside that `effective_policy` object so Web,
+         *     Mobile, Desktop, and CLI pickers render the active governance banner and
+         *     permitted models in one request. Under `cloud_auto_only`, returns the
+         *     managed policy banner and managed auto targets without exposing
+         *     disallowed manual picks.
+         */
+        get: operations["listSelectableModels"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -4015,6 +4451,36 @@ export interface components {
             expires_at?: string;
             device?: components["schemas"]["Device"];
         };
+        /** @description Non-secret capability grant attached to a bot (`bot_grants`). */
+        BotGrant: {
+            /** @description Unique grant ULID. */
+            id?: string;
+            /** @description Owning bot ULID. */
+            bot_id?: string;
+            /** @description Grant category (`mcp`, `skill`, `builtin`, `delegate`, `browser`, `credential`, `connector`, `plugin`, `routine`, `tool`). */
+            kind: string;
+            /** @description Non-secret grant target reference within `kind`. */
+            ref: string;
+        };
+        /** @description Dynamic model selection mode (`cloud`, `profile`, or `manual`) carried on `bots.default_selection`, conversations, and chat prompts (`CR-010`, `D-065`). */
+        ModelSelection: {
+            /**
+             * @description Routing mode (`cloud`, `profile`, or `manual`).
+             * @enum {string}
+             */
+            mode: "cloud" | "profile" | "manual";
+            /** @description Stored natural-language model profile ULID (valid only when `mode=profile`, mutually exclusive with `profile_text`). */
+            profile_id?: string;
+            /** @description Inline natural-language routing instructions (valid only when `mode=profile`, mutually exclusive with `profile_id`). */
+            profile_text?: string;
+            /** @description Canonical namespaced model reference (`cloud:<provider>/<model>` or `local:<engine>/<model>`, required when `mode=manual`). */
+            model_ref?: string;
+            /**
+             * @description Adaptive or explicit reasoning effort depth ceiling.
+             * @enum {string}
+             */
+            reasoning_effort?: "auto" | "none" | "low" | "medium" | "high" | "max";
+        };
         /** @description Projection of table `bots` (secret and tenant columns never returned). */
         Bot: {
             id?: string;
@@ -4022,10 +4488,23 @@ export interface components {
             avatar?: string;
             instructions?: string;
             models?: unknown;
+            default_selection?: components["schemas"]["ModelSelection"];
             computer_id?: string;
             placement?: string;
             approval_mode?: string;
             memory_on?: boolean;
+            /** @description Attached non-secret capability grants returned by grants and export operations. */
+            grants?: components["schemas"]["BotGrant"][];
+            /**
+             * Format: int64
+             * @description Per-device monotonic cloud-to-bot command sequence number when a mutation queued a sync command.
+             */
+            command_cseq?: number;
+            /**
+             * Format: date-time
+             * @description UTC export timestamp populated on `exportBot` responses.
+             */
+            exported_at?: string;
             /** Format: int64 */
             version?: number;
             /** Format: date-time */
@@ -4917,9 +5396,83 @@ export interface components {
             /** Format: date-time */
             created_at?: string;
         };
-        /** @description InferenceModel: fields are completed by the owning ticket before code (rule 18). */
+        /** @description Platform-managed HUGO Inference catalog entry backed by `price_list` (CR-008, CR-010, CR-012). */
         InferenceModel: {
-            [key: string]: unknown;
+            /** @description Logical HUGO model ID (`hugo/fast`, `hugo/smart`) or pinned `<provider>/<model>` ID. */
+            id: string;
+            /** @description Human-readable display name shown in clients and pickers. */
+            display_name: string;
+            /**
+             * @description Logical namespace (`hugo`) or upstream inference provider (including `xai` per CR-008).
+             * @enum {string}
+             */
+            provider: "hugo" | "openai" | "anthropic" | "google" | "vertex" | "xai" | "compat";
+            /** @description Canonical upstream `<provider>/<model>` routed via Bifrost. */
+            upstream_model?: string;
+            /** @description Maximum context window size in tokens. */
+            context_window?: number;
+            /** @description Whether the model supports image inputs. */
+            vision?: boolean;
+            /** @description Whether the model supports function/tool calls. */
+            tool_calls?: boolean;
+            /** @description Whether the model supports JSON schema structured outputs. */
+            structured_outputs?: boolean;
+            /** @description Whether the model accepts the `reasoning_effort` parameter (CR-008). */
+            reasoning_effort?: boolean;
+            /** @description CR-010 mirror of `reasoning_effort` from `price_list.supports_reasoning_effort`. */
+            supports_reasoning_effort?: boolean;
+            /**
+             * Format: int64
+             * @description Input token price in micro-dollars per 1M tokens (`1,000,000 = $1.00 USD`).
+             */
+            input_per_mtok_micros?: number;
+            /**
+             * Format: int64
+             * @description Output token price in micro-dollars per 1M tokens (`1,000,000 = $1.00 USD`).
+             */
+            output_per_mtok_micros?: number;
+            /**
+             * Format: int64
+             * @description Cache-read input price in micro-dollars per 1M tokens (CR-012).
+             */
+            cache_read_per_mtok_micros?: number;
+            /**
+             * Format: int64
+             * @description Cache-write input price in micro-dollars per 1M tokens (CR-012).
+             */
+            cache_write_per_mtok_micros?: number;
+            /**
+             * Format: int64
+             * @description Reasoning output token price in micro-dollars per 1M tokens (CR-012).
+             */
+            reasoning_per_mtok_micros?: number;
+            /**
+             * Format: int64
+             * @description Embedding token price in micro-dollars per 1M tokens (CR-012).
+             */
+            embedding_per_mtok_micros?: number;
+            /** @description Input token price in USD per 1M tokens (`input_per_mtok_micros / 1_000_000`). */
+            input_per_mtok?: number;
+            /** @description Output token price in USD per 1M tokens (`output_per_mtok_micros / 1_000_000`). */
+            output_per_mtok?: number;
+            /** @description CR-010 logical aliases resolving to this model. */
+            aliases?: string[];
+            /**
+             * @description CR-010 catalog cost tier for routing and policy evaluation.
+             * @enum {string}
+             */
+            cost_tier?: "economy" | "standard" | "flagship" | "unlimited";
+            /** @description CR-010 flag indicating whether the model router may select this model. */
+            router_eligible?: boolean;
+            /**
+             * @description CR-012 rate-card SKU kind.
+             * @enum {string}
+             */
+            sku_kind?: "llm" | "router" | "embedding" | "multimodal";
+            /** @description CR-012 rate-card version identifier. */
+            rate_card_version?: string;
+            /** @description Whether this catalog entry is currently enabled. */
+            enabled?: boolean;
         };
         /** @description Balance: fields are completed by the owning ticket before code (rule 18). */
         Balance: {
@@ -5535,6 +6088,275 @@ export interface components {
             /** Format: date-time */
             rotated_at?: string;
         };
+        /**
+         * @description Ownership and visibility scope for a natural-language model profile (CR-010).
+         * @enum {string}
+         */
+        ModelProfileScope: "user" | "bot" | "account";
+        /**
+         * @description Dynamic model selection mode (`cloud`, `profile`, or `manual`) (CR-010).
+         * @enum {string}
+         */
+        ModelRoutingMode: "cloud" | "profile" | "manual";
+        /**
+         * @description Adaptive or explicit reasoning effort depth ceiling (CR-010).
+         * @enum {string}
+         */
+        ModelReasoningEffort: "auto" | "none" | "low" | "medium" | "high" | "max";
+        /**
+         * @description Account model governance lock mode (CR-010).
+         * @enum {string}
+         */
+        ModelLockMode: "unrestricted" | "curated" | "profile_locked" | "cloud_auto_only";
+        /**
+         * @description Normalized relative model cost tier (CR-010).
+         * @enum {string}
+         */
+        ModelCostTier: "economy" | "standard" | "flagship" | "unlimited";
+        /**
+         * @description Router-assigned task complexity tier (CR-010).
+         * @enum {string}
+         */
+        ModelComplexity: "easy" | "medium" | "large" | "expert";
+        /**
+         * @description Namespaced model execution plane (`cloud` or `local`) (CR-010).
+         * @enum {string}
+         */
+        ModelProviderScope: "cloud" | "local";
+        /**
+         * @description How the model selector resolved the target model (CR-010).
+         * @enum {string}
+         */
+        ModelDecisionSource: "direct" | "router_fast" | "fallback_heuristic";
+        /** @description Natural-language model routing profile stored in `model_profiles` (CR-010). */
+        ModelProfile: {
+            id: string;
+            scope: components["schemas"]["ModelProfileScope"];
+            owner_user_id?: string;
+            bot_id?: string;
+            slug: string;
+            name: string;
+            description?: string;
+            instructions: string;
+            fallback_model_ref: string;
+            default_reasoning_effort: components["schemas"]["ModelReasoningEffort"];
+            is_default: boolean;
+            locked_by_org: boolean;
+            /** Format: int64 */
+            version: number;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /** @description Paginated list of visible `model_profiles` records (CR-010). */
+        ModelProfileList: {
+            items: components["schemas"]["ModelProfile"][];
+            next_cursor?: string;
+        };
+        /** @description Request payload for creating a natural-language model profile (CR-010). */
+        CreateModelProfileRequest: {
+            scope: components["schemas"]["ModelProfileScope"];
+            bot_id?: string;
+            slug: string;
+            name: string;
+            description?: string;
+            instructions: string;
+            fallback_model_ref: string;
+            default_reasoning_effort?: components["schemas"]["ModelReasoningEffort"];
+            is_default?: boolean;
+            locked_by_org?: boolean;
+        };
+        /** @description Optimistic-concurrency partial update for a natural-language model profile (CR-010). */
+        UpdateModelProfileRequest: {
+            /** Format: int64 */
+            version: number;
+            slug?: string;
+            name?: string;
+            description?: string;
+            instructions?: string;
+            fallback_model_ref?: string;
+            default_reasoning_effort?: components["schemas"]["ModelReasoningEffort"];
+            is_default?: boolean;
+            locked_by_org?: boolean;
+        };
+        /** @description Dry-run model profile evaluation request (`POST /api/v1/model-profiles:test`, CR-010). */
+        TestModelProfileRequest: {
+            profile_id?: string;
+            profile_text?: string;
+            fallback_model_ref?: string;
+            bot_id?: string;
+            sample_prompt: string;
+            hints?: components["schemas"]["PromptHints"];
+            local_candidates?: components["schemas"]["SelectionCandidate"][];
+        };
+        /** @description Enterprise model governance policy row stored in `account_model_policies` (CR-010). */
+        AccountModelPolicy: {
+            id: string;
+            bot_id?: string;
+            role_name?: string;
+            lock_mode: components["schemas"]["ModelLockMode"];
+            allowed_modes: components["schemas"]["ModelRoutingMode"][];
+            locked_profile_id?: string;
+            default_cloud_model?: string;
+            allowed_cloud_models?: string[];
+            allowed_local_providers?: string[];
+            allow_local_byok: boolean;
+            allow_custom_profile_text: boolean;
+            max_reasoning_effort: components["schemas"]["ModelReasoningEffort"];
+            max_cost_tier: components["schemas"]["ModelCostTier"];
+            updated_by?: string;
+            /** Format: int64 */
+            version: number;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /** @description Account default model governance policy together with all per-bot and per-role overrides (CR-010). */
+        AccountModelPolicyBundle: {
+            default_policy?: components["schemas"]["AccountModelPolicy"];
+            items: components["schemas"]["AccountModelPolicy"][];
+        };
+        /** @description Upsert request for the account default model governance policy or a scoped override (CR-010). */
+        PutAccountModelPolicyRequest: {
+            bot_id?: string;
+            role_name?: string;
+            lock_mode: components["schemas"]["ModelLockMode"];
+            allowed_modes?: components["schemas"]["ModelRoutingMode"][];
+            locked_profile_id?: string;
+            default_cloud_model?: string;
+            allowed_cloud_models?: string[];
+            allowed_local_providers?: string[];
+            allow_local_byok?: boolean;
+            allow_custom_profile_text?: boolean;
+            max_reasoning_effort?: components["schemas"]["ModelReasoningEffort"];
+            max_cost_tier?: components["schemas"]["ModelCostTier"];
+            /** Format: int64 */
+            version?: number;
+        };
+        /** @description Strictest-wins intersection of account default, bot override, and role override policies (CR-010). */
+        EffectiveModelPolicy: {
+            bot_id?: string;
+            role_name?: string;
+            lock_mode: components["schemas"]["ModelLockMode"];
+            allowed_modes: components["schemas"]["ModelRoutingMode"][];
+            locked_profile_id?: string;
+            default_cloud_model?: string;
+            allowed_cloud_models?: string[];
+            allowed_local_providers?: string[];
+            allow_local_byok: boolean;
+            allow_custom_profile_text: boolean;
+            max_reasoning_effort: components["schemas"]["ModelReasoningEffort"];
+            max_cost_tier: components["schemas"]["ModelCostTier"];
+            applied_policy_ids: string[];
+        };
+        /** @description Unified selectable cloud or local model catalog entry (CR-010). */
+        SelectionCandidate: {
+            model_ref: string;
+            provider_scope: components["schemas"]["ModelProviderScope"];
+            provider: string;
+            model_id: string;
+            display_name?: string;
+            aliases?: string[];
+            cost_tier: components["schemas"]["ModelCostTier"];
+            supports_reasoning_effort?: boolean;
+            supports_tools?: boolean;
+            supports_vision?: boolean;
+            /** Format: int32 */
+            context_window?: number;
+            router_eligible?: boolean;
+        };
+        /** @description Policy-filtered catalog of selectable cloud and local models paired with the caller's effective policy (CR-010). */
+        SelectableModelCatalog: {
+            items: components["schemas"]["SelectionCandidate"][];
+            effective_policy: components["schemas"]["EffectiveModelPolicy"];
+        };
+        /** @description Lightweight structural signals describing a prompt for pre-flight routing without exposing raw secrets (CR-010). */
+        PromptHints: {
+            /** Format: int32 */
+            approx_tokens?: number;
+            /** Format: int32 */
+            attachment_count?: number;
+            has_images?: boolean;
+            requires_tools?: boolean;
+            requires_vision?: boolean;
+            /** Format: int32 */
+            recent_turn_count?: number;
+        };
+        /** @description F22 Step 1 request body for `POST /api/v1/bots/{botId}/runs/select` (CR-010). */
+        SelectRunModelRequest: {
+            conversation_id?: string;
+            selection?: components["schemas"]["ModelSelection"];
+            /** @description Optional full prompt payload staged encrypted in short-lived Redis so Step 2A avoids re-uploading it. */
+            prompt_payload?: {
+                [key: string]: unknown;
+            };
+            task_excerpt?: string;
+            hints?: components["schemas"]["PromptHints"];
+            local_candidates?: components["schemas"]["SelectionCandidate"][];
+            stage_prompt?: boolean;
+            /** Format: int32 */
+            stage_ttl_seconds?: number;
+        };
+        /** @description F22 Step 1 request body for `POST /api/v1/inference/select` (CR-010). */
+        SelectInferenceModelRequest: {
+            bot_id?: string;
+            conversation_id?: string;
+            selection?: components["schemas"]["ModelSelection"];
+            /** @description Optional full prompt payload staged encrypted in short-lived Redis so Step 2A avoids re-uploading it. */
+            prompt_payload?: {
+                [key: string]: unknown;
+            };
+            task_excerpt?: string;
+            hints?: components["schemas"]["PromptHints"];
+            local_candidates?: components["schemas"]["SelectionCandidate"][];
+            stage_prompt?: boolean;
+            /** Format: int32 */
+            stage_ttl_seconds?: number;
+        };
+        /** @description Result of pre-flight model selection or profile dry-run (CR-010, F22 Step 1). */
+        SelectDecision: {
+            selection_id: string;
+            conversation_id?: string;
+            mode_requested: components["schemas"]["ModelRoutingMode"];
+            profile_id?: string;
+            resolved_target: string;
+            provider_scope: components["schemas"]["ModelProviderScope"];
+            provider?: string;
+            model_id?: string;
+            reasoning_effort: components["schemas"]["ModelReasoningEffort"];
+            complexity?: components["schemas"]["ModelComplexity"];
+            rationale_short?: string;
+            decision_source: components["schemas"]["ModelDecisionSource"];
+            /** Format: int32 */
+            router_latency_ms?: number;
+            staged: boolean;
+            /** Format: date-time */
+            stage_expires_at?: string;
+        };
+        /** @description Structured message content block for inline conversation runs. */
+        RunMessageBlock: {
+            kind: string;
+            text?: string;
+            ref?: string;
+            mime_type?: string;
+            blob_id?: string;
+            name?: string;
+        };
+        /** @description F22 Step 2A request body for `POST /api/v1/bots/{botId}/conversations/{conversationId}/runs` accepting either a pre-staged `selection_id` alone or an inline prompt payload (CR-010). */
+        CreateConversationRunRequest: {
+            selection_id?: string;
+            prompt_payload?: {
+                [key: string]: unknown;
+            };
+            blocks?: components["schemas"]["RunMessageBlock"][];
+            text?: string;
+            selection?: components["schemas"]["ModelSelection"];
+            /** @enum {string} */
+            origin?: "person" | "routine" | "outside";
+            parent_run?: string;
+            hints?: components["schemas"]["PromptHints"];
+            local_candidates?: components["schemas"]["SelectionCandidate"][];
+        };
     };
     responses: {
         /** @description Bad request */
@@ -5639,6 +6461,23 @@ export interface components {
                 "application/problem+json": components["schemas"]["Problem"];
             };
         };
+        /** @description Request or staged prompt payload exceeds maximum allowed size */
+        PayloadTooLarge: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "type": "about:blank",
+                 *       "title": "Payload Too Large",
+                 *       "status": 413,
+                 *       "code": "stage_payload_too_large"
+                 *     }
+                 */
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
         /** @description Validation failed */
         Validation: {
             headers: {
@@ -5707,6 +6546,42 @@ export interface components {
                 "application/problem+json": components["schemas"]["Problem"];
             };
         };
+        /** @description Insufficient prepaid credit balance or monthly budget exceeded */
+        PaymentRequired: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "type": "about:blank",
+                 *       "title": "Payment Required",
+                 *       "status": 402,
+                 *       "code": "insufficient_credit",
+                 *       "detail": "insufficient credit balance"
+                 *     }
+                 */
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description Upstream inference gateway unavailable */
+        BadGateway: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "type": "about:blank",
+                 *       "title": "Bad Gateway",
+                 *       "status": 502,
+                 *       "code": "upstream_unavailable",
+                 *       "detail": "inference upstream unavailable"
+                 *     }
+                 */
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
     };
     parameters: {
         Cursor: string;
@@ -5728,6 +6603,8 @@ export interface components {
         MessageId: string;
         /** @description Model selection receipt ULID pinned on the run or conversation (CR-010) */
         SelectionId: string;
+        /** @description Conversation ULID reused or minted by pre-flight model selection (CR-010) */
+        ConversationId: string;
     };
     pathItems: never;
 }
@@ -7339,6 +8216,16 @@ export interface operations {
             query?: {
                 cursor?: components["parameters"]["Cursor"];
                 limit?: components["parameters"]["Limit"];
+                /** @description Optional exact-match filter on bot placement. */
+                placement?: "host" | "companion" | "host_with_failover" | "local" | "cloud" | "hybrid";
+                /** @description Optional exact-match filter on bot approval mode. */
+                approval_mode?: "ask" | "auto" | "full" | "safe" | "normal" | "ask_all" | "full_auto";
+                /** @description Optional exact-match filter on bot name. */
+                name?: string;
+                /** @description Optional exact-match filter on target computer ULID. */
+                computer_id?: string;
+                /** @description Optional exact-match filter on whether bot memory is enabled. */
+                memory_on?: boolean;
             };
             header?: never;
             path?: never;
@@ -7350,13 +8237,38 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Optional RFC 8288 pagination link (`<...>; rel="next"`). */
+                    Link?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     /**
                      * @example {
-                     *       "items": []
+                     *       "items": [
+                     *         {
+                     *           "id": "01J00000000000000000000101",
+                     *           "name": "atlas",
+                     *           "instructions": "You are Atlas, Acme Robotics' primary operations assistant.",
+                     *           "models": {
+                     *             "main": {
+                     *               "engine": "hugo",
+                     *               "model": "hugo/smart"
+                     *             }
+                     *           },
+                     *           "default_selection": {
+                     *             "mode": "cloud",
+                     *             "reasoning_effort": "auto"
+                     *           },
+                     *           "placement": "host_with_failover",
+                     *           "approval_mode": "auto",
+                     *           "memory_on": true,
+                     *           "version": 1,
+                     *           "created_at": "2026-12-12T00:00:00Z"
+                     *         }
+                     *       ]
                      *     }
                      */
                     "application/json": {
@@ -7385,9 +8297,22 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
+        /** @description Bot configuration fields; see operation description for validation rules. */
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "name": "sales-ops",
+                 *       "instructions": "Keep the CRM accurate and prepare the weekly pipeline review.",
+                 *       "placement": "host_with_failover",
+                 *       "approval_mode": "auto",
+                 *       "memory_on": true,
+                 *       "default_selection": {
+                 *         "mode": "cloud",
+                 *         "reasoning_effort": "auto"
+                 *       }
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -7398,11 +8323,30 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000105",
+                     *       "name": "sales-ops",
+                     *       "instructions": "Keep the CRM accurate and prepare the weekly pipeline review.",
+                     *       "models": {},
+                     *       "default_selection": {
+                     *         "mode": "cloud",
+                     *         "reasoning_effort": "auto"
+                     *       },
+                     *       "placement": "host_with_failover",
+                     *       "approval_mode": "auto",
+                     *       "memory_on": true,
+                     *       "command_cseq": 1,
+                     *       "version": 1,
+                     *       "created_at": "2026-12-12T00:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["Bot"];
                 };
             };
@@ -7426,9 +8370,30 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
+        /** @description Flat bot export template or `{bot, grants}` bundle (secrets excluded). */
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "bot": {
+                 *         "name": "research-ops",
+                 *         "instructions": "Gather cited research summaries without external side effects.",
+                 *         "placement": "host_with_failover",
+                 *         "approval_mode": "ask",
+                 *         "memory_on": true
+                 *       },
+                 *       "grants": [
+                 *         {
+                 *           "kind": "skill",
+                 *           "ref": "export-leads"
+                 *         },
+                 *         {
+                 *           "kind": "builtin",
+                 *           "ref": "browser"
+                 *         }
+                 *       ]
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -7439,11 +8404,40 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000106",
+                     *       "name": "research-ops",
+                     *       "instructions": "Gather cited research summaries without external side effects.",
+                     *       "models": {},
+                     *       "placement": "host_with_failover",
+                     *       "approval_mode": "ask",
+                     *       "memory_on": true,
+                     *       "grants": [
+                     *         {
+                     *           "id": "01J00000000000000000000201",
+                     *           "bot_id": "01J00000000000000000000106",
+                     *           "kind": "skill",
+                     *           "ref": "export-leads"
+                     *         },
+                     *         {
+                     *           "id": "01J00000000000000000000202",
+                     *           "bot_id": "01J00000000000000000000106",
+                     *           "kind": "builtin",
+                     *           "ref": "browser"
+                     *         }
+                     *       ],
+                     *       "command_cseq": 2,
+                     *       "version": 1,
+                     *       "created_at": "2026-12-12T00:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["Bot"];
                 };
             };
@@ -7463,6 +8457,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /** @description Bot ULID (or unique tenant-scoped bot name). */
                 botId: string;
             };
             cookie?: never;
@@ -7473,11 +8468,34 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000101",
+                     *       "name": "atlas",
+                     *       "instructions": "You are Atlas, Acme Robotics' primary operations assistant.",
+                     *       "models": {
+                     *         "main": {
+                     *           "engine": "hugo",
+                     *           "model": "hugo/smart"
+                     *         }
+                     *       },
+                     *       "default_selection": {
+                     *         "mode": "cloud",
+                     *         "reasoning_effort": "auto"
+                     *       },
+                     *       "placement": "host_with_failover",
+                     *       "approval_mode": "auto",
+                     *       "memory_on": true,
+                     *       "version": 1,
+                     *       "created_at": "2026-12-12T00:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["Bot"];
                 };
             };
@@ -7499,6 +8517,7 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @description Bot ULID (or unique tenant-scoped bot name). */
                 botId: string;
             };
             cookie?: never;
@@ -7530,13 +8549,26 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @description Bot ULID (or unique tenant-scoped bot name). */
                 botId: string;
             };
             cookie?: never;
         };
+        /** @description Partial bot update payload (`name`, `avatar`, `instructions`, `models`, `default_selection`, `computer_id`, `placement`, `approval_mode`, `memory_on`, optional `version`/`base_version`). */
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "name": "atlas-ops",
+                 *       "approval_mode": "auto",
+                 *       "default_selection": {
+                 *         "mode": "manual",
+                 *         "model_ref": "cloud:anthropic/claude-sonnet-4-5",
+                 *         "reasoning_effort": "medium"
+                 *       },
+                 *       "base_version": 1
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -7547,11 +8579,31 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000101",
+                     *       "name": "atlas-ops",
+                     *       "instructions": "You are Atlas, Acme Robotics' primary operations assistant.",
+                     *       "models": {},
+                     *       "default_selection": {
+                     *         "mode": "manual",
+                     *         "model_ref": "cloud:anthropic/claude-sonnet-4-5",
+                     *         "reasoning_effort": "medium"
+                     *       },
+                     *       "placement": "host_with_failover",
+                     *       "approval_mode": "auto",
+                     *       "memory_on": true,
+                     *       "command_cseq": 3,
+                     *       "version": 2,
+                     *       "created_at": "2026-12-12T00:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["Bot"];
                 };
             };
@@ -7573,13 +8625,20 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @description Bot ULID (or unique tenant-scoped bot name). */
                 botId: string;
             };
             cookie?: never;
         };
+        /** @description Standing instructions payload (`instructions` string; optional `base_version`). */
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "instructions": "You are Atlas. Always confirm before external sends.",
+                 *       "base_version": 2
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -7590,11 +8649,26 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000101",
+                     *       "name": "atlas",
+                     *       "instructions": "You are Atlas. Always confirm before external sends.",
+                     *       "models": {},
+                     *       "placement": "host_with_failover",
+                     *       "approval_mode": "auto",
+                     *       "memory_on": true,
+                     *       "command_cseq": 4,
+                     *       "version": 3,
+                     *       "created_at": "2026-12-12T00:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["Bot"];
                 };
             };
@@ -7614,6 +8688,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /** @description Bot ULID (or unique tenant-scoped bot name). */
                 botId: string;
             };
             cookie?: never;
@@ -7624,11 +8699,33 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000101",
+                     *       "name": "atlas",
+                     *       "instructions": "You are Atlas, Acme Robotics' primary operations assistant.",
+                     *       "models": {},
+                     *       "placement": "host_with_failover",
+                     *       "approval_mode": "auto",
+                     *       "memory_on": true,
+                     *       "grants": [
+                     *         {
+                     *           "id": "01J00000000000000000000210",
+                     *           "bot_id": "01J00000000000000000000101",
+                     *           "kind": "delegate",
+                     *           "ref": "scout"
+                     *         }
+                     *       ],
+                     *       "version": 3,
+                     *       "created_at": "2026-12-12T00:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["Bot"];
                 };
             };
@@ -7650,13 +8747,29 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @description Bot ULID (or unique tenant-scoped bot name). */
                 botId: string;
             };
             cookie?: never;
         };
+        /** @description Full replacement grant set (`grants` array of `{kind, ref}` or category map; optional `base_version`). */
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "grants": [
+                 *         {
+                 *           "kind": "mcp",
+                 *           "ref": "acme-crm"
+                 *         },
+                 *         {
+                 *           "kind": "delegate",
+                 *           "ref": "scout"
+                 *         }
+                 *       ],
+                 *       "base_version": 3
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -7667,11 +8780,40 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000101",
+                     *       "name": "atlas",
+                     *       "instructions": "You are Atlas, Acme Robotics' primary operations assistant.",
+                     *       "models": {},
+                     *       "placement": "host_with_failover",
+                     *       "approval_mode": "auto",
+                     *       "memory_on": true,
+                     *       "grants": [
+                     *         {
+                     *           "id": "01J00000000000000000000211",
+                     *           "bot_id": "01J00000000000000000000101",
+                     *           "kind": "mcp",
+                     *           "ref": "acme-crm"
+                     *         },
+                     *         {
+                     *           "id": "01J00000000000000000000212",
+                     *           "bot_id": "01J00000000000000000000101",
+                     *           "kind": "delegate",
+                     *           "ref": "scout"
+                     *         }
+                     *       ],
+                     *       "command_cseq": 5,
+                     *       "version": 4,
+                     *       "created_at": "2026-12-12T00:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["Bot"];
                 };
             };
@@ -7693,13 +8835,21 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @description Bot ULID (or unique tenant-scoped bot name). */
                 botId: string;
             };
             cookie?: never;
         };
+        /** @description Placement update (`placement` required; optional `computer_id`, `device_id`, `base_version`). */
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "placement": "host_with_failover",
+                 *       "computer_id": "01J00000000000000000000301",
+                 *       "base_version": 4
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -7710,11 +8860,27 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000101",
+                     *       "name": "atlas",
+                     *       "instructions": "You are Atlas, Acme Robotics' primary operations assistant.",
+                     *       "models": {},
+                     *       "computer_id": "01J00000000000000000000301",
+                     *       "placement": "host_with_failover",
+                     *       "approval_mode": "auto",
+                     *       "memory_on": true,
+                     *       "command_cseq": 6,
+                     *       "version": 5,
+                     *       "created_at": "2026-12-12T00:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["Bot"];
                 };
             };
@@ -7736,13 +8902,19 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @description Bot ULID (or unique tenant-scoped bot name). */
                 botId: string;
             };
             cookie?: never;
         };
+        /** @description Optional export options (`include_grants` boolean, default `true`). */
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "include_grants": true
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -7753,11 +8925,43 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000101",
+                     *       "name": "atlas",
+                     *       "instructions": "You are Atlas, Acme Robotics' primary operations assistant.",
+                     *       "models": {
+                     *         "main": {
+                     *           "engine": "hugo",
+                     *           "model": "hugo/smart"
+                     *         }
+                     *       },
+                     *       "default_selection": {
+                     *         "mode": "cloud",
+                     *         "reasoning_effort": "auto"
+                     *       },
+                     *       "placement": "host_with_failover",
+                     *       "approval_mode": "auto",
+                     *       "memory_on": true,
+                     *       "grants": [
+                     *         {
+                     *           "id": "01J00000000000000000000211",
+                     *           "bot_id": "01J00000000000000000000101",
+                     *           "kind": "mcp",
+                     *           "ref": "acme-crm"
+                     *         }
+                     *       ],
+                     *       "exported_at": "2026-12-12T00:05:00Z",
+                     *       "version": 5,
+                     *       "created_at": "2026-12-12T00:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["Bot"];
                 };
             };
@@ -7910,6 +9114,193 @@ export interface operations {
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             410: components["responses"]["Gone"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    createConversationRun: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Bot ULID.
+                 * @example 01J00000000000000000000010
+                 */
+                botId: string;
+                /**
+                 * @description Conversation ULID belonging to `botId`.
+                 * @example 01J00000000000000000000C10
+                 */
+                conversationId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "selection_id": "01J00000000000000000000S10"
+                 *     }
+                 */
+                "application/json": components["schemas"]["CreateConversationRunRequest"];
+            };
+        };
+        responses: {
+            /** @description Conversation run created and dispatched */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    "X-Hugo-Run-Id": components["headers"]["RunId"];
+                    "X-Hugo-Message-Id": components["headers"]["MessageId"];
+                    "X-Hugo-Selection-Id": components["headers"]["SelectionId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000R10",
+                     *       "bot_id": "01J00000000000000000000010",
+                     *       "conversation_id": "01J00000000000000000000C10",
+                     *       "origin": "person",
+                     *       "status": "queued",
+                     *       "fence": 1,
+                     *       "started_at": "2026-12-10T15:00:05Z",
+                     *       "selection_id": "01J00000000000000000000S10",
+                     *       "selection_mode": "cloud",
+                     *       "resolved_model": "cloud:anthropic/claude-sonnet-4-5",
+                     *       "reasoning_effort": "medium"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["Run"];
+                };
+            };
+            /** @description Conversation run persisted and queued for offline bot delivery */
+            202: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    "X-Hugo-Run-Id": components["headers"]["RunId"];
+                    "X-Hugo-Message-Id": components["headers"]["MessageId"];
+                    "X-Hugo-Selection-Id": components["headers"]["SelectionId"];
+                    "X-Hugo-Command-Id": components["headers"]["CommandId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000R11",
+                     *       "bot_id": "01J00000000000000000000010",
+                     *       "conversation_id": "01J00000000000000000000C10",
+                     *       "origin": "person",
+                     *       "status": "queued",
+                     *       "fence": 1,
+                     *       "started_at": "2026-12-10T15:00:05Z",
+                     *       "selection_id": "01J00000000000000000000S10",
+                     *       "selection_mode": "cloud",
+                     *       "resolved_model": "cloud:anthropic/claude-sonnet-4-5",
+                     *       "reasoning_effort": "medium"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["Run"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            410: components["responses"]["Gone"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    selectRunModel: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Bot ULID.
+                 * @example 01J00000000000000000000010
+                 */
+                botId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "selection": {
+                 *         "mode": "cloud",
+                 *         "reasoning_effort": "auto"
+                 *       },
+                 *       "prompt_payload": {
+                 *         "blocks": [
+                 *           {
+                 *             "kind": "text",
+                 *             "text": "Summarize Q4 engineering delivery metrics."
+                 *           }
+                 *         ]
+                 *       },
+                 *       "hints": {
+                 *         "approx_tokens": 120,
+                 *         "requires_tools": true
+                 *       },
+                 *       "stage_prompt": true
+                 *     }
+                 */
+                "application/json": components["schemas"]["SelectRunModelRequest"];
+            };
+        };
+        responses: {
+            /** @description Pre-flight model selection decision */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    "X-Hugo-Selection-Id": components["headers"]["SelectionId"];
+                    "X-Hugo-Conversation-Id": components["headers"]["ConversationId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "selection_id": "01J00000000000000000000S10",
+                     *       "conversation_id": "01J00000000000000000000C10",
+                     *       "mode_requested": "cloud",
+                     *       "resolved_target": "cloud:anthropic/claude-sonnet-4-5",
+                     *       "provider_scope": "cloud",
+                     *       "provider": "anthropic",
+                     *       "model_id": "claude-sonnet-4-5",
+                     *       "reasoning_effort": "medium",
+                     *       "complexity": "medium",
+                     *       "rationale_short": "Balanced model selected for standard synthesis with tools.",
+                     *       "decision_source": "router_fast",
+                     *       "router_latency_ms": 28,
+                     *       "staged": true,
+                     *       "stage_expires_at": "2026-12-10T15:01:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["SelectDecision"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
             422: components["responses"]["Validation"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
@@ -13189,7 +14580,54 @@ export interface operations {
                 content: {
                     /**
                      * @example {
-                     *       "items": []
+                     *       "items": [
+                     *         {
+                     *           "id": "hugo/fast",
+                     *           "display_name": "HUGO Fast",
+                     *           "provider": "hugo",
+                     *           "upstream_model": "openai/fake-fast",
+                     *           "context_window": 128000,
+                     *           "vision": true,
+                     *           "tool_calls": true,
+                     *           "structured_outputs": true,
+                     *           "reasoning_effort": false,
+                     *           "supports_reasoning_effort": false,
+                     *           "input_per_mtok_micros": 150000,
+                     *           "output_per_mtok_micros": 600000,
+                     *           "input_per_mtok": 0.15,
+                     *           "output_per_mtok": 0.6,
+                     *           "aliases": [
+                     *             "hugo/fast"
+                     *           ],
+                     *           "cost_tier": "economy",
+                     *           "router_eligible": true,
+                     *           "sku_kind": "llm",
+                     *           "rate_card_version": "v1",
+                     *           "enabled": true
+                     *         },
+                     *         {
+                     *           "id": "xai/grok-4",
+                     *           "display_name": "xAI Grok 4",
+                     *           "provider": "xai",
+                     *           "upstream_model": "xai/grok-4",
+                     *           "context_window": 256000,
+                     *           "vision": true,
+                     *           "tool_calls": true,
+                     *           "structured_outputs": true,
+                     *           "reasoning_effort": false,
+                     *           "supports_reasoning_effort": false,
+                     *           "input_per_mtok_micros": 3000000,
+                     *           "output_per_mtok_micros": 15000000,
+                     *           "input_per_mtok": 3,
+                     *           "output_per_mtok": 15,
+                     *           "aliases": [],
+                     *           "cost_tier": "flagship",
+                     *           "router_eligible": true,
+                     *           "sku_kind": "llm",
+                     *           "rate_card_version": "v1",
+                     *           "enabled": true
+                     *         }
+                     *       ]
                      *     }
                      */
                     "application/json": {
@@ -13214,20 +14652,45 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /** @description Optional usage attribution call kind (`turn`, `router`, `autoreview`, `computer_mode`, `upkeep`, `compaction`, `subagent`). */
+                "X-Hugo-Call-Kind"?: "turn" | "router" | "autoreview" | "computer_mode" | "upkeep" | "compaction" | "subagent";
+                /** @description Optional run ULID for usage ledger attribution. */
+                "X-Hugo-Run"?: string;
+                /** @description Optional root run ULID for subagent attribution. */
+                "X-Hugo-Root-Run"?: string;
+                /** @description Optional bot ULID for budget and usage attribution. */
+                "X-Hugo-Bot"?: string;
+                /** @description Optional conversation ULID for usage attribution and staged selection verification. */
+                "X-Hugo-Conversation"?: string;
+                /** @description Optional F22 model selection ULID for usage attribution. */
+                "X-Hugo-Selection"?: string;
+                /** @description Optional F22 model selection ULID alias header. */
+                "X-Hugo-Selection-Id"?: string;
             };
             path?: never;
             cookie?: never;
         };
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "model": "hugo/fast",
+                 *       "stream": false,
+                 *       "messages": [
+                 *         {
+                 *           "role": "user",
+                 *           "content": "Say hello in one short sentence."
+                 *         }
+                 *       ]
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
             };
         };
         responses: {
-            /** @description OK */
+            /** @description OK (JSON completion or Server-Sent Events stream when `stream=true`) */
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
@@ -13235,18 +14698,53 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["InferenceModel"];
+                    /**
+                     * @example {
+                     *       "id": "chatcmpl_01HZX000000000000000000001",
+                     *       "object": "chat.completion",
+                     *       "created": 1765545000,
+                     *       "model": "openai/fake-fast",
+                     *       "choices": [
+                     *         {
+                     *           "index": 0,
+                     *           "message": {
+                     *             "role": "assistant",
+                     *             "content": "Hello from HUGO Inference."
+                     *           },
+                     *           "finish_reason": "stop"
+                     *         }
+                     *       ],
+                     *       "usage": {
+                     *         "prompt_tokens": 12,
+                     *         "completion_tokens": 7,
+                     *         "total_tokens": 19
+                     *       }
+                     *     }
+                     */
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                    /**
+                     * @example data: {"id":"chatcmpl_1","object":"chat.completion.chunk","model":"openai/fake-fast","choices":[{"index":0,"delta":{"role":"assistant","content":"Hello"},"finish_reason":null}]}
+                     *
+                     *     data: {"id":"chatcmpl_1","object":"chat.completion.chunk","model":"openai/fake-fast","choices":[],"usage":{"prompt_tokens":12,"completion_tokens":7,"total_tokens":19}}
+                     *
+                     *     data: [DONE]
+                     */
+                    "text/event-stream": string;
                 };
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            402: components["responses"]["PaymentRequired"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            410: components["responses"]["Gone"];
             422: components["responses"]["Validation"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
+            502: components["responses"]["BadGateway"];
             503: components["responses"]["Unavailable"];
         };
     };
@@ -13255,13 +14753,114 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /** @description Optional usage attribution call kind. */
+                "X-Hugo-Call-Kind"?: "turn" | "router" | "autoreview" | "computer_mode" | "upkeep" | "compaction" | "subagent";
+                /** @description Optional run ULID for usage ledger attribution. */
+                "X-Hugo-Run"?: string;
+                /** @description Optional root run ULID for subagent attribution. */
+                "X-Hugo-Root-Run"?: string;
+                /** @description Optional bot ULID for budget and usage attribution. */
+                "X-Hugo-Bot"?: string;
+                /** @description Optional conversation ULID for usage attribution and staged selection verification. */
+                "X-Hugo-Conversation"?: string;
+                /** @description Optional F22 model selection ULID for usage attribution. */
+                "X-Hugo-Selection"?: string;
+                /** @description Optional F22 model selection ULID alias header. */
+                "X-Hugo-Selection-Id"?: string;
             };
             path?: never;
             cookie?: never;
         };
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "model": "hugo/fast",
+                 *       "input": "Summarize the deployment status."
+                 *     }
+                 */
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description OK (JSON response or Server-Sent Events stream when `stream=true`) */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "resp_01HZX000000000000000000001",
+                     *       "object": "response",
+                     *       "status": "completed",
+                     *       "model": "openai/fake-fast",
+                     *       "output_text": "Deployment is healthy.",
+                     *       "usage": {
+                     *         "input_tokens": 12,
+                     *         "output_tokens": 7,
+                     *         "total_tokens": 19
+                     *       }
+                     *     }
+                     */
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                    /**
+                     * @example event: response.output_text.delta
+                     *     data: {"type":"response.output_text.delta","delta":"Deployment is healthy."}
+                     *
+                     *     event: response.completed
+                     *     data: {"type":"response.completed","response":{"id":"resp_1","model":"openai/fake-fast","usage":{"input_tokens":12,"output_tokens":7,"total_tokens":19}}}
+                     */
+                    "text/event-stream": string;
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            402: components["responses"]["PaymentRequired"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            410: components["responses"]["Gone"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            502: components["responses"]["BadGateway"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    createEmbedding: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /** @description Optional usage attribution call kind. */
+                "X-Hugo-Call-Kind"?: "turn" | "router" | "autoreview" | "computer_mode" | "upkeep" | "compaction" | "subagent";
+                /** @description Optional run ULID for usage ledger attribution. */
+                "X-Hugo-Run"?: string;
+                /** @description Optional root run ULID for subagent attribution. */
+                "X-Hugo-Root-Run"?: string;
+                /** @description Optional bot ULID for budget and usage attribution. */
+                "X-Hugo-Bot"?: string;
+                /** @description Optional conversation ULID for usage attribution. */
+                "X-Hugo-Conversation"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "model": "hugo/embed",
+                 *       "input": "HUGO platform inference proxy"
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -13276,8 +14875,274 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["InferenceModel"];
+                    /**
+                     * @example {
+                     *       "object": "list",
+                     *       "model": "openai/text-embedding-3-small",
+                     *       "data": [
+                     *         {
+                     *           "object": "embedding",
+                     *           "index": 0,
+                     *           "embedding": [
+                     *             0.012,
+                     *             -0.034
+                     *           ]
+                     *         }
+                     *       ],
+                     *       "usage": {
+                     *         "prompt_tokens": 6,
+                     *         "total_tokens": 6
+                     *       }
+                     *     }
+                     */
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            402: components["responses"]["PaymentRequired"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            502: components["responses"]["BadGateway"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    selectInferenceModel: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "bot_id": "01J00000000000000000000010",
+                 *       "selection": {
+                 *         "mode": "cloud",
+                 *         "reasoning_effort": "auto"
+                 *       },
+                 *       "prompt_payload": {
+                 *         "messages": [
+                 *           {
+                 *             "role": "user",
+                 *             "content": "Explain Raft leader election concisely."
+                 *           }
+                 *         ]
+                 *       },
+                 *       "stage_prompt": true
+                 *     }
+                 */
+                "application/json": components["schemas"]["SelectInferenceModelRequest"];
+            };
+        };
+        responses: {
+            /** @description Pre-flight model selection decision */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    "X-Hugo-Selection-Id": components["headers"]["SelectionId"];
+                    "X-Hugo-Conversation-Id": components["headers"]["ConversationId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "selection_id": "01J00000000000000000000S11",
+                     *       "conversation_id": "01J00000000000000000000C11",
+                     *       "mode_requested": "cloud",
+                     *       "resolved_target": "cloud:anthropic/claude-sonnet-4-5",
+                     *       "provider_scope": "cloud",
+                     *       "provider": "anthropic",
+                     *       "model_id": "claude-sonnet-4-5",
+                     *       "reasoning_effort": "low",
+                     *       "complexity": "easy",
+                     *       "rationale_short": "Fast cloud model selected for concise explanation.",
+                     *       "decision_source": "router_fast",
+                     *       "router_latency_ms": 21,
+                     *       "staged": true,
+                     *       "stage_expires_at": "2026-12-10T15:01:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["SelectDecision"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    evictStagedSelection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description Selection receipt ULID whose staged prompt should be evicted.
+                 * @example 01J00000000000000000000S10
+                 */
+                selectionId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Staged prompt evicted */
+            204: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listModelProfiles: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Optional scope filter (`user`, `bot`, or `account`).
+                 * @example account
+                 */
+                scope?: components["schemas"]["ModelProfileScope"];
+                /**
+                 * @description Optional bot ULID filter (cross-tenant bot returns 404).
+                 * @example 01J00000000000000000000010
+                 */
+                bot_id?: string;
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Page of visible model profiles */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    Link: components["headers"]["Link"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "id": "01J00000000000000000000M01",
+                     *           "scope": "account",
+                     *           "owner_user_id": "01J00000000000000000000001",
+                     *           "slug": "adaptive-neon",
+                     *           "name": "Adaptive NEON",
+                     *           "description": "Balanced cloud routing profile for everyday Acme workflows.",
+                     *           "instructions": "Use Haiku for easy lookups, Sonnet for standard reasoning, and Opus for complex architecture tasks.",
+                     *           "fallback_model_ref": "cloud:anthropic/claude-sonnet-4-5",
+                     *           "default_reasoning_effort": "auto",
+                     *           "is_default": true,
+                     *           "locked_by_org": false,
+                     *           "version": 1,
+                     *           "created_at": "2026-12-10T15:00:00Z",
+                     *           "updated_at": "2026-12-10T15:00:00Z"
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ModelProfileList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    createModelProfile: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "scope": "account",
+                 *       "slug": "tiered-haiku-sonnet-opus",
+                 *       "name": "Tiered Haiku / Sonnet / Opus",
+                 *       "description": "Cost-tiered routing across Anthropic cloud models.",
+                 *       "instructions": "Route easy tasks to Haiku, normal coding and writing to Sonnet, and deep analysis to Opus.",
+                 *       "fallback_model_ref": "cloud:anthropic/claude-sonnet-4-5",
+                 *       "default_reasoning_effort": "auto",
+                 *       "is_default": false,
+                 *       "locked_by_org": false
+                 *     }
+                 */
+                "application/json": components["schemas"]["CreateModelProfileRequest"];
+            };
+        };
+        responses: {
+            /** @description Model profile created */
+            201: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000M02",
+                     *       "scope": "account",
+                     *       "owner_user_id": "01J00000000000000000000001",
+                     *       "slug": "tiered-haiku-sonnet-opus",
+                     *       "name": "Tiered Haiku / Sonnet / Opus",
+                     *       "description": "Cost-tiered routing across Anthropic cloud models.",
+                     *       "instructions": "Route easy tasks to Haiku, normal coding and writing to Sonnet, and deep analysis to Opus.",
+                     *       "fallback_model_ref": "cloud:anthropic/claude-sonnet-4-5",
+                     *       "default_reasoning_effort": "auto",
+                     *       "is_default": false,
+                     *       "locked_by_org": false,
+                     *       "version": 1,
+                     *       "created_at": "2026-12-10T15:00:00Z",
+                     *       "updated_at": "2026-12-10T15:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ModelProfile"];
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -13291,7 +15156,306 @@ export interface operations {
             503: components["responses"]["Unavailable"];
         };
     };
-    createEmbedding: {
+    getModelProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description Model profile ULID.
+                 * @example 01J00000000000000000000M01
+                 */
+                profileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Model profile details */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000M01",
+                     *       "scope": "account",
+                     *       "owner_user_id": "01J00000000000000000000001",
+                     *       "slug": "adaptive-neon",
+                     *       "name": "Adaptive NEON",
+                     *       "description": "Balanced cloud routing profile for everyday Acme workflows.",
+                     *       "instructions": "Use Haiku for easy lookups, Sonnet for standard reasoning, and Opus for complex architecture tasks.",
+                     *       "fallback_model_ref": "cloud:anthropic/claude-sonnet-4-5",
+                     *       "default_reasoning_effort": "auto",
+                     *       "is_default": true,
+                     *       "locked_by_org": false,
+                     *       "version": 1,
+                     *       "created_at": "2026-12-10T15:00:00Z",
+                     *       "updated_at": "2026-12-10T15:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ModelProfile"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    deleteModelProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description Model profile ULID.
+                 * @example 01J00000000000000000000M01
+                 */
+                profileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Model profile deleted */
+            204: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    updateModelProfile: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Model profile ULID.
+                 * @example 01J00000000000000000000M01
+                 */
+                profileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "version": 1,
+                 *       "name": "Adaptive NEON v2",
+                 *       "instructions": "Use Haiku for quick summaries, Sonnet for engineering tasks, and Opus for high-stakes reviews.",
+                 *       "default_reasoning_effort": "high"
+                 *     }
+                 */
+                "application/json": components["schemas"]["UpdateModelProfileRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated model profile */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000M01",
+                     *       "scope": "account",
+                     *       "owner_user_id": "01J00000000000000000000001",
+                     *       "slug": "adaptive-neon",
+                     *       "name": "Adaptive NEON v2",
+                     *       "description": "Balanced cloud routing profile for everyday Acme workflows.",
+                     *       "instructions": "Use Haiku for quick summaries, Sonnet for engineering tasks, and Opus for high-stakes reviews.",
+                     *       "fallback_model_ref": "cloud:anthropic/claude-sonnet-4-5",
+                     *       "default_reasoning_effort": "high",
+                     *       "is_default": true,
+                     *       "locked_by_org": false,
+                     *       "version": 2,
+                     *       "created_at": "2026-12-10T15:00:00Z",
+                     *       "updated_at": "2026-12-10T15:05:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ModelProfile"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    testModelProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "profile_text": "Use Haiku for quick summaries and Opus for deep distributed-systems architecture design.",
+                 *       "fallback_model_ref": "cloud:anthropic/claude-sonnet-4-5",
+                 *       "sample_prompt": "Design a multi-region Raft consensus protocol with snapshotting and membership changes.",
+                 *       "hints": {
+                 *         "approx_tokens": 450,
+                 *         "requires_tools": true
+                 *       }
+                 *     }
+                 */
+                "application/json": components["schemas"]["TestModelProfileRequest"];
+            };
+        };
+        responses: {
+            /** @description Dry-run model selection decision */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "selection_id": "01J00000000000000000000S01",
+                     *       "mode_requested": "profile",
+                     *       "resolved_target": "cloud:anthropic/claude-opus-4-6",
+                     *       "provider_scope": "cloud",
+                     *       "provider": "anthropic",
+                     *       "model_id": "claude-opus-4-6",
+                     *       "reasoning_effort": "high",
+                     *       "complexity": "expert",
+                     *       "rationale_short": "Complex distributed-systems architecture prompt matched Opus tier.",
+                     *       "decision_source": "router_fast",
+                     *       "router_latency_ms": 42,
+                     *       "staged": false
+                     *     }
+                     */
+                    "application/json": components["schemas"]["SelectDecision"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getAccountModelPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Account model governance policy bundle */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "default_policy": {
+                     *         "id": "01J00000000000000000000P01",
+                     *         "lock_mode": "curated",
+                     *         "allowed_modes": [
+                     *           "cloud",
+                     *           "profile",
+                     *           "manual"
+                     *         ],
+                     *         "default_cloud_model": "cloud:anthropic/claude-sonnet-4-5",
+                     *         "allowed_cloud_models": [
+                     *           "cloud:anthropic/*",
+                     *           "cloud:google/*"
+                     *         ],
+                     *         "allowed_local_providers": [
+                     *           "ollama"
+                     *         ],
+                     *         "allow_local_byok": true,
+                     *         "allow_custom_profile_text": true,
+                     *         "max_reasoning_effort": "high",
+                     *         "max_cost_tier": "flagship",
+                     *         "updated_by": "01J00000000000000000000001",
+                     *         "version": 1,
+                     *         "updated_at": "2026-12-10T15:00:00Z"
+                     *       },
+                     *       "items": [
+                     *         {
+                     *           "id": "01J00000000000000000000P01",
+                     *           "lock_mode": "curated",
+                     *           "allowed_modes": [
+                     *             "cloud",
+                     *             "profile",
+                     *             "manual"
+                     *           ],
+                     *           "default_cloud_model": "cloud:anthropic/claude-sonnet-4-5",
+                     *           "allowed_cloud_models": [
+                     *             "cloud:anthropic/*",
+                     *             "cloud:google/*"
+                     *           ],
+                     *           "allowed_local_providers": [
+                     *             "ollama"
+                     *           ],
+                     *           "allow_local_byok": true,
+                     *           "allow_custom_profile_text": true,
+                     *           "max_reasoning_effort": "high",
+                     *           "max_cost_tier": "flagship",
+                     *           "updated_by": "01J00000000000000000000001",
+                     *           "version": 1,
+                     *           "updated_at": "2026-12-10T15:00:00Z"
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["AccountModelPolicyBundle"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    putAccountModelPolicy: {
         parameters: {
             query?: never;
             header?: {
@@ -13302,14 +15466,23 @@ export interface operations {
         };
         requestBody: {
             content: {
-                /** @example {} */
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                /**
+                 * @example {
+                 *       "lock_mode": "cloud_auto_only",
+                 *       "allowed_modes": [
+                 *         "cloud"
+                 *       ],
+                 *       "allow_local_byok": false,
+                 *       "allow_custom_profile_text": false,
+                 *       "max_reasoning_effort": "high",
+                 *       "max_cost_tier": "flagship"
+                 *     }
+                 */
+                "application/json": components["schemas"]["PutAccountModelPolicyRequest"];
             };
         };
         responses: {
-            /** @description OK */
+            /** @description Upserted account model policy */
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
@@ -13317,8 +15490,25 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["InferenceModel"];
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000P01",
+                     *       "lock_mode": "cloud_auto_only",
+                     *       "allowed_modes": [
+                     *         "cloud"
+                     *       ],
+                     *       "allowed_cloud_models": [],
+                     *       "allowed_local_providers": [],
+                     *       "allow_local_byok": false,
+                     *       "allow_custom_profile_text": false,
+                     *       "max_reasoning_effort": "high",
+                     *       "max_cost_tier": "flagship",
+                     *       "updated_by": "01J00000000000000000000001",
+                     *       "version": 2,
+                     *       "updated_at": "2026-12-10T15:10:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["AccountModelPolicy"];
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -13326,6 +15516,199 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    deleteAccountModelPolicyOverride: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description Account model policy override ULID.
+                 * @example 01J00000000000000000000P02
+                 */
+                overrideId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Model policy override deleted */
+            204: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getEffectiveModelPolicy: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Optional bot ULID to include bot-scoped overrides.
+                 * @example 01J00000000000000000000010
+                 */
+                bot_id?: string;
+                /**
+                 * @description Optional role name preview (requires `model_policy:admin` when inspecting a role other than the caller's own).
+                 * @example member
+                 */
+                role_name?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Resolved effective model governance policy */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "bot_id": "01J00000000000000000000010",
+                     *       "role_name": "member",
+                     *       "lock_mode": "curated",
+                     *       "allowed_modes": [
+                     *         "cloud",
+                     *         "profile",
+                     *         "manual"
+                     *       ],
+                     *       "default_cloud_model": "cloud:anthropic/claude-sonnet-4-5",
+                     *       "allowed_cloud_models": [
+                     *         "cloud:anthropic/*",
+                     *         "cloud:google/*"
+                     *       ],
+                     *       "allowed_local_providers": [
+                     *         "ollama"
+                     *       ],
+                     *       "allow_local_byok": true,
+                     *       "allow_custom_profile_text": true,
+                     *       "max_reasoning_effort": "high",
+                     *       "max_cost_tier": "flagship",
+                     *       "applied_policy_ids": [
+                     *         "01J00000000000000000000P01"
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["EffectiveModelPolicy"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listSelectableModels: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Optional bot ULID used to resolve bot-scoped model policy overrides.
+                 * @example 01J00000000000000000000010
+                 */
+                bot_id?: string;
+                /**
+                 * @description Optional provider scope filter (`cloud` or `local`).
+                 * @example cloud
+                 */
+                scope?: components["schemas"]["ModelProviderScope"];
+                /**
+                 * @description When true, return only models supporting tool calling.
+                 * @example true
+                 */
+                requires_tools?: boolean;
+                /**
+                 * @description When true, return only models supporting vision inputs.
+                 * @example false
+                 */
+                requires_vision?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Permitted selectable models and active effective policy */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "model_ref": "cloud:anthropic/claude-sonnet-4-5",
+                     *           "provider_scope": "cloud",
+                     *           "provider": "anthropic",
+                     *           "model_id": "claude-sonnet-4-5",
+                     *           "display_name": "Claude Sonnet 4.5",
+                     *           "aliases": [
+                     *             "sonnet",
+                     *             "sonnet-4.5"
+                     *           ],
+                     *           "cost_tier": "standard",
+                     *           "supports_reasoning_effort": true,
+                     *           "supports_tools": true,
+                     *           "supports_vision": true,
+                     *           "context_window": 200000,
+                     *           "router_eligible": true
+                     *         }
+                     *       ],
+                     *       "effective_policy": {
+                     *         "lock_mode": "curated",
+                     *         "allowed_modes": [
+                     *           "cloud",
+                     *           "profile",
+                     *           "manual"
+                     *         ],
+                     *         "allowed_cloud_models": [],
+                     *         "allowed_local_providers": [],
+                     *         "allow_local_byok": true,
+                     *         "allow_custom_profile_text": true,
+                     *         "max_reasoning_effort": "high",
+                     *         "max_cost_tier": "flagship",
+                     *         "applied_policy_ids": [
+                     *           "01J00000000000000000000P01"
+                     *         ]
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["SelectableModelCatalog"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
             422: components["responses"]["Validation"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];

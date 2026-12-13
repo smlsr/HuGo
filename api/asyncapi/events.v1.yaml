@@ -116,6 +116,12 @@ channels:
         $ref: '#/components/messages/AssignmentUpdated'
       AssignmentCompleted:
         $ref: '#/components/messages/AssignmentCompleted'
+      ModelSelectionResolved:
+        $ref: '#/components/messages/ModelSelectionResolved'
+      ModelProfileChanged:
+        $ref: '#/components/messages/ModelProfileChanged'
+      ModelPolicyChanged:
+        $ref: '#/components/messages/ModelPolicyChanged'
 
 operations:
   receiveEvents:
@@ -1689,6 +1695,162 @@ components:
           format: date-time
           nullable: true
 
+    ModelSelectionResolvedData:
+      type: object
+      description: Payload for model.selection.resolved emitted when Step 1 select or turn start resolves a cloud:* or local:* model (never carrying prompt content, secrets, or BYOK keys).
+      required:
+        - selection_id
+        - conversation_id
+        - bot_id
+        - mode_requested
+        - resolved_target
+        - provider_scope
+        - reasoning_effort
+        - decision_source
+      properties:
+        selection_id:
+          type: string
+        conversation_id:
+          type: string
+        bot_id:
+          type: string
+        mode_requested:
+          type: string
+          enum:
+            - cloud
+            - profile
+            - manual
+        profile_id:
+          type: string
+          nullable: true
+        resolved_target:
+          type: string
+        provider_scope:
+          type: string
+          enum:
+            - cloud
+            - local
+        reasoning_effort:
+          type: string
+          enum:
+            - auto
+            - none
+            - low
+            - medium
+            - high
+            - max
+        decision_source:
+          type: string
+          enum:
+            - direct
+            - router_fast
+            - fallback_heuristic
+        complexity:
+          type: string
+          enum:
+            - easy
+            - medium
+            - large
+            - expert
+          nullable: true
+        router_latency_ms:
+          type: integer
+          format: int32
+        staged:
+          type: boolean
+
+    ModelProfileChangedData:
+      type: object
+      description: Payload for model.profile.changed emitted by cloud when a model_profiles record is created, updated, or deleted (never carrying profile instructions or secrets).
+      required:
+        - profile_id
+        - scope
+        - version
+        - op
+      properties:
+        profile_id:
+          type: string
+        scope:
+          type: string
+          enum:
+            - user
+            - bot
+            - account
+        bot_id:
+          type: string
+          nullable: true
+        owner_user_id:
+          type: string
+          nullable: true
+        slug:
+          type: string
+        locked_by_org:
+          type: boolean
+        version:
+          type: integer
+          format: int64
+        op:
+          type: string
+          enum:
+            - created
+            - updated
+            - deleted
+
+    ModelPolicyChangedData:
+      type: object
+      description: Payload for model.policy.changed emitted by cloud when an account_model_policies row or override is created, updated, or deleted.
+      required:
+        - policy_id
+        - lock_mode
+        - version
+      properties:
+        policy_id:
+          type: string
+        lock_mode:
+          type: string
+          enum:
+            - unrestricted
+            - curated
+            - profile_locked
+            - cloud_auto_only
+        bot_id:
+          type: string
+          nullable: true
+        role_name:
+          type: string
+          nullable: true
+        version:
+          type: integer
+          format: int64
+        op:
+          type: string
+          enum:
+            - upserted
+            - deleted
+        locked_profile_id:
+          type: string
+          nullable: true
+        allow_local_byok:
+          type: boolean
+        allow_custom_profile_text:
+          type: boolean
+        max_reasoning_effort:
+          type: string
+          enum:
+            - auto
+            - none
+            - low
+            - medium
+            - high
+            - max
+        max_cost_tier:
+          type: string
+          enum:
+            - economy
+            - standard
+            - flagship
+            - unlimited
+
   messages:
     MessageCreated:
       name: message.created
@@ -2676,3 +2838,67 @@ components:
             artifact_count: 1
             result_artifact_count: 1
             ended_at: "2026-12-10T15:15:00Z"
+
+    ModelSelectionResolved:
+      name: model.selection.resolved
+      title: Model Selection Resolved
+      summary: Emitted by cloud or bot when Step 1 select or turn start resolves a cloud or local model.
+      x-publisher: cloud or bot
+      x-subscribers: [clients, telemetry]
+      payload:
+        $ref: '#/components/schemas/ModelSelectionResolvedData'
+      examples:
+        - name: default
+          summary: Pre-flight cloud routing resolved Sonnet for Atlas conversation
+          payload:
+            selection_id: 01J00000000000000000000S10
+            conversation_id: 01J00000000000000000000C10
+            bot_id: 01J00000000000000000000B01
+            mode_requested: cloud
+            resolved_target: cloud:anthropic/claude-sonnet-4-5
+            provider_scope: cloud
+            reasoning_effort: medium
+            decision_source: router_fast
+            complexity: medium
+            router_latency_ms: 28
+            staged: true
+
+    ModelProfileChanged:
+      name: model.profile.changed
+      title: Model Profile Changed
+      summary: Emitted by cloud when a natural-language model profile is created, updated, or deleted.
+      x-publisher: cloud
+      x-subscribers: [sync, clients]
+      payload:
+        $ref: '#/components/schemas/ModelProfileChangedData'
+      examples:
+        - name: default
+          summary: Account-scoped model profile created by owner
+          payload:
+            profile_id: 01J00000000000000000000M01
+            scope: account
+            slug: adaptive-neon
+            locked_by_org: false
+            version: 1
+            op: created
+
+    ModelPolicyChanged:
+      name: model.policy.changed
+      title: Model Policy Changed
+      summary: Emitted by cloud when an account model governance policy or override changes.
+      x-publisher: cloud
+      x-subscribers: [sync, devices, clients]
+      payload:
+        $ref: '#/components/schemas/ModelPolicyChangedData'
+      examples:
+        - name: default
+          summary: Account model policy set to cloud_auto_only Auto Lockdown
+          payload:
+            policy_id: 01J00000000000000000000P01
+            lock_mode: cloud_auto_only
+            version: 2
+            op: upserted
+            allow_local_byok: false
+            allow_custom_profile_text: false
+            max_reasoning_effort: high
+            max_cost_tier: flagship

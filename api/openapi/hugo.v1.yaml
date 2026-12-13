@@ -36,6 +36,7 @@ tags:
 - name: memory
 - name: blobs
 - name: inference
+- name: models
 - name: billing
 - name: entitlements
 - name: audit
@@ -114,6 +115,10 @@ paths:
     $ref: paths/bots.yaml#/~1api~1v1~1bots~1{botId}~1export
   /api/v1/bots/{botId}/conversations:
     $ref: paths/conversations.yaml#/~1api~1v1~1bots~1{botId}~1conversations
+  /api/v1/bots/{botId}/conversations/{conversationId}/runs:
+    $ref: paths/model_profiles.yaml#/~1api~1v1~1bots~1{botId}~1conversations~1{conversationId}~1runs
+  /api/v1/bots/{botId}/runs/select:
+    $ref: paths/model_profiles.yaml#/~1api~1v1~1bots~1{botId}~1runs~1select
   /api/v1/conversations/{conversationId}:
     $ref: paths/conversations.yaml#/~1api~1v1~1conversations~1{conversationId}
   /api/v1/conversations/{conversationId}/messages:
@@ -290,6 +295,24 @@ paths:
     $ref: paths/inference.yaml#/~1api~1v1~1inference~1responses
   /api/v1/inference/embeddings:
     $ref: paths/inference.yaml#/~1api~1v1~1inference~1embeddings
+  /api/v1/inference/select:
+    $ref: paths/model_profiles.yaml#/~1api~1v1~1inference~1select
+  /api/v1/inference/selections/{selectionId}:
+    $ref: paths/model_profiles.yaml#/~1api~1v1~1inference~1selections~1{selectionId}
+  /api/v1/model-profiles:
+    $ref: paths/model_profiles.yaml#/~1api~1v1~1model-profiles
+  /api/v1/model-profiles/{profileId}:
+    $ref: paths/model_profiles.yaml#/~1api~1v1~1model-profiles~1{profileId}
+  /api/v1/model-profiles:test:
+    $ref: paths/model_profiles.yaml#/~1api~1v1~1model-profiles:test
+  /api/v1/model-policy:
+    $ref: paths/model_profiles.yaml#/~1api~1v1~1model-policy
+  /api/v1/model-policy/overrides/{overrideId}:
+    $ref: paths/model_profiles.yaml#/~1api~1v1~1model-policy~1overrides~1{overrideId}
+  /api/v1/model-policy/effective:
+    $ref: paths/model_profiles.yaml#/~1api~1v1~1model-policy~1effective
+  /api/v1/models/catalog:
+    $ref: paths/model_profiles.yaml#/~1api~1v1~1models~1catalog
   /api/v1/billing/balance:
     $ref: paths/billing.yaml#/~1api~1v1~1billing~1balance
   /api/v1/billing/usage:
@@ -435,6 +458,10 @@ components:
       schema:
         type: string
       description: Model selection receipt ULID pinned on the run or conversation (CR-010)
+    ConversationId:
+      schema:
+        type: string
+      description: Conversation ULID reused or minted by pre-flight model selection (CR-010)
   responses:
     BadRequest:
       description: Bad request
@@ -502,6 +529,17 @@ components:
             title: Gone
             status: 410
             code: link_expired
+    PayloadTooLarge:
+      description: Request or staged prompt payload exceeds maximum allowed size
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Payload Too Large
+            status: 413
+            code: stage_payload_too_large
     Validation:
       description: Validation failed
       content:
@@ -546,6 +584,30 @@ components:
             title: Bot offline or upstream unavailable
             status: 0
             code: bot_offline
+    PaymentRequired:
+      description: Insufficient prepaid credit balance or monthly budget exceeded
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Payment Required
+            status: 402
+            code: insufficient_credit
+            detail: insufficient credit balance
+    BadGateway:
+      description: Upstream inference gateway unavailable
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Bad Gateway
+            status: 502
+            code: upstream_unavailable
+            detail: inference upstream unavailable
   schemas:
     Problem:
       type: object
@@ -1089,6 +1151,10 @@ components:
           - local
           - oidc
           - scim
+          x-enumNames:
+          - Local
+          - Oidc
+          - Scim
         created_at:
           type: string
           format: date-time
@@ -1334,6 +1400,63 @@ components:
           description: Link expiration (when `pending`) or credential expiration (when `linked`), UTC RFC 3339.
         device:
           $ref: '#/components/schemas/Device'
+    BotGrant:
+      type: object
+      description: Non-secret capability grant attached to a bot (`bot_grants`).
+      required:
+        - kind
+        - ref
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Unique grant ULID.
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Owning bot ULID.
+        kind:
+          type: string
+          description: Grant category (`mcp`, `skill`, `builtin`, `delegate`, `browser`, `credential`, `connector`, `plugin`, `routine`, `tool`).
+        ref:
+          type: string
+          description: Non-secret grant target reference within `kind`.
+    ModelSelection:
+      type: object
+      description: Dynamic model selection mode (`cloud`, `profile`, or `manual`) carried on `bots.default_selection`, conversations, and chat prompts (`CR-010`, `D-065`).
+      required:
+        - mode
+      properties:
+        mode:
+          type: string
+          enum:
+            - cloud
+            - profile
+            - manual
+          x-enumNames:
+            - ModelSelectionModeCloud
+            - ModelSelectionModeProfile
+            - ModelSelectionModeManual
+          description: Routing mode (`cloud`, `profile`, or `manual`).
+        profile_id:
+          type: string
+          description: Stored natural-language model profile ULID (valid only when `mode=profile`, mutually exclusive with `profile_text`).
+        profile_text:
+          type: string
+          description: Inline natural-language routing instructions (valid only when `mode=profile`, mutually exclusive with `profile_id`).
+        model_ref:
+          type: string
+          description: Canonical namespaced model reference (`cloud:<provider>/<model>` or `local:<engine>/<model>`, required when `mode=manual`).
+        reasoning_effort:
+          type: string
+          enum:
+            - auto
+            - none
+            - low
+            - medium
+            - high
+            - max
+          description: Adaptive or explicit reasoning effort depth ceiling.
     Bot:
       type: object
       description: Projection of table `bots` (secret and tenant columns never returned).
@@ -1348,6 +1471,8 @@ components:
         instructions:
           type: string
         models: {}
+        default_selection:
+          $ref: '#/components/schemas/ModelSelection'
         computer_id:
           type: string
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
@@ -1357,6 +1482,19 @@ components:
           type: string
         memory_on:
           type: boolean
+        grants:
+          type: array
+          description: Attached non-secret capability grants returned by grants and export operations.
+          items:
+            $ref: '#/components/schemas/BotGrant'
+        command_cseq:
+          type: integer
+          format: int64
+          description: Per-device monotonic cloud-to-bot command sequence number when a mutation queued a sync command.
+        exported_at:
+          type: string
+          format: date-time
+          description: UTC export timestamp populated on `exportBot` responses.
         version:
           type: integer
           format: int64
@@ -2905,8 +3043,124 @@ components:
           format: date-time
     InferenceModel:
       type: object
-      description: 'InferenceModel: fields are completed by the owning ticket before code (rule 18).'
-      additionalProperties: true
+      description: Platform-managed HUGO Inference catalog entry backed by `price_list` (CR-008, CR-010, CR-012).
+      required:
+      - id
+      - display_name
+      - provider
+      properties:
+        id:
+          type: string
+          description: Logical HUGO model ID (`hugo/fast`, `hugo/smart`) or pinned `<provider>/<model>` ID.
+        display_name:
+          type: string
+          description: Human-readable display name shown in clients and pickers.
+        provider:
+          type: string
+          enum:
+          - hugo
+          - openai
+          - anthropic
+          - google
+          - vertex
+          - xai
+          - compat
+          description: Logical namespace (`hugo`) or upstream inference provider (including `xai` per CR-008).
+        upstream_model:
+          type: string
+          description: Canonical upstream `<provider>/<model>` routed via Bifrost.
+        context_window:
+          type: integer
+          minimum: 1
+          description: Maximum context window size in tokens.
+        vision:
+          type: boolean
+          description: Whether the model supports image inputs.
+        tool_calls:
+          type: boolean
+          description: Whether the model supports function/tool calls.
+        structured_outputs:
+          type: boolean
+          description: Whether the model supports JSON schema structured outputs.
+        reasoning_effort:
+          type: boolean
+          description: Whether the model accepts the `reasoning_effort` parameter (CR-008).
+        supports_reasoning_effort:
+          type: boolean
+          description: CR-010 mirror of `reasoning_effort` from `price_list.supports_reasoning_effort`.
+        input_per_mtok_micros:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Input token price in micro-dollars per 1M tokens (`1,000,000 = $1.00 USD`).
+        output_per_mtok_micros:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Output token price in micro-dollars per 1M tokens (`1,000,000 = $1.00 USD`).
+        cache_read_per_mtok_micros:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Cache-read input price in micro-dollars per 1M tokens (CR-012).
+        cache_write_per_mtok_micros:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Cache-write input price in micro-dollars per 1M tokens (CR-012).
+        reasoning_per_mtok_micros:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Reasoning output token price in micro-dollars per 1M tokens (CR-012).
+        embedding_per_mtok_micros:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Embedding token price in micro-dollars per 1M tokens (CR-012).
+        input_per_mtok:
+          type: number
+          minimum: 0
+          description: Input token price in USD per 1M tokens (`input_per_mtok_micros / 1_000_000`).
+        output_per_mtok:
+          type: number
+          minimum: 0
+          description: Output token price in USD per 1M tokens (`output_per_mtok_micros / 1_000_000`).
+        aliases:
+          type: array
+          items:
+            type: string
+          description: CR-010 logical aliases resolving to this model.
+        cost_tier:
+          type: string
+          enum:
+          - economy
+          - standard
+          - flagship
+          - unlimited
+          x-enumNames:
+          - Economy
+          - Standard
+          - Flagship
+          - Unlimited
+          description: CR-010 catalog cost tier for routing and policy evaluation.
+        router_eligible:
+          type: boolean
+          description: CR-010 flag indicating whether the model router may select this model.
+        sku_kind:
+          type: string
+          enum:
+          - llm
+          - router
+          - embedding
+          - multimodal
+          description: CR-012 rate-card SKU kind.
+        rate_card_version:
+          type: string
+          description: CR-012 rate-card version identifier.
+        enabled:
+          type: boolean
+          description: Whether this catalog entry is currently enabled.
     Balance:
       type: object
       description: 'Balance: fields are completed by the owning ticket before code (rule 18).'
@@ -2945,6 +3199,10 @@ components:
               - small
               - standard
               - large
+            x-enumNames:
+              - EntitlementLimitsAllowedSizesSmall
+              - EntitlementLimitsAllowedSizesStandard
+              - EntitlementLimitsAllowedSizesLarge
         allowed_providers:
           type: array
           description: Permitted computer providers (`docker`, `e2b`, `fly`).
@@ -4095,3 +4353,662 @@ components:
         rotated_at:
           type: string
           format: date-time
+    ModelProfileScope:
+      type: string
+      description: Ownership and visibility scope for a natural-language model profile (CR-010).
+      enum:
+        - user
+        - bot
+        - account
+      x-enumNames:
+        - ModelProfileScopeUser
+        - ModelProfileScopeBot
+        - ModelProfileScopeAccount
+    ModelRoutingMode:
+      type: string
+      description: Dynamic model selection mode (`cloud`, `profile`, or `manual`) (CR-010).
+      enum:
+        - cloud
+        - profile
+        - manual
+      x-enumNames:
+        - ModelRoutingModeCloud
+        - ModelRoutingModeProfile
+        - ModelRoutingModeManual
+    ModelReasoningEffort:
+      type: string
+      description: Adaptive or explicit reasoning effort depth ceiling (CR-010).
+      enum:
+        - auto
+        - none
+        - low
+        - medium
+        - high
+        - max
+      x-enumNames:
+        - ModelReasoningEffortAuto
+        - ModelReasoningEffortNone
+        - ModelReasoningEffortLow
+        - ModelReasoningEffortMedium
+        - ModelReasoningEffortHigh
+        - ModelReasoningEffortMax
+    ModelLockMode:
+      type: string
+      description: Account model governance lock mode (CR-010).
+      enum:
+        - unrestricted
+        - curated
+        - profile_locked
+        - cloud_auto_only
+      x-enumNames:
+        - ModelLockModeUnrestricted
+        - ModelLockModeCurated
+        - ModelLockModeProfileLocked
+        - ModelLockModeCloudAutoOnly
+    ModelCostTier:
+      type: string
+      description: Normalized relative model cost tier (CR-010).
+      enum:
+        - economy
+        - standard
+        - flagship
+        - unlimited
+      x-enumNames:
+        - ModelCostTierEconomy
+        - ModelCostTierStandard
+        - ModelCostTierFlagship
+        - ModelCostTierUnlimited
+    ModelComplexity:
+      type: string
+      description: Router-assigned task complexity tier (CR-010).
+      enum:
+        - easy
+        - medium
+        - large
+        - expert
+      x-enumNames:
+        - ModelComplexityEasy
+        - ModelComplexityMedium
+        - ModelComplexityLarge
+        - ModelComplexityExpert
+    ModelProviderScope:
+      type: string
+      description: Namespaced model execution plane (`cloud` or `local`) (CR-010).
+      enum:
+        - cloud
+        - local
+      x-enumNames:
+        - ModelProviderScopeCloud
+        - ModelProviderScopeLocal
+    ModelDecisionSource:
+      type: string
+      description: How the model selector resolved the target model (CR-010).
+      enum:
+        - direct
+        - router_fast
+        - fallback_heuristic
+      x-enumNames:
+        - ModelDecisionSourceDirect
+        - ModelDecisionSourceRouterFast
+        - ModelDecisionSourceFallbackHeuristic
+    ModelProfile:
+      type: object
+      description: Natural-language model routing profile stored in `model_profiles` (CR-010).
+      required:
+        - id
+        - scope
+        - slug
+        - name
+        - instructions
+        - fallback_model_ref
+        - default_reasoning_effort
+        - is_default
+        - locked_by_org
+        - version
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        scope:
+          $ref: '#/components/schemas/ModelProfileScope'
+        owner_user_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        slug:
+          type: string
+          maxLength: 80
+        name:
+          type: string
+          maxLength: 120
+        description:
+          type: string
+          maxLength: 1000
+        instructions:
+          type: string
+          minLength: 1
+          maxLength: 4000
+        fallback_model_ref:
+          type: string
+          maxLength: 200
+        default_reasoning_effort:
+          $ref: '#/components/schemas/ModelReasoningEffort'
+        is_default:
+          type: boolean
+        locked_by_org:
+          type: boolean
+        version:
+          type: integer
+          format: int64
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    ModelProfileList:
+      type: object
+      description: Paginated list of visible `model_profiles` records (CR-010).
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ModelProfile'
+        next_cursor:
+          type: string
+    CreateModelProfileRequest:
+      type: object
+      description: Request payload for creating a natural-language model profile (CR-010).
+      required:
+        - scope
+        - slug
+        - name
+        - instructions
+        - fallback_model_ref
+      properties:
+        scope:
+          $ref: '#/components/schemas/ModelProfileScope'
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        slug:
+          type: string
+          maxLength: 80
+        name:
+          type: string
+          maxLength: 120
+        description:
+          type: string
+          maxLength: 1000
+        instructions:
+          type: string
+          minLength: 1
+          maxLength: 4000
+        fallback_model_ref:
+          type: string
+          maxLength: 200
+        default_reasoning_effort:
+          $ref: '#/components/schemas/ModelReasoningEffort'
+        is_default:
+          type: boolean
+        locked_by_org:
+          type: boolean
+    UpdateModelProfileRequest:
+      type: object
+      description: Optimistic-concurrency partial update for a natural-language model profile (CR-010).
+      required:
+        - version
+      properties:
+        version:
+          type: integer
+          format: int64
+        slug:
+          type: string
+          maxLength: 80
+        name:
+          type: string
+          maxLength: 120
+        description:
+          type: string
+          maxLength: 1000
+        instructions:
+          type: string
+          minLength: 1
+          maxLength: 4000
+        fallback_model_ref:
+          type: string
+          maxLength: 200
+        default_reasoning_effort:
+          $ref: '#/components/schemas/ModelReasoningEffort'
+        is_default:
+          type: boolean
+        locked_by_org:
+          type: boolean
+    TestModelProfileRequest:
+      type: object
+      description: Dry-run model profile evaluation request (`POST /api/v1/model-profiles:test`, CR-010).
+      required:
+        - sample_prompt
+      properties:
+        profile_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        profile_text:
+          type: string
+          maxLength: 4000
+        fallback_model_ref:
+          type: string
+          maxLength: 200
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        sample_prompt:
+          type: string
+          maxLength: 16384
+        hints:
+          $ref: '#/components/schemas/PromptHints'
+        local_candidates:
+          type: array
+          items:
+            $ref: '#/components/schemas/SelectionCandidate'
+    AccountModelPolicy:
+      type: object
+      description: Enterprise model governance policy row stored in `account_model_policies` (CR-010).
+      required:
+        - id
+        - lock_mode
+        - allowed_modes
+        - allow_local_byok
+        - allow_custom_profile_text
+        - max_reasoning_effort
+        - max_cost_tier
+        - version
+        - updated_at
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        role_name:
+          type: string
+          maxLength: 64
+        lock_mode:
+          $ref: '#/components/schemas/ModelLockMode'
+        allowed_modes:
+          type: array
+          items:
+            $ref: '#/components/schemas/ModelRoutingMode'
+        locked_profile_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        default_cloud_model:
+          type: string
+          maxLength: 200
+        allowed_cloud_models:
+          type: array
+          items:
+            type: string
+        allowed_local_providers:
+          type: array
+          items:
+            type: string
+        allow_local_byok:
+          type: boolean
+        allow_custom_profile_text:
+          type: boolean
+        max_reasoning_effort:
+          $ref: '#/components/schemas/ModelReasoningEffort'
+        max_cost_tier:
+          $ref: '#/components/schemas/ModelCostTier'
+        updated_by:
+          type: string
+        version:
+          type: integer
+          format: int64
+        updated_at:
+          type: string
+          format: date-time
+    AccountModelPolicyBundle:
+      type: object
+      description: Account default model governance policy together with all per-bot and per-role overrides (CR-010).
+      required:
+        - items
+      properties:
+        default_policy:
+          $ref: '#/components/schemas/AccountModelPolicy'
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AccountModelPolicy'
+    PutAccountModelPolicyRequest:
+      type: object
+      description: Upsert request for the account default model governance policy or a scoped override (CR-010).
+      required:
+        - lock_mode
+      properties:
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        role_name:
+          type: string
+          maxLength: 64
+        lock_mode:
+          $ref: '#/components/schemas/ModelLockMode'
+        allowed_modes:
+          type: array
+          items:
+            $ref: '#/components/schemas/ModelRoutingMode'
+        locked_profile_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        default_cloud_model:
+          type: string
+          maxLength: 200
+        allowed_cloud_models:
+          type: array
+          items:
+            type: string
+        allowed_local_providers:
+          type: array
+          items:
+            type: string
+        allow_local_byok:
+          type: boolean
+        allow_custom_profile_text:
+          type: boolean
+        max_reasoning_effort:
+          $ref: '#/components/schemas/ModelReasoningEffort'
+        max_cost_tier:
+          $ref: '#/components/schemas/ModelCostTier'
+        version:
+          type: integer
+          format: int64
+    EffectiveModelPolicy:
+      type: object
+      description: Strictest-wins intersection of account default, bot override, and role override policies (CR-010).
+      required:
+        - lock_mode
+        - allowed_modes
+        - allow_local_byok
+        - allow_custom_profile_text
+        - max_reasoning_effort
+        - max_cost_tier
+        - applied_policy_ids
+      properties:
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        role_name:
+          type: string
+          maxLength: 64
+        lock_mode:
+          $ref: '#/components/schemas/ModelLockMode'
+        allowed_modes:
+          type: array
+          items:
+            $ref: '#/components/schemas/ModelRoutingMode'
+        locked_profile_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        default_cloud_model:
+          type: string
+          maxLength: 200
+        allowed_cloud_models:
+          type: array
+          items:
+            type: string
+        allowed_local_providers:
+          type: array
+          items:
+            type: string
+        allow_local_byok:
+          type: boolean
+        allow_custom_profile_text:
+          type: boolean
+        max_reasoning_effort:
+          $ref: '#/components/schemas/ModelReasoningEffort'
+        max_cost_tier:
+          $ref: '#/components/schemas/ModelCostTier'
+        applied_policy_ids:
+          type: array
+          items:
+            type: string
+    SelectionCandidate:
+      type: object
+      description: Unified selectable cloud or local model catalog entry (CR-010).
+      required:
+        - model_ref
+        - provider_scope
+        - provider
+        - model_id
+        - cost_tier
+      properties:
+        model_ref:
+          type: string
+        provider_scope:
+          $ref: '#/components/schemas/ModelProviderScope'
+        provider:
+          type: string
+        model_id:
+          type: string
+        display_name:
+          type: string
+        aliases:
+          type: array
+          items:
+            type: string
+        cost_tier:
+          $ref: '#/components/schemas/ModelCostTier'
+        supports_reasoning_effort:
+          type: boolean
+        supports_tools:
+          type: boolean
+        supports_vision:
+          type: boolean
+        context_window:
+          type: integer
+          format: int32
+        router_eligible:
+          type: boolean
+    SelectableModelCatalog:
+      type: object
+      description: Policy-filtered catalog of selectable cloud and local models paired with the caller's effective policy (CR-010).
+      required:
+        - items
+        - effective_policy
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/SelectionCandidate'
+        effective_policy:
+          $ref: '#/components/schemas/EffectiveModelPolicy'
+    PromptHints:
+      type: object
+      description: Lightweight structural signals describing a prompt for pre-flight routing without exposing raw secrets (CR-010).
+      properties:
+        approx_tokens:
+          type: integer
+          format: int32
+          minimum: 0
+        attachment_count:
+          type: integer
+          format: int32
+          minimum: 0
+        has_images:
+          type: boolean
+        requires_tools:
+          type: boolean
+        requires_vision:
+          type: boolean
+        recent_turn_count:
+          type: integer
+          format: int32
+          minimum: 0
+    SelectRunModelRequest:
+      type: object
+      description: F22 Step 1 request body for `POST /api/v1/bots/{botId}/runs/select` (CR-010).
+      properties:
+        conversation_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        selection:
+          $ref: '#/components/schemas/ModelSelection'
+        prompt_payload:
+          type: object
+          additionalProperties: true
+          description: Optional full prompt payload staged encrypted in short-lived Redis so Step 2A avoids re-uploading it.
+        task_excerpt:
+          type: string
+          maxLength: 4096
+        hints:
+          $ref: '#/components/schemas/PromptHints'
+        local_candidates:
+          type: array
+          items:
+            $ref: '#/components/schemas/SelectionCandidate'
+        stage_prompt:
+          type: boolean
+        stage_ttl_seconds:
+          type: integer
+          format: int32
+          minimum: 10
+          maximum: 300
+    SelectInferenceModelRequest:
+      type: object
+      description: F22 Step 1 request body for `POST /api/v1/inference/select` (CR-010).
+      properties:
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        conversation_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        selection:
+          $ref: '#/components/schemas/ModelSelection'
+        prompt_payload:
+          type: object
+          additionalProperties: true
+          description: Optional full prompt payload staged encrypted in short-lived Redis so Step 2A avoids re-uploading it.
+        task_excerpt:
+          type: string
+          maxLength: 4096
+        hints:
+          $ref: '#/components/schemas/PromptHints'
+        local_candidates:
+          type: array
+          items:
+            $ref: '#/components/schemas/SelectionCandidate'
+        stage_prompt:
+          type: boolean
+        stage_ttl_seconds:
+          type: integer
+          format: int32
+          minimum: 10
+          maximum: 300
+    SelectDecision:
+      type: object
+      description: Result of pre-flight model selection or profile dry-run (CR-010, F22 Step 1).
+      required:
+        - selection_id
+        - mode_requested
+        - resolved_target
+        - provider_scope
+        - reasoning_effort
+        - decision_source
+        - staged
+      properties:
+        selection_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        conversation_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        mode_requested:
+          $ref: '#/components/schemas/ModelRoutingMode'
+        profile_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        resolved_target:
+          type: string
+        provider_scope:
+          $ref: '#/components/schemas/ModelProviderScope'
+        provider:
+          type: string
+        model_id:
+          type: string
+        reasoning_effort:
+          $ref: '#/components/schemas/ModelReasoningEffort'
+        complexity:
+          $ref: '#/components/schemas/ModelComplexity'
+        rationale_short:
+          type: string
+        decision_source:
+          $ref: '#/components/schemas/ModelDecisionSource'
+        router_latency_ms:
+          type: integer
+          format: int32
+        staged:
+          type: boolean
+        stage_expires_at:
+          type: string
+          format: date-time
+    RunMessageBlock:
+      type: object
+      description: Structured message content block for inline conversation runs.
+      required:
+        - kind
+      properties:
+        kind:
+          type: string
+        text:
+          type: string
+        ref:
+          type: string
+        mime_type:
+          type: string
+        blob_id:
+          type: string
+        name:
+          type: string
+    CreateConversationRunRequest:
+      type: object
+      description: F22 Step 2A request body for `POST /api/v1/bots/{botId}/conversations/{conversationId}/runs` accepting either a pre-staged `selection_id` alone or an inline prompt payload (CR-010).
+      properties:
+        selection_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        prompt_payload:
+          type: object
+          additionalProperties: true
+        blocks:
+          type: array
+          items:
+            $ref: '#/components/schemas/RunMessageBlock'
+        text:
+          type: string
+        selection:
+          $ref: '#/components/schemas/ModelSelection'
+        origin:
+          type: string
+          enum:
+            - person
+            - routine
+            - outside
+        parent_run:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        hints:
+          $ref: '#/components/schemas/PromptHints'
+        local_candidates:
+          type: array
+          items:
+            $ref: '#/components/schemas/SelectionCandidate'

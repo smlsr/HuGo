@@ -158,7 +158,9 @@ Class | Method | HTTP request | Description
 [*InferenceApi*](doc/InferenceApi.md) | [**createChatCompletion**](doc/InferenceApi.md#createchatcompletion) | **POST** /api/v1/inference/chat/completions | Create chat completion
 [*InferenceApi*](doc/InferenceApi.md) | [**createEmbedding**](doc/InferenceApi.md#createembedding) | **POST** /api/v1/inference/embeddings | Create embedding
 [*InferenceApi*](doc/InferenceApi.md) | [**createResponse**](doc/InferenceApi.md#createresponse) | **POST** /api/v1/inference/responses | Create response
+[*InferenceApi*](doc/InferenceApi.md) | [**evictStagedSelection**](doc/InferenceApi.md#evictstagedselection) | **DELETE** /api/v1/inference/selections/{selectionId} | Immediately evict a staged prompt for a selection receipt
 [*InferenceApi*](doc/InferenceApi.md) | [**listInferenceModels**](doc/InferenceApi.md#listinferencemodels) | **GET** /api/v1/inference/models | List inference models
+[*InferenceApi*](doc/InferenceApi.md) | [**selectInferenceModel**](doc/InferenceApi.md#selectinferencemodel) | **POST** /api/v1/inference/select | Pre-flight model selection and staging for inference clients (F22 Step 1)
 [*McpApi*](doc/McpApi.md) | [**createMcpServer**](doc/McpApi.md#createmcpserver) | **POST** /api/v1/mcp/servers | Create mcp server
 [*McpApi*](doc/McpApi.md) | [**deleteMcpServer**](doc/McpApi.md#deletemcpserver) | **DELETE** /api/v1/mcp/servers/{serverId} | Delete mcp server
 [*McpApi*](doc/McpApi.md) | [**getMcpServer**](doc/McpApi.md#getmcpserver) | **GET** /api/v1/mcp/servers/{serverId} | Get mcp server
@@ -179,6 +181,19 @@ Class | Method | HTTP request | Description
 [*MemoryApi*](doc/MemoryApi.md) | [**readMemoryFile**](doc/MemoryApi.md#readmemoryfile) | **GET** /api/v1/bots/{botId}/memory/file | Read memory file
 [*MemoryApi*](doc/MemoryApi.md) | [**undoMemoryChange**](doc/MemoryApi.md#undomemorychange) | **POST** /api/v1/bots/{botId}/memory/undo | Undo memory change
 [*MemoryApi*](doc/MemoryApi.md) | [**writeMemoryFile**](doc/MemoryApi.md#writememoryfile) | **PUT** /api/v1/bots/{botId}/memory/file | Write memory file
+[*ModelsApi*](doc/ModelsApi.md) | [**createConversationRun**](doc/ModelsApi.md#createconversationrun) | **POST** /api/v1/bots/{botId}/conversations/{conversationId}/runs | Create a conversation run from a staged selection or inline prompt (F22 Step 2A)
+[*ModelsApi*](doc/ModelsApi.md) | [**createModelProfile**](doc/ModelsApi.md#createmodelprofile) | **POST** /api/v1/model-profiles | Create a model profile
+[*ModelsApi*](doc/ModelsApi.md) | [**deleteAccountModelPolicyOverride**](doc/ModelsApi.md#deleteaccountmodelpolicyoverride) | **DELETE** /api/v1/model-policy/overrides/{overrideId} | Delete a scoped model policy override
+[*ModelsApi*](doc/ModelsApi.md) | [**deleteModelProfile**](doc/ModelsApi.md#deletemodelprofile) | **DELETE** /api/v1/model-profiles/{profileId} | Delete a model profile
+[*ModelsApi*](doc/ModelsApi.md) | [**getAccountModelPolicy**](doc/ModelsApi.md#getaccountmodelpolicy) | **GET** /api/v1/model-policy | Get account model governance policy and overrides
+[*ModelsApi*](doc/ModelsApi.md) | [**getEffectiveModelPolicy**](doc/ModelsApi.md#geteffectivemodelpolicy) | **GET** /api/v1/model-policy/effective | Resolve effective model governance policy
+[*ModelsApi*](doc/ModelsApi.md) | [**getModelProfile**](doc/ModelsApi.md#getmodelprofile) | **GET** /api/v1/model-profiles/{profileId} | Get a model profile
+[*ModelsApi*](doc/ModelsApi.md) | [**listModelProfiles**](doc/ModelsApi.md#listmodelprofiles) | **GET** /api/v1/model-profiles | List visible model profiles
+[*ModelsApi*](doc/ModelsApi.md) | [**listSelectableModels**](doc/ModelsApi.md#listselectablemodels) | **GET** /api/v1/models/catalog | List permitted cloud and local selectable models
+[*ModelsApi*](doc/ModelsApi.md) | [**putAccountModelPolicy**](doc/ModelsApi.md#putaccountmodelpolicy) | **PUT** /api/v1/model-policy | Upsert account model governance policy or override
+[*ModelsApi*](doc/ModelsApi.md) | [**selectRunModel**](doc/ModelsApi.md#selectrunmodel) | **POST** /api/v1/bots/{botId}/runs/select | Pre-flight model selection and prompt staging for a bot run (F22 Step 1)
+[*ModelsApi*](doc/ModelsApi.md) | [**testModelProfile**](doc/ModelsApi.md#testmodelprofile) | **POST** /api/v1/model-profiles:test | Dry-run a model profile against a sample prompt
+[*ModelsApi*](doc/ModelsApi.md) | [**updateModelProfile**](doc/ModelsApi.md#updatemodelprofile) | **PATCH** /api/v1/model-profiles/{profileId} | Update a model profile
 [*OidcApi*](doc/OidcApi.md) | [**createOidcProvider**](doc/OidcApi.md#createoidcprovider) | **POST** /api/v1/oidc-providers | Create oidc provider
 [*OidcApi*](doc/OidcApi.md) | [**listOidcProviders**](doc/OidcApi.md#listoidcproviders) | **GET** /api/v1/oidc-providers | List oidc providers
 [*OidcApi*](doc/OidcApi.md) | [**testOidcProvider**](doc/OidcApi.md#testoidcprovider) | **POST** /api/v1/oidc-providers/{providerId}:test | Test oidc provider
@@ -284,6 +299,8 @@ Class | Method | HTTP request | Description
 ## Documentation For Models
 
  - [Account](doc/Account.md)
+ - [AccountModelPolicy](doc/AccountModelPolicy.md)
+ - [AccountModelPolicyBundle](doc/AccountModelPolicyBundle.md)
  - [ApiKey](doc/ApiKey.md)
  - [ApiKeyCreated](doc/ApiKeyCreated.md)
  - [ApiKeyList](doc/ApiKeyList.md)
@@ -297,6 +314,7 @@ Class | Method | HTTP request | Description
  - [AuditEventExport](doc/AuditEventExport.md)
  - [Blob](doc/Blob.md)
  - [Bot](doc/Bot.md)
+ - [BotGrant](doc/BotGrant.md)
  - [BotSkillAttachment](doc/BotSkillAttachment.md)
  - [CancelAssignmentRequest](doc/CancelAssignmentRequest.md)
  - [Channel](doc/Channel.md)
@@ -314,7 +332,9 @@ Class | Method | HTTP request | Description
  - [Conversation](doc/Conversation.md)
  - [CreateApiKeyRequest](doc/CreateApiKeyRequest.md)
  - [CreateAssignmentRequest](doc/CreateAssignmentRequest.md)
+ - [CreateConversationRunRequest](doc/CreateConversationRunRequest.md)
  - [CreateCredentialRequest](doc/CreateCredentialRequest.md)
+ - [CreateModelProfileRequest](doc/CreateModelProfileRequest.md)
  - [Credential](doc/Credential.md)
  - [CredentialKind](doc/CredentialKind.md)
  - [CredentialList](doc/CredentialList.md)
@@ -324,6 +344,7 @@ Class | Method | HTTP request | Description
  - [DeviceLinkApproveResponse](doc/DeviceLinkApproveResponse.md)
  - [DeviceLinkPollResponse](doc/DeviceLinkPollResponse.md)
  - [DeviceLinkStartResponse](doc/DeviceLinkStartResponse.md)
+ - [EffectiveModelPolicy](doc/EffectiveModelPolicy.md)
  - [EntitlementLimits](doc/EntitlementLimits.md)
  - [EntitlementOverrideEntry](doc/EntitlementOverrideEntry.md)
  - [EntitlementUsage](doc/EntitlementUsage.md)
@@ -331,6 +352,7 @@ Class | Method | HTTP request | Description
  - [FleetReport](doc/FleetReport.md)
  - [FleetServiceRow](doc/FleetServiceRow.md)
  - [HealthInfo](doc/HealthInfo.md)
+ - [InferenceModel](doc/InferenceModel.md)
  - [KillComputerProcessRequest](doc/KillComputerProcessRequest.md)
  - [ListApprovals200Response](doc/ListApprovals200Response.md)
  - [ListAuditEvents200Response](doc/ListAuditEvents200Response.md)
@@ -364,6 +386,17 @@ Class | Method | HTTP request | Description
  - [Me](doc/Me.md)
  - [MemberAllocation](doc/MemberAllocation.md)
  - [MemoryFile](doc/MemoryFile.md)
+ - [ModelComplexity](doc/ModelComplexity.md)
+ - [ModelCostTier](doc/ModelCostTier.md)
+ - [ModelDecisionSource](doc/ModelDecisionSource.md)
+ - [ModelLockMode](doc/ModelLockMode.md)
+ - [ModelProfile](doc/ModelProfile.md)
+ - [ModelProfileList](doc/ModelProfileList.md)
+ - [ModelProfileScope](doc/ModelProfileScope.md)
+ - [ModelProviderScope](doc/ModelProviderScope.md)
+ - [ModelReasoningEffort](doc/ModelReasoningEffort.md)
+ - [ModelRoutingMode](doc/ModelRoutingMode.md)
+ - [ModelSelection](doc/ModelSelection.md)
  - [MyPermissions](doc/MyPermissions.md)
  - [OidcProvider](doc/OidcProvider.md)
  - [OidcProviderCreateRequest](doc/OidcProviderCreateRequest.md)
@@ -390,7 +423,9 @@ Class | Method | HTTP request | Description
  - [PolicyTestInput](doc/PolicyTestInput.md)
  - [PolicyTestResult](doc/PolicyTestResult.md)
  - [Problem](doc/Problem.md)
+ - [PromptHints](doc/PromptHints.md)
  - [PushToken](doc/PushToken.md)
+ - [PutAccountModelPolicyRequest](doc/PutAccountModelPolicyRequest.md)
  - [PutCredentialGrantsRequest](doc/PutCredentialGrantsRequest.md)
  - [PutEntitlementOverridesRequest](doc/PutEntitlementOverridesRequest.md)
  - [RefreshSessionRequest](doc/RefreshSessionRequest.md)
@@ -400,10 +435,16 @@ Class | Method | HTTP request | Description
  - [RotateCredentialRequest](doc/RotateCredentialRequest.md)
  - [Routine](doc/Routine.md)
  - [Run](doc/Run.md)
+ - [RunMessageBlock](doc/RunMessageBlock.md)
  - [RunUsageBucket](doc/RunUsageBucket.md)
  - [RunUsageItem](doc/RunUsageItem.md)
  - [RunUsageReceipt](doc/RunUsageReceipt.md)
  - [SearchRegistry200Response](doc/SearchRegistry200Response.md)
+ - [SelectDecision](doc/SelectDecision.md)
+ - [SelectInferenceModelRequest](doc/SelectInferenceModelRequest.md)
+ - [SelectRunModelRequest](doc/SelectRunModelRequest.md)
+ - [SelectableModelCatalog](doc/SelectableModelCatalog.md)
+ - [SelectionCandidate](doc/SelectionCandidate.md)
  - [Session](doc/Session.md)
  - [SignInCancelInput](doc/SignInCancelInput.md)
  - [SignInFinishInput](doc/SignInFinishInput.md)
@@ -431,7 +472,9 @@ Class | Method | HTTP request | Description
  - [SkillTestResponse](doc/SkillTestResponse.md)
  - [SkillTestScriptStatus](doc/SkillTestScriptStatus.md)
  - [TeachSession](doc/TeachSession.md)
+ - [TestModelProfileRequest](doc/TestModelProfileRequest.md)
  - [UpdateCredentialRequest](doc/UpdateCredentialRequest.md)
+ - [UpdateModelProfileRequest](doc/UpdateModelProfileRequest.md)
  - [UsageTokenCounts](doc/UsageTokenCounts.md)
  - [WebhookEndpoint](doc/WebhookEndpoint.md)
  - [WriteComputerFileRequest](doc/WriteComputerFileRequest.md)

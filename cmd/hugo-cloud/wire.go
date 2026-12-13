@@ -16,10 +16,12 @@ import (
 	approvalsapi "github.com/hugo-ai/hugo/internal/cloud/api/approvals"
 	"github.com/hugo-ai/hugo/internal/cloud/api/assignments"
 	cloudaudit "github.com/hugo-ai/hugo/internal/cloud/api/audit"
+	botsapi "github.com/hugo-ai/hugo/internal/cloud/api/bots"
 	cloudchannels "github.com/hugo-ai/hugo/internal/cloud/api/channels"
 	"github.com/hugo-ai/hugo/internal/cloud/api/computerctl"
 	conversationsapi "github.com/hugo-ai/hugo/internal/cloud/api/conversations"
-	"github.com/hugo-ai/hugo/internal/cloud/api/credentials"
+	credentials "github.com/hugo-ai/hugo/internal/cloud/api/credentials"
+	modelprofilesapi "github.com/hugo-ai/hugo/internal/cloud/api/modelprofiles"
 	pluginsapi "github.com/hugo-ai/hugo/internal/cloud/api/plugins"
 	policiesapi "github.com/hugo-ai/hugo/internal/cloud/api/policies"
 	apipush "github.com/hugo-ai/hugo/internal/cloud/api/push"
@@ -29,6 +31,8 @@ import (
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/cloud/entitlements"
 	"github.com/hugo-ai/hugo/internal/cloud/fleet"
+	inferproxy "github.com/hugo-ai/hugo/internal/cloud/inference/proxy"
+	"github.com/hugo-ai/hugo/internal/inference/selector"
 	"github.com/hugo-ai/hugo/internal/inference/stage"
 	integrationcatalog "github.com/hugo-ai/hugo/internal/integrations/catalog"
 	"github.com/hugo-ai/hugo/internal/mfa"
@@ -89,6 +93,7 @@ func init() {
 	register(mfa.WireCloud)
 	register(integrationcatalog.WireCloud)
 	register(stage.WireApp)
+	register(selector.WireApp)
 	register(apipush.WireApp)
 	register(pluginsapi.WireApp)
 	register(apikeys.WireApp)
@@ -97,6 +102,7 @@ func init() {
 	register(cloudaudit.WireApp)
 	register(approvalsapi.WireApp)
 	register(accountsapi.WireApp)
+	register(botsapi.WireApp)
 	register(credentials.WireApp)
 	register(entitlements.WireApp)
 	register(authdevices.WireApp)
@@ -106,4 +112,6 @@ func init() {
 	register(cloudchannels.WireApp)
 	register(assignments.WireApp)
 	register(computerctl.WireApp)
+	register(inferproxy.WireApp)
+	register(modelprofilesapi.WireApp)
 }
