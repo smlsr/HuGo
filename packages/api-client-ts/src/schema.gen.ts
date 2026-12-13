@@ -986,16 +986,21 @@ export interface paths {
          *         audit row omitting the target name, and keeps the socket open).
          *       - `unsubscribe`: `{"type":"unsubscribe","bot_id":"...","conversation_id":"..."}`
          *       - `ping`: `{"type":"ping"}` (answered with `{"type":"pong"}`).
+         *     - Optional RFC 6455 `Sec-WebSocket-Protocol` upgrade headers (single
+         *       comma-separated header or repeated header lines) negotiate
+         *       `hugo.events.v1` when offered.
          *     - Each accepted subscription performs a gapless, deduplicated replay of
-         *       matching rows from `device_events` strictly after `since` (integer `seq`
-         *       or `<device_id>:<seq>` cursor) followed by live `ports.Bus` fan-out
-         *       (including `bot.presence` and `computer.state` events), then sends a
-         *       `subscribed` frame carrying the caught-up cursor.
+         *       matching rows from `device_events` strictly after `since` (integer `seq`,
+         *       `<device_id>:<seq>`, or composite `<devA>:<seqA>,<devB>:<seqB>` cursor)
+         *       followed by live `ports.Bus` fan-out (including `bot.presence` and
+         *       `computer.state` events), then sends a `subscribed` frame carrying the
+         *       caught-up cursor.
          *     - Slow consumers whose outbound send queue saturates are evicted without
          *       blocking other subscribers: the server emits a terminal
-         *       `{"type":"error","code":"slow_consumer","cursor":N,...}` frame and
-         *       closes the WebSocket with code `4429` carrying the resumable cursor so
-         *       reconnecting with `since: N` resumes without gaps or duplicates.
+         *       `{"type":"error","code":"slow_consumer","cursor":...}` frame and closes
+         *       the WebSocket with code `4429` carrying the resumable scalar or
+         *       composite per-device cursor so reconnecting with `since` resumes without
+         *       gaps or duplicates.
          */
         get: operations["openEventStream"];
         put?: never;
@@ -3410,11 +3415,8 @@ export interface components {
             bot_id?: string;
             /** @description Optional conversation ULID to subscribe to. */
             conversation_id?: string;
-            /**
-             * Format: int64
-             * @description Optional non-negative replay cursor; server replays matching events with `seq > since` before live fan-out.
-             */
-            since?: number;
+            /** @description Optional non-negative replay cursor (scalar `seq` integer, `<device_id>:<seq>`, or composite `<devA>:<seqA>,<devB>:<seqB>`); server replays matching events strictly after `since` before live fan-out. */
+            since?: unknown;
         };
         /** @description Client-to-server WebSocket control frame sent on `GET /api/v1/events` to cancel an active subscription scope. */
         EventStreamUnsubscribeFrame: {
@@ -3450,11 +3452,8 @@ export interface components {
             code: "not_found" | "forbidden" | "invalid_request" | "slow_consumer" | "internal_error";
             message: string;
             stream_key?: string;
-            /**
-             * Format: int64
-             * @description Resumable sequence cursor reported on `slow_consumer` eviction.
-             */
-            cursor?: number;
+            /** @description Resumable sequence cursor reported on `slow_consumer` eviction (scalar integer for single-device scalar subscriptions or composite `<devA>:<seqA>,<devB>:<seqB>` string for multi-device/composite subscriptions). */
+            cursor?: unknown;
         };
         /** @description Projection of table `channels` (secret and tenant columns never returned). */
         Channel: {
@@ -7254,18 +7253,12 @@ export interface operations {
                  */
                 conversation_id?: string;
                 /**
-                 * @description Optional non-negative replay cursor (`seq` integer or `<device_id>:<seq>`) applied when an initial `bot_id` or `conversation_id` scope is supplied at connect time.
+                 * @description Optional non-negative replay cursor (`seq` integer, `<device_id>:<seq>`, or composite `<devA>:<seqA>,<devB>:<seqB>`) applied when an initial `bot_id` or `conversation_id` scope is supplied at connect time.
                  * @example 0
                  */
                 since?: string;
             };
-            header?: {
-                /**
-                 * @description Optional WebSocket subprotocol (`hugo.events.v1`).
-                 * @example hugo.events.v1
-                 */
-                "Sec-WebSocket-Protocol"?: string;
-            };
+            header?: never;
             path?: never;
             cookie?: never;
         };

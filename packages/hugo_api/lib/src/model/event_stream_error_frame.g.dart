@@ -15,7 +15,7 @@ abstract class _$EventStreamErrorFrameCWProxy {
 
   EventStreamErrorFrame streamKey(String? streamKey);
 
-  EventStreamErrorFrame cursor(int? cursor);
+  EventStreamErrorFrame cursor(Object? cursor);
 
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `EventStreamErrorFrame(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
   ///
@@ -28,7 +28,7 @@ abstract class _$EventStreamErrorFrameCWProxy {
     EventStreamErrorFrameCodeEnum code,
     String message,
     String? streamKey,
-    int? cursor,
+    Object? cursor,
   });
 }
 
@@ -55,7 +55,7 @@ class _$EventStreamErrorFrameCWProxyImpl
       this(streamKey: streamKey);
 
   @override
-  EventStreamErrorFrame cursor(int? cursor) => this(cursor: cursor);
+  EventStreamErrorFrame cursor(Object? cursor) => this(cursor: cursor);
 
   @override
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `EventStreamErrorFrame(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
@@ -91,7 +91,7 @@ class _$EventStreamErrorFrameCWProxyImpl
       cursor: cursor == const $CopyWithPlaceholder()
           ? _value.cursor
           // ignore: cast_nullable_to_non_nullable
-          : cursor as int?,
+          : cursor as Object?,
     );
   }
 }
@@ -122,7 +122,7 @@ EventStreamErrorFrame _$EventStreamErrorFrameFromJson(
     ),
     message: $checkedConvert('message', (v) => v as String),
     streamKey: $checkedConvert('stream_key', (v) => v as String?),
-    cursor: $checkedConvert('cursor', (v) => (v as num?)?.toInt()),
+    cursor: $checkedConvert('cursor', (v) => v),
   );
   return val;
 }, fieldKeyMap: const {'streamKey': 'stream_key'});

@@ -1,12 +1,15 @@
 package events_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -69,6 +72,7 @@ const (
 	acmeConv1ID    = "01J000000000000000000CONV1"
 	globexConv1ID  = "01J00000000000000000GCONV1"
 	acmeDevice1ID  = "01J0000000000000000000DEV1"
+	acmeDevice2ID  = "01J0000000000000000000DEV2"
 	acmeComp1ID    = "01J000000000000000000COMP1"
 	globexComp1ID  = "01J00000000000000000GCOMP1"
 	testSigningHex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -416,6 +420,7 @@ func (fx *eventFixture) newServer(t *testing.T, opts ...func(*cloudevents.Config
 	cfg := cloudevents.Config{
 		Bus:              fx.bus,
 		DeviceEvents:     fx.devicesStore.DeviceEvents,
+		DB:               fx.store.DB(),
 		Bots:             fx.botsStore.Bots(),
 		Conversations:    fx.botsStore.Conversations(),
 		AccountLookup:    enforcer.NewCoreAccountLookup(fx.store.Accounts()),
@@ -629,6 +634,7 @@ func TestAC1_CursorReconnectGaplessExactOnceReplayAndLiveFanout(t *testing.T) {
 
 	srv, handler := fx.newServer(t, func(cfg *cloudevents.Config) {
 		cfg.DeviceEvents = wrappedRepo
+		cfg.DB = nil
 	})
 
 	tok := fx.mintToken(t, "owner@acme.test", "acme")
@@ -812,16 +818,12 @@ func TestAC1_CursorReconnectGaplessExactOnceReplayAndLiveFanout(t *testing.T) {
 	if closeStatus != cloudevents.SlowConsumerCloseCode {
 		t.Fatalf("slow consumer close status = %d, want %d", closeStatus, cloudevents.SlowConsumerCloseCode)
 	}
-	if resumeCursor < 0 {
-		t.Fatalf("slow_consumer frame missing resumable cursor")
+	if resumeCursor < 11 {
+		t.Fatalf("slow_consumer frame cursor = %d, want >= initial since 11", resumeCursor)
 	}
 
-	// Reconnect slow consumer using the returned cursor (defaulting to 11 if 0
-	// frames were delivered before eviction) and verify zero missing events.
-	effectiveSince := resumeCursor
-	if effectiveSince < 11 {
-		effectiveSince = 11
-	}
+	// Reconnect slow consumer directly using the server-reported cursor and
+	// verify zero missing events.
 	resumeConn, _, err := dialWS(t, srvSlow.URL+"/api/v1/events", tok, nil)
 	if err != nil {
 		t.Fatalf("resumeConn dial: %v", err)
@@ -831,7 +833,7 @@ func TestAC1_CursorReconnectGaplessExactOnceReplayAndLiveFanout(t *testing.T) {
 	sendJSONFrame(t, resumeConn, map[string]any{
 		"type":   "subscribe",
 		"bot_id": acmeBotAtlasID,
-		"since":  effectiveSince,
+		"since":  resumeCursor,
 	})
 
 	combined := make(map[int64]bool)
@@ -1288,6 +1290,10 @@ func TestAC6_ObservabilityEventsConnectionsGaugeAndOtelAssert(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial c1: %v", err)
 	}
+	sendJSONFrame(t, c1, map[string]any{"type": "ping"})
+	if pong := readJSONFrame(t, c1); pong["type"] != "pong" {
+		t.Fatalf("c1 expected pong, got %+v", pong)
+	}
 	v1, rm1 := collectGauge()
 	if v1 != 1 {
 		t.Fatalf("hugo.events.connections after 1 connect = %d, want 1", v1)
@@ -1296,6 +1302,10 @@ func TestAC6_ObservabilityEventsConnectionsGaugeAndOtelAssert(t *testing.T) {
 	c2, _, err := dialWS(t, srv.URL+"/api/v1/events", tok, nil)
 	if err != nil {
 		t.Fatalf("dial c2: %v", err)
+	}
+	sendJSONFrame(t, c2, map[string]any{"type": "ping"})
+	if pong := readJSONFrame(t, c2); pong["type"] != "pong" {
+		t.Fatalf("c2 expected pong, got %+v", pong)
 	}
 	v2, _ := collectGauge()
 	if v2 != 2 {
@@ -1661,5 +1671,782 @@ func findRepoRoot(t *testing.T) string {
 			t.Fatalf("could not locate repo root from %s", thisFile)
 		}
 		dir = parent
+	}
+}
+
+// controlledSubBus wraps ports.Bus so tests can pause or fail specific
+// Subscribe calls deterministically under -race.
+type controlledSubBus struct {
+	ports.Bus
+	mu        sync.Mutex
+	onSub     func(topic string, call int) error
+	callCount map[string]int
+}
+
+func newControlledSubBus(inner ports.Bus, onSub func(topic string, call int) error) *controlledSubBus {
+	return &controlledSubBus{
+		Bus:       inner,
+		onSub:     onSub,
+		callCount: make(map[string]int),
+	}
+}
+
+func (b *controlledSubBus) Subscribe(ctx context.Context, topic string) (ports.Subscription, error) {
+	b.mu.Lock()
+	b.callCount[topic]++
+	call := b.callCount[topic]
+	hook := b.onSub
+	b.mu.Unlock()
+
+	if hook != nil {
+		if err := hook(topic, call); err != nil {
+			return nil, err
+		}
+	}
+	return b.Bus.Subscribe(ctx, topic)
+}
+
+// TestBugbot1_ReplayPushdownAndFailClosedOnTruncation verifies Bugbot finding 1:
+//  1. SQL replay pushes `since` (scalar and composite per-device) down into
+//     SQL so historical events below `since` are skipped even when total
+//     tenant history exceeds MaxReplayScanPages * MaxPageLimit.
+//  2. Both SQL and fallback DeviceEvents.List replay scans fail closed with an
+//     error frame (never silently emitting `subscribed`) when matching rows
+//     exceed MaxReplayScanPages.
+func TestBugbot1_ReplayPushdownAndFailClosedOnTruncation(t *testing.T) {
+	fx := setupEventFixture(t)
+	ctx := ports.WithAccount(context.Background(), acmeAccountID)
+	if err := fx.devicesStore.Devices.Put(ctx, devices.Device{
+		ID:        acmeDevice2ID,
+		AccountID: acmeAccountID,
+		Name:      "Acme Secondary",
+		Kind:      devices.DeviceKindDesktop,
+		PublicKey: bytes.Repeat([]byte{0x43}, 32),
+		CreatedAt: fx.clock.Now(),
+	}); err != nil {
+		t.Fatalf("seed acme device 2: %v", err)
+	}
+
+	// Seed 255 rows for dev1 (> 1 page of 200) and 3 rows for dev2.
+	for seq := int64(1); seq <= 255; seq++ {
+		fx.seedDeviceEvent(t, acmeAccountID, acmeDevice1ID, seq, "message.created", acmeBotAtlasID, acmeConv1ID, map[string]any{"n": seq})
+	}
+	for seq := int64(1); seq <= 3; seq++ {
+		fx.seedDeviceEvent(t, acmeAccountID, acmeDevice2ID, seq, "message.created", acmeBotAtlasID, acmeConv1ID, map[string]any{"dev2": seq})
+	}
+
+	tok := fx.mintToken(t, "owner@acme.test", "acme")
+
+	// Subtest A: SQL pushdown with MaxReplayScanPages=1 succeeds when `since`
+	// narrows matching rows below 200 despite >200 historical rows existing.
+	srvSQL, _ := fx.newServer(t, func(cfg *cloudevents.Config) {
+		cfg.DB = fx.store.DB()
+		cfg.MaxReplayScanPages = 1
+	})
+
+	conn, _, err := dialWS(t, srvSQL.URL+"/api/v1/events", tok, nil)
+	if err != nil {
+		t.Fatalf("dial SQL pushdown conn: %v", err)
+	}
+	defer conn.Close(websocket.StatusNormalClosure, "done")
+
+	// Scalar since=250 skips dev1 1..250 and dev2 1..3 in SQL, returning 251..255.
+	sendJSONFrame(t, conn, map[string]any{
+		"type":   "subscribe",
+		"bot_id": acmeBotAtlasID,
+		"since":  250,
+	})
+	var gotSeqs []int64
+	for {
+		f := readJSONFrame(t, conn)
+		if f["type"] == "subscribed" {
+			if int64(f["replayed"].(float64)) != 5 {
+				t.Fatalf("scalar pushdown replayed = %v, want 5", f["replayed"])
+			}
+			break
+		}
+		if f["type"] == "error" {
+			t.Fatalf("unexpected error frame on pushed-down scalar replay: %+v", f)
+		}
+		gotSeqs = append(gotSeqs, int64(f["seq"].(float64)))
+	}
+	if len(gotSeqs) != 5 || gotSeqs[0] != 251 || gotSeqs[4] != 255 {
+		t.Fatalf("scalar pushdown seqs = %v, want [251 252 253 254 255]", gotSeqs)
+	}
+
+	// Composite per-device since="<dev1>:253,<dev2>:1" skips dev1 1..253 and
+	// dev2 1 in SQL, returning exactly (dev1,254), (dev1,255), (dev2,2), (dev2,3).
+	sendJSONFrame(t, conn, map[string]any{
+		"type":   "subscribe",
+		"bot_id": acmeBotAtlasID,
+		"since":  fmt.Sprintf("%s:253,%s:1", acmeDevice1ID, acmeDevice2ID),
+	})
+	gotComposite := make(map[string]bool)
+	for {
+		f := readJSONFrame(t, conn)
+		if f["type"] == "subscribed" {
+			if int64(f["replayed"].(float64)) != 4 {
+				t.Fatalf("composite pushdown replayed = %v, want 4", f["replayed"])
+			}
+			break
+		}
+		if f["type"] == "error" {
+			t.Fatalf("unexpected error frame on pushed-down composite replay: %+v", f)
+		}
+		gotComposite[fmt.Sprintf("%s:%d", f["device_id"], int64(f["seq"].(float64)))] = true
+	}
+	for _, want := range []string{
+		fmt.Sprintf("%s:254", acmeDevice1ID),
+		fmt.Sprintf("%s:255", acmeDevice1ID),
+		fmt.Sprintf("%s:2", acmeDevice2ID),
+		fmt.Sprintf("%s:3", acmeDevice2ID),
+	} {
+		if !gotComposite[want] {
+			t.Fatalf("composite SQL pushdown missing %s (got=%v)", want, gotComposite)
+		}
+	}
+
+	// Subtest B: SQL scan fails closed when matching rows exceed MaxReplayScanPages.
+	sendJSONFrame(t, conn, map[string]any{
+		"type":   "subscribe",
+		"bot_id": acmeBotAtlasID,
+		"since":  0,
+	})
+	errFrame := readJSONFrame(t, conn)
+	if errFrame["type"] != "error" || errFrame["code"] != cloudevents.ErrCodeInternal {
+		t.Fatalf("expected fail-closed error frame on SQL truncation, got %+v", errFrame)
+	}
+
+	// Subtest C: Fallback DeviceEvents.List scan (DB == nil) also fails closed
+	// when MaxReplayScanPages is hit with NextCursor != "".
+	srvFallback, _ := fx.newServer(t, func(cfg *cloudevents.Config) {
+		cfg.DB = nil
+		cfg.MaxReplayScanPages = 1
+	})
+	connFB, _, err := dialWS(t, srvFallback.URL+"/api/v1/events", tok, nil)
+	if err != nil {
+		t.Fatalf("dial fallback conn: %v", err)
+	}
+	defer connFB.Close(websocket.StatusNormalClosure, "done")
+
+	sendJSONFrame(t, connFB, map[string]any{
+		"type":   "subscribe",
+		"bot_id": acmeBotAtlasID,
+		"since":  250,
+	})
+	fbErr := readJSONFrame(t, connFB)
+	if fbErr["type"] != "error" || fbErr["code"] != cloudevents.ErrCodeInternal {
+		t.Fatalf("expected fail-closed error frame on fallback List truncation, got %+v", fbErr)
+	}
+}
+
+// TestBugbot2_AccountBusHubSyncStartAndTransientFailureRecovery verifies Bugbot
+// finding 2:
+//  1. Concurrent connections for the same account synchronize on
+//     hub.ensureStarted() so no connection starts replay before bus.Subscribe
+//     completes.
+//  2. A transient bus.Subscribe error resets started state and evicts the hub
+//     so subsequent connections recover and receive live events.
+func TestBugbot2_AccountBusHubSyncStartAndTransientFailureRecovery(t *testing.T) {
+	acctTopic := syncingest.AccountEventsTopic(acmeAccountID)
+
+	t.Run("concurrent_connections_wait_for_bus_subscribe", func(t *testing.T) {
+		fx := setupEventFixture(t)
+		subEntered := make(chan struct{})
+		releaseSub := make(chan struct{})
+		var subCalls atomic.Int32
+
+		bus := newControlledSubBus(fx.bus, func(topic string, call int) error {
+			if topic == acctTopic {
+				subCalls.Add(1)
+				if call == 1 {
+					close(subEntered)
+					<-releaseSub
+				}
+			}
+			return nil
+		})
+		srv, _ := fx.newServer(t, func(cfg *cloudevents.Config) {
+			cfg.Bus = bus
+		})
+		tok := fx.mintToken(t, "owner@acme.test", "acme")
+
+		// Start Conn A with an initial subscription so it enters registerConn
+		// and blocks inside bus.Subscribe.
+		connADone := make(chan *websocket.Conn, 1)
+		connAErr := make(chan error, 1)
+		go func() {
+			c, _, err := dialWS(t, srv.URL+"/api/v1/events?bot_id="+acmeBotAtlasID+"&since=0", tok, nil)
+			if err != nil {
+				connAErr <- err
+				return
+			}
+			connADone <- c
+		}()
+
+		select {
+		case <-subEntered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for Conn A to enter bus.Subscribe")
+		}
+
+		// Dial Conn B concurrently for the same account while bus.Subscribe is
+		// still in flight; Conn B must block in hub.ensureStarted() and MUST
+		// NOT emit `subscribed` before bus.Subscribe completes.
+		connBDone := make(chan *websocket.Conn, 1)
+		connBErr := make(chan error, 1)
+		connBSubAck := make(chan map[string]any, 1)
+		go func() {
+			c, _, err := dialWS(t, srv.URL+"/api/v1/events?bot_id="+acmeBotAtlasID+"&since=0", tok, nil)
+			if err != nil {
+				connBErr <- err
+				return
+			}
+			connBDone <- c
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_, data, rerr := c.Read(ctx)
+			if rerr == nil {
+				var m map[string]any
+				if json.Unmarshal(data, &m) == nil {
+					connBSubAck <- m
+				}
+			}
+		}()
+
+		select {
+		case ack := <-connBSubAck:
+			t.Fatalf("Conn B received subscribed frame before bus.Subscribe finished: %+v", ack)
+		case <-time.After(120 * time.Millisecond):
+		}
+
+		// Release bus.Subscribe; both Conn A and Conn B must now finish startup
+		// with exactly one Subscribe call and both must receive live events.
+		close(releaseSub)
+
+		var connA, connB *websocket.Conn
+		select {
+		case err := <-connAErr:
+			t.Fatalf("dial Conn A: %v", err)
+		case connA = <-connADone:
+			defer connA.Close(websocket.StatusNormalClosure, "done")
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for Conn A dial")
+		}
+		select {
+		case err := <-connBErr:
+			t.Fatalf("dial Conn B: %v", err)
+		case connB = <-connBDone:
+			defer connB.Close(websocket.StatusNormalClosure, "done")
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for Conn B dial")
+		}
+
+		if ackA := readJSONFrame(t, connA); ackA["type"] != "subscribed" {
+			t.Fatalf("Conn A expected subscribed, got %+v", ackA)
+		}
+		select {
+		case ackB := <-connBSubAck:
+			if ackB["type"] != "subscribed" {
+				t.Fatalf("Conn B expected subscribed, got %+v", ackB)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for Conn B subscribed ack")
+		}
+
+		if got := subCalls.Load(); got != 1 {
+			t.Fatalf("expected 1 shared bus.Subscribe call, got %d", got)
+		}
+
+		fx.publishIngestBusEvent(t, acmeAccountID, acmeDevice1ID, 1, "message.created", acmeBotAtlasID, acmeConv1ID, map[string]any{"sync": true})
+		if fA := readJSONFrame(t, connA); int64(fA["seq"].(float64)) != 1 {
+			t.Fatalf("Conn A live event = %+v, want seq 1", fA)
+		}
+		if fB := readJSONFrame(t, connB); int64(fB["seq"].(float64)) != 1 {
+			t.Fatalf("Conn B live event = %+v, want seq 1", fB)
+		}
+	})
+
+	t.Run("transient_subscribe_failure_recovers_cleanly", func(t *testing.T) {
+		fx := setupEventFixture(t)
+		var attempts atomic.Int32
+		bus := newControlledSubBus(fx.bus, func(topic string, call int) error {
+			if topic == acctTopic {
+				if attempts.Add(1) == 1 {
+					return errors.New("transient valkey error")
+				}
+			}
+			return nil
+		})
+		srv, handler := fx.newServer(t, func(cfg *cloudevents.Config) {
+			cfg.Bus = bus
+		})
+		tok := fx.mintToken(t, "owner@acme.test", "acme")
+
+		// First connection fails bus.Subscribe and must be closed cleanly with
+		// StatusInternalError (1011) without leaving a broken sticky hub.
+		conn1, _, err := dialWS(t, srv.URL+"/api/v1/events", tok, nil)
+		if err != nil {
+			t.Fatalf("dial conn1: %v", err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_, _, rerr := conn1.Read(ctx)
+		cancel()
+		_ = conn1.CloseNow()
+		if rerr == nil {
+			t.Fatalf("expected conn1 to close on bus.Subscribe failure")
+		}
+		if status := websocket.CloseStatus(rerr); status != websocket.StatusInternalError {
+			t.Fatalf("conn1 close status = %d, want %d", status, websocket.StatusInternalError)
+		}
+		if active := handler.ActiveConnections(); active != 0 {
+			t.Fatalf("ActiveConnections after failed register = %d, want 0", active)
+		}
+
+		// Second connection retries bus.Subscribe, succeeds, and receives live events.
+		conn2, _, err := dialWS(t, srv.URL+"/api/v1/events", tok, nil)
+		if err != nil {
+			t.Fatalf("dial conn2: %v", err)
+		}
+		defer conn2.Close(websocket.StatusNormalClosure, "done")
+		sendJSONFrame(t, conn2, map[string]any{"type": "subscribe", "bot_id": acmeBotAtlasID, "since": 0})
+		if ack := readJSONFrame(t, conn2); ack["type"] != "subscribed" {
+			t.Fatalf("conn2 expected subscribed, got %+v", ack)
+		}
+		if got := attempts.Load(); got != 2 {
+			t.Fatalf("expected 2 bus.Subscribe attempts after recovery, got %d", got)
+		}
+
+		fx.publishIngestBusEvent(t, acmeAccountID, acmeDevice1ID, 1, "message.created", acmeBotAtlasID, acmeConv1ID, map[string]any{"recovered": true})
+		if f := readJSONFrame(t, conn2); int64(f["seq"].(float64)) != 1 {
+			t.Fatalf("conn2 expected recovered live event seq=1, got %+v", f)
+		}
+	})
+}
+
+// TestBugbot3_SymmetricLiveDedupAcrossPresenceAndAccountTopics verifies Bugbot
+// finding 3:
+//  1. Committed computer.state and sequenced bot.presence envelopes delivered
+//     via both PresenceHub (typed topic) and accountBusHub (events.<account>)
+//     are deduplicated symmetrically regardless of arrival order.
+//  2. Sequenced presence/computer.state events with seq <= since are suppressed
+//     on the PresenceHub path as well as the account bus path.
+func TestBugbot3_SymmetricLiveDedupAcrossPresenceAndAccountTopics(t *testing.T) {
+	fx := setupEventFixture(t)
+	srv, _ := fx.newServer(t)
+	tok := fx.mintToken(t, "owner@acme.test", "acme")
+
+	conn, _, err := dialWS(t, srv.URL+"/api/v1/events", tok, nil)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close(websocket.StatusNormalClosure, "done")
+
+	sendJSONFrame(t, conn, map[string]any{
+		"type":   "subscribe",
+		"bot_id": acmeBotAtlasID,
+		"since":  10,
+	})
+	if ack := readJSONFrame(t, conn); ack["type"] != "subscribed" {
+		t.Fatalf("expected subscribed, got %+v", ack)
+	}
+
+	publishRaw := func(topic string, env gen.EventEnvelope) {
+		t.Helper()
+		raw, err := json.Marshal(env)
+		if err != nil {
+			t.Fatalf("marshal envelope: %v", err)
+		}
+		if err := fx.bus.Publish(context.Background(), topic, raw); err != nil {
+			t.Fatalf("publish %s: %v", topic, err)
+		}
+	}
+
+	acctTopic := syncingest.AccountEventsTopic(acmeAccountID)
+
+	// Case 1: Sequenced computer.state arrives on typed PresenceHub topic FIRST,
+	// then identical envelope arrives on events.<account_id> SECOND.
+	compData15, _ := json.Marshal(gen.ComputerStateEvent{
+		ComputerID: acmeComp1ID,
+		State:      "running",
+		Provider:   "docker",
+	})
+	env15 := gen.EventEnvelope{
+		Type:      cloudevents.TopicComputerState,
+		AccountID: acmeAccountID,
+		DeviceID:  acmeDevice1ID,
+		Seq:       15,
+		Fence:     1,
+		At:        fx.clock.Now().Add(15 * time.Second).UTC(),
+		Data:      compData15,
+	}
+	publishRaw(cloudevents.TopicComputerState, env15)
+	f15 := readJSONFrame(t, conn)
+	if f15["type"] != cloudevents.TopicComputerState || int64(f15["seq"].(float64)) != 15 {
+		t.Fatalf("expected first delivery of computer.state seq=15, got %+v", f15)
+	}
+	// Duplicate on account topic must be suppressed; sentinel seq=16 arrives next.
+	publishRaw(acctTopic, env15)
+	fx.publishIngestBusEvent(t, acmeAccountID, acmeDevice1ID, 16, "message.created", acmeBotAtlasID, acmeConv1ID, nil)
+	f16 := readJSONFrame(t, conn)
+	if int64(f16["seq"].(float64)) != 16 {
+		t.Fatalf("expected duplicate computer.state seq=15 suppressed before sentinel seq=16, got %+v", f16)
+	}
+
+	// Case 2: Sequenced bot.presence arrives on TopicBotPresence FIRST, then
+	// identical envelope on events.<account_id> SECOND.
+	presData17, _ := json.Marshal(gen.BotPresenceEvent{
+		BotID:  acmeBotAtlasID,
+		Online: true,
+		State:  "online",
+	})
+	env17 := gen.EventEnvelope{
+		Type:      cloudevents.TopicBotPresence,
+		AccountID: acmeAccountID,
+		DeviceID:  acmeDevice1ID,
+		Seq:       17,
+		Fence:     1,
+		BotID:     acmeBotAtlasID,
+		At:        fx.clock.Now().Add(17 * time.Second).UTC(),
+		Data:      presData17,
+	}
+	publishRaw(cloudevents.TopicBotPresence, env17)
+	f17 := readJSONFrame(t, conn)
+	if f17["type"] != cloudevents.TopicBotPresence || int64(f17["seq"].(float64)) != 17 {
+		t.Fatalf("expected first delivery of bot.presence seq=17, got %+v", f17)
+	}
+	publishRaw(acctTopic, env17)
+	fx.publishIngestBusEvent(t, acmeAccountID, acmeDevice1ID, 18, "message.created", acmeBotAtlasID, acmeConv1ID, nil)
+	f18 := readJSONFrame(t, conn)
+	if int64(f18["seq"].(float64)) != 18 {
+		t.Fatalf("expected duplicate bot.presence seq=17 suppressed before sentinel seq=18, got %+v", f18)
+	}
+
+	// Case 3: Reverse order (account topic FIRST, typed topic SECOND).
+	env19 := env15
+	env19.Seq = 19
+	env19.At = fx.clock.Now().Add(19 * time.Second).UTC()
+	publishRaw(acctTopic, env19)
+	f19 := readJSONFrame(t, conn)
+	if f19["type"] != cloudevents.TopicComputerState || int64(f19["seq"].(float64)) != 19 {
+		t.Fatalf("expected first delivery of computer.state seq=19, got %+v", f19)
+	}
+	publishRaw(cloudevents.TopicComputerState, env19)
+	fx.publishIngestBusEvent(t, acmeAccountID, acmeDevice1ID, 20, "message.created", acmeBotAtlasID, acmeConv1ID, nil)
+	f20 := readJSONFrame(t, conn)
+	if int64(f20["seq"].(float64)) != 20 {
+		t.Fatalf("expected reverse-order duplicate computer.state seq=19 suppressed before sentinel seq=20, got %+v", f20)
+	}
+
+	// Case 4: Stale sequenced events (seq <= since=10) on PresenceHub topics
+	// must be suppressed and NOT redelivered.
+	staleComp := env15
+	staleComp.Seq = 5
+	staleComp.At = fx.clock.Now().Add(5 * time.Second).UTC()
+	stalePres := env17
+	stalePres.Seq = 8
+	stalePres.At = fx.clock.Now().Add(8 * time.Second).UTC()
+	publishRaw(cloudevents.TopicComputerState, staleComp)
+	publishRaw(cloudevents.TopicBotPresence, stalePres)
+	fx.publishIngestBusEvent(t, acmeAccountID, acmeDevice1ID, 21, "message.created", acmeBotAtlasID, acmeConv1ID, nil)
+	f21 := readJSONFrame(t, conn)
+	if int64(f21["seq"].(float64)) != 21 {
+		t.Fatalf("expected stale sequenced presence events (<= since 10) suppressed before sentinel seq=21, got %+v", f21)
+	}
+}
+
+// TestBugbot4_SlowConsumerResumableCursorAccuracy verifies Bugbot finding 4:
+//  1. A client subscribed with non-zero `since` evicted before any new durable
+//     frame finishes writing reports its initial `since` cursor (never 0).
+//  2. A multi-device client evicted after receiving higher seqs on dev1 than
+//     dev2 reports a composite per-device cursor `"<dev1>:<n>,<dev2>:<m>"`
+//     that round-trips cleanly through ParseSinceRaw and resumes without
+//     skipping unread events on lower-seq devices.
+func TestBugbot4_SlowConsumerResumableCursorAccuracy(t *testing.T) {
+	t.Run("preserves_nonzero_initial_since_before_durable_writes", func(t *testing.T) {
+		fx := setupEventFixture(t)
+		srv, handler := fx.newServer(t, func(cfg *cloudevents.Config) {
+			cfg.SendQueueSize = 2
+			cfg.WriteTimeout = 3 * time.Second
+			cfg.CloseGrace = 2 * time.Second
+		})
+		tok := fx.mintToken(t, "owner@acme.test", "acme")
+
+		slowConn, _, err := dialWS(t, srv.URL+"/api/v1/events", tok, nil)
+		if err != nil {
+			t.Fatalf("dial slowConn: %v", err)
+		}
+		slowConn.SetReadLimit(1 << 20)
+		defer slowConn.Close(websocket.StatusNormalClosure, "done")
+
+		sendJSONFrame(t, slowConn, map[string]any{
+			"type":   "subscribe",
+			"bot_id": acmeBotAtlasID,
+			"since":  50,
+		})
+		if ack := readJSONFrame(t, slowConn); ack["type"] != "subscribed" {
+			t.Fatalf("expected subscribed, got %+v", ack)
+		}
+
+		// Flood unsequenced presence frames (seq == 0) large enough to saturate
+		// TCP + SendQueueSize=2 without advancing any durable sequence cursor.
+		bigReason := strings.Repeat("p", 32*1024)
+		for i := 0; i < 240; i++ {
+			_, _ = handler.Presence().PublishComputerState(
+				context.Background(),
+				acmeAccountID,
+				acmeComp1ID,
+				acmeDevice1ID,
+				"running",
+				"starting",
+				"docker",
+				fmt.Sprintf("%d-%s", i, bigReason),
+			)
+		}
+
+		var rawCursor json.RawMessage
+		var gotErr bool
+		var closeStatus websocket.StatusCode
+		for {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_, data, rerr := slowConn.Read(ctx)
+			cancel()
+			if rerr != nil {
+				closeStatus = websocket.CloseStatus(rerr)
+				break
+			}
+			var m map[string]json.RawMessage
+			if err := json.Unmarshal(data, &m); err != nil {
+				t.Fatalf("unmarshal frame: %v", err)
+			}
+			var frameType, code string
+			_ = json.Unmarshal(m["type"], &frameType)
+			_ = json.Unmarshal(m["code"], &code)
+			if frameType == "error" && code == cloudevents.ErrCodeSlowConsumer {
+				gotErr = true
+				rawCursor = m["cursor"]
+			}
+		}
+		if !gotErr {
+			t.Fatalf("expected slow_consumer error frame (close=%d)", closeStatus)
+		}
+		if closeStatus != cloudevents.SlowConsumerCloseCode {
+			t.Fatalf("close status = %d, want %d", closeStatus, cloudevents.SlowConsumerCloseCode)
+		}
+		parsed, err := cloudevents.ParseSinceRaw(rawCursor)
+		if err != nil {
+			t.Fatalf("ParseSinceRaw(%s): %v", string(rawCursor), err)
+		}
+		if parsed.Seq != 50 {
+			t.Fatalf("eviction cursor = %s (parsed.Seq=%d), want preserved initial since 50", string(rawCursor), parsed.Seq)
+		}
+	})
+
+	t.Run("multi_device_composite_cursor_round_trips_losslessly", func(t *testing.T) {
+		fx := setupEventFixture(t)
+		ctx := ports.WithAccount(context.Background(), acmeAccountID)
+		if err := fx.devicesStore.Devices.Put(ctx, devices.Device{
+			ID:        acmeDevice2ID,
+			AccountID: acmeAccountID,
+			Name:      "Acme Secondary",
+			Kind:      devices.DeviceKindDesktop,
+			PublicKey: bytes.Repeat([]byte{0x44}, 32),
+			CreatedAt: fx.clock.Now(),
+		}); err != nil {
+			t.Fatalf("seed acme device 2: %v", err)
+		}
+
+		srv, _ := fx.newServer(t, func(cfg *cloudevents.Config) {
+			cfg.SendQueueSize = 4
+			cfg.WriteTimeout = 3 * time.Second
+			cfg.CloseGrace = 2 * time.Second
+		})
+		tok := fx.mintToken(t, "owner@acme.test", "acme")
+
+		slowConn, _, err := dialWS(t, srv.URL+"/api/v1/events", tok, nil)
+		if err != nil {
+			t.Fatalf("dial slowConn: %v", err)
+		}
+		slowConn.SetReadLimit(1 << 20)
+		defer slowConn.Close(websocket.StatusNormalClosure, "done")
+
+		sendJSONFrame(t, slowConn, map[string]any{
+			"type":   "subscribe",
+			"bot_id": acmeBotAtlasID,
+			"since":  0,
+		})
+		if ack := readJSONFrame(t, slowConn); ack["type"] != "subscribed" {
+			t.Fatalf("expected subscribed, got %+v", ack)
+		}
+
+		// Deliver initial events from BOTH dev1 (seq 1..20) and dev2 (seq 1..2)
+		// and read them cleanly so writtenPerDevice tracks both devices.
+		received := make(map[string]bool)
+		for seq := int64(1); seq <= 20; seq++ {
+			fx.seedDeviceEvent(t, acmeAccountID, acmeDevice1ID, seq, "message.created", acmeBotAtlasID, acmeConv1ID, nil)
+			fx.publishIngestBusEvent(t, acmeAccountID, acmeDevice1ID, seq, "message.created", acmeBotAtlasID, acmeConv1ID, nil)
+			f := readJSONFrame(t, slowConn)
+			received[fmt.Sprintf("%s:%d", f["device_id"], int64(f["seq"].(float64)))] = true
+		}
+		for seq := int64(1); seq <= 2; seq++ {
+			fx.seedDeviceEvent(t, acmeAccountID, acmeDevice2ID, seq, "message.created", acmeBotAtlasID, acmeConv1ID, nil)
+			fx.publishIngestBusEvent(t, acmeAccountID, acmeDevice2ID, seq, "message.created", acmeBotAtlasID, acmeConv1ID, nil)
+			f := readJSONFrame(t, slowConn)
+			received[fmt.Sprintf("%s:%d", f["device_id"], int64(f["seq"].(float64)))] = true
+		}
+
+		// Now stop reading from slowConn and burst large frames on dev1 (seq 21..260)
+		// plus lower-seq events on dev2 (seq 3..10). A scalar max-seq cursor
+		// (>= 20) would skip dev2 seq 3..10; the composite cursor must preserve both!
+		bigPad := strings.Repeat("m", 32*1024)
+		for seq := int64(21); seq <= 260; seq++ {
+			fx.seedDeviceEvent(t, acmeAccountID, acmeDevice1ID, seq, "message.created", acmeBotAtlasID, acmeConv1ID, map[string]any{"pad": bigPad})
+		}
+		for seq := int64(3); seq <= 10; seq++ {
+			fx.seedDeviceEvent(t, acmeAccountID, acmeDevice2ID, seq, "message.created", acmeBotAtlasID, acmeConv1ID, map[string]any{"pad": bigPad})
+		}
+		for seq := int64(21); seq <= 260; seq++ {
+			fx.publishIngestBusEvent(t, acmeAccountID, acmeDevice1ID, seq, "message.created", acmeBotAtlasID, acmeConv1ID, map[string]any{"pad": bigPad})
+		}
+		for seq := int64(3); seq <= 10; seq++ {
+			fx.publishIngestBusEvent(t, acmeAccountID, acmeDevice2ID, seq, "message.created", acmeBotAtlasID, acmeConv1ID, map[string]any{"pad": bigPad})
+		}
+
+		// Drain slowConn until slow_consumer error + 4429 close.
+		var rawCursor json.RawMessage
+		var gotErr bool
+		var closeStatus websocket.StatusCode
+		for {
+			rctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_, data, rerr := slowConn.Read(rctx)
+			cancel()
+			if rerr != nil {
+				closeStatus = websocket.CloseStatus(rerr)
+				break
+			}
+			var m map[string]json.RawMessage
+			if err := json.Unmarshal(data, &m); err != nil {
+				t.Fatalf("unmarshal slowConn frame: %v", err)
+			}
+			var frameType, code string
+			_ = json.Unmarshal(m["type"], &frameType)
+			_ = json.Unmarshal(m["code"], &code)
+			if frameType == "error" && code == cloudevents.ErrCodeSlowConsumer {
+				gotErr = true
+				rawCursor = m["cursor"]
+				continue
+			}
+			var devID string
+			var seq int64
+			_ = json.Unmarshal(m["device_id"], &devID)
+			_ = json.Unmarshal(m["seq"], &seq)
+			if devID != "" && seq > 0 {
+				received[fmt.Sprintf("%s:%d", devID, seq)] = true
+			}
+		}
+		if !gotErr || closeStatus != cloudevents.SlowConsumerCloseCode {
+			t.Fatalf("expected slow_consumer + 4429, got err=%v status=%d", gotErr, closeStatus)
+		}
+
+		// Verify composite cursor format and round-trip via ParseSinceRaw.
+		var cursorStr string
+		if err := json.Unmarshal(rawCursor, &cursorStr); err != nil {
+			t.Fatalf("expected composite string cursor for multi-device eviction, got raw=%s (%v)", string(rawCursor), err)
+		}
+		parsed, err := cloudevents.ParseSinceRaw(rawCursor)
+		if err != nil {
+			t.Fatalf("ParseSinceRaw(%s): %v", string(rawCursor), err)
+		}
+		if len(parsed.PerDevice) != 2 || parsed.PerDevice[acmeDevice1ID] < 20 || parsed.PerDevice[acmeDevice2ID] < 2 {
+			t.Fatalf("unexpected composite cursor %q -> %+v", cursorStr, parsed)
+		}
+
+		// Reconnect using the exact returned composite cursor and confirm ZERO
+		// missed events across BOTH dev1 (1..260) AND dev2 (1..10).
+		resumeConn, _, err := dialWS(t, srv.URL+"/api/v1/events", tok, nil)
+		if err != nil {
+			t.Fatalf("dial resumeConn: %v", err)
+		}
+		resumeConn.SetReadLimit(1 << 20)
+		defer resumeConn.Close(websocket.StatusNormalClosure, "done")
+
+		sendJSONFrame(t, resumeConn, map[string]any{
+			"type":   "subscribe",
+			"bot_id": acmeBotAtlasID,
+			"since":  cursorStr,
+		})
+		for {
+			f := readJSONFrame(t, resumeConn)
+			if f["type"] == "subscribed" {
+				break
+			}
+			received[fmt.Sprintf("%s:%d", f["device_id"], int64(f["seq"].(float64)))] = true
+		}
+
+		for seq := int64(1); seq <= 260; seq++ {
+			k := fmt.Sprintf("%s:%d", acmeDevice1ID, seq)
+			if !received[k] {
+				t.Fatalf("resumed multi-device client missed %s (cursor=%q)", k, cursorStr)
+			}
+		}
+		for seq := int64(1); seq <= 10; seq++ {
+			k := fmt.Sprintf("%s:%d", acmeDevice2ID, seq)
+			if !received[k] {
+				t.Fatalf("resumed multi-device client missed lower-seq device event %s (cursor=%q)", k, cursorStr)
+			}
+		}
+	})
+}
+
+// TestBugbot5_MultipleSecWebSocketProtocolHeadersAccepted verifies Bugbot
+// finding 5: sending multiple separate `Sec-WebSocket-Protocol` HTTP header
+// lines (valid per RFC 6455) through the generated `ServerInterfaceWrapper`
+// (`gen.MountPlanned`) succeeds with 101 Switching Protocols instead of
+// failing with 400 TooManyValuesForParamError.
+func TestBugbot5_MultipleSecWebSocketProtocolHeadersAccepted(t *testing.T) {
+	fx := setupEventFixture(t)
+	srv, _ := fx.newServer(t)
+	tok := fx.mintToken(t, "owner@acme.test", "acme")
+
+	rawConn, err := net.DialTimeout("tcp", srv.Listener.Addr().String(), 5*time.Second)
+	if err != nil {
+		t.Fatalf("tcp dial %s: %v", srv.Listener.Addr(), err)
+	}
+	defer rawConn.Close()
+	_ = rawConn.SetDeadline(time.Now().Add(5 * time.Second))
+
+	// Send an RFC 6455 HTTP/1.1 Upgrade request with TWO distinct
+	// Sec-WebSocket-Protocol header lines so net/http populates
+	// r.Header["Sec-WebSocket-Protocol"] with len == 2.
+	reqText := strings.Join([]string{
+		"GET /api/v1/events HTTP/1.1",
+		"Host: " + srv.Listener.Addr().String(),
+		"Authorization: Bearer " + tok,
+		"Connection: Upgrade",
+		"Upgrade: websocket",
+		"Sec-WebSocket-Version: 13",
+		"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==",
+		"Sec-WebSocket-Protocol: " + cloudevents.Subprotocol,
+		"Sec-WebSocket-Protocol: hugo.bearer.test-token",
+		"",
+		"",
+	}, "\r\n")
+	if _, err := io.WriteString(rawConn, reqText); err != nil {
+		t.Fatalf("write raw HTTP upgrade: %v", err)
+	}
+
+	br := bufio.NewReader(rawConn)
+	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodGet})
+	if err != nil {
+		t.Fatalf("read HTTP upgrade response: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("multi-header Sec-WebSocket-Protocol status = %d, want 101 (body=%s)", resp.StatusCode, string(body))
+	}
+	if got := resp.Header.Get("Sec-WebSocket-Protocol"); got != cloudevents.Subprotocol {
+		t.Fatalf("negotiated Sec-WebSocket-Protocol = %q, want %q", got, cloudevents.Subprotocol)
 	}
 }

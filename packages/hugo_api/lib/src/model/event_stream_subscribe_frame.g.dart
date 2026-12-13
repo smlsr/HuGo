@@ -15,7 +15,7 @@ abstract class _$EventStreamSubscribeFrameCWProxy {
 
   EventStreamSubscribeFrame conversationId(String? conversationId);
 
-  EventStreamSubscribeFrame since(int? since);
+  EventStreamSubscribeFrame since(Object? since);
 
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `EventStreamSubscribeFrame(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
   ///
@@ -28,7 +28,7 @@ abstract class _$EventStreamSubscribeFrameCWProxy {
     String? accountId,
     String? botId,
     String? conversationId,
-    int? since,
+    Object? since,
   });
 }
 
@@ -55,7 +55,7 @@ class _$EventStreamSubscribeFrameCWProxyImpl
       this(conversationId: conversationId);
 
   @override
-  EventStreamSubscribeFrame since(int? since) => this(since: since);
+  EventStreamSubscribeFrame since(Object? since) => this(since: since);
 
   @override
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `EventStreamSubscribeFrame(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
@@ -91,7 +91,7 @@ class _$EventStreamSubscribeFrameCWProxyImpl
       since: since == const $CopyWithPlaceholder()
           ? _value.since
           // ignore: cast_nullable_to_non_nullable
-          : since as int?,
+          : since as Object?,
     );
   }
 }
@@ -122,7 +122,7 @@ EventStreamSubscribeFrame _$EventStreamSubscribeFrameFromJson(
       accountId: $checkedConvert('account_id', (v) => v as String?),
       botId: $checkedConvert('bot_id', (v) => v as String?),
       conversationId: $checkedConvert('conversation_id', (v) => v as String?),
-      since: $checkedConvert('since', (v) => (v as num?)?.toInt()),
+      since: $checkedConvert('since', (v) => v),
     );
     return val;
   },

@@ -79,8 +79,7 @@ class EventStreamErrorFrame {
 
 
 
-      /// Resumable sequence cursor reported on `slow_consumer` eviction.
-          // minimum: 0
+      /// Resumable sequence cursor reported on `slow_consumer` eviction (scalar integer for single-device scalar subscriptions or composite `<devA>:<seqA>,<devB>:<seqB>` string for multi-device/composite subscriptions).
   @JsonKey(
     
     name: r'cursor',
@@ -89,7 +88,7 @@ class EventStreamErrorFrame {
   )
 
 
-  final int? cursor;
+  final Object? cursor;
 
 
 
@@ -109,7 +108,7 @@ class EventStreamErrorFrame {
         code.hashCode +
         message.hashCode +
         streamKey.hashCode +
-        cursor.hashCode;
+        (cursor == null ? 0 : cursor.hashCode);
 
   factory EventStreamErrorFrame.fromJson(Map<String, dynamic> json) => _$EventStreamErrorFrameFromJson(json);
 

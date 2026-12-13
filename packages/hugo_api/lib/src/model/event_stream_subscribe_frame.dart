@@ -82,8 +82,7 @@ class EventStreamSubscribeFrame {
 
 
 
-      /// Optional non-negative replay cursor; server replays matching events with `seq > since` before live fan-out.
-          // minimum: 0
+      /// Optional non-negative replay cursor (scalar `seq` integer, `<device_id>:<seq>`, or composite `<devA>:<seqA>,<devB>:<seqB>`); server replays matching events strictly after `since` before live fan-out.
   @JsonKey(
     
     name: r'since',
@@ -92,7 +91,7 @@ class EventStreamSubscribeFrame {
   )
 
 
-  final int? since;
+  final Object? since;
 
 
 
@@ -112,7 +111,7 @@ class EventStreamSubscribeFrame {
         accountId.hashCode +
         botId.hashCode +
         conversationId.hashCode +
-        since.hashCode;
+        (since == null ? 0 : since.hashCode);
 
   factory EventStreamSubscribeFrame.fromJson(Map<String, dynamic> json) => _$EventStreamSubscribeFrameFromJson(json);
 
