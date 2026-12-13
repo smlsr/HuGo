@@ -49,5 +49,6 @@ make verify-clean-logs ENV="$ENV"
 ## Automated Drill
 
 ```bash
+make test FACET=failover
 bash tests/drills/drift.sh --dry-run
 ```

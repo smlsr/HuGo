@@ -181,7 +181,7 @@ screens:
   ready: root test id visible and no error state
 - id: S37
   route: /integrations
-  title: Integrations Hub
+  title: Top 20 Integrations & Discovery Policies
   clients: FW
   ready: root test id visible and no error state
 - id: S38
@@ -226,7 +226,7 @@ screens:
   ready: root test id visible and no error state
 - id: S46
   route: /settings/prompts
-  title: 'Prompt Studio & Prompt Pack Inspector'
+  title: Prompt Studio & Prompt Pack Inspector
   clients: W
   ready: root test id visible and no error state
 - id: S47
@@ -241,16 +241,16 @@ screens:
   ready: root test id visible and no error state
 - id: S49
   route: /bots/:botId/dms
-  title: 'Agent DMs & Peer Requests'
+  title: Agent DMs & Peer Requests
   clients: FW
   ready: root test id visible and no error state
 - id: S50
   route: /bots/:botId/memory/kv
-  title: 'Bot KV & Calendar'
+  title: Bot KV & Calendar
   clients: FW
   ready: root test id visible and no error state
 - id: S51
   route: /runs/:runId
-  title: 'Run Transfer & Attachments'
+  title: Run Transfer & Attachments
   clients: FW
   ready: root test id visible and no error state
