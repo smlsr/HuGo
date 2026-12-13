@@ -72,6 +72,13 @@ func (s *StoreGrantSyncer) EnsurePlatformAdminUser(ctx context.Context, email, d
 	uid := strings.TrimSpace(requestedUserID)
 	if len(uid) != 26 {
 		uid = platformadmin.NewULID(s.clock)
+	} else {
+		var existingByID corestore.User
+		if idErr := tx.Where("id = ?", uid).First(&existingByID).Error; idErr == nil {
+			return strings.TrimSpace(existingByID.ID), nil
+		} else if !errors.Is(idErr, gorm.ErrRecordNotFound) {
+			return "", fmt.Errorf("platform: lookup user by id: %w", idErr)
+		}
 	}
 	now := time.Now().UTC()
 	if s.clock != nil {

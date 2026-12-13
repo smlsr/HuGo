@@ -1491,7 +1491,7 @@ cases:
   method: DELETE
   path: /api/v1/platform/admins/{adminId}
   path_params:
-    adminId: plat-admin-2
+    adminId: plat-admin-3
   allow: *id012
   deny:
   - owner

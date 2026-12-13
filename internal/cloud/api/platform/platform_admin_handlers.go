@@ -463,7 +463,7 @@ func (h *Handler) RotatePlatformSecret(w http.ResponseWriter, r *http.Request, s
 
 // RevokePlatformSecret handles POST /api/v1/platform/secrets/{secretId}/revoke
 // (operationId revokePlatformSecret, x-authz: {obj: platform_secret, act: admin}).
-func (h *Handler) RevokePlatformSecret(w http.ResponseWriter, r *http.Request, secretId string, _ gen.RevokePlatformSecretParams) {
+func (h *Handler) RevokePlatformSecret(w http.ResponseWriter, r *http.Request, secretId string, params gen.RevokePlatformSecretParams) {
 	buildinfo.WriteHealthHeader(w)
 	w.Header().Set("Cache-Control", "no-store")
 
@@ -478,8 +478,14 @@ func (h *Handler) RevokePlatformSecret(w http.ResponseWriter, r *http.Request, s
 	}
 
 	h.withIdempotency(w, r, principal, func(w http.ResponseWriter, r *http.Request) {
-		reason := strings.TrimSpace(r.URL.Query().Get("reason"))
-		plane := strings.TrimSpace(r.URL.Query().Get("plane"))
+		reason := strings.TrimSpace(derefStr(params.Reason))
+		if reason == "" {
+			reason = strings.TrimSpace(r.URL.Query().Get("reason"))
+		}
+		plane := strings.TrimSpace(derefStr(params.Plane))
+		if plane == "" {
+			plane = strings.TrimSpace(r.URL.Query().Get("plane"))
+		}
 
 		raw, err := readOptionalBodyBytes(r)
 		if err != nil {

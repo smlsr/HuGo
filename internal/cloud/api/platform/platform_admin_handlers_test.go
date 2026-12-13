@@ -9,6 +9,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -19,10 +20,12 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/getkin/kin-openapi/openapi3filter"
 	"github.com/go-chi/chi/v5"
 
 	"github.com/hugo-ai/hugo/api/gen"
 	"github.com/hugo-ai/hugo/internal/authz/enforcer"
+	"github.com/hugo-ai/hugo/internal/billing/meter"
 	meterfake "github.com/hugo-ai/hugo/internal/billing/meter/fake"
 	"github.com/hugo-ai/hugo/internal/buildinfo"
 	platformapi "github.com/hugo-ai/hugo/internal/cloud/api/platform"
@@ -30,6 +33,7 @@ import (
 	platformsvc "github.com/hugo-ai/hugo/internal/platform"
 	"github.com/hugo-ai/hugo/internal/seed"
 	"github.com/hugo-ai/hugo/internal/store/approvals"
+	storebilling "github.com/hugo-ai/hugo/internal/store/billing"
 	"github.com/hugo-ai/hugo/internal/store/computers"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	"github.com/hugo-ai/hugo/internal/store/platformadmin"
@@ -38,6 +42,7 @@ import (
 	"github.com/hugo-ai/hugo/pkg/ports"
 	"github.com/hugo-ai/hugo/pkg/ports/core/fakes"
 	prodcapfake "github.com/hugo-ai/hugo/pkg/ports/prodcap/fake"
+	harnessapi "github.com/hugo-ai/hugo/tests/harness/api"
 )
 
 const (
@@ -1092,8 +1097,45 @@ func TestBugbot4_RevokePlatformSecretStrictBodyValidationAndCrossPlane(t *testin
 		t.Fatalf("secret status after rejected revokes = (%q, %v), want active", stillActive.Status, err)
 	}
 
-	// 8. Valid revoke with reason succeeds 200 OK and scrubs ciphertext/DEK.
-	reqOK := httptest.NewRequest(http.MethodPost, "/api/v1/platform/secrets/"+secretID+"/revoke", bytes.NewReader([]byte(`{"reason":"decommissioned"}`)))
+	// 8. Valid revoke with JSON body AND query params both pass strict OpenAPI request+response validation.
+	assertOpenAPIReqResp := func(req *http.Request, body []byte, rec *httptest.ResponseRecorder) {
+		t.Helper()
+		valReq := req.Clone(context.Background())
+		if len(body) > 0 {
+			valReq.Body = io.NopCloser(bytes.NewReader(body))
+		}
+		route, pathParams, err := env.specRouter.FindRoute(valReq)
+		if err != nil {
+			t.Fatalf("OpenAPI FindRoute %s %s: %v", valReq.Method, valReq.URL.String(), err)
+		}
+		reqInput := &openapi3filter.RequestValidationInput{
+			Request:     valReq,
+			PathParams:  pathParams,
+			QueryParams: valReq.URL.Query(),
+			Route:       route,
+			Options: &openapi3filter.Options{
+				AuthenticationFunc: openapi3filter.NoopAuthenticationFunc,
+			},
+		}
+		if err := openapi3filter.ValidateRequest(context.Background(), reqInput); err != nil {
+			t.Fatalf("OpenAPI request validation failed for %s %s: %v", valReq.Method, valReq.URL.String(), err)
+		}
+		env.assertOpenAPIResponse(valReq, rec)
+	}
+
+	// 8a. 422 cross-plane query param request + response validate cleanly against OpenAPI.
+	reqQuery422 := httptest.NewRequest(http.MethodPost, "/api/v1/platform/secrets/"+secretID+"/revoke?plane=tenant_byok&reason=query-check", nil)
+	reqQuery422.Header.Set("Authorization", "Bearer "+env.tokens["operator@hugo.test"])
+	recQuery422 := httptest.NewRecorder()
+	env.router.ServeHTTP(recQuery422, reqQuery422)
+	if recQuery422.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("query cross-plane revoke status = %d, want 422 (body=%s)", recQuery422.Code, recQuery422.Body.String())
+	}
+	assertOpenAPIReqResp(reqQuery422, nil, recQuery422)
+
+	// 8b. Valid revoke with JSON body succeeds 200 OK, scrubs ciphertext/DEK, and passes OpenAPI request+response validation.
+	okBody := []byte(`{"reason":"decommissioned","plane":"platform_managed"}`)
+	reqOK := httptest.NewRequest(http.MethodPost, "/api/v1/platform/secrets/"+secretID+"/revoke", bytes.NewReader(okBody))
 	reqOK.Header.Set("Authorization", "Bearer "+env.tokens["operator@hugo.test"])
 	reqOK.Header.Set("Content-Type", "application/json")
 	recOK := httptest.NewRecorder()
@@ -1101,7 +1143,7 @@ func TestBugbot4_RevokePlatformSecretStrictBodyValidationAndCrossPlane(t *testin
 	if recOK.Code != http.StatusOK {
 		t.Fatalf("valid revoke status = %d, want 200 (body=%s)", recOK.Code, recOK.Body.String())
 	}
-	env.assertOpenAPIResponse(reqOK, recOK)
+	assertOpenAPIReqResp(reqOK, okBody, recOK)
 
 	// Confirm refusal audits were recorded and chain verifies cleanly.
 	audits, err := env.paStore.Audit().List(ctx, 50)
@@ -1126,22 +1168,6 @@ func TestBugbot4_RevokePlatformSecretStrictBodyValidationAndCrossPlane(t *testin
 	}
 }
 
-type spyApplierTx struct {
-	calls     int
-	commits   int
-	rollbacks int
-}
-
-func (s *spyApplierTx) InTx(ctx context.Context, fn func(context.Context) error) error {
-	s.calls++
-	if err := fn(ctx); err != nil {
-		s.rollbacks++
-		return err
-	}
-	s.commits++
-	return nil
-}
-
 type failingAuditAppender struct {
 	err error
 }
@@ -1150,27 +1176,64 @@ func (f failingAuditAppender) Append(_ context.Context, _ approvals.AuditEvent) 
 	return approvals.AuditEvent{}, f.err
 }
 
-func TestBugbot7_AppliersUseCfgTxAtomically(t *testing.T) {
-	ctx := context.Background()
-	now := time.Date(2026, 12, 12, 16, 30, 0, 0, time.UTC)
-	clk := fakes.NewFakeClock(now)
+func TestBugbotR2_AppliersSQLiteMaxOpenConns1NoDeadlockAndRollback(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 
-	plans := fakes.NewMemoryRepo(func(p computers.Plan) string { return p.ID }, fakes.WithGlobalScope[computers.Plan]())
-	vpStore := prodcapfake.NewVersionPolicyStore(clk)
-	dirStore := fakes.NewMemoryRepo(func(e prodcapstore.KnownConnectorEntry) string { return e.ID }, fakes.WithGlobalScope[prodcapstore.KnownConnectorEntry]())
-	prices := meterfake.NewMemoryMeter()
+	env := setupPlatformTestEnv(t)
+	sqlDB, err := env.store.DB().DB()
+	if err != nil {
+		t.Fatalf("unwrap sql.DB: %v", err)
+	}
+	// Pin SQLite pool to 1 connection (exact hugod configuration) to prove
+	// RegisterAppliers NEVER deadlocks even when cfg.Tx (*corestore.Store) is
+	// supplied alongside separate store instances sharing the same SQLite DB.
+	sqlDB.SetMaxOpenConns(1)
 
-	tx := &spyApplierTx{}
+	if err := env.store.DB().WithContext(ctx).Exec(`
+		CREATE TABLE IF NOT EXISTS plans (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			entitlements TEXT NOT NULL
+		)
+	`).Error; err != nil {
+		t.Fatalf("create plans table: %v", err)
+	}
+	if err := prodcapstore.ApplySQLiteCloudTables(ctx, sqlDB); err != nil {
+		t.Fatalf("prodcapstore.ApplySQLiteCloudTables: %v", err)
+	}
+	if err := meter.ApplySQLiteSchema(ctx, env.store.DB()); err != nil {
+		t.Fatalf("meter.ApplySQLiteSchema: %v", err)
+	}
+
+	compStore, err := computers.NewStore(env.store.DB(), computers.DialectSQLite)
+	if err != nil {
+		t.Fatalf("computers.NewStore: %v", err)
+	}
+	pcStore, err := prodcapstore.NewFromGORM(env.store.DB(), prodcapstore.DialectSQLite, prodcapstore.WithClock(env.clock))
+	if err != nil {
+		t.Fatalf("prodcapstore.NewFromGORM: %v", err)
+	}
+	billStore, err := storebilling.New(storebilling.DialectSQLite, env.store.DB(), storebilling.WithClock(env.clock))
+	if err != nil {
+		t.Fatalf("storebilling.New: %v", err)
+	}
+	billMeter, err := meter.New(billStore, meter.WithClock(env.clock))
+	if err != nil {
+		t.Fatalf("meter.New: %v", err)
+	}
+
 	reg := fakes.NewMemoryAppliers()
 	if err := platformapi.RegisterAppliers(reg, platformapi.ApplierConfig{
-		Plans:           plans,
-		VersionPolicies: vpStore,
-		Directory:       dirStore,
-		Prices:          prices,
-		Tx:              tx,
-		Clock:           clk,
+		Plans:           compStore.Plans(),
+		VersionPolicies: pcStore.ClientVersionPolicies(),
+		Directory:       pcStore.KnownConnectorDirectory(),
+		Prices:          billMeter,
+		Auditor:         env.auditChain,
+		Tx:              env.store,
+		Clock:           env.clock,
 	}); err != nil {
-		t.Fatalf("RegisterAppliers: %v", err)
+		t.Fatalf("RegisterAppliers(sqlite1): %v", err)
 	}
 
 	mustMarshal := func(v any) json.RawMessage {
@@ -1181,7 +1244,7 @@ func TestBugbot7_AppliersUseCfgTxAtomically(t *testing.T) {
 		return raw
 	}
 
-	// 1. All 4 appliers MUST execute inside cfg.Tx.InTx on success.
+	// 1. All 4 appliers MUST complete without deadlock on SetMaxOpenConns(1) SQLite.
 	planPayload := mustMarshal(map[string]any{
 		"plan_id": "starter",
 		"request": map[string]any{
@@ -1189,7 +1252,7 @@ func TestBugbot7_AppliersUseCfgTxAtomically(t *testing.T) {
 			"entitlements": map[string]any{"max_bots": 3},
 		},
 	})
-	if res, err := reg.Apply(ctx, ports.Command{Type: platformapi.CommandPutPlan, AccountID: "acme", Payload: planPayload}); err != nil || res.Rejected {
+	if res, err := reg.Apply(ctx, ports.Command{Type: platformapi.CommandPutPlan, AccountID: acmeAccountID, Payload: planPayload}); err != nil || res.Rejected {
 		t.Fatalf("Apply(putPlan) = (%+v, %v)", res, err)
 	}
 
@@ -1202,12 +1265,12 @@ func TestBugbot7_AppliersUseCfgTxAtomically(t *testing.T) {
 			"update_url":            "https://hugo.localtest.me/update/web",
 		},
 	})
-	if res, err := reg.Apply(ctx, ports.Command{Type: platformapi.CommandPutVersionPolicy, AccountID: "acme", Payload: vpPayload}); err != nil || res.Rejected {
+	if res, err := reg.Apply(ctx, ports.Command{Type: platformapi.CommandPutVersionPolicy, AccountID: acmeAccountID, Payload: vpPayload}); err != nil || res.Rejected {
 		t.Fatalf("Apply(putVersionPolicy) = (%+v, %v)", res, err)
 	}
 
 	dirPayload := mustMarshal(map[string]any{
-		"entry_id": "dir-tx-test",
+		"entry_id": "dir-sqlite1-test",
 		"request": map[string]any{
 			"domain_pattern": "example.com",
 			"vendor_name":    "Example",
@@ -1220,7 +1283,7 @@ func TestBugbot7_AppliersUseCfgTxAtomically(t *testing.T) {
 			"signature":      "ed25519:sig-test",
 		},
 	})
-	if res, err := reg.Apply(ctx, ports.Command{Type: platformapi.CommandPutDirectoryEntry, AccountID: "acme", Payload: dirPayload}); err != nil || res.Rejected {
+	if res, err := reg.Apply(ctx, ports.Command{Type: platformapi.CommandPutDirectoryEntry, AccountID: acmeAccountID, Payload: dirPayload}); err != nil || res.Rejected {
 		t.Fatalf("Apply(putDirectoryEntry) = (%+v, %v)", res, err)
 	}
 
@@ -1235,33 +1298,226 @@ func TestBugbot7_AppliersUseCfgTxAtomically(t *testing.T) {
 			"output_per_mtok_micros": 2000000,
 		},
 	})
-	if res, err := reg.Apply(ctx, ports.Command{Type: platformapi.CommandPutPriceListEntry, AccountID: "acme", Payload: pricePayload}); err != nil || res.Rejected {
+	if res, err := reg.Apply(ctx, ports.Command{Type: platformapi.CommandPutPriceListEntry, AccountID: acmeAccountID, Payload: pricePayload}); err != nil || res.Rejected {
 		t.Fatalf("Apply(putPriceListEntry) = (%+v, %v)", res, err)
 	}
 
-	if tx.calls != 4 || tx.commits != 4 || tx.rollbacks != 0 {
-		t.Fatalf("tx stats after 4 applies = (calls=%d commits=%d rollbacks=%d), want (4, 4, 0)", tx.calls, tx.commits, tx.rollbacks)
+	// Verify all 4 mutations and 4 audit rows were committed cleanly.
+	if gotPlan, err := compStore.Plans().Get(ctx, "starter"); err != nil || gotPlan.Name != "Starter" {
+		t.Fatalf("persisted plan = (%+v, %v)", gotPlan, err)
+	}
+	if gotVP, err := pcStore.ClientVersionPolicies().GetPolicy(ctx, "web"); err != nil || gotVP.RecommendedVersion != "0.1.0" {
+		t.Fatalf("persisted version policy = (%+v, %v)", gotVP, err)
+	}
+	if gotDir, err := pcStore.KnownConnectorDirectory().Get(ctx, "dir-sqlite1-test"); err != nil || gotDir.VendorName != "Example" {
+		t.Fatalf("persisted directory entry = (%+v, %v)", gotDir, err)
+	}
+	if _, err := billMeter.LookupPrice(ctx, "openai/gpt-5", env.clock.Now().UTC()); err != nil {
+		t.Fatalf("persisted price entry err=%v", err)
+	}
+	audits, err := env.approvalsStore.AuditEvents().List(ports.WithAccount(ctx, acmeAccountID), ports.ListOpts{Limit: 20})
+	if err != nil {
+		t.Fatalf("list applier audits: %v", err)
+	}
+	if len(audits.Items) != 4 {
+		t.Fatalf("expected 4 audit rows from 4 appliers, got %d", len(audits.Items))
 	}
 
-	// 2. When audit fails inside cfg.Tx.InTx, the transaction rolls back cleanly with ZERO store write.
-	txFail := &spyApplierTx{}
+	// 2. When audit fails, every applier MUST return an error, compensate/roll back its store
+	// write cleanly, and release any per-model price lock via defer unlock().
 	plansFail := fakes.NewMemoryRepo(func(p computers.Plan) string { return p.ID }, fakes.WithGlobalScope[computers.Plan]())
+	vpFail := prodcapfake.NewVersionPolicyStore(env.clock)
+	dirFail := fakes.NewMemoryRepo(func(e prodcapstore.KnownConnectorEntry) string { return e.ID }, fakes.WithGlobalScope[prodcapstore.KnownConnectorEntry]())
+	pricesFail := meterfake.NewMemoryMeter()
 	regFail := fakes.NewMemoryAppliers()
 	if err := platformapi.RegisterAppliers(regFail, platformapi.ApplierConfig{
-		Plans:   plansFail,
-		Auditor: failingAuditAppender{err: errors.New("audit disk full")},
-		Tx:      txFail,
-		Clock:   clk,
+		Plans:           plansFail,
+		VersionPolicies: vpFail,
+		Directory:       dirFail,
+		Prices:          pricesFail,
+		Auditor:         failingAuditAppender{err: errors.New("audit disk full")},
+		Tx:              env.store,
+		Clock:           env.clock,
 	}); err != nil {
 		t.Fatalf("RegisterAppliers(fail): %v", err)
 	}
-	if _, err := regFail.Apply(ctx, ports.Command{Type: platformapi.CommandPutPlan, AccountID: "acme", Payload: planPayload}); err == nil {
-		t.Fatal("expected error when audit fails inside cfg.Tx.InTx")
-	}
-	if txFail.calls != 1 || txFail.rollbacks != 1 || txFail.commits != 0 {
-		t.Fatalf("txFail stats = (calls=%d commits=%d rollbacks=%d), want (1, 0, 1)", txFail.calls, txFail.commits, txFail.rollbacks)
+	if _, err := regFail.Apply(ctx, ports.Command{Type: platformapi.CommandPutPlan, AccountID: acmeAccountID, Payload: planPayload}); err == nil {
+		t.Fatal("expected error when PutPlan audit fails")
 	}
 	if _, err := plansFail.Get(ctx, "starter"); !errors.Is(err, ports.ErrNotFound) {
 		t.Fatalf("expected rolled-back plan not persisted, got err=%v", err)
+	}
+	if _, err := regFail.Apply(ctx, ports.Command{Type: platformapi.CommandPutDirectoryEntry, AccountID: acmeAccountID, Payload: dirPayload}); err == nil {
+		t.Fatal("expected error when PutDirectoryEntry audit fails")
+	}
+	if _, err := dirFail.Get(ctx, "dir-sqlite1-test"); !errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("expected rolled-back directory entry not persisted, got err=%v", err)
+	}
+	// Run PutPriceListEntry twice on the same model under failing audit to prove defer unlock()
+	// never leaks the per-model lock!
+	for i := range 2 {
+		if _, err := regFail.Apply(ctx, ports.Command{Type: platformapi.CommandPutPriceListEntry, AccountID: acmeAccountID, Payload: pricePayload}); err == nil {
+			t.Fatalf("iteration %d: expected error when PutPriceListEntry audit fails", i)
+		}
+	}
+}
+
+func TestBugbotR2_PlatformContractShardsAllFourPass(t *testing.T) {
+	ctx := context.Background()
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("runtime.Caller failed")
+	}
+	root := filepath.Clean(filepath.Join(filepath.Dir(file), "..", "..", "..", ".."))
+	casesDir := filepath.Join(root, "tests", "plan", "cases", "api")
+	usersFile := filepath.Join(root, "fixtures", "data", "idp", "users.yaml")
+
+	// Load specs once and verify EVERY shard (1/4, 2/4, 3/4, 4/4) under AREA=platform
+	// executes all `/api/v1/platform/*` cases (from both operations.yaml and platform.yaml)
+	// cleanly with 0 failures — specifically confirming both `removePlatformAdmin:allow:operator`
+	// and `platform-remove-admin:allow:operator` pass when they share a shard (SHARD=4/4).
+	specs, err := harnessapi.LoadCases(casesDir)
+	if err != nil {
+		t.Fatalf("LoadCases: %v", err)
+	}
+	seenRemoveCatalog := false
+	seenRemovePlatform := false
+	totalPlatformCases := 0
+
+	for _, shard := range []string{"1/4", "2/4", "3/4", "4/4"} {
+		t.Run("shard_"+strings.ReplaceAll(shard, "/", "_of_"), func(t *testing.T) {
+			env := setupPlatformAdminTestEnv(t)
+			now := env.clock.Now().UTC()
+
+			// Seed the exact fixtures from 270-platform-admin.yaml & 271-platform-secrets.yaml
+			// needed by platform contract cases.
+			extraAdmins := []struct {
+				id     string
+				userID string
+				email  string
+				alias  string
+			}{
+				{"plat-admin-1", operatorUserID, "operator@hugo.test", ""},
+				{"plat-admin-2", platformAliasID, "platform-admin@hugo.test", "operator@hugo.test"},
+				{"plat-admin-3", "2856EJR08JS322846NB0DV64BN", "ops-removable-1@hugo.test", ""},
+				{"plat-admin-4", "7WXY1QJK5DWF18QXG1QRBQ6QC4", "ops-removable-2@hugo.test", ""},
+			}
+			for _, a := range extraAdmins {
+				name := a.email
+				_ = env.store.Users().Put(ctx, corestore.User{
+					ID:          a.userID,
+					Email:       a.email,
+					DisplayName: &name,
+					AuthType:    "oidc",
+					Status:      "active",
+					CreatedAt:   now,
+				})
+				if _, err := env.paStore.Admins().Upsert(ctx, platformadmin.PlatformAdmin{
+					ID:            a.id,
+					UserID:        a.userID,
+					Email:         a.email,
+					CanonicalRole: platformadmin.CanonicalPlatformRole,
+					RoleLabel:     "Platform Admin",
+					AliasOf:       a.alias,
+					Status:        platformadmin.AdminStatusActive,
+					CreatedBy:     "seed",
+					UpdatedBy:     "seed",
+					CreatedAt:     now,
+					UpdatedAt:     now,
+				}); err != nil {
+					t.Fatalf("seed admin %s: %v", a.id, err)
+				}
+			}
+			for _, sec := range []struct {
+				id       string
+				name     string
+				provider string
+			}{
+				{"plat-sec-bifrost-openai", "bifrost/openai/api_key", "openai"},
+				{"plat-sec-bifrost-anthropic", "bifrost/anthropic/api_key", "anthropic"},
+				{"plat-sec-bifrost-xai", "bifrost/xai/api_key", "xai"},
+			} {
+				if _, err := env.paStore.Secrets().Upsert(ctx, platformadmin.PlatformSecret{
+					ID:            sec.id,
+					Name:          sec.name,
+					Plane:         platformadmin.PlanePlatformManaged,
+					Provider:      sec.provider,
+					Service:       "bifrost",
+					SecretRef:     "gsm://hugo-517401/" + sec.id,
+					Fingerprint:   "sha256:seed-" + sec.id,
+					ActiveVersion: 1,
+					Status:        platformadmin.SecretStatusActive,
+					Health:        platformadmin.SecretHealthOK,
+					CreatedBy:     "seed",
+					UpdatedBy:     "seed",
+					CreatedAt:     now,
+					UpdatedAt:     now,
+				}); err != nil {
+					t.Fatalf("seed secret %s: %v", sec.id, err)
+				}
+			}
+
+			// Compute the exact shard assignment via ExpandCasesWithSpec(AREA=platform, SHARD=shard),
+			// then execute all `/api/v1/platform/*` cases assigned to this shard against the seeded server.
+			expanded, _, err := harnessapi.ExpandCasesWithSpec(specs, env.spec, usersFile, "platform", shard)
+			if err != nil {
+				t.Fatalf("ExpandCasesWithSpec(shard=%s): %v", shard, err)
+			}
+			var platCases []harnessapi.ExpandedCase
+			for _, c := range expanded {
+				if strings.HasPrefix(c.PathTemplate, "/api/v1/platform/") {
+					platCases = append(platCases, c)
+				}
+			}
+			if len(platCases) == 0 {
+				t.Fatalf("shard %s had 0 /api/v1/platform/ cases", shard)
+			}
+
+			srv := httptest.NewServer(env.router)
+			defer srv.Close()
+
+			res, err := harnessapi.RunExpanded(ctx, platCases, harnessapi.RunnerOptions{
+				BaseURL:      srv.URL,
+				Env:          "local",
+				CasesDir:     casesDir,
+				UsersFile:    usersFile,
+				Area:         "platform",
+				Shard:        shard,
+				AllowPlanned: true,
+				OpenAPISpec:  env.spec,
+				HTTPClient:   srv.Client(),
+				TokenMintFunc: func(email, _ string) (string, error) {
+					tok, ok := env.tokens[strings.ToLower(strings.TrimSpace(email))]
+					if !ok {
+						return "", errors.New("unknown test persona " + email)
+					}
+					return tok, nil
+				},
+			})
+			if err != nil {
+				t.Fatalf("harnessapi.RunExpanded(shard=%s) error: %v", shard, err)
+			}
+			totalPlatformCases += len(res.Cases)
+			for _, c := range res.Cases {
+				if c.ID == "removePlatformAdmin:allow:operator" {
+					seenRemoveCatalog = true
+				}
+				if c.ID == "platform-remove-admin:allow:operator" {
+					seenRemovePlatform = true
+				}
+			}
+			if res.FailCnt != 0 {
+				var failures []string
+				for _, c := range res.Cases {
+					if c.Status == "fail" {
+						failures = append(failures, c.ID+": "+c.Error+" "+strings.Join(c.SchemaErrors, "; "))
+					}
+				}
+				t.Fatalf("shard %s had %d failures (total=%d):\n%s", shard, res.FailCnt, len(res.Cases), strings.Join(failures, "\n"))
+			}
+		})
+	}
+	if !seenRemoveCatalog || !seenRemovePlatform {
+		t.Fatalf("expected both removePlatformAdmin cases executed across 4 shards (catalog=%v platform=%v total=%d)", seenRemoveCatalog, seenRemovePlatform, totalPlatformCases)
 	}
 }

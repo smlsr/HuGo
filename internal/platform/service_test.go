@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	"github.com/hugo-ai/hugo/internal/store/platformadmin"
 	"github.com/hugo-ai/hugo/internal/vault"
 	"github.com/hugo-ai/hugo/pkg/ports"
@@ -582,6 +583,332 @@ func TestBugbot5_RefusalAuditRedactsCallerEmail(t *testing.T) {
 	}
 	if !preservedULID {
 		t.Errorf("expected canonical ULID actor to be preserved on refusal audit")
+	}
+	if _, err := st.Audit().VerifyChain(ctx); err != nil {
+		t.Fatalf("VerifyChain: %v", err)
+	}
+}
+
+type provisionalGrantSyncer struct {
+	inner            GrantSyncer
+	st               *platformadmin.Store
+	resolvedUserID   string
+	provisionalEmail string
+	calls            int
+}
+
+func (p *provisionalGrantSyncer) EnsurePlatformAdminUser(ctx context.Context, email, displayName, requestedUserID string) (string, error) {
+	p.calls++
+	// Write a provisional row inside the caller's active SQL transaction before
+	// returning a conflicting user_id so tests prove InSerializedTx rolls it back.
+	if p.provisionalEmail != "" {
+		u := corestore.User{
+			ID:        platformadmin.NewULID(nil),
+			Email:     p.provisionalEmail,
+			AuthType:  "oidc",
+			Status:    "active",
+			CreatedAt: time.Now().UTC(),
+		}
+		if err := p.st.TxDB(ctx).Create(&u).Error; err != nil {
+			return "", err
+		}
+	}
+	if p.resolvedUserID != "" {
+		return p.resolvedUserID, nil
+	}
+	return p.inner.EnsurePlatformAdminUser(ctx, email, displayName, requestedUserID)
+}
+
+func (p *provisionalGrantSyncer) GrantPlatformOperator(ctx context.Context, userID string) error {
+	if p.inner != nil {
+		return p.inner.GrantPlatformOperator(ctx, userID)
+	}
+	return nil
+}
+
+func (p *provisionalGrantSyncer) RevokePlatformOperator(ctx context.Context, userID string) error {
+	if p.inner != nil {
+		return p.inner.RevokePlatformOperator(ctx, userID)
+	}
+	return nil
+}
+
+func (p *provisionalGrantSyncer) NotifyPolicyChanged(ctx context.Context) {
+	if p.inner != nil {
+		p.inner.NotifyPolicyChanged(ctx)
+	}
+}
+
+func TestBugbotR2_CreateOrPromoteAdminPreChecksUserIDAndRollsBackTxOnConflict(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "platform_r2_add_admin.db")
+	st, err := platformadmin.Open(ctx, platformadmin.DialectSQLite, dbPath)
+	if err != nil {
+		t.Fatalf("platformadmin.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	sqlDB, err := st.DB().DB()
+	if err != nil {
+		t.Fatalf("st.DB().DB(): %v", err)
+	}
+	if err := platformadmin.ApplySQLiteSchema(ctx, sqlDB); err != nil {
+		t.Fatalf("ApplySQLiteSchema: %v", err)
+	}
+	if err := st.DB().Exec(`
+		CREATE TABLE IF NOT EXISTS users (
+			id TEXT PRIMARY KEY,
+			email TEXT NOT NULL UNIQUE,
+			display_name TEXT,
+			auth_type TEXT NOT NULL,
+			idp TEXT,
+			idp_subject TEXT,
+			password_hash TEXT,
+			status TEXT NOT NULL,
+			created_at TIMESTAMP NOT NULL
+		);
+		CREATE TABLE IF NOT EXISTS casbin_rule (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			ptype TEXT, v0 TEXT, v1 TEXT, v2 TEXT, v3 TEXT, v4 TEXT, v5 TEXT
+		);
+	`).Error; err != nil {
+		t.Fatalf("create users/casbin_rule tables: %v", err)
+	}
+
+	wrapper, err := vault.NewLocalKeyRingFromString("test-kms-v1:" + hex.EncodeToString([]byte(strings.Repeat("R", 32))))
+	if err != nil {
+		t.Fatalf("NewLocalKeyRingFromString: %v", err)
+	}
+	cipher, err := vault.NewEnvelopeCipher(wrapper)
+	if err != nil {
+		t.Fatalf("NewEnvelopeCipher: %v", err)
+	}
+	now := time.Date(2026, 12, 12, 18, 0, 0, 0, time.UTC)
+	clk := fakes.NewFakeClock(now)
+
+	realSyncer := NewStoreGrantSyncer(st, nil, clk)
+	svc, err := NewService(Config{
+		Store:       st,
+		Cipher:      cipher,
+		Clock:       clk,
+		GrantSyncer: realSyncer,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	first, err := svc.CreateOrPromoteAdmin(ctx, CreateAdminInput{
+		Actor:     "seed",
+		Email:     "primary-op@hugo.test",
+		RoleLabel: "Platform Admin",
+	})
+	if err != nil {
+		t.Fatalf("CreateOrPromoteAdmin(primary): %v", err)
+	}
+
+	// Finding #3a: Caller passes BOTH user_id of existing active admin AND a new alias email.
+	// MUST return ErrAlreadyActive (NOT a 500 PK duplicate error), MUST NOT insert any new user,
+	// and MUST record an already_active refusal audit row.
+	if _, err := svc.CreateOrPromoteAdmin(ctx, CreateAdminInput{
+		Actor:     "operator@hugo.test",
+		Email:     "alias-conflict@hugo.test",
+		UserID:    first.Admin.UserID,
+		RoleLabel: "Platform Admin",
+	}); !errors.Is(err, ErrAlreadyActive) {
+		t.Fatalf("CreateOrPromoteAdmin(duplicate user_id + alias email) err = %v, want ErrAlreadyActive", err)
+	}
+	var aliasUserCount int64
+	if err := st.DB().Model(&corestore.User{}).Where("LOWER(email) = ?", "alias-conflict@hugo.test").Count(&aliasUserCount).Error; err != nil {
+		t.Fatalf("count alias user: %v", err)
+	}
+	if aliasUserCount != 0 {
+		t.Fatalf("expected 0 users created for conflicting alias email, got %d", aliasUserCount)
+	}
+
+	// Finding #3b: When EnsurePlatformAdminUser provisions a row inside txCtx and resolves to
+	// an existing active admin's user_id, InSerializedTx MUST return a non-nil error so the
+	// provisional users row is ROLLED BACK cleanly before recording the refusal audit row.
+	provSyncer := &provisionalGrantSyncer{
+		inner:            realSyncer,
+		st:               st,
+		resolvedUserID:   first.Admin.UserID,
+		provisionalEmail: "must-roll-back@hugo.test",
+	}
+	svcRollback, err := NewService(Config{
+		Store:       st,
+		Cipher:      cipher,
+		Clock:       clk,
+		GrantSyncer: provSyncer,
+	})
+	if err != nil {
+		t.Fatalf("NewService(rollback): %v", err)
+	}
+	if _, err := svcRollback.CreateOrPromoteAdmin(ctx, CreateAdminInput{
+		Actor:     "operator@hugo.test",
+		Email:     "resolved-conflict@hugo.test",
+		RoleLabel: "Platform Admin",
+	}); !errors.Is(err, ErrAlreadyActive) {
+		t.Fatalf("CreateOrPromoteAdmin(post-ensure conflict) err = %v, want ErrAlreadyActive", err)
+	}
+	if provSyncer.calls != 1 {
+		t.Fatalf("expected provisionalGrantSyncer called once, got %d", provSyncer.calls)
+	}
+	var rolledBackCount int64
+	if err := st.DB().Model(&corestore.User{}).Where("LOWER(email) = ?", "must-roll-back@hugo.test").Count(&rolledBackCount).Error; err != nil {
+		t.Fatalf("count rolled-back user: %v", err)
+	}
+	if rolledBackCount != 0 {
+		t.Fatalf("expected provisional users row to roll back on 409 conflict, found %d committed rows", rolledBackCount)
+	}
+
+	audits, err := st.Audit().List(ctx, 50)
+	if err != nil {
+		t.Fatalf("Audit().List: %v", err)
+	}
+	refusalCount := 0
+	for _, ev := range audits {
+		if ev.Action == "platform.admin.create" && ev.Outcome == "deny" && ev.Reason == "already_active" {
+			refusalCount++
+		}
+	}
+	if refusalCount < 2 {
+		t.Fatalf("expected >= 2 already_active refusal audits, got %d", refusalCount)
+	}
+	if _, err := st.Audit().VerifyChain(ctx); err != nil {
+		t.Fatalf("VerifyChain: %v", err)
+	}
+}
+
+func TestBugbotR2_UpdateAdminBackfillEmptyUserIDChecksActiveUserConflict(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "platform_r2_update_backfill.db")
+	st, err := platformadmin.Open(ctx, platformadmin.DialectSQLite, dbPath)
+	if err != nil {
+		t.Fatalf("platformadmin.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	sqlDB, err := st.DB().DB()
+	if err != nil {
+		t.Fatalf("st.DB().DB(): %v", err)
+	}
+	if err := platformadmin.ApplySQLiteSchema(ctx, sqlDB); err != nil {
+		t.Fatalf("ApplySQLiteSchema: %v", err)
+	}
+	if err := st.DB().Exec(`
+		CREATE TABLE IF NOT EXISTS users (
+			id TEXT PRIMARY KEY,
+			email TEXT NOT NULL UNIQUE,
+			display_name TEXT,
+			auth_type TEXT NOT NULL,
+			idp TEXT,
+			idp_subject TEXT,
+			password_hash TEXT,
+			status TEXT NOT NULL,
+			created_at TIMESTAMP NOT NULL
+		);
+		CREATE TABLE IF NOT EXISTS casbin_rule (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			ptype TEXT, v0 TEXT, v1 TEXT, v2 TEXT, v3 TEXT, v4 TEXT, v5 TEXT
+		);
+	`).Error; err != nil {
+		t.Fatalf("create users/casbin_rule tables: %v", err)
+	}
+
+	wrapper, err := vault.NewLocalKeyRingFromString("test-kms-v1:" + hex.EncodeToString([]byte(strings.Repeat("U", 32))))
+	if err != nil {
+		t.Fatalf("NewLocalKeyRingFromString: %v", err)
+	}
+	cipher, err := vault.NewEnvelopeCipher(wrapper)
+	if err != nil {
+		t.Fatalf("NewEnvelopeCipher: %v", err)
+	}
+	now := time.Date(2026, 12, 12, 18, 30, 0, 0, time.UTC)
+	clk := fakes.NewFakeClock(now)
+
+	activeOwnerUID := "01J00000000000000000OWNER1"
+	if _, err := st.Admins().Upsert(ctx, platformadmin.PlatformAdmin{
+		ID:            "plat-admin-owner",
+		UserID:        activeOwnerUID,
+		Email:         "owner-op@hugo.test",
+		CanonicalRole: platformadmin.CanonicalPlatformRole,
+		RoleLabel:     "Platform Admin",
+		Status:        platformadmin.AdminStatusActive,
+		CreatedBy:     "seed",
+		UpdatedBy:     "seed",
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}); err != nil {
+		t.Fatalf("seed active owner admin: %v", err)
+	}
+	// Legacy active row with empty user_id (e.g. imported prior to application-layer
+	// Upsert validation) awaiting backfill on UpdateAdmin.
+	legacyRow := platformadmin.PlatformAdmin{
+		ID:            "plat-admin-legacy-empty-uid",
+		UserID:        "",
+		Email:         "legacy-alias@hugo.test",
+		CanonicalRole: platformadmin.CanonicalPlatformRole,
+		RoleLabel:     "Platform Admin",
+		Status:        platformadmin.AdminStatusActive,
+		CreatedBy:     "seed",
+		UpdatedBy:     "seed",
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+	if err := st.DB().Create(&legacyRow).Error; err != nil {
+		t.Fatalf("seed legacy empty-uid admin: %v", err)
+	}
+
+	provSyncer := &provisionalGrantSyncer{
+		st:               st,
+		resolvedUserID:   activeOwnerUID,
+		provisionalEmail: "backfill-rollback@hugo.test",
+	}
+	svc, err := NewService(Config{
+		Store:       st,
+		Cipher:      cipher,
+		Clock:       clk,
+		GrantSyncer: provSyncer,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	note := "attempt backfill note"
+	_, err = svc.UpdateAdmin(ctx, UpdateAdminInput{
+		Actor:   "operator@hugo.test",
+		AdminID: "plat-admin-legacy-empty-uid",
+		Note:    &note,
+	})
+	if !errors.Is(err, ErrAlreadyActive) {
+		t.Fatalf("UpdateAdmin(backfill conflict) err = %v, want ErrAlreadyActive", err)
+	}
+
+	var rolledBackCount int64
+	if err := st.DB().Model(&corestore.User{}).Where("LOWER(email) = ?", "backfill-rollback@hugo.test").Count(&rolledBackCount).Error; err != nil {
+		t.Fatalf("count rolled-back user: %v", err)
+	}
+	if rolledBackCount != 0 {
+		t.Fatalf("expected provisional users row rolled back on UpdateAdmin conflict, got %d", rolledBackCount)
+	}
+	unchanged, err := st.Admins().Get(ctx, "plat-admin-legacy-empty-uid")
+	if err != nil {
+		t.Fatalf("Get legacy row: %v", err)
+	}
+	if unchanged.UserID != "" || unchanged.Note != "" {
+		t.Fatalf("expected legacy row unchanged after conflict, got user_id=%q note=%q", unchanged.UserID, unchanged.Note)
+	}
+
+	audits, err := st.Audit().List(ctx, 50)
+	if err != nil {
+		t.Fatalf("Audit().List: %v", err)
+	}
+	foundRefusal := false
+	for _, ev := range audits {
+		if ev.Action == "platform.admin.update" && ev.ResourceID == "plat-admin-legacy-empty-uid" && ev.Outcome == "deny" && ev.Reason == "already_active" {
+			foundRefusal = true
+		}
+	}
+	if !foundRefusal {
+		t.Fatalf("expected platform.admin.update deny/already_active audit row, audits=%+v", audits)
 	}
 	if _, err := st.Audit().VerifyChain(ctx); err != nil {
 		t.Fatalf("VerifyChain: %v", err)

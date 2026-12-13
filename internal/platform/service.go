@@ -76,6 +76,12 @@ var (
 	ErrVersionConflict   = errors.New("platform: maintenance version conflict")
 	ErrKMSUnavailable    = errors.New("platform: kms envelope cipher unavailable")
 	ErrCrossPlaneRefused = errors.New("platform: tenant/byok credentials are forbidden on platform secret plane")
+
+	// errTxRollbackConflict is an unexported rollback sentinel returned from
+	// InSerializedTx closures when a 409 conflict is detected so any provisional
+	// in-tx writes (e.g. users provisioning) roll back cleanly before recording
+	// the refusal audit row.
+	errTxRollbackConflict = errors.New("platform: rollback tx on conflict")
 )
 
 // ValidationField captures one RFC 6901 JSON pointer validation failure.
@@ -479,25 +485,10 @@ func (s *Service) CreateOrPromoteAdmin(ctx context.Context, in CreateAdminInput)
 		}
 		if existed && existing.Status == platformadmin.AdminStatusActive {
 			conflictExistingID = existing.ID
-			return nil
+			return errTxRollbackConflict
 		}
 
 		now := s.nowUTC()
-		userID := strings.TrimSpace(in.UserID)
-		if existed && userID == "" {
-			userID = existing.UserID
-		}
-		if s.grantSyncer != nil {
-			resolvedUID, err := s.grantSyncer.EnsurePlatformAdminUser(txCtx, email, strings.TrimSpace(in.DisplayName), userID)
-			if err != nil {
-				return err
-			}
-			userID = resolvedUID
-		}
-		if userID == "" {
-			userID = platformadmin.NewULID(s.clock)
-		}
-
 		adminID := "plat-admin-" + strings.ToLower(platformadmin.NewULID(s.clock))
 		createdAt := now
 		createdBy := actor
@@ -509,10 +500,39 @@ func (s *Service) CreateOrPromoteAdmin(ctx context.Context, in CreateAdminInput)
 			aliasOf = existing.AliasOf
 		}
 
-		// Enforce distinct active user_id uniqueness across platform_admins.
+		userID := strings.TrimSpace(in.UserID)
+		if existed && userID == "" {
+			userID = existing.UserID
+		}
+		// Check distinct active user_id BEFORE provisioning any user row so a
+		// conflicting caller-supplied user_id never hits a users PK duplicate or
+		// commits a partial users row.
+		if userID != "" {
+			if activeOwner, uErr := s.store.Admins().GetActiveByUserID(txCtx, userID); uErr == nil && activeOwner.ID != adminID {
+				conflictExistingID = activeOwner.ID
+				return errTxRollbackConflict
+			} else if uErr != nil && !errors.Is(uErr, ports.ErrNotFound) {
+				return uErr
+			}
+		}
+
+		if s.grantSyncer != nil {
+			resolvedUID, err := s.grantSyncer.EnsurePlatformAdminUser(txCtx, email, strings.TrimSpace(in.DisplayName), userID)
+			if err != nil {
+				return err
+			}
+			userID = resolvedUID
+		}
+		if userID == "" {
+			userID = platformadmin.NewULID(s.clock)
+		}
+
+		// Re-check distinct active user_id after EnsurePlatformAdminUser; on
+		// conflict return errTxRollbackConflict so any newly provisioned users
+		// row is rolled back cleanly.
 		if activeOwner, uErr := s.store.Admins().GetActiveByUserID(txCtx, userID); uErr == nil && activeOwner.ID != adminID {
 			conflictExistingID = activeOwner.ID
-			return nil
+			return errTxRollbackConflict
 		} else if uErr != nil && !errors.Is(uErr, ports.ErrNotFound) {
 			return uErr
 		}
@@ -574,14 +594,14 @@ func (s *Service) CreateOrPromoteAdmin(ctx context.Context, in CreateAdminInput)
 		}
 		return nil
 	})
-	if err != nil {
-		return AdminView{}, err
-	}
-	if conflictExistingID != "" {
+	if errors.Is(err, errTxRollbackConflict) {
 		_, _ = s.recordRefusalAudit(ctx, actor, "platform.admin.create", "platform_admin", conflictExistingID, "already_active", platformadmin.JSONMap{
 			"mode": mode,
 		})
 		return AdminView{}, fmt.Errorf("%w: admin %s is already active", ErrAlreadyActive, conflictExistingID)
+	}
+	if err != nil {
+		return AdminView{}, err
 	}
 	if s.grantSyncer != nil {
 		s.grantSyncer.NotifyPolicyChanged(ctx)
@@ -696,6 +716,14 @@ func (s *Service) UpdateAdmin(ctx context.Context, in UpdateAdminInput) (AdminVi
 				}
 			} else if desired == platformadmin.AdminStatusActive && cur.Status == platformadmin.AdminStatusRevoked {
 				userID := strings.TrimSpace(next.UserID)
+				if userID != "" {
+					if activeOwner, uErr := s.store.Admins().GetActiveByUserID(txCtx, userID); uErr == nil && activeOwner.ID != cur.ID {
+						conflictExistingID = activeOwner.ID
+						return errTxRollbackConflict
+					} else if uErr != nil && !errors.Is(uErr, ports.ErrNotFound) {
+						return uErr
+					}
+				}
 				if s.grantSyncer != nil {
 					resolvedUID, uErr := s.grantSyncer.EnsurePlatformAdminUser(txCtx, next.Email, "", userID)
 					if uErr != nil {
@@ -707,21 +735,8 @@ func (s *Service) UpdateAdmin(ctx context.Context, in UpdateAdminInput) (AdminVi
 					userID = platformadmin.NewULID(s.clock)
 				}
 				if activeOwner, uErr := s.store.Admins().GetActiveByUserID(txCtx, userID); uErr == nil && activeOwner.ID != cur.ID {
-					if _, auditErr := s.appendAudit(txCtx, platformadmin.PlatformAdminAudit{
-						Actor:        sanitizeRefusalActor(actor),
-						Action:       "platform.admin.update",
-						ResourceType: "platform_admin",
-						ResourceID:   cur.ID,
-						Outcome:      "deny",
-						Reason:       "already_active",
-						Metadata: platformadmin.JSONMap{
-							"conflicting_admin_id": activeOwner.ID,
-						},
-					}); auditErr != nil {
-						return auditErr
-					}
 					conflictExistingID = activeOwner.ID
-					return nil
+					return errTxRollbackConflict
 				} else if uErr != nil && !errors.Is(uErr, ports.ErrNotFound) {
 					return uErr
 				}
@@ -747,6 +762,12 @@ func (s *Service) UpdateAdmin(ctx context.Context, in UpdateAdminInput) (AdminVi
 			}
 			if userID == "" {
 				userID = platformadmin.NewULID(s.clock)
+			}
+			if activeOwner, uErr := s.store.Admins().GetActiveByUserID(txCtx, userID); uErr == nil && activeOwner.ID != cur.ID {
+				conflictExistingID = activeOwner.ID
+				return errTxRollbackConflict
+			} else if uErr != nil && !errors.Is(uErr, ports.ErrNotFound) {
+				return uErr
 			}
 			next.UserID = userID
 			grantOperatorGrant = true
@@ -807,15 +828,18 @@ func (s *Service) UpdateAdmin(ctx context.Context, in UpdateAdminInput) (AdminVi
 		}
 		return nil
 	})
+	if errors.Is(err, errTxRollbackConflict) {
+		_, _ = s.recordRefusalAudit(ctx, actor, "platform.admin.update", "platform_admin", adminID, "already_active", platformadmin.JSONMap{
+			"conflicting_admin_id": conflictExistingID,
+		})
+		return AdminView{}, fmt.Errorf("%w: user is already an active platform admin (%s)", ErrAlreadyActive, conflictExistingID)
+	}
 	if err != nil {
 		return AdminView{}, err
 	}
 	if blockedLastAdmin {
 		s.logOutcome(ctx, slog.LevelWarn, "last_active_admin_refused", slog.String("admin_id", adminID))
 		return AdminView{}, ErrLastActiveAdmin
-	}
-	if conflictExistingID != "" {
-		return AdminView{}, fmt.Errorf("%w: user is already an active platform admin (%s)", ErrAlreadyActive, conflictExistingID)
 	}
 	if grantChanged && s.grantSyncer != nil {
 		s.grantSyncer.NotifyPolicyChanged(ctx)

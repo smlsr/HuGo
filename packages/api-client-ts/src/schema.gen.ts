@@ -5980,6 +5980,15 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** @description Optional request payload to revoke a `platform_managed` secret with an audit reason and optional plane guard. */
+        RevokePlatformSecretRequest: {
+            /** @description Optional guard; if provided must be `platform_managed`. */
+            plane?: string;
+            /** @description Optional audit reason for revoking the secret. */
+            reason?: string;
+        } & {
+            [key: string]: unknown;
+        };
         PlatformConfigValidationResult: {
             ok?: boolean;
             messages?: string[];
@@ -15524,7 +15533,12 @@ export interface operations {
     };
     revokePlatformSecret: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Optional audit reason for revoking the secret. */
+                reason?: string;
+                /** @description Optional plane isolation guard; if provided must be `platform_managed`. */
+                plane?: string;
+            };
             header?: {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
@@ -15534,7 +15548,16 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                /**
+                 * @example {
+                 *       "reason": "decommissioned provider key"
+                 *     }
+                 */
+                "application/json": components["schemas"]["RevokePlatformSecretRequest"];
+            };
+        };
         responses: {
             /** @description OK */
             200: {

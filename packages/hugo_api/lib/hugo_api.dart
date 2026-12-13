@@ -172,6 +172,7 @@ export 'package:hugo_api/src/model/refresh_session_request.dart';
 export 'package:hugo_api/src/model/register_push_token_request.dart';
 export 'package:hugo_api/src/model/registry_plugin.dart';
 export 'package:hugo_api/src/model/restart_computer_browser_request.dart';
+export 'package:hugo_api/src/model/revoke_platform_secret_request.dart';
 export 'package:hugo_api/src/model/rotate_credential_request.dart';
 export 'package:hugo_api/src/model/rotate_platform_secret_request.dart';
 export 'package:hugo_api/src/model/routine.dart';
