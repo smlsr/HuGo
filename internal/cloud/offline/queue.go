@@ -31,12 +31,16 @@ import (
 	"github.com/hugo-ai/hugo/internal/authz/enforcer"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/httpx"
+	approvalsstore "github.com/hugo-ai/hugo/internal/store/approvals"
 	"github.com/hugo-ai/hugo/internal/store/bots"
 	"github.com/hugo-ai/hugo/internal/store/computers"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
+	"github.com/hugo-ai/hugo/internal/store/devices"
+	"github.com/hugo-ai/hugo/internal/store/routines"
 	"github.com/hugo-ai/hugo/internal/sync/commands"
 	"github.com/hugo-ai/hugo/internal/tunnel/forward"
 	"github.com/hugo-ai/hugo/internal/tunnel/hub"
+	"github.com/hugo-ai/hugo/internal/tunnel/routing"
 	"github.com/hugo-ai/hugo/pkg/ports"
 )
 
@@ -84,7 +88,8 @@ const (
 	// replayable for matching Idempotency-Key retries.
 	DefaultIdempotencyTTL = httpx.DefaultIdempotencyTTL
 
-	maxInMemoryIdempotencyEntries = 4096
+	defaultIdempotencyPersistTimeout = 5 * time.Second
+	maxInMemoryIdempotencyEntries    = 4096
 )
 
 var (
@@ -125,27 +130,35 @@ type Operation struct {
 	CommandType   string
 	Queueable     bool
 	NotifyOnDrain bool
+	// CloudHandled marks operations owned by cloud-native API handlers on
+	// hugo-cloud (approvals, runs, policies, skills, plugins, credentials,
+	// push, accounts) that execute their own Casbin, F2, DB persistence, and
+	// live-forward/command logic. Global Queue.Middleware passes these through
+	// to next unless explicitly marked with WithOperation/MarkOperation.
+	CloudHandled bool
 }
 
 // QueuedCommandPayload is the JSON payload persisted in the per-device command
 // log when a queueable HTTP operation falls back to offline queueing.
 // Authorization headers, cookies, tokens, and secrets are never included.
 type QueuedCommandPayload struct {
-	OperationID    string          `json:"operation_id"`
-	Kind           OperationKind   `json:"kind"`
-	Method         string          `json:"method"`
-	Path           string          `json:"path"`
-	Query          string          `json:"query,omitempty"`
-	BotID          string          `json:"bot_id,omitempty"`
-	ConversationID string          `json:"conversation_id,omitempty"`
-	ChannelID      string          `json:"channel_id,omitempty"`
-	ApprovalID     string          `json:"approval_id,omitempty"`
-	RunID          string          `json:"run_id,omitempty"`
-	Actor          string          `json:"actor,omitempty"`
-	UserID         string          `json:"user_id,omitempty"`
-	IdempotencyKey string          `json:"idempotency_key,omitempty"`
-	QueuedAt       time.Time       `json:"queued_at"`
-	Body           json.RawMessage `json:"body,omitempty"`
+	OperationID         string          `json:"operation_id"`
+	Kind                OperationKind   `json:"kind"`
+	Method              string          `json:"method"`
+	Path                string          `json:"path"`
+	Query               string          `json:"query,omitempty"`
+	BotID               string          `json:"bot_id,omitempty"`
+	ConversationID      string          `json:"conversation_id,omitempty"`
+	ChannelID           string          `json:"channel_id,omitempty"`
+	ApprovalID          string          `json:"approval_id,omitempty"`
+	RunID               string          `json:"run_id,omitempty"`
+	Actor               string          `json:"actor,omitempty"`
+	UserID              string          `json:"user_id,omitempty"`
+	IdempotencyKey      string          `json:"idempotency_key,omitempty"`
+	IdempotencyRecordID string          `json:"idempotency_record_id,omitempty"`
+	RequestHash         string          `json:"request_hash,omitempty"`
+	QueuedAt            time.Time       `json:"queued_at"`
+	Body                json.RawMessage `json:"body,omitempty"`
 }
 
 // TargetLookup resolves the target (botID, deviceID) for an HTTP request.
@@ -227,24 +240,26 @@ var operationRegistry = []Operation{
 
 	// --- Queueable: Answer approval ---
 	{
-		ID:          "answerApproval",
-		Method:      http.MethodPost,
-		PathPattern: "/api/v1/approvals/{approvalId}/answer",
-		Kind:        KindAnswerApproval,
-		OpClass:     forward.OpClassApproval,
-		CommandType: CommandApprovalAnswer,
-		Queueable:   true,
+		ID:           "answerApproval",
+		Method:       http.MethodPost,
+		PathPattern:  "/api/v1/approvals/{approvalId}/answer",
+		Kind:         KindAnswerApproval,
+		OpClass:      forward.OpClassApproval,
+		CommandType:  CommandApprovalAnswer,
+		Queueable:    true,
+		CloudHandled: true,
 	},
 
 	// --- Queueable: Run cancellation ---
 	{
-		ID:          "cancelRun",
-		Method:      http.MethodPost,
-		PathPattern: "/api/v1/runs/{runId}/cancel",
-		Kind:        KindConfigWrite,
-		OpClass:     forward.OpClassRPC,
-		CommandType: CommandRunCancel,
-		Queueable:   true,
+		ID:           "cancelRun",
+		Method:       http.MethodPost,
+		PathPattern:  "/api/v1/runs/{runId}/cancel",
+		Kind:         KindConfigWrite,
+		OpClass:      forward.OpClassRPC,
+		CommandType:  CommandRunCancel,
+		Queueable:    true,
+		CloudHandled: true,
 	},
 
 	// --- Queueable: Config writes (bots, channels, routines, skills, MCP, plugins, memory, policies, credentials, push, accounts) ---
@@ -265,46 +280,46 @@ var operationRegistry = []Operation{
 	{ID: "deleteRoutine", Method: http.MethodDelete, PathPattern: "/api/v1/routines/{routineId}", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandRoutineConfigWrite, Queueable: true},
 	{ID: "runRoutineNow", Method: http.MethodPost, PathPattern: "/api/v1/routines/{routineId}/run", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandRoutineConfigWrite, Queueable: true},
 
-	{ID: "createSkill", Method: http.MethodPost, PathPattern: "/api/v1/skills", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandSkillConfigWrite, Queueable: true},
-	{ID: "importSkill", Method: http.MethodPost, PathPattern: "/api/v1/skills/import", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandSkillConfigWrite, Queueable: true},
-	{ID: "putSkill", Method: http.MethodPut, PathPattern: "/api/v1/skills/{skillId}", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandSkillConfigWrite, Queueable: true},
-	{ID: "deleteSkill", Method: http.MethodDelete, PathPattern: "/api/v1/skills/{skillId}", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandSkillConfigWrite, Queueable: true},
-	{ID: "rollbackSkill", Method: http.MethodPost, PathPattern: "/api/v1/skills/{skillId}/rollback", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandSkillConfigWrite, Queueable: true},
-	{ID: "putSkillFile", Method: http.MethodPut, PathPattern: "/api/v1/skills/{skillId}/files/content", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandSkillConfigWrite, Queueable: true},
-	{ID: "deleteSkillFile", Method: http.MethodDelete, PathPattern: "/api/v1/skills/{skillId}/files/content", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandSkillConfigWrite, Queueable: true},
-	{ID: "attachBotSkill", Method: http.MethodPut, PathPattern: "/api/v1/bots/{botId}/skills/{skillId}", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandSkillConfigWrite, Queueable: true},
-	{ID: "detachBotSkill", Method: http.MethodDelete, PathPattern: "/api/v1/bots/{botId}/skills/{skillId}", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandSkillConfigWrite, Queueable: true},
-	{ID: "approveSkillScript", Method: http.MethodPost, PathPattern: "/api/v1/skills/{skillId}/scripts/approvals", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandSkillConfigWrite, Queueable: true},
-	{ID: "revokeSkillScriptApproval", Method: http.MethodDelete, PathPattern: "/api/v1/skills/{skillId}/scripts/approvals/{approvalId}", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandSkillConfigWrite, Queueable: true},
+	{ID: "createSkill", Method: http.MethodPost, PathPattern: "/api/v1/skills", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandSkillConfigWrite, Queueable: true, CloudHandled: true},
+	{ID: "importSkill", Method: http.MethodPost, PathPattern: "/api/v1/skills/import", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandSkillConfigWrite, Queueable: true, CloudHandled: true},
+	{ID: "putSkill", Method: http.MethodPut, PathPattern: "/api/v1/skills/{skillId}", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandSkillConfigWrite, Queueable: true, CloudHandled: true},
+	{ID: "deleteSkill", Method: http.MethodDelete, PathPattern: "/api/v1/skills/{skillId}", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandSkillConfigWrite, Queueable: true, CloudHandled: true},
+	{ID: "rollbackSkill", Method: http.MethodPost, PathPattern: "/api/v1/skills/{skillId}/rollback", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandSkillConfigWrite, Queueable: true, CloudHandled: true},
+	{ID: "putSkillFile", Method: http.MethodPut, PathPattern: "/api/v1/skills/{skillId}/files/content", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandSkillConfigWrite, Queueable: true, CloudHandled: true},
+	{ID: "deleteSkillFile", Method: http.MethodDelete, PathPattern: "/api/v1/skills/{skillId}/files/content", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandSkillConfigWrite, Queueable: true, CloudHandled: true},
+	{ID: "attachBotSkill", Method: http.MethodPut, PathPattern: "/api/v1/bots/{botId}/skills/{skillId}", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandSkillConfigWrite, Queueable: true, CloudHandled: true},
+	{ID: "detachBotSkill", Method: http.MethodDelete, PathPattern: "/api/v1/bots/{botId}/skills/{skillId}", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandSkillConfigWrite, Queueable: true, CloudHandled: true},
+	{ID: "approveSkillScript", Method: http.MethodPost, PathPattern: "/api/v1/skills/{skillId}/scripts/approvals", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandSkillConfigWrite, Queueable: true, CloudHandled: true},
+	{ID: "revokeSkillScriptApproval", Method: http.MethodDelete, PathPattern: "/api/v1/skills/{skillId}/scripts/approvals/{approvalId}", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandSkillConfigWrite, Queueable: true, CloudHandled: true},
 
 	{ID: "createMcpServer", Method: http.MethodPost, PathPattern: "/api/v1/mcp/servers", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandMCPConfigWrite, Queueable: true},
 	{ID: "updateMcpServer", Method: http.MethodPatch, PathPattern: "/api/v1/mcp/servers/{serverId}", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandMCPConfigWrite, Queueable: true},
 	{ID: "deleteMcpServer", Method: http.MethodDelete, PathPattern: "/api/v1/mcp/servers/{serverId}", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandMCPConfigWrite, Queueable: true},
 	{ID: "putMcpToolPolicy", Method: http.MethodPut, PathPattern: "/api/v1/mcp/servers/{serverId}/tools/{tool}/policy", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandMCPConfigWrite, Queueable: true},
 
-	{ID: "installPlugin", Method: http.MethodPost, PathPattern: "/api/v1/plugins/install", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandPluginConfigWrite, Queueable: true},
-	{ID: "updatePlugin", Method: http.MethodPost, PathPattern: "/api/v1/plugins/{name}/update", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandPluginConfigWrite, Queueable: true},
-	{ID: "uninstallPlugin", Method: http.MethodDelete, PathPattern: "/api/v1/plugins/{name}", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandPluginConfigWrite, Queueable: true},
+	{ID: "installPlugin", Method: http.MethodPost, PathPattern: "/api/v1/plugins/install", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandPluginConfigWrite, Queueable: true, CloudHandled: true},
+	{ID: "updatePlugin", Method: http.MethodPost, PathPattern: "/api/v1/plugins/{name}/update", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandPluginConfigWrite, Queueable: true, CloudHandled: true},
+	{ID: "uninstallPlugin", Method: http.MethodDelete, PathPattern: "/api/v1/plugins/{name}", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandPluginConfigWrite, Queueable: true, CloudHandled: true},
 
 	{ID: "writeMemoryFile", Method: http.MethodPut, PathPattern: "/api/v1/bots/{botId}/memory/file", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandMemoryConfigWrite, Queueable: true},
 	{ID: "undoMemoryChange", Method: http.MethodPost, PathPattern: "/api/v1/bots/{botId}/memory/undo", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandMemoryConfigWrite, Queueable: true},
 	{ID: "putSharedMemory", Method: http.MethodPut, PathPattern: "/api/v1/memory/shared", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandMemoryConfigWrite, Queueable: true},
 
-	{ID: "putPolicyRules", Method: http.MethodPut, PathPattern: "/api/v1/policies", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandPolicyPut, Queueable: true},
+	{ID: "putPolicyRules", Method: http.MethodPut, PathPattern: "/api/v1/policies", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandPolicyPut, Queueable: true, CloudHandled: true},
 
-	{ID: "createCredential", Method: http.MethodPost, PathPattern: "/api/v1/credentials", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandCredentialWrite, Queueable: true},
-	{ID: "updateCredential", Method: http.MethodPatch, PathPattern: "/api/v1/credentials/{credentialId}", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandCredentialWrite, Queueable: true},
-	{ID: "deleteCredential", Method: http.MethodDelete, PathPattern: "/api/v1/credentials/{credentialId}", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandCredentialWrite, Queueable: true},
-	{ID: "rotateCredential", Method: http.MethodPost, PathPattern: "/api/v1/credentials/{credentialId}/rotate", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandCredentialWrite, Queueable: true},
-	{ID: "putCredentialGrants", Method: http.MethodPut, PathPattern: "/api/v1/credentials/{credentialId}/grants", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandCredentialWrite, Queueable: true},
+	{ID: "createCredential", Method: http.MethodPost, PathPattern: "/api/v1/credentials", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandCredentialWrite, Queueable: true, CloudHandled: true},
+	{ID: "updateCredential", Method: http.MethodPatch, PathPattern: "/api/v1/credentials/{credentialId}", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandCredentialWrite, Queueable: true, CloudHandled: true},
+	{ID: "deleteCredential", Method: http.MethodDelete, PathPattern: "/api/v1/credentials/{credentialId}", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandCredentialWrite, Queueable: true, CloudHandled: true},
+	{ID: "rotateCredential", Method: http.MethodPost, PathPattern: "/api/v1/credentials/{credentialId}/rotate", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandCredentialWrite, Queueable: true, CloudHandled: true},
+	{ID: "putCredentialGrants", Method: http.MethodPut, PathPattern: "/api/v1/credentials/{credentialId}/grants", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandCredentialWrite, Queueable: true, CloudHandled: true},
 
-	{ID: "registerPushToken", Method: http.MethodPost, PathPattern: "/api/v1/push/tokens", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandPushTokenWrite, Queueable: true},
-	{ID: "deletePushToken", Method: http.MethodDelete, PathPattern: "/api/v1/push/tokens/{tokenId}", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandPushTokenWrite, Queueable: true},
+	{ID: "registerPushToken", Method: http.MethodPost, PathPattern: "/api/v1/push/tokens", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandPushTokenWrite, Queueable: true, CloudHandled: true},
+	{ID: "deletePushToken", Method: http.MethodDelete, PathPattern: "/api/v1/push/tokens/{tokenId}", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandPushTokenWrite, Queueable: true, CloudHandled: true},
 
-	{ID: "updateAccount", Method: http.MethodPatch, PathPattern: "/api/v1/accounts/{accountId}", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandAccountConfigWrite, Queueable: true},
-	{ID: "inviteMember", Method: http.MethodPost, PathPattern: "/api/v1/accounts/{accountId}/members", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandAccountConfigWrite, Queueable: true},
-	{ID: "updateMemberRole", Method: http.MethodPatch, PathPattern: "/api/v1/accounts/{accountId}/members/{userId}", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandAccountConfigWrite, Queueable: true},
-	{ID: "removeMember", Method: http.MethodDelete, PathPattern: "/api/v1/accounts/{accountId}/members/{userId}", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandAccountConfigWrite, Queueable: true},
+	{ID: "updateAccount", Method: http.MethodPatch, PathPattern: "/api/v1/accounts/{accountId}", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandAccountConfigWrite, Queueable: true, CloudHandled: true},
+	{ID: "inviteMember", Method: http.MethodPost, PathPattern: "/api/v1/accounts/{accountId}/members", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandAccountConfigWrite, Queueable: true, CloudHandled: true},
+	{ID: "updateMemberRole", Method: http.MethodPatch, PathPattern: "/api/v1/accounts/{accountId}/members/{userId}", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandAccountConfigWrite, Queueable: true, CloudHandled: true},
+	{ID: "removeMember", Method: http.MethodDelete, PathPattern: "/api/v1/accounts/{accountId}/members/{userId}", Kind: KindConfigWrite, OpClass: forward.OpClassConfig, CommandType: CommandAccountConfigWrite, Queueable: true, CloudHandled: true},
 
 	// --- Non-queueable live operations (503 bot_offline when offline) ---
 	{ID: "openComputerTerminal", Method: http.MethodGet, PathPattern: "/api/v1/computers/{computerId}/terminal", Kind: KindLive, OpClass: forward.OpClassStream, Queueable: false},
@@ -315,12 +330,12 @@ var operationRegistry = []Operation{
 	{ID: "writeComputerFile", Method: http.MethodPut, PathPattern: "/api/v1/computers/{computerId}/files/content", Kind: KindLive, OpClass: forward.OpClassLive, Queueable: false},
 	{ID: "listComputerProcesses", Method: http.MethodGet, PathPattern: "/api/v1/computers/{computerId}/processes", Kind: KindLive, OpClass: forward.OpClassLive, Queueable: false},
 	{ID: "killComputerProcess", Method: http.MethodPost, PathPattern: "/api/v1/computers/{computerId}/processes/{pid}/kill", Kind: KindLive, OpClass: forward.OpClassLive, Queueable: false},
-	{ID: "streamRunEvents", Method: http.MethodGet, PathPattern: "/api/v1/runs/{runId}/events", Kind: KindLive, OpClass: forward.OpClassStream, Queueable: false},
+	{ID: "streamRunEvents", Method: http.MethodGet, PathPattern: "/api/v1/runs/{runId}/events", Kind: KindLive, OpClass: forward.OpClassStream, Queueable: false, CloudHandled: true},
 	{ID: "startTeachSession", Method: http.MethodPost, PathPattern: "/api/v1/bots/{botId}/teach/sessions", Kind: KindLive, OpClass: forward.OpClassLive, Queueable: false},
 	{ID: "stopTeachSession", Method: http.MethodPost, PathPattern: "/api/v1/teach/sessions/{sessionId}/stop", Kind: KindLive, OpClass: forward.OpClassLive, Queueable: false},
 	{ID: "testMcpServer", Method: http.MethodPost, PathPattern: "/api/v1/mcp/servers/{serverId}/test", Kind: KindLive, OpClass: forward.OpClassLive, Queueable: false},
-	{ID: "testSkill", Method: http.MethodPost, PathPattern: "/api/v1/skills/{skillId}/test", Kind: KindLive, OpClass: forward.OpClassLive, Queueable: false},
-	{ID: "testPolicyRules", Method: http.MethodPost, PathPattern: "/api/v1/policies/test", Kind: KindLive, OpClass: forward.OpClassLive, Queueable: false},
+	{ID: "testSkill", Method: http.MethodPost, PathPattern: "/api/v1/skills/{skillId}/test", Kind: KindLive, OpClass: forward.OpClassLive, Queueable: false, CloudHandled: true},
+	{ID: "testPolicyRules", Method: http.MethodPost, PathPattern: "/api/v1/policies/test", Kind: KindLive, OpClass: forward.OpClassLive, Queueable: false, CloudHandled: true},
 	{ID: "takeOverSignIn", Method: http.MethodPost, PathPattern: "/api/v1/sign-in-requests/{requestId}/take-over", Kind: KindLive, OpClass: forward.OpClassLive, Queueable: false},
 }
 
@@ -486,6 +501,9 @@ type QueueConfig struct {
 	// QueueHook on offline queueable operations.
 	Forwarder *forward.Forwarder
 
+	// ForwarderLookup optionally resolves *forward.Forwarder dynamically at call time.
+	ForwarderLookup func() *forward.Forwarder
+
 	// Commands enqueues durable per-device commands when a bot is offline.
 	Commands ports.Commands
 
@@ -497,17 +515,49 @@ type QueueConfig struct {
 	// explicitly configured with one.
 	TargetResolver *forward.TargetResolver
 
-	// Conversations optionally resolves conversationId -> bot_id within the
-	// caller's tenant.
-	Conversations ports.ConversationRepo[bots.Conversation]
+	// TargetResolverLookup optionally resolves *forward.TargetResolver dynamically.
+	TargetResolverLookup func() *forward.TargetResolver
+
+	// Conversations optionally resolves conversationId -> bot_id/channel_id within
+	// the caller's tenant.
+	Conversations       ports.ConversationRepo[bots.Conversation]
+	ConversationsLookup func() ports.ConversationRepo[bots.Conversation]
+
+	// Channels optionally resolves channelId -> lead_bot_id within the caller's tenant.
+	Channels       ports.ChannelRepo[bots.Channel]
+	ChannelsLookup func() ports.ChannelRepo[bots.Channel]
+
+	// ChannelMembers optionally resolves channelId -> bot member fallback when
+	// Channel.LeadBotID is unset.
+	ChannelMembers       ports.Repo[bots.ChannelMember]
+	ChannelMembersLookup func() ports.Repo[bots.ChannelMember]
+
+	// Approvals optionally resolves approvalId -> detail bot_id/device_id or run_id.
+	Approvals       ports.ApprovalRepo[approvalsstore.Approval]
+	ApprovalsLookup func() ports.ApprovalRepo[approvalsstore.Approval]
+
+	// Runs optionally resolves runId -> bot_id/conversation_id within the tenant.
+	Runs       ports.RunRepo[bots.Run]
+	RunsLookup func() ports.RunRepo[bots.Run]
+
+	// Routines optionally resolves routineId -> bot_id within the tenant.
+	Routines       ports.RoutineRepo[routines.Routine]
+	RoutinesLookup func() ports.RoutineRepo[routines.Routine]
 
 	// Computers optionally resolves computerId -> device_id within the caller's
 	// tenant (for live operations such as openComputerTerminal).
-	Computers ports.ComputerRepo[computers.Computer]
+	Computers       ports.ComputerRepo[computers.Computer]
+	ComputersLookup func() ports.ComputerRepo[computers.Computer]
+
+	// Devices optionally validates explicit device_id tenant ownership and
+	// resolves the sole active host device for path-unscoped config writes.
+	Devices       ports.DeviceRepo[devices.Device]
+	DevicesLookup func() ports.DeviceRepo[devices.Device]
 
 	// IdempotencyRepo stores tenant-scoped Idempotency-Key responses so client
 	// retries on 202 queued mutations do not enqueue duplicate commands.
-	IdempotencyRepo ports.Repo[httpx.IdempotencyRecord]
+	IdempotencyRepo       ports.Repo[httpx.IdempotencyRecord]
+	IdempotencyRepoLookup func() ports.Repo[httpx.IdempotencyRecord]
 
 	// IdempotencyTTL overrides DefaultIdempotencyTTL.
 	IdempotencyTTL time.Duration
@@ -537,20 +587,37 @@ type QueueConfig struct {
 // commands when a bot is offline, answers HTTP 202 with queued: true, and
 // returns HTTP 503 bot_offline for non-queueable live operations.
 type Queue struct {
-	forwarder       *forward.Forwarder
-	commands        ports.Commands
-	commandsLookup  func() ports.Commands
-	targetResolver  *forward.TargetResolver
-	conversations   ports.ConversationRepo[bots.Conversation]
-	computers       ports.ComputerRepo[computers.Computer]
-	idempotencyRepo ports.Repo[httpx.IdempotencyRecord]
-	idempotencyTTL  time.Duration
-	maxBodyBytes    int64
-	notifier        *Notifier
-	targetLookup    TargetLookup
-	clock           ports.Clock
-	logger          *slog.Logger
-	tracer          trace.Tracer
+	forwarder             *forward.Forwarder
+	forwarderLookup       func() *forward.Forwarder
+	commands              ports.Commands
+	commandsLookup        func() ports.Commands
+	targetResolver        *forward.TargetResolver
+	targetResolverLookup  func() *forward.TargetResolver
+	conversations         ports.ConversationRepo[bots.Conversation]
+	conversationsLookup   func() ports.ConversationRepo[bots.Conversation]
+	channels              ports.ChannelRepo[bots.Channel]
+	channelsLookup        func() ports.ChannelRepo[bots.Channel]
+	channelMembers        ports.Repo[bots.ChannelMember]
+	channelMembersLookup  func() ports.Repo[bots.ChannelMember]
+	approvals             ports.ApprovalRepo[approvalsstore.Approval]
+	approvalsLookup       func() ports.ApprovalRepo[approvalsstore.Approval]
+	runs                  ports.RunRepo[bots.Run]
+	runsLookup            func() ports.RunRepo[bots.Run]
+	routines              ports.RoutineRepo[routines.Routine]
+	routinesLookup        func() ports.RoutineRepo[routines.Routine]
+	computers             ports.ComputerRepo[computers.Computer]
+	computersLookup       func() ports.ComputerRepo[computers.Computer]
+	devices               ports.DeviceRepo[devices.Device]
+	devicesLookup         func() ports.DeviceRepo[devices.Device]
+	idempotencyRepo       ports.Repo[httpx.IdempotencyRecord]
+	idempotencyRepoLookup func() ports.Repo[httpx.IdempotencyRecord]
+	idempotencyTTL        time.Duration
+	maxBodyBytes          int64
+	notifier              *Notifier
+	targetLookup          TargetLookup
+	clock                 ports.Clock
+	logger                *slog.Logger
+	tracer                trace.Tracer
 
 	idemMu       sync.Mutex
 	idemCache    map[string]httpx.IdempotencyRecord
@@ -588,23 +655,52 @@ func NewQueue(cfg QueueConfig) (*Queue, error) {
 	}
 
 	return &Queue{
-		forwarder:       cfg.Forwarder,
-		commands:        cfg.Commands,
-		commandsLookup:  cfg.CommandsLookup,
-		targetResolver:  resolver,
-		conversations:   cfg.Conversations,
-		computers:       cfg.Computers,
-		idempotencyRepo: cfg.IdempotencyRepo,
-		idempotencyTTL:  idemTTL,
-		maxBodyBytes:    maxBody,
-		notifier:        cfg.Notifier,
-		targetLookup:    cfg.TargetLookup,
-		clock:           clk,
-		logger:          logger,
-		tracer:          tp.Tracer("hugo/internal/cloud/offline/queue"),
-		idemCache:       make(map[string]httpx.IdempotencyRecord),
-		idemInFlight:    make(map[string]chan struct{}),
+		forwarder:             cfg.Forwarder,
+		forwarderLookup:       cfg.ForwarderLookup,
+		commands:              cfg.Commands,
+		commandsLookup:        cfg.CommandsLookup,
+		targetResolver:        resolver,
+		targetResolverLookup:  cfg.TargetResolverLookup,
+		conversations:         cfg.Conversations,
+		conversationsLookup:   cfg.ConversationsLookup,
+		channels:              cfg.Channels,
+		channelsLookup:        cfg.ChannelsLookup,
+		channelMembers:        cfg.ChannelMembers,
+		channelMembersLookup:  cfg.ChannelMembersLookup,
+		approvals:             cfg.Approvals,
+		approvalsLookup:       cfg.ApprovalsLookup,
+		runs:                  cfg.Runs,
+		runsLookup:            cfg.RunsLookup,
+		routines:              cfg.Routines,
+		routinesLookup:        cfg.RoutinesLookup,
+		computers:             cfg.Computers,
+		computersLookup:       cfg.ComputersLookup,
+		devices:               cfg.Devices,
+		devicesLookup:         cfg.DevicesLookup,
+		idempotencyRepo:       cfg.IdempotencyRepo,
+		idempotencyRepoLookup: cfg.IdempotencyRepoLookup,
+		idempotencyTTL:        idemTTL,
+		maxBodyBytes:          maxBody,
+		notifier:              cfg.Notifier,
+		targetLookup:          cfg.TargetLookup,
+		clock:                 clk,
+		logger:                logger,
+		tracer:                tp.Tracer("hugo/internal/cloud/offline/queue"),
+		idemCache:             make(map[string]httpx.IdempotencyRecord),
+		idemInFlight:          make(map[string]chan struct{}),
 	}, nil
+}
+
+func (q *Queue) activeForwarder() *forward.Forwarder {
+	if q == nil {
+		return nil
+	}
+	if q.forwarderLookup != nil {
+		if f := q.forwarderLookup(); f != nil {
+			return f
+		}
+	}
+	return q.forwarder
 }
 
 func (q *Queue) activeCommands() ports.Commands {
@@ -617,6 +713,105 @@ func (q *Queue) activeCommands() ports.Commands {
 		}
 	}
 	return q.commands
+}
+
+func (q *Queue) activeTargetResolver() *forward.TargetResolver {
+	if q == nil {
+		return nil
+	}
+	if q.targetResolverLookup != nil {
+		if r := q.targetResolverLookup(); r != nil {
+			return r
+		}
+	}
+	if q.targetResolver != nil {
+		return q.targetResolver
+	}
+	if fwd := q.activeForwarder(); fwd != nil {
+		return fwd.TargetResolver()
+	}
+	return nil
+}
+
+func (q *Queue) activeConversations() ports.ConversationRepo[bots.Conversation] {
+	if q.conversationsLookup != nil {
+		if r := q.conversationsLookup(); r != nil {
+			return r
+		}
+	}
+	return q.conversations
+}
+
+func (q *Queue) activeChannels() ports.ChannelRepo[bots.Channel] {
+	if q.channelsLookup != nil {
+		if r := q.channelsLookup(); r != nil {
+			return r
+		}
+	}
+	return q.channels
+}
+
+func (q *Queue) activeChannelMembers() ports.Repo[bots.ChannelMember] {
+	if q.channelMembersLookup != nil {
+		if r := q.channelMembersLookup(); r != nil {
+			return r
+		}
+	}
+	return q.channelMembers
+}
+
+func (q *Queue) activeApprovals() ports.ApprovalRepo[approvalsstore.Approval] {
+	if q.approvalsLookup != nil {
+		if r := q.approvalsLookup(); r != nil {
+			return r
+		}
+	}
+	return q.approvals
+}
+
+func (q *Queue) activeRuns() ports.RunRepo[bots.Run] {
+	if q.runsLookup != nil {
+		if r := q.runsLookup(); r != nil {
+			return r
+		}
+	}
+	return q.runs
+}
+
+func (q *Queue) activeRoutines() ports.RoutineRepo[routines.Routine] {
+	if q.routinesLookup != nil {
+		if r := q.routinesLookup(); r != nil {
+			return r
+		}
+	}
+	return q.routines
+}
+
+func (q *Queue) activeComputers() ports.ComputerRepo[computers.Computer] {
+	if q.computersLookup != nil {
+		if r := q.computersLookup(); r != nil {
+			return r
+		}
+	}
+	return q.computers
+}
+
+func (q *Queue) activeDevices() ports.DeviceRepo[devices.Device] {
+	if q.devicesLookup != nil {
+		if r := q.devicesLookup(); r != nil {
+			return r
+		}
+	}
+	return q.devices
+}
+
+func (q *Queue) activeIdempotencyRepo() ports.Repo[httpx.IdempotencyRecord] {
+	if q.idempotencyRepoLookup != nil {
+		if r := q.idempotencyRepoLookup(); r != nil {
+			return r
+		}
+	}
+	return q.idempotencyRepo
 }
 
 // RouteOptions returns forward.RouteOptions configured for op: queueable
@@ -662,27 +857,54 @@ func (q *Queue) QueueHook(op Operation) forward.QueueHook {
 }
 
 // Middleware returns a Chi-compatible HTTP middleware that classifies each
-// incoming request, marks queueable operations with QueueHook, and forwards
-// through the configured Forwarder (yielding 202 queued for offline queueable
-// operations and 503 bot_offline for offline live operations).
+// incoming request:
+//   - Unclassified / cloud-served routes (such as GET /api/v1/bots, /api/v1/me,
+//     /api/v1/platform/status) pass straight through to next.
+//   - Operations owned by cloud-native hugo-cloud handlers (CloudHandled: true)
+//     pass through to next unless explicitly marked with WithOperation/MarkOperation.
+//   - Classified bot/computer operations forward live through Forwarder when the
+//     bot is online, enqueue 202 queued when offline & queueable, or return 503
+//     bot_offline when offline & non-queueable.
 func (q *Queue) Middleware() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if q == nil || q.forwarder == nil {
+			if q == nil {
+				if next != nil {
+					next.ServeHTTP(w, r)
+				}
+				return
+			}
+			// Explicit context mark (MarkOperation / MarkQueueable) always invokes
+			// offline classification/forwarding handling.
+			if op, explicit := OperationFromContext(r.Context()); explicit {
+				q.handleClassified(w, r, op)
+				return
+			}
+			op, ok := ClassifyRequest(r)
+			if !ok {
 				if next != nil {
 					next.ServeHTTP(w, r)
 					return
 				}
-				httpx.ErrorContext(w, r.Context(), http.StatusServiceUnavailable, httpx.CodeBotOffline, ports.ErrBotOffline)
+				q.handleClassified(w, r, Operation{
+					Method:    r.Method,
+					Kind:      KindLive,
+					OpClass:   forward.OpClassLive,
+					Queueable: false,
+				})
 				return
 			}
-			q.HandleHTTP(w, r)
+			if op.CloudHandled && next != nil {
+				next.ServeHTTP(w, r)
+				return
+			}
+			q.handleClassified(w, r, op)
 		})
 	}
 }
 
 // Handler returns an http.Handler that classifies and forwards requests with
-// offline queueing semantics.
+// offline queueing semantics. Unclassified operations fail closed (503 bot_offline).
 func (q *Queue) Handler() http.Handler {
 	return http.HandlerFunc(q.HandleHTTP)
 }
@@ -693,12 +915,6 @@ func (q *Queue) HandleHTTP(w http.ResponseWriter, r *http.Request) {
 	if q == nil || w == nil || r == nil {
 		return
 	}
-	ctx := r.Context()
-	if _, err := resolveTenantAccount(ctx, ""); err != nil {
-		httpx.FromError(w, r, err)
-		return
-	}
-
 	op, ok := ClassifyRequest(r)
 	if !ok {
 		op = Operation{
@@ -708,14 +924,28 @@ func (q *Queue) HandleHTTP(w http.ResponseWriter, r *http.Request) {
 			Queueable: false,
 		}
 	}
+	q.handleClassified(w, r, op)
+}
+
+func (q *Queue) handleClassified(w http.ResponseWriter, r *http.Request, op Operation) {
+	if q == nil || w == nil || r == nil {
+		return
+	}
+	ctx := r.Context()
+	accountID, accErr := resolveTenantAccount(ctx, "")
+	if accErr != nil {
+		httpx.FromError(w, r, accErr)
+		return
+	}
+	acctCtx := ports.WithAccount(ctx, accountID)
 
 	routeOpts := q.RouteOptions(op)
-	botID, deviceID, err := q.resolveTarget(ctx, r, op)
+	botID, deviceID, err := q.resolveTarget(acctCtx, r, op)
 	if err != nil {
 		if errors.Is(err, ports.ErrBotOffline) {
 			if op.Queueable && deviceID != "" {
 				if qErr := q.enqueueOfflineRequest(w, r, op, forward.OfflineContext{
-					AccountID: tenantAccountFromCtx(ctx),
+					AccountID: accountID,
 					BotID:     botID,
 					DeviceID:  deviceID,
 					OpClass:   op.OpClass,
@@ -724,18 +954,29 @@ func (q *Queue) HandleHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 				return
 			}
-			q.logEvent(ctx, slog.LevelInfo, tenantAccountFromCtx(ctx), botID, "", "bot_offline", op, deviceID, 0)
-			httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeBotOffline, ports.ErrBotOffline)
+			q.logEvent(acctCtx, slog.LevelInfo, accountID, botID, "", "bot_offline", op, deviceID, 0)
+			httpx.ErrorContext(w, acctCtx, http.StatusServiceUnavailable, httpx.CodeBotOffline, ports.ErrBotOffline)
 			return
 		}
 		httpx.FromError(w, r, err)
 		return
 	}
 
-	if q.forwarder == nil {
+	fwd := q.activeForwarder()
+	if fwd == nil {
+		if deviceID == "" && botID != "" {
+			if resolver := q.activeTargetResolver(); resolver != nil {
+				target, resErr := resolver.Resolve(acctCtx, botID)
+				if resErr != nil && !errors.Is(resErr, ports.ErrBotOffline) {
+					httpx.FromError(w, r, resErr)
+					return
+				}
+				deviceID = strings.TrimSpace(target.DeviceID)
+			}
+		}
 		if op.Queueable && deviceID != "" {
 			if qErr := q.enqueueOfflineRequest(w, r, op, forward.OfflineContext{
-				AccountID: tenantAccountFromCtx(ctx),
+				AccountID: accountID,
 				BotID:     botID,
 				DeviceID:  deviceID,
 				OpClass:   op.OpClass,
@@ -744,8 +985,8 @@ func (q *Queue) HandleHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
-		q.logEvent(ctx, slog.LevelInfo, tenantAccountFromCtx(ctx), botID, "", "bot_offline", op, deviceID, 0)
-		httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeBotOffline, ports.ErrBotOffline)
+		q.logEvent(acctCtx, slog.LevelInfo, accountID, botID, "", "bot_offline", op, deviceID, 0)
+		httpx.ErrorContext(w, acctCtx, http.StatusServiceUnavailable, httpx.CodeBotOffline, ports.ErrBotOffline)
 		return
 	}
 
@@ -757,16 +998,45 @@ func (q *Queue) HandleHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if deviceID != "" {
-		q.forwarder.ForwardHTTP(w, r, deviceID, routeOpts)
+		fwd.ForwardHTTP(w, r, deviceID, routeOpts)
 		return
 	}
 	if botID != "" {
-		q.forwarder.ForwardForBot(w, r, botID, routeOpts)
+		if fwd.TargetResolver() == nil {
+			if resolver := q.activeTargetResolver(); resolver != nil {
+				target, resErr := resolver.Resolve(acctCtx, botID)
+				if resErr != nil {
+					if errors.Is(resErr, ports.ErrBotOffline) {
+						if op.Queueable && strings.TrimSpace(target.DeviceID) != "" {
+							if qErr := q.enqueueOfflineRequest(w, r, op, forward.OfflineContext{
+								AccountID: accountID,
+								BotID:     botID,
+								DeviceID:  strings.TrimSpace(target.DeviceID),
+								OpClass:   op.OpClass,
+							}); qErr != nil {
+								httpx.FromError(w, r, qErr)
+							}
+							return
+						}
+						q.logEvent(acctCtx, slog.LevelInfo, accountID, botID, "", "bot_offline", op, strings.TrimSpace(target.DeviceID), 0)
+						httpx.ErrorContext(w, acctCtx, http.StatusServiceUnavailable, httpx.CodeBotOffline, ports.ErrBotOffline)
+						return
+					}
+					httpx.FromError(w, r, resErr)
+					return
+				}
+				if dev := strings.TrimSpace(target.DeviceID); dev != "" {
+					fwd.ForwardHTTP(w, r, dev, routeOpts)
+					return
+				}
+			}
+		}
+		fwd.ForwardForBot(w, r, botID, routeOpts)
 		return
 	}
 
-	q.logEvent(ctx, slog.LevelInfo, tenantAccountFromCtx(ctx), botID, "", "bot_offline", op, "", 0)
-	httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeBotOffline, ports.ErrBotOffline)
+	q.logEvent(acctCtx, slog.LevelInfo, accountID, botID, "", "bot_offline", op, "", 0)
+	httpx.ErrorContext(w, acctCtx, http.StatusServiceUnavailable, httpx.CodeBotOffline, ports.ErrBotOffline)
 }
 
 func (q *Queue) resolveTarget(ctx context.Context, r *http.Request, op Operation) (botID, deviceID string, err error) {
@@ -782,49 +1052,389 @@ func (q *Queue) resolveTarget(ctx context.Context, r *http.Request, op Operation
 		}
 	}
 
-	params := requestParams(r, op)
-	if dev := firstNonEmpty(params["deviceId"], params["device_id"]); dev != "" {
-		return firstNonEmpty(params["botId"], params["bot_id"]), dev, nil
-	}
-	if bot := firstNonEmpty(params["botId"], params["bot_id"]); bot != "" {
-		return bot, "", nil
-	}
-
 	accountID, accErr := resolveTenantAccount(ctx, "")
 	if accErr != nil {
 		return "", "", accErr
 	}
 	acctCtx := ports.WithAccount(ctx, accountID)
 
-	if convID := firstNonEmpty(params["conversationId"], params["conversation_id"]); convID != "" && q.conversations != nil {
-		conv, getErr := q.conversations.Get(acctCtx, convID)
-		if getErr != nil {
-			return "", "", getErr
+	params := requestParams(r, op)
+	if dev := firstNonEmpty(params["deviceId"], params["device_id"]); dev != "" {
+		if err := q.verifyTenantDevice(acctCtx, accountID, dev); err != nil {
+			return "", "", err
 		}
-		if conv.AccountID != "" && conv.AccountID != accountID {
-			return "", "", ports.ErrNotFound
+		return firstNonEmpty(params["botId"], params["bot_id"]), dev, nil
+	}
+	if bot := firstNonEmpty(params["botId"], params["bot_id"]); bot != "" {
+		return bot, "", nil
+	}
+
+	if convID := firstNonEmpty(params["conversationId"], params["conversation_id"]); convID != "" {
+		if convs := q.activeConversations(); convs != nil {
+			conv, getErr := convs.Get(acctCtx, convID)
+			if getErr != nil {
+				return "", "", getErr
+			}
+			if conv.AccountID != "" && conv.AccountID != accountID {
+				return "", "", ports.ErrNotFound
+			}
+			if conv.BotID != nil && strings.TrimSpace(*conv.BotID) != "" {
+				return strings.TrimSpace(*conv.BotID), "", nil
+			}
+			if conv.ChannelID != nil && strings.TrimSpace(*conv.ChannelID) != "" {
+				chBot, chDev, chErr := q.resolveChannelTarget(acctCtx, accountID, strings.TrimSpace(*conv.ChannelID))
+				if chErr != nil {
+					return "", "", chErr
+				}
+				if chBot != "" || chDev != "" {
+					return chBot, chDev, nil
+				}
+			}
 		}
-		if conv.BotID != nil && strings.TrimSpace(*conv.BotID) != "" {
-			return strings.TrimSpace(*conv.BotID), "", nil
+	}
+
+	if chanID := firstNonEmpty(params["channelId"], params["channel_id"]); chanID != "" {
+		chBot, chDev, chErr := q.resolveChannelTarget(acctCtx, accountID, chanID)
+		if chErr != nil {
+			return "", "", chErr
+		}
+		if chBot != "" || chDev != "" {
+			return chBot, chDev, nil
+		}
+	}
+
+	if approvalID := firstNonEmpty(params["approvalId"], params["approval_id"]); approvalID != "" {
+		if approvalsRepo := q.activeApprovals(); approvalsRepo != nil {
+			appr, getErr := approvalsRepo.Get(acctCtx, approvalID)
+			if getErr != nil {
+				return "", "", getErr
+			}
+			if appr.AccountID != "" && appr.AccountID != accountID {
+				return "", "", ports.ErrNotFound
+			}
+			detailBot, detailDev := extractApprovalDetailTarget(appr.Detail)
+			if detailDev != "" {
+				if err := q.verifyTenantDevice(acctCtx, accountID, detailDev); err != nil {
+					return "", "", err
+				}
+				return detailBot, detailDev, nil
+			}
+			if detailBot != "" {
+				return detailBot, "", nil
+			}
+			if runID := strings.TrimSpace(appr.RunID); runID != "" {
+				runBot, runDev, runErr := q.resolveRunTarget(acctCtx, accountID, runID)
+				if runErr != nil {
+					return "", "", runErr
+				}
+				if runBot != "" || runDev != "" {
+					return runBot, runDev, nil
+				}
+			}
+		}
+	}
+
+	if runID := firstNonEmpty(params["runId"], params["run_id"]); runID != "" {
+		runBot, runDev, runErr := q.resolveRunTarget(acctCtx, accountID, runID)
+		if runErr != nil {
+			return "", "", runErr
+		}
+		if runBot != "" || runDev != "" {
+			return runBot, runDev, nil
+		}
+	}
+
+	if routineID := firstNonEmpty(params["routineId"], params["routine_id"]); routineID != "" {
+		if routinesRepo := q.activeRoutines(); routinesRepo != nil {
+			rtn, getErr := routinesRepo.Get(acctCtx, routineID)
+			if getErr != nil {
+				return "", "", getErr
+			}
+			if rtn.AccountID != "" && rtn.AccountID != accountID {
+				return "", "", ports.ErrNotFound
+			}
+			if strings.TrimSpace(rtn.BotID) != "" {
+				return strings.TrimSpace(rtn.BotID), "", nil
+			}
+		}
+	}
+
+	if compID := firstNonEmpty(params["computerId"], params["computer_id"]); compID != "" {
+		if comps := q.activeComputers(); comps != nil {
+			comp, getErr := comps.Get(acctCtx, compID)
+			if getErr != nil {
+				return "", "", getErr
+			}
+			if comp.AccountID != "" && comp.AccountID != accountID {
+				return "", "", ports.ErrNotFound
+			}
+			if comp.DeviceID == nil || strings.TrimSpace(*comp.DeviceID) == "" {
+				return "", "", ports.ErrBotOffline
+			}
+			return "", strings.TrimSpace(*comp.DeviceID), nil
 		}
 		return "", "", ports.ErrBotOffline
 	}
 
-	if compID := firstNonEmpty(params["computerId"], params["computer_id"]); compID != "" && q.computers != nil {
-		comp, getErr := q.computers.Get(acctCtx, compID)
-		if getErr != nil {
-			return "", "", getErr
+	// Check body-scoped bot_id / device_id / lead_bot_id hints (restoring r.Body
+	// intact for live forwarding or command enqueue).
+	bodyBot, bodyDev, bodyErr := q.peekBodyTargetHints(r)
+	if bodyErr != nil {
+		return "", "", bodyErr
+	}
+	if bodyDev != "" {
+		if err := q.verifyTenantDevice(acctCtx, accountID, bodyDev); err != nil {
+			return "", "", err
 		}
-		if comp.AccountID != "" && comp.AccountID != accountID {
-			return "", "", ports.ErrNotFound
-		}
-		if comp.DeviceID == nil || strings.TrimSpace(*comp.DeviceID) == "" {
-			return "", "", ports.ErrBotOffline
-		}
-		return "", strings.TrimSpace(*comp.DeviceID), nil
+		return bodyBot, bodyDev, nil
+	}
+	if bodyBot != "" {
+		return bodyBot, "", nil
+	}
+
+	// Account-scoped fallback for path-unscoped operations (such as
+	// POST /api/v1/bots, PUT /api/v1/memory/shared, POST /api/v1/mcp/servers,
+	// POST /api/v1/mcp/servers/{id}/test, or a channel without an assigned lead
+	// bot): resolve the tenant's sole active host device.
+	if fallbackDev, ok, devErr := q.resolveAccountFallbackDevice(acctCtx, accountID); devErr != nil {
+		return "", "", devErr
+	} else if ok {
+		return "", fallbackDev, nil
 	}
 
 	return "", "", ports.ErrBotOffline
+}
+
+func (q *Queue) verifyTenantDevice(ctx context.Context, accountID, deviceID string) error {
+	devRepo := q.activeDevices()
+	if devRepo == nil {
+		return nil
+	}
+	dev, err := devRepo.Get(ctx, deviceID)
+	if err != nil {
+		return err
+	}
+	if dev.AccountID != "" && dev.AccountID != accountID {
+		return ports.ErrNotFound
+	}
+	if dev.RevokedAt != nil {
+		return ports.ErrBotOffline
+	}
+	return nil
+}
+
+func (q *Queue) resolveChannelTarget(ctx context.Context, accountID, channelID string) (string, string, error) {
+	channelsRepo := q.activeChannels()
+	if channelsRepo != nil {
+		ch, err := channelsRepo.Get(ctx, channelID)
+		if err != nil {
+			return "", "", err
+		}
+		if ch.AccountID != "" && ch.AccountID != accountID {
+			return "", "", ports.ErrNotFound
+		}
+		if ch.LeadBotID != nil && strings.TrimSpace(*ch.LeadBotID) != "" {
+			return strings.TrimSpace(*ch.LeadBotID), "", nil
+		}
+	}
+
+	if membersRepo := q.activeChannelMembers(); membersRepo != nil {
+		var (
+			botIDs []string
+			cursor string
+		)
+		for {
+			page, err := membersRepo.List(ctx, ports.ListOpts{
+				Limit:  ports.MaxPageLimit,
+				Cursor: cursor,
+			})
+			if err != nil {
+				return "", "", err
+			}
+			for _, m := range page.Items {
+				if m.AccountID != "" && m.AccountID != accountID {
+					continue
+				}
+				if strings.TrimSpace(m.ChannelID) != channelID {
+					continue
+				}
+				if strings.EqualFold(strings.TrimSpace(m.MemberKind), "bot") && strings.TrimSpace(m.MemberID) != "" {
+					botIDs = append(botIDs, strings.TrimSpace(m.MemberID))
+				}
+			}
+			if page.NextCursor == "" || len(page.Items) == 0 {
+				break
+			}
+			cursor = page.NextCursor
+		}
+		if len(botIDs) > 0 {
+			sort.Strings(botIDs)
+			return botIDs[0], "", nil
+		}
+	}
+
+	return "", "", nil
+}
+
+func (q *Queue) resolveRunTarget(ctx context.Context, accountID, runID string) (string, string, error) {
+	runsRepo := q.activeRuns()
+	if runsRepo == nil {
+		return "", "", nil
+	}
+	run, err := runsRepo.Get(ctx, runID)
+	if err != nil {
+		return "", "", err
+	}
+	if run.AccountID != "" && run.AccountID != accountID {
+		return "", "", ports.ErrNotFound
+	}
+	if strings.TrimSpace(run.BotID) != "" {
+		return strings.TrimSpace(run.BotID), "", nil
+	}
+	if convID := strings.TrimSpace(run.ConversationID); convID != "" {
+		if convs := q.activeConversations(); convs != nil {
+			conv, cErr := convs.Get(ctx, convID)
+			if cErr != nil {
+				return "", "", cErr
+			}
+			if conv.AccountID != "" && conv.AccountID != accountID {
+				return "", "", ports.ErrNotFound
+			}
+			if conv.BotID != nil && strings.TrimSpace(*conv.BotID) != "" {
+				return strings.TrimSpace(*conv.BotID), "", nil
+			}
+			if conv.ChannelID != nil && strings.TrimSpace(*conv.ChannelID) != "" {
+				return q.resolveChannelTarget(ctx, accountID, strings.TrimSpace(*conv.ChannelID))
+			}
+		}
+	}
+	return "", "", nil
+}
+
+func (q *Queue) resolveAccountFallbackDevice(ctx context.Context, accountID string) (string, bool, error) {
+	devRepo := q.activeDevices()
+	if devRepo == nil {
+		return "", false, nil
+	}
+	var (
+		hostIDs []string
+		allIDs  []string
+		cursor  string
+	)
+	for {
+		page, err := devRepo.List(ctx, ports.ListOpts{
+			Limit:  ports.MaxPageLimit,
+			Cursor: cursor,
+		})
+		if err != nil {
+			return "", false, err
+		}
+		for _, dev := range page.Items {
+			if dev.AccountID != "" && dev.AccountID != accountID {
+				continue
+			}
+			if dev.RevokedAt != nil {
+				continue
+			}
+			id := strings.TrimSpace(dev.ID)
+			if id == "" {
+				continue
+			}
+			allIDs = append(allIDs, id)
+			if dev.Kind == devices.DeviceKindDesktop || dev.Kind == devices.DeviceKindServer {
+				hostIDs = append(hostIDs, id)
+			}
+		}
+		if page.NextCursor == "" || len(page.Items) == 0 {
+			break
+		}
+		cursor = page.NextCursor
+	}
+	if len(hostIDs) == 1 {
+		return hostIDs[0], true, nil
+	}
+	if len(hostIDs) == 0 && len(allIDs) == 1 {
+		return allIDs[0], true, nil
+	}
+	return "", false, nil
+}
+
+func (q *Queue) peekBodyTargetHints(r *http.Request) (botID, deviceID string, err error) {
+	if r == nil || r.Body == nil || r.Body == http.NoBody {
+		return "", "", nil
+	}
+	maxBytes := q.maxBodyBytes
+	if maxBytes <= 0 {
+		maxBytes = DefaultMaxBodyBytes
+	}
+	if r.ContentLength > maxBytes {
+		return "", "", httpx.Problem{
+			Status: http.StatusRequestEntityTooLarge,
+			Code:   httpx.CodePayloadTooLarge,
+			Detail: "request body exceeds maximum allowed size",
+		}
+	}
+	raw, readErr := io.ReadAll(io.LimitReader(r.Body, maxBytes+1))
+	if readErr != nil {
+		if httpx.IsBodyTooLarge(readErr) {
+			return "", "", httpx.Problem{
+				Status: http.StatusRequestEntityTooLarge,
+				Code:   httpx.CodePayloadTooLarge,
+				Detail: "request body exceeds maximum allowed size",
+			}
+		}
+		return "", "", fmt.Errorf("%w: failed to read request body", ports.ErrInvalidInput)
+	}
+	if int64(len(raw)) > maxBytes {
+		return "", "", httpx.Problem{
+			Status: http.StatusRequestEntityTooLarge,
+			Code:   httpx.CodePayloadTooLarge,
+			Detail: "request body exceeds maximum allowed size",
+		}
+	}
+	// Restore r.Body and r.GetBody intact for downstream Forwarder or enqueue.
+	bodyCopy := slices.Clone(raw)
+	r.Body = io.NopCloser(bytes.NewReader(bodyCopy))
+	r.GetBody = func() (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(bodyCopy)), nil
+	}
+	r.ContentLength = int64(len(bodyCopy))
+
+	trimmed := bytes.TrimSpace(bodyCopy)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return "", "", nil
+	}
+	var hints struct {
+		DeviceID     string `json:"device_id"`
+		DeviceIDCam  string `json:"deviceId"`
+		BotID        string `json:"bot_id"`
+		BotIDCam     string `json:"botId"`
+		LeadBotID    string `json:"lead_bot_id"`
+		LeadBotIDCam string `json:"leadBotId"`
+	}
+	if err := json.Unmarshal(trimmed, &hints); err != nil {
+		// Leave invalid JSON validation to the downstream handler or enqueueOfflineRequest.
+		return "", "", nil
+	}
+	return firstNonEmpty(hints.BotID, hints.BotIDCam, hints.LeadBotID, hints.LeadBotIDCam),
+		firstNonEmpty(hints.DeviceID, hints.DeviceIDCam),
+		nil
+}
+
+func extractApprovalDetailTarget(detail approvalsstore.JSONBytes) (botID, deviceID string) {
+	if len(detail) == 0 {
+		return "", ""
+	}
+	var obj struct {
+		BotID       string `json:"bot_id"`
+		BotIDCam    string `json:"botId"`
+		DeviceID    string `json:"device_id"`
+		DeviceIDCam string `json:"deviceId"`
+	}
+	if err := json.Unmarshal(detail, &obj); err != nil {
+		return "", ""
+	}
+	return firstNonEmpty(obj.BotID, obj.BotIDCam), firstNonEmpty(obj.DeviceID, obj.DeviceIDCam)
 }
 
 func (q *Queue) enqueueOfflineRequest(
@@ -850,12 +1460,14 @@ func (q *Queue) enqueueOfflineRequest(
 
 	deviceID := strings.TrimSpace(info.DeviceID)
 	botID := strings.TrimSpace(info.BotID)
-	if deviceID == "" && botID != "" && q.targetResolver != nil {
-		target, resErr := q.targetResolver.Resolve(acctCtx, botID)
-		if resErr != nil && !errors.Is(resErr, ports.ErrBotOffline) {
-			return resErr
+	if deviceID == "" && botID != "" {
+		if resolver := q.activeTargetResolver(); resolver != nil {
+			target, resErr := resolver.Resolve(acctCtx, botID)
+			if resErr != nil && !errors.Is(resErr, ports.ErrBotOffline) {
+				return resErr
+			}
+			deviceID = strings.TrimSpace(target.DeviceID)
 		}
-		deviceID = strings.TrimSpace(target.DeviceID)
 	}
 	if deviceID == "" {
 		q.logEvent(acctCtx, slog.LevelInfo, accountID, botID, "", "bot_offline_no_device", op, "", 0)
@@ -933,21 +1545,23 @@ func (q *Queue) enqueueOfflineRequest(
 
 	now := q.clock.Now().UTC()
 	payload := QueuedCommandPayload{
-		OperationID:    op.ID,
-		Kind:           op.Kind,
-		Method:         r.Method,
-		Path:           requestPath(r),
-		Query:          requestQuery(r),
-		BotID:          botID,
-		ConversationID: convID,
-		ChannelID:      chanID,
-		ApprovalID:     approvalID,
-		RunID:          runID,
-		Actor:          actor,
-		UserID:         userID,
-		IdempotencyKey: idemKey,
-		QueuedAt:       now,
-		Body:           bodyJSON,
+		OperationID:         op.ID,
+		Kind:                op.Kind,
+		Method:              r.Method,
+		Path:                requestPath(r),
+		Query:               requestQuery(r),
+		BotID:               botID,
+		ConversationID:      convID,
+		ChannelID:           chanID,
+		ApprovalID:          approvalID,
+		RunID:               runID,
+		Actor:               actor,
+		UserID:              userID,
+		IdempotencyKey:      idemKey,
+		IdempotencyRecordID: idemRecordID,
+		RequestHash:         reqHash,
+		QueuedAt:            now,
+		Body:                bodyJSON,
 	}
 	payloadBytes, err := json.Marshal(payload)
 	if err != nil {
@@ -968,6 +1582,13 @@ func (q *Queue) enqueueOfflineRequest(
 
 	cmd, err := cmds.Enqueue(spanCtx, deviceID, cmdType, payloadBytes)
 	if err != nil {
+		if idemKey != "" && errors.Is(err, ports.ErrConflict) {
+			return httpx.Problem{
+				Status: http.StatusConflict,
+				Code:   httpx.CodeIdempotencyKeyReuse,
+				Detail: "Idempotency-Key was already used with a different request payload",
+			}
+		}
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "enqueue_failed")
 		q.logEvent(spanCtx, slog.LevelWarn, accountID, botID, runID, "enqueue_error", op, deviceID, 0)
@@ -1021,7 +1642,11 @@ func (q *Queue) enqueueOfflineRequest(
 	}
 
 	if idemRecordID != "" {
-		q.storeIdempotency(spanCtx, httpx.IdempotencyRecord{
+		// Detach from request cancellation with a bounded timeout so a client
+		// disconnecting right after cmds.Enqueue commits cannot abort saving
+		// the idempotency record.
+		persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(spanCtx), defaultIdempotencyPersistTimeout)
+		storeErr := q.storeIdempotency(persistCtx, httpx.IdempotencyRecord{
 			ID:          idemRecordID,
 			AccountID:   accountID,
 			Key:         idemKey,
@@ -1031,9 +1656,13 @@ func (q *Queue) enqueueOfflineRequest(
 			StatusCode:  http.StatusAccepted,
 			Headers:     respHeaders,
 			Body:        append(rawResp, '\n'),
-			CreatedAt:   now,
+			CreatedAt:   enqueuedAt,
 			ExpiresAt:   now.Add(q.idempotencyTTL),
 		})
+		persistCancel()
+		if storeErr != nil {
+			q.logEvent(spanCtx, slog.LevelWarn, accountID, botID, runID, "idempotency_store_error", op, cmd.DeviceID, cmd.CSeq)
+		}
 	}
 
 	for k, vals := range respHeaders {
@@ -1076,8 +1705,8 @@ func (q *Queue) acquireIdempotencySlot(ctx context.Context, recordID string) (fu
 
 func (q *Queue) lookupIdempotency(ctx context.Context, recordID, reqHash string) (*httpx.IdempotencyRecord, bool, error) {
 	now := q.clock.Now().UTC()
-	if q.idempotencyRepo != nil {
-		rec, err := q.idempotencyRepo.Get(ctx, recordID)
+	if repo := q.activeIdempotencyRepo(); repo != nil {
+		rec, err := repo.Get(ctx, recordID)
 		if err != nil {
 			if errors.Is(err, ports.ErrNotFound) {
 				return nil, false, nil
@@ -1111,10 +1740,9 @@ func (q *Queue) lookupIdempotency(ctx context.Context, recordID, reqHash string)
 	return &cloned, false, nil
 }
 
-func (q *Queue) storeIdempotency(ctx context.Context, rec httpx.IdempotencyRecord) {
-	if q.idempotencyRepo != nil {
-		_ = q.idempotencyRepo.Put(ctx, httpx.CloneIdempotencyRecord(rec))
-		return
+func (q *Queue) storeIdempotency(ctx context.Context, rec httpx.IdempotencyRecord) error {
+	if repo := q.activeIdempotencyRepo(); repo != nil {
+		return repo.Put(ctx, httpx.CloneIdempotencyRecord(rec))
 	}
 	q.idemMu.Lock()
 	defer q.idemMu.Unlock()
@@ -1141,6 +1769,7 @@ func (q *Queue) storeIdempotency(ctx context.Context, rec httpx.IdempotencyRecor
 		}
 	}
 	q.idemCache[rec.ID] = httpx.CloneIdempotencyRecord(rec)
+	return nil
 }
 
 func writeIdempotentReplay(w http.ResponseWriter, rec httpx.IdempotencyRecord) {
@@ -1372,9 +2001,306 @@ func NotifierFromApp(a *app.App) *Notifier {
 	return n
 }
 
+// lazyCloudStores resolves repository dependencies dynamically from App.Repos
+// (and lazily derives GORM domain stores from core.store when needed) with zero
+// eager DB I/O at WireApp time and full immunity to wire.go registration order.
+type lazyCloudStores struct {
+	a *app.App
+
+	mu          sync.Mutex
+	derivedCore *corestore.Store
+	botsStore   *bots.Store
+	approvalsSt *approvalsstore.Store
+	computersSt *computers.Store
+	devicesSt   *devices.Store
+	routinesSt  *routines.Store
+	resolver    *forward.TargetResolver
+	hookedCmdQ  *commands.Queue
+}
+
+func (l *lazyCloudStores) coreStore() *corestore.Store {
+	if l.a == nil || l.a.Repos == nil {
+		return nil
+	}
+	if raw, ok := l.a.Repos.Lookup("core.store"); ok {
+		if st, ok := raw.(*corestore.Store); ok && st != nil {
+			return st
+		}
+	}
+	return nil
+}
+
+func (l *lazyCloudStores) ensureDerivedLocked(cs *corestore.Store) {
+	if cs == nil || cs.DB() == nil {
+		return
+	}
+	if l.derivedCore != cs {
+		l.derivedCore = cs
+		l.botsStore = nil
+		l.approvalsSt = nil
+		l.computersSt = nil
+		l.devicesSt = nil
+		l.routinesSt = nil
+		l.resolver = nil
+	}
+}
+
+func (l *lazyCloudStores) bots() *bots.Store {
+	if l.a != nil && l.a.Repos != nil {
+		if raw, ok := l.a.Repos.Lookup("bots.store"); ok {
+			if st, ok := raw.(*bots.Store); ok && st != nil {
+				return st
+			}
+		}
+	}
+	cs := l.coreStore()
+	if cs == nil || cs.DB() == nil {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.ensureDerivedLocked(cs)
+	if l.botsStore == nil {
+		d := bots.DialectPostgres
+		if cs.Dialect() == corestore.DialectSQLite {
+			d = bots.DialectSQLite
+		}
+		if st, err := bots.New(cs.DB(), d, bots.WithClock(l.a.Clock), bots.WithLogger(l.a.Logger)); err == nil {
+			l.botsStore = st
+		}
+	}
+	return l.botsStore
+}
+
+func (l *lazyCloudStores) approvals() *approvalsstore.Store {
+	if l.a != nil && l.a.Repos != nil {
+		if raw, ok := l.a.Repos.Lookup("approvals.store"); ok {
+			if st, ok := raw.(*approvalsstore.Store); ok && st != nil {
+				return st
+			}
+		}
+	}
+	cs := l.coreStore()
+	if cs == nil || cs.DB() == nil {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.ensureDerivedLocked(cs)
+	if l.approvalsSt == nil {
+		if st, err := approvalsstore.OpenGORM(cs.DB(), approvalsstore.WithClock(l.a.Clock), approvalsstore.WithLogger(l.a.Logger)); err == nil {
+			l.approvalsSt = st
+		}
+	}
+	return l.approvalsSt
+}
+
+func (l *lazyCloudStores) computers() *computers.Store {
+	if l.a != nil && l.a.Repos != nil {
+		if raw, ok := l.a.Repos.Lookup("computers.store"); ok {
+			if st, ok := raw.(*computers.Store); ok && st != nil {
+				return st
+			}
+		}
+	}
+	cs := l.coreStore()
+	if cs == nil || cs.DB() == nil {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.ensureDerivedLocked(cs)
+	if l.computersSt == nil {
+		d := computers.DialectPostgres
+		if cs.Dialect() == corestore.DialectSQLite {
+			d = computers.DialectSQLite
+		}
+		if st, err := computers.NewStore(cs.DB(), d, computers.WithLogger(l.a.Logger)); err == nil {
+			l.computersSt = st
+		}
+	}
+	return l.computersSt
+}
+
+func (l *lazyCloudStores) devices() *devices.Store {
+	if l.a != nil && l.a.Repos != nil {
+		if raw, ok := l.a.Repos.Lookup("devices.store"); ok {
+			if st, ok := raw.(*devices.Store); ok && st != nil {
+				return st
+			}
+		}
+	}
+	cs := l.coreStore()
+	if cs == nil || cs.DB() == nil {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.ensureDerivedLocked(cs)
+	if l.devicesSt == nil {
+		d := devices.DialectPostgres
+		if cs.Dialect() == corestore.DialectSQLite {
+			d = devices.DialectSQLite
+		}
+		if st, err := devices.NewStore(cs.DB(), d, devices.WithClock(l.a.Clock), devices.WithLogger(l.a.Logger)); err == nil {
+			l.devicesSt = st
+		}
+	}
+	return l.devicesSt
+}
+
+func (l *lazyCloudStores) routines() *routines.Store {
+	if l.a != nil && l.a.Repos != nil {
+		if raw, ok := l.a.Repos.Lookup("routines.store"); ok {
+			if st, ok := raw.(*routines.Store); ok && st != nil {
+				return st
+			}
+		}
+	}
+	cs := l.coreStore()
+	if cs == nil || cs.DB() == nil {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.ensureDerivedLocked(cs)
+	if l.routinesSt == nil {
+		d := routines.DialectPostgres
+		if cs.Dialect() == corestore.DialectSQLite {
+			d = routines.DialectSQLite
+		}
+		if st, err := routines.NewFromGORM(d, cs.DB(), routines.WithLogger(l.a.Logger)); err == nil {
+			l.routinesSt = st
+		}
+	}
+	return l.routinesSt
+}
+
+func (l *lazyCloudStores) targetResolver() *forward.TargetResolver {
+	if l == nil || l.a == nil {
+		return nil
+	}
+	if l.a.Repos != nil {
+		if raw, ok := l.a.Repos.Lookup(forward.RepoNameTargetResolver); ok {
+			if r, ok := raw.(*forward.TargetResolver); ok && r != nil {
+				return r
+			}
+		}
+	}
+
+	var (
+		botRepo      ports.BotRepo[bots.Bot]
+		leaseRepo    ports.BotLeaseRepo[devices.BotLease]
+		deviceRepo   ports.DeviceRepo[devices.Device]
+		computerRepo ports.ComputerRepo[computers.Computer]
+		sessions     forward.SessionLookup
+		routingReg   *routing.Registry
+	)
+	if l.a.Repos != nil {
+		if raw, ok := l.a.Repos.Lookup("bots.bots"); ok {
+			botRepo, _ = raw.(ports.BotRepo[bots.Bot])
+		}
+		if raw, ok := l.a.Repos.Lookup("devices.bot_leases"); ok {
+			leaseRepo, _ = raw.(ports.BotLeaseRepo[devices.BotLease])
+		}
+		if raw, ok := l.a.Repos.Lookup("devices.devices"); ok {
+			deviceRepo, _ = raw.(ports.DeviceRepo[devices.Device])
+		}
+		if raw, ok := l.a.Repos.Lookup("computers.computers"); ok {
+			computerRepo, _ = raw.(ports.ComputerRepo[computers.Computer])
+		}
+		if raw, ok := l.a.Repos.Lookup(hub.RepoNameSessions); ok {
+			sessions, _ = raw.(forward.SessionLookup)
+		}
+		if raw, ok := l.a.Repos.Lookup(routing.RepoNameRegistry); ok {
+			routingReg, _ = raw.(*routing.Registry)
+		}
+	}
+	if botRepo == nil {
+		if bs := l.bots(); bs != nil {
+			botRepo = bs.Bots()
+		}
+	}
+	if leaseRepo == nil || deviceRepo == nil {
+		if ds := l.devices(); ds != nil {
+			if leaseRepo == nil {
+				leaseRepo = ds.BotLeases
+			}
+			if deviceRepo == nil {
+				deviceRepo = ds.Devices
+			}
+		}
+	}
+	if computerRepo == nil {
+		if cs := l.computers(); cs != nil {
+			computerRepo = cs.Computers()
+		}
+	}
+	if botRepo == nil {
+		return nil
+	}
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.resolver != nil {
+		return l.resolver
+	}
+	var online forward.OnlineChecker
+	if sessions != nil || routingReg != nil {
+		online = forward.OnlineCheckerFunc(func(ctx context.Context, accountID, deviceID string) bool {
+			if sessions != nil {
+				if sess, err := sessions.GetForAccount(accountID, deviceID); err == nil && sess != nil && !sess.IsClosed() {
+					return true
+				}
+			}
+			if routingReg != nil {
+				if _, err := routingReg.LookupForAccount(ctx, accountID, deviceID); err == nil {
+					return true
+				}
+			}
+			return false
+		})
+	}
+	r, err := forward.NewTargetResolver(forward.TargetResolverConfig{
+		Bots:      botRepo,
+		Leases:    leaseRepo,
+		Computers: computerRepo,
+		Devices:   deviceRepo,
+		Online:    online,
+		Clock:     l.a.Clock,
+	})
+	if err != nil {
+		return nil
+	}
+	l.resolver = r
+	return r
+}
+
+func (l *lazyCloudStores) hookCommandQueue(notifier *Notifier) {
+	if l == nil || l.a == nil || notifier == nil {
+		return
+	}
+	cmdQ := commands.QueueFromApp(l.a)
+	if cmdQ == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.hookedCmdQ == cmdQ {
+		return
+	}
+	cmdQ.AddOnAck(notifier.OnAck)
+	l.hookedCmdQ = cmdQ
+}
+
 // WireApp registers the offline Queue and late-delivery Notifier onto
 // hugo-cloud's composition root (API and Hub roles) with zero eager DB I/O.
-// Registered append-only from cmd/hugo-cloud/wire.go.
+// On RoleAPI it attaches Queue.Middleware to a.APIMiddlewares (passing
+// unclassified and cloud-handled routes straight through to next). On RoleAPI
+// and RoleHub it hooks commands.Queue.AddOnAck -> Notifier.OnAck so terminal
+// command acks immediately publish message.delivered and send late-delivery
+// pushes, and runs Notifier.Run on RoleHub for cross-replica sync.command.result
+// consumption. Registered append-only from cmd/hugo-cloud/wire.go.
 func WireApp(a *app.App) {
 	if a == nil {
 		return
@@ -1383,65 +2309,52 @@ func WireApp(a *app.App) {
 		return
 	}
 
-	var (
-		fwd            *forward.Forwarder
-		resolver       *forward.TargetResolver
-		pushSender     ports.Push
-		pushTokens     ports.PushTokenRepo[corestore.PushToken]
-		conversations  ports.ConversationRepo[bots.Conversation]
-		computersRepo  ports.ComputerRepo[computers.Computer]
-		cmdQueue       *commands.Queue
-		idemRepo       ports.Repo[httpx.IdempotencyRecord]
-		tracerProvider trace.TracerProvider
-	)
+	stores := &lazyCloudStores{a: a}
 
+	var tracerProvider trace.TracerProvider
 	if a.Telemetry != nil {
 		tracerProvider = a.Telemetry.TracerProvider
 	}
-	if a.Repos != nil {
-		idemRepo = a.Repos.Idempotency
-		if raw, ok := a.Repos.Lookup(forward.RepoNameForwarder); ok {
-			fwd, _ = raw.(*forward.Forwarder)
-		}
-		if raw, ok := a.Repos.Lookup(forward.RepoNameTargetResolver); ok {
-			resolver, _ = raw.(*forward.TargetResolver)
-		}
-		if raw, ok := a.Repos.Lookup(RepoNamePushSender); ok {
-			pushSender, _ = raw.(ports.Push)
-		}
-		if raw, ok := a.Repos.Lookup("core.push_tokens"); ok {
-			pushTokens, _ = raw.(ports.PushTokenRepo[corestore.PushToken])
-		} else if raw, ok := a.Repos.Lookup("core.store"); ok {
-			if st, ok := raw.(*corestore.Store); ok && st != nil {
-				pushTokens = st.PushTokens()
-			}
-		}
-		if raw, ok := a.Repos.Lookup("bots.conversations"); ok {
-			conversations, _ = raw.(ports.ConversationRepo[bots.Conversation])
-		} else if raw, ok := a.Repos.Lookup("bots.store"); ok {
-			if st, ok := raw.(*bots.Store); ok && st != nil {
-				conversations = st.Conversations()
-			}
-		}
-		if raw, ok := a.Repos.Lookup("computers.computers"); ok {
-			computersRepo, _ = raw.(ports.ComputerRepo[computers.Computer])
-		} else if raw, ok := a.Repos.Lookup("computers.store"); ok {
-			if st, ok := raw.(*computers.Store); ok && st != nil {
-				computersRepo = st.Computers()
-			}
-		}
-		cmdQueue = commands.QueueFromApp(a)
-	}
 
-	var cmdLookup CommandLookup
-	if cmdQueue != nil {
-		cmdLookup = cmdQueue.Get
+	cmdLookup := func(ctx context.Context, deviceID string, cseq int64) (ports.Command, error) {
+		if q := commands.QueueFromApp(a); q != nil {
+			return q.Get(ctx, deviceID, cseq)
+		}
+		if ds := stores.devices(); ds != nil && ds.Commands != nil {
+			row, err := ds.Commands.GetByCSeq(ctx, deviceID, cseq)
+			if err != nil {
+				return ports.Command{}, err
+			}
+			return row.ToPortCommand(), nil
+		}
+		return ports.Command{}, ports.ErrNotFound
 	}
 
 	notifier, err := NewNotifier(NotifierConfig{
-		BusLookup:      func() ports.Bus { return a.Bus },
-		Push:           pushSender,
-		PushTokens:     pushTokens,
+		BusLookup: func() ports.Bus { return a.Bus },
+		PushLookup: func() ports.Push {
+			if a.Repos != nil {
+				if raw, ok := a.Repos.Lookup(RepoNamePushSender); ok {
+					if p, ok := raw.(ports.Push); ok {
+						return p
+					}
+				}
+			}
+			return nil
+		},
+		PushTokensLookup: func() ports.PushTokenRepo[corestore.PushToken] {
+			if a.Repos != nil {
+				if raw, ok := a.Repos.Lookup("core.push_tokens"); ok {
+					if pt, ok := raw.(ports.PushTokenRepo[corestore.PushToken]); ok {
+						return pt
+					}
+				}
+			}
+			if cs := stores.coreStore(); cs != nil {
+				return cs.PushTokens()
+			}
+			return nil
+		},
 		CommandLookup:  cmdLookup,
 		Clock:          a.Clock,
 		Logger:         a.Logger,
@@ -1454,17 +2367,141 @@ func WireApp(a *app.App) {
 		return
 	}
 
+	// Hook commands.Queue terminal acks directly onto Notifier.OnAck so drained
+	// commands immediately publish message.delivered + late-delivery pushes on
+	// hugo-cloud without requiring an external bus relay.
+	stores.hookCommandQueue(notifier)
+
 	queue, err := NewQueue(QueueConfig{
-		Forwarder:       fwd,
-		CommandsLookup:  func() ports.Commands { return a.Commands },
-		TargetResolver:  resolver,
-		Conversations:   conversations,
-		Computers:       computersRepo,
-		IdempotencyRepo: idemRepo,
-		Notifier:        notifier,
-		Clock:           a.Clock,
-		Logger:          a.Logger,
-		TracerProvider:  tracerProvider,
+		ForwarderLookup: func() *forward.Forwarder {
+			if a.Repos != nil {
+				if raw, ok := a.Repos.Lookup(forward.RepoNameForwarder); ok {
+					if f, ok := raw.(*forward.Forwarder); ok && f != nil {
+						return f
+					}
+				}
+			}
+			if f, ok := a.Forwarder.(*forward.Forwarder); ok && f != nil {
+				return f
+			}
+			return nil
+		},
+		CommandsLookup:       func() ports.Commands { return a.Commands },
+		TargetResolverLookup: stores.targetResolver,
+		ConversationsLookup: func() ports.ConversationRepo[bots.Conversation] {
+			if a.Repos != nil {
+				if raw, ok := a.Repos.Lookup("bots.conversations"); ok {
+					if r, ok := raw.(ports.ConversationRepo[bots.Conversation]); ok {
+						return r
+					}
+				}
+			}
+			if bs := stores.bots(); bs != nil {
+				return bs.Conversations()
+			}
+			return nil
+		},
+		ChannelsLookup: func() ports.ChannelRepo[bots.Channel] {
+			if a.Repos != nil {
+				if raw, ok := a.Repos.Lookup("bots.channels"); ok {
+					if r, ok := raw.(ports.ChannelRepo[bots.Channel]); ok {
+						return r
+					}
+				}
+			}
+			if bs := stores.bots(); bs != nil {
+				return bs.Channels()
+			}
+			return nil
+		},
+		ChannelMembersLookup: func() ports.Repo[bots.ChannelMember] {
+			if a.Repos != nil {
+				if raw, ok := a.Repos.Lookup("bots.channel_members"); ok {
+					if r, ok := raw.(ports.Repo[bots.ChannelMember]); ok {
+						return r
+					}
+				}
+			}
+			if bs := stores.bots(); bs != nil {
+				return bs.ChannelMembers()
+			}
+			return nil
+		},
+		ApprovalsLookup: func() ports.ApprovalRepo[approvalsstore.Approval] {
+			if a.Repos != nil {
+				if raw, ok := a.Repos.Lookup("approvals.approvals"); ok {
+					if r, ok := raw.(ports.ApprovalRepo[approvalsstore.Approval]); ok {
+						return r
+					}
+				}
+			}
+			if as := stores.approvals(); as != nil {
+				return as.Approvals()
+			}
+			return nil
+		},
+		RunsLookup: func() ports.RunRepo[bots.Run] {
+			if a.Repos != nil {
+				if raw, ok := a.Repos.Lookup("bots.runs"); ok {
+					if r, ok := raw.(ports.RunRepo[bots.Run]); ok {
+						return r
+					}
+				}
+			}
+			if bs := stores.bots(); bs != nil {
+				return bs.Runs()
+			}
+			return nil
+		},
+		RoutinesLookup: func() ports.RoutineRepo[routines.Routine] {
+			if a.Repos != nil {
+				if raw, ok := a.Repos.Lookup("routines.routines"); ok {
+					if r, ok := raw.(ports.RoutineRepo[routines.Routine]); ok {
+						return r
+					}
+				}
+			}
+			if rs := stores.routines(); rs != nil {
+				return rs.Routines()
+			}
+			return nil
+		},
+		ComputersLookup: func() ports.ComputerRepo[computers.Computer] {
+			if a.Repos != nil {
+				if raw, ok := a.Repos.Lookup("computers.computers"); ok {
+					if r, ok := raw.(ports.ComputerRepo[computers.Computer]); ok {
+						return r
+					}
+				}
+			}
+			if cs := stores.computers(); cs != nil {
+				return cs.Computers()
+			}
+			return nil
+		},
+		DevicesLookup: func() ports.DeviceRepo[devices.Device] {
+			if a.Repos != nil {
+				if raw, ok := a.Repos.Lookup("devices.devices"); ok {
+					if r, ok := raw.(ports.DeviceRepo[devices.Device]); ok {
+						return r
+					}
+				}
+			}
+			if ds := stores.devices(); ds != nil {
+				return ds.Devices
+			}
+			return nil
+		},
+		IdempotencyRepoLookup: func() ports.Repo[httpx.IdempotencyRecord] {
+			if a.Repos != nil {
+				return a.Repos.Idempotency
+			}
+			return nil
+		},
+		Notifier:       notifier,
+		Clock:          a.Clock,
+		Logger:         a.Logger,
+		TracerProvider: tracerProvider,
 	})
 	if err != nil {
 		if a.Logger != nil {
@@ -1478,7 +2515,16 @@ func WireApp(a *app.App) {
 		a.Repos.Register(RepoNameQueue, queue)
 	}
 
+	if a.Config.Role == app.RoleAPI {
+		a.APIMiddlewares = append(a.APIMiddlewares, queue.Middleware())
+	}
+
 	if a.Config.Role == app.RoleHub {
-		a.AddRoleRunner(app.RoleHub, notifier.Run)
+		a.AddRoleRunner(app.RoleHub, func(ctx context.Context) error {
+			// Re-verify OnAck hook on startup in case synccommands.WireCloud ran
+			// after cloudoffline.WireApp in custom composition order.
+			stores.hookCommandQueue(notifier)
+			return notifier.Run(ctx)
+		})
 	}
 }

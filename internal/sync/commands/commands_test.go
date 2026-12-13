@@ -2075,3 +2075,113 @@ func TestAC3_BugbotFix6_HelloValidatedBeforeDisplacingActiveStream(t *testing.T)
 		t.Fatalf("expected applied [1 2], got %v", gotApplied)
 	}
 }
+
+func TestQueue_PublishResultsAddOnAckAndIdempotencyDedup(t *testing.T) {
+	t.Parallel()
+
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 18, 30, 0, 0, time.UTC))
+	bus := fakes.NewMemoryBus(clk)
+	store := commands.NewMemoryStore(clk)
+
+	var (
+		hookMu   sync.Mutex
+		hookHits []string
+	)
+
+	q, err := commands.NewQueue(commands.QueueConfig{
+		Store:          store,
+		Bus:            bus,
+		Clock:          clk,
+		PublishResults: true,
+		OnAck: func(_ context.Context, cmd ports.Command, ack commands.CommandAck) {
+			hookMu.Lock()
+			hookHits = append(hookHits, "cfg:"+cmd.Type+":"+string(ack.Status))
+			hookMu.Unlock()
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewQueue: %v", err)
+	}
+	q.AddOnAck(func(_ context.Context, cmd ports.Command, ack commands.CommandAck) {
+		hookMu.Lock()
+		hookHits = append(hookHits, "added:"+cmd.Type+":"+string(ack.Status))
+		hookMu.Unlock()
+	})
+
+	sub, err := bus.Subscribe(context.Background(), commands.BusTopicCommandResult)
+	if err != nil {
+		t.Fatalf("Subscribe(%s): %v", commands.BusTopicCommandResult, err)
+	}
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+
+	ctx := ports.WithAccount(context.Background(), testAccountA)
+
+	// 1. Concurrent identical Enqueue calls with the same idempotency_record_id
+	//    must deduplicate to a single durable command (same CSeq = 1).
+	payloadA := json.RawMessage(`{"idempotency_record_id":"rec-1","request_hash":"hash-aaa","text":"hi"}`)
+	const workers = 8
+	var (
+		wg    sync.WaitGroup
+		cseqs = make([]int64, workers)
+		errs  = make([]error, workers)
+	)
+	for i := range workers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			cmd, eErr := q.Enqueue(ctx, testDevice1, "message.send", payloadA)
+			cseqs[idx] = cmd.CSeq
+			errs[idx] = eErr
+		}(i)
+	}
+	wg.Wait()
+	for i := range workers {
+		if errs[i] != nil {
+			t.Fatalf("worker %d Enqueue err = %v", i, errs[i])
+		}
+		if cseqs[i] != 1 {
+			t.Fatalf("worker %d cseq = %d, want 1", i, cseqs[i])
+		}
+	}
+	unacked, err := q.ListUnacked(ctx, testDevice1, 20)
+	if err != nil || len(unacked) != 1 {
+		t.Fatalf("ListUnacked = %d (err=%v), want 1", len(unacked), err)
+	}
+
+	// 2. Same idempotency_record_id with a different request_hash must return ErrConflict.
+	payloadConflict := json.RawMessage(`{"idempotency_record_id":"rec-1","request_hash":"hash-bbb","text":"different"}`)
+	if _, err := q.Enqueue(ctx, testDevice1, "message.send", payloadConflict); !errors.Is(err, ports.ErrConflict) {
+		t.Fatalf("conflicting payload Enqueue err = %v, want ErrConflict", err)
+	}
+
+	// 3. HandleAck must invoke both cfg OnAck and AddOnAck AND publish CommandResultEvent on BusTopicCommandResult.
+	if _, err := q.HandleAck(context.Background(), testAccountA, testDevice1, commands.CommandAck{
+		AccountID: testAccountA,
+		DeviceID:  testDevice1,
+		CSeq:      1,
+		Status:    ports.CommandStatusApplied,
+		Data:      json.RawMessage(`{"run_id":"run-123"}`),
+	}); err != nil {
+		t.Fatalf("HandleAck: %v", err)
+	}
+
+	hookMu.Lock()
+	gotHooks := append([]string(nil), hookHits...)
+	hookMu.Unlock()
+	if len(gotHooks) != 2 || gotHooks[0] != "cfg:message.send:applied" || gotHooks[1] != "added:message.send:applied" {
+		t.Fatalf("hookHits = %v, want [cfg:message.send:applied added:message.send:applied]", gotHooks)
+	}
+
+	select {
+	case msg := <-sub.Messages():
+		var ev commands.CommandResultEvent
+		if err := json.Unmarshal(msg.Payload, &ev); err != nil {
+			t.Fatalf("unmarshal CommandResultEvent: %v", err)
+		}
+		if ev.AccountID != testAccountA || ev.DeviceID != testDevice1 || ev.CSeq != 1 || ev.Type != "message.send" || ev.Status != ports.CommandStatusApplied {
+			t.Fatalf("unexpected CommandResultEvent: %+v", ev)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for %s event from HandleAck", commands.BusTopicCommandResult)
+	}
+}

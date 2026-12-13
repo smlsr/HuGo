@@ -88,9 +88,16 @@ type NotifierConfig struct {
 	// Push sends mobile/web push notifications via pkg/ports.Push.
 	Push ports.Push
 
+	// PushLookup optionally resolves ports.Push dynamically at call time so
+	// WireApp is resilient to registration order.
+	PushLookup func() ports.Push
+
 	// PushTokens resolves registered push tokens for the tenant/user and prunes
 	// tokens when Push.Send returns ports.ErrPushTokenUnregistered.
 	PushTokens ports.PushTokenRepo[corestore.PushToken]
+
+	// PushTokensLookup optionally resolves PushTokens dynamically at call time.
+	PushTokensLookup func() ports.PushTokenRepo[corestore.PushToken]
 
 	// TargetResolver optionally overrides PushTokens lookup.
 	TargetResolver PushTargetResolver
@@ -150,7 +157,9 @@ type Notifier struct {
 	bus                 ports.Bus
 	busLookup           func() ports.Bus
 	push                ports.Push
+	pushLookup          func() ports.Push
 	pushTokens          ports.PushTokenRepo[corestore.PushToken]
+	pushTokensLookup    func() ports.PushTokenRepo[corestore.PushToken]
 	targetResolver      PushTargetResolver
 	commandLookup       CommandLookup
 	notifyTypes         map[string]struct{}
@@ -201,7 +210,9 @@ func NewNotifier(cfg NotifierConfig) (*Notifier, error) {
 		bus:                 cfg.Bus,
 		busLookup:           cfg.BusLookup,
 		push:                cfg.Push,
+		pushLookup:          cfg.PushLookup,
 		pushTokens:          cfg.PushTokens,
+		pushTokensLookup:    cfg.PushTokensLookup,
 		targetResolver:      cfg.TargetResolver,
 		commandLookup:       cfg.CommandLookup,
 		notifyTypes:         types,
@@ -226,6 +237,30 @@ func (n *Notifier) activeBus() ports.Bus {
 		}
 	}
 	return n.bus
+}
+
+func (n *Notifier) activePush() ports.Push {
+	if n == nil {
+		return nil
+	}
+	if n.pushLookup != nil {
+		if p := n.pushLookup(); p != nil {
+			return p
+		}
+	}
+	return n.push
+}
+
+func (n *Notifier) activePushTokens() ports.PushTokenRepo[corestore.PushToken] {
+	if n == nil {
+		return nil
+	}
+	if n.pushTokensLookup != nil {
+		if pt := n.pushTokensLookup(); pt != nil {
+			return pt
+		}
+	}
+	return n.pushTokens
 }
 
 // TrackQueued caches non-secret routing metadata for an enqueued command so
@@ -273,7 +308,14 @@ func (n *Notifier) OnAck(ctx context.Context, cmd ports.Command, ack commands.Co
 	if n == nil {
 		return
 	}
-	_ = n.HandleCommandAck(ctx, cmd, ack)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// Detach from the bot stream's cancellation so a peer closing its stream
+	// right after sending command.ack never aborts message.delivered or push.
+	ackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	_ = n.HandleCommandAck(ackCtx, cmd, ack)
 }
 
 // HandleCommandAck processes one terminal command acknowledgment from
@@ -382,16 +424,39 @@ func (n *Notifier) HandleResultEvent(ctx context.Context, ev commands.CommandRes
 	}
 	acctCtx := ports.WithAccount(ctx, accountID)
 
+	cmdType := strings.TrimSpace(ev.Type)
+	if cmdType != "" {
+		if _, shouldNotify := n.notifyTypes[cmdType]; !shouldNotify {
+			n.dropTracked(commandKey{accountID: accountID, deviceID: deviceID, cseq: ev.CSeq})
+			return nil
+		}
+	}
+
 	cmd := ports.Command{
 		AccountID: accountID,
 		DeviceID:  deviceID,
 		CSeq:      ev.CSeq,
-		Type:      strings.TrimSpace(ev.Type),
+		Type:      cmdType,
 		Status:    ev.Status,
 	}
 	if n.commandLookup != nil {
-		if fetched, err := n.commandLookup(acctCtx, deviceID, ev.CSeq); err == nil {
-			cmd = fetched
+		fetched, err := n.commandLookup(acctCtx, deviceID, ev.CSeq)
+		if err != nil {
+			n.logNotify(acctCtx, slog.LevelWarn, accountID, "", "", "command_lookup_error", deviceID, ev.CSeq)
+			return fmt.Errorf("offline: lookup drained command (%s, %d): %w", deviceID, ev.CSeq, err)
+		}
+		cmd = fetched
+		if cmd.AccountID == "" {
+			cmd.AccountID = accountID
+		}
+		if cmd.DeviceID == "" {
+			cmd.DeviceID = deviceID
+		}
+		if cmd.CSeq <= 0 {
+			cmd.CSeq = ev.CSeq
+		}
+		if cmd.Type == "" {
+			cmd.Type = cmdType
 		}
 	}
 
@@ -567,9 +632,11 @@ func (n *Notifier) publishDelivered(ctx context.Context, ev MessageDeliveredEven
 }
 
 func (n *Notifier) sendPush(ctx context.Context, ev MessageDeliveredEvent) error {
-	if n.push == nil {
+	pushSender := n.activePush()
+	if pushSender == nil {
 		return nil
 	}
+	pushTokens := n.activePushTokens()
 
 	targets, err := n.resolvePushTargets(ctx, ev)
 	if err != nil {
@@ -634,14 +701,14 @@ func (n *Notifier) sendPush(ctx context.Context, ev MessageDeliveredEvent) error
 			IdempotencyKey: idemKey,
 			Data:           cloneStringMap(data),
 		}
-		_, sendErr := n.push.Send(spanCtx, msg)
+		_, sendErr := pushSender.Send(spanCtx, msg)
 		if sendErr == nil {
 			sentCount++
 			continue
 		}
 		if errors.Is(sendErr, ports.ErrPushTokenUnregistered) {
-			if n.pushTokens != nil && strings.TrimSpace(target.TokenID) != "" {
-				_ = n.pushTokens.Delete(spanCtx, strings.TrimSpace(target.TokenID))
+			if pushTokens != nil && strings.TrimSpace(target.TokenID) != "" {
+				_ = pushTokens.Delete(spanCtx, strings.TrimSpace(target.TokenID))
 			}
 			n.logNotify(spanCtx, slog.LevelInfo, ev.AccountID, ev.BotID, ev.RunID, "push_token_pruned", ev.DeviceID, ev.CSeq)
 			continue
@@ -660,6 +727,14 @@ func (n *Notifier) sendPush(ctx context.Context, ev MessageDeliveredEvent) error
 }
 
 func (n *Notifier) resolvePushTargets(ctx context.Context, ev MessageDeliveredEvent) ([]PushTarget, error) {
+	// Fail closed: user-scoped message notifications MUST never broadcast across
+	// every user in ev.AccountID when the originating UserID is absent.
+	targetUserID := strings.TrimSpace(ev.UserID)
+	if targetUserID == "" {
+		n.logNotify(ctx, slog.LevelInfo, ev.AccountID, ev.BotID, ev.RunID, "push_skipped_no_user", ev.DeviceID, ev.CSeq)
+		return nil, nil
+	}
+
 	if n.targetResolver != nil {
 		raw, err := n.targetResolver(ctx, ev)
 		if err != nil {
@@ -670,11 +745,15 @@ func (n *Notifier) resolvePushTargets(ctx context.Context, ev MessageDeliveredEv
 			if strings.TrimSpace(t.Token) == "" {
 				continue
 			}
+			if uid := strings.TrimSpace(t.UserID); uid != "" && uid != targetUserID {
+				continue
+			}
 			out = append(out, t)
 		}
 		return out, nil
 	}
-	if n.pushTokens == nil {
+	pushTokens := n.activePushTokens()
+	if pushTokens == nil {
 		return nil, nil
 	}
 
@@ -683,7 +762,7 @@ func (n *Notifier) resolvePushTargets(ctx context.Context, ev MessageDeliveredEv
 		cursor string
 	)
 	for {
-		page, err := n.pushTokens.List(ctx, ports.ListOpts{
+		page, err := pushTokens.List(ctx, ports.ListOpts{
 			Limit:  ports.MaxPageLimit,
 			Cursor: cursor,
 		})
@@ -691,11 +770,12 @@ func (n *Notifier) resolvePushTargets(ctx context.Context, ev MessageDeliveredEv
 			return nil, err
 		}
 		for _, pt := range page.Items {
-			// Strict tenant isolation: never emit a push to another account.
+			// Strict tenant and user isolation: never broadcast to another account
+			// or to a different user within the same account.
 			if pt.AccountID != "" && pt.AccountID != ev.AccountID {
 				continue
 			}
-			if ev.UserID != "" && strings.TrimSpace(pt.UserID) != ev.UserID {
+			if strings.TrimSpace(pt.UserID) != targetUserID {
 				continue
 			}
 			if strings.TrimSpace(pt.Token) == "" {

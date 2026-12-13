@@ -110,6 +110,61 @@ func (s *DeviceCommandStore) ListUnacked(ctx context.Context, deviceID string, l
 	return out, nil
 }
 
+type idempotentCommandStore interface {
+	FindByIdempotencyKey(ctx context.Context, deviceID, cmdType, idemRecordID string) (ports.Command, bool, error)
+}
+
+type payloadIdempotencyMeta struct {
+	IdempotencyRecordID string `json:"idempotency_record_id"`
+	RequestHash         string `json:"request_hash"`
+}
+
+func extractPayloadIdempotency(payload json.RawMessage) (string, string) {
+	if len(payload) == 0 {
+		return "", ""
+	}
+	var meta payloadIdempotencyMeta
+	if err := json.Unmarshal(payload, &meta); err != nil {
+		return "", ""
+	}
+	return strings.TrimSpace(meta.IdempotencyRecordID), strings.TrimSpace(meta.RequestHash)
+}
+
+func (s *DeviceCommandStore) FindByIdempotencyKey(ctx context.Context, deviceID, cmdType, idemRecordID string) (ports.Command, bool, error) {
+	if s == nil || s.repo == nil {
+		return ports.Command{}, false, fmt.Errorf("%w: device command repo is nil", ports.ErrInvalidInput)
+	}
+	idemRecordID = strings.TrimSpace(idemRecordID)
+	if idemRecordID == "" {
+		return ports.Command{}, false, nil
+	}
+	cursor := ""
+	for {
+		page, err := s.repo.List(ctx, ports.ListOpts{
+			Limit:  ports.MaxPageLimit,
+			Cursor: cursor,
+			Filter: map[string]string{
+				"device_id": deviceID,
+				"type":      cmdType,
+			},
+		})
+		if err != nil {
+			return ports.Command{}, false, err
+		}
+		for _, r := range page.Items {
+			cmd := r.ToPortCommand()
+			if recID, _ := extractPayloadIdempotency(cmd.Payload); recID == idemRecordID {
+				return cmd, true, nil
+			}
+		}
+		if page.NextCursor == "" || len(page.Items) == 0 {
+			break
+		}
+		cursor = page.NextCursor
+	}
+	return ports.Command{}, false, nil
+}
+
 type deviceKey struct {
 	accountID string
 	deviceID  string
@@ -259,6 +314,32 @@ func (m *MemoryStore) ListUnacked(ctx context.Context, deviceID string, limit in
 	return out, nil
 }
 
+func (m *MemoryStore) FindByIdempotencyKey(ctx context.Context, deviceID, cmdType, idemRecordID string) (ports.Command, bool, error) {
+	accountID, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return ports.Command{}, false, err
+	}
+	deviceID = strings.TrimSpace(deviceID)
+	cmdType = strings.TrimSpace(cmdType)
+	idemRecordID = strings.TrimSpace(idemRecordID)
+	if deviceID == "" || cmdType == "" || idemRecordID == "" {
+		return ports.Command{}, false, nil
+	}
+
+	key := deviceKey{accountID: accountID, deviceID: deviceID}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, cmd := range m.cmds[key] {
+		if cmd.Type != cmdType {
+			continue
+		}
+		if recID, _ := extractPayloadIdempotency(cmd.Payload); recID == idemRecordID {
+			return clonePortCommand(cmd), true, nil
+		}
+	}
+	return ports.Command{}, false, nil
+}
+
 func clonePortCommand(c ports.Command) ports.Command {
 	c.Payload = cloneRawMessage(c.Payload)
 	c.Result = cloneRawMessage(c.Result)
@@ -287,6 +368,11 @@ type QueueConfig struct {
 	// OnAck is an optional callback invoked after a command transitions to
 	// applied or rejected. It is not called for idempotent duplicate acks.
 	OnAck func(ctx context.Context, cmd ports.Command, ack CommandAck)
+	// PublishResults, when true, publishes a secret-free CommandResultEvent on
+	// BusTopicCommandResult whenever HandleAck records a terminal ack so
+	// cloud subscribers on any replica (such as API-OFFLINE's Notifier) receive
+	// drained command results.
+	PublishResults bool
 }
 
 type activeDeviceStream struct {
@@ -311,10 +397,12 @@ type Queue struct {
 	helloTimeout        time.Duration
 	drainPollInterval   time.Duration
 	busReconnectBackoff time.Duration
-	onAck               func(ctx context.Context, cmd ports.Command, ack CommandAck)
+	publishResults      bool
 
-	mu      sync.Mutex
-	streams map[deviceKey]*activeDeviceStream
+	mu           sync.Mutex
+	onAcks       []func(ctx context.Context, cmd ports.Command, ack CommandAck)
+	streams      map[deviceKey]*activeDeviceStream
+	idemInFlight map[string]chan struct{}
 }
 
 var _ ports.Commands = (*Queue)(nil)
@@ -357,6 +445,11 @@ func NewQueue(cfg QueueConfig) (*Queue, error) {
 		busBackoff = DefaultBusReconnectBackoff
 	}
 
+	var onAcks []func(ctx context.Context, cmd ports.Command, ack CommandAck)
+	if cfg.OnAck != nil {
+		onAcks = append(onAcks, cfg.OnAck)
+	}
+
 	return &Queue{
 		store:               cfg.Store,
 		storeLookup:         cfg.StoreLookup,
@@ -370,9 +463,48 @@ func NewQueue(cfg QueueConfig) (*Queue, error) {
 		helloTimeout:        helloTimeout,
 		drainPollInterval:   drainPoll,
 		busReconnectBackoff: busBackoff,
-		onAck:               cfg.OnAck,
+		publishResults:      cfg.PublishResults,
+		onAcks:              onAcks,
 		streams:             make(map[deviceKey]*activeDeviceStream),
+		idemInFlight:        make(map[string]chan struct{}),
 	}, nil
+}
+
+// AddOnAck registers an additional terminal-ack observer invoked whenever
+// HandleAck transitions a command to applied or rejected. Safe to call after
+// NewQueue (for example from downstream wire.go modules such as API-OFFLINE).
+func (q *Queue) AddOnAck(fn func(ctx context.Context, cmd ports.Command, ack CommandAck)) {
+	if q == nil || fn == nil {
+		return
+	}
+	q.mu.Lock()
+	q.onAcks = append(q.onAcks, fn)
+	q.mu.Unlock()
+}
+
+func (q *Queue) acquireIdemSlot(ctx context.Context, key string) (func(), error) {
+	for {
+		q.mu.Lock()
+		waitCh, busy := q.idemInFlight[key]
+		if !busy {
+			ch := make(chan struct{})
+			q.idemInFlight[key] = ch
+			q.mu.Unlock()
+			return func() {
+				q.mu.Lock()
+				delete(q.idemInFlight, key)
+				close(ch)
+				q.mu.Unlock()
+			}, nil
+		}
+		q.mu.Unlock()
+
+		select {
+		case <-waitCh:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 }
 
 func (q *Queue) activeStore() CommandStore {
@@ -442,6 +574,34 @@ func (q *Queue) Enqueue(ctx context.Context, deviceID string, cmdType string, pa
 	ctx, span := q.tracer.Start(ctx, "sync.commands.enqueue",
 		trace.WithAttributes(attribute.String("command.type", cmdType)))
 	defer span.End()
+
+	if idemRecID, reqHash := extractPayloadIdempotency(normPayload); idemRecID != "" {
+		slotKey := accountID + "\x00" + deviceID + "\x00" + cmdType + "\x00" + idemRecID
+		release, waitErr := q.acquireIdemSlot(ctx, slotKey)
+		if waitErr != nil {
+			return ports.Command{}, waitErr
+		}
+		defer release()
+
+		if idemStore, ok := st.(idempotentCommandStore); ok {
+			existing, found, findErr := idemStore.FindByIdempotencyKey(ctx, deviceID, cmdType, idemRecID)
+			if findErr != nil {
+				span.RecordError(findErr)
+				span.SetStatus(codes.Error, "enqueue idempotency lookup failed")
+				logCommandEvent(ctx, q.logger, slog.LevelWarn, accountID, "", "", deviceID, 0, cmdType, "enqueue_idem_lookup_error")
+				return ports.Command{}, findErr
+			}
+			if found {
+				_, existingHash := extractPayloadIdempotency(existing.Payload)
+				if reqHash != "" && existingHash != "" && existingHash != reqHash {
+					logCommandEvent(ctx, q.logger, slog.LevelWarn, accountID, "", "", deviceID, existing.CSeq, cmdType, "enqueue_idem_conflict")
+					return ports.Command{}, fmt.Errorf("%w: idempotency key already used with different request payload", ports.ErrConflict)
+				}
+				logCommandEvent(ctx, q.logger, slog.LevelInfo, accountID, "", "", deviceID, existing.CSeq, existing.Type, "enqueue_idem_replay")
+				return existing, nil
+			}
+		}
+	}
 
 	cmd, err := st.Enqueue(ctx, deviceID, cmdType, normPayload)
 	if err != nil {
@@ -603,11 +763,33 @@ func (q *Queue) HandleAck(ctx context.Context, accountID, deviceID string, ack C
 	}
 	logCommandEvent(acctCtx, q.logger, slog.LevelInfo, accountID, "", "", deviceID, updated.CSeq, updated.Type, outcome)
 
-	if q.onAck != nil {
-		q.onAck(acctCtx, updated, CommandAck{
-			DeviceID:  deviceID,
+	ackCopy := CommandAck{
+		DeviceID:  deviceID,
+		AccountID: accountID,
+		CSeq:      ack.CSeq,
+		Status:    ack.Status,
+		Reason:    reason,
+		Data:      data,
+		AppliedAt: appliedAt,
+	}
+
+	q.mu.Lock()
+	callbacks := make([]func(ctx context.Context, cmd ports.Command, ack CommandAck), len(q.onAcks))
+	copy(callbacks, q.onAcks)
+	q.mu.Unlock()
+
+	for _, cb := range callbacks {
+		if cb != nil {
+			cb(acctCtx, updated, ackCopy)
+		}
+	}
+
+	if q.publishResults {
+		q.publishCommandResult(acctCtx, CommandResultEvent{
 			AccountID: accountID,
-			CSeq:      ack.CSeq,
+			DeviceID:  deviceID,
+			CSeq:      updated.CSeq,
+			Type:      updated.Type,
 			Status:    ack.Status,
 			Reason:    reason,
 			Data:      data,
@@ -1069,6 +1251,22 @@ func (q *Queue) publishEnqueuedHint(ctx context.Context, hint EnqueuedHint) {
 	}
 }
 
+func (q *Queue) publishCommandResult(ctx context.Context, ev CommandResultEvent) {
+	bus := q.activeBus()
+	if bus == nil {
+		return
+	}
+	raw, err := json.Marshal(ev)
+	if err != nil {
+		return
+	}
+	pubCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := bus.Publish(pubCtx, BusTopicCommandResult, raw); err != nil {
+		logCommandEvent(pubCtx, q.logger, slog.LevelWarn, ev.AccountID, "", "", ev.DeviceID, ev.CSeq, ev.Type, "bus_result_error")
+	}
+}
+
 // QueueFromApp returns the *Queue registered on a cloud App, or nil if absent.
 func QueueFromApp(a *app.App) *Queue {
 	if a == nil || a.Repos == nil {
@@ -1178,6 +1376,7 @@ func WireCloud(a *app.App) {
 		Clock:          a.Clock,
 		Logger:         a.Logger,
 		TracerProvider: tp,
+		PublishResults: true,
 	})
 	if err != nil {
 		if a.Logger != nil {

@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -28,10 +29,12 @@ import (
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/cloud/offline"
 	"github.com/hugo-ai/hugo/internal/httpx"
+	approvalsstore "github.com/hugo-ai/hugo/internal/store/approvals"
 	"github.com/hugo-ai/hugo/internal/store/bots"
 	"github.com/hugo-ai/hugo/internal/store/computers"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	"github.com/hugo-ai/hugo/internal/store/devices"
+	"github.com/hugo-ai/hugo/internal/store/routines"
 	"github.com/hugo-ai/hugo/internal/sync/commands"
 	"github.com/hugo-ai/hugo/internal/telemetry"
 	"github.com/hugo-ai/hugo/internal/tunnel/forward"
@@ -576,14 +579,14 @@ func TestAC2_NonQueueableLiveOperationReturns503BotOffline(t *testing.T) {
 	router.With(fx.queue.Middleware()).Get("/api/v1/computers/{computerId}/screen", func(w http.ResponseWriter, _ *http.Request) {
 		t.Error("screen handler should not run when bot is offline")
 	})
-	router.With(fx.queue.Middleware()).Get("/api/v1/runs/{runId}/events", func(w http.ResponseWriter, _ *http.Request) {
-		t.Error("run events handler should not run when bot is offline")
-	})
 	router.With(fx.queue.Middleware()).Post("/api/v1/bots/{botId}/teach/sessions", func(w http.ResponseWriter, _ *http.Request) {
 		t.Error("teach handler should not run when bot is offline")
 	})
-	router.With(fx.queue.Middleware()).Post("/api/v1/bots/{botId}/unknown-live-op", func(w http.ResponseWriter, _ *http.Request) {
-		t.Error("unknown live op should fail closed 503")
+	// Direct Handler() / explicit MarkOperation routes still fail closed with 503
+	// even for CloudHandled live ops or unregistered operations.
+	router.Get("/api/v1/runs/{runId}/events", fx.queue.Handler().ServeHTTP)
+	router.With(offline.MarkOperation("unknownLiveOp"), fx.queue.Middleware()).Post("/api/v1/bots/{botId}/unknown-live-op", func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("explicitly marked unknown live op should fail closed 503")
 	})
 
 	cases := []struct {
@@ -1215,6 +1218,1099 @@ func TestAC3_QueueableOperationsIdempotencyDrainEdgeCasesAndWireApp(t *testing.T
 			if err := cloudApp.Close(context.Background()); err != nil {
 				t.Fatalf("cloudApp.Close(%s): %v", role, err)
 			}
+		}
+	})
+}
+
+// startTunnelBot connects a real WebSocket + yamux bot session to h and returns
+// a disconnect function that cleanly tears down the session.
+func startTunnelBot(
+	t *testing.T,
+	h *tunnelhub.Hub,
+	priv ed25519.PrivateKey,
+	deviceID string,
+	botIDs []string,
+	handler http.Handler,
+) func() {
+	t.Helper()
+
+	hubMux := http.NewServeMux()
+	hubMux.Handle("/api/v1/tunnel", h)
+	hubSrv := httptest.NewServer(hubMux)
+
+	dialCtx, dialCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer dialCancel()
+	wsURL := "ws" + strings.TrimPrefix(hubSrv.URL, "http") + "/api/v1/tunnel"
+	ws, _, err := websocket.Dial(dialCtx, wsURL, &websocket.DialOptions{
+		Subprotocols: []string{tunnelhub.Subprotocol},
+	})
+	if err != nil {
+		hubSrv.Close()
+		t.Fatalf("websocket.Dial: %v", err)
+	}
+	_, rawChallenge, err := ws.Read(dialCtx)
+	if err != nil {
+		_ = ws.Close(websocket.StatusNormalClosure, "err")
+		hubSrv.Close()
+		t.Fatalf("read challenge: %v", err)
+	}
+	var ch tunnelhub.ChallengeFrame
+	if err := json.Unmarshal(rawChallenge, &ch); err != nil {
+		t.Fatalf("unmarshal challenge: %v", err)
+	}
+	nonce, err := base64.StdEncoding.DecodeString(ch.Nonce)
+	if err != nil {
+		t.Fatalf("decode nonce: %v", err)
+	}
+	sig, err := authdevices.SignChallenge(priv, nonce, deviceID, ch.ServerName)
+	if err != nil {
+		t.Fatalf("SignChallenge: %v", err)
+	}
+	authBytes, err := json.Marshal(tunnelhub.AuthFrame{
+		Type:      "auth",
+		DeviceID:  deviceID,
+		Signature: base64.StdEncoding.EncodeToString(sig),
+		Version:   "0.1.0.0.dev",
+		Platform:  string(prodcap.PlatformHugod),
+		BotIDs:    botIDs,
+	})
+	if err != nil {
+		t.Fatalf("marshal auth: %v", err)
+	}
+	if err := ws.Write(dialCtx, websocket.MessageText, authBytes); err != nil {
+		t.Fatalf("write auth: %v", err)
+	}
+	_, rawReady, err := ws.Read(dialCtx)
+	if err != nil {
+		t.Fatalf("read ready: %v", err)
+	}
+	var ready tunnelhub.ReadyFrame
+	if err := json.Unmarshal(rawReady, &ready); err != nil || ready.Type != "ready" {
+		t.Fatalf("unexpected ready frame: %+v (err=%v)", ready, err)
+	}
+
+	ws.SetReadLimit(-1)
+	connCtx, connCancel := context.WithCancel(context.Background())
+	netConn := websocket.NetConn(connCtx, ws, websocket.MessageBinary)
+	ymxCfg := yamux.DefaultConfig()
+	ymxCfg.LogOutput = io.Discard
+	botMux, err := yamux.Server(netConn, ymxCfg)
+	if err != nil {
+		connCancel()
+		t.Fatalf("yamux.Server: %v", err)
+	}
+	botSrv := &http.Server{Handler: handler}
+	go func() { _ = botSrv.Serve(botMux) }()
+
+	var once sync.Once
+	disconnect := func() {
+		once.Do(func() {
+			_ = botSrv.Close()
+			_ = botMux.Close()
+			_ = ws.Close(websocket.StatusNormalClosure, "disconnect")
+			connCancel()
+			hubSrv.Close()
+		})
+	}
+	t.Cleanup(disconnect)
+	return disconnect
+}
+
+// TestBugbot_EndToEndCloudWireAppRouterAndCommandAckDrain verifies Bug 1 & Bug 2:
+//   - WireApp attaches Queue.Middleware to a.APIMiddlewares on RoleAPI.
+//   - Unclassified cloud-native routes (/api/v1/bots, /api/v1/me,
+//     /api/v1/platform/status) and CloudHandled routes (answerApproval) pass
+//     straight through to cloud handlers without 503 hijacking.
+//   - Online bot routes forward live over yamux (200 OK).
+//   - Offline queueable routes enqueue 202 and offline live-only routes return
+//     503 bot_offline.
+//   - Draining via commands.Queue.HandleAck triggers Notifier via WireApp's
+//     AddOnAck hook AND cross-replica BusTopicCommandResult + CommandLookup,
+//     emitting message.delivered and scoped late-delivery push notifications.
+func TestBugbot_EndToEndCloudWireAppRouterAndCommandAckDrain(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 12, 19, 0, 0, 0, time.UTC)
+	clk := corefakes.NewFakeClock(now)
+	bus := corefakes.NewMemoryBus(clk)
+	pushFake := miscfakes.NewPush()
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("ed25519.GenerateKey: %v", err)
+	}
+	ver := "0.1.0.0.dev"
+
+	botsRepo := corefakes.NewMemoryRepo(func(b bots.Bot) string { return b.ID })
+	convsRepo := corefakes.NewMemoryRepo(func(c bots.Conversation) string { return c.ID })
+	leasesRepo := corefakes.NewMemoryRepo(func(l devices.BotLease) string { return l.BotID })
+	devicesRepo := corefakes.NewMemoryRepo(func(d devices.Device) string { return d.ID })
+	computersRepo := corefakes.NewMemoryRepo(func(c computers.Computer) string { return c.ID })
+	pushTokens := corefakes.NewMemoryRepo(func(p corestore.PushToken) string { return p.ID })
+	idemRepo := corefakes.NewMemoryRepo(
+		httpx.IdempotencyRecordID,
+		corefakes.WithClone(httpx.CloneIdempotencyRecord),
+	)
+
+	acmeCtx := ports.WithAccount(context.Background(), acctAcme)
+	globexCtx := ports.WithAccount(context.Background(), acctGlobex)
+	if err := devicesRepo.Put(acmeCtx, devices.Device{
+		ID:        devAcmeHost,
+		AccountID: acctAcme,
+		Name:      "acme-laptop",
+		Kind:      devices.DeviceKindDesktop,
+		PublicKey: pub,
+		Version:   &ver,
+		CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed device: %v", err)
+	}
+	if err := botsRepo.Put(acmeCtx, bots.Bot{
+		ID:        botAtlas,
+		AccountID: acctAcme,
+		Name:      "atlas",
+		Placement: forward.PlacementHost,
+	}); err != nil {
+		t.Fatalf("seed bot: %v", err)
+	}
+	if err := leasesRepo.Put(acmeCtx, devices.BotLease{
+		BotID:     botAtlas,
+		AccountID: acctAcme,
+		DeviceID:  devAcmeHost,
+		Fence:     1,
+		ExpiresAt: now.Add(2 * time.Minute),
+	}); err != nil {
+		t.Fatalf("seed lease: %v", err)
+	}
+	botIDCopy := botAtlas
+	if err := convsRepo.Put(acmeCtx, bots.Conversation{
+		ID:        convAcme,
+		AccountID: acctAcme,
+		BotID:     &botIDCopy,
+		Kind:      "dm",
+	}); err != nil {
+		t.Fatalf("seed conv: %v", err)
+	}
+	devIDCopy := devAcmeHost
+	if err := computersRepo.Put(acmeCtx, computers.Computer{
+		ID:        compAcme,
+		AccountID: acctAcme,
+		Name:      "atlas-box",
+		State:     "running",
+		DeviceID:  &devIDCopy,
+	}); err != nil {
+		t.Fatalf("seed computer: %v", err)
+	}
+	// Seed tokens for acme owner, acme member, and globex user.
+	for _, pt := range []corestore.PushToken{
+		{ID: "01J000000000000000PT0OWNR1", AccountID: acctAcme, UserID: userOwnerAcme, Platform: string(ports.PushPlatformAPNs), Token: "owner-tok-1", CreatedAt: now},
+		{ID: "01J000000000000000PT0MEMB1", AccountID: acctAcme, UserID: userMember, Platform: string(ports.PushPlatformWeb), Token: "member-tok-1", CreatedAt: now},
+		{ID: "01J000000000000000PT0GLOB9", AccountID: acctGlobex, UserID: userGlobex, Platform: string(ports.PushPlatformFCM), Token: "globex-tok-1", CreatedAt: now},
+	} {
+		ctx := acmeCtx
+		if pt.AccountID == acctGlobex {
+			ctx = globexCtx
+		}
+		if err := pushTokens.Put(ctx, pt); err != nil {
+			t.Fatalf("seed push token %s: %v", pt.ID, err)
+		}
+	}
+
+	lookup := &testDeviceLookup{
+		devs: map[string]devices.Device{
+			devAcmeHost: {
+				ID:        devAcmeHost,
+				AccountID: acctAcme,
+				Name:      "acme-laptop",
+				Kind:      devices.DeviceKindDesktop,
+				PublicKey: pub,
+				Version:   &ver,
+				CreatedAt: now,
+			},
+		},
+	}
+	hub := tunnelhub.New(tunnelhub.Config{
+		Verifier:   authdevices.NewVerifier(lookup, nil),
+		ServerName: "hugo.localtest.me",
+		ReplicaID:  "replica-wire-test",
+	})
+	t.Cleanup(func() { _ = hub.Close() })
+
+	providers, err := telemetry.Setup(
+		context.Background(),
+		app.RoleAPI.ServiceName(),
+		telemetry.WithEnvironment("test"),
+		telemetry.WithEndpoint("http://127.0.0.1:1"),
+		telemetry.WithExportTimeout(50*time.Millisecond),
+		telemetry.WithMetricInterval(time.Hour),
+		telemetry.WithLogWriter(io.Discard),
+		telemetry.WithWarningWriter(io.Discard),
+		telemetry.WithSetGlobal(false),
+		telemetry.WithDisableRetry(),
+	)
+	if err != nil {
+		t.Fatalf("telemetry.Setup: %v", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = providers.Shutdown(ctx)
+	})
+
+	cloudApp, err := app.New(context.Background(), app.Config{
+		Role:       app.RoleAPI,
+		ListenAddr: "127.0.0.1:0",
+	},
+		app.WithTelemetry(providers),
+		app.WithClock(clk),
+		app.WithRegistrations(
+			func(a *app.App) {
+				a.Bus = bus
+				a.Repos.Idempotency = idemRepo
+				a.Repos.Register("bots.bots", botsRepo)
+				a.Repos.Register("bots.conversations", convsRepo)
+				a.Repos.Register("devices.bot_leases", leasesRepo)
+				a.Repos.Register("devices.devices", devicesRepo)
+				a.Repos.Register("computers.computers", computersRepo)
+				a.Repos.Register("core.push_tokens", pushTokens)
+				a.Repos.Register(offline.RepoNamePushSender, pushFake)
+				a.Repos.Register(tunnelhub.RepoNameHub, hub)
+				a.Repos.Register(tunnelhub.RepoNameSessions, hub.Sessions())
+			},
+			commands.WireCloud,
+			forward.WireApp,
+			commands.WireHub,
+			offline.WireApp,
+		),
+	)
+	if err != nil {
+		t.Fatalf("app.New(RoleAPI): %v", err)
+	}
+	t.Cleanup(func() { _ = cloudApp.Close(context.Background()) })
+
+	if len(cloudApp.APIMiddlewares) == 0 {
+		t.Fatalf("expected offline.WireApp to append Queue.Middleware to cloudApp.APIMiddlewares")
+	}
+
+	// Build a realistic hugo-cloud API router using cloudApp.APIMiddlewares.
+	apiRouter := chi.NewRouter()
+	for _, mw := range cloudApp.APIMiddlewares {
+		apiRouter.Use(mw)
+	}
+	apiRouter.Get("/api/v1/bots", func(w http.ResponseWriter, _ *http.Request) {
+		_ = httpx.WriteJSON(w, http.StatusOK, map[string]any{"items": []string{botAtlas}})
+	})
+	apiRouter.Get("/api/v1/me", func(w http.ResponseWriter, _ *http.Request) {
+		_ = httpx.WriteJSON(w, http.StatusOK, map[string]any{"user_id": userOwnerAcme})
+	})
+	apiRouter.Get("/api/v1/platform/status", func(w http.ResponseWriter, _ *http.Request) {
+		_ = httpx.WriteJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+	})
+	apiRouter.Post("/api/v1/approvals/{approvalId}/answer", func(w http.ResponseWriter, _ *http.Request) {
+		_ = httpx.WriteJSON(w, http.StatusOK, map[string]any{"handled_by": "cloud_approvals_handler"})
+	})
+	apiRouter.Post("/api/v1/conversations/{conversationId}/messages", func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("fallback conversation handler should not run; Queue.Middleware should forward or enqueue")
+	})
+	apiRouter.Get("/api/v1/computers/{computerId}/terminal", func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("fallback terminal handler should not run; Queue.Middleware should forward or return 503")
+	})
+
+	// 1. Cloud-native unclassified routes and CloudHandled routes MUST pass straight through (200 OK).
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/v1/bots"},
+		{http.MethodGet, "/api/v1/me"},
+		{http.MethodGet, "/api/v1/platform/status"},
+		{http.MethodPost, "/api/v1/approvals/" + approvalAcme + "/answer"},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(`{}`)).WithContext(acmeOwnerCtx())
+		rec := httptest.NewRecorder()
+		apiRouter.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("cloud-native %s %s status = %d, want 200 (body=%s)", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 2. Connect real yamux bot -> sendMessage forwards live (200 OK) with zero queued commands.
+	var botHits atomic.Int32
+	disconnectBot := startTunnelBot(t, hub, priv, devAcmeHost, []string{botAtlas}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		botHits.Add(1)
+		_ = httpx.WriteJSON(w, http.StatusOK, map[string]any{"live": true, "path": r.URL.Path})
+	}))
+
+	onlineReq := httptest.NewRequest(http.MethodPost, "/api/v1/conversations/"+convAcme+"/messages", strings.NewReader(`{"text":"hello online"}`)).WithContext(acmeOwnerCtx())
+	onlineRec := httptest.NewRecorder()
+	apiRouter.ServeHTTP(onlineRec, onlineReq)
+	if onlineRec.Code != http.StatusOK || botHits.Load() != 1 {
+		t.Fatalf("online sendMessage = (status=%d, botHits=%d), want (200, 1) body=%s", onlineRec.Code, botHits.Load(), onlineRec.Body.String())
+	}
+
+	// 3. Disconnect bot -> live-only route returns 503 bot_offline, queueable route returns 202.
+	disconnectBot()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := hub.Sessions().GetForAccount(acctAcme, devAcmeHost); err != nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// Expire lease so TargetResolver reports ErrBotOffline while keeping devAcmeHost.
+	if err := leasesRepo.Put(acmeCtx, devices.BotLease{
+		BotID:     botAtlas,
+		AccountID: acctAcme,
+		DeviceID:  devAcmeHost,
+		Fence:     1,
+		ExpiresAt: now.Add(-1 * time.Minute),
+	}); err != nil {
+		t.Fatalf("expire lease: %v", err)
+	}
+
+	termReq := httptest.NewRequest(http.MethodGet, "/api/v1/computers/"+compAcme+"/terminal", nil).WithContext(acmeOwnerCtx())
+	termRec := httptest.NewRecorder()
+	apiRouter.ServeHTTP(termRec, termReq)
+	if termRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("offline terminal status = %d, want 503 (body=%s)", termRec.Code, termRec.Body.String())
+	}
+
+	deliveredSub, err := bus.Subscribe(context.Background(), offline.EventTypeMessageDelivered)
+	if err != nil {
+		t.Fatalf("Subscribe(%s): %v", offline.EventTypeMessageDelivered, err)
+	}
+	t.Cleanup(func() { _ = deliveredSub.Unsubscribe() })
+
+	resultSub, err := bus.Subscribe(context.Background(), commands.BusTopicCommandResult)
+	if err != nil {
+		t.Fatalf("Subscribe(%s): %v", commands.BusTopicCommandResult, err)
+	}
+	t.Cleanup(func() { _ = resultSub.Unsubscribe() })
+
+	qReq := httptest.NewRequest(http.MethodPost, "/api/v1/conversations/"+convAcme+"/messages", strings.NewReader(`{"text":"hello offline wired"}`)).WithContext(acmeOwnerCtx())
+	qReq.Header.Set(httpx.HeaderIdempotencyKey, "wired-e2e-1")
+	qRec := httptest.NewRecorder()
+	apiRouter.ServeHTTP(qRec, qReq)
+	if qRec.Code != http.StatusAccepted {
+		t.Fatalf("offline sendMessage status = %d, want 202 (body=%s)", qRec.Code, qRec.Body.String())
+	}
+
+	// 4. Drain via commands.QueueFromApp(cloudApp).HandleAck WITHOUT any manual OnAck wiring!
+	cmdQ := commands.QueueFromApp(cloudApp)
+	if cmdQ == nil {
+		t.Fatalf("commands.QueueFromApp(cloudApp) returned nil")
+	}
+	if _, err := cmdQ.HandleAck(context.Background(), acctAcme, devAcmeHost, commands.CommandAck{
+		AccountID: acctAcme,
+		DeviceID:  devAcmeHost,
+		CSeq:      1,
+		Status:    ports.CommandStatusApplied,
+		Data:      json.RawMessage(`{"run_id":"` + runAcme + `","message_id":"` + msgAcme + `"}`),
+	}); err != nil {
+		t.Fatalf("cmdQ.HandleAck: %v", err)
+	}
+
+	// Both BusTopicCommandResult AND EventTypeMessageDelivered MUST have been published!
+	select {
+	case rawRes := <-resultSub.Messages():
+		var resEv commands.CommandResultEvent
+		if err := json.Unmarshal(rawRes.Payload, &resEv); err != nil {
+			t.Fatalf("unmarshal CommandResultEvent: %v", err)
+		}
+		if resEv.CSeq != 1 || resEv.Status != ports.CommandStatusApplied {
+			t.Fatalf("unexpected CommandResultEvent: %+v", resEv)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for %s from WireCloud HandleAck", commands.BusTopicCommandResult)
+	}
+
+	select {
+	case rawDel := <-deliveredSub.Messages():
+		var delEv offline.MessageDeliveredEvent
+		if err := json.Unmarshal(rawDel.Payload, &delEv); err != nil {
+			t.Fatalf("unmarshal MessageDeliveredEvent: %v", err)
+		}
+		if delEv.UserID != userOwnerAcme || delEv.ConversationID != convAcme || delEv.RunID != runAcme {
+			t.Fatalf("unexpected MessageDeliveredEvent: %+v", delEv)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for %s from WireApp AddOnAck", offline.EventTypeMessageDelivered)
+	}
+
+	// Only userOwnerAcme's token should receive the push — NOT userMember or userGlobex!
+	sent := pushFake.Sent()
+	if len(sent) != 1 || sent[0].Token != "owner-tok-1" {
+		t.Fatalf("expected strictly 1 push to owner-tok-1, got %+v", sent)
+	}
+
+	// 5. Cross-replica drain: a separate replica Notifier.Run (with zero in-memory TrackQueued)
+	//    receives BusTopicCommandResult from another replica's HandleAck and recovers UserID via CommandLookup.
+	t.Run("cross_replica_bus_result_recovers_user_via_command_lookup", func(t *testing.T) {
+		crossBus := corefakes.NewMemoryBus(clk)
+		crossPush := miscfakes.NewPush()
+		sharedStore := commands.NewMemoryStore(clk)
+
+		// Replica B (Hub) runs Notifier.Run with ZERO in-memory TrackQueued state.
+		replicaBNotifier, err := offline.NewNotifier(offline.NotifierConfig{
+			Bus:        crossBus,
+			Push:       crossPush,
+			PushTokens: pushTokens,
+			CommandLookup: func(ctx context.Context, dev string, cseq int64) (ports.Command, error) {
+				return sharedStore.GetByCSeq(ctx, dev, cseq)
+			},
+			BusReconnectBackoff: 5 * time.Millisecond,
+			Clock:               clk,
+		})
+		if err != nil {
+			t.Fatalf("NewNotifier(replicaB): %v", err)
+		}
+		delSub, err := crossBus.Subscribe(context.Background(), offline.EventTypeMessageDelivered)
+		if err != nil {
+			t.Fatalf("Subscribe: %v", err)
+		}
+		t.Cleanup(func() { _ = delSub.Unsubscribe() })
+
+		runCtx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- replicaBNotifier.Run(runCtx) }()
+		t.Cleanup(func() {
+			cancel()
+			<-done
+		})
+		time.Sleep(25 * time.Millisecond)
+
+		// Replica A (API/Hub) has PublishResults=true and NO local OnAck callback.
+		replicaAQueue, err := commands.NewQueue(commands.QueueConfig{
+			Store:          sharedStore,
+			Bus:            crossBus,
+			Clock:          clk,
+			PublishResults: true,
+		})
+		if err != nil {
+			t.Fatalf("NewQueue(replicaA): %v", err)
+		}
+		payloadBytes, _ := json.Marshal(offline.QueuedCommandPayload{
+			OperationID:    "sendMessage",
+			Kind:           offline.KindSendMessage,
+			BotID:          botAtlas,
+			ConversationID: convAcme,
+			UserID:         userOwnerAcme,
+			QueuedAt:       now,
+		})
+		cmd, err := replicaAQueue.Enqueue(acmeCtx, devAcmeHost, offline.CommandSendMessage, payloadBytes)
+		if err != nil {
+			t.Fatalf("replicaA Enqueue: %v", err)
+		}
+		if _, err := replicaAQueue.HandleAck(context.Background(), acctAcme, devAcmeHost, commands.CommandAck{
+			AccountID: acctAcme,
+			DeviceID:  devAcmeHost,
+			CSeq:      cmd.CSeq,
+			Status:    ports.CommandStatusApplied,
+			Data:      json.RawMessage(`{"run_id":"` + runAcme + `"}`),
+		}); err != nil {
+			t.Fatalf("replicaA HandleAck: %v", err)
+		}
+
+		select {
+		case raw := <-delSub.Messages():
+			var ev offline.MessageDeliveredEvent
+			if err := json.Unmarshal(raw.Payload, &ev); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			if ev.UserID != userOwnerAcme || ev.ConversationID != convAcme {
+				t.Fatalf("unexpected cross-replica delivered event: %+v", ev)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for cross-replica message.delivered")
+		}
+		if got := crossPush.Sent(); len(got) != 1 || got[0].Token != "owner-tok-1" {
+			t.Fatalf("expected 1 cross-replica push to owner-tok-1, got %+v", got)
+		}
+	})
+}
+
+// TestBugbot_ResolveTargetChannelsApprovalsRunsRoutinesBodyAndAccountFallback
+// verifies Bug 3: resolveTarget resolves channelId (LeadBotID + ChannelMembers),
+// channel conversations (conv.BotID == nil), approvalId (Detail + RunID),
+// runId (BotID + ConversationID), routineId, JSON body hints (restoring r.Body),
+// and sole active tenant host device fallback — both online (200 live) and
+// offline (202 queued), while rejecting cross-tenant IDs with 404.
+func TestBugbot_ResolveTargetChannelsApprovalsRunsRoutinesBodyAndAccountFallback(t *testing.T) {
+	t.Parallel()
+
+	const (
+		chanLeadAcme    = "01J000000000000000CHN1ACME"
+		chanMembersAcme = "01J000000000000000CHN2ACME"
+		chanGlobex      = "01J000000000000000CHN0GLOB"
+		convChanAcme    = "01J000000000000000CNV2ACME"
+		approvalDetail  = "01J000000000000000APR1ACME"
+		approvalViaRun  = "01J000000000000000APR2ACME"
+		approvalGlobex  = "01J000000000000000APR0GLOB"
+		runViaConv      = "01J000000000000000RUN2ACME"
+		runGlobex       = "01J000000000000000RUN0GLOB"
+		routineAcme     = "01J000000000000000RTN1ACME"
+		routineGlobex   = "01J000000000000000RTN0GLOB"
+	)
+
+	now := time.Date(2026, 12, 12, 19, 15, 0, 0, time.UTC)
+	clk := corefakes.NewFakeClock(now)
+	bus := corefakes.NewMemoryBus(clk)
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("ed25519.GenerateKey: %v", err)
+	}
+	ver := "0.1.0.0.dev"
+
+	botsRepo := corefakes.NewMemoryRepo(func(b bots.Bot) string { return b.ID })
+	convsRepo := corefakes.NewMemoryRepo(func(c bots.Conversation) string { return c.ID })
+	channelsRepo := corefakes.NewMemoryRepo(func(c bots.Channel) string { return c.ID })
+	membersRepo := corefakes.NewMemoryRepo(func(m bots.ChannelMember) string { return m.ChannelID + ":" + m.MemberID })
+	approvalsRepo := corefakes.NewMemoryRepo(func(a approvalsstore.Approval) string { return a.ID })
+	runsRepo := corefakes.NewMemoryRepo(func(r bots.Run) string { return r.ID })
+	routinesRepo := corefakes.NewMemoryRepo(func(r routines.Routine) string { return r.ID })
+	leasesRepo := corefakes.NewMemoryRepo(func(l devices.BotLease) string { return l.BotID })
+	devicesRepo := corefakes.NewMemoryRepo(func(d devices.Device) string { return d.ID })
+	computersRepo := corefakes.NewMemoryRepo(func(c computers.Computer) string { return c.ID })
+
+	acmeCtx := ports.WithAccount(context.Background(), acctAcme)
+	globexCtx := ports.WithAccount(context.Background(), acctGlobex)
+
+	_ = devicesRepo.Put(acmeCtx, devices.Device{ID: devAcmeHost, AccountID: acctAcme, Name: "acme-host", Kind: devices.DeviceKindDesktop, PublicKey: pub, Version: &ver})
+	_ = devicesRepo.Put(globexCtx, devices.Device{ID: devGlobexHost, AccountID: acctGlobex, Name: "globex-host", Kind: devices.DeviceKindDesktop})
+	_ = botsRepo.Put(acmeCtx, bots.Bot{ID: botAtlas, AccountID: acctAcme, Name: "atlas", Placement: forward.PlacementHost})
+	_ = leasesRepo.Put(acmeCtx, devices.BotLease{BotID: botAtlas, AccountID: acctAcme, DeviceID: devAcmeHost, Fence: 1, ExpiresAt: now.Add(5 * time.Minute)})
+
+	leadBot := botAtlas
+	_ = channelsRepo.Put(acmeCtx, bots.Channel{ID: chanLeadAcme, AccountID: acctAcme, Name: "general", LeadBotID: &leadBot})
+	_ = channelsRepo.Put(acmeCtx, bots.Channel{ID: chanMembersAcme, AccountID: acctAcme, Name: "no-lead"})
+	_ = membersRepo.Put(acmeCtx, bots.ChannelMember{ChannelID: chanMembersAcme, AccountID: acctAcme, MemberKind: "bot", MemberID: botAtlas})
+	_ = channelsRepo.Put(globexCtx, bots.Channel{ID: chanGlobex, AccountID: acctGlobex, Name: "secret"})
+
+	chRef := chanLeadAcme
+	_ = convsRepo.Put(acmeCtx, bots.Conversation{ID: convChanAcme, AccountID: acctAcme, ChannelID: &chRef, Kind: "channel"})
+	_ = runsRepo.Put(acmeCtx, bots.Run{ID: runAcme, AccountID: acctAcme, BotID: botAtlas, ConversationID: convChanAcme})
+	_ = runsRepo.Put(acmeCtx, bots.Run{ID: runViaConv, AccountID: acctAcme, BotID: "", ConversationID: convChanAcme})
+	_ = runsRepo.Put(globexCtx, bots.Run{ID: runGlobex, AccountID: acctGlobex, BotID: "01J000000000000000BOT0GLOB"})
+	_ = approvalsRepo.Put(acmeCtx, approvalsstore.Approval{ID: approvalDetail, AccountID: acctAcme, RunID: "", Detail: approvalsstore.JSONBytes(`{"device_id":"` + devAcmeHost + `"}`)})
+	_ = approvalsRepo.Put(acmeCtx, approvalsstore.Approval{ID: approvalViaRun, AccountID: acctAcme, RunID: runAcme, Detail: approvalsstore.JSONBytes(`{}`)})
+	_ = approvalsRepo.Put(globexCtx, approvalsstore.Approval{ID: approvalGlobex, AccountID: acctGlobex, RunID: runGlobex, Detail: approvalsstore.JSONBytes(`{}`)})
+	_ = routinesRepo.Put(acmeCtx, routines.Routine{ID: routineAcme, AccountID: acctAcme, BotID: botAtlas, Name: "daily"})
+	_ = routinesRepo.Put(globexCtx, routines.Routine{ID: routineGlobex, AccountID: acctGlobex, BotID: "01J000000000000000BOT0GLOB", Name: "globex-daily"})
+
+	hub := tunnelhub.New(tunnelhub.Config{
+		Verifier: authdevices.NewVerifier(&testDeviceLookup{
+			devs: map[string]devices.Device{
+				devAcmeHost: {ID: devAcmeHost, AccountID: acctAcme, Name: "acme-host", Kind: devices.DeviceKindDesktop, PublicKey: pub, Version: &ver, CreatedAt: now},
+			},
+		}, nil),
+		ServerName: "hugo.localtest.me",
+		ReplicaID:  "replica-target-test",
+	})
+	t.Cleanup(func() { _ = hub.Close() })
+
+	resolver, err := forward.NewTargetResolver(forward.TargetResolverConfig{
+		Bots:      botsRepo,
+		Leases:    leasesRepo,
+		Computers: computersRepo,
+		Devices:   devicesRepo,
+		Online: forward.OnlineCheckerFunc(func(_ context.Context, accountID, deviceID string) bool {
+			sess, gErr := hub.Sessions().GetForAccount(accountID, deviceID)
+			return gErr == nil && sess != nil && !sess.IsClosed()
+		}),
+		Clock: clk,
+	})
+	if err != nil {
+		t.Fatalf("NewTargetResolver: %v", err)
+	}
+	fwd, err := forward.New(forward.Config{
+		Sessions:       hub.Sessions(),
+		TargetResolver: resolver,
+		Clock:          clk,
+	})
+	if err != nil {
+		t.Fatalf("forward.New: %v", err)
+	}
+	cmdStore := commands.NewMemoryStore(clk)
+	cmdQueue, err := commands.NewQueue(commands.QueueConfig{Store: cmdStore, Bus: bus, Clock: clk})
+	if err != nil {
+		t.Fatalf("commands.NewQueue: %v", err)
+	}
+	q, err := offline.NewQueue(offline.QueueConfig{
+		Forwarder:      fwd,
+		Commands:       cmdQueue,
+		TargetResolver: resolver,
+		Conversations:  convsRepo,
+		Channels:       channelsRepo,
+		ChannelMembers: membersRepo,
+		Approvals:      approvalsRepo,
+		Runs:           runsRepo,
+		Routines:       routinesRepo,
+		Computers:      computersRepo,
+		Devices:        devicesRepo,
+		Clock:          clk,
+	})
+	if err != nil {
+		t.Fatalf("offline.NewQueue: %v", err)
+	}
+
+	var (
+		botMu         sync.Mutex
+		forwardedBody string
+	)
+	disconnectBot := startTunnelBot(t, hub, priv, devAcmeHost, []string{botAtlas}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		botMu.Lock()
+		forwardedBody = string(raw)
+		botMu.Unlock()
+		_ = httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "path": r.URL.Path})
+	}))
+
+	router := chi.NewRouter()
+	router.With(q.Middleware()).Post("/api/v1/channels/{channelId}/messages", nil)
+	router.With(q.Middleware()).Post("/api/v1/conversations/{conversationId}/messages", nil)
+	router.With(q.Middleware()).Patch("/api/v1/routines/{routineId}", nil)
+	router.With(q.Middleware()).Post("/api/v1/bots", nil)
+	router.With(q.Middleware()).Put("/api/v1/memory/shared", nil)
+	// Direct Handler() exercises answerApproval and cancelRun resolution too.
+	router.Post("/api/v1/approvals/{approvalId}/answer", q.Handler().ServeHTTP)
+	router.Post("/api/v1/runs/{runId}/cancel", q.Handler().ServeHTTP)
+
+	routes := []struct {
+		name   string
+		method string
+		path   string
+		body   string
+	}{
+		{"channel_lead_bot", http.MethodPost, "/api/v1/channels/" + chanLeadAcme + "/messages", `{"text":"lead"}`},
+		{"channel_members_fallback", http.MethodPost, "/api/v1/channels/" + chanMembersAcme + "/messages", `{"text":"member"}`},
+		{"channel_conversation_nil_bot_id", http.MethodPost, "/api/v1/conversations/" + convChanAcme + "/messages", `{"text":"chan-conv"}`},
+		{"approval_via_detail_device", http.MethodPost, "/api/v1/approvals/" + approvalDetail + "/answer", `{"answer":"allow"}`},
+		{"approval_via_run_bot", http.MethodPost, "/api/v1/approvals/" + approvalViaRun + "/answer", `{"answer":"allow"}`},
+		{"run_via_bot", http.MethodPost, "/api/v1/runs/" + runAcme + "/cancel", `{"reason":"stop"}`},
+		{"run_via_channel_conv", http.MethodPost, "/api/v1/runs/" + runViaConv + "/cancel", `{"reason":"stop"}`},
+		{"routine_via_bot", http.MethodPatch, "/api/v1/routines/" + routineAcme, `{"enabled":false}`},
+		{"body_scoped_device_id", http.MethodPost, "/api/v1/bots", `{"name":"nova","device_id":"` + devAcmeHost + `"}`},
+		{"account_sole_host_fallback", http.MethodPut, "/api/v1/memory/shared", `{"content":"shared note"}`},
+	}
+
+	// Online: every single route MUST forward live to the connected bot (200 OK), never 503!
+	for _, tc := range routes {
+		t.Run("online/"+tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body)).WithContext(acmeOwnerCtx())
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("online %s status = %d, want 200 (body=%s)", tc.name, rec.Code, rec.Body.String())
+			}
+			botMu.Lock()
+			gotBody := forwardedBody
+			botMu.Unlock()
+			if gotBody != tc.body {
+				t.Fatalf("online %s forwarded body = %q, want %q (body must stay intact after peek)", tc.name, gotBody, tc.body)
+			}
+		})
+	}
+
+	// Cross-tenant targets MUST return 404 even while acme's bot is online!
+	for _, tc := range []struct {
+		name   string
+		method string
+		path   string
+		body   string
+	}{
+		{"cross_tenant_channel", http.MethodPost, "/api/v1/channels/" + chanGlobex + "/messages", `{"text":"x"}`},
+		{"cross_tenant_approval", http.MethodPost, "/api/v1/approvals/" + approvalGlobex + "/answer", `{"answer":"allow"}`},
+		{"cross_tenant_run", http.MethodPost, "/api/v1/runs/" + runGlobex + "/cancel", `{}`},
+		{"cross_tenant_routine", http.MethodPatch, "/api/v1/routines/" + routineGlobex, `{}`},
+		{"cross_tenant_body_device", http.MethodPost, "/api/v1/bots", `{"name":"hijack","device_id":"` + devGlobexHost + `"}`},
+	} {
+		t.Run("cross_tenant/"+tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body)).WithContext(acmeOwnerCtx())
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != http.StatusNotFound {
+				t.Fatalf("%s status = %d, want 404 (body=%s)", tc.name, rec.Code, rec.Body.String())
+			}
+		})
+	}
+
+	// Disconnect bot & expire lease -> every single queueable route MUST enqueue 202 to devAcmeHost!
+	disconnectBot()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := hub.Sessions().GetForAccount(acctAcme, devAcmeHost); err != nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	_ = leasesRepo.Put(acmeCtx, devices.BotLease{BotID: botAtlas, AccountID: acctAcme, DeviceID: devAcmeHost, Fence: 1, ExpiresAt: now.Add(-1 * time.Minute)})
+
+	for i, tc := range routes {
+		t.Run("offline/"+tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body)).WithContext(acmeOwnerCtx())
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != http.StatusAccepted {
+				t.Fatalf("offline %s status = %d, want 202 (body=%s)", tc.name, rec.Code, rec.Body.String())
+			}
+			var body map[string]any
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatalf("decode 202: %v", err)
+			}
+			if body["device_id"] != devAcmeHost || int(body["command_cseq"].(float64)) != i+1 {
+				t.Fatalf("offline %s body = %+v, want device_id=%s cseq=%d", tc.name, body, devAcmeHost, i+1)
+			}
+		})
+	}
+}
+
+// TestBugbot_EmptyUserIDFailsClosedAndCommandLookupErrorPropagates verifies Bug 4:
+//   - When UserID == "" (e.g. API-key principal), Notifier publishes
+//     message.delivered but fails closed with ZERO push notifications (never
+//     broadcasts across the tenant).
+//   - When CommandLookup returns an error on HandleResultEvent, the error is
+//     propagated and zero pushes / delivered events are emitted.
+//   - When UserID is present, push targets are strictly scoped to that user
+//     within the tenant (even if a custom TargetResolver returns other users).
+func TestBugbot_EmptyUserIDFailsClosedAndCommandLookupErrorPropagates(t *testing.T) {
+	t.Parallel()
+
+	t.Run("api_key_empty_user_id_never_broadcasts_tenant_pushes", func(t *testing.T) {
+		fx := newOfflineFixture(t)
+		acmeCtx := ports.WithAccount(context.Background(), acctAcme)
+		// Add a second user's push token in the same tenant to prove zero broadcast.
+		if err := fx.pushTokens.Put(acmeCtx, corestore.PushToken{
+			ID:        "01J000000000000000PT0ACME3",
+			AccountID: acctAcme,
+			UserID:    userMember,
+			Platform:  string(ports.PushPlatformFCM),
+			Token:     "fcm-secret-token-acme-member",
+			CreatedAt: fx.clk.Now(),
+		}); err != nil {
+			t.Fatalf("seed member push token: %v", err)
+		}
+
+		deliveredSub, err := fx.bus.Subscribe(context.Background(), offline.EventTypeMessageDelivered)
+		if err != nil {
+			t.Fatalf("Subscribe: %v", err)
+		}
+		t.Cleanup(func() { _ = deliveredSub.Unsubscribe() })
+
+		// API-key principal with empty UserID queues an offline message.
+		apiKeyCtx := enforcer.WithPrincipal(acmeCtx, enforcer.Principal{
+			Subject:   "apikey:01J000000000000000KEY0ACME",
+			UserID:    "",
+			AccountID: acctAcme,
+		})
+		op, _ := offline.LookupOperation("sendMessage")
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/conversations/"+convAcme+"/messages", strings.NewReader(`{"text":"from api key"}`)).WithContext(apiKeyCtx)
+		rec := httptest.NewRecorder()
+		fx.fwd.ForwardHTTP(rec, req, devAcmeHost, fx.queue.RouteOptions(op))
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("enqueue status = %d, want 202 (body=%s)", rec.Code, rec.Body.String())
+		}
+
+		if _, err := fx.cmdQueue.HandleAck(context.Background(), acctAcme, devAcmeHost, commands.CommandAck{
+			AccountID: acctAcme,
+			DeviceID:  devAcmeHost,
+			CSeq:      1,
+			Status:    ports.CommandStatusApplied,
+			Data:      json.RawMessage(`{"run_id":"` + runAcme + `"}`),
+		}); err != nil {
+			t.Fatalf("HandleAck: %v", err)
+		}
+
+		select {
+		case raw := <-deliveredSub.Messages():
+			var ev offline.MessageDeliveredEvent
+			if err := json.Unmarshal(raw.Payload, &ev); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			if ev.UserID != "" {
+				t.Fatalf("expected empty UserID in event, got %q", ev.UserID)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("timed out waiting for message.delivered")
+		}
+
+		if got := fx.push.Sent(); len(got) != 0 {
+			t.Fatalf("empty UserID MUST fail closed with 0 pushes across tenant, got %+v", got)
+		}
+	})
+
+	t.Run("command_lookup_error_propagates_and_sends_zero_pushes", func(t *testing.T) {
+		fx := newOfflineFixture(t)
+		lookupErr := errors.New("db temporarily unavailable")
+		notifier, err := offline.NewNotifier(offline.NotifierConfig{
+			Bus:        fx.bus,
+			Push:       fx.push,
+			PushTokens: fx.pushTokens,
+			CommandLookup: func(context.Context, string, int64) (ports.Command, error) {
+				return ports.Command{}, lookupErr
+			},
+			Clock:  fx.clk,
+			Logger: fx.logger,
+		})
+		if err != nil {
+			t.Fatalf("NewNotifier: %v", err)
+		}
+
+		err = notifier.HandleResultEvent(context.Background(), commands.CommandResultEvent{
+			AccountID: acctAcme,
+			DeviceID:  devAcmeHost,
+			CSeq:      1,
+			Type:      offline.CommandSendMessage,
+			Status:    ports.CommandStatusApplied,
+		})
+		if !errors.Is(err, lookupErr) {
+			t.Fatalf("HandleResultEvent err = %v, want wrapped %v", err, lookupErr)
+		}
+		if got := fx.push.Sent(); len(got) != 0 {
+			t.Fatalf("expected 0 pushes on commandLookup error, got %+v", got)
+		}
+	})
+
+	t.Run("custom_target_resolver_cannot_leak_across_users_or_empty_user", func(t *testing.T) {
+		fx := newOfflineFixture(t)
+		notifier, err := offline.NewNotifier(offline.NotifierConfig{
+			Bus:  fx.bus,
+			Push: fx.push,
+			TargetResolver: func(_ context.Context, _ offline.MessageDeliveredEvent) ([]offline.PushTarget, error) {
+				return []offline.PushTarget{
+					{TokenID: "t1", UserID: userOwnerAcme, Platform: ports.PushPlatformAPNs, Token: "owner-ok"},
+					{TokenID: "t2", UserID: userMember, Platform: ports.PushPlatformWeb, Token: "other-user-leak"},
+					{TokenID: "t3", UserID: userGlobex, Platform: ports.PushPlatformFCM, Token: "other-acct-leak"},
+				}, nil
+			},
+			Clock:  fx.clk,
+			Logger: fx.logger,
+		})
+		if err != nil {
+			t.Fatalf("NewNotifier: %v", err)
+		}
+
+		payloadWithUser, _ := json.Marshal(offline.QueuedCommandPayload{
+			OperationID:    "sendMessage",
+			Kind:           offline.KindSendMessage,
+			BotID:          botAtlas,
+			ConversationID: convAcme,
+			UserID:         userOwnerAcme,
+		})
+		if err := notifier.HandleCommandAck(context.Background(), ports.Command{
+			AccountID: acctAcme,
+			DeviceID:  devAcmeHost,
+			CSeq:      1,
+			Type:      offline.CommandSendMessage,
+			Payload:   payloadWithUser,
+			Status:    ports.CommandStatusApplied,
+		}, commands.CommandAck{AccountID: acctAcme, DeviceID: devAcmeHost, CSeq: 1, Status: ports.CommandStatusApplied}); err != nil {
+			t.Fatalf("HandleCommandAck(with user): %v", err)
+		}
+		if got := fx.push.Sent(); len(got) != 1 || got[0].Token != "owner-ok" {
+			t.Fatalf("expected strictly 1 push to owner-ok, got %+v", got)
+		}
+
+		// Empty UserID must still produce zero pushes even when TargetResolver returns targets.
+		payloadNoUser, _ := json.Marshal(offline.QueuedCommandPayload{
+			OperationID:    "sendMessage",
+			Kind:           offline.KindSendMessage,
+			BotID:          botAtlas,
+			ConversationID: convAcme,
+			UserID:         "",
+		})
+		if err := notifier.HandleCommandAck(context.Background(), ports.Command{
+			AccountID: acctAcme,
+			DeviceID:  devAcmeHost,
+			CSeq:      2,
+			Type:      offline.CommandSendMessage,
+			Payload:   payloadNoUser,
+			Status:    ports.CommandStatusApplied,
+		}, commands.CommandAck{AccountID: acctAcme, DeviceID: devAcmeHost, CSeq: 2, Status: ports.CommandStatusApplied}); err != nil {
+			t.Fatalf("HandleCommandAck(empty user): %v", err)
+		}
+		if got := fx.push.Sent(); len(got) != 1 {
+			t.Fatalf("empty UserID must not send additional pushes, got %d", len(got))
+		}
+	})
+}
+
+type cancelAfterEnqueueCommands struct {
+	inner    ports.Commands
+	onCommit func()
+}
+
+func (c *cancelAfterEnqueueCommands) Enqueue(ctx context.Context, deviceID, cmdType string, payload json.RawMessage) (ports.Command, error) {
+	cmd, err := c.inner.Enqueue(ctx, deviceID, cmdType, payload)
+	if err == nil && c.onCommit != nil {
+		c.onCommit()
+	}
+	return cmd, err
+}
+
+type failingIdemRepo struct {
+	ports.Repo[httpx.IdempotencyRecord]
+	failPut atomic.Bool
+	putCtxs []error
+	mu      sync.Mutex
+}
+
+func (r *failingIdemRepo) Put(ctx context.Context, rec httpx.IdempotencyRecord) error {
+	r.mu.Lock()
+	r.putCtxs = append(r.putCtxs, ctx.Err())
+	r.mu.Unlock()
+	if r.failPut.Load() {
+		return errors.New("simulated idempotency store failure")
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return r.Repo.Put(ctx, rec)
+}
+
+// TestBugbot_IdempotencySurvivesCanceledContextAndCrashDedup verifies Bug 5:
+//   - If the client disconnects (request context cancels) immediately after
+//     commands.Enqueue commits, storeIdempotency still persists the record
+//     using context.WithoutCancel so retries never duplicate the command.
+//   - Even if idempotencyRepo.Put fails or a process crashes right after
+//     Enqueue, retrying on a fresh Queue deduplicates via commands.Queue.Enqueue
+//     (same CSeq on identical retry, 409 idempotency_key_reuse on mismatch).
+func TestBugbot_IdempotencySurvivesCanceledContextAndCrashDedup(t *testing.T) {
+	t.Parallel()
+
+	t.Run("disconnect_right_after_enqueue_still_persists_idempotency", func(t *testing.T) {
+		fx := newOfflineFixture(t)
+		reqCtx, cancelReq := context.WithCancel(acmeOwnerCtx())
+
+		idemWrap := &failingIdemRepo{Repo: fx.idemRepo}
+		cmdWrap := &cancelAfterEnqueueCommands{
+			inner:    fx.cmdQueue,
+			onCommit: cancelReq,
+		}
+		q, err := offline.NewQueue(offline.QueueConfig{
+			Forwarder:       fx.fwd,
+			Commands:        cmdWrap,
+			TargetResolver:  fx.resolver,
+			Conversations:   fx.convsRepo,
+			IdempotencyRepo: idemWrap,
+			Clock:           fx.clk,
+			Logger:          fx.logger,
+		})
+		if err != nil {
+			t.Fatalf("NewQueue: %v", err)
+		}
+
+		op, _ := offline.LookupOperation("sendMessage")
+		body := `{"text":"disconnect right after enqueue"}`
+		req1 := httptest.NewRequest(http.MethodPost, "/api/v1/conversations/"+convAcme+"/messages", strings.NewReader(body)).WithContext(reqCtx)
+		req1.Header.Set(httpx.HeaderIdempotencyKey, "disconnect-key-1")
+		rec1 := httptest.NewRecorder()
+		fx.fwd.ForwardHTTP(rec1, req1, devAcmeHost, q.RouteOptions(op))
+
+		if reqCtx.Err() == nil {
+			t.Fatalf("expected request context to have been canceled right after Enqueue")
+		}
+		idemWrap.mu.Lock()
+		putErrs := append([]error(nil), idemWrap.putCtxs...)
+		idemWrap.mu.Unlock()
+		if len(putErrs) != 1 || putErrs[0] != nil {
+			t.Fatalf("expected idempotencyRepo.Put to receive non-canceled detached context, got ctx errs=%v", putErrs)
+		}
+
+		// Retry with a fresh request context MUST replay cseq 1 without enqueuing a second command.
+		req2 := httptest.NewRequest(http.MethodPost, "/api/v1/conversations/"+convAcme+"/messages", strings.NewReader(body)).WithContext(acmeOwnerCtx())
+		req2.Header.Set(httpx.HeaderIdempotencyKey, "disconnect-key-1")
+		rec2 := httptest.NewRecorder()
+		fx.fwd.ForwardHTTP(rec2, req2, devAcmeHost, q.RouteOptions(op))
+		if rec2.Code != http.StatusAccepted || rec2.Header().Get(offline.HeaderCommandCSeq) != "1" {
+			t.Fatalf("retry after disconnect = (status=%d, cseq=%q), want (202, 1)", rec2.Code, rec2.Header().Get(offline.HeaderCommandCSeq))
+		}
+		acmeCtx := ports.WithAccount(context.Background(), acctAcme)
+		unacked, err := fx.cmdQueue.ListUnacked(acmeCtx, devAcmeHost, 10)
+		if err != nil || len(unacked) != 1 {
+			t.Fatalf("expected strictly 1 command after disconnect+retry, got %d (err=%v)", len(unacked), err)
+		}
+	})
+
+	t.Run("crash_or_idempotency_put_failure_deduplicates_in_commands_enqueue", func(t *testing.T) {
+		fx := newOfflineFixture(t)
+		idemWrap := &failingIdemRepo{Repo: fx.idemRepo}
+		idemWrap.failPut.Store(true)
+
+		q1, err := offline.NewQueue(offline.QueueConfig{
+			Forwarder:       fx.fwd,
+			Commands:        fx.cmdQueue,
+			TargetResolver:  fx.resolver,
+			Conversations:   fx.convsRepo,
+			IdempotencyRepo: idemWrap,
+			Clock:           fx.clk,
+			Logger:          fx.logger,
+		})
+		if err != nil {
+			t.Fatalf("NewQueue(q1): %v", err)
+		}
+		op, _ := offline.LookupOperation("sendMessage")
+		body := `{"text":"crash after enqueue"}`
+
+		req1 := httptest.NewRequest(http.MethodPost, "/api/v1/conversations/"+convAcme+"/messages", strings.NewReader(body)).WithContext(acmeOwnerCtx())
+		req1.Header.Set(httpx.HeaderIdempotencyKey, "crash-dedup-key-1")
+		rec1 := httptest.NewRecorder()
+		fx.fwd.ForwardHTTP(rec1, req1, devAcmeHost, q1.RouteOptions(op))
+		if rec1.Code != http.StatusAccepted || rec1.Header().Get(offline.HeaderCommandCSeq) != "1" {
+			t.Fatalf("initial enqueue = (status=%d, cseq=%q), want (202, 1)", rec1.Code, rec1.Header().Get(offline.HeaderCommandCSeq))
+		}
+
+		// Simulate another replica / post-crash Queue with an empty idempotency repo:
+		// commands.Queue.Enqueue must deduplicate via durable idempotency_record_id.
+		emptyIdem := corefakes.NewMemoryRepo(httpx.IdempotencyRecordID, corefakes.WithClone(httpx.CloneIdempotencyRecord))
+		q2, err := offline.NewQueue(offline.QueueConfig{
+			Forwarder:       fx.fwd,
+			Commands:        fx.cmdQueue,
+			TargetResolver:  fx.resolver,
+			Conversations:   fx.convsRepo,
+			IdempotencyRepo: emptyIdem,
+			Clock:           fx.clk,
+			Logger:          fx.logger,
+		})
+		if err != nil {
+			t.Fatalf("NewQueue(q2): %v", err)
+		}
+
+		// Identical retry must return the SAME CSeq=1 without creating a duplicate command.
+		req2 := httptest.NewRequest(http.MethodPost, "/api/v1/conversations/"+convAcme+"/messages", strings.NewReader(body)).WithContext(acmeOwnerCtx())
+		req2.Header.Set(httpx.HeaderIdempotencyKey, "crash-dedup-key-1")
+		rec2 := httptest.NewRecorder()
+		fx.fwd.ForwardHTTP(rec2, req2, devAcmeHost, q2.RouteOptions(op))
+		if rec2.Code != http.StatusAccepted || rec2.Header().Get(offline.HeaderCommandCSeq) != "1" {
+			t.Fatalf("post-crash identical retry = (status=%d, cseq=%q), want (202, 1) body=%s", rec2.Code, rec2.Header().Get(offline.HeaderCommandCSeq), rec2.Body.String())
+		}
+
+		// Conflicting retry with a different body on a fresh Queue must return 409 idempotency_key_reuse!
+		emptyIdem2 := corefakes.NewMemoryRepo(httpx.IdempotencyRecordID, corefakes.WithClone(httpx.CloneIdempotencyRecord))
+		q3, err := offline.NewQueue(offline.QueueConfig{
+			Forwarder:       fx.fwd,
+			Commands:        fx.cmdQueue,
+			TargetResolver:  fx.resolver,
+			Conversations:   fx.convsRepo,
+			IdempotencyRepo: emptyIdem2,
+			Clock:           fx.clk,
+			Logger:          fx.logger,
+		})
+		if err != nil {
+			t.Fatalf("NewQueue(q3): %v", err)
+		}
+		req3 := httptest.NewRequest(http.MethodPost, "/api/v1/conversations/"+convAcme+"/messages", strings.NewReader(`{"text":"different body"}`)).WithContext(acmeOwnerCtx())
+		req3.Header.Set(httpx.HeaderIdempotencyKey, "crash-dedup-key-1")
+		rec3 := httptest.NewRecorder()
+		fx.fwd.ForwardHTTP(rec3, req3, devAcmeHost, q3.RouteOptions(op))
+		if rec3.Code != http.StatusConflict {
+			t.Fatalf("post-crash conflicting retry status = %d, want 409 (body=%s)", rec3.Code, rec3.Body.String())
+		}
+
+		acmeCtx := ports.WithAccount(context.Background(), acctAcme)
+		unacked, err := fx.cmdQueue.ListUnacked(acmeCtx, devAcmeHost, 10)
+		if err != nil || len(unacked) != 1 {
+			t.Fatalf("expected strictly 1 durable command after crash retries, got %d (err=%v)", len(unacked), err)
 		}
 	})
 }
