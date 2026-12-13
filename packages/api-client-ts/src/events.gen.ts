@@ -41,6 +41,9 @@ export const EVENT_TYPES = [
   'teach.stopped',
   'tool.finished',
   'tool.started',
+  'usage.budget.exceeded',
+  'usage.budget.threshold',
+  'usage.reconciled',
   'usage.recorded',
 ] as const;
 
@@ -624,15 +627,83 @@ export interface ToolStartedEvent extends EventEnvelopeBase {
   data: ToolStartedData;
 }
 
+export interface UsageBudgetExceededData {
+  budget_id: string;
+  period: string;
+  spend_micros: number;
+  limit_micros: number;
+  hard_stop_enabled: boolean;
+  bot_id?: string;
+}
+
+export interface UsageBudgetExceededEvent extends EventEnvelopeBase {
+  readonly type: 'usage.budget.exceeded';
+  data: UsageBudgetExceededData;
+}
+
+export interface UsageBudgetThresholdData {
+  budget_id: string;
+  period: string;
+  spend_micros: number;
+  limit_micros: number;
+  threshold_pct: number;
+  bot_id?: string;
+}
+
+export interface UsageBudgetThresholdEvent extends EventEnvelopeBase {
+  readonly type: 'usage.budget.threshold';
+  data: UsageBudgetThresholdData;
+}
+
+export interface UsageReconciledData {
+  period: string;
+  kind: string;
+  ledger_micros: number;
+  upstream_micros: number;
+  drift_bps: number;
+  alert_raised: boolean;
+}
+
+export interface UsageReconciledEvent extends EventEnvelopeBase {
+  readonly type: 'usage.reconciled';
+  data: UsageReconciledData;
+}
+
 export interface UsageRecordedData {
   account_id: string;
   model: string;
   input_tokens: number;
   output_tokens: number;
   cost_micros: number;
+  billed_cost_micros?: number;
+  bot_id?: string;
+  bytes?: number;
+  cache_read_tokens?: number;
+  cache_write_tokens?: number;
+  call_kind?: string;
+  conversation_id?: string;
+  embedding_tokens?: number;
+  estimated_provider_cost_micros?: number;
+  hosted_by?: string;
+  idempotency_key?: string;
   kind?: string;
+  latency_ms?: number;
   ledger_id?: string;
+  model_ref?: string;
+  outcome?: string;
+  provider?: string;
+  provider_cost_micros?: number;
+  rate_card_version?: string;
+  reasoning_tokens?: number;
+  root_run_id?: string;
+  run_id?: string;
   seconds?: number;
+  selection_id?: string;
+  sku?: string;
+  step_index?: number;
+  tool_call_id?: string;
+  total_tokens?: number;
+  uncached_input_tokens?: number;
 }
 
 export interface UsageRecordedEvent extends EventEnvelopeBase {
@@ -681,6 +752,9 @@ export type HugoEvent =
   | TeachStoppedEvent
   | ToolFinishedEvent
   | ToolStartedEvent
+  | UsageBudgetExceededEvent
+  | UsageBudgetThresholdEvent
+  | UsageReconciledEvent
   | UsageRecordedEvent;
 
 export interface EventDataByType {
@@ -724,6 +798,9 @@ export interface EventDataByType {
   'teach.stopped': TeachStoppedData;
   'tool.finished': ToolFinishedData;
   'tool.started': ToolStartedData;
+  'usage.budget.exceeded': UsageBudgetExceededData;
+  'usage.budget.threshold': UsageBudgetThresholdData;
+  'usage.reconciled': UsageReconciledData;
   'usage.recorded': UsageRecordedData;
 }
 
@@ -817,6 +894,12 @@ export function matchHugoEvent<R>(event: HugoEvent, handlers: HugoEventHandlers<
       return handlers['tool.finished'](event);
     case 'tool.started':
       return handlers['tool.started'](event);
+    case 'usage.budget.exceeded':
+      return handlers['usage.budget.exceeded'](event);
+    case 'usage.budget.threshold':
+      return handlers['usage.budget.threshold'](event);
+    case 'usage.reconciled':
+      return handlers['usage.reconciled'](event);
     case 'usage.recorded':
       return handlers['usage.recorded'](event);
     default:

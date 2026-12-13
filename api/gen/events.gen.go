@@ -63,6 +63,9 @@ const (
 	EventTypeTeachStopped             EventType = "teach.stopped"
 	EventTypeToolFinished             EventType = "tool.finished"
 	EventTypeToolStarted              EventType = "tool.started"
+	EventTypeUsageBudgetExceeded      EventType = "usage.budget.exceeded"
+	EventTypeUsageBudgetThreshold     EventType = "usage.budget.threshold"
+	EventTypeUsageReconciled          EventType = "usage.reconciled"
 	EventTypeUsageRecorded            EventType = "usage.recorded"
 )
 
@@ -600,16 +603,81 @@ type ToolStartedEvent struct {
 // Type returns the canonical AsyncAPI event type string for ToolStartedEvent.
 func (ToolStartedEvent) Type() string { return "tool.started" }
 
+// UsageBudgetExceededEvent represents the "usage.budget.exceeded" event. Emitted when monthly HUGO Cloud spend reaches or exceeds monthly_limit_micros.
+type UsageBudgetExceededEvent struct {
+	BudgetID        string `json:"budget_id"`
+	Period          string `json:"period"`
+	SpendMicros     int64  `json:"spend_micros"`
+	LimitMicros     int64  `json:"limit_micros"`
+	HardStopEnabled bool   `json:"hard_stop_enabled"`
+	BotID           string `json:"bot_id,omitempty"`
+}
+
+// Type returns the canonical AsyncAPI event type string for UsageBudgetExceededEvent.
+func (UsageBudgetExceededEvent) Type() string { return "usage.budget.exceeded" }
+
+// UsageBudgetThresholdEvent represents the "usage.budget.threshold" event. Emitted once per billing period when monthly HUGO Cloud spend first crosses alert_threshold_pct.
+type UsageBudgetThresholdEvent struct {
+	BudgetID     string `json:"budget_id"`
+	Period       string `json:"period"`
+	SpendMicros  int64  `json:"spend_micros"`
+	LimitMicros  int64  `json:"limit_micros"`
+	ThresholdPct int64  `json:"threshold_pct"`
+	BotID        string `json:"bot_id,omitempty"`
+}
+
+// Type returns the canonical AsyncAPI event type string for UsageBudgetThresholdEvent.
+func (UsageBudgetThresholdEvent) Type() string { return "usage.budget.threshold" }
+
+// UsageReconciledEvent represents the "usage.reconciled" event. Emitted when nightly billing reconciliation completes for an account and resource kind.
+type UsageReconciledEvent struct {
+	Period         string `json:"period"`
+	Kind           string `json:"kind"`
+	LedgerMicros   int64  `json:"ledger_micros"`
+	UpstreamMicros int64  `json:"upstream_micros"`
+	DriftBps       int64  `json:"drift_bps"`
+	AlertRaised    bool   `json:"alert_raised"`
+}
+
+// Type returns the canonical AsyncAPI event type string for UsageReconciledEvent.
+func (UsageReconciledEvent) Type() string { return "usage.reconciled" }
+
 // UsageRecordedEvent represents the "usage.recorded" event. Emitted by cloud when a usage ledger entry settles.
 type UsageRecordedEvent struct {
-	AccountID    string `json:"account_id"`
-	Model        string `json:"model"`
-	InputTokens  int64  `json:"input_tokens"`
-	OutputTokens int64  `json:"output_tokens"`
-	CostMicros   int64  `json:"cost_micros"`
-	Kind         string `json:"kind,omitempty"`
-	LedgerID     string `json:"ledger_id,omitempty"`
-	Seconds      *int64 `json:"seconds,omitempty"`
+	AccountID                   string `json:"account_id"`
+	Model                       string `json:"model"`
+	InputTokens                 int64  `json:"input_tokens"`
+	OutputTokens                int64  `json:"output_tokens"`
+	CostMicros                  int64  `json:"cost_micros"`
+	BilledCostMicros            *int64 `json:"billed_cost_micros,omitempty"`
+	BotID                       string `json:"bot_id,omitempty"`
+	Bytes                       *int64 `json:"bytes,omitempty"`
+	CacheReadTokens             *int64 `json:"cache_read_tokens,omitempty"`
+	CacheWriteTokens            *int64 `json:"cache_write_tokens,omitempty"`
+	CallKind                    string `json:"call_kind,omitempty"`
+	ConversationID              string `json:"conversation_id,omitempty"`
+	EmbeddingTokens             *int64 `json:"embedding_tokens,omitempty"`
+	EstimatedProviderCostMicros *int64 `json:"estimated_provider_cost_micros,omitempty"`
+	HostedBy                    string `json:"hosted_by,omitempty"`
+	IdempotencyKey              string `json:"idempotency_key,omitempty"`
+	Kind                        string `json:"kind,omitempty"`
+	LatencyMs                   *int64 `json:"latency_ms,omitempty"`
+	LedgerID                    string `json:"ledger_id,omitempty"`
+	ModelRef                    string `json:"model_ref,omitempty"`
+	Outcome                     string `json:"outcome,omitempty"`
+	Provider                    string `json:"provider,omitempty"`
+	ProviderCostMicros          *int64 `json:"provider_cost_micros,omitempty"`
+	RateCardVersion             string `json:"rate_card_version,omitempty"`
+	ReasoningTokens             *int64 `json:"reasoning_tokens,omitempty"`
+	RootRunID                   string `json:"root_run_id,omitempty"`
+	RunID                       string `json:"run_id,omitempty"`
+	Seconds                     *int64 `json:"seconds,omitempty"`
+	SelectionID                 string `json:"selection_id,omitempty"`
+	Sku                         string `json:"sku,omitempty"`
+	StepIndex                   *int64 `json:"step_index,omitempty"`
+	ToolCallID                  string `json:"tool_call_id,omitempty"`
+	TotalTokens                 *int64 `json:"total_tokens,omitempty"`
+	UncachedInputTokens         *int64 `json:"uncached_input_tokens,omitempty"`
 }
 
 // Type returns the canonical AsyncAPI event type string for UsageRecordedEvent.
@@ -656,6 +724,9 @@ var eventTypeOrder = []string{
 	"teach.stopped",
 	"tool.finished",
 	"tool.started",
+	"usage.budget.exceeded",
+	"usage.budget.threshold",
+	"usage.reconciled",
 	"usage.recorded",
 }
 
@@ -700,6 +771,9 @@ var eventRegistry = map[string]func() HugoEvent{
 	"teach.stopped":              func() HugoEvent { return &TeachStoppedEvent{} },
 	"tool.finished":              func() HugoEvent { return &ToolFinishedEvent{} },
 	"tool.started":               func() HugoEvent { return &ToolStartedEvent{} },
+	"usage.budget.exceeded":      func() HugoEvent { return &UsageBudgetExceededEvent{} },
+	"usage.budget.threshold":     func() HugoEvent { return &UsageBudgetThresholdEvent{} },
+	"usage.reconciled":           func() HugoEvent { return &UsageReconciledEvent{} },
 	"usage.recorded":             func() HugoEvent { return &UsageRecordedEvent{} },
 }
 

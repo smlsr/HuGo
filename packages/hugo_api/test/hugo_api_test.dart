@@ -258,10 +258,12 @@ void main() {
       expect(chatResp.data?['id'], equals('chatcmpl_1'));
       expect(chatResp.data?['usage'], isNull);
 
-      final usageResp = await api.getBillingApi().listUsage();
-      expect(usageResp.data, isNotNull);
-      expect(usageResp.data!.items.single['error'], isNull);
-      expect(usageResp.data!.items.single['cost_micros'], equals(1200));
+      final filesResp = await api.getComputerctlApi().listComputerFiles(
+        computerId: 'c_1',
+      );
+      expect(filesResp.data, isNotNull);
+      expect(filesResp.data!.items.single['error'], isNull);
+      expect(filesResp.data!.items.single['cost_micros'], equals(1200));
     });
 
     test('deserialize handles untyped List<Object?> and Set<Object?> with primitives, nulls, and nested maps', () {

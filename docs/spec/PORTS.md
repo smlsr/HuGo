@@ -16,7 +16,7 @@ Every external dependency sits behind an interface in `pkg/ports` with an in-mem
 | `MCPSession` (`mcp.go`) | Tools, Call, Resources, ReadResource, Prompts, Close | CON-PORTS-MCP | stdio, HTTP (MCP-STDIO, MCP-HTTP), gateway | four fixture tools |
 | `Push` (`push.go`) | Send | CON-PORTS-MISC | APNs, FCM, web push (MOB-PUSH) | recorder |
 | `Mail`, `InboundMailVerifier` (`mail.go`) | Send; Verify | CON-PORTS-MISC | provider adapter (RTN-WEBHOOK) | recorder |
-| `Billing` (`billing.go`) | CreateCheckout, VerifyWebhook | CON-PORTS-MISC | provider adapter (INFER-CREDITS) | recorder |
+| `Billing` (`billing.go`) | CreateCheckout, VerifyWebhook | CON-PORTS-MISC | `internal/cloud/inference/billing.HMACBillingProvider` (INFER-CREDITS, wired via `billing.WireApp` in `cmd/hugo-cloud/wire.go`) | recorder / `hugo-fakes` HTTP double |
 | `InferenceUpstream` (`inference.go`) | Do, CreateVirtualKey, SetBudget | CON-PORTS-MISC | Bifrost (INFER-BIFROST) | fake LLM |
 | `ModelSelector`, `StagedPromptStore`, `ModelProfileRepo`, `AccountModelPolicyRepo`, `SelectionReceiptRepo` (`modelselect/`) | SelectAndStage, Resolve; Put, Consume, Evict; CRUD & ResolveEffectivePolicy | CAP-MDL-PORTS | `internal/inference/{selector,stage}`, `internal/store/modelprofiles`, `internal/engine/selection` (CAP-MDL-*) | in-memory fakes with `ports.Clock` |
 | `UsageMeter`, `UsageBudgetRepo` (`billing_meter.go`, `CR-012`) | Record, Settle, EstimateCost, RunReceipt, Summary; Budget CRUD & Check | CAP-BIL-METER | in-process helper `internal/billing/meter` imported by `hugo-cloud` & `hugod` (zero separate daemon/VM) | in-memory recorder with deterministic `price_list` & `ports.Clock` |

@@ -87,9 +87,14 @@ Class | Method | HTTP request | Description
 [*AuthApi*](doc/AuthApi.md) | [**ssoCallback**](doc/AuthApi.md#ssocallback) | **GET** /api/v1/auth/sso/callback | Sso callback
 [*AuthApi*](doc/AuthApi.md) | [**ssoStart**](doc/AuthApi.md#ssostart) | **GET** /api/v1/auth/sso/start | Sso start
 [*BillingApi*](doc/BillingApi.md) | [**createCheckout**](doc/BillingApi.md#createcheckout) | **POST** /api/v1/billing/checkout | Create checkout
+[*BillingApi*](doc/BillingApi.md) | [**exportUsage**](doc/BillingApi.md#exportusage) | **GET** /api/v1/billing/usage/export | Export usage ledger (CSV or JSON)
 [*BillingApi*](doc/BillingApi.md) | [**getBalance**](doc/BillingApi.md#getbalance) | **GET** /api/v1/billing/balance | Get balance
+[*BillingApi*](doc/BillingApi.md) | [**getBillingBudget**](doc/BillingApi.md#getbillingbudget) | **GET** /api/v1/billing/budget | Get monthly HUGO Cloud spend budget
+[*BillingApi*](doc/BillingApi.md) | [**getUsageSummary**](doc/BillingApi.md#getusagesummary) | **GET** /api/v1/billing/usage/summary | Grouped usage and cost summary
 [*BillingApi*](doc/BillingApi.md) | [**listInvoices**](doc/BillingApi.md#listinvoices) | **GET** /api/v1/billing/invoices | List invoices
+[*BillingApi*](doc/BillingApi.md) | [**listPriceList**](doc/BillingApi.md#listpricelist) | **GET** /api/v1/billing/price-list | List effective HUGO Cloud rate card
 [*BillingApi*](doc/BillingApi.md) | [**listUsage**](doc/BillingApi.md#listusage) | **GET** /api/v1/billing/usage | List usage
+[*BillingApi*](doc/BillingApi.md) | [**putBillingBudget**](doc/BillingApi.md#putbillingbudget) | **PUT** /api/v1/billing/budget | Create or update monthly HUGO Cloud spend budget
 [*BillingApi*](doc/BillingApi.md) | [**receiveBillingWebhook**](doc/BillingApi.md#receivebillingwebhook) | **POST** /api/v1/billing/webhook | Receive billing webhook
 [*BlobsApi*](doc/BlobsApi.md) | [**createBlobUpload**](doc/BlobsApi.md#createblobupload) | **POST** /api/v1/blobs/uploads | Create blob upload
 [*BlobsApi*](doc/BlobsApi.md) | [**getBlob**](doc/BlobsApi.md#getblob) | **GET** /api/v1/blobs/{sha} | Get blob
@@ -242,9 +247,14 @@ Class | Method | HTTP request | Description
  - [Approval](doc/Approval.md)
  - [AuditEvent](doc/AuditEvent.md)
  - [AuditEventExport](doc/AuditEventExport.md)
+ - [Balance](doc/Balance.md)
+ - [BillingBudgetResponse](doc/BillingBudgetResponse.md)
+ - [BillingWebhookResult](doc/BillingWebhookResult.md)
  - [Blob](doc/Blob.md)
  - [Bot](doc/Bot.md)
  - [Channel](doc/Channel.md)
+ - [CheckoutRequest](doc/CheckoutRequest.md)
+ - [CheckoutSession](doc/CheckoutSession.md)
  - [Computer](doc/Computer.md)
  - [Conversation](doc/Conversation.md)
  - [CreateApiKeyRequest](doc/CreateApiKeyRequest.md)
@@ -253,6 +263,7 @@ Class | Method | HTTP request | Description
  - [FleetServiceRow](doc/FleetServiceRow.md)
  - [HealthInfo](doc/HealthInfo.md)
  - [InferenceModel](doc/InferenceModel.md)
+ - [Invoice](doc/Invoice.md)
  - [ListApprovals200Response](doc/ListApprovals200Response.md)
  - [ListAuditEvents200Response](doc/ListAuditEvents200Response.md)
  - [ListBots200Response](doc/ListBots200Response.md)
@@ -263,12 +274,14 @@ Class | Method | HTTP request | Description
  - [ListDevices200Response](doc/ListDevices200Response.md)
  - [ListInferenceModels200Response](doc/ListInferenceModels200Response.md)
  - [ListInstalledPlugins200Response](doc/ListInstalledPlugins200Response.md)
+ - [ListInvoices200Response](doc/ListInvoices200Response.md)
  - [ListMcpServers200Response](doc/ListMcpServers200Response.md)
  - [ListMembers200Response](doc/ListMembers200Response.md)
  - [ListMemoryFiles200Response](doc/ListMemoryFiles200Response.md)
  - [ListOidcProviders200Response](doc/ListOidcProviders200Response.md)
  - [ListPlans200Response](doc/ListPlans200Response.md)
  - [ListPolicyRules200Response](doc/ListPolicyRules200Response.md)
+ - [ListPriceList200Response](doc/ListPriceList200Response.md)
  - [ListRoutines200Response](doc/ListRoutines200Response.md)
  - [ListSignInRequests200Response](doc/ListSignInRequests200Response.md)
  - [ListSkills200Response](doc/ListSkills200Response.md)
@@ -288,8 +301,10 @@ Class | Method | HTTP request | Description
  - [PolicyTestAction](doc/PolicyTestAction.md)
  - [PolicyTestInput](doc/PolicyTestInput.md)
  - [PolicyTestResult](doc/PolicyTestResult.md)
+ - [PriceListEntry](doc/PriceListEntry.md)
  - [Problem](doc/Problem.md)
  - [PushToken](doc/PushToken.md)
+ - [PutBillingBudgetRequest](doc/PutBillingBudgetRequest.md)
  - [RegisterPushTokenRequest](doc/RegisterPushTokenRequest.md)
  - [RegistryPlugin](doc/RegistryPlugin.md)
  - [Routine](doc/Routine.md)
@@ -301,6 +316,10 @@ Class | Method | HTTP request | Description
  - [SignInRequest](doc/SignInRequest.md)
  - [Skill](doc/Skill.md)
  - [TeachSession](doc/TeachSession.md)
+ - [UsageBudget](doc/UsageBudget.md)
+ - [UsageExport](doc/UsageExport.md)
+ - [UsageSummary](doc/UsageSummary.md)
+ - [UsageSummaryGroup](doc/UsageSummaryGroup.md)
  - [UsageTokenCounts](doc/UsageTokenCounts.md)
  - [WebhookEndpoint](doc/WebhookEndpoint.md)
 
