@@ -921,3 +921,73 @@ func TestAreaFilteringMatchesEveryOpenAPITag(t *testing.T) {
 		}
 	}
 }
+
+func TestBugbot6_PlatformImplementedOperationsProvidePayloads(t *testing.T) {
+	root := repoRoot(t)
+	spec, err := apigen.GetSpec()
+	if err != nil {
+		t.Fatalf("GetSpec: %v", err)
+	}
+	ops, err := LoadCasesFile(filepath.Join(root, "tests", "plan", "cases", "api", "operations.yaml"))
+	if err != nil {
+		t.Fatalf("LoadCasesFile(operations.yaml): %v", err)
+	}
+	byOpID := make(map[string]CaseSpec, len(ops))
+	for _, c := range ops {
+		byOpID[strings.ToLower(strings.TrimSpace(c.OperationID))] = c
+	}
+
+	checked := 0
+	for _, pathItem := range spec.Paths.Map() {
+		if pathItem == nil {
+			continue
+		}
+		for _, op := range pathItem.Operations() {
+			if op == nil || op.OperationID == "" {
+				continue
+			}
+			isPlatform := false
+			for _, tag := range op.Tags {
+				if strings.EqualFold(strings.TrimSpace(tag), "platform") {
+					isPlatform = true
+					break
+				}
+			}
+			if !isPlatform {
+				continue
+			}
+			statusRaw, _ := op.Extensions["x-status"].(string)
+			if !strings.EqualFold(strings.TrimSpace(statusRaw), "implemented") {
+				continue
+			}
+			checked++
+			specCase, ok := byOpID[strings.ToLower(strings.TrimSpace(op.OperationID))]
+			if !ok {
+				t.Errorf("implemented platform operation %q missing from operations.yaml", op.OperationID)
+				continue
+			}
+			for _, paramRef := range op.Parameters {
+				if paramRef == nil || paramRef.Value == nil {
+					continue
+				}
+				p := paramRef.Value
+				if p.In == "query" && p.Required {
+					if strings.TrimSpace(specCase.Query[p.Name]) == "" {
+						t.Errorf("operations.yaml entry %q missing required query param %q", op.OperationID, p.Name)
+					}
+				}
+			}
+			if op.RequestBody != nil && op.RequestBody.Value != nil && op.RequestBody.Value.Required {
+				if specCase.Body == nil {
+					t.Errorf("operations.yaml entry %q missing required request body", op.OperationID)
+				}
+			}
+			if strings.EqualFold(op.OperationID, "removePlatformAdmin") && specCase.PathParams["adminId"] == "plat-admin-1" {
+				t.Errorf("operations.yaml removePlatformAdmin must not target primary operator plat-admin-1")
+			}
+		}
+	}
+	if checked < 17 {
+		t.Fatalf("expected >= 17 implemented platform operations, checked %d", checked)
+	}
+}

@@ -30,6 +30,14 @@ class PlatformMaintenanceState {
 
      this.fleetHealth,
 
+     this.reason,
+
+     this.updatedBy,
+
+     this.version,
+
+     this.auditId,
+
      this.updatedAt,
   });
 
@@ -45,6 +53,7 @@ class PlatformMaintenanceState {
 
 
 
+      /// Drain workflow state (`idle`, `draining`, `drained`).
   @JsonKey(
     
     name: r'drain_state',
@@ -57,6 +66,7 @@ class PlatformMaintenanceState {
 
 
 
+      /// Fleet cache state (`warm`, `reconciling`, `cold`).
   @JsonKey(
     
     name: r'cache_state',
@@ -81,6 +91,7 @@ class PlatformMaintenanceState {
 
 
 
+      /// Fleet health summary (`ok`, `degraded`, `maintenance`).
   @JsonKey(
     
     name: r'fleet_health',
@@ -90,6 +101,58 @@ class PlatformMaintenanceState {
 
 
   final String? fleetHealth;
+
+
+
+      /// Optional operator reason for the latest maintenance state transition.
+  @JsonKey(
+    
+    name: r'reason',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? reason;
+
+
+
+      /// Actor subject who last updated platform maintenance state.
+  @JsonKey(
+    
+    name: r'updated_by',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? updatedBy;
+
+
+
+      /// Monotonically increasing optimistic concurrency version.
+  @JsonKey(
+    
+    name: r'version',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final int? version;
+
+
+
+      /// Immutable platform admin audit row identifier recorded prior to the state change.
+  @JsonKey(
+    
+    name: r'audit_id',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? auditId;
 
 
 
@@ -114,6 +177,10 @@ class PlatformMaintenanceState {
       other.cacheState == cacheState &&
       other.fleetVersion == fleetVersion &&
       other.fleetHealth == fleetHealth &&
+      other.reason == reason &&
+      other.updatedBy == updatedBy &&
+      other.version == version &&
+      other.auditId == auditId &&
       other.updatedAt == updatedAt;
 
     @override
@@ -123,6 +190,10 @@ class PlatformMaintenanceState {
         cacheState.hashCode +
         fleetVersion.hashCode +
         fleetHealth.hashCode +
+        reason.hashCode +
+        updatedBy.hashCode +
+        version.hashCode +
+        auditId.hashCode +
         updatedAt.hashCode;
 
   factory PlatformMaintenanceState.fromJson(Map<String, dynamic> json) => _$PlatformMaintenanceStateFromJson(json);

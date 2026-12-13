@@ -65,7 +65,11 @@ case "$phase" in
       echo "[go-segment:unit] no Go packages yet in: $*"
       exit 0
     fi
-    GO="$go_bin" "$go_bin" test "${pkg_patterns[@]}"
+    go_test_args=()
+    if [ -n "${GO_TEST_TIMEOUT:-}" ]; then
+      go_test_args+=("-timeout" "${GO_TEST_TIMEOUT}")
+    fi
+    GO="$go_bin" "$go_bin" test "${go_test_args[@]}" "${pkg_patterns[@]}"
     ;;
 
   contract)
@@ -76,7 +80,11 @@ case "$phase" in
       fi
     done
     if [ "${#test_patterns[@]}" -gt 0 ]; then
-      GO="$go_bin" "$go_bin" test "${test_patterns[@]}"
+      go_test_args=()
+      if [ -n "${GO_TEST_TIMEOUT:-}" ]; then
+        go_test_args+=("-timeout" "${GO_TEST_TIMEOUT}")
+      fi
+      GO="$go_bin" "$go_bin" test "${go_test_args[@]}" "${test_patterns[@]}"
     else
       echo "[go-segment:contract] no contract test packages yet in: $*"
     fi

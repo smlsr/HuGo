@@ -123,17 +123,29 @@ func (s *Store) now() time.Time {
 	return normalizeTime(s.clock.Now())
 }
 
-// txContextKey scopes active transaction lookup to a specific *Store instance so
-// multiple independent stores in one process never interfere.
+// txContextKey scopes active transaction lookup to the underlying *sql.DB
+// handle (falling back to *Store) so multiple *Store wrappers over the same
+// database share savepoints instead of opening a second connection and
+// deadlocking single-connection SQLite pools.
 type txContextKey struct {
+	sqlDB *sql.DB
 	store *Store
+}
+
+func (s *Store) txKey() txContextKey {
+	if s != nil && s.db != nil {
+		if sqlDB, err := s.db.DB(); err == nil && sqlDB != nil {
+			return txContextKey{sqlDB: sqlDB}
+		}
+	}
+	return txContextKey{store: s}
 }
 
 func (s *Store) dbFor(ctx context.Context) *gorm.DB {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if tx, ok := ctx.Value(txContextKey{store: s}).(*gorm.DB); ok && tx != nil {
+	if tx, ok := ctx.Value(s.txKey()).(*gorm.DB); ok && tx != nil {
 		return tx.WithContext(ctx)
 	}
 	return s.db.WithContext(ctx)
@@ -314,7 +326,8 @@ func (t *Tx) InTx(ctx context.Context, fn func(ctx context.Context) error) (retE
 		ctx = context.Background()
 	}
 
-	if existing, ok := ctx.Value(txContextKey{store: t.store}).(*gorm.DB); ok && existing != nil {
+	key := t.store.txKey()
+	if existing, ok := ctx.Value(key).(*gorm.DB); ok && existing != nil {
 		spName := fmt.Sprintf("sp_devices_%d", t.store.spSeq.Add(1))
 		txDB := existing.WithContext(ctx)
 		if err := txDB.SavePoint(spName).Error; err != nil {
@@ -345,7 +358,7 @@ func (t *Tx) InTx(ctx context.Context, fn func(ctx context.Context) error) (retE
 		return mapDBErr(tx.Error)
 	}
 
-	txCtx := context.WithValue(ctx, txContextKey{store: t.store}, tx)
+	txCtx := context.WithValue(ctx, key, tx)
 	committed := false
 	defer func() {
 		if p := recover(); p != nil {

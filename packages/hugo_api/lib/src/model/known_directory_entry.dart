@@ -254,13 +254,13 @@ String toString() => value;
 
 enum KnownDirectoryEntryAuthMethodEnum {
 @JsonValue(r'oauth21')
-oauth21(r'oauth21'),
+KnownDirectoryEntryAuthMethodOauth21(r'oauth21'),
 @JsonValue(r'api_key')
-apiKey(r'api_key'),
+KnownDirectoryEntryAuthMethodApiKey(r'api_key'),
 @JsonValue(r'oidc')
-oidc(r'oidc'),
+KnownDirectoryEntryAuthMethodOidc(r'oidc'),
 @JsonValue(r'none')
-none(r'none');
+KnownDirectoryEntryAuthMethodNone(r'none');
 
 const KnownDirectoryEntryAuthMethodEnum(this.value);
 

@@ -7,6 +7,7 @@ import 'package:hugo_ui/hugo_ui.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../data/repos/health_repository.dart';
+import '../features/about/about.dart';
 import '../platform/build_info.dart';
 import 'auth_state.dart';
 import 'logging.dart';
@@ -244,7 +245,7 @@ class VersionFooter extends ConsumerWidget {
     final tokens = hugo.tokens;
 
     return DecoratedBox(
-      key: const Key('version-footer'),
+      key: const Key('app-version-footer'),
       decoration: BoxDecoration(
         color: tokens.surfaceSidebar,
         border: Border(
@@ -295,14 +296,17 @@ class VersionFooter extends ConsumerWidget {
                             color: tokens.statusWarn,
                           ),
                           const SizedBox(width: 6),
-                          Text(
-                            'New version available — reload',
-                            style: TextStyle(
-                              fontSize: tokens.typeCaptionSize,
-                              fontWeight: hugoFontWeight(
-                                tokens.typeTitleWeight,
+                          Flexible(
+                            child: Text(
+                              'New version available — reload',
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: tokens.typeCaptionSize,
+                                fontWeight: hugoFontWeight(
+                                  tokens.typeTitleWeight,
+                                ),
+                                color: tokens.statusWarn,
                               ),
-                              color: tokens.statusWarn,
                             ),
                           ),
                         ],
@@ -311,6 +315,32 @@ class VersionFooter extends ConsumerWidget {
                   ),
                 ),
               ),
+            Semantics(
+              button: true,
+              label: 'About HuGo',
+              child: InkWell(
+                key: const Key('about-dialog-open'),
+                onTap: () => showAboutHugoDialog(
+                  context,
+                  buildInfo: buildInfo,
+                  onOpenHealth: onOpenHealth,
+                ),
+                borderRadius: BorderRadius.circular(tokens.radiusXs),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 3,
+                  ),
+                  child: Text(
+                    'About',
+                    style: TextStyle(
+                      fontSize: tokens.typeCaptionSize,
+                      color: tokens.inkSecondary,
+                    ),
+                  ),
+                ),
+              ),
+            ),
             Semantics(
               button: true,
               label: 'Version v${info.version}. Open system health.',

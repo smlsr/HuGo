@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	sso "github.com/ttec-digital-humanify/ssokit"
 	"github.com/ttec-digital-humanify/ssokit/link"
 	ssooidc "github.com/ttec-digital-humanify/ssokit/oidc"
 	"github.com/ttec-digital-humanify/ssokit/provider"
@@ -56,6 +57,27 @@ type HandlerConfig struct {
 	// Logger receives structured `auth.auth_start_cb` events without tokens,
 	// secrets, passwords, message content, or e-mail on auth refusal.
 	Logger *slog.Logger
+
+	// CallbackResolver optionally handles the post-Complete token validation
+	// and account resolution step (e.g. Google/Gmail verified-email JIT
+	// provisioning via internal/auth/googlejit while still delegating OIDC
+	// validation to ssokit).
+	CallbackResolver CallbackResolver
+}
+
+// CallbackResolution holds the resolved identity and accounts from an OIDC
+// callback. When HasProvisioned is true, SsoCallback stamps Session.Provisioned.
+type CallbackResolution struct {
+	Identity       sso.Identity
+	Accounts       []link.Account
+	Provisioned    bool
+	HasProvisioned bool
+}
+
+// CallbackResolver resolves a completed ssokit OIDC callback into linked
+// accounts. Implementations MUST still validate the ID token via ssokit.
+type CallbackResolver interface {
+	ResolveCallback(ctx context.Context, cb ssooidc.Callback) (CallbackResolution, error)
 }
 
 // Handler serves `ssoStart`, `ssoCallback`, and `refreshSession`.
@@ -66,6 +88,9 @@ type Handler struct {
 	baseURL  string
 	clock    ports.Clock
 	logger   *slog.Logger
+
+	resolverMu       sync.RWMutex
+	callbackResolver CallbackResolver
 
 	returnMu  sync.Mutex
 	returnMap map[string]returnTarget
@@ -89,14 +114,36 @@ func NewHandler(cfg HandlerConfig) (*Handler, error) {
 		clk = ports.RealClock{}
 	}
 	return &Handler{
-		kit:       cfg.Kit,
-		parties:   cfg.Parties,
-		sessions:  cfg.Sessions,
-		baseURL:   strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/"),
-		clock:     clk,
-		logger:    cfg.Logger,
-		returnMap: make(map[string]returnTarget),
+		kit:              cfg.Kit,
+		parties:          cfg.Parties,
+		sessions:         cfg.Sessions,
+		baseURL:          strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/"),
+		clock:            clk,
+		logger:           cfg.Logger,
+		callbackResolver: cfg.CallbackResolver,
+		returnMap:        make(map[string]returnTarget),
 	}, nil
+}
+
+// SetCallbackResolver installs or replaces the optional post-Complete callback
+// resolver (used by CAP-AUTH-GMAIL-JIT wiring in cmd/hugo-cloud/wire.go).
+func (h *Handler) SetCallbackResolver(resolver CallbackResolver) {
+	if h == nil {
+		return
+	}
+	h.resolverMu.Lock()
+	h.callbackResolver = resolver
+	h.resolverMu.Unlock()
+}
+
+func (h *Handler) getCallbackResolver() CallbackResolver {
+	if h == nil {
+		return nil
+	}
+	h.resolverMu.RLock()
+	r := h.callbackResolver
+	h.resolverMu.RUnlock()
+	return r
 }
 
 // SsoStart implements `GET /api/v1/auth/sso/start` (gen.ServerInterface).

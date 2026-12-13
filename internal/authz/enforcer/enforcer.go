@@ -242,6 +242,13 @@ func New(cfg Config) (*Enforcer, error) {
 	synced.EnableAutoSave(true)
 	synced.EnableAutoNotifyWatcher(true)
 
+	// Allow platform-wide `g, user:<id>, role:operator, *` bindings to satisfy
+	// requests evaluated in any caller tenant domain (`acct:<id>`) without
+	// allowing tenant-scoped `g` bindings (`acct:A`) to match `acct:B` or `*`.
+	synced.AddNamedDomainMatchingFunc("g", "platformWildcard", func(str, pattern string) bool {
+		return str == pattern || pattern == PlatformDomain
+	})
+
 	watcher := cfg.Watcher
 	if watcher == nil && strings.TrimSpace(cfg.PostgresDSN) != "" && isPostgresDB(cfg.DB) {
 		pw, wErr := NewPostgresWatcher(PostgresWatcherConfig{

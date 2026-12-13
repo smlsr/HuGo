@@ -328,8 +328,8 @@ func TestAC1_OpenAPISyncSeededDocAndPlannedRouter(t *testing.T) {
 		method string
 		target string
 	}{
-		{http.MethodPost, "/api/v1/routines/01J00000000000000000000000/webhook:rotate"},
-		{http.MethodGet, "/api/v1/billing/balance"},
+		{http.MethodGet, "/api/v1/platform/otel/status"},
+		{http.MethodGet, "/api/v1/platform/bifrost/status"},
 	}
 	for _, p := range probes {
 		req := httptest.NewRequest(p.method, p.target, nil)
@@ -416,17 +416,17 @@ func TestAC2_UndocumentedRouteFailsNamingMethodAndPath(t *testing.T) {
 		tmpDir := t.TempDir()
 		copyDir(t, filepath.Join(root, "api", "openapi"), filepath.Join(tmpDir, "openapi"))
 
-		billingPath := filepath.Join(tmpDir, "openapi", "paths", "billing.yaml")
-		raw, err := os.ReadFile(billingPath)
+		platformPath := filepath.Join(tmpDir, "openapi", "paths", "platform.yaml")
+		raw, err := os.ReadFile(platformPath)
 		if err != nil {
-			t.Fatalf("read copied billing.yaml: %v", err)
+			t.Fatalf("read copied platform.yaml: %v", err)
 		}
-		mutated := strings.Replace(string(raw), "    x-ticket: INFER-CREDITS\n", "", 1)
+		mutated := strings.Replace(string(raw), "    x-ticket: CR-014\n", "", 1)
 		if mutated == string(raw) {
-			t.Fatalf("expected to remove one x-ticket line from billing.yaml")
+			t.Fatalf("expected to remove one x-ticket line from platform.yaml")
 		}
-		if err := os.WriteFile(billingPath, []byte(mutated), 0o644); err != nil {
-			t.Fatalf("write mutated billing.yaml: %v", err)
+		if err := os.WriteFile(platformPath, []byte(mutated), 0o644); err != nil {
+			t.Fatalf("write mutated platform.yaml: %v", err)
 		}
 
 		cmd := exec.Command(
@@ -441,8 +441,8 @@ func TestAC2_UndocumentedRouteFailsNamingMethodAndPath(t *testing.T) {
 			t.Fatalf("expected routes_diff.go to fail when x-ticket is missing, got exit 0:\n%s", out)
 		}
 		outStr := string(out)
-		if !strings.Contains(outStr, "x-ticket") || !strings.Contains(outStr, "getBalance") {
-			t.Errorf("expected failure naming getBalance and x-ticket, got:\n%s", outStr)
+		if !strings.Contains(outStr, "x-ticket") || !strings.Contains(outStr, "getPlatformOtelStatus") {
+			t.Errorf("expected failure naming getPlatformOtelStatus and x-ticket, got:\n%s", outStr)
 		}
 	})
 }

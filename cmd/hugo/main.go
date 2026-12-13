@@ -14,7 +14,7 @@ import (
 
 	"github.com/hugo-ai/hugo/cmd/hugo/core"
 	"github.com/hugo-ai/hugo/cmd/hugo/dev"
-	"github.com/hugo-ai/hugo/internal/buildinfo"
+	hugoversion "github.com/hugo-ai/hugo/cmd/hugo/version"
 	"github.com/hugo-ai/hugo/internal/telemetry"
 )
 
@@ -119,14 +119,7 @@ func newRootCommand(deps *core.Deps) *cobra.Command {
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if showVersion {
-				if opts.JSON {
-					return core.WriteJSON(deps.Stdout, map[string]any{
-						"version":   buildinfo.FullVersion(),
-						"shortHash": buildinfo.ShortHash(),
-					})
-				}
-				_, err := fmt.Fprintln(deps.Stdout, buildinfo.FullVersion())
-				return err
+				return hugoversion.Write(deps.Stdout, opts.JSON, false)
 			}
 			return &core.UsageError{Msg: "missing command (run hugo --help)"}
 		},
@@ -147,7 +140,7 @@ func newRootCommand(deps *core.Deps) *cobra.Command {
 	root.PersistentFlags().BoolVar(&opts.Insecure, "insecure", false, "Allow self-signed TLS for local/dev targets")
 
 	root.AddCommand(
-		core.NewVersionCommand(deps),
+		hugoversion.NewCommand(deps),
 		core.NewLoginCommand(deps),
 		core.NewLinkCommand(deps),
 		core.NewLogoutCommand(deps),

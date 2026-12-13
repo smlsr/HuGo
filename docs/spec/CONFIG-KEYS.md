@@ -13,7 +13,7 @@ Precedence: flag > environment > `config/<env>.env` > default. Secrets come only
 | `edge_enable_cloud_armor`, `edge_armor_rate_limit_per_minute` (Terraform) / `edge.securityPolicyName` (Helm) | `true`, `1200`, `hugo-<env>-edge-armor` (`CR-019`) | deploy | no |
 | `RELEASE_EDGE_IP` (`make cloud-down`) | `0`: keep `hugo-<env>-edge-ip` so the published `A` record stays valid (`CR-019`) | deploy | no |
 | `DNS_WAIT_SEC` (`make set-domain`) | `0`: print `make ready ENV=<env>` instead of waiting for DNS (`CR-019`) | deploy | no |
-| `OPERATOR_EMAIL` (`make cloud-ip`, `edge-ip.yml` input `operator_email`) | empty; stored only in Secret Manager `hugo-<env>-bootstrap-operator` (`CR-019`, G-054) | deploy | no |
+| `OPERATOR_EMAIL` (`make cloud-ip`, `edge-ip.yml` input `operator_email`) | empty; stored only in Secret Manager `hugo-<env>-bootstrap-operator` (`CR-019`, G-055) | deploy | no |
 | `DATABASE_URL` | compose Postgres | cloud | yes |
 | `REDIS_URL` | compose Redis | cloud | yes |
 | `BLOBS_BUCKET`, `RELEASES_BUCKET`, `PLUGINS_BUCKET` | local fake-gcs buckets | cloud | no |
@@ -49,6 +49,7 @@ Precedence: flag > environment > `config/<env>.env` > default. Secrets come only
 | `HUGO_BOX_TOKEN`, `HUGO_COMPUTER_ID`, `HUGO_COMPANION_LINK` | set at companion create | companion | yes |
 | `FLY_API_TOKEN`, `E2B_API_KEY` | none (fakes locally) | cloud / bot | yes |
 | `BILLING_WEBHOOK_SECRET`, `MAIL_INBOUND_SECRET` | generated locally | cloud | yes |
+| `HUGO_GOOGLE_OIDC_CLIENT_SECRET` | `fake-google-oidc-client-secret-local` locally (`hugo-fakes`); operator-supplied (`provided`, optional) in cloud | cloud | yes |
 | `APNS_KEY`, `FCM_CREDENTIALS`, `WEBPUSH_VAPID_PRIVATE` | none (fake push locally) | cloud | yes |
 | `HUGO_SKIP_CI` | unset | dev | no |
 | `HUGO_MODULE`, `HUGO_REPO`, `HUGO_IMPORT_NS` | pack tools only | tools | no |
@@ -117,7 +118,10 @@ Non-secret configuration keys added to `config/local.env.example` when `CAP-BIL-
 | --- | --- | --- | --- | --- |
 | `billing.default_markup_bps` (`BILLING_DEFAULT_MARKUP_BPS`) | `0` | cloud | no | `CAP-BIL-METER` |
 | `billing.compute_heartbeat_sec` (`BILLING_COMPUTE_HEARTBEAT_SEC`) | `60` | cloud | no | `SYNC-INGEST` |
-| `billing.recon_drift_pct` (`BILLING_RECON_DRIFT_PCT`) | `1.0` | cloud | no | `INFER-CREDITS` |
+| `billing.recon_drift_pct` (`BILLING_RECON_DRIFT_PCT`) | `1.0` | cloud | no | `INFER-CREDITS` (wired in `internal/cloud/inference/billing`) |
+| `billing.recon_interval` (`BILLING_RECON_INTERVAL`) | `24h` | cloud | no | `INFER-CREDITS` (wired in `internal/cloud/inference/billing`) |
+| `billing.checkout_url` (`BILLING_CHECKOUT_URL`) | `""` (local/fakes double) | cloud | no | `INFER-CREDITS` (wired in `internal/cloud/inference/billing`) |
+| `bifrost.usage_url` (`BIFROST_USAGE_URL`) | `""` (or `BIFROST_URL`) | cloud | no | `INFER-CREDITS` (wired in `internal/cloud/inference/billing`) |
 
 ## Planned platform-admin, Bifrost, and clean-log keys (`CR-014`, `D-075`, `D-076`)
 

@@ -665,3 +665,67 @@ func TestPOL_TAINT_StructuredLoggingNoSecretLeak(t *testing.T) {
 		}
 	}
 }
+
+type failingTaintChecker struct {
+	err error
+}
+
+func (f failingTaintChecker) Tainted(context.Context, string) (bool, error) {
+	return false, f.err
+}
+
+func TestGuard_TaintedAndIsTainted(t *testing.T) {
+	ctx := context.Background()
+	tracker := taint.New()
+	guard := taint.NewGuard(ports.AllowAllPolicy{}, tracker)
+
+	const runID = "01J000000000000000000GUARD"
+	if guard.IsTainted(runID) {
+		t.Fatalf("untainted run reported tainted")
+	}
+	if got, err := guard.Tainted(ctx, ""); err != nil || got {
+		t.Fatalf("empty runID: got (%v, %v), want (false, nil)", got, err)
+	}
+
+	if _, err := tracker.RecordToolResult(ctx, taint.ToolObservation{
+		AccountID: "acct_acme",
+		RunID:     runID,
+		ToolName:  "browser_snapshot",
+		Source:    taint.SourceBrowser,
+	}); err != nil {
+		t.Fatalf("RecordToolResult: %v", err)
+	}
+
+	if !guard.IsTainted(runID) {
+		t.Fatalf("tainted run reported untainted via IsTainted")
+	}
+	if got, err := guard.Tainted(ctx, runID); err != nil || !got {
+		t.Fatalf("Tainted(tainted): got (%v, %v), want (true, nil)", got, err)
+	}
+
+	// Canceled context fails closed.
+	cctx, cancel := context.WithCancel(ctx)
+	cancel()
+	if got, err := guard.Tainted(cctx, runID); err == nil || !got {
+		t.Fatalf("Tainted(canceled): got (%v, %v), want (true, non-nil err)", got, err)
+	}
+
+	// Erroring tracker fails closed on both Tainted and IsTainted.
+	failGuard := taint.NewGuard(ports.AllowAllPolicy{}, failingTaintChecker{err: errors.New("boom")})
+	if got, err := failGuard.Tainted(ctx, runID); err == nil || !got {
+		t.Fatalf("failing Tainted: got (%v, %v), want (true, non-nil err)", got, err)
+	}
+	if !failGuard.IsTainted(runID) {
+		t.Fatalf("failing IsTainted: got false, want true (fail closed)")
+	}
+
+	// Nil guard and nil tracker return false cleanly.
+	var nilGuard *taint.Guard
+	if nilGuard.IsTainted(runID) {
+		t.Fatalf("nil guard reported tainted")
+	}
+	noTracker := taint.NewGuard(ports.AllowAllPolicy{}, nil)
+	if noTracker.IsTainted(runID) {
+		t.Fatalf("nil tracker guard reported tainted")
+	}
+}

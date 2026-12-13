@@ -1,0 +1,126 @@
+# Contract cases for CAP-USER-PROFILE (5 operations across allow, deny, read-only email 422, and cross-user/cross-tenant 404).
+cases:
+  - id: profile:getMyProfile
+    name: getMyProfile persona matrix (self:read allow, anonymous 401)
+    operationId: getMyProfile
+    area: profile
+    tags:
+      - profile
+      - CAP-USER-PROFILE
+    method: GET
+    path: /api/v1/me/profile
+    validate_schema: true
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    deny:
+      - anonymous
+
+  - id: profile:updateMyProfile
+    name: updateMyProfile updates mutable profile fields (self:write)
+    operationId: updateMyProfile
+    area: profile
+    tags:
+      - profile
+      - CAP-USER-PROFILE
+    method: PATCH
+    path: /api/v1/me/profile
+    validate_schema: true
+    body:
+      display_name: Acme Owner
+      locale: en-US
+      timezone: America/New_York
+      bio: Platform owner at Acme Robotics
+      job_title: Founder
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    deny:
+      - anonymous
+
+  - id: profile:updateMyProfile:readonlyEmail
+    name: updateMyProfile rejects read-only canonical email mutation with 422 /email
+    operationId: updateMyProfile
+    area: profile
+    tags:
+      - profile
+      - CAP-USER-PROFILE
+      - negative
+    method: PATCH
+    path: /api/v1/me/profile
+    persona: owner@acme.test
+    account: acme
+    validate_schema: true
+    body:
+      email: mutated@acme.test
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      pointer: /email
+
+  - id: profile:listMyAuthMethods
+    name: listMyAuthMethods returns sanitized linked OIDC methods without secrets
+    operationId: listMyAuthMethods
+    area: profile
+    tags:
+      - profile
+      - CAP-USER-PROFILE
+    method: GET
+    path: /api/v1/me/auth-methods
+    validate_schema: true
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    deny:
+      - anonymous
+
+  - id: profile:listMyTokens
+    name: listMyTokens returns cursor-paginated active sessions without refresh hashes
+    operationId: listMyTokens
+    area: profile
+    tags:
+      - profile
+      - CAP-USER-PROFILE
+    method: GET
+    path: /api/v1/me/tokens
+    validate_schema: true
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    deny:
+      - anonymous
+
+  - id: profile:revokeMyToken
+    name: revokeMyToken revokes caller token idempotently and returns 404 cross-user/cross-tenant
+    operationId: revokeMyToken
+    area: profile
+    tags:
+      - profile
+      - CAP-USER-PROFILE
+    method: DELETE
+    path: /api/v1/me/tokens/{tokenId}
+    validate_schema: true
+    expected_statuses:
+      - 204
+      - 404
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    deny:
+      - anonymous
+    cross_tenant: '404'
