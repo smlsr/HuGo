@@ -11743,8 +11743,24 @@ export interface components {
             /** @description Immutable platform admin audit row identifier for the latest mutation. */
             audit_id?: string;
         };
+        /** @description Metadata-only probe indicating whether a known HuGo platform secret is externally present in GCP Secret Manager (`gsm:`) or process environment (`env:`). Never contains plaintext secret values. */
+        PlatformSecretExternalStatus: {
+            /** @description Canonical known secret key name (e.g. `HUGO_GOOGLE_OIDC_CLIENT_SECRET`, `GEMINI_API_KEY`). */
+            key: string;
+            /** @description True when a non-empty, non-placeholder external value is present in Secret Manager or process environment. */
+            configured: boolean;
+            /**
+             * @description External backing source (`gsm`, `env`, or `none`).
+             * @enum {string}
+             */
+            source: "gsm" | "env" | "none";
+            /** @description Non-sensitive reference identifier (`gsm:<secret-id>` or `env:<KEY>`) when externally configured (never plaintext). */
+            secret_ref?: string;
+        };
         PlatformSecretListResponse: {
             items?: components["schemas"]["PlatformSecretMetadata"][];
+            /** @description Metadata-only external presence status (`gsm:` / `env:`) for known HuGo platform secrets (`CR-023`). Never contains plaintext secret values. */
+            external_statuses?: components["schemas"]["PlatformSecretExternalStatus"][];
             next_cursor?: string;
         };
         /** @description Write-only request payload to create or replace a `platform_managed` secret or reference. Plaintext `secret_value` is envelope-encrypted immediately via KMS and never echoed, logged, or stored in audit metadata. */
@@ -30810,6 +30826,14 @@ export interface operations {
                      *           "fingerprint": "sha256:3f3a9c12e4b0",
                      *           "version": "5",
                      *           "health": "ok"
+                     *         }
+                     *       ],
+                     *       "external_statuses": [
+                     *         {
+                     *           "key": "HUGO_GOOGLE_OIDC_CLIENT_SECRET",
+                     *           "configured": true,
+                     *           "source": "gsm",
+                     *           "secret_ref": "gsm:hugo-google-oidc-client-secret"
                      *         }
                      *       ]
                      *     }

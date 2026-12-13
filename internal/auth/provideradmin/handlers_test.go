@@ -2098,3 +2098,107 @@ func TestBugbotR1_RejectEmbeddedURLUserinfo(t *testing.T) {
 	assertNoSecretLeak(t, "probe userinfo response", probeRec.Body.String(), "storedsecret")
 	assertNoSecretLeakInLogs(t, fx.logBuf.String(), "storedsecret")
 }
+
+func TestCR023_PatchPausedGoogleProviderPreservesSentinelUnlessExplicitDisable(t *testing.T) {
+	fx := setupCloudFixture(t, nil, 0)
+	ownerTok := mintToken(t, "owner@acme.test", "acme")
+
+	vaultValues := map[string]string{
+		authproviders.GoogleOIDCClientIDSecretName: "kms-google-cid-http",
+		authproviders.GoogleOIDCClientSecretName:   "kms-google-secret-http-v1",
+	}
+	fx.providerStore.SetPlatformSecretResolver(func(_ context.Context, name string) (string, error) {
+		if v, ok := vaultValues[name]; ok {
+			return v, nil
+		}
+		return "", ports.ErrNotFound
+	})
+
+	createRec := doReq(t, fx.app.Router, http.MethodPost, "/api/v1/oidc-providers", ownerTok, map[string]any{
+		"idp":           "google",
+		"issuer":        authproviders.CanonicalGoogleIssuer,
+		"client_id":     "kms-google-cid-http",
+		"redirect_uris": []string{"https://hugoai.smldev.net/api/v1/auth/sso/callback"},
+		"enabled":       true,
+	}, nil)
+	if createRec.Code != http.StatusOK {
+		t.Fatalf("create google status = %d, want 200; body=%s", createRec.Code, createRec.Body.String())
+	}
+	var created gen.OidcProvider
+	if err := json.Unmarshal(createRec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode created: %v", err)
+	}
+	provID := *created.Id
+
+	// 1. Revoke KMS CLIENT_SECRET -> canonical Google row pauses.
+	delete(vaultValues, authproviders.GoogleOIDCClientSecretName)
+	if err := fx.providerStore.ReconcileGoogleOIDC(context.Background(), authproviders.GoogleOIDCReconcileOptions{
+		SecretName: authproviders.GoogleOIDCClientSecretName,
+		Revoked:    true,
+	}); err != nil {
+		t.Fatalf("ReconcileGoogleOIDC(revoke #1): %v", err)
+	}
+
+	// 2. Partial PATCH without `enabled` updates redirect_uris while keeping
+	// the revocation sentinel intact.
+	newRedirect := "https://hugoai.smldev.net/api/v1/auth/sso/callback-updated"
+	patchPartial := doReq(t, fx.app.Router, http.MethodPatch, "/api/v1/oidc-providers/"+provID, ownerTok, map[string]any{
+		"redirect_uris": []string{newRedirect},
+	}, nil)
+	if patchPartial.Code != http.StatusOK {
+		t.Fatalf("partial PATCH status = %d, want 200; body=%s", patchPartial.Code, patchPartial.Body.String())
+	}
+	var afterPartial gen.OidcProvider
+	if err := json.Unmarshal(patchPartial.Body.Bytes(), &afterPartial); err != nil {
+		t.Fatalf("decode afterPartial: %v", err)
+	}
+	if afterPartial.Enabled == nil || *afterPartial.Enabled {
+		t.Fatalf("expected enabled=false after partial PATCH while paused, got %+v", afterPartial.Enabled)
+	}
+
+	// Re-creating the secret re-enables the provider and keeps the updated redirect_uri.
+	vaultValues[authproviders.GoogleOIDCClientSecretName] = "kms-google-secret-http-v2"
+	if err := fx.providerStore.ReconcileGoogleOIDC(context.Background(), authproviders.GoogleOIDCReconcileOptions{
+		SecretName: authproviders.GoogleOIDCClientSecretName,
+	}); err != nil {
+		t.Fatalf("ReconcileGoogleOIDC(recreate #1): %v", err)
+	}
+	acctCtx := ports.WithAccount(context.Background(), acmeAccountID)
+	reEnabled, err := fx.providerStore.Get(acctCtx, provID)
+	if err != nil {
+		t.Fatalf("Get reEnabled: %v", err)
+	}
+	if !reEnabled.Enabled || len(reEnabled.RedirectURIs) != 1 || reEnabled.RedirectURIs[0] != newRedirect {
+		t.Fatalf("reEnabled = %+v, want enabled=true redirect=%q", reEnabled, newRedirect)
+	}
+
+	// 3. Revoke again, then send explicit PATCH {"enabled": false} -> clears
+	// revocation sentinel so recreating the secret keeps the provider disabled.
+	delete(vaultValues, authproviders.GoogleOIDCClientSecretName)
+	if err := fx.providerStore.ReconcileGoogleOIDC(context.Background(), authproviders.GoogleOIDCReconcileOptions{
+		SecretName: authproviders.GoogleOIDCClientSecretName,
+		Revoked:    true,
+	}); err != nil {
+		t.Fatalf("ReconcileGoogleOIDC(revoke #2): %v", err)
+	}
+	patchDisable := doReq(t, fx.app.Router, http.MethodPatch, "/api/v1/oidc-providers/"+provID, ownerTok, map[string]any{
+		"enabled": false,
+	}, nil)
+	if patchDisable.Code != http.StatusOK {
+		t.Fatalf("explicit disable PATCH status = %d, want 200; body=%s", patchDisable.Code, patchDisable.Body.String())
+	}
+
+	vaultValues[authproviders.GoogleOIDCClientSecretName] = "kms-google-secret-http-v3"
+	if err := fx.providerStore.ReconcileGoogleOIDC(context.Background(), authproviders.GoogleOIDCReconcileOptions{
+		SecretName: authproviders.GoogleOIDCClientSecretName,
+	}); err != nil {
+		t.Fatalf("ReconcileGoogleOIDC(recreate #2): %v", err)
+	}
+	stillDisabled, err := fx.providerStore.Get(acctCtx, provID)
+	if err != nil {
+		t.Fatalf("Get stillDisabled: %v", err)
+	}
+	if stillDisabled.Enabled {
+		t.Fatal("expected provider explicitly disabled via PATCH {\"enabled\": false} to stay disabled after secret recreation")
+	}
+}

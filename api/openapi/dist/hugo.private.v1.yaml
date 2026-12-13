@@ -25681,6 +25681,11 @@ paths:
           content:
             application/json:
               example:
+                external_statuses:
+                  - configured: true
+                    key: HUGO_GOOGLE_OIDC_CLIENT_SECRET
+                    secret_ref: gsm:hugo-google-oidc-client-secret
+                    source: gsm
                 items:
                   - fingerprint: sha256:3f3a9c12e4b0
                     health: ok
@@ -44638,8 +44643,44 @@ components:
         - path
         - message
       type: object
+    PlatformSecretExternalStatus:
+      description: Metadata-only probe indicating whether a known HuGo platform secret
+        is externally present in GCP Secret Manager (`gsm:`) or process environment
+        (`env:`). Never contains plaintext secret values.
+      properties:
+        configured:
+          description: True when a non-empty, non-placeholder external value is present
+            in Secret Manager or process environment.
+          type: boolean
+        key:
+          description: Canonical known secret key name (e.g. `HUGO_GOOGLE_OIDC_CLIENT_SECRET`,
+            `GEMINI_API_KEY`).
+          type: string
+        secret_ref:
+          description: Non-sensitive reference identifier (`gsm:<secret-id>` or `env:<KEY>`)
+            when externally configured (never plaintext).
+          type: string
+        source:
+          description: External backing source (`gsm`, `env`, or `none`).
+          enum:
+            - gsm
+            - env
+            - none
+          type: string
+      required:
+        - key
+        - configured
+        - source
+      type: object
     PlatformSecretListResponse:
       properties:
+        external_statuses:
+          description: Metadata-only external presence status (`gsm:` / `env:`) for
+            known HuGo platform secrets (`CR-023`). Never contains plaintext secret
+            values.
+          items:
+            $ref: '#/components/schemas/PlatformSecretExternalStatus'
+          type: array
         items:
           items:
             $ref: '#/components/schemas/PlatformSecretMetadata'

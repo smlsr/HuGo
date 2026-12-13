@@ -1861,3 +1861,122 @@ func TestBugbotR2_PlatformSeedManifestColumnsMatchSQLSchema(t *testing.T) {
 		t.Fatal("expected 01JPLATSECVER0000000000101 in 270-platform-admin.yaml platform_secret_versions")
 	}
 }
+
+func TestCR023_ListPlatformSecretsReturnsMetadataOnlyExternalStatuses(t *testing.T) {
+	ctx := context.Background()
+	env := setupPlatformAdminTestEnv(t)
+
+	const gsmSecretPlain = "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eak"
+	const envSecretPlain = "AIzaSy-http-env-secret-must-never-leak"
+
+	memSecrets := fakes.NewMemorySecrets()
+	if err := memSecrets.Put(ctx, "gsm:hugo-google-oidc-client-secret", gsmSecretPlain); err != nil {
+		t.Fatalf("Put gsm secret: %v", err)
+	}
+	if err := memSecrets.Put(ctx, "env:GEMINI_API_KEY", envSecretPlain); err != nil {
+		t.Fatalf("Put env secret: %v", err)
+	}
+
+	syncer := platformsvc.NewStoreGrantSyncer(env.paStore, env.enforcer, env.clock)
+	paSvc, err := platformsvc.NewService(platformsvc.Config{
+		Store:       env.paStore,
+		Cipher:      env.cipher,
+		Secrets:     memSecrets,
+		Clock:       env.clock,
+		GrantSyncer: syncer,
+		MirrorAudit: platformapi.NewAuditMirrorFunc(env.paStore, env.auditChain, env.clock),
+	})
+	if err != nil {
+		t.Fatalf("platformsvc.NewService: %v", err)
+	}
+
+	handler := platformapi.NewHandler(platformapi.Config{
+		Enforcer:        env.enforcer,
+		Prober:          env.prober,
+		Plans:           env.plans,
+		VersionPolicies: env.versionPolicies,
+		Directory:       env.directory,
+		Prices:          env.meter,
+		Auditor:         env.auditChain,
+		Commands:        env.commands,
+		Forwarder:       env.forwarder,
+		PlatformAdmin:   paSvc,
+		Clock:           env.clock,
+		Logger:          env.logger,
+	})
+	authn, err := enforcer.NewJWTAuthenticator(enforcer.JWTAuthenticatorConfig{
+		SigningKey:     testSigningKeyHex,
+		Env:            "local",
+		ExpectedIssuer: "https://hugo.localtest.me",
+		Store:          env.store,
+		Clock:          env.clock,
+	})
+	if err != nil {
+		t.Fatalf("NewJWTAuthenticator: %v", err)
+	}
+	mw, err := enforcer.NewMiddleware(enforcer.MiddlewareConfig{
+		Enforcer:      env.enforcer,
+		Authenticator: authn,
+		Spec:          env.spec,
+		AccountLookup: testAccountLookup{store: env.store},
+		Auditor:       env.refusalAuditor,
+		Logger:        env.logger,
+		Clock:         env.clock,
+	})
+	if err != nil {
+		t.Fatalf("enforcer.NewMiddleware: %v", err)
+	}
+	r := chi.NewRouter()
+	gen.MountPlanned(
+		r,
+		platformapi.WrapServer(gen.Unimplemented{}, handler),
+		gen.WithPlannedSpec(env.spec),
+		gen.WithPlannedMiddlewares(mw.Handler),
+		gen.WithPlannedErrorHandler(func(w http.ResponseWriter, req *http.Request, err error) {
+			httpx.ErrorContext(w, req.Context(), http.StatusBadRequest, httpx.CodeInvalidRequest, err)
+		}),
+		gen.WithPlannedResponseErrorHandler(func(w http.ResponseWriter, req *http.Request, err error) {
+			httpx.FromError(w, req, err)
+		}),
+	)
+	env.router = r
+
+	req, rec := env.do(http.MethodGet, "/api/v1/platform/secrets", "operator@hugo.test", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/platform/secrets status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+	}
+	env.assertOpenAPIResponse(req, rec)
+
+	rawBody := rec.Body.String()
+	for _, forbidden := range []string{gsmSecretPlain, envSecretPlain} {
+		if strings.Contains(rawBody, forbidden) {
+			t.Fatalf("GET /api/v1/platform/secrets response leaked plaintext secret %q", forbidden)
+		}
+	}
+
+	var parsed gen.PlatformSecretListResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &parsed); err != nil {
+		t.Fatalf("unmarshal PlatformSecretListResponse: %v", err)
+	}
+	if parsed.ExternalStatuses == nil || len(*parsed.ExternalStatuses) != len(platformsvc.KnownPlatformSecretSpecs) {
+		t.Fatalf("external_statuses count = %v, want %d", parsed.ExternalStatuses, len(platformsvc.KnownPlatformSecretSpecs))
+	}
+
+	byKey := make(map[string]gen.PlatformSecretExternalStatus, len(*parsed.ExternalStatuses))
+	for _, st := range *parsed.ExternalStatuses {
+		byKey[st.Key] = st
+	}
+
+	googleSt := byKey["HUGO_GOOGLE_OIDC_CLIENT_SECRET"]
+	if !googleSt.Configured || googleSt.Source != "gsm" || googleSt.SecretRef == nil || *googleSt.SecretRef != "gsm:hugo-google-oidc-client-secret" {
+		t.Fatalf("HUGO_GOOGLE_OIDC_CLIENT_SECRET status = %+v, want configured gsm ref", googleSt)
+	}
+	geminiSt := byKey["GEMINI_API_KEY"]
+	if !geminiSt.Configured || geminiSt.Source != "env" || geminiSt.SecretRef == nil || *geminiSt.SecretRef != "env:GEMINI_API_KEY" {
+		t.Fatalf("GEMINI_API_KEY status = %+v, want configured env ref", geminiSt)
+	}
+	kernelSt := byKey["KERNEL_API_KEY"]
+	if kernelSt.Configured || kernelSt.Source != "none" || kernelSt.SecretRef != nil {
+		t.Fatalf("KERNEL_API_KEY status = %+v, want unconfigured none", kernelSt)
+	}
+}

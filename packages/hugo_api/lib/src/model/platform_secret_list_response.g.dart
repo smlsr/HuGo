@@ -9,6 +9,10 @@ part of 'platform_secret_list_response.dart';
 abstract class _$PlatformSecretListResponseCWProxy {
   PlatformSecretListResponse items(List<PlatformSecretMetadata>? items);
 
+  PlatformSecretListResponse externalStatuses(
+    List<PlatformSecretExternalStatus>? externalStatuses,
+  );
+
   PlatformSecretListResponse nextCursor(String? nextCursor);
 
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `PlatformSecretListResponse(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
@@ -19,6 +23,7 @@ abstract class _$PlatformSecretListResponseCWProxy {
   /// ````
   PlatformSecretListResponse call({
     List<PlatformSecretMetadata>? items,
+    List<PlatformSecretExternalStatus>? externalStatuses,
     String? nextCursor,
   });
 }
@@ -35,6 +40,11 @@ class _$PlatformSecretListResponseCWProxyImpl
       this(items: items);
 
   @override
+  PlatformSecretListResponse externalStatuses(
+    List<PlatformSecretExternalStatus>? externalStatuses,
+  ) => this(externalStatuses: externalStatuses);
+
+  @override
   PlatformSecretListResponse nextCursor(String? nextCursor) =>
       this(nextCursor: nextCursor);
 
@@ -47,6 +57,7 @@ class _$PlatformSecretListResponseCWProxyImpl
   /// ````
   PlatformSecretListResponse call({
     Object? items = const $CopyWithPlaceholder(),
+    Object? externalStatuses = const $CopyWithPlaceholder(),
     Object? nextCursor = const $CopyWithPlaceholder(),
   }) {
     return PlatformSecretListResponse(
@@ -54,6 +65,10 @@ class _$PlatformSecretListResponseCWProxyImpl
           ? _value.items
           // ignore: cast_nullable_to_non_nullable
           : items as List<PlatformSecretMetadata>?,
+      externalStatuses: externalStatuses == const $CopyWithPlaceholder()
+          ? _value.externalStatuses
+          // ignore: cast_nullable_to_non_nullable
+          : externalStatuses as List<PlatformSecretExternalStatus>?,
       nextCursor: nextCursor == const $CopyWithPlaceholder()
           ? _value.nextCursor
           // ignore: cast_nullable_to_non_nullable
@@ -88,16 +103,32 @@ PlatformSecretListResponse _$PlatformSecretListResponseFromJson(
             )
             .toList(),
       ),
+      externalStatuses: $checkedConvert(
+        'external_statuses',
+        (v) => (v as List<dynamic>?)
+            ?.map(
+              (e) => PlatformSecretExternalStatus.fromJson(
+                e as Map<String, dynamic>,
+              ),
+            )
+            .toList(),
+      ),
       nextCursor: $checkedConvert('next_cursor', (v) => v as String?),
     );
     return val;
   },
-  fieldKeyMap: const {'nextCursor': 'next_cursor'},
+  fieldKeyMap: const {
+    'externalStatuses': 'external_statuses',
+    'nextCursor': 'next_cursor',
+  },
 );
 
 Map<String, dynamic> _$PlatformSecretListResponseToJson(
   PlatformSecretListResponse instance,
 ) => <String, dynamic>{
   'items': ?instance.items?.map((e) => e.toJson()).toList(),
+  'external_statuses': ?instance.externalStatuses
+      ?.map((e) => e.toJson())
+      .toList(),
   'next_cursor': ?instance.nextCursor,
 };

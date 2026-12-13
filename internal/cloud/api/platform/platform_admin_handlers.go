@@ -334,8 +334,24 @@ func (h *Handler) ListPlatformSecrets(w http.ResponseWriter, r *http.Request, pa
 	}
 	httpx.WriteNextLink(w, r, res.NextCursor)
 
+	externalProbes := h.platformAdmin.ProbeKnownSecretStatuses(r.Context())
+	externalStatuses := make([]gen.PlatformSecretExternalStatus, 0, len(externalProbes))
+	for _, st := range externalProbes {
+		item := gen.PlatformSecretExternalStatus{
+			Key:        st.Key,
+			Configured: st.Configured,
+			Source:     gen.PlatformSecretExternalStatusSource(st.Source),
+		}
+		if st.SecretRef != "" {
+			ref := st.SecretRef
+			item.SecretRef = &ref
+		}
+		externalStatuses = append(externalStatuses, item)
+	}
+
 	resp := gen.PlatformSecretListResponse{
-		Items: &items,
+		Items:            &items,
+		ExternalStatuses: &externalStatuses,
 	}
 	if res.NextCursor != "" {
 		next := res.NextCursor
