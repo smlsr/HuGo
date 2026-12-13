@@ -69,6 +69,11 @@ import {
   type ShellTheme,
 } from './routes';
 import { VersionFooter, fetchFleetHealthFromApi } from './VersionFooter';
+import { LoginRoute, sanitizeHandoffId } from '../routes/login';
+import { RosterRoute } from '../routes/roster';
+import { ChatRoute } from '../routes/chat';
+import { BotPanelRoute } from '../routes/bot-panel';
+import { CreateBotRoute } from '../routes/create-bot';
 
 export {
   SHELL_NAV_ITEMS,
@@ -235,32 +240,39 @@ function ShellHealthView({ buildInfo }: { buildInfo: UiBuildInfo }) {
   );
 }
 
-function DefaultLoginScreen() {
-  const online = useOnlineStatus();
-  const state: ScreenLifecycleState = online ? 'ready' : 'offline';
+const BUILTIN_PROTECTED_SCREENS: Partial<Record<ScreenId, ComponentType>> = {
+  S02: RosterRoute,
+  S03: ChatRoute,
+  S05: BotPanelRoute,
+  S06: CreateBotRoute,
+};
 
-  return (
-    <main data-testid="screen-login" className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center p-6">
-      <Card>
-        <CardHeader>
-          <div className="flex items-center justify-between gap-2">
-            <CardTitle>Sign in to HUGO</CardTitle>
-            <StatusPill tone={online ? 'info' : 'warn'} label={online ? 'Sign in required' : 'Offline'} />
-          </div>
-          <CardDescription>
-            Choose an identity provider to sign in to your workspace.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <ScreenState state={state}>
-            <p className="m-0 text-sm" style={{ color: 'var(--hugo-ink-secondary)' }}>
-              Sign in with your organization&apos;s SSO provider to continue.
-            </p>
-          </ScreenState>
-        </CardContent>
-      </Card>
-    </main>
-  );
+function BuiltinProtectedScreen({
+  definition,
+  Component,
+}: {
+  definition: ScreenRouteDefinition;
+  Component: ComponentType;
+}) {
+  const { permissionsLoaded, hasAnyPermission } = usePermissions();
+  const permitted =
+    definition.requiredPermissions.length === 0 ||
+    hasAnyPermission(definition.requiredPermissions);
+
+  if (permissionsLoaded && !permitted) {
+    return (
+      <section data-testid={definition.testId} className="space-y-4">
+        <div data-testid="shell-forbidden">
+          <ScreenState
+            state="error"
+            errorMessage="You do not have permission to view this screen."
+          />
+        </div>
+      </section>
+    );
+  }
+
+  return <Component />;
 }
 
 export interface ShellScreenViewProps {
@@ -647,13 +659,40 @@ export function createAppRouter({
   const loginRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: '/login',
-    validateSearch: (search: Record<string, unknown>): { redirect?: string } => {
+    validateSearch: (
+      search: Record<string, unknown>,
+    ): {
+      redirect?: string;
+      handoff?: string;
+      code?: string;
+      state?: string;
+      error?: string;
+    } => {
       const safe = sanitizeRedirectPath(search.redirect);
-      return safe ? { redirect: safe } : {};
+      const handoff = sanitizeHandoffId(search.handoff);
+      const code =
+        typeof search.code === 'string' && search.code.trim() !== ''
+          ? search.code
+          : undefined;
+      const state =
+        typeof search.state === 'string' && search.state.trim() !== ''
+          ? search.state
+          : undefined;
+      const error =
+        typeof search.error === 'string' && search.error.trim() !== ''
+          ? search.error
+          : undefined;
+      return {
+        ...(safe ? { redirect: safe } : {}),
+        ...(handoff ? { handoff } : {}),
+        ...(code ? { code } : {}),
+        ...(state ? { state } : {}),
+        ...(error ? { error } : {}),
+      };
     },
     component: () => {
       const Custom = screens?.S01;
-      return Custom ? <Custom /> : <DefaultLoginScreen />;
+      return Custom ? <Custom /> : <LoginRoute />;
     },
   });
 
@@ -689,7 +728,14 @@ export function createAppRouter({
       path: def.path,
       component: () => {
         const Custom = screens?.[def.id];
-        return Custom ? <Custom /> : <ShellScreenView definition={def} />;
+        if (Custom) {
+          return <Custom />;
+        }
+        const Builtin = BUILTIN_PROTECTED_SCREENS[def.id];
+        if (Builtin) {
+          return <BuiltinProtectedScreen definition={def} Component={Builtin} />;
+        }
+        return <ShellScreenView definition={def} />;
       },
     }),
   );

@@ -1,0 +1,1455 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useNavigate, useParams } from '@tanstack/react-router';
+import type {
+  ApprovalRequestedData,
+  HugoEvent,
+  MessageCreatedData,
+  PluginInstalledData,
+  QuestionAskedData,
+  SigninRequestedData,
+  SkillProposedData,
+  ToolFinishedData,
+  ToolStartedData,
+} from '@hugo/api-client-ts';
+import {
+  ApprovalCard,
+  Composer,
+  DraftSkillCard,
+  InstallCard,
+  MessageList,
+  QuestionCard,
+  SignInCard,
+  type ActivityItem,
+  type ChatTimelineEntry,
+} from '../../components/chat';
+import {
+  Button,
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  Input,
+  ScreenState,
+  StatusPill,
+  type ScreenLifecycleState,
+} from '../../components/ui';
+import {
+  PermissionGate,
+  useOnlineStatus,
+  usePermissions,
+} from '../../app/auth';
+import { createIdempotencyKey, useApiClient } from '../../app/api';
+import {
+  consumeRunEventStream,
+  formatMicrosUsd,
+  useCancelRunMutation,
+  useChatBotQuery,
+  useChatConversationsQuery,
+  useChatMessagesQuery,
+  useCreateConversationMutation,
+  useInferenceModelsQuery,
+  useRunUsageQuery,
+  useSendMessageMutation,
+  useUploadAttachmentMutation,
+  type InferenceModel,
+  type ModelSelection,
+} from './queries';
+
+export type ModelLockMode =
+  | 'unrestricted'
+  | 'curated'
+  | 'profile_locked'
+  | 'cloud_auto_only';
+
+export type ReasoningEffortLevel = NonNullable<ModelSelection['reasoning_effort']>;
+
+export interface SavedModelProfileOption {
+  id: string;
+  name: string;
+  description: string;
+}
+
+export interface ChatModelPolicyView {
+  lockMode: ModelLockMode;
+  allowProfile?: boolean;
+  allowManual?: boolean;
+  allowCustomProfileText?: boolean;
+  maxReasoningEffort?: ReasoningEffortLevel;
+}
+
+export type RunEventSubscriber = (
+  runId: string,
+  onEvent: (event: HugoEvent) => void,
+) => () => void;
+
+export interface ChatRouteProps {
+  botId?: string;
+  conversationId?: string;
+  /** Optional policy override for deterministic CR-010 governance tests (e.g. `cloud_auto_only`). */
+  modelPolicy?: ChatModelPolicyView;
+  /** Optional saved profiles for the `PROFILE` tab in the inline model selector. */
+  savedProfiles?: readonly SavedModelProfileOption[];
+  /** Optional callback when saving an inline custom profile (`model-profile-save-inline`). */
+  onSaveInlineProfile?: (profileText: string) => Promise<SavedModelProfileOption> | SavedModelProfileOption;
+  /** Optional custom SSE event subscriber (tests inject deterministic run event streams). */
+  subscribeRunEvents?: RunEventSubscriber;
+  /** Optional initial staged selection ID (e.g. for testing 410 `stage_expired` retry). */
+  initialSelectionId?: string;
+}
+
+const DEFAULT_SAVED_PROFILES: readonly SavedModelProfileOption[] = [
+  {
+    id: 'profile_fast',
+    name: 'Fast & concise',
+    description: 'Low-latency replies for quick checks and summaries',
+  },
+  {
+    id: 'profile_deep',
+    name: 'Deep reasoning',
+    description: 'Thorough multi-step analysis with higher reasoning effort',
+  },
+];
+
+const EFFORT_LEVELS: readonly ReasoningEffortLevel[] = [
+  'low',
+  'medium',
+  'high',
+  'max',
+] as const;
+
+const EFFORT_ORDER: Readonly<Record<ReasoningEffortLevel, number>> = {
+  none: 0,
+  auto: 0,
+  low: 1,
+  medium: 2,
+  high: 3,
+  max: 4,
+};
+
+function readBotMainModel(
+  models: Record<string, unknown> | undefined,
+): { engine?: string; model?: string } {
+  if (!models || typeof models !== 'object') return {};
+  const main = models.main;
+  if (!main || typeof main !== 'object') return {};
+  const rec = main as Record<string, unknown>;
+  return {
+    engine: typeof rec.engine === 'string' ? rec.engine : undefined,
+    model: typeof rec.model === 'string' ? rec.model : undefined,
+  };
+}
+
+const RESEARCH_STAGES = [
+  'Searching',
+  'Fetching',
+  'Verifying',
+  'Synthesizing',
+] as const;
+
+function providerDisplayName(provider: InferenceModel['provider']): string {
+  switch (provider) {
+    case 'xai':
+      return 'xAI';
+    case 'anthropic':
+      return 'Anthropic';
+    case 'openai':
+      return 'OpenAI';
+    case 'google':
+      return 'Google';
+    case 'hugo':
+      return 'HUGO';
+    default:
+      return provider;
+  }
+}
+
+function formatSelectionPillLabel(
+  selection: ModelSelection,
+  profiles: readonly SavedModelProfileOption[],
+  lockedAuto: boolean,
+): string {
+  if (lockedAuto) {
+    return 'CLOUD (Managed)';
+  }
+  switch (selection.mode) {
+    case 'cloud':
+      return selection.reasoning_effort
+        ? `CLOUD · ${selection.reasoning_effort}`
+        : 'CLOUD';
+    case 'profile': {
+      const matched = profiles.find((p) => p.id === selection.profile_id);
+      if (matched) return `PROFILE · ${matched.name}`;
+      if (selection.profile_text) return `PROFILE · Custom`;
+      return 'PROFILE';
+    }
+    case 'manual': {
+      const ref = selection.model_ref ?? 'Select model';
+      return selection.reasoning_effort
+        ? `MANUAL · ${ref} (${selection.reasoning_effort})`
+        : `MANUAL · ${ref}`;
+    }
+    default: {
+      const _exhaustive: never = selection.mode;
+      return _exhaustive;
+    }
+  }
+}
+
+interface LiveRunTimelineState {
+  streamingEntryId: string | null;
+  streamingText: string;
+  resolvedModel: string | null;
+  activities: ActivityItem[];
+  approvals: ApprovalRequestedData[];
+  questions: QuestionAskedData[];
+  draftSkills: SkillProposedData[];
+  installs: Array<PluginInstalledData & { permissions: string[]; description?: string }>;
+  signIns: SigninRequestedData[];
+}
+
+function emptyLiveState(): LiveRunTimelineState {
+  return {
+    streamingEntryId: null,
+    streamingText: '',
+    resolvedModel: null,
+    activities: [],
+    approvals: [],
+    questions: [],
+    draftSkills: [],
+    installs: [],
+    signIns: [],
+  };
+}
+
+export function ChatRoute({
+  botId: propBotId,
+  conversationId: propConversationId,
+  modelPolicy,
+  savedProfiles: initialSavedProfiles,
+  onSaveInlineProfile,
+  subscribeRunEvents,
+  initialSelectionId,
+}: ChatRouteProps = {}) {
+  const api = useApiClient();
+  const online = useOnlineStatus();
+  const navigate = useNavigate();
+  const { hasPermission } = usePermissions();
+
+  const routeParams = useParams({ strict: false }) as {
+    botId?: string;
+    conversationId?: string;
+  };
+  const botId = propBotId ?? routeParams.botId ?? '';
+  const conversationId = propConversationId ?? routeParams.conversationId ?? '';
+
+  const canWriteConversation = hasPermission('conversation', 'write');
+  const canCancelRun =
+    hasPermission('run', 'write') || hasPermission('conversation', 'write');
+  const canAnswerApproval = hasPermission('approval', 'answer');
+  const canWriteProfile = hasPermission('model_profile', 'write');
+  const canStartResearch =
+    hasPermission('research', 'write') || hasPermission('conversation', 'write');
+
+  const botQuery = useChatBotQuery(botId, online);
+  const conversationsQuery = useChatConversationsQuery(botId, online);
+  const messagesQuery = useChatMessagesQuery(conversationId, online);
+  const modelsQuery = useInferenceModelsQuery(online);
+
+  const sendMessageMutation = useSendMessageMutation();
+  const createConversationMutation = useCreateConversationMutation();
+  const cancelRunMutation = useCancelRunMutation();
+  const uploadAttachmentMutation = useUploadAttachmentMutation();
+
+  const [optimisticMessages, setOptimisticMessages] = useState<
+    Array<{ id: string; message: MessageCreatedData; resolvedModel?: string }>
+  >([]);
+  const [liveState, setLiveState] = useState<LiveRunTimelineState>(emptyLiveState);
+  const [activeRunId, setActiveRunId] = useState<string | null>(null);
+  const [lastCompletedRunId, setLastCompletedRunId] = useState<string | null>(null);
+  const [usageOpen, setUsageOpen] = useState(false);
+  const [queuedNotice, setQueuedNotice] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [pendingAttachments, setPendingAttachments] = useState<
+    Array<{ ref: string; name: string; mimeType: string }>
+  >([]);
+  const [stagedSelectionId, setStagedSelectionId] = useState<string | undefined>(
+    initialSelectionId,
+  );
+
+  // CR-009 Research Mode state
+  const [researchMode, setResearchMode] = useState(false);
+  const [researchStageIndex, setResearchStageIndex] = useState<number | null>(null);
+
+  // CR-010 Inline Model Selector state
+  const effectiveLockMode: ModelLockMode = modelPolicy?.lockMode ?? 'unrestricted';
+  const lockedAuto = effectiveLockMode === 'cloud_auto_only';
+  const allowProfile = !lockedAuto && (modelPolicy?.allowProfile ?? true);
+  const allowManual =
+    !lockedAuto &&
+    effectiveLockMode !== 'profile_locked' &&
+    (modelPolicy?.allowManual ?? true);
+  const allowCustomProfileText =
+    allowProfile && (modelPolicy?.allowCustomProfileText ?? true);
+  const maxEffort: ReasoningEffortLevel = modelPolicy?.maxReasoningEffort ?? 'max';
+
+  const [profiles, setProfiles] = useState<SavedModelProfileOption[]>(() => [
+    ...(initialSavedProfiles ?? DEFAULT_SAVED_PROFILES),
+  ]);
+  const [selection, setSelection] = useState<ModelSelection>({ mode: 'cloud' });
+  const [selectorOpen, setSelectorOpen] = useState(false);
+  const [manualSearch, setManualSearch] = useState('');
+  const [customProfileText, setCustomProfileText] = useState('');
+  const [savingProfile, setSavingProfile] = useState(false);
+
+  // Reset per-conversation ephemeral state when switching conversations.
+  useEffect(() => {
+    setOptimisticMessages([]);
+    setLiveState(emptyLiveState());
+    setActiveRunId(null);
+    setQueuedNotice(false);
+    setActionError(null);
+    setResearchStageIndex(null);
+  }, [conversationId]);
+
+  // Seed default selection from bot configuration when loaded.
+  useEffect(() => {
+    if (lockedAuto) {
+      setSelection({ mode: 'cloud' });
+      return;
+    }
+    const botDefault = botQuery.data?.default_selection;
+    if (botDefault) {
+      setSelection(botDefault);
+    }
+  }, [botQuery.data?.default_selection, lockedAuto]);
+
+  // Track latest run ID from loaded messages for usage receipt inspection.
+  useEffect(() => {
+    const msgs = messagesQuery.data ?? [];
+    for (let i = msgs.length - 1; i >= 0; i -= 1) {
+      if (msgs[i]?.runId) {
+        setLastCompletedRunId((prev) => prev ?? msgs[i]!.runId!);
+        break;
+      }
+    }
+  }, [messagesQuery.data]);
+
+  const usageRunId = activeRunId ?? lastCompletedRunId;
+  const runUsageQuery = useRunUsageQuery(usageRunId, usageOpen && online);
+
+  const handleStreamEvent = useCallback((event: HugoEvent) => {
+    switch (event.type) {
+      case 'run.started': {
+        const data = event.data as unknown as Record<string, unknown> | undefined;
+        const resolved =
+          typeof data?.resolved_model === 'string' ? data.resolved_model : null;
+        if (resolved) {
+          setLiveState((prev) => ({ ...prev, resolvedModel: resolved }));
+        }
+        break;
+      }
+      case 'run.delta': {
+        const delta = event.data.text ?? '';
+        setLiveState((prev) => ({
+          ...prev,
+          streamingEntryId: prev.streamingEntryId ?? `stream-${event.run_id ?? 'run'}`,
+          streamingText: `${prev.streamingText}${delta}`,
+        }));
+        break;
+      }
+      case 'message.created': {
+        const data = event.data as MessageCreatedData;
+        setLiveState((prev) => ({
+          ...prev,
+          streamingEntryId: null,
+          streamingText: '',
+        }));
+        setOptimisticMessages((prev) => {
+          if (prev.some((m) => m.id === data.id)) return prev;
+          return [
+            ...prev,
+            {
+              id: data.id,
+              message: data,
+            },
+          ];
+        });
+        break;
+      }
+      case 'tool.started': {
+        const data = event.data as ToolStartedData;
+        setLiveState((prev) => ({
+          ...prev,
+          activities: [...prev.activities, { state: 'running', data }],
+        }));
+        break;
+      }
+      case 'tool.finished': {
+        const raw = event.data as ToolFinishedData;
+        const data: ToolFinishedData = {
+          ...raw,
+          outcome: raw.outcome ?? 'ok',
+        };
+        setLiveState((prev) => {
+          const idx = prev.activities.findIndex((a) => a.data.call_id === data.call_id);
+          if (idx === -1) {
+            return {
+              ...prev,
+              activities: [...prev.activities, { state: 'finished', data }],
+            };
+          }
+          const next = [...prev.activities];
+          next[idx] = { state: 'finished', data };
+          return { ...prev, activities: next };
+        });
+        break;
+      }
+      case 'approval.requested': {
+        const data = event.data as ApprovalRequestedData;
+        setLiveState((prev) =>
+          prev.approvals.some((a) => a.id === data.id)
+            ? prev
+            : { ...prev, approvals: [...prev.approvals, data] },
+        );
+        break;
+      }
+      case 'question.asked': {
+        const data = event.data as QuestionAskedData;
+        setLiveState((prev) =>
+          prev.questions.some((q) => q.id === data.id)
+            ? prev
+            : { ...prev, questions: [...prev.questions, data] },
+        );
+        break;
+      }
+      case 'skill.proposed': {
+        const data = event.data as SkillProposedData;
+        setLiveState((prev) =>
+          prev.draftSkills.some((s) => s.id === data.id)
+            ? prev
+            : { ...prev, draftSkills: [...prev.draftSkills, data] },
+        );
+        break;
+      }
+      case 'plugin.installed': {
+        const data = event.data as PluginInstalledData & {
+          permissions?: string[];
+          description?: string;
+        };
+        setLiveState((prev) =>
+          prev.installs.some((p) => p.name === data.name && p.version === data.version)
+            ? prev
+            : {
+                ...prev,
+                installs: [
+                  ...prev.installs,
+                  {
+                    ...data,
+                    permissions: Array.isArray(data.permissions) ? data.permissions : [],
+                    description: data.description,
+                  },
+                ],
+              },
+        );
+        break;
+      }
+      case 'signin.requested': {
+        const data = event.data as SigninRequestedData;
+        setLiveState((prev) =>
+          prev.signIns.some((s) => s.request_id === data.request_id)
+            ? prev
+            : { ...prev, signIns: [...prev.signIns, data] },
+        );
+        break;
+      }
+      case 'run.finished':
+      case 'run.cancelled':
+      case 'run.failed':
+      case 'run.interrupted': {
+        const finishedId = event.run_id ?? activeRunId;
+        setLiveState((prev) => {
+          if (prev.streamingText.trim() !== '') {
+            const finalId = prev.streamingEntryId ?? `reply-${finishedId ?? Date.now()}`;
+            setOptimisticMessages((existing) =>
+              existing.some((m) => m.id === finalId)
+                ? existing
+                : [
+                    ...existing,
+                    {
+                      id: finalId,
+                      message: {
+                        id: finalId,
+                        role: 'assistant',
+                        blocks: [{ kind: 'text', text: prev.streamingText }],
+                      },
+                      resolvedModel: prev.resolvedModel ?? undefined,
+                    },
+                  ],
+            );
+          }
+          return {
+            ...prev,
+            streamingEntryId: null,
+            streamingText: '',
+          };
+        });
+        if (finishedId) {
+          setLastCompletedRunId(finishedId);
+        }
+        setActiveRunId(null);
+        setResearchStageIndex((prev) => (prev !== null ? RESEARCH_STAGES.length - 1 : null));
+        break;
+      }
+      default:
+        break;
+    }
+  }, [activeRunId]);
+
+  const streamAbortRef = useRef<AbortController | null>(null);
+
+  // Connect to SSE stream whenever a live run is active.
+  useEffect(() => {
+    if (!activeRunId || !online) {
+      return;
+    }
+    if (subscribeRunEvents) {
+      return subscribeRunEvents(activeRunId, handleStreamEvent);
+    }
+    const controller = new AbortController();
+    streamAbortRef.current = controller;
+    void consumeRunEventStream(api, activeRunId, handleStreamEvent, controller.signal).catch(
+      () => {
+        // Stream cancellation or network close is handled cleanly.
+      },
+    );
+    return () => {
+      controller.abort();
+      if (streamAbortRef.current === controller) {
+        streamAbortRef.current = null;
+      }
+    };
+  }, [activeRunId, online, subscribeRunEvents, api, handleStreamEvent]);
+
+  const handleAttachFiles = useCallback(
+    async (files: File[]) => {
+      if (!online || files.length === 0) return;
+      setActionError(null);
+      try {
+        const uploaded = await Promise.all(
+          files.map((file) => uploadAttachmentMutation.mutateAsync(file)),
+        );
+        setPendingAttachments((prev) => [...prev, ...uploaded]);
+      } catch (err: unknown) {
+        setActionError(
+          err instanceof Error ? err.message : 'Unable to upload attachment.',
+        );
+      }
+    },
+    [online, uploadAttachmentMutation],
+  );
+
+  const handleSend = useCallback(
+    async (text: string, files: File[]) => {
+      if (!canWriteConversation || !online || !conversationId) {
+        return;
+      }
+      setActionError(null);
+      setQueuedNotice(false);
+
+      let attachmentsToSend = [...pendingAttachments];
+      if (files.length > 0 && attachmentsToSend.length === 0) {
+        try {
+          attachmentsToSend = await Promise.all(
+            files.map((file) => uploadAttachmentMutation.mutateAsync(file)),
+          );
+        } catch (err: unknown) {
+          setActionError(
+            err instanceof Error ? err.message : 'Unable to upload attachment.',
+          );
+          return;
+        }
+      }
+
+      const optimisticId = `local-${Date.now()}`;
+      const userBlocks: MessageCreatedData['blocks'] = [];
+      if (text.trim() !== '') {
+        userBlocks.push({ kind: 'text', text: text.trim() });
+      }
+      for (const att of attachmentsToSend) {
+        userBlocks.push({ kind: 'image', ref: att.ref, mime_type: att.mimeType });
+      }
+      setOptimisticMessages((prev) => [
+        ...prev,
+        {
+          id: optimisticId,
+          message: { id: optimisticId, role: 'user', blocks: userBlocks },
+        },
+      ]);
+      setPendingAttachments([]);
+      if (researchMode) {
+        setResearchStageIndex(0);
+      }
+
+      const effectiveSelection: ModelSelection = lockedAuto
+        ? { mode: 'cloud' }
+        : selection;
+
+      try {
+        const outcome = await sendMessageMutation.mutateAsync({
+          conversationId,
+          text,
+          attachmentRefs: attachmentsToSend,
+          selection: effectiveSelection,
+          selectionId: stagedSelectionId,
+          researchMode,
+        });
+
+        if (outcome.retriedAfterStageExpired) {
+          setStagedSelectionId(undefined);
+        } else if (outcome.selectionId) {
+          setStagedSelectionId(outcome.selectionId);
+        }
+
+        if (outcome.queued) {
+          setQueuedNotice(true);
+        } else if (outcome.runId) {
+          setLiveState((prev) => ({
+            ...emptyLiveState(),
+            resolvedModel: outcome.resolvedModel ?? prev.resolvedModel,
+          }));
+          setActiveRunId(outcome.runId);
+          setLastCompletedRunId(outcome.runId);
+        }
+      } catch (err: unknown) {
+        setActionError(
+          err instanceof Error ? err.message : 'Unable to send message.',
+        );
+      }
+    },
+    [
+      canWriteConversation,
+      online,
+      conversationId,
+      pendingAttachments,
+      uploadAttachmentMutation,
+      researchMode,
+      lockedAuto,
+      selection,
+      sendMessageMutation,
+      stagedSelectionId,
+    ],
+  );
+
+  const handleCancelRun = useCallback(async () => {
+    if (!activeRunId || !canCancelRun || cancelRunMutation.isPending) {
+      return;
+    }
+    setActionError(null);
+    try {
+      await cancelRunMutation.mutateAsync(activeRunId);
+      setLastCompletedRunId(activeRunId);
+      setActiveRunId(null);
+    } catch (err: unknown) {
+      setActionError(
+        err instanceof Error ? err.message : 'Unable to stop the running turn.',
+      );
+    }
+  }, [activeRunId, canCancelRun, cancelRunMutation]);
+
+  const handleNewConversation = useCallback(async () => {
+    if (!canWriteConversation || !online || createConversationMutation.isPending) {
+      return;
+    }
+    setActionError(null);
+    try {
+      const created = await createConversationMutation.mutateAsync({
+        botId,
+        selection: lockedAuto ? { mode: 'cloud' } : selection,
+      });
+      if (created.id) {
+        await navigate({
+          to: `/bots/${encodeURIComponent(botId)}/c/${encodeURIComponent(created.id)}`,
+        });
+      }
+    } catch (err: unknown) {
+      setActionError(
+        err instanceof Error ? err.message : 'Unable to start a new conversation.',
+      );
+    }
+  }, [
+    canWriteConversation,
+    online,
+    createConversationMutation,
+    botId,
+    lockedAuto,
+    selection,
+    navigate,
+  ]);
+
+  const handleSaveInlineProfile = useCallback(async () => {
+    const trimmed = customProfileText.trim();
+    if (!trimmed || !canWriteProfile || savingProfile) {
+      return;
+    }
+    setSavingProfile(true);
+    try {
+      const saved = onSaveInlineProfile
+        ? await onSaveInlineProfile(trimmed)
+        : {
+            id: `profile_${Date.now()}`,
+            name: trimmed.slice(0, 32),
+            description: trimmed,
+          };
+      setProfiles((prev) => [...prev, saved]);
+      setSelection((prev) => ({
+        mode: 'profile',
+        profile_id: saved.id,
+        reasoning_effort: prev.reasoning_effort,
+      }));
+      setCustomProfileText('');
+    } finally {
+      setSavingProfile(false);
+    }
+  }, [customProfileText, canWriteProfile, savingProfile, onSaveInlineProfile]);
+
+  // Build unified timeline entries combining server messages, optimistic messages, streaming turn, tool rows, and inline cards.
+  const timelineEntries = useMemo<ChatTimelineEntry[]>(() => {
+    const entries: ChatTimelineEntry[] = [];
+    const seen = new Set<string>();
+
+    for (const msg of messagesQuery.data ?? []) {
+      seen.add(msg.id);
+      entries.push({
+        id: msg.id,
+        message: msg.message,
+        card: msg.resolvedModel ? (
+          <span
+            data-testid="resolved-model-badge"
+            className="inline-block font-mono text-xs"
+            style={{ color: 'var(--hugo-ink-muted)' }}
+          >
+            Resolved model: {msg.resolvedModel}
+          </span>
+        ) : undefined,
+      });
+    }
+
+    for (const opt of optimisticMessages) {
+      if (seen.has(opt.id)) continue;
+      seen.add(opt.id);
+      entries.push({
+        id: opt.id,
+        message: opt.message,
+        card: opt.resolvedModel ? (
+          <span
+            data-testid="resolved-model-badge"
+            className="inline-block font-mono text-xs"
+            style={{ color: 'var(--hugo-ink-muted)' }}
+          >
+            Resolved model: {opt.resolvedModel}
+          </span>
+        ) : undefined,
+      });
+    }
+
+    if (liveState.activities.length > 0) {
+      entries.push({
+        id: 'live-activities',
+        activities: liveState.activities,
+      });
+    }
+
+    if (liveState.streamingEntryId !== null || liveState.streamingText !== '') {
+      entries.push({
+        id: liveState.streamingEntryId ?? 'streaming',
+        streaming: true,
+        message: {
+          id: liveState.streamingEntryId ?? 'streaming',
+          role: 'assistant',
+          blocks: [{ kind: 'text', text: liveState.streamingText }],
+        },
+        card: liveState.resolvedModel ? (
+          <span
+            data-testid="resolved-model-badge"
+            className="inline-block font-mono text-xs"
+            style={{ color: 'var(--hugo-ink-muted)' }}
+          >
+            Resolved model: {liveState.resolvedModel}
+          </span>
+        ) : undefined,
+      });
+    }
+
+    for (const approval of liveState.approvals) {
+      entries.push({
+        id: `approval-${approval.id}`,
+        card: (
+          <ApprovalCard
+            approval={approval}
+            canAnswer={canAnswerApproval}
+            onAnswer={(answer) =>
+              api.POST('/api/v1/approvals/{approvalId}/answer', {
+                params: { path: { approvalId: approval.id } },
+                body: { answer },
+                headers: { 'Idempotency-Key': createIdempotencyKey('approval-ans') },
+              })
+            }
+          />
+        ),
+      });
+    }
+
+    for (const question of liveState.questions) {
+      entries.push({
+        id: `question-${question.id}`,
+        card: (
+          <QuestionCard
+            question={question}
+            canAnswer={canWriteConversation}
+            onAnswer={(payload) =>
+              api.POST('/api/v1/conversations/{conversationId}/messages', {
+                params: { path: { conversationId } },
+                body: {
+                  blocks: [{ kind: 'text', text: payload.selected }],
+                  question_id: payload.id,
+                  kind: payload.kind,
+                },
+                headers: { 'Idempotency-Key': createIdempotencyKey('question-ans') },
+              })
+            }
+          />
+        ),
+      });
+    }
+
+    for (const draft of liveState.draftSkills) {
+      entries.push({
+        id: `draft-skill-${draft.id}`,
+        card: (
+          <DraftSkillCard
+            draft={draft}
+            canSave={hasPermission('skill', 'write')}
+            canTest={canWriteConversation}
+            onSave={(d) =>
+              api.POST('/api/v1/skills', {
+                body: {
+                  bot_id: botId,
+                  name: d.name ?? d.id,
+                  summary: d.summary,
+                  digest: d.digest,
+                },
+                headers: { 'Idempotency-Key': createIdempotencyKey('skill-save') },
+              })
+            }
+            onTest={(d) =>
+              api.POST('/api/v1/skills/{skillId}/test', {
+                params: { path: { skillId: d.id } },
+                body: { bot_id: botId },
+                headers: { 'Idempotency-Key': createIdempotencyKey('skill-test') },
+              })
+            }
+          />
+        ),
+      });
+    }
+
+    for (const plugin of liveState.installs) {
+      entries.push({
+        id: `install-${plugin.name}-${plugin.version}`,
+        card: (
+          <InstallCard
+            plugin={plugin}
+            canInstall={hasPermission('plugin', 'write')}
+            onConsent={(answer) =>
+              api.POST('/api/v1/plugins/install', {
+                body: {
+                  name: answer.name,
+                  version: answer.version,
+                  digest: answer.digest,
+                  signature_ok: plugin.signature_ok === true,
+                  consent: { granted: true, digest: answer.digest },
+                },
+                headers: { 'Idempotency-Key': createIdempotencyKey('plugin-install') },
+              })
+            }
+          />
+        ),
+      });
+    }
+
+    for (const signIn of liveState.signIns) {
+      entries.push({
+        id: `signin-${signIn.request_id}`,
+        card: (
+          <SignInCard
+            request={signIn}
+            canControl={hasPermission('computer', 'control')}
+            onTakeOver={(req) =>
+              api.POST('/api/v1/sign-in-requests/{requestId}/take-over', {
+                params: { path: { requestId: req.request_id } },
+                body: {},
+                headers: { 'Idempotency-Key': createIdempotencyKey('signin-takeover') },
+              })
+            }
+            onFinish={(req) =>
+              api.POST('/api/v1/sign-in-requests/{requestId}/finish', {
+                params: { path: { requestId: req.request_id } },
+                body: {},
+                headers: { 'Idempotency-Key': createIdempotencyKey('signin-finish') },
+              })
+            }
+          />
+        ),
+      });
+    }
+
+    return entries;
+  }, [
+    messagesQuery.data,
+    optimisticMessages,
+    liveState,
+    canAnswerApproval,
+    canWriteConversation,
+    hasPermission,
+    api,
+    botId,
+    conversationId,
+  ]);
+
+  // Build searchable manual model catalog combining cloud InferenceModels + bot local engine.
+  const manualModelOptions = useMemo(() => {
+    const cloudEntries = (modelsQuery.data ?? []).map((model) => ({
+      ref: `cloud:${model.provider}/${model.id}`,
+      label: model.display_name,
+      providerBadge: providerDisplayName(model.provider),
+      vision: model.vision,
+      tools: model.tool_calls,
+      reasoning: model.reasoning_effort,
+      source: 'cloud' as const,
+    }));
+
+    const mainRole = readBotMainModel(
+      botQuery.data?.models as Record<string, unknown> | undefined,
+    );
+    const localEngine = mainRole.engine ?? 'fake';
+    const localModel = mainRole.model ?? 'fake-smart';
+    const localEntry = {
+      ref: `local:${localEngine}/${localModel}`,
+      label: `${localModel} (${localEngine})`,
+      providerBadge: 'Local',
+      vision: false,
+      tools: true,
+      reasoning: false,
+      source: 'local' as const,
+    };
+
+    const all = [...cloudEntries, localEntry];
+    const q = manualSearch.trim().toLowerCase();
+    if (!q) return all;
+    return all.filter(
+      (entry) =>
+        entry.ref.toLowerCase().includes(q) ||
+        entry.label.toLowerCase().includes(q) ||
+        entry.providerBadge.toLowerCase().includes(q),
+    );
+  }, [modelsQuery.data, botQuery.data?.models, manualSearch]);
+
+  const permittedEfforts = useMemo(
+    () =>
+      EFFORT_LEVELS.filter(
+        (level) => EFFORT_ORDER[level] <= EFFORT_ORDER[maxEffort],
+      ),
+    [maxEffort],
+  );
+
+  const botName = botQuery.data?.name ?? (botId || 'Bot');
+  const activeConversation = (conversationsQuery.data ?? []).find(
+    (c) => c.id === conversationId,
+  );
+
+  let lifecycle: ScreenLifecycleState = 'ready';
+  if (!online) {
+    lifecycle = 'offline';
+  } else if (messagesQuery.isPending && timelineEntries.length === 0) {
+    lifecycle = 'loading';
+  } else if (messagesQuery.isError && timelineEntries.length === 0) {
+    lifecycle = 'error';
+  }
+
+  const handleRetry = useCallback(() => {
+    setActionError(null);
+    void botQuery.refetch();
+    void messagesQuery.refetch();
+  }, [botQuery, messagesQuery]);
+
+  const modelPillLabel = formatSelectionPillLabel(selection, profiles, lockedAuto);
+
+  return (
+    <section
+      data-testid="screen-chat"
+      data-bot-id={botId}
+      data-conversation-id={conversationId}
+      className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-4"
+    >
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="m-0 text-xl font-semibold">{botName}</h1>
+          <p className="mt-0.5 text-xs" style={{ color: 'var(--hugo-ink-secondary)' }}>
+            {activeConversation?.title ?? `Conversation ${conversationId}`}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <StatusPill
+            data-testid="chat-status-pill"
+            tone={
+              !online
+                ? 'warn'
+                : activeRunId
+                  ? 'info'
+                  : messagesQuery.isError
+                    ? 'error'
+                    : 'ok'
+            }
+            label={
+              !online
+                ? 'Offline'
+                : activeRunId
+                  ? 'Running'
+                  : messagesQuery.isError
+                    ? 'Error'
+                    : 'Ready'
+            }
+          />
+          <Link
+            to={`/bots/${encodeURIComponent(botId)}/panel`}
+            data-testid="bot-panel-open"
+            className="hugo-focus-ring hugo-transition inline-flex items-center border px-3 py-1.5 text-sm font-medium"
+            style={{
+              borderColor: 'var(--hugo-fill-border-strong)',
+              backgroundColor: 'var(--hugo-fill-control)',
+              color: 'var(--hugo-ink-primary)',
+              borderRadius: 'var(--hugo-radius-md)',
+            }}
+          >
+            Bot panel
+          </Link>
+        </div>
+      </header>
+
+      <ScreenState
+        state={lifecycle}
+        errorMessage={
+          messagesQuery.error instanceof Error
+            ? messagesQuery.error.message
+            : 'Unable to load conversation.'
+        }
+        onRetry={handleRetry}
+        retryTestId="chat-error-retry"
+      >
+        <div className="flex flex-1 flex-col gap-4">
+          {timelineEntries.length === 0 && (
+            <div data-state="empty">
+              <MessageList
+                entries={[]}
+                botName={botName}
+                onNewConversation={
+                  canWriteConversation ? () => void handleNewConversation() : undefined
+                }
+              />
+            </div>
+          )}
+
+          {timelineEntries.length > 0 && (
+            <MessageList
+              entries={timelineEntries}
+              botName={botName}
+              onNewConversation={
+                canWriteConversation ? () => void handleNewConversation() : undefined
+              }
+            />
+          )}
+
+          {queuedNotice && (
+            <div
+              data-testid="chat-queued-banner"
+              role="status"
+              className="flex items-center justify-between border px-3 py-2 text-xs"
+              style={{
+                backgroundColor: 'var(--hugo-status-warn-surface)',
+                borderColor: 'var(--hugo-status-warn)',
+                color: 'var(--hugo-status-warn)',
+                borderRadius: 'var(--hugo-radius-sm)',
+              }}
+            >
+              <span>Message queued for delivery when {botName} reconnects.</span>
+              <StatusPill tone="warn" label="Queued" />
+            </div>
+          )}
+
+          {researchStageIndex !== null && (
+            <Card data-testid="research-progress-card">
+              <CardHeader>
+                <div className="flex items-center justify-between gap-2">
+                  <CardTitle>Special Research Mode</CardTitle>
+                  <StatusPill
+                    tone="info"
+                    label={RESEARCH_STAGES[researchStageIndex] ?? 'Synthesizing'}
+                  />
+                </div>
+              </CardHeader>
+              <CardContent className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span style={{ color: 'var(--hugo-ink-secondary)' }}>
+                  Gatherer pipeline: {RESEARCH_STAGES.join(' → ')}
+                </span>
+                <Link
+                  to="/research"
+                  data-testid="research-open-workspace"
+                  className="font-medium underline"
+                  style={{ color: 'var(--hugo-identity-teal)' }}
+                >
+                  Open Research workspace
+                </Link>
+              </CardContent>
+            </Card>
+          )}
+
+          {usageRunId && (
+            <div className="space-y-2">
+              <Button
+                data-testid="run-usage-receipt"
+                variant="ghost"
+                size="sm"
+                aria-expanded={usageOpen}
+                onClick={() => setUsageOpen((prev) => !prev)}
+              >
+                {usageOpen ? 'Hide run usage receipt' : 'Run usage receipt'}
+              </Button>
+
+              {usageOpen && (
+                <Card data-testid="run-usage-receipt-drawer">
+                  <CardContent className="space-y-2 text-xs">
+                    {runUsageQuery.isPending && (
+                      <StatusPill tone="info" label="Loading usage receipt" />
+                    )}
+                    {runUsageQuery.isError && (
+                      <StatusPill tone="error" label="Usage receipt unavailable" />
+                    )}
+                    {runUsageQuery.data && (
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
+                        <div data-testid="usage-bucket-cloud">
+                          <div style={{ color: 'var(--hugo-ink-muted)' }}>Cloud billed</div>
+                          <div className="font-mono font-medium">
+                            {formatMicrosUsd(runUsageQuery.data.cloud_billed.billed_cost_micros)}
+                          </div>
+                        </div>
+                        <div data-testid="usage-bucket-byok">
+                          <div style={{ color: 'var(--hugo-ink-muted)' }}>BYOK</div>
+                          <div className="font-mono font-medium">
+                            {formatMicrosUsd(runUsageQuery.data.byok.billed_cost_micros)} cloud charge
+                          </div>
+                        </div>
+                        <div data-testid="usage-bucket-local">
+                          <div style={{ color: 'var(--hugo-ink-muted)' }}>Local</div>
+                          <div className="font-mono font-medium">
+                            {formatMicrosUsd(runUsageQuery.data.local.billed_cost_micros)} cloud charge
+                          </div>
+                        </div>
+                        <div data-testid="usage-totals">
+                          <div style={{ color: 'var(--hugo-ink-muted)' }}>Total tokens</div>
+                          <div className="font-mono font-medium">
+                            {runUsageQuery.data.total_tokens.total_tokens} tokens ·{' '}
+                            {formatMicrosUsd(runUsageQuery.data.total_billed_micros)}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </CardContent>
+                </Card>
+              )}
+            </div>
+          )}
+
+          {actionError && (
+            <div
+              data-testid="chat-action-error"
+              role="alert"
+              className="border px-3 py-2 text-xs"
+              style={{
+                backgroundColor: 'var(--hugo-status-error-surface)',
+                borderColor: 'var(--hugo-status-error)',
+                color: 'var(--hugo-status-error)',
+                borderRadius: 'var(--hugo-radius-sm)',
+              }}
+            >
+              {actionError}
+            </div>
+          )}
+
+          {/* Composer toolbar: CR-010 inline model selector + CR-009 research toggle */}
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  data-testid="model-selector-pill"
+                  variant="outline"
+                  size="sm"
+                  disabled={lockedAuto}
+                  aria-expanded={selectorOpen}
+                  title={
+                    lockedAuto
+                      ? 'Managed by organization Auto Lockdown policy'
+                      : 'Choose model routing mode'
+                  }
+                  onClick={() => {
+                    if (!lockedAuto) {
+                      setSelectorOpen((prev) => !prev);
+                    }
+                  }}
+                >
+                  {modelPillLabel}
+                </Button>
+
+                {canStartResearch && (
+                  <Button
+                    data-testid="composer-mode-research"
+                    variant={researchMode ? 'primary' : 'outline'}
+                    size="sm"
+                    aria-pressed={researchMode}
+                    disabled={!canWriteConversation || !online}
+                    onClick={() => setResearchMode((prev) => !prev)}
+                  >
+                    {researchMode ? 'Research Mode: On' : 'Research Mode'}
+                  </Button>
+                )}
+              </div>
+
+              {!canWriteConversation && (
+                <StatusPill tone="idle" label="Read-only conversation" />
+              )}
+            </div>
+
+            {selectorOpen && !lockedAuto && (
+              <Card data-testid="model-selector-popover">
+                <CardContent className="space-y-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      data-testid="model-mode-cloud"
+                      variant={selection.mode === 'cloud' ? 'primary' : 'outline'}
+                      size="sm"
+                      onClick={() =>
+                        setSelection((prev) => ({
+                          mode: 'cloud',
+                          reasoning_effort: prev.reasoning_effort,
+                        }))
+                      }
+                    >
+                      CLOUD Auto
+                    </Button>
+                    {allowProfile && (
+                      <Button
+                        data-testid="model-mode-profile"
+                        variant={selection.mode === 'profile' ? 'primary' : 'outline'}
+                        size="sm"
+                        onClick={() =>
+                          setSelection((prev) => ({
+                            mode: 'profile',
+                            profile_id: prev.profile_id ?? profiles[0]?.id,
+                            reasoning_effort: prev.reasoning_effort,
+                          }))
+                        }
+                      >
+                        PROFILE
+                      </Button>
+                    )}
+                    {allowManual && (
+                      <Button
+                        data-testid="model-mode-manual"
+                        variant={selection.mode === 'manual' ? 'primary' : 'outline'}
+                        size="sm"
+                        onClick={() =>
+                          setSelection((prev) => ({
+                            mode: 'manual',
+                            model_ref:
+                              prev.model_ref ?? manualModelOptions[0]?.ref,
+                            reasoning_effort: prev.reasoning_effort,
+                          }))
+                        }
+                      >
+                        MANUAL
+                      </Button>
+                    )}
+                  </div>
+
+                  {selection.mode === 'profile' && allowProfile && (
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap gap-2">
+                        {profiles.map((profile) => (
+                          <Button
+                            key={profile.id}
+                            data-testid="model-profile-pick"
+                            data-profile-id={profile.id}
+                            variant={
+                              selection.profile_id === profile.id
+                                ? 'primary'
+                                : 'default'
+                            }
+                            size="sm"
+                            onClick={() =>
+                              setSelection((prev) => ({
+                                mode: 'profile',
+                                profile_id: profile.id,
+                                reasoning_effort: prev.reasoning_effort,
+                              }))
+                            }
+                          >
+                            {profile.name}
+                          </Button>
+                        ))}
+                      </div>
+
+                      {allowCustomProfileText && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <div className="min-w-52 flex-1">
+                            <Input
+                              data-testid="model-profile-custom-input"
+                              placeholder="Ad-hoc routing profile (e.g. prioritize code accuracy)…"
+                              value={customProfileText}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setCustomProfileText(val);
+                                setSelection((prev) => ({
+                                  mode: 'profile',
+                                  profile_text: val.trim() || undefined,
+                                  reasoning_effort: prev.reasoning_effort,
+                                }));
+                              }}
+                            />
+                          </div>
+                          <PermissionGate require={{ obj: 'model_profile', act: 'write' }}>
+                            <Button
+                              data-testid="model-profile-save-inline"
+                              size="sm"
+                              disabled={
+                                savingProfile || customProfileText.trim() === ''
+                              }
+                              onClick={() => void handleSaveInlineProfile()}
+                            >
+                              {savingProfile ? 'Saving…' : 'Save profile'}
+                            </Button>
+                          </PermissionGate>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {selection.mode === 'manual' && allowManual && (
+                    <div className="space-y-2">
+                      <Input
+                        data-testid="model-manual-search"
+                        placeholder="Filter cloud:* and local:* models…"
+                        value={manualSearch}
+                        onChange={(e) => setManualSearch(e.target.value)}
+                      />
+                      <div className="max-h-44 space-y-1.5 overflow-y-auto">
+                        {manualModelOptions.map((option) => (
+                          <button
+                            key={option.ref}
+                            type="button"
+                            data-testid="model-manual-pick"
+                            data-model-ref={option.ref}
+                            onClick={() =>
+                              setSelection((prev) => ({
+                                mode: 'manual',
+                                model_ref: option.ref,
+                                reasoning_effort: prev.reasoning_effort,
+                              }))
+                            }
+                            className="hugo-focus-ring flex w-full cursor-pointer items-center justify-between gap-2 border px-2.5 py-1.5 text-left text-xs"
+                            style={{
+                              backgroundColor:
+                                selection.model_ref === option.ref
+                                  ? 'var(--hugo-fill-control-active)'
+                                  : 'var(--hugo-fill-subtle)',
+                              borderColor: 'var(--hugo-fill-border)',
+                              color: 'var(--hugo-ink-primary)',
+                              borderRadius: 'var(--hugo-radius-sm)',
+                            }}
+                          >
+                            <span className="truncate font-mono">{option.ref}</span>
+                            <span className="flex shrink-0 items-center gap-1.5">
+                              <StatusPill tone="info" label={option.providerBadge} />
+                              {option.vision && (
+                                <StatusPill tone="ok" label="Vision" />
+                              )}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-2" style={{ borderColor: 'var(--hugo-fill-border)' }}>
+                    <label className="inline-flex items-center gap-2 text-xs">
+                      <span style={{ color: 'var(--hugo-ink-secondary)' }}>
+                        Reasoning effort
+                      </span>
+                      <select
+                        data-testid="model-effort-pick"
+                        aria-label="Reasoning effort"
+                        value={selection.reasoning_effort ?? ''}
+                        onChange={(e) => {
+                          const val = e.target.value as ReasoningEffortLevel | '';
+                          setSelection((prev) => ({
+                            ...prev,
+                            reasoning_effort: val === '' ? undefined : val,
+                          }));
+                        }}
+                        className="hugo-focus-ring border px-2 py-1 text-xs"
+                        style={{
+                          backgroundColor: 'var(--hugo-fill-control)',
+                          borderColor: 'var(--hugo-fill-border-strong)',
+                          color: 'var(--hugo-ink-primary)',
+                          borderRadius: 'var(--hugo-radius-sm)',
+                        }}
+                      >
+                        <option value="">Default</option>
+                        {permittedEfforts.map((effort) => (
+                          <option key={effort} value={effort}>
+                            {effort}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <Button
+                      data-testid="model-manage-profiles"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => void navigate({ to: '/models/profiles' })}
+                    >
+                      Manage profiles
+                    </Button>
+                  </div>
+                </CardContent>
+              </Card>
+            )}
+
+            <Composer
+              onSend={handleSend}
+              onAttachFiles={handleAttachFiles}
+              onCancelRun={canCancelRun ? handleCancelRun : undefined}
+              running={activeRunId !== null}
+              disabled={!canWriteConversation || !online}
+              placeholder={
+                researchMode
+                  ? `Ask ${botName} to run deep research…`
+                  : `Message ${botName}…`
+              }
+            />
+          </div>
+        </div>
+      </ScreenState>
+    </section>
+  );
+}
