@@ -2219,3 +2219,123 @@ func TestBugbotR1_7_BifrostTotalsClientSecretRefAndBasicAuth(t *testing.T) {
 		t.Fatalf("upstream should not be called when admin key is missing or placeholder")
 	}
 }
+
+// TestBugbotR2_1_WireAppUpgradesBareBillingMeterAndOpensAuditChain verifies that:
+//   - Even if an earlier registrar (such as runsapi.WireApp) already registered a
+//     bare billing.meter without meter.WithBudgetEvents, inferbilling.WireApp
+//     upgrades billing.meter when a.Bus != nil so settling usage emits canonical
+//     AsyncAPI usage.budget.threshold and usage.budget.exceeded envelopes;
+//   - Calling inferbilling.WireApp a second time is idempotent and preserves the
+//     already budget-event-wired Meter;
+//   - Running inferbilling.WireApp before cloudaudit.WireApp lazily opens and
+//     registers audit.chain from core.store.
+func TestBugbotR2_1_WireAppUpgradesBareBillingMeterAndOpensAuditChain(t *testing.T) {
+	f := newTestFixture(t, fixtureOpts{initialAcmeBal: 50_000_000})
+	bus := &recordingBus{}
+
+	memSecrets := corefakes.NewMemorySecrets()
+	if err := memSecrets.Put(context.Background(), inferbilling.DefaultWebhookSecretRef, webhookSecret); err != nil {
+		t.Fatalf("put webhook secret: %v", err)
+	}
+	if err := memSecrets.Put(context.Background(), upstream.DefaultAdminKeySecretRef, "bifrost-key-r2"); err != nil {
+		t.Fatalf("put bifrost admin key: %v", err)
+	}
+
+	a, err := app.New(
+		context.Background(),
+		app.Config{
+			Role:        app.RoleAPI,
+			ServiceName: "hugo-cloud-api",
+			BifrostURL:  "http://127.0.0.1:19999",
+		},
+		app.WithAutoDeps(false),
+		app.WithClock(f.clock),
+		app.WithSecrets(memSecrets),
+	)
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	t.Cleanup(func() { _ = a.Close(context.Background()) })
+	a.Bus = bus
+	a.Repos.Register("core.store", f.coreStore)
+	a.Repos.Register("billing.store", f.billStore)
+	a.Repos.Register("authz.enforcer", f.enforcer)
+
+	// Simulate an earlier registrar creating a bare Meter without WithBudgetEvents.
+	bareMeter, err := meter.New(f.billStore, meter.WithClock(f.clock), meter.WithServiceName("hugo-cloud-api"))
+	if err != nil {
+		t.Fatalf("meter.New bare: %v", err)
+	}
+	a.Repos.Register("billing.meter", bareMeter)
+
+	inferbilling.WireApp(a)
+	if _, ok := a.Repos.Lookup("audit.chain"); !ok {
+		t.Fatalf("inferbilling.WireApp did not lazily register audit.chain from core.store")
+	}
+
+	rawUpgraded, ok := a.Repos.Lookup("billing.meter")
+	if !ok {
+		t.Fatalf("billing.meter missing after inferbilling.WireApp")
+	}
+	upgradedMeter, ok := rawUpgraded.(*meter.Meter)
+	if !ok || upgradedMeter == nil {
+		t.Fatalf("billing.meter has unexpected type %T", rawUpgraded)
+	}
+	if upgradedMeter == bareMeter {
+		t.Fatalf("inferbilling.WireApp did not upgrade bare billing.meter with budget event sink")
+	}
+
+	// Second WireApp call must preserve the already budget-event-wired Meter.
+	inferbilling.WireApp(a)
+	rawSecond, _ := a.Repos.Lookup("billing.meter")
+	if rawSecond != rawUpgraded {
+		t.Fatalf("second inferbilling.WireApp unexpectedly replaced budget-event-wired billing.meter")
+	}
+
+	acctCtx := ports.WithAccount(context.Background(), acctAcme)
+	if _, err := upgradedMeter.Budgets().PutIfVersion(acctCtx, ports.UsageBudget{
+		AccountID:          acctAcme,
+		MonthlyLimitMicros: 1_000_000,
+		AlertThresholdPct:  80,
+		HardStopEnabled:    true,
+		UpdatedBy:          userAcmeOwner,
+	}, 0); err != nil {
+		t.Fatalf("put budget: %v", err)
+	}
+
+	if _, err := upgradedMeter.SettleInference(acctCtx, 0, ports.UsageRecord{
+		AccountID:      acctAcme,
+		BotID:          botAtlas,
+		Kind:           ports.UsageKindLLM,
+		CallKind:       ports.CallKindTurn,
+		Provider:       "openai",
+		Model:          "openai/gpt-4.1",
+		HostedBy:       ports.HostedByHugoCloud,
+		IdempotencyKey: "r2-upgraded-meter-budget-1",
+		At:             f.clock.Now(),
+		Outcome:        "ok",
+		Tokens: ports.TokenCounts{
+			InputTokens:         600_000,
+			UncachedInputTokens: 600_000,
+			OutputTokens:        600_000,
+			TotalTokens:         1_200_000,
+		},
+	}); err != nil {
+		t.Fatalf("SettleInference: %v", err)
+	}
+
+	threshEvents := bus.EventsByTopic("usage.budget.threshold")
+	if len(threshEvents) != 1 {
+		t.Fatalf("expected 1 usage.budget.threshold envelope, got %d", len(threshEvents))
+	}
+	if _, _, err := gen.DecodeEventEnvelope(threshEvents[0]); err != nil {
+		t.Fatalf("decode usage.budget.threshold envelope: %v", err)
+	}
+	exceedEvents := bus.EventsByTopic("usage.budget.exceeded")
+	if len(exceedEvents) != 1 {
+		t.Fatalf("expected 1 usage.budget.exceeded envelope, got %d", len(exceedEvents))
+	}
+	if _, _, err := gen.DecodeEventEnvelope(exceedEvents[0]); err != nil {
+		t.Fatalf("decode usage.budget.exceeded envelope: %v", err)
+	}
+}

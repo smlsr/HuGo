@@ -78,8 +78,8 @@ func init() {
 	register(pluginsapi.WireApp)
 	register(apikeys.WireApp)
 	register(policiesapi.WireApp)
+	register(inferbilling.WireApp)
 	register(runsapi.WireApp)
 	register(cloudaudit.WireApp)
-	register(inferbilling.WireApp)
 	register(inferproxy.WireApp)
 }

@@ -53,6 +53,7 @@ const (
 	ulidLength               = 26
 	topicUsageBudgetThresh   = "usage.budget.threshold"
 	topicUsageBudgetExceeded = "usage.budget.exceeded"
+	repoKeyBudgetEventsWired = "billing.meter.budget_events_wired"
 )
 
 // Config configures the INFER-CREDITS HTTP handler.
@@ -266,6 +267,7 @@ func WireApp(a *app.App) {
 
 	var billStore *storebilling.Store
 	var m *meter.Meter
+	var budgetEventsWired bool
 	var provider ports.Billing
 	var enf *enforcer.Enforcer
 	var auditRec enforcer.AuditRecorder
@@ -295,6 +297,11 @@ func WireApp(a *app.App) {
 				m = mt
 			}
 		}
+		if raw, ok := a.Repos.Lookup(repoKeyBudgetEventsWired); ok {
+			if wiredMeter, ok := raw.(*meter.Meter); ok && wiredMeter != nil && wiredMeter == m {
+				budgetEventsWired = true
+			}
+		}
 		if raw, ok := a.Repos.Lookup("billing.provider"); ok {
 			if p, ok := raw.(ports.Billing); ok && p != nil {
 				provider = p
@@ -318,16 +325,24 @@ func WireApp(a *app.App) {
 			}
 		}
 
-		if billStore == nil {
+		if billStore == nil || auditRec == nil {
 			if rawCore, ok := a.Repos.Lookup("core.store"); ok {
 				if coreSt, ok := rawCore.(*corestore.Store); ok && coreSt != nil && coreSt.DB() != nil {
-					dialect := storebilling.DialectPostgres
-					if coreSt.Dialect() == corestore.DialectSQLite {
-						dialect = storebilling.DialectSQLite
+					if auditRec == nil {
+						if appStore, err := approvals.OpenGORM(coreSt.DB(), approvals.WithLogger(a.Logger), approvals.WithClock(a.Clock)); err == nil {
+							auditRec = enforcer.NewAuditChainAdapter(appStore.AuditChain())
+							a.Repos.Register("audit.chain", appStore.AuditChain())
+						}
 					}
-					if st, err := storebilling.New(dialect, coreSt.DB(), storebilling.WithClock(a.Clock), storebilling.WithLogger(a.Logger)); err == nil {
-						billStore = st
-						a.Repos.Register("billing.store", billStore)
+					if billStore == nil {
+						dialect := storebilling.DialectPostgres
+						if coreSt.Dialect() == corestore.DialectSQLite {
+							dialect = storebilling.DialectSQLite
+						}
+						if st, err := storebilling.New(dialect, coreSt.DB(), storebilling.WithClock(a.Clock), storebilling.WithLogger(a.Logger)); err == nil {
+							billStore = st
+							a.Repos.Register("billing.store", billStore)
+						}
 					}
 				}
 			}
@@ -343,7 +358,7 @@ func WireApp(a *app.App) {
 		inst = a.Telemetry.Instruments
 	}
 
-	if m == nil {
+	if m == nil || (a.Bus != nil && !budgetEventsWired) {
 		budgetSink := NewBudgetEventBusSink(a.Bus, nil, a.Config.ServiceName)
 		meterOpts := []meter.Option{
 			meter.WithClock(a.Clock),
@@ -358,6 +373,9 @@ func WireApp(a *app.App) {
 			m = mt
 			if a.Repos != nil {
 				a.Repos.Register("billing.meter", m)
+				if a.Bus != nil {
+					a.Repos.Register(repoKeyBudgetEventsWired, m)
+				}
 			}
 		}
 	}
