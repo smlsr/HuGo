@@ -3408,3 +3408,203 @@ func TestBugbotR3_1_PresenceHubFirstThenDurableAdvancesWrittenPerDeviceWithoutDu
 		}
 	})
 }
+
+type staticReplayStore struct {
+	rows []devices.DeviceEvent
+}
+
+func (s staticReplayStore) ReplayDeviceEvents(_ context.Context, _ cloudevents.SinceCursor, _ int) ([]devices.DeviceEvent, bool, error) {
+	return append([]devices.DeviceEvent(nil), s.rows...), false, nil
+}
+
+// TestCR024_R3_CloudRunClaimedFilteredFromWebSocketReplayAndPagination verifies
+// that internal `cloud.run.claimed` provenance rows persisted by CloudExecutor
+// never leak onto GET /api/v1/events (across SQL replay, fallback List replay,
+// ReplayStore, and live Bus delivery) and never break LIMIT/cursor pagination.
+func TestCR024_R3_CloudRunClaimedFilteredFromWebSocketReplayAndPagination(t *testing.T) {
+	fx := setupEventFixture(t)
+	ctx := ports.WithAccount(context.Background(), acmeAccountID)
+	revEpoch := time.Unix(0, 0).UTC()
+	virtDevID := devices.VirtualCloudDeviceIDPrefix + "000000000000000000001"
+	if err := fx.devicesStore.Devices.Put(ctx, devices.Device{
+		ID:        virtDevID,
+		AccountID: acmeAccountID,
+		Name:      "hugo-cloud",
+		Kind:      devices.DeviceKindServer,
+		PublicKey: []byte("hugo-cloud-executor"),
+		RevokedAt: &revEpoch,
+		CreatedAt: fx.clock.Now(),
+	}); err != nil {
+		t.Fatalf("seed virtual cloud device: %v", err)
+	}
+
+	const runID = "01J00000000000000000RUNR31"
+	seedCloudRow := func(seq int64, eventType string, data map[string]any) {
+		t.Helper()
+		rawData, _ := json.Marshal(data)
+		env := map[string]any{
+			"type":            eventType,
+			"account_id":      acmeAccountID,
+			"device_id":       virtDevID,
+			"seq":             seq,
+			"fence":           1,
+			"at":              fx.clock.Now().Add(time.Duration(seq) * time.Second).UTC().Format(time.RFC3339Nano),
+			"bot_id":          acmeBotAtlasID,
+			"conversation_id": acmeConv1ID,
+			"run_id":          runID,
+			"data":            json.RawMessage(rawData),
+		}
+		raw, err := json.Marshal(env)
+		if err != nil {
+			t.Fatalf("marshal cloud envelope seq=%d: %v", seq, err)
+		}
+		if err := fx.devicesStore.DeviceEvents.Put(ctx, devices.DeviceEvent{
+			DeviceID:   virtDevID,
+			Seq:        seq,
+			AccountID:  acmeAccountID,
+			Fence:      1,
+			Type:       eventType,
+			Payload:    devices.JSONB(raw),
+			ReceivedAt: fx.clock.Now().Add(time.Duration(seq) * time.Second),
+		}); err != nil {
+			t.Fatalf("seed cloud event seq=%d: %v", seq, err)
+		}
+	}
+
+	// Seed 205 internal cloud.run.claimed rows (> 1 full MaxPageLimit=200 page)
+	// plus real run events interleaved with more cloud.run.claimed rows.
+	for seq := int64(1); seq <= 205; seq++ {
+		seedCloudRow(seq, devices.CloudRunClaimEventType, map[string]any{"executor": "cloud"})
+	}
+	seedCloudRow(206, "run.started", map[string]any{"run_id": runID, "status": "running"})
+	seedCloudRow(207, devices.CloudRunClaimEventType, map[string]any{"executor": "cloud"})
+	seedCloudRow(208, "run.delta", map[string]any{"run_id": runID, "text": "hello"})
+	seedCloudRow(209, devices.CloudRunClaimEventType, map[string]any{"executor": "cloud"})
+	seedCloudRow(210, "run.finished", map[string]any{"run_id": runID, "status": "done"})
+
+	tok := fx.mintToken(t, "owner@acme.test", "acme")
+
+	collectReplay := func(t *testing.T, srvURL string, subFrame map[string]any, wantSeqs []int64) {
+		t.Helper()
+		conn, _, err := dialWS(t, srvURL+"/api/v1/events", tok, nil)
+		if err != nil {
+			t.Fatalf("dialWS: %v", err)
+		}
+		defer conn.Close(websocket.StatusNormalClosure, "done")
+
+		sendJSONFrame(t, conn, subFrame)
+		var gotSeqs []int64
+		for {
+			f := readJSONFrame(t, conn)
+			typ, _ := f["type"].(string)
+			if typ == devices.CloudRunClaimEventType {
+				t.Fatalf("internal %s leaked onto /api/v1/events: %+v", devices.CloudRunClaimEventType, f)
+			}
+			if typ == "error" {
+				t.Fatalf("unexpected error frame: %+v", f)
+			}
+			if typ == "subscribed" {
+				if int(f["replayed"].(float64)) != len(wantSeqs) {
+					t.Fatalf("replayed = %v, want %d (seqs=%v)", f["replayed"], len(wantSeqs), gotSeqs)
+				}
+				break
+			}
+			gotSeqs = append(gotSeqs, int64(f["seq"].(float64)))
+		}
+		if len(gotSeqs) != len(wantSeqs) {
+			t.Fatalf("replayed seqs = %v, want %v", gotSeqs, wantSeqs)
+		}
+		for i := range wantSeqs {
+			if gotSeqs[i] != wantSeqs[i] {
+				t.Fatalf("replayed seqs = %v, want %v", gotSeqs, wantSeqs)
+			}
+		}
+	}
+
+	// 1. SQL replay path with MaxReplayScanPages=1 proves WHERE type <> 'cloud.run.claimed'
+	// prevents 205 internal claim rows from exhausting the single 200-row page.
+	srvSQL, _ := fx.newServer(t, func(cfg *cloudevents.Config) {
+		cfg.DB = fx.store.DB()
+		cfg.MaxReplayScanPages = 1
+	})
+
+	t.Run("sql_account_bot_conversation_scopes_and_cursor_resume", func(t *testing.T) {
+		collectReplay(t, srvSQL.URL, map[string]any{"type": "subscribe", "since": 0}, []int64{206, 208, 210})
+		collectReplay(t, srvSQL.URL, map[string]any{"type": "subscribe", "bot_id": acmeBotAtlasID, "since": 0}, []int64{206, 208, 210})
+		collectReplay(t, srvSQL.URL, map[string]any{"type": "subscribe", "bot_id": acmeBotAtlasID, "conversation_id": acmeConv1ID, "since": 0}, []int64{206, 208, 210})
+
+		// Scalar cursor right before interleaved cloud.run.claimed (seq=207).
+		collectReplay(t, srvSQL.URL, map[string]any{"type": "subscribe", "bot_id": acmeBotAtlasID, "since": 206}, []int64{208, 210})
+		// Composite per-device cursor right before interleaved cloud.run.claimed (seq=209).
+		collectReplay(t, srvSQL.URL, map[string]any{
+			"type":   "subscribe",
+			"bot_id": acmeBotAtlasID,
+			"since":  fmt.Sprintf("%s:208", virtDevID),
+		}, []int64{210})
+	})
+
+	// 2. Fallback DeviceEvents.List replay path (DB == nil) filters via decodeDeviceEventRow.
+	srvFallback, _ := fx.newServer(t, func(cfg *cloudevents.Config) {
+		cfg.DB = nil
+		cfg.MaxReplayScanPages = 3
+	})
+	t.Run("fallback_list_replay_filters_claim_rows", func(t *testing.T) {
+		collectReplay(t, srvFallback.URL, map[string]any{"type": "subscribe", "bot_id": acmeBotAtlasID, "since": 0}, []int64{206, 208, 210})
+		collectReplay(t, srvFallback.URL, map[string]any{"type": "subscribe", "bot_id": acmeBotAtlasID, "since": 206}, []int64{208, 210})
+	})
+
+	// 3. ReplayStore path filters claim rows even when row.Type is empty and only JSON carries type.
+	claimPayloadOnly, _ := json.Marshal(map[string]any{
+		"type":            devices.CloudRunClaimEventType,
+		"account_id":      acmeAccountID,
+		"device_id":       virtDevID,
+		"seq":             300,
+		"bot_id":          acmeBotAtlasID,
+		"conversation_id": acmeConv1ID,
+		"run_id":          runID,
+		"data":            map[string]any{"executor": "cloud"},
+	})
+	realPayload, _ := json.Marshal(map[string]any{
+		"type":            "run.delta",
+		"account_id":      acmeAccountID,
+		"device_id":       virtDevID,
+		"seq":             301,
+		"bot_id":          acmeBotAtlasID,
+		"conversation_id": acmeConv1ID,
+		"run_id":          runID,
+		"data":            map[string]any{"text": "clean"},
+	})
+	srvStore, _ := fx.newServer(t, func(cfg *cloudevents.Config) {
+		cfg.DB = nil
+		cfg.ReplayStore = staticReplayStore{rows: []devices.DeviceEvent{
+			{DeviceID: virtDevID, Seq: 300, AccountID: acmeAccountID, Type: "", Payload: devices.JSONB(claimPayloadOnly), ReceivedAt: fx.clock.Now()},
+			{DeviceID: virtDevID, Seq: 301, AccountID: acmeAccountID, Type: "run.delta", Payload: devices.JSONB(realPayload), ReceivedAt: fx.clock.Now().Add(time.Second)},
+		}}
+	})
+	t.Run("replay_store_filters_payload_only_claim_rows", func(t *testing.T) {
+		collectReplay(t, srvStore.URL, map[string]any{"type": "subscribe", "bot_id": acmeBotAtlasID, "since": 0}, []int64{301})
+	})
+
+	// 4. Live Bus fan-out drops accidental cloud.run.claimed envelopes via decodeLiveEnvelope.
+	t.Run("live_bus_drops_cloud_run_claimed", func(t *testing.T) {
+		conn, _, err := dialWS(t, srvSQL.URL+"/api/v1/events", tok, nil)
+		if err != nil {
+			t.Fatalf("dialWS live: %v", err)
+		}
+		defer conn.Close(websocket.StatusNormalClosure, "done")
+
+		sendJSONFrame(t, conn, map[string]any{"type": "subscribe", "bot_id": acmeBotAtlasID, "since": 210})
+		subAck := readJSONFrame(t, conn)
+		if subAck["type"] != "subscribed" {
+			t.Fatalf("expected subscribed ack, got %+v", subAck)
+		}
+
+		fx.publishIngestBusEvent(t, acmeAccountID, virtDevID, 211, devices.CloudRunClaimEventType, acmeBotAtlasID, acmeConv1ID, map[string]any{"executor": "cloud"})
+		fx.publishIngestBusEvent(t, acmeAccountID, virtDevID, 212, "message.created", acmeBotAtlasID, acmeConv1ID, map[string]any{"text": "live-ok"})
+
+		next := readJSONFrame(t, conn)
+		if next["type"] != "message.created" || int64(next["seq"].(float64)) != 212 {
+			t.Fatalf("expected live message.created seq=212 after dropping %s, got %+v", devices.CloudRunClaimEventType, next)
+		}
+	})
+}

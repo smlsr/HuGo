@@ -69,7 +69,7 @@ const (
 	retainedStreamTTL             = 15 * time.Minute
 	cloudRuntimeContextTag        = "<runtime_context>"
 	cloudDriverInitTimeout        = 10 * time.Second
-	cloudRunClaimEventType        = "cloud.run.claimed"
+	cloudRunClaimEventType        = devices.CloudRunClaimEventType
 	defaultCloudStepReserveMicros = int64(1_000)
 )
 
