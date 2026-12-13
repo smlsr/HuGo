@@ -8,26 +8,32 @@ import 'package:hugo_api/src/auth/basic_auth.dart';
 import 'package:hugo_api/src/auth/bearer_auth.dart';
 import 'package:hugo_api/src/auth/oauth.dart';
 import 'package:hugo_api/src/api/accounts_api.dart';
+import 'package:hugo_api/src/api/addresses_api.dart';
 import 'package:hugo_api/src/api/apikeys_api.dart';
 import 'package:hugo_api/src/api/approvals_api.dart';
 import 'package:hugo_api/src/api/assignments_api.dart';
+import 'package:hugo_api/src/api/attachments_api.dart';
 import 'package:hugo_api/src/api/audit_api.dart';
 import 'package:hugo_api/src/api/auth_api.dart';
 import 'package:hugo_api/src/api/billing_api.dart';
 import 'package:hugo_api/src/api/blobs_api.dart';
+import 'package:hugo_api/src/api/boards_api.dart';
 import 'package:hugo_api/src/api/bots_api.dart';
+import 'package:hugo_api/src/api/calendar_api.dart';
 import 'package:hugo_api/src/api/channels_api.dart';
 import 'package:hugo_api/src/api/computerctl_api.dart';
 import 'package:hugo_api/src/api/computers_api.dart';
 import 'package:hugo_api/src/api/conversations_api.dart';
 import 'package:hugo_api/src/api/credentials_api.dart';
 import 'package:hugo_api/src/api/devices_api.dart';
+import 'package:hugo_api/src/api/dms_api.dart';
 import 'package:hugo_api/src/api/entitlements_api.dart';
 import 'package:hugo_api/src/api/events_api.dart';
 import 'package:hugo_api/src/api/health_api.dart';
 import 'package:hugo_api/src/api/hooks_api.dart';
 import 'package:hugo_api/src/api/inference_api.dart';
 import 'package:hugo_api/src/api/knowledge_api.dart';
+import 'package:hugo_api/src/api/kv_api.dart';
 import 'package:hugo_api/src/api/mcp_api.dart';
 import 'package:hugo_api/src/api/mcpgateway_api.dart';
 import 'package:hugo_api/src/api/me_api.dart';
@@ -37,6 +43,7 @@ import 'package:hugo_api/src/api/oidc_api.dart';
 import 'package:hugo_api/src/api/platform_api.dart';
 import 'package:hugo_api/src/api/plugins_api.dart';
 import 'package:hugo_api/src/api/policies_api.dart';
+import 'package:hugo_api/src/api/prompts_api.dart';
 import 'package:hugo_api/src/api/public_api.dart';
 import 'package:hugo_api/src/api/push_api.dart';
 import 'package:hugo_api/src/api/registry_api.dart';
@@ -48,6 +55,7 @@ import 'package:hugo_api/src/api/skills_api.dart';
 import 'package:hugo_api/src/api/storage_api.dart';
 import 'package:hugo_api/src/api/teach_api.dart';
 import 'package:hugo_api/src/api/tokens_api.dart';
+import 'package:hugo_api/src/api/transfers_api.dart';
 import 'package:hugo_api/src/api/tunnel_api.dart';
 
 class HugoApi {
@@ -147,6 +155,12 @@ class HugoApi {
     return AccountsApi(dio);
   }
 
+  /// Get AddressesApi instance, base route and serializer can be overridden by a given but be careful,
+  /// by doing that all interceptors will not be executed
+  AddressesApi getAddressesApi() {
+    return AddressesApi(dio);
+  }
+
   /// Get ApikeysApi instance, base route and serializer can be overridden by a given but be careful,
   /// by doing that all interceptors will not be executed
   ApikeysApi getApikeysApi() {
@@ -163,6 +177,12 @@ class HugoApi {
   /// by doing that all interceptors will not be executed
   AssignmentsApi getAssignmentsApi() {
     return AssignmentsApi(dio);
+  }
+
+  /// Get AttachmentsApi instance, base route and serializer can be overridden by a given but be careful,
+  /// by doing that all interceptors will not be executed
+  AttachmentsApi getAttachmentsApi() {
+    return AttachmentsApi(dio);
   }
 
   /// Get AuditApi instance, base route and serializer can be overridden by a given but be careful,
@@ -189,10 +209,22 @@ class HugoApi {
     return BlobsApi(dio);
   }
 
+  /// Get BoardsApi instance, base route and serializer can be overridden by a given but be careful,
+  /// by doing that all interceptors will not be executed
+  BoardsApi getBoardsApi() {
+    return BoardsApi(dio);
+  }
+
   /// Get BotsApi instance, base route and serializer can be overridden by a given but be careful,
   /// by doing that all interceptors will not be executed
   BotsApi getBotsApi() {
     return BotsApi(dio);
+  }
+
+  /// Get CalendarApi instance, base route and serializer can be overridden by a given but be careful,
+  /// by doing that all interceptors will not be executed
+  CalendarApi getCalendarApi() {
+    return CalendarApi(dio);
   }
 
   /// Get ChannelsApi instance, base route and serializer can be overridden by a given but be careful,
@@ -231,6 +263,12 @@ class HugoApi {
     return DevicesApi(dio);
   }
 
+  /// Get DmsApi instance, base route and serializer can be overridden by a given but be careful,
+  /// by doing that all interceptors will not be executed
+  DmsApi getDmsApi() {
+    return DmsApi(dio);
+  }
+
   /// Get EntitlementsApi instance, base route and serializer can be overridden by a given but be careful,
   /// by doing that all interceptors will not be executed
   EntitlementsApi getEntitlementsApi() {
@@ -265,6 +303,12 @@ class HugoApi {
   /// by doing that all interceptors will not be executed
   KnowledgeApi getKnowledgeApi() {
     return KnowledgeApi(dio);
+  }
+
+  /// Get KvApi instance, base route and serializer can be overridden by a given but be careful,
+  /// by doing that all interceptors will not be executed
+  KvApi getKvApi() {
+    return KvApi(dio);
   }
 
   /// Get McpApi instance, base route and serializer can be overridden by a given but be careful,
@@ -319,6 +363,12 @@ class HugoApi {
   /// by doing that all interceptors will not be executed
   PoliciesApi getPoliciesApi() {
     return PoliciesApi(dio);
+  }
+
+  /// Get PromptsApi instance, base route and serializer can be overridden by a given but be careful,
+  /// by doing that all interceptors will not be executed
+  PromptsApi getPromptsApi() {
+    return PromptsApi(dio);
   }
 
   /// Get PublicApi instance, base route and serializer can be overridden by a given but be careful,
@@ -385,6 +435,12 @@ class HugoApi {
   /// by doing that all interceptors will not be executed
   TokensApi getTokensApi() {
     return TokensApi(dio);
+  }
+
+  /// Get TransfersApi instance, base route and serializer can be overridden by a given but be careful,
+  /// by doing that all interceptors will not be executed
+  TransfersApi getTransfersApi() {
+    return TransfersApi(dio);
   }
 
   /// Get TunnelApi instance, base route and serializer can be overridden by a given but be careful,

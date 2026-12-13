@@ -32,6 +32,10 @@ import 'package:hugo_api/src/model/platform_token_policy_list.dart';
 import 'package:hugo_api/src/model/platform_token_policy_put_request.dart';
 import 'package:hugo_api/src/model/price_list_entry.dart';
 import 'package:hugo_api/src/model/problem.dart';
+import 'package:hugo_api/src/model/prompt_override.dart';
+import 'package:hugo_api/src/model/prompt_override_list.dart';
+import 'package:hugo_api/src/model/prompt_override_status.dart';
+import 'package:hugo_api/src/model/prompt_override_update_request.dart';
 import 'package:hugo_api/src/model/put_client_version_policy_request.dart';
 import 'package:hugo_api/src/model/put_known_directory_entry_request.dart';
 import 'package:hugo_api/src/model/put_plan_request.dart';
@@ -1213,6 +1217,102 @@ _responseData = rawData == null ? null : deserialize<ListPlatformBifrostProvider
     );
   }
 
+  /// List platform prompt overrides
+  /// Platform Admin view of platform-level overrides for every slot. 
+  ///
+  /// Parameters:
+  /// * [slotId] - Filter by slot id.
+  /// * [status] - Filter by override status.
+  /// * [cursor] 
+  /// * [limit] 
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [PromptOverrideList] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<PromptOverrideList>> listPlatformPromptOverrides({ 
+    String? slotId,
+    PromptOverrideStatus? status,
+    String? cursor,
+    int? limit = 50,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/platform/prompt-overrides';
+    final _options = Options(
+      method: r'GET',
+      headers: <String, dynamic>{
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      validateStatus: validateStatus,
+    );
+
+    final _queryParameters = <String, dynamic>{
+      if (slotId != null) r'slot_id': slotId,
+      if (status != null) r'status': status,
+      if (cursor != null) r'cursor': cursor,
+      if (limit != null) r'limit': limit,
+    };
+
+    final _response = await _dio.request<Object>(
+      _path,
+      options: _options,
+      queryParameters: _queryParameters,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    PromptOverrideList? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<PromptOverrideList, PromptOverrideList>(rawData, 'PromptOverrideList', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<PromptOverrideList>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
   /// List Platform secret metadata
   /// 
   ///
@@ -2086,6 +2186,112 @@ _responseData = rawData == null ? null : deserialize<PlatformOtelConfig, Platfor
     }
 
     return Response<PlatformOtelConfig>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// Replace the platform default of a slot
+  /// Platform Admin creates and activates a new platform-level version of one slot (including locked slots). Every account inherits it unless a lower level overrides an unlocked slot. 
+  ///
+  /// Parameters:
+  /// * [slotId] - Prompt slot id from the catalog (`docs/spec/PROMPTS.md`).
+  /// * [promptOverrideUpdateRequest] 
+  /// * [idempotencyKey] 
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [PromptOverride] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<PromptOverride>> putPlatformPromptOverride({ 
+    required String slotId,
+    required PromptOverrideUpdateRequest promptOverrideUpdateRequest,
+    String? idempotencyKey,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/platform/prompt-overrides/{slotId}'.replaceAll('{' r'slotId' '}', Uri.encodeComponent(slotId.toString()),);
+    final _options = Options(
+      method: r'PUT',
+      headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      contentType: 'application/json',
+      validateStatus: validateStatus,
+    );
+
+    dynamic _bodyData;
+
+    try {
+      _bodyData = jsonEncode(promptOverrideUpdateRequest);
+
+    } catch(error, stackTrace) {
+      throw DioException(
+         requestOptions: _options.compose(
+          _dio.options,
+          _path,
+        ),
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    final _response = await _dio.request<Object>(
+      _path,
+      data: _bodyData,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    PromptOverride? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<PromptOverride, PromptOverride>(rawData, 'PromptOverride', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<PromptOverride>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,

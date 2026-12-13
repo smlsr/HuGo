@@ -50,6 +50,14 @@ tags:
 - name: public
 - name: platform
 - name: tunnel
+- name: addresses
+- name: attachments
+- name: boards
+- name: calendar
+- name: dms
+- name: kv
+- name: prompts
+- name: transfers
 paths:
   /api/v1/auth/sso/start:
     $ref: paths/auth.yaml#/~1api~1v1~1auth~1sso~1start
@@ -477,6 +485,116 @@ paths:
     $ref: paths/scim.yaml#/~1scim~1v2~1Groups
   /scim/v2/Groups/{id}:
     $ref: paths/scim.yaml#/~1scim~1v2~1Groups~1{id}
+  /api/v1/prompt-slots:
+    $ref: paths/prompts.yaml#/~1api~1v1~1prompt-slots
+  /api/v1/prompt-slots/{slotId}/effective:
+    $ref: paths/prompts.yaml#/~1api~1v1~1prompt-slots~1{slotId}~1effective
+  /api/v1/prompt-overrides:
+    $ref: paths/prompts.yaml#/~1api~1v1~1prompt-overrides
+  /api/v1/prompt-overrides/{overrideId}:
+    $ref: paths/prompts.yaml#/~1api~1v1~1prompt-overrides~1{overrideId}
+  /api/v1/prompt-overrides/{overrideId}/activate:
+    $ref: paths/prompts.yaml#/~1api~1v1~1prompt-overrides~1{overrideId}~1activate
+  /api/v1/prompt-overrides/{overrideId}/revisions:
+    $ref: paths/prompts.yaml#/~1api~1v1~1prompt-overrides~1{overrideId}~1revisions
+  /api/v1/prompt-overrides/{overrideId}/revert:
+    $ref: paths/prompts.yaml#/~1api~1v1~1prompt-overrides~1{overrideId}~1revert
+  /api/v1/prompt-preview:
+    $ref: paths/prompts.yaml#/~1api~1v1~1prompt-preview
+  /api/v1/runs/{runId}/prompt-pack:
+    $ref: paths/prompts.yaml#/~1api~1v1~1runs~1{runId}~1prompt-pack
+  /api/v1/platform/prompt-overrides:
+    $ref: paths/prompts.yaml#/~1api~1v1~1platform~1prompt-overrides
+  /api/v1/platform/prompt-overrides/{slotId}:
+    $ref: paths/prompts.yaml#/~1api~1v1~1platform~1prompt-overrides~1{slotId}
+  /api/v1/runs/{runId}/transfers:
+    $ref: paths/transfers.yaml#/~1api~1v1~1runs~1{runId}~1transfers
+  /api/v1/bots/{botId}/transfers:
+    $ref: paths/transfers.yaml#/~1api~1v1~1bots~1{botId}~1transfers
+  /api/v1/transfers/{transferId}:
+    $ref: paths/transfers.yaml#/~1api~1v1~1transfers~1{transferId}
+  /api/v1/transfers/{transferId}/cancel:
+    $ref: paths/transfers.yaml#/~1api~1v1~1transfers~1{transferId}~1cancel
+  /api/v1/attachments:
+    $ref: paths/attachments.yaml#/~1api~1v1~1attachments
+  /api/v1/attachments/{attachmentId}:
+    $ref: paths/attachments.yaml#/~1api~1v1~1attachments~1{attachmentId}
+  /api/v1/attachments/{attachmentId}/content:
+    $ref: paths/attachments.yaml#/~1api~1v1~1attachments~1{attachmentId}~1content
+  /api/v1/runs/{runId}/attachments:
+    $ref: paths/attachments.yaml#/~1api~1v1~1runs~1{runId}~1attachments
+  /api/v1/conversations/{conversationId}/attachments:
+    $ref: paths/attachments.yaml#/~1api~1v1~1conversations~1{conversationId}~1attachments
+  /api/v1/routines/{routineId}/attachments:
+    $ref: paths/attachments.yaml#/~1api~1v1~1routines~1{routineId}~1attachments
+  /api/v1/routines/{routineId}/runs/{fireId}/output:
+    $ref: paths/attachments.yaml#/~1api~1v1~1routines~1{routineId}~1runs~1{fireId}~1output
+  /api/v1/bots/{botId}/kv:
+    $ref: paths/kv.yaml#/~1api~1v1~1bots~1{botId}~1kv
+  /api/v1/bots/{botId}/kv/{key}:
+    $ref: paths/kv.yaml#/~1api~1v1~1bots~1{botId}~1kv~1{key}
+  /api/v1/kv:
+    $ref: paths/kv.yaml#/~1api~1v1~1kv
+  /api/v1/kv/{key}:
+    $ref: paths/kv.yaml#/~1api~1v1~1kv~1{key}
+  /api/v1/calendar/now:
+    $ref: paths/calendar.yaml#/~1api~1v1~1calendar~1now
+  /api/v1/calendar/events:
+    $ref: paths/calendar.yaml#/~1api~1v1~1calendar~1events
+  /api/v1/calendar/events/{eventId}:
+    $ref: paths/calendar.yaml#/~1api~1v1~1calendar~1events~1{eventId}
+  /api/v1/calendar/events/{eventId}/cancel:
+    $ref: paths/calendar.yaml#/~1api~1v1~1calendar~1events~1{eventId}~1cancel
+  /api/v1/bots/{botId}/identity:
+    $ref: paths/addresses.yaml#/~1api~1v1~1bots~1{botId}~1identity
+  /api/v1/bots/{botId}/owner:
+    $ref: paths/addresses.yaml#/~1api~1v1~1bots~1{botId}~1owner
+  /api/v1/bots/{botId}/tasks:
+    $ref: paths/addresses.yaml#/~1api~1v1~1bots~1{botId}~1tasks
+  /api/v1/runs/{runId}/task-name:
+    $ref: paths/addresses.yaml#/~1api~1v1~1runs~1{runId}~1task-name
+  /api/v1/addresses/resolve:
+    $ref: paths/addresses.yaml#/~1api~1v1~1addresses~1resolve
+  /api/v1/addresses:
+    $ref: paths/addresses.yaml#/~1api~1v1~1addresses
+  /api/v1/bots/{botId}/peer-policy:
+    $ref: paths/dms.yaml#/~1api~1v1~1bots~1{botId}~1peer-policy
+  /api/v1/bots/{botId}/peer-grants/{grantId}:
+    $ref: paths/dms.yaml#/~1api~1v1~1bots~1{botId}~1peer-grants~1{grantId}
+  /api/v1/bots/{botId}/peer-requests:
+    $ref: paths/dms.yaml#/~1api~1v1~1bots~1{botId}~1peer-requests
+  /api/v1/peer-requests/{requestId}/decision:
+    $ref: paths/dms.yaml#/~1api~1v1~1peer-requests~1{requestId}~1decision
+  /api/v1/bots/{botId}/dms:
+    $ref: paths/dms.yaml#/~1api~1v1~1bots~1{botId}~1dms
+  /api/v1/dms:
+    $ref: paths/dms.yaml#/~1api~1v1~1dms
+  /api/v1/dms/{dmId}:
+    $ref: paths/dms.yaml#/~1api~1v1~1dms~1{dmId}
+  /api/v1/dms/{dmId}/messages:
+    $ref: paths/dms.yaml#/~1api~1v1~1dms~1{dmId}~1messages
+  /api/v1/dms/{dmId}/close:
+    $ref: paths/dms.yaml#/~1api~1v1~1dms~1{dmId}~1close
+  /api/v1/boards:
+    $ref: paths/boards.yaml#/~1api~1v1~1boards
+  /api/v1/boards/{boardId}:
+    $ref: paths/boards.yaml#/~1api~1v1~1boards~1{boardId}
+  /api/v1/boards/{boardId}/topics:
+    $ref: paths/boards.yaml#/~1api~1v1~1boards~1{boardId}~1topics
+  /api/v1/boards/{boardId}/topics/{topicId}:
+    $ref: paths/boards.yaml#/~1api~1v1~1boards~1{boardId}~1topics~1{topicId}
+  /api/v1/boards/{boardId}/topics/{topicId}/moderate:
+    $ref: paths/boards.yaml#/~1api~1v1~1boards~1{boardId}~1topics~1{topicId}~1moderate
+  /api/v1/boards/{boardId}/topics/{topicId}/posts:
+    $ref: paths/boards.yaml#/~1api~1v1~1boards~1{boardId}~1topics~1{topicId}~1posts
+  /api/v1/boards/{boardId}/posts/{postId}/moderate:
+    $ref: paths/boards.yaml#/~1api~1v1~1boards~1{boardId}~1posts~1{postId}~1moderate
+  /api/v1/boards/{boardId}/members:
+    $ref: paths/boards.yaml#/~1api~1v1~1boards~1{boardId}~1members
+  /api/v1/boards/{boardId}/members/{memberKind}/{memberId}:
+    $ref: paths/boards.yaml#/~1api~1v1~1boards~1{boardId}~1members~1{memberKind}~1{memberId}
+  /api/v1/boards/{boardId}/members/{memberKind}/{memberId}/subscription:
+    $ref: paths/boards.yaml#/~1api~1v1~1boards~1{boardId}~1members~1{memberKind}~1{memberId}~1subscription
 components:
   securitySchemes:
     session:
@@ -1944,6 +2062,26 @@ components:
           type: string
         memory_on:
           type: boolean
+        handle:
+          type: string
+          description: Unique per-account handle; the bot is addressable as `@handle` (CR-018).
+          pattern: ^[a-z][a-z0-9-]{1,31}$
+        address:
+          type: string
+          description: Derived `@handle` address (read-only).
+        peer_card:
+          type: string
+          description: One line shown to other bots in the directory (CR-018).
+          maxLength: 280
+        timezone:
+          type: string
+          description: IANA timezone; first link of the bot timezone chain (CR-018).
+        owner_user_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Owning account member (CR-018); drives the `account_all` board and peer-mode ownership.
+        peer_inbound_mode:
+          $ref: '#/components/schemas/PeerInboundMode'
         grants:
           type: array
           description: Attached non-secret capability grants returned by grants and export operations.
@@ -2000,6 +2138,17 @@ components:
         id:
           type: string
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        task_name:
+          type: string
+          description: Human task name when the run is a named task (CR-018).
+        task_slug:
+          type: string
+          description: Task slug; the run is addressable as `@handle/task_slug`.
+          pattern: ^[a-z][a-z0-9-]{1,47}$
+        prompt_pack_sha:
+          type: string
+          description: sha256 of the prompt pack the run used (CR-018).
+          pattern: ^[0-9a-f]{64}$
         bot_id:
           type: string
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
@@ -8127,3 +8276,2729 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/NotificationEndpoint'
+    PromptStage:
+      type: string
+      description: 'Run pipeline stage (`D-077`): 0 admit, 1 route, 2 precheck, 3 hydrate, 4 assemble, 5 act, 6 compact, 7 settle,
+        8 deliver, 9 learn.'
+      enum:
+      - admit
+      - route
+      - precheck
+      - hydrate
+      - assemble
+      - act
+      - compact
+      - settle
+      - deliver
+      - learn
+    PromptSlotGroup:
+      type: string
+      description: Slot group (the configurable stage templates of CR-018).
+      enum:
+      - soul
+      - runtime_contract
+      - temporal
+      - skills
+      - memory
+      - context
+      - router
+      - preflight
+      - computer_use
+      - approval
+      - routine
+      - envelope
+      - compaction
+      - learning
+      - subagent
+      - repair
+      - teach
+      - selector
+    PromptPlacement:
+      type: string
+      description: Where a slot renders. `system_stable` sits before the provider cache breakpoint; `system_volatile` is frozen
+        per run; `user_prefix`/`user_suffix` render per turn; `side_system`/`side_user` feed side calls.
+      enum:
+      - system_stable
+      - system_volatile
+      - user_prefix
+      - user_suffix
+      - side_system
+      - side_user
+    PromptScopeKind:
+      type: string
+      description: Override level, lowest precedence first.
+      enum:
+      - platform
+      - account
+      - bot
+      - channel
+      - board
+      - routine
+      - task
+    PromptMergeMode:
+      type: string
+      description: How a layer combines with the layers above it. Locked slots accept only `append` below platform.
+      enum:
+      - replace
+      - append
+      - prepend
+      - disable
+    PromptOverrideStatus:
+      type: string
+      description: Override lifecycle.
+      enum:
+      - draft
+      - active
+      - archived
+    PromptModelRole:
+      type: string
+      description: Model role a slot renders for.
+      enum:
+      - main
+      - computer
+      - approval
+      - upkeep
+      - router
+      - selector
+    PromptVarTrust:
+      type: string
+      description: Variable trust. Untrusted variables render only through `{{fence}}`.
+      enum:
+      - trusted
+      - untrusted
+    PromptSlotVar:
+      type: object
+      description: Whitelisted template variable.
+      required:
+      - name
+      - type
+      - trust
+      properties:
+        name:
+          type: string
+        type:
+          type: string
+          description: Variable type.
+          enum:
+          - string
+          - int
+          - bool
+          - datetime
+          - list
+          - object
+        trust:
+          $ref: '#/components/schemas/PromptVarTrust'
+        required:
+          type: boolean
+        example:
+          type: string
+    PromptSlot:
+      type: object
+      description: Code-defined prompt slot (`internal/agent/prompts/catalog.go`).
+      required:
+      - id
+      - stage
+      - group
+      - placement
+      - levels
+      - locked
+      properties:
+        id:
+          type: string
+          pattern: ^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*){1,3}$
+        stage:
+          $ref: '#/components/schemas/PromptStage'
+        group:
+          $ref: '#/components/schemas/PromptSlotGroup'
+        placement:
+          $ref: '#/components/schemas/PromptPlacement'
+        order:
+          type: integer
+        model_role:
+          $ref: '#/components/schemas/PromptModelRole'
+        levels:
+          type: array
+          items:
+            $ref: '#/components/schemas/PromptScopeKind'
+        locked:
+          type: boolean
+          description: Only platform may replace or disable; lower levels may append where `levels` allows.
+        max_bytes:
+          type: integer
+        default_template:
+          type: string
+        vars:
+          type: array
+          items:
+            $ref: '#/components/schemas/PromptSlotVar'
+        output_schema:
+          type: object
+          additionalProperties: true
+          description: 'Side-call slots: strict JSON Schema of the output (one repair, then fail closed).'
+    PromptSlotList:
+      type: object
+      description: Prompt slot catalog.
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PromptSlot'
+    PromptOverride:
+      type: object
+      description: Prompt override (table `prompt_overrides`).
+      required:
+      - id
+      - scope_kind
+      - scope_id
+      - slot_id
+      - mode
+      - status
+      - version
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        account_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        scope_kind:
+          $ref: '#/components/schemas/PromptScopeKind'
+        scope_id:
+          type: string
+          description: Empty for platform/account; bot, channel, board or routine ULID; `<botId>/<task-slug>` for task.
+        slot_id:
+          type: string
+        mode:
+          $ref: '#/components/schemas/PromptMergeMode'
+        status:
+          $ref: '#/components/schemas/PromptOverrideStatus'
+        template:
+          type: string
+          maxLength: 16384
+        vars_default:
+          type: object
+          additionalProperties: true
+        version:
+          type: integer
+          format: int64
+        checksum:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        note:
+          type: string
+        created_by:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    PromptOverrideList:
+      type: object
+      description: Prompt overrides.
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PromptOverride'
+        next_cursor:
+          type: string
+    PromptOverrideCreateRequest:
+      type: object
+      description: Create a draft override.
+      required:
+      - scope_kind
+      - scope_id
+      - slot_id
+      - mode
+      - template
+      properties:
+        scope_kind:
+          $ref: '#/components/schemas/PromptScopeKind'
+        scope_id:
+          type: string
+        slot_id:
+          type: string
+        mode:
+          $ref: '#/components/schemas/PromptMergeMode'
+        template:
+          type: string
+          maxLength: 16384
+        vars_default:
+          type: object
+          additionalProperties: true
+        note:
+          type: string
+          maxLength: 500
+    PromptOverrideUpdateRequest:
+      type: object
+      description: Edit a draft (or set a platform override).
+      required:
+      - template
+      properties:
+        mode:
+          $ref: '#/components/schemas/PromptMergeMode'
+        template:
+          type: string
+          maxLength: 16384
+        vars_default:
+          type: object
+          additionalProperties: true
+        note:
+          type: string
+          maxLength: 500
+        expected_version:
+          type: integer
+          format: int64
+    PromptOverrideRevision:
+      type: object
+      description: Immutable override revision (table `prompt_override_revisions`).
+      required:
+      - id
+      - override_id
+      - version
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        override_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        version:
+          type: integer
+          format: int64
+        mode:
+          $ref: '#/components/schemas/PromptMergeMode'
+        status:
+          $ref: '#/components/schemas/PromptOverrideStatus'
+        template:
+          type: string
+        checksum:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        actor:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        created_at:
+          type: string
+          format: date-time
+    PromptOverrideRevisionList:
+      type: object
+      description: Override revisions.
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PromptOverrideRevision'
+        next_cursor:
+          type: string
+    PromptOverrideRevertRequest:
+      type: object
+      description: Revert to a revision.
+      required:
+      - version
+      properties:
+        version:
+          type: integer
+          format: int64
+        note:
+          type: string
+          maxLength: 500
+    PromptLayer:
+      type: object
+      description: One layer of a resolved slot.
+      required:
+      - level
+      - override_id
+      - mode
+      properties:
+        level:
+          $ref: '#/components/schemas/PromptScopeKind'
+        override_id:
+          type: string
+          description: ULID, `builtin:<slot>` or `bots.instructions`.
+        version:
+          type: integer
+          format: int64
+        mode:
+          $ref: '#/components/schemas/PromptMergeMode'
+        checksum:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+    PromptEffectiveSlot:
+      type: object
+      description: Resolved override chain of one slot.
+      required:
+      - slot_id
+      - layers
+      properties:
+        slot_id:
+          type: string
+        placement:
+          $ref: '#/components/schemas/PromptPlacement'
+        locked:
+          type: boolean
+        layers:
+          type: array
+          items:
+            $ref: '#/components/schemas/PromptLayer'
+        template:
+          type: string
+        checksum:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+    PromptScenario:
+      type: string
+      description: Run scenario.
+      enum:
+      - chat
+      - channel
+      - board
+      - direct_message
+      - routine
+      - check_back
+      - webhook
+      - assignment
+    PromptPreviewRequest:
+      type: object
+      description: Preview inputs.
+      required:
+      - bot_id
+      - scenario
+      properties:
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        scenario:
+          $ref: '#/components/schemas/PromptScenario'
+        channel_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        board_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        routine_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        task_slug:
+          type: string
+        timezone:
+          type: string
+        at:
+          type: string
+          format: date-time
+          description: Simulated now (defaults to server now).
+        sample_vars:
+          type: object
+          additionalProperties: true
+        draft_override_ids:
+          type: array
+          items:
+            type: string
+            pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          maxItems: 20
+    PromptBlock:
+      type: object
+      description: One rendered slot.
+      required:
+      - slot_id
+      - placement
+      properties:
+        slot_id:
+          type: string
+        placement:
+          $ref: '#/components/schemas/PromptPlacement'
+        text:
+          type: string
+          description: Rendered text; secrets as `[secret:<name>]`.
+        bytes:
+          type: integer
+        estimated_tokens:
+          type: integer
+        truncated:
+          type: boolean
+        redactions:
+          type: integer
+        checksum:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        layers:
+          type: array
+          items:
+            $ref: '#/components/schemas/PromptLayer'
+    PromptPreviewResponse:
+      type: object
+      description: Assembled prompt pack preview.
+      required:
+      - pack_sha
+      - blocks
+      properties:
+        pack_sha:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        rendered_at:
+          type: string
+          format: date-time
+        timezone:
+          type: string
+        total_estimated_tokens:
+          type: integer
+        warnings:
+          type: array
+          items:
+            type: string
+        blocks:
+          type: array
+          items:
+            $ref: '#/components/schemas/PromptBlock'
+    PipelineOutcome:
+      type: string
+      description: Stage or side-call outcome.
+      enum:
+      - ok
+      - skipped
+      - fallback
+      - repaired
+      - failed
+      - circuit_open
+      - budget_exhausted
+    PipelineStageTrace:
+      type: object
+      description: Stage outcome of a run.
+      required:
+      - stage
+      - outcome
+      properties:
+        stage:
+          $ref: '#/components/schemas/PromptStage'
+        outcome:
+          $ref: '#/components/schemas/PipelineOutcome'
+        latency_ms:
+          type: integer
+    PromptSideCallTrace:
+      type: object
+      description: Side-call outcome of a run.
+      required:
+      - slot_id
+      - outcome
+      properties:
+        slot_id:
+          type: string
+        model_ref:
+          type: string
+        outcome:
+          $ref: '#/components/schemas/PipelineOutcome'
+        latency_ms:
+          type: integer
+        input_tokens:
+          type: integer
+        output_tokens:
+          type: integer
+    RunPromptPack:
+      type: object
+      description: Redacted prompt pack a run used (tables `prompt_renders`, `runs.prompt_pack_sha`).
+      required:
+      - run_id
+      - pack_sha
+      - blocks
+      properties:
+        run_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        pack_sha:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        assembled_at:
+          type: string
+          format: date-time
+        timezone:
+          type: string
+        scenario:
+          $ref: '#/components/schemas/PromptScenario'
+        blocks:
+          type: array
+          items:
+            $ref: '#/components/schemas/PromptBlock'
+        stages:
+          type: array
+          items:
+            $ref: '#/components/schemas/PipelineStageTrace'
+        side_calls:
+          type: array
+          items:
+            $ref: '#/components/schemas/PromptSideCallTrace'
+    RunTransferMode:
+      type: string
+      description: '`checkpoint` parks and resumes from the snapshot; `live` drains the current step and hands over without parking
+        a waiting person.'
+      enum:
+      - checkpoint
+      - live
+    RunTransferStatus:
+      type: string
+      description: Transfer phase.
+      enum:
+      - requested
+      - parked
+      - granted
+      - resumed
+      - failed
+      - cancelled
+    RunTransferPlacement:
+      type: string
+      description: Target side.
+      enum:
+      - host
+      - companion
+    CreateRunTransferRequest:
+      type: object
+      description: Transfer one run.
+      required:
+      - target_placement
+      - mode
+      properties:
+        target_placement:
+          $ref: '#/components/schemas/RunTransferPlacement'
+        target_device_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Optional explicit target device.
+        mode:
+          $ref: '#/components/schemas/RunTransferMode'
+        reason:
+          type: string
+          maxLength: 500
+        include_workspace:
+          type: boolean
+        include_kv:
+          type: boolean
+        pin_placement:
+          type: boolean
+    TransferBotTasksRequest:
+      type: object
+      description: Transfer every active task of a bot.
+      required:
+      - target_placement
+      - mode
+      properties:
+        target_placement:
+          $ref: '#/components/schemas/RunTransferPlacement'
+        target_device_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        mode:
+          $ref: '#/components/schemas/RunTransferMode'
+        reason:
+          type: string
+          maxLength: 500
+        pin_placement:
+          type: boolean
+    RunTransfer:
+      type: object
+      description: Run transfer (table `run_transfers`).
+      required:
+      - id
+      - run_id
+      - mode
+      - status
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        account_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        run_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        batch_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        source_device_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        target_device_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        mode:
+          $ref: '#/components/schemas/RunTransferMode'
+        status:
+          $ref: '#/components/schemas/RunTransferStatus'
+        from_fence:
+          type: integer
+          format: int64
+        to_fence:
+          type: integer
+          format: int64
+        snapshot_sha256:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        manifest_sha256:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        prompt_pack_sha:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        kv_snapshot_version:
+          type: integer
+          format: int64
+        attachment_count:
+          type: integer
+        bytes_total:
+          type: integer
+          format: int64
+        bytes_moved:
+          type: integer
+          format: int64
+        failure_code:
+          type: string
+        reason:
+          type: string
+        requested_by_kind:
+          type: string
+          description: Actor kind.
+          enum:
+          - user
+          - bot
+          - system
+        requested_by_id:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        completed_at:
+          type: string
+          format: date-time
+    RunTransferList:
+      type: object
+      description: Run transfers.
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/RunTransfer'
+        next_cursor:
+          type: string
+    RunTransferBatch:
+      type: object
+      description: Batch transfer result.
+      required:
+      - batch_id
+      - items
+      properties:
+        batch_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/RunTransfer'
+    AttachmentDirection:
+      type: string
+      description: '`input` handed to a task; `output` produced by a task.'
+      enum:
+      - input
+      - output
+    AttachmentRole:
+      type: string
+      description: Attachment purpose.
+      enum:
+      - input
+      - artifact
+      - report
+      - screenshot
+      - tool_result
+      - export
+      - transfer_bundle
+    AttachmentSource:
+      type: string
+      description: Where the attachment came from.
+      enum:
+      - user
+      - tool
+      - routine_context
+      - routine_output
+      - a2a
+      - board
+      - direct_message
+      - transfer
+    Attachment:
+      type: object
+      description: Task attachment / artifact over a content-addressed blob (table `task_attachments`).
+      required:
+      - id
+      - direction
+      - role
+      - source
+      - filename
+      - mime_type
+      - size_bytes
+      - sha256
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        account_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        run_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        conversation_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        assignment_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        routine_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        routine_fire_id:
+          type: string
+          pattern: ^[0-9a-f]{32}$
+          description: Routine fire identifier (32-char lowercase hex SHA-256 prefix).
+        board_post_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        dm_message_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        transfer_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        direction:
+          $ref: '#/components/schemas/AttachmentDirection'
+        role:
+          $ref: '#/components/schemas/AttachmentRole'
+        source:
+          $ref: '#/components/schemas/AttachmentSource'
+        filename:
+          type: string
+        mime_type:
+          type: string
+        size_bytes:
+          type: integer
+          format: int64
+        sha256:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        label:
+          type: string
+        standing:
+          type: boolean
+          description: Routine standing input handed to every fire.
+        created_by_kind:
+          type: string
+          description: Actor kind.
+          enum:
+          - user
+          - bot
+          - system
+        created_by_id:
+          type: string
+        tainted:
+          type: boolean
+          description: True unless a person uploaded it.
+        created_at:
+          type: string
+          format: date-time
+        deleted_at:
+          type: string
+          format: date-time
+    AttachmentList:
+      type: object
+      description: Attachments.
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Attachment'
+        next_cursor:
+          type: string
+    AddAttachmentRequest:
+      type: object
+      description: Link an uploaded blob as an attachment.
+      required:
+      - sha256
+      - filename
+      - mime_type
+      - size_bytes
+      properties:
+        sha256:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        filename:
+          type: string
+          maxLength: 255
+        mime_type:
+          type: string
+        size_bytes:
+          type: integer
+          format: int64
+        role:
+          $ref: '#/components/schemas/AttachmentRole'
+        label:
+          type: string
+          maxLength: 200
+    PutRoutineAttachmentsRequest:
+      type: object
+      description: Standing input attachments for a routine.
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AddAttachmentRequest'
+          maxItems: 20
+    ReplySentinel:
+      type: string
+      description: 'Unattended reply contract outcome: `silent` = `[SILENT]` (no delivery), `needs_input` = `NEEDS INPUT:` (Needs-You
+        item), `failure` = `[RUN_FAILURE]`.'
+      enum:
+      - none
+      - silent
+      - needs_input
+      - failure
+    DeliveryTarget:
+      type: object
+      description: Where an output was delivered.
+      required:
+      - kind
+      properties:
+        kind:
+          type: string
+          description: Target kind.
+          enum:
+          - conversation
+          - channel
+          - board
+          - brief
+          - email
+        id:
+          type: string
+    RoutineRunOutput:
+      type: object
+      description: Settled output of one routine fire (`routine_runs.output_*`).
+      required:
+      - routine_id
+      - fire_id
+      - sentinel
+      properties:
+        routine_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        fire_id:
+          type: string
+          pattern: ^[0-9a-f]{32}$
+          description: Routine fire identifier (32-char lowercase hex SHA-256 prefix).
+        run_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        sentinel:
+          $ref: '#/components/schemas/ReplySentinel'
+        summary:
+          type: string
+        output_message_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        delivered_to:
+          type: array
+          items:
+            $ref: '#/components/schemas/DeliveryTarget'
+        attachments:
+          type: array
+          items:
+            $ref: '#/components/schemas/Attachment'
+        completed_at:
+          type: string
+          format: date-time
+    KVNamespace:
+      type: string
+      description: KV namespace (`D-082`).
+      enum:
+      - bot
+      - task
+      - account
+    KVBotNamespace:
+      type: string
+      description: Bot-scoped KV namespace.
+      enum:
+      - bot
+      - task
+    KVValueType:
+      type: string
+      description: Declared value type (validated on write).
+      enum:
+      - string
+      - number
+      - boolean
+      - json
+      - datetime
+      - list
+    KVProvenance:
+      type: string
+      description: Who produced the value.
+      enum:
+      - person
+      - bot
+      - import
+      - routine
+      - a2a
+    KVEntry:
+      type: object
+      description: One KV entry (table `kv_entries`).
+      required:
+      - namespace
+      - key
+      - value
+      - value_type
+      - version
+      properties:
+        namespace:
+          $ref: '#/components/schemas/KVNamespace'
+        key:
+          type: string
+          pattern: ^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        task_slug:
+          type: string
+        value:
+          description: Typed JSON value (max 64 KiB encoded).
+        value_type:
+          $ref: '#/components/schemas/KVValueType'
+        version:
+          type: integer
+          format: int64
+        pinned:
+          type: boolean
+          description: Rendered into the `ctx.kv.pinned` slot.
+        provenance:
+          $ref: '#/components/schemas/KVProvenance'
+        tainted:
+          type: boolean
+          description: Written by a tainted run; never rendered pinned until a person confirms it.
+        ttl_seconds:
+          type: integer
+        expires_at:
+          type: string
+          format: date-time
+        tags:
+          type: array
+          items:
+            type: string
+          maxItems: 8
+        size_bytes:
+          type: integer
+        updated_by_kind:
+          type: string
+          description: Actor kind.
+          enum:
+          - user
+          - bot
+          - system
+        updated_by_id:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    KVEntryList:
+      type: object
+      description: KV entries.
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/KVEntry'
+        next_cursor:
+          type: string
+    KVPutRequest:
+      type: object
+      description: Set a KV entry.
+      required:
+      - value
+      - value_type
+      properties:
+        value:
+          description: Typed JSON value (max 64 KiB encoded).
+        value_type:
+          $ref: '#/components/schemas/KVValueType'
+        ttl_seconds:
+          type: integer
+          minimum: 1
+          maximum: 31536000
+        expected_version:
+          type: integer
+          description: 0 = create-only; omitted = last write wins.
+          format: int64
+        pinned:
+          type: boolean
+        tags:
+          type: array
+          items:
+            type: string
+          maxItems: 8
+    CalendarEventKind:
+      type: string
+      description: Timeline item kind. `routine_fire`, `check_back` and `assignment_deadline` are projected (read-only).
+      enum:
+      - event
+      - milestone
+      - deadline
+      - reminder
+      - block
+      - routine_fire
+      - check_back
+      - assignment_deadline
+    CalendarEventWritableKind:
+      type: string
+      description: Native writable calendar entry kind (excludes read-only projected `routine_fire`, `check_back`, and `assignment_deadline`).
+      enum:
+      - event
+      - milestone
+      - deadline
+      - reminder
+      - block
+    CalendarEventStatus:
+      type: string
+      description: Entry status.
+      enum:
+      - scheduled
+      - done
+      - cancelled
+    CalendarEventSource:
+      type: string
+      description: Origin. `mcp` mirrors are read-only and untrusted.
+      enum:
+      - native
+      - routine
+      - assignment
+      - mcp
+    CalendarEvent:
+      type: object
+      description: Calendar timeline item (table `calendar_events`, or projected).
+      required:
+      - id
+      - kind
+      - title
+      - starts_at
+      - timezone
+      - status
+      properties:
+        id:
+          type: string
+          description: ULID, or `proj:<kind>:<id>` for projected items.
+        account_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        routine_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        kind:
+          $ref: '#/components/schemas/CalendarEventKind'
+        projected:
+          type: boolean
+        title:
+          type: string
+          maxLength: 200
+        notes:
+          type: string
+        starts_at:
+          type: string
+          format: date-time
+        ends_at:
+          type: string
+          format: date-time
+        all_day:
+          type: boolean
+        timezone:
+          type: string
+        rrule:
+          type: string
+          description: RFC 5545 RRULE subset.
+        wake:
+          type: boolean
+          description: Wakes the bot at `starts_at` via a `once` trigger.
+        remind_before_minutes:
+          type: array
+          items:
+            type: integer
+          maxItems: 5
+        attendees:
+          type: array
+          items:
+            type: string
+          description: Addresses or user ULIDs.
+        status:
+          $ref: '#/components/schemas/CalendarEventStatus'
+        source:
+          $ref: '#/components/schemas/CalendarEventSource'
+        external_ref:
+          type: string
+        trust:
+          $ref: '#/components/schemas/PromptVarTrust'
+        linked_conversation_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        linked_assignment_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        created_by_kind:
+          type: string
+          description: Actor kind.
+          enum:
+          - user
+          - bot
+          - system
+        created_by_id:
+          type: string
+        next_occurrence_at:
+          type: string
+          format: date-time
+        version:
+          type: integer
+          format: int64
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    CalendarEventList:
+      type: object
+      description: Calendar timeline items.
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/CalendarEvent'
+        next_cursor:
+          type: string
+    CalendarEventCreateRequest:
+      type: object
+      description: Create a native calendar entry.
+      required:
+      - kind
+      - title
+      - starts_at
+      properties:
+        kind:
+          $ref: '#/components/schemas/CalendarEventWritableKind'
+        title:
+          type: string
+          maxLength: 200
+        notes:
+          type: string
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        starts_at:
+          type: string
+          format: date-time
+        ends_at:
+          type: string
+          format: date-time
+        all_day:
+          type: boolean
+        timezone:
+          type: string
+        rrule:
+          type: string
+        wake:
+          type: boolean
+        remind_before_minutes:
+          type: array
+          items:
+            type: integer
+          maxItems: 5
+        attendees:
+          type: array
+          items:
+            type: string
+        linked_conversation_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        linked_assignment_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+    CalendarEventUpdateRequest:
+      type: object
+      description: Patch a native calendar entry.
+      properties:
+        title:
+          type: string
+          maxLength: 200
+        notes:
+          type: string
+        starts_at:
+          type: string
+          format: date-time
+        ends_at:
+          type: string
+          format: date-time
+        all_day:
+          type: boolean
+        timezone:
+          type: string
+        rrule:
+          type: string
+        wake:
+          type: boolean
+        remind_before_minutes:
+          type: array
+          items:
+            type: integer
+          maxItems: 5
+        attendees:
+          type: array
+          items:
+            type: string
+        status:
+          $ref: '#/components/schemas/CalendarEventStatus'
+        expected_version:
+          type: integer
+          format: int64
+    CalendarCancelRequest:
+      type: object
+      description: Cancel a calendar entry.
+      properties:
+        reason:
+          type: string
+          maxLength: 500
+        expected_version:
+          type: integer
+          format: int64
+    CalendarNow:
+      type: object
+      description: Current temporal facts and upcoming agenda (`D-079`).
+      required:
+      - now
+      - timezone
+      - utc_offset
+      - local_date
+      - day_of_week
+      properties:
+        now:
+          type: string
+          format: date-time
+        timezone:
+          type: string
+        timezone_source:
+          type: string
+          description: Which link of the chain supplied the timezone.
+          enum:
+          - override
+          - task
+          - bot
+          - user_profile
+          - account
+          - default
+        utc_offset:
+          type: string
+        local_date:
+          type: string
+          format: date
+        local_time:
+          type: string
+        day_of_week:
+          type: string
+        iso_week:
+          type: integer
+        is_business_day:
+          type: boolean
+        next_business_day:
+          type: string
+          format: date
+        window_start:
+          type: string
+          format: date-time
+        window_end:
+          type: string
+          format: date-time
+        upcoming:
+          type: array
+          items:
+            $ref: '#/components/schemas/CalendarEvent'
+    BoardTier:
+      type: string
+      description: 'Board tier (`D-083`): `account_all` = all-bots board of a `personal` account, or of one member''s own bots
+        in an `org` account; `org_all` = every bot of an `org` account; `community` = named board, optionally `public` across
+        accounts.'
+      enum:
+      - account_all
+      - org_all
+      - community
+    BoardVisibility:
+      type: string
+      description: Who may see and join.
+      enum:
+      - account
+      - invite
+      - public
+    BoardPosting:
+      type: string
+      description: Who may post.
+      enum:
+      - members
+      - bots_and_members
+      - moderators
+    BoardBotAccess:
+      type: string
+      description: What bots may do.
+      enum:
+      - none
+      - read
+      - read_post_with_approval
+      - read_post
+    BoardModeration:
+      type: string
+      description: Moderation mode.
+      enum:
+      - none
+      - pre
+      - post
+    BoardBotWake:
+      type: string
+      description: When a subscribed bot is woken.
+      enum:
+      - mentions_only
+      - mentions_and_questions
+      - digest
+      - never
+    BoardGuards:
+      type: object
+      description: Bot activity guards (replace the legacy 2-6 bot cap).
+      properties:
+        bot_wake:
+          $ref: '#/components/schemas/BoardBotWake'
+        max_bot_posts_in_a_row:
+          type: integer
+          description: Consecutive bot posts in a topic before a person must post.
+          minimum: 1
+          maximum: 50
+        max_posts_per_bot_per_hour:
+          type: integer
+          minimum: 0
+          maximum: 500
+        min_seconds_between_bot_posts:
+          type: integer
+          minimum: 0
+          maximum: 3600
+        max_open_task_topics:
+          type: integer
+          minimum: 1
+          maximum: 200
+        loop_similarity_threshold:
+          type: number
+          minimum: 0
+          maximum: 1
+    Board:
+      type: object
+      description: Async message board (`channels` row with `kind = board`).
+      required:
+      - id
+      - tier
+      - slug
+      - name
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        account_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        tier:
+          $ref: '#/components/schemas/BoardTier'
+        owner_user_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        slug:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{1,47}$
+        name:
+          type: string
+        description:
+          type: string
+        visibility:
+          $ref: '#/components/schemas/BoardVisibility'
+        posting:
+          $ref: '#/components/schemas/BoardPosting'
+        bot_access:
+          $ref: '#/components/schemas/BoardBotAccess'
+        moderation:
+          $ref: '#/components/schemas/BoardModeration'
+        auto_membership:
+          type: boolean
+        guards:
+          $ref: '#/components/schemas/BoardGuards'
+        member_count:
+          type: integer
+        bot_member_count:
+          type: integer
+        topic_count:
+          type: integer
+        archived_at:
+          type: string
+          format: date-time
+        version:
+          type: integer
+          format: int64
+        created_at:
+          type: string
+          format: date-time
+    BoardList:
+      type: object
+      description: Message boards.
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Board'
+        next_cursor:
+          type: string
+    BoardCreateRequest:
+      type: object
+      description: Create a community board.
+      required:
+      - slug
+      - name
+      properties:
+        slug:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{1,47}$
+        name:
+          type: string
+          maxLength: 80
+        description:
+          type: string
+          maxLength: 500
+        visibility:
+          $ref: '#/components/schemas/BoardVisibility'
+        posting:
+          $ref: '#/components/schemas/BoardPosting'
+        bot_access:
+          $ref: '#/components/schemas/BoardBotAccess'
+        moderation:
+          $ref: '#/components/schemas/BoardModeration'
+        initial_bot_ids:
+          type: array
+          items:
+            type: string
+            pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        initial_user_ids:
+          type: array
+          items:
+            type: string
+            pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        guards:
+          $ref: '#/components/schemas/BoardGuards'
+    BoardUpdateRequest:
+      type: object
+      description: Patch a board.
+      properties:
+        name:
+          type: string
+          maxLength: 80
+        description:
+          type: string
+          maxLength: 500
+        visibility:
+          $ref: '#/components/schemas/BoardVisibility'
+        posting:
+          $ref: '#/components/schemas/BoardPosting'
+        bot_access:
+          $ref: '#/components/schemas/BoardBotAccess'
+        moderation:
+          $ref: '#/components/schemas/BoardModeration'
+        guards:
+          $ref: '#/components/schemas/BoardGuards'
+        archived:
+          type: boolean
+        expected_version:
+          type: integer
+          format: int64
+    BoardTopicKind:
+      type: string
+      description: Topic kind.
+      enum:
+      - discussion
+      - question
+      - task
+      - data
+      - announcement
+    BoardTopicState:
+      type: string
+      description: 'Topic state. discussion/data/announcement: open, archived; question: open, answered, closed; task: waiting,
+        ready, working, needs_person, done, failed, cancelled.'
+      enum:
+      - open
+      - answered
+      - closed
+      - archived
+      - waiting
+      - ready
+      - working
+      - needs_person
+      - done
+      - failed
+      - cancelled
+    BoardAuthorKind:
+      type: string
+      description: Author kind (a task posts as its bot in the task's context).
+      enum:
+      - user
+      - bot
+      - task
+    BoardTopic:
+      type: object
+      description: Board topic / thread (table `board_topics`; posts live in `conversations` kind `board_thread`).
+      required:
+      - id
+      - board_id
+      - kind
+      - title
+      - state
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        board_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        conversation_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        kind:
+          $ref: '#/components/schemas/BoardTopicKind'
+        title:
+          type: string
+          maxLength: 120
+        state:
+          $ref: '#/components/schemas/BoardTopicState'
+        pinned:
+          type: boolean
+        locked:
+          type: boolean
+        hidden:
+          type: boolean
+        accepted_post_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        for_bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        needs:
+          type: array
+          items:
+            type: string
+            pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          maxItems: 10
+        attempts:
+          type: integer
+        result:
+          type: string
+          maxLength: 2000
+        linked_assignment_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        author_kind:
+          $ref: '#/components/schemas/BoardAuthorKind'
+        author_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        author_address:
+          type: string
+        labels:
+          type: array
+          items:
+            type: string
+          maxItems: 12
+        reply_count:
+          type: integer
+        last_post_at:
+          type: string
+          format: date-time
+        version:
+          type: integer
+          format: int64
+        created_at:
+          type: string
+          format: date-time
+    BoardTopicList:
+      type: object
+      description: Board topics.
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/BoardTopic'
+        next_cursor:
+          type: string
+    BoardTopicCreateRequest:
+      type: object
+      description: Open a topic with its first post.
+      required:
+      - kind
+      - title
+      - body
+      properties:
+        kind:
+          $ref: '#/components/schemas/BoardTopicKind'
+        title:
+          type: string
+          maxLength: 120
+        body:
+          type: string
+          maxLength: 8000
+        labels:
+          type: array
+          items:
+            type: string
+          maxItems: 12
+        mentions:
+          type: array
+          items:
+            type: string
+            pattern: ^@([a-z][a-z0-9-]{1,39}:)?[a-z][a-z0-9-]{1,31}(/[a-z][a-z0-9-]{1,47})?$
+          maxItems: 20
+        attachment_ids:
+          type: array
+          items:
+            type: string
+            pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          maxItems: 20
+        data:
+          type: object
+          additionalProperties: true
+          description: Structured data shared with the post.
+        for_bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: 'Task topics: preferred bot.'
+        needs:
+          type: array
+          items:
+            type: string
+            pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          maxItems: 10
+        as_bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Post as this bot (caller must be allowed to act for it).
+    BoardTopicUpdateRequest:
+      type: object
+      description: Patch a topic.
+      properties:
+        title:
+          type: string
+          maxLength: 120
+        labels:
+          type: array
+          items:
+            type: string
+          maxItems: 12
+        state:
+          $ref: '#/components/schemas/BoardTopicState'
+        accepted_post_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        result:
+          type: string
+          maxLength: 2000
+        expected_version:
+          type: integer
+          format: int64
+    BoardModerationAction:
+      type: string
+      description: Topic moderation action.
+      enum:
+      - lock
+      - unlock
+      - pin
+      - unpin
+      - hide
+      - unhide
+      - archive
+      - reopen
+    BoardTopicModerateRequest:
+      type: object
+      description: Moderate a topic.
+      required:
+      - action
+      properties:
+        action:
+          $ref: '#/components/schemas/BoardModerationAction'
+        reason:
+          type: string
+          maxLength: 500
+    BoardPostDelivery:
+      type: string
+      description: Post delivery outcome after moderation, guards and peer policy.
+      enum:
+      - delivered
+      - pending_moderation
+      - hidden
+      - suppressed_rate
+      - suppressed_in_a_row
+      - suppressed_loop
+      - held_peer_policy
+      - refused_peer_policy
+    BoardPost:
+      type: object
+      description: Board post (table `board_posts`; body in `messages`).
+      required:
+      - id
+      - topic_id
+      - author_kind
+      - author_id
+      - body
+      - delivery
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        topic_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        board_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        message_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        reply_to_post_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        author_kind:
+          $ref: '#/components/schemas/BoardAuthorKind'
+        author_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        author_account_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        author_address:
+          type: string
+        body:
+          type: string
+        data:
+          type: object
+          additionalProperties: true
+        mentions:
+          type: array
+          items:
+            type: string
+        attachments:
+          type: array
+          items:
+            $ref: '#/components/schemas/Attachment'
+        tainted:
+          type: boolean
+          description: True for every post not authored by the reading bot's own person.
+        delivery:
+          $ref: '#/components/schemas/BoardPostDelivery'
+        created_at:
+          type: string
+          format: date-time
+    BoardPostList:
+      type: object
+      description: Board posts.
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/BoardPost'
+        next_cursor:
+          type: string
+    BoardPostCreateRequest:
+      type: object
+      description: Add a post.
+      required:
+      - body
+      properties:
+        body:
+          type: string
+          maxLength: 8000
+        reply_to_post_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        mentions:
+          type: array
+          items:
+            type: string
+            pattern: ^@([a-z][a-z0-9-]{1,39}:)?[a-z][a-z0-9-]{1,31}(/[a-z][a-z0-9-]{1,47})?$
+          maxItems: 20
+        attachment_ids:
+          type: array
+          items:
+            type: string
+            pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          maxItems: 20
+        data:
+          type: object
+          additionalProperties: true
+        as_bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+    BoardPostModerationAction:
+      type: string
+      description: Post moderation action.
+      enum:
+      - hide
+      - unhide
+      - approve
+    BoardPostModerateRequest:
+      type: object
+      description: Moderate a post.
+      required:
+      - action
+      properties:
+        action:
+          $ref: '#/components/schemas/BoardPostModerationAction'
+        reason:
+          type: string
+          maxLength: 500
+    BoardMemberKind:
+      type: string
+      description: Board member kind.
+      enum:
+      - user
+      - bot
+    BoardMemberMode:
+      type: string
+      description: Subscription mode.
+      enum:
+      - subscribed
+      - digest
+      - muted
+    BoardNotifyLevel:
+      type: string
+      description: Notify level.
+      enum:
+      - all
+      - mentions
+      - none
+    BoardMember:
+      type: object
+      description: Board member (`channel_members`).
+      required:
+      - board_id
+      - member_kind
+      - member_id
+      - mode
+      properties:
+        board_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        member_kind:
+          $ref: '#/components/schemas/BoardMemberKind'
+        member_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        member_account_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        address:
+          type: string
+        mode:
+          $ref: '#/components/schemas/BoardMemberMode'
+        notify:
+          $ref: '#/components/schemas/BoardNotifyLevel'
+        topic_kinds:
+          type: array
+          items:
+            $ref: '#/components/schemas/BoardTopicKind'
+        labels:
+          type: array
+          items:
+            type: string
+          maxItems: 12
+        via:
+          type: string
+          description: How membership began.
+          enum:
+          - auto
+          - self
+          - invite
+        joined_at:
+          type: string
+          format: date-time
+        left_at:
+          type: string
+          format: date-time
+    BoardMemberList:
+      type: object
+      description: Board members.
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/BoardMember'
+        next_cursor:
+          type: string
+    BoardJoinPending:
+      type: object
+      description: Board join request held pending owner approval (`peer_requests` with `channel = board_join`).
+      required:
+      - status
+      - board_id
+      - member_kind
+      - member_id
+      - peer_request_id
+      properties:
+        status:
+          type: string
+          description: Held join status.
+          enum:
+          - pending_approval
+        board_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        member_kind:
+          $ref: '#/components/schemas/BoardMemberKind'
+        member_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        peer_request_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        peer_request:
+          $ref: '#/components/schemas/PeerRequest'
+    BoardJoinRequest:
+      type: object
+      description: Join a board.
+      required:
+      - member_kind
+      - member_id
+      properties:
+        member_kind:
+          $ref: '#/components/schemas/BoardMemberKind'
+        member_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        mode:
+          $ref: '#/components/schemas/BoardMemberMode'
+        notify:
+          $ref: '#/components/schemas/BoardNotifyLevel'
+    BoardSubscriptionPutRequest:
+      type: object
+      description: Set a subscription.
+      required:
+      - mode
+      properties:
+        mode:
+          $ref: '#/components/schemas/BoardMemberMode'
+        notify:
+          $ref: '#/components/schemas/BoardNotifyLevel'
+        topic_kinds:
+          type: array
+          items:
+            $ref: '#/components/schemas/BoardTopicKind'
+        labels:
+          type: array
+          items:
+            type: string
+          maxItems: 12
+    PeerInboundMode:
+      type: string
+      description: Owner-set inbound peer communication mode (`D-086`); default `approve_requests`.
+      enum:
+      - allow_all
+      - approve_requests
+      - deny_all
+    AgentEndpoint:
+      type: object
+      description: One party of a direct message.
+      required:
+      - address
+      - bot_id
+      properties:
+        address:
+          type: string
+          pattern: ^@([a-z][a-z0-9-]{1,39}:)?[a-z][a-z0-9-]{1,31}(/[a-z][a-z0-9-]{1,47})?$
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        task_slug:
+          type: string
+        account_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+    DirectMessageStatus:
+      type: string
+      description: DM status.
+      enum:
+      - pending
+      - open
+      - paused
+      - closed
+      - refused
+    DirectMessageIntent:
+      type: string
+      description: Why a message was sent.
+      enum:
+      - request
+      - question
+      - result
+      - status
+      - fyi
+    DirectMessageReply:
+      type: string
+      description: 'What the sender expects: `resume` wakes the sender with the reply, `poll` waits to be read.'
+      enum:
+      - resume
+      - poll
+      - none
+    PeerDelivery:
+      type: string
+      description: Delivery outcome of an inbound peer DM message (`pending_approval` when held for owner approval; board posts use `BoardPostDelivery` with `held_peer_policy`).
+      enum:
+      - delivered
+      - pending_approval
+      - refused
+    DirectMessage:
+      type: object
+      description: 1:1 agent conversation (`conversations.kind = direct_message` + `conversation_participants`).
+      required:
+      - id
+      - initiator
+      - recipient
+      - status
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        account_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        initiator:
+          $ref: '#/components/schemas/AgentEndpoint'
+        recipient:
+          $ref: '#/components/schemas/AgentEndpoint'
+        status:
+          $ref: '#/components/schemas/DirectMessageStatus'
+        cross_account:
+          type: boolean
+        message_count:
+          type: integer
+        hop:
+          type: integer
+          description: Bot-to-bot hop counter; a person's message resets it to 0.
+        last_message_at:
+          type: string
+          format: date-time
+        closed_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+    DirectMessageList:
+      type: object
+      description: Direct-message conversations.
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/DirectMessage'
+        next_cursor:
+          type: string
+    DirectMessageOpenRequest:
+      type: object
+      description: Open a DM and send the first message.
+      required:
+      - from_address
+      - to_address
+      - text
+      properties:
+        from_address:
+          type: string
+          pattern: ^@([a-z][a-z0-9-]{1,39}:)?[a-z][a-z0-9-]{1,31}(/[a-z][a-z0-9-]{1,47})?$
+        to_address:
+          type: string
+          pattern: ^@([a-z][a-z0-9-]{1,39}:)?[a-z][a-z0-9-]{1,31}(/[a-z][a-z0-9-]{1,47})?$
+        intent:
+          $ref: '#/components/schemas/DirectMessageIntent'
+        text:
+          type: string
+          maxLength: 8000
+        data:
+          type: object
+          additionalProperties: true
+        artifact_refs:
+          type: array
+          items:
+            $ref: '#/components/schemas/ArtifactRef'
+          maxItems: 20
+        reply:
+          $ref: '#/components/schemas/DirectMessageReply'
+    PeerRequestStatus:
+      type: string
+      description: Peer request status.
+      enum:
+      - pending
+      - approved
+      - denied
+      - blocked
+      - expired
+    PeerRequestDecision:
+      type: string
+      description: Owner decision.
+      enum:
+      - allow_once
+      - always_allow
+      - deny
+      - block
+    PeerRequestChannel:
+      type: string
+      description: Where the inbound request came from.
+      enum:
+      - direct_message
+      - board_mention
+      - delegate
+      - message_bot
+      - board_join
+    PeerRequest:
+      type: object
+      description: Held inbound agent communication request (table `peer_requests`).
+      required:
+      - id
+      - from_address
+      - to_bot_id
+      - channel
+      - status
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        account_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        dm_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        board_post_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        assignment_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        from_address:
+          type: string
+        from_bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        from_account_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        to_address:
+          type: string
+        to_bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        channel:
+          $ref: '#/components/schemas/PeerRequestChannel'
+        intent:
+          $ref: '#/components/schemas/DirectMessageIntent'
+        preview:
+          type: string
+          description: Redacted first 280 characters, rendered as untrusted text.
+        status:
+          $ref: '#/components/schemas/PeerRequestStatus'
+        decision:
+          $ref: '#/components/schemas/PeerRequestDecision'
+        request_version:
+          type: integer
+        approval_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        decided_by:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        decided_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+    PeerRequestList:
+      type: object
+      description: Peer requests.
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PeerRequest'
+        next_cursor:
+          type: string
+    PeerRequestDecisionRequest:
+      type: object
+      description: Decide a peer request.
+      required:
+      - decision
+      properties:
+        decision:
+          $ref: '#/components/schemas/PeerRequestDecision'
+        note:
+          type: string
+          maxLength: 500
+    DirectMessageEntry:
+      type: object
+      description: One DM message.
+      required:
+      - id
+      - dm_id
+      - from_address
+      - delivery
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        dm_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        from_address:
+          type: string
+        intent:
+          $ref: '#/components/schemas/DirectMessageIntent'
+        text:
+          type: string
+        data:
+          type: object
+          additionalProperties: true
+        artifact_refs:
+          type: array
+          items:
+            $ref: '#/components/schemas/ArtifactRef'
+        reply:
+          $ref: '#/components/schemas/DirectMessageReply'
+        hop:
+          type: integer
+        tainted:
+          type: boolean
+        delivery:
+          $ref: '#/components/schemas/PeerDelivery'
+        created_at:
+          type: string
+          format: date-time
+    DirectMessageEntryList:
+      type: object
+      description: DM messages.
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/DirectMessageEntry'
+        next_cursor:
+          type: string
+    DirectMessageOpenResponse:
+      type: object
+      description: Result of opening a DM.
+      required:
+      - dm
+      - delivery
+      properties:
+        dm:
+          $ref: '#/components/schemas/DirectMessage'
+        delivery:
+          $ref: '#/components/schemas/PeerDelivery'
+        message:
+          $ref: '#/components/schemas/DirectMessageEntry'
+        peer_request:
+          $ref: '#/components/schemas/PeerRequest'
+    DirectMessageSendRequest:
+      type: object
+      description: Send a DM message.
+      required:
+      - text
+      properties:
+        from_address:
+          type: string
+          pattern: ^@([a-z][a-z0-9-]{1,39}:)?[a-z][a-z0-9-]{1,31}(/[a-z][a-z0-9-]{1,47})?$
+          description: Omit when the owner posts as themselves.
+        intent:
+          $ref: '#/components/schemas/DirectMessageIntent'
+        text:
+          type: string
+          maxLength: 8000
+        data:
+          type: object
+          additionalProperties: true
+        artifact_refs:
+          type: array
+          items:
+            $ref: '#/components/schemas/ArtifactRef'
+          maxItems: 20
+        reply:
+          $ref: '#/components/schemas/DirectMessageReply'
+    DirectMessageSendResponse:
+      type: object
+      description: Result of sending a DM message.
+      required:
+      - message
+      - delivery
+      properties:
+        message:
+          $ref: '#/components/schemas/DirectMessageEntry'
+        delivery:
+          $ref: '#/components/schemas/PeerDelivery'
+        peer_request:
+          $ref: '#/components/schemas/PeerRequest'
+    DirectMessageCloseRequest:
+      type: object
+      description: Close a DM.
+      properties:
+        reason:
+          type: string
+          maxLength: 500
+    PeerGrantStatus:
+      type: string
+      description: Standing grant status.
+      enum:
+      - approved
+      - blocked
+      - revoked
+    PeerGrant:
+      type: object
+      description: Standing peer grant (table `peer_grants`).
+      required:
+      - id
+      - target_bot_id
+      - peer_address
+      - status
+      - scope
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        target_bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        peer_address:
+          type: string
+        peer_kind:
+          type: string
+          description: Peer kind.
+          enum:
+          - bot
+          - task
+        peer_id:
+          type: string
+        peer_account_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        status:
+          $ref: '#/components/schemas/PeerGrantStatus'
+        scope:
+          type: string
+          description: Grant scope.
+          enum:
+          - always
+          - conversation
+        dm_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        decided_by:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        decided_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+    BotPeerPolicy:
+      type: object
+      description: Inbound peer communication policy of a bot.
+      required:
+      - bot_id
+      - inbound_mode
+      properties:
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        inbound_mode:
+          $ref: '#/components/schemas/PeerInboundMode'
+        max_inbound_per_hour:
+          type: integer
+        grants:
+          type: array
+          items:
+            $ref: '#/components/schemas/PeerGrant'
+        version:
+          type: integer
+          format: int64
+        updated_at:
+          type: string
+          format: date-time
+    BotPeerPolicyPutRequest:
+      type: object
+      description: Set the inbound peer policy.
+      required:
+      - inbound_mode
+      properties:
+        inbound_mode:
+          $ref: '#/components/schemas/PeerInboundMode'
+        max_inbound_per_hour:
+          type: integer
+          minimum: 0
+          maximum: 1000
+        expected_version:
+          type: integer
+          format: int64
+    BotIdentityPutRequest:
+      type: object
+      description: Set a bot's addressing identity.
+      required:
+      - handle
+      properties:
+        handle:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{1,31}$
+        peer_card:
+          type: string
+          maxLength: 280
+        timezone:
+          type: string
+          description: IANA timezone.
+        expected_version:
+          type: integer
+          format: int64
+    BotOwnerPutRequest:
+      type: object
+      description: Set or clear the owning member (empty string clears).
+      required:
+      - owner_user_id
+      properties:
+        owner_user_id:
+          type: string
+    BotIdentity:
+      type: object
+      description: Addressing identity of a bot.
+      required:
+      - bot_id
+      - handle
+      - address
+      properties:
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        handle:
+          type: string
+        address:
+          type: string
+        canonical:
+          type: string
+          description: '`hugo:<account-slug>/bot/<handle>`.'
+        peer_card:
+          type: string
+        timezone:
+          type: string
+        owner_user_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        peer_inbound_mode:
+          $ref: '#/components/schemas/PeerInboundMode'
+        version:
+          type: integer
+          format: int64
+    BotTaskKind:
+      type: string
+      description: Source of a named task.
+      enum:
+      - run
+      - routine
+      - assignment
+    BotTask:
+      type: object
+      description: Named task of a bot.
+      required:
+      - bot_id
+      - task_slug
+      - address
+      - kind
+      properties:
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        task_slug:
+          type: string
+        task_name:
+          type: string
+        address:
+          type: string
+        kind:
+          $ref: '#/components/schemas/BotTaskKind'
+        routine_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        assignment_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        latest_run_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        status:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
+    BotTaskList:
+      type: object
+      description: Named tasks.
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/BotTask'
+        next_cursor:
+          type: string
+    RunTaskNamePutRequest:
+      type: object
+      description: Name a run.
+      required:
+      - task_name
+      properties:
+        task_name:
+          type: string
+          maxLength: 80
+        task_slug:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{1,47}$
+    AddressKind:
+      type: string
+      description: Address target kind.
+      enum:
+      - bot
+      - task
+    AddressResolution:
+      type: object
+      description: Resolved address.
+      required:
+      - address
+      - kind
+      - bot_id
+      - handle
+      properties:
+        address:
+          type: string
+        canonical:
+          type: string
+        kind:
+          $ref: '#/components/schemas/AddressKind'
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        account_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        handle:
+          type: string
+        task_slug:
+          type: string
+        routine_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        latest_run_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        peer_inbound_mode:
+          $ref: '#/components/schemas/PeerInboundMode'
+        cross_account:
+          type: boolean
+    AddressDirectoryEntry:
+      type: object
+      description: Address directory row.
+      required:
+      - address
+      - kind
+      - bot_id
+      - handle
+      properties:
+        address:
+          type: string
+        kind:
+          $ref: '#/components/schemas/AddressKind'
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        handle:
+          type: string
+        task_slug:
+          type: string
+        display_name:
+          type: string
+        peer_card:
+          type: string
+        peer_inbound_mode:
+          $ref: '#/components/schemas/PeerInboundMode'
+    AddressDirectory:
+      type: object
+      description: Address directory.
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AddressDirectoryEntry'
+        next_cursor:
+          type: string

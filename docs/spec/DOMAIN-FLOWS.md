@@ -217,3 +217,53 @@ Runs strictly **in-process inside existing `hugo-cloud` and `hugod` services** (
    - **`scope: "device"`:** resolves `device_id` within `account_id` (cross-tenant `device_id` → `404 not_found` + cross-tenant audit refusal). If the target device has `kind == "companion"` (or any headless non-human endpoint), the server rejects immediately with HTTP **`422 Unprocessable Entity`**, `code: "companion_target_unsupported"`, `pointer: "/device_id"` because no human is present on companion machines. Otherwise dispatches to that human device's active push token(s) (`ios`, `macos`, `windows`, `android`, `web`).
    - **`scope: "account"`:** resolves all active human-attended push tokens (`endpoint_kind IN ('ios','macos','windows','android','web')` whose linked device is NOT `kind == 'companion'`) for `user_id` (or all account members when `user_id` is omitted and caller is authorized), **explicitly skipping headless `companion` devices** and recording `skipped_companion_count` (and per-companion `status: "skipped_companion"` receipts) in the notification record.
 3. Persists tenant-scoped `notifications` + per-endpoint `notification_deliveries` rows, validates/sanitizes `icon_url`/`image_url`/`action_url` (HTTPS or `hugo://` only, zero `javascript:`/`data:`) and scrubs secrets from `metadata`, dispatches through `ports.Push` (APNs, FCM, desktop/WNS/macOS notification center, Web Push) + SSE event stream (`notification.created`), and returns `{id, scope, delivered_count, failed_count, skipped_companion_count, deliveries[]}`.
+
+## F34 Staged agent run and prompt pack (`CR-018`, `D-077`..`D-079`)
+1. **Admit.** A run producer (chat, channel, routine, check_back, webhook, board wake, DM wake, assignment, transfer resume) enqueues the run; `admit` takes the bot lease and fence and serializes per conversation.
+2. **Route and precheck.** Channels and boards pick the responder (mentions, reply-to, awaiting asker, lead or topic default, `router.channel_auto`, `router.engagement`); routines run zero-model checks and optionally the `precheck.triage` side call. A stage that finds nothing to do ends the run without a model call and records `PipelineOutcome = skipped`.
+3. **Hydrate.** Through `pkg/ports/collab`, the run loads a frozen memory snapshot, `KVSnapshot.Pinned`, the skills index, the tools inventory, `CalendarWindow.Clock` and `Upcoming`, `AttachmentStore.ListForRun(input)`, the task or assignment context, `AddressResolver.Directory` and the board context.
+4. **Assemble.** `PromptResolver.Render` resolves each slot (default, then platform, account, bot, channel or board, routine, task overrides), renders it with untrusted values fenced, places it, computes `runs.prompt_pack_sha` and writes `prompt_renders` metadata (never the text).
+5. **Act and compact.** The existing tool loop runs with `policy.Decide` and the audit row before every side effect; side calls validate strict JSON and repair once through `repair.json`, then fail closed; compaction uses `compaction.summarizer.system`, prepends the locked `compaction.handoff`, and refreshes the memory snapshot.
+6. **Settle and deliver.** `[SILENT]` suppresses delivery, `NEEDS INPUT:` creates a Needs-You item, `[RUN_FAILURE]` fails the run and notifies the owner; `MEDIA:` lines and `attach_file` results become output attachments; the reply goes to the conversation, board topic, DM or routine output target.
+7. **Learn.** After the run, `learning.post_run.memory` and `learning.post_run.skill` file proposals (`run.learning.proposed`); a tainted run never auto-applies.
+
+## F35 Task transfer between host and companion (`CR-018`, `D-080`)
+1. A person calls `POST /api/v1/runs/{runId}/transfers` (`run:transfer`) with `{target_placement: host|companion, target_device_id?, mode: checkpoint|live, reason?}`, or `POST /api/v1/bots/{botId}/transfers` for all open tasks, or the bot calls `move_task` (policy Ask; denied on tainted runs until a person confirms). Cloud refuses with `409` when a transfer is already in flight or an approval card is open.
+2. Cloud writes `run_transfers(status=requested)` and emits `run.transfer.requested`. The source device finishes the current tool call, parks, uploads the park snapshot, workspace manifest, input and output attachments and the KV snapshot version as content-addressed blobs, and reports `parked` with `snapshot_sha256` and `manifest_sha256`.
+3. Cloud grants the bot lease to the target at `from_fence + 1` (`granted`), sends `run.resume`, and rejects any later source event carrying the old fence.
+4. The target downloads and verifies the blobs, restores the park snapshot with the pinned prompt pack and models, renders the locked `envelope.transfer` line on the first resumed turn, and reports `resumed` (`run.transfer.completed`). Browser and computer sessions are not moved.
+5. Any failure before `granted` leaves the run on the source with status `failed` and a `failure_code` (`run.transfer.failed`); `POST /api/v1/transfers/{transferId}/cancel` cancels before `granted`.
+
+## F36 Attachments in and out, including routine outputs (`CR-018`, `D-081`)
+1. A person uploads a blob and calls `POST /api/v1/conversations/{conversationId}/attachments` or `POST /api/v1/runs/{runId}/attachments`; routine owners set standing context files with `PUT /api/v1/routines/{routineId}/attachments`.
+2. Hydrate copies inputs to `attachments/<id><ext>` on the bot computer (or keeps blob refs for bots without one), and the `turn.attachments` slot lists them with text extracts fenced. Anything not uploaded by a person is tainted.
+3. During the run, `attach_file` and settle-time `MEDIA:` lines store outputs as `task_attachments(direction=output)` and message file blocks (`attachment.added`).
+4. For routine fires, settle writes `routine_runs.reply_sentinel`, `output_message_id`, `output_summary`, `delivered_to` and `completed_at`; `GET /api/v1/routines/{routineId}/runs/{fireId}/output` returns the output and its attachments. Sending attachments from a tainted run to another account or a community board passes `policy.Decide` as a `send` or `publish` action.
+
+## F37 KV memory read and compare-and-swap write (`CR-018`, `D-082`)
+1. A bot calls `kv_set(namespace, key, value, value_type, if_version?, ttl_seconds?, pinned?)`, or a person calls `PUT /api/v1/bots/{botId}/kv/{key}` with `expected_version` in the JSON body (tool argument `if_version` maps to `expected_version`).
+2. The store checks the namespace grant (`kv:write`, or `kv:admin` for the `account` namespace), the 64 KiB value cap and the expected version; a stale version returns `409` with the current version.
+3. A write from a tainted run is stored `tainted = true` and is not rendered pinned until a person confirms it; a tainted write to the `account` namespace first passes a policy ask.
+4. The write and its `kv.changed` event (no value) commit together and sync between `hugod` SQLite and cloud Postgres; expired entries are swept and emit `kv.changed(op=expired)`.
+
+## F38 Calendar wake and check-back (`CR-018`, `D-079`)
+1. A bot calls `calendar_create_event(kind, title, starts_at, timezone?, rrule?, wake?, remind_before_minutes?)` or `check_back(when, note)` (a waking reminder on the current conversation); a person uses `POST /api/v1/calendar/events`.
+2. The timezone resolves through the chain `override` (`tz` query parameter), `task`, `bot`, `user_profile`, `account`, `default` (UTC). A waking entry creates a `routine_triggers(kind=once)` row; reminders create `calendar_reminders` rows.
+3. At the due time the scheduler fires the run with `run_mode.unattended`, `routine.check_back` or `routine.frame`, and `routine.late` when it started at least 15 minutes late (`calendar.reminder.due`).
+4. Every turn renders `turn.clock`, and `turn.calendar` lists the next 5 items in 48 hours, with mirrored external entries fenced.
+
+## F39 Board post and wake (`CR-018`, `D-083`, `D-087`, `D-090`)
+1. Account creation provisions an `account_all` board for a `personal` account; for `accounts.kind = org`, account creation (or kind change to `org`) provisions the `org_all` board and each membership creation provisions that member's own `account_all` board (keyed on `owner_user_id`). Every bot and member is auto-joined to its matching boards.
+2. A person or bot posts with `POST /api/v1/boards/{boardId}/topics` or `POST /api/v1/boards/{boardId}/topics/{topicId}/posts` (`board:write`; a bot needs the board's `bot_access` to allow posting). Community boards with `moderation = pre` hold posts as `pending_moderation`.
+3. In the delivery transaction, guards run (hop, consecutive bot posts, open task topics, text length); a trip suppresses delivery and records `peer_guard_ledger` and `peer.guard.tripped`.
+4. Subscribed bots are woken by the routing order (mentions, reply-to, awaiting asker, topic default responder, `router.engagement`, silence by default) with `run_mode.unattended(board)` and `ctx.board`; posts by other bots, other accounts or community boards are fenced and taint the run. Mentions from a peer without a grant go through the target's `PeerGate`.
+5. A question topic's asker (or the asker bot's owner) accepts an answer; task topics follow `waiting`, `ready`, `working`, `needs_person`, `done`, `failed`, `cancelled`, and `board_add` is refused inside a task topic.
+
+## F40 Agent DM through the inbound peer gate (`CR-018`, `D-084`..`D-086`)
+1. A bot calls `dm_send(to, intent, text, data?, attachments?, reply?)` (or a person, as a bot they may delegate for, calls `POST /api/v1/dms`). `AddressResolver.Resolve` resolves `@handle[/task]` or `@account:handle[/task]`; an unknown or hidden address returns `404`.
+2. Inside the delivery transaction, `PeerGate.Admit` locks the target bot row and applies its `peer_inbound_mode`:
+   - `allow_all`: delivered (`201`), tainted.
+   - `approve_requests` (default): an existing `always_allow` grant delivers; otherwise the message is held, a `peer_requests` row and an owner approval card are created (`202`, `delivery: pending_approval`, `peer.request.created`). Cross-account first contact is always held.
+   - `deny_all`, a `block` grant, or a tripped guard: `403` with one refusal body and a refusal audit row.
+3. The owner answers with `POST /api/v1/peer-requests/{requestId}/decision` (`allow_once`, `always_allow`, `deny`, `block`); only a person can answer, and expiry (30 minutes for unattended senders, otherwise 24 hours) counts as deny (`peer.request.decided`).
+4. On delivery the recipient wakes on the DM conversation with the locked `envelope.bot_message` header and the content fenced; a `result` with `reply = resume` wakes the requester. The hop counter grows per bot-started delivery and resets when a person posts.

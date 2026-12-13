@@ -27,6 +27,18 @@ abstract class _$BotCWProxy {
 
   Bot memoryOn(bool? memoryOn);
 
+  Bot handle(String? handle);
+
+  Bot address(String? address);
+
+  Bot peerCard(String? peerCard);
+
+  Bot timezone(String? timezone);
+
+  Bot ownerUserId(String? ownerUserId);
+
+  Bot peerInboundMode(PeerInboundMode? peerInboundMode);
+
   Bot grants(List<BotGrant>? grants);
 
   Bot commandCseq(int? commandCseq);
@@ -56,6 +68,12 @@ abstract class _$BotCWProxy {
     String? placement,
     String? approvalMode,
     bool? memoryOn,
+    String? handle,
+    String? address,
+    String? peerCard,
+    String? timezone,
+    String? ownerUserId,
+    PeerInboundMode? peerInboundMode,
     List<BotGrant>? grants,
     int? commandCseq,
     DateTime? exportedAt,
@@ -103,6 +121,25 @@ class _$BotCWProxyImpl implements _$BotCWProxy {
   Bot memoryOn(bool? memoryOn) => this(memoryOn: memoryOn);
 
   @override
+  Bot handle(String? handle) => this(handle: handle);
+
+  @override
+  Bot address(String? address) => this(address: address);
+
+  @override
+  Bot peerCard(String? peerCard) => this(peerCard: peerCard);
+
+  @override
+  Bot timezone(String? timezone) => this(timezone: timezone);
+
+  @override
+  Bot ownerUserId(String? ownerUserId) => this(ownerUserId: ownerUserId);
+
+  @override
+  Bot peerInboundMode(PeerInboundMode? peerInboundMode) =>
+      this(peerInboundMode: peerInboundMode);
+
+  @override
   Bot grants(List<BotGrant>? grants) => this(grants: grants);
 
   @override
@@ -138,6 +175,12 @@ class _$BotCWProxyImpl implements _$BotCWProxy {
     Object? placement = const $CopyWithPlaceholder(),
     Object? approvalMode = const $CopyWithPlaceholder(),
     Object? memoryOn = const $CopyWithPlaceholder(),
+    Object? handle = const $CopyWithPlaceholder(),
+    Object? address = const $CopyWithPlaceholder(),
+    Object? peerCard = const $CopyWithPlaceholder(),
+    Object? timezone = const $CopyWithPlaceholder(),
+    Object? ownerUserId = const $CopyWithPlaceholder(),
+    Object? peerInboundMode = const $CopyWithPlaceholder(),
     Object? grants = const $CopyWithPlaceholder(),
     Object? commandCseq = const $CopyWithPlaceholder(),
     Object? exportedAt = const $CopyWithPlaceholder(),
@@ -186,6 +229,30 @@ class _$BotCWProxyImpl implements _$BotCWProxy {
           ? _value.memoryOn
           // ignore: cast_nullable_to_non_nullable
           : memoryOn as bool?,
+      handle: handle == const $CopyWithPlaceholder()
+          ? _value.handle
+          // ignore: cast_nullable_to_non_nullable
+          : handle as String?,
+      address: address == const $CopyWithPlaceholder()
+          ? _value.address
+          // ignore: cast_nullable_to_non_nullable
+          : address as String?,
+      peerCard: peerCard == const $CopyWithPlaceholder()
+          ? _value.peerCard
+          // ignore: cast_nullable_to_non_nullable
+          : peerCard as String?,
+      timezone: timezone == const $CopyWithPlaceholder()
+          ? _value.timezone
+          // ignore: cast_nullable_to_non_nullable
+          : timezone as String?,
+      ownerUserId: ownerUserId == const $CopyWithPlaceholder()
+          ? _value.ownerUserId
+          // ignore: cast_nullable_to_non_nullable
+          : ownerUserId as String?,
+      peerInboundMode: peerInboundMode == const $CopyWithPlaceholder()
+          ? _value.peerInboundMode
+          // ignore: cast_nullable_to_non_nullable
+          : peerInboundMode as PeerInboundMode?,
       grants: grants == const $CopyWithPlaceholder()
           ? _value.grants
           // ignore: cast_nullable_to_non_nullable
@@ -244,6 +311,15 @@ Bot _$BotFromJson(Map<String, dynamic> json) => $checkedCreate(
       placement: $checkedConvert('placement', (v) => v as String?),
       approvalMode: $checkedConvert('approval_mode', (v) => v as String?),
       memoryOn: $checkedConvert('memory_on', (v) => v as bool?),
+      handle: $checkedConvert('handle', (v) => v as String?),
+      address: $checkedConvert('address', (v) => v as String?),
+      peerCard: $checkedConvert('peer_card', (v) => v as String?),
+      timezone: $checkedConvert('timezone', (v) => v as String?),
+      ownerUserId: $checkedConvert('owner_user_id', (v) => v as String?),
+      peerInboundMode: $checkedConvert(
+        'peer_inbound_mode',
+        (v) => $enumDecodeNullable(_$PeerInboundModeEnumMap, v),
+      ),
       grants: $checkedConvert(
         'grants',
         (v) => (v as List<dynamic>?)
@@ -272,6 +348,9 @@ Bot _$BotFromJson(Map<String, dynamic> json) => $checkedCreate(
     'computerId': 'computer_id',
     'approvalMode': 'approval_mode',
     'memoryOn': 'memory_on',
+    'peerCard': 'peer_card',
+    'ownerUserId': 'owner_user_id',
+    'peerInboundMode': 'peer_inbound_mode',
     'commandCseq': 'command_cseq',
     'exportedAt': 'exported_at',
     'deletedAt': 'deleted_at',
@@ -290,10 +369,22 @@ Map<String, dynamic> _$BotToJson(Bot instance) => <String, dynamic>{
   'placement': ?instance.placement,
   'approval_mode': ?instance.approvalMode,
   'memory_on': ?instance.memoryOn,
+  'handle': ?instance.handle,
+  'address': ?instance.address,
+  'peer_card': ?instance.peerCard,
+  'timezone': ?instance.timezone,
+  'owner_user_id': ?instance.ownerUserId,
+  'peer_inbound_mode': ?_$PeerInboundModeEnumMap[instance.peerInboundMode],
   'grants': ?instance.grants?.map((e) => e.toJson()).toList(),
   'command_cseq': ?instance.commandCseq,
   'exported_at': ?instance.exportedAt?.toIso8601String(),
   'version': ?instance.version,
   'deleted_at': ?instance.deletedAt?.toIso8601String(),
   'created_at': ?instance.createdAt?.toIso8601String(),
+};
+
+const _$PeerInboundModeEnumMap = {
+  PeerInboundMode.allowAll: 'allow_all',
+  PeerInboundMode.approveRequests: 'approve_requests',
+  PeerInboundMode.denyAll: 'deny_all',
 };

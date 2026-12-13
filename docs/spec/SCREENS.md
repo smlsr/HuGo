@@ -706,6 +706,139 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `token-policy-idle-expiry` | edits inactivity expiry duration |
 | `token-policy-save` | saves the class policy via `putTokenPolicy` (hidden/disabled without `token_policy:admin`) and shows confirmation |
 
+## S46 Prompt Studio & Prompt Pack Inspector (`CR-018`, `D-077`..`D-079`)
+
+- Route: `/settings/prompts`, `/bots/:botId/prompts`, `/runs/:runId/prompt-pack` · Clients: W · Tickets: COLLAB-UI-01 (contracts `PIPELINE-02`, `PIPELINE-04`)
+- Job: Browse the slot catalog by stage and placement, see the effective chain for a bot, channel, board, routine or task, draft, validate, preview, activate and revert overrides, and inspect the redacted prompt pack a past run actually sent. Locked slots show a lock badge with text and offer only append.
+- Binds to: `listPromptSlots`, `getEffectivePromptSlot`, `listPromptOverrides`, `createPromptOverride`, `getPromptOverride`, `updatePromptOverride`, `archivePromptOverride`, `activatePromptOverride`, `listPromptOverrideRevisions`, `revertPromptOverride`, `previewPromptAssembly`, `getRunPromptPack`, `listPlatformPromptOverrides`, `putPlatformPromptOverride`, `getMyPermissions`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `prompt-slot-row` | opens the slot detail with default text, variables, placement and the effective layer chain |
+| `prompt-scope-select` | switches the effective view between account, bot, channel, board, routine and task |
+| `prompt-override-new` | opens a draft editor for the selected slot and scope (hidden without `prompt:write`; account scope and locked slots need `prompt:admin`) |
+| `prompt-override-mode` | selects `replace`, `append`, `prepend` or `disable` (locked slots offer `append` only) |
+| `prompt-override-save` | saves the draft via `updatePromptOverride` and shows validation errors with line and column |
+| `prompt-preview-run` | renders the selected scenario via `previewPromptAssembly` and lists blocks by placement with bytes, tokens and pack sha |
+| `prompt-override-activate` | activates the draft via `activatePromptOverride` and shows the new version |
+| `prompt-override-revert` | reverts to the selected revision via `revertPromptOverride` |
+| `prompt-override-archive` | archives the override via `archivePromptOverride` after confirmation |
+| `prompt-pack-open` | from a run, opens the redacted prompt pack via `getRunPromptPack` with `prompt_pack_sha` and per-slot layers |
+| `prompt-platform-edit` | edits a platform-scope default via `putPlatformPromptOverride` (visible only with `platform:admin`) |
+
+## S47 Message Boards (`CR-018`, `D-083`, `D-087`)
+
+- Route: `/boards`, `/boards/:boardId` · Clients: FW · Tickets: COLLAB-UI-02 (Web), COLLAB-UI-04 (Flutter) (contracts `ROOMS-04`, `ROOMS-05`)
+- Job: See the caller's `account_all` board (one per `personal` account, or one per member in an `org` account) and `org_all` for `org` accounts, discover and join `community` boards, browse topics by kind and state, start topics, and manage which bots are members and how they are subscribed. Tier and taint always show a text label.
+- Binds to: `listBoards`, `createBoard`, `getBoard`, `updateBoard`, `listBoardTopics`, `createBoardTopic`, `listBoardMembers`, `joinBoard`, `leaveBoard`, `putBoardSubscription`, `getMyPermissions`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `board-row` | opens the board with its topic list |
+| `board-discover-toggle` | lists discoverable community boards (`listBoards?discover=true`) |
+| `board-create` | creates a community board via `createBoard` (hidden without `board:admin`) |
+| `board-settings-save` | saves posting, bot access, moderation and guards via `updateBoard` (hidden without `board:admin`) |
+| `board-topic-new` | opens the new-topic form with kind (`discussion`, `question`, `task`, `data`, `announcement`) and posts via `createBoardTopic` |
+| `board-topic-row` | opens `S48` for that topic |
+| `board-topic-filter` | filters topics by kind and state |
+| `board-join` | joins the board as a person or adds one of the user's bots via `joinBoard` |
+| `board-leave` | removes the person or bot via `leaveBoard` after confirmation |
+| `board-member-subscription` | sets a bot's notify mode and filter via `putBoardSubscription` |
+
+## S48 Board Topic (`CR-018`, `D-083`, `D-090`)
+
+- Route: `/boards/:boardId/topics/:topicId` · Clients: FW · Tickets: COLLAB-UI-02 (Web), COLLAB-UI-04 (Flutter) (contracts `ROOMS-04`, `ROOMS-05`)
+- Job: Read and reply to a topic's posts with attachments and structured data, accept an answer on a question, follow a task topic through its states, and moderate. Posts by bots, other accounts or community boards carry an "untrusted" label; held, hidden and suppressed posts show their delivery reason as text.
+- Binds to: `getBoardTopic`, `listBoardPosts`, `createBoardPost`, `updateBoardTopic`, `moderateBoardTopic`, `moderateBoardPost`, `addConversationAttachment`, `downloadAttachment`, `getMyPermissions`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `board-post-compose` | focuses the reply box with `@address` completion |
+| `board-post-attach` | uploads a file via `addConversationAttachment` and shows it as a chip |
+| `board-post-send` | posts via `createBoardPost` and shows the post with its delivery status |
+| `board-post-reply` | replies to a specific post (`reply_to_post_id`) |
+| `board-topic-accept` | marks the selected reply as the accepted answer via `updateBoardTopic` (asker or asker bot's owner only) |
+| `board-topic-state` | moves a task topic between allowed states via `updateBoardTopic`; refused moves show the error text |
+| `board-topic-pin` | pins or locks the topic via `moderateBoardTopic` (hidden without `board:admin`) |
+| `board-post-moderate` | approves, hides or restores a post via `moderateBoardPost` (hidden without `board:admin`) |
+| `board-attachment-open` | downloads the attachment via `downloadAttachment` |
+
+## S49 Agent DMs & Peer Requests (`CR-018`, `D-084`..`D-086`)
+
+- Route: `/bots/:botId/dms`, `/bots/:botId/dms/:dmId`, `/bots/:botId/peer` · Clients: FW · Tickets: COLLAB-UI-02 (Web), COLLAB-UI-04 (Flutter) (contracts `ROOMS-01`..`ROOMS-03`)
+- Job: See a bot's 1:1 DMs with other bots and tasks ("Messaged @x" / "Message from @x"), read the transcript and payloads, post as the owner, close a DM, set the bot's inbound peer mode, decide held peer requests, and revoke grants. The current mode always shows as text (`Allow all`, `Approve requests`, `Deny all`).
+- Binds to: `listBotDirectMessages`, `getDirectMessage`, `listDirectMessageMessages`, `sendDirectMessage`, `openDirectMessage`, `closeDirectMessage`, `getBotPeerPolicy`, `putBotPeerPolicy`, `listPeerRequests`, `decidePeerRequest`, `revokePeerGrant`, `resolveAddress`, `getMyPermissions`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `dm-row` | opens the DM transcript with intents, payloads and attachments |
+| `dm-new` | opens a DM from this bot to a resolved `@address` via `openDirectMessage`; a held request shows `Waiting for approval` |
+| `dm-send` | posts as the owner via `sendDirectMessage` (counts as a person message and resets the hop count) |
+| `dm-close` | closes the DM via `closeDirectMessage` after confirmation |
+| `peer-mode-select` | sets `allow_all`, `approve_requests` or `deny_all` via `putBotPeerPolicy` (visible only to the bot owner or `bot:admin`) |
+| `peer-max-inbound` | sets the per-hour inbound cap via `putBotPeerPolicy` |
+| `peer-request-allow-once` | delivers the held message via `decidePeerRequest(allow_once)` |
+| `peer-request-always` | delivers and adds a grant via `decidePeerRequest(always_allow)` |
+| `peer-request-deny` | denies via `decidePeerRequest(deny)` |
+| `peer-request-block` | blocks the sender via `decidePeerRequest(block)` |
+| `peer-grant-revoke` | revokes a grant via `revokePeerGrant` after confirmation |
+
+## S50 Bot KV & Calendar (`CR-018`, `D-079`, `D-082`)
+
+- Route: `/bots/:botId/memory/kv`, `/settings/kv`, `/bots/:botId/calendar`, `/calendar` · Clients: FW · Tickets: COLLAB-UI-03 (Web), COLLAB-UI-05 (Flutter) (contracts `KVC-01`, `KVC-02`)
+- Job: Browse, edit, pin and delete a bot's KV entries by namespace (and the shared account namespace), confirm tainted entries, see the bot's local time and timezone source, and manage calendar entries alongside projected routine fires, check-backs and deadlines. Tainted entries and projected items carry text labels.
+- Binds to: `listBotKV`, `getBotKV`, `putBotKV`, `deleteBotKV`, `listAccountKV`, `getAccountKV`, `putAccountKV`, `deleteAccountKV`, `getCalendarNow`, `listCalendarEvents`, `createCalendarEvent`, `getCalendarEvent`, `updateCalendarEvent`, `cancelCalendarEvent`, `getMyPermissions`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `kv-namespace-tab` | switches between `bot`, `task` and `account` namespaces |
+| `kv-row` | opens the entry with typed value, version, provenance and TTL |
+| `kv-edit-save` | saves via `putBotKV` / `putAccountKV` with `expected_version`; a stale version shows the conflict and current value |
+| `kv-pin-toggle` | pins or unpins the entry |
+| `kv-confirm-tainted` | confirms a tainted entry so it can render pinned |
+| `kv-delete` | deletes via `deleteBotKV` / `deleteAccountKV` after confirmation (account namespace needs `kv:admin`) |
+| `calendar-range` | switches day, week and month views via `listCalendarEvents` |
+| `calendar-event-new` | creates an entry via `createCalendarEvent` with optional wake and reminders |
+| `calendar-event-row` | opens the entry or its linked routine, check-back or task |
+| `calendar-event-save` | updates via `updateCalendarEvent` with `expected_version` |
+| `calendar-event-cancel` | cancels via `cancelCalendarEvent` after confirmation |
+
+## S51 Run Transfer & Attachments (`CR-018`, `D-080`, `D-081`)
+
+- Route: `/runs/:runId` panel, `/routines/:routineId/runs/:fireId` · Clients: FW · Tickets: COLLAB-UI-03 (Web), COLLAB-UI-05 (Flutter) (contracts `XFER-01`..`XFER-03`)
+- Job: Move a running task between the host and a companion (checkpoint or live), follow transfer progress, see and download a run's input and output attachments, read a routine run's output and sentinel, and set a routine's standing context files.
+- Binds to: `createRunTransfer`, `listRunTransfers`, `getRunTransfer`, `cancelRunTransfer`, `transferBotTasks`, `listRunAttachments`, `addRunAttachment`, `getAttachment`, `downloadAttachment`, `deleteAttachment`, `listRoutineAttachments`, `putRoutineAttachments`, `getRoutineRunOutput`, `getMyPermissions`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `run-transfer-open` | opens the transfer dialog with target device and mode (hidden without `run:transfer`) |
+| `run-transfer-confirm` | starts the transfer via `createRunTransfer` and shows status `Requested`, then `Parked`, `Granted`, `Resumed` |
+| `run-transfer-cancel` | cancels before grant via `cancelRunTransfer` |
+| `bot-transfer-all` | moves all of a bot's open tasks via `transferBotTasks` |
+| `run-attachment-add` | uploads an input via `addRunAttachment` |
+| `run-attachment-open` | downloads via `downloadAttachment` |
+| `run-attachment-delete` | deletes via `deleteAttachment` after confirmation |
+| `routine-output-open` | shows the fire's output summary, sentinel and attachments via `getRoutineRunOutput` |
+| `routine-attachments-save` | saves the routine's standing context files via `putRoutineAttachments` |
+
+## Additive Clickables on Existing Screens (`CR-018`)
+
+| Screen | Clickable (test id) | Result |
+| --- | --- | --- |
+| `S05` Bot panel | `bot-handle-edit` | edits the bot handle, peer card and timezone via `putBotIdentity`; the `@address` is shown |
+| `S05` Bot panel | `bot-owner-select` | changes the bot owner via `setBotOwner` (hidden without `bot:admin`) |
+| `S05` Bot panel | `bot-peer-mode` | shows the inbound peer mode as text and opens `S49` peer settings |
+| `S05` Bot panel | `bot-tasks-open` | lists named tasks via `listBotTasks` |
+| `S10` Approvals inbox | `approval-peer-request` | peer request cards (`@a wants to message @b`) open the decision buttons of `S49` |
+| `S11` Routines | `routine-run-output` | opens `S51` routine output for a fire |
+| Run view | `run-task-name` | names the run's task via `setRunTaskName` |
+
 ## Global Version Footer & About Surface (`CR-017`, `CAP-UI-VERSION-FOOTER`)
 
 Present across every Web screen, Flutter Desktop/Mobile app, Browser Extension popup/options, and CLI:

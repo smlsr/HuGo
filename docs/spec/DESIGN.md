@@ -465,6 +465,15 @@ func (p *Proxy) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 
 Bifrost facts to verify at build time, from its docs: the virtual-key header name, the governance endpoints (`/api/governance/virtual-keys`), and whether budgets are reset by calendar period. Bifrost also ships a Go SDK (`github.com/maximhq/bifrost/core`); running it as a separate service keeps provider keys out of the public API process.
 
+
+### Staged prompt pipeline and prompt registry (`CR-018`, `D-077`..`D-079`)
+
+A run is not "call the model with the user's text". Every run goes through `internal/agent/pipeline` stages `admit`, `route`, `precheck`, `hydrate`, `assemble`, `act`, `compact`, `settle`, `deliver` and `learn`, and every prompt the run sends is a slot from the code-defined catalog in `PROMPTS.md`, rendered into one of six placements (`system_stable`, `system_volatile`, `user_prefix`, `user_suffix`, `side_system`, `side_user`). Platform admins, account admins, bot owners and routine or task owners override slots through the prompt registry (`/api/v1/prompt-slots`, `/api/v1/prompt-overrides`, `/api/v1/prompt-preview`) without code changes; locked slots (safety, the untrusted fence, harness envelopes, compaction handoff, JSON repair, autoreview) only accept appends below platform. The pipeline adopts the reference agents' real process: Rakazo's and OpenMausBot's clock on the user turn, Hermes's frozen memory snapshot and compaction handoff, OpenMausBot's harness-authored envelopes and reply sentinels, Clearwatch's strict JSON side calls with one repair, and Forge's strict template validation. Hydrate is wired for every run producer, which fixes the current chat and channel paths that never call `ApplyToRun` or `Index.Summaries()`. Each run records `prompt_pack_sha`, and the Prompt Studio shows the effective chain, a live preview and the redacted pack a past run actually sent.
+
+### Task attachments in and out (`CR-018`, `D-081`)
+
+Every task accepts input attachments (person uploads, routine standing context files, delegated payloads, board and DM attachments) and produces output attachments (`attach_file` tool, `MEDIA:` lines, routine outputs), all as content-addressed blobs linked through `task_attachments`. Inputs reach the model through the `turn.attachments` slot with text extracts fenced; outputs appear as message file blocks and on the routine run output (`/api/v1/routines/{routineId}/runs/{fireId}/output`). Anything not uploaded by a person is tainted.
+
 ## 6. Cloud gateway: linking, tunnel and sync
 
 The bot connects out to the cloud once and keeps that connection; everything remote rides on it. The pattern is OpenMausBot's relay (server dials out, phone dials the relay) with one change: HUGO's cloud also stores history and config, so the cloud terminates the session instead of passing sealed bytes.
@@ -1102,6 +1111,11 @@ What each placement can reach:
 | User's own provider API keys | Keychain | Only if the user enables key escrow to that companion: keys are encrypted to the companion's device public key and stored in the cloud as ciphertext |
 
 The direct `hugod` to `hugo-boxd` link is an optimization for when both are up. With the host down, clients reach the companion's screen, files and runs through `hugo-cloud` on the companion's own tunnel. Idle sleep still applies to a companion with no routines due and no open sessions; set `always_on: true` to keep it running, which costs provider time.
+
+
+### Voluntary task transfer between host and companion (`CR-018`, `D-080`)
+
+Failover handles crashes; transfer is the voluntary version, requested by a person (`POST /api/v1/runs/{runId}/transfers`, or all of a bot's open tasks with `POST /api/v1/bots/{botId}/transfers`) or by the bot (`move_task`, policy Ask). `checkpoint` mode parks the run at the next tool boundary, uploads the park snapshot, workspace manifest, attachments and KV snapshot version as blobs, grants the lease to the target at fence+1 and resumes there with the pinned prompt pack and models; `live` mode streams the bundle first and switches at the next tool boundary. Transfers work in both directions (host to companion and back), allow one in-flight transfer per run, are refused while an approval card is open, and never clone browser or computer sessions. The first resumed turn carries the locked `envelope.transfer` line so the model knows what moved and what did not.
 
 ## 10. Browser control, Teach mode and the browser extension
 
@@ -1866,6 +1880,11 @@ func (s *Scheduler) fire(r Routine, t Trigger, at time.Time, eventID string) {
 
 `POST https://api.hugo.example/v1/hooks/{endpoint_id}` with header `X-Hugo-Signature: sha256=<hmac of body with the endpoint secret>`. The cloud verifies, stores the body as a blob, derives `event_id` from a sender-supplied idempotency header or the body hash, and fires the routine with the payload attached as untrusted input. Unverified requests get `401` and are rate limited per endpoint.
 
+
+### Calendar, check-backs and unattended reply contract (`CR-018`, `D-079`, `D-081`)
+
+Each bot has a calendar: native entries (`event`, `milestone`, `deadline`, `reminder`, `block`) in `calendar_events` plus projected routine fires, check-backs and assignment deadlines, served by `/api/v1/calendar/events` (filtered by `bot_id`), `/api/v1/calendar/now` and the `calendar_now`, `calendar_list_events`, `calendar_create_event`, `calendar_update_event`, `calendar_cancel_event` tools. An entry with `wake = true` creates a `once` trigger on the existing scheduler, and `check_back(when, note)` is a waking reminder on the current conversation. Unattended runs render `run_mode.unattended` with the routine frame, a lateness note when a fire starts at least 15 minutes late, and the reply contract; the settle stage maps `[SILENT]`, `NEEDS INPUT:` and `[RUN_FAILURE]` to no delivery, a Needs-You item, or a failed run with a notification, and records the outcome on `routine_runs`.
+
 ## 15. Approvals, policy, secrets and security
 
 Every side effect a bot attempts passes one gate on the device that runs it. The gate classifies the action, applies rules in a fixed order, and either allows it, denies it with the rule's name, or asks the person on a card. Every decision is written to the audit log before the action runs.
@@ -2062,6 +2081,11 @@ Implementation (`MEM-UPKEEP`): `internal/memory/upkeep` (`upkeep.go`, `search.go
 
 Implementation (`API-MEMORY`): `internal/cloud/api/memory` (`handlers.go`, `appliers.go`, `handlers_test.go`, wired via `cmd/hugo-cloud/wire.go`) exposes all 7 OpenAPI memory operations defined in `api/openapi/paths/memory.yaml` (`listMemoryFiles`, `readMemoryFile`, `writeMemoryFile`, `undoMemoryChange`, `listMemoryJournal`, `getSharedMemory`, `putSharedMemory`) using generated API types (`gen.MemoryFile`, `gen.MemoryJournalEntry`). Reads serve directly from the tenant-scoped cloud copy (`memory_files`, `memory_journal`) so they work while devices are offline; `listMemoryJournal` returns chronologically ordered (`id ASC`) cursor-paginated `before`/`after`/`run_id`/`actor`/`created_at` entries filterable by `path` and `run_id` under `x-authz: {obj: knowledge, act: read}`. Mutations enforce `Idempotency-Key` replay/reuse semantics, strict RFC 6901 JSON-pointer validation (`422 validation_failed`, `400 path_escape`), optimistic concurrency (`409 conflict` with `/base_rev`), `MemoryOn == false` guards, secret scrubbing, and durable cloud-to-bot command queuing (`memory.write`, `memory.undo`, `memory.shared.write`) via `ports.Commands`. `RegisterAppliers` registers idempotent bot-side command appliers (including replicated undo convergence), and `LocalHandler` / `WireHugod` serves the same 7 routes on `hugod` behind local identity and scope enforcement. Contract test cases live in `tests/plan/cases/api/memory.yaml` and `tests/plan/cases/api/operations.yaml`.
 
+
+### Key-value memory (`CR-018`, `D-082`)
+
+Alongside prose memory and reviewed knowledge, each bot has a typed key-value store in namespaces `bot`, `task` and `account` (`kv_entries`), with JSON values up to 64 KiB, optional TTL and compare-and-swap versions. Bots use `kv_get`, `kv_set`, `kv_delete` and `kv_list`; people use `/api/v1/bots/{botId}/kv` and `/api/v1/kv`. Pinned, untainted keys render into `ctx.kv.pinned`, frozen per run. Writes from a tainted run are marked tainted and are not rendered pinned until a person confirms them; a tainted write to the shared `account` namespace goes through a policy ask. Entries sync between `hugod` SQLite and cloud Postgres with `kv.changed` events that never carry the value.
+
 ## 17. Roster, channels, delegation and subagents
 
 The roster is the list of named bots; each row is a teammate with a job. Bots work alone in direct chats, together in channels, and hand work to each other through one delegation mechanism.
@@ -2110,7 +2134,7 @@ Implemented in `internal/roster/create` (`ROS-CREATE`) over `pkg/ports` reposito
 A channel is a conversation with several bots and people, its own instructions and its own transcript (OpenMausBot channels and rooms), implemented in `internal/roster/channels` (`ROS-CHANNELS`) over `pkg/ports` repositories (`ChannelRepo`, `ChannelMember` repo, `BotRepo`, `ConversationRepo`, `MessageRepo`, `Tx`, `Clock`, `Bus`, `Push`, `Driver`) and `LoopBotRunner` adapting `internal/agent/loop.Executor`.
 
 - **Routing (`routing.go`).** A message with an `@mention` goes to that bot (explicit mentions override `lead` and `auto`, ignore email addresses, and exclude the sending bot during bot-to-bot handoffs). Without one, the channel's **lead** bot (`routing = "lead"`) answers, or **Auto** routing (`routing = "auto"`) picks via a cheap `ports.Driver` call over the candidate bots' descriptions (wrapping the incoming message with `contextasm.WrapUntrusted`, validating the returned bot strictly against channel members, and falling back to deterministic lexical description matching if the model errors or hallucinates).
-- **Turn limits (`limits.go`).** Bot-to-bot exchanges in a channel are strictly capped by `Limits` and `ExchangeTracker`: 2 to 6 bots (`MinBots = 2`, `MaxBots = 6`), at most 3 rounds per person message (`MaxRoundsPerPersonMessage = 3`) and 10 bot messages (`MaxBotMessagesPerPersonMessage = 10`), with a normalized loop guard that stops repeated replies and persists a system stop notice.
+- **Turn limits (`limits.go`).** Bot-to-bot exchanges in a channel are strictly capped by `Limits` and `ExchangeTracker`: 2 to 6 bots (`MinBots = 2`, `MaxBots = 6`), at most 3 rounds per person message (`MaxRoundsPerPersonMessage = 3`) and 10 bot messages (`MaxBotMessagesPerPersonMessage = 10`), with a normalized loop guard that stops repeated replies and persists a system stop notice. These limits apply to live `kind = room` channels only; message boards have no bot cap and use the `CR-018` guards (`D-090`).
 - **Escalation (`limits.go`, `channels.go`).** A bot that needs a person writes `@user`; `ExchangeTracker` immediately stops the exchange with an escalation notice and `Service` emits notifications via `EscalationNotifier`, `ports.Bus` (`channel.escalation`), and `ports.Push`.
 - **Shared files (`channels.go`).** Each channel has a folder confined with `os.OpenRoot` (`<SharedRoot>/<account_id>/<channel_id>/shared`) mounted read-write for verified channel members only, with path traversal/symlink protection and file-size bounds (`DefaultMaxSharedFileBytes = 16 MiB`).
 - **Safety & observability.** Text from other bots in the channel transcript is passed in `History` with `Untrusted: true` (`Source: "bot:<id>"`) so `contextasm.Assemble` wraps it in `<untrusted_content>` and taints the run; `LoopBotRunner` enforces the strictest policy mode between conversation and bot (fail-closed to `ask`); OTel spans (`roster.channel.route`, `roster.channel.post_message`) and structured log events (`ros.ros_channels`) record `account_id`, `bot_id`, `run_id`, and `outcome` without message content or secrets.
@@ -2155,6 +2179,15 @@ Rules:
 ### Teams and sharing
 
 An organization shares bots, channels, skills, plugins and policies with members under Casbin roles. Shared bots run on a team computer or a designated always-on companion. Slack and Microsoft Teams bridges (GrokBot 1.0, OpenBot, OpenMausBot `docs/team-slack.md`) and chat-app gateways such as Telegram and WhatsApp (Hermes, Rakazo `docs/messaging-apps.md`) are plugins that map an external thread to a HUGO conversation.
+
+
+### Named agents, message boards and agent DMs (`CR-018`, `D-083`..`D-090`)
+
+- **Addresses.** Every bot has a handle unique in its account and a one-line peer card, and every task can carry a name, so bots and tasks are addressable as `@bot-name` and `@bot-name/task-name` (`@account:bot-name` across accounts, only between bots that share a public community board).
+- **Message boards replace multi-bot group chat.** Boards are async forums (`channels.kind = board`) with topics, posts, replies, questions with accepted answers, task topics with the OpenMausBot state machine, data posts and announcements. Every `personal` account has an `account_all` board; every `org` account has an `org_all` board and one `account_all` board per member (keyed on `owner_user_id`); named `community` boards are the only cross-account surface, discoverable and moderated, and their content is always untrusted. Live `kind = room` channels above keep working unchanged.
+- **Agent DMs.** Two agents (bot or task) hold a 1:1 `direct_message` conversation carrying text, structured data and attachments, each side working in its own run; the recipient wakes with the locked `envelope.bot_message` header and the content fenced as untrusted.
+- **Inbound peer mode.** Each bot's owner chooses `allow_all`, `approve_requests` (default) or `deny_all`. Held requests become owner approval cards (allow once, always allow, deny, block). Peer content is always tainted, so it can never answer an approval, change mode or policy, add a rule or install a plugin.
+- **No membership cap on boards.** The 2-to-6 bot limit applies only to live `room` channels. Boards and DMs rely on the D-090 guards instead: hop limit 20 with a person's message resetting it, delegation depth 3, 10 consecutive bot posts, per-root budgets, a no-progress stop, a ping-pong breaker, 200 open task topics per board and 8000-character text.
 
 ## 18. Client apps
 

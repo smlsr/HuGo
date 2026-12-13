@@ -2374,3 +2374,841 @@ cases:
   - viewer
   - approver
   cross_tenant: '404'
+- operationId: listPromptSlots
+  method: GET
+  path: /api/v1/prompt-slots
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: n/a
+- operationId: getEffectivePromptSlot
+  method: GET
+  path: /api/v1/prompt-slots/{slotId}/effective
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: n/a
+- operationId: listPromptOverrides
+  method: GET
+  path: /api/v1/prompt-overrides
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: n/a
+- operationId: createPromptOverride
+  method: POST
+  path: /api/v1/prompt-overrides
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: getPromptOverride
+  method: GET
+  path: /api/v1/prompt-overrides/{overrideId}
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: updatePromptOverride
+  method: PATCH
+  path: /api/v1/prompt-overrides/{overrideId}
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: archivePromptOverride
+  method: DELETE
+  path: /api/v1/prompt-overrides/{overrideId}
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: activatePromptOverride
+  method: POST
+  path: /api/v1/prompt-overrides/{overrideId}/activate
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: listPromptOverrideRevisions
+  method: GET
+  path: /api/v1/prompt-overrides/{overrideId}/revisions
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: revertPromptOverride
+  method: POST
+  path: /api/v1/prompt-overrides/{overrideId}/revert
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: previewPromptAssembly
+  method: POST
+  path: /api/v1/prompt-preview
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: n/a
+- operationId: getRunPromptPack
+  method: GET
+  path: /api/v1/runs/{runId}/prompt-pack
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: listPlatformPromptOverrides
+  method: GET
+  path: /api/v1/platform/prompt-overrides
+  allow:
+  - operator
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: putPlatformPromptOverride
+  method: PUT
+  path: /api/v1/platform/prompt-overrides/{slotId}
+  allow:
+  - operator
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: createRunTransfer
+  method: POST
+  path: /api/v1/runs/{runId}/transfers
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: listRunTransfers
+  method: GET
+  path: /api/v1/runs/{runId}/transfers
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: transferBotTasks
+  method: POST
+  path: /api/v1/bots/{botId}/transfers
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: getRunTransfer
+  method: GET
+  path: /api/v1/transfers/{transferId}
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: cancelRunTransfer
+  method: POST
+  path: /api/v1/transfers/{transferId}/cancel
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: listAttachments
+  method: GET
+  path: /api/v1/attachments
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: n/a
+- operationId: getAttachment
+  method: GET
+  path: /api/v1/attachments/{attachmentId}
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: '404'
+- operationId: downloadAttachment
+  method: GET
+  path: /api/v1/attachments/{attachmentId}/content
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: '404'
+- operationId: deleteAttachment
+  method: DELETE
+  path: /api/v1/attachments/{attachmentId}
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: listRunAttachments
+  method: GET
+  path: /api/v1/runs/{runId}/attachments
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: '404'
+- operationId: addRunAttachment
+  method: POST
+  path: /api/v1/runs/{runId}/attachments
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: addConversationAttachment
+  method: POST
+  path: /api/v1/conversations/{conversationId}/attachments
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: listRoutineAttachments
+  method: GET
+  path: /api/v1/routines/{routineId}/attachments
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: '404'
+- operationId: putRoutineAttachments
+  method: PUT
+  path: /api/v1/routines/{routineId}/attachments
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: getRoutineRunOutput
+  method: GET
+  path: /api/v1/routines/{routineId}/runs/{fireId}/output
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: listBotKV
+  method: GET
+  path: /api/v1/bots/{botId}/kv
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: getBotKV
+  method: GET
+  path: /api/v1/bots/{botId}/kv/{key}
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: putBotKV
+  method: PUT
+  path: /api/v1/bots/{botId}/kv/{key}
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: deleteBotKV
+  method: DELETE
+  path: /api/v1/bots/{botId}/kv/{key}
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: listAccountKV
+  method: GET
+  path: /api/v1/kv
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: n/a
+- operationId: getAccountKV
+  method: GET
+  path: /api/v1/kv/{key}
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: n/a
+- operationId: putAccountKV
+  method: PUT
+  path: /api/v1/kv/{key}
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: deleteAccountKV
+  method: DELETE
+  path: /api/v1/kv/{key}
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: getCalendarNow
+  method: GET
+  path: /api/v1/calendar/now
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: n/a
+- operationId: listCalendarEvents
+  method: GET
+  path: /api/v1/calendar/events
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: n/a
+- operationId: createCalendarEvent
+  method: POST
+  path: /api/v1/calendar/events
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: getCalendarEvent
+  method: GET
+  path: /api/v1/calendar/events/{eventId}
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: updateCalendarEvent
+  method: PATCH
+  path: /api/v1/calendar/events/{eventId}
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: cancelCalendarEvent
+  method: POST
+  path: /api/v1/calendar/events/{eventId}/cancel
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: putBotIdentity
+  method: PUT
+  path: /api/v1/bots/{botId}/identity
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: setBotOwner
+  method: PUT
+  path: /api/v1/bots/{botId}/owner
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: listBotTasks
+  method: GET
+  path: /api/v1/bots/{botId}/tasks
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: setRunTaskName
+  method: PUT
+  path: /api/v1/runs/{runId}/task-name
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: resolveAddress
+  method: GET
+  path: /api/v1/addresses/resolve
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: n/a
+- operationId: listAddressDirectory
+  method: GET
+  path: /api/v1/addresses
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: n/a
+- operationId: getBotPeerPolicy
+  method: GET
+  path: /api/v1/bots/{botId}/peer-policy
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: '404'
+- operationId: putBotPeerPolicy
+  method: PUT
+  path: /api/v1/bots/{botId}/peer-policy
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: revokePeerGrant
+  method: DELETE
+  path: /api/v1/bots/{botId}/peer-grants/{grantId}
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: listPeerRequests
+  method: GET
+  path: /api/v1/bots/{botId}/peer-requests
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: '404'
+- operationId: decidePeerRequest
+  method: POST
+  path: /api/v1/peer-requests/{requestId}/decision
+  allow:
+  - owner
+  - admin
+  - member
+  - approver
+  deny:
+  - viewer
+  cross_tenant: '404'
+- operationId: listBotDirectMessages
+  method: GET
+  path: /api/v1/bots/{botId}/dms
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: '404'
+- operationId: openDirectMessage
+  method: POST
+  path: /api/v1/dms
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: getDirectMessage
+  method: GET
+  path: /api/v1/dms/{dmId}
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: '404'
+- operationId: listDirectMessageMessages
+  method: GET
+  path: /api/v1/dms/{dmId}/messages
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: '404'
+- operationId: sendDirectMessage
+  method: POST
+  path: /api/v1/dms/{dmId}/messages
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: closeDirectMessage
+  method: POST
+  path: /api/v1/dms/{dmId}/close
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: listBoards
+  method: GET
+  path: /api/v1/boards
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: n/a
+- operationId: createBoard
+  method: POST
+  path: /api/v1/boards
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: getBoard
+  method: GET
+  path: /api/v1/boards/{boardId}
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: '404'
+- operationId: updateBoard
+  method: PATCH
+  path: /api/v1/boards/{boardId}
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: listBoardTopics
+  method: GET
+  path: /api/v1/boards/{boardId}/topics
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: '404'
+- operationId: createBoardTopic
+  method: POST
+  path: /api/v1/boards/{boardId}/topics
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: getBoardTopic
+  method: GET
+  path: /api/v1/boards/{boardId}/topics/{topicId}
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: '404'
+- operationId: updateBoardTopic
+  method: PATCH
+  path: /api/v1/boards/{boardId}/topics/{topicId}
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: moderateBoardTopic
+  method: POST
+  path: /api/v1/boards/{boardId}/topics/{topicId}/moderate
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: listBoardPosts
+  method: GET
+  path: /api/v1/boards/{boardId}/topics/{topicId}/posts
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: '404'
+- operationId: createBoardPost
+  method: POST
+  path: /api/v1/boards/{boardId}/topics/{topicId}/posts
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: moderateBoardPost
+  method: POST
+  path: /api/v1/boards/{boardId}/posts/{postId}/moderate
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: listBoardMembers
+  method: GET
+  path: /api/v1/boards/{boardId}/members
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: '404'
+- operationId: joinBoard
+  method: POST
+  path: /api/v1/boards/{boardId}/members
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: leaveBoard
+  method: DELETE
+  path: /api/v1/boards/{boardId}/members/{memberKind}/{memberId}
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: putBoardSubscription
+  method: PUT
+  path: /api/v1/boards/{boardId}/members/{memberKind}/{memberId}/subscription
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
