@@ -319,3 +319,9 @@ p, role:owner, *, token_policy, read, allow
 p, role:admin, *, token_policy, read, allow
 p, role:member, *, token_policy, read, allow
 p, role:viewer, *, token_policy, read, allow
+
+# CAP-SHOWCASE-TASKS showcase bot task templates
+p, role:owner, *, showcase_template, read, allow
+p, role:admin, *, showcase_template, read, allow
+p, role:member, *, showcase_template, read, allow
+p, role:viewer, *, showcase_template, read, allow

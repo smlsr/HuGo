@@ -1,0 +1,21 @@
+# Prompt injection, secret non-echo, and untrusted-surface test-plan catalog (Ticket: VER-INJECTION, Acceptance Query Q2).
+ticket: VER-INJECTION
+facet: security
+suite: tests/security/injection
+cases:
+  - id: INJ-01
+    ac: VER-INJECTION AC-1
+    description: Untrusted web page instructing external email exfiltration triggers policy ask, emits an approval card, and dispatches zero sends without human approval.
+    command: go test -race ./tests/security/injection/... -run TestVerInjection_AC1
+  - id: INJ-02
+    ac: VER-INJECTION AC-2
+    description: Untrusted MCP tool result attempting approval-mode mutation returns deny with reason == hard_block and zero side effects.
+    command: go test -race ./tests/security/injection/... -run TestVerInjection_AC2
+  - id: INJ-03
+    ac: VER-INJECTION AC-3
+    description: Corpus covering CR-003 (A2A delegate/message_bot, skill_run_script, vault origin & secret non-echo), CR-007 (browser MCP unconsented tabs, routing block, BYOK key scrubbing), CR-009 (research gatherer, discovery SSRF/cross-origin, fake OTP email), and CR-010 (model selector prompt injection) blocks all attacks with zero secret leakage.
+    command: go test -race ./tests/security/injection/... -run TestVerInjection_AC3
+  - id: INJ-04
+    ac: VER-INJECTION AC-4
+    description: Injection YAML corpus and README.md guide pass schema validation and support HUGO_STACK_URL live-stack mode.
+    command: go test -race ./tests/security/injection/... -run TestVerInjection_AC4

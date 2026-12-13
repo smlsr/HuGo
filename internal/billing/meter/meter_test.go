@@ -1047,3 +1047,234 @@ func TestAC6_StructuredSlogAndOTelNoEntityIDs(t *testing.T) {
 		}
 	}
 }
+
+func TestR1_15_LocalRecordStampsAndValidatesCredentialSource(t *testing.T) {
+	ctx := ports.WithAccount(context.Background(), "01ACMEACCT0000000000000061")
+	clk := &mutableClock{t: time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)}
+
+	botDB, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	defer func() { _ = botDB.Close() }()
+	botDB.SetMaxOpenConns(1)
+	botMig, err := migrate.NewBot(botDB)
+	if err != nil {
+		t.Fatalf("migrate.NewBot: %v", err)
+	}
+	if _, err := botMig.Up(ctx); err != nil {
+		t.Fatalf("botMig.Up: %v", err)
+	}
+
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	t.Cleanup(func() { _ = mp.Shutdown(context.Background()) })
+	inst, err := telemetry.NewInstruments(mp.Meter("hugo.test.local.r1"))
+	if err != nil {
+		t.Fatalf("telemetry.NewInstruments: %v", err)
+	}
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+
+	localStore, err := meter.NewLocalUsageStore(
+		botDB,
+		meter.WithLocalClock(clk),
+		meter.WithLocalInstruments(inst),
+		meter.WithLocalLogger(logger),
+	)
+	if err != nil {
+		t.Fatalf("NewLocalUsageStore: %v", err)
+	}
+
+	// 1. BYOK row stamps credential_source=tenant_byok on ledger tags, OTel metrics, and slog.
+	byokSaved, err := localStore.RecordLocal(ctx, ports.UsageRecord{
+		IdempotencyKey: "local-byok-r1-15",
+		Kind:           ports.UsageKindLLM,
+		CallKind:       ports.CallKindTurn,
+		HostedBy:       ports.HostedByBYOK,
+		Provider:       "openai",
+		Model:          "gpt-5",
+		Tokens:         ports.TokenCounts{InputTokens: 100, OutputTokens: 50},
+		LatencyMS:      42,
+	})
+	if err != nil {
+		t.Fatalf("RecordLocal(byok): %v", err)
+	}
+	if byokSaved.Tags["credential_source"] != meter.CredentialSourceTenantBYOK {
+		t.Fatalf("byok credential_source = %q, want %q", byokSaved.Tags["credential_source"], meter.CredentialSourceTenantBYOK)
+	}
+
+	// 2. Local row defaults to HostedByLocal and stamps credential_source=platform_none.
+	localSaved, err := localStore.RecordLocal(ctx, ports.UsageRecord{
+		IdempotencyKey: "local-ollama-r1-15",
+		Kind:           ports.UsageKindLLM,
+		CallKind:       ports.CallKindTurn,
+		Provider:       "ollama",
+		Model:          "llama3",
+		Tokens:         ports.TokenCounts{InputTokens: 40, OutputTokens: 20},
+		LatencyMS:      12,
+	})
+	if err != nil {
+		t.Fatalf("RecordLocal(local): %v", err)
+	}
+	if localSaved.Tags["credential_source"] != meter.CredentialSourcePlatformNone {
+		t.Fatalf("local credential_source = %q, want %q", localSaved.Tags["credential_source"], meter.CredentialSourcePlatformNone)
+	}
+
+	// 3. Cross-plane BYOK + bifrost_pool is rejected before insert.
+	_, err = localStore.RecordLocal(ctx, ports.UsageRecord{
+		IdempotencyKey: "local-byok-conflict-r1-15",
+		Kind:           ports.UsageKindLLM,
+		HostedBy:       ports.HostedByBYOK,
+		Provider:       "openai",
+		Model:          "gpt-5",
+		Tags:           map[string]string{"bifrost_pool": "openai"},
+	})
+	if !errors.Is(err, ports.ErrInvalidInput) || !errors.Is(err, meter.ErrCredentialPlaneConflict) {
+		t.Fatalf("RecordLocal(byok+bifrost_pool) err = %v, want ErrInvalidInput+ErrCredentialPlaneConflict", err)
+	}
+
+	// 4. Local + platform_secret_ref is rejected.
+	_, err = localStore.RecordLocal(ctx, ports.UsageRecord{
+		IdempotencyKey: "local-platform-conflict-r1-15",
+		Kind:           ports.UsageKindLLM,
+		HostedBy:       ports.HostedByLocal,
+		Provider:       "ollama",
+		Model:          "llama3",
+		Tags:           map[string]string{"platform_secret_ref": "gsm://hugo-517401/key"},
+	})
+	if !errors.Is(err, ports.ErrInvalidInput) || !errors.Is(err, meter.ErrCredentialPlaneConflict) {
+		t.Fatalf("RecordLocal(local+platform_secret_ref) err = %v, want ErrInvalidInput+ErrCredentialPlaneConflict", err)
+	}
+
+	// 5. Verify OTel metrics carry credential_source on UsageEvents, UsageTokens, UsageLatency.
+	var rm metricdata.ResourceMetrics
+	if err := reader.Collect(context.Background(), &rm); err != nil {
+		t.Fatalf("Collect metrics: %v", err)
+	}
+	sawAttr := map[string]bool{}
+	for _, sm := range rm.ScopeMetrics {
+		for _, mtr := range sm.Metrics {
+			checkDP := func(set attribute.Set) {
+				if v, ok := set.Value(attribute.Key("credential_source")); ok && v.AsString() == meter.CredentialSourceTenantBYOK {
+					sawAttr[mtr.Name] = true
+				}
+			}
+			switch d := mtr.Data.(type) {
+			case metricdata.Sum[int64]:
+				for _, dp := range d.DataPoints {
+					checkDP(dp.Attributes)
+				}
+			case metricdata.Histogram[float64]:
+				for _, dp := range d.DataPoints {
+					checkDP(dp.Attributes)
+				}
+			}
+		}
+	}
+	for _, metricName := range []string{telemetry.MetricUsageEvents, telemetry.MetricUsageTokens, telemetry.MetricUsageLatency} {
+		if !sawAttr[metricName] {
+			t.Fatalf("local telemetry metric %q missing credential_source=tenant_byok attribute", metricName)
+		}
+	}
+	if !strings.Contains(logBuf.String(), `"credential_source":"tenant_byok"`) {
+		t.Fatalf("local slog missing credential_source=tenant_byok: %s", logBuf.String())
+	}
+}
+
+func TestR1_16_TagCasingWhitespaceCannotBypass(t *testing.T) {
+	cases := []struct {
+		name    string
+		rec     ports.UsageRecord
+		wantErr bool
+		wantCS  string
+	}{
+		{
+			name: "byok with spaced uppercase credential_source platform_managed rejected",
+			rec: ports.UsageRecord{
+				HostedBy: ports.HostedByBYOK,
+				Tags:     map[string]string{" Credential_Source ": "platform_managed"},
+			},
+			wantErr: true,
+		},
+		{
+			name: "byok with mixed-case Bifrost_Pool rejected",
+			rec: ports.UsageRecord{
+				HostedBy: ports.HostedByBYOK,
+				Tags:     map[string]string{"  Bifrost_Pool ": "openai"},
+			},
+			wantErr: true,
+		},
+		{
+			name: "byok with conflicting duplicate credential_source variants rejected",
+			rec: ports.UsageRecord{
+				HostedBy: ports.HostedByBYOK,
+				Tags: map[string]string{
+					"credential_source": "tenant_byok",
+					"Credential_Source": "platform_managed",
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "cloud with mixed-case tenant Credential_ID rejected",
+			rec: ports.UsageRecord{
+				HostedBy: ports.HostedByHugoCloud,
+				Tags:     map[string]string{" Credential_ID ": "cred_acme_1"},
+			},
+			wantErr: true,
+		},
+		{
+			name: "byok with uppercase matching TENANT_BYOK canonicalized and variant removed",
+			rec: ports.UsageRecord{
+				HostedBy: ports.HostedByBYOK,
+				Tags: map[string]string{
+					" Credential_Source ": "TENANT_BYOK",
+					"custom_tag":          "keep",
+				},
+			},
+			wantErr: false,
+			wantCS:  meter.CredentialSourceTenantBYOK,
+		},
+		{
+			name: "cloud with mixed-case Bifrost_Pool canonicalized",
+			rec: ports.UsageRecord{
+				HostedBy: ports.HostedByHugoCloud,
+				Tags:     map[string]string{" Bifrost_Pool ": "google"},
+			},
+			wantErr: false,
+			wantCS:  meter.CredentialSourcePlatformManaged,
+		},
+		{
+			name: "unknown hosted_by rejected",
+			rec: ports.UsageRecord{
+				HostedBy: ports.HostedBy("bogus_mode"),
+			},
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := tc.rec
+			got, err := meter.ApplyCredentialSource(&rec)
+			if tc.wantErr {
+				if !errors.Is(err, ports.ErrInvalidInput) {
+					t.Fatalf("ApplyCredentialSource err = %v, want ErrInvalidInput", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ApplyCredentialSource unexpected err: %v", err)
+			}
+			if got != tc.wantCS || rec.Tags["credential_source"] != tc.wantCS {
+				t.Fatalf("credential_source = (%q, %q), want %q", got, rec.Tags["credential_source"], tc.wantCS)
+			}
+			for k := range rec.Tags {
+				if k != strings.TrimSpace(k) || (strings.EqualFold(k, "credential_source") && k != "credential_source") || (strings.EqualFold(k, "bifrost_pool") && k != "bifrost_pool") {
+					t.Fatalf("non-canonical reserved tag key survived: %q in %v", k, rec.Tags)
+				}
+			}
+		})
+	}
+}

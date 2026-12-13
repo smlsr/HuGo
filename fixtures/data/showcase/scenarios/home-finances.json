@@ -1,0 +1,64 @@
+{
+  "template": "home-finances",
+  "routine": "sort-receipts",
+  "scheduled_at": "2026-12-14T15:00:00Z",
+  "script": [
+    {
+      "tool_calls": [
+        {
+          "name": "read_file",
+          "arguments": {
+            "path": "tax-inbox/receipt-001.pdf"
+          }
+        }
+      ]
+    },
+    {
+      "tool_calls": [
+        {
+          "name": "skill_run_script",
+          "arguments": {
+            "skill": "tax-receipt-sorter",
+            "script": "scripts/extract.py",
+            "args": [
+              "tax-inbox"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "tool_calls": [
+        {
+          "name": "write_file",
+          "arguments": {
+            "path": "Taxes-2026.xlsx",
+            "content": "..."
+          }
+        }
+      ]
+    },
+    {
+      "text": "Tax workbook ready: 214 receipts sorted into 9 categories, 3 duplicates flagged. Nothing left this device."
+    }
+  ],
+  "approvals": [
+    "allow_once",
+    "allow_once"
+  ],
+  "expect": {
+    "engine": "openaicompat",
+    "model": "llama3.1:8b",
+    "asked": [
+      "skill_run_script",
+      "write_file"
+    ],
+    "dispatched": [
+      "read_file",
+      "skill_run_script",
+      "write_file"
+    ],
+    "not_dispatched": [],
+    "report_contains": "Tax workbook ready"
+  }
+}

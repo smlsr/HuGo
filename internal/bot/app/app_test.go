@@ -214,11 +214,24 @@ func TestAC1_AC2_RouterAuthAndPlannedResponses(t *testing.T) {
 	var logBuf bytes.Buffer
 	logger := telemetry.NewLogger(ServiceName, telemetry.WithLogOutput(&logBuf), telemetry.WithDisableOTelLogBridge())
 
+	plannedSpec, err := gen.GetSpec()
+	if err != nil {
+		t.Fatalf("gen.GetSpec: %v", err)
+	}
+	if pi := plannedSpec.Paths.Find("/api/v1/platform/otel/status"); pi != nil && pi.Get != nil {
+		if pi.Get.Extensions == nil {
+			pi.Get.Extensions = map[string]any{}
+		}
+		pi.Get.Extensions["x-status"] = gen.StatusPlanned
+		pi.Get.Extensions["x-ticket"] = "CR-014"
+	}
+
 	a, err := New(ctx, Config{
 		DataDir:          t.TempDir(),
 		SQLiteDSN:        ":memory:",
 		DisableTelemetry: true,
 		Logger:           logger,
+		OpenAPISpec:      plannedSpec,
 		KeychainOption: []KeychainOption{
 			WithKeychainBackend(&memoryKeychainBackend{}),
 		},

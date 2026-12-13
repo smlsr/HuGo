@@ -39,27 +39,40 @@ check_otel_healthz() {
     return 0
   fi
 
-  local expected_version hdr body code ver commit cc
+  local expected_version url hdr body code ver commit cc body_ok
   expected_version="${EXPECTED_VERSION:-$(bash "$REPO_ROOT/scripts/buildinfo.sh" --version)}"
+  url="${HUGO_OTEL_HEALTHZ_URL:-${BASE_URL}/_shim/otel/healthz}"
   hdr="$(mktemp)"
   body="$(mktemp)"
 
-  code="$(curl "${CURL_ARGS[@]}" -D "$hdr" -o "$body" -w '%{http_code}' "${BASE_URL}/_shim/otel/healthz" 2>/dev/null || true)"
+  code="$(curl "${CURL_ARGS[@]}" -D "$hdr" -o "$body" -w '%{http_code}' "$url" 2>/dev/null || true)"
   [ -n "$code" ] || code="000"
-  ver="$(awk 'BEGIN{IGNORECASE=1} /^x-hugo-version:/{sub(/^[^:]*:[[:space:]]*/, ""); gsub(/\r/, ""); print; exit}' "$hdr")"
-  commit="$(awk 'BEGIN{IGNORECASE=1} /^x-hugo-commit:/{sub(/^[^:]*:[[:space:]]*/, ""); gsub(/\r/, ""); print; exit}' "$hdr")"
-  cc="$(awk 'BEGIN{IGNORECASE=1} /^cache-control:/{sub(/^[^:]*:[[:space:]]*/, ""); gsub(/\r/, ""); print; exit}' "$hdr")"
+  ver="$(awk 'tolower($0) ~ /^x-hugo-version:/{sub(/^[^:]*:[[:space:]]*/, ""); gsub(/\r/, ""); print; exit}' "$hdr")"
+  commit="$(awk 'tolower($0) ~ /^x-hugo-commit:/{sub(/^[^:]*:[[:space:]]*/, ""); gsub(/\r/, ""); print; exit}' "$hdr")"
+  cc="$(awk 'tolower($0) ~ /^cache-control:/{sub(/^[^:]*:[[:space:]]*/, ""); gsub(/\r/, ""); print; exit}' "$hdr")"
+
+  body_ok="$(python3 - "$body" <<'PY'
+import json, sys
+try:
+    data = json.load(open(sys.argv[1], "r", encoding="utf-8"))
+    if isinstance(data, dict) and data.get("service") == "hugo-otel-collector" and data.get("status") == "ok":
+        print("true")
+    else:
+        print("false")
+except Exception:
+    print("false")
+PY
+  )"
 
   if [ "$code" = "200" ] \
     && [ "$ver" = "$expected_version" ] \
     && [ -n "$commit" ] \
     && printf '%s' "$cc" | grep -qi 'no-store' \
-    && grep -q '"service":"hugo-otel-collector"' "$body" \
-    && grep -q '"status":"ok"' "$body"; then
-    emit_check "otel-healthz" "true" "$code" "GET /_shim/otel/healthz returned 200 with X-Hugo-Version=${ver}" ""
+    && [ "$body_ok" = "true" ]; then
+    emit_check "otel-healthz" "true" "$code" "GET ${url} returned 200 with service=hugo-otel-collector, status=ok, X-Hugo-Version=${ver}" ""
   else
     failures=$((failures + 1))
-    emit_check "otel-healthz" "false" "$code" "GET /_shim/otel/healthz expected 200 JSON with service=hugo-otel-collector and X-Hugo-Version=${expected_version} (got HTTP ${code}, ver='${ver}', commit='${commit}', cc='${cc}')" "Run 'make up' and inspect 'make logs S=hugo-otel-collector'"
+    emit_check "otel-healthz" "false" "$code" "GET ${url} expected 200 JSON with service=hugo-otel-collector, status=ok, and X-Hugo-Version=${expected_version} (got HTTP ${code}, ver='${ver}', commit='${commit}', cc='${cc}')" "Run 'make up' and inspect 'make logs S=hugo-otel-collector'"
   fi
   rm -f "$hdr" "$body"
 }

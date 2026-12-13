@@ -92,6 +92,9 @@ manifests:
   - file: 271-platform-secrets.yaml
     owner: CAP-PLAT-ADMIN-STORE-API
     description: Metadata-only platform-managed secret refs for Bifrost providers (OpenAI, Anthropic, xAI, Google AI Studio, Vertex ADC) and OTel collector (CR-014, D-076).
+  - file: 272-platform-observability.yaml
+    owner: CAP-PLAT-OTEL-SUPERVISOR
+    description: Baseline Platform OTel Collector config revision targeting GCP project hugo-517401 with sighup_then_restart supervision and offline local file-export parity (CR-014).
   - file: 280-auth-token-policies.yaml
     owner: CAP-AUTH-TOKEN-TTL
     description: Platform token TTL bounds, Acme tenant token policies, and pending companion re-auth fixture.
@@ -104,3 +107,6 @@ manifests:
   - file: 283-notification-endpoints.yaml
     owner: CAP-NOTIFY-UNIVERSAL
     description: Seeded human endpoints (macos, ios, windows, android, web) and excluded headless companion (Atlas box) for acme/owner@acme.test (CR-017, F33).
+  - file: 290-showcase-routines.yaml
+    owner: CAP-SHOWCASE-TASKS
+    description: Disabled hugo.smldev.net showcase routine presets (9 routines, 10 triggers, 54 DAG steps) on the acme atlas, scout, ledger and relay bots, generated from internal/roster/showcase.

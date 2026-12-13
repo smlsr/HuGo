@@ -32,12 +32,8 @@ func TestPlannedRouterMountsAllOpenAPIOperations(t *testing.T) {
 		t.Fatalf("expected OpenAPI operations, got 0")
 	}
 
-	plannedOps, err := PlannedOperations()
-	if err != nil {
+	if _, err := PlannedOperations(); err != nil {
 		t.Fatalf("PlannedOperations() error: %v", err)
-	}
-	if len(plannedOps) == 0 {
-		t.Fatalf("expected planned operations in seeded spec, got 0")
 	}
 
 	r := NewPlannedRouter()
@@ -66,7 +62,32 @@ func TestPlannedRouterMountsAllOpenAPIOperations(t *testing.T) {
 }
 
 func TestPlannedRouterReturns501ProblemJSON(t *testing.T) {
-	r := NewPlannedRouter()
+	spec, err := GetSpec()
+	if err != nil {
+		t.Fatalf("GetSpec() error: %v", err)
+	}
+	markPlanned := func(path, method, ticket string) {
+		pi := spec.Paths.Find(path)
+		if pi == nil {
+			t.Fatalf("missing path %s in embedded spec", path)
+		}
+		op := pi.GetOperation(method)
+		if op == nil {
+			t.Fatalf("missing operation %s %s in embedded spec", method, path)
+		}
+		if op.Extensions == nil {
+			op.Extensions = map[string]any{}
+		}
+		op.Extensions["x-status"] = StatusPlanned
+		op.Extensions["x-ticket"] = ticket
+	}
+	markPlanned("/api/v1/platform/otel/status", http.MethodGet, "CR-014")
+	markPlanned("/api/v1/platform/otel/config", http.MethodPut, "CR-014")
+	markPlanned("/api/v1/platform/otel/reload", http.MethodPost, "CR-014")
+	markPlanned("/api/v1/platform/bifrost/status", http.MethodGet, "CR-014")
+	markPlanned("/api/v1/platform/bifrost/providers/{providerId}/secret", http.MethodPut, "CR-014")
+
+	r := NewPlannedRouter(WithPlannedSpec(spec))
 
 	cases := []struct {
 		name         string

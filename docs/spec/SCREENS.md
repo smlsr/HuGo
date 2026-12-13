@@ -47,7 +47,7 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 
 - Route: `/` · Clients: FW · Tickets: FL-ROSTER, WEB-ROSTER
 - Job: See every named bot and channel with live status, unread count and device badge.
-- Binds to: `listBots`, `listChannels`, `openEventStream`, `createBot`
+- Binds to: `listBots`, `listChannels`, `listApprovals`, `listConversations`, `createConversation`, `getRun`, `openEventStream`, `createBot`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
@@ -61,7 +61,7 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 
 - Route: `/bots/:botId/c/:conversationId` · Clients: FW · Tickets: FL-CHAT, WEB-CHAT, UIF-FL-CHAT (Flutter composer model selector slot)
 - Job: Talk to a bot with streaming text, tool-activity rows, inline model selection (`CLOUD` / `PROFILE` / `MANUAL` `cloud:*` & `local:*`) and inline cards.
-- Binds to: `listMessages`, `sendMessage`, `streamRunEvents`, `cancelRun`, `createBlobUpload`, `listConversations`, `createConversation`, `listSelectableModels`, `listModelProfiles`, `createModelProfile`, `getEffectiveModelPolicy`, `selectRunModel`, `createConversationRun`, `evictStagedSelection`, `getRunUsage`
+- Binds to: `listMessages`, `sendMessage`, `streamRunEvents`, `cancelRun`, `createBlobUpload`, `createCredential`, `getSkillFile`, `createSkill`, `testSkill`, `installPlugin`, `listConversations`, `createConversation`, `listSelectableModels`, `listModelProfiles`, `createModelProfile`, `getEffectiveModelPolicy`, `selectRunModel`, `createConversationRun`, `evictStagedSelection`, `getRunUsage`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
@@ -86,8 +86,8 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 ## S04 Approval and question cards
 
 - Route: `/bots/:botId/c/:conversationId#card` · Clients: FW · Tickets: FL-APPROVAL-CARDS, WEB-APPROVAL-CARDS
-- Job: Answer what a bot is about to do in plain words.
-- Binds to: `getApproval`, `answerApproval`
+- Job: Answer what a bot is about to do in plain words, including masked 6-digit MFA quick-entry cards, batched routine approval bundles, and discovered digital/MCP connector consent cards (`CR-009`).
+- Binds to: `listApprovals`, `getApproval`, `answerApproval`, `createCredential`, `listSignInRequests`, `submitSignInMFACode`, `takeOverSignIn`, `decideDiscoveredIntegration`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
@@ -96,12 +96,19 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `approval-allow-conversation` | run continues and banner shows the grant |
 | `approval-allow-always` | rule saved |
 | `approval-deny` | bot is told no |
+| `mfa-code-input` | masked (`type="password"`) 6-digit MFA code input cleared immediately after submit (`CR-009`) |
+| `mfa-code-submit` | submits code via `submitSignInMFACode` with `Idempotency-Key` and clears input (`CR-009`) |
+| `mfa-takeover-fallback` | invokes `takeOverSignIn` fallback when automated MFA entry is not preferred (`CR-009`) |
+| `routine-batch-approve` | approves all open routine-originated approvals in the bundle with distinct `Idempotency-Key`s (`CR-009`) |
+| `discovery-use-mcp` | approves discovered digital/MCP connector (`decision: approve`) (`CR-009`) |
+| `discovery-deny-browser` | denies connector and sets domain routing policy to `force_browser` (`decision: deny_and_force_browser`) (`CR-009`) |
+| `discovery-browser-once` | denies connector for this turn only (`decision: deny`) (`CR-009`) |
 
 ## S05 Bot panel
 
 - Route: `/bots/:botId/panel` · Clients: FW · Tickets: FL-BOT-PANEL, WEB-BOT-PANEL
 - Job: Configure one bot: computer, routines, attached multi-file skills, memory/knowledge switch, A2A delegation allowlist, credential grants, tools, model and approval mode.
-- Binds to: `getBot`, `updateBot`, `putBotInstructions`, `getBotGrants`, `putBotGrants`, `setBotPlacement`, `exportBot`
+- Binds to: `getBot`, `updateBot`, `putBotInstructions`, `getBotGrants`, `putBotGrants`, `setBotPlacement`, `exportBot`, `listInferenceModels`, `listModelProfiles`, `listComputers`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
@@ -118,7 +125,7 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 
 - Route: `/bots/new` · Clients: FW · Tickets: FL-CREATE-BOT, WEB-CREATE-BOT
 - Job: Describe a job and accept a proposed bot, or pick a template or import one.
-- Binds to: `createBot`, `importBot`, `searchRegistry`
+- Binds to: `createBot`, `importBot`, `searchRegistry`, `listShowcaseTemplates`, `getShowcaseTemplate`, `planShowcaseTemplate` (`newbot-template` lists the hugo.smldev.net showcase templates and applies the rendered plan; G-059)
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
@@ -137,9 +144,10 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 
 | Clickable (test id) | Result |
 | --- | --- |
-| `screen-takeover` | input goes to the computer or sandboxed provider Live View frame |
+| `screen-takeover` | input goes to the computer or sandboxed provider Live View frame (`provider-live-view`, `provider-live-view-iframe`) |
 | `screen-handback` | bot resumes |
 | `signin-finish` | sign-in card closes and bot resumes with persistent session/context |
+| `signin-cancel` | cancels active sign-in handoff and clears any mounted provider Live View URL |
 | `browser-restart` | Chrome restarts on the same profile |
 
 ## S08 Terminal and files
@@ -187,8 +195,8 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 ## S11 Routines
 
 - Route: `/routines` · Clients: FW · Tickets: FL-ROUTINES, WEB-ROUTINES
-- Job: List, create, pause and inspect routines and their runs.
-- Binds to: `listRoutines`, `createRoutine`, `getRoutine`, `updateRoutine`, `deleteRoutine`, `runRoutineNow`, `listRoutineRuns`, `getRoutineWebhook`, `rotateRoutineWebhook`
+- Job: List, create, pause and inspect single-prompt and multi-step DAG routines (`CR-009`, `D-055`) and their runs.
+- Binds to: `listRoutines`, `createRoutine`, `getRoutine`, `updateRoutine`, `deleteRoutine`, `runRoutineNow`, `listRoutineRuns`, `listRoutineRunSteps`, `getRoutineWebhook`, `rotateRoutineWebhook`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
@@ -199,6 +207,11 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `routine-run-now` | a run appears in history |
 | `trigger-add` | adds a trigger row |
 | `webhook-rotate` | new secret shown once |
+| `routine-workflow-mode-dag` | switches editor to multi-step DAG workflow mode |
+| `routine-step-add` | adds a DAG step row |
+| `routine-step-depends` | toggles upstream step dependency edges |
+| `routine-dag-preview` | previews topological parallel execution waves and detects cycles |
+| `routine-briefing-open` | opens consolidated Morning Briefing drawer |
 
 ## S12 Skills
 
@@ -236,8 +249,8 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 ## S14 MCP servers
 
 - Route: `/mcp` · Clients: FW · Tickets: FL-MCP-SERVERS, WEB-MCP-SERVERS
-- Job: Add a server by pasting anything, test it, sign in, and set per-tool policy.
-- Binds to: `listMcpServers`, `parseMcpPaste`, `createMcpServer`, `getMcpServer`, `updateMcpServer`, `deleteMcpServer`, `testMcpServer`, `listMcpTools`, `putMcpToolPolicy`, `startMcpOAuth`
+- Job: Add a server by pasting anything, test it, sign in, set per-tool policy, and override domain routing to Browser MCP (`CR-009`, `D-058`).
+- Binds to: `listMcpServers`, `parseMcpPaste`, `createMcpServer`, `getMcpServer`, `updateMcpServer`, `deleteMcpServer`, `testMcpServer`, `listMcpTools`, `putMcpToolPolicy`, `startMcpOAuth`, `listDomainPolicies`, `putDomainRoutingPolicy`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
@@ -247,6 +260,8 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `mcp-signin` | opens the sign-in page |
 | `mcp-tool-policy` | policy saved |
 | `mcp-toggle` | server on or off |
+| `mcp-deny-force-browser` | denies MCP connector for the domain and saves `force_browser` routing policy |
+| `mcp-open-integrations-hub` | opens `/integrations` hub (`S37`) |
 
 ## S15 Companions
 
@@ -268,7 +283,7 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 
 - Route: `/devices` · Clients: FW · Tickets: FL-DEVICES, WEB-DEVICES
 - Job: See hosts, companions, phones and browsers linked to the account; approve links and revoke.
-- Binds to: `listDevices`, `getDevice`, `approveDeviceLink`, `revokeDevice`
+- Binds to: `listDevices`, `getDevice`, `approveDeviceLink`, `revokeDevice`, `listReauthRequests`, `approveReauthRequest`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
@@ -280,7 +295,7 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 
 - Route: `/models` · Clients: FW · Tickets: FL-MODELS, WEB-MODELS
 - Job: Set engines and keys (including first-class xAI / Grok with `XAI_API_KEY` BYOK, provider badge `xAI`, capability pills for Vision/Tools/Reasoning/Structured Output, context windows, and pricing), choose Google Gemini backend mode for local `hugod` / bot-managed keys (`google_vertex` via ADC / linked Vertex credentials vs `google_ai_studio` via API key), model roles, view unified `cloud:`/`local:` selectable catalog with active account policy banner, and see the HUGO Inference catalog and balance.
-- Binds to: `listInferenceModels`, `listSelectableModels`, `getEffectiveModelPolicy`, `getBalance`, `listPriceList`, `listApiKeys`, `createApiKey`, `revokeApiKey`
+- Binds to: `listInferenceModels`, `listSelectableModels`, `getEffectiveModelPolicy`, `getBalance`, `listPriceList`, `listApiKeys`, `createApiKey`, `revokeApiKey`, `listCredentials`, `createCredential`, `rotateCredential`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
@@ -358,6 +373,7 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `settings-logout` | returns to sign in |
 | `settings-push-toggle` | push registered or removed for this human endpoint |
 | `about-dialog-open` | opens the About HuGo dialog showing stamped 5-part `VERSION`, build number, commit hash, build date, and fleet parity (`CR-017`) |
+| `settings-about-open` | opens the About HuGo dialog (`about-dialog`) from Settings |
 
 ## S23 Billing and usage
 
@@ -442,8 +458,8 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 ## S29 Operator console
 
 - Route: `/operator` · Clients: W · Tickets: WEB-OPERATOR
-- Job: Fleet detail, plans, per-account entitlement overrides, and versioned SKU rate-card (`price_list`) management (`CR-012`, `D-071`, `D-074`) (platform operators).
-- Binds to: `getFleetDetail`, `listPlans`, `putPlan`, `putEntitlementOverrides`, `listPriceList`, `putPriceListEntry`
+- Job: Fleet detail, plans, per-account entitlement overrides, versioned SKU rate-card (`price_list`) management (`CR-012`, `D-071`, `D-074`), client version & force-update policy controls (`CR-009`, `D-051`), and known connector directory curation (`CR-009`, `D-058`) (platform operators).
+- Binds to: `getFleetDetail`, `listPlans`, `putPlan`, `putEntitlementOverrides`, `listInferenceModels`, `putPriceListEntry`, `getClientVersionPolicy`, `putClientVersionPolicy`, `listKnownDirectory`, `putKnownDirectoryEntry`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
@@ -451,6 +467,9 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `plan-save` | plan saved |
 | `override-save` | override listed with reason |
 | `sku-price-save` | new versioned `price_list` effective window saved without rewriting historical ledger rows |
+| `operator-min-version-save` | updates minimum and recommended client version policy for the selected platform (`CR-009`) |
+| `operator-force-update-toggle` | toggles mandatory HTTP 426 / WS 4426 force-update lock for the selected platform (`CR-009`) |
+| `operator-directory-save` | saves a signed entry in the known connector directory (`CR-009`) |
 
 ## S30 Link a device
 
@@ -463,7 +482,7 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | --- | --- |
 | `link-code-submit` | device linked message |
 
-## S31 A2A Delegation Board (planned — CR-003)
+## S31 A2A Delegation Board (`CR-003`)
 
 - Route: `/assignments` · Clients: FW · Tickets: CAP-A2A-FL, CAP-A2A-WEB
 - Job: View agent-to-agent delegation trees, structured payloads and artifacts, authorization trail, and cancel active assignments (`D-042`).
@@ -476,7 +495,7 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `assignment-row` | opens delegation tree, structured payload/artifact refs, and audit trail |
 | `assignment-cancel` | cancels an active assignment with visible confirmation |
 
-## S32 Credentials & Saved Logins Vault (planned — CR-003)
+## S32 Credentials & Saved Logins Vault (`CR-003`)
 
 - Route: `/credentials` · Clients: FW · Tickets: CAP-VAULT-FL, CAP-VAULT-WEB
 - Job: Store, rotate, scope (`site_patterns`, `allowed_bot_ids`), and revoke encrypted passwords and site logins without ever displaying saved plaintext (`D-044`).
@@ -491,7 +510,7 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `credential-grants-save` | saves bot access bindings |
 | `credential-revoke` | marks credential revoked after confirm |
 
-## S33 Knowledge Hub & Learning Proposals (planned — CR-003)
+## S33 Knowledge Hub & Learning Proposals (`CR-003`)
 
 - Route: `/knowledge` (user/org browse) and `/portal/knowledge` (admin governance) · Clients: FW · Tickets: CAP-KNOWLEDGE-FL, CAP-KNOWLEDGE-WEB
 - Job: Browse, edit, review agent self-learning proposals, promote validated learnings across `agent_knowledge`, `task_knowledge`, and `global_knowledge`, and roll back revisions (`D-043`).
@@ -528,25 +547,27 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `routing-rule-save` | saves policy and rules with optimistic `version` check |
 | `routing-preview-run` | simulates URL + host online/offline state and shows winning tier, backend, and fallback action |
 
-## S35 Research Gatherer (planned — `CR-009`, `D-054`; `S34` reserved by `CR-007`)
+## S35 Research Gatherer (`CR-009`, `D-054`; `S34` reserved by `CR-007`)
 
-- Route: `/research` · Clients: FW · Tickets: CAP-RESEARCH-FL, CAP-RESEARCH-WEB
+- Route: `/research` · Clients: FW · Tickets: CAP-RESEARCH-FL, CAP-RESEARCH-WEB (`apps/web/src/routes/research/`)
 - Job: Launch deep multi-source Research Mode runs, inspect sub-questions, source tree, citations, and contradiction cross-checks, and export compiled Markdown/HTML/PDF deliverables.
-- Binds to: `listResearchBundles`, `getResearchBundle`, `createResearchBundle`, `cancelResearchBundle`, `exportResearchArtifact`
+- Binds to: `listResearchBundles`, `getResearchBundle`, `createResearchBundle`, `cancelResearchBundle`, `exportResearchArtifact`, `research.bundle.updated`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
 | --- | --- |
-| `research-new-btn` | opens new research bundle dialog / launches Research Mode run |
-| `research-bundle-row-<id>` | opens research bundle detail (sub-questions, sources, citations, contradictions) |
+| `research-new-btn` | opens new research bundle dialog |
+| `research-new-run` | submits and dispatches a new Special Research Mode bundle |
+| `research-bundle-row-<id>` | opens research bundle detail (sub-questions, tainted sources, citations, contradictions) |
+| `research-source-inspect-<id>` / `research-source-inspect` | opens the read-only tainted source snapshot metadata panel |
 | `research-export-md` | downloads compiled Markdown deliverable |
 | `research-export-html` | downloads compiled HTML deliverable |
 | `research-export-pdf` | downloads compiled PDF deliverable |
 | `research-cancel-btn` | cancels an active Gatherer run |
 
-## S36 Storage & Local Cache (planned — `CR-009`, `D-057`)
+## S36 Storage & Local Cache (`CR-009`, `D-057`)
 
-- Route: `/storage` · Clients: FW · Tickets: CAP-STORAGE-UI
+- Route: `/storage` · Clients: FW · Tickets: CAP-CACHE-FL, CAP-CACHE-WEB (`apps/web/src/routes/storage/`)
 - Job: Inspect Cloud vs. Host vs. Local Cache usage per device across all 6 categories, adjust default tier and local cache cap, pin/unpin individual objects, and run safe `Clear Cache` without touching protected `browser_auth_profiles`.
 - Binds to: `getStorageSummary`, `listStorageObjects`, `putStoragePolicy`, `pinStorageObject`, `unpinStorageObject`, `clearLocalCache`
 - States: loading, empty, error, ready, offline
@@ -555,27 +576,30 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | --- | --- |
 | `storage-tier-default-select` | selects default storage tier (`cloud` / `host`) for device |
 | `storage-cache-cap-input` | configures device local cache cap (GB) |
-| `storage-cache-save-btn` | saves storage tier and cache cap policy |
-| `storage-category-filter-<cat>` | filters cached objects by category (`artifacts\|recordings\|browser_cache\|skill_venvs\|offline_db\|logs_temp`) |
-| `storage-object-pin-<sha>` | pins or unpins an individual cached object against LRU eviction |
+| `storage-cache-save-btn` | saves storage tier and cache cap policy (`storage:admin`) |
+| `storage-category-filter-<cat>` | filters cached objects by category (`all\|artifacts\|recordings\|browser_cache\|skill_venvs\|offline_db\|logs_temp`) |
+| `storage-clear-category` | opens safe clear confirmation for the currently filtered cache category (`storage:write`) |
+| `storage-object-pin-<sha>` | pins or unpins an individual cached object against LRU eviction (`storage:write`) |
 | `storage-clear-cache-btn` | clears evictable unpinned cache after confirmation (never deletes `browser_auth_profiles` or pinned items) |
 
-## S37 Top 20 Integrations & Discovery Policies (planned — `CR-009`, `D-053`, `D-058`)
+## S37 Top 20 Integrations & Discovery Policies (`CR-009`, `D-053`, `D-058`)
 
-- Route: `/integrations` · Clients: FW · Tickets: CAP-INTEGRATIONS-UI
+- Route: `/integrations` · Clients: FW · Tickets: CAP-INTEGRATIONS-FL, CAP-INTEGRATIONS-WEB (`apps/web/src/routes/integrations/`)
 - Job: Connect baked-in Top 20 HuGo default integrations with 1-click setup cards, run multi-protocol domain discovery (Cloud Directory, DNS/Poppy, `.well-known`), approve or deny discovered digital/MCP connectors, and configure per-domain routing policies including explicit `force_browser` overrides (`CR-007` Browser MCP).
-- Binds to: `listTop20Integrations`, `listKnownDirectory`, `listDomainPolicies`, `discoverDomainIntegrations`, `decideDiscoveredIntegration`, `putDomainRoutingPolicy`
+- Binds to: `listTop20Integrations`, `listKnownDirectory`, `listDomainPolicies`, `discoverDomainIntegrations`, `decideDiscoveredIntegration`, `putDomainRoutingPolicy`, `createMcpServer`, `startMcpOAuth`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
 | --- | --- |
-| `integration-top20-card-<id>` | opens 1-click setup drawer for a Top 20 default connector |
-| `integration-connect-btn-<id>` | starts OAuth 2.1 / API key connection flow |
+| `integration-top20-card-<id>` | displays Top 20 default connector card metadata and trust tier |
+| `integration-connect-btn-<id>` | opens guided vault-pointer / OAuth PKCE onboarding dialog for the connector |
+| `integration-top20-connect` | registers the selected Top 20 connector and initiates OAuth PKCE when applicable (`mcp_server:write`) |
 | `integration-discover-input` | accepts a domain to scan via Cloud Directory + DNS/Poppy + `.well-known` |
-| `integration-discover-btn` | triggers on-demand multi-protocol discovery scan |
-| `integration-consent-approve-<id>` | approves discovered digital/MCP connector (`owner`/`admin`, `policy.Decide` + audit) |
+| `integration-discover-btn` | triggers on-demand multi-protocol discovery scan without auto-installing (`integration_policy:write`) |
+| `integration-consent-approve-<id>` | approves discovered digital/MCP connector (`integration_policy:write`, `policy.Decide` + audit) |
 | `integration-consent-force-browser-<domain>` | denies digital connector and pins domain to `force_browser` (`CR-007` Browser MCP) |
-| `integration-policy-mode-<domain>` | updates per-domain routing mode (`digital_preferred\|ask_on_discover\|force_browser\|digital_only`) |
+| `integration-policy-mode-<domain>` | updates per-domain routing mode (`digital_preferred\|ask_on_discover\|force_browser\|digital_only`, `integration_policy:admin`) |
+| `integration-policy-digital` / `integration-policy-ask` / `integration-policy-force-browser` | quick-adds a per-domain routing policy in the selected mode (`integration_policy:admin`) |
 
 ## S38 Model Profiles & Governance (`CR-010`, `D-068`, `D-069`)
 
@@ -667,6 +691,7 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `bifrost-provider-secret-rotate` | rotates a platform-owned upstream provider secret without revealing plaintext |
 | `bifrost-provider-test` | runs a provider health / test-connection probe and shows the result |
 | `bifrost-config-validate` | validates Bifrost routing / fallback config before save |
+| `bifrost-config-save` | atomically saves Bifrost routing / fallback config and updates revision metadata |
 | `bifrost-reload` | requests Bifrost hot reload and shows post-reload health |
 | `bifrost-restart` | performs supervised restart when reload is unavailable and shows post-restart health |
 
@@ -747,3 +772,56 @@ Present across every Web screen, Flutter Desktop/Mobile app, Browser Extension p
 | `ext-grant-permission` | requests revoked host permission for the paired cloud origin and reloads bots |
 | `ext-unpair` | clears the paired cloud credential (available in `ready`, `empty`, `offline`, and `error` cloud states) and returns to `ext-pairing-flow` with zero bot rows |
 | `ui-version` | opens `/health` |
+
+## Extension Side Panel Chat (`apps/extension`, `EXT-SEND`)
+
+- Entrypoint: `sidepanel.html` · Client: Browser extension (MV3 Chrome/Edge) · Ticket: `EXT-SEND`
+- Job: Chat with any bot alongside the active page, attach the active page as untrusted context (`tainted: true`), or send pages, selections, links, images, and screenshots via context menus.
+- Binds to: `listBots`, `getMyPermissions` (`conversation:write`), `listConversations`, `createConversation`, `listMessages`, `sendMessage`, `cancelRun`, `createBlobUpload`
+- States: loading (`ext-sidepanel-loading`), empty (`ext-sidepanel-empty`), error (`ext-sidepanel-error`), ready (`ext-sidepanel-ready`), offline (`ext-sidepanel-offline`)
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `conv-new` | creates a new conversation for the selected bot (`Idempotency-Key`) and clears the message list |
+| `ext-use-this-page` | checks the non-overridable site blocklist (`ext-page-refused` on banking, password manager, health, or restricted scheme), attaches the active tab URL & title as untrusted context (`ext-attached-page`) |
+| `ext-detach-page` | clears the attached active page context |
+| `composer-send` | sends the typed message (plus optional tainted page context) with `Idempotency-Key`, disabling while pending and rendering the user bubble (`message-bubble`) |
+| `run-cancel` | cancels the active bot run with `Idempotency-Key` |
+| `ui-version` | renders stamped 5-part extension version from `tooling/buildinfo.mjs` |
+
+## Extension Tab Consent (`apps/extension`, `EXT-TAB`)
+
+- Entrypoint: `consent.html` + unlisted content script `tab-content.js` · Client: Browser extension (MV3 Chrome/Edge) · Ticket: `EXT-TAB`
+- Job: Grant, inspect, and immediately revoke per-site, per-session consent for a bot to act inside the person's own tab under a visible top banner (`ext-tab-banner`).
+- Binds to: `getMyPermissions` (`computer:control`), `TabConsentManager` (`chrome.storage.session`), `internal/browser/exttab` (`ports.BrowserBackend`)
+- States: loading (`ext-consent-loading`), empty (`ext-consent-empty`), error (`ext-consent-error`), ready (`ext-consent-ready`), offline (`ext-consent-offline`)
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `ext-consent-allow` | checks non-overridable site blocklist (`ext-consent-blocked` on banking, password manager, health, or restricted scheme) and grants per-origin, per-session consent for the requested tab & bot |
+| `ext-consent-deny` | declines the pending consent request and leaves zero consent rows stored |
+| `ext-consent-revoke` | revokes one active tab consent immediately, removes the page banner, and blocks subsequent tab actions with `consent_required` |
+| `ext-consent-revoke-all` | revokes every active tab consent in the session and removes all banners |
+| `ext-tab-banner-revoke` | in-page banner button that revokes the active tab consent immediately |
+| `ext-consent-retry` | reloads permissions and consent state from `error` or `offline` state |
+| `ui-version` | renders stamped 5-part extension version from `tooling/buildinfo.mjs` |
+
+## Extension Teach, OAuth & Page Rules (`apps/extension`, `EXT-EXTRAS`)
+
+- Entrypoint: `extras.html` · Client: Browser extension (MV3 Chrome/Edge) · Ticket: `EXT-EXTRAS`
+- Job: Record DOM-semantic Teach demonstrations from the person's tab using the Go `internal/teach/recorder.Event` schema, complete MCP OAuth 2.1 flows via `chrome.identity.launchWebAuthFlow`, match page rules offering skills, and create URL-watch routines via the Watch-this-page shortcut.
+- Binds to: `getMyPermissions` (`teach:write`, `mcp_server:write`, `routine:write`, `conversation:write`), `startTeachSession`, `stopTeachSession`, `getTeachDraft`, `saveTeachDraft`, `startMcpOAuth`, `mcpOAuthCallback`, `createRoutine`, `createConversation`, `sendMessage`
+- States: loading (`ext-extras-loading`), empty (`ext-extras-empty`), error (`ext-extras-error`), ready (`ext-extras-ready`), offline (`ext-extras-offline`)
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `ext-teach-start` | checks non-overridable site blocklist and starts a Teach recording session (`target_mode: extension`, `Idempotency-Key`, 10-minute cap) |
+| `ext-teach-protected-toggle` | toggles Protected Input mode so sensitive keystrokes pass straight to the page without being recorded |
+| `ext-teach-stop` | stops recording, uploads scrubbed events matching Go `internal/teach/recorder.Event`, and displays compiled draft metadata (`ext-teach-draft`) |
+| `ext-teach-save` | saves the compiled draft as a reusable skill (`saveTeachDraft`, `Idempotency-Key`) |
+| `ext-teach-run-skill` | starts a conversation turn running the saved skill by name |
+| `ext-oauth-connect-<serverId>` | runs `startMcpOAuth` -> `chrome.identity.launchWebAuthFlow` -> `mcpOAuthCallback` via `hugod`/cloud without storing tokens in extension storage; closing the window leaves the server `Signed out` |
+| `ext-rule-run-<ruleId>` | runs a matching page rule's offered skill explicitly (rules never auto-execute or match blocked sites) |
+| `ext-watch-page` | sanitizes the current tab URL, enforces blocklist and 5m..24h bounds, and creates a `watch` routine (`source: url`, `Idempotency-Key`) |
+| `ext-extras-retry` | reloads permissions and page rules from `error` or `offline` state |
+| `ui-version` | renders stamped 5-part extension version from `tooling/buildinfo.mjs` |

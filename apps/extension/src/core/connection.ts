@@ -33,6 +33,7 @@ export interface NativeHostRequest {
   readonly type: 'ping' | 'api';
   readonly method?: string;
   readonly path?: string;
+  readonly query?: Record<string, string>;
   readonly headers?: Record<string, string>;
   readonly body?: unknown;
 }
@@ -43,6 +44,7 @@ export interface NativeHostResponse<T = unknown> {
   readonly status: number;
   readonly version?: string;
   readonly commit?: string;
+  readonly headers?: Record<string, string>;
   readonly body?: T;
   readonly error?: {
     readonly code: string;

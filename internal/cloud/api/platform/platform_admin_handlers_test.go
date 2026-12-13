@@ -31,6 +31,8 @@ import (
 	platformapi "github.com/hugo-ai/hugo/internal/cloud/api/platform"
 	"github.com/hugo-ai/hugo/internal/httpx"
 	platformsvc "github.com/hugo-ai/hugo/internal/platform"
+	platformbifrost "github.com/hugo-ai/hugo/internal/platform/bifrost"
+	platformotel "github.com/hugo-ai/hugo/internal/platform/otel"
 	"github.com/hugo-ai/hugo/internal/seed"
 	"github.com/hugo-ai/hugo/internal/store/approvals"
 	storebilling "github.com/hugo-ai/hugo/internal/store/billing"
@@ -137,6 +139,30 @@ func setupPlatformAdminTestEnv(t *testing.T) *platformAdminTestEnv {
 		t.Fatalf("platformsvc.NewService: %v", err)
 	}
 
+	bfSvc, err := platformbifrost.NewService(platformbifrost.ServiceConfig{
+		PlatformService:        paSvc,
+		MirrorAudit:            platformapi.NewAuditMirrorFunc(paStore, base.auditChain, base.clock),
+		DefaultBackendMode:     platformbifrost.GoogleBackendVertex,
+		DefaultVertexProjectID: platformbifrost.DefaultVertexProjectID,
+		DefaultVertexRegion:    platformbifrost.DefaultVertexRegion,
+		DefaultReloadMode:      platformbifrost.ReloadModeReloadOrRestart,
+		Clock:                  base.clock,
+		Logger:                 base.logger,
+	})
+	if err != nil {
+		t.Fatalf("platformbifrost.NewService: %v", err)
+	}
+	otelSvc := platformotel.NewService(platformotel.Config{
+		Store:            paStore,
+		DefaultProjectID: platformotel.DefaultProjectID,
+		ReloadMode:       platformotel.ReloadModeSighupThenRestart,
+		HealthCheckFunc:  func(context.Context) error { return nil },
+		HotReloadFunc:    func(context.Context, string) error { return nil },
+		RestartFunc:      func(context.Context, string) error { return nil },
+		Clock:            base.clock,
+		Logger:           base.logger,
+	})
+
 	handler := platformapi.NewHandler(platformapi.Config{
 		Enforcer:        base.enforcer,
 		Prober:          base.prober,
@@ -148,6 +174,8 @@ func setupPlatformAdminTestEnv(t *testing.T) *platformAdminTestEnv {
 		Commands:        base.commands,
 		Forwarder:       base.forwarder,
 		PlatformAdmin:   paSvc,
+		PlatformBifrost: bfSvc,
+		PlatformOtel:    otelSvc,
 		Logger:          base.logger,
 		Clock:           base.clock,
 	})
@@ -1433,25 +1461,33 @@ func TestBugbotR2_PlatformContractShardsAllFourPass(t *testing.T) {
 				}
 			}
 			for _, sec := range []struct {
-				id       string
-				name     string
-				provider string
+				id            string
+				name          string
+				provider      string
+				service       string
+				secretRef     string
+				kmsKeyVersion string
+				health        string
 			}{
-				{"plat-sec-bifrost-openai", "bifrost/openai/api_key", "openai"},
-				{"plat-sec-bifrost-anthropic", "bifrost/anthropic/api_key", "anthropic"},
-				{"plat-sec-bifrost-xai", "bifrost/xai/api_key", "xai"},
+				{"plat-sec-bifrost-openai", "bifrost/openai/api_key", "openai", "bifrost", "gsm://hugo-517401/plat-sec-bifrost-openai", "local-dev-v1", platformadmin.SecretHealthOK},
+				{"plat-sec-bifrost-anthropic", "bifrost/anthropic/api_key", "anthropic", "bifrost", "gsm://hugo-517401/plat-sec-bifrost-anthropic", "local-dev-v1", platformadmin.SecretHealthOK},
+				{"plat-sec-bifrost-xai", "bifrost/xai/api_key", "xai", "bifrost", "gsm://hugo-517401/plat-sec-bifrost-xai", "local-dev-v1", platformadmin.SecretHealthOK},
+				{"plat-sec-bifrost-gemini-aistudio", "bifrost/google_ai_studio/api_key", "google_ai_studio", "bifrost", "gsm://hugo-517401/platform-bifrost-gemini-api-key", "local-dev-v1", platformadmin.SecretHealthPendingRef},
+				{"plat-sec-bifrost-gemini-vertex", "bifrost/google_vertex/adc_mode", "google_vertex", "bifrost", "adc://hugo-517401/us-central1/vertex-ai", "adc", platformadmin.SecretHealthOK},
+				{"plat-sec-contract-revoke-1", "contract/platform-revoke/fixture", "contract_fixture", "contract", "gsm://hugo-517401/contract-platform-revoke-fixture", "external-ref", platformadmin.SecretHealthPendingRef},
 			} {
 				if _, err := env.paStore.Secrets().Upsert(ctx, platformadmin.PlatformSecret{
 					ID:            sec.id,
 					Name:          sec.name,
 					Plane:         platformadmin.PlanePlatformManaged,
 					Provider:      sec.provider,
-					Service:       "bifrost",
-					SecretRef:     "gsm://hugo-517401/" + sec.id,
+					Service:       sec.service,
+					SecretRef:     sec.secretRef,
 					Fingerprint:   "sha256:seed-" + sec.id,
 					ActiveVersion: 1,
 					Status:        platformadmin.SecretStatusActive,
-					Health:        platformadmin.SecretHealthOK,
+					Health:        sec.health,
+					KMSKeyVersion: sec.kmsKeyVersion,
 					CreatedBy:     "seed",
 					UpdatedBy:     "seed",
 					CreatedAt:     now,
@@ -1614,5 +1650,212 @@ func TestBugbotR3_PlatformAdminHTTPUserIDEmailMismatchReturns409AndZeroGrants(t 
 	}
 	if _, err := env.paStore.Audit().VerifyChain(ctx); err != nil {
 		t.Fatalf("VerifyChain: %v", err)
+	}
+}
+
+func TestR1_13_RevokeFixturesSingleOwner(t *testing.T) {
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("runtime.Caller failed")
+	}
+	root := filepath.Clean(filepath.Join(filepath.Dir(file), "..", "..", "..", ".."))
+	casesDir := filepath.Join(root, "tests", "plan", "cases", "api")
+
+	specs, err := harnessapi.LoadCases(casesDir)
+	if err != nil {
+		t.Fatalf("LoadCases: %v", err)
+	}
+
+	providerToSecret := map[string]string{
+		"openai":           "plat-sec-bifrost-openai",
+		"anthropic":        "plat-sec-bifrost-anthropic",
+		"xai":              "plat-sec-bifrost-xai",
+		"google_ai_studio": "plat-sec-bifrost-gemini-aistudio",
+		"google_vertex":    "plat-sec-bifrost-gemini-vertex",
+		"google":           "plat-sec-bifrost-gemini-vertex",
+	}
+
+	resolveTarget := func(c harnessapi.CaseSpec) string {
+		switch c.OperationID {
+		case "revokePlatformSecret", "rotatePlatformSecret":
+			return strings.TrimSpace(c.PathParams["secretId"])
+		case "revokePlatformBifrostProviderSecret", "putPlatformBifrostProviderSecret":
+			pid := strings.ToLower(strings.TrimSpace(c.PathParams["providerId"]))
+			if sid, ok := providerToSecret[pid]; ok {
+				return sid
+			}
+			return "provider:" + pid
+		default:
+			return ""
+		}
+	}
+
+	revokers := make(map[string]string) // canonical secretID -> case label
+	mutators := make(map[string][]string)
+
+	for _, c := range specs {
+		// Ignore negative validation cases (e.g. expected_status >= 400).
+		if c.ExpectedStatus >= 400 {
+			continue
+		}
+		label := c.SourceFile + ":" + c.ID
+		if c.ID == "" {
+			label = c.SourceFile + ":" + c.OperationID
+		}
+
+		// Also assert R1 #14: no /api/v1/platform/bifrost/* matrix case uses cross_tenant: "404".
+		if strings.HasPrefix(c.Path, "/api/v1/platform/bifrost/") && c.CrossTenant == "404" {
+			t.Errorf("case %s uses cross_tenant: 404 on platform-scoped route %s (must be n/a)", label, c.Path)
+		}
+
+		target := resolveTarget(c)
+		if target == "" {
+			continue
+		}
+		switch c.OperationID {
+		case "revokePlatformSecret", "revokePlatformBifrostProviderSecret":
+			if prev, exists := revokers[target]; exists {
+				t.Errorf("secret fixture %q is revoked by BOTH %s and %s (violates single-owner invariant)", target, prev, label)
+			}
+			revokers[target] = label
+		case "rotatePlatformSecret", "putPlatformBifrostProviderSecret":
+			mutators[target] = append(mutators[target], label)
+		}
+	}
+
+	if len(revokers) < 4 {
+		t.Fatalf("expected at least 4 distinct revoke contract fixtures, got %d (%v)", len(revokers), revokers)
+	}
+	for secretID, revoker := range revokers {
+		if others := mutators[secretID]; len(others) > 0 {
+			t.Errorf("secret fixture %q is revoked by %s AND mutated by %v", secretID, revoker, others)
+		}
+	}
+}
+
+func TestBugbotR2_PlatformSeedManifestColumnsMatchSQLSchema(t *testing.T) {
+	ctx := context.Background()
+	env := setupPlatformAdminTestEnv(t)
+
+	sqlDB, err := env.store.DB().DB()
+	if err != nil {
+		t.Fatalf("store.DB().DB(): %v", err)
+	}
+	if _, err := sqlDB.ExecContext(ctx, "PRAGMA foreign_keys = ON"); err != nil {
+		t.Fatalf("PRAGMA foreign_keys: %v", err)
+	}
+
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("runtime.Caller failed")
+	}
+	root := filepath.Clean(filepath.Join(filepath.Dir(file), "..", "..", "..", ".."))
+	manifestsDir := filepath.Join(root, "seed", "manifests")
+	raw270, err := os.ReadFile(filepath.Join(manifestsDir, "270-platform-admin.yaml"))
+	if err != nil {
+		t.Fatalf("ReadFile(270-platform-admin.yaml): %v", err)
+	}
+	raw271, err := os.ReadFile(filepath.Join(manifestsDir, "271-platform-secrets.yaml"))
+	if err != nil {
+		t.Fatalf("ReadFile(271-platform-secrets.yaml): %v", err)
+	}
+	platformFS := fstest.MapFS{
+		"000-index.yaml":            {Data: []byte("version: 1\nmanifests:\n  - 270-platform-admin.yaml\n  - 271-platform-secrets.yaml\n")},
+		"270-platform-admin.yaml":   {Data: raw270},
+		"271-platform-secrets.yaml": {Data: raw271},
+	}
+	manifests, err := seed.LoadManifests(platformFS)
+	if err != nil {
+		t.Fatalf("LoadManifests: %v", err)
+	}
+
+	tableCols := func(table string) map[string]bool {
+		t.Helper()
+		rows, err := sqlDB.QueryContext(ctx, "PRAGMA table_info("+table+")")
+		if err != nil {
+			t.Fatalf("PRAGMA table_info(%s): %v", table, err)
+		}
+		defer rows.Close()
+		cols := make(map[string]bool)
+		for rows.Next() {
+			var (
+				cid       int
+				name      string
+				colType   string
+				notNull   int
+				dfltValue any
+				pk        int
+			)
+			if err := rows.Scan(&cid, &name, &colType, &notNull, &dfltValue, &pk); err != nil {
+				t.Fatalf("scan table_info(%s): %v", table, err)
+			}
+			cols[name] = true
+		}
+		if len(cols) == 0 {
+			t.Fatalf("table %s missing from platformadmin SQL schema", table)
+		}
+		return cols
+	}
+
+	// Verify 0023_platform_admin.sql Postgres DDL also uses version_num (not version).
+	pgDDL, err := os.ReadFile(filepath.Join(root, "db", "migrations", "0023_platform_admin.sql"))
+	if err != nil {
+		t.Fatalf("ReadFile(0023_platform_admin.sql): %v", err)
+	}
+	if !strings.Contains(string(pgDDL), "UNIQUE (secret_id, version_num)") {
+		t.Fatalf("expected 0023_platform_admin.sql to declare UNIQUE (secret_id, version_num)")
+	}
+
+	checkedSections := 0
+	foundContractVersion := false
+	for _, m := range manifests {
+		for _, sec := range m.NormalizedSections() {
+			if !strings.HasPrefix(sec.Entity, "platform_") {
+				continue
+			}
+			checkedSections++
+			cols := tableCols(sec.Entity)
+			for _, nk := range sec.NaturalKey {
+				if !cols[nk] {
+					t.Errorf("%s section %s natural_key column %q does not exist in table schema (cols=%v)", m.Name, sec.Entity, nk, cols)
+				}
+			}
+			for i, rec := range sec.Records {
+				for k := range rec {
+					if !cols[k] {
+						t.Errorf("%s section %s record[%d] column %q does not exist in table schema", m.Name, sec.Entity, i, k)
+					}
+				}
+				// Execute live SQL INSERT for platform_secrets & platform_secret_versions to verify
+				// NOT NULL, CHECK, FK, and UNIQUE constraints match the real table DDL.
+				if sec.Entity == "platform_secrets" || sec.Entity == "platform_secret_versions" {
+					colNames := make([]string, 0, len(rec))
+					placeholders := make([]string, 0, len(rec))
+					args := make([]any, 0, len(rec))
+					for k, v := range rec {
+						colNames = append(colNames, k)
+						placeholders = append(placeholders, "?")
+						args = append(args, v)
+					}
+					query := "INSERT INTO " + sec.Entity + " (" + strings.Join(colNames, ", ") + ") VALUES (" + strings.Join(placeholders, ", ") + ")"
+					if _, err := sqlDB.ExecContext(ctx, query, args...); err != nil {
+						t.Errorf("%s SQL INSERT into %s record[%d] failed: %v", m.Name, sec.Entity, i, err)
+					}
+					if sec.Entity == "platform_secret_versions" && rec["id"] == "01JPLATSECVER0000000000101" {
+						if vNum, ok := rec["version_num"]; !ok || vNum == nil {
+							t.Errorf("contract revoke fixture 01JPLATSECVER0000000000101 missing version_num")
+						} else {
+							foundContractVersion = true
+						}
+					}
+				}
+			}
+		}
+	}
+	if checkedSections == 0 {
+		t.Fatal("expected platform_* seed sections to be validated")
+	}
+	if !foundContractVersion {
+		t.Fatal("expected 01JPLATSECVER0000000000101 in 270-platform-admin.yaml platform_secret_versions")
 	}
 }

@@ -1,0 +1,21 @@
+# Load and soak verification test-plan catalog (Ticket: VER-LOAD).
+ticket: VER-LOAD
+facet: load
+suite: tests/load
+cases:
+  - id: LOAD-01
+    ac: VER-LOAD AC-1
+    description: Tunnel forwarding, event-stream cursor replay, and streaming inference proxy benchmarks meet thresholds.yaml and write version-stamped JSON results.
+    command: go test -race ./tests/load/... -run TestVerLoad_AC1
+  - id: LOAD-02
+    ac: VER-LOAD AC-2
+    description: Lowering a threshold below observed metrics fails EvaluateThresholds naming the breached suite and metric.
+    command: go test -race ./tests/load/... -run TestVerLoad_AC2
+  - id: LOAD-03
+    ac: VER-LOAD AC-3
+    description: k6 scripts (tunnel.js, stream.js, inference.js) declare NFR thresholds, handleSummary output to tests/plan/results/<version>/load/, and pass k6 inspect when k6 is available.
+    command: go test -race ./tests/load/... -run TestVerLoad_AC3
+  - id: LOAD-04
+    ac: VER-LOAD AC-4
+    description: thresholds.yaml encodes 2,000-device tunnel, 5,000-subscriber stream, and 300-stream inference targets and supports HUGO_STACK_URL live-stack verification.
+    command: go test -race ./tests/load/... -run TestVerLoad_AC4

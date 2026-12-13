@@ -40,6 +40,7 @@ BUNDLE_DIR_RAW=""
 HUGOD_BIN_RAW=""
 GPG_KEY="${HUGO_APT_GPG_KEY_ID:-${GPG_KEY_ID:-}}"
 GPG_HOME_RAW="${GNUPGHOME:-}"
+APPIMAGE_RUNTIME_FILE_RAW="${APPIMAGE_RUNTIME_FILE:-}"
 ALLOW_UNSIGNED=0
 ALLOW_PORTABLE_APPIMAGE="${HUGO_ALLOW_PORTABLE_APPIMAGE:-0}"
 SUITE="stable"
@@ -57,6 +58,7 @@ Options:
   --hugod-bin PATH           Pre-built stamped hugod Linux binary
   --gpg-key ID               GPG key ID/fingerprint for signing apt metadata
   --gpg-home DIR             Isolated GNUPGHOME directory
+  --runtime-file PATH        Pinned AppImage type2-runtime binary passed to appimagetool --runtime-file
   --suite NAME               Apt distribution suite/codename (default: stable)
   --component NAME           Apt component name (default: main)
   --allow-unsigned           Permit unsigned output (recorded as signed=false)
@@ -90,6 +92,10 @@ while [ $# -gt 0 ]; do
       ;;
     --gpg-home)
       GPG_HOME_RAW="${2:?--gpg-home requires a directory}"
+      shift 2
+      ;;
+    --runtime-file)
+      APPIMAGE_RUNTIME_FILE_RAW="${2:?--runtime-file requires a file path}"
       shift 2
       ;;
     --suite)
@@ -148,6 +154,7 @@ OUT_DIR="$(normalize_path "$OUT_DIR_RAW")"
 BUNDLE_DIR="$(normalize_path "$BUNDLE_DIR_RAW")"
 HUGOD_BIN="$(normalize_path "$HUGOD_BIN_RAW")"
 GPG_HOME="$(normalize_path "$GPG_HOME_RAW")"
+APPIMAGE_RUNTIME_FILE="$(normalize_path "$APPIMAGE_RUNTIME_FILE_RAW")"
 
 scrub_git_local_env
 cd "$REPO_ROOT"
@@ -443,8 +450,19 @@ if [ -z "$APPIMAGETOOL_BIN" ] && command -v appimagetool >/dev/null 2>&1; then
 fi
 
 if [ -n "$APPIMAGETOOL_BIN" ] && [ -x "$APPIMAGETOOL_BIN" ]; then
+  appimagetool_args=(--no-appstream)
+  if [ -n "$APPIMAGE_RUNTIME_FILE" ]; then
+    if [ ! -f "$APPIMAGE_RUNTIME_FILE" ]; then
+      printf 'pkg-linux build: APPIMAGE_RUNTIME_FILE not found: %s\n' "$APPIMAGE_RUNTIME_FILE" >&2
+      exit 1
+    fi
+    appimagetool_args+=(--runtime-file "$APPIMAGE_RUNTIME_FILE")
+  elif [ "${CI:-}" = "true" ] || [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+    printf 'pkg-linux build: refusing to invoke appimagetool in CI without pinned APPIMAGE_RUNTIME_FILE (--runtime-file)\n' >&2
+    exit 1
+  fi
   APPIMAGE_EXTRACT_AND_RUN=1 ARCH="$APPIMAGE_ARCH" \
-    "$APPIMAGETOOL_BIN" --no-appstream "$APPDIR" "$APPIMAGE_OUT" >/dev/null
+    "$APPIMAGETOOL_BIN" "${appimagetool_args[@]}" "$APPDIR" "$APPIMAGE_OUT" >/dev/null
   chmod 0755 "$APPIMAGE_OUT"
   printf '[pkg-linux:build] built %s (appimagetool)\n' "$APPIMAGE_OUT"
 elif [ "$ALLOW_PORTABLE_APPIMAGE" = "1" ]; then

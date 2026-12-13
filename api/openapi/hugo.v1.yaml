@@ -52,6 +52,7 @@ tags:
 - name: public
 - name: platform
 - name: tunnel
+- name: showcase
 paths:
   /api/v1/auth/sso/start:
     $ref: paths/auth.yaml#/~1api~1v1~1auth~1sso~1start
@@ -521,6 +522,18 @@ paths:
     $ref: paths/scim.yaml#/~1scim~1v2~1Groups
   /scim/v2/Groups/{id}:
     $ref: paths/scim.yaml#/~1scim~1v2~1Groups~1{id}
+  /api/v1/research/bundles:
+    $ref: paths/research.yaml#/~1api~1v1~1research~1bundles
+  /api/v1/research/bundles/{id}:
+    $ref: paths/research.yaml#/~1api~1v1~1research~1bundles~1{id}
+  /api/v1/research/bundles/{id}/export:
+    $ref: paths/research.yaml#/~1api~1v1~1research~1bundles~1{id}~1export
+  /api/v1/showcase-templates:
+    $ref: paths/showcase.yaml#/~1api~1v1~1showcase-templates
+  /api/v1/showcase-templates/{templateId}:
+    $ref: paths/showcase.yaml#/~1api~1v1~1showcase-templates~1{templateId}
+  /api/v1/showcase-templates/{templateId}/plan:
+    $ref: paths/showcase.yaml#/~1api~1v1~1showcase-templates~1{templateId}~1plan
 components:
   securitySchemes:
     session:
@@ -554,6 +567,15 @@ components:
       schema:
         type: string
         maxLength: 128
+    ShowcaseTemplateId:
+      name: templateId
+      in: path
+      required: true
+      description: Showcase template id, for example `founder-ops`.
+      schema:
+        type: string
+        pattern: ^[a-z][a-z0-9-]{1,63}$
+      example: founder-ops
   headers:
     Version:
       schema:
@@ -7617,6 +7639,53 @@ components:
           type: string
           maxLength: 500
           description: Optional audit reason for revoking the secret.
+    PlatformOtelValidationError:
+      type: object
+      required:
+      - code
+      - path
+      - message
+      properties:
+        code:
+          type: string
+          description: Deterministic machine-readable validation error code.
+        path:
+          type: string
+          description: YAML or JSON field path that failed validation.
+        message:
+          type: string
+          description: Sanitized human-readable explanation (never echoes secret values).
+    PlatformOtelRevisionSummary:
+      type: object
+      properties:
+        id:
+          type: string
+        revision:
+          type: string
+          description: Revision identifier (e.g. otel-r1).
+        revision_number:
+          type: integer
+          format: int64
+        digest:
+          type: string
+          description: SHA-256 digest of the collector configuration text.
+        status:
+          type: string
+          description: Revision status (`draft`, `validated`, `active`, `rolled_back`, `failed`).
+        exporter_mode:
+          type: string
+        project_id:
+          type: string
+        summary:
+          type: string
+        created_by:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        applied_at:
+          type: string
+          format: date-time
     PlatformConfigValidationResult:
       type: object
       properties:
@@ -7626,6 +7695,39 @@ components:
           type: array
           items:
             type: string
+        revision:
+          type: string
+          description: Optional candidate or active config revision identifier.
+        provider_id:
+          type: string
+          description: Optional provider pool identifier when returned from a connectivity probe.
+        google_backend_mode:
+          type: string
+          description: Active or candidate Gemini backend mode (`google_vertex` or `google_ai_studio`).
+        health:
+          type: string
+          description: Resulting probe or readiness state (`ok`, `degraded`, `error`, `revoked`).
+        latency_ms:
+          type: integer
+          format: int64
+          description: Optional probe latency in milliseconds.
+        checked_at:
+          type: string
+          format: date-time
+          description: UTC timestamp of validation or probe execution.
+        audit_id:
+          type: string
+          description: Optional immutable platform admin audit row identifier.
+        errors:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlatformOtelValidationError'
+        digest:
+          type: string
+        exporter_mode:
+          type: string
+        project_id:
+          type: string
     PlatformOtelStatus:
       type: object
       properties:
@@ -7639,6 +7741,40 @@ components:
           type: string
         reload_mode:
           type: string
+        active_revision:
+          type: string
+        revision_number:
+          type: integer
+          format: int64
+        config_digest:
+          type: string
+        last_action:
+          type: string
+        last_action_mode:
+          type: string
+        last_action_outcome:
+          type: string
+        last_action_at:
+          type: string
+          format: date-time
+        health_checked_at:
+          type: string
+          format: date-time
+        restart_count:
+          type: integer
+          format: int64
+        rolled_back:
+          type: boolean
+        rollback_revision:
+          type: string
+        audit_id:
+          type: string
+        error:
+          type: string
+        revisions:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlatformOtelRevisionSummary'
     PlatformOtelConfig:
       type: object
       properties:
@@ -7650,8 +7786,70 @@ components:
           type: string
         project_id:
           type: string
+        revision_number:
+          type: integer
+          format: int64
+        digest:
+          type: string
+        status:
+          type: string
+        reload_mode:
+          type: string
+        summary:
+          type: string
+        reason:
+          type: string
+          maxLength: 500
+        updated_by:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
+        applied_at:
+          type: string
+          format: date-time
+        audit_id:
+          type: string
+        revisions:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlatformOtelRevisionSummary'
+    PlatformBifrostCircuitBreaker:
+      type: object
+      description: Circuit-breaker policy governing platform-managed Bifrost upstream provider pools.
+      properties:
+        failure_threshold:
+          type: integer
+          minimum: 1
+          description: Consecutive upstream failures before opening the provider circuit.
+        cooldown_seconds:
+          type: integer
+          minimum: 1
+          description: Cooldown period in seconds before transitioning to half-open.
+        half_open_max_calls:
+          type: integer
+          minimum: 1
+          description: Probe requests allowed while the circuit is half-open.
+        state:
+          type: string
+          description: Observed aggregate circuit state (`closed`, `open`, `half_open`).
+    PlatformBifrostRoutingPolicy:
+      type: object
+      description: Routing, fallback, and circuit-breaker policy for platform-managed Bifrost upstream pools (`credential_source=platform_managed`).
+      properties:
+        default_provider:
+          type: string
+          description: Primary upstream provider pool (`google`, `openai`, `anthropic`, `xai`).
+        fallback_order:
+          type: array
+          items:
+            type: string
+          description: Ordered list of platform-managed fallback upstream provider pools.
+        circuit_breaker:
+          $ref: '#/components/schemas/PlatformBifrostCircuitBreaker'
     PlatformBifrostStatus:
       type: object
+      description: Platform-managed Bifrost gateway health, active upstream pools, Gemini backend mode, Vertex AI readiness, and reload/restart healthz verification status.
       properties:
         service:
           type: string
@@ -7663,10 +7861,68 @@ components:
             type: string
         google_backend_mode:
           type: string
+          description: Explicit Gemini backend mode (`google_vertex` or `google_ai_studio`).
         reload_mode:
           type: string
+          description: Active reload/restart strategy (`reload_or_restart`, `reload_only`, `supervised_restart`).
+        revision:
+          type: string
+          description: Active persisted Bifrost configuration revision identifier (e.g. `bf-r1`).
+        plane:
+          type: string
+          description: Control plane owner; always `platform_managed`.
+        credential_source:
+          type: string
+          description: Upstream credential attribution for platform-managed inference; always `platform_managed`.
+        vertex_project_id:
+          type: string
+          description: Active Google Cloud Vertex AI project identifier (default `hugo-517401`).
+        vertex_region:
+          type: string
+          description: Primary Google Cloud Vertex AI region (default `us-central1`).
+        vertex_regions:
+          type: array
+          items:
+            type: string
+          description: Configured Vertex AI discovery/routing regions.
+        vertex_api_enabled:
+          type: boolean
+          description: Whether `aiplatform.googleapis.com` enablement check succeeded for `vertex_project_id`.
+        vertex_iam_ready:
+          type: boolean
+          description: Whether Vertex AI ADC / Workload Identity IAM readiness check succeeded.
+        routing:
+          $ref: '#/components/schemas/PlatformBifrostRoutingPolicy'
+        secret_revisions:
+          type: object
+          additionalProperties:
+            type: string
+          description: Map of provider pool ID to active platform-managed secret version/revision (metadata only; never plaintext).
+        last_action:
+          type: string
+          description: Most recent lifecycle operation (`status`, `config_update`, `reload`, `supervised_restart`).
+        last_action_outcome:
+          type: string
+          description: Outcome of the most recent lifecycle operation (`ok`, `fallback_restart_ok`, `failed`).
+        healthz_verified:
+          type: boolean
+          description: True only when post-action `/healthz` verification returned healthy.
+        healthz_status_code:
+          type: integer
+          description: HTTP status code observed on the latest `/healthz` verification probe.
+        healthz_checked_at:
+          type: string
+          format: date-time
+          description: UTC timestamp of the latest `/healthz` verification probe.
+        updated_at:
+          type: string
+          format: date-time
+        audit_id:
+          type: string
+          description: Immutable platform admin audit row identifier for the latest mutation.
     PlatformBifrostConfig:
       type: object
+      description: Persisted platform-managed Bifrost configuration revision, Gemini backend mode, Vertex AI target, and routing/fallback/circuit-breaker policy.
       properties:
         revision:
           type: string
@@ -7674,12 +7930,48 @@ components:
           type: string
         google_backend_mode:
           type: string
+          description: Explicit Gemini backend mode (`google_vertex` or `google_ai_studio`).
         default_vertex_project_id:
           type: string
+          description: Default Google Cloud project ID for `google_vertex` mode (default `hugo-517401`).
         default_vertex_region:
           type: string
+          description: Default Google Cloud region for `google_vertex` mode (default `us-central1`).
+        plane:
+          type: string
+          description: Optional plane guard; if provided must be `platform_managed`.
+        credential_source:
+          type: string
+          description: Optional credential source guard; if provided must be `platform_managed` (never `tenant_byok`).
+        reload_mode:
+          type: string
+          description: Config apply strategy (`reload_or_restart`, `reload_only`, `supervised_restart`).
+        vertex_regions:
+          type: array
+          items:
+            type: string
+        routing:
+          $ref: '#/components/schemas/PlatformBifrostRoutingPolicy'
+        secret_revisions:
+          type: object
+          additionalProperties:
+            type: string
+          description: Metadata-only snapshot of active platform-managed provider secret versions.
+        reason:
+          type: string
+          maxLength: 500
+          description: Operator audit reason recorded before mutating Bifrost config.
+        updated_by:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
+        audit_id:
+          type: string
+          description: Immutable platform admin audit row identifier for this revision.
     PlatformBifrostProvider:
       type: object
+      description: Metadata-only view of one platform-managed Bifrost upstream provider pool. Never contains plaintext secret values or tenant BYOK credentials.
       properties:
         provider_id:
           type: string
@@ -7687,13 +7979,93 @@ components:
           type: string
         credential_source:
           type: string
+          description: Always `platform_managed` (strictly isolated from `tenant_byok`).
         health:
           type: string
+          description: Provider pool health (`ok`, `pending_ref`, `degraded`, `revoked`).
         fingerprint:
           type: string
+          description: Non-reversible SHA-256 fingerprint prefix or `adc` marker.
         rotated_at:
           type: string
           format: date-time
+        plane:
+          type: string
+          description: Always `platform_managed`.
+        google_backend_mode:
+          type: string
+          description: For Google/Gemini pools, `google_vertex` or `google_ai_studio`.
+        secret_id:
+          type: string
+          description: Platform secret metadata ID backing this pool (metadata ref only).
+        secret_ref:
+          type: string
+          description: Non-sensitive secret reference (`gsm:...`, `env:...`, or `adc://...`).
+        version:
+          type: string
+          description: Current active secret revision (e.g. `v1`, `v2`, `adc`, `revoked`).
+        kms_key_version:
+          type: string
+          description: KMS key version used to wrap the secret DEK (or `adc`).
+        auth_mode:
+          type: string
+          description: Authentication mechanism (`adc` or `kms_secret_ref`).
+        vertex_project_id:
+          type: string
+        vertex_region:
+          type: string
+        circuit_state:
+          type: string
+          description: Circuit breaker state for this pool (`closed`, `open`, `half_open`).
+        revoked_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        audit_id:
+          type: string
+          description: Immutable platform admin audit row identifier for the latest mutation.
+    PlatformBifrostProviderListResponse:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlatformBifrostProvider'
+    PutPlatformBifrostProviderSecretRequest:
+      type: object
+      additionalProperties: true
+      description: Write-only request payload to rotate or bind a `platform_managed` Bifrost upstream provider secret or reference. Plaintext `secret_value` is envelope-encrypted immediately via KMS and never echoed, logged, or stored in audit metadata.
+      properties:
+        plane:
+          type: string
+          description: Optional guard; if provided must be `platform_managed`.
+        credential_source:
+          type: string
+          description: Optional guard; if provided must be `platform_managed` (never `tenant_byok`).
+        google_backend_mode:
+          type: string
+          description: Optional Gemini backend selector (`google_vertex` or `google_ai_studio`) when targeting the `google` provider pool.
+        secret_value:
+          type: string
+          writeOnly: true
+          description: Write-only plaintext API key sealed via KMS envelope encryption under platform AAD.
+        secret_ref:
+          type: string
+          maxLength: 512
+          description: Optional external secret reference (`gsm:...`, `env:...`, or `adc://...` for `google_vertex`).
+        vertex_project_id:
+          type: string
+          maxLength: 128
+          description: Optional Vertex AI GCP project ID override when configuring `google_vertex`.
+        vertex_region:
+          type: string
+          maxLength: 64
+          description: Optional Vertex AI region override when configuring `google_vertex`.
+        reason:
+          type: string
+          maxLength: 500
     PublicCloudOverallStatus:
       type: string
       description: Aggregate public health status of the HUGO cloud fleet.
@@ -10136,3 +10508,862 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/SelectionCandidate'
+    ResearchStatus:
+      type: string
+      description: Lifecycle status of a Special Research Mode gatherer bundle (`CR-009`, `D-054`).
+      enum:
+      - decomposing
+      - gathering
+      - synthesizing
+      - done
+      - failed
+    ResearchArtifactFormat:
+      type: string
+      description: Export format for a compiled cited research deliverable.
+      enum:
+      - md
+      - html
+      - pdf
+    ResearchSourceKind:
+      type: string
+      description: Read-only evidence source channel collected by the Research Gatherer.
+      enum:
+      - web
+      - mcp
+      - mail
+      - doc
+      - file
+    ResearchNoteConfidence:
+      type: string
+      description: Extraction confidence level for a structured gatherer note.
+      enum:
+      - high
+      - medium
+      - low
+    ResearchContradiction:
+      type: object
+      description: Cross-source discrepancy flagged by the Research Gatherer contradiction checker.
+      required:
+      - topic
+      - claim_a
+      - source_a
+      - claim_b
+      - source_b
+      properties:
+        topic:
+          type: string
+        claim_a:
+          type: string
+        source_a:
+          type: string
+        claim_b:
+          type: string
+        source_b:
+          type: string
+        resolution:
+          type: string
+    GathererSource:
+      type: object
+      description: Off-context tainted evidence snapshot persisted in `gatherer_sources`.
+      required:
+      - id
+      - bundle_id
+      - source_kind
+      - uri
+      - tainted
+      - fetched_at
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-Z]{26}$
+        bundle_id:
+          type: string
+          pattern: ^[0-9A-Z]{26}$
+        source_kind:
+          $ref: '#/components/schemas/ResearchSourceKind'
+        uri:
+          type: string
+        title:
+          type: string
+        snapshot_blob_sha:
+          type: string
+        content_hash:
+          type: string
+        tainted:
+          type: boolean
+          description: Always `true` for untrusted evidence ingested by the Research Gatherer.
+        fetched_at:
+          type: string
+          format: date-time
+    GathererNote:
+      type: object
+      description: Structured extracted claim persisted in `gatherer_notes`.
+      required:
+      - id
+      - bundle_id
+      - sub_question_idx
+      - claim
+      - excerpt
+      - confidence
+      - created_at
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-Z]{26}$
+        bundle_id:
+          type: string
+          pattern: ^[0-9A-Z]{26}$
+        source_id:
+          type: string
+          pattern: ^[0-9A-Z]{26}$
+        sub_question_idx:
+          type: integer
+          minimum: 0
+        claim:
+          type: string
+        excerpt:
+          type: string
+        confidence:
+          $ref: '#/components/schemas/ResearchNoteConfidence'
+        created_at:
+          type: string
+          format: date-time
+    ResearchBundle:
+      type: object
+      description: Summary projection of `research_bundles` (tenant column never returned).
+      required:
+      - id
+      - bot_id
+      - title
+      - query
+      - status
+      - sub_questions
+      - contradictions
+      - artifact_format
+      - storage_tier
+      - created_at
+      - updated_at
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-Z]{26}$
+        bot_id:
+          type: string
+          pattern: ^[0-9A-Z]{26}$
+        conversation_id:
+          type: string
+          pattern: ^[0-9A-Z]{26}$
+        run_id:
+          type: string
+          pattern: ^[0-9A-Z]{26}$
+        title:
+          type: string
+        query:
+          type: string
+        status:
+          $ref: '#/components/schemas/ResearchStatus'
+        sub_questions:
+          type: array
+          items:
+            type: string
+        contradictions:
+          type: array
+          items:
+            $ref: '#/components/schemas/ResearchContradiction'
+        artifact_blob_sha:
+          type: string
+        artifact_format:
+          $ref: '#/components/schemas/ResearchArtifactFormat'
+        storage_tier:
+          $ref: '#/components/schemas/StorageTier'
+        source_count:
+          type: integer
+          minimum: 0
+        note_count:
+          type: integer
+          minimum: 0
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    ResearchBundleDetail:
+      type: object
+      description: Full inspection view of a research bundle including source ledger, structured notes, contradictions, and optional signed Cloud export URL.
+      required:
+      - id
+      - bot_id
+      - title
+      - query
+      - status
+      - sub_questions
+      - contradictions
+      - artifact_format
+      - storage_tier
+      - sources
+      - notes
+      - created_at
+      - updated_at
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-Z]{26}$
+        bot_id:
+          type: string
+          pattern: ^[0-9A-Z]{26}$
+        conversation_id:
+          type: string
+          pattern: ^[0-9A-Z]{26}$
+        run_id:
+          type: string
+          pattern: ^[0-9A-Z]{26}$
+        title:
+          type: string
+        query:
+          type: string
+        status:
+          $ref: '#/components/schemas/ResearchStatus'
+        sub_questions:
+          type: array
+          items:
+            type: string
+        contradictions:
+          type: array
+          items:
+            $ref: '#/components/schemas/ResearchContradiction'
+        artifact_blob_sha:
+          type: string
+        artifact_format:
+          $ref: '#/components/schemas/ResearchArtifactFormat'
+        storage_tier:
+          $ref: '#/components/schemas/StorageTier'
+        source_count:
+          type: integer
+          minimum: 0
+        note_count:
+          type: integer
+          minimum: 0
+        dispatch_mode:
+          type: string
+          description: Indicates how execution was dispatched (`forwarded` to active companion, `queued` for offline companion, or `local` cloud gatherer).
+          enum:
+          - forwarded
+          - queued
+          - local
+        export_url:
+          type: string
+          format: uri
+          description: Optional short-lived pre-signed Cloud GET URL for the persisted deliverable blob.
+        export_expires_at:
+          type: string
+          format: date-time
+          description: UTC expiry timestamp of `export_url`.
+        sources:
+          type: array
+          items:
+            $ref: '#/components/schemas/GathererSource'
+        notes:
+          type: array
+          items:
+            $ref: '#/components/schemas/GathererNote'
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    ResearchBundleList:
+      type: object
+      description: Cursor-paginated list of research bundles.
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ResearchBundle'
+        next_cursor:
+          type: string
+    CreateResearchBundleRequest:
+      type: object
+      description: Payload to launch a Special Research Mode gatherer bundle.
+      required:
+      - bot_id
+      - title
+      - query
+      properties:
+        bot_id:
+          type: string
+          pattern: ^[0-9A-Z]{26}$
+        title:
+          type: string
+          minLength: 1
+          maxLength: 256
+        query:
+          type: string
+          minLength: 1
+          maxLength: 4096
+        conversation_id:
+          type: string
+          pattern: ^[0-9A-Z]{26}$
+        run_id:
+          type: string
+          pattern: ^[0-9A-Z]{26}$
+        device_id:
+          type: string
+          pattern: ^[0-9A-Z]{26}$
+        sub_questions:
+          type: array
+          maxItems: 8
+          items:
+            type: string
+            minLength: 1
+            maxLength: 512
+        artifact_format:
+          $ref: '#/components/schemas/ResearchArtifactFormat'
+        storage_tier:
+          $ref: '#/components/schemas/StorageTier'
+    ShowcaseRealm:
+      type: string
+      description: hugo.smldev.net use-case realm.
+      enum:
+      - at_home
+      - at_work
+      - for_builders
+      - for_founders
+    ShowcaseWebsiteCopy:
+      type: object
+      description: The use case's website copy, verbatim, with its source revision.
+      required:
+      - source
+      - time_tag
+      - headline
+      - ask
+      - what_hugo_does
+      - human_control
+      - outcome
+      - tools_used
+      properties:
+        source:
+          type: string
+        time_tag:
+          type: string
+        headline:
+          type: string
+        ask:
+          type: string
+        what_hugo_does:
+          type: array
+          items:
+            type: string
+        human_control:
+          type: string
+        outcome:
+          type: string
+        tools_used:
+          type: array
+          items:
+            type: string
+    ShowcaseVariable:
+      type: object
+      description: A typed template variable referenced as `{{vars.<key>}}`.
+      required:
+      - key
+      - type
+      - description
+      - default
+      properties:
+        key:
+          type: string
+        type:
+          type: string
+          enum:
+          - string
+          - int
+          - number
+          - bool
+        description:
+          type: string
+        default:
+          description: Default value of the declared type.
+    ShowcaseToolBinding:
+      type: object
+      description: A tool the template exposes to its bots and the policy action kind it is gated as.
+      required:
+      - name
+      - tool
+      - builtin
+      - kind
+      - read_only
+      - catalog_ask
+      - purpose
+      properties:
+        name:
+          type: string
+          description: Registered tool name (`<integration>__<tool>` for connector tools).
+        integration:
+          type: string
+        tool:
+          type: string
+        builtin:
+          type: boolean
+        kind:
+          type: string
+          description: Policy action kind (never weaker than the catalog or the classifier).
+        read_only:
+          type: boolean
+        catalog_ask:
+          type: boolean
+          description: True when the integration catalog defaults the tool to `ask`.
+        purpose:
+          type: string
+    ShowcaseSkillRef:
+      type: object
+      required:
+      - ref
+      - source
+      - bot
+      - note
+      properties:
+        ref:
+          type: string
+        source:
+          type: string
+          enum:
+          - teach
+          - plugin
+          - example
+        bot:
+          type: string
+        note:
+          type: string
+    ShowcasePrerequisite:
+      type: object
+      description: Something the owner connects once (never a secret value).
+      required:
+      - kind
+      - ref
+      - note
+      properties:
+        kind:
+          type: string
+          enum:
+          - integration
+          - credential
+          - skill
+          - plugin
+          - model
+          - workspace
+        ref:
+          type: string
+        note:
+          type: string
+    ShowcaseGrant:
+      type: object
+      required:
+      - kind
+      - ref
+      properties:
+        kind:
+          type: string
+        ref:
+          type: string
+    ShowcaseBot:
+      type: object
+      required:
+      - key
+      - name
+      - instructions
+      - approval_mode
+      - placement
+      - memory_on
+      - grants
+      properties:
+        key:
+          type: string
+        name:
+          type: string
+        avatar:
+          type: string
+        instructions:
+          type: string
+        approval_mode:
+          type: string
+        placement:
+          type: string
+        memory_on:
+          type: boolean
+        models:
+          type: object
+          additionalProperties: true
+        default_selection:
+          type: object
+          additionalProperties: true
+        grants:
+          type: array
+          items:
+            $ref: '#/components/schemas/ShowcaseGrant'
+    ShowcaseChannel:
+      type: object
+      required:
+      - name
+      - instructions
+      - routing
+      - members
+      properties:
+        name:
+          type: string
+        instructions:
+          type: string
+        routing:
+          type: string
+        lead_bot:
+          type: string
+        members:
+          type: array
+          items:
+            type: string
+    ShowcaseTrigger:
+      type: object
+      required:
+      - kind
+      - spec
+      properties:
+        kind:
+          type: string
+        spec:
+          type: object
+          additionalProperties: true
+    ShowcaseStep:
+      type: object
+      required:
+      - step_key
+      - title
+      - depends_on
+      - tool_or_prompt
+      - timeout_sec
+      - on_failure
+      properties:
+        step_key:
+          type: string
+        title:
+          type: string
+        depends_on:
+          type: array
+          items:
+            type: string
+        condition_cel:
+          type: string
+        tool_or_prompt:
+          type: object
+          additionalProperties: true
+        timeout_sec:
+          type: integer
+        retry_policy:
+          type: object
+          additionalProperties: true
+        on_failure:
+          type: string
+    ShowcaseRoutine:
+      type: object
+      required:
+      - key
+      - bot
+      - name
+      - instruction
+      - enabled
+      - remember_items
+      - retry
+      - workflow_mode
+      - triggers
+      properties:
+        key:
+          type: string
+        bot:
+          type: string
+        name:
+          type: string
+        instruction:
+          type: string
+        model:
+          type: object
+          additionalProperties: true
+        enabled:
+          type: boolean
+        remember_items:
+          type: boolean
+        retry:
+          type: string
+        workflow_mode:
+          type: string
+        briefing_template:
+          type: string
+        triggers:
+          type: array
+          items:
+            $ref: '#/components/schemas/ShowcaseTrigger'
+        steps:
+          type: array
+          items:
+            $ref: '#/components/schemas/ShowcaseStep'
+    ShowcasePolicyRule:
+      type: object
+      required:
+      - rule_id
+      - bot
+      - when_cel
+      - then
+      - reason
+      properties:
+        rule_id:
+          type: string
+        bot:
+          type: string
+        when_cel:
+          type: string
+        then:
+          type: string
+          description: Templates may only tighten policy.
+          pattern: ^(ask|deny)$
+        reason:
+          type: string
+        granted_on_kind_card:
+          type: boolean
+    ShowcaseOutputs:
+      type: object
+      required:
+      - deliver
+      - description
+      properties:
+        deliver:
+          type: string
+        formats:
+          type: array
+          items:
+            type: string
+        description:
+          type: string
+    ShowcaseTemplateSummary:
+      type: object
+      required:
+      - id
+      - realm
+      - rank
+      - headline
+      - time_tag
+      - summary
+      - creation_modes
+      - integrations
+      - bot_count
+      - routine_count
+      - gaps
+      properties:
+        id:
+          type: string
+        realm:
+          $ref: '#/components/schemas/ShowcaseRealm'
+        rank:
+          type: integer
+        headline:
+          type: string
+        time_tag:
+          type: string
+        summary:
+          type: string
+        creation_modes:
+          type: array
+          items:
+            type: string
+        integrations:
+          type: array
+          items:
+            type: string
+        bot_count:
+          type: integer
+        routine_count:
+          type: integer
+        gaps:
+          type: array
+          description: GAP-REPORT ids for capabilities the use case still lacks.
+          items:
+            type: string
+    ShowcaseTemplate:
+      type: object
+      required:
+      - id
+      - realm
+      - rank
+      - headline
+      - time_tag
+      - summary
+      - creation_modes
+      - integrations
+      - bot_count
+      - routine_count
+      - gaps
+      - website
+      - variables
+      - tools
+      - prerequisites
+      - bots
+      - routines
+      - policy_rules
+      - outputs
+      properties:
+        id:
+          type: string
+        realm:
+          $ref: '#/components/schemas/ShowcaseRealm'
+        rank:
+          type: integer
+        headline:
+          type: string
+        time_tag:
+          type: string
+        summary:
+          type: string
+        creation_modes:
+          type: array
+          items:
+            type: string
+        integrations:
+          type: array
+          items:
+            type: string
+        bot_count:
+          type: integer
+        routine_count:
+          type: integer
+        gaps:
+          type: array
+          items:
+            type: string
+        website:
+          $ref: '#/components/schemas/ShowcaseWebsiteCopy'
+        variables:
+          type: array
+          items:
+            $ref: '#/components/schemas/ShowcaseVariable'
+        tools:
+          type: array
+          items:
+            $ref: '#/components/schemas/ShowcaseToolBinding'
+        skills:
+          type: array
+          items:
+            $ref: '#/components/schemas/ShowcaseSkillRef'
+        prerequisites:
+          type: array
+          items:
+            $ref: '#/components/schemas/ShowcasePrerequisite'
+        bots:
+          type: array
+          items:
+            $ref: '#/components/schemas/ShowcaseBot'
+        channel:
+          $ref: '#/components/schemas/ShowcaseChannel'
+        routines:
+          type: array
+          items:
+            $ref: '#/components/schemas/ShowcaseRoutine'
+        policy_rules:
+          type: array
+          items:
+            $ref: '#/components/schemas/ShowcasePolicyRule'
+        outputs:
+          $ref: '#/components/schemas/ShowcaseOutputs'
+    ShowcasePlanRequest:
+      type: object
+      properties:
+        variables:
+          type: object
+          description: Typed overrides keyed by variable key.
+          additionalProperties: true
+    ShowcasePlanStep:
+      type: object
+      required:
+      - key
+      - operation
+      - method
+      - path
+      - body
+      - authz
+      properties:
+        key:
+          type: string
+        operation:
+          type: string
+          description: operationId of the existing API call this step makes.
+          enum:
+          - importBot
+          - createChannel
+          - createRoutine
+          - putPolicyRules
+        method:
+          type: string
+        path:
+          type: string
+        path_params:
+          type: object
+          additionalProperties:
+            type: string
+        body:
+          type: object
+          additionalProperties: true
+        binds:
+          type: string
+          description: Binding name (`bots.<key>` or `channel`) that later steps reference as `{{<binds>.id}}`.
+        requires:
+          type: array
+          items:
+            type: string
+        authz:
+          $ref: '#/components/schemas/ShowcaseStepAuthz'
+    ShowcaseStepAuthz:
+      type: object
+      required:
+      - obj
+      - act
+      properties:
+        obj:
+          type: string
+        act:
+          type: string
+    ShowcasePlan:
+      type: object
+      required:
+      - template_id
+      - realm
+      - headline
+      - variables
+      - prerequisites
+      - tools
+      - steps
+      - gaps
+      properties:
+        template_id:
+          type: string
+        realm:
+          $ref: '#/components/schemas/ShowcaseRealm'
+        headline:
+          type: string
+        variables:
+          type: object
+          additionalProperties: true
+        prerequisites:
+          type: array
+          items:
+            $ref: '#/components/schemas/ShowcasePrerequisite'
+        tools:
+          type: array
+          items:
+            $ref: '#/components/schemas/ShowcaseToolBinding'
+        steps:
+          type: array
+          items:
+            $ref: '#/components/schemas/ShowcasePlanStep'
+        gaps:
+          type: array
+          items:
+            type: string

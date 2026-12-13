@@ -1,0 +1,129 @@
+flutter_cap_suite_cases:
+- id: CAP-KNOWLEDGE-FL
+  screen: S33
+  route: /knowledge
+  portal_route: /portal/knowledge
+  persona: owner@acme.test
+  states: [loading, empty, error, ready, offline]
+  clickables:
+  - testid: knowledge-layer-filter
+    expect: filters entries by agent_knowledge, task_knowledge, or global_knowledge
+  - testid: knowledge-save
+    expect: saves entry revision with optimistic baseRev conflict handling (requires knowledge:admin for global_knowledge)
+  - testid: knowledge-proposal-approve
+    expect: activates a proposed global_knowledge learning (knowledge:admin)
+  - testid: knowledge-proposal-reject
+    expect: marks proposal rejected with reason (knowledge:admin)
+  - testid: knowledge-promote
+    expect: promotes a validated agent_knowledge or task_knowledge entry to global_knowledge (knowledge:admin)
+  - testid: knowledge-undo
+    expect: restores the selected prior revision or archives rev 1 with archive_on_rev1 true
+
+- id: CAP-BRW-FL
+  screen: S34
+  route: /browser-backends
+  portal_route: /portal/browser-backends
+  persona: owner@acme.test
+  states: [loading, empty, error, ready, offline]
+  clickables:
+  - testid: browser-backend-add
+    expect: opens backend configuration form (browser_backend:admin), including from empty state
+  - testid: browser-backend-save
+    expect: saves backend config and write-only BYOK secret or vault_ref without echoing secret
+  - testid: browser-backend-toggle
+    expect: enables or disables backend with optimistic version check (browser_backend:admin)
+  - testid: browser-backend-test
+    expect: probes backend health and displays status badge and latency (browser_backend:write)
+  - testid: devtools-optin-toggle
+    expect: toggles org-level chrome-devtools-mcp availability via BrowserApi (browser_backend:admin)
+  - testid: routing-scope-pick
+    expect: switches between Org Default and real tenant bot ULID overrides
+  - testid: routing-mode-pick
+    expect: selects routing mode auto, local_only, cloud_stateless, or cloud_stealth
+  - testid: routing-rule-add
+    expect: adds an ordered domain-pattern rule blocking local_only or private/.local fallback_cloud_stealth
+  - testid: routing-rule-save
+    expect: saves org (browser_routing:admin) or bot (browser_routing:write) routing policy with optimistic version
+  - testid: routing-preview-run
+    expect: simulates URL + host online/offline state and shows winning tier, backend, and fallback action
+  - testid: screen-takeover
+    expect: opens Provider Live View URL returned by takeOverSignIn (sign_in:write)
+  - testid: screen-handback
+    expect: hands control back to the agent (sign_in:write)
+  - testid: signin-finish
+    expect: completes sign-in request cleanly or surfaces 202 Accepted queued state (sign_in:write)
+
+- id: CAP-RESEARCH-FL
+  screen: S35
+  route: /research
+  persona: owner@acme.test
+  states: [loading, empty, error, ready, offline]
+  clickables:
+  - testid: chat-mode-research-toggle
+    expect: toggles Research Mode launch chip in composer or screen header
+  - testid: research-new-btn
+    expect: opens new Research Mode bundle form (research:write), including from empty state
+  - testid: research-launch-submit
+    expect: starts Research Gatherer bundle against a selected tenant bot ULID
+  - testid: research-export-md
+    expect: downloads compiled Markdown deliverable
+  - testid: research-export-html
+    expect: downloads compiled HTML deliverable
+  - testid: research-export-pdf
+    expect: downloads compiled PDF deliverable
+  - testid: research-cancel-btn
+    expect: cancels an active Gatherer run
+
+- id: CAP-CACHE-FL
+  screen: S36
+  route: /storage
+  persona: owner@acme.test
+  states: [loading, empty, error, ready, offline]
+  clickables:
+  - testid: storage-tier-default-select
+    expect: selects default storage tier cloud or host when an active device is connected (storage:admin)
+  - testid: storage-cache-cap-input
+    expect: edits local cache quota cap in GB
+  - testid: storage-cache-save-btn
+    expect: saves device storage policy when a valid device ULID is present (storage:admin)
+  - testid: storage-category-filter-artifacts
+    expect: filters cached objects by artifacts category
+  - testid: storage-clear-cache-btn
+    expect: confirms and clears evictable unpinned local_cache objects then refreshes summary (storage:write)
+
+- id: CAP-INTEGRATIONS-FL
+  screen: S37
+  route: /integrations
+  persona: owner@acme.test
+  states: [loading, empty, error, ready, offline]
+  clickables:
+  - testid: integration-discover-input
+    expect: enters domain for Cloud Directory, DNS/Poppy, and .well-known scan (integration_policy:write)
+  - testid: integration-discover-btn
+    expect: runs multi-protocol domain discovery and renders Origin Verified vs Untrusted badges
+  - testid: integration-connect-btn-slack
+    expect: creates catalog:<id> MCP server and initiates OAuth 2.1 flow when applicable (mcp_server:write)
+
+- id: CAP-MDL-FL
+  screen: S38
+  route: /models/profiles
+  portal_route: /portal/model-governance
+  persona: owner@acme.test
+  states: [loading, empty, error, ready, offline]
+  clickables:
+  - testid: profile-new
+    expect: starts new user-scoped model profile (works from empty state)
+  - testid: profile-scope-pick
+    expect: selects user, bot (with tenant bot ULID picker), or account (model_profile:admin) scope
+  - testid: profile-save
+    expect: creates or updates model profile with optimistic version check
+  - testid: profile-test-run
+    expect: dry-runs sample prompt sending strictly profileId OR profileText (never both)
+  - testid: profile-delete
+    expect: deletes unreferenced profile and surfaces 409 conflict when locked by policy
+  - testid: policy-lock-mode-pick
+    expect: selects unrestricted, curated, profile_locked, or cloud_auto_only Auto Lockdown (model_policy:admin)
+  - testid: policy-save
+    expect: full-replaces account model policy preserving allowlists/ceilings and refetches effective policy
+  - testid: model-selector-pill
+    expect: opens ModelPickerSheet when unlocked or renders read-only CLOUD (Managed) under Auto Lockdown

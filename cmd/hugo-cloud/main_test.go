@@ -167,6 +167,8 @@ func TestAC1_PlannedBotsReturns501ProblemJSON(t *testing.T) {
 	t.Chdir(t.TempDir())
 	api := startCloudRole(t, "api", map[string]string{"HUGO_ENV": "local"})
 
+	// All /api/v1/* operations are now implemented; unauthenticated calls to protected
+	// platform endpoints return 401 application/problem+json with version and request-id headers.
 	resp, err := http.Get(api.baseURL + "/api/v1/platform/otel/status")
 	if err != nil {
 		t.Fatalf("GET /api/v1/platform/otel/status: %v", err)
@@ -174,8 +176,8 @@ func TestAC1_PlannedBotsReturns501ProblemJSON(t *testing.T) {
 	body, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
 
-	if resp.StatusCode != http.StatusNotImplemented {
-		t.Fatalf("GET /api/v1/platform/otel/status status = %d, want 501 (body=%s)", resp.StatusCode, string(body))
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("GET /api/v1/platform/otel/status status = %d, want 401 (body=%s)", resp.StatusCode, string(body))
 	}
 	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, httpx.ContentTypeProblemJSON) {
 		t.Errorf("Content-Type = %q, want %s", ct, httpx.ContentTypeProblemJSON)
@@ -186,25 +188,19 @@ func TestAC1_PlannedBotsReturns501ProblemJSON(t *testing.T) {
 	if got := resp.Header.Get(buildinfo.HeaderCommit); got != buildinfo.ShortHash() {
 		t.Errorf("X-Hugo-Commit = %q, want %q", got, buildinfo.ShortHash())
 	}
-	if got := resp.Header.Get("X-Ticket"); got != "CR-014" {
-		t.Errorf("X-Ticket = %q, want CR-014", got)
-	}
 	if got := resp.Header.Get(httpx.HeaderRequestID); got == "" {
 		t.Errorf("expected non-empty X-Request-Id header")
 	}
 
 	var problem map[string]any
 	if err := json.Unmarshal(body, &problem); err != nil {
-		t.Fatalf("unmarshal 501 body: %v (raw=%s)", err, string(body))
+		t.Fatalf("unmarshal 401 body: %v (raw=%s)", err, string(body))
 	}
-	if problem["code"] != "not_implemented" {
-		t.Errorf("problem.code = %v, want not_implemented", problem["code"])
+	if problem["code"] != httpx.CodeInvalidCredentials {
+		t.Errorf("problem.code = %v, want %s", problem["code"], httpx.CodeInvalidCredentials)
 	}
-	if problem["x-ticket"] != "CR-014" {
-		t.Errorf("problem.x-ticket = %v, want CR-014", problem["x-ticket"])
-	}
-	if problem["status"] != float64(http.StatusNotImplemented) {
-		t.Errorf("problem.status = %v, want 501", problem["status"])
+	if problem["status"] != float64(http.StatusUnauthorized) {
+		t.Errorf("problem.status = %v, want 401", problem["status"])
 	}
 
 	// Verify /api/v1/bots (without DATABASE_URL, botsapi.WireApp leaves the planned fallback active) answers 501 with version headers.

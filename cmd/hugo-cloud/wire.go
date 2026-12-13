@@ -40,8 +40,10 @@ import (
 	profileapi "github.com/hugo-ai/hugo/internal/cloud/api/profile"
 	publicapi "github.com/hugo-ai/hugo/internal/cloud/api/public"
 	apipush "github.com/hugo-ai/hugo/internal/cloud/api/push"
+	"github.com/hugo-ai/hugo/internal/cloud/api/research"
 	routinesapi "github.com/hugo-ai/hugo/internal/cloud/api/routines"
 	runsapi "github.com/hugo-ai/hugo/internal/cloud/api/runs"
+	showcaseapi "github.com/hugo-ai/hugo/internal/cloud/api/showcase"
 	apisignin "github.com/hugo-ai/hugo/internal/cloud/api/signin"
 	skillsapi "github.com/hugo-ai/hugo/internal/cloud/api/skills"
 	storageapi "github.com/hugo-ai/hugo/internal/cloud/api/storage"
@@ -57,12 +59,14 @@ import (
 	"github.com/hugo-ai/hugo/internal/cloud/mcpgateway"
 	cloudoffline "github.com/hugo-ai/hugo/internal/cloud/offline"
 	"github.com/hugo-ai/hugo/internal/cloud/placement"
+	cloudpush "github.com/hugo-ai/hugo/internal/cloud/push"
 	"github.com/hugo-ai/hugo/internal/cloud/registry"
 	"github.com/hugo-ai/hugo/internal/cloud/versiongate"
 	"github.com/hugo-ai/hugo/internal/inference/selector"
 	"github.com/hugo-ai/hugo/internal/inference/stage"
 	integrationcatalog "github.com/hugo-ai/hugo/internal/integrations/catalog"
 	"github.com/hugo-ai/hugo/internal/mfa"
+	platformbifrost "github.com/hugo-ai/hugo/internal/platform/bifrost"
 	"github.com/hugo-ai/hugo/internal/routines/ingress"
 	"github.com/hugo-ai/hugo/internal/seed"
 	"github.com/hugo-ai/hugo/internal/store/capabilities"
@@ -157,6 +161,7 @@ func init() {
 	register(computerctl.WireApp)
 	register(platformadmin.WireCloud)
 	register(platformapi.WireApp)
+	register(platformbifrost.WireCloud)
 	register(mcpgateway.WireApp)
 	register(teachapi.WireApp)
 	register(blobs.WireApp)
@@ -173,6 +178,7 @@ func init() {
 	register(publicapi.WireApp)
 	register(computersapi.WireApp)
 	register(versiongate.WireApp)
+	register(cloudpush.WireApp) // must precede notificationsapi.WireApp (reads push.provider at wire time)
 	register(placement.WireApp)
 	register(profileapi.WireApp)
 	register(googlejitauth.WireApp)
@@ -187,4 +193,6 @@ func init() {
 	register(modelprofilesapi.WireApp)
 	register(cloudoffline.WireApp)
 	register(cloudevents.WireApp)
+	register(research.WireApp)
+	register(showcaseapi.WireApp)
 }

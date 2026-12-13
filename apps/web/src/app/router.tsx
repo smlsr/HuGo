@@ -5,7 +5,7 @@ import {
   useState,
   type ComponentType,
 } from 'react';
-import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
   Link,
   Outlet,
@@ -23,9 +23,6 @@ import {
   Button,
   Card,
   CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
   DialogContent,
   DialogRoot,
   DialogTrigger,
@@ -34,17 +31,11 @@ import {
   StatusPill,
   type ScreenLifecycleState,
 } from '../components/ui';
-import {
-  FLEET_HEALTH_QUERY_KEY,
-  UI_BUILD_INFO,
-  isUnreachable,
-  type UiBuildInfo,
-} from '../lib/buildinfo';
+import { UI_BUILD_INFO, type UiBuildInfo } from '../lib/buildinfo';
 import {
   ApiClientProvider,
   createHugoApiClient,
   createMemoryTokenStore,
-  useApiClient,
   type ApiClient,
   type HugoApiClientOptions,
 } from './api';
@@ -58,6 +49,7 @@ import {
   usePermissions,
   type AuthController,
   type AuthState,
+  type PermissionCheck,
 } from './auth';
 import {
   SHELL_NAV_ITEMS,
@@ -65,10 +57,14 @@ import {
   type NavSection,
   type ScreenId,
   type ScreenRouteDefinition,
-  type ShellNavItem,
   type ShellTheme,
 } from './routes';
-import { VersionFooter, fetchFleetHealthFromApi } from './VersionFooter';
+import { VersionFooter } from './VersionFooter';
+import { AccountSettingsRoute } from '../routes/account-settings';
+import { ApprovalCardsRoute } from '../routes/approval-cards/route';
+import { ApprovalsInboxRoute } from '../routes/approvals-inbox/route';
+import { AssignmentsPage } from '../routes/assignments';
+import { AuditRoute } from '../routes/audit';
 import {
   AuthAppCompletePage,
   captureHandoffKeyFromFragment,
@@ -76,8 +72,52 @@ import {
   rememberPendingHandoff,
   takePendingHandoff,
 } from '../routes/auth-app-complete';
+import { BillingRoute } from '../routes/billing';
+import { BotPanelRoute } from '../routes/bot-panel';
+import { BrowserBackendsPage } from '../routes/browser-backends';
+import { ChannelRouterEntry } from '../routes/channels/route';
+import { ChatRoute } from '../routes/chat';
+import { CompanionsRoute } from '../routes/companions/route';
+import { CreateBotRoute } from '../routes/create-bot';
+import { CredentialsPage } from '../routes/credentials';
+import { DeviceLinkRoute } from '../routes/device-link/route';
+import { DevicesRoute } from '../routes/devices/route';
+import { HealthRoute } from '../routes/health';
+import { IntegrationsScreen } from '../routes/integrations/route';
+import { KnowledgePage } from '../routes/knowledge';
+import { LiveComputerRoute } from '../routes/live-computer/route';
+import {
+  LoginRoute,
+  sanitizeHandoffId,
+  takePendingLoginReturnPath,
+} from '../routes/login';
+import { McpServersRoute } from '../routes/mcp-servers/route';
+import { MemoryRoute } from '../routes/memory/route';
+import { ModelProfilesScreen } from '../routes/model-profiles/route';
+import { ModelsRoute } from '../routes/models/route';
+import { OperatorRoute } from '../routes/operator/route';
+import { OrgMembersRoute } from '../routes/org-members/route';
+import { PlanLimitsRoute } from '../routes/plan-limits';
+import {
+  PlatformAdminsPage,
+  PlatformBifrostPage,
+  PlatformMaintenancePage,
+  PlatformOtelPage,
+  PlatformSecretsPage,
+} from '../routes/platform-admin';
+import { PluginsRoute } from '../routes/plugins/route';
+import { PoliciesRoute } from '../routes/policies/route';
 import { PortalTokenPoliciesPage } from '../routes/portal-token-policies';
+import { PublisherRoute } from '../routes/publisher/route';
+import { ResearchScreen } from '../routes/research/route';
+import { RosterRoute } from '../routes/roster';
+import { RoutinesRoute } from '../routes/routines/route';
 import { SettingsProfileScreen } from '../routes/settings-profile';
+import { SkillsRoute } from '../routes/skills/route';
+import { SsoProvidersRoute } from '../routes/sso-providers/route';
+import { StorageScreen } from '../routes/storage/route';
+import { TeachRoute } from '../routes/teach/route';
+import { TerminalFilesRoute } from '../routes/terminal-files/route';
 
 export {
   SHELL_NAV_ITEMS,
@@ -98,6 +138,163 @@ export interface AppRouterContext {
   initialTheme?: ShellTheme;
   onReload?: () => void;
 }
+
+interface NavEntry {
+  readonly id: string;
+  readonly label: string;
+  readonly to: string;
+  readonly testId: string;
+  readonly section: NavSection;
+  readonly requiredPermissions: readonly PermissionCheck[];
+}
+
+const CAPABILITY_NAV_ITEMS: readonly NavEntry[] = [
+  {
+    id: 'assignments',
+    label: 'Assignments',
+    to: '/assignments',
+    testId: 'nav-assignments',
+    section: 'workspace',
+    requiredPermissions: [{ obj: 'assignment', act: 'read' }],
+  },
+  {
+    id: 'credentials',
+    label: 'Credentials',
+    to: '/credentials',
+    testId: 'nav-credentials',
+    section: 'workspace',
+    requiredPermissions: [{ obj: 'credential', act: 'read' }],
+  },
+  {
+    id: 'knowledge',
+    label: 'Knowledge',
+    to: '/knowledge',
+    testId: 'nav-knowledge',
+    section: 'workspace',
+    requiredPermissions: [{ obj: 'knowledge', act: 'read' }],
+  },
+  {
+    id: 'browser-backends',
+    label: 'Browser Backends',
+    to: '/browser-backends',
+    testId: 'nav-browser-backends',
+    section: 'workspace',
+    requiredPermissions: [{ obj: 'browser_backend', act: 'read' }],
+  },
+  {
+    id: 'S35',
+    label: 'Research',
+    to: '/research',
+    testId: 'nav-research',
+    section: 'workspace',
+    requiredPermissions: [{ obj: 'research', act: 'read' }],
+  },
+  {
+    id: 'S36',
+    label: 'Storage',
+    to: '/storage',
+    testId: 'nav-storage',
+    section: 'workspace',
+    requiredPermissions: [{ obj: 'storage', act: 'read' }],
+  },
+  {
+    id: 'S37',
+    label: 'Integrations',
+    to: '/integrations',
+    testId: 'nav-integrations',
+    section: 'workspace',
+    requiredPermissions: [{ obj: 'integration_policy', act: 'read' }],
+  },
+  {
+    id: 'S38',
+    label: 'Model Profiles',
+    to: '/models/profiles',
+    testId: 'nav-model-profiles',
+    section: 'workspace',
+    requiredPermissions: [{ obj: 'model_profile', act: 'read' }],
+  },
+  {
+    id: 'portal-knowledge',
+    label: 'Knowledge Governance',
+    to: '/portal/knowledge',
+    testId: 'nav-portal-knowledge',
+    section: 'portal',
+    requiredPermissions: [{ obj: 'knowledge', act: 'admin' }],
+  },
+  {
+    id: 'portal-browser-backends',
+    label: 'Browser Routing',
+    to: '/portal/browser-backends',
+    testId: 'nav-portal-browser-backends',
+    section: 'portal',
+    requiredPermissions: [
+      { obj: 'browser_backend', act: 'admin' },
+      { obj: 'browser_routing', act: 'admin' },
+    ],
+  },
+  {
+    id: 'S38-gov',
+    label: 'Model Governance',
+    to: '/portal/model-governance',
+    testId: 'nav-model-governance',
+    section: 'portal',
+    requiredPermissions: [{ obj: 'model_policy', act: 'admin' }],
+  },
+  {
+    id: 'platform-maintenance',
+    label: 'Platform Maintenance',
+    to: '/admin/platform/maintenance',
+    testId: 'nav-platform-maintenance',
+    section: 'operator',
+    requiredPermissions: [{ obj: 'platform_maintenance', act: 'read' }],
+  },
+  {
+    id: 'platform-admins',
+    label: 'Platform Admins',
+    to: '/admin/platform/admins',
+    testId: 'nav-platform-admins',
+    section: 'operator',
+    requiredPermissions: [{ obj: 'platform_admin', act: 'read' }],
+  },
+  {
+    id: 'platform-secrets',
+    label: 'Platform Secrets',
+    to: '/admin/platform/secrets',
+    testId: 'nav-platform-secrets',
+    section: 'operator',
+    requiredPermissions: [{ obj: 'platform_secret', act: 'read' }],
+  },
+  {
+    id: 'platform-otel',
+    label: 'Platform OTel',
+    to: '/admin/platform/otel',
+    testId: 'nav-platform-otel',
+    section: 'operator',
+    requiredPermissions: [{ obj: 'platform_otel', act: 'read' }],
+  },
+  {
+    id: 'platform-bifrost',
+    label: 'Platform Bifrost',
+    to: '/admin/platform/bifrost',
+    testId: 'nav-platform-bifrost',
+    section: 'operator',
+    requiredPermissions: [{ obj: 'platform_bifrost', act: 'read' }],
+  },
+] as const;
+
+const ALL_NAV_ITEMS: readonly NavEntry[] = [...SHELL_NAV_ITEMS, ...CAPABILITY_NAV_ITEMS];
+
+const DEDICATED_CAPABILITY_SCREEN_IDS = new Set<ScreenId>([
+  'S31',
+  'S32',
+  'S33',
+  'S34',
+  'S39',
+  'S40',
+  'S41',
+  'S42',
+  'S43',
+]);
 
 const THEME_ORDER: readonly ShellTheme[] = ['dark', 'light', 'high-contrast'] as const;
 
@@ -134,142 +331,6 @@ function navSectionLabel(section: NavSection): string {
       return _exhaustive;
     }
   }
-}
-
-function statusPillToneForHealth(status: string): { tone: 'ok' | 'warn' | 'error'; label: string } {
-  const normalized = status.toLowerCase();
-  if (normalized === 'ok' || normalized === 'up' || normalized === 'ready') {
-    return { tone: 'ok', label: 'UP' };
-  }
-  if (normalized === 'down') {
-    return { tone: 'error', label: 'DOWN' };
-  }
-  return { tone: 'warn', label: status.toUpperCase() || 'DEGRADED' };
-}
-
-function ShellHealthView({ buildInfo }: { buildInfo: UiBuildInfo }) {
-  const api = useApiClient();
-  const online = useOnlineStatus();
-  const healthQuery = useQuery({
-    queryKey: FLEET_HEALTH_QUERY_KEY,
-    queryFn: ({ signal }) => fetchFleetHealthFromApi(api, signal),
-    staleTime: 0,
-  });
-
-  const report = healthQuery.data;
-  const unreachable = report !== undefined && isUnreachable(report);
-
-  let lifecycle: ScreenLifecycleState = 'ready';
-  if (healthQuery.isPending) {
-    lifecycle = 'loading';
-  } else if (!online && !report) {
-    lifecycle = 'offline';
-  }
-
-  const fleetBadge = report
-    ? report.allUp
-      ? statusPillToneForHealth('up')
-      : report.status === 'down'
-        ? statusPillToneForHealth('down')
-        : statusPillToneForHealth('degraded')
-    : statusPillToneForHealth('down');
-
-  return (
-    <main data-testid="system-health-page" className="mx-auto w-full max-w-5xl space-y-4 p-6">
-      <header className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1 className="m-0 text-xl font-semibold">System Health &amp; Build Versions</h1>
-          <p className="mt-1 text-sm" style={{ color: 'var(--hugo-ink-secondary)' }}>
-            Live linker build info (Major.Minor.Rel.Build.Hash), runtime status, and version alignment.
-          </p>
-        </div>
-        <Button
-          data-testid="system-health-refresh"
-          disabled={healthQuery.isFetching}
-          onClick={() => void healthQuery.refetch()}
-        >
-          {healthQuery.isFetching ? 'Refreshing…' : 'Refresh health'}
-        </Button>
-      </header>
-
-      {!online && (
-        <div data-testid="system-health-offline" role="status">
-          <StatusPill tone="warn" label="Offline" />
-        </div>
-      )}
-
-      <ScreenState state={lifecycle}>
-        {report && (
-          <div className="space-y-4">
-            {unreachable && (
-              <Card data-testid="system-health-unreachable" role="alert">
-                <CardHeader>
-                  <CardTitle>Backend unreachable</CardTitle>
-                  <CardDescription>
-                    The fleet report could not be fetched; services are shown as down until the API answers.
-                  </CardDescription>
-                </CardHeader>
-              </Card>
-            )}
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-              <Card data-testid="health-card-ui">
-                <CardHeader>
-                  <div className="flex items-center justify-between gap-2">
-                    <CardTitle>Web UI Bundle</CardTitle>
-                    <StatusPill tone="ok" label="UP" />
-                  </div>
-                  <CardDescription className="font-mono">{buildInfo.version}</CardDescription>
-                </CardHeader>
-              </Card>
-              <Card data-testid="health-card-fleet">
-                <CardHeader>
-                  <div className="flex items-center justify-between gap-2">
-                    <CardTitle>Backend Fleet Reference</CardTitle>
-                    <StatusPill tone={fleetBadge.tone} label={fleetBadge.label} />
-                  </div>
-                  <CardDescription className="font-mono">{report.version}</CardDescription>
-                </CardHeader>
-                <CardContent>
-                  <span data-testid="health-card-fleet-summary" className="font-mono text-xs">
-                    {report.upServices}/{report.totalServices} services up · {report.matchedServices}/
-                    {report.totalServices} version-aligned
-                  </span>
-                </CardContent>
-              </Card>
-            </div>
-          </div>
-        )}
-      </ScreenState>
-    </main>
-  );
-}
-
-function DefaultLoginScreen() {
-  const online = useOnlineStatus();
-  const state: ScreenLifecycleState = online ? 'ready' : 'offline';
-
-  return (
-    <main data-testid="screen-login" className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center p-6">
-      <Card>
-        <CardHeader>
-          <div className="flex items-center justify-between gap-2">
-            <CardTitle>Sign in to HUGO</CardTitle>
-            <StatusPill tone={online ? 'info' : 'warn'} label={online ? 'Sign in required' : 'Offline'} />
-          </div>
-          <CardDescription>
-            Choose an identity provider to sign in to your workspace.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <ScreenState state={state}>
-            <p className="m-0 text-sm" style={{ color: 'var(--hugo-ink-secondary)' }}>
-              Sign in with your organization&apos;s SSO provider to continue.
-            </p>
-          </ScreenState>
-        </CardContent>
-      </Card>
-    </main>
-  );
 }
 
 export interface ShellScreenViewProps {
@@ -377,10 +438,148 @@ export function ShellScreenView({
   );
 }
 
+function DefaultProtectedScreen({
+  definition,
+  buildInfo,
+  screens,
+}: {
+  definition: ScreenRouteDefinition;
+  buildInfo: UiBuildInfo;
+  screens?: ScreenOverrides;
+}) {
+  const hash = useRouterState({
+    select: (s) => s.location.hash ?? '',
+  });
+  const { permissionsLoaded, hasAnyPermission, hasPermission } = usePermissions();
+
+  const Custom = screens?.[definition.id];
+  if (Custom) {
+    return <Custom />;
+  }
+
+  // S17 (Models) evaluates its full multi-capability Casbin matrix internally
+  // (including model_profile:read / model_policy:read viewer governance access
+  // and shell-forbidden when all S17 capabilities are absent).
+  if (definition.id === 'S17') {
+    return <ModelsRoute />;
+  }
+
+  const normalizedHash = hash.replace(/^#/, '');
+  const isCardFragment =
+    definition.id === 'S03' &&
+    (normalizedHash === 'card' || normalizedHash.startsWith('card='));
+
+  const permitted = isCardFragment
+    ? hasPermission('approval', 'read')
+    : definition.requiredPermissions.length === 0 ||
+      hasAnyPermission(definition.requiredPermissions);
+
+  if (!permissionsLoaded && !definition.public) {
+    return (
+      <section data-testid={definition.testId} className="space-y-4">
+        <ScreenState state="loading" />
+      </section>
+    );
+  }
+
+  if (permissionsLoaded && !permitted) {
+    return (
+      <section data-testid={definition.testId} className="space-y-4">
+        <div data-testid="shell-forbidden">
+          <ScreenState
+            state="error"
+            errorMessage={
+              definition.id === 'S45'
+                ? 'You do not have permission to view token policies.'
+                : 'You do not have permission to view this screen.'
+            }
+          />
+        </div>
+      </section>
+    );
+  }
+
+  switch (definition.id) {
+    case 'S02':
+      return <RosterRoute />;
+    case 'S03':
+      if (isCardFragment) {
+        return (
+          <section data-testid="screen-chat" className="space-y-4">
+            <ApprovalCardsRoute />
+          </section>
+        );
+      }
+      return <ChatRoute />;
+    case 'S05':
+      return <BotPanelRoute />;
+    case 'S06':
+      return <CreateBotRoute />;
+    case 'S07':
+      return <LiveComputerRoute />;
+    case 'S08':
+      return <TerminalFilesRoute />;
+    case 'S09':
+      return <TeachRoute />;
+    case 'S10':
+      return <ApprovalsInboxRoute />;
+    case 'S11':
+      return <RoutinesRoute />;
+    case 'S12':
+      return <SkillsRoute />;
+    case 'S13':
+      return <PluginsRoute />;
+    case 'S14':
+      return <McpServersRoute />;
+    case 'S15':
+      return <CompanionsRoute />;
+    case 'S16':
+      return <DevicesRoute />;
+    case 'S18':
+      return <MemoryRoute />;
+    case 'S19':
+      return <ChannelRouterEntry />;
+    case 'S20':
+      return <AuditRoute />;
+    case 'S22':
+      return <AccountSettingsRoute buildInfo={buildInfo} />;
+    case 'S23':
+      return <BillingRoute />;
+    case 'S24':
+      return <PlanLimitsRoute />;
+    case 'S25':
+      return <OrgMembersRoute />;
+    case 'S26':
+      return <SsoProvidersRoute />;
+    case 'S27':
+      return <PoliciesRoute />;
+    case 'S28':
+      return <PublisherRoute />;
+    case 'S29':
+      return <OperatorRoute />;
+    case 'S30':
+      return <DeviceLinkRoute />;
+    case 'S35':
+      return <ResearchScreen />;
+    case 'S36':
+      return <StorageScreen />;
+    case 'S37':
+      return <IntegrationsScreen />;
+    case 'S38':
+      return <ModelProfilesScreen initialTab="profiles" />;
+    case 'S44':
+      return <SettingsProfileScreen />;
+    case 'S45':
+      return <PortalTokenPoliciesPage />;
+    default:
+      return <ShellScreenView definition={definition} />;
+  }
+}
+
 function CommandPalette({
   items,
 }: {
-  items: readonly ShellNavItem[];
+  items: readonly NavEntry[];
 }) {
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
@@ -475,6 +674,21 @@ function ProtectedShellLayout({ initialTheme = 'dark' }: { initialTheme?: ShellT
   }, [theme]);
 
   useEffect(() => {
+    if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return;
+    const observer = new MutationObserver(() => {
+      const current = document.documentElement.dataset.theme;
+      if (current === 'dark' || current === 'light' || current === 'high-contrast') {
+        setTheme((prev) => (prev === current ? prev : current));
+      }
+    });
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme'],
+    });
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
     if (auth.status === 'unauthenticated') {
       const safeRedirect =
         locationInfo.fullPath === '/' ? undefined : sanitizeRedirectPath(locationInfo.fullPath);
@@ -483,12 +697,37 @@ function ProtectedShellLayout({ initialTheme = 'dark' }: { initialTheme?: ShellT
         search: safeRedirect ? { redirect: safeRedirect } : {},
         replace: true,
       });
+      return;
     }
-  }, [auth.status, navigate, locationInfo.fullPath]);
+    if (auth.status === 'authenticated' && locationInfo.pathname === '/') {
+      const pendingReturn = takePendingLoginReturnPath();
+      if (pendingReturn && pendingReturn !== '/') {
+        if (pendingReturn.startsWith('/auth/app-complete')) {
+          if (typeof window !== 'undefined') {
+            window.location.assign(pendingReturn);
+          }
+          return;
+        }
+        try {
+          const parsed = new URL(pendingReturn, 'http://localhost');
+          const searchEntries = Object.fromEntries(parsed.searchParams.entries());
+          const hashFragment = parsed.hash ? parsed.hash.slice(1) : undefined;
+          void navigate({
+            to: parsed.pathname,
+            ...(Object.keys(searchEntries).length > 0 ? { search: searchEntries } : {}),
+            ...(hashFragment ? { hash: hashFragment } : {}),
+            replace: true,
+          });
+        } catch {
+          void navigate({ to: '/', replace: true });
+        }
+      }
+    }
+  }, [auth.status, navigate, locationInfo.fullPath, locationInfo.pathname]);
 
   const permittedNavItems = useMemo(
     () =>
-      SHELL_NAV_ITEMS.filter((item) =>
+      ALL_NAV_ITEMS.filter((item) =>
         auth.hasAnyPermission(item.requiredPermissions),
       ),
     [auth],
@@ -671,16 +910,48 @@ export function createAppRouter({
   const loginRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: '/login',
-    validateSearch: (search: Record<string, unknown>): { redirect?: string; handoff?: string } => {
+    validateSearch: (
+      search: Record<string, unknown>,
+    ): {
+      redirect?: string;
+      handoff?: string;
+      code?: string;
+      state?: string;
+      error?: string;
+      choose_account?: string;
+    } => {
       const handoff = isValidHandoffId(search.handoff)
         ? search.handoff.trim()
-        : undefined;
+        : sanitizeHandoffId(search.handoff);
       const safe =
         sanitizeRedirectPath(search.redirect) ??
         (handoff ? `/auth/app-complete?handoff=${handoff}` : undefined);
+      const code =
+        typeof search.code === 'string' && search.code.trim() !== ''
+          ? search.code
+          : undefined;
+      const state =
+        typeof search.state === 'string' && search.state.trim() !== ''
+          ? search.state
+          : undefined;
+      const error =
+        typeof search.error === 'string' && search.error.trim() !== ''
+          ? search.error
+          : undefined;
+      const chooseAccount =
+        search.choose_account === '1' ||
+        search.choose_account === 1 ||
+        search.choose_account === true ||
+        search.choose_account === 'true'
+          ? '1'
+          : undefined;
       return {
         ...(safe ? { redirect: safe } : {}),
         ...(handoff ? { handoff } : {}),
+        ...(code ? { code } : {}),
+        ...(state ? { state } : {}),
+        ...(error ? { error } : {}),
+        ...(chooseAccount ? { choose_account: chooseAccount } : {}),
       };
     },
     beforeLoad: async ({ context, search }) => {
@@ -699,7 +970,7 @@ export function createAppRouter({
     },
     component: () => {
       const Custom = screens?.S01;
-      return Custom ? <Custom /> : <DefaultLoginScreen />;
+      return Custom ? <Custom /> : <LoginRoute />;
     },
   });
 
@@ -708,7 +979,7 @@ export function createAppRouter({
     path: '/health',
     component: () => {
       const Custom = screens?.S21;
-      return Custom ? <Custom /> : <ShellHealthView buildInfo={buildInfo} />;
+      return Custom ? <Custom /> : <HealthRoute buildInfo={buildInfo} />;
     },
   });
 
@@ -738,39 +1009,19 @@ export function createAppRouter({
     component: () => <ProtectedShellLayout initialTheme={initialTheme} />,
   });
 
-  const protectedRoutes = WEB_SCREEN_ROUTES.filter((def) => !def.public).map((def) =>
+  const protectedRoutes = WEB_SCREEN_ROUTES.filter(
+    (def) => !def.public && !DEDICATED_CAPABILITY_SCREEN_IDS.has(def.id),
+  ).map((def) =>
     createRoute({
       getParentRoute: () => protectedLayoutRoute,
       path: def.path,
-      component: () => {
-        const Custom = screens?.[def.id];
-        if (Custom) {
-          return <Custom />;
-        }
-        if (def.id === 'S44') {
-          return <SettingsProfileScreen />;
-        }
-        if (def.id === 'S45') {
-          return (
-            <PermissionGate
-              require={def.requiredPermissions}
-              fallback={
-                <section data-testid={def.testId}>
-                  <div data-testid="shell-forbidden">
-                    <ScreenState
-                      state="error"
-                      errorMessage="You do not have permission to view token policies."
-                    />
-                  </div>
-                </section>
-              }
-            >
-              <PortalTokenPoliciesPage />
-            </PermissionGate>
-          );
-        }
-        return <ShellScreenView definition={def} />;
-      },
+      component: () => (
+        <DefaultProtectedScreen
+          definition={def}
+          buildInfo={buildInfo}
+          screens={screens}
+        />
+      ),
     }),
   );
 
@@ -797,7 +1048,7 @@ export function createAppRouter({
             </section>
           }
         >
-          {Custom ? <Custom /> : <ShellHealthView buildInfo={buildInfo} />}
+          {Custom ? <Custom /> : <HealthRoute buildInfo={buildInfo} />}
         </PermissionGate>
       );
     },
@@ -827,10 +1078,195 @@ export function createAppRouter({
     },
   });
 
+  // W17-WEB-07 capability & platform admin screens (S31–S34, S39–S43)
+  const assignmentsRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/assignments',
+    component: () => {
+      const Custom = screens?.S31;
+      return Custom ? <Custom /> : <AssignmentsPage />;
+    },
+  });
+
+  const credentialsRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/credentials',
+    component: () => {
+      const Custom = screens?.S32;
+      return Custom ? <Custom /> : <CredentialsPage />;
+    },
+  });
+
+  const knowledgeRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/knowledge',
+    component: () => {
+      const Custom = screens?.S33;
+      return Custom ? <Custom /> : <KnowledgePage mode="workspace" />;
+    },
+  });
+
+  const portalKnowledgeRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/portal/knowledge',
+    component: function PortalKnowledgeRouteView() {
+      const perms = usePermissions();
+      if (!perms.permissionsLoaded) {
+        return (
+          <section data-testid="screen-portal-knowledge" className="space-y-4">
+            <ScreenState state="loading" />
+          </section>
+        );
+      }
+      return (
+        <PermissionGate
+          require={{ obj: 'knowledge', act: 'admin' }}
+          fallback={
+            <section data-testid="screen-portal-knowledge" className="space-y-4">
+              <div data-testid="shell-forbidden">
+                <ScreenState
+                  state="error"
+                  errorMessage="Forbidden: knowledge:admin capability is required for Knowledge Governance."
+                />
+              </div>
+            </section>
+          }
+        >
+          <KnowledgePage mode="portal" />
+        </PermissionGate>
+      );
+    },
+  });
+
+  const browserBackendsRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/browser-backends',
+    validateSearch: (search: Record<string, unknown>): { bot?: string } => ({
+      bot: typeof search.bot === 'string' && search.bot.trim() ? search.bot.trim() : undefined,
+    }),
+    component: function BrowserBackendsRouteView() {
+      const Custom = screens?.S34;
+      if (Custom) return <Custom />;
+      const search = browserBackendsRoute.useSearch();
+      return <BrowserBackendsPage mode="workspace" initialBotId={search.bot} />;
+    },
+  });
+
+  const portalBrowserBackendsRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/portal/browser-backends',
+    validateSearch: (search: Record<string, unknown>): { bot?: string } => ({
+      bot: typeof search.bot === 'string' && search.bot.trim() ? search.bot.trim() : undefined,
+    }),
+    component: function PortalBrowserBackendsRouteView() {
+      const perms = usePermissions();
+      const search = portalBrowserBackendsRoute.useSearch();
+      if (!perms.permissionsLoaded) {
+        return (
+          <section data-testid="screen-portal-browser-backends" className="space-y-5">
+            <ScreenState state="loading" />
+          </section>
+        );
+      }
+      return (
+        <PermissionGate
+          require={[
+            { obj: 'browser_backend', act: 'admin' },
+            { obj: 'browser_routing', act: 'admin' },
+          ]}
+          match="any"
+          fallback={
+            <section data-testid="screen-portal-browser-backends" className="space-y-5">
+              <div data-testid="shell-forbidden">
+                <ScreenState
+                  state="error"
+                  errorMessage="Forbidden: browser_backend:admin or browser_routing:admin capability is required."
+                />
+              </div>
+            </section>
+          }
+        >
+          <BrowserBackendsPage mode="portal" initialBotId={search.bot} />
+        </PermissionGate>
+      );
+    },
+  });
+
+  // S38 Org Model Governance portal route alias.
+  const modelGovernanceRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/portal/model-governance',
+    component: () => {
+      const Custom = screens?.S38;
+      return Custom ? <Custom /> : <ModelProfilesScreen initialTab="governance" />;
+    },
+  });
+
+  const platformMaintenanceRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/admin/platform/maintenance',
+    component: () => {
+      const Custom = screens?.S39;
+      return Custom ? <Custom /> : <PlatformMaintenancePage />;
+    },
+  });
+
+  const platformAdminsRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/admin/platform/admins',
+    component: () => {
+      const Custom = screens?.S40;
+      return Custom ? <Custom /> : <PlatformAdminsPage />;
+    },
+  });
+
+  const platformSecretsRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/admin/platform/secrets',
+    component: () => {
+      const Custom = screens?.S41;
+      return Custom ? <Custom /> : <PlatformSecretsPage />;
+    },
+  });
+
+  const platformOtelRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/admin/platform/otel',
+    component: () => {
+      const Custom = screens?.S42;
+      return Custom ? <Custom /> : <PlatformOtelPage />;
+    },
+  });
+
+  const platformBifrostRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/admin/platform/bifrost',
+    component: () => {
+      const Custom = screens?.S43;
+      return Custom ? <Custom /> : <PlatformBifrostPage />;
+    },
+  });
+
   const routeTree = rootRoute.addChildren([
     loginRoute,
     healthRoute,
-    protectedLayoutRoute.addChildren([...protectedRoutes, adminHealthRoute, authAppCompleteRoute]),
+    protectedLayoutRoute.addChildren([
+      ...protectedRoutes,
+      adminHealthRoute,
+      authAppCompleteRoute,
+      assignmentsRoute,
+      credentialsRoute,
+      knowledgeRoute,
+      portalKnowledgeRoute,
+      browserBackendsRoute,
+      portalBrowserBackendsRoute,
+      modelGovernanceRoute,
+      platformMaintenanceRoute,
+      platformAdminsRoute,
+      platformSecretsRoute,
+      platformOtelRoute,
+      platformBifrostRoute,
+    ]),
   ]);
 
   return createRouter({

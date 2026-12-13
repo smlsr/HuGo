@@ -65,3 +65,135 @@ extension_cases:
   optional_host_permissions:
   - https://*/*
   - http://*/*
+- id: EXT-SEND-AC1
+  ticket: EXT-SEND
+  ac: AC-1
+  title: Right-click Send selection to Atlas posts tainted message with sanitized source URL and Idempotency-Key
+  send_kinds:
+  - page
+  - selection
+  - link
+  - image
+  - screenshot
+  expect_tainted: true
+- id: EXT-SEND-AC2
+  ticket: EXT-SEND
+  ac: AC-2
+  title: Side panel chat shares message-list, composer, and Use this page untrusted attachment with blocklist refusal
+  states:
+  - loading
+  - empty
+  - error
+  - ready
+  - offline
+  clickables:
+  - testid: conv-new
+    expect: creates a new conversation for the selected bot
+  - testid: ext-use-this-page
+    expect: attaches active tab as untrusted context or displays ext-page-refused on blocked site
+  - testid: ext-detach-page
+    expect: removes the attached active tab context
+  - testid: composer-send
+    expect: dispatches message with Idempotency-Key and renders message-bubble
+  - testid: run-cancel
+    expect: cancels active bot run with Idempotency-Key
+  - testid: ui-version
+    expect: displays stamped 5-part extension version
+- id: EXT-SEND-AC3
+  ticket: EXT-SEND
+  ac: AC-3
+  title: Verify sending selection from fixture page to Atlas delivers message visible in web chat and side panel
+  persona: owner@acme.test
+  bot: atlas
+- id: EXT-SEND-AC4
+  ticket: EXT-SEND
+  ac: AC-4
+  title: Automated Vitest suite covers all EXT-SEND ACs and Casbin getMyPermissions gating
+- id: EXT-TAB-AC1
+  ticket: EXT-TAB
+  ac: AC-1
+  title: Consented fixture CRM export completes identically to headless CDP with visible top banner throughout
+  backend: exttab
+  expect_banner: true
+  expect_tainted: true
+- id: EXT-TAB-AC2
+  ticket: EXT-TAB
+  ac: AC-2
+  title: Unconsented tab action fails closed with consent_required and zero DOM actions
+  expect_error: consent_required
+  expect_actions: 0
+- id: EXT-TAB-AC3
+  ticket: EXT-TAB
+  ac: AC-3
+  title: Revoking tab consent stops actions immediately and removes the visible banner
+  states:
+  - loading
+  - empty
+  - error
+  - ready
+  - offline
+  clickables:
+  - testid: ext-consent-allow
+    expect: grants per-origin per-session consent on allowed site or shows ext-consent-blocked
+  - testid: ext-consent-deny
+    expect: declines pending request with zero stored consent
+  - testid: ext-consent-revoke
+    expect: revokes consent immediately and removes ext-tab-banner
+  - testid: ext-consent-revoke-all
+    expect: revokes all active consents in session
+  - testid: ext-tab-banner-revoke
+    expect: revokes tab consent from in-page banner
+  - testid: ext-consent-retry
+    expect: reloads consent panel state
+- id: EXT-TAB-AC4
+  ticket: EXT-TAB
+  ac: AC-4
+  title: Non-overridable site blocklist and BrowserBackend conformance suite pass in Vitest and Go -race
+- id: EXT-EXTRAS-AC1
+  ticket: EXT-EXTRAS
+  ac: AC-1
+  title: Fixture CRM demo recorded in extension matches Go recorder.Event schema and compiles identically to bot recorder golden replay.yaml
+  golden: internal/teach/compile/testdata/crm_leads.replay.golden.yaml
+- id: EXT-EXTRAS-AC2
+  ticket: EXT-EXTRAS
+  ac: AC-2
+  title: Closing the MCP OAuth window stores zero tokens and leaves the server signed out
+  expect_status: signed_out
+  expect_tokens_stored: 0
+- id: EXT-EXTRAS-AC3
+  ticket: EXT-EXTRAS
+  ac: AC-3
+  title: Extension teach lifecycle starts with target_mode=extension, compiles and saves draft, and runs skill by name
+  persona: owner@acme.test
+  bot: atlas
+- id: EXT-EXTRAS-AC4
+  ticket: EXT-EXTRAS
+  ac: AC-4
+  title: Extension Extras panel renders all 5 UI states, Casbin gating, page rule offers, and watch-this-page routine creation
+  states:
+  - loading
+  - empty
+  - error
+  - ready
+  - offline
+  clickables:
+  - testid: ext-teach-start
+    expect: starts Teach session with target_mode=extension and Idempotency-Key
+  - testid: ext-teach-protected-toggle
+    expect: toggles Protected Input mode suppressing sensitive capture
+  - testid: ext-teach-stop
+    expect: stops recording and displays compiled draft
+  - testid: ext-teach-save
+    expect: saves compiled draft as a skill
+  - testid: ext-teach-run-skill
+    expect: starts a conversation turn running the saved skill
+  - testid: ext-oauth-connect-mcp_linear
+    expect: initiates MCP OAuth via launchWebAuthFlow and keeps server signed out on cancel
+  - testid: ext-rule-run-rule_crm
+    expect: runs matching page rule offered skill on click
+  - testid: ext-watch-page
+    expect: creates a watch routine with sanitized URL and 5m..24h interval
+  - testid: ext-extras-retry
+    expect: reloads Extras panel state
+  - testid: ui-version
+    expect: displays stamped 5-part extension version

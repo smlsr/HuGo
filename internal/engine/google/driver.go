@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -21,17 +22,54 @@ import (
 const (
 	// DriverID is the stable engine identifier reported by Driver.Describe.
 	DriverID = "google"
-	// DefaultAPIVersion is the Gemini API version used when Config.APIVersion is empty.
+	// DisplayName is the user-facing name for the Google Gemini engine driver.
+	DisplayName = "Google Gemini"
+	// DefaultAPIVersion is the Gemini API version used when Config.APIVersion is empty in google_ai_studio mode.
 	DefaultAPIVersion = "v1beta"
+
+	// BackendModeVertex selects Vertex AI using ADC / Workload Identity (zero static API key required).
+	BackendModeVertex = "google_vertex"
+	// BackendModeAIStudio selects Google AI Studio using a KMS/secret-backed GEMINI_API_KEY.
+	BackendModeAIStudio = "google_ai_studio"
+
+	// BackendModeEnvVar explicitly selects between google_vertex and google_ai_studio.
+	BackendModeEnvVar = "GOOGLE_GEMINI_BACKEND_MODE"
+	// VertexProjectEnvVar configures the GCP project ID for Vertex AI (default hugo-517401).
+	VertexProjectEnvVar = "VERTEX_PROJECT_ID"
+	// VertexRegionEnvVar configures the GCP region for Vertex AI (default us-central1).
+	VertexRegionEnvVar = "VERTEX_REGION"
+	// GeminiAPIKeyEnvVar holds the Google AI Studio API key when BackendModeAIStudio is active.
+	GeminiAPIKeyEnvVar = "GEMINI_API_KEY"
+	// DefaultAPIKeyRef is the default secret ref for google_ai_studio mode.
+	DefaultAPIKeyRef = "env:GEMINI_API_KEY"
+
+	// DefaultVertexProjectID is HuGo's managed GCP project for Vertex AI.
+	DefaultVertexProjectID = "hugo-517401"
+	// DefaultVertexRegion is HuGo's default GCP region for Vertex AI.
+	DefaultVertexRegion = "us-central1"
 )
 
-// Config configures a Google Gemini API ports.Driver.
+// Config configures a Google Gemini ports.Driver supporting both explicit
+// `google_vertex` (ADC / Workload Identity, zero static API key) and
+// `google_ai_studio` (GEMINI_API_KEY) backend modes.
 type Config struct {
-	// APIKey is the user's Gemini API key (required; never logged or returned in errors).
+	// BackendMode explicitly selects `google_vertex` or `google_ai_studio`.
+	// When empty: uses `google_ai_studio` if APIKey is supplied, `google_vertex` if
+	// VertexProjectID/VertexRegion is supplied, else GOOGLE_GEMINI_BACKEND_MODE.
+	BackendMode string
+	// VertexProjectID is the GCP project ID for `google_vertex` mode (default hugo-517401).
+	VertexProjectID string
+	// VertexRegion is the GCP region/location for `google_vertex` mode (default us-central1).
+	VertexRegion string
+	// VertexVerifier optionally verifies Vertex AI enablement and IAM readiness at startup
+	// in `google_vertex` mode. Non-nil errors fail closed during New.
+	VertexVerifier func(ctx context.Context, projectID, region string) error
+	// APIKey is the Gemini API key (required for `google_ai_studio`, NOT required for `google_vertex`;
+	// never logged or returned in errors).
 	APIKey string
-	// BaseURL optionally overrides the Gemini API endpoint (used for proxies and recorded-HTTP tests).
+	// BaseURL optionally overrides the API endpoint (used for proxies, hugo-fakes, and recorded-HTTP tests).
 	BaseURL string
-	// APIVersion optionally overrides the Gemini API version (defaults to DefaultAPIVersion).
+	// APIVersion optionally overrides the API version (defaults to DefaultAPIVersion in google_ai_studio mode).
 	APIVersion string
 	// HTTPClient optionally supplies a custom HTTP client (cloned before wrapping transport).
 	HTTPClient *http.Client
@@ -41,44 +79,118 @@ type Config struct {
 	Models []ports.ModelInfo
 }
 
-// Driver implements ports.Driver backed by the Google Gemini API.
+// Driver implements ports.Driver backed by Google Gemini (Vertex AI ADC or AI Studio API key).
 type Driver struct {
-	client       *genai.Client
-	apiKey       string
-	logger       *slog.Logger
-	staticModels []ports.ModelInfo
+	client          *genai.Client
+	backendMode     string
+	vertexProjectID string
+	vertexRegion    string
+	apiKey          string
+	logger          *slog.Logger
+	staticModels    []ports.ModelInfo
 }
 
 // Compile-time check that *Driver implements ports.Driver.
 var _ ports.Driver = (*Driver)(nil)
 
-// New constructs a Google Gemini API Driver using google.golang.org/genai.
+// ResolveBackendMode determines the active Gemini backend mode (`google_vertex` or `google_ai_studio`).
+func ResolveBackendMode(explicit, apiKey, vertexProject, vertexRegion string) (string, error) {
+	if m := strings.ToLower(strings.TrimSpace(explicit)); m != "" {
+		if m != BackendModeVertex && m != BackendModeAIStudio {
+			return "", fmt.Errorf("%w: unsupported google backend mode %q (expected %q or %q)", engine.ErrAuth, explicit, BackendModeVertex, BackendModeAIStudio)
+		}
+		return m, nil
+	}
+	if strings.TrimSpace(apiKey) != "" {
+		return BackendModeAIStudio, nil
+	}
+	if strings.TrimSpace(vertexProject) != "" || strings.TrimSpace(vertexRegion) != "" {
+		return BackendModeVertex, nil
+	}
+	if envMode := strings.ToLower(strings.TrimSpace(os.Getenv(BackendModeEnvVar))); envMode != "" {
+		if envMode != BackendModeVertex && envMode != BackendModeAIStudio {
+			return "", fmt.Errorf("%w: unsupported %s=%q", engine.ErrAuth, BackendModeEnvVar, envMode)
+		}
+		return envMode, nil
+	}
+	return BackendModeAIStudio, nil
+}
+
+// New constructs a Google Gemini Driver using google.golang.org/genai in either
+// `google_vertex` (ADC, no static API key required) or `google_ai_studio` (API key) mode.
 func New(ctx context.Context, cfg Config) (*Driver, error) {
+	backendMode, err := ResolveBackendMode(cfg.BackendMode, cfg.APIKey, cfg.VertexProjectID, cfg.VertexRegion)
+	if err != nil {
+		return nil, err
+	}
+
 	apiKey := strings.TrimSpace(cfg.APIKey)
-	if apiKey == "" {
-		return nil, fmt.Errorf("%w: missing gemini api key", engine.ErrAuth)
-	}
-
+	baseURL := strings.TrimSpace(cfg.BaseURL)
 	apiVersion := strings.TrimSpace(cfg.APIVersion)
-	if apiVersion == "" {
-		apiVersion = DefaultAPIVersion
+
+	var (
+		clientCfg       *genai.ClientConfig
+		vertexProjectID string
+		vertexRegion    string
+	)
+
+	switch backendMode {
+	case BackendModeVertex:
+		vertexProjectID = firstNonEmptyStr(cfg.VertexProjectID, os.Getenv(VertexProjectEnvVar), os.Getenv("GOOGLE_CLOUD_PROJECT"), DefaultVertexProjectID)
+		vertexRegion = firstNonEmptyStr(cfg.VertexRegion, os.Getenv(VertexRegionEnvVar), os.Getenv("GOOGLE_CLOUD_LOCATION"), DefaultVertexRegion)
+
+		if cfg.VertexVerifier != nil {
+			if err := cfg.VertexVerifier(ctx, vertexProjectID, vertexRegion); err != nil {
+				return nil, fmt.Errorf("%w: vertex ai readiness check failed for %s/%s: %v", engine.ErrAuth, vertexProjectID, vertexRegion, err)
+			}
+		}
+
+		var httpClient *http.Client
+		if cfg.HTTPClient != nil {
+			httpClient = wrapHTTPClient(cfg.HTTPClient)
+		} else if baseURL != "" {
+			// Local fake or explicit proxy URL: use wrapped HTTP client without requiring live GCP metadata.
+			httpClient = wrapHTTPClient(nil)
+		}
+
+		clientCfg = &genai.ClientConfig{
+			Backend:    genai.BackendVertexAI,
+			Project:    vertexProjectID,
+			Location:   vertexRegion,
+			HTTPClient: httpClient,
+			HTTPOptions: genai.HTTPOptions{
+				BaseURL:    baseURL,
+				APIVersion: apiVersion,
+			},
+		}
+		// Never retain or leak a static API key in google_vertex ADC mode.
+		apiKey = ""
+
+	case BackendModeAIStudio:
+		if apiKey == "" {
+			return nil, fmt.Errorf("%w: missing gemini api key", engine.ErrAuth)
+		}
+		if apiVersion == "" {
+			apiVersion = DefaultAPIVersion
+		}
+		clientCfg = &genai.ClientConfig{
+			APIKey:     apiKey,
+			Backend:    genai.BackendGeminiAPI,
+			HTTPClient: wrapHTTPClient(cfg.HTTPClient),
+			HTTPOptions: genai.HTTPOptions{
+				BaseURL:    baseURL,
+				APIVersion: apiVersion,
+			},
+		}
 	}
 
-	httpClient := wrapHTTPClient(cfg.HTTPClient)
-
-	clientCfg := &genai.ClientConfig{
-		APIKey:     apiKey,
-		Backend:    genai.BackendGeminiAPI,
-		HTTPClient: httpClient,
-		HTTPOptions: genai.HTTPOptions{
-			BaseURL:    strings.TrimSpace(cfg.BaseURL),
-			APIVersion: apiVersion,
-		},
+	if ctx != nil && ctx.Err() != nil {
+		return nil, fmt.Errorf("google engine: %w", ctx.Err())
 	}
 
 	client, err := genai.NewClient(ctx, clientCfg)
 	if err != nil {
-		return nil, mapProviderError(err, 0, apiKey)
+		return nil, classifyNewClientError(ctx, backendMode, vertexProjectID, vertexRegion, apiKey, err)
 	}
 
 	logger := cfg.Logger
@@ -93,11 +205,47 @@ func New(ctx context.Context, cfg Config) (*Driver, error) {
 	}
 
 	return &Driver{
-		client:       client,
-		apiKey:       apiKey,
-		logger:       logger,
-		staticModels: staticModels,
+		client:          client,
+		backendMode:     backendMode,
+		vertexProjectID: vertexProjectID,
+		vertexRegion:    vertexRegion,
+		apiKey:          apiKey,
+		logger:          logger,
+		staticModels:    staticModels,
 	}, nil
+}
+
+// BackendMode returns the active Gemini backend mode (`google_vertex` or `google_ai_studio`).
+func (d *Driver) BackendMode() string {
+	if d == nil {
+		return ""
+	}
+	return d.backendMode
+}
+
+// VertexProjectID returns the active Vertex AI GCP project ID (empty in `google_ai_studio` mode).
+func (d *Driver) VertexProjectID() string {
+	if d == nil {
+		return ""
+	}
+	return d.vertexProjectID
+}
+
+// VertexRegion returns the active Vertex AI GCP region (empty in `google_ai_studio` mode).
+func (d *Driver) VertexRegion() string {
+	if d == nil {
+		return ""
+	}
+	return d.vertexRegion
+}
+
+func firstNonEmptyStr(vals ...string) string {
+	for _, v := range vals {
+		if t := strings.TrimSpace(v); t != "" {
+			return t
+		}
+	}
+	return ""
 }
 
 // Kind returns ports.KindAPI.
@@ -105,29 +253,72 @@ func (d *Driver) Kind() ports.Kind {
 	return ports.KindAPI
 }
 
-// Describe returns static identity, credential fields, and capabilities for the Gemini API driver.
-func (d *Driver) Describe() ports.EngineDescriptor {
-	return ports.EngineDescriptor{
-		ID:          DriverID,
-		DisplayName: "Google Gemini",
-		Kind:        ports.KindAPI,
-		AuthFields: []ports.EngineAuthField{
+func authFieldsForMode(mode string) []ports.EngineAuthField {
+	if strings.EqualFold(strings.TrimSpace(mode), BackendModeVertex) {
+		return []ports.EngineAuthField{
 			{
-				Name:        "api_key",
-				Label:       "Gemini API Key",
-				Secret:      true,
-				Required:    true,
-				EnvVar:      "GEMINI_API_KEY",
-				Description: "API key from Google AI Studio for direct Gemini API access.",
+				Name:        "google_backend_mode",
+				Label:       "Gemini Backend Mode",
+				Secret:      false,
+				Required:    false,
+				EnvVar:      BackendModeEnvVar,
+				Description: "google_vertex (ADC, no static API key required) or google_ai_studio (GEMINI_API_KEY).",
+			},
+			{
+				Name:        "vertex_project_id",
+				Label:       "Vertex Project ID",
+				Secret:      false,
+				Required:    false,
+				EnvVar:      VertexProjectEnvVar,
+				Description: "GCP project ID for Vertex AI (default hugo-517401).",
+			},
+			{
+				Name:        "vertex_region",
+				Label:       "Vertex Region",
+				Secret:      false,
+				Required:    false,
+				EnvVar:      VertexRegionEnvVar,
+				Description: "GCP region for Vertex AI (default us-central1).",
 			},
 			{
 				Name:        "base_url",
 				Label:       "Base URL",
 				Secret:      false,
 				Required:    false,
-				Description: "Optional custom Gemini API base URL.",
+				Description: "Optional custom Vertex AI endpoint base URL.",
 			},
+		}
+	}
+	return []ports.EngineAuthField{
+		{
+			Name:        "api_key",
+			Label:       "Gemini API Key",
+			Secret:      true,
+			Required:    true,
+			EnvVar:      GeminiAPIKeyEnvVar,
+			Description: "API key from Google AI Studio for direct Gemini API access.",
 		},
+		{
+			Name:        "base_url",
+			Label:       "Base URL",
+			Secret:      false,
+			Required:    false,
+			Description: "Optional custom Gemini API base URL.",
+		},
+	}
+}
+
+// Describe returns static identity, credential fields, and capabilities for the Gemini API driver.
+func (d *Driver) Describe() ports.EngineDescriptor {
+	mode := ""
+	if d != nil {
+		mode = d.backendMode
+	}
+	return ports.EngineDescriptor{
+		ID:          DriverID,
+		DisplayName: DisplayName,
+		Kind:        ports.KindAPI,
+		AuthFields:  authFieldsForMode(mode),
 		Capabilities: ports.EngineCapabilities{
 			Streaming:    true,
 			ToolCalls:    true,
@@ -449,6 +640,32 @@ func (t *retryAfterTransport) RoundTrip(req *http.Request) (*http.Response, erro
 		}
 	}
 	return resp, nil
+}
+
+type sanitizedErr struct {
+	msg   string
+	cause error
+}
+
+func (e *sanitizedErr) Error() string { return e.msg }
+func (e *sanitizedErr) Unwrap() error { return e.cause }
+
+func classifyNewClientError(ctx context.Context, backendMode, vertexProjectID, vertexRegion, apiKey string, err error) error {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return mapProviderError(err, 0, apiKey)
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return fmt.Errorf("google engine: %w", ctx.Err())
+	}
+	var apiErr genai.APIError
+	if backendMode == BackendModeVertex && !errors.As(err, &apiErr) {
+		return fmt.Errorf("%w: google_vertex ADC unavailable for %s/%s: %w",
+			engine.ErrAuth, vertexProjectID, vertexRegion, &sanitizedErr{
+				msg:   sanitizeProviderText(err.Error(), ""),
+				cause: err,
+			})
+	}
+	return mapProviderError(err, 0, apiKey)
 }
 
 func wrapHTTPClient(src *http.Client) *http.Client {

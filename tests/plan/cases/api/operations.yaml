@@ -1631,6 +1631,65 @@ cases:
 - operationId: putPlatformOtelConfig
   method: PUT
   path: /api/v1/platform/otel/config
+  body:
+    exporter_mode: googlecloud
+    project_id: hugo-517401
+    reload_mode: sighup_then_restart
+    reason: contract harness update
+    config_text: |
+      extensions:
+        health_check:
+          endpoint: 127.0.0.1:13133
+
+      receivers:
+        otlp:
+          protocols:
+            grpc:
+              endpoint: 0.0.0.0:4317
+            http:
+              endpoint: 0.0.0.0:4318
+
+      processors:
+        memory_limiter:
+          check_interval: 1s
+          limit_percentage: 75
+          spike_limit_percentage: 15
+        batch:
+          send_batch_size: 1024
+          timeout: 5s
+
+      exporters:
+        googlecloud:
+          project: hugo-517401
+          log:
+            default_log_name: hugo-otel
+          metric:
+            prefix: custom.googleapis.com/hugo
+        googlemanagedprometheus:
+          project: hugo-517401
+
+      service:
+        extensions: [health_check]
+        telemetry:
+          logs:
+            encoding: json
+        pipelines:
+          traces:
+            receivers: [otlp]
+            processors: [memory_limiter, batch]
+            exporters: [googlecloud]
+          metrics/googlecloud:
+            receivers: [otlp]
+            processors: [memory_limiter, batch]
+            exporters: [googlecloud]
+          metrics/gmp:
+            receivers: [otlp]
+            processors: [memory_limiter, batch]
+            exporters: [googlemanagedprometheus]
+          logs:
+            receivers: [otlp]
+            processors: [memory_limiter, batch]
+            exporters: [googlecloud]
   allow: *id013
   deny:
   - owner
@@ -1642,6 +1701,63 @@ cases:
 - operationId: validatePlatformOtelConfig
   method: POST
   path: /api/v1/platform/otel/validate
+  body:
+    exporter_mode: googlecloud
+    project_id: hugo-517401
+    config_text: |
+      extensions:
+        health_check:
+          endpoint: 127.0.0.1:13133
+
+      receivers:
+        otlp:
+          protocols:
+            grpc:
+              endpoint: 0.0.0.0:4317
+            http:
+              endpoint: 0.0.0.0:4318
+
+      processors:
+        memory_limiter:
+          check_interval: 1s
+          limit_percentage: 75
+          spike_limit_percentage: 15
+        batch:
+          send_batch_size: 1024
+          timeout: 5s
+
+      exporters:
+        googlecloud:
+          project: hugo-517401
+          log:
+            default_log_name: hugo-otel
+          metric:
+            prefix: custom.googleapis.com/hugo
+        googlemanagedprometheus:
+          project: hugo-517401
+
+      service:
+        extensions: [health_check]
+        telemetry:
+          logs:
+            encoding: json
+        pipelines:
+          traces:
+            receivers: [otlp]
+            processors: [memory_limiter, batch]
+            exporters: [googlecloud]
+          metrics/googlecloud:
+            receivers: [otlp]
+            processors: [memory_limiter, batch]
+            exporters: [googlecloud]
+          metrics/gmp:
+            receivers: [otlp]
+            processors: [memory_limiter, batch]
+            exporters: [googlemanagedprometheus]
+          logs:
+            receivers: [otlp]
+            processors: [memory_limiter, batch]
+            exporters: [googlecloud]
   allow: *id013
   deny:
   - owner
@@ -1697,6 +1813,13 @@ cases:
 - operationId: putPlatformBifrostConfig
   method: PUT
   path: /api/v1/platform/bifrost/config
+  body:
+    config_text: '{"providers":{"vertex":{"project_id":"hugo-517401","region":"us-central1"}}}'
+    google_backend_mode: google_vertex
+    default_vertex_project_id: hugo-517401
+    default_vertex_region: us-central1
+    reload_mode: reload_or_restart
+    reason: contract check
   allow: *id013
   deny:
   - owner
@@ -1708,6 +1831,12 @@ cases:
 - operationId: validatePlatformBifrostConfig
   method: POST
   path: /api/v1/platform/bifrost/validate
+  body:
+    config_text: '{"providers":{"vertex":{"project_id":"hugo-517401","region":"us-central1"}}}'
+    google_backend_mode: google_vertex
+    default_vertex_project_id: hugo-517401
+    default_vertex_region: us-central1
+    reload_mode: reload_or_restart
   allow: *id013
   deny:
   - owner
@@ -1752,6 +1881,14 @@ cases:
 - operationId: putPlatformBifrostProviderSecret
   method: PUT
   path: /api/v1/platform/bifrost/providers/{providerId}/secret
+  path_params:
+    providerId: google
+  body:
+    plane: platform_managed
+    google_backend_mode: google_vertex
+    vertex_project_id: hugo-517401
+    vertex_region: us-central1
+    reason: contract check
   allow: *id013
   deny:
   - owner
@@ -1763,6 +1900,8 @@ cases:
 - operationId: revokePlatformBifrostProviderSecret
   method: POST
   path: /api/v1/platform/bifrost/providers/{providerId}/revoke
+  path_params:
+    providerId: google_ai_studio
   allow: *id013
   deny:
   - owner
@@ -1774,6 +1913,8 @@ cases:
 - operationId: testPlatformBifrostProvider
   method: POST
   path: /api/v1/platform/bifrost/providers/{providerId}/test
+  path_params:
+    providerId: google
   allow: *id011
   deny:
   - owner
@@ -2804,3 +2945,111 @@ cases:
   - viewer
   - approver
   cross_tenant: '404'
+- operationId: listResearchBundles
+  method: GET
+  path: /api/v1/research/bundles
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: n/a
+- operationId: createResearchBundle
+  method: POST
+  path: /api/v1/research/bundles
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: n/a
+  body:
+    bot_id: 01J0ATLS000000000000000001
+    title: Q4 Competitive Landscape Contract Check
+    query: Compare enterprise agent orchestration platforms on Q4 revenue and latency.
+    artifact_format: md
+    storage_tier: cloud
+- operationId: getResearchBundle
+  method: GET
+  path: /api/v1/research/bundles/{id}
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: '404'
+  path_params:
+    id: 01J0RBND000000000000000001
+- operationId: cancelResearchBundle
+  method: DELETE
+  path: /api/v1/research/bundles/{id}
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+  path_params:
+    id: 01J0RBND000000000000000001
+- operationId: exportResearchArtifact
+  method: GET
+  path: /api/v1/research/bundles/{id}/export
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: '404'
+  path_params:
+    id: 01J0RBND000000000000000001
+  query:
+    format: md
+- operationId: listShowcaseTemplates
+  method: GET
+  path: /api/v1/showcase-templates
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: 'n/a'
+- operationId: getShowcaseTemplate
+  method: GET
+  path: /api/v1/showcase-templates/{templateId}
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: 'n/a'
+  path_params:
+    templateId: home-morning
+- operationId: planShowcaseTemplate
+  method: POST
+  path: /api/v1/showcase-templates/{templateId}/plan
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: 'n/a'
+  path_params:
+    templateId: home-morning
+  body:
+    variables: {}

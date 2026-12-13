@@ -17,6 +17,26 @@ abstract class _$PlatformBifrostConfigCWProxy {
 
   PlatformBifrostConfig defaultVertexRegion(String? defaultVertexRegion);
 
+  PlatformBifrostConfig plane(String? plane);
+
+  PlatformBifrostConfig credentialSource(String? credentialSource);
+
+  PlatformBifrostConfig reloadMode(String? reloadMode);
+
+  PlatformBifrostConfig vertexRegions(List<String>? vertexRegions);
+
+  PlatformBifrostConfig routing(PlatformBifrostRoutingPolicy? routing);
+
+  PlatformBifrostConfig secretRevisions(Map<String, String>? secretRevisions);
+
+  PlatformBifrostConfig reason(String? reason);
+
+  PlatformBifrostConfig updatedBy(String? updatedBy);
+
+  PlatformBifrostConfig updatedAt(DateTime? updatedAt);
+
+  PlatformBifrostConfig auditId(String? auditId);
+
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `PlatformBifrostConfig(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
   ///
   /// Usage
@@ -29,6 +49,16 @@ abstract class _$PlatformBifrostConfigCWProxy {
     String? googleBackendMode,
     String? defaultVertexProjectId,
     String? defaultVertexRegion,
+    String? plane,
+    String? credentialSource,
+    String? reloadMode,
+    List<String>? vertexRegions,
+    PlatformBifrostRoutingPolicy? routing,
+    Map<String, String>? secretRevisions,
+    String? reason,
+    String? updatedBy,
+    DateTime? updatedAt,
+    String? auditId,
   });
 }
 
@@ -60,6 +90,43 @@ class _$PlatformBifrostConfigCWProxyImpl
       this(defaultVertexRegion: defaultVertexRegion);
 
   @override
+  PlatformBifrostConfig plane(String? plane) => this(plane: plane);
+
+  @override
+  PlatformBifrostConfig credentialSource(String? credentialSource) =>
+      this(credentialSource: credentialSource);
+
+  @override
+  PlatformBifrostConfig reloadMode(String? reloadMode) =>
+      this(reloadMode: reloadMode);
+
+  @override
+  PlatformBifrostConfig vertexRegions(List<String>? vertexRegions) =>
+      this(vertexRegions: vertexRegions);
+
+  @override
+  PlatformBifrostConfig routing(PlatformBifrostRoutingPolicy? routing) =>
+      this(routing: routing);
+
+  @override
+  PlatformBifrostConfig secretRevisions(Map<String, String>? secretRevisions) =>
+      this(secretRevisions: secretRevisions);
+
+  @override
+  PlatformBifrostConfig reason(String? reason) => this(reason: reason);
+
+  @override
+  PlatformBifrostConfig updatedBy(String? updatedBy) =>
+      this(updatedBy: updatedBy);
+
+  @override
+  PlatformBifrostConfig updatedAt(DateTime? updatedAt) =>
+      this(updatedAt: updatedAt);
+
+  @override
+  PlatformBifrostConfig auditId(String? auditId) => this(auditId: auditId);
+
+  @override
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `PlatformBifrostConfig(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
   ///
   /// Usage
@@ -72,6 +139,16 @@ class _$PlatformBifrostConfigCWProxyImpl
     Object? googleBackendMode = const $CopyWithPlaceholder(),
     Object? defaultVertexProjectId = const $CopyWithPlaceholder(),
     Object? defaultVertexRegion = const $CopyWithPlaceholder(),
+    Object? plane = const $CopyWithPlaceholder(),
+    Object? credentialSource = const $CopyWithPlaceholder(),
+    Object? reloadMode = const $CopyWithPlaceholder(),
+    Object? vertexRegions = const $CopyWithPlaceholder(),
+    Object? routing = const $CopyWithPlaceholder(),
+    Object? secretRevisions = const $CopyWithPlaceholder(),
+    Object? reason = const $CopyWithPlaceholder(),
+    Object? updatedBy = const $CopyWithPlaceholder(),
+    Object? updatedAt = const $CopyWithPlaceholder(),
+    Object? auditId = const $CopyWithPlaceholder(),
   }) {
     return PlatformBifrostConfig(
       revision: revision == const $CopyWithPlaceholder()
@@ -95,6 +172,46 @@ class _$PlatformBifrostConfigCWProxyImpl
           ? _value.defaultVertexRegion
           // ignore: cast_nullable_to_non_nullable
           : defaultVertexRegion as String?,
+      plane: plane == const $CopyWithPlaceholder()
+          ? _value.plane
+          // ignore: cast_nullable_to_non_nullable
+          : plane as String?,
+      credentialSource: credentialSource == const $CopyWithPlaceholder()
+          ? _value.credentialSource
+          // ignore: cast_nullable_to_non_nullable
+          : credentialSource as String?,
+      reloadMode: reloadMode == const $CopyWithPlaceholder()
+          ? _value.reloadMode
+          // ignore: cast_nullable_to_non_nullable
+          : reloadMode as String?,
+      vertexRegions: vertexRegions == const $CopyWithPlaceholder()
+          ? _value.vertexRegions
+          // ignore: cast_nullable_to_non_nullable
+          : vertexRegions as List<String>?,
+      routing: routing == const $CopyWithPlaceholder()
+          ? _value.routing
+          // ignore: cast_nullable_to_non_nullable
+          : routing as PlatformBifrostRoutingPolicy?,
+      secretRevisions: secretRevisions == const $CopyWithPlaceholder()
+          ? _value.secretRevisions
+          // ignore: cast_nullable_to_non_nullable
+          : secretRevisions as Map<String, String>?,
+      reason: reason == const $CopyWithPlaceholder()
+          ? _value.reason
+          // ignore: cast_nullable_to_non_nullable
+          : reason as String?,
+      updatedBy: updatedBy == const $CopyWithPlaceholder()
+          ? _value.updatedBy
+          // ignore: cast_nullable_to_non_nullable
+          : updatedBy as String?,
+      updatedAt: updatedAt == const $CopyWithPlaceholder()
+          ? _value.updatedAt
+          // ignore: cast_nullable_to_non_nullable
+          : updatedAt as DateTime?,
+      auditId: auditId == const $CopyWithPlaceholder()
+          ? _value.auditId
+          // ignore: cast_nullable_to_non_nullable
+          : auditId as String?,
     );
   }
 }
@@ -131,6 +248,35 @@ PlatformBifrostConfig _$PlatformBifrostConfigFromJson(
         'default_vertex_region',
         (v) => v as String?,
       ),
+      plane: $checkedConvert('plane', (v) => v as String?),
+      credentialSource: $checkedConvert(
+        'credential_source',
+        (v) => v as String?,
+      ),
+      reloadMode: $checkedConvert('reload_mode', (v) => v as String?),
+      vertexRegions: $checkedConvert(
+        'vertex_regions',
+        (v) => (v as List<dynamic>?)?.map((e) => e as String).toList(),
+      ),
+      routing: $checkedConvert(
+        'routing',
+        (v) => v == null
+            ? null
+            : PlatformBifrostRoutingPolicy.fromJson(v as Map<String, dynamic>),
+      ),
+      secretRevisions: $checkedConvert(
+        'secret_revisions',
+        (v) => (v as Map<String, dynamic>?)?.map(
+          (k, e) => MapEntry(k, e as String),
+        ),
+      ),
+      reason: $checkedConvert('reason', (v) => v as String?),
+      updatedBy: $checkedConvert('updated_by', (v) => v as String?),
+      updatedAt: $checkedConvert(
+        'updated_at',
+        (v) => v == null ? null : DateTime.parse(v as String),
+      ),
+      auditId: $checkedConvert('audit_id', (v) => v as String?),
     );
     return val;
   },
@@ -139,6 +285,13 @@ PlatformBifrostConfig _$PlatformBifrostConfigFromJson(
     'googleBackendMode': 'google_backend_mode',
     'defaultVertexProjectId': 'default_vertex_project_id',
     'defaultVertexRegion': 'default_vertex_region',
+    'credentialSource': 'credential_source',
+    'reloadMode': 'reload_mode',
+    'vertexRegions': 'vertex_regions',
+    'secretRevisions': 'secret_revisions',
+    'updatedBy': 'updated_by',
+    'updatedAt': 'updated_at',
+    'auditId': 'audit_id',
   },
 );
 
@@ -150,4 +303,14 @@ Map<String, dynamic> _$PlatformBifrostConfigToJson(
   'google_backend_mode': ?instance.googleBackendMode,
   'default_vertex_project_id': ?instance.defaultVertexProjectId,
   'default_vertex_region': ?instance.defaultVertexRegion,
+  'plane': ?instance.plane,
+  'credential_source': ?instance.credentialSource,
+  'reload_mode': ?instance.reloadMode,
+  'vertex_regions': ?instance.vertexRegions,
+  'routing': ?instance.routing?.toJson(),
+  'secret_revisions': ?instance.secretRevisions,
+  'reason': ?instance.reason,
+  'updated_by': ?instance.updatedBy,
+  'updated_at': ?instance.updatedAt?.toIso8601String(),
+  'audit_id': ?instance.auditId,
 };

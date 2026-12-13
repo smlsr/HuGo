@@ -17,9 +17,11 @@ import (
 	profileapi "github.com/hugo-ai/hugo/internal/cloud/api/profile"
 	storageapi "github.com/hugo-ai/hugo/internal/cloud/api/storage"
 	tokenpolicyapi "github.com/hugo-ai/hugo/internal/cloud/api/tokenpolicy"
+	googleengine "github.com/hugo-ai/hugo/internal/engine/google"
 	"github.com/hugo-ai/hugo/internal/engine/selection"
 	"github.com/hugo-ai/hugo/internal/engine/xai"
 	integrationcatalog "github.com/hugo-ai/hugo/internal/integrations/catalog"
+	platformotel "github.com/hugo-ai/hugo/internal/platform/otel"
 	"github.com/hugo-ai/hugo/internal/research/gatherer"
 	localroutines "github.com/hugo-ai/hugo/internal/routines/local"
 	"github.com/hugo-ai/hugo/internal/store/modelprofiles"
@@ -64,6 +66,7 @@ func init() {
 	register(browsersignin.Wire)
 	register(xai.Wire)
 	register(selection.Wire)
+	register(googleengine.Wire)
 	register(integrationcatalog.WireHugod)
 	register(cachemanager.WireApp)
 	register(cloudaudit.WireHugod)
@@ -82,4 +85,5 @@ func init() {
 	register(notificationsapi.WireHugod)
 	register(browserbackendsapi.WireHugod)
 	register(syncconflict.WireBot)
+	register(platformotel.WireHugod)
 }

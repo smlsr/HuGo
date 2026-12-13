@@ -269,6 +269,7 @@ var (
 		"sessionId":      "teach-seed-1",
 		"sha":            "0000000000000000000000000000000000000001",
 		"skillId":        "skill-seed-1",
+		"templateId":     "home-morning",
 		"tokenClass":     "companion_daemon",
 		"tokenId":        "token-seed-1",
 		"tool":           "echo",
@@ -1329,7 +1330,7 @@ func synthesizeString(schema *openapi3.Schema) string {
 		val = "01J00000000000000000000001"
 	default:
 		switch {
-		case strings.Contains(schema.Pattern, "0-9A-HJKMNP-TV-Z") && strings.Contains(schema.Pattern, "{26}"):
+		case (strings.Contains(schema.Pattern, "0-9A-HJKMNP-TV-Z") || strings.Contains(schema.Pattern, "0-9A-Z")) && strings.Contains(schema.Pattern, "{26}"):
 			val = "01J00000000000000000000001"
 		case strings.Contains(schema.Pattern, "[0-9a-f]") && strings.Contains(schema.Pattern, "{40}"):
 			val = "0000000000000000000000000000000000000001"

@@ -3,12 +3,40 @@ import 'package:go_router/go_router.dart';
 import 'package:hugo_ui/hugo_ui.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../features/about/about.dart';
+import '../features/account_settings/account_settings.dart';
+import '../features/approval_cards/screen.dart';
+import '../features/approvals_inbox/screen.dart';
+import '../features/assignments/assignments.dart';
+import '../features/audit/audit.dart';
+import '../features/bot_panel/screen.dart';
+import '../features/browser_backends/browser_backends.dart';
+import '../features/channels/screen.dart';
+import '../features/chat/screen.dart';
+import '../features/companions/screen.dart';
+import '../features/create_bot/screen.dart';
+import '../features/credentials/credentials.dart';
+import '../features/device_link/screen.dart';
+import '../features/devices/screen.dart';
+import '../features/health/health.dart';
+import '../features/integrations/integrations.dart';
+import '../features/knowledge/knowledge.dart';
+import '../features/live_computer/screen.dart';
+import '../features/login/screen.dart';
+import '../features/mcp_servers/screen.dart';
+import '../features/memory/screen.dart';
+import '../features/model_profiles/model_profiles.dart';
+import '../features/models/screen.dart';
+import '../features/plugins/screen.dart';
 import '../features/profile/profile.dart';
-import '../platform/build_info.dart';
+import '../features/research/research.dart';
+import '../features/roster/screen.dart';
+import '../features/routines/screen.dart';
+import '../features/skills/screen.dart';
+import '../features/storage/storage.dart';
+import '../features/teach/screen.dart';
+import '../features/terminal_files/screen.dart';
 import 'auth_state.dart';
 import 'logging.dart';
-import 'screen_state.dart';
 import 'shell.dart';
 import 'version_footer.dart';
 
@@ -37,6 +65,19 @@ abstract final class HugoRoutes {
   static const String settings = '/settings'; // S22
   static const String settingsProfile = '/settings/profile'; // S44
   static const String link = '/link'; // S30
+  static const String assignments = '/assignments'; // S31
+  static const String credentials = '/credentials'; // S32
+  static const String knowledge = '/knowledge'; // S33
+  static const String portalKnowledge = '/portal/knowledge'; // S33 (portal)
+  static const String browserBackends = '/browser-backends'; // S34
+  static const String portalBrowserBackends =
+      '/portal/browser-backends'; // S34 (portal)
+  static const String research = '/research'; // S35
+  static const String storage = '/storage'; // S36
+  static const String integrations = '/integrations'; // S37
+  static const String modelProfiles = '/models/profiles'; // S38
+  static const String portalModelGovernance =
+      '/portal/model-governance'; // S38 (portal)
 
   static String chatPath(
     String botId,
@@ -68,6 +109,11 @@ abstract final class HugoRoutes {
 
   static String channelPath(String channelId) =>
       '/channels/${Uri.encodeComponent(channelId)}';
+
+  static String browserBackendsPath({String? botId}) {
+    if (botId == null || botId.isEmpty) return browserBackends;
+    return '$browserBackends?bot=${Uri.encodeQueryComponent(botId)}';
+  }
 }
 
 /// Returns `true` strictly for public routes accessible without a session:
@@ -137,6 +183,7 @@ class HugoScreenRegistry {
     this.loginBuilder,
     this.rosterBuilder,
     this.chatBuilder,
+    this.approvalCardsBuilder,
     this.botPanelBuilder,
     this.newBotBuilder,
     this.liveComputerBuilder,
@@ -157,11 +204,20 @@ class HugoScreenRegistry {
     this.settingsBuilder,
     this.settingsProfileBuilder,
     this.linkBuilder,
+    this.assignmentsBuilder,
+    this.credentialsBuilder,
+    this.knowledgeBuilder,
+    this.browserBackendsBuilder,
+    this.researchBuilder,
+    this.storageBuilder,
+    this.integrationsBuilder,
+    this.modelProfilesBuilder,
   });
 
   final ScreenBuilder? loginBuilder;
   final ScreenBuilder? rosterBuilder;
   final ScreenBuilder? chatBuilder;
+  final ScreenBuilder? approvalCardsBuilder;
   final ScreenBuilder? botPanelBuilder;
   final ScreenBuilder? newBotBuilder;
   final ScreenBuilder? liveComputerBuilder;
@@ -182,6 +238,14 @@ class HugoScreenRegistry {
   final ScreenBuilder? settingsBuilder;
   final ScreenBuilder? settingsProfileBuilder;
   final ScreenBuilder? linkBuilder;
+  final ScreenBuilder? assignmentsBuilder;
+  final ScreenBuilder? credentialsBuilder;
+  final ScreenBuilder? knowledgeBuilder;
+  final ScreenBuilder? browserBackendsBuilder;
+  final ScreenBuilder? researchBuilder;
+  final ScreenBuilder? storageBuilder;
+  final ScreenBuilder? integrationsBuilder;
+  final ScreenBuilder? modelProfilesBuilder;
 }
 
 final hugoScreenRegistryProvider = Provider<HugoScreenRegistry>(
@@ -233,7 +297,10 @@ final hugoRouterProvider = Provider<GoRouter>((ref) {
           final custom = registry.loginBuilder?.call(context, state);
           return Scaffold(
             body: SafeArea(
-              child: custom ?? const _LoginPlaceholderView(),
+              child: custom ??
+                  LoginScreen(
+                    returnTo: state.uri.queryParameters['return_to'],
+                  ),
             ),
             bottomNavigationBar: const VersionFooter(),
           );
@@ -243,7 +310,7 @@ final hugoRouterProvider = Provider<GoRouter>((ref) {
         path: HugoRoutes.health,
         builder: (BuildContext context, GoRouterState state) {
           final healthView = registry.healthBuilder?.call(context, state) ??
-              const _HealthPlaceholderView();
+              const HealthScreen();
           return _PublicOrShellHealthHost(child: healthView);
         },
       ),
@@ -259,19 +326,13 @@ final hugoRouterProvider = Provider<GoRouter>((ref) {
             path: HugoRoutes.roster,
             builder: (BuildContext context, GoRouterState state) =>
                 registry.rosterBuilder?.call(context, state) ??
-                const _RosterPlaceholderView(),
+                const RosterScreen(),
           ),
           GoRoute(
             path: HugoRoutes.newBot,
             builder: (BuildContext context, GoRouterState state) =>
                 registry.newBotBuilder?.call(context, state) ??
-                const HugoShellPlaceholderScreen(
-                  screenKey: Key('new-bot-page'),
-                  screenId: 'S06',
-                  title: 'Create a bot',
-                  subtitle:
-                      'Describe a job, start from a template, or import a bot.',
-                ),
+                const CreateBotScreen(),
           ),
           GoRoute(
             path: HugoRoutes.chat,
@@ -279,12 +340,32 @@ final hugoRouterProvider = Provider<GoRouter>((ref) {
               final botId = state.pathParameters['botId'] ?? '';
               final conversationId =
                   state.pathParameters['conversationId'] ?? '';
+              final fragment = state.uri.fragment;
+              final queryApprovalId = state.uri.queryParameters['approvalId'];
+              final isCardRoute = fragment == 'card' ||
+                  fragment.startsWith('card:') ||
+                  (queryApprovalId != null && queryApprovalId.isNotEmpty);
+              if (isCardRoute) {
+                final fragmentId = fragment.startsWith('card:')
+                    ? fragment.substring('card:'.length)
+                    : null;
+                final focusApprovalId =
+                    (queryApprovalId != null && queryApprovalId.isNotEmpty)
+                        ? queryApprovalId
+                        : (fragmentId != null && fragmentId.isNotEmpty
+                            ? fragmentId
+                            : null);
+                return registry.approvalCardsBuilder?.call(context, state) ??
+                    ApprovalCardsScreen(
+                      botId: botId,
+                      conversationId: conversationId,
+                      focusApprovalId: focusApprovalId,
+                    );
+              }
               return registry.chatBuilder?.call(context, state) ??
-                  HugoShellPlaceholderScreen(
-                    screenKey: const Key('chat-page'),
-                    screenId: 'S03',
-                    title: 'Chat · $botId',
-                    subtitle: 'Conversation $conversationId',
+                  ChatScreen(
+                    botId: botId,
+                    conversationId: conversationId,
                   );
             },
           ),
@@ -293,13 +374,7 @@ final hugoRouterProvider = Provider<GoRouter>((ref) {
             builder: (BuildContext context, GoRouterState state) {
               final botId = state.pathParameters['botId'] ?? '';
               return registry.botPanelBuilder?.call(context, state) ??
-                  HugoShellPlaceholderScreen(
-                    screenKey: const Key('bot-panel-page'),
-                    screenId: 'S05',
-                    title: 'Bot panel · $botId',
-                    subtitle:
-                        'Configure computer, routines, skills, memory, tools, model, and approval mode.',
-                  );
+                  BotPanelScreen(botId: botId);
             },
           ),
           GoRoute(
@@ -307,12 +382,7 @@ final hugoRouterProvider = Provider<GoRouter>((ref) {
             builder: (BuildContext context, GoRouterState state) {
               final botId = state.pathParameters['botId'] ?? '';
               return registry.teachBuilder?.call(context, state) ??
-                  HugoShellPlaceholderScreen(
-                    screenKey: const Key('teach-page'),
-                    screenId: 'S09',
-                    title: 'Teach a task · $botId',
-                    subtitle: 'Record a demonstration and save it as a skill.',
-                  );
+                  TeachScreen(botId: botId);
             },
           ),
           GoRoute(
@@ -320,12 +390,7 @@ final hugoRouterProvider = Provider<GoRouter>((ref) {
             builder: (BuildContext context, GoRouterState state) {
               final botId = state.pathParameters['botId'] ?? '';
               return registry.botMemoryBuilder?.call(context, state) ??
-                  HugoShellPlaceholderScreen(
-                    screenKey: const Key('bot-memory-page'),
-                    screenId: 'S18',
-                    title: 'Memory · $botId',
-                    subtitle: 'Read, edit, and undo what this bot remembers.',
-                  );
+                  MemoryScreen(botId: botId);
             },
           ),
           GoRoute(
@@ -333,13 +398,7 @@ final hugoRouterProvider = Provider<GoRouter>((ref) {
             builder: (BuildContext context, GoRouterState state) {
               final computerId = state.pathParameters['computerId'] ?? '';
               return registry.liveComputerBuilder?.call(context, state) ??
-                  HugoShellPlaceholderScreen(
-                    screenKey: const Key('live-computer-page'),
-                    screenId: 'S07',
-                    title: 'Live computer · $computerId',
-                    subtitle:
-                        'Watch the companion browser or desktop, take over, and hand back.',
-                  );
+                  LiveComputerScreen(computerId: computerId);
             },
           ),
           GoRoute(
@@ -347,139 +406,76 @@ final hugoRouterProvider = Provider<GoRouter>((ref) {
             builder: (BuildContext context, GoRouterState state) {
               final computerId = state.pathParameters['computerId'] ?? '';
               return registry.computerToolsBuilder?.call(context, state) ??
-                  HugoShellPlaceholderScreen(
-                    screenKey: const Key('computer-tools-page'),
-                    screenId: 'S08',
-                    title: 'Terminal and files · $computerId',
-                    subtitle:
-                        'Run commands, browse files, and inspect processes on this companion.',
-                  );
+                  TerminalFilesScreen(computerId: computerId);
             },
           ),
           GoRoute(
             path: HugoRoutes.approvals,
             builder: (BuildContext context, GoRouterState state) =>
                 registry.approvalsBuilder?.call(context, state) ??
-                const HugoShellPlaceholderScreen(
-                  screenKey: Key('approvals-page'),
-                  screenId: 'S10',
-                  title: 'Approvals inbox',
-                  subtitle: 'Review and answer open approval cards across bots.',
-                ),
+                const ApprovalsInboxScreen(),
           ),
           GoRoute(
             path: HugoRoutes.routines,
             builder: (BuildContext context, GoRouterState state) =>
                 registry.routinesBuilder?.call(context, state) ??
-                const HugoShellPlaceholderScreen(
-                  screenKey: Key('routines-page'),
-                  screenId: 'S11',
-                  title: 'Routines',
-                  subtitle:
-                      'List, create, pause, and inspect scheduled or event routines.',
-                ),
+                const RoutinesScreen(),
           ),
           GoRoute(
             path: HugoRoutes.skills,
             builder: (BuildContext context, GoRouterState state) =>
                 registry.skillsBuilder?.call(context, state) ??
-                const HugoShellPlaceholderScreen(
-                  screenKey: Key('skills-page'),
-                  screenId: 'S12',
-                  title: 'Skills',
-                  subtitle: 'Browse, author, import, and roll back skills.',
-                ),
+                const SkillsScreen(),
           ),
           GoRoute(
             path: HugoRoutes.plugins,
             builder: (BuildContext context, GoRouterState state) =>
                 registry.pluginsBuilder?.call(context, state) ??
-                const HugoShellPlaceholderScreen(
-                  screenKey: Key('plugins-page'),
-                  screenId: 'S13',
-                  title: 'Plugins and registry',
-                  subtitle:
-                      'Install, update, and remove plugins or browse the registry.',
-                ),
+                const PluginsScreen(),
           ),
           GoRoute(
             path: HugoRoutes.mcp,
             builder: (BuildContext context, GoRouterState state) =>
                 registry.mcpBuilder?.call(context, state) ??
-                const HugoShellPlaceholderScreen(
-                  screenKey: Key('mcp-page'),
-                  screenId: 'S14',
-                  title: 'MCP servers',
-                  subtitle:
-                      'Paste server configs, test tools, sign in, and set tool policies.',
-                ),
+                const McpServersScreen(),
           ),
           GoRoute(
             path: HugoRoutes.companions,
             builder: (BuildContext context, GoRouterState state) =>
                 registry.companionsBuilder?.call(context, state) ??
-                const HugoShellPlaceholderScreen(
-                  screenKey: Key('companions-page'),
-                  screenId: 'S15',
-                  title: 'Companions',
-                  subtitle:
-                      'Create, wake, sleep, resize, and manage companion computers.',
-                ),
+                const CompanionsScreen(),
           ),
           GoRoute(
             path: HugoRoutes.devices,
             builder: (BuildContext context, GoRouterState state) =>
                 registry.devicesBuilder?.call(context, state) ??
-                const HugoShellPlaceholderScreen(
-                  screenKey: Key('devices-page'),
-                  screenId: 'S16',
-                  title: 'Devices',
-                  subtitle:
-                      'Inspect linked hosts, companions, phones, and browsers.',
-                ),
+                const DevicesScreen(),
           ),
           GoRoute(
             path: HugoRoutes.models,
             builder: (BuildContext context, GoRouterState state) =>
                 registry.modelsBuilder?.call(context, state) ??
-                const HugoShellPlaceholderScreen(
-                  screenKey: Key('models-page'),
-                  screenId: 'S17',
-                  title: 'Models and inference',
-                  subtitle:
-                      'Configure engines, provider keys, model roles, and HUGO Inference.',
-                ),
+                const ModelsScreen(),
           ),
           GoRoute(
             path: HugoRoutes.channel,
             builder: (BuildContext context, GoRouterState state) {
               final channelId = state.pathParameters['channelId'] ?? '';
               return registry.channelBuilder?.call(context, state) ??
-                  HugoShellPlaceholderScreen(
-                    screenKey: const Key('channel-page'),
-                    screenId: 'S19',
-                    title: 'Channel · $channelId',
-                    subtitle:
-                        'Collaborate with multiple bots in one channel conversation.',
-                  );
+                  ChannelScreen(channelId: channelId);
             },
           ),
           GoRoute(
             path: HugoRoutes.audit,
             builder: (BuildContext context, GoRouterState state) =>
                 registry.auditBuilder?.call(context, state) ??
-                const HugoShellPlaceholderScreen(
-                  screenKey: Key('audit-page'),
-                  screenId: 'S20',
-                  title: 'Activity and audit',
-                  subtitle: 'Filter and export every policy decision and action.',
-                ),
+                const AuditScreen(),
           ),
           GoRoute(
             path: HugoRoutes.settings,
             builder: (BuildContext context, GoRouterState state) =>
                 registry.settingsBuilder?.call(context, state) ??
-                const _SettingsPlaceholderView(),
+                const AccountSettingsScreen(),
           ),
           GoRoute(
             path: HugoRoutes.settingsProfile,
@@ -491,13 +487,80 @@ final hugoRouterProvider = Provider<GoRouter>((ref) {
             path: HugoRoutes.link,
             builder: (BuildContext context, GoRouterState state) =>
                 registry.linkBuilder?.call(context, state) ??
-                const HugoShellPlaceholderScreen(
-                  screenKey: Key('link-device-page'),
-                  screenId: 'S30',
-                  title: 'Link a device',
-                  subtitle:
-                      'Approve a device or extension by entering its code or scanning a QR.',
+                DeviceLinkScreen(
+                  initialCode: state.uri.queryParameters['code'],
                 ),
+          ),
+          GoRoute(
+            path: HugoRoutes.assignments,
+            builder: (BuildContext context, GoRouterState state) =>
+                registry.assignmentsBuilder?.call(context, state) ??
+                const AssignmentsScreen(),
+          ),
+          GoRoute(
+            path: HugoRoutes.credentials,
+            builder: (BuildContext context, GoRouterState state) =>
+                registry.credentialsBuilder?.call(context, state) ??
+                const CredentialsScreen(),
+          ),
+          GoRoute(
+            path: HugoRoutes.knowledge,
+            builder: (BuildContext context, GoRouterState state) =>
+                registry.knowledgeBuilder?.call(context, state) ??
+                const KnowledgeScreen(),
+          ),
+          GoRoute(
+            path: HugoRoutes.portalKnowledge,
+            builder: (BuildContext context, GoRouterState state) =>
+                registry.knowledgeBuilder?.call(context, state) ??
+                const KnowledgeScreen(governanceMode: true),
+          ),
+          GoRoute(
+            path: HugoRoutes.browserBackends,
+            builder: (BuildContext context, GoRouterState state) =>
+                registry.browserBackendsBuilder?.call(context, state) ??
+                BrowserBackendsScreen(
+                  initialBotId: state.uri.queryParameters['bot'],
+                ),
+          ),
+          GoRoute(
+            path: HugoRoutes.portalBrowserBackends,
+            builder: (BuildContext context, GoRouterState state) =>
+                registry.browserBackendsBuilder?.call(context, state) ??
+                BrowserBackendsScreen(
+                  initialBotId: state.uri.queryParameters['bot'],
+                  portalMode: true,
+                ),
+          ),
+          GoRoute(
+            path: HugoRoutes.research,
+            builder: (BuildContext context, GoRouterState state) =>
+                registry.researchBuilder?.call(context, state) ??
+                const ResearchScreen(),
+          ),
+          GoRoute(
+            path: HugoRoutes.storage,
+            builder: (BuildContext context, GoRouterState state) =>
+                registry.storageBuilder?.call(context, state) ??
+                const StorageScreen(),
+          ),
+          GoRoute(
+            path: HugoRoutes.integrations,
+            builder: (BuildContext context, GoRouterState state) =>
+                registry.integrationsBuilder?.call(context, state) ??
+                const IntegrationsScreen(),
+          ),
+          GoRoute(
+            path: HugoRoutes.modelProfiles,
+            builder: (BuildContext context, GoRouterState state) =>
+                registry.modelProfilesBuilder?.call(context, state) ??
+                const ModelProfilesScreen(),
+          ),
+          GoRoute(
+            path: HugoRoutes.portalModelGovernance,
+            builder: (BuildContext context, GoRouterState state) =>
+                registry.modelProfilesBuilder?.call(context, state) ??
+                const ModelProfilesScreen(governanceMode: true),
           ),
         ],
       ),
@@ -532,167 +595,6 @@ class _PublicOrShellHealthHost extends ConsumerWidget {
     return Scaffold(
       body: SafeArea(child: child),
       bottomNavigationBar: const VersionFooter(),
-    );
-  }
-}
-
-class _LoginPlaceholderView extends StatelessWidget {
-  const _LoginPlaceholderView();
-
-  @override
-  Widget build(BuildContext context) {
-    final tokens = context.hugoTokens;
-    return Center(
-      key: const Key('login-page'),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 400),
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              Text(
-                'Sign in to HUGO',
-                style: Theme.of(context).textTheme.headlineSmall,
-              ),
-              const SizedBox(height: 8),
-              Text(
-                'Pick an identity provider to sign in with SSO.',
-                style: TextStyle(
-                  fontSize: tokens.typeBodySize,
-                  color: tokens.inkSecondary,
-                ),
-              ),
-              const SizedBox(height: 20),
-              HugoButton(
-                key: const Key('login-sso'),
-                label: 'Continue with SSO',
-                onPressed: () {},
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _RosterPlaceholderView extends StatelessWidget {
-  const _RosterPlaceholderView();
-
-  @override
-  Widget build(BuildContext context) {
-    return HugoShellPlaceholderScreen(
-      screenKey: const Key('roster-page'),
-      screenId: 'S02',
-      title: 'Roster',
-      subtitle: 'Your bots and channels with live presence and status.',
-      actions: <Widget>[
-        PermissionGate(
-          obj: 'bot',
-          act: 'write',
-          child: HugoButton(
-            key: const Key('roster-new-bot'),
-            label: 'New bot',
-            leadingIcon: Icons.add,
-            onPressed: () => GoRouter.maybeOf(context)?.go(HugoRoutes.newBot),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _HealthPlaceholderView extends ConsumerWidget {
-  const _HealthPlaceholderView();
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final info = ref.watch(buildInfoProvider);
-    final fleetState = ref.watch(fleetVersionStateProvider);
-    final tokens = context.hugoTokens;
-
-    final HugoStatusKind statusKind;
-    final String statusLabel;
-    if (fleetState.isUnreachable) {
-      statusKind = HugoStatusKind.error;
-      statusLabel = 'DOWN';
-    } else if (fleetState.lastReport != null) {
-      statusKind = fleetState.lastReport!.allUp
-          ? HugoStatusKind.ok
-          : HugoStatusKind.warn;
-      statusLabel = fleetState.lastReport!.allUp ? 'UP' : 'DEGRADED';
-    } else {
-      statusKind = HugoStatusKind.ok;
-      statusLabel = 'UP';
-    }
-
-    return Center(
-      key: const Key('system-health-page'),
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                Text(
-                  'System Health & Build Versions',
-                  style: Theme.of(context).textTheme.headlineSmall,
-                ),
-                const SizedBox(width: 12),
-                HugoStatusPill(kind: statusKind, label: statusLabel),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Text(
-              'Build #${info.build} · Commit ${info.shortHash}',
-              style: TextStyle(
-                fontSize: tokens.typeBodySize,
-                color: tokens.inkSecondary,
-              ),
-            ),
-            const SizedBox(height: 16),
-            HugoButton(
-              key: const Key('system-health-refresh'),
-              label: 'Refresh health',
-              variant: HugoButtonVariant.secondary,
-              onPressed: () {
-                ref.read(fleetVersionStateProvider.notifier).checkNow();
-              },
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _SettingsPlaceholderView extends ConsumerWidget {
-  const _SettingsPlaceholderView();
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    return HugoShellPlaceholderScreen(
-      screenKey: const Key('settings-page'),
-      screenId: 'S22',
-      title: 'Account and settings',
-      subtitle: 'Profile, theme, notifications, push tokens, and sign out.',
-      actions: <Widget>[
-        HugoButton(
-          key: const Key('settings-open-profile'),
-          label: 'Profile & tokens',
-          onPressed: () => context.go(HugoRoutes.settingsProfile),
-        ),
-        HugoButton(
-          key: const Key('settings-about-open'),
-          label: 'About HuGo',
-          variant: HugoButtonVariant.secondary,
-          onPressed: () => showAboutHugoDialog(context),
-        ),
-      ],
     );
   }
 }
