@@ -1,0 +1,25 @@
+# Parity suite test-plan catalog (Ticket: RUN-PARITY, Acceptance Query Q4).
+ticket: RUN-PARITY
+facet: parity
+suite: tests/parity
+cases:
+  - id: PARITY-01
+    ac: RUN-PARITY AC-1
+    domain: bots
+    description: Host hugod local API and cloud-tunnel API return equivalent status and payload for all 8 domains (bots, conversations, messages, runs, approvals, routines, skills, memory).
+    command: go test -race ./tests/parity/... -run TestRunParity_AC1
+  - id: PARITY-02
+    ac: RUN-PARITY AC-2
+    domain: diff-diagnostics
+    description: Removing or altering a field in the cloud response fails with an explicit operationId and missing/mismatched field path.
+    command: go test -race ./tests/parity/... -run TestRunParity_AC2
+  - id: PARITY-03
+    ac: RUN-PARITY AC-3
+    domain: catalog
+    description: Declarative tests/parity/cases.yaml catalog covers all 8 required domains and aligns with the parity facet.
+    command: go test -race ./tests/parity/... -run TestRunParity_AC3
+  - id: PARITY-04
+    ac: RUN-PARITY AC-4
+    domain: stack-mode
+    description: Deterministic normalization modulo volatile ULIDs/timestamps and live-stack HUGO_STACK_URL support.
+    command: go test -race ./tests/parity/... -run TestRunParity_AC4
