@@ -5399,7 +5399,7 @@ export interface paths {
         post?: never;
         /**
          * Archive a prompt override
-         * @description Archives the override; the slot falls back to the layers above it.
+         * @description Archives the override; the slot falls back to the layers above it. Archiving an `account`-level override or an override on a locked slot additionally requires `prompt:admin` (second enforcer check).
          */
         delete: operations["archivePromptOverride"];
         options?: never;
@@ -6244,7 +6244,7 @@ export interface paths {
         };
         /**
          * List messages in a DM
-         * @description Lists messages, data and artifact references in a DM, oldest first. Held messages show `delivery: held`.
+         * @description Lists messages, data and artifact references in a DM, oldest first. Held messages show `delivery: pending_approval`.
          */
         get: operations["listDirectMessageMessages"];
         put?: never;
@@ -10592,7 +10592,9 @@ export interface components {
             default_template?: string;
             vars?: components["schemas"]["PromptSlotVar"][];
             /** @description Side-call slots: strict JSON Schema of the output (one repair, then fail closed). */
-            output_schema?: Record<string, never>;
+            output_schema?: {
+                [key: string]: unknown;
+            };
         };
         /** @description Prompt slot catalog. */
         PromptSlotList: {
@@ -10609,7 +10611,9 @@ export interface components {
             mode: components["schemas"]["PromptMergeMode"];
             status: components["schemas"]["PromptOverrideStatus"];
             template?: string;
-            vars_default?: Record<string, never>;
+            vars_default?: {
+                [key: string]: unknown;
+            };
             /** Format: int64 */
             version: number;
             checksum?: string;
@@ -10632,14 +10636,18 @@ export interface components {
             slot_id: string;
             mode: components["schemas"]["PromptMergeMode"];
             template: string;
-            vars_default?: Record<string, never>;
+            vars_default?: {
+                [key: string]: unknown;
+            };
             note?: string;
         };
         /** @description Edit a draft (or set a platform override). */
         PromptOverrideUpdateRequest: {
             mode?: components["schemas"]["PromptMergeMode"];
             template: string;
-            vars_default?: Record<string, never>;
+            vars_default?: {
+                [key: string]: unknown;
+            };
             note?: string;
             /** Format: int64 */
             expected_version?: number;
@@ -10707,7 +10715,9 @@ export interface components {
              * @description Simulated now (defaults to server now).
              */
             at?: string;
-            sample_vars?: Record<string, never>;
+            sample_vars?: {
+                [key: string]: unknown;
+            };
             draft_override_ids?: string[];
         };
         /** @description One rendered slot. */
@@ -10875,6 +10885,7 @@ export interface components {
             conversation_id?: string;
             assignment_id?: string;
             routine_id?: string;
+            /** @description Routine fire identifier (32-char lowercase hex SHA-256 prefix). */
             routine_fire_id?: string;
             board_post_id?: string;
             dm_message_id?: string;
@@ -10939,6 +10950,7 @@ export interface components {
         /** @description Settled output of one routine fire (`routine_runs.output_*`). */
         RoutineRunOutput: {
             routine_id: string;
+            /** @description Routine fire identifier (32-char lowercase hex SHA-256 prefix). */
             fire_id: string;
             run_id?: string;
             sentinel: components["schemas"]["ReplySentinel"];
@@ -11026,6 +11038,11 @@ export interface components {
          */
         CalendarEventKind: "event" | "milestone" | "deadline" | "reminder" | "block" | "routine_fire" | "check_back" | "assignment_deadline";
         /**
+         * @description Native writable calendar entry kind (excludes read-only projected `routine_fire`, `check_back`, and `assignment_deadline`).
+         * @enum {string}
+         */
+        CalendarEventWritableKind: "event" | "milestone" | "deadline" | "reminder" | "block";
+        /**
          * @description Entry status.
          * @enum {string}
          */
@@ -11087,7 +11104,7 @@ export interface components {
         };
         /** @description Create a native calendar entry. */
         CalendarEventCreateRequest: {
-            kind: components["schemas"]["CalendarEventKind"];
+            kind: components["schemas"]["CalendarEventWritableKind"];
             title: string;
             notes?: string;
             bot_id?: string;
@@ -11307,7 +11324,9 @@ export interface components {
             mentions?: string[];
             attachment_ids?: string[];
             /** @description Structured data shared with the post. */
-            data?: Record<string, never>;
+            data?: {
+                [key: string]: unknown;
+            };
             /** @description Task topics: preferred bot. */
             for_bot_id?: string;
             needs?: string[];
@@ -11351,7 +11370,9 @@ export interface components {
             author_account_id?: string;
             author_address?: string;
             body: string;
-            data?: Record<string, never>;
+            data?: {
+                [key: string]: unknown;
+            };
             mentions?: string[];
             attachments?: components["schemas"]["Attachment"][];
             /** @description True for every post not authored by the reading bot's own person. */
@@ -11371,7 +11392,9 @@ export interface components {
             reply_to_post_id?: string;
             mentions?: string[];
             attachment_ids?: string[];
-            data?: Record<string, never>;
+            data?: {
+                [key: string]: unknown;
+            };
             as_bot_id?: string;
         };
         /**
@@ -11425,6 +11448,19 @@ export interface components {
             items: components["schemas"]["BoardMember"][];
             next_cursor?: string;
         };
+        /** @description Board join request held pending owner approval (`peer_requests` with `channel = board_join`). */
+        BoardJoinPending: {
+            /**
+             * @description Held join status.
+             * @enum {string}
+             */
+            status: "pending_approval";
+            board_id: string;
+            member_kind: components["schemas"]["BoardMemberKind"];
+            member_id: string;
+            peer_request_id: string;
+            peer_request?: components["schemas"]["PeerRequest"];
+        };
         /** @description Join a board. */
         BoardJoinRequest: {
             member_kind: components["schemas"]["BoardMemberKind"];
@@ -11467,10 +11503,10 @@ export interface components {
          */
         DirectMessageReply: "resume" | "poll" | "none";
         /**
-         * @description Delivery outcome of an inbound peer message.
+         * @description Delivery outcome of an inbound peer DM message (`pending_approval` when held for owner approval; board posts use `BoardPostDelivery` with `held_peer_policy`).
          * @enum {string}
          */
-        PeerDelivery: "delivered" | "pending_approval" | "held" | "refused";
+        PeerDelivery: "delivered" | "pending_approval" | "refused";
         /** @description 1:1 agent conversation (`conversations.kind = direct_message` + `conversation_participants`). */
         DirectMessage: {
             id: string;
@@ -11500,7 +11536,9 @@ export interface components {
             to_address: string;
             intent?: components["schemas"]["DirectMessageIntent"];
             text: string;
-            data?: Record<string, never>;
+            data?: {
+                [key: string]: unknown;
+            };
             artifact_refs?: components["schemas"]["ArtifactRef"][];
             reply?: components["schemas"]["DirectMessageReply"];
         };
@@ -11564,7 +11602,9 @@ export interface components {
             from_address: string;
             intent?: components["schemas"]["DirectMessageIntent"];
             text?: string;
-            data?: Record<string, never>;
+            data?: {
+                [key: string]: unknown;
+            };
             artifact_refs?: components["schemas"]["ArtifactRef"][];
             reply?: components["schemas"]["DirectMessageReply"];
             hop?: number;
@@ -11591,7 +11631,9 @@ export interface components {
             from_address?: string;
             intent?: components["schemas"]["DirectMessageIntent"];
             text: string;
-            data?: Record<string, never>;
+            data?: {
+                [key: string]: unknown;
+            };
             artifact_refs?: components["schemas"]["ArtifactRef"][];
             reply?: components["schemas"]["DirectMessageReply"];
         };
@@ -26842,6 +26884,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
             503: components["responses"]["Unavailable"];
@@ -27201,6 +27244,8 @@ export interface operations {
                  * @example active
                  */
                 status?: components["schemas"]["PromptOverrideStatus"];
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
             };
             header?: never;
             path?: never;
@@ -27487,8 +27532,8 @@ export interface operations {
                  */
                 routine_id?: string;
                 /**
-                 * @description Filter by routine fire ULID.
-                 * @example 01J0000000000000000000RF01
+                 * @description Filter by routine fire identifier (32-char lowercase hex).
+                 * @example 3f7e1c2b9a4d8e0f1a2b3c4d5e6f7a8b
                  */
                 routine_fire_id?: string;
                 /**
@@ -27897,8 +27942,8 @@ export interface operations {
                  */
                 routineId: string;
                 /**
-                 * @description Routine fire ULID.
-                 * @example 01J0000000000000000000RF01
+                 * @description Routine fire identifier (32-char lowercase hex SHA-256 prefix).
+                 * @example 3f7e1c2b9a4d8e0f1a2b3c4d5e6f7a8b
                  */
                 fireId: string;
             };
@@ -28350,6 +28395,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
             503: components["responses"]["Unavailable"];
@@ -28406,6 +28452,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
             503: components["responses"]["Unavailable"];
@@ -28738,12 +28785,12 @@ export interface operations {
     };
     resolveAddress: {
         parameters: {
-            query?: {
+            query: {
                 /**
                  * @description Address to resolve (`@handle`, `@handle/task-slug`, or cross-account `@account-slug:handle`).
                  * @example @atlas/weekly-report
                  */
-                address?: string;
+                address: string;
             };
             header?: never;
             path?: never;
@@ -28766,6 +28813,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            422: components["responses"]["Validation"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
             503: components["responses"]["Unavailable"];
@@ -29878,6 +29926,17 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BoardMember"];
+                };
+            };
+            /** @description Held pending owner approval (`peer_requests` with `channel = board_join`). */
+            202: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BoardJoinPending"];
                 };
             };
             400: components["responses"]["BadRequest"];

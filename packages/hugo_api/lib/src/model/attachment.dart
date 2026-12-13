@@ -158,6 +158,7 @@ class Attachment {
 
 
 
+      /// Routine fire identifier (32-char lowercase hex SHA-256 prefix).
   @JsonKey(
     
     name: r'routine_fire_id',

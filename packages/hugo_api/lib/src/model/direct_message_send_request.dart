@@ -81,7 +81,7 @@ class DirectMessageSendRequest {
   )
 
 
-  final Object? data;
+  final Map<String, Object?>? data;
 
 
 

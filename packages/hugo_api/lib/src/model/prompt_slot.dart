@@ -193,7 +193,7 @@ class PromptSlot {
   )
 
 
-  final Object? outputSchema;
+  final Map<String, Object?>? outputSchema;
 
 
 

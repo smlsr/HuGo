@@ -23,7 +23,7 @@ abstract class _$PromptPreviewRequestCWProxy {
 
   PromptPreviewRequest at(DateTime? at);
 
-  PromptPreviewRequest sampleVars(Object? sampleVars);
+  PromptPreviewRequest sampleVars(Map<String, Object?>? sampleVars);
 
   PromptPreviewRequest draftOverrideIds(List<String>? draftOverrideIds);
 
@@ -42,7 +42,7 @@ abstract class _$PromptPreviewRequestCWProxy {
     String? taskSlug,
     String? timezone,
     DateTime? at,
-    Object? sampleVars,
+    Map<String, Object?>? sampleVars,
     List<String>? draftOverrideIds,
   });
 }
@@ -82,7 +82,7 @@ class _$PromptPreviewRequestCWProxyImpl
   PromptPreviewRequest at(DateTime? at) => this(at: at);
 
   @override
-  PromptPreviewRequest sampleVars(Object? sampleVars) =>
+  PromptPreviewRequest sampleVars(Map<String, Object?>? sampleVars) =>
       this(sampleVars: sampleVars);
 
   @override
@@ -144,7 +144,7 @@ class _$PromptPreviewRequestCWProxyImpl
       sampleVars: sampleVars == const $CopyWithPlaceholder()
           ? _value.sampleVars
           // ignore: cast_nullable_to_non_nullable
-          : sampleVars as Object?,
+          : sampleVars as Map<String, Object?>?,
       draftOverrideIds: draftOverrideIds == const $CopyWithPlaceholder()
           ? _value.draftOverrideIds
           // ignore: cast_nullable_to_non_nullable
@@ -186,7 +186,10 @@ PromptPreviewRequest _$PromptPreviewRequestFromJson(
         'at',
         (v) => v == null ? null : DateTime.parse(v as String),
       ),
-      sampleVars: $checkedConvert('sample_vars', (v) => v),
+      sampleVars: $checkedConvert(
+        'sample_vars',
+        (v) => v as Map<String, dynamic>?,
+      ),
       draftOverrideIds: $checkedConvert(
         'draft_override_ids',
         (v) => (v as List<dynamic>?)?.map((e) => e as String).toList(),

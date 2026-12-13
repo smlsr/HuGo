@@ -2395,7 +2395,7 @@ cases:
   - viewer
   deny:
   - approver
-  cross_tenant: '404'
+  cross_tenant: n/a
 - operationId: listPromptOverrides
   method: GET
   path: /api/v1/prompt-overrides
@@ -2692,8 +2692,8 @@ cases:
   - admin
   - member
   - viewer
+  deny:
   - approver
-  deny: []
   cross_tenant: '404'
 - operationId: listBotKV
   method: GET
@@ -2760,7 +2760,7 @@ cases:
   - viewer
   deny:
   - approver
-  cross_tenant: '404'
+  cross_tenant: n/a
 - operationId: putAccountKV
   method: PUT
   path: /api/v1/kv/{key}
@@ -2771,7 +2771,7 @@ cases:
   - member
   - viewer
   - approver
-  cross_tenant: '404'
+  cross_tenant: n/a
 - operationId: deleteAccountKV
   method: DELETE
   path: /api/v1/kv/{key}
@@ -2782,7 +2782,7 @@ cases:
   - member
   - viewer
   - approver
-  cross_tenant: '404'
+  cross_tenant: n/a
 - operationId: getCalendarNow
   method: GET
   path: /api/v1/calendar/now

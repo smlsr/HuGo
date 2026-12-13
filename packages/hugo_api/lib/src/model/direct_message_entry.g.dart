@@ -17,7 +17,7 @@ abstract class _$DirectMessageEntryCWProxy {
 
   DirectMessageEntry text(String? text);
 
-  DirectMessageEntry data(Object? data);
+  DirectMessageEntry data(Map<String, Object?>? data);
 
   DirectMessageEntry artifactRefs(List<ArtifactRef>? artifactRefs);
 
@@ -43,7 +43,7 @@ abstract class _$DirectMessageEntryCWProxy {
     String fromAddress,
     DirectMessageIntent? intent,
     String? text,
-    Object? data,
+    Map<String, Object?>? data,
     List<ArtifactRef>? artifactRefs,
     DirectMessageReply? reply,
     int? hop,
@@ -77,7 +77,7 @@ class _$DirectMessageEntryCWProxyImpl implements _$DirectMessageEntryCWProxy {
   DirectMessageEntry text(String? text) => this(text: text);
 
   @override
-  DirectMessageEntry data(Object? data) => this(data: data);
+  DirectMessageEntry data(Map<String, Object?>? data) => this(data: data);
 
   @override
   DirectMessageEntry artifactRefs(List<ArtifactRef>? artifactRefs) =>
@@ -145,7 +145,7 @@ class _$DirectMessageEntryCWProxyImpl implements _$DirectMessageEntryCWProxy {
       data: data == const $CopyWithPlaceholder()
           ? _value.data
           // ignore: cast_nullable_to_non_nullable
-          : data as Object?,
+          : data as Map<String, Object?>?,
       artifactRefs: artifactRefs == const $CopyWithPlaceholder()
           ? _value.artifactRefs
           // ignore: cast_nullable_to_non_nullable
@@ -203,7 +203,7 @@ DirectMessageEntry _$DirectMessageEntryFromJson(Map<String, dynamic> json) =>
             (v) => $enumDecodeNullable(_$DirectMessageIntentEnumMap, v),
           ),
           text: $checkedConvert('text', (v) => v as String?),
-          data: $checkedConvert('data', (v) => v),
+          data: $checkedConvert('data', (v) => v as Map<String, dynamic>?),
           artifactRefs: $checkedConvert(
             'artifact_refs',
             (v) => (v as List<dynamic>?)
@@ -268,6 +268,5 @@ const _$DirectMessageReplyEnumMap = {
 const _$PeerDeliveryEnumMap = {
   PeerDelivery.delivered: 'delivered',
   PeerDelivery.pendingApproval: 'pending_approval',
-  PeerDelivery.held: 'held',
   PeerDelivery.refused: 'refused',
 };

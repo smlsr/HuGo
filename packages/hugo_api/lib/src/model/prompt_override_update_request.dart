@@ -64,7 +64,7 @@ class PromptOverrideUpdateRequest {
   )
 
 
-  final Object? varsDefault;
+  final Map<String, Object?>? varsDefault;
 
 
 

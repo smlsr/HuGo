@@ -184,7 +184,7 @@ class BoardPost {
   )
 
 
-  final Object? data;
+  final Map<String, Object?>? data;
 
 
 

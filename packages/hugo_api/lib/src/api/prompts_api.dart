@@ -118,7 +118,7 @@ _responseData = rawData == null ? null : deserialize<PromptOverride, PromptOverr
   }
 
   /// Archive a prompt override
-  /// Archives the override; the slot falls back to the layers above it. 
+  /// Archives the override; the slot falls back to the layers above it. Archiving an &#x60;account&#x60;-level override or an override on a locked slot additionally requires &#x60;prompt:admin&#x60; (second enforcer check). 
   ///
   /// Parameters:
   /// * [overrideId] - Prompt override ULID.

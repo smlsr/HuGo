@@ -1334,7 +1334,8 @@
             "$ref": "#/components/schemas/AttachmentRole"
           },
           "routine_fire_id": {
-            "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+            "description": "Routine fire identifier (32-char lowercase hex SHA-256 prefix).",
+            "pattern": "^[0-9a-f]{32}$",
             "type": "string"
           },
           "routine_id": {
@@ -1802,6 +1803,44 @@
         },
         "type": "object"
       },
+      "BoardJoinPending": {
+        "description": "Board join request held pending owner approval (`peer_requests` with `channel = board_join`).",
+        "properties": {
+          "board_id": {
+            "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "member_id": {
+            "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "member_kind": {
+            "$ref": "#/components/schemas/BoardMemberKind"
+          },
+          "peer_request": {
+            "$ref": "#/components/schemas/PeerRequest"
+          },
+          "peer_request_id": {
+            "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "status": {
+            "description": "Held join status.",
+            "enum": [
+              "pending_approval"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "board_id",
+          "member_kind",
+          "member_id",
+          "peer_request_id"
+        ],
+        "type": "object"
+      },
       "BoardJoinRequest": {
         "description": "Join a board.",
         "properties": {
@@ -2011,6 +2050,7 @@
             "type": "string"
           },
           "data": {
+            "additionalProperties": true,
             "type": "object"
           },
           "delivery": {
@@ -2073,6 +2113,7 @@
             "type": "string"
           },
           "data": {
+            "additionalProperties": true,
             "type": "object"
           },
           "mentions": {
@@ -2320,6 +2361,7 @@
             "type": "string"
           },
           "data": {
+            "additionalProperties": true,
             "description": "Structured data shared with the post.",
             "type": "object"
           },
@@ -3018,7 +3060,7 @@
             "type": "string"
           },
           "kind": {
-            "$ref": "#/components/schemas/CalendarEventKind"
+            "$ref": "#/components/schemas/CalendarEventWritableKind"
           },
           "linked_assignment_id": {
             "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
@@ -3166,6 +3208,17 @@
           }
         },
         "type": "object"
+      },
+      "CalendarEventWritableKind": {
+        "description": "Native writable calendar entry kind (excludes read-only projected `routine_fire`, `check_back`, and `assignment_deadline`).",
+        "enum": [
+          "event",
+          "milestone",
+          "deadline",
+          "reminder",
+          "block"
+        ],
+        "type": "string"
       },
       "CalendarNow": {
         "description": "Current temporal facts and upcoming agenda (`D-079`).",
@@ -4480,6 +4533,7 @@
             "type": "string"
           },
           "data": {
+            "additionalProperties": true,
             "type": "object"
           },
           "delivery": {
@@ -4578,6 +4632,7 @@
             "type": "array"
           },
           "data": {
+            "additionalProperties": true,
             "type": "object"
           },
           "from_address": {
@@ -4648,6 +4703,7 @@
             "type": "array"
           },
           "data": {
+            "additionalProperties": true,
             "type": "object"
           },
           "from_address": {
@@ -7438,11 +7494,10 @@
         "type": "object"
       },
       "PeerDelivery": {
-        "description": "Delivery outcome of an inbound peer message.",
+        "description": "Delivery outcome of an inbound peer DM message (`pending_approval` when held for owner approval; board posts use `BoardPostDelivery` with `held_peer_policy`).",
         "enum": [
           "delivered",
           "pending_approval",
-          "held",
           "refused"
         ],
         "type": "string"
@@ -8866,6 +8921,7 @@
             "type": "string"
           },
           "vars_default": {
+            "additionalProperties": true,
             "type": "object"
           },
           "version": {
@@ -8908,6 +8964,7 @@
             "type": "string"
           },
           "vars_default": {
+            "additionalProperties": true,
             "type": "object"
           }
         },
@@ -9045,6 +9102,7 @@
             "type": "string"
           },
           "vars_default": {
+            "additionalProperties": true,
             "type": "object"
           }
         },
@@ -9098,6 +9156,7 @@
             "type": "string"
           },
           "sample_vars": {
+            "additionalProperties": true,
             "type": "object"
           },
           "scenario": {
@@ -9240,6 +9299,7 @@
             "type": "integer"
           },
           "output_schema": {
+            "additionalProperties": true,
             "description": "Side-call slots: strict JSON Schema of the output (one repair, then fail closed).",
             "type": "object"
           },
@@ -11016,7 +11076,8 @@
             "type": "array"
           },
           "fire_id": {
-            "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+            "description": "Routine fire identifier (32-char lowercase hex SHA-256 prefix).",
+            "pattern": "^[0-9a-f]{32}$",
             "type": "string"
           },
           "output_message_id": {
@@ -14878,7 +14939,7 @@
             "example": "@atlas/weekly-report",
             "in": "query",
             "name": "address",
-            "required": false,
+            "required": true,
             "schema": {
               "pattern": "^@([a-z][a-z0-9-]{1,39}:)?[a-z][a-z0-9-]{1,31}(/[a-z][a-z0-9-]{1,47})?$",
               "type": "string"
@@ -14933,6 +14994,9 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
           },
           "429": {
             "$ref": "#/components/responses/RateLimited"
@@ -17198,8 +17262,8 @@
             }
           },
           {
-            "description": "Filter by routine fire ULID.",
-            "example": "01J0000000000000000000RF01",
+            "description": "Filter by routine fire identifier (32-char lowercase hex).",
+            "example": "3f7e1c2b9a4d8e0f1a2b3c4d5e6f7a8b",
             "in": "query",
             "name": "routine_fire_id",
             "required": false,
@@ -17306,7 +17370,7 @@
                           "label": "Weekly pipeline summary",
                           "mime_type": "application/pdf",
                           "role": "report",
-                          "routine_fire_id": "01J0000000000000000000RF01",
+                          "routine_fire_id": "3f7e1c2b9a4d8e0f1a2b3c4d5e6f7a8b",
                           "routine_id": "01J0000000000000000000RT01",
                           "run_id": "01J00000000000000000000R01",
                           "sha256": "9f2c5b1e7a3d4c6b8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f",
@@ -17484,7 +17548,7 @@
                       "label": "Weekly pipeline summary",
                       "mime_type": "application/pdf",
                       "role": "report",
-                      "routine_fire_id": "01J0000000000000000000RF01",
+                      "routine_fire_id": "3f7e1c2b9a4d8e0f1a2b3c4d5e6f7a8b",
                       "routine_id": "01J0000000000000000000RT01",
                       "run_id": "01J00000000000000000000R01",
                       "sha256": "9f2c5b1e7a3d4c6b8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f",
@@ -21186,6 +21250,52 @@
               }
             }
           },
+          "202": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "response": {
+                    "summary": "Board join held pending owner approval",
+                    "value": {
+                      "board_id": "01J0000000000000000000BD01",
+                      "member_id": "01J000000000000000000AT1A5",
+                      "member_kind": "bot",
+                      "peer_request": {
+                        "account_id": "01J00000000000000000000A01",
+                        "approval_id": "01J0000000000000000000AP01",
+                        "channel": "board_join",
+                        "created_at": "2026-12-12T14:00:00Z",
+                        "expires_at": "2026-12-13T14:00:00Z",
+                        "from_account_id": "01J00000000000000000000A01",
+                        "from_address": "@atlas",
+                        "from_bot_id": "01J000000000000000000AT1A5",
+                        "id": "01J0000000000000000000PR01",
+                        "preview": "Request to subscribe @atlas to community board go-agents",
+                        "request_version": 1,
+                        "status": "pending",
+                        "to_address": "@atlas",
+                        "to_bot_id": "01J000000000000000000AT1A5"
+                      },
+                      "peer_request_id": "01J0000000000000000000PR01",
+                      "status": "pending_approval"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/BoardJoinPending"
+                }
+              }
+            },
+            "description": "Held pending owner approval (`peer_requests` with `channel = board_join`).",
+            "headers": {
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateRemaining"
+              }
+            }
+          },
           "400": {
             "$ref": "#/components/responses/BadRequest"
           },
@@ -21550,7 +21660,7 @@
                           "label": "Weekly pipeline summary",
                           "mime_type": "application/pdf",
                           "role": "report",
-                          "routine_fire_id": "01J0000000000000000000RF01",
+                          "routine_fire_id": "3f7e1c2b9a4d8e0f1a2b3c4d5e6f7a8b",
                           "routine_id": "01J0000000000000000000RT01",
                           "run_id": "01J00000000000000000000R01",
                           "sha256": "9f2c5b1e7a3d4c6b8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f",
@@ -22397,7 +22507,7 @@
                               "label": "Weekly pipeline summary",
                               "mime_type": "application/pdf",
                               "role": "report",
-                              "routine_fire_id": "01J0000000000000000000RF01",
+                              "routine_fire_id": "3f7e1c2b9a4d8e0f1a2b3c4d5e6f7a8b",
                               "routine_id": "01J0000000000000000000RT01",
                               "run_id": "01J00000000000000000000R01",
                               "sha256": "9f2c5b1e7a3d4c6b8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f",
@@ -22563,7 +22673,7 @@
                           "label": "Weekly pipeline summary",
                           "mime_type": "application/pdf",
                           "role": "report",
-                          "routine_fire_id": "01J0000000000000000000RF01",
+                          "routine_fire_id": "3f7e1c2b9a4d8e0f1a2b3c4d5e6f7a8b",
                           "routine_id": "01J0000000000000000000RT01",
                           "run_id": "01J00000000000000000000R01",
                           "sha256": "9f2c5b1e7a3d4c6b8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f",
@@ -27378,6 +27488,9 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
           "429": {
             "$ref": "#/components/responses/RateLimited"
           },
@@ -28037,6 +28150,9 @@
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
           },
           "429": {
             "$ref": "#/components/responses/RateLimited"
@@ -31030,7 +31146,7 @@
                       "label": "Weekly pipeline summary",
                       "mime_type": "application/pdf",
                       "role": "input",
-                      "routine_fire_id": "01J0000000000000000000RF01",
+                      "routine_fire_id": "3f7e1c2b9a4d8e0f1a2b3c4d5e6f7a8b",
                       "routine_id": "01J0000000000000000000RT01",
                       "sha256": "9f2c5b1e7a3d4c6b8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f",
                       "size_bytes": 183204,
@@ -33205,7 +33321,7 @@
                         "data": {
                           "week": "2026-W49"
                         },
-                        "delivery": "held",
+                        "delivery": "pending_approval",
                         "dm_id": "01J0000000000000000000DM01",
                         "from_address": "@scout/prospecting",
                         "hop": 1,
@@ -33539,7 +33655,7 @@
     },
     "/api/v1/dms/{dmId}/messages": {
       "get": {
-        "description": "Lists messages, data and artifact references in a DM, oldest first. Held messages show `delivery: held`.\n",
+        "description": "Lists messages, data and artifact references in a DM, oldest first. Held messages show `delivery: pending_approval`.\n",
         "operationId": "listDirectMessageMessages",
         "parameters": [
           {
@@ -33751,7 +33867,7 @@
                         "data": {
                           "week": "2026-W49"
                         },
-                        "delivery": "delivered",
+                        "delivery": "pending_approval",
                         "dm_id": "01J0000000000000000000DM01",
                         "from_address": "@atlas/weekly-report",
                         "hop": 2,
@@ -42921,6 +43037,12 @@
             "schema": {
               "$ref": "#/components/schemas/PromptOverrideStatus"
             }
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
           }
         ],
         "responses": {
@@ -42947,7 +43069,8 @@
                           "updated_at": "2026-12-12T14:00:00Z",
                           "version": 3
                         }
-                      ]
+                      ],
+                      "next_cursor": ""
                     }
                   }
                 },
@@ -44783,6 +44906,9 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
           "429": {
             "$ref": "#/components/responses/RateLimited"
           },
@@ -44935,7 +45061,7 @@
     },
     "/api/v1/prompt-overrides/{overrideId}": {
       "delete": {
-        "description": "Archives the override; the slot falls back to the layers above it.\n",
+        "description": "Archives the override; the slot falls back to the layers above it. Archiving an `account`-level override or an override on a locked slot additionally requires `prompt:admin` (second enforcer check).\n",
         "operationId": "archivePromptOverride",
         "parameters": [
           {
@@ -48170,7 +48296,7 @@
                           "label": "Weekly pipeline summary",
                           "mime_type": "application/pdf",
                           "role": "report",
-                          "routine_fire_id": "01J0000000000000000000RF01",
+                          "routine_fire_id": "3f7e1c2b9a4d8e0f1a2b3c4d5e6f7a8b",
                           "routine_id": "01J0000000000000000000RT01",
                           "run_id": "01J00000000000000000000R01",
                           "sha256": "9f2c5b1e7a3d4c6b8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f",
@@ -48671,8 +48797,8 @@
             }
           },
           {
-            "description": "Routine fire ULID.",
-            "example": "01J0000000000000000000RF01",
+            "description": "Routine fire identifier (32-char lowercase hex SHA-256 prefix).",
+            "example": "3f7e1c2b9a4d8e0f1a2b3c4d5e6f7a8b",
             "in": "path",
             "name": "fireId",
             "required": true,
@@ -48702,7 +48828,7 @@
                           "label": "Weekly pipeline summary",
                           "mime_type": "application/pdf",
                           "role": "report",
-                          "routine_fire_id": "01J0000000000000000000RF01",
+                          "routine_fire_id": "3f7e1c2b9a4d8e0f1a2b3c4d5e6f7a8b",
                           "routine_id": "01J0000000000000000000RT01",
                           "run_id": "01J00000000000000000000R01",
                           "sha256": "9f2c5b1e7a3d4c6b8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f",
@@ -48722,7 +48848,7 @@
                           "kind": "board"
                         }
                       ],
-                      "fire_id": "01J0000000000000000000RF01",
+                      "fire_id": "3f7e1c2b9a4d8e0f1a2b3c4d5e6f7a8b",
                       "output_message_id": "01J0000000000000000000MS01",
                       "routine_id": "01J0000000000000000000RT01",
                       "run_id": "01J00000000000000000000R01",
@@ -48783,7 +48909,7 @@
         "x-audience": "external",
         "x-authz": {
           "act": "read",
-          "obj": "attachment"
+          "obj": "routine"
         },
         "x-status": "planned",
         "x-ticket": "CAP-TASK-TRANSFER-ATTACH-01"
@@ -49261,7 +49387,7 @@
                           "label": "Weekly pipeline summary",
                           "mime_type": "application/pdf",
                           "role": "report",
-                          "routine_fire_id": "01J0000000000000000000RF01",
+                          "routine_fire_id": "3f7e1c2b9a4d8e0f1a2b3c4d5e6f7a8b",
                           "routine_id": "01J0000000000000000000RT01",
                           "run_id": "01J00000000000000000000R01",
                           "sha256": "9f2c5b1e7a3d4c6b8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f",
@@ -49391,7 +49517,7 @@
                       "label": "Weekly pipeline summary",
                       "mime_type": "application/pdf",
                       "role": "input",
-                      "routine_fire_id": "01J0000000000000000000RF01",
+                      "routine_fire_id": "3f7e1c2b9a4d8e0f1a2b3c4d5e6f7a8b",
                       "routine_id": "01J0000000000000000000RT01",
                       "run_id": "01J00000000000000000000R01",
                       "sha256": "9f2c5b1e7a3d4c6b8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f",

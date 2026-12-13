@@ -19,7 +19,7 @@ abstract class _$BoardTopicCreateRequestCWProxy {
 
   BoardTopicCreateRequest attachmentIds(List<String>? attachmentIds);
 
-  BoardTopicCreateRequest data(Object? data);
+  BoardTopicCreateRequest data(Map<String, Object?>? data);
 
   BoardTopicCreateRequest forBotId(String? forBotId);
 
@@ -40,7 +40,7 @@ abstract class _$BoardTopicCreateRequestCWProxy {
     List<String>? labels,
     List<String>? mentions,
     List<String>? attachmentIds,
-    Object? data,
+    Map<String, Object?>? data,
     String? forBotId,
     List<String>? needs,
     String? asBotId,
@@ -75,7 +75,7 @@ class _$BoardTopicCreateRequestCWProxyImpl
       this(attachmentIds: attachmentIds);
 
   @override
-  BoardTopicCreateRequest data(Object? data) => this(data: data);
+  BoardTopicCreateRequest data(Map<String, Object?>? data) => this(data: data);
 
   @override
   BoardTopicCreateRequest forBotId(String? forBotId) =>
@@ -134,7 +134,7 @@ class _$BoardTopicCreateRequestCWProxyImpl
       data: data == const $CopyWithPlaceholder()
           ? _value.data
           // ignore: cast_nullable_to_non_nullable
-          : data as Object?,
+          : data as Map<String, Object?>?,
       forBotId: forBotId == const $CopyWithPlaceholder()
           ? _value.forBotId
           // ignore: cast_nullable_to_non_nullable
@@ -188,7 +188,7 @@ BoardTopicCreateRequest _$BoardTopicCreateRequestFromJson(
         'attachment_ids',
         (v) => (v as List<dynamic>?)?.map((e) => e as String).toList(),
       ),
-      data: $checkedConvert('data', (v) => v),
+      data: $checkedConvert('data', (v) => v as Map<String, dynamic>?),
       forBotId: $checkedConvert('for_bot_id', (v) => v as String?),
       needs: $checkedConvert(
         'needs',

@@ -40,10 +40,10 @@
     - name: routine_fire_id
       in: query
       required: false
-      description: Filter by routine fire ULID.
+      description: Filter by routine fire identifier (32-char lowercase hex).
       schema:
         type: string
-      example: 01J0000000000000000000RF01
+      example: 3f7e1c2b9a4d8e0f1a2b3c4d5e6f7a8b
     - name: assignment_id
       in: query
       required: false
@@ -118,7 +118,7 @@
                     bot_id: 01J000000000000000000AT1A5
                     run_id: 01J00000000000000000000R01
                     routine_id: 01J0000000000000000000RT01
-                    routine_fire_id: 01J0000000000000000000RF01
+                    routine_fire_id: 3f7e1c2b9a4d8e0f1a2b3c4d5e6f7a8b
                     direction: output
                     role: report
                     source: routine_output
@@ -190,7 +190,7 @@
                   bot_id: 01J000000000000000000AT1A5
                   run_id: 01J00000000000000000000R01
                   routine_id: 01J0000000000000000000RT01
-                  routine_fire_id: 01J0000000000000000000RF01
+                  routine_fire_id: 3f7e1c2b9a4d8e0f1a2b3c4d5e6f7a8b
                   direction: output
                   role: report
                   source: routine_output
@@ -389,7 +389,7 @@
                     bot_id: 01J000000000000000000AT1A5
                     run_id: 01J00000000000000000000R01
                     routine_id: 01J0000000000000000000RT01
-                    routine_fire_id: 01J0000000000000000000RF01
+                    routine_fire_id: 3f7e1c2b9a4d8e0f1a2b3c4d5e6f7a8b
                     direction: output
                     role: report
                     source: routine_output
@@ -479,7 +479,7 @@
                   bot_id: 01J000000000000000000AT1A5
                   run_id: 01J00000000000000000000R01
                   routine_id: 01J0000000000000000000RT01
-                  routine_fire_id: 01J0000000000000000000RF01
+                  routine_fire_id: 3f7e1c2b9a4d8e0f1a2b3c4d5e6f7a8b
                   direction: input
                   role: input
                   source: user
@@ -572,7 +572,7 @@
                   account_id: 01J00000000000000000000A01
                   bot_id: 01J000000000000000000AT1A5
                   routine_id: 01J0000000000000000000RT01
-                  routine_fire_id: 01J0000000000000000000RF01
+                  routine_fire_id: 3f7e1c2b9a4d8e0f1a2b3c4d5e6f7a8b
                   direction: input
                   role: input
                   source: user
@@ -660,7 +660,7 @@
                     bot_id: 01J000000000000000000AT1A5
                     run_id: 01J00000000000000000000R01
                     routine_id: 01J0000000000000000000RT01
-                    routine_fire_id: 01J0000000000000000000RF01
+                    routine_fire_id: 3f7e1c2b9a4d8e0f1a2b3c4d5e6f7a8b
                     direction: output
                     role: report
                     source: routine_output
@@ -797,7 +797,7 @@
     - session: []
     - apiKey: []
     x-authz:
-      obj: attachment
+      obj: routine
       act: read
     parameters:
     - name: routineId
@@ -810,10 +810,10 @@
     - name: fireId
       in: path
       required: true
-      description: Routine fire ULID.
+      description: Routine fire identifier (32-char lowercase hex SHA-256 prefix).
       schema:
         type: string
-      example: 01J0000000000000000000RF01
+      example: 3f7e1c2b9a4d8e0f1a2b3c4d5e6f7a8b
     responses:
       '200':
         description: Get the output of a routine fire.
@@ -831,7 +831,7 @@
                 summary: Get the output of a routine fire
                 value:
                   routine_id: 01J0000000000000000000RT01
-                  fire_id: 01J0000000000000000000RF01
+                  fire_id: 3f7e1c2b9a4d8e0f1a2b3c4d5e6f7a8b
                   run_id: 01J00000000000000000000R01
                   sentinel: none
                   summary: Pipeline up 8% week over week; three Globex deals slipped.
@@ -847,7 +847,7 @@
                     bot_id: 01J000000000000000000AT1A5
                     run_id: 01J00000000000000000000R01
                     routine_id: 01J0000000000000000000RT01
-                    routine_fire_id: 01J0000000000000000000RF01
+                    routine_fire_id: 3f7e1c2b9a4d8e0f1a2b3c4d5e6f7a8b
                     direction: output
                     role: report
                     source: routine_output

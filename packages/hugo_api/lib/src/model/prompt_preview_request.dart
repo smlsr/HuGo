@@ -147,7 +147,7 @@ class PromptPreviewRequest {
   )
 
 
-  final Object? sampleVars;
+  final Map<String, Object?>? sampleVars;
 
 
 

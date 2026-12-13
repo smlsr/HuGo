@@ -105,7 +105,7 @@ class PromptOverrideCreateRequest {
   )
 
 
-  final Object? varsDefault;
+  final Map<String, Object?>? varsDefault;
 
 
 

@@ -507,7 +507,7 @@ _responseData = rawData == null ? null : deserialize<DirectMessageList, DirectMe
   }
 
   /// List messages in a DM
-  /// Lists messages, data and artifact references in a DM, oldest first. Held messages show &#x60;delivery: held&#x60;. 
+  /// Lists messages, data and artifact references in a DM, oldest first. Held messages show &#x60;delivery: pending_approval&#x60;. 
   ///
   /// Parameters:
   /// * [dmId] - Direct-message conversation ULID (`conversations.kind = direct_message`).

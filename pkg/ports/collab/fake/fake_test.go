@@ -39,12 +39,30 @@ func TestPromptResolverRendersAndIsTenantScoped(t *testing.T) {
 	if _, err := r.Render(context.Background(), collab.PromptScope{}, "turn.clock", nil); !errors.Is(err, ports.ErrMissingAccount) {
 		t.Fatalf("no account err = %v, want ErrMissingAccount", err)
 	}
+
+	// Single-pass rendering must not re-expand placeholders injected via another variable's value.
+	r.SetSlot(acme, "turn.single_pass", collab.PlacementUserPrefix, "{{a}} | {{b}} | {{missing}}")
+	single, err := r.Render(acmeCtx(), collab.PromptScope{}, "turn.single_pass", map[string]any{
+		"a": "{{b}}",
+		"b": "SECRET",
+	})
+	if err != nil {
+		t.Fatalf("Render single pass: %v", err)
+	}
+	if single.Text != "{{b}} | SECRET | {{missing}}" {
+		t.Fatalf("single pass text = %q, want %q", single.Text, "{{b}} | SECRET | {{missing}}")
+	}
 }
 
 func TestKVSnapshotScopesAndBudget(t *testing.T) {
 	kv := fake.NewKVSnapshot()
-	kv.Pin(acme, "", "", collab.KVEntry{Namespace: "account", Key: "org.name", Value: []byte(`"Acme"`), Version: 2})
+	raw := []byte(`"Acme"`)
+	kv.Pin(acme, "", "", collab.KVEntry{Namespace: "account", Key: "org.name", Value: raw, Version: 2})
+	raw[1] = 'X' // caller mutation after Pin must not corrupt stored entry
+
+	kv.Pin(acme, atlas, "", collab.KVEntry{Namespace: "bot", Key: "report.last_sent_at", Value: []byte(`"2026-12-10"`), Version: 4})
 	kv.Pin(acme, atlas, "", collab.KVEntry{Namespace: "bot", Key: "report.last_sent_at", Value: []byte(`"2026-12-11"`), Version: 5})
+	kv.Pin(acme, atlas, "", collab.KVEntry{Namespace: "bot", Key: "report.last_sent_at", Value: []byte(`"stale"`), Version: 3})
 	kv.Pin(acme, atlas, "q3-report", collab.KVEntry{Namespace: "task", Key: "draft", Value: []byte(`1`), Version: 1})
 	kv.Pin(acme, scout, "", collab.KVEntry{Namespace: "bot", Key: "secret.plan", Value: []byte(`0`), Version: 9})
 
@@ -53,8 +71,18 @@ func TestKVSnapshotScopesAndBudget(t *testing.T) {
 		t.Fatalf("Pinned: %v", err)
 	}
 	if len(snap.Entries) != 2 || snap.SnapshotVersion != 5 {
-		t.Fatalf("atlas snapshot = %+v, want account + bot entries at version 5", snap)
+		t.Fatalf("atlas snapshot = %+v, want 2 deduplicated entries at version 5", snap)
 	}
+	if string(snap.Entries[0].Value) != `"Acme"` || string(snap.Entries[1].Value) != `"2026-12-11"` {
+		t.Fatalf("unexpected entry values = %q, %q", snap.Entries[0].Value, snap.Entries[1].Value)
+	}
+	// Mutating returned slice must not corrupt subsequent reads.
+	snap.Entries[0].Value[1] = 'Z'
+	snap2, _ := kv.Pinned(acmeCtx(), atlas, "", 0)
+	if string(snap2.Entries[0].Value) != `"Acme"` {
+		t.Fatalf("returned slice mutation leaked into fake: %q", snap2.Entries[0].Value)
+	}
+
 	small, _ := kv.Pinned(acmeCtx(), atlas, "q3-report", 20)
 	if !small.Truncated {
 		t.Fatalf("expected truncation under a 20 byte budget: %+v", small)
@@ -69,18 +97,23 @@ func TestCalendarWindowTimezoneChainAndAgenda(t *testing.T) {
 	at := time.Date(2026, 12, 12, 15, 0, 0, 0, time.UTC)
 
 	clk, err := cal.Clock(acmeCtx(), atlas, "", "", at)
-	if err != nil || clk.Timezone != "UTC" || clk.TimezoneSource != "utc" {
+	if err != nil || clk.Timezone != "UTC" || clk.TimezoneSource != collab.TimezoneSourceDefault {
 		t.Fatalf("default clock = %+v, %v", clk, err)
 	}
 	cal.SetAccountZone(acme, "Europe/London")
-	cal.SetBotZone(atlas, "America/New_York")
+	cal.SetBotZone(acme, atlas, "America/New_York")
 	clk, _ = cal.Clock(acmeCtx(), atlas, "", "", at)
-	if clk.TimezoneSource != "bot" || clk.UTCOffset != "-05:00" || clk.Weekday != "Saturday" {
+	if clk.TimezoneSource != collab.TimezoneSourceBot || clk.UTCOffset != "-05:00" || clk.Weekday != "Saturday" {
 		t.Fatalf("bot clock = %+v", clk)
 	}
 	clk, _ = cal.Clock(acmeCtx(), scout, "", "", at)
-	if clk.TimezoneSource != "account" {
-		t.Fatalf("scout clock source = %q, want account", clk.TimezoneSource)
+	if clk.TimezoneSource != collab.TimezoneSourceAccount {
+		t.Fatalf("scout clock source = %q, want %q", clk.TimezoneSource, collab.TimezoneSourceAccount)
+	}
+	// Bot zone in acme must not leak to another tenant using the same bot ID.
+	otherClk, err := cal.Clock(otherCtx(), atlas, "", "", at)
+	if err != nil || otherClk.Timezone != "UTC" || otherClk.TimezoneSource != collab.TimezoneSourceDefault {
+		t.Fatalf("other tenant clock leaked bot zone: %+v, %v", otherClk, err)
 	}
 
 	cal.Add(acme, atlas, collab.CalendarItem{ID: "late", Kind: "event", StartsAt: at.Add(72 * time.Hour)})
@@ -132,29 +165,75 @@ func TestAddressResolverResolveDirectoryAndNotFound(t *testing.T) {
 }
 
 func TestPeerGateModesGrantsAndHopGuard(t *testing.T) {
-	g := fake.NewPeerGate(fakes.NewFakeClock(time.Date(2026, 12, 12, 15, 0, 0, 0, time.UTC)))
-	from := collab.Endpoint{Address: "@scout", BotID: scout}
+	now := time.Date(2026, 12, 12, 15, 0, 0, 0, time.UTC)
+	g := fake.NewPeerGate(fakes.NewFakeClock(now))
+	from := collab.Endpoint{Address: "@scout", AccountID: acme, BotID: scout}
+	crossFrom := collab.Endpoint{Address: "@globex:nova", AccountID: other, BotID: "01J0000000000000000000N0VA"}
 	to := func(mode string) collab.Endpoint {
-		return collab.Endpoint{Address: "@atlas", BotID: atlas, InboundMode: mode}
+		return collab.Endpoint{Address: "@atlas", AccountID: acme, BotID: atlas, InboundMode: mode}
 	}
 
+	// Missing or blank sender AccountID must fail closed even on allow_all.
+	for _, blankAcct := range []string{"", "   "} {
+		missingFrom := collab.Endpoint{Address: "@scout", AccountID: blankAcct, BotID: scout}
+		if _, err := g.Admit(acmeCtx(), collab.PeerDelivery{From: missingFrom, To: to("allow_all")}); !errors.Is(err, ports.ErrInvalidInput) {
+			t.Fatalf("empty From.AccountID (%q) err = %v, want ErrInvalidInput", blankAcct, err)
+		}
+	}
+
+	// Same-account allow_all delivers immediately.
 	d, err := g.Admit(acmeCtx(), collab.PeerDelivery{From: from, To: to("allow_all")})
 	if err != nil || d.Outcome != collab.GateDelivered {
 		t.Fatalf("allow_all = %+v, %v", d, err)
 	}
+	// Cross-account first contact is held even on allow_all until granted (D-086).
+	d, err = g.Admit(acmeCtx(), collab.PeerDelivery{From: crossFrom, To: to("allow_all")})
+	if err != nil || d.Outcome != collab.GateHeld || d.RequestID == "" || d.ExpiresAt == nil || !d.ExpiresAt.Equal(now.Add(24*time.Hour)) {
+		t.Fatalf("cross-account allow_all = %+v, %v, want GateHeld with 24h expiry", d, err)
+	}
+	// Unattended sender uses 30m expiry.
+	d, err = g.Admit(acmeCtx(), collab.PeerDelivery{From: crossFrom, To: to("allow_all"), SenderUnattended: true})
+	if err != nil || d.Outcome != collab.GateHeld || d.ExpiresAt == nil || !d.ExpiresAt.Equal(now.Add(30*time.Minute)) {
+		t.Fatalf("unattended hold = %+v, %v, want GateHeld with 30m expiry", d, err)
+	}
+	// A grant in another tenant must not unlock acme.
+	g.Grant(other, "@globex:nova", atlas)
+	d, err = g.Admit(acmeCtx(), collab.PeerDelivery{From: crossFrom, To: to("allow_all")})
+	if err != nil || d.Outcome != collab.GateHeld {
+		t.Fatalf("other-tenant grant leaked: %+v, %v", d, err)
+	}
+	g.Grant(acme, "@globex:nova", atlas)
+	d, err = g.Admit(acmeCtx(), collab.PeerDelivery{From: crossFrom, To: to("allow_all")})
+	if err != nil || d.Outcome != collab.GateDelivered {
+		t.Fatalf("granted cross-account allow_all = %+v, %v, want delivered", d, err)
+	}
+
+	// deny_all refuses.
 	if _, err := g.Admit(acmeCtx(), collab.PeerDelivery{From: from, To: to("deny_all")}); !errors.Is(err, collab.ErrPeerRefused) {
 		t.Fatalf("deny_all err = %v, want ErrPeerRefused", err)
 	}
+	// Caller tenant mismatch on target returns ErrNotFound.
+	if _, err := g.Admit(otherCtx(), collab.PeerDelivery{From: from, To: to("allow_all")}); !errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("cross-tenant target err = %v, want ErrNotFound", err)
+	}
+	// approve_requests holds until granted in the target's account.
 	d, err = g.Admit(acmeCtx(), collab.PeerDelivery{From: from, To: to("approve_requests")})
 	if err != nil || d.Outcome != collab.GateHeld || d.RequestID == "" || d.ExpiresAt == nil {
 		t.Fatalf("approve_requests = %+v, %v", d, err)
 	}
-	g.Grant("@scout", atlas)
+	g.Grant(acme, "@scout", atlas)
 	d, _ = g.Admit(acmeCtx(), collab.PeerDelivery{From: from, To: to("approve_requests")})
 	if d.Outcome != collab.GateDelivered {
 		t.Fatalf("granted approve_requests = %+v, want delivered", d)
 	}
 	if _, err := g.Admit(acmeCtx(), collab.PeerDelivery{From: from, To: to("allow_all"), Hop: 21}); !errors.Is(err, collab.ErrPeerRefused) {
 		t.Fatalf("hop 21 err = %v, want ErrPeerRefused", err)
+	}
+
+	// Nil clock falls back cleanly to time.Now without panicking.
+	nilClockGate := fake.NewPeerGate(nil)
+	d, err = nilClockGate.Admit(acmeCtx(), collab.PeerDelivery{From: from, To: to("approve_requests")})
+	if err != nil || d.Outcome != collab.GateHeld || d.ExpiresAt == nil {
+		t.Fatalf("nil clock gate = %+v, %v", d, err)
 	}
 }

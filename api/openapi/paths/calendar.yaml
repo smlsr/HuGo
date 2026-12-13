@@ -97,6 +97,8 @@
         $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
       '403':
         $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
       '429':
         $ref: ../hugo.v1.yaml#/components/responses/RateLimited
       '500':
@@ -229,6 +231,8 @@
         $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
       '403':
         $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
       '429':
         $ref: ../hugo.v1.yaml#/components/responses/RateLimited
       '500':

@@ -123,6 +123,5 @@ Map<String, dynamic> _$DirectMessageSendResponseToJson(
 const _$PeerDeliveryEnumMap = {
   PeerDelivery.delivered: 'delivered',
   PeerDelivery.pendingApproval: 'pending_approval',
-  PeerDelivery.held: 'held',
   PeerDelivery.refused: 'refused',
 };

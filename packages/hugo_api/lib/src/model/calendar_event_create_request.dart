@@ -3,7 +3,7 @@
 //
 
 // ignore_for_file: unused_element
-import 'package:hugo_api/src/model/calendar_event_kind.dart';
+import 'package:hugo_api/src/model/calendar_event_writable_kind.dart';
 import 'package:copy_with_extension/copy_with_extension.dart';
 import 'package:json_annotation/json_annotation.dart';
 
@@ -58,7 +58,7 @@ class CalendarEventCreateRequest {
   )
 
 
-  final CalendarEventKind kind;
+  final CalendarEventWritableKind kind;
 
 
 
