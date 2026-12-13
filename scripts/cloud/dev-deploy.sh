@@ -456,11 +456,10 @@ PY
   log "Phase (c): Configuring Docker auth for ${REGION}-docker.pkg.dev"
   "$GCLOUD_BIN" auth configure-docker "${REGION}-docker.pkg.dev" --quiet
 
-  local image_concurrency="${IMAGE_BUILD_CONCURRENCY:-2}"
-  log "Phase (c): Building, pushing (${PLATFORMS}), and signing all 7 images (concurrency=${image_concurrency})"
+  log "Phase (c): Building, pushing (${PLATFORMS}), and signing all 7 images (concurrency=${IMAGE_BUILD_CONCURRENCY:-auto})"
   DOCKER_BIN="$DOCKER_BIN" \
   COSIGN_BIN="$COSIGN_BIN" \
-  IMAGE_BUILD_CONCURRENCY="$image_concurrency" \
+  IMAGE_BUILD_CONCURRENCY="${IMAGE_BUILD_CONCURRENCY:-}" \
     bash "${REPO_ROOT}/scripts/release/images.sh" \
       --push \
       --project "$PROJECT_ID" \
@@ -1468,9 +1467,11 @@ run_ready_and_public_smoke() {
   if [ -z "$deploy_clean_logs_allowlist" ] && [ -z "${CLEAN_LOGS_ALLOWLIST_FILE:-}" ]; then
     # Narrow allowlist for expected benign post-deploy rollout & readiness-probe warnings:
     # - tun.tun_hub: emitted by hugo-cloud-hub when 10-cloud.sh/50-edge.sh probe /api/v1/tunnel
-    # - Bifrost MCP / git binary: upstream Bifrost container startup banners
-    # - Liveness/Readiness/Startup probe failed & FailedScheduling: transient GKE Autopilot rollout events
-    deploy_clean_logs_allowlist=$'tun\\.tun_hub\n\\[Bifrost MCP\\] the Bifrost MCP spec is unavailable\ngit binary not found .*marketplace routes disabled\n(?:Liveness|Readiness|Startup) probe failed:\n0/[0-9]+ nodes are available:'
+    # - Bifrost MCP / git binary / $schema / maxprocs: upstream Bifrost container startup banners
+    # - nginx "user" directive: non-root nginx container startup banner
+    # - Liveness/Readiness/Startup probe failed, FailedScheduling, otel Exporting failed: transient GKE rollout transitions
+    # - compute heartbeat metering failed: seeded dev accounts without live billing meter provider
+    deploy_clean_logs_allowlist=$'tun\\.tun_hub\n\\[Bifrost MCP\\] the Bifrost MCP spec is unavailable\ngit binary not found .*marketplace routes disabled\ndoes not include a "\\$schema" location\nmaxprocs: Updating GOMAXPROCS=\nthe "user" directive makes sense only if the master process runs with super-user privileges\nExporting failed\\. Dropping data\\.\ncompute heartbeat metering failed for account\n(?:Liveness|Readiness|Startup) probe failed:\n0/[0-9]+ nodes are available:'
   fi
   HUGO_BASE_URL="$PUBLIC_BASE_URL" \
   HUGO_API_URL="$PUBLIC_BASE_URL" \
