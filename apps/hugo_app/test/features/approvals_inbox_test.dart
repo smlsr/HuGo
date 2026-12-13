@@ -12,7 +12,9 @@ import 'package:hugo_api/hugo_api.dart';
 import 'package:hugo_app/app/auth_state.dart';
 import 'package:hugo_app/app/logging.dart';
 import 'package:hugo_app/data/data.dart';
+import 'package:hugo_app/features/approvals_inbox/controller.dart';
 import 'package:hugo_app/features/approvals_inbox/screen.dart';
+import 'package:hugo_chat/hugo_chat.dart';
 import 'package:hugo_ui/hugo_ui.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -743,6 +745,97 @@ void main() {
       );
       expect(find.descendant(of: reuseRow, matching: find.text('Expired')), findsNothing);
       expect(find.descendant(of: unkRow, matching: find.text('Expired')), findsNothing);
+    },
+  );
+
+  test(
+    'FL-APPROVALS-INBOX preserves queued state across 202 CSeq cache-first reload, still-open refresh, and mid-flight refresh (R3 #1, #3)',
+    () async {
+      final db = HugoCacheDb.inMemory();
+      addTearDown(db.close);
+
+      final postGate = Completer<void>();
+      var postStarted = false;
+      final adapter = _FakeHttpAdapter((RequestOptions options) async {
+        if (options.path == '/api/v1/bots') {
+          return _jsonResponse(<String, Object?>{
+            'items': <Map<String, Object?>>[
+              <String, Object?>{'id': 'bot_atlas', 'name': 'Atlas'},
+            ],
+          });
+        }
+        if (options.method == 'GET' && options.path == '/api/v1/approvals') {
+          return _jsonResponse(<String, Object?>{
+            'items': <Map<String, Object?>>[
+              <String, Object?>{
+                'id': 'appr_inbox_r3',
+                'kind': 'send',
+                'summary': 'Queued inbox action',
+                'detail': <String, Object?>{'bot_id': 'bot_atlas'},
+                'status': 'open',
+              },
+            ],
+          });
+        }
+        if (options.method == 'POST' &&
+            options.path == '/api/v1/approvals/appr_inbox_r3/answer') {
+          postStarted = true;
+          await postGate.future;
+          return _jsonResponse(
+            <String, Object?>{
+              'id': 'appr_inbox_r3',
+              'kind': 'send',
+              'summary': 'Queued inbox action',
+              'detail': <String, Object?>{'bot_id': 'bot_atlas'},
+              'status': 'open',
+              'answer': null,
+            },
+            statusCode: 202,
+            extraHeaders: <String, List<String>>{
+              'x-hugo-command-cseq': <String>['99'],
+            },
+          );
+        }
+        return _jsonResponse(<String, Object?>{'items': <Object>[]});
+      });
+
+      final container = ProviderContainer(
+        overrides: [
+          hugoCacheDbProvider.overrideWithValue(db),
+          hugoApiProvider.overrideWithValue(_buildFakeApi(adapter)),
+          shellPermissionsProvider.overrideWith((_) async => _ownerPerms()),
+          allEventsProvider.overrideWith((_) => const Stream<HugoEvent>.empty()),
+        ],
+      );
+      addTearDown(container.dispose);
+      final sub = container.listen(approvalsInboxControllerProvider, (_, _) {});
+      addTearDown(sub.close);
+
+      final ctrl = container.read(approvalsInboxControllerProvider.notifier);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      // Start 202 submission, then refresh on same account mid-flight (#3).
+      final submitFuture = ctrl.answerApproval('appr_inbox_r3', HugoApprovalAnswer.allowOnce);
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(postStarted, isTrue);
+
+      ctrl.refresh();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      postGate.complete();
+      await submitFuture;
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(container.read(approvalsInboxControllerProvider).queuedIds, contains('appr_inbox_r3'));
+
+      // Subsequent cache-first + still-open network refresh preserves queued state (#1).
+      ctrl.refresh();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      final afterRefresh = container.read(approvalsInboxControllerProvider);
+      expect(afterRefresh.queuedIds, contains('appr_inbox_r3'));
+      expect(
+        afterRefresh.approvals.firstWhere((a) => a.id == 'appr_inbox_r3').answer,
+        'allow_once',
+      );
     },
   );
 

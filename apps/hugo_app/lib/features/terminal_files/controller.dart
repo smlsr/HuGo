@@ -103,20 +103,32 @@ class ApiComputerTerminalSession implements ComputerTerminalSession {
       _handleServerFrame,
       onError: (Object err) {
         final sub = _socketSub;
+        final ch = _channel;
         _socketSub = null;
         _channel = null;
         _started = false;
         if (sub != null) {
           unawaited(sub.cancel());
         }
+        if (ch != null) {
+          unawaited(ch.close().catchError((Object _) {}));
+        }
         if (!_closed) {
           _outputController.add('[terminal disconnected]');
         }
       },
       onDone: () {
+        final sub = _socketSub;
+        final ch = _channel;
         _socketSub = null;
         _channel = null;
         _started = false;
+        if (sub != null) {
+          unawaited(sub.cancel());
+        }
+        if (ch != null) {
+          unawaited(ch.close().catchError((Object _) {}));
+        }
       },
     );
   }

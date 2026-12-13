@@ -667,10 +667,16 @@ void main() {
       channels.first.incoming.addError(StateError('pty dropped'));
       await Future<void>.delayed(Duration.zero);
       expect(session.isConnected, isFalse);
+      expect(channels.first.closed, isTrue);
 
       await session.open();
       expect(connectCalls, 2);
       expect(session.isConnected, isTrue);
+
+      await channels[1].incoming.close();
+      await Future<void>.delayed(Duration.zero);
+      expect(session.isConnected, isFalse);
+      expect(channels[1].closed, isTrue);
     },
   );
 

@@ -759,11 +759,19 @@ void main() {
         ]),
       );
 
-      // Socket error clears channel so subsequent open() reconnects.
+      // Socket error closes and clears channel so subsequent open() reconnects (#8).
       channels.first.incoming.addError(StateError('socket broken'));
       await Future<void>.delayed(Duration.zero);
+      expect(channels.first.closed, isTrue);
       await session.open();
       expect(connectCalls, 2);
+
+      // Socket done also closes channel cleanly before reconnect (#8).
+      await channels[1].incoming.close();
+      await Future<void>.delayed(Duration.zero);
+      expect(channels[1].closed, isTrue);
+      await session.open();
+      expect(connectCalls, 3);
 
       // Successful takeover followed by dispose() sends best-effort handback.
       final takeFuture = session.takeOver();
@@ -856,6 +864,81 @@ void main() {
       await tester.pumpAndSettle();
       expect(fakeSession.handBackCalls, 1);
       expect(find.text('Bot driving'), findsOneWidget);
+    },
+  );
+
+  test(
+    'FL-LIVE-COMPUTER releases control lease and ignores stale takeover when refresh() runs mid-takeover (R3 #7)',
+    () async {
+      final fakeSession = _FakeLiveScreenSession();
+      final restGate = Completer<void>();
+      var restStarted = false;
+
+      final adapter = _FakeHttpAdapter((RequestOptions options) async {
+        if (options.path == '/api/v1/computers/comp_1') {
+          return _jsonResponse(<String, Object?>{
+            'id': 'comp_1',
+            'state': 'running',
+          });
+        }
+        if (options.path == '/api/v1/sign-in-requests') {
+          return _jsonResponse(<String, Object?>{
+            'items': <Map<String, Object?>>[
+              <String, Object?>{
+                'id': 'signin_mid',
+                'computer_id': 'comp_1',
+                'site': 'portal.acme.test',
+                'status': 'pending',
+              },
+            ],
+          });
+        }
+        if (options.path == '/api/v1/sign-in-requests/signin_mid/take-over') {
+          restStarted = true;
+          await restGate.future;
+          return _jsonResponse(<String, Object?>{
+            'id': 'signin_mid',
+            'computer_id': 'comp_1',
+            'site': 'portal.acme.test',
+            'status': 'taken_over',
+          });
+        }
+        return _jsonResponse(<String, Object?>{});
+      });
+
+      final container = ProviderContainer(
+        overrides: [
+          hugoApiProvider.overrideWithValue(_buildFakeApi(adapter)),
+          shellPermissionsProvider.overrideWith((_) async => _ownerPerms()),
+          allEventsProvider.overrideWith((_) => const Stream<HugoEvent>.empty()),
+          liveScreenSessionFactoryProvider
+              .overrideWithValue((_, _) => fakeSession),
+        ],
+      );
+      addTearDown(container.dispose);
+      final sub = container.listen(liveComputerControllerProvider('comp_1'), (_, _) {});
+      addTearDown(sub.close);
+
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      final ctrl = container.read(liveComputerControllerProvider('comp_1').notifier);
+
+      // Acquire WS lease in takeOver() while takeOverSignIn REST call stays in flight.
+      final takeOverFuture = ctrl.takeOver();
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(restStarted, isTrue);
+      expect(fakeSession.takeOverCalls, 1);
+      expect(container.read(liveComputerControllerProvider('comp_1')).takenOver, isFalse);
+
+      // Calling refresh() mid-takeover must release the acquired WS lease immediately.
+      ctrl.refresh();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(fakeSession.handBackCalls, greaterThanOrEqualTo(1));
+
+      // Completing the superseded REST call must NOT flip takenOver back to true.
+      restGate.complete();
+      await takeOverFuture;
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(container.read(liveComputerControllerProvider('comp_1')).takenOver, isFalse);
     },
   );
 

@@ -288,10 +288,14 @@ class ApiLiveScreenSession implements LiveScreenSession {
   void _handleSocketError(Object error, StackTrace stackTrace) {
     _takenOver = false;
     final sub = _socketSub;
+    final ch = _channel;
     _socketSub = null;
     _channel = null;
     if (sub != null) {
       unawaited(sub.cancel());
+    }
+    if (ch != null) {
+      unawaited(ch.close().catchError((Object _) {}));
     }
     final takeCompleter = _takeoverCompleter;
     _takeoverCompleter = null;
@@ -307,8 +311,16 @@ class ApiLiveScreenSession implements LiveScreenSession {
 
   void _handleSocketDone() {
     _takenOver = false;
+    final sub = _socketSub;
+    final ch = _channel;
     _socketSub = null;
     _channel = null;
+    if (sub != null) {
+      unawaited(sub.cancel());
+    }
+    if (ch != null) {
+      unawaited(ch.close().catchError((Object _) {}));
+    }
     final takeCompleter = _takeoverCompleter;
     _takeoverCompleter = null;
     if (takeCompleter != null && !takeCompleter.isCompleted) {
@@ -603,6 +615,9 @@ class LiveComputerController extends Notifier<LiveComputerState> {
 
   final String computerId;
   LiveScreenSession? _session;
+  bool _hasControlLease = false;
+  Future<void>? _takeOverFuture;
+  int _takeOverGen = 0;
   final Random _random = Random.secure();
 
   LiveScreenSession? get session => _session;
@@ -610,8 +625,14 @@ class LiveComputerController extends Notifier<LiveComputerState> {
   @override
   LiveComputerState build() {
     ref.watch(activeAccountIdProvider);
+    _hasControlLease = false;
+    _takeOverFuture = null;
+    _takeOverGen++;
 
     ref.onDispose(() {
+      _hasControlLease = false;
+      _takeOverFuture = null;
+      _takeOverGen++;
       final s = _session;
       _session = null;
       if (s != null) {
@@ -638,6 +659,7 @@ class LiveComputerController extends Notifier<LiveComputerState> {
   }
 
   Future<void> _releaseLease() async {
+    _hasControlLease = false;
     final session = _session;
     if (session == null) return;
     try {
@@ -766,13 +788,15 @@ class LiveComputerController extends Notifier<LiveComputerState> {
   }
 
   void refresh() {
-    if (state.takenOver) {
+    _takeOverGen++;
+    if (state.takenOver || _hasControlLease || _takeOverFuture != null) {
       unawaited(_releaseLease());
     }
     state = state.copyWith(
       status: HugoScreenStatus.loading,
       streamState: HugoLiveStreamState.connecting,
       takenOver: false,
+      busySignIn: false,
       clearActiveLiveView: true,
       clearError: true,
       clearActionError: true,
@@ -814,7 +838,8 @@ class LiveComputerController extends Notifier<LiveComputerState> {
             .any((SignInRequest r) => r.id == event.data.requestId)) {
           return;
         }
-        if (state.takenOver) {
+        if (state.takenOver || _hasControlLease || _takeOverFuture != null) {
+          _takeOverGen++;
           unawaited(_releaseLease());
         }
         final mappedStatus =
@@ -857,8 +882,21 @@ class LiveComputerController extends Notifier<LiveComputerState> {
 
   /// Takes interactive control of the live screen (and active sign-in handoff
   /// if present).
-  Future<void> takeOver() async {
-    if (state.takenOver || state.busySignIn) return;
+  Future<void> takeOver() {
+    if (state.takenOver || state.busySignIn || _takeOverFuture != null) {
+      return _takeOverFuture ?? Future<void>.value();
+    }
+    final gen = ++_takeOverGen;
+    final fut = _doTakeOver(gen);
+    _takeOverFuture = fut;
+    return fut.whenComplete(() {
+      if (identical(_takeOverFuture, fut)) {
+        _takeOverFuture = null;
+      }
+    });
+  }
+
+  Future<void> _doTakeOver(int gen) async {
     state = state.copyWith(busySignIn: true, clearActionError: true);
 
     var leaseAcquired = false;
@@ -867,8 +905,9 @@ class LiveComputerController extends Notifier<LiveComputerState> {
       if (session != null) {
         await session.takeOver();
         leaseAcquired = true;
+        _hasControlLease = true;
       }
-      if (!ref.mounted) {
+      if (!ref.mounted || gen != _takeOverGen) {
         if (leaseAcquired) unawaited(_releaseLease());
         return;
       }
@@ -892,7 +931,7 @@ class LiveComputerController extends Notifier<LiveComputerState> {
               ),
               idempotencyKey: resolveIdempotencyKey(null),
             );
-        if (!ref.mounted) {
+        if (!ref.mounted || gen != _takeOverGen) {
           if (leaseAcquired) unawaited(_releaseLease());
           return;
         }
@@ -906,7 +945,7 @@ class LiveComputerController extends Notifier<LiveComputerState> {
         }
       }
 
-      if (!ref.mounted) {
+      if (!ref.mounted || gen != _takeOverGen) {
         if (leaseAcquired) unawaited(_releaseLease());
         return;
       }
@@ -930,7 +969,7 @@ class LiveComputerController extends Notifier<LiveComputerState> {
       if (leaseAcquired) {
         await _releaseLease();
       }
-      if (!ref.mounted) return;
+      if (!ref.mounted || gen != _takeOverGen) return;
       final apiError =
           error is DioException ? HugoApiException.fromDio(error) : error;
       final message = (apiError is HugoApiException && apiError.statusCode == 409)
@@ -952,9 +991,11 @@ class LiveComputerController extends Notifier<LiveComputerState> {
 
   /// Releases human takeover back to the bot.
   Future<void> handBack() async {
-    if (!state.takenOver) return;
+    if (!state.takenOver && !_hasControlLease) return;
+    _takeOverGen++;
     try {
       await _session?.handBack();
+      _hasControlLease = false;
       if (!ref.mounted) return;
       state = state.copyWith(
         takenOver: false,
@@ -1050,7 +1091,7 @@ class LiveComputerController extends Notifier<LiveComputerState> {
             idempotencyKey: resolveIdempotencyKey(null),
           );
       if (!ref.mounted) return;
-      if (state.takenOver) {
+      if (state.takenOver || _hasControlLease) {
         await _releaseLease();
       }
       if (!ref.mounted) return;
@@ -1109,7 +1150,7 @@ class LiveComputerController extends Notifier<LiveComputerState> {
             idempotencyKey: resolveIdempotencyKey(null),
           );
       if (!ref.mounted) return;
-      if (state.takenOver) {
+      if (state.takenOver || _hasControlLease) {
         await _releaseLease();
       }
       if (!ref.mounted) return;

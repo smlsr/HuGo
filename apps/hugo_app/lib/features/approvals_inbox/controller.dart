@@ -289,6 +289,7 @@ class ApprovalsInboxController extends Notifier<ApprovalsInboxState> {
   final Map<String, String> _idempotencyKeys = <String, String>{};
   String _accountId = '';
   int _subGen = 0;
+  int _queuedVersion = 0;
   final Random _random = Random.secure();
 
   Map<String, _InboxQueuedEntry> _decodeQueued(String? raw) {
@@ -424,8 +425,13 @@ class ApprovalsInboxController extends Notifier<ApprovalsInboxState> {
         out.add(item);
         continue;
       }
+      final statusLower = (item.status ?? '').trim().toLowerCase();
+      final isOpenOrQueuedStatus = statusLower == 'open' ||
+          statusLower == 'pending' ||
+          statusLower == 'queued';
       if (_isInboxApprovalTerminal(item) ||
-          (item.answer != null &&
+          (!isOpenOrQueuedStatus &&
+              item.answer != null &&
               item.answer!.trim().isNotEmpty &&
               !isInboxApprovalQueuedResponse(null, item))) {
         if (_queuedCache.containsKey(id)) evictIds.add(id);
@@ -456,6 +462,7 @@ class ApprovalsInboxController extends Notifier<ApprovalsInboxState> {
     _queuedCache = <String, _InboxQueuedEntry>{};
     _idempotencyKeys.clear();
     _subGen++;
+    _queuedVersion++;
 
     ref.onDispose(() {
       _subGen++;
@@ -497,8 +504,13 @@ class ApprovalsInboxController extends Notifier<ApprovalsInboxState> {
     }
     if (!ref.mounted || gen != _subGen) return;
 
-    final hydrated = await _readQueued();
-    if (!ref.mounted || gen != _subGen) return;
+    Map<String, _InboxQueuedEntry> hydrated;
+    int ver;
+    do {
+      ver = _queuedVersion;
+      hydrated = await _readQueued();
+      if (!ref.mounted || gen != _subGen) return;
+    } while (ver != _queuedVersion);
     _queuedCache = hydrated;
 
     _botsSub = ref.read(botRepositoryProvider).watchBots().listen(
@@ -531,14 +543,29 @@ class ApprovalsInboxController extends Notifier<ApprovalsInboxState> {
     final overlaid = _overlayQueued(snapshot.data);
     if (overlaid.evictIds.isNotEmpty) {
       final toEvict = Set<String>.from(overlaid.evictIds);
+      final accountId = _accountId;
       unawaited(
-        _mutateQueued((Map<String, _InboxQueuedEntry> map) {
-          for (final id in toEvict) {
-            map.remove(id);
-          }
-        }).then((Map<String, _InboxQueuedEntry> updated) {
-          if (ref.mounted && gen == _subGen) {
-            _queuedCache = updated;
+        _mutateQueued(
+          (Map<String, _InboxQueuedEntry> map) {
+            for (final id in toEvict) {
+              map.remove(id);
+            }
+          },
+          accountId: accountId,
+        ).then((Map<String, _InboxQueuedEntry> updated) {
+          if (ref.mounted && accountId == _accountId) {
+            final merged = Map<String, _InboxQueuedEntry>.from(_queuedCache);
+            for (final id in toEvict) {
+              merged.remove(id);
+            }
+            for (final entry in updated.entries) {
+              if (!toEvict.contains(entry.key)) {
+                merged.putIfAbsent(entry.key, () => entry.value);
+              }
+            }
+            _queuedCache = merged;
+            _queuedVersion++;
+            _reapplyQueuedOverlay();
           }
         }).catchError((Object _) {
           // Best-effort Drift eviction.
@@ -664,17 +691,27 @@ class ApprovalsInboxController extends Notifier<ApprovalsInboxState> {
         );
       case ApprovalAnsweredEvent():
         final answeredId = event.data.id;
-        final gen = _subGen;
+        final accountId = _accountId;
         if (_queuedCache.containsKey(answeredId)) {
           _queuedCache = Map<String, _InboxQueuedEntry>.from(_queuedCache)
             ..remove(answeredId);
         }
         unawaited(
-          _mutateQueued((Map<String, _InboxQueuedEntry> map) {
-            map.remove(answeredId);
-          }).then((Map<String, _InboxQueuedEntry> updated) {
-            if (ref.mounted && gen == _subGen) {
-              _queuedCache = updated;
+          _mutateQueued(
+            (Map<String, _InboxQueuedEntry> map) {
+              map.remove(answeredId);
+            },
+            accountId: accountId,
+          ).then((Map<String, _InboxQueuedEntry> updated) {
+            if (ref.mounted && accountId == _accountId) {
+              final merged = Map<String, _InboxQueuedEntry>.from(_queuedCache);
+              for (final entry in updated.entries) {
+                merged.putIfAbsent(entry.key, () => entry.value);
+              }
+              merged.remove(answeredId);
+              _queuedCache = merged;
+              _queuedVersion++;
+              _reapplyQueuedOverlay();
             }
           }).catchError((Object _) {
             // Best-effort Drift eviction.
@@ -699,6 +736,15 @@ class ApprovalsInboxController extends Notifier<ApprovalsInboxState> {
     }
   }
 
+  void _reapplyQueuedOverlay() {
+    if (!ref.mounted || state.approvals.isEmpty) return;
+    final overlaid = _overlayQueued(state.approvals);
+    state = state.copyWith(
+      approvals: overlaid.items,
+      queuedIds: overlaid.queuedIds,
+    );
+  }
+
   Future<({Approval approval, bool queued})> _submitInboxAnswer(
     String approvalId,
     Map<String, Object?> requestBody,
@@ -707,7 +753,6 @@ class ApprovalsInboxController extends Notifier<ApprovalsInboxState> {
     final idemKey = _stableIdempotencyKey(approvalId, wireAnswer);
     final accountId = _accountId;
     final db = ref.read(hugoCacheDbProvider);
-    final gen = _subGen;
     try {
       final response = await ref
           .read(hugoApiProvider)
@@ -747,15 +792,32 @@ class ApprovalsInboxController extends Notifier<ApprovalsInboxState> {
           db: db,
           accountId: accountId,
         );
-        if (ref.mounted && gen == _subGen) {
-          _queuedCache = updated;
+        if (ref.mounted && accountId == _accountId) {
+          final merged = Map<String, _InboxQueuedEntry>.from(_queuedCache);
+          for (final entry in updated.entries) {
+            merged[entry.key] = entry.value;
+          }
+          if (queued) {
+            merged[approvalId] = (
+              answer: resolvedAnswer,
+              idempotencyKey: idemKey,
+            );
+          } else {
+            merged.remove(approvalId);
+          }
+          _queuedCache = merged;
+          _queuedVersion++;
+          _reapplyQueuedOverlay();
         }
       } catch (_) {
         // Best-effort Drift persistence.
       }
       try {
+        // Persist the raw server payload for queued responses so cache-first
+        // reloads never mistake a synthetic answer on an open row for a
+        // server-answered approval.
         await db.upsertApproval(
-              answered,
+              queued ? rawAnswered : answered,
               accountId: accountId,
               cachedAt: DateTime.now().toUtc(),
             );

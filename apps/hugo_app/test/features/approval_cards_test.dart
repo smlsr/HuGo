@@ -1272,6 +1272,234 @@ void main() {
   );
 
   test(
+    'FL-APPROVAL-CARDS preserves queued state across 202 CSeq cache-first reload, still-open refresh, and mid-flight refresh (R3 #1, #3)',
+    () async {
+      final db = HugoCacheDb.inMemory();
+      addTearDown(db.close);
+
+      final postGate = Completer<void>();
+      var postStarted = false;
+      final adapter = _FakeHttpAdapter((RequestOptions options) async {
+        if (options.method == 'GET' && options.path == '/api/v1/approvals') {
+          return _jsonResponse(<String, Object?>{
+            'items': <Map<String, Object?>>[
+              <String, Object?>{
+                'id': 'appr_r3_q1',
+                'kind': 'send',
+                'summary': 'Send queued invoice',
+                'detail': <String, Object?>{
+                  'bot_id': 'bot_atlas',
+                  'conversation_id': 'conv_1',
+                },
+                'status': 'open',
+              },
+            ],
+          });
+        }
+        if (options.method == 'POST' &&
+            options.path == '/api/v1/approvals/appr_r3_q1/answer') {
+          postStarted = true;
+          await postGate.future;
+          // 202 + X-Hugo-Command-CSeq with status: open, answer: null, no detail marker.
+          return _jsonResponse(
+            <String, Object?>{
+              'id': 'appr_r3_q1',
+              'kind': 'send',
+              'summary': 'Send queued invoice',
+              'detail': <String, Object?>{
+                'bot_id': 'bot_atlas',
+                'conversation_id': 'conv_1',
+              },
+              'status': 'open',
+              'answer': null,
+            },
+            statusCode: 202,
+            extraHeaders: <String, List<String>>{
+              'x-hugo-command-cseq': <String>['42'],
+            },
+          );
+        }
+        return _jsonResponse(<String, Object?>{'items': <Object>[]});
+      });
+
+      const args = ApprovalCardsArgs(
+        botId: 'bot_atlas',
+        conversationId: 'conv_1',
+        focusApprovalId: 'appr_r3_q1',
+      );
+      final container = ProviderContainer(
+        overrides: [
+          hugoCacheDbProvider.overrideWithValue(db),
+          hugoApiProvider.overrideWithValue(_buildFakeApi(adapter)),
+          shellPermissionsProvider.overrideWith((_) async => _ownerPerms()),
+          allEventsProvider.overrideWith((_) => const Stream<HugoEvent>.empty()),
+          approvalCardsLoadSignInsProvider.overrideWithValue(false),
+        ],
+      );
+      addTearDown(container.dispose);
+      final sub = container.listen(approvalCardsControllerProvider(args), (_, _) {});
+      addTearDown(sub.close);
+
+      final ctrl = container.read(approvalCardsControllerProvider(args).notifier);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      // Start 202 answer submission, then trigger a same-account refresh mid-flight (#3).
+      final submitFuture = ctrl.answerApproval('appr_r3_q1', HugoApprovalAnswer.allowOnce);
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(postStarted, isTrue);
+
+      ctrl.refresh();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      // Complete 202 response after refresh bumped _subGen -> queued state must persist!
+      postGate.complete();
+      await submitFuture;
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      expect(
+        container.read(approvalCardsControllerProvider(args)).queuedApprovalIds,
+        contains('appr_r3_q1'),
+      );
+
+      // Follow-up cache-first + still-open network refresh must NOT evict queued state (#1).
+      ctrl.refresh();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      final afterRefresh = container.read(approvalCardsControllerProvider(args));
+      expect(afterRefresh.queuedApprovalIds, contains('appr_r3_q1'));
+      expect(
+        afterRefresh.approvals.firstWhere((a) => a.id == 'appr_r3_q1').answer,
+        'allow_once',
+      );
+    },
+  );
+
+  test(
+    'FL-APPROVAL-CARDS keeps routine batch unapproved on idempotency_key_reuse or in-flight sibling (R3 #2)',
+    () async {
+      final db = HugoCacheDb.inMemory();
+      addTearDown(db.close);
+
+      final firstStepGate = Completer<void>();
+      var step2Hits = 0;
+      final adapter = _FakeHttpAdapter((RequestOptions options) async {
+        if (options.method == 'GET' && options.path == '/api/v1/approvals') {
+          return _jsonResponse(<String, Object?>{
+            'items': <Map<String, Object?>>[
+              <String, Object?>{
+                'id': 'appr_b_step1',
+                'kind': 'send',
+                'summary': 'Batch step 1',
+                'detail': <String, Object?>{
+                  'bot_id': 'bot_atlas',
+                  'conversation_id': 'conv_1',
+                  'routine_fire_id': 'fire_r3',
+                  'routine_name': 'Nightly Sync',
+                },
+                'status': 'open',
+              },
+              <String, Object?>{
+                'id': 'appr_b_step2',
+                'kind': 'send',
+                'summary': 'Batch step 2',
+                'detail': <String, Object?>{
+                  'bot_id': 'bot_atlas',
+                  'conversation_id': 'conv_1',
+                  'routine_fire_id': 'fire_r3',
+                  'routine_name': 'Nightly Sync',
+                },
+                'status': 'open',
+              },
+            ],
+          });
+        }
+        if (options.method == 'POST' &&
+            options.path == '/api/v1/approvals/appr_b_step1/answer') {
+          await firstStepGate.future;
+          return _jsonResponse(<String, Object?>{
+            'id': 'appr_b_step1',
+            'kind': 'send',
+            'summary': 'Batch step 1',
+            'status': 'answered',
+            'answer': 'allow_once',
+          });
+        }
+        if (options.method == 'POST' &&
+            options.path == '/api/v1/approvals/appr_b_step2/answer') {
+          step2Hits += 1;
+          if (step2Hits == 1) {
+            throw DioException(
+              requestOptions: options,
+              response: Response<Object?>(
+                requestOptions: options,
+                statusCode: 409,
+                data: <String, Object?>{
+                  'type': 'about:blank',
+                  'title': 'Conflict',
+                  'status': 409,
+                  'code': 'idempotency_key_reuse',
+                  'detail': 'Same key already in flight',
+                },
+              ),
+              type: DioExceptionType.badResponse,
+            );
+          }
+          return _jsonResponse(<String, Object?>{
+            'id': 'appr_b_step2',
+            'kind': 'send',
+            'summary': 'Batch step 2',
+            'status': 'answered',
+            'answer': 'allow_once',
+          });
+        }
+        return _jsonResponse(<String, Object?>{'items': <Object>[]});
+      });
+
+      const args = ApprovalCardsArgs(
+        botId: 'bot_atlas',
+        conversationId: 'conv_1',
+      );
+      final container = ProviderContainer(
+        overrides: [
+          hugoCacheDbProvider.overrideWithValue(db),
+          hugoApiProvider.overrideWithValue(_buildFakeApi(adapter)),
+          shellPermissionsProvider.overrideWith((_) async => _ownerPerms()),
+          allEventsProvider.overrideWith((_) => const Stream<HugoEvent>.empty()),
+          approvalCardsLoadSignInsProvider.overrideWithValue(false),
+        ],
+      );
+      addTearDown(container.dispose);
+      final sub = container.listen(approvalCardsControllerProvider(args), (_, _) {});
+      addTearDown(sub.close);
+
+      final ctrl = container.read(approvalCardsControllerProvider(args).notifier);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      // Start step 1 individually so it is in submittingApprovalIds when batch runs.
+      final step1Future = ctrl.answerApproval('appr_b_step1', HugoApprovalAnswer.allowOnce);
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+
+      // Run batch: step 1 is skipped (in-flight) and step 2 returns 409 idempotency_key_reuse.
+      await ctrl.approveRoutineBatch('fire_r3');
+      final midBatch = container
+          .read(approvalCardsControllerProvider(args))
+          .routineBatches
+          .firstWhere((b) => b.batchId == 'fire_r3');
+      expect(midBatch.approved, isFalse);
+      expect(midBatch.errorMessage, isNotNull);
+
+      // Finish step 1, then retry batch -> step 2 succeeds -> now approved == true!
+      firstStepGate.complete();
+      await step1Future;
+      await ctrl.approveRoutineBatch('fire_r3');
+      final finalBatch = container
+          .read(approvalCardsControllerProvider(args))
+          .routineBatches
+          .firstWhere((b) => b.batchId == 'fire_r3');
+      expect(finalBatch.approved, isTrue);
+    },
+  );
+
+  test(
     'FL-APPROVAL-CARDS AC6 satisfies NFR-1 with zero vendor telemetry, role checks, hand-written DTOs, or cross-feature imports',
     () {
       final dir = Directory('lib/features/approval_cards');

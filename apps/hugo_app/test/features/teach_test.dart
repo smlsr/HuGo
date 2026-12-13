@@ -805,6 +805,130 @@ void main() {
   );
 
   test(
+    'FL-TEACH fetches draft on drafted/null-draft stop, trusts server recording on 409 reconcile, and keys stop Idempotency-Key by reason (R3 #4, #5, #6)',
+    () async {
+      final db = HugoCacheDb.inMemory();
+      addTearDown(db.close);
+
+      var stopCall = 0;
+      var draftFetchCalls = 0;
+      final adapter = _FakeHttpAdapter((RequestOptions options) {
+        if (options.path == '/api/v1/bots/bot_atlas') {
+          return _jsonResponse(<String, Object?>{
+            'id': 'bot_atlas',
+            'name': 'Atlas',
+            'online': true,
+          });
+        }
+        if (options.method == 'POST' &&
+            options.path == '/api/v1/bots/bot_atlas/teach/sessions') {
+          return _jsonResponse(<String, Object?>{
+            'id': 'teach_r3',
+            'bot_id': 'bot_atlas',
+            'status': 'recording',
+            'max_duration_seconds': 600,
+          });
+        }
+        if (options.method == 'POST' &&
+            options.path == '/api/v1/teach/sessions/teach_r3/stop') {
+          stopCall += 1;
+          if (stopCall == 1) {
+            // 409 while server still reports status: recording (#5).
+            throw DioException(
+              requestOptions: options,
+              response: Response<Object?>(
+                requestOptions: options,
+                statusCode: 409,
+                data: <String, Object?>{
+                  'type': 'about:blank',
+                  'title': 'Conflict',
+                  'status': 409,
+                  'code': 'teach_stop_retry',
+                  'detail': 'Still recording',
+                },
+              ),
+              type: DioExceptionType.badResponse,
+            );
+          }
+          // Second stop with different reason returns status: drafted with draft: null (#4).
+          return _jsonResponse(<String, Object?>{
+            'id': 'teach_r3',
+            'bot_id': 'bot_atlas',
+            'status': 'drafted',
+            'draft': null,
+          });
+        }
+        if (options.method == 'GET' &&
+            options.path == '/api/v1/teach/sessions/teach_r3/draft') {
+          draftFetchCalls += 1;
+          if (draftFetchCalls == 1) {
+            // First draft reconcile after 409 reports still recording (#5).
+            return _jsonResponse(<String, Object?>{
+              'id': 'teach_r3',
+              'bot_id': 'bot_atlas',
+              'status': 'recording',
+              'draft': null,
+            });
+          }
+          // Second draft fetch returns the compiled draft (#4).
+          return _jsonResponse(<String, Object?>{
+            'id': 'teach_r3',
+            'bot_id': 'bot_atlas',
+            'status': 'drafted',
+            'draft': <String, Object?>{
+              'name': 'r3-draft-skill',
+              'skill_md': '## Steps\n1. Done\n',
+              'steps_count': 1,
+            },
+          });
+        }
+        return _jsonResponse(<String, Object?>{});
+      });
+
+      final container = ProviderContainer(
+        overrides: [
+          hugoCacheDbProvider.overrideWithValue(db),
+          hugoApiProvider.overrideWithValue(_buildFakeApi(adapter)),
+          shellPermissionsProvider.overrideWith((_) async => _ownerPerms()),
+          allEventsProvider.overrideWith((_) => const Stream<HugoEvent>.empty()),
+          teachTimerEnabledProvider.overrideWithValue(false),
+        ],
+      );
+      addTearDown(container.dispose);
+      final sub = container.listen(teachControllerProvider('bot_atlas'), (_, _) {});
+      addTearDown(sub.close);
+      final ctrl = container.read(teachControllerProvider('bot_atlas').notifier);
+      await Future<void>.delayed(Duration.zero);
+
+      await ctrl.startRecording(goal: 'R3 stop checks');
+      expect(container.read(teachControllerProvider('bot_atlas')).phase, TeachPhase.recording);
+
+      // 1) 409 stop where getTeachDraft returns status: recording steps back down to recording (#5).
+      await ctrl.stopRecording(reason: 'completed');
+      final after409 = container.read(teachControllerProvider('bot_atlas'));
+      expect(after409.phase, TeachPhase.recording);
+      expect(after409.busy, isFalse);
+
+      // 2) Retry stop with a DIFFERENT reason uses a distinct Idempotency-Key (#6),
+      //    and fetches getTeachDraft when stop returns status: drafted with draft: null (#4).
+      await ctrl.stopRecording(reason: 'timeout');
+      final afterDrafted = container.read(teachControllerProvider('bot_atlas'));
+      expect(afterDrafted.phase, TeachPhase.drafted);
+      expect(afterDrafted.draft?.name, 'r3-draft-skill');
+      expect(draftFetchCalls, 2);
+
+      final stopReqs = adapter.requests
+          .where((r) => r.path == '/api/v1/teach/sessions/teach_r3/stop')
+          .toList();
+      expect(stopReqs.length, 2);
+      expect(
+        stopReqs[0].headers['Idempotency-Key'],
+        isNot(stopReqs[1].headers['Idempotency-Key']),
+      );
+    },
+  );
+
+  test(
     'FL-TEACH AC6 satisfies NFR-1 with zero vendor telemetry, role checks, hand-written DTOs, or cross-feature imports',
     () {
       final dir = Directory('lib/features/teach');

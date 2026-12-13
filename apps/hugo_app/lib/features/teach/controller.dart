@@ -205,7 +205,7 @@ class TeachController extends Notifier<TeachState> {
   final String botId;
   StreamSubscription<CachedSnapshot<Bot?>>? _botSub;
   Timer? _elapsedTimer;
-  String? _stopKey;
+  final Map<String, String> _stopKeys = <String, String>{};
   final Map<String, String> _saveKeys = <String, String>{};
   final Random _random = Random.secure();
 
@@ -213,7 +213,7 @@ class TeachController extends Notifier<TeachState> {
         'saved' => TeachPhase.saved,
         'expired' || 'cancelled' || 'failed' => TeachPhase.expired,
         _ when s.draft != null => TeachPhase.drafted,
-        'stopped' || 'compiling' => TeachPhase.compiling,
+        'stopped' || 'compiling' || 'drafted' => TeachPhase.compiling,
         _ => TeachPhase.recording,
       };
 
@@ -253,7 +253,7 @@ class TeachController extends Notifier<TeachState> {
   @override
   TeachState build() {
     ref.watch(activeAccountIdProvider);
-    _stopKey = null;
+    _stopKeys.clear();
     _saveKeys.clear();
 
     ref.onDispose(() {
@@ -380,7 +380,7 @@ class TeachController extends Notifier<TeachState> {
                 state.phase == TeachPhase.expired)) {
           return;
         }
-        _stopKey = null;
+        _stopKeys.clear();
         final nextSession = (state.session ?? TeachSession()).copyWith(
           id: event.data.sessionId,
           botId: botId,
@@ -449,7 +449,7 @@ class TeachController extends Notifier<TeachState> {
     final cleanGoal =
         goal.trim().isEmpty ? 'Record reusable task for $botId' : goal.trim();
 
-    _stopKey = null;
+    _stopKeys.clear();
     state = state.copyWith(
       busy: true,
       clearActionError: true,
@@ -576,7 +576,10 @@ class TeachController extends Notifier<TeachState> {
     }
 
     _stopTimer();
-    final stopKey = _stopKey ??= resolveIdempotencyKey(null);
+    final stopKey = _stopKeys.putIfAbsent(
+      '$sessionId|$reason',
+      () => resolveIdempotencyKey(null),
+    );
     state = state.copyWith(
       busy: true,
       phase: TeachPhase.compiling,
@@ -598,9 +601,12 @@ class TeachController extends Notifier<TeachState> {
       );
       if (!ref.mounted) return;
       var updatedSession = stopResp.data;
+      final initialPhase =
+          updatedSession != null ? _phaseFor(updatedSession) : null;
       if (updatedSession == null ||
           (updatedSession.draft == null &&
-              _phaseFor(updatedSession) == TeachPhase.compiling)) {
+              initialPhase != TeachPhase.saved &&
+              initialPhase != TeachPhase.expired)) {
         final draftResp = await api.getTeachDraft(sessionId: sessionId);
         if (!ref.mounted) return;
         updatedSession = draftResp.data ?? updatedSession;
@@ -643,15 +649,18 @@ class TeachController extends Notifier<TeachState> {
           // Fall back to expired when draft reconciliation fails.
         }
         if (!ref.mounted) return;
-        final reconciledPhase = reconciled != null
-            ? _monotonicPhase(state.phase, _phaseFor(reconciled))
-            : TeachPhase.expired;
+        final reconciledPhase =
+            reconciled != null ? _phaseFor(reconciled) : TeachPhase.expired;
         state = state.copyWith(
           busy: false,
           phase: reconciledPhase,
           session: reconciled ?? state.session,
           actionError: _describeError(apiError),
         );
+        if (reconciledPhase == TeachPhase.recording &&
+            state.elapsedSeconds < state.maxDurationSeconds) {
+          _startTimer();
+        }
       } else {
         final shouldRevertToRecording = state.phase == TeachPhase.compiling;
         state = state.copyWith(

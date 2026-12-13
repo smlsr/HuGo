@@ -502,6 +502,7 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
   final Map<String, String> _idempotencyKeys = <String, String>{};
   String _accountId = '';
   int _subGen = 0;
+  int _queuedVersion = 0;
   final Random _random = Random.secure();
 
   Map<String, _CardsQueuedEntry> _decodeQueued(String? raw) {
@@ -635,8 +636,13 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
         out.add(item);
         continue;
       }
+      final statusLower = (item.status ?? '').trim().toLowerCase();
+      final isOpenOrQueuedStatus = statusLower == 'open' ||
+          statusLower == 'pending' ||
+          statusLower == 'queued';
       if (_isApprovalTerminal(item) ||
-          (item.answer != null &&
+          (!isOpenOrQueuedStatus &&
+              item.answer != null &&
               item.answer!.trim().isNotEmpty &&
               !isApprovalQueuedResponse(null, item))) {
         if (_queuedCache.containsKey(id)) {
@@ -669,6 +675,7 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
     _queuedCache = <String, _CardsQueuedEntry>{};
     _idempotencyKeys.clear();
     _subGen++;
+    _queuedVersion++;
 
     ref.onDispose(() {
       _subGen++;
@@ -718,8 +725,13 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
     }
     if (!ref.mounted || gen != _subGen) return;
 
-    final hydrated = await _readQueued();
-    if (!ref.mounted || gen != _subGen) return;
+    Map<String, _CardsQueuedEntry> hydrated;
+    int ver;
+    do {
+      ver = _queuedVersion;
+      hydrated = await _readQueued();
+      if (!ref.mounted || gen != _subGen) return;
+    } while (ver != _queuedVersion);
     _queuedCache = hydrated;
 
     final repo = ref.read(approvalRepositoryProvider);
@@ -740,14 +752,29 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
     final overlaid = _overlayQueuedApprovals(rawFiltered);
     if (overlaid.evictIds.isNotEmpty) {
       final toEvict = Set<String>.from(overlaid.evictIds);
+      final accountId = _accountId;
       unawaited(
-        _mutateQueued((Map<String, _CardsQueuedEntry> map) {
-          for (final id in toEvict) {
-            map.remove(id);
-          }
-        }).then((Map<String, _CardsQueuedEntry> updated) {
-          if (ref.mounted && gen == _subGen) {
-            _queuedCache = updated;
+        _mutateQueued(
+          (Map<String, _CardsQueuedEntry> map) {
+            for (final id in toEvict) {
+              map.remove(id);
+            }
+          },
+          accountId: accountId,
+        ).then((Map<String, _CardsQueuedEntry> updated) {
+          if (ref.mounted && accountId == _accountId) {
+            final merged = Map<String, _CardsQueuedEntry>.from(_queuedCache);
+            for (final id in toEvict) {
+              merged.remove(id);
+            }
+            for (final entry in updated.entries) {
+              if (!toEvict.contains(entry.key)) {
+                merged.putIfAbsent(entry.key, () => entry.value);
+              }
+            }
+            _queuedCache = merged;
+            _queuedVersion++;
+            _reapplyQueuedOverlay();
           }
         }).catchError((Object _) {
           // Best-effort Drift eviction.
@@ -1107,17 +1134,27 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
         );
       case ApprovalAnsweredEvent():
         final answeredId = event.data.id;
-        final gen = _subGen;
+        final accountId = _accountId;
         if (_queuedCache.containsKey(answeredId)) {
           _queuedCache = Map<String, _CardsQueuedEntry>.from(_queuedCache)
             ..remove(answeredId);
         }
         unawaited(
-          _mutateQueued((Map<String, _CardsQueuedEntry> map) {
-            map.remove(answeredId);
-          }).then((Map<String, _CardsQueuedEntry> updated) {
-            if (ref.mounted && gen == _subGen) {
-              _queuedCache = updated;
+          _mutateQueued(
+            (Map<String, _CardsQueuedEntry> map) {
+              map.remove(answeredId);
+            },
+            accountId: accountId,
+          ).then((Map<String, _CardsQueuedEntry> updated) {
+            if (ref.mounted && accountId == _accountId) {
+              final merged = Map<String, _CardsQueuedEntry>.from(_queuedCache);
+              for (final entry in updated.entries) {
+                merged.putIfAbsent(entry.key, () => entry.value);
+              }
+              merged.remove(answeredId);
+              _queuedCache = merged;
+              _queuedVersion++;
+              _reapplyQueuedOverlay();
             }
           }).catchError((Object _) {
             // Best-effort Drift eviction.
@@ -1247,6 +1284,15 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
     return 'secret_$fallbackId';
   }
 
+  void _reapplyQueuedOverlay() {
+    if (!ref.mounted || state.approvals.isEmpty) return;
+    final overlaid = _overlayQueuedApprovals(state.approvals);
+    state = state.copyWith(
+      approvals: overlaid.items,
+      queuedApprovalIds: overlaid.queuedIds,
+    );
+  }
+
   Future<({Approval approval, bool queued})> _submitApprovalAnswer(
     String approvalId,
     Map<String, Object?> requestBody,
@@ -1255,7 +1301,6 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
     final idemKey = _stableIdempotencyKey(approvalId, wireAnswer);
     final accountId = _accountId;
     final db = ref.read(hugoCacheDbProvider);
-    final gen = _subGen;
     try {
       final response = await ref
           .read(hugoApiProvider)
@@ -1295,15 +1340,32 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
           db: db,
           accountId: accountId,
         );
-        if (ref.mounted && gen == _subGen) {
-          _queuedCache = updated;
+        if (ref.mounted && accountId == _accountId) {
+          final merged = Map<String, _CardsQueuedEntry>.from(_queuedCache);
+          for (final entry in updated.entries) {
+            merged[entry.key] = entry.value;
+          }
+          if (queued) {
+            merged[approvalId] = (
+              answer: resolvedAnswer,
+              idempotencyKey: idemKey,
+            );
+          } else {
+            merged.remove(approvalId);
+          }
+          _queuedCache = merged;
+          _queuedVersion++;
+          _reapplyQueuedOverlay();
         }
       } catch (_) {
         // Best-effort Drift persistence.
       }
       try {
+        // Persist the raw server payload for queued responses so cache-first
+        // reloads never mistake a synthetic answer on an open row for a
+        // server-answered approval.
         await db.upsertApproval(
-              answered,
+              queued ? rawAnswered : answered,
               accountId: accountId,
               cachedAt: DateTime.now().toUtc(),
             );
@@ -1651,9 +1713,13 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
     final batch = state.routineBatches[idx];
     if (batch.submitting || batch.approved) return;
 
+    final skippedInFlightIds = <String>{};
     final pendingIds = batch.approvalIds.where((String id) {
-      if (state.submittingApprovalIds.contains(id) ||
-          state.queuedApprovalIds.contains(id)) {
+      if (state.submittingApprovalIds.contains(id)) {
+        skippedInFlightIds.add(id);
+        return false;
+      }
+      if (state.queuedApprovalIds.contains(id)) {
         return false;
       }
       for (final a in state.approvals) {
@@ -1662,15 +1728,31 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
       return true;
     }).toList(growable: false);
 
+    bool isBatchFullySettled(Set<String> unresolved) {
+      for (final id in batch.approvalIds) {
+        if (unresolved.contains(id) ||
+            state.submittingApprovalIds.contains(id)) {
+          return false;
+        }
+        if (state.queuedApprovalIds.contains(id)) continue;
+        for (final a in state.approvals) {
+          if (a.id == id && isApprovalOpen(a)) return false;
+        }
+      }
+      return true;
+    }
+
     if (pendingIds.isEmpty) {
-      _replaceBatch(
-        batchId,
-        (RoutineBatchItem current) => current.copyWith(
-          submitting: false,
-          approved: true,
-          clearError: true,
-        ),
-      );
+      if (isBatchFullySettled(skippedInFlightIds)) {
+        _replaceBatch(
+          batchId,
+          (RoutineBatchItem current) => current.copyWith(
+            submitting: false,
+            approved: true,
+            clearError: true,
+          ),
+        );
+      }
       return;
     }
 
@@ -1688,6 +1770,7 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
     );
 
     var succeededCount = 0;
+    final unresolvedIds = Set<String>.from(skippedInFlightIds);
     try {
       for (final approvalId in pendingIds) {
         try {
@@ -1750,7 +1833,8 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
                 continue;
               case _CardsConflictKind.idempotencyReuse:
                 // Another submit with the same key is in flight; do not
-                // mutate local status or count as succeeded.
+                // mutate local status, count as succeeded, or mark batch approved.
+                unresolvedIds.add(approvalId);
                 continue;
               case _CardsConflictKind.unknown:
                 rethrow;
@@ -1767,22 +1851,28 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
         }
       }
       if (!ref.mounted) return;
+      final allSettled = isBatchFullySettled(unresolvedIds);
       _replaceBatch(
         batchId,
         (RoutineBatchItem current) => current.copyWith(
           submitting: false,
-          approved: true,
-          clearError: true,
+          approved: allSettled,
+          clearError: allSettled,
+          errorMessage: allSettled
+              ? null
+              : 'Some routine steps are still in progress — retry to finish.',
         ),
       );
-      state = state.copyWith(
-        actionNotice:
-            'Approved $succeededCount routine steps in ${batch.routineName}.',
-      );
+      if (allSettled) {
+        state = state.copyWith(
+          actionNotice:
+              'Approved $succeededCount routine steps in ${batch.routineName}.',
+        );
+      }
       _emitLog(
         level: 'info',
         msg: 'routine approval batch approved',
-        outcome: 'approved',
+        outcome: allSettled ? 'approved' : 'partial',
       );
     } catch (error) {
       if (!ref.mounted) return;
