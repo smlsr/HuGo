@@ -211,6 +211,9 @@ tf-plan: ## Run Terraform plan for ENV impersonating hugo-installer
 			"$${tf_bin}" -chdir="$${env_dir}" "$${init_args[@]}"; \
 		fi; \
 	fi; \
+	if [ -f scripts/cloud/adopt-cloudbuild.sh ]; then \
+		bash scripts/cloud/adopt-cloudbuild.sh --dir "$${env_dir}" --project "$${project}" --tf-bin "$${tf_bin}"; \
+	fi; \
 	plan_args=(plan -input=false); \
 	if [ "$${tf_detailed_exitcode}" = "1" ]; then \
 		plan_args+=(-detailed-exitcode); \
@@ -339,6 +342,9 @@ tf-apply: ## Run Terraform apply for ENV impersonating hugo-installer
 			fi; \
 			"$${tf_bin}" -chdir="$${env_dir}" "$${init_args[@]}"; \
 		fi; \
+	fi; \
+	if [ -z "$${tf_plan_file}" ] && [ -f scripts/cloud/adopt-cloudbuild.sh ]; then \
+		bash scripts/cloud/adopt-cloudbuild.sh --dir "$${env_dir}" --project "$${project}" --tf-bin "$${tf_bin}"; \
 	fi; \
 	apply_args=(apply -input=false); \
 	if [ -n "$${tf_plan_file}" ]; then \

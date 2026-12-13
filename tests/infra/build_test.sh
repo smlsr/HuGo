@@ -452,6 +452,8 @@ test_AC3_manifest_determinism_cross_arch_healthz_and_portability() {
 
   local partial_hugod="$partial_daemon_dist/${host_os}_${host_arch}/hugod${ext}"
   local partial_log="$TMP_ROOT/partial-hugod.log"
+  : >"$TMP_ROOT/partial-hugod.stdout"
+  : >"$partial_log"
   "$partial_hugod" --listen 127.0.0.1:0 >"$TMP_ROOT/partial-hugod.stdout" 2>"$partial_log" &
   local partial_pid=$!
   trap 'kill "$partial_pid" 2>/dev/null || true; wait "$partial_pid" 2>/dev/null || true' EXIT
@@ -459,7 +461,9 @@ test_AC3_manifest_determinism_cross_arch_healthz_and_portability() {
   local partial_url=""
   local ptries=0
   while [ "$ptries" -lt 50 ]; do
-    partial_url="$(sed -n 's/^hugod: listening on \(http:\/\/[^ ]*\)$/\1/p' "$partial_log" | head -n1)"
+    if [ -f "$partial_log" ]; then
+      partial_url="$(sed -n 's/^hugod: listening on \(http:\/\/[^ ]*\)$/\1/p' "$partial_log" | head -n1)"
+    fi
     if [ -n "$partial_url" ]; then
       break
     fi
@@ -503,6 +507,8 @@ PY
 
   local hugod_bin="$health_dist/${host_os}_${host_arch}/hugod${ext}"
   local srv_log="$TMP_ROOT/hugod.log"
+  : >"$TMP_ROOT/hugod.stdout"
+  : >"$srv_log"
   "$hugod_bin" --listen 127.0.0.1:0 >"$TMP_ROOT/hugod.stdout" 2>"$srv_log" &
   local srv_pid=$!
   trap 'kill "$srv_pid" 2>/dev/null || true; wait "$srv_pid" 2>/dev/null || true' EXIT
@@ -510,7 +516,9 @@ PY
   local listen_url=""
   local tries=0
   while [ "$tries" -lt 50 ]; do
-    listen_url="$(sed -n 's/^hugod: listening on \(http:\/\/[^ ]*\)$/\1/p' "$srv_log" | head -n1)"
+    if [ -f "$srv_log" ]; then
+      listen_url="$(sed -n 's/^hugod: listening on \(http:\/\/[^ ]*\)$/\1/p' "$srv_log" | head -n1)"
+    fi
     if [ -n "$listen_url" ]; then
       break
     fi
