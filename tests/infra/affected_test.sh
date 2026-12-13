@@ -48,7 +48,7 @@ assert_contains() {
   local haystack="$1"
   local needle="$2"
   local label="$3"
-  if ! printf '%s' "$haystack" | grep -Fq -- "$needle"; then
+  if [[ "$haystack" != *"$needle"* ]]; then
     printf 'FAIL [%s]: expected output to contain %q\n--- output ---\n%s\n--------------\n' "$label" "$needle" "$haystack" >&2
     return 1
   fi
@@ -58,7 +58,7 @@ assert_not_contains() {
   local haystack="$1"
   local needle="$2"
   local label="$3"
-  if printf '%s' "$haystack" | grep -Fq -- "$needle"; then
+  if [[ "$haystack" == *"$needle"* ]]; then
     printf 'FAIL [%s]: did not expect output to contain %q\n--- output ---\n%s\n--------------\n' "$label" "$needle" "$haystack" >&2
     return 1
   fi
