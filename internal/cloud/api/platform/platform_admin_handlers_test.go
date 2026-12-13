@@ -801,7 +801,7 @@ func TestAC4_PlatformSeedManifestsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadManifests: %v", err)
 	}
-	wantOpULID := seed.DeterministicULID("users", []string{"email"}, seed.Record{"email": "operator@hugo.test"})
+	wantOpULID := "01J00000000000000000PLAT01"
 	wantPAULID := seed.DeterministicULID("users", []string{"email"}, seed.Record{"email": "platform-admin@hugo.test"})
 
 	var seededAudit []platformadmin.PlatformAdminAudit

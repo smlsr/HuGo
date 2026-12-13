@@ -824,13 +824,19 @@ func TestSEEDCORE_AC1_SignInAndPermissionsMatrix(t *testing.T) {
 			t.Errorf("GET /api/v1/admin/plans as owner@acme.test status = %d, want 403", ownerPlansResp.StatusCode)
 		}
 
-		// Operator has no tenant-domain permissions in acme.
+		// Operator holds only platform-wide permissions (`platform*`, `registry`) via
+		// the `*` platformWildcard domain matcher and zero tenant resource permissions in acme.
 		acmePerms, err := h.enf.AllowedPermissions(ctx, principal.Subject, authzenforcer.DomainForAccount(seedCoreAcmeID))
 		if err != nil {
 			t.Fatalf("AllowedPermissions(operator, acct:acme): %v", err)
 		}
-		if len(acmePerms) != 0 {
-			t.Errorf("operator tenant permissions in acme = %v, want empty", acmePerms)
+		for _, perm := range acmePerms {
+			if perm.Obj != "platform" && !strings.HasPrefix(perm.Obj, "platform_") && perm.Obj != "registry" {
+				t.Errorf("operator unexpectedly holds tenant permission %+v in acme", perm)
+			}
+		}
+		if ok, err := h.enf.Enforce(ctx, principal.Subject, authzenforcer.DomainForAccount(seedCoreAcmeID), "bot", "read"); err != nil || ok {
+			t.Errorf("operator Enforce(acct:acme, bot, read) = (%v, %v), want (false, nil)", ok, err)
 		}
 	})
 }

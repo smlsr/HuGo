@@ -33,18 +33,18 @@ func tokenPolicyRepoRoot(t *testing.T) string {
 	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", ".."))
 }
 
-type inMemoryMultiEntityStore struct {
+type tokenPolicyMemoryStore struct {
 	mu     sync.Mutex
 	tables map[string]map[string]seed.Record
 }
 
-func newInMemoryMultiEntityStore() *inMemoryMultiEntityStore {
-	return &inMemoryMultiEntityStore{
+func newTokenPolicyMemoryStore() *tokenPolicyMemoryStore {
+	return &tokenPolicyMemoryStore{
 		tables: make(map[string]map[string]seed.Record),
 	}
 }
 
-func (s *inMemoryMultiEntityStore) InTx(ctx context.Context, fn func(context.Context) error) error {
+func (s *tokenPolicyMemoryStore) InTx(ctx context.Context, fn func(context.Context) error) error {
 	s.mu.Lock()
 	snap := make(map[string]map[string]seed.Record, len(s.tables))
 	for ent, rows := range s.tables {
@@ -65,7 +65,7 @@ func (s *inMemoryMultiEntityStore) InTx(ctx context.Context, fn func(context.Con
 	return nil
 }
 
-func (s *inMemoryMultiEntityStore) Upsert(_ context.Context, section seed.Section, record seed.Record) (bool, error) {
+func (s *tokenPolicyMemoryStore) Upsert(_ context.Context, section seed.Section, record seed.Record) (bool, error) {
 	keyParts := make([]string, 0, len(section.NaturalKey))
 	for _, nk := range section.NaturalKey {
 		val, ok := record[nk]
@@ -90,7 +90,7 @@ func (s *inMemoryMultiEntityStore) Upsert(_ context.Context, section seed.Sectio
 	return true, nil
 }
 
-func (s *inMemoryMultiEntityStore) Reset(_ context.Context, entity string, _ bool) (int, error) {
+func (s *tokenPolicyMemoryStore) Reset(_ context.Context, entity string, _ bool) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n := len(s.tables[entity])
@@ -98,7 +98,7 @@ func (s *inMemoryMultiEntityStore) Reset(_ context.Context, entity string, _ boo
 	return n, nil
 }
 
-var _ ports.Tx = (*inMemoryMultiEntityStore)(nil)
+var _ ports.Tx = (*tokenPolicyMemoryStore)(nil)
 
 // sqliteFKSeedStore executes real parameterized SQL upserts against SQLite with
 // PRAGMA foreign_keys = ON so foreign-key integrity, NULL resets, and natural-key
@@ -107,7 +107,7 @@ type sqliteFKSeedStore struct {
 	db *sql.DB
 }
 
-type sqliteTxKey struct{}
+type tokenPolicySqliteTxKey struct{}
 
 func newSQLiteFKSeedStore(t *testing.T) *sqliteFKSeedStore {
 	t.Helper()
@@ -214,14 +214,14 @@ func (s *sqliteFKSeedStore) InTx(ctx context.Context, fn func(context.Context) e
 			_ = tx.Rollback()
 		}
 	}()
-	if err := fn(context.WithValue(ctx, sqliteTxKey{}, tx)); err != nil {
+	if err := fn(context.WithValue(ctx, tokenPolicySqliteTxKey{}, tx)); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
 func (s *sqliteFKSeedStore) Upsert(ctx context.Context, section seed.Section, record seed.Record) (bool, error) {
-	tx, _ := ctx.Value(sqliteTxKey{}).(*sql.Tx)
+	tx, _ := ctx.Value(tokenPolicySqliteTxKey{}).(*sql.Tx)
 	rec := maps.Clone(record)
 	if section.Entity == "memberships" {
 		if _, hasID := rec["id"]; !hasID {
@@ -297,7 +297,7 @@ func (s *sqliteFKSeedStore) Upsert(ctx context.Context, section seed.Section, re
 }
 
 func (s *sqliteFKSeedStore) Reset(ctx context.Context, entity string, _ bool) (int, error) {
-	tx, _ := ctx.Value(sqliteTxKey{}).(*sql.Tx)
+	tx, _ := ctx.Value(tokenPolicySqliteTxKey{}).(*sql.Tx)
 	q := fmt.Sprintf(`DELETE FROM "%s"`, entity)
 	var res sql.Result
 	var err error
@@ -468,7 +468,7 @@ func TestAC4_SeedTokenPoliciesIdempotent(t *testing.T) {
 		"280-auth-token-policies.yaml": {Data: rawManifest},
 	}
 
-	memStore := newInMemoryMultiEntityStore()
+	memStore := newTokenPolicyMemoryStore()
 	runner, err := seed.NewRunner(memStore, seed.WithFS(tpOnlyFS))
 	if err != nil {
 		t.Fatalf("NewRunner: %v", err)

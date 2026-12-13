@@ -867,6 +867,7 @@ class RunStreamState {
       case SkillSavedEvent():
       case SkillScriptExecutedEvent():
       case TeachDraftedEvent():
+      case ResearchBundleUpdatedEvent():
       case TeachStartedEvent():
       case TeachStoppedEvent():
       case UsageBudgetExceededEvent():

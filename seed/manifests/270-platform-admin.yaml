@@ -10,14 +10,14 @@ sections:
   - entity: users
     natural_key: [email]
     records:
-      - id: 7NK72YPNBKGVYH14XZYFNHH5J0
+      - id: 01J00000000000000000PLAT01
         email: operator@hugo.test
         display_name: Hugo Platform Operator
-        auth_type: oidc
+        auth_type: sso
         idp: fake
         idp_subject: fake-sub-operator-hugo
         status: active
-        created_at: "2026-12-12T00:00:00Z"
+        created_at: "2026-01-01T00:00:00Z"
       - id: 6KRQXBQ7PR79HJ0E2MT76VY48Q
         email: platform-admin@hugo.test
         display_name: Hugo Platform Admin
@@ -47,7 +47,7 @@ sections:
     natural_key: [ptype, v0, v1, v2, v3, v4, v5]
     records:
       - ptype: g
-        v0: user:7NK72YPNBKGVYH14XZYFNHH5J0
+        v0: user:01J00000000000000000PLAT01
         v1: role:operator
         v2: "*"
         v3: null
@@ -79,7 +79,7 @@ sections:
     natural_key: [email]
     records:
       - id: plat-admin-1
-        user_id: 7NK72YPNBKGVYH14XZYFNHH5J0
+        user_id: 01J00000000000000000PLAT01
         email: operator@hugo.test
         canonical_role: operator
         role_label: Platform Admin

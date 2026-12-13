@@ -494,14 +494,6 @@ export const WEB_SCREEN_ROUTES: readonly ScreenRouteDefinition[] = [
     requiredPermissions: [{ obj: 'device', act: 'write' }],
   },
   {
-    id: 'S44',
-    path: '/settings/profile',
-    title: 'User Profile, Linked Auth & Active Tokens',
-    description: 'Manage personal profile metadata, linked OIDC/Google auth methods, active tokens, and companion re-auth requests.',
-    testId: 'screen-profile',
-    requiredPermissions: [{ obj: 'self', act: 'read' }],
-  },
-  {
     id: 'S45',
     path: '/portal/token-policies',
     title: 'Token & Expiry Policies',

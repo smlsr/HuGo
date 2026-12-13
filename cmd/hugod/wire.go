@@ -24,8 +24,8 @@ import (
 	localroutines "github.com/hugo-ai/hugo/internal/routines/local"
 	"github.com/hugo-ai/hugo/internal/store/modelprofiles"
 	synccommands "github.com/hugo-ai/hugo/internal/sync/commands"
-	syncoutbox "github.com/hugo-ai/hugo/internal/sync/outbox"
 	syncconflict "github.com/hugo-ai/hugo/internal/sync/conflict"
+	syncoutbox "github.com/hugo-ai/hugo/internal/sync/outbox"
 	teachsession "github.com/hugo-ai/hugo/internal/teach/session"
 	tunnelclient "github.com/hugo-ai/hugo/internal/tunnel/client"
 )

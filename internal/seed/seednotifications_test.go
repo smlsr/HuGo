@@ -28,21 +28,21 @@ func notifyRepoRoot(t *testing.T) string {
 	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", ".."))
 }
 
-// inMemoryMultiEntityStore is a transactional ports.Tx + seed.Store test double
+// notificationsMemoryStore is a transactional ports.Tx + seed.Store test double
 // that stores arbitrary entity tables keyed by natural key to verify idempotent
 // seeding and --reset semantics for 283-notification-endpoints.yaml.
-type inMemoryMultiEntityStore struct {
+type notificationsMemoryStore struct {
 	mu     sync.Mutex
 	tables map[string]map[string]seed.Record
 }
 
-func newInMemoryMultiEntityStore() *inMemoryMultiEntityStore {
-	return &inMemoryMultiEntityStore{
+func newNotificationsMemoryStore() *notificationsMemoryStore {
+	return &notificationsMemoryStore{
 		tables: make(map[string]map[string]seed.Record),
 	}
 }
 
-func (s *inMemoryMultiEntityStore) InTx(ctx context.Context, fn func(context.Context) error) error {
+func (s *notificationsMemoryStore) InTx(ctx context.Context, fn func(context.Context) error) error {
 	s.mu.Lock()
 	snap := make(map[string]map[string]seed.Record, len(s.tables))
 	for ent, rows := range s.tables {
@@ -63,7 +63,7 @@ func (s *inMemoryMultiEntityStore) InTx(ctx context.Context, fn func(context.Con
 	return nil
 }
 
-func (s *inMemoryMultiEntityStore) Upsert(_ context.Context, section seed.Section, record seed.Record) (bool, error) {
+func (s *notificationsMemoryStore) Upsert(_ context.Context, section seed.Section, record seed.Record) (bool, error) {
 	keyParts := make([]string, len(section.NaturalKey))
 	for i, k := range section.NaturalKey {
 		keyParts[i] = fmt.Sprint(record[k])
@@ -78,14 +78,26 @@ func (s *inMemoryMultiEntityStore) Upsert(_ context.Context, section seed.Sectio
 	if s.tables[section.Entity] == nil {
 		s.tables[section.Entity] = make(map[string]seed.Record)
 	}
-	if existing, ok := s.tables[section.Entity][nk]; ok && reflect.DeepEqual(existing, record) {
-		return false, nil
+	if existing, ok := s.tables[section.Entity][nk]; ok {
+		changed := false
+		merged := maps.Clone(existing)
+		for k, v := range record {
+			if cur, exists := existing[k]; !exists || !reflect.DeepEqual(cur, v) {
+				merged[k] = v
+				changed = true
+			}
+		}
+		if !changed {
+			return false, nil
+		}
+		s.tables[section.Entity][nk] = merged
+		return true, nil
 	}
 	s.tables[section.Entity][nk] = maps.Clone(record)
 	return true, nil
 }
 
-func (s *inMemoryMultiEntityStore) Reset(_ context.Context, entity string, _ bool) (int, error) {
+func (s *notificationsMemoryStore) Reset(_ context.Context, entity string, _ bool) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n := len(s.tables[entity])
@@ -183,7 +195,7 @@ func TestAC4_SeedNotificationEndpointsIdempotent(t *testing.T) {
 		t.Fatalf("seed.ValidateDir(%s): %v", manifestsDir, err)
 	}
 
-	store := newInMemoryMultiEntityStore()
+	store := newNotificationsMemoryStore()
 	runner, err := seed.NewRunner(store, seed.WithFS(fsys))
 	if err != nil {
 		t.Fatalf("NewRunner: %v", err)

@@ -18,6 +18,7 @@ NotificationMessage _sampleNotification() => NotificationMessage(
       priority: NotificationPriority.NotificationPriorityUrgent,
       category: 'reauth',
       deliveredCount: 5,
+      failedCount: 0,
       skippedCompanionCount: 1,
       createdAt: DateTime.utc(2026, 12, 12, 12, 0, 0),
     );

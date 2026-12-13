@@ -263,7 +263,7 @@ void main() {
       final dio = Dio(BaseOptions(baseUrl: 'https://hugo.localtest.me'))
         ..httpClientAdapter = _MockAdapter((options) {
           expect(options.method, equals('GET'));
-          expect(options.path, equals('/api/v1/billing/balance'));
+          expect(options.path, equals('/api/v1/public/openapi.json'));
           return ResponseBody.fromString(
             jsonEncode(payload),
             200,
@@ -274,7 +274,7 @@ void main() {
         });
 
       final api = HugoApi(dio: dio);
-      final response = await api.getBillingApi().getBalance();
+      final response = await api.getPublicApi().getPublicOpenAPIJSON();
 
       expect(response.statusCode, equals(200));
       expect(response.data, isA<Map<String, Object?>>());
@@ -324,13 +324,15 @@ void main() {
             jsonEncode(<String, Object?>{
               'items': <Object?>[
                 <String, Object?>{
-                  'id': 'u_1',
-                  'cost_micros': 1200,
-                  'error': null,
-                  'meta': <String, Object?>{'model': 'claude', 'note': null},
+                  'id': 'plan_pro',
+                  'name': 'Pro',
+                  'entitlements': <String, Object?>{
+                    'cost_micros': 1200,
+                    'error': null,
+                    'meta': <String, Object?>{'model': 'claude', 'note': null},
+                  },
                 },
               ],
-              'next_cursor': null,
             }),
             200,
             headers: <String, List<String>>{
@@ -354,12 +356,10 @@ void main() {
       expect(chatResp.data?['id'], equals('chatcmpl_1'));
       expect(chatResp.data?['usage'], isNull);
 
-      final filesResp = await api.getComputerctlApi().listComputerFiles(
-        computerId: 'c_1',
-      );
-      expect(filesResp.data, isNotNull);
-      expect(filesResp.data!.items.single['error'], isNull);
-      expect(filesResp.data!.items.single['cost_micros'], equals(1200));
+      final plansResp = await api.getPlatformApi().listPlans();
+      expect(plansResp.data, isNotNull);
+      expect(plansResp.data!.items.single.entitlements['error'], isNull);
+      expect(plansResp.data!.items.single.entitlements['cost_micros'], equals(1200));
     });
 
     test('deserialize handles untyped List<Object?> and Set<Object?> with primitives, nulls, and nested maps', () {

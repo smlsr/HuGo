@@ -10,7 +10,7 @@ sections:
     natural_key:
       - slug
     records:
-      - id: 01J00000000000000000000010
+      - id: 01J0000000000000000000ACME
         name: Acme Robotics
         slug: acme
         plan_id: pro
@@ -22,7 +22,7 @@ sections:
     tenant_scoped: true
     records:
       - id: 01J00000000000000000000281
-        account_id: 01J00000000000000000000010
+        account_id: 01J0000000000000000000ACME
         idp: google
         issuer: https://hugo.localtest.me/fake/idp/google
         client_id: hugo-web-google

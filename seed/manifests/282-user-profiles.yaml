@@ -7,7 +7,7 @@ entity: users
 natural_key:
   - email
 records:
-  - id: 01J00000000000000000000001
+  - id: 01J00000000000000000ACME01
     email: owner@acme.test
     display_name: Acme Owner
     auth_type: sso
@@ -23,9 +23,9 @@ records:
       reauth_alerts: true
       approval_alerts: true
       system_alerts: true
-    created_at: '2026-12-01T00:00:00Z'
+    created_at: '2026-01-01T00:00:00Z'
     updated_at: '2026-12-12T12:00:00Z'
-  - id: 01J00000000000000000000002
+  - id: 01J00000000000000000ACME02
     email: admin@acme.test
     display_name: Acme Admin
     auth_type: sso
@@ -41,9 +41,9 @@ records:
       reauth_alerts: true
       approval_alerts: true
       system_alerts: true
-    created_at: '2026-12-01T00:00:00Z'
+    created_at: '2026-01-01T00:00:00Z'
     updated_at: '2026-12-12T12:00:00Z'
-  - id: 01J00000000000000000000003
+  - id: 01J00000000000000000ACME03
     email: member@acme.test
     display_name: Acme Member
     auth_type: sso
@@ -59,9 +59,9 @@ records:
       reauth_alerts: true
       approval_alerts: true
       system_alerts: false
-    created_at: '2026-12-01T00:00:00Z'
+    created_at: '2026-01-01T00:00:00Z'
     updated_at: '2026-12-12T12:00:00Z'
-  - id: 01J00000000000000000000006
+  - id: 01J00000000000000000GLOB01
     email: owner@globex.test
     display_name: Globex Owner
     auth_type: sso
@@ -77,5 +77,5 @@ records:
       reauth_alerts: true
       approval_alerts: true
       system_alerts: true
-    created_at: '2026-12-01T00:00:00Z'
+    created_at: '2026-01-01T00:00:00Z'
     updated_at: '2026-12-12T12:00:00Z'

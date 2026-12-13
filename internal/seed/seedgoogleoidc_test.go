@@ -27,18 +27,18 @@ func googleOIDCRepoRoot(t *testing.T) string {
 	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", ".."))
 }
 
-type inMemoryMultiEntityStore struct {
+type googleOIDCMemoryStore struct {
 	mu     sync.Mutex
 	tables map[string]map[string]seed.Record
 }
 
-func newInMemoryMultiEntityStore() *inMemoryMultiEntityStore {
-	return &inMemoryMultiEntityStore{
+func newGoogleOIDCMemoryStore() *googleOIDCMemoryStore {
+	return &googleOIDCMemoryStore{
 		tables: make(map[string]map[string]seed.Record),
 	}
 }
 
-func (s *inMemoryMultiEntityStore) InTx(ctx context.Context, fn func(context.Context) error) error {
+func (s *googleOIDCMemoryStore) InTx(ctx context.Context, fn func(context.Context) error) error {
 	s.mu.Lock()
 	snap := make(map[string]map[string]seed.Record, len(s.tables))
 	for tbl, rows := range s.tables {
@@ -59,7 +59,7 @@ func (s *inMemoryMultiEntityStore) InTx(ctx context.Context, fn func(context.Con
 	return nil
 }
 
-func (s *inMemoryMultiEntityStore) Upsert(_ context.Context, section seed.Section, record seed.Record) (bool, error) {
+func (s *googleOIDCMemoryStore) Upsert(_ context.Context, section seed.Section, record seed.Record) (bool, error) {
 	keyParts := make([]string, 0, len(section.NaturalKey))
 	for _, col := range section.NaturalKey {
 		v, ok := record[col]
@@ -84,7 +84,7 @@ func (s *inMemoryMultiEntityStore) Upsert(_ context.Context, section seed.Sectio
 	return true, nil
 }
 
-func (s *inMemoryMultiEntityStore) Reset(_ context.Context, entity string, _ bool) (int, error) {
+func (s *googleOIDCMemoryStore) Reset(_ context.Context, entity string, _ bool) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	tbl := s.tables[entity]
@@ -93,7 +93,7 @@ func (s *inMemoryMultiEntityStore) Reset(_ context.Context, entity string, _ boo
 	return n, nil
 }
 
-var _ ports.Tx = (*inMemoryMultiEntityStore)(nil)
+var _ ports.Tx = (*googleOIDCMemoryStore)(nil)
 
 // TestSeedGoogleOIDCPresetIdempotent proves seed/manifests/281-google-oidc-preset.yaml
 // is registered in 000-index.yaml, validates cleanly with a valid ports.SecretRef,
@@ -166,7 +166,7 @@ func TestSeedGoogleOIDCPresetIdempotent(t *testing.T) {
 		"281-google-oidc-preset.yaml": {Data: rawGoogle},
 	}
 
-	store := newInMemoryMultiEntityStore()
+	store := newGoogleOIDCMemoryStore()
 	runner, err := seed.NewRunner(store, seed.WithFS(subFS))
 	if err != nil {
 		t.Fatalf("NewRunner: %v", err)

@@ -76,13 +76,6 @@ func TestPlannedRouterReturns501ProblemJSON(t *testing.T) {
 		wantTicketID string
 	}{
 		{
-			name:         "listInvoices",
-			method:       http.MethodGet,
-			target:       "/api/v1/billing/invoices",
-			wantOpID:     "ListInvoices",
-			wantTicketID: "INFER-CREDITS",
-		},
-		{
 			name:         "getPlatformOtelStatus",
 			method:       http.MethodGet,
 			target:       "/api/v1/platform/otel/status",
@@ -362,7 +355,7 @@ func TestPlannedRouterMiddlewaresRunInOrderBeforeParamBinding(t *testing.T) {
 
 		// Unauthenticated request to a planned route must also hit auth middleware (401) before 501 PlannedMiddleware.
 		recPlannedUnauth := httptest.NewRecorder()
-		r.ServeHTTP(recPlannedUnauth, httptest.NewRequest(http.MethodPost, "/api/v1/billing/checkout", nil))
+		r.ServeHTTP(recPlannedUnauth, httptest.NewRequest(http.MethodGet, "/api/v1/platform/otel/status", nil))
 		if recPlannedUnauth.Code != http.StatusUnauthorized {
 			t.Fatalf("unauthenticated planned route status = %d, want 401; body=%s", recPlannedUnauth.Code, recPlannedUnauth.Body.String())
 		}
@@ -378,9 +371,21 @@ func TestPlannedRouterMiddlewaresRunInOrderBeforeParamBinding(t *testing.T) {
 	})
 
 	t.Run("planned_middleware_runs_before_param_binding_on_planned_route", func(t *testing.T) {
-		r := NewPlannedRouter()
+		spec, err := GetSpec()
+		if err != nil {
+			t.Fatalf("GetSpec() error: %v", err)
+		}
+		botsPath := spec.Paths.Find("/api/v1/bots")
+		if botsPath == nil || botsPath.Get == nil {
+			t.Fatalf("missing GET /api/v1/bots in embedded spec")
+		}
+		botsPath.Get.Extensions["x-status"] = StatusPlanned
+		botsPath.Get.Extensions["x-ticket"] = "API-BOTS"
+
+		r := chi.NewRouter()
+		MountPlanned(r, Unimplemented{}, WithPlannedSpec(spec))
 		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/billing/invoices?limit=not-an-integer", nil))
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/bots?limit=not-an-integer", nil))
 		if rec.Code != http.StatusNotImplemented {
 			t.Fatalf("planned route with bad query status = %d, want 501; body=%s", rec.Code, rec.Body.String())
 		}

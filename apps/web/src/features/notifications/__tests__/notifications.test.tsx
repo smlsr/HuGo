@@ -24,6 +24,7 @@ const sampleNotification: NotificationMessage = {
   priority: 'urgent',
   category: 'reauth',
   delivered_count: 5,
+  failed_count: 0,
   skipped_companion_count: 1,
   created_at: '2026-12-12T12:00:00Z',
 };

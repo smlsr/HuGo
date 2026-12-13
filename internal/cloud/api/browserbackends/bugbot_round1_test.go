@@ -625,7 +625,7 @@ func TestBugbot05_ReEnablingProbedDisabledBackendResetsHealth(t *testing.T) {
 	}
 	var prev gen.BrowserRoutingPreviewResponse
 	_ = json.Unmarshal(prevRec.Body.Bytes(), &prev)
-	if prev.BackendKind != gen.PlaywrightPersistentMcp {
+	if prev.BackendKind != gen.BrowserBackendKindPlaywrightPersistentMcp {
 		t.Fatalf("expected preview to select playwright-persistent-mcp after re-enable, got %q", prev.BackendKind)
 	}
 }
