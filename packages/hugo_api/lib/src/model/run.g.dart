@@ -27,6 +27,16 @@ abstract class _$RunCWProxy {
 
   Run endedAt(DateTime? endedAt);
 
+  Run selectionId(String? selectionId);
+
+  Run selectionMode(String? selectionMode);
+
+  Run profileId(String? profileId);
+
+  Run resolvedModel(String? resolvedModel);
+
+  Run reasoningEffort(String? reasoningEffort);
+
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `Run(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
   ///
   /// Usage
@@ -44,6 +54,11 @@ abstract class _$RunCWProxy {
     Object? usage,
     DateTime? startedAt,
     DateTime? endedAt,
+    String? selectionId,
+    String? selectionMode,
+    String? profileId,
+    String? resolvedModel,
+    String? reasoningEffort,
   });
 }
 
@@ -85,6 +100,24 @@ class _$RunCWProxyImpl implements _$RunCWProxy {
   Run endedAt(DateTime? endedAt) => this(endedAt: endedAt);
 
   @override
+  Run selectionId(String? selectionId) => this(selectionId: selectionId);
+
+  @override
+  Run selectionMode(String? selectionMode) =>
+      this(selectionMode: selectionMode);
+
+  @override
+  Run profileId(String? profileId) => this(profileId: profileId);
+
+  @override
+  Run resolvedModel(String? resolvedModel) =>
+      this(resolvedModel: resolvedModel);
+
+  @override
+  Run reasoningEffort(String? reasoningEffort) =>
+      this(reasoningEffort: reasoningEffort);
+
+  @override
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `Run(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
   ///
   /// Usage
@@ -102,6 +135,11 @@ class _$RunCWProxyImpl implements _$RunCWProxy {
     Object? usage = const $CopyWithPlaceholder(),
     Object? startedAt = const $CopyWithPlaceholder(),
     Object? endedAt = const $CopyWithPlaceholder(),
+    Object? selectionId = const $CopyWithPlaceholder(),
+    Object? selectionMode = const $CopyWithPlaceholder(),
+    Object? profileId = const $CopyWithPlaceholder(),
+    Object? resolvedModel = const $CopyWithPlaceholder(),
+    Object? reasoningEffort = const $CopyWithPlaceholder(),
   }) {
     return Run(
       id: id == const $CopyWithPlaceholder()
@@ -144,6 +182,26 @@ class _$RunCWProxyImpl implements _$RunCWProxy {
           ? _value.endedAt
           // ignore: cast_nullable_to_non_nullable
           : endedAt as DateTime?,
+      selectionId: selectionId == const $CopyWithPlaceholder()
+          ? _value.selectionId
+          // ignore: cast_nullable_to_non_nullable
+          : selectionId as String?,
+      selectionMode: selectionMode == const $CopyWithPlaceholder()
+          ? _value.selectionMode
+          // ignore: cast_nullable_to_non_nullable
+          : selectionMode as String?,
+      profileId: profileId == const $CopyWithPlaceholder()
+          ? _value.profileId
+          // ignore: cast_nullable_to_non_nullable
+          : profileId as String?,
+      resolvedModel: resolvedModel == const $CopyWithPlaceholder()
+          ? _value.resolvedModel
+          // ignore: cast_nullable_to_non_nullable
+          : resolvedModel as String?,
+      reasoningEffort: reasoningEffort == const $CopyWithPlaceholder()
+          ? _value.reasoningEffort
+          // ignore: cast_nullable_to_non_nullable
+          : reasoningEffort as String?,
     );
   }
 }
@@ -179,6 +237,11 @@ Run _$RunFromJson(Map<String, dynamic> json) => $checkedCreate(
         'ended_at',
         (v) => v == null ? null : DateTime.parse(v as String),
       ),
+      selectionId: $checkedConvert('selection_id', (v) => v as String?),
+      selectionMode: $checkedConvert('selection_mode', (v) => v as String?),
+      profileId: $checkedConvert('profile_id', (v) => v as String?),
+      resolvedModel: $checkedConvert('resolved_model', (v) => v as String?),
+      reasoningEffort: $checkedConvert('reasoning_effort', (v) => v as String?),
     );
     return val;
   },
@@ -188,6 +251,11 @@ Run _$RunFromJson(Map<String, dynamic> json) => $checkedCreate(
     'parentRun': 'parent_run',
     'startedAt': 'started_at',
     'endedAt': 'ended_at',
+    'selectionId': 'selection_id',
+    'selectionMode': 'selection_mode',
+    'profileId': 'profile_id',
+    'resolvedModel': 'resolved_model',
+    'reasoningEffort': 'reasoning_effort',
   },
 );
 
@@ -202,4 +270,9 @@ Map<String, dynamic> _$RunToJson(Run instance) => <String, dynamic>{
   'usage': ?instance.usage,
   'started_at': ?instance.startedAt?.toIso8601String(),
   'ended_at': ?instance.endedAt?.toIso8601String(),
+  'selection_id': ?instance.selectionId,
+  'selection_mode': ?instance.selectionMode,
+  'profile_id': ?instance.profileId,
+  'resolved_model': ?instance.resolvedModel,
+  'reasoning_effort': ?instance.reasoningEffort,
 };

@@ -28,10 +28,16 @@ const (
 	EventTypeAuditAppended            EventType = "audit.appended"
 	EventTypeBotActivate              EventType = "bot.activate"
 	EventTypeBotPresence              EventType = "bot.presence"
+	EventTypeBrowserBackendFailover   EventType = "browser.backend.failover"
+	EventTypeBrowserBackendHealth     EventType = "browser.backend.health"
+	EventTypeBrowserRouteSelected     EventType = "browser.route.selected"
 	EventTypeComputerBrowserRestarted EventType = "computer.browser_restarted"
 	EventTypeComputerState            EventType = "computer.state"
 	EventTypeConfigChanged            EventType = "config.changed"
 	EventTypeConfigConflict           EventType = "config.conflict"
+	EventTypeCredentialRevoked        EventType = "credential.revoked"
+	EventTypeCredentialRotated        EventType = "credential.rotated"
+	EventTypeCredentialUsed           EventType = "credential.used"
 	EventTypeDeviceRevoked            EventType = "device.revoked"
 	EventTypeFleetDrift               EventType = "fleet.drift"
 	EventTypeLeaseGranted             EventType = "lease.granted"
@@ -57,6 +63,7 @@ const (
 	EventTypeSigninRequested          EventType = "signin.requested"
 	EventTypeSkillProposed            EventType = "skill.proposed"
 	EventTypeSkillSaved               EventType = "skill.saved"
+	EventTypeSkillScriptExecuted      EventType = "skill.script.executed"
 	EventTypeTeachDrafted             EventType = "teach.drafted"
 	EventTypeTeachStarted             EventType = "teach.started"
 	EventTypeTeachStopped             EventType = "teach.stopped"
@@ -169,6 +176,54 @@ type BotPresenceEvent struct {
 // Type returns the canonical AsyncAPI event type string for BotPresenceEvent.
 func (BotPresenceEvent) Type() string { return "bot.presence" }
 
+// BrowserBackendFailoverEvent represents the "browser.backend.failover" event. Emitted by bot or router when ordered backend_order[] fails over or parks on an offline local_only host.
+type BrowserBackendFailoverEvent struct {
+	BotID         string `json:"bot_id"`
+	FromBackend   string `json:"from_backend"`
+	ToBackend     string `json:"to_backend"`
+	Reason        string `json:"reason"`
+	Attempt       *int32 `json:"attempt,omitempty"`
+	OfflineAction string `json:"offline_action,omitempty"`
+	RuleID        string `json:"rule_id,omitempty"`
+	SiteOrigin    string `json:"site_origin,omitempty"`
+	Tier          string `json:"tier,omitempty"`
+}
+
+// Type returns the canonical AsyncAPI event type string for BrowserBackendFailoverEvent.
+func (BrowserBackendFailoverEvent) Type() string { return "browser.backend.failover" }
+
+// BrowserBackendHealthEvent represents the "browser.backend.health" event. Emitted by cloud or bot when a browser backend health probe transitions state.
+type BrowserBackendHealthEvent struct {
+	BackendID      string `json:"backend_id"`
+	BackendKind    string `json:"backend_kind"`
+	Health         string `json:"health"`
+	LatencyMs      *int64 `json:"latency_ms,omitempty"`
+	Message        string `json:"message,omitempty"`
+	PreviousHealth string `json:"previous_health,omitempty"`
+}
+
+// Type returns the canonical AsyncAPI event type string for BrowserBackendHealthEvent.
+func (BrowserBackendHealthEvent) Type() string { return "browser.backend.health" }
+
+// BrowserRouteSelectedEvent represents the "browser.route.selected" event. Emitted by bot or router when BrowserRouter binds a browser task to a concrete backend.
+type BrowserRouteSelectedEvent struct {
+	BotID         string `json:"bot_id"`
+	BackendKind   string `json:"backend_kind"`
+	Tier          string `json:"tier"`
+	RoutingMode   string `json:"routing_mode"`
+	SiteOrigin    string `json:"site_origin"`
+	BackendID     string `json:"backend_id,omitempty"`
+	Locked        *bool  `json:"locked,omitempty"`
+	MatchedScope  string `json:"matched_scope,omitempty"`
+	OfflineAction string `json:"offline_action,omitempty"`
+	Reason        string `json:"reason,omitempty"`
+	RuleID        string `json:"rule_id,omitempty"`
+	RunsOn        string `json:"runs_on,omitempty"`
+}
+
+// Type returns the canonical AsyncAPI event type string for BrowserRouteSelectedEvent.
+func (BrowserRouteSelectedEvent) Type() string { return "browser.route.selected" }
+
 // ComputerBrowserRestartedEvent represents the "computer.browser_restarted" event. Emitted by computer lifecycle when the companion browser restarts.
 type ComputerBrowserRestartedEvent struct {
 	ComputerID   string `json:"computer_id"`
@@ -217,6 +272,53 @@ type ConfigConflictEvent struct {
 
 // Type returns the canonical AsyncAPI event type string for ConfigConflictEvent.
 func (ConfigConflictEvent) Type() string { return "config.conflict" }
+
+// CredentialRevokedEvent represents the "credential.revoked" event. Emitted by cloud when a vault credential is revoked (metadata only).
+type CredentialRevokedEvent struct {
+	CredentialID string `json:"credential_id"`
+	Name         string `json:"name"`
+	Kind         string `json:"kind"`
+	Action       string `json:"action"`
+	Actor        string `json:"actor,omitempty"`
+	BotID        string `json:"bot_id,omitempty"`
+	RevokedAt    string `json:"revoked_at,omitempty"`
+	TargetOrigin string `json:"target_origin,omitempty"`
+}
+
+// Type returns the canonical AsyncAPI event type string for CredentialRevokedEvent.
+func (CredentialRevokedEvent) Type() string { return "credential.revoked" }
+
+// CredentialRotatedEvent represents the "credential.rotated" event. Emitted by cloud when a vault credential secret is rotated or its DEK is re-wrapped (metadata only).
+type CredentialRotatedEvent struct {
+	CredentialID string `json:"credential_id"`
+	Name         string `json:"name"`
+	Kind         string `json:"kind"`
+	Action       string `json:"action"`
+	Version      int64  `json:"version"`
+	KeyVersion   string `json:"key_version"`
+	Actor        string `json:"actor,omitempty"`
+	BotID        string `json:"bot_id,omitempty"`
+	RotatedAt    string `json:"rotated_at,omitempty"`
+	TargetOrigin string `json:"target_origin,omitempty"`
+}
+
+// Type returns the canonical AsyncAPI event type string for CredentialRotatedEvent.
+func (CredentialRotatedEvent) Type() string { return "credential.rotated" }
+
+// CredentialUsedEvent represents the "credential.used" event. Emitted by a bot when a vault credential is dispatched for a domain-verified action (metadata only).
+type CredentialUsedEvent struct {
+	CredentialID string `json:"credential_id"`
+	Name         string `json:"name"`
+	Kind         string `json:"kind"`
+	BotID        string `json:"bot_id"`
+	TargetOrigin string `json:"target_origin"`
+	Action       string `json:"action"`
+	Tool         string `json:"tool,omitempty"`
+	UsedAt       string `json:"used_at,omitempty"`
+}
+
+// Type returns the canonical AsyncAPI event type string for CredentialUsedEvent.
+func (CredentialUsedEvent) Type() string { return "credential.used" }
 
 // DeviceRevokedEvent represents the "device.revoked" event. Emitted by cloud when a device is revoked.
 type DeviceRevokedEvent struct {
@@ -521,6 +623,23 @@ type SkillSavedEvent struct {
 // Type returns the canonical AsyncAPI event type string for SkillSavedEvent.
 func (SkillSavedEvent) Type() string { return "skill.saved" }
 
+// SkillScriptExecutedEvent represents the "skill.script.executed" event. Emitted by a bot when a sandboxed Python or Bash skill script finishes.
+type SkillScriptExecutedEvent struct {
+	SkillID      string `json:"skill_id"`
+	ScriptPath   string `json:"script_path"`
+	ScriptSha256 string `json:"script_sha256"`
+	Runtime      string `json:"runtime"`
+	ExitCode     int32  `json:"exit_code"`
+	DurationMs   int64  `json:"duration_ms"`
+	Decision     string `json:"decision"`
+	OutputSHA    string `json:"output_sha,omitempty"`
+	TimedOut     *bool  `json:"timed_out,omitempty"`
+	Truncated    *bool  `json:"truncated,omitempty"`
+}
+
+// Type returns the canonical AsyncAPI event type string for SkillScriptExecutedEvent.
+func (SkillScriptExecutedEvent) Type() string { return "skill.script.executed" }
+
 // TeachDraftedEvent represents the "teach.drafted" event. Emitted by a bot when a teach recording is compiled into a skill draft.
 type TeachDraftedEvent struct {
 	SessionID string `json:"session_id"`
@@ -603,10 +722,16 @@ var eventTypeOrder = []string{
 	"audit.appended",
 	"bot.activate",
 	"bot.presence",
+	"browser.backend.failover",
+	"browser.backend.health",
+	"browser.route.selected",
 	"computer.browser_restarted",
 	"computer.state",
 	"config.changed",
 	"config.conflict",
+	"credential.revoked",
+	"credential.rotated",
+	"credential.used",
 	"device.revoked",
 	"fleet.drift",
 	"lease.granted",
@@ -632,6 +757,7 @@ var eventTypeOrder = []string{
 	"signin.requested",
 	"skill.proposed",
 	"skill.saved",
+	"skill.script.executed",
 	"teach.drafted",
 	"teach.started",
 	"teach.stopped",
@@ -646,10 +772,16 @@ var eventRegistry = map[string]func() HugoEvent{
 	"audit.appended":             func() HugoEvent { return &AuditAppendedEvent{} },
 	"bot.activate":               func() HugoEvent { return &BotActivateEvent{} },
 	"bot.presence":               func() HugoEvent { return &BotPresenceEvent{} },
+	"browser.backend.failover":   func() HugoEvent { return &BrowserBackendFailoverEvent{} },
+	"browser.backend.health":     func() HugoEvent { return &BrowserBackendHealthEvent{} },
+	"browser.route.selected":     func() HugoEvent { return &BrowserRouteSelectedEvent{} },
 	"computer.browser_restarted": func() HugoEvent { return &ComputerBrowserRestartedEvent{} },
 	"computer.state":             func() HugoEvent { return &ComputerStateEvent{} },
 	"config.changed":             func() HugoEvent { return &ConfigChangedEvent{} },
 	"config.conflict":            func() HugoEvent { return &ConfigConflictEvent{} },
+	"credential.revoked":         func() HugoEvent { return &CredentialRevokedEvent{} },
+	"credential.rotated":         func() HugoEvent { return &CredentialRotatedEvent{} },
+	"credential.used":            func() HugoEvent { return &CredentialUsedEvent{} },
 	"device.revoked":             func() HugoEvent { return &DeviceRevokedEvent{} },
 	"fleet.drift":                func() HugoEvent { return &FleetDriftEvent{} },
 	"lease.granted":              func() HugoEvent { return &LeaseGrantedEvent{} },
@@ -675,6 +807,7 @@ var eventRegistry = map[string]func() HugoEvent{
 	"signin.requested":           func() HugoEvent { return &SigninRequestedEvent{} },
 	"skill.proposed":             func() HugoEvent { return &SkillProposedEvent{} },
 	"skill.saved":                func() HugoEvent { return &SkillSavedEvent{} },
+	"skill.script.executed":      func() HugoEvent { return &SkillScriptExecutedEvent{} },
 	"teach.drafted":              func() HugoEvent { return &TeachDraftedEvent{} },
 	"teach.started":              func() HugoEvent { return &TeachStartedEvent{} },
 	"teach.stopped":              func() HugoEvent { return &TeachStoppedEvent{} },

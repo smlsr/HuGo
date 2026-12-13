@@ -4,8 +4,22 @@
     tags:
     - entitlements
     summary: Get entitlements
+    description: |
+      Returns the authenticated account's resolved plan entitlements (plan defaults
+      merged with active operator overrides), organization per-member
+      sub-allocations, and current resource usage (bots, managed and own-provider
+      companions, local Docker computers, always-on companions, monthly included
+      cloud computer hours, max routines per bot, and monthly cloud inference
+      credit used).
+
+      - Enforced by the shared Casbin enforcer (`x-authz: {obj: entitlement, act: read}`)
+        in domain `acct:<account_id>`.
+      - Unauthenticated callers receive `401 invalid_credentials`; callers without
+        `entitlement:read` (such as `approver`) receive `403 forbidden`; callers
+        addressing another tenant's account receive `404 not_found` without leaking
+        existence.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-ENTITLEMENTS
     security:
     - session: []
@@ -19,13 +33,67 @@
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store` so intermediaries never cache tenant entitlements or usage.
+            schema:
+              type: string
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/Entitlements'
-            example: {}
+            examples:
+              acmePro:
+                summary: Resolved Pro plan entitlements and usage for Acme Robotics
+                value:
+                  account_id: 01J00000000000000000000010
+                  plan_id: pro
+                  plan_name: Pro
+                  limits:
+                    max_bots: 10
+                    max_companions: 3
+                    max_always_on: 1
+                    allowed_sizes:
+                    - small
+                    - standard
+                    allowed_providers:
+                    - docker
+                    - e2b
+                    - fly
+                    computer_hours_per_mo: 100
+                    max_routines_per_bot: 50
+                    inference_credit_usd: 50
+                  plan_defaults:
+                    max_bots: 10
+                    max_companions: 3
+                    max_always_on: 1
+                    allowed_sizes:
+                    - small
+                    - standard
+                    allowed_providers:
+                    - docker
+                    - e2b
+                    - fly
+                    computer_hours_per_mo: 100
+                    max_routines_per_bot: 50
+                    inference_credit_usd: 50
+                  usage:
+                    bots: 4
+                    companions: 2
+                    managed_companions: 2
+                    own_provider_companions: 0
+                    local_docker_computers: 1
+                    always_on: 1
+                    computer_hours_used: 12.5
+                    routines_max_per_bot: 2
+                    inference_credit_used_usd: 8.25
+                  overrides: []
+                  member_allocations: []
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -50,8 +118,19 @@
     tags:
     - entitlements
     summary: Put entitlement overrides
+    description: |
+      Sets or clears operator entitlement overrides (and optional organization
+      per-member sub-allocations) for a target account, recording the mandatory
+      audit `reason` and operator principal on every persisted row in
+      `account_entitlement_overrides`.
+
+      - Enforced by the shared Casbin enforcer (`x-authz: {obj: platform, act: admin}`).
+        Non-operator callers in the same account receive `403 forbidden`; callers
+        addressing another account without platform admin receive `404 not_found`.
+      - Missing or blank `reason`, unknown override keys, or invalid override values
+        are rejected with `422 validation_failed`.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-ENTITLEMENTS
     security:
     - session: []
@@ -63,6 +142,7 @@
     - name: accountId
       in: path
       required: true
+      description: Target tenant account ULID (or slug).
       schema:
         type: string
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
@@ -71,22 +151,99 @@
       content:
         application/json:
           schema:
-            type: object
-            additionalProperties: true
-          example: {}
+            $ref: '../hugo.v1.yaml#/components/schemas/PutEntitlementOverridesRequest'
+          examples:
+            raiseCompanions:
+              summary: Operator raises Acme companion limit with mandatory reason
+              value:
+                reason: Approved pilot expansion for Q4 onboarding
+                overrides:
+                  max_companions: 8
+                  allowed_sizes:
+                  - small
+                  - standard
+                  - large
     responses:
       '200':
         description: OK
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store` so intermediaries never cache tenant entitlements or overrides.
+            schema:
+              type: string
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/Entitlements'
-            example: {}
+            examples:
+              acmeOverridden:
+                summary: Resolved Acme Robotics entitlements after operator override
+                value:
+                  account_id: 01J00000000000000000000010
+                  plan_id: pro
+                  plan_name: Pro
+                  limits:
+                    max_bots: 10
+                    max_companions: 8
+                    max_always_on: 1
+                    allowed_sizes:
+                    - small
+                    - standard
+                    - large
+                    allowed_providers:
+                    - docker
+                    - e2b
+                    - fly
+                    computer_hours_per_mo: 100
+                    max_routines_per_bot: 50
+                    inference_credit_usd: 50
+                  plan_defaults:
+                    max_bots: 10
+                    max_companions: 3
+                    max_always_on: 1
+                    allowed_sizes:
+                    - small
+                    - standard
+                    allowed_providers:
+                    - docker
+                    - e2b
+                    - fly
+                    computer_hours_per_mo: 100
+                    max_routines_per_bot: 50
+                    inference_credit_usd: 50
+                  usage:
+                    bots: 4
+                    companions: 2
+                    managed_companions: 2
+                    own_provider_companions: 0
+                    local_docker_computers: 1
+                    always_on: 1
+                    computer_hours_used: 12.5
+                    routines_max_per_bot: 2
+                    inference_credit_used_usd: 8.25
+                  overrides:
+                  - key: allowed_sizes
+                    value:
+                    - small
+                    - standard
+                    - large
+                    set_by: user:01J00000000000000000000011
+                    reason: Approved pilot expansion for Q4 onboarding
+                    set_at: '2026-12-12T15:00:00Z'
+                  - key: max_companions
+                    value: 8
+                    set_by: user:01J00000000000000000000011
+                    reason: Approved pilot expansion for Q4 onboarding
+                    set_at: '2026-12-12T15:00:00Z'
+                  member_allocations: []
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':

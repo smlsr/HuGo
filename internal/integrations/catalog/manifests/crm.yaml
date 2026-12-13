@@ -1,0 +1,98 @@
+schema_version: 1
+rank: 13
+id: crm
+slug: crm
+vendor_name: HuGo CRM Connectors
+display_name: CRM (Salesforce / HubSpot)
+category: sales
+description: Query CRM accounts, contacts, and opportunity pipelines across Salesforce and HubSpot with approval required before mutating deal stages or logging notes.
+providers:
+  - Salesforce
+  - HubSpot
+domain_patterns:
+  - salesforce.com
+  - hubapi.com
+  - hubspot.com
+connector_kind: top20
+endpoint_url: https://mcp.hugo.internal/connectors/crm
+fake_endpoint_path: /fake/integrations/crm
+transport: streamable_http
+default_runs_on: gateway
+auth_method: oauth21
+trust_tier: verified_vendor
+official_docs_url: https://docs.hugo.ai/integrations/crm
+default_scopes:
+  - crm.objects.contacts.read
+  - crm.objects.deals.read
+  - crm.objects.deals.write
+capabilities:
+  - search_contacts
+  - list_deals
+  - log_note
+  - update_deal
+required_secrets:
+  - name: CRM_ACCESS_TOKEN
+    label: CRM OAuth 2.1 Token
+    help: Scoped Salesforce or HubSpot OAuth token stored as a HuGo secret reference.
+    recommended_scheme: gsm
+    required: true
+    header: Authorization
+    header_prefix: "Bearer "
+tools:
+  - name: search_contacts
+    title: Search CRM Contacts
+    description: Search accounts and contacts by name, domain, or owner.
+    policy: allow
+    action_kind: read
+    annotations:
+      readOnlyHint: true
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: true
+  - name: list_deals
+    title: List Pipeline Deals
+    description: Read active deals, forecast stages, and close dates.
+    policy: allow
+    action_kind: read
+    annotations:
+      readOnlyHint: true
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: true
+  - name: log_note
+    title: Log CRM Activity Note
+    description: Attach a call or meeting summary note to a CRM contact or deal record.
+    policy: ask
+    action_kind: change
+    annotations:
+      readOnlyHint: false
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: false
+  - name: update_deal
+    title: Update CRM Deal
+    description: Change deal stage, amount, or close date in Salesforce or HubSpot.
+    policy: ask
+    action_kind: change
+    annotations:
+      readOnlyHint: false
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: false
+policy_defaults:
+  search_contacts: allow
+  list_deals: allow
+  log_note: ask
+  update_deal: ask
+setup_card:
+  cta_label: Connect CRM
+  test_id: integration-top20-connect-crm
+  hint: Connect Salesforce or HubSpot via OAuth 2.1. Contact and pipeline reads run immediately; record updates ask for approval.
+  auth_flow: oauth21
+  fields:
+    - key: CRM_ACCESS_TOKEN
+      label: CRM OAuth Token Reference
+      input_kind: secret_ref
+      placeholder: gsm:CRM_ACCESS_TOKEN
+      required: true
+      help: Salesforce or HubSpot OAuth token stored as a HuGo secret reference.

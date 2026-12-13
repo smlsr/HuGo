@@ -20,10 +20,10 @@ class AccountsApi {
   const AccountsApi(this._dio);
 
   /// Get account
-  /// 
+  /// Returns the caller&#39;s tenant account metadata from the cloud store (works while bot devices are offline).
   ///
   /// Parameters:
-  /// * [accountId] 
+  /// * [accountId] - Target tenant account ULID (or slug resolved to the caller's account).
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
   /// * [extras] - Can be used to add flags to the request
@@ -102,11 +102,11 @@ _responseData = rawData == null ? null : deserialize<Account, Account>(rawData, 
   }
 
   /// Invite member
-  /// 
+  /// Invites an existing or new user by email into the caller&#39;s tenant account with a canonical role (&#x60;owner&#x60;, &#x60;admin&#x60;, &#x60;member&#x60;, &#x60;viewer&#x60;, &#x60;approver&#x60;), creates the membership and grant, syncs Casbin &#x60;g&#x60; policy, and enqueues a &#x60;member.invited&#x60; command.
   ///
   /// Parameters:
-  /// * [accountId] 
-  /// * [requestBody] 
+  /// * [accountId] - Target tenant account ULID.
+  /// * [requestBody] - Member invitation payload (`email` required, `role` required from `owner|admin|member|viewer|approver`, optional `display_name` and `auth_type`).
   /// * [idempotencyKey] 
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
@@ -208,10 +208,10 @@ _responseData = rawData == null ? null : deserialize<Account, Account>(rawData, 
   }
 
   /// List members
-  /// 
+  /// Lists members of the caller&#39;s tenant account with opaque cursor pagination and RFC 8288 Link headers.
   ///
   /// Parameters:
-  /// * [accountId] 
+  /// * [accountId] - Target tenant account ULID.
   /// * [cursor] 
   /// * [limit] 
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
@@ -300,11 +300,11 @@ _responseData = rawData == null ? null : deserialize<ListMembers200Response, Lis
   }
 
   /// Remove member
-  /// 
+  /// Removes a member and their account-scoped grants from the caller&#39;s tenant account, removes Casbin &#x60;g&#x60; assignments, and enqueues a &#x60;member.removed&#x60; command. Refuses removing the last owner with 409 conflict.
   ///
   /// Parameters:
-  /// * [accountId] 
-  /// * [userId] 
+  /// * [accountId] - Target tenant account ULID.
+  /// * [userId] - Target member user ULID.
   /// * [idempotencyKey] 
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
@@ -362,11 +362,11 @@ _responseData = rawData == null ? null : deserialize<ListMembers200Response, Lis
   }
 
   /// Update account
-  /// 
+  /// Updates mutable account metadata (&#x60;name&#x60;, &#x60;slug&#x60;) in the cloud store and enqueues &#x60;account.updated&#x60; commands to paired devices.
   ///
   /// Parameters:
-  /// * [accountId] 
-  /// * [requestBody] 
+  /// * [accountId] - Target tenant account ULID.
+  /// * [requestBody] - Partial account update payload supporting `name` (1-128 chars) and `slug` (lowercase DNS slug, 2-64 chars).
   /// * [idempotencyKey] 
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
@@ -468,12 +468,12 @@ _responseData = rawData == null ? null : deserialize<Account, Account>(rawData, 
   }
 
   /// Update member role
-  /// 
+  /// Updates an existing tenant member&#39;s account-scoped role grant, atomically syncs Casbin &#x60;g&#x60; policy, and enqueues a &#x60;member.role_updated&#x60; command.
   ///
   /// Parameters:
-  /// * [accountId] 
-  /// * [userId] 
-  /// * [requestBody] 
+  /// * [accountId] - Target tenant account ULID.
+  /// * [userId] - Target member user ULID.
+  /// * [requestBody] - Member role update payload (`role` required from `owner|admin|member|viewer|approver`).
   /// * [idempotencyKey] 
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request

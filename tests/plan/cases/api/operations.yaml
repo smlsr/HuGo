@@ -363,6 +363,13 @@ cases:
   deny:
   - approver
   cross_tenant: '404'
+- operationId: getRunUsage
+  method: GET
+  path: /api/v1/runs/{runId}/usage
+  allow: *id003
+  deny:
+  - approver
+  cross_tenant: '404'
 - operationId: listApprovals
   method: GET
   path: /api/v1/approvals
@@ -584,6 +591,70 @@ cases:
 - operationId: testSkill
   method: POST
   path: /api/v1/skills/{skillId}/test
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: listSkillFiles
+  method: GET
+  path: /api/v1/skills/{skillId}/files
+  allow: *id003
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: getSkillFile
+  method: GET
+  path: /api/v1/skills/{skillId}/files/content
+  allow: *id003
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: putSkillFile
+  method: PUT
+  path: /api/v1/skills/{skillId}/files/content
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: deleteSkillFile
+  method: DELETE
+  path: /api/v1/skills/{skillId}/files/content
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: approveSkillScript
+  method: POST
+  path: /api/v1/skills/{skillId}/scripts/approvals
+  allow: *id002
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: revokeSkillScriptApproval
+  method: DELETE
+  path: /api/v1/skills/{skillId}/scripts/approvals/{approvalId}
+  allow: *id002
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: attachBotSkill
+  method: PUT
+  path: /api/v1/bots/{botId}/skills/{skillId}
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: detachBotSkill
+  method: DELETE
+  path: /api/v1/bots/{botId}/skills/{skillId}
   allow: *id005
   deny:
   - viewer
@@ -857,6 +928,72 @@ cases:
   - anonymous
   deny: []
   cross_tenant: n/a
+- operationId: listTop20Integrations
+  method: GET
+  path: /api/v1/integrations/top20
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: n/a
+- operationId: listKnownDirectory
+  method: GET
+  path: /api/v1/integrations/directory
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: n/a
+- operationId: discoverDomainIntegrations
+  method: POST
+  path: /api/v1/integrations/discover
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: decideDiscoveredIntegration
+  method: POST
+  path: /api/v1/integrations/discover/{id}:decide
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: listDomainPolicies
+  method: GET
+  path: /api/v1/integrations/domain-policies
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: n/a
+- operationId: putDomainRoutingPolicy
+  method: PUT
+  path: /api/v1/integrations/domain-policies
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
 - operationId: mcpGateway
   method: POST
   path: /api/v1/mcp/gateway
@@ -1324,6 +1461,197 @@ cases:
   deny:
   - admin
   - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: listCredentials
+  method: GET
+  path: /api/v1/credentials
+  allow: &id014
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: createCredential
+  method: POST
+  path: /api/v1/credentials
+  allow: *id014
+  deny:
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: getCredential
+  method: GET
+  path: /api/v1/credentials/{credentialId}
+  allow: *id014
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: updateCredential
+  method: PATCH
+  path: /api/v1/credentials/{credentialId}
+  allow: *id014
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: deleteCredential
+  method: DELETE
+  path: /api/v1/credentials/{credentialId}
+  allow: *id014
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: rotateCredential
+  method: POST
+  path: /api/v1/credentials/{credentialId}/rotate
+  allow: *id014
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: putCredentialGrants
+  method: PUT
+  path: /api/v1/credentials/{credentialId}/grants
+  allow: *id014
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: listBrowserBackends
+  method: GET
+  path: /api/v1/browser/backends
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: n/a
+- operationId: createBrowserBackend
+  method: POST
+  path: /api/v1/browser/backends
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: getBrowserBackend
+  method: GET
+  path: /api/v1/browser/backends/{backendId}
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: updateBrowserBackend
+  method: PATCH
+  path: /api/v1/browser/backends/{backendId}
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: deleteBrowserBackend
+  method: DELETE
+  path: /api/v1/browser/backends/{backendId}
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: testBrowserBackend
+  method: POST
+  path: /api/v1/browser/backends/{backendId}/test
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: getOrgBrowserRouting
+  method: GET
+  path: /api/v1/browser/routing
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: n/a
+- operationId: putOrgBrowserRouting
+  method: PUT
+  path: /api/v1/browser/routing
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: previewBrowserRouting
+  method: POST
+  path: /api/v1/browser/routing/preview
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: getBotBrowserRouting
+  method: GET
+  path: /api/v1/bots/{botId}/browser-routing
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: putBotBrowserRouting
+  method: PUT
+  path: /api/v1/bots/{botId}/browser-routing
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: deleteBotBrowserRouting
+  method: DELETE
+  path: /api/v1/bots/{botId}/browser-routing
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
   - viewer
   - approver
   cross_tenant: '404'

@@ -18,10 +18,16 @@ const List<String> hugoEventTypes = <String>[
   'audit.appended',
   'bot.activate',
   'bot.presence',
+  'browser.backend.failover',
+  'browser.backend.health',
+  'browser.route.selected',
   'computer.browser_restarted',
   'computer.state',
   'config.changed',
   'config.conflict',
+  'credential.revoked',
+  'credential.rotated',
+  'credential.used',
   'device.revoked',
   'fleet.drift',
   'lease.granted',
@@ -47,6 +53,7 @@ const List<String> hugoEventTypes = <String>[
   'signin.requested',
   'skill.proposed',
   'skill.saved',
+  'skill.script.executed',
   'teach.drafted',
   'teach.started',
   'teach.stopped',
@@ -61,10 +68,16 @@ const Set<String> _hugoEventTypeSet = <String>{
   'audit.appended',
   'bot.activate',
   'bot.presence',
+  'browser.backend.failover',
+  'browser.backend.health',
+  'browser.route.selected',
   'computer.browser_restarted',
   'computer.state',
   'config.changed',
   'config.conflict',
+  'credential.revoked',
+  'credential.rotated',
+  'credential.used',
   'device.revoked',
   'fleet.drift',
   'lease.granted',
@@ -90,6 +103,7 @@ const Set<String> _hugoEventTypeSet = <String>{
   'signin.requested',
   'skill.proposed',
   'skill.saved',
+  'skill.script.executed',
   'teach.drafted',
   'teach.started',
   'teach.stopped',
@@ -215,6 +229,42 @@ sealed class HugoEvent {
           runId: runId,
           data: BotPresenceData.fromJson(rawData),
         );
+      case 'browser.backend.failover':
+        return BrowserBackendFailoverEvent(
+          accountId: accountId,
+          deviceId: deviceId,
+          seq: seq,
+          fence: fence,
+          at: at,
+          botId: botId,
+          conversationId: conversationId,
+          runId: runId,
+          data: BrowserBackendFailoverData.fromJson(rawData),
+        );
+      case 'browser.backend.health':
+        return BrowserBackendHealthEvent(
+          accountId: accountId,
+          deviceId: deviceId,
+          seq: seq,
+          fence: fence,
+          at: at,
+          botId: botId,
+          conversationId: conversationId,
+          runId: runId,
+          data: BrowserBackendHealthData.fromJson(rawData),
+        );
+      case 'browser.route.selected':
+        return BrowserRouteSelectedEvent(
+          accountId: accountId,
+          deviceId: deviceId,
+          seq: seq,
+          fence: fence,
+          at: at,
+          botId: botId,
+          conversationId: conversationId,
+          runId: runId,
+          data: BrowserRouteSelectedData.fromJson(rawData),
+        );
       case 'computer.browser_restarted':
         return ComputerBrowserRestartedEvent(
           accountId: accountId,
@@ -262,6 +312,42 @@ sealed class HugoEvent {
           conversationId: conversationId,
           runId: runId,
           data: ConfigConflictData.fromJson(rawData),
+        );
+      case 'credential.revoked':
+        return CredentialRevokedEvent(
+          accountId: accountId,
+          deviceId: deviceId,
+          seq: seq,
+          fence: fence,
+          at: at,
+          botId: botId,
+          conversationId: conversationId,
+          runId: runId,
+          data: CredentialRevokedData.fromJson(rawData),
+        );
+      case 'credential.rotated':
+        return CredentialRotatedEvent(
+          accountId: accountId,
+          deviceId: deviceId,
+          seq: seq,
+          fence: fence,
+          at: at,
+          botId: botId,
+          conversationId: conversationId,
+          runId: runId,
+          data: CredentialRotatedData.fromJson(rawData),
+        );
+      case 'credential.used':
+        return CredentialUsedEvent(
+          accountId: accountId,
+          deviceId: deviceId,
+          seq: seq,
+          fence: fence,
+          at: at,
+          botId: botId,
+          conversationId: conversationId,
+          runId: runId,
+          data: CredentialUsedData.fromJson(rawData),
         );
       case 'device.revoked':
         return DeviceRevokedEvent(
@@ -562,6 +648,18 @@ sealed class HugoEvent {
           conversationId: conversationId,
           runId: runId,
           data: SkillSavedData.fromJson(rawData),
+        );
+      case 'skill.script.executed':
+        return SkillScriptExecutedEvent(
+          accountId: accountId,
+          deviceId: deviceId,
+          seq: seq,
+          fence: fence,
+          at: at,
+          botId: botId,
+          conversationId: conversationId,
+          runId: runId,
+          data: SkillScriptExecutedData.fromJson(rawData),
         );
       case 'teach.drafted':
         return TeachDraftedEvent(
@@ -1005,6 +1103,222 @@ final class BotPresenceEvent extends HugoEvent {
   Map<String, Object?> dataToJson() => data.toJson();
 }
 
+class BrowserBackendFailoverData {
+  const BrowserBackendFailoverData({
+    required this.botId,
+    required this.fromBackend,
+    required this.toBackend,
+    required this.reason,
+    this.attempt,
+    this.offlineAction,
+    this.ruleId,
+    this.siteOrigin,
+    this.tier,
+  });
+
+  final String botId;
+  final String fromBackend;
+  final String toBackend;
+  final String reason;
+  final int? attempt;
+  final String? offlineAction;
+  final String? ruleId;
+  final String? siteOrigin;
+  final String? tier;
+
+  factory BrowserBackendFailoverData.fromJson(Map<String, dynamic> json) => BrowserBackendFailoverData(
+        botId: _reqString(json, 'bot_id'),
+        fromBackend: _reqString(json, 'from_backend'),
+        toBackend: _reqString(json, 'to_backend'),
+        reason: _reqString(json, 'reason'),
+        attempt: _optInt(json, 'attempt'),
+        offlineAction: _optString(json, 'offline_action'),
+        ruleId: _optString(json, 'rule_id'),
+        siteOrigin: _optString(json, 'site_origin'),
+        tier: _optString(json, 'tier'),
+      );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'bot_id': botId,
+        'from_backend': fromBackend,
+        'to_backend': toBackend,
+        'reason': reason,
+        if (attempt != null) 'attempt': attempt,
+        if (offlineAction != null) 'offline_action': offlineAction,
+        if (ruleId != null) 'rule_id': ruleId,
+        if (siteOrigin != null) 'site_origin': siteOrigin,
+        if (tier != null) 'tier': tier,
+      };
+}
+
+final class BrowserBackendFailoverEvent extends HugoEvent {
+  const BrowserBackendFailoverEvent({
+    required super.accountId,
+    required super.deviceId,
+    required super.seq,
+    required super.fence,
+    required super.at,
+    super.botId,
+    super.conversationId,
+    super.runId,
+    required this.data,
+  });
+
+  static const String eventType = 'browser.backend.failover';
+
+  @override
+  String get type => eventType;
+
+  final BrowserBackendFailoverData data;
+
+  @override
+  Map<String, Object?> dataToJson() => data.toJson();
+}
+
+class BrowserBackendHealthData {
+  const BrowserBackendHealthData({
+    required this.backendId,
+    required this.backendKind,
+    required this.health,
+    this.latencyMs,
+    this.message,
+    this.previousHealth,
+  });
+
+  final String backendId;
+  final String backendKind;
+  final String health;
+  final int? latencyMs;
+  final String? message;
+  final String? previousHealth;
+
+  factory BrowserBackendHealthData.fromJson(Map<String, dynamic> json) => BrowserBackendHealthData(
+        backendId: _reqString(json, 'backend_id'),
+        backendKind: _reqString(json, 'backend_kind'),
+        health: _reqString(json, 'health'),
+        latencyMs: _optInt(json, 'latency_ms'),
+        message: _optString(json, 'message'),
+        previousHealth: _optString(json, 'previous_health'),
+      );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'backend_id': backendId,
+        'backend_kind': backendKind,
+        'health': health,
+        if (latencyMs != null) 'latency_ms': latencyMs,
+        if (message != null) 'message': message,
+        if (previousHealth != null) 'previous_health': previousHealth,
+      };
+}
+
+final class BrowserBackendHealthEvent extends HugoEvent {
+  const BrowserBackendHealthEvent({
+    required super.accountId,
+    required super.deviceId,
+    required super.seq,
+    required super.fence,
+    required super.at,
+    super.botId,
+    super.conversationId,
+    super.runId,
+    required this.data,
+  });
+
+  static const String eventType = 'browser.backend.health';
+
+  @override
+  String get type => eventType;
+
+  final BrowserBackendHealthData data;
+
+  @override
+  Map<String, Object?> dataToJson() => data.toJson();
+}
+
+class BrowserRouteSelectedData {
+  const BrowserRouteSelectedData({
+    required this.botId,
+    required this.backendKind,
+    required this.tier,
+    required this.routingMode,
+    required this.siteOrigin,
+    this.backendId,
+    this.locked,
+    this.matchedScope,
+    this.offlineAction,
+    this.reason,
+    this.ruleId,
+    this.runsOn,
+  });
+
+  final String botId;
+  final String backendKind;
+  final String tier;
+  final String routingMode;
+  final String siteOrigin;
+  final String? backendId;
+  final bool? locked;
+  final String? matchedScope;
+  final String? offlineAction;
+  final String? reason;
+  final String? ruleId;
+  final String? runsOn;
+
+  factory BrowserRouteSelectedData.fromJson(Map<String, dynamic> json) => BrowserRouteSelectedData(
+        botId: _reqString(json, 'bot_id'),
+        backendKind: _reqString(json, 'backend_kind'),
+        tier: _reqString(json, 'tier'),
+        routingMode: _reqString(json, 'routing_mode'),
+        siteOrigin: _reqString(json, 'site_origin'),
+        backendId: _optString(json, 'backend_id'),
+        locked: _optBool(json, 'locked'),
+        matchedScope: _optString(json, 'matched_scope'),
+        offlineAction: _optString(json, 'offline_action'),
+        reason: _optString(json, 'reason'),
+        ruleId: _optString(json, 'rule_id'),
+        runsOn: _optString(json, 'runs_on'),
+      );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'bot_id': botId,
+        'backend_kind': backendKind,
+        'tier': tier,
+        'routing_mode': routingMode,
+        'site_origin': siteOrigin,
+        if (backendId != null) 'backend_id': backendId,
+        if (locked != null) 'locked': locked,
+        if (matchedScope != null) 'matched_scope': matchedScope,
+        if (offlineAction != null) 'offline_action': offlineAction,
+        if (reason != null) 'reason': reason,
+        if (ruleId != null) 'rule_id': ruleId,
+        if (runsOn != null) 'runs_on': runsOn,
+      };
+}
+
+final class BrowserRouteSelectedEvent extends HugoEvent {
+  const BrowserRouteSelectedEvent({
+    required super.accountId,
+    required super.deviceId,
+    required super.seq,
+    required super.fence,
+    required super.at,
+    super.botId,
+    super.conversationId,
+    super.runId,
+    required this.data,
+  });
+
+  static const String eventType = 'browser.route.selected';
+
+  @override
+  String get type => eventType;
+
+  final BrowserRouteSelectedData data;
+
+  @override
+  Map<String, Object?> dataToJson() => data.toJson();
+}
+
 class ComputerBrowserRestartedData {
   const ComputerBrowserRestartedData({
     required this.computerId,
@@ -1228,6 +1542,218 @@ final class ConfigConflictEvent extends HugoEvent {
   String get type => eventType;
 
   final ConfigConflictData data;
+
+  @override
+  Map<String, Object?> dataToJson() => data.toJson();
+}
+
+class CredentialRevokedData {
+  const CredentialRevokedData({
+    required this.credentialId,
+    required this.name,
+    required this.kind,
+    required this.action,
+    this.actor,
+    this.botId,
+    this.revokedAt,
+    this.targetOrigin,
+  });
+
+  final String credentialId;
+  final String name;
+  final String kind;
+  final String action;
+  final String? actor;
+  final String? botId;
+  final String? revokedAt;
+  final String? targetOrigin;
+
+  factory CredentialRevokedData.fromJson(Map<String, dynamic> json) => CredentialRevokedData(
+        credentialId: _reqString(json, 'credential_id'),
+        name: _reqString(json, 'name'),
+        kind: _reqString(json, 'kind'),
+        action: _reqString(json, 'action'),
+        actor: _optString(json, 'actor'),
+        botId: _optString(json, 'bot_id'),
+        revokedAt: _optString(json, 'revoked_at'),
+        targetOrigin: _optString(json, 'target_origin'),
+      );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'credential_id': credentialId,
+        'name': name,
+        'kind': kind,
+        'action': action,
+        if (actor != null) 'actor': actor,
+        if (botId != null) 'bot_id': botId,
+        if (revokedAt != null) 'revoked_at': revokedAt,
+        if (targetOrigin != null) 'target_origin': targetOrigin,
+      };
+}
+
+final class CredentialRevokedEvent extends HugoEvent {
+  const CredentialRevokedEvent({
+    required super.accountId,
+    required super.deviceId,
+    required super.seq,
+    required super.fence,
+    required super.at,
+    super.botId,
+    super.conversationId,
+    super.runId,
+    required this.data,
+  });
+
+  static const String eventType = 'credential.revoked';
+
+  @override
+  String get type => eventType;
+
+  final CredentialRevokedData data;
+
+  @override
+  Map<String, Object?> dataToJson() => data.toJson();
+}
+
+class CredentialRotatedData {
+  const CredentialRotatedData({
+    required this.credentialId,
+    required this.name,
+    required this.kind,
+    required this.action,
+    required this.version,
+    required this.keyVersion,
+    this.actor,
+    this.botId,
+    this.rotatedAt,
+    this.targetOrigin,
+  });
+
+  final String credentialId;
+  final String name;
+  final String kind;
+  final String action;
+  final int version;
+  final String keyVersion;
+  final String? actor;
+  final String? botId;
+  final String? rotatedAt;
+  final String? targetOrigin;
+
+  factory CredentialRotatedData.fromJson(Map<String, dynamic> json) => CredentialRotatedData(
+        credentialId: _reqString(json, 'credential_id'),
+        name: _reqString(json, 'name'),
+        kind: _reqString(json, 'kind'),
+        action: _reqString(json, 'action'),
+        version: _reqInt(json, 'version'),
+        keyVersion: _reqString(json, 'key_version'),
+        actor: _optString(json, 'actor'),
+        botId: _optString(json, 'bot_id'),
+        rotatedAt: _optString(json, 'rotated_at'),
+        targetOrigin: _optString(json, 'target_origin'),
+      );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'credential_id': credentialId,
+        'name': name,
+        'kind': kind,
+        'action': action,
+        'version': version,
+        'key_version': keyVersion,
+        if (actor != null) 'actor': actor,
+        if (botId != null) 'bot_id': botId,
+        if (rotatedAt != null) 'rotated_at': rotatedAt,
+        if (targetOrigin != null) 'target_origin': targetOrigin,
+      };
+}
+
+final class CredentialRotatedEvent extends HugoEvent {
+  const CredentialRotatedEvent({
+    required super.accountId,
+    required super.deviceId,
+    required super.seq,
+    required super.fence,
+    required super.at,
+    super.botId,
+    super.conversationId,
+    super.runId,
+    required this.data,
+  });
+
+  static const String eventType = 'credential.rotated';
+
+  @override
+  String get type => eventType;
+
+  final CredentialRotatedData data;
+
+  @override
+  Map<String, Object?> dataToJson() => data.toJson();
+}
+
+class CredentialUsedData {
+  const CredentialUsedData({
+    required this.credentialId,
+    required this.name,
+    required this.kind,
+    required this.botId,
+    required this.targetOrigin,
+    required this.action,
+    this.tool,
+    this.usedAt,
+  });
+
+  final String credentialId;
+  final String name;
+  final String kind;
+  final String botId;
+  final String targetOrigin;
+  final String action;
+  final String? tool;
+  final String? usedAt;
+
+  factory CredentialUsedData.fromJson(Map<String, dynamic> json) => CredentialUsedData(
+        credentialId: _reqString(json, 'credential_id'),
+        name: _reqString(json, 'name'),
+        kind: _reqString(json, 'kind'),
+        botId: _reqString(json, 'bot_id'),
+        targetOrigin: _reqString(json, 'target_origin'),
+        action: _reqString(json, 'action'),
+        tool: _optString(json, 'tool'),
+        usedAt: _optString(json, 'used_at'),
+      );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'credential_id': credentialId,
+        'name': name,
+        'kind': kind,
+        'bot_id': botId,
+        'target_origin': targetOrigin,
+        'action': action,
+        if (tool != null) 'tool': tool,
+        if (usedAt != null) 'used_at': usedAt,
+      };
+}
+
+final class CredentialUsedEvent extends HugoEvent {
+  const CredentialUsedEvent({
+    required super.accountId,
+    required super.deviceId,
+    required super.seq,
+    required super.fence,
+    required super.at,
+    super.botId,
+    super.conversationId,
+    super.runId,
+    required this.data,
+  });
+
+  static const String eventType = 'credential.used';
+
+  @override
+  String get type => eventType;
+
+  final CredentialUsedData data;
 
   @override
   Map<String, Object?> dataToJson() => data.toJson();
@@ -2640,6 +3166,82 @@ final class SkillSavedEvent extends HugoEvent {
   String get type => eventType;
 
   final SkillSavedData data;
+
+  @override
+  Map<String, Object?> dataToJson() => data.toJson();
+}
+
+class SkillScriptExecutedData {
+  const SkillScriptExecutedData({
+    required this.skillId,
+    required this.scriptPath,
+    required this.scriptSha256,
+    required this.runtime,
+    required this.exitCode,
+    required this.durationMs,
+    required this.decision,
+    this.outputSha,
+    this.timedOut,
+    this.truncated,
+  });
+
+  final String skillId;
+  final String scriptPath;
+  final String scriptSha256;
+  final String runtime;
+  final int exitCode;
+  final int durationMs;
+  final String decision;
+  final String? outputSha;
+  final bool? timedOut;
+  final bool? truncated;
+
+  factory SkillScriptExecutedData.fromJson(Map<String, dynamic> json) => SkillScriptExecutedData(
+        skillId: _reqString(json, 'skill_id'),
+        scriptPath: _reqString(json, 'script_path'),
+        scriptSha256: _reqString(json, 'script_sha256'),
+        runtime: _reqString(json, 'runtime'),
+        exitCode: _reqInt(json, 'exit_code'),
+        durationMs: _reqInt(json, 'duration_ms'),
+        decision: _reqString(json, 'decision'),
+        outputSha: _optString(json, 'output_sha'),
+        timedOut: _optBool(json, 'timed_out'),
+        truncated: _optBool(json, 'truncated'),
+      );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'skill_id': skillId,
+        'script_path': scriptPath,
+        'script_sha256': scriptSha256,
+        'runtime': runtime,
+        'exit_code': exitCode,
+        'duration_ms': durationMs,
+        'decision': decision,
+        if (outputSha != null) 'output_sha': outputSha,
+        if (timedOut != null) 'timed_out': timedOut,
+        if (truncated != null) 'truncated': truncated,
+      };
+}
+
+final class SkillScriptExecutedEvent extends HugoEvent {
+  const SkillScriptExecutedEvent({
+    required super.accountId,
+    required super.deviceId,
+    required super.seq,
+    required super.fence,
+    required super.at,
+    super.botId,
+    super.conversationId,
+    super.runId,
+    required this.data,
+  });
+
+  static const String eventType = 'skill.script.executed';
+
+  @override
+  String get type => eventType;
+
+  final SkillScriptExecutedData data;
 
   @override
   Map<String, Object?> dataToJson() => data.toJson();

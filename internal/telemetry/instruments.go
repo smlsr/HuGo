@@ -50,6 +50,7 @@ const (
 	MetricComputerState            = "hugo.computer.state"
 	MetricComputerWakeDuration     = "hugo.computer.wake.duration"
 	MetricBrowserFrames            = "hugo.browser.frames"
+	MetricBrowserRouteDecisions    = "hugo.browser.route_decisions"
 	MetricMCPServerHealth          = "hugo.mcp.server.health"
 	MetricRoutineFires             = "hugo.routine.fires"
 	MetricRoutineFireLateness      = "hugo.routine.fire.lateness"
@@ -65,6 +66,7 @@ const (
 	MetricUsageStorageBytes        = "hugo.usage.storage_bytes"
 	MetricBillingBudgetEvents      = "hugo.billing.budget.events"
 	MetricBillingReconDriftBPS     = "hugo.billing.recon.drift_bps"
+	MetricInferenceStageOps        = "hugo.inference.stage.ops"
 )
 
 // InstrumentSpec describes a single cataloged metric instrument from
@@ -210,6 +212,13 @@ var instrumentCatalog = []InstrumentSpec{
 		Description: "Browser viewport frames streamed.",
 	},
 	{
+		Name:        MetricBrowserRouteDecisions,
+		Kind:        KindCounter,
+		Unit:        "1",
+		Description: "Browser routing decisions evaluated by BrowserRouter by tier, backend kind, and outcome.",
+		Attributes:  []string{"tier", "backend_kind", "outcome"},
+	},
+	{
 		Name:        MetricMCPServerHealth,
 		Kind:        KindGauge,
 		Unit:        "1",
@@ -313,6 +322,13 @@ var instrumentCatalog = []InstrumentSpec{
 		Unit:        "1",
 		Description: "Nightly billing reconciliation drift in basis points by resource kind.",
 		Attributes:  []string{"kind"},
+	},
+	{
+		Name:        MetricInferenceStageOps,
+		Kind:        KindCounter,
+		Unit:        "1",
+		Description: "Short-TTL staged prompt cache operations by op (put, consume, evict, expired, miss).",
+		Attributes:  []string{"op"},
 	},
 }
 
@@ -649,6 +665,10 @@ func NewBrowserFrames(meter metric.Meter) (Int64Counter, error) {
 	return newCatalogInt64Counter(meter, MetricBrowserFrames)
 }
 
+func NewBrowserRouteDecisions(meter metric.Meter) (Int64Counter, error) {
+	return newCatalogInt64Counter(meter, MetricBrowserRouteDecisions)
+}
+
 func NewMCPServerHealth(meter metric.Meter) (Int64Gauge, error) {
 	return newCatalogInt64Gauge(meter, MetricMCPServerHealth)
 }
@@ -709,7 +729,11 @@ func NewBillingReconDriftBPS(meter metric.Meter) (Int64Gauge, error) {
 	return newCatalogInt64Gauge(meter, MetricBillingReconDriftBPS)
 }
 
-// Instruments bundles all 34 typed instruments defined in
+func NewInferenceStageOps(meter metric.Meter) (Int64Counter, error) {
+	return newCatalogInt64Counter(meter, MetricInferenceStageOps)
+}
+
+// Instruments bundles all 36 typed instruments defined in
 // docs/spec/OBSERVABILITY.md so callers cannot mistype instrument names or units.
 type Instruments struct {
 	HTTPServerDuration       Float64Histogram
@@ -731,6 +755,7 @@ type Instruments struct {
 	ComputerState            Int64Gauge
 	ComputerWakeDuration     Float64Histogram
 	BrowserFrames            Int64Counter
+	BrowserRouteDecisions    Int64Counter
 	MCPServerHealth          Int64Gauge
 	RoutineFires             Int64Counter
 	RoutineFireLateness      Float64Histogram
@@ -746,6 +771,7 @@ type Instruments struct {
 	UsageStorageBytes        Int64Counter
 	BillingBudgetEvents      Int64Counter
 	BillingReconDriftBPS     Int64Gauge
+	InferenceStageOps        Int64Counter
 }
 
 // NewInstruments constructs all catalog instruments on meter.
@@ -814,6 +840,9 @@ func NewInstruments(meter metric.Meter) (*Instruments, error) {
 	if inst.BrowserFrames, err = NewBrowserFrames(meter); err != nil {
 		return nil, err
 	}
+	if inst.BrowserRouteDecisions, err = NewBrowserRouteDecisions(meter); err != nil {
+		return nil, err
+	}
 	if inst.MCPServerHealth, err = NewMCPServerHealth(meter); err != nil {
 		return nil, err
 	}
@@ -857,6 +886,9 @@ func NewInstruments(meter metric.Meter) (*Instruments, error) {
 		return nil, err
 	}
 	if inst.BillingReconDriftBPS, err = NewBillingReconDriftBPS(meter); err != nil {
+		return nil, err
+	}
+	if inst.InferenceStageOps, err = NewInferenceStageOps(meter); err != nil {
 		return nil, err
 	}
 	return &inst, nil

@@ -45,6 +45,7 @@ var expectedCloudMigrations = []struct {
 	{9, "0009_capabilities.sql"},
 	{10, "0010_browser_backends.sql"},
 	{13, "0013_product_capabilities.sql"},
+	{16, "0016_model_profiles_and_selection_policy.sql"},
 	{17, "0017_usage_metering_tags.sql"},
 }
 
@@ -56,6 +57,7 @@ var expectedBotMigrations = []struct {
 	{2, "0002_capabilities.sql"},
 	{3, "0003_browser_backends.sql"},
 	{5, "0005_product_capabilities.sql"},
+	{6, "0006_local_model_profiles.sql"},
 	{7, "0007_local_usage_tags.sql"},
 }
 
@@ -105,6 +107,9 @@ var expectedBotTables = []string{
 	"storage_object_tiers",
 	"integration_domain_policies",
 	"discovered_integrations",
+	"model_profiles",
+	"account_model_policies",
+	"model_selection_receipts",
 	"local_usage_events",
 }
 
@@ -382,8 +387,8 @@ func TestAC1_MigrateUpFromEmptyAndIdempotentRerun(t *testing.T) {
 		).Scan(&tableCount); err != nil {
 			t.Fatalf("count public tables: %v", err)
 		}
-		if tableCount < 80 {
-			t.Errorf("public table count = %d, want >= 80", tableCount)
+		if tableCount < 83 {
+			t.Errorf("public table count = %d, want >= 83", tableCount)
 		}
 
 		var hasThenCol bool
@@ -627,8 +632,8 @@ func TestAC3_StatusReportsAllMigrationsApplied(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewCloud: %v", err)
 		}
-		if got := cloudRunner.TargetVersion(); got < 13 {
-			t.Errorf("cloud TargetVersion = %d, want >= 13", got)
+		if got := cloudRunner.TargetVersion(); got < 16 {
+			t.Errorf("cloud TargetVersion = %d, want >= 16", got)
 		}
 		sources := cloudRunner.provider.ListSources()
 		if len(sources) != len(entries) {
@@ -1576,6 +1581,97 @@ func TestAC4_CleanCheckoutContractsSecurityAndVersion(t *testing.T) {
 			t.Errorf("hugo-cloud --version = %q, want %q", got, wantVersion)
 		}
 	})
+}
+
+func TestOutOfOrderMigrationsPreserveForwardOnlyGuard(t *testing.T) {
+	ctx := context.Background()
+	dbFile := filepath.Join(t.TempDir(), "out-of-order.db")
+
+	// Phase 1: apply 0001 and 0016 before intermediate migrations 0010 and 0015 exist.
+	phase1FS := fstest.MapFS{
+		"0001_init.sql": &fstest.MapFile{
+			Data: []byte("-- +goose Up\nCREATE TABLE base_items (id TEXT PRIMARY KEY);\n-- +goose Down\nDROP TABLE base_items;\n"),
+		},
+		"0016_model_profiles.sql": &fstest.MapFile{
+			Data: []byte("-- +goose Up\nCREATE TABLE later_items (id TEXT PRIMARY KEY);\n-- +goose Down\nDROP TABLE later_items;\n"),
+		},
+	}
+	r1, err := OpenBot(ctx, dbFile, WithFS(phase1FS))
+	if err != nil {
+		t.Fatalf("OpenBot phase 1: %v", err)
+	}
+	res1, err := r1.Up(ctx)
+	if err != nil {
+		_ = r1.Close()
+		t.Fatalf("phase 1 Up: %v", err)
+	}
+	if len(res1.Applied) != 2 || res1.CurrentVersion != 16 || res1.TargetVersion != 16 || res1.Pending != 0 {
+		_ = r1.Close()
+		t.Fatalf("phase 1 Up = %+v, want 2 applied at 16/16 with 0 pending", res1)
+	}
+	if err := r1.Close(); err != nil {
+		t.Fatalf("close phase 1: %v", err)
+	}
+
+	// Phase 2: intermediate migrations 0010 and 0015 arrive later; runner must apply
+	// them out-of-order without failing on goose's missing-version check.
+	phase2FS := fstest.MapFS{
+		"0001_init.sql": phase1FS["0001_init.sql"],
+		"0010_browser.sql": &fstest.MapFile{
+			Data: []byte("-- +goose Up\nCREATE TABLE mid_browser (id TEXT PRIMARY KEY);\n-- +goose Down\nDROP TABLE mid_browser;\n"),
+		},
+		"0015_prod_db.sql": &fstest.MapFile{
+			Data: []byte("-- +goose Up\nCREATE TABLE mid_proddb (id TEXT PRIMARY KEY);\n-- +goose Down\nDROP TABLE mid_proddb;\n"),
+		},
+		"0016_model_profiles.sql": phase1FS["0016_model_profiles.sql"],
+	}
+	r2, err := OpenBot(ctx, dbFile, WithFS(phase2FS))
+	if err != nil {
+		t.Fatalf("OpenBot phase 2: %v", err)
+	}
+	defer r2.Close()
+
+	stBefore, err := r2.Status(ctx)
+	if err != nil {
+		t.Fatalf("phase 2 Status before Up: %v", err)
+	}
+	if stBefore.CurrentVersion != 16 || stBefore.TargetVersion != 16 || stBefore.AppliedCount != 2 || stBefore.PendingCount != 2 {
+		t.Fatalf("phase 2 Status before Up = %+v, want current=16 target=16 applied=2 pending=2", stBefore)
+	}
+
+	res2, err := r2.Up(ctx)
+	if err != nil {
+		t.Fatalf("phase 2 Up (out-of-order): %v", err)
+	}
+	if len(res2.Applied) != 2 || res2.CurrentVersion != 16 || res2.TargetVersion != 16 || res2.Pending != 0 {
+		t.Fatalf("phase 2 Up = %+v, want 2 applied (0010, 0015) at 16/16 with 0 pending", res2)
+	}
+	if res2.Applied[0].Version != 10 || res2.Applied[1].Version != 15 {
+		t.Errorf("phase 2 Applied versions = [%d, %d], want [10, 15]", res2.Applied[0].Version, res2.Applied[1].Version)
+	}
+
+	// Verify all four tables exist and a subsequent Up is a safe no-op.
+	for _, tbl := range []string{"base_items", "mid_browser", "mid_proddb", "later_items"} {
+		var name string
+		if err := r2.sqlDB.QueryRowContext(ctx, "SELECT name FROM sqlite_master WHERE type='table' AND name=?", tbl).Scan(&name); err != nil {
+			t.Errorf("expected table %q after out-of-order Up: %v", tbl, err)
+		}
+	}
+	res3, err := r2.Up(ctx)
+	if err != nil {
+		t.Fatalf("phase 2 idempotent Up: %v", err)
+	}
+	if len(res3.Applied) != 0 || res3.Pending != 0 {
+		t.Fatalf("phase 2 idempotent Up = %+v, want 0 applied and 0 pending", res3)
+	}
+
+	// Forward-only guard still rejects a DB version strictly greater than target.
+	if _, err := r2.sqlDB.ExecContext(ctx, "INSERT INTO goose_db_version (version_id, is_applied) VALUES (99, 1)"); err != nil {
+		t.Fatalf("seed future version: %v", err)
+	}
+	if _, _, err := r2.Check(ctx); !errors.Is(err, ErrSchemaNewer) {
+		t.Fatalf("Check with version 99 err = %v, want ErrSchemaNewer", err)
+	}
 }
 
 func sqliteTotalChanges(t *testing.T, ctx context.Context, db *sql.DB) int64 {

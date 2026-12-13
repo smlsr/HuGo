@@ -1,0 +1,109 @@
+schema_version: 1
+rank: 7
+id: jira
+slug: jira
+vendor_name: Atlassian
+display_name: Jira Cloud
+category: engineering
+description: Query Atlassian Jira Cloud issues, sprints, and JQL filters, and create, transition, or comment on tickets with approval defaults.
+providers:
+  - Atlassian Jira Cloud
+domain_patterns:
+  - atlassian.net
+  - api.atlassian.com
+  - mcp.atlassian.com
+connector_kind: top20
+endpoint_url: https://mcp.atlassian.com/v1/mcp
+fake_endpoint_path: /fake/integrations/jira
+transport: streamable_http
+default_runs_on: gateway
+auth_method: oauth21
+trust_tier: verified_vendor
+official_docs_url: https://developer.atlassian.com/cloud/jira/platform/
+default_scopes:
+  - read:jira-work
+  - write:jira-work
+capabilities:
+  - search_issues
+  - get_issue
+  - create_issue
+  - transition_issue
+  - add_comment
+required_secrets:
+  - name: JIRA_ACCESS_TOKEN
+    label: Atlassian Jira OAuth Token
+    help: Scoped Atlassian OAuth 2.1 token reference for Jira Cloud.
+    recommended_scheme: gsm
+    required: true
+    header: Authorization
+    header_prefix: "Bearer "
+tools:
+  - name: search_issues
+    title: Search Jira Issues
+    description: Execute JQL queries to list matching Jira issues and sprint metadata.
+    policy: allow
+    action_kind: read
+    annotations:
+      readOnlyHint: true
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: true
+  - name: get_issue
+    title: Get Jira Issue
+    description: Retrieve full details, fields, and comments for a Jira issue key.
+    policy: allow
+    action_kind: read
+    annotations:
+      readOnlyHint: true
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: true
+  - name: create_issue
+    title: Create Jira Issue
+    description: Create a new Jira issue in a target project.
+    policy: ask
+    action_kind: change
+    annotations:
+      readOnlyHint: false
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: false
+  - name: transition_issue
+    title: Transition Jira Issue
+    description: Move a Jira issue to a new workflow status.
+    policy: ask
+    action_kind: change
+    annotations:
+      readOnlyHint: false
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: false
+  - name: add_comment
+    title: Comment on Jira Issue
+    description: Post an external-visible or team comment on a Jira issue (always asks).
+    policy: ask
+    action_kind: send
+    annotations:
+      readOnlyHint: false
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: false
+policy_defaults:
+  search_issues: allow
+  get_issue: allow
+  create_issue: ask
+  transition_issue: ask
+  add_comment: ask
+  send: ask
+setup_card:
+  cta_label: Connect Jira Cloud
+  test_id: integration-top20-connect-jira
+  hint: Connect Atlassian Jira Cloud with OAuth 2.1. JQL searches run immediately; creating, transitioning, or commenting asks for approval.
+  auth_flow: oauth21
+  fields:
+    - key: JIRA_ACCESS_TOKEN
+      label: Jira OAuth Token Reference
+      input_kind: secret_ref
+      placeholder: gsm:JIRA_ACCESS_TOKEN
+      required: true
+      help: Atlassian OAuth token stored as a HuGo secret reference.

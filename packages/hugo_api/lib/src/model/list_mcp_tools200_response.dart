@@ -3,11 +3,11 @@
 //
 
 // ignore_for_file: unused_element
-import 'package:hugo_api/src/model/api_key.dart';
+import 'package:hugo_api/src/model/mcp_tool.dart';
 import 'package:copy_with_extension/copy_with_extension.dart';
 import 'package:json_annotation/json_annotation.dart';
 
-part 'list_api_keys200_response.g.dart';
+part 'list_mcp_tools200_response.g.dart';
 
 
 @CopyWith()
@@ -17,9 +17,9 @@ part 'list_api_keys200_response.g.dart';
   disallowUnrecognizedKeys: false,
   explicitToJson: true,
 )
-class ListApiKeys200Response {
-  /// Returns a new [ListApiKeys200Response] instance.
-  ListApiKeys200Response({
+class ListMcpTools200Response {
+  /// Returns a new [ListMcpTools200Response] instance.
+  ListMcpTools200Response({
 
     required  this.items,
 
@@ -34,7 +34,7 @@ class ListApiKeys200Response {
   )
 
 
-  final List<ApiKey> items;
+  final List<McpTool> items;
 
 
 
@@ -53,7 +53,7 @@ class ListApiKeys200Response {
 
 
     @override
-    bool operator ==(Object other) => identical(this, other) || other is ListApiKeys200Response &&
+    bool operator ==(Object other) => identical(this, other) || other is ListMcpTools200Response &&
       other.items == items &&
       other.nextCursor == nextCursor;
 
@@ -62,9 +62,9 @@ class ListApiKeys200Response {
         items.hashCode +
         nextCursor.hashCode;
 
-  factory ListApiKeys200Response.fromJson(Map<String, dynamic> json) => _$ListApiKeys200ResponseFromJson(json);
+  factory ListMcpTools200Response.fromJson(Map<String, dynamic> json) => _$ListMcpTools200ResponseFromJson(json);
 
-  Map<String, dynamic> toJson() => _$ListApiKeys200ResponseToJson(this);
+  Map<String, dynamic> toJson() => _$ListMcpTools200ResponseToJson(this);
 
   @override
   String toString() {

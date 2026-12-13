@@ -1,0 +1,12 @@
+data: {"id":"chatcmpl-xai-rec-2","object":"chat.completion.chunk","created":1752019200,"model":"grok-3-mini","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-xai-rec-2","object":"chat.completion.chunk","created":1752019200,"model":"grok-3-mini","choices":[{"index":0,"delta":{"reasoning_content":"Thinking with reasoning_effort enabled."},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-xai-rec-2","object":"chat.completion.chunk","created":1752019200,"model":"grok-3-mini","choices":[{"index":0,"delta":{"content":"Answer from grok-3-mini."},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-xai-rec-2","object":"chat.completion.chunk","created":1752019200,"model":"grok-3-mini","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+data: {"id":"chatcmpl-xai-rec-2","object":"chat.completion.chunk","created":1752019200,"model":"grok-3-mini","choices":[],"usage":{"prompt_tokens":90,"completion_tokens":18,"total_tokens":128,"prompt_tokens_details":{"text_tokens":90,"cached_tokens":30},"completion_tokens_details":{"reasoning_tokens":20}}}
+
+data: [DONE]
+

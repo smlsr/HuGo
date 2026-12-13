@@ -1,0 +1,110 @@
+schema_version: 1
+rank: 4
+id: slack
+slug: slack
+vendor_name: Slack
+display_name: Slack
+category: communication
+description: Read Slack channels, threads, and search history, and post messages or DMs with per-tool approval defaults.
+providers:
+  - Slack
+domain_patterns:
+  - slack.com
+  - api.slack.com
+connector_kind: top20
+endpoint_url: https://mcp.hugo.internal/connectors/slack
+fake_endpoint_path: /fake/integrations/slack
+transport: streamable_http
+default_runs_on: gateway
+auth_method: oauth21
+trust_tier: verified_vendor
+official_docs_url: https://api.slack.com/docs
+default_scopes:
+  - channels:read
+  - channels:history
+  - search:read
+  - chat:write
+capabilities:
+  - list_channels
+  - read_history
+  - search_messages
+  - post_message
+  - send_dm
+required_secrets:
+  - name: SLACK_BOT_TOKEN
+    label: Slack OAuth Bot Token
+    help: Scoped Slack workspace OAuth bot token stored as a secret reference.
+    recommended_scheme: gsm
+    required: true
+    header: Authorization
+    header_prefix: "Bearer "
+tools:
+  - name: list_channels
+    title: List Channels
+    description: Enumerate accessible public and private Slack channels.
+    policy: allow
+    action_kind: read
+    annotations:
+      readOnlyHint: true
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: true
+  - name: read_history
+    title: Read Channel History
+    description: Read recent messages and thread replies from a Slack channel.
+    policy: allow
+    action_kind: read
+    annotations:
+      readOnlyHint: true
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: true
+  - name: search_messages
+    title: Search Workspace Messages
+    description: Search messages across permitted Slack channels.
+    policy: allow
+    action_kind: read
+    annotations:
+      readOnlyHint: true
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: true
+  - name: post_message
+    title: Post Channel Message
+    description: Publish a message or thread reply to a Slack channel (always asks).
+    policy: ask
+    action_kind: send
+    annotations:
+      readOnlyHint: false
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: false
+  - name: send_dm
+    title: Send Direct Message
+    description: Send a direct message to a Slack workspace member (always asks).
+    policy: ask
+    action_kind: send
+    annotations:
+      readOnlyHint: false
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: false
+policy_defaults:
+  list_channels: allow
+  read_history: allow
+  search_messages: allow
+  post_message: ask
+  send_dm: ask
+  send: ask
+setup_card:
+  cta_label: Connect Slack
+  test_id: integration-top20-connect-slack
+  hint: Authorize your Slack workspace in one click. Channel reads run automatically; posting messages or DMs asks for approval by default.
+  auth_flow: oauth21
+  fields:
+    - key: SLACK_BOT_TOKEN
+      label: Slack OAuth Token Reference
+      input_kind: secret_ref
+      placeholder: gsm:SLACK_BOT_TOKEN
+      required: true
+      help: Workspace OAuth bot token stored as a HuGo secret reference.

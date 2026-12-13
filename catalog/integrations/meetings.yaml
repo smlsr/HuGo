@@ -1,0 +1,98 @@
+schema_version: 1
+rank: 16
+id: meetings
+slug: meetings
+vendor_name: HuGo Meetings
+display_name: Meetings & Transcripts (Zoom / Google Meet)
+category: productivity
+description: List scheduled meetings, fetch recordings and transcripts from Zoom and Google Meet, and request approval before joining a live meeting.
+providers:
+  - Zoom
+  - Google Meet
+domain_patterns:
+  - zoom.us
+  - api.zoom.us
+  - meet.google.com
+connector_kind: top20
+endpoint_url: https://mcp.hugo.internal/connectors/meetings
+fake_endpoint_path: /fake/integrations/meetings
+transport: streamable_http
+default_runs_on: gateway
+auth_method: oauth21
+trust_tier: verified_vendor
+official_docs_url: https://docs.hugo.ai/integrations/meetings
+default_scopes:
+  - meeting:read
+  - recording:read
+  - meeting:write
+capabilities:
+  - list_meetings
+  - list_recordings
+  - get_transcript
+  - join_meeting
+required_secrets:
+  - name: MEETINGS_ACCESS_TOKEN
+    label: Meetings OAuth 2.1 Token
+    help: Scoped Zoom or Google Meet OAuth token stored as a HuGo secret reference.
+    recommended_scheme: gsm
+    required: true
+    header: Authorization
+    header_prefix: "Bearer "
+tools:
+  - name: list_meetings
+    title: List Scheduled Meetings
+    description: List upcoming and recently completed Zoom or Google Meet sessions.
+    policy: allow
+    action_kind: read
+    annotations:
+      readOnlyHint: true
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: true
+  - name: list_recordings
+    title: List Meeting Recordings
+    description: Enumerate available cloud recording metadata for past meetings.
+    policy: allow
+    action_kind: read
+    annotations:
+      readOnlyHint: true
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: true
+  - name: get_transcript
+    title: Get Meeting Transcript
+    description: Retrieve speaker-diarized transcript text for a recorded meeting.
+    policy: allow
+    action_kind: read
+    annotations:
+      readOnlyHint: true
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: true
+  - name: join_meeting
+    title: Join Live Meeting
+    description: Have the bot join an active Zoom or Google Meet call (always asks).
+    policy: ask
+    action_kind: change
+    annotations:
+      readOnlyHint: false
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: false
+policy_defaults:
+  list_meetings: allow
+  list_recordings: allow
+  get_transcript: allow
+  join_meeting: ask
+setup_card:
+  cta_label: Connect Meetings
+  test_id: integration-top20-connect-meetings
+  hint: Connect Zoom or Google Meet via OAuth 2.1. Transcript and recording reads work automatically; joining a live call asks first.
+  auth_flow: oauth21
+  fields:
+    - key: MEETINGS_ACCESS_TOKEN
+      label: Meetings OAuth Token Reference
+      input_kind: secret_ref
+      placeholder: gsm:MEETINGS_ACCESS_TOKEN
+      required: true
+      help: Zoom or Google Meet OAuth token stored as a HuGo secret reference.

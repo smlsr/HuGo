@@ -49,7 +49,7 @@ import 'package:hugo_api/hugo_api.dart';
 
 
 final api = HugoApi().getAccountsApi();
-final String accountId = accountId_example; // String | 
+final String accountId = 01J00000000000000000000001; // String | Target tenant account ULID (or slug resolved to the caller's account).
 
 try {
     final response = await api.getAccount(accountId);
@@ -104,6 +104,18 @@ Class | Method | HTTP request | Description
 [*BotsApi*](doc/BotsApi.md) | [**putBotInstructions**](doc/BotsApi.md#putbotinstructions) | **PUT** /api/v1/bots/{botId}/instructions | Put bot instructions
 [*BotsApi*](doc/BotsApi.md) | [**setBotPlacement**](doc/BotsApi.md#setbotplacement) | **PUT** /api/v1/bots/{botId}/placement | Set bot placement
 [*BotsApi*](doc/BotsApi.md) | [**updateBot**](doc/BotsApi.md#updatebot) | **PATCH** /api/v1/bots/{botId} | Update bot
+[*BrowserApi*](doc/BrowserApi.md) | [**createBrowserBackend**](doc/BrowserApi.md#createbrowserbackend) | **POST** /api/v1/browser/backends | Create browser backend
+[*BrowserApi*](doc/BrowserApi.md) | [**deleteBotBrowserRouting**](doc/BrowserApi.md#deletebotbrowserrouting) | **DELETE** /api/v1/bots/{botId}/browser-routing | Delete per-bot browser routing override
+[*BrowserApi*](doc/BrowserApi.md) | [**deleteBrowserBackend**](doc/BrowserApi.md#deletebrowserbackend) | **DELETE** /api/v1/browser/backends/{backendId} | Delete browser backend
+[*BrowserApi*](doc/BrowserApi.md) | [**getBotBrowserRouting**](doc/BrowserApi.md#getbotbrowserrouting) | **GET** /api/v1/bots/{botId}/browser-routing | Get per-bot browser routing override
+[*BrowserApi*](doc/BrowserApi.md) | [**getBrowserBackend**](doc/BrowserApi.md#getbrowserbackend) | **GET** /api/v1/browser/backends/{backendId} | Get browser backend
+[*BrowserApi*](doc/BrowserApi.md) | [**getOrgBrowserRouting**](doc/BrowserApi.md#getorgbrowserrouting) | **GET** /api/v1/browser/routing | Get organization default browser routing policy
+[*BrowserApi*](doc/BrowserApi.md) | [**listBrowserBackends**](doc/BrowserApi.md#listbrowserbackends) | **GET** /api/v1/browser/backends | List browser backends
+[*BrowserApi*](doc/BrowserApi.md) | [**previewBrowserRouting**](doc/BrowserApi.md#previewbrowserrouting) | **POST** /api/v1/browser/routing/preview | Preview browser routing decision for a URL
+[*BrowserApi*](doc/BrowserApi.md) | [**putBotBrowserRouting**](doc/BrowserApi.md#putbotbrowserrouting) | **PUT** /api/v1/bots/{botId}/browser-routing | Upsert per-bot browser routing override
+[*BrowserApi*](doc/BrowserApi.md) | [**putOrgBrowserRouting**](doc/BrowserApi.md#putorgbrowserrouting) | **PUT** /api/v1/browser/routing | Upsert organization default browser routing policy
+[*BrowserApi*](doc/BrowserApi.md) | [**testBrowserBackend**](doc/BrowserApi.md#testbrowserbackend) | **POST** /api/v1/browser/backends/{backendId}/test | Test browser backend health
+[*BrowserApi*](doc/BrowserApi.md) | [**updateBrowserBackend**](doc/BrowserApi.md#updatebrowserbackend) | **PATCH** /api/v1/browser/backends/{backendId} | Update browser backend
 [*ChannelsApi*](doc/ChannelsApi.md) | [**createChannel**](doc/ChannelsApi.md#createchannel) | **POST** /api/v1/channels | Create channel
 [*ChannelsApi*](doc/ChannelsApi.md) | [**getChannel**](doc/ChannelsApi.md#getchannel) | **GET** /api/v1/channels/{channelId} | Get channel
 [*ChannelsApi*](doc/ChannelsApi.md) | [**listChannels**](doc/ChannelsApi.md#listchannels) | **GET** /api/v1/channels | List channels
@@ -130,6 +142,13 @@ Class | Method | HTTP request | Description
 [*ConversationsApi*](doc/ConversationsApi.md) | [**listConversations**](doc/ConversationsApi.md#listconversations) | **GET** /api/v1/bots/{botId}/conversations | List conversations
 [*ConversationsApi*](doc/ConversationsApi.md) | [**listMessages**](doc/ConversationsApi.md#listmessages) | **GET** /api/v1/conversations/{conversationId}/messages | List messages
 [*ConversationsApi*](doc/ConversationsApi.md) | [**sendMessage**](doc/ConversationsApi.md#sendmessage) | **POST** /api/v1/conversations/{conversationId}/messages | Send message
+[*CredentialsApi*](doc/CredentialsApi.md) | [**createCredential**](doc/CredentialsApi.md#createcredential) | **POST** /api/v1/credentials | Create an encrypted credential
+[*CredentialsApi*](doc/CredentialsApi.md) | [**deleteCredential**](doc/CredentialsApi.md#deletecredential) | **DELETE** /api/v1/credentials/{credentialId} | Revoke a credential
+[*CredentialsApi*](doc/CredentialsApi.md) | [**getCredential**](doc/CredentialsApi.md#getcredential) | **GET** /api/v1/credentials/{credentialId} | Get credential metadata
+[*CredentialsApi*](doc/CredentialsApi.md) | [**listCredentials**](doc/CredentialsApi.md#listcredentials) | **GET** /api/v1/credentials | List credential metadata
+[*CredentialsApi*](doc/CredentialsApi.md) | [**putCredentialGrants**](doc/CredentialsApi.md#putcredentialgrants) | **PUT** /api/v1/credentials/{credentialId}/grants | Replace per-bot credential grants
+[*CredentialsApi*](doc/CredentialsApi.md) | [**rotateCredential**](doc/CredentialsApi.md#rotatecredential) | **POST** /api/v1/credentials/{credentialId}/rotate | Rotate credential secret or wrap key
+[*CredentialsApi*](doc/CredentialsApi.md) | [**updateCredential**](doc/CredentialsApi.md#updatecredential) | **PATCH** /api/v1/credentials/{credentialId} | Update credential metadata
 [*DevicesApi*](doc/DevicesApi.md) | [**approveDeviceLink**](doc/DevicesApi.md#approvedevicelink) | **POST** /api/v1/devices/link/approve | Approve device link
 [*DevicesApi*](doc/DevicesApi.md) | [**getDevice**](doc/DevicesApi.md#getdevice) | **GET** /api/v1/devices/{deviceId} | Get device
 [*DevicesApi*](doc/DevicesApi.md) | [**listDevices**](doc/DevicesApi.md#listdevices) | **GET** /api/v1/devices | List devices
@@ -149,12 +168,18 @@ Class | Method | HTTP request | Description
 [*InferenceApi*](doc/InferenceApi.md) | [**createResponse**](doc/InferenceApi.md#createresponse) | **POST** /api/v1/inference/responses | Create response
 [*InferenceApi*](doc/InferenceApi.md) | [**listInferenceModels**](doc/InferenceApi.md#listinferencemodels) | **GET** /api/v1/inference/models | List inference models
 [*McpApi*](doc/McpApi.md) | [**createMcpServer**](doc/McpApi.md#createmcpserver) | **POST** /api/v1/mcp/servers | Create mcp server
+[*McpApi*](doc/McpApi.md) | [**decideDiscoveredIntegration**](doc/McpApi.md#decidediscoveredintegration) | **POST** /api/v1/integrations/discover/{id}:decide | Record explicit decision for a discovered integration
 [*McpApi*](doc/McpApi.md) | [**deleteMcpServer**](doc/McpApi.md#deletemcpserver) | **DELETE** /api/v1/mcp/servers/{serverId} | Delete mcp server
+[*McpApi*](doc/McpApi.md) | [**discoverDomainIntegrations**](doc/McpApi.md#discoverdomainintegrations) | **POST** /api/v1/integrations/discover | Discover integration candidates for a domain
 [*McpApi*](doc/McpApi.md) | [**getMcpServer**](doc/McpApi.md#getmcpserver) | **GET** /api/v1/mcp/servers/{serverId} | Get mcp server
+[*McpApi*](doc/McpApi.md) | [**listDomainPolicies**](doc/McpApi.md#listdomainpolicies) | **GET** /api/v1/integrations/domain-policies | List domain integration routing policies
+[*McpApi*](doc/McpApi.md) | [**listKnownDirectory**](doc/McpApi.md#listknowndirectory) | **GET** /api/v1/integrations/directory | List known connector directory entries
 [*McpApi*](doc/McpApi.md) | [**listMcpServers**](doc/McpApi.md#listmcpservers) | **GET** /api/v1/mcp/servers | List mcp servers
 [*McpApi*](doc/McpApi.md) | [**listMcpTools**](doc/McpApi.md#listmcptools) | **GET** /api/v1/mcp/servers/{serverId}/tools | List mcp tools
+[*McpApi*](doc/McpApi.md) | [**listTop20Integrations**](doc/McpApi.md#listtop20integrations) | **GET** /api/v1/integrations/top20 | List top-20 integration templates
 [*McpApi*](doc/McpApi.md) | [**mcpOAuthCallback**](doc/McpApi.md#mcpoauthcallback) | **GET** /api/v1/mcp/oauth/callback | Mcp oauth callback
 [*McpApi*](doc/McpApi.md) | [**parseMcpPaste**](doc/McpApi.md#parsemcppaste) | **POST** /api/v1/mcp/parse | Parse mcp paste
+[*McpApi*](doc/McpApi.md) | [**putDomainRoutingPolicy**](doc/McpApi.md#putdomainroutingpolicy) | **PUT** /api/v1/integrations/domain-policies | Put domain integration routing policy
 [*McpApi*](doc/McpApi.md) | [**putMcpToolPolicy**](doc/McpApi.md#putmcptoolpolicy) | **PUT** /api/v1/mcp/servers/{serverId}/tools/{tool}/policy | Put mcp tool policy
 [*McpApi*](doc/McpApi.md) | [**startMcpOAuth**](doc/McpApi.md#startmcpoauth) | **POST** /api/v1/mcp/servers/{serverId}/oauth/start | Start mcp oauth
 [*McpApi*](doc/McpApi.md) | [**testMcpServer**](doc/McpApi.md#testmcpserver) | **POST** /api/v1/mcp/servers/{serverId}/test | Test mcp server
@@ -202,6 +227,7 @@ Class | Method | HTTP request | Description
 [*RoutinesApi*](doc/RoutinesApi.md) | [**updateRoutine**](doc/RoutinesApi.md#updateroutine) | **PATCH** /api/v1/routines/{routineId} | Update routine
 [*RunsApi*](doc/RunsApi.md) | [**cancelRun**](doc/RunsApi.md#cancelrun) | **POST** /api/v1/runs/{runId}/cancel | Cancel run
 [*RunsApi*](doc/RunsApi.md) | [**getRun**](doc/RunsApi.md#getrun) | **GET** /api/v1/runs/{runId} | Get run
+[*RunsApi*](doc/RunsApi.md) | [**getRunUsage**](doc/RunsApi.md#getrunusage) | **GET** /api/v1/runs/{runId}/usage | Get run usage receipt
 [*RunsApi*](doc/RunsApi.md) | [**streamRunEvents**](doc/RunsApi.md#streamrunevents) | **GET** /api/v1/runs/{runId}/events | Stream run events
 [*ScimApi*](doc/ScimApi.md) | [**scimCreateGroup**](doc/ScimApi.md#scimcreategroup) | **POST** /scim/v2/Groups | Scim create group
 [*ScimApi*](doc/ScimApi.md) | [**scimCreateUser**](doc/ScimApi.md#scimcreateuser) | **POST** /scim/v2/Users | Scim create user
@@ -216,13 +242,21 @@ Class | Method | HTTP request | Description
 [*SigninApi*](doc/SigninApi.md) | [**finishSignIn**](doc/SigninApi.md#finishsignin) | **POST** /api/v1/sign-in-requests/{requestId}/finish | Finish sign in
 [*SigninApi*](doc/SigninApi.md) | [**listSignInRequests**](doc/SigninApi.md#listsigninrequests) | **GET** /api/v1/sign-in-requests | List sign in requests
 [*SigninApi*](doc/SigninApi.md) | [**takeOverSignIn**](doc/SigninApi.md#takeoversignin) | **POST** /api/v1/sign-in-requests/{requestId}/take-over | Take over sign in
+[*SkillsApi*](doc/SkillsApi.md) | [**approveSkillScript**](doc/SkillsApi.md#approveskillscript) | **POST** /api/v1/skills/{skillId}/scripts/approvals | Approve skill script digest
+[*SkillsApi*](doc/SkillsApi.md) | [**attachBotSkill**](doc/SkillsApi.md#attachbotskill) | **PUT** /api/v1/bots/{botId}/skills/{skillId} | Attach skill to bot
 [*SkillsApi*](doc/SkillsApi.md) | [**createSkill**](doc/SkillsApi.md#createskill) | **POST** /api/v1/skills | Create skill
 [*SkillsApi*](doc/SkillsApi.md) | [**deleteSkill**](doc/SkillsApi.md#deleteskill) | **DELETE** /api/v1/skills/{skillId} | Delete skill
+[*SkillsApi*](doc/SkillsApi.md) | [**deleteSkillFile**](doc/SkillsApi.md#deleteskillfile) | **DELETE** /api/v1/skills/{skillId}/files/content | Delete skill bundle file
+[*SkillsApi*](doc/SkillsApi.md) | [**detachBotSkill**](doc/SkillsApi.md#detachbotskill) | **DELETE** /api/v1/bots/{botId}/skills/{skillId} | Detach skill from bot
 [*SkillsApi*](doc/SkillsApi.md) | [**getSkill**](doc/SkillsApi.md#getskill) | **GET** /api/v1/skills/{skillId} | Get skill
+[*SkillsApi*](doc/SkillsApi.md) | [**getSkillFile**](doc/SkillsApi.md#getskillfile) | **GET** /api/v1/skills/{skillId}/files/content | Get skill bundle file content
 [*SkillsApi*](doc/SkillsApi.md) | [**importSkill**](doc/SkillsApi.md#importskill) | **POST** /api/v1/skills/import | Import skill
+[*SkillsApi*](doc/SkillsApi.md) | [**listSkillFiles**](doc/SkillsApi.md#listskillfiles) | **GET** /api/v1/skills/{skillId}/files | List skill bundle files
 [*SkillsApi*](doc/SkillsApi.md) | [**listSkillRevisions**](doc/SkillsApi.md#listskillrevisions) | **GET** /api/v1/skills/{skillId}/revisions | List skill revisions
 [*SkillsApi*](doc/SkillsApi.md) | [**listSkills**](doc/SkillsApi.md#listskills) | **GET** /api/v1/skills | List skills
 [*SkillsApi*](doc/SkillsApi.md) | [**putSkill**](doc/SkillsApi.md#putskill) | **PUT** /api/v1/skills/{skillId} | Put skill
+[*SkillsApi*](doc/SkillsApi.md) | [**putSkillFile**](doc/SkillsApi.md#putskillfile) | **PUT** /api/v1/skills/{skillId}/files/content | Put skill bundle file
+[*SkillsApi*](doc/SkillsApi.md) | [**revokeSkillScriptApproval**](doc/SkillsApi.md#revokeskillscriptapproval) | **DELETE** /api/v1/skills/{skillId}/scripts/approvals/{approvalId} | Revoke skill script approval
 [*SkillsApi*](doc/SkillsApi.md) | [**rollbackSkill**](doc/SkillsApi.md#rollbackskill) | **POST** /api/v1/skills/{skillId}/rollback | Rollback skill
 [*SkillsApi*](doc/SkillsApi.md) | [**testSkill**](doc/SkillsApi.md#testskill) | **POST** /api/v1/skills/{skillId}/test | Test skill
 [*TeachApi*](doc/TeachApi.md) | [**getTeachDraft**](doc/TeachApi.md#getteachdraft) | **GET** /api/v1/teach/sessions/{sessionId}/draft | Get teach draft
@@ -236,30 +270,74 @@ Class | Method | HTTP request | Description
 
  - [Account](doc/Account.md)
  - [ApiKey](doc/ApiKey.md)
+ - [ApiKeyCreated](doc/ApiKeyCreated.md)
+ - [ApiKeyList](doc/ApiKeyList.md)
  - [Approval](doc/Approval.md)
  - [AuditEvent](doc/AuditEvent.md)
+ - [AuditEventExport](doc/AuditEventExport.md)
  - [Blob](doc/Blob.md)
  - [Bot](doc/Bot.md)
  - [BotGrant](doc/BotGrant.md)
+ - [BotSkillAttachment](doc/BotSkillAttachment.md)
+ - [BrowserBackend](doc/BrowserBackend.md)
+ - [BrowserBackendHealthState](doc/BrowserBackendHealthState.md)
+ - [BrowserBackendKind](doc/BrowserBackendKind.md)
+ - [BrowserBackendTestResult](doc/BrowserBackendTestResult.md)
+ - [BrowserCredentialSource](doc/BrowserCredentialSource.md)
+ - [BrowserOfflineFallback](doc/BrowserOfflineFallback.md)
+ - [BrowserRoutingMode](doc/BrowserRoutingMode.md)
+ - [BrowserRoutingPolicy](doc/BrowserRoutingPolicy.md)
+ - [BrowserRoutingPreviewRequest](doc/BrowserRoutingPreviewRequest.md)
+ - [BrowserRoutingPreviewResponse](doc/BrowserRoutingPreviewResponse.md)
+ - [BrowserRoutingRule](doc/BrowserRoutingRule.md)
+ - [BrowserRunsOn](doc/BrowserRunsOn.md)
+ - [BrowserScreenshotMode](doc/BrowserScreenshotMode.md)
+ - [BrowserTier](doc/BrowserTier.md)
  - [Channel](doc/Channel.md)
  - [Computer](doc/Computer.md)
  - [Conversation](doc/Conversation.md)
+ - [CreateApiKeyRequest](doc/CreateApiKeyRequest.md)
+ - [CreateBrowserBackendRequest](doc/CreateBrowserBackendRequest.md)
+ - [CreateCredentialRequest](doc/CreateCredentialRequest.md)
+ - [Credential](doc/Credential.md)
+ - [CredentialKind](doc/CredentialKind.md)
+ - [CredentialList](doc/CredentialList.md)
+ - [CredentialScope](doc/CredentialScope.md)
  - [Device](doc/Device.md)
+ - [DeviceLinkApproveRequest](doc/DeviceLinkApproveRequest.md)
+ - [DeviceLinkApproveResponse](doc/DeviceLinkApproveResponse.md)
+ - [DeviceLinkPollResponse](doc/DeviceLinkPollResponse.md)
+ - [DeviceLinkStartResponse](doc/DeviceLinkStartResponse.md)
+ - [DiscoveredIntegration](doc/DiscoveredIntegration.md)
+ - [EntitlementLimits](doc/EntitlementLimits.md)
+ - [EntitlementOverrideEntry](doc/EntitlementOverrideEntry.md)
+ - [EntitlementUsage](doc/EntitlementUsage.md)
+ - [Entitlements](doc/Entitlements.md)
  - [FleetReport](doc/FleetReport.md)
  - [FleetServiceRow](doc/FleetServiceRow.md)
  - [HealthInfo](doc/HealthInfo.md)
- - [ListApiKeys200Response](doc/ListApiKeys200Response.md)
+ - [IntegrationDecisionRequest](doc/IntegrationDecisionRequest.md)
+ - [IntegrationDecisionResponse](doc/IntegrationDecisionResponse.md)
+ - [IntegrationDiscoverRequest](doc/IntegrationDiscoverRequest.md)
+ - [IntegrationDiscoverResponse](doc/IntegrationDiscoverResponse.md)
+ - [IntegrationDomainPolicy](doc/IntegrationDomainPolicy.md)
+ - [IntegrationTemplate](doc/IntegrationTemplate.md)
+ - [KnownConnectorDirectoryEntry](doc/KnownConnectorDirectoryEntry.md)
  - [ListApprovals200Response](doc/ListApprovals200Response.md)
  - [ListAuditEvents200Response](doc/ListAuditEvents200Response.md)
  - [ListBots200Response](doc/ListBots200Response.md)
+ - [ListBrowserBackends200Response](doc/ListBrowserBackends200Response.md)
  - [ListChannels200Response](doc/ListChannels200Response.md)
  - [ListComputerFiles200Response](doc/ListComputerFiles200Response.md)
  - [ListComputers200Response](doc/ListComputers200Response.md)
  - [ListConversations200Response](doc/ListConversations200Response.md)
  - [ListDevices200Response](doc/ListDevices200Response.md)
+ - [ListDomainPolicies200Response](doc/ListDomainPolicies200Response.md)
  - [ListInferenceModels200Response](doc/ListInferenceModels200Response.md)
  - [ListInstalledPlugins200Response](doc/ListInstalledPlugins200Response.md)
+ - [ListKnownDirectory200Response](doc/ListKnownDirectory200Response.md)
  - [ListMcpServers200Response](doc/ListMcpServers200Response.md)
+ - [ListMcpTools200Response](doc/ListMcpTools200Response.md)
  - [ListMembers200Response](doc/ListMembers200Response.md)
  - [ListMemoryFiles200Response](doc/ListMemoryFiles200Response.md)
  - [ListOidcProviders200Response](doc/ListOidcProviders200Response.md)
@@ -267,10 +345,20 @@ Class | Method | HTTP request | Description
  - [ListPolicyRules200Response](doc/ListPolicyRules200Response.md)
  - [ListRoutines200Response](doc/ListRoutines200Response.md)
  - [ListSignInRequests200Response](doc/ListSignInRequests200Response.md)
+ - [ListSkillFiles200Response](doc/ListSkillFiles200Response.md)
+ - [ListSkillRevisions200Response](doc/ListSkillRevisions200Response.md)
  - [ListSkills200Response](doc/ListSkills200Response.md)
+ - [ListTop20Integrations200Response](doc/ListTop20Integrations200Response.md)
  - [ListUsage200Response](doc/ListUsage200Response.md)
+ - [McpOAuthCallbackResult](doc/McpOAuthCallbackResult.md)
+ - [McpOAuthStartResponse](doc/McpOAuthStartResponse.md)
+ - [McpParseDraft](doc/McpParseDraft.md)
+ - [McpParseResponse](doc/McpParseResponse.md)
  - [McpServer](doc/McpServer.md)
+ - [McpTestResult](doc/McpTestResult.md)
+ - [McpTool](doc/McpTool.md)
  - [Me](doc/Me.md)
+ - [MemberAllocation](doc/MemberAllocation.md)
  - [MemoryFile](doc/MemoryFile.md)
  - [ModelSelection](doc/ModelSelection.md)
  - [MyPermissions](doc/MyPermissions.md)
@@ -279,15 +367,51 @@ Class | Method | HTTP request | Description
  - [Plan](doc/Plan.md)
  - [PluginInstall](doc/PluginInstall.md)
  - [PolicyRule](doc/PolicyRule.md)
+ - [PolicyRuleInput](doc/PolicyRuleInput.md)
+ - [PolicyRulesPutInput](doc/PolicyRulesPutInput.md)
+ - [PolicyRulesPutResult](doc/PolicyRulesPutResult.md)
+ - [PolicyTestAction](doc/PolicyTestAction.md)
+ - [PolicyTestInput](doc/PolicyTestInput.md)
+ - [PolicyTestResult](doc/PolicyTestResult.md)
  - [Problem](doc/Problem.md)
  - [PushToken](doc/PushToken.md)
+ - [PutBrowserRoutingRequest](doc/PutBrowserRoutingRequest.md)
+ - [PutCredentialGrantsRequest](doc/PutCredentialGrantsRequest.md)
+ - [PutEntitlementOverridesRequest](doc/PutEntitlementOverridesRequest.md)
+ - [PutIntegrationDomainPolicyRequest](doc/PutIntegrationDomainPolicyRequest.md)
+ - [RegisterPushTokenRequest](doc/RegisterPushTokenRequest.md)
  - [RegistryPlugin](doc/RegistryPlugin.md)
+ - [RotateCredentialRequest](doc/RotateCredentialRequest.md)
  - [Routine](doc/Routine.md)
  - [Run](doc/Run.md)
+ - [RunUsageBucket](doc/RunUsageBucket.md)
+ - [RunUsageItem](doc/RunUsageItem.md)
+ - [RunUsageReceipt](doc/RunUsageReceipt.md)
  - [SearchRegistry200Response](doc/SearchRegistry200Response.md)
  - [SignInRequest](doc/SignInRequest.md)
  - [Skill](doc/Skill.md)
+ - [SkillCreateRequest](doc/SkillCreateRequest.md)
+ - [SkillFile](doc/SkillFile.md)
+ - [SkillFileContent](doc/SkillFileContent.md)
+ - [SkillFileDeleteResponse](doc/SkillFileDeleteResponse.md)
+ - [SkillFileInput](doc/SkillFileInput.md)
+ - [SkillFilePutRequest](doc/SkillFilePutRequest.md)
+ - [SkillFilePutResponse](doc/SkillFilePutResponse.md)
+ - [SkillImportRequest](doc/SkillImportRequest.md)
+ - [SkillImportResponse](doc/SkillImportResponse.md)
+ - [SkillPutRequest](doc/SkillPutRequest.md)
+ - [SkillRevision](doc/SkillRevision.md)
+ - [SkillRollbackRequest](doc/SkillRollbackRequest.md)
+ - [SkillScriptApproval](doc/SkillScriptApproval.md)
+ - [SkillScriptApprovalRequest](doc/SkillScriptApprovalRequest.md)
+ - [SkillScriptApprovalSummary](doc/SkillScriptApprovalSummary.md)
+ - [SkillTestRequest](doc/SkillTestRequest.md)
+ - [SkillTestResponse](doc/SkillTestResponse.md)
+ - [SkillTestScriptStatus](doc/SkillTestScriptStatus.md)
  - [TeachSession](doc/TeachSession.md)
+ - [UpdateBrowserBackendRequest](doc/UpdateBrowserBackendRequest.md)
+ - [UpdateCredentialRequest](doc/UpdateCredentialRequest.md)
+ - [UsageTokenCounts](doc/UsageTokenCounts.md)
  - [WebhookEndpoint](doc/WebhookEndpoint.md)
 
 

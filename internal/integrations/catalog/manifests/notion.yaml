@@ -1,0 +1,96 @@
+schema_version: 1
+rank: 10
+id: notion
+slug: notion
+vendor_name: Notion
+display_name: Notion
+category: knowledge
+description: Search Notion pages and databases, read structured blocks, and append or update pages with approval defaults.
+providers:
+  - Notion
+domain_patterns:
+  - notion.so
+  - mcp.notion.com
+connector_kind: top20
+endpoint_url: https://mcp.notion.com/mcp
+fake_endpoint_path: /fake/integrations/notion
+transport: streamable_http
+default_runs_on: gateway
+auth_method: oauth21
+trust_tier: verified_vendor
+official_docs_url: https://developers.notion.com/docs/mcp
+default_scopes:
+  - pages:read
+  - databases:read
+  - pages:write
+capabilities:
+  - search_pages
+  - read_database
+  - append_block
+  - update_page
+required_secrets:
+  - name: NOTION_ACCESS_TOKEN
+    label: Notion OAuth Token
+    help: Notion OAuth 2.1 access token stored as a HuGo secret reference.
+    recommended_scheme: gsm
+    required: true
+    header: Authorization
+    header_prefix: "Bearer "
+tools:
+  - name: search_pages
+    title: Search Notion Pages
+    description: Search accessible Notion pages and databases by title or text.
+    policy: allow
+    action_kind: read
+    annotations:
+      readOnlyHint: true
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: true
+  - name: read_database
+    title: Query Notion Database
+    description: Read rows and property schemas from a Notion database.
+    policy: allow
+    action_kind: read
+    annotations:
+      readOnlyHint: true
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: true
+  - name: append_block
+    title: Append Notion Block
+    description: Append structured markdown or content blocks to a Notion page.
+    policy: ask
+    action_kind: change
+    annotations:
+      readOnlyHint: false
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: false
+  - name: update_page
+    title: Update Notion Page
+    description: Modify page properties or archive a Notion page.
+    policy: ask
+    action_kind: change
+    annotations:
+      readOnlyHint: false
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: false
+policy_defaults:
+  search_pages: allow
+  read_database: allow
+  append_block: ask
+  update_page: ask
+setup_card:
+  cta_label: Connect Notion
+  test_id: integration-top20-connect-notion
+  hint: Connect your Notion workspace via OAuth 2.1. Page and database reads run automatically; page mutations ask first.
+  auth_flow: oauth21
+  fields:
+    - key: NOTION_ACCESS_TOKEN
+      label: Notion OAuth Token Reference
+      input_kind: secret_ref
+      placeholder: gsm:NOTION_ACCESS_TOKEN
+      required: true
+      help: Notion OAuth token stored as a HuGo secret reference.

@@ -5,11 +5,13 @@ import (
 
 	"github.com/hugo-ai/hugo/cmd/hugo-fakes/browsermcp"
 	"github.com/hugo-ai/hugo/cmd/hugo-fakes/idp"
+	"github.com/hugo-ai/hugo/cmd/hugo-fakes/integrations"
 	"github.com/hugo-ai/hugo/cmd/hugo-fakes/llm"
 	"github.com/hugo-ai/hugo/cmd/hugo-fakes/mcp"
 	"github.com/hugo-ai/hugo/cmd/hugo-fakes/modelrouter"
 	"github.com/hugo-ai/hugo/cmd/hugo-fakes/providers"
 	"github.com/hugo-ai/hugo/cmd/hugo-fakes/sink"
+	"github.com/hugo-ai/hugo/cmd/hugo-fakes/xai"
 )
 
 // registerFakes mounts every enabled test double under /fake/<name>.
@@ -41,5 +43,12 @@ func registerFakes(mux *http.ServeMux, fixturesDir string) error {
 	mountFake(mux, "sink", sink.NewHandler())
 	mountFake(mux, "browser-mcp", browsermcp.NewHandlerWithConfig(browsermcp.Config{MountPrefix: "/fake/browser-mcp"}))
 	mountFake(mux, "router", routerHandler)
+	mountFake(mux, "xai", xai.NewHandler())
+
+	integrationsHandler, err := integrations.NewHandlerFromDir(fixturesDir)
+	if err != nil {
+		return err
+	}
+	mountFake(mux, "integrations", integrationsHandler)
 	return nil
 }

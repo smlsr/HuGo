@@ -1,0 +1,85 @@
+schema_version: 1
+rank: 20
+id: research-news
+slug: research-news
+vendor_name: HuGo Research
+display_name: Research & News (RSS / SEC EDGAR / arXiv)
+category: research
+description: Read-only research feeds across RSS/Atom syndication, SEC EDGAR filings, and arXiv preprints with untrusted-content tainting and zero required credentials.
+providers:
+  - RSS / Atom Feeds
+  - SEC EDGAR
+  - arXiv
+domain_patterns:
+  - arxiv.org
+  - sec.gov
+  - feeds.hugo.internal
+connector_kind: top20
+endpoint_url: https://mcp.hugo.internal/connectors/research-news
+fake_endpoint_path: /fake/integrations/research-news
+transport: streamable_http
+default_runs_on: gateway
+auth_method: none
+trust_tier: verified_first_party
+official_docs_url: https://docs.hugo.ai/integrations/research-news
+default_scopes:
+  - research.read
+capabilities:
+  - search_papers
+  - fetch_feed
+  - search_filings
+required_secrets:
+  - name: RESEARCH_API_KEY
+    label: Optional News/Research API Key
+    help: Optional API key reference for commercial news feeds. RSS, SEC EDGAR, and arXiv work out of the box with zero keys.
+    recommended_scheme: keychain
+    required: false
+    header: X-Api-Key
+    header_prefix: ""
+tools:
+  - name: search_papers
+    title: Search arXiv Papers
+    description: Search academic preprints on arXiv by keyword, author, or category.
+    policy: allow
+    action_kind: read
+    annotations:
+      readOnlyHint: true
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: true
+  - name: fetch_feed
+    title: Fetch RSS/Atom Feed
+    description: Read recent entries from an RSS or Atom syndication feed (tainted untrusted content).
+    policy: allow
+    action_kind: read
+    annotations:
+      readOnlyHint: true
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: true
+  - name: search_filings
+    title: Search SEC EDGAR Filings
+    description: Query public 10-K, 10-Q, and 8-K corporate filings from SEC EDGAR.
+    policy: allow
+    action_kind: read
+    annotations:
+      readOnlyHint: true
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: true
+policy_defaults:
+  search_papers: allow
+  fetch_feed: allow
+  search_filings: allow
+setup_card:
+  cta_label: Enable Research & News
+  test_id: integration-top20-connect-research-news
+  hint: Ready immediately for RSS/Atom, SEC EDGAR, and arXiv research with no API key required.
+  auth_flow: builtin
+  fields:
+    - key: RESEARCH_API_KEY
+      label: Commercial News API Key Reference (Optional)
+      input_kind: secret_ref
+      placeholder: keychain:research/api_key
+      required: false
+      help: Optional secret reference if you attach a paid news provider.
