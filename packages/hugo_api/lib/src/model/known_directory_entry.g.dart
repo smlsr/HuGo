@@ -280,10 +280,12 @@ const _$KnownDirectoryEntryTransportEnumEnumMap = {
 };
 
 const _$KnownDirectoryEntryAuthMethodEnumEnumMap = {
-  KnownDirectoryEntryAuthMethodEnum.oauth21: 'oauth21',
-  KnownDirectoryEntryAuthMethodEnum.apiKey: 'api_key',
-  KnownDirectoryEntryAuthMethodEnum.oidc: 'oidc',
-  KnownDirectoryEntryAuthMethodEnum.none: 'none',
+  KnownDirectoryEntryAuthMethodEnum.KnownDirectoryEntryAuthMethodOauth21:
+      'oauth21',
+  KnownDirectoryEntryAuthMethodEnum.KnownDirectoryEntryAuthMethodApiKey:
+      'api_key',
+  KnownDirectoryEntryAuthMethodEnum.KnownDirectoryEntryAuthMethodOidc: 'oidc',
+  KnownDirectoryEntryAuthMethodEnum.KnownDirectoryEntryAuthMethodNone: 'none',
 };
 
 const _$KnownDirectoryEntryTrustTierEnumEnumMap = {

@@ -28257,6 +28257,16 @@ components:
             - routine
             - storage
           type: string
+          x-enum-varnames:
+            - PriceListEntrySkuKindLlm
+            - PriceListEntrySkuKindRouter
+            - PriceListEntrySkuKindEmbedding
+            - PriceListEntrySkuKindMultimodal
+            - PriceListEntrySkuKindComputer
+            - PriceListEntrySkuKindBrowser
+            - PriceListEntrySkuKindMcp
+            - PriceListEntrySkuKindRoutine
+            - PriceListEntrySkuKindStorage
         unit_kind:
           enum:
             - token

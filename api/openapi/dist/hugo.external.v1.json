@@ -6674,7 +6674,18 @@
               "routine",
               "storage"
             ],
-            "type": "string"
+            "type": "string",
+            "x-enum-varnames": [
+              "PriceListEntrySkuKindLlm",
+              "PriceListEntrySkuKindRouter",
+              "PriceListEntrySkuKindEmbedding",
+              "PriceListEntrySkuKindMultimodal",
+              "PriceListEntrySkuKindComputer",
+              "PriceListEntrySkuKindBrowser",
+              "PriceListEntrySkuKindMcp",
+              "PriceListEntrySkuKindRoutine",
+              "PriceListEntrySkuKindStorage"
+            ]
           },
           "unit_kind": {
             "enum": [
