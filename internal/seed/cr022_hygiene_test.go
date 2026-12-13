@@ -3,16 +3,39 @@ package seed_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
 	passwordauth "github.com/hugo-ai/hugo/internal/auth/password"
+	authzenforcer "github.com/hugo-ai/hugo/internal/authz/enforcer"
+	authzgrants "github.com/hugo-ai/hugo/internal/authz/grants"
+	authzload "github.com/hugo-ai/hugo/internal/authz/load"
 	"github.com/hugo-ai/hugo/internal/seed"
+	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	googlejitstore "github.com/hugo-ai/hugo/internal/store/googlejit"
+	"github.com/hugo-ai/hugo/pkg/ports"
 )
+
+var crockfordULIDRe = regexp.MustCompile(`^[0-9A-HJKMNP-TV-Z]{26}$`)
+
+func TestCR022_BootstrapULIDConstantsAreValidCrockfordBase32(t *testing.T) {
+	constants := map[string]string{
+		"BootstrapAdminUserID":       seed.BootstrapAdminUserID,
+		"BootstrapAdminMembershipID": seed.BootstrapAdminMembershipID,
+		"BootstrapAdminGrantID":      seed.BootstrapAdminGrantID,
+		"BootstrapPlatformAdminID":   seed.BootstrapPlatformAdminID,
+	}
+	for name, val := range constants {
+		if !crockfordULIDRe.MatchString(val) {
+			t.Errorf("%s = %q is not a valid 26-char Crockford Base32 ULID (%s)", name, val, crockfordULIDRe.String())
+		}
+	}
+}
 
 func TestCR022_PasswordCredentialsManifestVerifiesAndIsIdempotent(t *testing.T) {
 	ctx := context.Background()
@@ -24,7 +47,19 @@ func TestCR022_PasswordCredentialsManifestVerifiesAndIsIdempotent(t *testing.T) 
 		t.Fatalf("NewRunner: %v", err)
 	}
 
-	r1, err := runner.Run(ctx, seed.RunOptions{Env: "local"})
+	// Even when HUGO_BOOTSTRAP_ADMIN_PASSWORD is present in the caller env,
+	// local/test seeding keeps 284-password-credentials deterministic & idempotent.
+	localOpts := seed.RunOptions{
+		Env: "local",
+		LookupEnv: func(k string) (string, bool) {
+			if k == "HUGO_BOOTSTRAP_ADMIN_PASSWORD" {
+				return "ShouldNotOverwriteLocal!2026", true
+			}
+			return "", false
+		},
+	}
+
+	r1, err := runner.Run(ctx, localOpts)
 	if err != nil {
 		t.Fatalf("Run #1 (local): %v", err)
 	}
@@ -62,7 +97,7 @@ func TestCR022_PasswordCredentialsManifestVerifiesAndIsIdempotent(t *testing.T) 
 	}
 
 	// Run #2 must be completely idempotent (0 rows changed).
-	r2, err := runner.Run(ctx, seed.RunOptions{Env: "local"})
+	r2, err := runner.Run(ctx, localOpts)
 	if err != nil {
 		t.Fatalf("Run #2 (local): %v", err)
 	}
@@ -117,7 +152,7 @@ func TestCR022_CloudEnvSkipsFakeOIDCAndReconcilesGoogleAndBootstrapAdmin(t *test
 	}
 
 	// Verify zero `fake` OIDC providers exist and `google` carries the real cloud client_id,
-	// canonical issuer, GSM secret_ref, and cloud redirect_uris.
+	// canonical issuer, canonical short GSM secret_ref, and cloud redirect_uris.
 	var fakeCount int
 	if err := store.SQLDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM oidc_providers WHERE LOWER(idp) = 'fake'`).Scan(&fakeCount); err != nil {
 		t.Fatalf("count fake oidc: %v", err)
@@ -139,7 +174,7 @@ func TestCR022_CloudEnvSkipsFakeOIDCAndReconcilesGoogleAndBootstrapAdmin(t *test
 	if clientID != realGoogleClientID {
 		t.Fatalf("client_id=%q want %q", clientID, realGoogleClientID)
 	}
-	wantRef := "gsm:projects/hugo-517401/secrets/hugo-google-oidc-client-secret/versions/latest"
+	wantRef := "gsm:" + googlejitstore.GSMGoogleOIDCClientSecretID
 	if secretRef != wantRef {
 		t.Fatalf("secret_ref=%q want %q", secretRef, wantRef)
 	}
@@ -185,7 +220,8 @@ func TestCR022_CloudEnvSkipsFakeOIDCAndReconcilesGoogleAndBootstrapAdmin(t *test
 		t.Fatalf("purged=%d want 1", purged)
 	}
 
-	// Test UpsertBootstrapAdminTx creates admin + owner + platform-admin credentials and platform_admins row.
+	// Test UpsertBootstrapAdminTx creates admin + owner + platform-admin credentials,
+	// `scope_type='acct'` acme owner grant, and platform_admins row.
 	changed1, err := seed.UpsertBootstrapAdminTx(ctx, tx, false, opts)
 	if err != nil {
 		t.Fatalf("UpsertBootstrapAdminTx #1: %v", err)
@@ -201,6 +237,55 @@ func TestCR022_CloudEnvSkipsFakeOIDCAndReconcilesGoogleAndBootstrapAdmin(t *test
 	}
 	if changed2 {
 		t.Fatalf("expected UpsertBootstrapAdminTx #2 changed=false")
+	}
+
+	// Verify bootstrap admin grant uses scope_type='acct' (not 'account').
+	var g corestore.Grant
+	if err := tx.QueryRowContext(ctx,
+		`SELECT id, account_id, user_id, role, scope_type, scope_id, granted_by
+		 FROM grants WHERE id = ?`,
+		seed.BootstrapAdminGrantID,
+	).Scan(&g.ID, &g.AccountID, &g.UserID, &g.Role, &g.ScopeType, &g.ScopeID, &g.GrantedBy); err != nil {
+		t.Fatalf("query bootstrap admin grant: %v", err)
+	}
+	if g.ScopeType != authzgrants.ScopeTypeAccount {
+		t.Fatalf("bootstrap grant scope_type=%q want %q", g.ScopeType, authzgrants.ScopeTypeAccount)
+	}
+	rule, err := authzgrants.RuleForGrant(g)
+	if err != nil {
+		t.Fatalf("RuleForGrant(bootstrap grant): %v", err)
+	}
+	wantDomain := authzenforcer.DomainForAccount("01J0000000000000000000ACME")
+	if rule.Domain != wantDomain || rule.Role != "role:owner" || rule.Subject != "user:"+seed.BootstrapAdminUserID {
+		t.Fatalf("RuleForGrant = %+v, want subject=user:%s role=role:owner domain=%s", rule, seed.BootstrapAdminUserID, wantDomain)
+	}
+
+	// Verify HUGO_BOOTSTRAP_ADMIN_EMAIL rotation updates users + platform_admins in place
+	// without colliding on BootstrapAdminUserID / BootstrapPlatformAdminID PKs.
+	envMap["HUGO_BOOTSTRAP_ADMIN_EMAIL"] = "ops-rotated@hugoai.smldev.net"
+	changedRot, err := seed.UpsertBootstrapAdminTx(ctx, tx, false, opts)
+	if err != nil {
+		t.Fatalf("UpsertBootstrapAdminTx (email rotation): %v", err)
+	}
+	if !changedRot {
+		t.Fatalf("expected email rotation changed=true")
+	}
+	changedRotAgain, err := seed.UpsertBootstrapAdminTx(ctx, tx, false, opts)
+	if err != nil {
+		t.Fatalf("UpsertBootstrapAdminTx (post-rotation repeat): %v", err)
+	}
+	if changedRotAgain {
+		t.Fatalf("expected post-rotation repeat changed=false")
+	}
+	var rotatedUserEmail, rotatedPAEmail string
+	if err := tx.QueryRowContext(ctx, `SELECT email FROM users WHERE id = ?`, seed.BootstrapAdminUserID).Scan(&rotatedUserEmail); err != nil {
+		t.Fatalf("query rotated user email: %v", err)
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT email FROM platform_admins WHERE user_id = ?`, seed.BootstrapAdminUserID).Scan(&rotatedPAEmail); err != nil {
+		t.Fatalf("query rotated platform_admin email: %v", err)
+	}
+	if rotatedUserEmail != "ops-rotated@hugoai.smldev.net" || rotatedPAEmail != "ops-rotated@hugoai.smldev.net" {
+		t.Fatalf("rotated emails = (users=%q, platform_admins=%q), want ops-rotated@hugoai.smldev.net", rotatedUserEmail, rotatedPAEmail)
 	}
 
 	var bootstrapHash string
@@ -224,6 +309,79 @@ func TestCR022_CloudEnvSkipsFakeOIDCAndReconcilesGoogleAndBootstrapAdmin(t *test
 		t.Fatalf("bootstrap admin platform_admins count=%d want 1", paCount)
 	}
 
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+
+	// Verify real Casbin enforcer allows the bootstrap admin on acct:01J0000000000000000000ACME
+	// using the grant rule synced from `grants`.
+	if _, err := authzload.LoadDefaultGORM(ctx, store.DB()); err != nil {
+		t.Fatalf("LoadDefaultGORM: %v", err)
+	}
+	enf, err := authzenforcer.NewFromCoreStore(store, "")
+	if err != nil {
+		t.Fatalf("NewFromCoreStore: %v", err)
+	}
+	if _, err := enf.AddGroupingPolicy(ctx, rule.Subject, rule.Role, rule.Domain); err != nil {
+		t.Fatalf("AddGroupingPolicy(%+v): %v", rule, err)
+	}
+	for _, check := range []struct{ obj, act string }{
+		{"bot", "write"},
+		{"account", "admin"},
+		{"self", "read"},
+	} {
+		allowed, err := enf.Enforce(ctx, rule.Subject, wantDomain, check.obj, check.act)
+		if err != nil || !allowed {
+			t.Fatalf("Enforce(%s, %s, %s, %s) = (%v, %v), want (true, nil)", rule.Subject, wantDomain, check.obj, check.act, allowed, err)
+		}
+	}
+}
+
+func TestCR022_BootstrapAdminWithoutAcmeEnsuresPlatformAccountForSessionFK(t *testing.T) {
+	ctx := context.Background()
+	store, _, _, _ := openSeedOpsSQLite(t)
+
+	// Enforce SQLite foreign keys (mirrors PostgreSQL sessions.account_id REFERENCES accounts(id)).
+	if _, err := store.SQLDB().ExecContext(ctx, `PRAGMA foreign_keys = ON`); err != nil {
+		t.Fatalf("PRAGMA foreign_keys = ON: %v", err)
+	}
+
+	tx, err := store.SQLDB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("BeginTx: %v", err)
+	}
+	changed, err := seed.UpsertBootstrapAdminTx(ctx, tx, false, seed.RunOptions{
+		Env: "prod",
+		LookupEnv: func(k string) (string, bool) {
+			if k == "HUGO_BOOTSTRAP_ADMIN_PASSWORD" {
+				return "FreshCloudAdmin!2026", true
+			}
+			return "", false
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpsertBootstrapAdminTx (no acme): %v", err)
+	}
+	if !changed {
+		t.Fatalf("expected changed=true on fresh DB")
+	}
+
+	var platAccountID string
+	if err := tx.QueryRowContext(ctx, `SELECT id FROM accounts WHERE LOWER(slug) = 'platform'`).Scan(&platAccountID); err != nil {
+		t.Fatalf("query canonical platform account: %v", err)
+	}
+	if strings.TrimSpace(platAccountID) == "" {
+		t.Fatalf("expected non-empty platform account id")
+	}
+
+	// Inserting a session bound to platAccountID must succeed with foreign keys ON.
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO sessions (id, user_id, account_id, refresh_hash, expires_at)
+		 VALUES ('01J0000000000000000SESS001', ?, ?, 'hash-fk-ok', CURRENT_TIMESTAMP)`,
+		seed.BootstrapAdminUserID, platAccountID,
+	); err != nil {
+		t.Fatalf("insert session under PRAGMA foreign_keys=ON failed: %v", err)
+	}
 	if err := tx.Commit(); err != nil {
 		t.Fatalf("Commit: %v", err)
 	}
@@ -261,5 +419,68 @@ func TestCR022_CloudEnvDisablesGoogleWhenClientIDMissingOrPlaceholder(t *testing
 	}
 	if enabled {
 		t.Fatalf("expected google provider enabled=false when client_id is a placeholder")
+	}
+}
+
+type recordingGSMStub struct {
+	vals  map[string]string
+	calls []string
+}
+
+func (s *recordingGSMStub) Get(_ context.Context, ref string) (string, error) {
+	s.calls = append(s.calls, ref)
+	if v, ok := s.vals[ref]; ok {
+		return v, nil
+	}
+	return "", ports.ErrNotFound
+}
+
+func (s *recordingGSMStub) Put(_ context.Context, ref, value string) error {
+	if s.vals == nil {
+		s.vals = make(map[string]string)
+	}
+	s.vals[ref] = value
+	return nil
+}
+
+func TestCR022_SeedSecretStoreRoutesEnvAndGSM(t *testing.T) {
+	ctx := context.Background()
+	gsmStub := &recordingGSMStub{
+		vals: map[string]string{
+			"gsm:hugo-google-oidc-client-secret":                                         "GOCSPX-short-gsm",
+			"gsm:projects/hugo-517401/secrets/hugo-google-oidc-client-secret/versions/1": "GOCSPX-full-gsm",
+		},
+	}
+	envVals := map[string]string{
+		"HUGO_GOOGLE_OIDC_CLIENT_SECRET": "GOCSPX-local-env",
+	}
+	ss := seed.NewSeedSecretStore(func(k string) (string, bool) {
+		v, ok := envVals[k]
+		return v, ok
+	}, gsmStub)
+
+	// env: refs resolve strictly from lookupEnv and NEVER touch GSM.
+	gotEnv, err := ss.Get(ctx, "env:HUGO_GOOGLE_OIDC_CLIENT_SECRET")
+	if err != nil || gotEnv != "GOCSPX-local-env" {
+		t.Fatalf("Get(env:...) = (%q, %v), want (GOCSPX-local-env, nil)", gotEnv, err)
+	}
+	if _, err := ss.Get(ctx, "env:MISSING_SECRET"); !errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("Get(env:MISSING_SECRET) err = %v, want ports.ErrNotFound", err)
+	}
+	if len(gsmStub.calls) != 0 {
+		t.Fatalf("env: lookups must not hit GSM, got calls=%v", gsmStub.calls)
+	}
+
+	// gsm: short and full resource refs delegate strictly to GSM.
+	gotShort, err := ss.Get(ctx, "gsm:hugo-google-oidc-client-secret")
+	if err != nil || gotShort != "GOCSPX-short-gsm" {
+		t.Fatalf("Get(gsm:short) = (%q, %v), want (GOCSPX-short-gsm, nil)", gotShort, err)
+	}
+	gotFull, err := ss.Get(ctx, "gsm:projects/hugo-517401/secrets/hugo-google-oidc-client-secret/versions/1")
+	if err != nil || gotFull != "GOCSPX-full-gsm" {
+		t.Fatalf("Get(gsm:full) = (%q, %v), want (GOCSPX-full-gsm, nil)", gotFull, err)
+	}
+	if len(gsmStub.calls) != 2 {
+		t.Fatalf("expected 2 GSM calls, got %v", gsmStub.calls)
 	}
 }

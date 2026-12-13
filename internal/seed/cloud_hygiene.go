@@ -9,28 +9,30 @@ import (
 	"time"
 
 	passwordauth "github.com/hugo-ai/hugo/internal/auth/password"
+	authzgrants "github.com/hugo-ai/hugo/internal/authz/grants"
 	googlejitstore "github.com/hugo-ai/hugo/internal/store/googlejit"
 	"github.com/hugo-ai/hugo/pkg/ports"
 )
 
 const (
-	// BootstrapAdminUserID is the deterministic ULID for the cloud bootstrap admin user.
-	BootstrapAdminUserID = "01J0000000000000000BOOTADM"
-	// BootstrapAdminMembershipID is the deterministic ULID for the bootstrap admin's acme membership.
-	BootstrapAdminMembershipID = "01J0000000000000000BOOTMEM"
-	// BootstrapAdminGrantID is the deterministic ULID for the bootstrap admin's acme owner grant.
-	BootstrapAdminGrantID = "01J0000000000000000BOOTGNT"
-	// BootstrapPlatformAdminID is the deterministic row ID in platform_admins for the bootstrap admin.
-	BootstrapPlatformAdminID = "plat-admin-bootstrap"
+	// BootstrapAdminUserID is the deterministic Crockford Base32 ULID for the cloud bootstrap admin user.
+	BootstrapAdminUserID = "01J0000000000000000B00TADM"
+	// BootstrapAdminMembershipID is the deterministic Crockford Base32 ULID for the bootstrap admin's acme membership.
+	BootstrapAdminMembershipID = "01J0000000000000000B00TMEM"
+	// BootstrapAdminGrantID is the deterministic Crockford Base32 ULID for the bootstrap admin's acme owner grant.
+	BootstrapAdminGrantID = "01J0000000000000000B00TGNT"
+	// BootstrapPlatformAdminID is the deterministic Crockford Base32 ULID in platform_admins for the bootstrap admin.
+	BootstrapPlatformAdminID = "01J0000000000000000B00TPAD"
 
 	// DefaultBootstrapAdminEmail is used when HUGO_BOOTSTRAP_ADMIN_EMAIL is unset.
 	DefaultBootstrapAdminEmail = "admin@hugoai.smldev.net"
 	// DefaultBootstrapAdminUsername is used when HUGO_BOOTSTRAP_ADMIN_USERNAME is unset.
 	DefaultBootstrapAdminUsername = "admin"
 
-	seedAcmeAccountID   = "01J0000000000000000000ACME"
-	seedOwnerAcmeID     = "01J00000000000000000ACME01"
-	seedPlatformAdminID = "6KRQXBQ7PR79HJ0E2MT76VY48Q"
+	seedAcmeAccountID     = "01J0000000000000000000ACME"
+	seedPlatformAccountID = "01J0000000000000000000PLAT"
+	seedOwnerAcmeID       = "01J00000000000000000ACME01"
+	seedPlatformAdminID   = "6KRQXBQ7PR79HJ0E2MT76VY48Q"
 )
 
 type runOptionsContextKey struct{}
@@ -70,8 +72,8 @@ func ShouldSkipManifestForEnv(env, manifestName string) bool {
 // while leaving local/test manifests untouched. Specifically, in cloud
 // environments `281-google-oidc-preset`'s `google` provider record is rewritten
 // in memory before upsert so it targets real Google (`https://accounts.google.com`),
-// carries cloud `redirect_uris`, and is enabled only when a non-placeholder
-// `HUGO_GOOGLE_OIDC_CLIENT_ID` is configured.
+// carries cloud `redirect_uris`, prefers canonical `gsm:hugo-google-oidc-client-secret`,
+// and is enabled only when a non-placeholder `HUGO_GOOGLE_OIDC_CLIENT_ID` is configured.
 func TransformRecordForEnv(ctx context.Context, sec Section, rec Record, opts RunOptions) Record {
 	if googlejitstore.IsLocalOrTestEnv(opts.Env) {
 		return rec
@@ -92,8 +94,8 @@ func TransformRecordForEnv(ctx context.Context, sec Section, rec Record, opts Ru
 	cloned["issuer"] = googlejitstore.GoogleAccountsIssuer
 	secretRef := googlejitstore.ResolveGoogleSecretRef(ctx, opts.GCPProject, opts.LookupEnv, opts.Secrets)
 	if secretRef == "" {
-		if proj := strings.TrimSpace(opts.GCPProject); proj != "" {
-			secretRef = fmt.Sprintf("gsm:projects/%s/secrets/%s/versions/latest", proj, googlejitstore.GSMGoogleOIDCClientSecretID)
+		if strings.TrimSpace(opts.GCPProject) != "" {
+			secretRef = "gsm:" + googlejitstore.GSMGoogleOIDCClientSecretID
 		} else {
 			secretRef = "env:" + googlejitstore.EnvGoogleOIDCClientSecret
 		}
@@ -139,7 +141,7 @@ func PurgeFakeOIDCProvidersTx(ctx context.Context, tx *sql.Tx) (int64, error) {
 
 // ResolveBootstrapAdminPassword returns the configured bootstrap admin password
 // from `HUGO_BOOTSTRAP_ADMIN_PASSWORD` (process env or GSM
-// `hugo-bootstrap-admin-password`), or empty string when unset.
+// `hugo-admin-password` / `hugo-bootstrap-admin-password`), or empty string when unset.
 func ResolveBootstrapAdminPassword(ctx context.Context, opts RunOptions) string {
 	if opts.LookupEnv != nil {
 		if v, ok := opts.LookupEnv("HUGO_BOOTSTRAP_ADMIN_PASSWORD"); ok {
@@ -150,6 +152,7 @@ func ResolveBootstrapAdminPassword(ctx context.Context, opts RunOptions) string 
 	}
 	if opts.Secrets != nil {
 		for _, ref := range []string{
+			"gsm:hugo-admin-password",
 			"gsm:hugo-bootstrap-admin-password",
 			"gsm:HUGO_BOOTSTRAP_ADMIN_PASSWORD",
 		} {
@@ -160,10 +163,12 @@ func ResolveBootstrapAdminPassword(ctx context.Context, opts RunOptions) string 
 			}
 		}
 		if proj := strings.TrimSpace(opts.GCPProject); proj != "" {
-			fullRef := fmt.Sprintf("gsm:projects/%s/secrets/hugo-bootstrap-admin-password/versions/latest", proj)
-			if val, err := opts.Secrets.Get(ctx, fullRef); err == nil {
-				if trimmed := strings.TrimSpace(val); trimmed != "" {
-					return trimmed
+			for _, secretID := range []string{"hugo-admin-password", "hugo-bootstrap-admin-password"} {
+				fullRef := fmt.Sprintf("gsm:projects/%s/secrets/%s/versions/latest", proj, secretID)
+				if val, err := opts.Secrets.Get(ctx, fullRef); err == nil {
+					if trimmed := strings.TrimSpace(val); trimmed != "" {
+						return trimmed
+					}
 				}
 			}
 		}
@@ -172,9 +177,10 @@ func ResolveBootstrapAdminPassword(ctx context.Context, opts RunOptions) string 
 }
 
 // UpsertBootstrapAdminTx idempotently provisions the cloud bootstrap admin user,
-// acme owner grant, active platform_admins record, and Argon2id password
-// credentials when `HUGO_BOOTSTRAP_ADMIN_PASSWORD` is configured.
-// Repeated calls with the same password make zero DB mutations (`changed == false`).
+// acme owner grant (`scope_type = 'acct'`), canonical `platform` account row for
+// `sessions.account_id` FK integrity, active `platform_admins` record, and
+// Argon2id password credentials when `HUGO_BOOTSTRAP_ADMIN_PASSWORD` is configured.
+// Repeated calls with the same configuration make zero DB mutations (`changed == false`).
 func UpsertBootstrapAdminTx(ctx context.Context, tx *sql.Tx, isPostgres bool, opts RunOptions) (bool, error) {
 	if tx == nil {
 		return false, nil
@@ -198,60 +204,122 @@ func UpsertBootstrapAdminTx(ctx context.Context, tx *sql.Tx, isPostgres bool, op
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	changed := false
 
-	// 1. Upsert bootstrap admin user in `users`.
+	// 1. Upsert bootstrap admin user in `users` (supports HUGO_BOOTSTRAP_ADMIN_EMAIL rotation).
 	var adminUserID string
 	err := tx.QueryRowContext(ctx,
 		rebindSQL("SELECT id FROM users WHERE LOWER(email) = LOWER(?)", isPostgres),
 		email,
 	).Scan(&adminUserID)
 	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		adminUserID = BootstrapAdminUserID
-		if _, err := tx.ExecContext(ctx,
-			rebindSQL(`INSERT INTO users (id, email, display_name, auth_type, status, created_at)
-				VALUES (?, ?, ?, 'password', 'active', ?)`, isPostgres),
-			adminUserID, email, "HuGo Admin", now,
-		); err != nil {
-			return false, fmt.Errorf("seed bootstrap admin user: %w", err)
-		}
-		changed = true
-	case err != nil:
-		return false, fmt.Errorf("lookup bootstrap admin user: %w", err)
-	default:
+	case err == nil:
 		adminUserID = strings.TrimSpace(adminUserID)
+	case errors.Is(err, sql.ErrNoRows):
+		var prevEmail string
+		errByID := tx.QueryRowContext(ctx,
+			rebindSQL("SELECT email FROM users WHERE id = ?", isPostgres),
+			BootstrapAdminUserID,
+		).Scan(&prevEmail)
+		switch {
+		case errByID == nil:
+			adminUserID = BootstrapAdminUserID
+			if !strings.EqualFold(strings.TrimSpace(prevEmail), email) {
+				if _, err := tx.ExecContext(ctx,
+					rebindSQL("UPDATE users SET email = ? WHERE id = ?", isPostgres),
+					email, adminUserID,
+				); err != nil {
+					return false, fmt.Errorf("rotate bootstrap admin email: %w", err)
+				}
+				changed = true
+			}
+		case errors.Is(errByID, sql.ErrNoRows):
+			adminUserID = BootstrapAdminUserID
+			if _, err := tx.ExecContext(ctx,
+				rebindSQL(`INSERT INTO users (id, email, display_name, auth_type, status, created_at)
+					VALUES (?, ?, ?, 'password', 'active', ?)`, isPostgres),
+				adminUserID, email, "HuGo Admin", now,
+			); err != nil {
+				return false, fmt.Errorf("seed bootstrap admin user: %w", err)
+			}
+			changed = true
+		default:
+			return false, fmt.Errorf("lookup bootstrap admin user by id: %w", errByID)
+		}
+	default:
+		return false, fmt.Errorf("lookup bootstrap admin user: %w", err)
 	}
 
-	// 2. Ensure acme membership + owner grant when `acme` account exists.
+	// 2. Ensure acme membership + owner grant (`scope_type = 'acct'`) when `acme` exists,
+	// and always ensure the canonical `platform` account row exists so `sessions.account_id`
+	// FK references remain valid for pure platform operators even when `acme` is absent.
 	var acmeCount int
 	if err := tx.QueryRowContext(ctx,
 		rebindSQL("SELECT COUNT(*) FROM accounts WHERE id = ?", isPostgres),
 		seedAcmeAccountID,
-	).Scan(&acmeCount); err == nil && acmeCount > 0 {
+	).Scan(&acmeCount); err != nil {
+		return false, fmt.Errorf("lookup acme account: %w", err)
+	}
+	if acmeCount > 0 {
 		var memCount int
 		if err := tx.QueryRowContext(ctx,
 			rebindSQL("SELECT COUNT(*) FROM memberships WHERE account_id = ? AND user_id = ?", isPostgres),
 			seedAcmeAccountID, adminUserID,
-		).Scan(&memCount); err == nil && memCount == 0 {
+		).Scan(&memCount); err != nil {
+			return false, fmt.Errorf("lookup bootstrap admin membership: %w", err)
+		}
+		if memCount == 0 {
+			memID := BootstrapAdminMembershipID
+			if adminUserID != BootstrapAdminUserID {
+				memID = DeterministicULID("memberships", []string{"account_id", "user_id"}, Record{
+					"account_id": seedAcmeAccountID,
+					"user_id":    adminUserID,
+				})
+			}
 			if _, err := tx.ExecContext(ctx,
 				rebindSQL(`INSERT INTO memberships (id, account_id, user_id, created_at)
 					VALUES (?, ?, ?, ?)`, isPostgres),
-				BootstrapAdminMembershipID, seedAcmeAccountID, adminUserID, now,
+				memID, seedAcmeAccountID, adminUserID, now,
 			); err != nil {
 				return false, fmt.Errorf("seed bootstrap admin membership: %w", err)
 			}
 			changed = true
 		}
 
+		// Heal any legacy grant row mistakenly stored with scope_type='account' to canonical 'acct'.
+		healRes, err := tx.ExecContext(ctx,
+			rebindSQL(`UPDATE grants SET scope_type = ?
+				WHERE account_id = ? AND user_id = ? AND role = 'owner' AND scope_type = 'account' AND scope_id = ?`, isPostgres),
+			authzgrants.ScopeTypeAccount, seedAcmeAccountID, adminUserID, seedAcmeAccountID,
+		)
+		if err != nil {
+			return false, fmt.Errorf("heal bootstrap admin grant scope_type: %w", err)
+		}
+		if n, _ := healRes.RowsAffected(); n > 0 {
+			changed = true
+		}
+
 		var grantCount int
 		if err := tx.QueryRowContext(ctx,
 			rebindSQL(`SELECT COUNT(*) FROM grants
-				WHERE account_id = ? AND user_id = ? AND role = 'owner' AND scope_type = 'account' AND scope_id = ?`, isPostgres),
-			seedAcmeAccountID, adminUserID, seedAcmeAccountID,
-		).Scan(&grantCount); err == nil && grantCount == 0 {
+				WHERE account_id = ? AND user_id = ? AND role = 'owner' AND scope_type = ? AND scope_id = ?`, isPostgres),
+			seedAcmeAccountID, adminUserID, authzgrants.ScopeTypeAccount, seedAcmeAccountID,
+		).Scan(&grantCount); err != nil {
+			return false, fmt.Errorf("lookup bootstrap admin grant: %w", err)
+		}
+		if grantCount == 0 {
+			grantID := BootstrapAdminGrantID
+			if adminUserID != BootstrapAdminUserID {
+				grantID = DeterministicULID("grants", []string{"account_id", "user_id", "role", "scope_type", "scope_id"}, Record{
+					"account_id": seedAcmeAccountID,
+					"user_id":    adminUserID,
+					"role":       "owner",
+					"scope_type": authzgrants.ScopeTypeAccount,
+					"scope_id":   seedAcmeAccountID,
+				})
+			}
 			if _, err := tx.ExecContext(ctx,
 				rebindSQL(`INSERT INTO grants (id, account_id, user_id, role, scope_type, scope_id, granted_by, created_at)
-					VALUES (?, ?, ?, 'owner', 'account', ?, ?, ?)`, isPostgres),
-				BootstrapAdminGrantID, seedAcmeAccountID, adminUserID, seedAcmeAccountID, adminUserID, now,
+					VALUES (?, ?, ?, 'owner', ?, ?, ?, ?)`, isPostgres),
+				grantID, seedAcmeAccountID, adminUserID, authzgrants.ScopeTypeAccount, seedAcmeAccountID, adminUserID, now,
 			); err != nil {
 				return false, fmt.Errorf("seed bootstrap admin grant: %w", err)
 			}
@@ -259,32 +327,96 @@ func UpsertBootstrapAdminTx(ctx context.Context, tx *sql.Tx, isPostgres bool, op
 		}
 	}
 
-	// 3. Ensure active platform_admins row when `platform_admins` table exists.
-	if sqlTableExistsTx(ctx, tx, isPostgres, "platform_admins") {
-		var paCount int
-		if err := tx.QueryRowContext(ctx,
-			rebindSQL("SELECT COUNT(*) FROM platform_admins WHERE user_id = ? AND LOWER(status) = 'active'", isPostgres),
+	var platAcctCount int
+	if err := tx.QueryRowContext(ctx,
+		rebindSQL("SELECT COUNT(*) FROM accounts WHERE LOWER(slug) = 'platform'", isPostgres),
+	).Scan(&platAcctCount); err != nil {
+		return false, fmt.Errorf("lookup platform account: %w", err)
+	}
+	if platAcctCount == 0 {
+		if _, err := tx.ExecContext(ctx,
+			rebindSQL(`INSERT INTO accounts (id, name, slug, plan_id, created_at)
+				VALUES (?, 'HuGo Platform', 'platform', 'team', ?)`, isPostgres),
+			seedPlatformAccountID, now,
+		); err != nil {
+			return false, fmt.Errorf("seed platform account: %w", err)
+		}
+		changed = true
+	}
+
+	// 3. Ensure active platform_admins row when `platform_admins` table exists
+	// (updates email in place when HUGO_BOOTSTRAP_ADMIN_EMAIL rotates).
+	hasPA, err := sqlTableExistsTx(ctx, tx, isPostgres, "platform_admins")
+	if err != nil {
+		return false, err
+	}
+	if hasPA {
+		var paID, paEmail, paStatus string
+		err := tx.QueryRowContext(ctx,
+			rebindSQL("SELECT id, email, status FROM platform_admins WHERE user_id = ?", isPostgres),
 			adminUserID,
-		).Scan(&paCount); err == nil && paCount == 0 {
-			if _, err := tx.ExecContext(ctx,
-				rebindSQL(`INSERT INTO platform_admins
-					(id, user_id, email, canonical_role, role_label, alias_of, status, note, last_active_at, created_by, created_at, updated_at)
-					VALUES (?, ?, ?, 'operator', 'Platform Admin', '', 'active', 'Cloud bootstrap admin (CR-022)', ?, 'bootstrap', ?, ?)
-					ON CONFLICT (email) DO UPDATE SET
-						user_id = EXCLUDED.user_id,
-						status = 'active',
-						updated_at = EXCLUDED.updated_at`, isPostgres),
-				BootstrapPlatformAdminID, adminUserID, email, now, now, now,
-			); err != nil {
-				return false, fmt.Errorf("seed bootstrap platform_admin: %w", err)
+		).Scan(&paID, &paEmail, &paStatus)
+		switch {
+		case err == nil:
+			if !strings.EqualFold(strings.TrimSpace(paEmail), email) || !strings.EqualFold(strings.TrimSpace(paStatus), "active") {
+				if _, err := tx.ExecContext(ctx,
+					rebindSQL(`UPDATE platform_admins
+						SET email = ?, status = 'active', updated_at = ?
+						WHERE id = ?`, isPostgres),
+					email, now, paID,
+				); err != nil {
+					return false, fmt.Errorf("update bootstrap platform_admin: %w", err)
+				}
+				changed = true
 			}
-			changed = true
+		case errors.Is(err, sql.ErrNoRows):
+			var emailPAUserID string
+			errByEmail := tx.QueryRowContext(ctx,
+				rebindSQL("SELECT id, user_id, status FROM platform_admins WHERE LOWER(email) = LOWER(?)", isPostgres),
+				email,
+			).Scan(&paID, &emailPAUserID, &paStatus)
+			switch {
+			case errByEmail == nil:
+				if strings.TrimSpace(emailPAUserID) != adminUserID || !strings.EqualFold(strings.TrimSpace(paStatus), "active") {
+					if _, err := tx.ExecContext(ctx,
+						rebindSQL(`UPDATE platform_admins
+							SET user_id = ?, status = 'active', updated_at = ?
+							WHERE id = ?`, isPostgres),
+						adminUserID, now, paID,
+					); err != nil {
+						return false, fmt.Errorf("rebind bootstrap platform_admin: %w", err)
+					}
+					changed = true
+				}
+			case errors.Is(errByEmail, sql.ErrNoRows):
+				insertPAID := BootstrapPlatformAdminID
+				if adminUserID != BootstrapAdminUserID {
+					insertPAID = DeterministicULID("platform_admins", []string{"user_id"}, Record{"user_id": adminUserID})
+				}
+				if _, err := tx.ExecContext(ctx,
+					rebindSQL(`INSERT INTO platform_admins
+						(id, user_id, email, canonical_role, role_label, alias_of, status, note, last_active_at, created_by, created_at, updated_at)
+						VALUES (?, ?, ?, 'operator', 'Platform Admin', '', 'active', 'Cloud bootstrap admin (CR-022)', ?, 'bootstrap', ?, ?)`, isPostgres),
+					insertPAID, adminUserID, email, now, now, now,
+				); err != nil {
+					return false, fmt.Errorf("seed bootstrap platform_admin: %w", err)
+				}
+				changed = true
+			default:
+				return false, fmt.Errorf("lookup bootstrap platform_admin by email: %w", errByEmail)
+			}
+		default:
+			return false, fmt.Errorf("lookup bootstrap platform_admin by user_id: %w", err)
 		}
 	}
 
 	// 4. Idempotently upsert Argon2id password credentials for bootstrap admin
 	// (and existing seeded owner / platform-admin personas if present in `users`).
-	if sqlTableExistsTx(ctx, tx, isPostgres, "user_password_credentials") {
+	hasCreds, err := sqlTableExistsTx(ctx, tx, isPostgres, "user_password_credentials")
+	if err != nil {
+		return false, err
+	}
+	if hasCreds {
 		targets := []struct {
 			userID   string
 			username string
@@ -293,15 +425,24 @@ func UpsertBootstrapAdminTx(ctx context.Context, tx *sql.Tx, isPostgres bool, op
 			{userID: seedOwnerAcmeID, username: "owner"},
 			{userID: seedPlatformAdminID, username: "platform-admin"},
 		}
+		seenUsers := make(map[string]struct{}, len(targets))
 		for _, target := range targets {
 			if target.userID == "" {
 				continue
 			}
+			if _, dup := seenUsers[target.userID]; dup {
+				continue
+			}
+			seenUsers[target.userID] = struct{}{}
+
 			var uCount int
 			if err := tx.QueryRowContext(ctx,
 				rebindSQL("SELECT COUNT(*) FROM users WHERE id = ?", isPostgres),
 				target.userID,
-			).Scan(&uCount); err != nil || uCount == 0 {
+			).Scan(&uCount); err != nil {
+				return false, fmt.Errorf("lookup password target user %s: %w", target.userID, err)
+			}
+			if uCount == 0 {
 				continue
 			}
 			credChanged, err := upsertPasswordCredentialIfChangedTx(ctx, tx, isPostgres, target.userID, target.username, pw, now)
@@ -375,19 +516,19 @@ func upsertPasswordCredentialIfChangedTx(
 	}
 }
 
-func sqlTableExistsTx(ctx context.Context, tx *sql.Tx, isPostgres bool, table string) bool {
+func sqlTableExistsTx(ctx context.Context, tx *sql.Tx, isPostgres bool, table string) (bool, error) {
 	if isPostgres {
 		var exists bool
-		if err := tx.QueryRowContext(ctx, "SELECT to_regclass($1) IS NOT NULL", "public."+table).Scan(&exists); err == nil {
-			return exists
+		if err := tx.QueryRowContext(ctx, "SELECT to_regclass($1) IS NOT NULL", table).Scan(&exists); err != nil {
+			return false, fmt.Errorf("check table %s: %w", table, err)
 		}
-		return false
+		return exists, nil
 	}
 	var cnt int
-	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?", table).Scan(&cnt); err == nil {
-		return cnt > 0
+	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?", table).Scan(&cnt); err != nil {
+		return false, fmt.Errorf("check table %s: %w", table, err)
 	}
-	return false
+	return cnt > 0, nil
 }
 
 func rebindSQL(query string, isPostgres bool) string {
@@ -412,7 +553,11 @@ func rebindSQL(query string, isPostgres bool) string {
 // exists) and returns their Casbin `g` rules (`user:<id>, role:operator, *`) so
 // `syncCasbinGrantsTx` preserves Platform Admin bindings alongside `grants`.
 func collectPlatformAdminRulesTx(ctx context.Context, tx *sql.Tx, isPostgres bool) ([]string, error) {
-	if !sqlTableExistsTx(ctx, tx, isPostgres, "platform_admins") {
+	hasPA, err := sqlTableExistsTx(ctx, tx, isPostgres, "platform_admins")
+	if err != nil {
+		return nil, err
+	}
+	if !hasPA {
 		return nil, nil
 	}
 	rows, err := tx.QueryContext(ctx, `

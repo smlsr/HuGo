@@ -1124,19 +1124,24 @@ func TestAC9_PurePlatformOperator_LoginMeRefreshAndPasswordChange(t *testing.T) 
 		t.Fatalf("create CR-022/platform_admins tables: %v", err)
 	}
 
+	// Enforce SQLite foreign keys (mirrors PostgreSQL sessions.account_id REFERENCES accounts(id)).
+	if _, err := store.SQLDB().ExecContext(ctx, `PRAGMA foreign_keys = ON`); err != nil {
+		t.Fatalf("PRAGMA foreign_keys = ON: %v", err)
+	}
+
 	// Load canonical Casbin policy.csv (including role:operator self:read + profile:write).
 	if _, err := authzload.LoadDefaultGORM(ctx, db); err != nil {
 		t.Fatalf("LoadDefaultGORM: %v", err)
 	}
 
 	const (
-		platAcctID = "01J000000000000000PLATFORM"
+		// Intentionally do NOT pre-seed a `platform` row in `accounts`: verify
+		// password login ensures the canonical `platform` accounts row so
+		// PostgreSQL sessions.account_id REFERENCES accounts(id) never fails.
+		platAcctID = "01J0000000000000000000PLAT"
 		platUserID = "01J000000000000000PLATOP01"
 	)
 	now := clk.Now()
-	if err := db.Table("accounts").Create(&corestore.Account{ID: platAcctID, Slug: "platform", Name: "HuGo Platform", PlanID: "team", CreatedAt: now}).Error; err != nil {
-		t.Fatalf("seed platform account: %v", err)
-	}
 	opName := "Platform Admin"
 	if err := db.Table("users").Create(&corestore.User{ID: platUserID, Email: "platform-admin@hugo.test", DisplayName: &opName, AuthType: "password", Status: "active", CreatedAt: now}).Error; err != nil {
 		t.Fatalf("seed platform operator user: %v", err)

@@ -866,7 +866,7 @@ func hasTableTx(tx *gorm.DB, isPostgres bool, name string) bool {
 	}
 	if isPostgres {
 		var exists bool
-		if err := tx.Raw("SELECT to_regclass(?) IS NOT NULL", "public."+name).Scan(&exists).Error; err == nil {
+		if err := tx.Raw("SELECT to_regclass(?) IS NOT NULL", name).Scan(&exists).Error; err == nil {
 			return exists
 		}
 		return false

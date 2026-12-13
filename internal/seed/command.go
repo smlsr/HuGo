@@ -236,15 +236,16 @@ func runSeedCommand(ctx context.Context, stdout io.Writer, deps CommandDeps, opt
 	lookupWithFile := makeSeedLookup(envFile, deps.LookupEnv)
 	baseURL, _ := lookupWithFile("HUGO_BASE_URL")
 	gcpProject, _ := lookupWithFile("HUGO_GCP_PROJECT")
-	var secretsStore ports.Secrets
+	var gsmStore ports.Secrets
 	if !googlejitstore.IsLocalOrTestEnv(effectiveEnv) && strings.TrimSpace(gcpProject) != "" {
-		if gsmStore, gsmErr := secretsgsm.New(secretsgsm.Config{
+		if store, gsmErr := secretsgsm.New(secretsgsm.Config{
 			Project:      strings.TrimSpace(gcpProject),
-			StrictScheme: false,
+			StrictScheme: true,
 		}); gsmErr == nil {
-			secretsStore = gsmStore
+			gsmStore = store
 		}
 	}
+	secretsStore := NewSeedSecretStore(lookupWithFile, gsmStore)
 
 	report, err := runner.Run(ctx, RunOptions{
 		Reset:      opts.reset,
@@ -349,6 +350,57 @@ func makeSeedLookup(envFile string, lookupEnv func(string) (string, bool)) func(
 		}
 		return "", false
 	}
+}
+
+type seedSecretStore struct {
+	lookupEnv func(string) (string, bool)
+	gsm       ports.Secrets
+}
+
+// NewSeedSecretStore routes `env:<KEY>` secret references strictly to lookupEnv
+// and delegates `gsm:<REF>` secret references strictly to gsm so local env refs
+// never make network calls to GCP Secret Manager.
+func NewSeedSecretStore(lookupEnv func(string) (string, bool), gsm ports.Secrets) ports.Secrets {
+	return &seedSecretStore{
+		lookupEnv: lookupEnv,
+		gsm:       gsm,
+	}
+}
+
+func (s *seedSecretStore) Get(ctx context.Context, ref string) (string, error) {
+	parsed, err := ports.ParseSecretRef(ref)
+	if err != nil {
+		return "", err
+	}
+	switch parsed.Scheme {
+	case ports.SecretSchemeEnv:
+		if s.lookupEnv == nil {
+			return "", ports.ErrNotFound
+		}
+		val, ok := s.lookupEnv(parsed.Key)
+		if !ok || strings.TrimSpace(val) == "" {
+			return "", ports.ErrNotFound
+		}
+		return strings.TrimSpace(val), nil
+	case ports.SecretSchemeGSM:
+		if s.gsm == nil {
+			return "", ports.ErrNotFound
+		}
+		return s.gsm.Get(ctx, parsed.String())
+	default:
+		return "", ports.ErrInvalidSecretRef
+	}
+}
+
+func (s *seedSecretStore) Put(ctx context.Context, ref, value string) error {
+	parsed, err := ports.ParseSecretRef(ref)
+	if err != nil {
+		return err
+	}
+	if parsed.Scheme == ports.SecretSchemeGSM && s.gsm != nil {
+		return s.gsm.Put(ctx, parsed.String(), value)
+	}
+	return ports.ErrInvalidSecretRef
 }
 
 func safeEnvLabel(env string) string {

@@ -154,7 +154,7 @@ func (s *PostgresStore) AfterSeed(ctx context.Context, report Report) error {
 	resetGrants := state.wasReset("grants")
 	opts := runOptionsFromContext(ctx)
 	nonLocalEnv := !googlejitstore.IsLocalOrTestEnv(opts.Env)
-	hasBootstrap := ResolveBootstrapAdminPassword(ctx, opts) != ""
+	hasBootstrap := nonLocalEnv && ResolveBootstrapAdminPassword(ctx, opts) != ""
 	if !seededGrants && !resetGrants && !nonLocalEnv && !hasBootstrap {
 		return nil
 	}

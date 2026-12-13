@@ -337,15 +337,17 @@ func (s *Store) loadActiveAccounts(ctx context.Context, userID string) ([]Accoun
 		return out, nil
 	}
 
-	// Fallback for pure platform operators (e.g. platform-admin@hugo.test) who hold
-	// an active platform_admins row or Casbin role:operator grant without a tenant
-	// membership row: bind them to the canonical `platform` account if present.
+	// Fallback for pure platform operators (e.g. platform-admin@hugo.test or a
+	// cloud bootstrap admin without tenant rows) who hold an active
+	// platform_admins row or Casbin role:operator grant without a tenant
+	// membership row: bind them to the canonical `platform` account row so
+	// sessions.account_id always satisfies REFERENCES accounts(id).
 	if s.isActivePlatformAdmin(ctx, userID) {
-		var plat corestore.Account
-		if err := s.db.WithContext(ctx).
-			Table("accounts").
-			Where("LOWER(slug) = ?", "platform").
-			Take(&plat).Error; err == nil && strings.TrimSpace(plat.ID) != "" {
+		plat, err := s.ensurePlatformAccount(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(plat.ID) != "" {
 			out = append(out, AccountMembership{
 				MembershipID: "plat-" + userID,
 				AccountID:    strings.TrimSpace(plat.ID),
@@ -354,6 +356,38 @@ func (s *Store) loadActiveAccounts(ctx context.Context, userID string) ([]Accoun
 		}
 	}
 	return out, nil
+}
+
+const canonicalPlatformAccountID = "01J0000000000000000000PLAT"
+
+func (s *Store) ensurePlatformAccount(ctx context.Context) (corestore.Account, error) {
+	var plat corestore.Account
+	err := s.db.WithContext(ctx).
+		Table("accounts").
+		Where("LOWER(slug) = ?", "platform").
+		Take(&plat).Error
+	if err == nil && strings.TrimSpace(plat.ID) != "" {
+		return plat, nil
+	}
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return corestore.Account{}, fmt.Errorf("password: load platform account: %w", err)
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	if execErr := s.db.WithContext(ctx).Exec(
+		`INSERT INTO accounts (id, name, slug, plan_id, created_at)
+		 VALUES (?, ?, ?, ?, ?)
+		 ON CONFLICT (slug) DO NOTHING`,
+		canonicalPlatformAccountID, "HuGo Platform", "platform", "team", now,
+	).Error; execErr != nil {
+		return corestore.Account{}, fmt.Errorf("password: ensure platform account: %w", execErr)
+	}
+	if err := s.db.WithContext(ctx).
+		Table("accounts").
+		Where("LOWER(slug) = ?", "platform").
+		Take(&plat).Error; err != nil {
+		return corestore.Account{}, fmt.Errorf("password: reload platform account: %w", err)
+	}
+	return plat, nil
 }
 
 func (s *Store) isActivePlatformAdmin(ctx context.Context, userID string) bool {
@@ -384,7 +418,7 @@ func hasTable(db *gorm.DB, isPostgres bool, name string) bool {
 	}
 	if isPostgres {
 		var exists bool
-		if err := db.Raw("SELECT to_regclass(?) IS NOT NULL", "public."+name).Scan(&exists).Error; err == nil {
+		if err := db.Raw("SELECT to_regclass(?) IS NOT NULL", name).Scan(&exists).Error; err == nil {
 			return exists
 		}
 		return false

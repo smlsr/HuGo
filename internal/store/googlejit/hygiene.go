@@ -27,7 +27,8 @@ const (
 	EnvGoogleOIDCClientSecret = "HUGO_GOOGLE_OIDC_CLIENT_SECRET"
 
 	// EnvGoogleOIDCSecretRef optionally overrides the stored `oidc_providers.secret_ref`
-	// for `idp=google` (e.g. `gsm:projects/<proj>/secrets/hugo-google-oidc-client-secret/versions/latest`).
+	// for `idp=google` (e.g. `gsm:hugo-google-oidc-client-secret` or
+	// `gsm:projects/<proj>/secrets/hugo-google-oidc-client-secret/versions/latest`).
 	EnvGoogleOIDCSecretRef = "HUGO_GOOGLE_OIDC_SECRET_REF"
 
 	// GSMGoogleOIDCClientIDSecret is the GCP Secret Manager secret_id for Google OIDC client_id.
@@ -201,22 +202,21 @@ func ResolveGoogleClientID(
 }
 
 // ResolveGoogleSecretRef determines the canonical secret_ref to store on the
-// `google` OIDC provider in non-local/test environments.
+// `google` OIDC provider in non-local/test environments. Explicit
+// `HUGO_GOOGLE_OIDC_SECRET_REF` overrides take precedence; otherwise env
+// secrets return `env:HUGO_GOOGLE_OIDC_CLIENT_SECRET` and GSM secrets prefer
+// the canonical short `gsm:hugo-google-oidc-client-secret` ref (while still
+// supporting full `gsm:projects/<proj>/secrets/.../versions/latest` refs).
 func ResolveGoogleSecretRef(
 	ctx context.Context,
 	gcpProject string,
 	lookupEnv func(string) (string, bool),
 	secrets ports.Secrets,
 ) string {
+	if explicit := resolveExplicitGoogleSecretRef(lookupEnv); explicit != "" {
+		return explicit
+	}
 	if lookupEnv != nil {
-		if explicit, ok := lookupEnv(EnvGoogleOIDCSecretRef); ok {
-			explicit = strings.TrimSpace(explicit)
-			if explicit != "" {
-				if parsed, err := ports.ParseSecretRef(explicit); err == nil {
-					return parsed.String()
-				}
-			}
-		}
 		if raw, ok := lookupEnv(EnvGoogleOIDCClientSecret); ok && !IsPlaceholderSecret(raw) {
 			return "env:" + EnvGoogleOIDCClientSecret
 		}
@@ -225,26 +225,59 @@ func ResolveGoogleSecretRef(
 		if raw, err := secrets.Get(ctx, "env:"+EnvGoogleOIDCClientSecret); err == nil && !IsPlaceholderSecret(raw) {
 			return "env:" + EnvGoogleOIDCClientSecret
 		}
-		proj := strings.TrimSpace(gcpProject)
-		if proj != "" {
+		shortRef := "gsm:" + GSMGoogleOIDCClientSecretID
+		if raw, err := secrets.Get(ctx, shortRef); err == nil && !IsPlaceholderSecret(raw) {
+			return shortRef
+		}
+		envNameRef := "gsm:" + EnvGoogleOIDCClientSecret
+		if raw, err := secrets.Get(ctx, envNameRef); err == nil && !IsPlaceholderSecret(raw) {
+			return envNameRef
+		}
+		if proj := strings.TrimSpace(gcpProject); proj != "" {
 			fullRef := fmt.Sprintf("gsm:projects/%s/secrets/%s/versions/latest", proj, GSMGoogleOIDCClientSecretID)
 			if raw, err := secrets.Get(ctx, fullRef); err == nil && !IsPlaceholderSecret(raw) {
 				return fullRef
 			}
 		}
-		for _, ref := range []string{
-			"gsm:" + EnvGoogleOIDCClientSecret,
-			"gsm:" + GSMGoogleOIDCClientSecretID,
-		} {
-			if raw, err := secrets.Get(ctx, ref); err == nil && !IsPlaceholderSecret(raw) {
-				if proj != "" {
-					return fmt.Sprintf("gsm:projects/%s/secrets/%s/versions/latest", proj, GSMGoogleOIDCClientSecretID)
-				}
-				return "gsm:" + GSMGoogleOIDCClientSecretID
-			}
-		}
 	}
 	return ""
+}
+
+func resolveExplicitGoogleSecretRef(lookupEnv func(string) (string, bool)) string {
+	if lookupEnv == nil {
+		return ""
+	}
+	raw, ok := lookupEnv(EnvGoogleOIDCSecretRef)
+	if !ok {
+		return ""
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	parsed, err := ports.ParseSecretRef(trimmed)
+	if err != nil {
+		return ""
+	}
+	return parsed.String()
+}
+
+func resolveReconcileSecret(
+	ctx context.Context,
+	lookupEnv func(string) (string, bool),
+	secrets ports.Secrets,
+	secretRef string,
+) (string, error) {
+	ref := strings.TrimSpace(secretRef)
+	if ref == "" {
+		return "", ports.ErrNotFound
+	}
+	if parsed, err := ports.ParseSecretRef(ref); err == nil && parsed.Scheme == ports.SecretSchemeEnv && lookupEnv != nil {
+		if val, ok := lookupEnv(parsed.Key); ok && strings.TrimSpace(val) != "" {
+			return strings.TrimSpace(val), nil
+		}
+	}
+	return ResolveProviderSecret(ctx, secrets, ref)
 }
 
 // CloudRedirectURIs builds the canonical OIDC redirect_uris allowlist for baseURL:
@@ -292,10 +325,8 @@ func (s *Store) ReconcileCloudGoogleProvider(
 	}
 
 	clientID := ResolveGoogleClientID(ctx, lookupEnv, secrets)
+	explicitSecretRef := resolveExplicitGoogleSecretRef(lookupEnv)
 	secretRef := ResolveGoogleSecretRef(ctx, gcpProject, lookupEnv, secrets)
-	if clientID == "" && secretRef == "" {
-		return false, nil
-	}
 
 	var rows []corestore.OIDCProvider
 	if err := s.db.WithContext(ctx).
@@ -313,10 +344,12 @@ func (s *Store) ReconcileCloudGoogleProvider(
 	for _, row := range rows {
 		updates := map[string]any{}
 
-		if clientID != "" && strings.TrimSpace(row.ClientID) != clientID {
+		effectiveClientID := strings.TrimSpace(row.ClientID)
+		if clientID != "" && effectiveClientID != clientID {
 			updates["client_id"] = clientID
+			effectiveClientID = clientID
 		}
-		if (clientID != "" || !IsPlaceholderClientID(row.ClientID)) &&
+		if !IsPlaceholderClientID(effectiveClientID) &&
 			(strings.TrimSpace(row.Issuer) == "" || IsLocalOrFakeProvider(row.IDP, PresetGoogle, row.Issuer)) {
 			updates["issuer"] = GoogleAccountsIssuer
 		}
@@ -324,13 +357,26 @@ func (s *Store) ReconcileCloudGoogleProvider(
 		if row.SecretRef != nil {
 			currentSecretRef = strings.TrimSpace(*row.SecretRef)
 		}
-		if secretRef != "" && currentSecretRef != secretRef {
-			// Upgrade from empty or unresolvable env: ref to the active cloud ref.
-			if currentSecretRef == "" || currentSecretRef == "env:"+EnvGoogleOIDCClientSecret {
+		effectiveSecretRef := currentSecretRef
+		switch {
+		case explicitSecretRef != "" && currentSecretRef != explicitSecretRef:
+			updates["secret_ref"] = explicitSecretRef
+			effectiveSecretRef = explicitSecretRef
+		case secretRef != "" && currentSecretRef != secretRef:
+			// Upgrade from empty, local env:, or unresolvable ref to the active cloud ref.
+			shouldUpgrade := currentSecretRef == "" || currentSecretRef == "env:"+EnvGoogleOIDCClientSecret
+			if !shouldUpgrade {
+				curVal, curErr := resolveReconcileSecret(ctx, lookupEnv, secrets, currentSecretRef)
+				if curErr != nil || IsPlaceholderSecret(curVal) {
+					shouldUpgrade = true
+				}
+			}
+			if shouldUpgrade {
 				updates["secret_ref"] = secretRef
+				effectiveSecretRef = secretRef
 			}
 		}
-		if len(wantRedirects) > 0 && (clientID != "" || !IsPlaceholderClientID(row.ClientID)) {
+		if len(wantRedirects) > 0 && !IsPlaceholderClientID(effectiveClientID) {
 			merged := mergeCloudRedirects(row.RedirectURIs, wantRedirects)
 			if !slices.Equal([]string(row.RedirectURIs), merged) {
 				encoded, err := json.Marshal(merged)
@@ -338,6 +384,11 @@ func (s *Store) ReconcileCloudGoogleProvider(
 					return changed, fmt.Errorf("googlejit: encode redirect_uris: %w", err)
 				}
 				updates["redirect_uris"] = string(encoded)
+			}
+		}
+		if !row.Enabled && !IsPlaceholderClientID(effectiveClientID) && effectiveSecretRef != "" {
+			if resolved, rErr := resolveReconcileSecret(ctx, lookupEnv, secrets, effectiveSecretRef); rErr == nil && !IsPlaceholderSecret(resolved) {
+				updates["enabled"] = true
 			}
 		}
 		if len(updates) == 0 {

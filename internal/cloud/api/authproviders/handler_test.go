@@ -300,18 +300,21 @@ func TestHandler_CloudOIDCHygieneAndGoogleActivation(t *testing.T) {
 		t.Fatalf("dev with real Google OAuth creds returned %+v, want [google]", items)
 	}
 
-	// 6. Auto-reconcile from GSM client_id + client_secret updates issuer, secret_ref, and redirect_uris.
+	// 6. Auto-reconcile from GSM client_id + client_secret updates issuer, canonical short
+	// secret_ref, redirect_uris, AND flips enabled=true when an earlier unconfigured seed stored enabled=false.
 	if err := cs.DB().Table("oidc_providers").Where("idp = ?", "google").Updates(map[string]any{
 		"issuer":        "https://hugo.localtest.me/fake/idp/google",
 		"client_id":     "hugo-web-google",
 		"secret_ref":    envSecretRef,
 		"redirect_uris": `["https://hugo.localtest.me/api/v1/auth/sso/callback"]`,
+		"enabled":       false,
 	}).Error; err != nil {
 		t.Fatalf("reset google provider row: %v", err)
 	}
+	shortGSMRef := "gsm:" + googlejitstore.GSMGoogleOIDCClientSecretID
 	secWithBoth := stubSecrets{
 		"gsm:hugo-google-oidc-client-id": realClientID,
-		gsmRef:                           "GOCSPX-real-secret-value",
+		shortGSMRef:                      "GOCSPX-real-secret-value",
 	}
 	changed, err := gs.ReconcileCloudGoogleProvider(ctx, "dev", "https://hugoai.smldev.net", "hugo-517401", func(string) (string, bool) { return "", false }, secWithBoth)
 	if err != nil || !changed {
@@ -321,11 +324,11 @@ func TestHandler_CloudOIDCHygieneAndGoogleActivation(t *testing.T) {
 	if err := cs.DB().Table("oidc_providers").Where("idp = ?", "google").First(&updated).Error; err != nil {
 		t.Fatalf("reload google provider: %v", err)
 	}
-	if updated.ClientID != realClientID || updated.Issuer != googlejitstore.GoogleAccountsIssuer {
-		t.Fatalf("reconciled provider = %+v", updated)
+	if updated.ClientID != realClientID || updated.Issuer != googlejitstore.GoogleAccountsIssuer || !updated.Enabled {
+		t.Fatalf("reconciled provider = %+v (want enabled=true)", updated)
 	}
-	if updated.SecretRef == nil || *updated.SecretRef != gsmRef {
-		t.Fatalf("reconciled secret_ref = %v, want %s", updated.SecretRef, gsmRef)
+	if updated.SecretRef == nil || *updated.SecretRef != shortGSMRef {
+		t.Fatalf("reconciled secret_ref = %v, want %s", updated.SecretRef, shortGSMRef)
 	}
 	wantRedirects := []string{
 		"https://hugoai.smldev.net/api/v1/auth/sso/callback",
@@ -333,5 +336,30 @@ func TestHandler_CloudOIDCHygieneAndGoogleActivation(t *testing.T) {
 	}
 	if len(updated.RedirectURIs) != 2 || updated.RedirectURIs[0] != wantRedirects[0] || updated.RedirectURIs[1] != wantRedirects[1] {
 		t.Fatalf("reconciled redirect_uris = %v, want %v", updated.RedirectURIs, wantRedirects)
+	}
+	if got := fetch("dev", secWithBoth); len(got) != 1 || got[0].Idp != "google" {
+		t.Fatalf("GET /api/v1/auth/providers after reconcile = %+v, want [google]", got)
+	}
+
+	// 7. Explicit HUGO_GOOGLE_OIDC_SECRET_REF override replaces an existing gsm: ref.
+	overrideRef := "gsm:projects/hugo-517401/secrets/hugo-google-oidc-client-secret/versions/2"
+	secWithOverride := stubSecrets{
+		"gsm:hugo-google-oidc-client-id": realClientID,
+		overrideRef:                      "GOCSPX-override-secret-value",
+	}
+	changedOverride, err := gs.ReconcileCloudGoogleProvider(ctx, "dev", "https://hugoai.smldev.net", "hugo-517401", func(k string) (string, bool) {
+		if k == googlejitstore.EnvGoogleOIDCSecretRef {
+			return overrideRef, true
+		}
+		return "", false
+	}, secWithOverride)
+	if err != nil || !changedOverride {
+		t.Fatalf("ReconcileCloudGoogleProvider (explicit override) = (%v, %v), want (true, nil)", changedOverride, err)
+	}
+	if err := cs.DB().Table("oidc_providers").Where("idp = ?", "google").First(&updated).Error; err != nil {
+		t.Fatalf("reload google provider after override: %v", err)
+	}
+	if updated.SecretRef == nil || *updated.SecretRef != overrideRef {
+		t.Fatalf("overridden secret_ref = %v, want %s", updated.SecretRef, overrideRef)
 	}
 }
