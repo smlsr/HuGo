@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { components } from '@hugo/api-client-ts';
 import {
@@ -17,8 +17,10 @@ import {
   type ScreenLifecycleState,
 } from '../../components/ui';
 import { createIdempotencyKey, useApiClient } from '../../app/api';
-import { useOnlineStatus, usePermissions } from '../../app/auth';
+import { useAuth, useOnlineStatus, usePermissions } from '../../app/auth';
+import { isUlid } from '../../lib/ids';
 
+type Bot = components['schemas']['Bot'];
 type Board = components['schemas']['Board'];
 type BoardTier = components['schemas']['BoardTier'];
 type BoardTopic = components['schemas']['BoardTopic'];
@@ -104,12 +106,14 @@ export interface BoardsScreenProps {
 export function BoardsScreen({ initialBoardId, onNavigateTopic }: BoardsScreenProps) {
   const api = useApiClient();
   const queryClient = useQueryClient();
+  const auth = useAuth();
   const online = useOnlineStatus();
   const { permissionsLoaded, hasPermission } = usePermissions();
 
   const canRead = hasPermission('board', 'read');
   const canWrite = hasPermission('board', 'write');
   const canAdmin = hasPermission('board', 'admin');
+  const canReadBot = hasPermission('bot', 'read');
 
   const [discover, setDiscover] = useState<boolean>(false);
   const [selectedBoardId, setSelectedBoardId] = useState<string | null>(initialBoardId ?? null);
@@ -122,7 +126,7 @@ export function BoardsScreen({ initialBoardId, onNavigateTopic }: BoardsScreenPr
   const [newBoardSlug, setNewBoardSlug] = useState<string>('');
   const [newBoardName, setNewBoardName] = useState<string>('');
   const [newBoardDesc, setNewBoardDesc] = useState<string>('');
-  const [newBoardVisibility, setNewBoardVisibility] = useState<BoardVisibility>('public');
+  const [newBoardVisibility, setNewBoardVisibility] = useState<BoardVisibility>('account');
 
   const [createTopicOpen, setCreateTopicOpen] = useState<boolean>(false);
   const [newTopicKind, setNewTopicKind] = useState<BoardTopicKind>('discussion');
@@ -136,12 +140,34 @@ export function BoardsScreen({ initialBoardId, onNavigateTopic }: BoardsScreenPr
   const [editModeration, setEditModeration] = useState<BoardModeration>('none');
 
   const [joinMemberKind, setJoinMemberKind] = useState<'user' | 'bot'>('user');
-  const [joinMemberId, setJoinMemberId] = useState<string>('owner@acme.test');
+  const [joinMemberId, setJoinMemberId] = useState<string>(() => auth.user?.id ?? '');
   const [leaveTarget, setLeaveTarget] = useState<BoardMember | null>(null);
+
+  useEffect(() => {
+    if (initialBoardId) {
+      setSelectedBoardId(initialBoardId);
+    }
+  }, [initialBoardId]);
+
+  useEffect(() => {
+    if (joinMemberKind === 'user' && !joinMemberId && auth.user?.id) {
+      setJoinMemberId(auth.user.id);
+    }
+  }, [auth.user?.id, joinMemberKind, joinMemberId]);
+
+  const botsQuery = useQuery<Bot[]>({
+    queryKey: ['bots-list'],
+    enabled: permissionsLoaded && canRead && canWrite && canReadBot,
+    queryFn: async ({ signal }) => {
+      const { data, response } = await api.GET('/api/v1/bots', { signal });
+      if (!response.ok || !data) return [];
+      return data.items;
+    },
+  });
 
   const boardsQuery = useQuery<Board[]>({
     queryKey: ['boards', discover],
-    enabled: canRead,
+    enabled: permissionsLoaded && canRead,
     queryFn: async ({ signal }) => {
       const { data, error, response } = await api.GET('/api/v1/boards', {
         params: { query: { discover: discover || undefined } },
@@ -154,6 +180,7 @@ export function BoardsScreen({ initialBoardId, onNavigateTopic }: BoardsScreenPr
     },
   });
 
+  const bots = botsQuery.data ?? [];
   const boards = boardsQuery.data ?? [];
   const activeBoard: Board | undefined = useMemo(() => {
     if (selectedBoardId) {
@@ -164,7 +191,7 @@ export function BoardsScreen({ initialBoardId, onNavigateTopic }: BoardsScreenPr
 
   const topicsQuery = useQuery<BoardTopic[]>({
     queryKey: ['board-topics', activeBoard?.id, kindFilter, stateFilter],
-    enabled: canRead && Boolean(activeBoard?.id),
+    enabled: permissionsLoaded && canRead && Boolean(activeBoard?.id),
     queryFn: async ({ signal }) => {
       const { data, error, response } = await api.GET('/api/v1/boards/{boardId}/topics', {
         params: {
@@ -185,7 +212,7 @@ export function BoardsScreen({ initialBoardId, onNavigateTopic }: BoardsScreenPr
 
   const membersQuery = useQuery<BoardMember[]>({
     queryKey: ['board-members', activeBoard?.id],
-    enabled: canRead && Boolean(activeBoard?.id),
+    enabled: permissionsLoaded && canRead && Boolean(activeBoard?.id),
     queryFn: async ({ signal }) => {
       const { data, error, response } = await api.GET('/api/v1/boards/{boardId}/members', {
         params: { path: { boardId: activeBoard!.id } },
@@ -241,8 +268,18 @@ export function BoardsScreen({ initialBoardId, onNavigateTopic }: BoardsScreenPr
           posting: editPosting,
           bot_access: editBotAccess,
           moderation: editModeration,
+          expected_version: activeBoard.version,
         },
       });
+      if (response.status === 409) {
+        await queryClient.invalidateQueries({ queryKey: ['boards'] });
+        throw new Error(
+          problemMessage(
+            error,
+            'Board settings conflict (409). Reloaded latest board version — retry your change.',
+          ),
+        );
+      }
       if (!response.ok || !data) {
         throw new Error(problemMessage(error, `Failed to update settings (HTTP ${response.status}).`));
       }
@@ -269,7 +306,10 @@ export function BoardsScreen({ initialBoardId, onNavigateTopic }: BoardsScreenPr
           kind: newTopicKind,
           title: newTopicTitle.trim(),
           body: newTopicBody.trim(),
-          for_bot_id: newTopicKind === 'task' && newTopicForBot.trim() ? newTopicForBot.trim() : undefined,
+          for_bot_id:
+            newTopicKind === 'task' && isUlid(newTopicForBot)
+              ? newTopicForBot.trim()
+              : undefined,
         },
       });
       if (!response.ok || !data) {
@@ -291,6 +331,9 @@ export function BoardsScreen({ initialBoardId, onNavigateTopic }: BoardsScreenPr
   const joinMutation = useMutation({
     mutationFn: async () => {
       if (!activeBoard) throw new Error('No board selected.');
+      if (!isUlid(joinMemberId)) {
+        throw new Error('Member ID must be a valid 26-character ULID.');
+      }
       setErrorBanner(null);
       const { data, error, response } = await api.POST('/api/v1/boards/{boardId}/members', {
         params: {
@@ -401,7 +444,15 @@ export function BoardsScreen({ initialBoardId, onNavigateTopic }: BoardsScreenPr
     );
   }, [boards]);
 
-  if (permissionsLoaded && !canRead) {
+  if (!permissionsLoaded) {
+    return (
+      <section data-testid="screen-boards" className="space-y-4">
+        <ScreenState state="loading" />
+      </section>
+    );
+  }
+
+  if (!canRead) {
     return (
       <section data-testid="screen-boards" className="space-y-4">
         <div data-testid="shell-forbidden">
@@ -414,7 +465,7 @@ export function BoardsScreen({ initialBoardId, onNavigateTopic }: BoardsScreenPr
   let lifecycle: ScreenLifecycleState = 'ready';
   if (!online && boards.length === 0) {
     lifecycle = 'offline';
-  } else if (!permissionsLoaded || boardsQuery.isPending) {
+  } else if (boardsQuery.isPending) {
     lifecycle = 'loading';
   } else if (boardsQuery.isError) {
     lifecycle = !online ? 'offline' : 'error';
@@ -474,6 +525,7 @@ export function BoardsScreen({ initialBoardId, onNavigateTopic }: BoardsScreenPr
       {errorBanner && (
         <div
           role="alert"
+          data-testid="boards-error-banner"
           className="border px-3 py-2 text-sm"
           style={{
             borderColor: 'var(--hugo-status-error)',
@@ -514,6 +566,7 @@ export function BoardsScreen({ initialBoardId, onNavigateTopic }: BoardsScreenPr
             />
             <div className="flex flex-wrap items-center gap-2">
               <select
+                data-testid="board-create-visibility"
                 aria-label="Board visibility"
                 value={newBoardVisibility}
                 onChange={(e) => setNewBoardVisibility(e.target.value as BoardVisibility)}
@@ -525,8 +578,8 @@ export function BoardsScreen({ initialBoardId, onNavigateTopic }: BoardsScreenPr
                   borderRadius: 'var(--hugo-radius-sm)',
                 }}
               >
-                <option value="public">Public</option>
                 <option value="account">Account</option>
+                <option value="public">Public</option>
                 <option value="invite">Invite only</option>
               </select>
               <Button
@@ -578,6 +631,7 @@ export function BoardsScreen({ initialBoardId, onNavigateTopic }: BoardsScreenPr
                             type="button"
                             data-testid="board-row"
                             data-board-id={board.id}
+                            aria-current={isSelected ? 'true' : undefined}
                             onClick={() => {
                               setSelectedBoardId(board.id);
                               setEditPosting(board.posting ?? 'members');
@@ -597,7 +651,7 @@ export function BoardsScreen({ initialBoardId, onNavigateTopic }: BoardsScreenPr
                             }}
                           >
                             <span className="font-medium">{board.name}</span>
-                            <StatusPill tone="idle" label={board.visibility ?? 'public'} />
+                            <StatusPill tone="idle" label={board.visibility ?? 'account'} />
                           </button>
                         </li>
                       );
@@ -665,6 +719,8 @@ export function BoardsScreen({ initialBoardId, onNavigateTopic }: BoardsScreenPr
                           <label className="space-y-1 text-xs">
                             <span>Posting</span>
                             <select
+                              data-testid="board-settings-posting"
+                              aria-label="Posting policy"
                               value={editPosting}
                               onChange={(e) => setEditPosting(e.target.value as BoardPosting)}
                               className="w-full border px-2 py-1 text-xs"
@@ -677,6 +733,8 @@ export function BoardsScreen({ initialBoardId, onNavigateTopic }: BoardsScreenPr
                           <label className="space-y-1 text-xs">
                             <span>Bot access</span>
                             <select
+                              data-testid="board-settings-bot-access"
+                              aria-label="Bot access policy"
                               value={editBotAccess}
                               onChange={(e) => setEditBotAccess(e.target.value as BoardBotAccess)}
                               className="w-full border px-2 py-1 text-xs"
@@ -690,6 +748,8 @@ export function BoardsScreen({ initialBoardId, onNavigateTopic }: BoardsScreenPr
                           <label className="space-y-1 text-xs">
                             <span>Moderation</span>
                             <select
+                              data-testid="board-settings-moderation"
+                              aria-label="Moderation policy"
                               value={editModeration}
                               onChange={(e) =>
                                 setEditModeration(e.target.value as BoardModeration)
@@ -745,12 +805,19 @@ export function BoardsScreen({ initialBoardId, onNavigateTopic }: BoardsScreenPr
                           />
                         </div>
                         {newTopicKind === 'task' && (
-                          <Input
+                          <select
                             aria-label="Assign to bot"
-                            placeholder="Optional bot ID (e.g. scout)"
                             value={newTopicForBot}
                             onChange={(e) => setNewTopicForBot(e.target.value)}
-                          />
+                            className="w-full border px-2 py-1 text-xs"
+                          >
+                            <option value="">Unassigned (any eligible bot)</option>
+                            {bots.map((bot) => (
+                              <option key={bot.id} value={bot.id}>
+                                {bot.name} ({bot.address ?? bot.handle ?? bot.id})
+                              </option>
+                            ))}
+                          </select>
                         )}
                         <textarea
                           aria-label="Topic body"
@@ -919,23 +986,49 @@ export function BoardsScreen({ initialBoardId, onNavigateTopic }: BoardsScreenPr
                         <select
                           aria-label="Member kind"
                           value={joinMemberKind}
-                          onChange={(e) => setJoinMemberKind(e.target.value as 'user' | 'bot')}
+                          onChange={(e) => {
+                            const nextKind = e.target.value as 'user' | 'bot';
+                            setJoinMemberKind(nextKind);
+                            if (nextKind === 'user') {
+                              setJoinMemberId(auth.user?.id ?? '');
+                            } else {
+                              setJoinMemberId(bots[0]?.id ?? '');
+                            }
+                          }}
                           className="border px-2 py-1 text-xs"
                         >
                           <option value="user">User</option>
                           <option value="bot">Bot</option>
                         </select>
-                        <Input
-                          aria-label="Member ID"
-                          value={joinMemberId}
-                          onChange={(e) => setJoinMemberId(e.target.value)}
-                          className="w-48"
-                        />
+                        {joinMemberKind === 'bot' ? (
+                          <select
+                            aria-label="Member ID"
+                            data-testid="board-join-bot-select"
+                            value={joinMemberId}
+                            onChange={(e) => setJoinMemberId(e.target.value)}
+                            className="border px-2 py-1 text-xs"
+                          >
+                            <option value="">Select bot…</option>
+                            {bots.map((bot) => (
+                              <option key={bot.id} value={bot.id}>
+                                {bot.name} ({bot.address ?? bot.handle ?? bot.id})
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <Input
+                            aria-label="Member ID"
+                            placeholder="User ULID"
+                            value={joinMemberId}
+                            onChange={(e) => setJoinMemberId(e.target.value)}
+                            className="w-60"
+                          />
+                        )}
                         <Button
                           data-testid="board-join"
                           variant="outline"
                           size="sm"
-                          disabled={!joinMemberId.trim() || joinMutation.isPending}
+                          disabled={!isUlid(joinMemberId) || joinMutation.isPending}
                           onClick={() => joinMutation.mutate()}
                         >
                           Join / Add member

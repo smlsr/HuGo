@@ -1,4 +1,6 @@
 // Ticket: CAP-COLLAB-UI-05
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hugo_api/hugo_api.dart';
@@ -13,12 +15,17 @@ import 'package:hugo_app/platform/build_info.dart';
 import 'package:hugo_ui/hugo_ui.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../collab_ids.dart';
+
 class _FakePromptsRepository implements PromptsRepository {
+  int getCalls = 0;
+
   @override
   Future<RunPromptPack> getRunPromptPack(String runId) async {
+    getCalls += 1;
     return RunPromptPack(
       runId: runId,
-      botId: 'atlas',
+      botId: CollabIds.botAtlas,
       packSha: 'sha256:pack123456',
       timezone: 'America/New_York',
       blocks: <PromptBlock>[
@@ -63,22 +70,47 @@ ShellPermissions _perms(List<String> list) => ShellPermissions.fromPayload(
 void main() {
   group('CAP-COLLAB-UI-05 — Flutter Run Prompt Pack Viewer & CR-018 Router', () {
     testWidgets(
-      'CAP-COLLAB-UI-05 AC4 PromptPackViewerScreen renders pack_sha, stages, side calls, blocks, states, and Casbin gating',
+      'CAP-COLLAB-UI-05 AC4 (A20, A21, X8): PromptPackViewerScreen requires run:read strictly, shows loading while perms resolve, makes 0 calls when denied',
       (WidgetTester tester) async {
+        // A21/X8 + A20: Pending permissions shows loading; prompt:read without run:read is denied with 0 calls.
+        final pendingPerm = Completer<ShellPermissions>();
+        final deniedRepo = _FakePromptsRepository();
         await tester.pumpWidget(
           ProviderScope(
             overrides: [
-              promptsRepositoryProvider.overrideWithValue(
-                _FakePromptsRepository(),
+              promptsRepositoryProvider.overrideWithValue(deniedRepo),
+              shellPermissionsProvider.overrideWith((ref) => pendingPerm.future),
+            ],
+            child: MaterialApp(
+              theme: HugoTheme.build(mode: HugoThemeMode.light),
+              home: const Scaffold(
+                body: PromptPackViewerScreen(runId: CollabIds.run2),
               ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(find.byKey(const Key('screen-state-loading')), findsOneWidget);
+        pendingPerm.complete(_perms(const <String>['prompt:read']));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('screen-state-error')), findsOneWidget);
+        expect(deniedRepo.getCalls, equals(0));
+
+        // Permitted with run:read
+        final repo = _FakePromptsRepository();
+        await tester.pumpWidget(
+          ProviderScope(
+            key: UniqueKey(),
+            overrides: [
+              promptsRepositoryProvider.overrideWithValue(repo),
               shellPermissionsProvider.overrideWith(
-                (ref) async => _perms(const <String>['prompt:read']),
+                (ref) async => _perms(const <String>['run:read']),
               ),
             ],
             child: MaterialApp(
               theme: HugoTheme.build(mode: HugoThemeMode.light),
               home: const Scaffold(
-                body: PromptPackViewerScreen(runId: 'run-99'),
+                body: PromptPackViewerScreen(runId: CollabIds.run2),
               ),
             ),
           ),
@@ -97,46 +129,21 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('You are @atlas.'), findsNothing);
 
-        // Casbin deny hides prompt pack.
-        await tester.pumpWidget(
-          ProviderScope(
-            key: UniqueKey(),
-            overrides: [
-              promptsRepositoryProvider.overrideWithValue(
-                _FakePromptsRepository(),
-              ),
-              shellPermissionsProvider.overrideWith(
-                (ref) async => _perms(const <String>['self:read']),
-              ),
-            ],
-            child: MaterialApp(
-              theme: HugoTheme.build(mode: HugoThemeMode.light),
-              home: const Scaffold(
-                body: PromptPackViewerScreen(runId: 'run-99'),
-              ),
-            ),
-          ),
-        );
-        await tester.pumpAndSettle();
-        expect(find.byKey(const Key('screen-state-error')), findsOneWidget);
-
         // Offline state renders cleanly.
         await tester.pumpWidget(
           ProviderScope(
             key: UniqueKey(),
             overrides: [
-              promptsRepositoryProvider.overrideWithValue(
-                _FakePromptsRepository(),
-              ),
+              promptsRepositoryProvider.overrideWithValue(repo),
               shellPermissionsProvider.overrideWith(
-                (ref) async => _perms(const <String>['prompt:read']),
+                (ref) async => _perms(const <String>['run:read']),
               ),
               collabOnlineProvider.overrideWithValue(false),
             ],
             child: MaterialApp(
               theme: HugoTheme.build(mode: HugoThemeMode.light),
               home: const Scaffold(
-                body: PromptPackViewerScreen(runId: 'run-99'),
+                body: PromptPackViewerScreen(runId: CollabIds.run2),
               ),
             ),
           ),
@@ -147,7 +154,7 @@ void main() {
     );
 
     testWidgets(
-      'CAP-COLLAB-UI-04/05 router resolves S47..S51 and /runs/:runId/prompt-pack behind auth guard',
+      'CAP-COLLAB-UI-04/05 (A3): router resolves S47..S51 including /bots/:botId/memory/kv and /runs/:runId/prompt-pack behind auth guard',
       (WidgetTester tester) async {
         tester.view.physicalSize = const Size(1280, 900);
         tester.view.devicePixelRatio = 1.0;
@@ -156,13 +163,22 @@ void main() {
           tester.view.resetDevicePixelRatio();
         });
 
+        expect(
+          HugoRoutes.botKv,
+          equals('/bots/:botId/memory/kv'),
+        );
+        expect(
+          HugoRoutes.botKvPath(CollabIds.botAtlas),
+          equals('/bots/${CollabIds.botAtlas}/memory/kv'),
+        );
+
         final tokenStore = InMemoryAuthTokenStore();
         addTearDown(tokenStore.dispose);
         await tokenStore.write(
           const AuthSessionTokens(
             accessToken: 'tok_live',
             refreshToken: 'ref_live',
-            accountId: 'acct_acme',
+            accountId: CollabIds.accountAcme,
           ),
         );
 
@@ -229,17 +245,23 @@ void main() {
 
         final routes = <String, Key>{
           HugoRoutes.boards: const Key('screen-boards'),
-          HugoRoutes.boardTopicPath('brd-1', 'top-1'):
+          HugoRoutes.boardTopicPath(CollabIds.boardGoAgents, CollabIds.topic1):
               const Key('screen-board-topic'),
-          HugoRoutes.botDmsPath('atlas'): const Key('screen-agent-dms'),
-          HugoRoutes.botPeerPath('atlas'): const Key('screen-agent-dms'),
-          HugoRoutes.botKvPath('atlas'): const Key('screen-kv-calendar'),
+          HugoRoutes.botDmsPath(CollabIds.botAtlas):
+              const Key('screen-agent-dms'),
+          HugoRoutes.botPeerPath(CollabIds.botAtlas):
+              const Key('screen-agent-dms'),
+          HugoRoutes.botKvPath(CollabIds.botAtlas):
+              const Key('screen-kv-calendar'),
           HugoRoutes.accountKv: const Key('screen-kv-calendar'),
           HugoRoutes.calendar: const Key('screen-kv-calendar'),
-          HugoRoutes.runDetailPath('run-42'): const Key('screen-run-transfer'),
-          HugoRoutes.routineRunOutputPath('rt-1', 'fire-1'):
+          HugoRoutes.runDetailPath(CollabIds.run2):
               const Key('screen-run-transfer'),
-          HugoRoutes.runPromptPackPath('run-99'):
+          HugoRoutes.routineRunOutputPath(
+            CollabIds.routine1,
+            CollabIds.fireWithRun,
+          ): const Key('screen-run-transfer'),
+          HugoRoutes.runPromptPackPath(CollabIds.run2):
               const Key('screen-prompt-pack'),
         };
 

@@ -10,6 +10,13 @@ import {
   createMemoryTokenStore,
   type PermissionCheck,
 } from '../../../app';
+import {
+  ACCOUNT_ACME_ID,
+  BOT_ATLAS_ID,
+  BOT_SCOUT_ID,
+  RUN_PRIMARY_ID,
+  USER_OWNER_ID,
+} from '../../../test/collabIds';
 import { PromptPackInspector, PromptStudioScreen } from '../index';
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -24,6 +31,7 @@ function renderWithProviders(
   opts: {
     fetchImpl: typeof fetch;
     permissions: readonly PermissionCheck[];
+    permissionsLoaded?: boolean;
   },
 ) {
   const bundle = createHugoApiClient({ fetch: opts.fetchImpl });
@@ -32,9 +40,14 @@ function renderWithProviders(
     tokenStore: createMemoryTokenStore(),
     initialState: {
       status: 'authenticated',
-      user: { id: 'usr_owner', email: 'owner@acme.test', name: 'Owner', accountId: 'acct_acme' },
+      user: {
+        id: USER_OWNER_ID,
+        email: 'owner@acme.test',
+        name: 'Owner',
+        accountId: ACCOUNT_ACME_ID,
+      },
       permissions: new Set(opts.permissions.map((p) => `${p.obj}:${p.act}`)),
-      permissionsLoaded: true,
+      permissionsLoaded: opts.permissionsLoaded ?? true,
     },
   });
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -58,7 +71,10 @@ const SLOTS = [
     locked: false,
     max_bytes: 4096,
     default_template: 'You are {{.BotName}}.',
-    vars: [{ name: 'BotName', type: 'string', trust: 'trusted' }],
+    vars: [
+      { name: '.Clock.Weekday', type: 'string', trust: 'trusted' },
+      { name: 'ExternalNote', type: 'string', trust: 'untrusted' },
+    ],
   },
   {
     id: 'sys.safety',
@@ -74,6 +90,11 @@ const SLOTS = [
   },
 ];
 
+const BOTS_LIST = [
+  { id: BOT_ATLAS_ID, name: 'Atlas', handle: 'atlas', address: '@atlas' },
+  { id: BOT_SCOUT_ID, name: 'Scout', handle: 'scout', address: '@scout' },
+];
+
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
@@ -84,6 +105,7 @@ describe('CAP-COLLAB-UI-01 Prompt Studio & Prompt Pack Inspector (S46)', () => {
   it('AC1: Given a viewer without prompt:write, when S46 loads, then override edit/activate/revert buttons are hidden', async () => {
     const fetchMock = vi.fn(async (input: Request) => {
       const url = new URL(input.url, 'http://localhost');
+      if (url.pathname === '/api/v1/bots') return jsonResponse({ items: BOTS_LIST });
       if (url.pathname === '/api/v1/prompt-slots') {
         return jsonResponse({ items: SLOTS });
       }
@@ -134,13 +156,19 @@ describe('CAP-COLLAB-UI-01 Prompt Studio & Prompt Pack Inspector (S46)', () => {
     expect(screen.queryByTestId('prompt-platform-edit')).not.toBeInTheDocument();
   });
 
-  it('AC2: Given owner creating a draft with unknown variable, when saved, then validation error with line/column renders; fixing activates, previews, reverts, and archives', async () => {
+  it('AC2 (C4, C6, C8, X6): Draft validation error, PATCH draft vs POST new, activate closes editor, variable insertion (fence & leading dot), bot select preview, revert, archive, platform edit', async () => {
     const user = userEvent.setup();
     let created = false;
     let activated = false;
+    let patchCount = 0;
+    let postCount = 0;
+    const overrideQueries: string[] = [];
 
     const fetchMock = vi.fn(async (input: Request) => {
       const url = new URL(input.url, 'http://localhost');
+      if (url.pathname === '/api/v1/bots' && input.method === 'GET') {
+        return jsonResponse({ items: BOTS_LIST });
+      }
       if (url.pathname === '/api/v1/prompt-slots' && input.method === 'GET') {
         return jsonResponse({ items: SLOTS });
       }
@@ -157,13 +185,14 @@ describe('CAP-COLLAB-UI-01 Prompt Studio & Prompt Pack Inspector (S46)', () => {
         });
       }
       if (url.pathname === '/api/v1/prompt-overrides' && input.method === 'GET') {
+        overrideQueries.push(url.search);
         return jsonResponse({
           items: created
             ? [
                 {
                   id: 'pov_2',
                   scope_kind: 'bot',
-                  scope_id: 'atlas',
+                  scope_id: BOT_ATLAS_ID,
                   slot_id: 'sys.role',
                   mode: 'replace',
                   status: activated ? 'active' : 'draft',
@@ -175,6 +204,7 @@ describe('CAP-COLLAB-UI-01 Prompt Studio & Prompt Pack Inspector (S46)', () => {
         });
       }
       if (url.pathname === '/api/v1/prompt-overrides' && input.method === 'POST') {
+        postCount += 1;
         const body = (await input.json()) as { template: string };
         if (body.template.includes('UnknownVar')) {
           return jsonResponse(
@@ -193,7 +223,7 @@ describe('CAP-COLLAB-UI-01 Prompt Studio & Prompt Pack Inspector (S46)', () => {
           {
             id: 'pov_2',
             scope_kind: 'bot',
-            scope_id: 'atlas',
+            scope_id: BOT_ATLAS_ID,
             slot_id: 'sys.role',
             mode: 'replace',
             status: 'draft',
@@ -203,12 +233,26 @@ describe('CAP-COLLAB-UI-01 Prompt Studio & Prompt Pack Inspector (S46)', () => {
           201,
         );
       }
+      if (url.pathname === '/api/v1/prompt-overrides/pov_2' && input.method === 'PATCH') {
+        patchCount += 1;
+        const body = (await input.json()) as { template: string };
+        return jsonResponse({
+          id: 'pov_2',
+          scope_kind: 'bot',
+          scope_id: BOT_ATLAS_ID,
+          slot_id: 'sys.role',
+          mode: 'replace',
+          status: 'draft',
+          version: 2,
+          template: body.template,
+        });
+      }
       if (url.pathname === '/api/v1/prompt-overrides/pov_2/activate' && input.method === 'POST') {
         activated = true;
         return jsonResponse({
           id: 'pov_2',
           scope_kind: 'bot',
-          scope_id: 'atlas',
+          scope_id: BOT_ATLAS_ID,
           slot_id: 'sys.role',
           mode: 'replace',
           status: 'active',
@@ -230,7 +274,7 @@ describe('CAP-COLLAB-UI-01 Prompt Studio & Prompt Pack Inspector (S46)', () => {
         return jsonResponse({
           id: 'pov_2',
           scope_kind: 'bot',
-          scope_id: 'atlas',
+          scope_id: BOT_ATLAS_ID,
           slot_id: 'sys.role',
           mode: 'replace',
           status: 'active',
@@ -275,25 +319,47 @@ describe('CAP-COLLAB-UI-01 Prompt Studio & Prompt Pack Inspector (S46)', () => {
       return jsonResponse({}, 404);
     });
 
-    renderWithProviders(<PromptStudioScreen initialBotId="atlas" initialScope="bot" />, {
-      fetchImpl: fetchMock as unknown as typeof fetch,
-      permissions: [
-        { obj: 'prompt', act: 'read' },
-        { obj: 'prompt', act: 'write' },
-        { obj: 'prompt', act: 'admin' },
-        { obj: 'platform', act: 'admin' },
-      ],
-    });
+    renderWithProviders(
+      <PromptStudioScreen initialBotId={BOT_ATLAS_ID} initialScope="bot" />,
+      {
+        fetchImpl: fetchMock as unknown as typeof fetch,
+        permissions: [
+          { obj: 'bot', act: 'read' },
+          { obj: 'prompt', act: 'read' },
+          { obj: 'prompt', act: 'write' },
+          { obj: 'prompt', act: 'admin' },
+          { obj: 'platform', act: 'admin' },
+        ],
+      },
+    );
 
     const rows = await screen.findAllByTestId('prompt-slot-row');
     await user.click(rows.find((r) => r.getAttribute('data-slot-id') === 'sys.role')!);
 
-    // Switch scope check
+    // C6: Switching to account clears scopeId and omits scope_id from list query
+    await user.selectOptions(screen.getByTestId('prompt-scope-select'), 'account');
+    await waitFor(() => {
+      expect(overrideQueries.some((q) => q.includes('scope_kind=account') && !q.includes('scope_id='))).toBe(true);
+    });
     await user.selectOptions(screen.getByTestId('prompt-scope-select'), 'bot');
+    const scopeIdInput = screen.getByTestId('prompt-scope-id-input');
+    await user.clear(scopeIdInput);
+    await user.type(scopeIdInput, BOT_ATLAS_ID);
 
-    // Open draft editor and trigger 422 validation error with line/column
+    // Open draft editor — C4: Activate/Archive buttons not rendered before draft exists
     await user.click(screen.getByTestId('prompt-override-new'));
-    const templateInput = screen.getByTestId('prompt-override-template');
+    expect(screen.queryByTestId('prompt-override-activate')).not.toBeInTheDocument();
+
+    // C8: Trusted var with leading dot avoids double-dot; untrusted var inserts fence helper
+    const templateInput = screen.getByTestId('prompt-override-template') as HTMLTextAreaElement;
+    await user.clear(templateInput);
+    await user.click(screen.getByRole('button', { name: /\.Clock\.Weekday/ }));
+    await user.click(screen.getByRole('button', { name: /ExternalNote/ }));
+    expect(templateInput.value).toContain('{{ .Clock.Weekday }}');
+    expect(templateInput.value).not.toContain('{{ ..Clock.Weekday }}');
+    expect(templateInput.value).toContain('{{ fence .ExternalNote "ExternalNote" }}');
+
+    // Trigger 422 validation error with line/column
     await user.clear(templateInput);
     await user.type(templateInput, 'Hi {{{{.UnknownVar}}}}');
     await user.click(screen.getByTestId('prompt-override-save'));
@@ -302,15 +368,25 @@ describe('CAP-COLLAB-UI-01 Prompt Studio & Prompt Pack Inspector (S46)', () => {
     expect(errBanner).toHaveTextContent('Unknown variable UnknownVar');
     expect(errBanner).toHaveTextContent('line 1, column 12');
 
-    // Fix template, save draft, activate, preview, revert, and archive
+    // Fix template -> POST draft v1, then edit again -> PATCH existing draft v2
     await user.clear(templateInput);
     await user.type(templateInput, 'You are Atlas (strict).');
     await user.click(screen.getByTestId('prompt-override-save'));
     expect(await screen.findByTestId('prompt-status-banner')).toHaveTextContent('Saved draft v1');
+    expect(postCount).toBe(2);
 
+    await user.type(templateInput, ' Extra.');
+    await user.click(screen.getByTestId('prompt-override-save'));
+    expect(await screen.findByTestId('prompt-status-banner')).toHaveTextContent('Saved draft v2');
+    expect(patchCount).toBe(1);
+
+    // C4: Activate clears editor and closes it
     await user.click(screen.getByTestId('prompt-override-activate'));
     expect(await screen.findByTestId('prompt-status-banner')).toHaveTextContent('Activated version 2');
+    expect(screen.queryByTestId('prompt-override-editor')).not.toBeInTheDocument();
 
+    // X6: Preview selects a bot ULID from listBots select
+    await user.selectOptions(screen.getByTestId('prompt-preview-bot-select'), BOT_SCOUT_ID);
     await user.click(screen.getByTestId('prompt-preview-run'));
     expect(await screen.findByTestId('prompt-preview-output')).toHaveTextContent('sha256_previ');
 
@@ -328,10 +404,11 @@ describe('CAP-COLLAB-UI-01 Prompt Studio & Prompt Pack Inspector (S46)', () => {
     expect(await screen.findByTestId('prompt-status-banner')).toHaveTextContent('Updated platform default');
   });
 
-  it('AC3: Given a locked slot (sys.safety), when selected, then Locked by platform label is shown and mode offers append only', async () => {
+  it('AC3 (C7): Given a locked slot (sys.safety) whose levels exclude bot, then New override is hidden in bot scope and append-only in account scope', async () => {
     const user = userEvent.setup();
     const fetchMock = vi.fn(async (input: Request) => {
       const url = new URL(input.url, 'http://localhost');
+      if (url.pathname === '/api/v1/bots') return jsonResponse({ items: BOTS_LIST });
       if (url.pathname === '/api/v1/prompt-slots') return jsonResponse({ items: SLOTS });
       if (url.pathname.endsWith('/effective')) {
         return jsonResponse({
@@ -349,6 +426,7 @@ describe('CAP-COLLAB-UI-01 Prompt Studio & Prompt Pack Inspector (S46)', () => {
     renderWithProviders(<PromptStudioScreen />, {
       fetchImpl: fetchMock as unknown as typeof fetch,
       permissions: [
+        { obj: 'bot', act: 'read' },
         { obj: 'prompt', act: 'read' },
         { obj: 'prompt', act: 'write' },
         { obj: 'prompt', act: 'admin' },
@@ -361,25 +439,32 @@ describe('CAP-COLLAB-UI-01 Prompt Studio & Prompt Pack Inspector (S46)', () => {
     expect(await screen.findByTestId('prompt-slot-locked-badge')).toHaveTextContent('Locked by platform');
     expect(screen.getByTestId('prompt-effective-template')).toHaveAttribute('readonly');
 
+    // C7: sys.safety allows only ['platform', 'account'], so bot scope hides New override
+    await user.selectOptions(screen.getByTestId('prompt-scope-select'), 'bot');
+    expect(screen.queryByTestId('prompt-override-new')).not.toBeInTheDocument();
+
+    // Account scope shows New override with append only
+    await user.selectOptions(screen.getByTestId('prompt-scope-select'), 'account');
     await user.click(screen.getByTestId('prompt-override-new'));
     const modeSelect = screen.getByTestId('prompt-override-mode') as HTMLSelectElement;
     const optionValues = Array.from(modeSelect.options).map((o) => o.value);
     expect(optionValues).toEqual(['append']);
   });
 
-  it('AC4: Given a completed run, when opening prompt pack inspector, then pack SHA, stages, side calls, and per-slot blocks render', async () => {
+  it('AC4 (X6, C12): Prompt pack open validates ULID and requires run:read strictly; loading-aware before showing forbidden', async () => {
     const user = userEvent.setup();
     const fetchMock = vi.fn(async (input: Request) => {
       const url = new URL(input.url, 'http://localhost');
+      if (url.pathname === '/api/v1/bots') return jsonResponse({ items: BOTS_LIST });
       if (url.pathname === '/api/v1/prompt-slots') return jsonResponse({ items: SLOTS });
       if (url.pathname.endsWith('/effective')) {
         return jsonResponse({ slot_id: 'sys.role', layers: [], template: 'Default' });
       }
       if (url.pathname === '/api/v1/prompt-overrides') return jsonResponse({ items: [] });
-      if (url.pathname === '/api/v1/runs/run_99/prompt-pack') {
+      if (url.pathname === `/api/v1/runs/${RUN_PRIMARY_ID}/prompt-pack`) {
         return jsonResponse({
-          run_id: 'run_99',
-          bot_id: 'atlas',
+          run_id: RUN_PRIMARY_ID,
+          bot_id: BOT_ATLAS_ID,
           pack_sha: 'abcdef1234567890fedcba',
           scenario: 'chat',
           timezone: 'America/New_York',
@@ -400,22 +485,54 @@ describe('CAP-COLLAB-UI-01 Prompt Studio & Prompt Pack Inspector (S46)', () => {
       return jsonResponse({}, 404);
     });
 
-    renderWithProviders(<PromptStudioScreen />, {
+    const { unmount } = renderWithProviders(<PromptStudioScreen />, {
       fetchImpl: fetchMock as unknown as typeof fetch,
-      permissions: [{ obj: 'prompt', act: 'read' }],
+      permissions: [
+        { obj: 'prompt', act: 'read' },
+        { obj: 'run', act: 'read' },
+      ],
     });
 
     await screen.findAllByTestId('prompt-slot-row');
-    await user.type(screen.getByTestId('prompt-pack-run-id'), 'run_99');
+    // X6: Non-ULID keeps prompt-pack-open disabled
+    const runInput = screen.getByTestId('prompt-pack-run-id');
+    await user.type(runInput, 'not-a-ulid');
+    expect(screen.getByTestId('prompt-pack-open')).toBeDisabled();
+
+    await user.clear(runInput);
+    await user.type(runInput, RUN_PRIMARY_ID);
+    expect(screen.getByTestId('prompt-pack-open')).toBeEnabled();
     await user.click(screen.getByTestId('prompt-pack-open'));
 
     expect(await screen.findByTestId('prompt-pack-sha')).toHaveTextContent('abcdef123456');
     expect(screen.getAllByTestId('prompt-pack-block')).toHaveLength(1);
     expect(screen.getByText(/side\.summary/)).toBeInTheDocument();
+    unmount();
+
+    // C12: PromptPackInspector with prompt:read ONLY (missing run:read) renders forbidden and makes 0 requests
+    const forbiddenFetch = vi.fn(async () => jsonResponse({}, 500));
+    const { unmount: unmountDenied } = renderWithProviders(
+      <PromptPackInspector runId={RUN_PRIMARY_ID} />,
+      {
+        fetchImpl: forbiddenFetch as unknown as typeof fetch,
+        permissions: [{ obj: 'prompt', act: 'read' }],
+      },
+    );
+    expect(screen.getByTestId('shell-forbidden')).toBeInTheDocument();
+    expect(forbiddenFetch).not.toHaveBeenCalled();
+    unmountDenied();
+
+    // C12: While permissionsLoaded=false, renders loading (never forbidden)
+    renderWithProviders(<PromptPackInspector runId={RUN_PRIMARY_ID} />, {
+      fetchImpl: forbiddenFetch as unknown as typeof fetch,
+      permissions: [],
+      permissionsLoaded: false,
+    });
+    expect(document.querySelector('[data-state="loading"]')).toBeInTheDocument();
+    expect(screen.queryByTestId('shell-forbidden')).not.toBeInTheDocument();
   });
 
   it('supports empty, error, and offline states cleanly for Prompt Studio and PromptPackInspector', async () => {
-    // Empty state
     const emptyFetch = vi.fn(async () => jsonResponse({ items: [] }));
     const { unmount } = renderWithProviders(<PromptStudioScreen />, {
       fetchImpl: emptyFetch as unknown as typeof fetch,
@@ -424,7 +541,6 @@ describe('CAP-COLLAB-UI-01 Prompt Studio & Prompt Pack Inspector (S46)', () => {
     expect(await screen.findByText('No prompt slots available')).toBeInTheDocument();
     unmount();
 
-    // Error state
     const errFetch = vi.fn(async () => jsonResponse({ detail: 'Catalog offline' }, 503));
     const { unmount: unmountErr } = renderWithProviders(<PromptStudioScreen />, {
       fetchImpl: errFetch as unknown as typeof fetch,
@@ -433,12 +549,11 @@ describe('CAP-COLLAB-UI-01 Prompt Studio & Prompt Pack Inspector (S46)', () => {
     expect(await screen.findByText('Catalog offline')).toBeInTheDocument();
     unmountErr();
 
-    // Offline state
     Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
     const offlineFetch = vi.fn(async () => jsonResponse({ items: [] }));
-    renderWithProviders(<PromptPackInspector runId="run_off" />, {
+    renderWithProviders(<PromptPackInspector runId={RUN_PRIMARY_ID} />, {
       fetchImpl: offlineFetch as unknown as typeof fetch,
-      permissions: [{ obj: 'prompt', act: 'read' }],
+      permissions: [{ obj: 'run', act: 'read' }],
     });
     await waitFor(() => {
       expect(document.querySelector('[data-state="offline"]')).toBeInTheDocument();

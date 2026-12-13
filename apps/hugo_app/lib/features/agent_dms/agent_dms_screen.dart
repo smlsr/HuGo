@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app/auth_state.dart';
 import '../../app/screen_state.dart';
+import '../../data/repos/bot_repository.dart';
 import '../../data/repos/collab_repositories.dart';
 
 String peerInboundModeLabel(PeerInboundMode mode) {
@@ -79,31 +80,57 @@ class _AgentDmsScreenState extends ConsumerState<AgentDmsScreen> {
     super.dispose();
   }
 
-  Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+  Future<void> _load({bool background = false}) async {
+    if (!background) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
+    ShellPermissions perms;
+    try {
+      perms = await ref.read(shellPermissionsProvider.future);
+    } catch (_) {
+      perms = ShellPermissions.empty();
+    }
+    if (!mounted) return;
+    final canReadDm = perms.can('dm', 'read');
+    final canReadBot = perms.can('bot', 'read');
+    if (!canReadDm && !canReadBot) {
+      if (!background) {
+        setState(() => _loading = false);
+      }
+      return;
+    }
     try {
       final repo = ref.read(dmsRepositoryProvider);
-      final dms = await repo.listBotDirectMessages(widget.botId);
-      final policy = await repo.getBotPeerPolicy(widget.botId);
-      final requests = await repo.listPeerRequests(
-        widget.botId,
-        status: PeerRequestStatus.pending,
-      );
+      final dms = canReadDm
+          ? await repo.listBotDirectMessages(widget.botId)
+          : const <DirectMessage>[];
+      final policy =
+          canReadBot ? await repo.getBotPeerPolicy(widget.botId) : null;
+      final requests = canReadBot
+          ? await repo.listPeerRequests(
+              widget.botId,
+              status: PeerRequestStatus.pending,
+            )
+          : const <PeerRequest>[];
 
       String? dmId = _selectedDmId;
       if (dms.isNotEmpty && (dmId == null || !dms.any((d) => d.id == dmId))) {
         dmId = dms.first.id;
+      } else if (dms.isEmpty) {
+        dmId = null;
       }
       List<DirectMessageEntry> messages = const <DirectMessageEntry>[];
-      if (dmId != null) {
+      if (dmId != null && canReadDm) {
         messages = await repo.listDirectMessageMessages(dmId);
       }
 
       if (!mounted) return;
-      _maxInboundCtrl.text = '${policy.maxInboundPerHour ?? 20}';
+      if (policy != null) {
+        _maxInboundCtrl.text = '${policy.maxInboundPerHour ?? 20}';
+      }
       setState(() {
         _dms = dms;
         _selectedDmId = dmId;
@@ -138,14 +165,18 @@ class _AgentDmsScreenState extends ConsumerState<AgentDmsScreen> {
     }
   }
 
-  Future<void> _openNewDm() async {
+  Future<void> _openNewDm(String botAddress) async {
     final target = _toAddressCtrl.text.trim();
     final text = _newDmTextCtrl.text.trim();
-    if (target.isEmpty || text.isEmpty) return;
+    if (botAddress.isEmpty || target.isEmpty || text.isEmpty) return;
+    if (!isValidAgentAddress(target)) {
+      setState(() => _error = 'Enter a valid target @address.');
+      return;
+    }
     try {
       final resp = await ref.read(dmsRepositoryProvider).openDirectMessage(
             DirectMessageOpenRequest(
-              fromAddress: '@${widget.botId}',
+              fromAddress: botAddress,
               toAddress: target,
               intent: DirectMessageIntent.question,
               text: text,
@@ -157,9 +188,10 @@ class _AgentDmsScreenState extends ConsumerState<AgentDmsScreen> {
       setState(() {
         _showNewDm = false;
         _selectedDmId = resp.dm.id;
+        _error = null;
         _deliveryBanner = peerDeliveryStatusLabel(resp.delivery);
       });
-      await _load();
+      await _load(background: true);
     } catch (e) {
       if (!mounted) return;
       setState(() => _error = e.toString());
@@ -180,8 +212,11 @@ class _AgentDmsScreenState extends ConsumerState<AgentDmsScreen> {
           );
       if (!mounted) return;
       _replyCtrl.clear();
-      setState(() => _deliveryBanner = peerDeliveryStatusLabel(resp.delivery));
-      await _load();
+      setState(() {
+        _error = null;
+        _deliveryBanner = peerDeliveryStatusLabel(resp.delivery);
+      });
+      await _load(background: true);
     } catch (e) {
       if (!mounted) return;
       setState(() => _error = e.toString());
@@ -194,8 +229,11 @@ class _AgentDmsScreenState extends ConsumerState<AgentDmsScreen> {
     try {
       await ref.read(dmsRepositoryProvider).closeDirectMessage(dmId);
       if (!mounted) return;
-      setState(() => _deliveryBanner = 'Closed direct message.');
-      await _load();
+      setState(() {
+        _error = null;
+        _deliveryBanner = 'Closed direct message.';
+      });
+      await _load(background: true);
     } catch (e) {
       if (!mounted) return;
       setState(() => _error = e.toString());
@@ -216,6 +254,7 @@ class _AgentDmsScreenState extends ConsumerState<AgentDmsScreen> {
       if (!mounted) return;
       setState(() {
         _policy = updated;
+        _error = null;
         _deliveryBanner =
             'Peer inbound mode: ${peerInboundModeLabel(updated.inboundMode)}';
       });
@@ -238,9 +277,10 @@ class _AgentDmsScreenState extends ConsumerState<AgentDmsScreen> {
         if (decided.dmId != null) {
           _selectedDmId = decided.dmId;
         }
+        _error = null;
         _deliveryBanner = 'Peer request decided: ${decision.value}';
       });
-      await _load();
+      await _load(background: true);
     } catch (e) {
       if (!mounted) return;
       setState(() => _error = e.toString());
@@ -253,8 +293,11 @@ class _AgentDmsScreenState extends ConsumerState<AgentDmsScreen> {
           .read(dmsRepositoryProvider)
           .revokePeerGrant(widget.botId, grant.id);
       if (!mounted) return;
-      setState(() => _deliveryBanner = 'Revoked grant for ${grant.peerAddress}.');
-      await _load();
+      setState(() {
+        _error = null;
+        _deliveryBanner = 'Revoked grant for ${grant.peerAddress}.';
+      });
+      await _load(background: true);
     } catch (e) {
       if (!mounted) return;
       setState(() => _error = e.toString());
@@ -265,18 +308,31 @@ class _AgentDmsScreenState extends ConsumerState<AgentDmsScreen> {
   Widget build(BuildContext context) {
     ref.listen<AsyncValue<String>>(collabPushRefreshProvider, (_, next) {
       if (next.hasValue && mounted) {
-        _load();
+        _load(background: true);
       }
     });
 
     final online = ref.watch(collabOnlineProvider);
-    final perms = ref.watch(shellPermissionsProvider).maybeWhen(
-          data: (p) => p,
-          orElse: ShellPermissions.empty,
-        );
+    final permsAsync = ref.watch(shellPermissionsProvider);
+    if (permsAsync.isLoading) {
+      return const KeyedSubtree(
+        key: Key('screen-agent-dms'),
+        child: HugoScreenStateView(
+          status: HugoScreenStatus.loading,
+          title: 'Agent DMs & Peer Policy',
+          animateSkeleton: false,
+          readyChild: SizedBox.shrink(),
+        ),
+      );
+    }
+    final perms = permsAsync.maybeWhen(
+      data: (p) => p,
+      orElse: ShellPermissions.empty,
+    );
     final canRead = perms.can('dm', 'read') || perms.can('bot', 'read');
     final canWriteDm = perms.can('dm', 'write');
     final canManagePeer = perms.can('bot', 'admin') || perms.can('bot', 'write');
+    final canAnswerPeer = perms.can('approval', 'answer');
 
     if (!canRead) {
       return const KeyedSubtree(
@@ -288,6 +344,18 @@ class _AgentDmsScreenState extends ConsumerState<AgentDmsScreen> {
         ),
       );
     }
+
+    final bot = perms.can('bot', 'read')
+        ? ref.watch(botSnapshotProvider(widget.botId)).asData?.value.data
+        : null;
+    final botAddress = (bot?.address != null && bot!.address!.isNotEmpty)
+        ? bot.address!
+        : (bot?.handle != null && bot!.handle!.isNotEmpty)
+            ? '@${bot.handle}'
+            : '';
+    final botLabel = botAddress.isNotEmpty
+        ? botAddress
+        : (bot?.name != null && bot!.name!.isNotEmpty ? bot.name! : 'Bot');
 
     final HugoScreenStatus status;
     if (!online) {
@@ -324,7 +392,7 @@ class _AgentDmsScreenState extends ConsumerState<AgentDmsScreen> {
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: <Widget>[
                   Text(
-                    'Agent DMs · @${widget.botId}',
+                    'Agent DMs · $botLabel',
                     style: Theme.of(context).textTheme.headlineSmall,
                   ),
                   if (policy != null)
@@ -338,7 +406,9 @@ class _AgentDmsScreenState extends ConsumerState<AgentDmsScreen> {
                       key: const Key('dm-new'),
                       label: 'New DM',
                       size: HugoButtonSize.sm,
-                      onPressed: () => setState(() => _showNewDm = !_showNewDm),
+                      onPressed: botAddress.isNotEmpty
+                          ? () => setState(() => _showNewDm = !_showNewDm)
+                          : null,
                     ),
                 ],
               ),
@@ -374,7 +444,9 @@ class _AgentDmsScreenState extends ConsumerState<AgentDmsScreen> {
                   key: const Key('dm-new-submit'),
                   label: 'Send DM',
                   size: HugoButtonSize.sm,
-                  onPressed: _openNewDm,
+                  onPressed: botAddress.isNotEmpty
+                      ? () => _openNewDm(botAddress)
+                      : null,
                 ),
               ],
               const SizedBox(height: 16),
@@ -401,7 +473,7 @@ class _AgentDmsScreenState extends ConsumerState<AgentDmsScreen> {
                           spacing: 8,
                           children: <Widget>[
                             Text(
-                              '${req.fromAddress} wants to message ${req.toAddress ?? '@${widget.botId}'}',
+                              '${req.fromAddress} wants to message ${req.toAddress ?? botLabel}',
                               style: Theme.of(context).textTheme.labelLarge,
                             ),
                             HugoStatusPill(
@@ -414,7 +486,7 @@ class _AgentDmsScreenState extends ConsumerState<AgentDmsScreen> {
                           const SizedBox(height: 4),
                           Text(req.preview!),
                         ],
-                        if (canManagePeer) ...<Widget>[
+                        if (canAnswerPeer) ...<Widget>[
                           const SizedBox(height: 6),
                           Wrap(
                             spacing: 6,
@@ -554,7 +626,7 @@ class _AgentDmsScreenState extends ConsumerState<AgentDmsScreen> {
                     padding: const EdgeInsets.only(bottom: 6),
                     child: HugoListRow(
                       key: const Key('dm-row'),
-                      title: dm.initiator.address == '@${widget.botId}'
+                      title: dm.initiator.botId == widget.botId
                           ? 'Messaged ${dm.recipient.address}'
                           : 'Message from ${dm.initiator.address}',
                       subtitle:

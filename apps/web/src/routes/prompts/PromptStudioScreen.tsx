@@ -18,8 +18,10 @@ import {
 } from '../../components/ui';
 import { createIdempotencyKey, useApiClient } from '../../app/api';
 import { useOnlineStatus, usePermissions } from '../../app/auth';
+import { isUlid } from '../../lib/ids';
 import { PromptPackInspector } from './PromptPackInspector';
 
+type Bot = components['schemas']['Bot'];
 type PromptSlot = components['schemas']['PromptSlot'];
 type PromptPlacement = components['schemas']['PromptPlacement'];
 type PromptScopeKind = components['schemas']['PromptScopeKind'];
@@ -126,6 +128,8 @@ export function PromptStudioScreen({
   const canWrite = hasPermission('prompt', 'write');
   const canAdmin = hasPermission('prompt', 'admin');
   const canPlatformAdmin = hasPermission('platform', 'admin');
+  const canReadBot = hasPermission('bot', 'read');
+  const canReadRun = hasPermission('run', 'read');
 
   const [scopeKind, setScopeKind] = useState<PromptScopeKind>(
     initialScope ?? (initialBotId ? 'bot' : 'account'),
@@ -141,22 +145,34 @@ export function PromptStudioScreen({
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   const [previewScenario, setPreviewScenario] = useState<PromptScenario>('chat');
-  const [previewBotId, setPreviewBotId] = useState<string>(initialBotId ?? 'atlas');
+  const [previewBotId, setPreviewBotId] = useState<string>(initialBotId ?? '');
   const [previewResult, setPreviewResult] = useState<PromptPreviewResponse | null>(null);
 
   const [archiveConfirmOpen, setArchiveConfirmOpen] = useState<boolean>(false);
   const [archiveTargetId, setArchiveTargetId] = useState<string | null>(null);
 
   const [runIdInput, setRunIdInput] = useState<string>(initialRunId ?? '');
-  const [inspectingRunId, setInspectingRunId] = useState<string | null>(initialRunId ?? null);
+  const [inspectingRunId, setInspectingRunId] = useState<string | null>(
+    initialRunId && isUlid(initialRunId) ? initialRunId : null,
+  );
 
   const [platformEditorOpen, setPlatformEditorOpen] = useState<boolean>(false);
   const [platformTemplate, setPlatformTemplate] = useState<string>('');
   const [platformNote, setPlatformNote] = useState<string>('');
 
+  const botsQuery = useQuery<Bot[]>({
+    queryKey: ['bots-list'],
+    enabled: permissionsLoaded && canRead && canReadBot,
+    queryFn: async ({ signal }) => {
+      const { data, response } = await api.GET('/api/v1/bots', { signal });
+      if (!response.ok || !data) return [];
+      return data.items;
+    },
+  });
+
   const slotsQuery = useQuery<PromptSlot[]>({
     queryKey: ['prompt-slots'],
-    enabled: canRead,
+    enabled: permissionsLoaded && canRead,
     queryFn: async ({ signal }) => {
       const { data, error, response } = await api.GET('/api/v1/prompt-slots', { signal });
       if (!response.ok || !data) {
@@ -166,6 +182,7 @@ export function PromptStudioScreen({
     },
   });
 
+  const bots = botsQuery.data ?? [];
   const slots = slotsQuery.data ?? [];
   const activeSlot: PromptSlot | undefined = useMemo(() => {
     if (selectedSlotId) {
@@ -187,7 +204,7 @@ export function PromptStudioScreen({
 
   const effectiveQuery = useQuery<PromptEffectiveSlot>({
     queryKey: ['prompt-effective', activeSlot?.id, scopeKind, scopeId],
-    enabled: canRead && Boolean(activeSlot?.id),
+    enabled: permissionsLoaded && canRead && Boolean(activeSlot?.id),
     queryFn: async ({ signal }) => {
       const { data, error, response } = await api.GET('/api/v1/prompt-slots/{slotId}/effective', {
         params: {
@@ -207,14 +224,14 @@ export function PromptStudioScreen({
 
   const overridesQuery = useQuery<PromptOverride[]>({
     queryKey: ['prompt-overrides', activeSlot?.id, scopeKind, scopeId],
-    enabled: canRead && Boolean(activeSlot?.id),
+    enabled: permissionsLoaded && canRead && Boolean(activeSlot?.id),
     queryFn: async ({ signal }) => {
       const { data, error, response } = await api.GET('/api/v1/prompt-overrides', {
         params: {
           query: {
             slot_id: activeSlot!.id,
             scope_kind: scopeKind,
-            scope_id: scopeId.trim() || undefined,
+            scope_id: scopeKind === 'account' ? undefined : scopeId.trim() || undefined,
           },
         },
         signal,
@@ -230,7 +247,7 @@ export function PromptStudioScreen({
 
   const platformOverridesQuery = useQuery<PromptOverride[]>({
     queryKey: ['platform-prompt-overrides'],
-    enabled: canRead && canPlatformAdmin,
+    enabled: permissionsLoaded && canRead && canPlatformAdmin,
     queryFn: async ({ signal }) => {
       const { data, error, response } = await api.GET('/api/v1/platform/prompt-overrides', {
         signal,
@@ -252,9 +269,14 @@ export function PromptStudioScreen({
     return items.find((o) => o.status === 'draft') ?? items.find((o) => o.status === 'active') ?? items[0];
   }, [overridesQuery.data, editingOverrideId]);
 
+  const editingOverride = useMemo<PromptOverride | undefined>(() => {
+    if (!editingOverrideId) return undefined;
+    return (overridesQuery.data ?? []).find((o) => o.id === editingOverrideId);
+  }, [overridesQuery.data, editingOverrideId]);
+
   const revisionsQuery = useQuery<PromptOverrideRevision[]>({
     queryKey: ['prompt-override-revisions', currentOverride?.id],
-    enabled: canRead && Boolean(currentOverride?.id),
+    enabled: permissionsLoaded && canRead && Boolean(currentOverride?.id),
     queryFn: async ({ signal }) => {
       const { data, error, response } = await api.GET(
         '/api/v1/prompt-overrides/{overrideId}/revisions',
@@ -274,6 +296,9 @@ export function PromptStudioScreen({
 
   const canCreateOrEditSlot = useMemo(() => {
     if (!canWrite || !activeSlot) return false;
+    if (activeSlot.levels && !activeSlot.levels.includes(scopeKind)) {
+      return false;
+    }
     if (scopeKind === 'account' || activeSlot.locked) {
       return canAdmin;
     }
@@ -302,8 +327,11 @@ export function PromptStudioScreen({
       setValidationError(null);
       setStatusMessage(null);
       const effectiveMode: PromptMergeMode = activeSlot.locked ? 'append' : draftMode;
+      const isEditingExistingDraft =
+        Boolean(editingOverrideId) &&
+        (editingOverride ? editingOverride.status === 'draft' : true);
 
-      if (editingOverrideId) {
+      if (isEditingExistingDraft && editingOverrideId) {
         const { data, error, response } = await api.PATCH('/api/v1/prompt-overrides/{overrideId}', {
           params: {
             path: { overrideId: editingOverrideId },
@@ -313,7 +341,7 @@ export function PromptStudioScreen({
             mode: effectiveMode,
             template: draftTemplate,
             note: draftNote || undefined,
-            expected_version: currentOverride?.version,
+            expected_version: editingOverride?.version ?? currentOverride?.version,
           },
         });
         if (!response.ok || !data) {
@@ -374,7 +402,8 @@ export function PromptStudioScreen({
       return data;
     },
     onSuccess: async (activated) => {
-      setEditingOverrideId(activated.id);
+      setEditingOverrideId(null);
+      setEditorOpen(false);
       setStatusMessage(`Activated version ${activated.version} for ${activated.slot_id}.`);
       await invalidateSlotQueries();
     },
@@ -443,10 +472,13 @@ export function PromptStudioScreen({
   const previewMutation = useMutation({
     mutationFn: async () => {
       setValidationError(null);
+      if (!isUlid(previewBotId)) {
+        throw new Error('Select a valid bot ULID to preview.');
+      }
       const draftIds = currentOverride?.status === 'draft' ? [currentOverride.id] : undefined;
       const { data, error, response } = await api.POST('/api/v1/prompt-preview', {
         body: {
-          bot_id: previewBotId.trim() || 'atlas',
+          bot_id: previewBotId.trim(),
           scenario: previewScenario,
           channel_id: effectiveScopeParams.channel_id,
           board_id: effectiveScopeParams.board_id,
@@ -548,7 +580,15 @@ export function PromptStudioScreen({
     setEditorOpen(true);
   };
 
-  if (permissionsLoaded && !canRead) {
+  if (!permissionsLoaded) {
+    return (
+      <section data-testid="screen-prompts" className="space-y-4">
+        <ScreenState state="loading" />
+      </section>
+    );
+  }
+
+  if (!canRead) {
     return (
       <section data-testid="screen-prompts" className="space-y-4">
         <div data-testid="shell-forbidden">
@@ -564,13 +604,15 @@ export function PromptStudioScreen({
   let lifecycle: ScreenLifecycleState = 'ready';
   if (!online && slots.length === 0) {
     lifecycle = 'offline';
-  } else if (!permissionsLoaded || slotsQuery.isPending) {
+  } else if (slotsQuery.isPending) {
     lifecycle = 'loading';
   } else if (slotsQuery.isError) {
     lifecycle = !online ? 'offline' : 'error';
   } else if (slots.length === 0) {
     lifecycle = 'empty';
   }
+
+  const previewBotInList = bots.some((b) => b.id === previewBotId);
 
   return (
     <section data-testid="screen-prompts" className="space-y-4">
@@ -591,6 +633,7 @@ export function PromptStudioScreen({
               value={scopeKind}
               onChange={(e) => {
                 setScopeKind(e.target.value as PromptScopeKind);
+                setScopeId('');
                 setEditingOverrideId(null);
                 setEditorOpen(false);
               }}
@@ -613,38 +656,42 @@ export function PromptStudioScreen({
             <Input
               data-testid="prompt-scope-id-input"
               aria-label="Scope ID"
-              placeholder={`${scopeKind} id`}
+              placeholder={scopeKind === 'task' ? 'task slug' : `${scopeKind} ULID`}
               value={scopeId}
               onChange={(e) => setScopeId(e.target.value)}
-              className="w-36"
+              className="w-56"
             />
           )}
         </div>
       </header>
 
-      <Card>
-        <CardContent className="flex flex-wrap items-center gap-2 py-3">
-          <Input
-            data-testid="prompt-pack-run-id"
-            aria-label="Run ID for prompt pack"
-            placeholder="Run ULID (e.g. run_01)"
-            value={runIdInput}
-            onChange={(e) => setRunIdInput(e.target.value)}
-            className="w-60"
-          />
-          <Button
-            data-testid="prompt-pack-open"
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              const target = runIdInput.trim() || 'run_01';
-              setInspectingRunId(target);
-            }}
-          >
-            Inspect Run Prompt Pack
-          </Button>
-        </CardContent>
-      </Card>
+      {canReadRun && (
+        <Card>
+          <CardContent className="flex flex-wrap items-center gap-2 py-3">
+            <Input
+              data-testid="prompt-pack-run-id"
+              aria-label="Run ID for prompt pack"
+              placeholder="Run ULID (26 chars)"
+              value={runIdInput}
+              onChange={(e) => setRunIdInput(e.target.value)}
+              className="w-64"
+            />
+            <Button
+              data-testid="prompt-pack-open"
+              variant="outline"
+              size="sm"
+              disabled={!isUlid(runIdInput)}
+              onClick={() => {
+                if (isUlid(runIdInput)) {
+                  setInspectingRunId(runIdInput.trim());
+                }
+              }}
+            >
+              Inspect Run Prompt Pack
+            </Button>
+          </CardContent>
+        </Card>
+      )}
 
       {inspectingRunId && (
         <PromptPackInspector
@@ -808,8 +855,11 @@ export function PromptStudioScreen({
                             type="button"
                             disabled={!editorOpen}
                             onClick={() => {
+                              const cleanName = v.name.replace(/^\./, '');
                               const expr =
-                                v.trust === 'untrusted' ? `{{fence .${v.name}}}` : `{{.${v.name}}}`;
+                                v.trust === 'untrusted'
+                                  ? `{{ fence .${cleanName} "${cleanName}" }}`
+                                  : `{{ .${cleanName} }}`;
                               setDraftTemplate((prev) => `${prev}${expr}`);
                             }}
                             className="border px-2 py-0.5 font-mono text-xs"
@@ -825,7 +875,7 @@ export function PromptStudioScreen({
                     </div>
                   )}
 
-                  {/* Default / Effective template (locked slots read-only indicator) */}
+                  {/* Default / Effective template */}
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-semibold">Effective Layer Chain</span>
@@ -998,36 +1048,33 @@ export function PromptStudioScreen({
                           data-testid="prompt-override-save"
                           variant="primary"
                           size="sm"
-                          disabled={saveDraftMutation.isPending}
+                          disabled={
+                            saveDraftMutation.isPending ||
+                            (scopeKind !== 'account' && !scopeId.trim())
+                          }
                           onClick={() => saveDraftMutation.mutate()}
                         >
                           {saveDraftMutation.isPending ? 'Saving…' : 'Save draft'}
                         </Button>
-                        {(editingOverrideId ?? currentOverride?.id) && (
+                        {editingOverrideId && (
                           <Button
                             data-testid="prompt-override-activate"
                             variant="outline"
                             size="sm"
                             disabled={activateMutation.isPending}
-                            onClick={() => {
-                              const id = editingOverrideId ?? currentOverride?.id;
-                              if (id) activateMutation.mutate(id);
-                            }}
+                            onClick={() => activateMutation.mutate(editingOverrideId)}
                           >
                             Activate
                           </Button>
                         )}
-                        {(editingOverrideId ?? currentOverride?.id) && (
+                        {editingOverrideId && (
                           <Button
                             data-testid="prompt-override-archive"
                             variant="danger"
                             size="sm"
                             onClick={() => {
-                              const id = editingOverrideId ?? currentOverride?.id;
-                              if (id) {
-                                setArchiveTargetId(id);
-                                setArchiveConfirmOpen(true);
-                              }
+                              setArchiveTargetId(editingOverrideId);
+                              setArchiveConfirmOpen(true);
                             }}
                           >
                             Archive
@@ -1127,13 +1174,29 @@ export function PromptStudioScreen({
                     <CardDescription>Dry-run render across all enabled slots</CardDescription>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
-                    <Input
+                    <select
                       aria-label="Preview bot ID"
-                      placeholder="Bot ID"
+                      data-testid="prompt-preview-bot-select"
                       value={previewBotId}
                       onChange={(e) => setPreviewBotId(e.target.value)}
-                      className="w-32"
-                    />
+                      className="border px-2 py-1 text-xs"
+                      style={{
+                        borderColor: 'var(--hugo-fill-border-strong)',
+                        backgroundColor: 'var(--hugo-fill-control)',
+                        color: 'var(--hugo-ink-primary)',
+                        borderRadius: 'var(--hugo-radius-sm)',
+                      }}
+                    >
+                      <option value="">Select bot…</option>
+                      {previewBotId && !previewBotInList && (
+                        <option value={previewBotId}>{previewBotId}</option>
+                      )}
+                      {bots.map((bot) => (
+                        <option key={bot.id} value={bot.id}>
+                          {bot.name} ({bot.address ?? bot.handle ?? bot.id})
+                        </option>
+                      ))}
+                    </select>
                     <select
                       aria-label="Preview scenario"
                       value={previewScenario}
@@ -1156,7 +1219,7 @@ export function PromptStudioScreen({
                       data-testid="prompt-preview-run"
                       variant="primary"
                       size="sm"
-                      disabled={previewMutation.isPending}
+                      disabled={!isUlid(previewBotId) || previewMutation.isPending}
                       onClick={() => previewMutation.mutate()}
                     >
                       {previewMutation.isPending ? 'Rendering…' : 'Preview assembly'}

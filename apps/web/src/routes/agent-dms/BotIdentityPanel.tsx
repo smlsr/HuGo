@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { components } from '@hugo/api-client-ts';
 import {
@@ -14,6 +14,8 @@ import {
 } from '../../components/ui';
 import { createIdempotencyKey, useApiClient } from '../../app/api';
 import { useOnlineStatus, usePermissions } from '../../app/auth';
+import { isUlid } from '../../lib/ids';
+import { useBot } from '../../lib/useBot';
 import { peerModeLabel } from './AgentDmsScreen';
 
 type BotPeerPolicy = components['schemas']['BotPeerPolicy'];
@@ -28,29 +30,45 @@ export function BotIdentityPanel({ botId, onNavigatePeer }: BotIdentityPanelProp
   const api = useApiClient();
   const queryClient = useQueryClient();
   const online = useOnlineStatus();
-  const { hasPermission } = usePermissions();
+  const { permissionsLoaded, hasPermission } = usePermissions();
 
+  const canReadBot = hasPermission('bot', 'read');
   const canWriteBot = hasPermission('bot', 'write');
   const canAdminBot = hasPermission('bot', 'admin');
 
-  const [handle, setHandle] = useState<string>(botId);
+  const botQuery = useBot(botId);
+
+  const [handle, setHandle] = useState<string>('');
   const [peerCard, setPeerCard] = useState<string>('');
-  const [timezone, setTimezone] = useState<string>('America/New_York');
+  const [timezone, setTimezone] = useState<string>('');
   const [ownerUserId, setOwnerUserId] = useState<string>('');
-  const [resolvedAddress, setResolvedAddress] = useState<string>(`@${botId}`);
+  const [resolvedAddress, setResolvedAddress] = useState<string>('');
   const [tasksOpen, setTasksOpen] = useState<boolean>(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
+  useEffect(() => {
+    const bot = botQuery.data;
+    if (!bot) return;
+    setHandle(bot.handle ?? '');
+    setPeerCard(bot.peer_card ?? '');
+    setTimezone(bot.timezone ?? '');
+    setResolvedAddress(bot.address ?? (bot.handle ? `@${bot.handle}` : ''));
+    if (bot.owner_user_id) {
+      setOwnerUserId(bot.owner_user_id);
+    }
+  }, [botQuery.data]);
+
   const policyQuery = useQuery<BotPeerPolicy>({
     queryKey: ['bot-peer-policy', botId],
+    enabled: permissionsLoaded && canReadBot,
     queryFn: async ({ signal }) => {
       const { data, response } = await api.GET('/api/v1/bots/{botId}/peer-policy', {
         params: { path: { botId } },
         signal,
       });
       if (!response.ok || !data) {
-        return { bot_id: botId, inbound_mode: 'approve_requests' };
+        throw new Error(`Failed to load peer policy (HTTP ${response.status}).`);
       }
       return data;
     },
@@ -58,13 +76,15 @@ export function BotIdentityPanel({ botId, onNavigatePeer }: BotIdentityPanelProp
 
   const tasksQuery = useQuery<BotTask[]>({
     queryKey: ['bot-tasks', botId],
-    enabled: tasksOpen,
+    enabled: permissionsLoaded && canReadBot && tasksOpen,
     queryFn: async ({ signal }) => {
       const { data, response } = await api.GET('/api/v1/bots/{botId}/tasks', {
         params: { path: { botId } },
         signal,
       });
-      if (!response.ok || !data) return [];
+      if (!response.ok || !data) {
+        throw new Error(`Failed to load named tasks (HTTP ${response.status}).`);
+      }
       return data.items;
     },
   });
@@ -88,9 +108,11 @@ export function BotIdentityPanel({ botId, onNavigatePeer }: BotIdentityPanelProp
       }
       return data;
     },
-    onSuccess: (identity) => {
-      setResolvedAddress(identity.address ?? `@${identity.handle}`);
-      setStatusMessage(`Updated handle to ${identity.address ?? `@${identity.handle}`}.`);
+    onSuccess: async (identity) => {
+      const nextAddr = identity.address ?? `@${identity.handle}`;
+      setResolvedAddress(nextAddr);
+      setStatusMessage(`Updated handle to ${nextAddr}.`);
+      await queryClient.invalidateQueries({ queryKey: ['bot', botId] });
     },
     onError: (err) => setErrorMessage(err instanceof Error ? err.message : 'Identity save failed.'),
   });
@@ -112,18 +134,60 @@ export function BotIdentityPanel({ botId, onNavigatePeer }: BotIdentityPanelProp
     },
     onSuccess: async (identity) => {
       setStatusMessage(`Owner updated to ${identity.owner_user_id ?? ownerUserId}.`);
-      await queryClient.invalidateQueries({ queryKey: ['bot-peer-policy', botId] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['bot', botId] }),
+        queryClient.invalidateQueries({ queryKey: ['bot-peer-policy', botId] }),
+      ]);
     },
     onError: (err) => setErrorMessage(err instanceof Error ? err.message : 'Owner update failed.'),
   });
 
-  const mode = policyQuery.data?.inbound_mode ?? 'approve_requests';
+  if (!permissionsLoaded) {
+    return (
+      <section data-testid="screen-bot-panel" className="space-y-4">
+        <ScreenState state="loading" />
+      </section>
+    );
+  }
+
+  if (!canReadBot) {
+    return (
+      <section data-testid="screen-bot-panel" className="space-y-4">
+        <div data-testid="shell-forbidden">
+          <ScreenState state="error" errorMessage="You do not have permission to view this bot." />
+        </div>
+      </section>
+    );
+  }
+
+  if (botQuery.isPending) {
+    return (
+      <section data-testid="screen-bot-panel" className="space-y-4">
+        <ScreenState state="loading" />
+      </section>
+    );
+  }
+
+  if (botQuery.isError) {
+    return (
+      <section data-testid="screen-bot-panel" className="space-y-4">
+        <ScreenState
+          state={online ? 'error' : 'offline'}
+          errorMessage={botQuery.error instanceof Error ? botQuery.error.message : 'Failed to load bot.'}
+          onRetry={() => void botQuery.refetch()}
+        />
+      </section>
+    );
+  }
+
+  const displayAddress = resolvedAddress || botQuery.data?.name || 'Bot';
+  const mode = policyQuery.data?.inbound_mode;
 
   return (
     <section data-testid="screen-bot-panel" className="space-y-4">
       <header className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h1 className="m-0 text-xl font-semibold">Bot Panel — {resolvedAddress}</h1>
+          <h1 className="m-0 text-xl font-semibold">Bot Panel — {displayAddress}</h1>
           <p className="mt-1 text-sm" style={{ color: 'var(--hugo-ink-secondary)' }}>
             Manage bot identity, peer handle, timezone, owner, and named tasks.
           </p>
@@ -143,7 +207,7 @@ export function BotIdentityPanel({ botId, onNavigatePeer }: BotIdentityPanelProp
               }
             }}
           >
-            Peer mode: {peerModeLabel(mode)}
+            Peer mode: {mode ? peerModeLabel(mode) : 'Unavailable'}
           </Button>
           <Button
             data-testid="bot-tasks-open"
@@ -170,12 +234,13 @@ export function BotIdentityPanel({ botId, onNavigatePeer }: BotIdentityPanelProp
       <Card>
         <CardHeader>
           <CardTitle>Identity &amp; Handle</CardTitle>
-          <CardDescription>Address: {resolvedAddress}</CardDescription>
+          <CardDescription>Address: {resolvedAddress || 'Not assigned'}</CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
             <Input
               aria-label="Bot handle"
+              placeholder="handle"
               value={handle}
               onChange={(e) => setHandle(e.target.value)}
               disabled={!canWriteBot}
@@ -189,7 +254,7 @@ export function BotIdentityPanel({ botId, onNavigatePeer }: BotIdentityPanelProp
             />
             <Input
               aria-label="Bot timezone"
-              placeholder="America/New_York"
+              placeholder="IANA zone"
               value={timezone}
               onChange={(e) => setTimezone(e.target.value)}
               disabled={!canWriteBot}
@@ -215,15 +280,15 @@ export function BotIdentityPanel({ botId, onNavigatePeer }: BotIdentityPanelProp
               <Input
                 id="bot-owner-select"
                 data-testid="bot-owner-select"
-                placeholder="owner user ID"
+                placeholder="owner user ULID"
                 value={ownerUserId}
                 onChange={(e) => setOwnerUserId(e.target.value)}
-                className="w-56"
+                className="w-60"
               />
               <Button
                 variant="outline"
                 size="sm"
-                disabled={!ownerUserId.trim() || ownerMutation.isPending}
+                disabled={!isUlid(ownerUserId) || ownerMutation.isPending}
                 onClick={() => ownerMutation.mutate(ownerUserId.trim())}
               >
                 Assign owner
@@ -241,6 +306,16 @@ export function BotIdentityPanel({ botId, onNavigatePeer }: BotIdentityPanelProp
           <CardContent>
             {tasksQuery.isPending ? (
               <ScreenState state="loading" />
+            ) : tasksQuery.isError ? (
+              <ScreenState
+                state="error"
+                errorMessage={
+                  tasksQuery.error instanceof Error
+                    ? tasksQuery.error.message
+                    : 'Failed to load named tasks.'
+                }
+                onRetry={() => void tasksQuery.refetch()}
+              />
             ) : (tasksQuery.data ?? []).length === 0 ? (
               <ScreenState state="empty" emptyTitle="No named tasks yet" />
             ) : (
@@ -252,7 +327,9 @@ export function BotIdentityPanel({ botId, onNavigatePeer }: BotIdentityPanelProp
                   >
                     <div>
                       <div className="font-medium">{task.task_name ?? task.task_slug}</div>
-                      <div className="font-mono text-xs">{task.address ?? `@${botId}/${task.task_slug}`}</div>
+                      <div className="font-mono text-xs">
+                        {task.address ?? (resolvedAddress ? `${resolvedAddress}/${task.task_slug}` : task.task_slug)}
+                      </div>
                     </div>
                     <StatusPill tone="info" label={task.status ?? 'active'} />
                   </li>

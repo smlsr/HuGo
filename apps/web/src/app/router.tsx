@@ -4,6 +4,7 @@ import {
   useRef,
   useState,
   type ComponentType,
+  type ReactNode,
 } from 'react';
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import {
@@ -149,6 +150,63 @@ function statusPillToneForHealth(status: string): { tone: 'ok' | 'warn' | 'error
     return { tone: 'error', label: 'DOWN' };
   }
   return { tone: 'warn', label: status.toUpperCase() || 'DEGRADED' };
+}
+
+function screenDef(id: ScreenId): ScreenRouteDefinition {
+  const found = WEB_SCREEN_ROUTES.find((d) => d.id === id);
+  if (!found) {
+    throw new Error(`Missing ScreenRouteDefinition for ${id}`);
+  }
+  return found;
+}
+
+const PROMPT_PACK_SCREEN_DEF: Pick<
+  ScreenRouteDefinition,
+  'testId' | 'public' | 'requiredPermissions'
+> = {
+  testId: 'screen-prompt-pack',
+  requiredPermissions: [{ obj: 'run', act: 'read' }],
+};
+
+/**
+ * Loading-aware screen permission gate: shows loading while `!permissionsLoaded`,
+ * shows `shell-forbidden` only after permissions load and fail, and otherwise
+ * renders the screen content.
+ */
+export function ScreenGate({
+  def,
+  children,
+}: {
+  def: Pick<ScreenRouteDefinition, 'testId' | 'public' | 'requiredPermissions'>;
+  children: ReactNode;
+}) {
+  const { permissionsLoaded, hasAnyPermission } = usePermissions();
+
+  if (!permissionsLoaded && !def.public) {
+    return (
+      <section data-testid={def.testId} className="space-y-4">
+        <ScreenState state="loading" />
+      </section>
+    );
+  }
+
+  const permitted =
+    def.requiredPermissions.length === 0 || hasAnyPermission(def.requiredPermissions);
+
+  if (!permitted) {
+    return (
+      <section data-testid={def.testId} className="space-y-4">
+        <div data-testid="shell-forbidden">
+          <ScreenState
+            state="error"
+            errorMessage="You do not have permission to view this screen."
+          />
+        </div>
+      </section>
+    );
+  }
+
+  return <>{children}</>;
 }
 
 function ShellHealthView({ buildInfo }: { buildInfo: UiBuildInfo }) {
@@ -707,50 +765,80 @@ export function createAppRouter({
       switch (def.id) {
         case 'S05':
           return (
-            <BotIdentityPanel
-              botId={params.botId ?? 'atlas'}
-              onNavigatePeer={(id) => void navigate({ to: '/bots/$botId/peer', params: { botId: id } })}
-            />
+            <ScreenGate def={def}>
+              <BotIdentityPanel
+                botId={params.botId!}
+                onNavigatePeer={(id) =>
+                  void navigate({ to: '/bots/$botId/peer', params: { botId: id } })
+                }
+              />
+            </ScreenGate>
           );
         case 'S10':
-          return <ApprovalsInboxWithPeers />;
+          return (
+            <ScreenGate def={def}>
+              <ApprovalsInboxWithPeers />
+            </ScreenGate>
+          );
         case 'S11':
           return (
-            <RoutinesOutputBridge
-              onOpenRoutineOutput={(routineId, fireId) =>
-                void navigate({
-                  to: '/routines/$routineId/runs/$fireId',
-                  params: { routineId, fireId },
-                })
-              }
-            />
+            <ScreenGate def={def}>
+              <RoutinesOutputBridge
+                onOpenRoutineOutput={(routineId, fireId) =>
+                  void navigate({
+                    to: '/routines/$routineId/runs/$fireId',
+                    params: { routineId, fireId },
+                  })
+                }
+              />
+            </ScreenGate>
           );
         case 'S46':
-          return <PromptStudioScreen />;
+          return (
+            <ScreenGate def={def}>
+              <PromptStudioScreen />
+            </ScreenGate>
+          );
         case 'S47':
           return (
-            <BoardsScreen
-              onNavigateTopic={(boardId, topicId) =>
-                void navigate({
-                  to: '/boards/$boardId/topics/$topicId',
-                  params: { boardId, topicId },
-                })
-              }
-            />
+            <ScreenGate def={def}>
+              <BoardsScreen
+                onNavigateTopic={(boardId, topicId) =>
+                  void navigate({
+                    to: '/boards/$boardId/topics/$topicId',
+                    params: { boardId, topicId },
+                  })
+                }
+              />
+            </ScreenGate>
           );
         case 'S48':
           return (
-            <BoardTopicScreen
-              boardId={params.boardId ?? 'brd_01'}
-              topicId={params.topicId ?? 'top_01'}
-            />
+            <ScreenGate def={def}>
+              <BoardTopicScreen
+                boardId={params.boardId!}
+                topicId={params.topicId!}
+              />
+            </ScreenGate>
           );
         case 'S49':
-          return <AgentDmsScreen botId={params.botId ?? 'atlas'} />;
+          return (
+            <ScreenGate def={def}>
+              <AgentDmsScreen botId={params.botId!} />
+            </ScreenGate>
+          );
         case 'S50':
-          return <KvCalendarScreen botId={params.botId ?? 'atlas'} />;
+          return (
+            <ScreenGate def={def}>
+              <KvCalendarScreen botId={params.botId!} />
+            </ScreenGate>
+          );
         case 'S51':
-          return <RunTransferAttachmentsScreen runId={params.runId ?? 'run_01'} />;
+          return (
+            <ScreenGate def={def}>
+              <RunTransferAttachmentsScreen runId={params.runId!} />
+            </ScreenGate>
+          );
         default:
           return <ShellScreenView definition={def} />;
       }
@@ -773,7 +861,12 @@ export function createAppRouter({
       component: () => {
         const Custom = screens?.S46;
         const params = useParams({ strict: false }) as Record<string, string | undefined>;
-        return Custom ? <Custom /> : <PromptStudioScreen initialBotId={params.botId} initialScope="bot" />;
+        if (Custom) return <Custom />;
+        return (
+          <ScreenGate def={screenDef('S46')}>
+            <PromptStudioScreen initialBotId={params.botId!} initialScope="bot" />
+          </ScreenGate>
+        );
       },
     }),
     createRoute({
@@ -782,7 +875,12 @@ export function createAppRouter({
       component: () => {
         const Custom = screens?.S46;
         const params = useParams({ strict: false }) as Record<string, string | undefined>;
-        return Custom ? <Custom /> : <PromptPackInspector runId={params.runId ?? 'run_01'} />;
+        if (Custom) return <Custom />;
+        return (
+          <ScreenGate def={PROMPT_PACK_SCREEN_DEF}>
+            <PromptPackInspector runId={params.runId!} />
+          </ScreenGate>
+        );
       },
     }),
     createRoute({
@@ -792,18 +890,19 @@ export function createAppRouter({
         const Custom = screens?.S47;
         const navigate = useNavigate();
         const params = useParams({ strict: false }) as Record<string, string | undefined>;
-        return Custom ? (
-          <Custom />
-        ) : (
-          <BoardsScreen
-            initialBoardId={params.boardId}
-            onNavigateTopic={(boardId, topicId) =>
-              void navigate({
-                to: '/boards/$boardId/topics/$topicId',
-                params: { boardId, topicId },
-              })
-            }
-          />
+        if (Custom) return <Custom />;
+        return (
+          <ScreenGate def={screenDef('S47')}>
+            <BoardsScreen
+              initialBoardId={params.boardId!}
+              onNavigateTopic={(boardId, topicId) =>
+                void navigate({
+                  to: '/boards/$boardId/topics/$topicId',
+                  params: { boardId, topicId },
+                })
+              }
+            />
+          </ScreenGate>
         );
       },
     }),
@@ -813,10 +912,11 @@ export function createAppRouter({
       component: () => {
         const Custom = screens?.S49;
         const params = useParams({ strict: false }) as Record<string, string | undefined>;
-        return Custom ? (
-          <Custom />
-        ) : (
-          <AgentDmsScreen botId={params.botId ?? 'atlas'} initialDmId={params.dmId} />
+        if (Custom) return <Custom />;
+        return (
+          <ScreenGate def={screenDef('S49')}>
+            <AgentDmsScreen botId={params.botId!} initialDmId={params.dmId!} />
+          </ScreenGate>
         );
       },
     }),
@@ -826,10 +926,11 @@ export function createAppRouter({
       component: () => {
         const Custom = screens?.S49;
         const params = useParams({ strict: false }) as Record<string, string | undefined>;
-        return Custom ? (
-          <Custom />
-        ) : (
-          <AgentDmsScreen botId={params.botId ?? 'atlas'} initialFocus="peer" />
+        if (Custom) return <Custom />;
+        return (
+          <ScreenGate def={screenDef('S49')}>
+            <AgentDmsScreen botId={params.botId!} initialFocus="peer" />
+          </ScreenGate>
         );
       },
     }),
@@ -838,7 +939,12 @@ export function createAppRouter({
       path: '/settings/kv',
       component: () => {
         const Custom = screens?.S50;
-        return Custom ? <Custom /> : <KvCalendarScreen initialNamespace="account" />;
+        if (Custom) return <Custom />;
+        return (
+          <ScreenGate def={screenDef('S50')}>
+            <KvCalendarScreen initialNamespace="account" />
+          </ScreenGate>
+        );
       },
     }),
     createRoute({
@@ -847,10 +953,11 @@ export function createAppRouter({
       component: () => {
         const Custom = screens?.S50;
         const params = useParams({ strict: false }) as Record<string, string | undefined>;
-        return Custom ? (
-          <Custom />
-        ) : (
-          <KvCalendarScreen botId={params.botId ?? 'atlas'} initialSection="calendar" />
+        if (Custom) return <Custom />;
+        return (
+          <ScreenGate def={screenDef('S50')}>
+            <KvCalendarScreen botId={params.botId!} initialSection="calendar" />
+          </ScreenGate>
         );
       },
     }),
@@ -859,7 +966,12 @@ export function createAppRouter({
       path: '/calendar',
       component: () => {
         const Custom = screens?.S50;
-        return Custom ? <Custom /> : <KvCalendarScreen initialSection="calendar" />;
+        if (Custom) return <Custom />;
+        return (
+          <ScreenGate def={screenDef('S50')}>
+            <KvCalendarScreen initialSection="calendar" />
+          </ScreenGate>
+        );
       },
     }),
     createRoute({
@@ -868,13 +980,14 @@ export function createAppRouter({
       component: () => {
         const Custom = screens?.S51;
         const params = useParams({ strict: false }) as Record<string, string | undefined>;
-        return Custom ? (
-          <Custom />
-        ) : (
-          <RunTransferAttachmentsScreen
-            routineId={params.routineId ?? 'rt_01'}
-            fireId={params.fireId ?? 'fire_01'}
-          />
+        if (Custom) return <Custom />;
+        return (
+          <ScreenGate def={screenDef('S51')}>
+            <RunTransferAttachmentsScreen
+              routineId={params.routineId!}
+              fireId={params.fireId!}
+            />
+          </ScreenGate>
         );
       },
     }),
@@ -887,24 +1000,17 @@ export function createAppRouter({
     component: () => {
       const Custom = screens?.S21;
       return (
-        <PermissionGate
-          require={[
-            { obj: 'audit', act: 'read' },
-            { obj: 'platform', act: 'read' },
-          ]}
-          fallback={
-            <section data-testid="system-health-page">
-              <div data-testid="shell-forbidden">
-                <ScreenState
-                  state="error"
-                  errorMessage="You do not have permission to view admin system health."
-                />
-              </div>
-            </section>
-          }
+        <ScreenGate
+          def={{
+            testId: 'system-health-page',
+            requiredPermissions: [
+              { obj: 'audit', act: 'read' },
+              { obj: 'platform', act: 'read' },
+            ],
+          }}
         >
           {Custom ? <Custom /> : <ShellHealthView buildInfo={buildInfo} />}
-        </PermissionGate>
+        </ScreenGate>
       );
     },
   });

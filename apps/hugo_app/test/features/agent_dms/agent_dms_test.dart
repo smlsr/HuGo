@@ -5,10 +5,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hugo_api/hugo_api.dart';
 import 'package:hugo_app/app/auth_state.dart';
+import 'package:hugo_app/data/repos/bot_repository.dart';
 import 'package:hugo_app/data/repos/collab_repositories.dart';
+import 'package:hugo_app/data/repos/repo_result.dart';
 import 'package:hugo_app/features/agent_dms/agent_dms.dart';
 import 'package:hugo_ui/hugo_ui.dart';
 import 'package:material_ui/material_ui.dart';
+
+import '../collab_ids.dart';
 
 class _FakeDmsRepository implements DmsRepository {
   _FakeDmsRepository({
@@ -21,13 +25,13 @@ class _FakeDmsRepository implements DmsRepository {
         messages = messages ?? <DirectMessageEntry>[],
         policy = policy ??
             BotPeerPolicy(
-              botId: 'atlas',
+              botId: CollabIds.botAtlas,
               inboundMode: PeerInboundMode.approveRequests,
               maxInboundPerHour: 20,
               grants: <PeerGrant>[
                 PeerGrant(
-                  id: 'grant-1',
-                  targetBotId: 'atlas',
+                  id: CollabIds.grant1,
+                  targetBotId: CollabIds.botAtlas,
                   peerAddress: '@scout',
                   status: PeerGrantStatus.approved,
                   scope: PeerGrantScopeEnum.always,
@@ -41,6 +45,8 @@ class _FakeDmsRepository implements DmsRepository {
   final List<DirectMessageEntry> messages;
   BotPeerPolicy policy;
   final List<PeerRequest> requests;
+  final List<DirectMessageOpenRequest> openedRequests =
+      <DirectMessageOpenRequest>[];
   bool failLoad;
   int listCalls = 0;
 
@@ -60,16 +66,23 @@ class _FakeDmsRepository implements DmsRepository {
   Future<DirectMessageOpenResponse> openDirectMessage(
     DirectMessageOpenRequest request,
   ) async {
+    openedRequests.add(request);
     final dm = DirectMessage(
-      id: 'dm-new',
-      initiator: AgentEndpoint(botId: 'atlas', address: request.fromAddress),
-      recipient: AgentEndpoint(botId: 'scout', address: request.toAddress),
+      id: '01J0SEED000000000000DMC002',
+      initiator: AgentEndpoint(
+        botId: CollabIds.botAtlas,
+        address: request.fromAddress,
+      ),
+      recipient: AgentEndpoint(
+        botId: CollabIds.botScout,
+        address: request.toAddress,
+      ),
       status: DirectMessageStatus.open,
       hop: 0,
     );
     dms.add(dm);
     final entry = DirectMessageEntry(
-      id: 'msg-new',
+      id: '01J0SEED000000000000MSG009',
       dmId: dm.id,
       fromAddress: request.fromAddress,
       intent: request.intent,
@@ -90,7 +103,7 @@ class _FakeDmsRepository implements DmsRepository {
     DirectMessageSendRequest request,
   ) async {
     final entry = DirectMessageEntry(
-      id: 'msg-${messages.length + 1}',
+      id: '01J0SEED000000000000MSG01${messages.length + 1}',
       dmId: dmId,
       fromAddress: '@atlas',
       intent: request.intent,
@@ -168,13 +181,19 @@ class _FakeDmsRepository implements DmsRepository {
 
     if (decision == PeerRequestDecision.allowOnce ||
         decision == PeerRequestDecision.alwaysAllow) {
-      final dmId = req.dmId ?? 'dm-delivered';
+      final dmId = req.dmId ?? CollabIds.dm1;
       if (!dms.any((d) => d.id == dmId)) {
         dms.add(
           DirectMessage(
             id: dmId,
-            initiator: AgentEndpoint(botId: 'helper', address: req.fromAddress),
-            recipient: AgentEndpoint(botId: 'atlas', address: req.toAddress ?? '@atlas'),
+            initiator: AgentEndpoint(
+              botId: CollabIds.botScout,
+              address: req.fromAddress,
+            ),
+            recipient: AgentEndpoint(
+              botId: CollabIds.botAtlas,
+              address: req.toAddress ?? '@atlas',
+            ),
             status: DirectMessageStatus.open,
             hop: 1,
           ),
@@ -182,7 +201,7 @@ class _FakeDmsRepository implements DmsRepository {
       }
       messages.add(
         DirectMessageEntry(
-          id: 'msg-delivered-$requestId',
+          id: '01J0SEED000000000000MSG001',
           dmId: dmId,
           fromAddress: req.fromAddress,
           intent: DirectMessageIntent.question,
@@ -203,15 +222,28 @@ ShellPermissions _perms(List<String> list) => ShellPermissions.fromPayload(
 Widget _wrapScreen({
   required Widget child,
   required DmsRepository repo,
-  required ShellPermissions permissions,
+  required Future<ShellPermissions> Function() permissionsFuture,
+  Bot? bot,
   bool online = true,
   Stream<String>? pushStream,
 }) {
+  final resolvedBot = bot ??
+      Bot(
+        id: CollabIds.botAtlas,
+        name: 'Atlas',
+        handle: 'atlas',
+        address: '@atlas',
+      );
   return ProviderScope(
     key: UniqueKey(),
     overrides: [
       dmsRepositoryProvider.overrideWithValue(repo),
-      shellPermissionsProvider.overrideWith((ref) async => permissions),
+      botSnapshotProvider(CollabIds.botAtlas).overrideWith(
+        (ref) => Stream<CachedSnapshot<Bot?>>.value(
+          CachedSnapshot<Bot?>(data: resolvedBot, source: DataSource.network),
+        ),
+      ),
+      shellPermissionsProvider.overrideWith((ref) => permissionsFuture()),
       collabOnlineProvider.overrideWithValue(online),
       collabPushRefreshProvider.overrideWith(
         (ref) => pushStream ?? const Stream<String>.empty(),
@@ -227,9 +259,9 @@ Widget _wrapScreen({
 void main() {
   group('CAP-COLLAB-UI-04 — Flutter Agent DMs & Peer Policy (S49)', () {
     testWidgets(
-      'CAP-COLLAB-UI-04 AC1 tapping Allow once clears pending peer request and delivers message',
+      'CAP-COLLAB-UI-04 AC1 (A9, A11, X13): Resolves @atlas from botSnapshotProvider (never @<ULID>), gates decisions on approval:answer, and Allow once delivers message',
       (WidgetTester tester) async {
-        tester.view.physicalSize = const Size(1000, 1400);
+        tester.view.physicalSize = const Size(1000, 1500);
         tester.view.devicePixelRatio = 1.0;
         addTearDown(() {
           tester.view.resetPhysicalSize();
@@ -237,13 +269,28 @@ void main() {
         });
 
         final repo = _FakeDmsRepository(
+          dms: <DirectMessage>[
+            DirectMessage(
+              id: CollabIds.dm1,
+              initiator: AgentEndpoint(
+                botId: CollabIds.botAtlas,
+                address: '@atlas',
+              ),
+              recipient: AgentEndpoint(
+                botId: CollabIds.botScout,
+                address: '@scout',
+              ),
+              status: DirectMessageStatus.open,
+              hop: 0,
+            ),
+          ],
           requests: <PeerRequest>[
             PeerRequest(
-              id: 'pr-1',
-              dmId: 'dm-1',
-              fromAddress: '@helper@partner',
+              id: CollabIds.peerRequest1,
+              dmId: CollabIds.dm1,
+              fromAddress: '@scout',
               toAddress: '@atlas',
-              toBotId: 'atlas',
+              toBotId: CollabIds.botAtlas,
               channel: PeerRequestChannel.directMessage,
               preview: 'Can you share Q4 status?',
               status: PeerRequestStatus.pending,
@@ -251,35 +298,71 @@ void main() {
           ],
         );
 
+        // A11: bot:admin WITHOUT approval:answer hides peer request decision buttons
         await tester.pumpWidget(
           _wrapScreen(
-            child: const AgentDmsScreen(botId: 'atlas'),
+            child: const AgentDmsScreen(botId: CollabIds.botAtlas),
             repo: repo,
-            permissions: _perms(
+            permissionsFuture: () async => _perms(
               const <String>['dm:read', 'dm:write', 'bot:read', 'bot:admin'],
             ),
           ),
         );
         await tester.pumpAndSettle();
+        expect(find.byKey(const Key('peer-mode-select')), findsOneWidget);
+        expect(find.byKey(const Key('peer-request-allow-once')), findsNothing);
 
-        expect(find.byKey(const Key('screen-agent-dms')), findsOneWidget);
+        // A9/X13: Header shows @atlas (never @<ULID>) and outgoing DM says "Messaged @scout"
+        expect(find.text('Agent DMs · @atlas'), findsOneWidget);
+        expect(find.textContaining('@${CollabIds.botAtlas}'), findsNothing);
+        expect(find.text('Messaged @scout'), findsOneWidget);
+
+        // With approval:answer, Allow once works and New DM sends fromAddress: '@atlas'
+        await tester.pumpWidget(
+          _wrapScreen(
+            child: const AgentDmsScreen(botId: CollabIds.botAtlas),
+            repo: repo,
+            permissionsFuture: () async => _perms(
+              const <String>[
+                'dm:read',
+                'dm:write',
+                'bot:read',
+                'bot:admin',
+                'approval:answer',
+              ],
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
         expect(find.byKey(const Key('peer-request-allow-once')), findsOneWidget);
-        expect(find.byKey(const Key('peer-request-always')), findsOneWidget);
-        expect(find.byKey(const Key('peer-request-deny')), findsOneWidget);
-        expect(find.byKey(const Key('peer-request-block')), findsOneWidget);
-
         await tester.tap(find.byKey(const Key('peer-request-allow-once')));
         await tester.pumpAndSettle();
 
         expect(find.byKey(const Key('peer-request-allow-once')), findsNothing);
         expect(find.text('No pending peer requests'), findsOneWidget);
         expect(find.text('Can you share Q4 status?'), findsOneWidget);
-        expect(find.text('Delivered'), findsWidgets);
+
+        // A9: New DM sends canonical @atlas as fromAddress
+        await tester.tap(find.byKey(const Key('dm-new')));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const Key('dm-to-address')),
+          '@scout',
+        );
+        await tester.enterText(
+          find.byKey(const Key('dm-new-text')),
+          'Checking in',
+        );
+        await tester.tap(find.byKey(const Key('dm-new-submit')));
+        await tester.pumpAndSettle();
+        expect(repo.openedRequests, hasLength(1));
+        expect(repo.openedRequests.first.fromAddress, equals('@atlas'));
       },
     );
 
     testWidgets(
-      'CAP-COLLAB-UI-04 AC2 inbound mode approve_requests displays text Approve requests plus policy, push refresh, and Casbin gating',
+      'CAP-COLLAB-UI-04 AC2 (A12, A21, X8): Inbound mode text, background push refresh, Casbin gating, loading-aware perms, and zero calls when denied',
       (WidgetTester tester) async {
         tester.view.physicalSize = const Size(1000, 1400);
         tester.view.devicePixelRatio = 1.0;
@@ -288,15 +371,32 @@ void main() {
           tester.view.resetDevicePixelRatio();
         });
 
+        // A21/X8: Loading while permissions pending; 0 API calls when denied
+        final pendingPerm = Completer<ShellPermissions>();
+        final deniedRepo = _FakeDmsRepository();
+        await tester.pumpWidget(
+          _wrapScreen(
+            child: const AgentDmsScreen(botId: CollabIds.botAtlas),
+            repo: deniedRepo,
+            permissionsFuture: () => pendingPerm.future,
+          ),
+        );
+        await tester.pump();
+        expect(find.byKey(const Key('screen-state-loading')), findsOneWidget);
+        pendingPerm.complete(_perms(const <String>['self:read']));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('screen-state-error')), findsOneWidget);
+        expect(deniedRepo.listCalls, equals(0));
+
         final pushCtrl = StreamController<String>.broadcast();
         addTearDown(pushCtrl.close);
         final repo = _FakeDmsRepository();
 
         await tester.pumpWidget(
           _wrapScreen(
-            child: const AgentDmsScreen(botId: 'atlas'),
+            child: const AgentDmsScreen(botId: CollabIds.botAtlas),
             repo: repo,
-            permissions: _perms(
+            permissionsFuture: () async => _perms(
               const <String>['dm:read', 'dm:write', 'bot:read', 'bot:admin'],
             ),
             pushStream: pushCtrl.stream,
@@ -306,51 +406,37 @@ void main() {
 
         expect(find.byKey(const Key('peer-mode-pill')), findsOneWidget);
         expect(find.text('Approve requests'), findsWidgets);
-        expect(find.byKey(const Key('peer-mode-select')), findsOneWidget);
-        expect(find.byKey(const Key('peer-max-inbound')), findsOneWidget);
         expect(find.byKey(const Key('peer-grant-revoke')), findsOneWidget);
 
-        // Revoke standing grant.
         await tester.tap(find.byKey(const Key('peer-grant-revoke')));
         await tester.pumpAndSettle();
         expect(find.byKey(const Key('peer-grant-revoke')), findsNothing);
 
-        // Push event triggers reload.
+        // A12: Background push refresh does not flash loading skeleton
         final before = repo.listCalls;
         pushCtrl.add('dm.message.created');
+        await tester.pump();
+        expect(find.byKey(const Key('screen-state-loading')), findsNothing);
         await tester.pumpAndSettle();
         expect(repo.listCalls, greaterThan(before));
 
-        // Read-only user without bot:admin / dm:write sees no write controls.
+        // Offline & error states
         await tester.pumpWidget(
           _wrapScreen(
-            child: const AgentDmsScreen(botId: 'atlas'),
+            child: const AgentDmsScreen(botId: CollabIds.botAtlas),
             repo: repo,
-            permissions: _perms(const <String>['dm:read', 'bot:read']),
-          ),
-        );
-        await tester.pumpAndSettle();
-        expect(find.byKey(const Key('dm-new')), findsNothing);
-        expect(find.byKey(const Key('peer-mode-select')), findsNothing);
-
-        // Offline state renders cleanly.
-        await tester.pumpWidget(
-          _wrapScreen(
-            child: const AgentDmsScreen(botId: 'atlas'),
-            repo: repo,
-            permissions: _perms(const <String>['dm:read']),
+            permissionsFuture: () async => _perms(const <String>['dm:read']),
             online: false,
           ),
         );
         await tester.pumpAndSettle();
         expect(find.byKey(const Key('screen-state-offline')), findsOneWidget);
 
-        // Error state when repository fails.
         await tester.pumpWidget(
           _wrapScreen(
-            child: const AgentDmsScreen(botId: 'atlas'),
+            child: const AgentDmsScreen(botId: CollabIds.botAtlas),
             repo: _FakeDmsRepository(failLoad: true),
-            permissions: _perms(const <String>['dm:read']),
+            permissionsFuture: () async => _perms(const <String>['dm:read']),
           ),
         );
         await tester.pumpAndSettle();

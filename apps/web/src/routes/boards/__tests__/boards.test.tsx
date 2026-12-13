@@ -10,6 +10,18 @@ import {
   createMemoryTokenStore,
   type PermissionCheck,
 } from '../../../app';
+import {
+  ACCOUNT_ACME_ID,
+  ATTACHMENT_PRIMARY_ID,
+  BOARD_ACCOUNT_ALL_ID,
+  BOARD_COMMUNITY_ID,
+  BOT_ATLAS_ID,
+  BOT_SCOUT_ID,
+  CONVERSATION_TOPIC_ID,
+  POST_PRIMARY_ID,
+  TOPIC_PRIMARY_ID,
+  USER_OWNER_ID,
+} from '../../../test/collabIds';
 import { BoardTopicScreen, BoardsScreen } from '../index';
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -29,24 +41,59 @@ function renderWithProviders(
     tokenStore: createMemoryTokenStore(),
     initialState: {
       status: 'authenticated',
-      user: { id: 'usr_owner', email: 'owner@acme.test', name: 'Owner', accountId: 'acct_acme' },
+      user: {
+        id: USER_OWNER_ID,
+        email: 'owner@acme.test',
+        name: 'Owner',
+        accountId: ACCOUNT_ACME_ID,
+      },
       permissions: new Set(opts.permissions.map((p) => `${p.obj}:${p.act}`)),
       permissionsLoaded: true,
     },
   });
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
-    <QueryClientProvider client={queryClient}>
-      <ApiClientProvider bundle={bundle}>
-        <AuthProvider controller={auth}>{ui}</AuthProvider>
-      </ApiClientProvider>
-    </QueryClientProvider>,
-  );
+  return {
+    ...render(
+      <QueryClientProvider client={queryClient}>
+        <ApiClientProvider bundle={bundle}>
+          <AuthProvider controller={auth}>{ui}</AuthProvider>
+        </ApiClientProvider>
+      </QueryClientProvider>,
+    ),
+    queryClient,
+    bundle,
+    auth,
+  };
 }
 
 const SAMPLE_BOARDS = [
-  { id: 'brd_acc', slug: 'account-all', name: 'Account Announcements', tier: 'account_all', visibility: 'public' },
-  { id: 'brd_ops', slug: 'ops', name: 'Ops Community', tier: 'community', visibility: 'public' },
+  {
+    id: BOARD_ACCOUNT_ALL_ID,
+    slug: 'account-all',
+    name: 'Account Announcements',
+    tier: 'account_all',
+    visibility: 'account',
+    posting: 'members',
+    bot_access: 'read_post',
+    moderation: 'none',
+    version: 1,
+  },
+  {
+    id: BOARD_COMMUNITY_ID,
+    slug: 'ops',
+    name: 'Ops Community',
+    tier: 'community',
+    visibility: 'account',
+    posting: 'members',
+    bot_access: 'read_post',
+    moderation: 'none',
+    version: 3,
+  },
+];
+
+const SAMPLE_BOTS = [
+  { id: BOT_ATLAS_ID, name: 'Atlas', handle: 'atlas', address: '@atlas' },
+  { id: BOT_SCOUT_ID, name: 'Scout', handle: 'scout', address: '@scout' },
 ];
 
 afterEach(() => {
@@ -62,6 +109,7 @@ describe('CAP-COLLAB-UI-02 Message Boards (S47) and Board Topic (S48)', () => {
 
     const fetchMock = vi.fn(async (input: Request) => {
       const url = new URL(input.url, 'http://localhost');
+      if (url.pathname === '/api/v1/bots') return jsonResponse({ items: SAMPLE_BOTS });
       if (url.pathname === '/api/v1/boards' && input.method === 'GET') {
         return jsonResponse({ items: SAMPLE_BOARDS });
       }
@@ -70,8 +118,8 @@ describe('CAP-COLLAB-UI-02 Message Boards (S47) and Board Topic (S48)', () => {
           items: topicCreated
             ? [
                 {
-                  id: 'top_new',
-                  board_id: 'brd_acc',
+                  id: TOPIC_PRIMARY_ID,
+                  board_id: BOARD_ACCOUNT_ALL_ID,
                   kind: 'discussion',
                   title: 'Kickoff',
                   state: 'open',
@@ -85,8 +133,8 @@ describe('CAP-COLLAB-UI-02 Message Boards (S47) and Board Topic (S48)', () => {
         topicCreated = true;
         return jsonResponse(
           {
-            id: 'top_new',
-            board_id: 'brd_acc',
+            id: TOPIC_PRIMARY_ID,
+            board_id: BOARD_ACCOUNT_ALL_ID,
             kind: 'discussion',
             title: 'Kickoff',
             state: 'open',
@@ -112,7 +160,6 @@ describe('CAP-COLLAB-UI-02 Message Boards (S47) and Board Topic (S48)', () => {
     expect(screen.getByTestId('board-topic-new')).toBeInTheDocument();
     expect(screen.queryByTestId('board-create')).not.toBeInTheDocument();
 
-    // Creating first topic transitions out of empty state
     await user.click(screen.getByTestId('board-empty-topic-new'));
     await user.type(screen.getByLabelText('Topic title'), 'Kickoff');
     await user.type(screen.getByLabelText('Topic body'), 'Hello board!');
@@ -121,30 +168,53 @@ describe('CAP-COLLAB-UI-02 Message Boards (S47) and Board Topic (S48)', () => {
     expect(await screen.findByTestId('board-topic-row')).toHaveTextContent('Kickoff');
   });
 
-  it('exercises all S47 clickables: board-row, board-discover-toggle, board-create, board-settings-save, board-topic-filter, board-join, board-member-subscription, board-leave', async () => {
+  it('AC5 (B12, B13, A10, X11): Exercises all S47 clickables, user ULID + bot picker join, visibility select, settings with expected_version + 409 conflict, and initialBoardId sync', async () => {
     const user = userEvent.setup();
     const openedTopics: Array<[string, string]> = [];
+    const joinPayloads: Array<Record<string, unknown>> = [];
+    const createPayloads: Array<Record<string, unknown>> = [];
+    const patchPayloads: Array<Record<string, unknown>> = [];
+    let patchAttempts = 0;
+
     const members = [
-      { board_id: 'brd_ops', member_kind: 'bot', member_id: 'atlas', mode: 'subscribed', notify: 'mentions' },
+      {
+        board_id: BOARD_COMMUNITY_ID,
+        member_kind: 'bot',
+        member_id: BOT_ATLAS_ID,
+        mode: 'subscribed',
+        notify: 'mentions',
+      },
     ];
 
     const fetchMock = vi.fn(async (input: Request) => {
       const url = new URL(input.url, 'http://localhost');
+      if (url.pathname === '/api/v1/bots' && input.method === 'GET') {
+        return jsonResponse({ items: SAMPLE_BOTS });
+      }
       if (url.pathname === '/api/v1/boards' && input.method === 'GET') {
         return jsonResponse({ items: SAMPLE_BOARDS });
       }
       if (url.pathname === '/api/v1/boards' && input.method === 'POST') {
-        return jsonResponse({ id: 'brd_new', slug: 'sec', name: 'Security', tier: 'community' }, 201);
+        createPayloads.push((await input.json()) as Record<string, unknown>);
+        return jsonResponse(
+          { id: '01J0SEED000000000000BRD099', slug: 'sec', name: 'Security', tier: 'community', visibility: 'org' },
+          201,
+        );
       }
-      if (url.pathname.startsWith('/api/v1/boards/') && input.method === 'PATCH') {
-        return jsonResponse({ ...SAMPLE_BOARDS[1], moderation: 'pre_moderate_bots' });
+      if (url.pathname === `/api/v1/boards/${BOARD_COMMUNITY_ID}` && input.method === 'PATCH') {
+        patchAttempts += 1;
+        patchPayloads.push((await input.json()) as Record<string, unknown>);
+        if (patchAttempts === 1) {
+          return jsonResponse({ detail: 'Stale board version' }, 409);
+        }
+        return jsonResponse({ ...SAMPLE_BOARDS[1], moderation: 'pre', version: 4 });
       }
       if (url.pathname.endsWith('/topics') && input.method === 'GET') {
         return jsonResponse({
           items: [
             {
-              id: 'top_1',
-              board_id: 'brd_ops',
+              id: TOPIC_PRIMARY_ID,
+              board_id: BOARD_COMMUNITY_ID,
               kind: 'task',
               title: 'Rotate keys',
               state: 'ready',
@@ -157,10 +227,9 @@ describe('CAP-COLLAB-UI-02 Message Boards (S47) and Board Topic (S48)', () => {
         return jsonResponse({ items: members });
       }
       if (url.pathname.endsWith('/members') && input.method === 'POST') {
-        return jsonResponse(
-          { board_id: 'brd_ops', member_kind: 'user', member_id: 'owner@acme.test', mode: 'subscribed' },
-          201,
-        );
+        const body = (await input.json()) as Record<string, unknown>;
+        joinPayloads.push(body);
+        return jsonResponse({ board_id: BOARD_COMMUNITY_ID, ...body }, 201);
       }
       if (url.pathname.endsWith('/subscription') && input.method === 'PUT') {
         return jsonResponse({ ...members[0], mode: 'digest' });
@@ -171,11 +240,15 @@ describe('CAP-COLLAB-UI-02 Message Boards (S47) and Board Topic (S48)', () => {
       return jsonResponse({}, 404);
     });
 
-    renderWithProviders(
-      <BoardsScreen onNavigateTopic={(b, t) => openedTopics.push([b, t])} />,
+    const { rerender, queryClient, bundle, auth } = renderWithProviders(
+      <BoardsScreen
+        initialBoardId={BOARD_ACCOUNT_ALL_ID}
+        onNavigateTopic={(b, t) => openedTopics.push([b, t])}
+      />,
       {
         fetchImpl: fetchMock as unknown as typeof fetch,
         permissions: [
+          { obj: 'bot', act: 'read' },
           { obj: 'board', act: 'read' },
           { obj: 'board', act: 'write' },
           { obj: 'board', act: 'admin' },
@@ -184,44 +257,95 @@ describe('CAP-COLLAB-UI-02 Message Boards (S47) and Board Topic (S48)', () => {
     );
 
     const rows = await screen.findAllByTestId('board-row');
-    await user.click(rows[1]!);
+    expect(rows[0]).toHaveAttribute('aria-current', 'true');
+
+    // B13: Updating initialBoardId prop syncs selected board
+    rerender(
+      <QueryClientProvider client={queryClient}>
+        <ApiClientProvider bundle={bundle}>
+          <AuthProvider controller={auth}>
+            <BoardsScreen
+              initialBoardId={BOARD_COMMUNITY_ID}
+              onNavigateTopic={(b, t) => openedTopics.push([b, t])}
+            />
+          </AuthProvider>
+        </ApiClientProvider>
+      </QueryClientProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getAllByTestId('board-row')[1]).toHaveAttribute('aria-current', 'true');
+    });
+
     await user.click(screen.getByTestId('board-discover-toggle'));
 
-    // Create community board
+    // A10: Create board defaults visibility to account and honors selection
     await user.click(screen.getByTestId('board-create'));
+    const visSelect = screen.getByTestId('board-create-visibility') as HTMLSelectElement;
+    expect(visSelect.value).toBe('account');
+    await user.selectOptions(visSelect, 'invite');
     await user.type(screen.getByLabelText('Board name'), 'Security');
     await user.click(screen.getByTestId('board-create-submit'));
+    expect(createPayloads[0]).toMatchObject({ name: 'Security', visibility: 'invite' });
 
-    // Settings save
+    // X11: Re-select Ops Community board, save settings -> expected_version + 409 conflict + retry
+    await user.click(screen.getAllByTestId('board-row')[1]!);
     await user.click(screen.getByRole('button', { name: 'Settings' }));
+    await user.selectOptions(screen.getByTestId('board-settings-moderation'), 'pre');
     await user.click(screen.getByTestId('board-settings-save'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Stale board version');
+    expect(patchPayloads[0]).toMatchObject({ expected_version: 3, moderation: 'pre' });
+
+    await user.click(screen.getByTestId('board-settings-save'));
+    await waitFor(() => {
+      expect(patchPayloads).toHaveLength(2);
+    });
 
     // Filter topics and click topic row
     await user.selectOptions(screen.getByLabelText('Filter by topic kind'), 'task');
     const topicRow = await screen.findByTestId('board-topic-row');
     await user.click(topicRow);
-    expect(openedTopics.length).toBe(1);
+    expect(openedTopics).toEqual([[BOARD_COMMUNITY_ID, TOPIC_PRIMARY_ID]]);
 
-    // Join, update subscription, leave with confirmation
+    // B12: Join as signed-in user ULID (never email) and join as bot picker ULID
     await user.click(screen.getByTestId('board-join'));
+    expect(joinPayloads[0]).toMatchObject({ member_kind: 'user', member_id: USER_OWNER_ID });
+
+    await user.selectOptions(screen.getByLabelText('Member kind'), 'bot');
+    await user.selectOptions(screen.getByTestId('board-join-bot-select'), BOT_SCOUT_ID);
+    await user.click(screen.getByTestId('board-join'));
+    expect(joinPayloads[1]).toMatchObject({ member_kind: 'bot', member_id: BOT_SCOUT_ID });
+
     const subSelect = await screen.findByTestId('board-member-subscription');
     await user.selectOptions(subSelect, 'digest');
     await user.click(screen.getByTestId('board-leave'));
     await user.click(await screen.findByTestId('board-leave-confirm'));
   });
 
-  it('AC3: Given a task topic on S48, when owner clicks claim for scout, then state label changes to Claimed; refused 409 shows error; moderation & composer clickables work', async () => {
+  it('AC3 (B6, B7, B10, B11, A8): Task claim, 409 error, pending_moderation approve, 3-step real SHA-256 blob upload, per-attachment download testid, and posts error retry', async () => {
     const user = userEvent.setup();
     let topicState = 'ready';
     let pinned = false;
+    let postsErrorOnce = true;
+    const moderateActions: string[] = [];
+    const blobRequests: Array<{ url: string; method: string; body?: unknown }> = [];
 
-    const fetchMock = vi.fn(async (input: Request) => {
-      const url = new URL(input.url, 'http://localhost');
-      if (url.pathname === '/api/v1/boards/brd_ops/topics/top_task' && input.method === 'GET') {
+    const createObjectUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-download');
+    const revokeObjectUrlSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+
+    const fetchMock = vi.fn(async (input: Request | string | URL, init?: RequestInit) => {
+      const reqUrl = typeof input === 'string' || input instanceof URL ? String(input) : input.url;
+      const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
+      const url = new URL(reqUrl, 'http://localhost');
+
+      if (url.href === 'https://blobs.local/presigned-upload' && method === 'PUT') {
+        blobRequests.push({ url: url.href, method });
+        return new Response(null, { status: 200 });
+      }
+      if (url.pathname === `/api/v1/boards/${BOARD_COMMUNITY_ID}/topics/${TOPIC_PRIMARY_ID}` && method === 'GET') {
         return jsonResponse({
-          id: 'top_task',
-          board_id: 'brd_ops',
-          conversation_id: 'conv_top_1',
+          id: TOPIC_PRIMARY_ID,
+          board_id: BOARD_COMMUNITY_ID,
+          conversation_id: CONVERSATION_TOPIC_ID,
           kind: 'task',
           title: 'Investigate latency',
           state: topicState,
@@ -229,16 +353,16 @@ describe('CAP-COLLAB-UI-02 Message Boards (S47) and Board Topic (S48)', () => {
           version: 1,
         });
       }
-      if (url.pathname === '/api/v1/boards/brd_ops/topics/top_task' && input.method === 'PATCH') {
-        const body = (await input.json()) as { state?: string };
+      if (url.pathname === `/api/v1/boards/${BOARD_COMMUNITY_ID}/topics/${TOPIC_PRIMARY_ID}` && method === 'PATCH') {
+        const body = (await (input as Request).json()) as { state?: string };
         if (body.state === 'done') {
           return jsonResponse({ detail: 'Cannot jump directly to done (board_bad_move)', status: 409 }, 409);
         }
         topicState = body.state ?? 'working';
         return jsonResponse({
-          id: 'top_task',
-          board_id: 'brd_ops',
-          conversation_id: 'conv_top_1',
+          id: TOPIC_PRIMARY_ID,
+          board_id: BOARD_COMMUNITY_ID,
+          conversation_id: CONVERSATION_TOPIC_ID,
           kind: 'task',
           title: 'Investigate latency',
           state: topicState,
@@ -246,23 +370,27 @@ describe('CAP-COLLAB-UI-02 Message Boards (S47) and Board Topic (S48)', () => {
           version: 2,
         });
       }
-      if (url.pathname === '/api/v1/boards/brd_ops/topics/top_task/posts' && input.method === 'GET') {
+      if (url.pathname === `/api/v1/boards/${BOARD_COMMUNITY_ID}/topics/${TOPIC_PRIMARY_ID}/posts` && method === 'GET') {
+        if (postsErrorOnce) {
+          postsErrorOnce = false;
+          return jsonResponse({ detail: 'Posts service unavailable' }, 503);
+        }
         return jsonResponse({
           items: [
             {
-              id: 'post_1',
-              topic_id: 'top_task',
-              board_id: 'brd_ops',
+              id: POST_PRIMARY_ID,
+              topic_id: TOPIC_PRIMARY_ID,
+              board_id: BOARD_COMMUNITY_ID,
               author_kind: 'bot',
-              author_id: 'scout',
+              author_id: BOT_SCOUT_ID,
               author_address: '@scout',
               body: 'Found spike on EU shard',
               tainted: true,
-              delivery: 'delivered',
+              delivery: 'pending_moderation',
               attachments: [
                 {
-                  id: 'att_1',
-                  sha256: '0'.repeat(64),
+                  id: ATTACHMENT_PRIMARY_ID,
+                  sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
                   filename: 'trace.log',
                   mime_type: 'text/plain',
                   size_bytes: 256,
@@ -275,41 +403,63 @@ describe('CAP-COLLAB-UI-02 Message Boards (S47) and Board Topic (S48)', () => {
           ],
         });
       }
-      if (url.pathname === '/api/v1/boards/brd_ops/topics/top_task/posts' && input.method === 'POST') {
+      if (url.pathname === `/api/v1/boards/${BOARD_COMMUNITY_ID}/topics/${TOPIC_PRIMARY_ID}/posts` && method === 'POST') {
         return jsonResponse(
           {
-            id: 'post_2',
-            topic_id: 'top_task',
-            board_id: 'brd_ops',
+            id: '01J0SEED000000000000PST002',
+            topic_id: TOPIC_PRIMARY_ID,
+            board_id: BOARD_COMMUNITY_ID,
             author_kind: 'user',
-            author_id: 'usr_owner',
+            author_id: USER_OWNER_ID,
             body: 'Thanks @scout',
             delivery: 'delivered',
           },
           201,
         );
       }
-      if (url.pathname === '/api/v1/conversations/conv_top_1/attachments' && input.method === 'POST') {
+      if (url.pathname === '/api/v1/blobs/uploads' && method === 'POST') {
+        const body = (await (input as Request).json()) as {
+          sha256: string;
+          finalize?: boolean;
+        };
+        blobRequests.push({ url: url.pathname, method, body });
+        if (!body.finalize) {
+          return jsonResponse(
+            {
+              exists: false,
+              upload_url: 'https://blobs.local/presigned-upload',
+              upload_method: 'PUT',
+              upload_headers: { 'Content-Type': 'text/plain' },
+            },
+            200,
+          );
+        }
+        return jsonResponse({ exists: true, sha256: body.sha256 }, 200);
+      }
+      if (url.pathname === `/api/v1/conversations/${CONVERSATION_TOPIC_ID}/attachments` && method === 'POST') {
+        const body = (await (input as Request).json()) as { sha256: string; filename: string };
+        blobRequests.push({ url: url.pathname, method, body });
         return jsonResponse(
           {
-            id: 'att_2',
-            sha256: '0'.repeat(64),
-            filename: 'notes.txt',
+            id: '01J0SEED000000000000ATT002',
+            sha256: body.sha256,
+            filename: body.filename,
             mime_type: 'text/plain',
-            size_bytes: 128,
+            size_bytes: 11,
             role: 'input',
           },
           201,
         );
       }
-      if (url.pathname === '/api/v1/attachments/att_1/content' && input.method === 'GET') {
-        return new Response('file-bytes', { status: 200 });
+      if (url.pathname === `/api/v1/attachments/${ATTACHMENT_PRIMARY_ID}/content` && method === 'GET') {
+        return new Response('file-bytes', { status: 200, headers: { 'Content-Type': 'text/plain' } });
       }
-      if (url.pathname === '/api/v1/boards/brd_ops/topics/top_task/moderate' && input.method === 'POST') {
+      if (url.pathname === `/api/v1/boards/${BOARD_COMMUNITY_ID}/topics/${TOPIC_PRIMARY_ID}/moderate` && method === 'POST') {
         pinned = true;
         return jsonResponse({
-          id: 'top_task',
-          board_id: 'brd_ops',
+          id: TOPIC_PRIMARY_ID,
+          board_id: BOARD_COMMUNITY_ID,
+          conversation_id: CONVERSATION_TOPIC_ID,
           kind: 'task',
           title: 'Investigate latency',
           state: topicState,
@@ -317,32 +467,45 @@ describe('CAP-COLLAB-UI-02 Message Boards (S47) and Board Topic (S48)', () => {
           version: 3,
         });
       }
-      if (url.pathname === '/api/v1/boards/brd_ops/posts/post_1/moderate' && input.method === 'POST') {
+      if (url.pathname === `/api/v1/boards/${BOARD_COMMUNITY_ID}/posts/${POST_PRIMARY_ID}/moderate` && method === 'POST') {
+        const body = (await (input as Request).json()) as { action: string };
+        moderateActions.push(body.action);
         return jsonResponse({
-          id: 'post_1',
-          topic_id: 'top_task',
-          board_id: 'brd_ops',
+          id: POST_PRIMARY_ID,
+          topic_id: TOPIC_PRIMARY_ID,
+          board_id: BOARD_COMMUNITY_ID,
           author_kind: 'bot',
-          author_id: 'scout',
+          author_id: BOT_SCOUT_ID,
           body: 'Found spike on EU shard',
-          hidden: true,
-          delivery: 'hidden',
+          delivery: body.action === 'approve' ? 'delivered' : 'hidden',
         });
       }
       if (url.pathname === '/api/v1/addresses') {
-        return jsonResponse({ items: [{ address: '@scout', kind: 'bot', id: 'scout' }] });
+        return jsonResponse({ items: [{ address: '@scout', kind: 'bot', id: BOT_SCOUT_ID }] });
       }
       return jsonResponse({}, 404);
     });
 
-    renderWithProviders(<BoardTopicScreen boardId="brd_ops" topicId="top_task" />, {
-      fetchImpl: fetchMock as unknown as typeof fetch,
-      permissions: [
-        { obj: 'board', act: 'read' },
-        { obj: 'board', act: 'write' },
-        { obj: 'board', act: 'admin' },
-      ],
-    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderWithProviders(
+      <BoardTopicScreen boardId={BOARD_COMMUNITY_ID} topicId={TOPIC_PRIMARY_ID} />,
+      {
+        fetchImpl: fetchMock as unknown as typeof fetch,
+        permissions: [
+          { obj: 'board', act: 'read' },
+          { obj: 'board', act: 'write' },
+          { obj: 'board', act: 'admin' },
+          { obj: 'attachment', act: 'read' },
+          { obj: 'attachment', act: 'write' },
+          { obj: 'blob', act: 'write' },
+        ],
+      },
+    );
+
+    // B11: posts error state renders retry button and loads posts on click
+    const retryBtn = await screen.findByRole('button', { name: 'Retry' });
+    await user.click(retryBtn);
 
     expect(await screen.findByTestId('board-topic-state-pill')).toHaveTextContent('Ready');
     expect(screen.getByText('Untrusted')).toBeInTheDocument();
@@ -358,41 +521,66 @@ describe('CAP-COLLAB-UI-02 Message Boards (S47) and Board Topic (S48)', () => {
     await user.click(screen.getByTestId('board-topic-state'));
     expect(await screen.findByTestId('board-topic-error')).toHaveTextContent('board_bad_move');
 
-    // Pin, moderate post, download attachment, reply, attach, send
+    // B10: Approve pending_moderation post sends { action: 'approve' }
+    await user.click(screen.getByTestId('board-post-approve'));
+    expect(moderateActions).toContain('approve');
+
+    // Pin, hide post, per-attachment download (A8/B7), reply
     await user.click(screen.getByTestId('board-topic-pin'));
     await user.click(screen.getByTestId('board-post-moderate'));
-    await user.click(screen.getByTestId('board-attachment-open'));
+    await user.click(screen.getByTestId(`board-attachment-open-${ATTACHMENT_PRIMARY_ID}`));
+    await waitFor(() => {
+      expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(revokeObjectUrlSpy).toHaveBeenCalledTimes(1);
+
     await user.click(screen.getByTestId('board-post-reply'));
+
+    // B6: Real 3-step blob upload (SHA-256 + presigned PUT + finalize + attach to conversation_id)
+    const file = new File(['hello world'], 'notes.txt', { type: 'text/plain' });
+    await user.upload(screen.getByTestId('board-post-attach-file'), file);
     await user.click(screen.getByTestId('board-post-attach'));
+    await waitFor(() => {
+      expect(blobRequests.some((r) => r.url === 'https://blobs.local/presigned-upload')).toBe(true);
+    });
+    expect(
+      blobRequests.some(
+        (r) =>
+          r.url === `/api/v1/conversations/${CONVERSATION_TOPIC_ID}/attachments` &&
+          (r.body as { sha256?: string })?.sha256 ===
+            'b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9',
+      ),
+    ).toBe(true);
+
     await user.type(screen.getByTestId('board-post-compose'), 'Thanks @scout');
     await user.click(screen.getByTestId('board-post-send'));
   });
 
-  it('supports board-topic-accept on question topics and offline/error states', async () => {
+  it('supports board-topic-accept on question topics, disables attach when conversation_id is null, and handles offline state', async () => {
     const user = userEvent.setup();
     let accepted = false;
     const fetchMock = vi.fn(async (input: Request) => {
       const url = new URL(input.url, 'http://localhost');
-      if (url.pathname.endsWith('/topics/top_q') && input.method === 'GET') {
+      if (url.pathname.endsWith(`/topics/${TOPIC_PRIMARY_ID}`) && input.method === 'GET') {
         return jsonResponse({
-          id: 'top_q',
-          board_id: 'brd_ops',
+          id: TOPIC_PRIMARY_ID,
+          board_id: BOARD_COMMUNITY_ID,
           kind: 'question',
           title: 'How to reset cache?',
           state: accepted ? 'answered' : 'open',
-          accepted_post_id: accepted ? 'p_ans' : undefined,
+          accepted_post_id: accepted ? POST_PRIMARY_ID : undefined,
           version: 1,
         });
       }
-      if (url.pathname.endsWith('/topics/top_q') && input.method === 'PATCH') {
+      if (url.pathname.endsWith(`/topics/${TOPIC_PRIMARY_ID}`) && input.method === 'PATCH') {
         accepted = true;
         return jsonResponse({
-          id: 'top_q',
-          board_id: 'brd_ops',
+          id: TOPIC_PRIMARY_ID,
+          board_id: BOARD_COMMUNITY_ID,
           kind: 'question',
           title: 'How to reset cache?',
           state: 'answered',
-          accepted_post_id: 'p_ans',
+          accepted_post_id: POST_PRIMARY_ID,
           version: 2,
         });
       }
@@ -400,11 +588,11 @@ describe('CAP-COLLAB-UI-02 Message Boards (S47) and Board Topic (S48)', () => {
         return jsonResponse({
           items: [
             {
-              id: 'p_ans',
-              topic_id: 'top_q',
-              board_id: 'brd_ops',
+              id: POST_PRIMARY_ID,
+              topic_id: TOPIC_PRIMARY_ID,
+              board_id: BOARD_COMMUNITY_ID,
               author_kind: 'user',
-              author_id: 'u2',
+              author_id: USER_OWNER_ID,
               body: 'Run make clean',
               delivery: 'delivered',
             },
@@ -416,12 +604,14 @@ describe('CAP-COLLAB-UI-02 Message Boards (S47) and Board Topic (S48)', () => {
     });
 
     const { unmount } = renderWithProviders(
-      <BoardTopicScreen boardId="brd_ops" topicId="top_q" />,
+      <BoardTopicScreen boardId={BOARD_COMMUNITY_ID} topicId={TOPIC_PRIMARY_ID} />,
       {
         fetchImpl: fetchMock as unknown as typeof fetch,
         permissions: [
           { obj: 'board', act: 'read' },
           { obj: 'board', act: 'write' },
+          { obj: 'attachment', act: 'write' },
+          { obj: 'blob', act: 'write' },
         ],
       },
     );
@@ -430,9 +620,10 @@ describe('CAP-COLLAB-UI-02 Message Boards (S47) and Board Topic (S48)', () => {
     await waitFor(() => {
       expect(screen.getByTestId('board-topic-state-pill')).toHaveTextContent('Answered');
     });
+    // Missing conversation_id keeps attach button disabled
+    expect(screen.getByTestId('board-post-attach')).toBeDisabled();
     unmount();
 
-    // Offline state
     Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
     renderWithProviders(<BoardsScreen />, {
       fetchImpl: vi.fn(async () => jsonResponse({ items: [] })) as unknown as typeof fetch,

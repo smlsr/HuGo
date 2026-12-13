@@ -739,7 +739,11 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `board-row` | opens the board with its topic list |
 | `board-discover-toggle` | lists discoverable community boards (`listBoards?discover=true`) |
 | `board-create` | creates a community board via `createBoard` (hidden without `board:admin`) |
-| `board-settings-save` | saves posting, bot access, moderation and guards via `updateBoard` (hidden without `board:admin`) |
+| `board-create-visibility` | selects board visibility (`account`, `public`, `invite`, defaulting to `account`) |
+| `board-settings-posting` | selects board posting policy (`members`, `admins`, `anyone`) before saving |
+| `board-settings-bot-access` | selects board bot access (`none`, `read`, `read_post`) before saving |
+| `board-settings-moderation` | selects board moderation (`none`, `pre`, `post`) before saving |
+| `board-settings-save` | saves posting, bot access, moderation and guards via `updateBoard` with `expected_version` (hidden without `board:admin`) |
 | `board-topic-new` | opens the new-topic form with kind (`discussion`, `question`, `task`, `data`, `announcement`) and posts via `createBoardTopic` |
 | `board-topic-row` | opens `S48` for that topic |
 | `board-topic-filter` | filters topics by kind and state |
@@ -757,14 +761,16 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | Clickable (test id) | Result |
 | --- | --- |
 | `board-post-compose` | focuses the reply box with `@address` completion |
-| `board-post-attach` | uploads a file via `addConversationAttachment` and shows it as a chip |
+| `board-post-attach-file` | selects a real local file (`<input type="file">`) hashed with SHA-256 and uploaded via the 3-step blobs flow |
+| `board-post-attach` | uploads the selected file via `blobs/uploads` + `addConversationAttachment` and shows it as a chip (disabled when `topic.conversation_id` is absent) |
 | `board-post-send` | posts via `createBoardPost` and shows the post with its delivery status |
 | `board-post-reply` | replies to a specific post (`reply_to_post_id`) |
 | `board-topic-accept` | marks the selected reply as the accepted answer via `updateBoardTopic` (asker or asker bot's owner only) |
 | `board-topic-state` | moves a task topic between allowed states via `updateBoardTopic`; refused moves show the error text |
 | `board-topic-pin` | pins or locks the topic via `moderateBoardTopic` (hidden without `board:admin`) |
-| `board-post-moderate` | approves, hides or restores a post via `moderateBoardPost` (hidden without `board:admin`) |
-| `board-attachment-open` | downloads the attachment via `downloadAttachment` |
+| `board-post-approve` | approves a `pending_moderation` post via `moderateBoardPost(approve)` (hidden without `board:admin`) |
+| `board-post-moderate` | hides or restores a post via `moderateBoardPost` (hidden without `board:admin`) |
+| `board-attachment-open-<id>` | downloads the specific attachment (`id`) via `downloadAttachment` (legacy alias: `board-attachment-open`) |
 
 ## S49 Agent DMs & Peer Requests (`CR-018`, `D-084`..`D-086`)
 
@@ -796,7 +802,9 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 
 | Clickable (test id) | Result |
 | --- | --- |
-| `kv-namespace-tab` | switches between `bot`, `task` and `account` namespaces |
+| `kv-namespace-tab` | switches between `bot`, `task` and `account` namespaces (account-only when opened without `botId`) |
+| `kv-new` | clears the KV editor to create a new key without carrying over a selected entry's version |
+| `kv-value-type` | selects the KV value type (`string`, `number`, `boolean`, `json`, `list`, `datetime`) and validates input |
 | `kv-row` | opens the entry with typed value, version, provenance and TTL |
 | `kv-edit-save` | saves via `putBotKV` / `putAccountKV` with `If-Match`; a stale version shows the conflict and current value |
 | `kv-pin-toggle` | pins or unpins the entry |
@@ -821,11 +829,13 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `run-transfer-confirm` | starts the transfer via `createRunTransfer` and shows status `Requested`, then `Parked`, `Granted`, `Resumed` |
 | `run-transfer-cancel` | cancels before grant via `cancelRunTransfer` |
 | `bot-transfer-all` | moves all of a bot's open tasks via `transferBotTasks` |
-| `run-attachment-add` | uploads an input via `addRunAttachment` |
+| `run-attachment-add-file` | selects a real local file (`<input type="file">`) for a run attachment upload |
+| `run-attachment-add` | uploads an input via 3-step `blobs/uploads` + `addRunAttachment` |
 | `run-attachment-open` | downloads via `downloadAttachment` |
 | `run-attachment-delete` | deletes via `deleteAttachment` after confirmation |
-| `routine-output-open` | shows the fire's output summary, sentinel and attachments via `getRoutineRunOutput` |
-| `routine-attachments-save` | saves the routine's standing context files via `putRoutineAttachments` |
+| `routine-output-open` | shows the fire's output summary, sentinel and attachments via `getRoutineRunOutput` (gated on `attachment:read`) |
+| `routine-attachments-file` | selects a real local file (`<input type="file">`) to add to a routine's standing context files |
+| `routine-attachments-save` | merges uploaded files with existing standing files (max 20) and saves via `putRoutineAttachments` (gated on `attachment:write`) |
 
 ## Additive Clickables on Existing Screens (`CR-018`)
 

@@ -711,8 +711,28 @@ clickables:
   persona: owner@acme.test
 - screen: S47
   route: /boards
+  testid: board-create-visibility
+  expect: 'selects board visibility (account, public, invite; defaults to account)'
+  persona: owner@acme.test
+- screen: S47
+  route: /boards
+  testid: board-settings-posting
+  expect: 'selects board posting policy before saving'
+  persona: owner@acme.test
+- screen: S47
+  route: /boards
+  testid: board-settings-bot-access
+  expect: 'selects board bot access policy before saving'
+  persona: owner@acme.test
+- screen: S47
+  route: /boards
+  testid: board-settings-moderation
+  expect: 'selects board moderation policy before saving'
+  persona: owner@acme.test
+- screen: S47
+  route: /boards
   testid: board-settings-save
-  expect: 'saves posting, bot access, moderation and guards via updateBoard (hidden without board:admin)'
+  expect: 'saves posting, bot access, moderation and guards via updateBoard with expected_version (hidden without board:admin)'
   persona: owner@acme.test
 - screen: S47
   route: /boards
@@ -751,6 +771,11 @@ clickables:
   persona: owner@acme.test
 - screen: S48
   route: /boards/:boardId/topics/:topicId
+  testid: board-post-attach-file
+  expect: selects a local file hashed with SHA-256 and uploaded via blobs/uploads
+  persona: owner@acme.test
+- screen: S48
+  route: /boards/:boardId/topics/:topicId
   testid: board-post-attach
   expect: uploads a file via addConversationAttachment and shows it as a chip
   persona: owner@acme.test
@@ -781,13 +806,18 @@ clickables:
   persona: owner@acme.test
 - screen: S48
   route: /boards/:boardId/topics/:topicId
-  testid: board-post-moderate
-  expect: 'approves, hides or restores a post via moderateBoardPost (hidden without board:admin)'
+  testid: board-post-approve
+  expect: 'approves a pending_moderation post via moderateBoardPost(approve) (hidden without board:admin)'
   persona: owner@acme.test
 - screen: S48
   route: /boards/:boardId/topics/:topicId
-  testid: board-attachment-open
-  expect: downloads the attachment via downloadAttachment
+  testid: board-post-moderate
+  expect: 'hides or restores a post via moderateBoardPost (hidden without board:admin)'
+  persona: owner@acme.test
+- screen: S48
+  route: /boards/:boardId/topics/:topicId
+  testid: board-attachment-open-<id>
+  expect: downloads the specific attachment via downloadAttachment
   persona: owner@acme.test
 - screen: S49
   route: /bots/:botId/dms
@@ -848,6 +878,16 @@ clickables:
   route: /bots/:botId/memory/kv
   testid: kv-namespace-tab
   expect: 'switches between bot, task and account namespaces'
+  persona: owner@acme.test
+- screen: S50
+  route: /bots/:botId/memory/kv
+  testid: kv-new
+  expect: 'clears the KV editor to create a new key without carrying over a selected version'
+  persona: owner@acme.test
+- screen: S50
+  route: /bots/:botId/memory/kv
+  testid: kv-value-type
+  expect: 'selects and validates KV value type (string, number, boolean, json, list, datetime)'
   persona: owner@acme.test
 - screen: S50
   route: /bots/:botId/memory/kv
@@ -921,6 +961,11 @@ clickables:
   persona: owner@acme.test
 - screen: S51
   route: /runs/:runId
+  testid: run-attachment-add-file
+  expect: selects a local file for run attachment upload
+  persona: owner@acme.test
+- screen: S51
+  route: /runs/:runId
   testid: run-attachment-add
   expect: uploads an input via addRunAttachment
   persona: owner@acme.test
@@ -938,6 +983,11 @@ clickables:
   route: /runs/:runId
   testid: routine-output-open
   expect: 'shows the fire''s output summary, sentinel and attachments via getRoutineRunOutput'
+  persona: owner@acme.test
+- screen: S51
+  route: /runs/:runId
+  testid: routine-attachments-file
+  expect: selects a local file to merge into routine standing attachments
   persona: owner@acme.test
 - screen: S51
   route: /runs/:runId

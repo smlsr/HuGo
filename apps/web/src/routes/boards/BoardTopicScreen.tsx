@@ -15,6 +15,7 @@ import {
 } from '../../components/ui';
 import { createIdempotencyKey, useApiClient } from '../../app/api';
 import { useOnlineStatus, usePermissions } from '../../app/auth';
+import { downloadAttachmentBlob, uploadBlob } from '../../lib/blobs';
 import { topicStateLabel } from './BoardsScreen';
 
 type BoardTopic = components['schemas']['BoardTopic'];
@@ -72,20 +73,24 @@ export function BoardTopicScreen({ boardId, topicId }: BoardTopicScreenProps) {
   const canRead = hasPermission('board', 'read');
   const canWrite = hasPermission('board', 'write');
   const canAdmin = hasPermission('board', 'admin');
+  const canReadAttachment = hasPermission('attachment', 'read');
+  const canWriteAttachment = hasPermission('attachment', 'write');
+  const canWriteBlob = hasPermission('blob', 'write');
 
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [composerBody, setComposerBody] = useState<string>('');
   const [replyToPostId, setReplyToPostId] = useState<string | null>(null);
   const [attachedIds, setAttachedIds] = useState<string[]>([]);
-  const [attachName, setAttachName] = useState<string>('notes.txt');
-  const [claimBotId, setClaimBotId] = useState<string>('scout');
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [claimBotId, setClaimBotId] = useState<string>('');
   const [selectedTaskState, setSelectedTaskState] = useState<BoardTopicState>('working');
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
 
   const topicQuery = useQuery<BoardTopic>({
     queryKey: ['board-topic', boardId, topicId],
-    enabled: canRead,
+    enabled: permissionsLoaded && canRead,
     queryFn: async ({ signal }) => {
       const { data, error, response } = await api.GET('/api/v1/boards/{boardId}/topics/{topicId}', {
         params: { path: { boardId, topicId } },
@@ -100,7 +105,7 @@ export function BoardTopicScreen({ boardId, topicId }: BoardTopicScreenProps) {
 
   const postsQuery = useQuery<BoardPost[]>({
     queryKey: ['board-posts', boardId, topicId],
-    enabled: canRead,
+    enabled: permissionsLoaded && canRead,
     queryFn: async ({ signal }) => {
       const { data, error, response } = await api.GET(
         '/api/v1/boards/{boardId}/topics/{topicId}/posts',
@@ -118,7 +123,7 @@ export function BoardTopicScreen({ boardId, topicId }: BoardTopicScreenProps) {
 
   const directoryQuery = useQuery<AddressDirectoryEntry[]>({
     queryKey: ['address-directory'],
-    enabled: canRead && canWrite,
+    enabled: permissionsLoaded && canRead && canWrite,
     queryFn: async ({ signal }) => {
       const { data, response } = await api.GET('/api/v1/addresses', { signal });
       if (!response.ok || !data) return [];
@@ -162,8 +167,14 @@ export function BoardTopicScreen({ boardId, topicId }: BoardTopicScreenProps) {
   const attachMutation = useMutation({
     mutationFn: async () => {
       setErrorBanner(null);
-      const conversationId = topicQuery.data?.conversation_id ?? topicId;
-      const filename = attachName.trim() || 'attachment.txt';
+      const conversationId = topicQuery.data?.conversation_id;
+      if (!conversationId) {
+        throw new Error('Topic has no backing conversation for attachments.');
+      }
+      if (!selectedFile) {
+        throw new Error('Choose a file to attach first.');
+      }
+      const uploaded = await uploadBlob(api, selectedFile);
       const { data, error, response } = await api.POST(
         '/api/v1/conversations/{conversationId}/attachments',
         {
@@ -172,10 +183,10 @@ export function BoardTopicScreen({ boardId, topicId }: BoardTopicScreenProps) {
             header: { 'Idempotency-Key': createIdempotencyKey('board-attach') },
           },
           body: {
-            sha256: '0'.repeat(64),
-            filename,
-            mime_type: 'text/plain',
-            size_bytes: 128,
+            sha256: uploaded.sha256,
+            filename: uploaded.filename,
+            mime_type: uploaded.mime_type,
+            size_bytes: uploaded.size_bytes,
             role: 'input',
           },
         },
@@ -187,22 +198,22 @@ export function BoardTopicScreen({ boardId, topicId }: BoardTopicScreenProps) {
     },
     onSuccess: (att) => {
       setAttachedIds((prev) => [...prev, att.id]);
+      setSelectedFile(null);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+      }
       setStatusBanner(`Attached ${att.filename}.`);
     },
     onError: (err) => setErrorBanner(err instanceof Error ? err.message : 'Unable to attach file.'),
   });
 
   const downloadAttachmentMutation = useMutation({
-    mutationFn: async (attachmentId: string) => {
-      const { error, response } = await api.GET('/api/v1/attachments/{attachmentId}/content', {
-        params: { path: { attachmentId } },
-      });
-      if (!response.ok) {
-        throw new Error(problemMessage(error, `Failed to download attachment (HTTP ${response.status}).`));
-      }
-      return attachmentId;
+    mutationFn: async ({ attachmentId, filename }: { attachmentId: string; filename: string }) => {
+      setErrorBanner(null);
+      await downloadAttachmentBlob(api, attachmentId, filename);
+      return filename;
     },
-    onSuccess: (id) => setStatusBanner(`Downloaded attachment ${id}.`),
+    onSuccess: (filename) => setStatusBanner(`Downloaded attachment ${filename}.`),
     onError: (err) => setErrorBanner(err instanceof Error ? err.message : 'Download failed.'),
   });
 
@@ -291,7 +302,15 @@ export function BoardTopicScreen({ boardId, topicId }: BoardTopicScreenProps) {
     onError: (err) => setErrorBanner(err instanceof Error ? err.message : 'Post moderation failed.'),
   });
 
-  if (permissionsLoaded && !canRead) {
+  if (!permissionsLoaded) {
+    return (
+      <section data-testid="screen-board-topic" className="space-y-4">
+        <ScreenState state="loading" />
+      </section>
+    );
+  }
+
+  if (!canRead) {
     return (
       <section data-testid="screen-board-topic" className="space-y-4">
         <div data-testid="shell-forbidden">
@@ -304,7 +323,7 @@ export function BoardTopicScreen({ boardId, topicId }: BoardTopicScreenProps) {
   let lifecycle: ScreenLifecycleState = 'ready';
   if (!online && !topicQuery.data) {
     lifecycle = 'offline';
-  } else if (!permissionsLoaded || topicQuery.isPending) {
+  } else if (topicQuery.isPending) {
     lifecycle = 'loading';
   } else if (topicQuery.isError) {
     lifecycle = !online ? 'offline' : 'error';
@@ -314,6 +333,7 @@ export function BoardTopicScreen({ boardId, topicId }: BoardTopicScreenProps) {
 
   const topic = topicQuery.data;
   const posts = postsQuery.data ?? [];
+  const canUploadAttachments = canWriteAttachment && canWriteBlob;
 
   return (
     <section data-testid="screen-board-topic" className="space-y-4">
@@ -380,7 +400,7 @@ export function BoardTopicScreen({ boardId, topicId }: BoardTopicScreenProps) {
                     aria-label="Claim for bot"
                     value={claimBotId}
                     onChange={(e) => setClaimBotId(e.target.value)}
-                    placeholder="Bot handle (e.g. scout)"
+                    placeholder="Bot handle"
                     className="w-40"
                   />
                   <select
@@ -459,6 +479,16 @@ export function BoardTopicScreen({ boardId, topicId }: BoardTopicScreenProps) {
               <CardContent className="space-y-3">
                 {postsQuery.isPending ? (
                   <ScreenState state="loading" />
+                ) : postsQuery.isError ? (
+                  <ScreenState
+                    state="error"
+                    errorMessage={
+                      postsQuery.error instanceof Error
+                        ? postsQuery.error.message
+                        : 'Failed to load posts.'
+                    }
+                    onRetry={() => void postsQuery.refetch()}
+                  />
                 ) : posts.length === 0 ? (
                   <ScreenState
                     state="empty"
@@ -521,6 +551,21 @@ export function BoardTopicScreen({ boardId, topicId }: BoardTopicScreenProps) {
                                   Accept answer
                                 </Button>
                               )}
+                              {canAdmin && post.delivery === 'pending_moderation' && (
+                                <Button
+                                  data-testid="board-post-approve"
+                                  variant="primary"
+                                  size="sm"
+                                  onClick={() =>
+                                    moderatePostMutation.mutate({
+                                      postId: post.id,
+                                      action: 'approve',
+                                    })
+                                  }
+                                >
+                                  Approve post
+                                </Button>
+                              )}
                               {canAdmin && (
                                 <Button
                                   data-testid="board-post-moderate"
@@ -550,15 +595,21 @@ export function BoardTopicScreen({ boardId, topicId }: BoardTopicScreenProps) {
                             </pre>
                           )}
 
-                          {post.attachments && post.attachments.length > 0 && (
+                          {canReadAttachment && post.attachments && post.attachments.length > 0 && (
                             <div className="flex flex-wrap gap-2">
                               {post.attachments.map((att) => (
                                 <Button
                                   key={att.id}
-                                  data-testid="board-attachment-open"
+                                  data-testid={`board-attachment-open-${att.id}`}
+                                  data-attachment-id={att.id}
                                   variant="outline"
                                   size="sm"
-                                  onClick={() => downloadAttachmentMutation.mutate(att.id)}
+                                  onClick={() =>
+                                    downloadAttachmentMutation.mutate({
+                                      attachmentId: att.id,
+                                      filename: att.filename,
+                                    })
+                                  }
                                 >
                                   Download {att.filename}
                                 </Button>
@@ -625,26 +676,35 @@ export function BoardTopicScreen({ boardId, topicId }: BoardTopicScreenProps) {
                   />
 
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Input
-                        aria-label="Attachment filename"
-                        value={attachName}
-                        onChange={(e) => setAttachName(e.target.value)}
-                        className="w-40"
-                      />
-                      <Button
-                        data-testid="board-post-attach"
-                        variant="outline"
-                        size="sm"
-                        disabled={attachMutation.isPending}
-                        onClick={() => attachMutation.mutate()}
-                      >
-                        Attach file
-                      </Button>
-                      {attachedIds.length > 0 && (
-                        <StatusPill tone="info" label={`${attachedIds.length} attached`} />
-                      )}
-                    </div>
+                    {canUploadAttachments && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          ref={fileInputRef}
+                          type="file"
+                          data-testid="board-post-attach-file"
+                          aria-label="Attachment file"
+                          disabled={!topic.conversation_id}
+                          onChange={(e) => setSelectedFile(e.target.files?.[0] ?? null)}
+                          className="text-xs"
+                        />
+                        <Button
+                          data-testid="board-post-attach"
+                          variant="outline"
+                          size="sm"
+                          disabled={
+                            !topic.conversation_id ||
+                            !selectedFile ||
+                            attachMutation.isPending
+                          }
+                          onClick={() => attachMutation.mutate()}
+                        >
+                          Attach file
+                        </Button>
+                        {attachedIds.length > 0 && (
+                          <StatusPill tone="info" label={`${attachedIds.length} attached`} />
+                        )}
+                      </div>
+                    )}
                     <Button
                       data-testid="board-post-send"
                       variant="primary"

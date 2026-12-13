@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { components } from '@hugo/api-client-ts';
 import {
@@ -18,6 +18,7 @@ import {
 } from '../../components/ui';
 import { createIdempotencyKey, useApiClient } from '../../app/api';
 import { useOnlineStatus, usePermissions } from '../../app/auth';
+import { useBot } from '../../lib/useBot';
 
 type DirectMessage = components['schemas']['DirectMessage'];
 type DirectMessageEntry = components['schemas']['DirectMessageEntry'];
@@ -88,15 +89,22 @@ export function AgentDmsScreen({
 
   const canReadDm = hasPermission('dm', 'read');
   const canWriteDm = hasPermission('dm', 'write');
+  const canReadBot = hasPermission('bot', 'read');
   const canWriteBot = hasPermission('bot', 'write');
   const canAdminBot = hasPermission('bot', 'admin');
   const canManagePeerPolicy = canAdminBot || canWriteBot;
+  const canDecidePeerRequest = hasPermission('approval', 'answer');
+
+  const botQuery = useBot(botId);
+  const botAddress =
+    botQuery.data?.address ??
+    (botQuery.data?.handle ? `@${botQuery.data.handle}` : '');
 
   const [activeTab, setActiveTab] = useState<'dms' | 'peer'>(initialFocus);
   const [selectedDmId, setSelectedDmId] = useState<string | null>(initialDmId ?? null);
 
   const [newDmOpen, setNewDmOpen] = useState<boolean>(false);
-  const [fromAddress, setFromAddress] = useState<string>(`@${botId}`);
+  const [fromAddress, setFromAddress] = useState<string>('');
   const [toAddress, setToAddress] = useState<string>('');
   const [newDmIntent, setNewDmIntent] = useState<DirectMessageIntent>('question');
   const [newDmText, setNewDmText] = useState<string>('');
@@ -108,9 +116,15 @@ export function AgentDmsScreen({
   const [deliveryStatus, setDeliveryStatus] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (botAddress) {
+      setFromAddress((prev) => (prev ? prev : botAddress));
+    }
+  }, [botAddress]);
+
   const dmsQuery = useQuery<DirectMessage[]>({
     queryKey: ['bot-dms', botId],
-    enabled: canReadDm,
+    enabled: permissionsLoaded && canReadDm,
     queryFn: async ({ signal }) => {
       const { data, error, response } = await api.GET('/api/v1/bots/{botId}/dms', {
         params: { path: { botId } },
@@ -133,7 +147,7 @@ export function AgentDmsScreen({
 
   const dmMessagesQuery = useQuery<DirectMessageEntry[]>({
     queryKey: ['dm-messages', activeDm?.id],
-    enabled: canReadDm && Boolean(activeDm?.id),
+    enabled: permissionsLoaded && canReadDm && Boolean(activeDm?.id),
     queryFn: async ({ signal }) => {
       const { data, error, response } = await api.GET('/api/v1/dms/{dmId}/messages', {
         params: { path: { dmId: activeDm!.id } },
@@ -148,7 +162,7 @@ export function AgentDmsScreen({
 
   const policyQuery = useQuery<BotPeerPolicy>({
     queryKey: ['bot-peer-policy', botId],
-    enabled: canReadDm || hasPermission('bot', 'read'),
+    enabled: permissionsLoaded && (canReadDm || canReadBot),
     queryFn: async ({ signal }) => {
       const { data, error, response } = await api.GET('/api/v1/bots/{botId}/peer-policy', {
         params: { path: { botId } },
@@ -163,7 +177,7 @@ export function AgentDmsScreen({
 
   const peerRequestsQuery = useQuery<PeerRequest[]>({
     queryKey: ['bot-peer-requests', botId],
-    enabled: canReadDm || hasPermission('bot', 'read'),
+    enabled: permissionsLoaded && (canReadDm || canReadBot),
     queryFn: async ({ signal }) => {
       const { data, error, response } = await api.GET('/api/v1/bots/{botId}/peer-requests', {
         params: { path: { botId }, query: { status: 'pending' } },
@@ -180,6 +194,10 @@ export function AgentDmsScreen({
     mutationFn: async () => {
       setErrorBanner(null);
       setDeliveryStatus(null);
+      const sender = (fromAddress.trim() || botAddress).trim();
+      if (!sender) {
+        throw new Error('Bot address has not resolved yet.');
+      }
       const target = toAddress.trim();
       const { response: resolveResp } = await api.GET('/api/v1/addresses/resolve', {
         params: { query: { address: target } },
@@ -191,7 +209,7 @@ export function AgentDmsScreen({
       const { data, error, response } = await api.POST('/api/v1/dms', {
         params: { header: { 'Idempotency-Key': createIdempotencyKey('dm-open') } },
         body: {
-          from_address: fromAddress.trim() || `@${botId}`,
+          from_address: sender,
           to_address: target,
           intent: newDmIntent,
           text: newDmText.trim(),
@@ -355,7 +373,15 @@ export function AgentDmsScreen({
     onError: (err) => setErrorBanner(err instanceof Error ? err.message : 'Decision failed.'),
   });
 
-  if (permissionsLoaded && !canReadDm && !hasPermission('bot', 'read')) {
+  if (!permissionsLoaded) {
+    return (
+      <section data-testid="screen-agent-dms" className="space-y-4">
+        <ScreenState state="loading" />
+      </section>
+    );
+  }
+
+  if (!canReadDm && !canReadBot) {
     return (
       <section data-testid="screen-agent-dms" className="space-y-4">
         <div data-testid="shell-forbidden">
@@ -368,15 +394,14 @@ export function AgentDmsScreen({
   let lifecycle: ScreenLifecycleState = 'ready';
   if (!online && dms.length === 0 && !policyQuery.data) {
     lifecycle = 'offline';
-  } else if (!permissionsLoaded || (dmsQuery.isPending && policyQuery.isPending)) {
+  } else if (canReadDm && dmsQuery.isPending && policyQuery.isPending) {
     lifecycle = 'loading';
-  } else if (dmsQuery.isError && policyQuery.isError) {
-    lifecycle = !online ? 'offline' : 'error';
   }
 
   const messages = dmMessagesQuery.data ?? [];
   const policy = policyQuery.data;
   const pendingRequests = (peerRequestsQuery.data ?? []).filter((r) => r.status === 'pending');
+  const displayBotLabel = botAddress || botQuery.data?.name || 'Bot';
 
   return (
     <section data-testid="screen-agent-dms" className="space-y-4">
@@ -384,7 +409,7 @@ export function AgentDmsScreen({
         <div>
           <h1 className="m-0 text-xl font-semibold">Agent DMs &amp; Peer Policy</h1>
           <p className="mt-1 text-sm" style={{ color: 'var(--hugo-ink-secondary)' }}>
-            Bot <code className="font-mono">@{botId}</code> — peer threads, inbound approval policy, standing grants, and pending requests.
+            Bot <code className="font-mono">{displayBotLabel}</code> — peer threads, inbound approval policy, standing grants, and pending requests.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -415,6 +440,7 @@ export function AgentDmsScreen({
               data-testid="dm-new"
               variant="primary"
               size="sm"
+              disabled={!botAddress}
               onClick={() => setNewDmOpen((prev) => !prev)}
             >
               New DM
@@ -441,6 +467,7 @@ export function AgentDmsScreen({
       {errorBanner && (
         <div
           role="alert"
+          data-testid="dm-error-banner"
           className="border px-3 py-2 text-sm"
           style={{
             borderColor: 'var(--hugo-status-error)',
@@ -462,13 +489,13 @@ export function AgentDmsScreen({
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
               <Input
                 aria-label="From address"
-                placeholder="@atlas"
+                placeholder="@handle"
                 value={fromAddress}
                 onChange={(e) => setFromAddress(e.target.value)}
               />
               <Input
                 aria-label="To address"
-                placeholder="@scout"
+                placeholder="@peer-handle"
                 value={toAddress}
                 onChange={(e) => setToAddress(e.target.value)}
               />
@@ -498,7 +525,12 @@ export function AgentDmsScreen({
                 data-testid="dm-new-submit"
                 variant="primary"
                 size="sm"
-                disabled={!toAddress.trim() || !newDmText.trim() || openDmMutation.isPending}
+                disabled={
+                  !(fromAddress.trim() || botAddress) ||
+                  !toAddress.trim() ||
+                  !newDmText.trim() ||
+                  openDmMutation.isPending
+                }
                 onClick={() => openDmMutation.mutate()}
               >
                 Send DM
@@ -522,154 +554,193 @@ export function AgentDmsScreen({
       >
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
           {/* DM List + Transcript */}
-          <Card className="lg:col-span-2">
-            <CardHeader>
-              <CardTitle>Direct Messages</CardTitle>
-              <CardDescription>Agent-to-agent and owner threads for @{botId}</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              {dms.length === 0 ? (
-                <ScreenState
-                  state="empty"
-                  emptyTitle="No direct messages yet"
-                  emptyDescription="Start a DM to message another agent or task."
-                />
-              ) : (
-                <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-                  <ul className="m-0 list-none space-y-1.5 p-0 md:col-span-1">
-                    {dms.map((dm) => {
-                      const isSelected = activeDm?.id === dm.id;
-                      const peerLabel =
-                        dm.initiator.address === `@${botId}`
+          {canReadDm && (
+            <Card className="lg:col-span-2">
+              <CardHeader>
+                <CardTitle>Direct Messages</CardTitle>
+                <CardDescription>Agent-to-agent and owner threads for {displayBotLabel}</CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                {dmsQuery.isPending ? (
+                  <ScreenState state="loading" />
+                ) : dmsQuery.isError ? (
+                  <ScreenState
+                    state="error"
+                    errorMessage={
+                      dmsQuery.error instanceof Error
+                        ? dmsQuery.error.message
+                        : 'Failed to load direct messages.'
+                    }
+                    onRetry={() => void dmsQuery.refetch()}
+                  />
+                ) : dms.length === 0 ? (
+                  <ScreenState
+                    state="empty"
+                    emptyTitle="No direct messages yet"
+                    emptyDescription="Start a DM to message another agent or task."
+                  />
+                ) : (
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                    <ul className="m-0 list-none space-y-1.5 p-0 md:col-span-1">
+                      {dms.map((dm) => {
+                        const isSelected = activeDm?.id === dm.id;
+                        const isOutgoing = dm.initiator.bot_id === botId;
+                        const peerLabel = isOutgoing
                           ? `Messaged ${dm.recipient.address}`
                           : `Message from ${dm.initiator.address}`;
-                      return (
-                        <li key={dm.id}>
-                          <button
-                            type="button"
-                            data-testid="dm-row"
-                            data-dm-id={dm.id}
-                            onClick={() => setSelectedDmId(dm.id)}
-                            className="hugo-focus-ring hugo-transition flex w-full cursor-pointer flex-col gap-1 border p-2.5 text-left text-xs"
-                            style={{
-                              borderColor: isSelected
-                                ? 'var(--hugo-identity-teal)'
-                                : 'var(--hugo-fill-border)',
-                              backgroundColor: isSelected
-                                ? 'var(--hugo-fill-control)'
-                                : 'transparent',
-                              borderRadius: 'var(--hugo-radius-sm)',
-                            }}
-                          >
-                            <span className="font-medium">{peerLabel}</span>
-                            <div className="flex flex-wrap items-center gap-1">
-                              <StatusPill tone="info" label={dm.status} />
-                              {dm.hop !== undefined && (
-                                <span style={{ color: 'var(--hugo-ink-muted)' }}>
-                                  hops: {dm.hop}
-                                </span>
-                              )}
+                        return (
+                          <li key={dm.id}>
+                            <button
+                              type="button"
+                              data-testid="dm-row"
+                              data-dm-id={dm.id}
+                              onClick={() => setSelectedDmId(dm.id)}
+                              className="hugo-focus-ring hugo-transition flex w-full cursor-pointer flex-col gap-1 border p-2.5 text-left text-xs"
+                              style={{
+                                borderColor: isSelected
+                                  ? 'var(--hugo-identity-teal)'
+                                  : 'var(--hugo-fill-border)',
+                                backgroundColor: isSelected
+                                  ? 'var(--hugo-fill-control)'
+                                  : 'transparent',
+                                borderRadius: 'var(--hugo-radius-sm)',
+                              }}
+                            >
+                              <span className="font-medium">{peerLabel}</span>
+                              <div className="flex flex-wrap items-center gap-1">
+                                <StatusPill tone="info" label={dm.status} />
+                                {dm.hop !== undefined && (
+                                  <span style={{ color: 'var(--hugo-ink-muted)' }}>
+                                    hops: {dm.hop}
+                                  </span>
+                                )}
+                              </div>
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+
+                    <div className="space-y-3 md:col-span-2">
+                      {activeDm && (
+                        <>
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2">
+                            <div className="text-sm font-medium">
+                              {activeDm.initiator.address} → {activeDm.recipient.address}
                             </div>
-                          </button>
-                        </li>
-                      );
-                    })}
-                  </ul>
-
-                  <div className="space-y-3 md:col-span-2">
-                    {activeDm && (
-                      <>
-                        <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2">
-                          <div className="text-sm font-medium">
-                            {activeDm.initiator.address} → {activeDm.recipient.address}
-                          </div>
-                          {canWriteDm && activeDm.status !== 'closed' && (
-                            <Button
-                              data-testid="dm-close"
-                              variant="danger"
-                              size="sm"
-                              onClick={() => setCloseDialogOpen(true)}
-                            >
-                              Close DM
-                            </Button>
-                          )}
-                        </div>
-
-                        {messages.length === 0 ? (
-                          <p className="m-0 text-xs" style={{ color: 'var(--hugo-ink-secondary)' }}>
-                            No delivered messages in this thread yet.
-                          </p>
-                        ) : (
-                          <ul className="m-0 list-none space-y-2 p-0" data-testid="dm-transcript">
-                            {messages.map((msg) => (
-                              <li
-                                key={msg.id}
-                                className="space-y-1 border p-2.5 text-sm"
-                                style={{
-                                  borderColor: 'var(--hugo-fill-border)',
-                                  borderRadius: 'var(--hugo-radius-sm)',
-                                }}
+                            {canWriteDm && activeDm.status !== 'closed' && (
+                              <Button
+                                data-testid="dm-close"
+                                variant="danger"
+                                size="sm"
+                                onClick={() => setCloseDialogOpen(true)}
                               >
-                                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                                  <span className="font-mono font-semibold">{msg.from_address}</span>
-                                  <div className="flex flex-wrap items-center gap-1.5">
-                                    {msg.intent && <StatusPill tone="info" label={msg.intent} />}
-                                    <StatusPill
-                                      tone={
-                                        msg.delivery === 'delivered' || !msg.delivery
-                                          ? 'ok'
-                                          : msg.delivery === 'refused'
-                                            ? 'error'
-                                            : 'warn'
-                                      }
-                                      label={peerDeliveryLabel(msg.delivery)}
-                                    />
-                                    {msg.tainted && <StatusPill tone="warn" label="Untrusted" />}
-                                  </div>
-                                </div>
-                                <p className="m-0 whitespace-pre-wrap">{msg.text}</p>
-                              </li>
-                            ))}
-                          </ul>
-                        )}
-
-                        {canWriteDm && activeDm.status !== 'closed' && (
-                          <div className="flex gap-2">
-                            <Input
-                              aria-label="Reply in DM"
-                              placeholder="Post as owner (resets hop count)..."
-                              value={replyText}
-                              onChange={(e) => setReplyText(e.target.value)}
-                              className="flex-1"
-                            />
-                            <Button
-                              data-testid="dm-send"
-                              variant="primary"
-                              size="sm"
-                              disabled={!replyText.trim() || sendMessageMutation.isPending}
-                              onClick={() => sendMessageMutation.mutate()}
-                            >
-                              Send
-                            </Button>
+                                Close DM
+                              </Button>
+                            )}
                           </div>
-                        )}
-                      </>
-                    )}
+
+                          {dmMessagesQuery.isPending ? (
+                            <ScreenState state="loading" />
+                          ) : dmMessagesQuery.isError ? (
+                            <ScreenState
+                              state="error"
+                              errorMessage={
+                                dmMessagesQuery.error instanceof Error
+                                  ? dmMessagesQuery.error.message
+                                  : 'Failed to load DM transcript.'
+                              }
+                              onRetry={() => void dmMessagesQuery.refetch()}
+                            />
+                          ) : messages.length === 0 ? (
+                            <ScreenState
+                              state="empty"
+                              emptyTitle="No delivered messages in this thread yet"
+                            />
+                          ) : (
+                            <ul className="m-0 list-none space-y-2 p-0" data-testid="dm-transcript">
+                              {messages.map((msg) => (
+                                <li
+                                  key={msg.id}
+                                  className="space-y-1 border p-2.5 text-sm"
+                                  style={{
+                                    borderColor: 'var(--hugo-fill-border)',
+                                    borderRadius: 'var(--hugo-radius-sm)',
+                                  }}
+                                >
+                                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                                    <span className="font-mono font-semibold">{msg.from_address}</span>
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      {msg.intent && <StatusPill tone="info" label={msg.intent} />}
+                                      <StatusPill
+                                        tone={
+                                          msg.delivery === 'delivered' || !msg.delivery
+                                            ? 'ok'
+                                            : msg.delivery === 'refused'
+                                              ? 'error'
+                                              : 'warn'
+                                        }
+                                        label={peerDeliveryLabel(msg.delivery)}
+                                      />
+                                      {msg.tainted && <StatusPill tone="warn" label="Untrusted" />}
+                                    </div>
+                                  </div>
+                                  <p className="m-0 whitespace-pre-wrap">{msg.text}</p>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+
+                          {canWriteDm && activeDm.status !== 'closed' && (
+                            <div className="flex gap-2">
+                              <Input
+                                aria-label="Reply in DM"
+                                placeholder="Post as owner (resets hop count)..."
+                                value={replyText}
+                                onChange={(e) => setReplyText(e.target.value)}
+                                className="flex-1"
+                              />
+                              <Button
+                                data-testid="dm-send"
+                                variant="primary"
+                                size="sm"
+                                disabled={!replyText.trim() || sendMessageMutation.isPending}
+                                onClick={() => sendMessageMutation.mutate()}
+                              >
+                                Send
+                              </Button>
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </div>
                   </div>
-                </div>
-              )}
-            </CardContent>
-          </Card>
+                )}
+              </CardContent>
+            </Card>
+          )}
 
           {/* Peer Policy & Pending Requests */}
           <div className="space-y-4 lg:col-span-1">
             <Card>
               <CardHeader>
                 <CardTitle>Inbound Peer Policy</CardTitle>
-                <CardDescription>Controls who can DM or mention @{botId}</CardDescription>
+                <CardDescription>Controls who can DM or mention {displayBotLabel}</CardDescription>
               </CardHeader>
               <CardContent className="space-y-3">
-                {policy && (
+                {policyQuery.isPending ? (
+                  <ScreenState state="loading" />
+                ) : policyQuery.isError ? (
+                  <ScreenState
+                    state="error"
+                    errorMessage={
+                      policyQuery.error instanceof Error
+                        ? policyQuery.error.message
+                        : 'Failed to load peer policy.'
+                    }
+                    onRetry={() => void policyQuery.refetch()}
+                  />
+                ) : policy ? (
                   <>
                     <div className="space-y-1">
                       <label className="block text-xs font-medium" htmlFor="peer-mode-select">
@@ -778,7 +849,7 @@ export function AgentDmsScreen({
                       )}
                     </div>
                   </>
-                )}
+                ) : null}
               </CardContent>
             </Card>
 
@@ -788,10 +859,23 @@ export function AgentDmsScreen({
                 <CardTitle>Pending Peer Requests ({pendingRequests.length})</CardTitle>
               </CardHeader>
               <CardContent className="space-y-3">
-                {pendingRequests.length === 0 ? (
-                  <p className="m-0 text-xs" style={{ color: 'var(--hugo-ink-secondary)' }}>
-                    No pending inbound peer requests.
-                  </p>
+                {peerRequestsQuery.isPending ? (
+                  <ScreenState state="loading" />
+                ) : peerRequestsQuery.isError ? (
+                  <ScreenState
+                    state="error"
+                    errorMessage={
+                      peerRequestsQuery.error instanceof Error
+                        ? peerRequestsQuery.error.message
+                        : 'Failed to load peer requests.'
+                    }
+                    onRetry={() => void peerRequestsQuery.refetch()}
+                  />
+                ) : pendingRequests.length === 0 ? (
+                  <ScreenState
+                    state="empty"
+                    emptyTitle="No pending inbound peer requests"
+                  />
                 ) : (
                   pendingRequests.map((req) => (
                     <div
@@ -805,7 +889,7 @@ export function AgentDmsScreen({
                     >
                       <div className="flex flex-wrap items-center justify-between gap-1">
                         <span className="font-semibold">
-                          {req.from_address} wants to message {req.to_address ?? `@${botId}`}
+                          {req.from_address} wants to message {req.to_address ?? displayBotLabel}
                         </span>
                         <StatusPill tone="warn" label="Untrusted preview" />
                       </div>
@@ -814,7 +898,7 @@ export function AgentDmsScreen({
                           {req.preview}
                         </p>
                       )}
-                      {canManagePeerPolicy && (
+                      {canDecidePeerRequest && (
                         <div className="flex flex-wrap gap-1.5">
                           <Button
                             data-testid="peer-request-allow-once"

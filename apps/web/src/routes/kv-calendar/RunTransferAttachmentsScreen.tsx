@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { components } from '@hugo/api-client-ts';
 import {
@@ -14,18 +14,23 @@ import {
   Input,
   ScreenState,
   StatusPill,
-  type ScreenLifecycleState,
 } from '../../components/ui';
 import { createIdempotencyKey, useApiClient } from '../../app/api';
 import { useOnlineStatus, usePermissions } from '../../app/auth';
+import { downloadAttachmentBlob, uploadBlob } from '../../lib/blobs';
+import { isUlid } from '../../lib/ids';
 
+type Run = components['schemas']['Run'];
 type RunTransfer = components['schemas']['RunTransfer'];
 type RunTransferStatus = components['schemas']['RunTransferStatus'];
 type RunTransferMode = components['schemas']['RunTransferMode'];
 type RunTransferPlacement = components['schemas']['RunTransferPlacement'];
 type Attachment = components['schemas']['Attachment'];
+type AddAttachmentRequest = components['schemas']['AddAttachmentRequest'];
 type RoutineRunOutput = components['schemas']['RoutineRunOutput'];
 type ReplySentinel = components['schemas']['ReplySentinel'];
+
+const MAX_STANDING_ATTACHMENTS = 20;
 
 function transferStatusLabel(status: RunTransferStatus): string {
   switch (status) {
@@ -36,7 +41,7 @@ function transferStatusLabel(status: RunTransferStatus): string {
     case 'granted':
       return 'Granted';
     case 'resumed':
-      return 'Completed';
+      return 'Resumed';
     case 'failed':
       return 'Failed';
     case 'cancelled':
@@ -93,6 +98,17 @@ function problemMessage(error: unknown, fallback: string): string {
   return fallback;
 }
 
+function toAddAttachmentRequest(att: Attachment): AddAttachmentRequest {
+  return {
+    sha256: att.sha256,
+    filename: att.filename,
+    mime_type: att.mime_type,
+    size_bytes: att.size_bytes,
+    role: att.role,
+    label: att.label,
+  };
+}
+
 export interface RunTransferAttachmentsScreenProps {
   runId?: string;
   botId?: string;
@@ -101,8 +117,8 @@ export interface RunTransferAttachmentsScreenProps {
 }
 
 export function RunTransferAttachmentsScreen({
-  runId = 'run_01',
-  botId = 'atlas',
+  runId,
+  botId,
   routineId,
   fireId,
 }: RunTransferAttachmentsScreenProps) {
@@ -116,64 +132,52 @@ export function RunTransferAttachmentsScreen({
   const canTransfer = hasPermission('run', 'transfer');
   const canReadAttachment = hasPermission('attachment', 'read');
   const canWriteAttachment = hasPermission('attachment', 'write');
+  const canWriteBlob = hasPermission('blob', 'write');
+
+  const runFileInputRef = useRef<HTMLInputElement | null>(null);
+  const standingFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [transferDialogOpen, setTransferDialogOpen] = useState<boolean>(false);
   const [targetPlacement, setTargetPlacement] = useState<RunTransferPlacement>('companion');
-  const [targetDeviceId, setTargetDeviceId] = useState<string>('dev_macbook');
+  const [targetDeviceId, setTargetDeviceId] = useState<string>('');
   const [transferMode, setTransferMode] = useState<RunTransferMode>('checkpoint');
   const [includeWorkspace, setIncludeWorkspace] = useState<boolean>(true);
   const [includeKv, setIncludeKv] = useState<boolean>(true);
 
   const [taskNameInput, setTaskNameInput] = useState<string>('');
-  const [newAttachmentFilename, setNewAttachmentFilename] = useState<string>('report.csv');
+  const [selectedRunFile, setSelectedRunFile] = useState<File | null>(null);
   const [deleteAttachmentTarget, setDeleteAttachmentTarget] = useState<Attachment | null>(null);
 
-  const [routineIdInput, setRoutineIdInput] = useState<string>(routineId ?? 'rt_01');
-  const [fireIdInput, setFireIdInput] = useState<string>(fireId ?? 'fire_01');
-  const [showRoutineOutput, setShowRoutineOutput] = useState<boolean>(Boolean(routineId && fireId));
-  const [standingFilename, setStandingFilename] = useState<string>('standing-input.pdf');
+  const [routineIdInput, setRoutineIdInput] = useState<string>(routineId ?? '');
+  const [fireIdInput, setFireIdInput] = useState<string>(fireId ?? '');
+  const [activeRoutineLookup, setActiveRoutineLookup] = useState<{
+    routineId: string;
+    fireId: string;
+  } | null>(routineId && fireId ? { routineId, fireId } : null);
+  const [selectedStandingFiles, setSelectedStandingFiles] = useState<File[]>([]);
 
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
-  const transfersQuery = useQuery<RunTransfer[]>({
-    queryKey: ['run-transfers', runId],
-    enabled: canReadRun,
-    queryFn: async ({ signal }) => {
-      const { data, error, response } = await api.GET('/api/v1/runs/{runId}/transfers', {
-        params: { path: { runId } },
-        signal,
-      });
-      if (!response.ok || !data) {
-        throw new Error(problemMessage(error, `Failed to load transfers (HTTP ${response.status}).`));
-      }
-      return data.items;
-    },
-  });
+  const activeRoutineId = activeRoutineLookup?.routineId ?? (isUlid(routineIdInput) ? routineIdInput.trim() : undefined);
 
-  const attachmentsQuery = useQuery<Attachment[]>({
-    queryKey: ['run-attachments', runId],
-    enabled: canReadAttachment,
-    queryFn: async ({ signal }) => {
-      const { data, error, response } = await api.GET('/api/v1/runs/{runId}/attachments', {
-        params: { path: { runId } },
-        signal,
-      });
-      if (!response.ok || !data) {
-        throw new Error(problemMessage(error, `Failed to load attachments (HTTP ${response.status}).`));
-      }
-      return data.items;
-    },
-  });
-
+  // Routine-output query runs first when opened via `/routines/$routineId/runs/$fireId` (X2).
   const routineOutputQuery = useQuery<RoutineRunOutput>({
-    queryKey: ['routine-run-output', routineIdInput, fireIdInput],
-    enabled: showRoutineOutput && Boolean(routineIdInput.trim() && fireIdInput.trim()),
+    queryKey: ['routine-run-output', activeRoutineLookup?.routineId, activeRoutineLookup?.fireId],
+    enabled:
+      permissionsLoaded &&
+      canReadAttachment &&
+      Boolean(activeRoutineLookup?.routineId && activeRoutineLookup?.fireId),
     queryFn: async ({ signal }) => {
       const { data, error, response } = await api.GET(
         '/api/v1/routines/{routineId}/runs/{fireId}/output',
         {
-          params: { path: { routineId: routineIdInput.trim(), fireId: fireIdInput.trim() } },
+          params: {
+            path: {
+              routineId: activeRoutineLookup!.routineId,
+              fireId: activeRoutineLookup!.fireId,
+            },
+          },
           signal,
         },
       );
@@ -186,17 +190,95 @@ export function RunTransferAttachmentsScreen({
     },
   });
 
+  // Standing attachments for the active routine (C11: read before PUT so we merge instead of wiping).
+  const routineAttachmentsQuery = useQuery<Attachment[]>({
+    queryKey: ['routine-attachments', activeRoutineId],
+    enabled: permissionsLoaded && canReadAttachment && Boolean(activeRoutineId),
+    queryFn: async ({ signal }) => {
+      const { data, error, response } = await api.GET('/api/v1/routines/{routineId}/attachments', {
+        params: { path: { routineId: activeRoutineId! } },
+        signal,
+      });
+      if (!response.ok || !data) {
+        throw new Error(
+          problemMessage(error, `Failed to load standing attachments (HTTP ${response.status}).`),
+        );
+      }
+      return data.items;
+    },
+  });
+
+  // Effective runId: direct prop, OR derived from routineOutputQuery.data.run_id (never fireId!).
+  const effectiveRunId = runId ?? routineOutputQuery.data?.run_id ?? undefined;
+  const hasEffectiveRun = Boolean(effectiveRunId);
+
+  // Derive botId from GET /api/v1/runs/{runId} when not passed explicitly (X4).
+  const runQuery = useQuery<Run>({
+    queryKey: ['run-detail', effectiveRunId],
+    enabled: permissionsLoaded && canReadRun && hasEffectiveRun,
+    queryFn: async ({ signal }) => {
+      const { data, error, response } = await api.GET('/api/v1/runs/{runId}', {
+        params: { path: { runId: effectiveRunId! } },
+        signal,
+      });
+      if (!response.ok || !data) {
+        throw new Error(problemMessage(error, `Failed to load run details (HTTP ${response.status}).`));
+      }
+      return data;
+    },
+  });
+
+  const resolvedBotId = botId ?? runQuery.data?.bot_id ?? undefined;
+
+  const transfersQuery = useQuery<RunTransfer[]>({
+    queryKey: ['run-transfers', effectiveRunId],
+    enabled: permissionsLoaded && canReadRun && hasEffectiveRun,
+    queryFn: async ({ signal }) => {
+      const { data, error, response } = await api.GET('/api/v1/runs/{runId}/transfers', {
+        params: { path: { runId: effectiveRunId! } },
+        signal,
+      });
+      if (!response.ok || !data) {
+        throw new Error(problemMessage(error, `Failed to load transfers (HTTP ${response.status}).`));
+      }
+      return data.items;
+    },
+  });
+
+  const attachmentsQuery = useQuery<Attachment[]>({
+    queryKey: ['run-attachments', effectiveRunId],
+    enabled: permissionsLoaded && canReadAttachment && hasEffectiveRun,
+    queryFn: async ({ signal }) => {
+      const { data, error, response } = await api.GET('/api/v1/runs/{runId}/attachments', {
+        params: { path: { runId: effectiveRunId! } },
+        signal,
+      });
+      if (!response.ok || !data) {
+        throw new Error(problemMessage(error, `Failed to load attachments (HTTP ${response.status}).`));
+      }
+      return data.items;
+    },
+  });
+
+  const companionDeviceValid =
+    targetPlacement !== 'companion' || isUlid(targetDeviceId);
+
   const createTransferMutation = useMutation({
     mutationFn: async () => {
+      if (!effectiveRunId) throw new Error('No active run to transfer.');
+      if (!companionDeviceValid) {
+        throw new Error('Target device ID must be a valid 26-character ULID.');
+      }
       setErrorBanner(null);
       const { data, error, response } = await api.POST('/api/v1/runs/{runId}/transfers', {
         params: {
-          path: { runId },
+          path: { runId: effectiveRunId },
           header: { 'Idempotency-Key': createIdempotencyKey('run-transfer') },
         },
         body: {
           target_placement: targetPlacement,
-          target_device_id: targetPlacement === 'companion' ? targetDeviceId.trim() || undefined : undefined,
+          target_device_id:
+            targetPlacement === 'companion' ? targetDeviceId.trim() : undefined,
           mode: transferMode,
           include_workspace: includeWorkspace,
           include_kv: includeKv,
@@ -214,7 +296,7 @@ export function RunTransferAttachmentsScreen({
           transfer.prompt_pack_sha ? ` (pack ${transfer.prompt_pack_sha.slice(0, 10)})` : ''
         }.`,
       );
-      await queryClient.invalidateQueries({ queryKey: ['run-transfers', runId] });
+      await queryClient.invalidateQueries({ queryKey: ['run-transfers', effectiveRunId] });
     },
     onError: (err) => setErrorBanner(err instanceof Error ? err.message : 'Transfer failed.'),
   });
@@ -235,22 +317,27 @@ export function RunTransferAttachmentsScreen({
     },
     onSuccess: async (res) => {
       setStatusBanner(`Transfer ${res.id} cancelled.`);
-      await queryClient.invalidateQueries({ queryKey: ['run-transfers', runId] });
+      await queryClient.invalidateQueries({ queryKey: ['run-transfers', effectiveRunId] });
     },
     onError: (err) => setErrorBanner(err instanceof Error ? err.message : 'Cancel failed.'),
   });
 
   const transferAllMutation = useMutation({
     mutationFn: async () => {
+      if (!resolvedBotId) throw new Error('Bot ID is not resolved yet.');
+      if (!companionDeviceValid) {
+        throw new Error('Target device ID must be a valid 26-character ULID.');
+      }
       setErrorBanner(null);
       const { data, error, response } = await api.POST('/api/v1/bots/{botId}/transfers', {
         params: {
-          path: { botId },
+          path: { botId: resolvedBotId },
           header: { 'Idempotency-Key': createIdempotencyKey('bot-transfer-all') },
         },
         body: {
           target_placement: targetPlacement,
-          target_device_id: targetPlacement === 'companion' ? targetDeviceId.trim() || undefined : undefined,
+          target_device_id:
+            targetPlacement === 'companion' ? targetDeviceId.trim() : undefined,
           mode: transferMode,
         },
       });
@@ -261,25 +348,29 @@ export function RunTransferAttachmentsScreen({
     },
     onSuccess: async (batch) => {
       setStatusBanner(`Started batch transfer ${batch.batch_id} (${batch.items.length} runs).`);
-      await queryClient.invalidateQueries({ queryKey: ['run-transfers', runId] });
+      if (effectiveRunId) {
+        await queryClient.invalidateQueries({ queryKey: ['run-transfers', effectiveRunId] });
+      }
     },
     onError: (err) => setErrorBanner(err instanceof Error ? err.message : 'Batch transfer failed.'),
   });
 
   const addAttachmentMutation = useMutation({
     mutationFn: async () => {
+      if (!effectiveRunId) throw new Error('No active run.');
+      if (!selectedRunFile) throw new Error('Choose a file first.');
       setErrorBanner(null);
-      const filename = newAttachmentFilename.trim() || 'input.txt';
+      const uploaded = await uploadBlob(api, selectedRunFile);
       const { data, error, response } = await api.POST('/api/v1/runs/{runId}/attachments', {
         params: {
-          path: { runId },
+          path: { runId: effectiveRunId },
           header: { 'Idempotency-Key': createIdempotencyKey('run-attach') },
         },
         body: {
-          sha256: 'a'.repeat(64),
-          filename,
-          mime_type: 'text/plain',
-          size_bytes: 256,
+          sha256: uploaded.sha256,
+          filename: uploaded.filename,
+          mime_type: uploaded.mime_type,
+          size_bytes: uploaded.size_bytes,
           role: 'input',
         },
       });
@@ -289,24 +380,23 @@ export function RunTransferAttachmentsScreen({
       return data;
     },
     onSuccess: async (att) => {
+      setSelectedRunFile(null);
+      if (runFileInputRef.current) {
+        runFileInputRef.current.value = '';
+      }
       setStatusBanner(`Added attachment ${att.filename}.`);
-      await queryClient.invalidateQueries({ queryKey: ['run-attachments', runId] });
+      await queryClient.invalidateQueries({ queryKey: ['run-attachments', effectiveRunId] });
     },
     onError: (err) => setErrorBanner(err instanceof Error ? err.message : 'Attach failed.'),
   });
 
   const downloadAttachmentMutation = useMutation({
-    mutationFn: async (attachmentId: string) => {
+    mutationFn: async ({ attachmentId, filename }: { attachmentId: string; filename: string }) => {
       setErrorBanner(null);
-      const { error, response } = await api.GET('/api/v1/attachments/{attachmentId}/content', {
-        params: { path: { attachmentId } },
-      });
-      if (!response.ok) {
-        throw new Error(problemMessage(error, `Download failed (HTTP ${response.status}).`));
-      }
-      return attachmentId;
+      await downloadAttachmentBlob(api, attachmentId, filename);
+      return filename;
     },
-    onSuccess: (id) => setStatusBanner(`Downloaded attachment ${id}.`),
+    onSuccess: (filename) => setStatusBanner(`Downloaded attachment ${filename}.`),
     onError: (err) => setErrorBanner(err instanceof Error ? err.message : 'Download failed.'),
   });
 
@@ -326,30 +416,63 @@ export function RunTransferAttachmentsScreen({
     onSuccess: async () => {
       setDeleteAttachmentTarget(null);
       setStatusBanner('Deleted attachment.');
-      await queryClient.invalidateQueries({ queryKey: ['run-attachments', runId] });
+      if (effectiveRunId) {
+        await queryClient.invalidateQueries({ queryKey: ['run-attachments', effectiveRunId] });
+      }
     },
     onError: (err) => setErrorBanner(err instanceof Error ? err.message : 'Delete failed.'),
   });
 
   const saveRoutineAttachmentsMutation = useMutation({
-    mutationFn: async () => {
+    mutationFn: async ({ removeAttachmentId }: { removeAttachmentId?: string } = {}) => {
+      const targetRoutineId = activeRoutineId;
+      if (!targetRoutineId || !isUlid(targetRoutineId)) {
+        throw new Error('Enter a valid routine ULID first.');
+      }
       setErrorBanner(null);
+
+      // Always fetch current standing list first so PUT merges instead of wiping (C11).
+      const currentResp = await api.GET('/api/v1/routines/{routineId}/attachments', {
+        params: { path: { routineId: targetRoutineId } },
+      });
+      if (!currentResp.response.ok || !currentResp.data) {
+        throw new Error(
+          problemMessage(
+            currentResp.error,
+            `Failed to load existing standing attachments (HTTP ${currentResp.response.status}).`,
+          ),
+        );
+      }
+
+      const keptExisting: AddAttachmentRequest[] = currentResp.data.items
+        .filter((att) => att.id !== removeAttachmentId)
+        .map(toAddAttachmentRequest);
+
+      const newlyUploaded: AddAttachmentRequest[] = [];
+      if (!removeAttachmentId) {
+        for (const file of selectedStandingFiles) {
+          const uploaded = await uploadBlob(api, file);
+          newlyUploaded.push({
+            sha256: uploaded.sha256,
+            filename: uploaded.filename,
+            mime_type: uploaded.mime_type,
+            size_bytes: uploaded.size_bytes,
+            role: 'input',
+          });
+        }
+      }
+
+      const merged = [...keptExisting, ...newlyUploaded];
+      if (merged.length > MAX_STANDING_ATTACHMENTS) {
+        throw new Error(`Routine standing attachments cannot exceed ${MAX_STANDING_ATTACHMENTS} files.`);
+      }
+
       const { data, error, response } = await api.PUT('/api/v1/routines/{routineId}/attachments', {
         params: {
-          path: { routineId: routineIdInput.trim() || 'rt_01' },
+          path: { routineId: targetRoutineId },
           header: { 'Idempotency-Key': createIdempotencyKey('rt-attach') },
         },
-        body: {
-          items: [
-            {
-              sha256: 'b'.repeat(64),
-              filename: standingFilename.trim() || 'standing.pdf',
-              mime_type: 'application/pdf',
-              size_bytes: 1024,
-              role: 'input',
-            },
-          ],
-        },
+        body: { items: merged },
       });
       if (!response.ok || !data) {
         throw new Error(
@@ -358,18 +481,26 @@ export function RunTransferAttachmentsScreen({
       }
       return data;
     },
-    onSuccess: (res) => {
+    onSuccess: async (res) => {
+      setSelectedStandingFiles([]);
+      if (standingFileInputRef.current) {
+        standingFileInputRef.current.value = '';
+      }
       setStatusBanner(`Saved ${res.items.length} standing routine attachment(s).`);
+      if (activeRoutineId) {
+        await queryClient.invalidateQueries({ queryKey: ['routine-attachments', activeRoutineId] });
+      }
     },
     onError: (err) => setErrorBanner(err instanceof Error ? err.message : 'Save failed.'),
   });
 
   const taskNameMutation = useMutation({
     mutationFn: async () => {
+      if (!effectiveRunId) throw new Error('No active run.');
       setErrorBanner(null);
       const { data, error, response } = await api.PUT('/api/v1/runs/{runId}/task-name', {
         params: {
-          path: { runId },
+          path: { runId: effectiveRunId },
           header: { 'Idempotency-Key': createIdempotencyKey('task-name') },
         },
         body: {
@@ -387,7 +518,15 @@ export function RunTransferAttachmentsScreen({
     onError: (err) => setErrorBanner(err instanceof Error ? err.message : 'Task naming failed.'),
   });
 
-  if (permissionsLoaded && !canReadRun && !canReadAttachment) {
+  if (!permissionsLoaded) {
+    return (
+      <section data-testid="screen-run-transfer" className="space-y-4">
+        <ScreenState state="loading" />
+      </section>
+    );
+  }
+
+  if (!canReadRun && !canReadAttachment) {
     return (
       <section data-testid="screen-run-transfer" className="space-y-4">
         <div data-testid="shell-forbidden">
@@ -402,18 +541,13 @@ export function RunTransferAttachmentsScreen({
 
   const transfers = transfersQuery.data ?? [];
   const attachments = attachmentsQuery.data ?? [];
-
-  let lifecycle: ScreenLifecycleState = 'ready';
-  if (!online && transfers.length === 0 && attachments.length === 0 && !routineOutputQuery.data) {
-    lifecycle = 'offline';
-  } else if (
-    !permissionsLoaded ||
-    (canReadRun && transfersQuery.isPending && canReadAttachment && attachmentsQuery.isPending)
-  ) {
-    lifecycle = 'loading';
-  } else if (canReadRun && transfersQuery.isError && (!canReadAttachment || attachmentsQuery.isError)) {
-    lifecycle = !online ? 'offline' : 'error';
-  }
+  const standingAttachments = routineAttachmentsQuery.data ?? [];
+  const canUploadAttachments = canWriteAttachment && canWriteBlob;
+  const routineModeHasNoRun =
+    Boolean(activeRoutineLookup) &&
+    !runId &&
+    routineOutputQuery.isSuccess &&
+    !routineOutputQuery.data?.run_id;
 
   return (
     <section data-testid="screen-run-transfer" className="space-y-4">
@@ -421,31 +555,43 @@ export function RunTransferAttachmentsScreen({
         <div>
           <h1 className="m-0 text-xl font-semibold">Run Transfer, Attachments &amp; Routine Output</h1>
           <p className="mt-1 text-sm" style={{ color: 'var(--hugo-ink-secondary)' }}>
-            Run <code className="font-mono">{runId}</code> — transfer between host and companion, manage attachments, and inspect routine outputs.
+            {effectiveRunId ? (
+              <>
+                Run <code className="font-mono">{effectiveRunId}</code> — transfer between host and
+                companion, manage attachments, and inspect routine outputs.
+              </>
+            ) : activeRoutineLookup ? (
+              <>
+                Routine <code className="font-mono">{activeRoutineLookup.routineId}</code> · Fire{' '}
+                <code className="font-mono">{activeRoutineLookup.fireId}</code>
+              </>
+            ) : (
+              'Inspect routine outputs, transfers, and content-addressed attachments.'
+            )}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <StatusPill tone={online ? 'ok' : 'warn'} label={online ? 'Ready' : 'Offline'} />
-          {canTransfer && (
-            <>
-              <Button
-                data-testid="run-transfer-open"
-                variant="primary"
-                size="sm"
-                onClick={() => setTransferDialogOpen(true)}
-              >
-                Transfer run
-              </Button>
-              <Button
-                data-testid="bot-transfer-all"
-                variant="outline"
-                size="sm"
-                disabled={transferAllMutation.isPending}
-                onClick={() => transferAllMutation.mutate()}
-              >
-                Transfer all tasks
-              </Button>
-            </>
+          {canTransfer && hasEffectiveRun && (
+            <Button
+              data-testid="run-transfer-open"
+              variant="primary"
+              size="sm"
+              onClick={() => setTransferDialogOpen(true)}
+            >
+              Transfer run
+            </Button>
+          )}
+          {canTransfer && resolvedBotId && (
+            <Button
+              data-testid="bot-transfer-all"
+              variant="outline"
+              size="sm"
+              disabled={!companionDeviceValid || transferAllMutation.isPending}
+              onClick={() => transferAllMutation.mutate()}
+            >
+              Transfer all tasks
+            </Button>
           )}
         </div>
       </header>
@@ -456,298 +602,421 @@ export function RunTransferAttachmentsScreen({
         </div>
       )}
       {errorBanner && (
-        <div role="alert" className="border px-3 py-2 text-sm" style={{ color: 'var(--hugo-status-error)' }}>
+        <div
+          role="alert"
+          data-testid="run-transfer-error-banner"
+          className="border px-3 py-2 text-sm"
+          style={{ color: 'var(--hugo-status-error)' }}
+        >
           {errorBanner}
         </div>
       )}
 
-      <ScreenState
-        state={lifecycle}
-        errorMessage="Unable to load run transfer or attachments."
-        onRetry={() => {
-          void transfersQuery.refetch();
-          void attachmentsQuery.refetch();
-          if (showRoutineOutput) void routineOutputQuery.refetch();
-        }}
-      >
+      {!online && transfers.length === 0 && attachments.length === 0 && !routineOutputQuery.data ? (
+        <ScreenState state="offline" />
+      ) : (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          {/* Transfers & Task Name */}
-          <Card>
-            <CardHeader>
-              <CardTitle>Run Transfers &amp; Task Identity</CardTitle>
-              <CardDescription>
-                Move between host and companion preserving fences, prompt pack SHA, and attachments.
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              {canWriteRun && (
-                <div className="flex flex-wrap items-center gap-2">
-                  <Input
-                    aria-label="Task name"
-                    placeholder="Name this run's task (e.g. Weekly Report)"
-                    value={taskNameInput}
-                    onChange={(e) => setTaskNameInput(e.target.value)}
-                    className="flex-1"
-                  />
-                  <Button
-                    data-testid="run-task-name"
-                    variant="outline"
-                    size="sm"
-                    disabled={!taskNameInput.trim() || taskNameMutation.isPending}
-                    onClick={() => taskNameMutation.mutate()}
-                  >
-                    Set task name
-                  </Button>
-                </div>
-              )}
-
-              {transfers.length === 0 ? (
-                <ScreenState
-                  state="empty"
-                  emptyTitle="No transfers yet"
-                  emptyDescription="Transfer this run to a companion device or back to the host."
-                />
-              ) : (
-                <ul className="m-0 list-none space-y-2 p-0" data-testid="run-transfers-list">
-                  {transfers.map((tr) => (
-                    <li
-                      key={tr.id}
-                      className="space-y-1.5 border p-3 text-sm"
-                      style={{
-                        borderColor: 'var(--hugo-fill-border)',
-                        borderRadius: 'var(--hugo-radius-md)',
-                      }}
+          {/* Transfers & Task Name — only rendered when an effective runId exists (X2) */}
+          {hasEffectiveRun && canReadRun && (
+            <Card>
+              <CardHeader>
+                <CardTitle>Run Transfers &amp; Task Identity</CardTitle>
+                <CardDescription>
+                  Move between host and companion preserving fences, prompt pack SHA, and attachments.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                {canWriteRun && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Input
+                      aria-label="Task name"
+                      placeholder="Name this run's task (e.g. Weekly Report)"
+                      value={taskNameInput}
+                      onChange={(e) => setTaskNameInput(e.target.value)}
+                      className="flex-1"
+                    />
+                    <Button
+                      data-testid="run-task-name"
+                      variant="outline"
+                      size="sm"
+                      disabled={!taskNameInput.trim() || taskNameMutation.isPending}
+                      onClick={() => taskNameMutation.mutate()}
                     >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="font-mono text-xs">{tr.id}</span>
-                        <div className="flex items-center gap-1.5">
-                          <StatusPill tone="idle" label={tr.mode} />
-                          <StatusPill
-                            data-testid="run-transfer-state"
-                            tone={transferStatusTone(tr.status)}
-                            label={transferStatusLabel(tr.status)}
-                          />
-                        </div>
-                      </div>
-                      <div className="text-xs" style={{ color: 'var(--hugo-ink-secondary)' }}>
-                        {tr.source_device_id ?? 'host'} → {tr.target_device_id ?? 'host'}
-                        {tr.from_fence !== undefined && tr.to_fence !== undefined
-                          ? ` · fence ${tr.from_fence} → ${tr.to_fence}`
-                          : ''}
-                        {tr.prompt_pack_sha ? ` · pack ${tr.prompt_pack_sha.slice(0, 10)}` : ''}
-                      </div>
-                      {canTransfer && (tr.status === 'requested' || tr.status === 'parked') && (
-                        <Button
-                          data-testid="run-transfer-cancel"
-                          variant="danger"
-                          size="sm"
-                          disabled={cancelTransferMutation.isPending}
-                          onClick={() => cancelTransferMutation.mutate(tr.id)}
-                        >
-                          Cancel transfer
-                        </Button>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </CardContent>
-          </Card>
+                      Set task name
+                    </Button>
+                  </div>
+                )}
 
-          {/* Attachments */}
-          <Card>
-            <CardHeader>
-              <CardTitle>Run Attachments ({attachments.length})</CardTitle>
-              <CardDescription>Content-addressed input and output files for this run</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-3">
-              {canWriteAttachment && (
-                <div className="flex flex-wrap items-center gap-2">
-                  <Input
-                    aria-label="New attachment filename"
-                    value={newAttachmentFilename}
-                    onChange={(e) => setNewAttachmentFilename(e.target.value)}
-                    className="flex-1"
+                {transfersQuery.isPending ? (
+                  <ScreenState state="loading" />
+                ) : transfersQuery.isError ? (
+                  <ScreenState
+                    state={online ? 'error' : 'offline'}
+                    errorMessage={
+                      transfersQuery.error instanceof Error
+                        ? transfersQuery.error.message
+                        : 'Unable to load transfers.'
+                    }
+                    onRetry={() => void transfersQuery.refetch()}
                   />
-                  <Button
-                    data-testid="run-attachment-add"
-                    variant="primary"
-                    size="sm"
-                    disabled={addAttachmentMutation.isPending}
-                    onClick={() => addAttachmentMutation.mutate()}
-                  >
-                    Add attachment
-                  </Button>
-                </div>
-              )}
-
-              {attachments.length === 0 ? (
-                <ScreenState
-                  state="empty"
-                  emptyTitle="No attachments on this run"
-                  emptyDescription="Add an input file or run a tool that emits outputs."
-                />
-              ) : (
-                <ul className="m-0 list-none space-y-2 p-0">
-                  {attachments.map((att) => (
-                    <li
-                      key={att.id}
-                      className="flex flex-wrap items-center justify-between gap-2 border p-2.5 text-sm"
-                      style={{
-                        borderColor: 'var(--hugo-fill-border)',
-                        borderRadius: 'var(--hugo-radius-sm)',
-                      }}
-                    >
-                      <div>
-                        <div className="font-medium">{att.filename}</div>
-                        <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                          <StatusPill tone="info" label={att.role} />
-                          <StatusPill
-                            tone={att.tainted ? 'warn' : 'ok'}
-                            label={att.tainted ? 'Untrusted' : 'Trusted'}
-                          />
-                          <span style={{ color: 'var(--hugo-ink-muted)' }}>
-                            {att.size_bytes} B
-                          </span>
+                ) : transfers.length === 0 ? (
+                  <ScreenState
+                    state="empty"
+                    emptyTitle="No transfers yet"
+                    emptyDescription="Transfer this run to a companion device or back to the host."
+                  />
+                ) : (
+                  <ul className="m-0 list-none space-y-2 p-0" data-testid="run-transfers-list">
+                    {transfers.map((tr) => (
+                      <li
+                        key={tr.id}
+                        className="space-y-1.5 border p-3 text-sm"
+                        style={{
+                          borderColor: 'var(--hugo-fill-border)',
+                          borderRadius: 'var(--hugo-radius-md)',
+                        }}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-mono text-xs">{tr.id}</span>
+                          <div className="flex items-center gap-1.5">
+                            <StatusPill tone="idle" label={tr.mode} />
+                            <StatusPill
+                              data-testid="run-transfer-state"
+                              tone={transferStatusTone(tr.status)}
+                              label={transferStatusLabel(tr.status)}
+                            />
+                          </div>
                         </div>
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        <Button
-                          data-testid="run-attachment-open"
-                          variant="outline"
-                          size="sm"
-                          onClick={() => downloadAttachmentMutation.mutate(att.id)}
-                        >
-                          Download
-                        </Button>
-                        {canWriteAttachment && (
+                        <div className="text-xs" style={{ color: 'var(--hugo-ink-secondary)' }}>
+                          {tr.source_device_id ?? 'host'} → {tr.target_device_id ?? 'host'}
+                          {tr.from_fence !== undefined && tr.to_fence !== undefined
+                            ? ` · fence ${tr.from_fence} → ${tr.to_fence}`
+                            : ''}
+                          {tr.prompt_pack_sha ? ` · pack ${tr.prompt_pack_sha.slice(0, 10)}` : ''}
+                        </div>
+                        {canTransfer && (tr.status === 'requested' || tr.status === 'parked') && (
                           <Button
-                            data-testid="run-attachment-delete"
+                            data-testid="run-transfer-cancel"
                             variant="danger"
                             size="sm"
-                            onClick={() => setDeleteAttachmentTarget(att)}
+                            disabled={cancelTransferMutation.isPending}
+                            onClick={() => cancelTransferMutation.mutate(tr.id)}
                           >
-                            Delete
+                            Cancel transfer
                           </Button>
                         )}
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </CardContent>
-          </Card>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </CardContent>
+            </Card>
+          )}
 
-          {/* Routine Run Output & Standing Attachments */}
-          <Card className="lg:col-span-2">
-            <CardHeader>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <CardTitle>Routine Run Output &amp; Standing Attachments</CardTitle>
-                  <CardDescription>
-                    Inspect sentinel, summary, delivery targets, and output files for a routine fire.
-                  </CardDescription>
+          {/* Run Attachments — only rendered when an effective runId exists (X2) */}
+          {hasEffectiveRun && canReadAttachment && (
+            <Card>
+              <CardHeader>
+                <CardTitle>Run Attachments ({attachments.length})</CardTitle>
+                <CardDescription>Content-addressed input and output files for this run</CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                {canUploadAttachments && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      ref={runFileInputRef}
+                      type="file"
+                      data-testid="run-attachment-add-file"
+                      aria-label="Run attachment file"
+                      onChange={(e) => setSelectedRunFile(e.target.files?.[0] ?? null)}
+                      className="text-xs"
+                    />
+                    <Button
+                      data-testid="run-attachment-add"
+                      variant="primary"
+                      size="sm"
+                      disabled={!selectedRunFile || addAttachmentMutation.isPending}
+                      onClick={() => addAttachmentMutation.mutate()}
+                    >
+                      Add attachment
+                    </Button>
+                  </div>
+                )}
+
+                {attachmentsQuery.isPending ? (
+                  <ScreenState state="loading" />
+                ) : attachmentsQuery.isError ? (
+                  <ScreenState
+                    state={online ? 'error' : 'offline'}
+                    errorMessage={
+                      attachmentsQuery.error instanceof Error
+                        ? attachmentsQuery.error.message
+                        : 'Unable to load attachments.'
+                    }
+                    onRetry={() => void attachmentsQuery.refetch()}
+                  />
+                ) : attachments.length === 0 ? (
+                  <ScreenState
+                    state="empty"
+                    emptyTitle="No attachments on this run"
+                    emptyDescription="Add an input file or run a tool that emits outputs."
+                  />
+                ) : (
+                  <ul className="m-0 list-none space-y-2 p-0">
+                    {attachments.map((att) => (
+                      <li
+                        key={att.id}
+                        className="flex flex-wrap items-center justify-between gap-2 border p-2.5 text-sm"
+                        style={{
+                          borderColor: 'var(--hugo-fill-border)',
+                          borderRadius: 'var(--hugo-radius-sm)',
+                        }}
+                      >
+                        <div>
+                          <div className="font-medium">{att.filename}</div>
+                          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                            <StatusPill tone="info" label={att.role} />
+                            <StatusPill
+                              tone={att.tainted ? 'warn' : 'ok'}
+                              label={att.tainted ? 'Untrusted' : 'Trusted'}
+                            />
+                            <span style={{ color: 'var(--hugo-ink-muted)' }}>
+                              {att.size_bytes} B
+                            </span>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <Button
+                            data-testid="run-attachment-open"
+                            variant="outline"
+                            size="sm"
+                            onClick={() =>
+                              downloadAttachmentMutation.mutate({
+                                attachmentId: att.id,
+                                filename: att.filename,
+                              })
+                            }
+                          >
+                            Download
+                          </Button>
+                          {canWriteAttachment && (
+                            <Button
+                              data-testid="run-attachment-delete"
+                              variant="danger"
+                              size="sm"
+                              onClick={() => setDeleteAttachmentTarget(att)}
+                            >
+                              Delete
+                            </Button>
+                          )}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </CardContent>
+            </Card>
+          )}
+
+          {/* Routine Run Output & Standing Attachments (gated on attachment:read / attachment:write) */}
+          {canReadAttachment && (
+            <Card className="lg:col-span-2">
+              <CardHeader>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <CardTitle>Routine Run Output &amp; Standing Attachments</CardTitle>
+                    <CardDescription>
+                      Inspect sentinel, summary, delivery targets, and output files for a routine fire.
+                    </CardDescription>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Input
+                      aria-label="Routine ID"
+                      placeholder="Routine ULID"
+                      value={routineIdInput}
+                      onChange={(e) => setRoutineIdInput(e.target.value)}
+                      className="w-56"
+                    />
+                    <Input
+                      aria-label="Fire ID"
+                      placeholder="Fire ULID"
+                      value={fireIdInput}
+                      onChange={(e) => setFireIdInput(e.target.value)}
+                      className="w-56"
+                    />
+                    <Button
+                      data-testid="routine-output-open"
+                      variant="primary"
+                      size="sm"
+                      disabled={!isUlid(routineIdInput) || !isUlid(fireIdInput)}
+                      onClick={() => {
+                        if (isUlid(routineIdInput) && isUlid(fireIdInput)) {
+                          setActiveRoutineLookup({
+                            routineId: routineIdInput.trim(),
+                            fireId: fireIdInput.trim(),
+                          });
+                        }
+                      }}
+                    >
+                      Open routine output
+                    </Button>
+                  </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Input
-                    aria-label="Routine ID"
-                    value={routineIdInput}
-                    onChange={(e) => setRoutineIdInput(e.target.value)}
-                    className="w-32"
+              </CardHeader>
+              <CardContent className="space-y-4">
+                {activeRoutineLookup && routineOutputQuery.isPending && (
+                  <ScreenState state="loading" />
+                )}
+
+                {activeRoutineLookup && routineOutputQuery.isError && (
+                  <ScreenState
+                    state={online ? 'error' : 'offline'}
+                    errorMessage={
+                      routineOutputQuery.error instanceof Error
+                        ? routineOutputQuery.error.message
+                        : 'Failed to load routine output.'
+                    }
+                    onRetry={() => void routineOutputQuery.refetch()}
                   />
-                  <Input
-                    aria-label="Fire ID"
-                    value={fireIdInput}
-                    onChange={(e) => setFireIdInput(e.target.value)}
-                    className="w-32"
-                  />
-                  <Button
-                    data-testid="routine-output-open"
-                    variant="primary"
-                    size="sm"
-                    onClick={() => {
-                      setShowRoutineOutput(true);
-                      void routineOutputQuery.refetch();
+                )}
+
+                {activeRoutineLookup && routineOutputQuery.data && (
+                  <div
+                    data-testid="routine-output-detail"
+                    className="space-y-3 border p-3"
+                    style={{
+                      borderColor: 'var(--hugo-fill-border)',
+                      borderRadius: 'var(--hugo-radius-md)',
                     }}
                   >
-                    Open routine output
-                  </Button>
-                </div>
-              </div>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              {showRoutineOutput && routineOutputQuery.data && (
-                <div
-                  data-testid="routine-output-detail"
-                  className="space-y-3 border p-3"
-                  style={{
-                    borderColor: 'var(--hugo-fill-border)',
-                    borderRadius: 'var(--hugo-radius-md)',
-                  }}
-                >
-                  <div className="flex flex-wrap items-center gap-2">
-                    <StatusPill
-                      tone={routineOutputQuery.data.sentinel === 'failure' ? 'error' : 'info'}
-                      label={sentinelLabel(routineOutputQuery.data.sentinel)}
-                    />
-                    {routineOutputQuery.data.delivered_to &&
-                      routineOutputQuery.data.delivered_to.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <StatusPill
+                        tone={routineOutputQuery.data.sentinel === 'failure' ? 'error' : 'info'}
+                        label={sentinelLabel(routineOutputQuery.data.sentinel)}
+                      />
+                      {routineModeHasNoRun && (
                         <StatusPill
-                          tone="ok"
-                          label={`Delivered to: ${routineOutputQuery.data.delivered_to
-                            .map((t) => (t.id ? `${t.kind}:${t.id}` : t.kind))
-                            .join(', ')}`}
+                          data-testid="routine-output-no-run"
+                          tone="idle"
+                          label="No run for this fire"
                         />
                       )}
-                  </div>
-                  {routineOutputQuery.data.summary && (
-                    <p className="m-0 text-sm">{routineOutputQuery.data.summary}</p>
-                  )}
-                  {routineOutputQuery.data.attachments &&
-                    routineOutputQuery.data.attachments.length > 0 && (
-                      <div className="space-y-1.5">
-                        <div className="text-xs font-semibold">Output Attachments</div>
-                        <div className="flex flex-wrap gap-2">
-                          {routineOutputQuery.data.attachments.map((att) => (
-                            <Button
-                              key={att.id}
-                              data-testid="run-attachment-open"
-                              variant="outline"
-                              size="sm"
-                              onClick={() => downloadAttachmentMutation.mutate(att.id)}
-                            >
-                              Download {att.filename}
-                            </Button>
-                          ))}
-                        </div>
-                      </div>
+                      {routineOutputQuery.data.delivered_to &&
+                        routineOutputQuery.data.delivered_to.length > 0 && (
+                          <StatusPill
+                            tone="ok"
+                            label={`Delivered to: ${routineOutputQuery.data.delivered_to
+                              .map((t) => (t.id ? `${t.kind}:${t.id}` : t.kind))
+                              .join(', ')}`}
+                          />
+                        )}
+                    </div>
+                    {routineOutputQuery.data.summary && (
+                      <p className="m-0 text-sm">{routineOutputQuery.data.summary}</p>
                     )}
-                </div>
-              )}
+                    {routineOutputQuery.data.attachments &&
+                      routineOutputQuery.data.attachments.length > 0 && (
+                        <div className="space-y-1.5">
+                          <div className="text-xs font-semibold">Output Attachments</div>
+                          <div className="flex flex-wrap gap-2">
+                            {routineOutputQuery.data.attachments.map((att) => (
+                              <Button
+                                key={att.id}
+                                data-testid="run-attachment-open"
+                                variant="outline"
+                                size="sm"
+                                onClick={() =>
+                                  downloadAttachmentMutation.mutate({
+                                    attachmentId: att.id,
+                                    filename: att.filename,
+                                  })
+                                }
+                              >
+                                Download {att.filename}
+                              </Button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                  </div>
+                )}
 
-              {canWriteAttachment && (
-                <div className="flex flex-wrap items-center gap-2 border-t pt-3">
-                  <Input
-                    aria-label="Standing attachment filename"
-                    value={standingFilename}
-                    onChange={(e) => setStandingFilename(e.target.value)}
-                    className="w-56"
-                  />
-                  <Button
-                    data-testid="routine-attachments-save"
-                    variant="outline"
-                    size="sm"
-                    disabled={saveRoutineAttachmentsMutation.isPending}
-                    onClick={() => saveRoutineAttachmentsMutation.mutate()}
-                  >
-                    Save standing attachments
-                  </Button>
-                </div>
-              )}
-            </CardContent>
-          </Card>
+                {/* Existing standing attachments list with remove controls (C11) */}
+                {activeRoutineId && (
+                  <div className="space-y-2 border-t pt-3">
+                    <div className="text-xs font-semibold">
+                      Standing Attachments ({standingAttachments.length}/{MAX_STANDING_ATTACHMENTS})
+                    </div>
+                    {standingAttachments.length > 0 ? (
+                      <ul className="m-0 list-none space-y-1.5 p-0" data-testid="routine-standing-list">
+                        {standingAttachments.map((att) => (
+                          <li
+                            key={att.id}
+                            className="flex flex-wrap items-center justify-between gap-2 border px-2.5 py-1.5 text-xs"
+                          >
+                            <span className="font-mono">{att.filename}</span>
+                            {canWriteAttachment && (
+                              <Button
+                                data-testid={`routine-attachment-remove-${att.id}`}
+                                variant="danger"
+                                size="sm"
+                                disabled={saveRoutineAttachmentsMutation.isPending}
+                                onClick={() =>
+                                  saveRoutineAttachmentsMutation.mutate({
+                                    removeAttachmentId: att.id,
+                                  })
+                                }
+                              >
+                                Remove
+                              </Button>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="m-0 text-xs" style={{ color: 'var(--hugo-ink-secondary)' }}>
+                        No standing attachments configured for this routine.
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {canUploadAttachments && (
+                  <div className="flex flex-wrap items-center gap-2 border-t pt-3">
+                    <input
+                      ref={standingFileInputRef}
+                      type="file"
+                      multiple
+                      data-testid="routine-attachments-file"
+                      aria-label="Standing attachment files"
+                      onChange={(e) =>
+                        setSelectedStandingFiles(
+                          e.target.files ? Array.from(e.target.files) : [],
+                        )
+                      }
+                      className="text-xs"
+                    />
+                    <Button
+                      data-testid="routine-attachments-save"
+                      variant="outline"
+                      size="sm"
+                      disabled={
+                        !activeRoutineId ||
+                        !isUlid(activeRoutineId) ||
+                        selectedStandingFiles.length === 0 ||
+                        saveRoutineAttachmentsMutation.isPending
+                      }
+                      onClick={() => saveRoutineAttachmentsMutation.mutate({})}
+                    >
+                      Save standing attachments
+                    </Button>
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          )}
         </div>
-      </ScreenState>
+      )}
 
       {/* Transfer modal */}
       <DialogRoot open={transferDialogOpen} onOpenChange={setTransferDialogOpen}>
@@ -772,7 +1041,7 @@ export function RunTransferAttachmentsScreen({
             {targetPlacement === 'companion' && (
               <Input
                 aria-label="Target device ID"
-                placeholder="Target device ID"
+                placeholder="Companion device ULID"
                 value={targetDeviceId}
                 onChange={(e) => setTargetDeviceId(e.target.value)}
               />
@@ -819,7 +1088,7 @@ export function RunTransferAttachmentsScreen({
                 data-testid="run-transfer-confirm"
                 variant="primary"
                 size="sm"
-                disabled={createTransferMutation.isPending}
+                disabled={!companionDeviceValid || createTransferMutation.isPending}
                 onClick={() => createTransferMutation.mutate()}
               >
                 Confirm transfer

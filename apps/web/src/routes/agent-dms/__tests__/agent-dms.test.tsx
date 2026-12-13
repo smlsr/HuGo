@@ -11,6 +11,14 @@ import {
   type PermissionCheck,
 } from '../../../app';
 import {
+  ACCOUNT_ACME_ID,
+  BOT_ATLAS_ID,
+  BOT_SCOUT_ID,
+  DM_PRIMARY_ID,
+  PEER_REQUEST_PRIMARY_ID,
+  USER_OWNER_ID,
+} from '../../../test/collabIds';
+import {
   AgentDmsScreen,
   ApprovalsInboxWithPeers,
   BotIdentityPanel,
@@ -33,7 +41,12 @@ function renderWithProviders(
     tokenStore: createMemoryTokenStore(),
     initialState: {
       status: 'authenticated',
-      user: { id: 'usr_owner', email: 'owner@acme.test', name: 'Owner', accountId: 'acct_acme' },
+      user: {
+        id: USER_OWNER_ID,
+        email: 'owner@acme.test',
+        name: 'Owner',
+        accountId: ACCOUNT_ACME_ID,
+      },
       permissions: new Set(opts.permissions.map((p) => `${p.obj}:${p.act}`)),
       permissionsLoaded: true,
     },
@@ -48,6 +61,22 @@ function renderWithProviders(
   );
 }
 
+const BOT_ATLAS = {
+  id: BOT_ATLAS_ID,
+  name: 'Atlas',
+  handle: 'atlas',
+  address: '@atlas',
+  peer_card: 'Ops bot',
+  timezone: '',
+};
+
+const BOT_SCOUT = {
+  id: BOT_SCOUT_ID,
+  name: 'Scout',
+  handle: 'scout',
+  address: '@scout',
+};
+
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
@@ -55,28 +84,31 @@ afterEach(() => {
 });
 
 describe('CAP-COLLAB-UI-02 Agent DMs (S49), Bot Identity Panel (S05), and Peer Approvals (S10)', () => {
-  it('AC1: Given a viewer without bot:write / bot:admin, when S49 loads, then peer-mode-select and decision controls are hidden', async () => {
+  it('AC1 (B1, B2): Viewer without approval:answer cannot see peer request decision buttons; without bot:write/admin cannot see peer-mode-select', async () => {
     const fetchMock = vi.fn(async (input: Request) => {
       const url = new URL(input.url, 'http://localhost');
-      if (url.pathname === '/api/v1/bots/atlas/dms') {
+      if (url.pathname === `/api/v1/bots/${BOT_ATLAS_ID}`) {
+        return jsonResponse(BOT_ATLAS);
+      }
+      if (url.pathname === `/api/v1/bots/${BOT_ATLAS_ID}/dms`) {
         return jsonResponse({ items: [] });
       }
-      if (url.pathname === '/api/v1/bots/atlas/peer-policy') {
+      if (url.pathname === `/api/v1/bots/${BOT_ATLAS_ID}/peer-policy`) {
         return jsonResponse({
-          bot_id: 'atlas',
+          bot_id: BOT_ATLAS_ID,
           inbound_mode: 'approve_requests',
           max_inbound_per_hour: 20,
           grants: [],
         });
       }
-      if (url.pathname === '/api/v1/bots/atlas/peer-requests') {
+      if (url.pathname === `/api/v1/bots/${BOT_ATLAS_ID}/peer-requests`) {
         return jsonResponse({
           items: [
             {
-              id: 'pr_1',
+              id: PEER_REQUEST_PRIMARY_ID,
               from_address: '@scout',
               to_address: '@atlas',
-              to_bot_id: 'atlas',
+              to_bot_id: BOT_ATLAS_ID,
               channel: 'dm',
               preview: 'Need Q4 numbers',
               status: 'pending',
@@ -87,50 +119,61 @@ describe('CAP-COLLAB-UI-02 Agent DMs (S49), Bot Identity Panel (S05), and Peer A
       return jsonResponse({}, 404);
     });
 
-    renderWithProviders(<AgentDmsScreen botId="atlas" />, {
+    renderWithProviders(<AgentDmsScreen botId={BOT_ATLAS_ID} />, {
       fetchImpl: fetchMock as unknown as typeof fetch,
       permissions: [
         { obj: 'dm', act: 'read' },
         { obj: 'bot', act: 'read' },
+        { obj: 'bot', act: 'write' },
       ],
     });
 
     expect(await screen.findByTestId('peer-mode-pill')).toHaveTextContent('Approve requests');
-    expect(screen.queryByTestId('peer-mode-select')).not.toBeInTheDocument();
+    // B2: bot:write shows peer-mode-select, but B1: without approval:answer decision buttons stay hidden
+    expect(screen.getByTestId('peer-mode-select')).toBeInTheDocument();
     expect(screen.queryByTestId('peer-request-allow-once')).not.toBeInTheDocument();
     expect(screen.queryByTestId('dm-new')).not.toBeInTheDocument();
   });
 
-  it('AC2: Given a pending peer request, when owner clicks Allow once, then request clears and held message appears in DM; plus all S49 clickables', async () => {
+  it('AC2 (B3, B9, X13): Resolves bot @address for from_address & outgoing detection, handles Allow once with approval:answer, and supports per-section retry', async () => {
     const user = userEvent.setup();
     let approved = false;
     let inboundMode = 'approve_requests';
+    let dmsFailOnce = true;
+    const openDmPayloads: Array<Record<string, unknown>> = [];
     const grants = [
-      { id: 'gr_1', bot_id: 'atlas', peer_address: '@ops', scope: 'dm', status: 'approved' },
+      { id: 'gr_1', bot_id: BOT_ATLAS_ID, peer_address: '@ops', scope: 'dm', status: 'approved' },
     ];
 
     const fetchMock = vi.fn(async (input: Request) => {
       const url = new URL(input.url, 'http://localhost');
-      if (url.pathname === '/api/v1/bots/atlas/dms' && input.method === 'GET') {
+      if (url.pathname === `/api/v1/bots/${BOT_ATLAS_ID}` && input.method === 'GET') {
+        return jsonResponse(BOT_ATLAS);
+      }
+      if (url.pathname === `/api/v1/bots/${BOT_ATLAS_ID}/dms` && input.method === 'GET') {
+        if (dmsFailOnce) {
+          dmsFailOnce = false;
+          return jsonResponse({ detail: 'DM store unavailable' }, 503);
+        }
         return jsonResponse({
           items: [
             {
-              id: 'dm_1',
-              initiator: { address: '@scout', bot_id: 'scout' },
-              recipient: { address: '@atlas', bot_id: 'atlas' },
+              id: DM_PRIMARY_ID,
+              initiator: { address: '@atlas', bot_id: BOT_ATLAS_ID },
+              recipient: { address: '@scout', bot_id: BOT_SCOUT_ID },
               status: 'open',
               hop: 1,
             },
           ],
         });
       }
-      if (url.pathname === '/api/v1/dms/dm_1/messages' && input.method === 'GET') {
+      if (url.pathname === `/api/v1/dms/${DM_PRIMARY_ID}/messages` && input.method === 'GET') {
         return jsonResponse({
           items: approved
             ? [
                 {
                   id: 'msg_1',
-                  dm_id: 'dm_1',
+                  dm_id: DM_PRIMARY_ID,
                   from_address: '@scout',
                   intent: 'question',
                   text: 'Held question now delivered!',
@@ -141,37 +184,37 @@ describe('CAP-COLLAB-UI-02 Agent DMs (S49), Bot Identity Panel (S05), and Peer A
             : [],
         });
       }
-      if (url.pathname === '/api/v1/bots/atlas/peer-policy' && input.method === 'GET') {
+      if (url.pathname === `/api/v1/bots/${BOT_ATLAS_ID}/peer-policy` && input.method === 'GET') {
         return jsonResponse({
-          bot_id: 'atlas',
+          bot_id: BOT_ATLAS_ID,
           inbound_mode: inboundMode,
           max_inbound_per_hour: 20,
           grants,
           version: 1,
         });
       }
-      if (url.pathname === '/api/v1/bots/atlas/peer-policy' && input.method === 'PUT') {
+      if (url.pathname === `/api/v1/bots/${BOT_ATLAS_ID}/peer-policy` && input.method === 'PUT') {
         const body = (await input.json()) as { inbound_mode: string; max_inbound_per_hour?: number };
         inboundMode = body.inbound_mode;
         return jsonResponse({
-          bot_id: 'atlas',
+          bot_id: BOT_ATLAS_ID,
           inbound_mode: inboundMode,
           max_inbound_per_hour: body.max_inbound_per_hour ?? 20,
           grants,
           version: 2,
         });
       }
-      if (url.pathname === '/api/v1/bots/atlas/peer-requests' && input.method === 'GET') {
+      if (url.pathname === `/api/v1/bots/${BOT_ATLAS_ID}/peer-requests` && input.method === 'GET') {
         return jsonResponse({
           items: approved
             ? []
             : [
                 {
-                  id: 'pr_1',
-                  dm_id: 'dm_1',
+                  id: PEER_REQUEST_PRIMARY_ID,
+                  dm_id: DM_PRIMARY_ID,
                   from_address: '@scout',
                   to_address: '@atlas',
-                  to_bot_id: 'atlas',
+                  to_bot_id: BOT_ATLAS_ID,
                   channel: 'dm',
                   preview: 'Held question now delivered!',
                   status: 'pending',
@@ -179,28 +222,30 @@ describe('CAP-COLLAB-UI-02 Agent DMs (S49), Bot Identity Panel (S05), and Peer A
               ],
         });
       }
-      if (url.pathname === '/api/v1/peer-requests/pr_1/decision' && input.method === 'POST') {
+      if (url.pathname === `/api/v1/peer-requests/${PEER_REQUEST_PRIMARY_ID}/decision` && input.method === 'POST') {
         approved = true;
         return jsonResponse({
-          id: 'pr_1',
-          dm_id: 'dm_1',
+          id: PEER_REQUEST_PRIMARY_ID,
+          dm_id: DM_PRIMARY_ID,
           from_address: '@scout',
-          to_bot_id: 'atlas',
+          to_bot_id: BOT_ATLAS_ID,
           channel: 'dm',
           status: 'approved',
           decision: 'allow_once',
         });
       }
       if (url.pathname === '/api/v1/addresses/resolve') {
-        return jsonResponse({ address: '@scout', kind: 'bot', id: 'scout' });
+        return jsonResponse({ address: '@scout', kind: 'bot', id: BOT_SCOUT_ID });
       }
       if (url.pathname === '/api/v1/dms' && input.method === 'POST') {
+        const body = (await input.json()) as Record<string, unknown>;
+        openDmPayloads.push(body);
         return jsonResponse(
           {
             dm: {
-              id: 'dm_2',
-              initiator: { address: '@atlas', bot_id: 'atlas' },
-              recipient: { address: '@scout', bot_id: 'scout' },
+              id: '01J0SEED000000000000DMC002',
+              initiator: { address: '@atlas', bot_id: BOT_ATLAS_ID },
+              recipient: { address: '@scout', bot_id: BOT_SCOUT_ID },
               status: 'pending_approval',
             },
             delivery: 'pending_approval',
@@ -208,28 +253,35 @@ describe('CAP-COLLAB-UI-02 Agent DMs (S49), Bot Identity Panel (S05), and Peer A
           201,
         );
       }
-      if (url.pathname === '/api/v1/dms/dm_1/messages' && input.method === 'POST') {
+      if (url.pathname === `/api/v1/dms/${DM_PRIMARY_ID}/messages` && input.method === 'POST') {
         return jsonResponse(
-          { id: 'msg_2', dm_id: 'dm_1', from_address: 'owner@acme.test', intent: 'result', text: 'Go ahead', delivery: 'delivered' },
+          {
+            id: 'msg_2',
+            dm_id: DM_PRIMARY_ID,
+            from_address: 'owner@acme.test',
+            intent: 'result',
+            text: 'Go ahead',
+            delivery: 'delivered',
+          },
           201,
         );
       }
-      if (url.pathname === '/api/v1/dms/dm_1/close' && input.method === 'POST') {
+      if (url.pathname === `/api/v1/dms/${DM_PRIMARY_ID}/close` && input.method === 'POST') {
         return jsonResponse({
-          id: 'dm_1',
-          initiator: { address: '@scout', bot_id: 'scout' },
-          recipient: { address: '@atlas', bot_id: 'atlas' },
+          id: DM_PRIMARY_ID,
+          initiator: { address: '@atlas', bot_id: BOT_ATLAS_ID },
+          recipient: { address: '@scout', bot_id: BOT_SCOUT_ID },
           status: 'closed',
         });
       }
-      if (url.pathname === '/api/v1/bots/atlas/peer-grants/gr_1' && input.method === 'DELETE') {
+      if (url.pathname === `/api/v1/bots/${BOT_ATLAS_ID}/peer-grants/gr_1` && input.method === 'DELETE') {
         grants.length = 0;
         return new Response(null, { status: 204 });
       }
       return jsonResponse({}, 404);
     });
 
-    renderWithProviders(<AgentDmsScreen botId="atlas" />, {
+    renderWithProviders(<AgentDmsScreen botId={BOT_ATLAS_ID} />, {
       fetchImpl: fetchMock as unknown as typeof fetch,
       permissions: [
         { obj: 'dm', act: 'read' },
@@ -237,22 +289,32 @@ describe('CAP-COLLAB-UI-02 Agent DMs (S49), Bot Identity Panel (S05), and Peer A
         { obj: 'bot', act: 'read' },
         { obj: 'bot', act: 'write' },
         { obj: 'bot', act: 'admin' },
+        { obj: 'approval', act: 'answer' },
       ],
     });
 
-    // Click Allow once on pending peer request -> card clears & held message appears in DM
+    // B9: DM list error state surfaces Retry button
+    const retryBtn = await screen.findByRole('button', { name: 'Retry' });
+    await user.click(retryBtn);
+
+    // B3/X13: Header & outgoing DM row use resolved @atlas (never @<ULID>)
+    expect(await screen.findByTestId('dm-row')).toHaveTextContent('Messaged @scout');
+    expect(screen.getByTestId('screen-agent-dms')).not.toHaveTextContent(`@${BOT_ATLAS_ID}`);
+
+    // Click Allow once -> request clears & held message appears in DM
     await user.click(await screen.findByTestId('peer-request-allow-once'));
     await waitFor(() => {
       expect(screen.queryByTestId('peer-request-card')).not.toBeInTheDocument();
     });
     expect(await screen.findByText('Held question now delivered!')).toBeInTheDocument();
 
-    // Open new DM -> shows "Waiting for approval" when held
+    // B3: Open new DM uses resolved from_address: '@atlas' (never '@<ULID>')
     await user.click(screen.getByTestId('dm-new'));
     await user.type(screen.getByLabelText('To address'), '@scout');
     await user.type(screen.getByLabelText('DM message text'), 'Ping');
     await user.click(screen.getByTestId('dm-new-submit'));
     expect(await screen.findByTestId('dm-delivery-status')).toHaveTextContent('Waiting for approval');
+    expect(openDmPayloads[0]).toMatchObject({ from_address: '@atlas', to_address: '@scout' });
 
     // Select DM row, send reply, close DM
     await user.click(screen.getByTestId('dm-row'));
@@ -261,33 +323,40 @@ describe('CAP-COLLAB-UI-02 Agent DMs (S49), Bot Identity Panel (S05), and Peer A
     await user.click(screen.getByTestId('dm-close'));
     await user.click(await screen.findByTestId('dm-close-confirm'));
 
-    // Change peer mode, max inbound, and revoke standing grant
+    // Change peer mode & revoke standing grant
     await user.selectOptions(screen.getByTestId('peer-mode-select'), 'allow_all');
     expect(await screen.findByTestId('peer-mode-pill')).toHaveTextContent('Allow all');
     await user.click(screen.getByTestId('peer-grant-revoke'));
     await user.click(await screen.findByTestId('peer-grant-revoke-confirm'));
   });
 
-  it('exercises S05 BotIdentityPanel and S10 ApprovalsInboxWithPeers clickables', async () => {
+  it('AC3 (B4, B5): S05 BotIdentityPanel seeds from GET /bots/{id} with empty timezone placeholder; S10 ApprovalsInboxWithPeers fans out across all bots with approval:answer', async () => {
     const user = userEvent.setup();
     const peerNav: string[] = [];
+    const peerRequestFetches: string[] = [];
 
     const fetchMock = vi.fn(async (input: Request) => {
       const url = new URL(input.url, 'http://localhost');
-      if (url.pathname === '/api/v1/bots/atlas/peer-policy') {
-        return jsonResponse({ bot_id: 'atlas', inbound_mode: 'approve_requests' });
+      if (url.pathname === '/api/v1/bots' && input.method === 'GET') {
+        return jsonResponse({ items: [BOT_ATLAS, BOT_SCOUT] });
       }
-      if (url.pathname === '/api/v1/bots/atlas/identity' && input.method === 'PUT') {
-        return jsonResponse({ bot_id: 'atlas', handle: 'atlas-ops', address: '@atlas-ops' });
+      if (url.pathname === `/api/v1/bots/${BOT_ATLAS_ID}` && input.method === 'GET') {
+        return jsonResponse(BOT_ATLAS);
       }
-      if (url.pathname === '/api/v1/bots/atlas/owner' && input.method === 'PUT') {
-        return jsonResponse({ bot_id: 'atlas', handle: 'atlas-ops', owner_user_id: 'usr_2' });
+      if (url.pathname === `/api/v1/bots/${BOT_ATLAS_ID}/peer-policy`) {
+        return jsonResponse({ bot_id: BOT_ATLAS_ID, inbound_mode: 'approve_requests' });
       }
-      if (url.pathname === '/api/v1/bots/atlas/tasks') {
+      if (url.pathname === `/api/v1/bots/${BOT_ATLAS_ID}/identity` && input.method === 'PUT') {
+        return jsonResponse({ bot_id: BOT_ATLAS_ID, handle: 'atlas-ops', address: '@atlas-ops' });
+      }
+      if (url.pathname === `/api/v1/bots/${BOT_ATLAS_ID}/owner` && input.method === 'PUT') {
+        return jsonResponse({ bot_id: BOT_ATLAS_ID, handle: 'atlas-ops', owner_user_id: USER_OWNER_ID });
+      }
+      if (url.pathname === `/api/v1/bots/${BOT_ATLAS_ID}/tasks`) {
         return jsonResponse({
           items: [
             {
-              bot_id: 'atlas',
+              bot_id: BOT_ATLAS_ID,
               task_slug: 'weekly',
               task_name: 'Weekly Report',
               address: '@atlas/weekly',
@@ -297,14 +366,15 @@ describe('CAP-COLLAB-UI-02 Agent DMs (S49), Bot Identity Panel (S05), and Peer A
           ],
         });
       }
-      if (url.pathname === '/api/v1/bots/atlas/peer-requests') {
+      if (url.pathname === `/api/v1/bots/${BOT_ATLAS_ID}/peer-requests`) {
+        peerRequestFetches.push(BOT_ATLAS_ID);
         return jsonResponse({
           items: [
             {
-              id: 'pr_10',
+              id: PEER_REQUEST_PRIMARY_ID,
               from_address: '@scout',
               to_address: '@atlas',
-              to_bot_id: 'atlas',
+              to_bot_id: BOT_ATLAS_ID,
               channel: 'dm',
               preview: 'Can I hand off this ticket?',
               status: 'pending',
@@ -312,14 +382,25 @@ describe('CAP-COLLAB-UI-02 Agent DMs (S49), Bot Identity Panel (S05), and Peer A
           ],
         });
       }
-      if (url.pathname === '/api/v1/peer-requests/pr_10/decision') {
-        return jsonResponse({ id: 'pr_10', from_address: '@scout', to_bot_id: 'atlas', channel: 'dm', status: 'approved', decision: 'always_allow' });
+      if (url.pathname === `/api/v1/bots/${BOT_SCOUT_ID}/peer-requests`) {
+        peerRequestFetches.push(BOT_SCOUT_ID);
+        return jsonResponse({ items: [] });
+      }
+      if (url.pathname === `/api/v1/peer-requests/${PEER_REQUEST_PRIMARY_ID}/decision`) {
+        return jsonResponse({
+          id: PEER_REQUEST_PRIMARY_ID,
+          from_address: '@scout',
+          to_bot_id: BOT_ATLAS_ID,
+          channel: 'dm',
+          status: 'approved',
+          decision: 'always_allow',
+        });
       }
       return jsonResponse({}, 404);
     });
 
     const { unmount } = renderWithProviders(
-      <BotIdentityPanel botId="atlas" onNavigatePeer={(b) => peerNav.push(b)} />,
+      <BotIdentityPanel botId={BOT_ATLAS_ID} onNavigatePeer={(b) => peerNav.push(b)} />,
       {
         fetchImpl: fetchMock as unknown as typeof fetch,
         permissions: [
@@ -330,21 +411,35 @@ describe('CAP-COLLAB-UI-02 Agent DMs (S49), Bot Identity Panel (S05), and Peer A
       },
     );
 
-    await user.click(await screen.findByTestId('bot-handle-edit'));
-    await user.type(screen.getByTestId('bot-owner-select'), 'usr_2');
+    // B4: Handle seeded from GET /bots/{id}; unset timezone stays empty with IANA placeholder
+    await waitFor(() => {
+      expect((screen.getByLabelText('Bot handle') as HTMLInputElement).value).toBe('atlas');
+    });
+    const tzInput = screen.getByLabelText('Bot timezone') as HTMLInputElement;
+    expect(tzInput.value).toBe('');
+    expect(tzInput.placeholder).toContain('IANA');
+
+    await user.click(screen.getByTestId('bot-handle-edit'));
+    await user.type(screen.getByTestId('bot-owner-select'), USER_OWNER_ID);
     await user.click(screen.getByRole('button', { name: 'Assign owner' }));
     await user.click(screen.getByTestId('bot-peer-mode'));
-    expect(peerNav).toEqual(['atlas']);
+    expect(peerNav).toEqual([BOT_ATLAS_ID]);
     await user.click(screen.getByTestId('bot-tasks-open'));
     expect(await screen.findByText('Weekly Report')).toBeInTheDocument();
     unmount();
 
-    // S10 Approvals peer request card
-    renderWithProviders(<ApprovalsInboxWithPeers botId="atlas" />, {
+    // B5: S10 ApprovalsInboxWithPeers takes no botId and fans out across all bots
+    renderWithProviders(<ApprovalsInboxWithPeers />, {
       fetchImpl: fetchMock as unknown as typeof fetch,
-      permissions: [{ obj: 'approval', act: 'decide' }],
+      permissions: [
+        { obj: 'bot', act: 'read' },
+        { obj: 'approval', act: 'read' },
+        { obj: 'approval', act: 'answer' },
+      ],
     });
     await user.click(await screen.findByTestId('approval-peer-request'));
     await user.click(await screen.findByTestId('peer-request-always'));
+    expect(peerRequestFetches).toContain(BOT_ATLAS_ID);
+    expect(peerRequestFetches).toContain(BOT_SCOUT_ID);
   });
 });

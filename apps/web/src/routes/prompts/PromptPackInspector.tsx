@@ -13,6 +13,7 @@ import {
 } from '../../components/ui';
 import { useApiClient } from '../../app/api';
 import { useOnlineStatus, usePermissions } from '../../app/auth';
+import { isUlid } from '../../lib/ids';
 
 type RunPromptPack = components['schemas']['RunPromptPack'];
 type PipelineOutcome = components['schemas']['PipelineOutcome'];
@@ -45,12 +46,13 @@ export interface PromptPackInspectorProps {
 export function PromptPackInspector({ runId, onClose }: PromptPackInspectorProps) {
   const api = useApiClient();
   const online = useOnlineStatus();
-  const { hasPermission } = usePermissions();
-  const canRead = hasPermission('prompt', 'read') || hasPermission('run', 'read');
+  const { permissionsLoaded, hasPermission } = usePermissions();
+  const canRead = hasPermission('run', 'read');
+  const validRunId = isUlid(runId);
 
   const packQuery = useQuery<RunPromptPack>({
     queryKey: ['run-prompt-pack', runId],
-    enabled: canRead && runId.trim() !== '',
+    enabled: permissionsLoaded && canRead && validRunId,
     queryFn: async ({ signal }) => {
       const { data, error, response } = await api.GET('/api/v1/runs/{runId}/prompt-pack', {
         params: { path: { runId } },
@@ -67,6 +69,14 @@ export function PromptPackInspector({ runId, onClose }: PromptPackInspectorProps
     },
   });
 
+  if (!permissionsLoaded) {
+    return (
+      <section data-testid="screen-prompt-pack" className="space-y-4">
+        <ScreenState state="loading" />
+      </section>
+    );
+  }
+
   if (!canRead) {
     return (
       <section data-testid="screen-prompt-pack" className="space-y-4">
@@ -76,6 +86,17 @@ export function PromptPackInspector({ runId, onClose }: PromptPackInspectorProps
             errorMessage="You do not have permission to inspect prompt packs."
           />
         </div>
+      </section>
+    );
+  }
+
+  if (!validRunId) {
+    return (
+      <section data-testid="screen-prompt-pack" className="space-y-4">
+        <ScreenState
+          state="error"
+          errorMessage="Invalid run ULID."
+        />
       </section>
     );
   }

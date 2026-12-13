@@ -69,11 +69,26 @@ class _BoardTopicScreenState extends ConsumerState<BoardTopicScreen> {
     super.dispose();
   }
 
-  Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+  Future<void> _load({bool background = false}) async {
+    if (!background) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
+    ShellPermissions perms;
+    try {
+      perms = await ref.read(shellPermissionsProvider.future);
+    } catch (_) {
+      perms = ShellPermissions.empty();
+    }
+    if (!mounted) return;
+    if (!perms.can('board', 'read')) {
+      if (!background) {
+        setState(() => _loading = false);
+      }
+      return;
+    }
     try {
       final repo = ref.read(boardsRepositoryProvider);
       final topic = await repo.getTopic(widget.boardId, widget.topicId);
@@ -113,10 +128,11 @@ class _BoardTopicScreenState extends ConsumerState<BoardTopicScreen> {
       setState(() {
         _replyToPostId = null;
         _attachedIds.clear();
+        _error = null;
         _statusMessage =
             'Reply posted (${boardPostDeliveryLabel(post.delivery)}).';
       });
-      await _load();
+      await _load(background: true);
     } catch (e) {
       if (!mounted) return;
       setState(() => _error = e.toString());
@@ -124,23 +140,35 @@ class _BoardTopicScreenState extends ConsumerState<BoardTopicScreen> {
   }
 
   Future<void> _attachFile() async {
-    final convId = _topic?.conversationId ?? widget.topicId;
+    final convId = _topic?.conversationId;
+    if (convId == null || convId.isEmpty) {
+      setState(() {
+        _error = 'Topic has no linked conversation yet; cannot attach files.';
+      });
+      return;
+    }
     try {
+      final picked = await ref.read(collabFilePickerProvider)(context);
+      if (picked == null || !mounted) return;
+      final uploaded = await ref
+          .read(collabBlobsRepositoryProvider)
+          .uploadPickedFile(picked);
       final att = await ref
           .read(boardsRepositoryProvider)
           .addConversationAttachment(
             convId,
             AddAttachmentRequest(
-              sha256: '0' * 64,
-              filename: 'notes.txt',
-              mimeType: 'text/plain',
-              sizeBytes: 128,
+              sha256: uploaded.sha256,
+              filename: uploaded.filename,
+              mimeType: uploaded.mimeType,
+              sizeBytes: uploaded.sizeBytes,
               role: AttachmentRole.input,
             ),
           );
       if (!mounted) return;
       setState(() {
         _attachedIds.add(att.id);
+        _error = null;
         _statusMessage = 'Attached ${att.filename}.';
       });
     } catch (e) {
@@ -190,6 +218,7 @@ class _BoardTopicScreenState extends ConsumerState<BoardTopicScreen> {
       if (!mounted) return;
       setState(() {
         _topic = updated;
+        _error = null;
         _statusMessage = 'Accepted answer.';
       });
     } catch (e) {
@@ -214,6 +243,7 @@ class _BoardTopicScreenState extends ConsumerState<BoardTopicScreen> {
       if (!mounted) return;
       setState(() {
         _topic = updated;
+        _error = null;
         _statusMessage = 'Updated pin status.';
       });
     } catch (e) {
@@ -222,31 +252,42 @@ class _BoardTopicScreenState extends ConsumerState<BoardTopicScreen> {
     }
   }
 
-  Future<void> _moderatePost(BoardPost post) async {
+  Future<void> _moderatePost(
+    BoardPost post,
+    BoardPostModerationAction action,
+  ) async {
     try {
       await ref.read(boardsRepositoryProvider).moderatePost(
             widget.boardId,
             post.id,
-            BoardPostModerateRequest(
-              action: post.delivery == BoardPostDelivery.hidden
-                  ? BoardPostModerationAction.unhide
-                  : BoardPostModerationAction.hide_,
-            ),
+            BoardPostModerateRequest(action: action),
           );
       if (!mounted) return;
-      setState(() => _statusMessage = 'Updated post moderation.');
-      await _load();
+      setState(() {
+        _error = null;
+        _statusMessage = action == BoardPostModerationAction.approve
+            ? 'Approved post.'
+            : 'Updated post moderation.';
+      });
+      await _load(background: true);
     } catch (e) {
       if (!mounted) return;
       setState(() => _error = e.toString());
     }
   }
 
-  Future<void> _downloadAttachment(String attachmentId) async {
+  Future<void> _downloadAttachment(Attachment att) async {
     try {
-      await ref.read(boardsRepositoryProvider).downloadAttachment(attachmentId);
+      final bytes = await ref
+          .read(boardsRepositoryProvider)
+          .downloadAttachment(att.id);
       if (!mounted) return;
-      setState(() => _statusMessage = 'Downloaded attachment $attachmentId.');
+      await ref.read(collabFileSaverProvider)(context, att.filename, bytes);
+      if (!mounted) return;
+      setState(() {
+        _error = null;
+        _statusMessage = 'Downloaded ${att.filename}.';
+      });
     } catch (e) {
       if (!mounted) return;
       setState(() => _error = e.toString());
@@ -257,18 +298,33 @@ class _BoardTopicScreenState extends ConsumerState<BoardTopicScreen> {
   Widget build(BuildContext context) {
     ref.listen<AsyncValue<String>>(collabPushRefreshProvider, (_, next) {
       if (next.hasValue && mounted) {
-        _load();
+        _load(background: true);
       }
     });
 
     final online = ref.watch(collabOnlineProvider);
-    final perms = ref.watch(shellPermissionsProvider).maybeWhen(
-          data: (p) => p,
-          orElse: ShellPermissions.empty,
-        );
+    final permsAsync = ref.watch(shellPermissionsProvider);
+    if (permsAsync.isLoading) {
+      return const KeyedSubtree(
+        key: Key('screen-board-topic'),
+        child: HugoScreenStateView(
+          status: HugoScreenStatus.loading,
+          title: 'Board Topic',
+          animateSkeleton: false,
+          readyChild: SizedBox.shrink(),
+        ),
+      );
+    }
+    final perms = permsAsync.maybeWhen(
+      data: (p) => p,
+      orElse: ShellPermissions.empty,
+    );
     final canRead = perms.can('board', 'read');
     final canWrite = perms.can('board', 'write');
     final canAdmin = perms.can('board', 'admin');
+    final canAttach =
+        perms.can('attachment', 'write') && perms.can('blob', 'write');
+    final canDownload = perms.can('attachment', 'read');
 
     if (!canRead) {
       return const KeyedSubtree(
@@ -295,6 +351,8 @@ class _BoardTopicScreenState extends ConsumerState<BoardTopicScreen> {
     }
 
     final topic = _topic;
+    final hasConversation =
+        topic?.conversationId != null && topic!.conversationId!.isNotEmpty;
 
     return KeyedSubtree(
       key: const Key('screen-board-topic'),
@@ -441,6 +499,19 @@ class _BoardTopicScreenState extends ConsumerState<BoardTopicScreen> {
                                       size: HugoButtonSize.sm,
                                       onPressed: () => _acceptAnswer(post.id),
                                     ),
+                                  if (canAdmin &&
+                                      post.delivery ==
+                                          BoardPostDelivery.pendingModeration)
+                                    HugoButton(
+                                      key: const Key('board-post-approve'),
+                                      label: 'Approve post',
+                                      variant: HugoButtonVariant.secondary,
+                                      size: HugoButtonSize.sm,
+                                      onPressed: () => _moderatePost(
+                                        post,
+                                        BoardPostModerationAction.approve,
+                                      ),
+                                    ),
                                   if (canAdmin)
                                     HugoButton(
                                       key: const Key('board-post-moderate'),
@@ -450,17 +521,24 @@ class _BoardTopicScreenState extends ConsumerState<BoardTopicScreen> {
                                           : 'Hide post',
                                       variant: HugoButtonVariant.secondary,
                                       size: HugoButtonSize.sm,
-                                      onPressed: () => _moderatePost(post),
+                                      onPressed: () => _moderatePost(
+                                        post,
+                                        post.delivery == BoardPostDelivery.hidden
+                                            ? BoardPostModerationAction.unhide
+                                            : BoardPostModerationAction.hide_,
+                                      ),
                                     ),
-                                  if (post.attachments != null)
+                                  if (canDownload && post.attachments != null)
                                     for (final att in post.attachments!)
                                       HugoButton(
-                                        key: const Key('board-attachment-open'),
+                                        key: Key(
+                                          'board-attachment-open-${att.id}',
+                                        ),
                                         label: 'Download ${att.filename}',
                                         variant: HugoButtonVariant.secondary,
                                         size: HugoButtonSize.sm,
                                         onPressed: () =>
-                                            _downloadAttachment(att.id),
+                                            _downloadAttachment(att),
                                       ),
                                 ],
                               ),
@@ -481,13 +559,14 @@ class _BoardTopicScreenState extends ConsumerState<BoardTopicScreen> {
                       Wrap(
                         spacing: 8,
                         children: <Widget>[
-                          HugoButton(
-                            key: const Key('board-post-attach'),
-                            label: 'Attach file',
-                            variant: HugoButtonVariant.secondary,
-                            size: HugoButtonSize.sm,
-                            onPressed: _attachFile,
-                          ),
+                          if (canAttach)
+                            HugoButton(
+                              key: const Key('board-post-attach'),
+                              label: 'Attach file',
+                              variant: HugoButtonVariant.secondary,
+                              size: HugoButtonSize.sm,
+                              onPressed: hasConversation ? _attachFile : null,
+                            ),
                           HugoButton(
                             key: const Key('board-post-send'),
                             label: 'Send reply',

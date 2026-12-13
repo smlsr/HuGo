@@ -45,7 +45,7 @@ abstract final class HugoRoutes {
   static const String botDms = '/bots/:botId/dms'; // S49
   static const String botDmDetail = '/bots/:botId/dms/:dmId'; // S49
   static const String botPeer = '/bots/:botId/peer'; // S49
-  static const String botKv = '/bots/:botId/kv'; // S50
+  static const String botKv = '/bots/:botId/memory/kv'; // S50
   static const String accountKv = '/settings/kv'; // S50
   static const String botCalendar = '/bots/:botId/calendar'; // S50
   static const String calendar = '/calendar'; // S50
@@ -100,7 +100,7 @@ abstract final class HugoRoutes {
       '/bots/${Uri.encodeComponent(botId)}/peer';
 
   static String botKvPath(String botId) =>
-      '/bots/${Uri.encodeComponent(botId)}/kv';
+      '/bots/${Uri.encodeComponent(botId)}/memory/kv';
 
   static String botCalendarPath(String botId) =>
       '/bots/${Uri.encodeComponent(botId)}/calendar';
@@ -563,7 +563,7 @@ final hugoRouterProvider = Provider<GoRouter>((ref) {
           GoRoute(
             path: HugoRoutes.boardDetail,
             builder: (BuildContext context, GoRouterState state) {
-              final boardId = state.pathParameters['boardId'];
+              final boardId = state.pathParameters['boardId']!;
               return registry.boardsBuilder?.call(context, state) ??
                   BoardsScreen(initialBoardId: boardId);
             },
@@ -571,8 +571,8 @@ final hugoRouterProvider = Provider<GoRouter>((ref) {
           GoRoute(
             path: HugoRoutes.boardTopic,
             builder: (BuildContext context, GoRouterState state) {
-              final boardId = state.pathParameters['boardId'] ?? '';
-              final topicId = state.pathParameters['topicId'] ?? '';
+              final boardId = state.pathParameters['boardId']!;
+              final topicId = state.pathParameters['topicId']!;
               return registry.boardTopicBuilder?.call(context, state) ??
                   BoardTopicScreen(boardId: boardId, topicId: topicId);
             },
@@ -580,7 +580,7 @@ final hugoRouterProvider = Provider<GoRouter>((ref) {
           GoRoute(
             path: HugoRoutes.botDms,
             builder: (BuildContext context, GoRouterState state) {
-              final botId = state.pathParameters['botId'] ?? 'atlas';
+              final botId = state.pathParameters['botId']!;
               return registry.agentDmsBuilder?.call(context, state) ??
                   AgentDmsScreen(botId: botId);
             },
@@ -588,8 +588,8 @@ final hugoRouterProvider = Provider<GoRouter>((ref) {
           GoRoute(
             path: HugoRoutes.botDmDetail,
             builder: (BuildContext context, GoRouterState state) {
-              final botId = state.pathParameters['botId'] ?? 'atlas';
-              final dmId = state.pathParameters['dmId'];
+              final botId = state.pathParameters['botId']!;
+              final dmId = state.pathParameters['dmId']!;
               return registry.agentDmsBuilder?.call(context, state) ??
                   AgentDmsScreen(botId: botId, initialDmId: dmId);
             },
@@ -597,7 +597,7 @@ final hugoRouterProvider = Provider<GoRouter>((ref) {
           GoRoute(
             path: HugoRoutes.botPeer,
             builder: (BuildContext context, GoRouterState state) {
-              final botId = state.pathParameters['botId'] ?? 'atlas';
+              final botId = state.pathParameters['botId']!;
               return registry.agentDmsBuilder?.call(context, state) ??
                   AgentDmsScreen(botId: botId);
             },
@@ -605,7 +605,7 @@ final hugoRouterProvider = Provider<GoRouter>((ref) {
           GoRoute(
             path: HugoRoutes.botKv,
             builder: (BuildContext context, GoRouterState state) {
-              final botId = state.pathParameters['botId'] ?? 'atlas';
+              final botId = state.pathParameters['botId']!;
               return registry.kvCalendarBuilder?.call(context, state) ??
                   KvCalendarScreen(botId: botId);
             },
@@ -615,14 +615,13 @@ final hugoRouterProvider = Provider<GoRouter>((ref) {
             builder: (BuildContext context, GoRouterState state) =>
                 registry.kvCalendarBuilder?.call(context, state) ??
                 const KvCalendarScreen(
-                  botId: 'atlas',
                   initialNamespace: KVNamespace.account,
                 ),
           ),
           GoRoute(
             path: HugoRoutes.botCalendar,
             builder: (BuildContext context, GoRouterState state) {
-              final botId = state.pathParameters['botId'] ?? 'atlas';
+              final botId = state.pathParameters['botId']!;
               return registry.kvCalendarBuilder?.call(context, state) ??
                   KvCalendarScreen(botId: botId);
             },
@@ -631,12 +630,12 @@ final hugoRouterProvider = Provider<GoRouter>((ref) {
             path: HugoRoutes.calendar,
             builder: (BuildContext context, GoRouterState state) =>
                 registry.kvCalendarBuilder?.call(context, state) ??
-                const KvCalendarScreen(botId: 'atlas'),
+                const KvCalendarScreen(),
           ),
           GoRoute(
             path: HugoRoutes.runDetail,
             builder: (BuildContext context, GoRouterState state) {
-              final runId = state.pathParameters['runId'] ?? '';
+              final runId = state.pathParameters['runId']!;
               return registry.runTransferBuilder?.call(context, state) ??
                   RunTransferAttachmentsScreen(runId: runId);
             },
@@ -644,11 +643,10 @@ final hugoRouterProvider = Provider<GoRouter>((ref) {
           GoRoute(
             path: HugoRoutes.routineRunOutput,
             builder: (BuildContext context, GoRouterState state) {
-              final routineId = state.pathParameters['routineId'] ?? '';
-              final fireId = state.pathParameters['fireId'] ?? '';
+              final routineId = state.pathParameters['routineId']!;
+              final fireId = state.pathParameters['fireId']!;
               return registry.runTransferBuilder?.call(context, state) ??
                   RunTransferAttachmentsScreen(
-                    runId: fireId,
                     routineId: routineId,
                     fireId: fireId,
                   );
@@ -657,7 +655,7 @@ final hugoRouterProvider = Provider<GoRouter>((ref) {
           GoRoute(
             path: HugoRoutes.runPromptPack,
             builder: (BuildContext context, GoRouterState state) {
-              final runId = state.pathParameters['runId'] ?? '';
+              final runId = state.pathParameters['runId']!;
               return registry.promptPackBuilder?.call(context, state) ??
                   PromptPackViewerScreen(runId: runId);
             },

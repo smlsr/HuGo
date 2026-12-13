@@ -39,6 +39,17 @@ class _PromptPackViewerScreenState
       _loading = true;
       _error = null;
     });
+    ShellPermissions perms;
+    try {
+      perms = await ref.read(shellPermissionsProvider.future);
+    } catch (_) {
+      perms = ShellPermissions.empty();
+    }
+    if (!mounted) return;
+    if (!perms.can('run', 'read')) {
+      setState(() => _loading = false);
+      return;
+    }
     try {
       final pack = await ref
           .read(promptsRepositoryProvider)
@@ -60,11 +71,23 @@ class _PromptPackViewerScreenState
   @override
   Widget build(BuildContext context) {
     final online = ref.watch(collabOnlineProvider);
-    final perms = ref.watch(shellPermissionsProvider).maybeWhen(
-          data: (p) => p,
-          orElse: ShellPermissions.empty,
-        );
-    final canRead = perms.can('prompt', 'read') || perms.can('run', 'read');
+    final permsAsync = ref.watch(shellPermissionsProvider);
+    if (permsAsync.isLoading) {
+      return const KeyedSubtree(
+        key: Key('screen-prompt-pack'),
+        child: HugoScreenStateView(
+          status: HugoScreenStatus.loading,
+          title: 'Run Prompt Pack',
+          animateSkeleton: false,
+          readyChild: SizedBox.shrink(),
+        ),
+      );
+    }
+    final perms = permsAsync.maybeWhen(
+      data: (p) => p,
+      orElse: ShellPermissions.empty,
+    );
+    final canRead = perms.can('run', 'read');
 
     if (!canRead) {
       return const KeyedSubtree(

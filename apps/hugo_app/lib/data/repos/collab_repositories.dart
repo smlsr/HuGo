@@ -1,13 +1,169 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart' as crypto;
 import 'package:dio/dio.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:hugo_api/hugo_api.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../app/auth_state.dart';
 import '../../realtime/event_stream.dart';
 import '../api_provider.dart';
+import 'repo_result.dart';
+
+/// Strict Crockford Base32 26-character ULID validator.
+final RegExp kUlidRegExp = RegExp(r'^[0-9A-HJKMNP-TV-Z]{26}$');
+
+/// Canonical CR-018 agent `@address` validator (`D-084`).
+final RegExp kAgentAddressRegExp = RegExp(
+  r'^@([a-z][a-z0-9-]{1,39}:)?[a-z][a-z0-9-]{1,31}(/[a-z][a-z0-9-]{1,47})?$',
+);
+
+/// Returns true iff [value] is a well-formed 26-char ULID.
+bool isUlid(String? value) =>
+    value != null && kUlidRegExp.hasMatch(value.trim());
+
+/// Returns true iff [value] matches canonical `@handle[/task]` syntax (`D-084`).
+bool isValidAgentAddress(String? value) =>
+    value != null && kAgentAddressRegExp.hasMatch(value.trim());
+
+/// Collaboration event types allowed to trigger background push refresh (`A12`).
+const Set<String> kCollabPushEventTypes = <String>{
+  'board.post.created',
+  'board.topic.updated',
+  'board.member.changed',
+  'dm.message.created',
+  'peer.request.created',
+  'peer.request.decided',
+};
+
+/// Real file bytes selected by the user for content-addressed blob upload.
+@immutable
+class CollabPickedFile {
+  const CollabPickedFile({
+    required this.filename,
+    required this.mimeType,
+    required this.bytes,
+  });
+
+  final String filename;
+  final String mimeType;
+  final Uint8List bytes;
+}
+
+/// Result returned after a 3-step content-addressed blob upload succeeds.
+@immutable
+class UploadedBlobDescriptor {
+  const UploadedBlobDescriptor({
+    required this.sha256,
+    required this.filename,
+    required this.mimeType,
+    required this.sizeBytes,
+  });
+
+  final String sha256;
+  final String filename;
+  final String mimeType;
+  final int sizeBytes;
+}
+
+typedef CollabFilePicker = Future<CollabPickedFile?> Function(
+  BuildContext context,
+);
+
+typedef CollabFileSaver = Future<void> Function(
+  BuildContext context,
+  String filename,
+  Uint8List bytes,
+);
+
+String _inferMimeType(String filename) {
+  final lower = filename.toLowerCase();
+  if (lower.endsWith('.json')) return 'application/json';
+  if (lower.endsWith('.md') || lower.endsWith('.markdown')) {
+    return 'text/markdown';
+  }
+  if (lower.endsWith('.txt') || lower.endsWith('.log')) return 'text/plain';
+  if (lower.endsWith('.csv')) return 'text/csv';
+  if (lower.endsWith('.pdf')) return 'application/pdf';
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  if (lower.endsWith('.yaml') || lower.endsWith('.yml')) return 'text/yaml';
+  return 'application/octet-stream';
+}
+
+Future<CollabPickedFile?> _defaultCollabFilePicker(BuildContext context) async {
+  final controller = TextEditingController();
+  try {
+    final path = await showDialog<String>(
+      context: context,
+      builder: (BuildContext dialogContext) {
+        return AlertDialog(
+          title: const Text('Select local file to attach'),
+          content: TextField(
+            key: const Key('collab-file-path-input'),
+            controller: controller,
+            decoration: const InputDecoration(
+              labelText: 'Local file path',
+              hintText: '/path/to/file.txt',
+            ),
+            autofocus: true,
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              key: const Key('collab-file-path-confirm'),
+              onPressed: () =>
+                  Navigator.of(dialogContext).pop(controller.text.trim()),
+              child: const Text('Attach'),
+            ),
+          ],
+        );
+      },
+    );
+    if (path == null || path.isEmpty) return null;
+    final file = File(path);
+    if (!await file.exists()) {
+      throw CollabApiException('File not found: $path');
+    }
+    final bytes = await file.readAsBytes();
+    final parts = path.split(RegExp(r'[/\\]'));
+    final filename = parts.isNotEmpty && parts.last.isNotEmpty
+        ? parts.last
+        : 'attachment.bin';
+    return CollabPickedFile(
+      filename: filename,
+      mimeType: _inferMimeType(filename),
+      bytes: bytes,
+    );
+  } finally {
+    controller.dispose();
+  }
+}
+
+Future<void> _defaultCollabFileSaver(
+  BuildContext context,
+  String filename,
+  Uint8List bytes,
+) async {
+  final sanitized = filename.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
+  final outDir = Directory.systemTemp;
+  final outFile = File('${outDir.path}/hugo_$sanitized');
+  await outFile.writeAsBytes(bytes, flush: true);
+  if (context.mounted) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Saved $filename (${bytes.length} bytes) to ${outFile.path}'),
+      ),
+    );
+  }
+}
 
 /// Structured exception raised by collaboration repositories.
 class CollabApiException implements Exception {
@@ -30,6 +186,11 @@ class KvConflictException extends CollabApiException {
   final KVEntry? latestEntry;
 }
 
+/// Raised when `updateBoard` hits an optimistic concurrency 409 (`expected_version`).
+class BoardConflictException extends CollabApiException {
+  const BoardConflictException(super.message) : super(statusCode: 409);
+}
+
 String _dioErrorMessage(DioException e, String fallback) {
   final data = e.response?.data;
   if (data is Map) {
@@ -42,6 +203,108 @@ String _dioErrorMessage(DioException e, String fallback) {
 }
 
 String _idempotencyKey(String prefix) => '$prefix-${const Uuid().v4()}';
+
+/// Typed repository for 3-step content-addressed blob uploads (`POST /api/v1/blobs/uploads`).
+class CollabBlobsRepository {
+  CollabBlobsRepository(
+    HugoApi api, {
+    Dio? presignedDio,
+  })  : _blobsApi = api.getBlobsApi(),
+        _presignedDio = presignedDio ??
+            Dio(
+              BaseOptions(
+                followRedirects: false,
+                validateStatus: (int? status) =>
+                    status != null && status >= 200 && status < 300,
+              ),
+            ),
+        _ownsPresignedDio = presignedDio == null;
+
+  final BlobsApi _blobsApi;
+  final Dio _presignedDio;
+  final bool _ownsPresignedDio;
+
+  void close() {
+    if (_ownsPresignedDio) {
+      _presignedDio.close(force: false);
+    }
+  }
+
+  /// Hashes [file.bytes] with SHA-256, initiates upload, PUTs raw bytes to the
+  /// presigned URL (when `!exists`) without auth headers, and finalizes.
+  Future<UploadedBlobDescriptor> uploadPickedFile(CollabPickedFile file) async {
+    final digest = crypto.sha256.convert(file.bytes).toString();
+    final contentType =
+        file.mimeType.isNotEmpty ? file.mimeType : 'application/octet-stream';
+    final size = file.bytes.length;
+
+    try {
+      final initResp = await _blobsApi.createBlobUpload(
+        requestBody: <String, Object?>{
+          'sha256': digest,
+          'size': size,
+          'content_type': contentType,
+          'storage_tier': 'cloud',
+          'category': 'artifacts',
+        },
+        idempotencyKey: _idempotencyKey('blob-init'),
+      );
+      final blob = initResp.data;
+      if (blob == null) {
+        throw const CollabApiException('Failed to initiate blob upload');
+      }
+
+      if (!blob.exists) {
+        final uploadUrl = blob.uploadUrl;
+        if (uploadUrl == null || uploadUrl.isEmpty) {
+          throw const CollabApiException(
+            'Server did not provide a presigned upload URL',
+          );
+        }
+        final putHeaders = <String, dynamic>{
+          if (blob.uploadHeaders != null) ...blob.uploadHeaders!,
+          if (blob.uploadHeaders == null ||
+              !blob.uploadHeaders!.keys
+                  .any((k) => k.toLowerCase() == 'content-type'))
+            'Content-Type': contentType,
+        };
+        await _presignedDio.request<void>(
+          uploadUrl,
+          data: file.bytes,
+          options: Options(
+            method: blob.uploadMethod ?? 'PUT',
+            headers: putHeaders,
+            followRedirects: false,
+          ),
+        );
+
+        await _blobsApi.createBlobUpload(
+          requestBody: <String, Object?>{
+            'sha256': digest,
+            'size': size,
+            'content_type': contentType,
+            'finalize': true,
+            'storage_tier': 'cloud',
+            'category': 'artifacts',
+          },
+          idempotencyKey: _idempotencyKey('blob-fin'),
+        );
+      }
+
+      return UploadedBlobDescriptor(
+        sha256: digest,
+        filename: file.filename,
+        mimeType: contentType,
+        sizeBytes: size,
+      );
+    } on DioException catch (e) {
+      throw CollabApiException(
+        _dioErrorMessage(e, 'Failed to upload blob'),
+        statusCode: e.response?.statusCode,
+      );
+    }
+  }
+}
 
 /// Typed repository for Message Boards & Topics (`S47`, `S48`).
 class BoardsRepository {
@@ -90,6 +353,11 @@ class BoardsRepository {
       );
       return resp.data!;
     } on DioException catch (e) {
+      if (e.response?.statusCode == 409) {
+        throw BoardConflictException(
+          _dioErrorMessage(e, 'Board was updated by someone else. Reload and retry.'),
+        );
+      }
       throw CollabApiException(
         _dioErrorMessage(e, 'Failed to update board'),
         statusCode: e.response?.statusCode,
@@ -546,13 +814,18 @@ class KvRepository {
 
   Future<List<KVEntry>> listKv({
     required KVNamespace namespace,
-    required String botId,
+    String? botId,
     String? taskSlug,
   }) async {
     try {
       if (namespace == KVNamespace.account) {
         final resp = await _kvApi.listAccountKV();
         return resp.data?.items ?? const <KVEntry>[];
+      }
+      if (botId == null || botId.isEmpty) {
+        throw const CollabApiException(
+          'botId is required for bot and task KV namespaces',
+        );
       }
       final botNs = namespace == KVNamespace.task
           ? KVBotNamespace.task
@@ -573,7 +846,7 @@ class KvRepository {
 
   Future<KVEntry> putKv({
     required KVNamespace namespace,
-    required String botId,
+    String? botId,
     required String key,
     required KVPutRequest request,
     String? taskSlug,
@@ -586,6 +859,11 @@ class KvRepository {
           idempotencyKey: _idempotencyKey('kv-put'),
         );
         return resp.data!;
+      }
+      if (botId == null || botId.isEmpty) {
+        throw const CollabApiException(
+          'botId is required for bot and task KV namespaces',
+        );
       }
       final botNs = namespace == KVNamespace.task
           ? KVBotNamespace.task
@@ -605,7 +883,7 @@ class KvRepository {
         try {
           if (namespace == KVNamespace.account) {
             latest = (await _kvApi.getAccountKV(key: key)).data;
-          } else {
+          } else if (botId != null && botId.isNotEmpty) {
             final botNs = namespace == KVNamespace.task
                 ? KVBotNamespace.task
                 : KVBotNamespace.bot;
@@ -634,7 +912,7 @@ class KvRepository {
 
   Future<void> deleteKv({
     required KVNamespace namespace,
-    required String botId,
+    String? botId,
     required String key,
     String? taskSlug,
   }) async {
@@ -645,6 +923,11 @@ class KvRepository {
           idempotencyKey: _idempotencyKey('kv-del'),
         );
         return;
+      }
+      if (botId == null || botId.isEmpty) {
+        throw const CollabApiException(
+          'botId is required for bot and task KV namespaces',
+        );
       }
       final botNs = namespace == KVNamespace.task
           ? KVBotNamespace.task
@@ -765,11 +1048,25 @@ class TransfersAndAttachmentsRepository {
   TransfersAndAttachmentsRepository(HugoApi api)
       : _transfersApi = api.getTransfersApi(),
         _attachmentsApi = api.getAttachmentsApi(),
-        _addressesApi = api.getAddressesApi();
+        _addressesApi = api.getAddressesApi(),
+        _runsApi = api.getRunsApi();
 
   final TransfersApi _transfersApi;
   final AttachmentsApi _attachmentsApi;
   final AddressesApi _addressesApi;
+  final RunsApi _runsApi;
+
+  Future<Run> getRun(String runId) async {
+    try {
+      final resp = await _runsApi.getRun(runId: runId);
+      return resp.data!;
+    } on DioException catch (e) {
+      throw CollabApiException(
+        _dioErrorMessage(e, 'Failed to load run details'),
+        statusCode: e.response?.statusCode,
+      );
+    }
+  }
 
   Future<List<RunTransfer>> listRunTransfers(String runId) async {
     try {
@@ -929,6 +1226,24 @@ class TransfersAndAttachmentsRepository {
     }
   }
 
+  Future<List<Attachment>> listRoutineAttachments(
+    String routineId, {
+    AttachmentDirection? direction,
+  }) async {
+    try {
+      final resp = await _attachmentsApi.listRoutineAttachments(
+        routineId: routineId,
+        direction: direction,
+      );
+      return resp.data?.items ?? const <Attachment>[];
+    } on DioException catch (e) {
+      throw CollabApiException(
+        _dioErrorMessage(e, 'Failed to load routine attachments'),
+        statusCode: e.response?.statusCode,
+      );
+    }
+  }
+
   Future<List<Attachment>> putRoutineAttachments(
     String routineId,
     List<AddAttachmentRequest> items,
@@ -972,6 +1287,20 @@ class PromptsRepository {
 // Riverpod Providers
 // -----------------------------------------------------------------------------
 
+final collabFilePickerProvider = Provider<CollabFilePicker>(
+  (ref) => _defaultCollabFilePicker,
+);
+
+final collabFileSaverProvider = Provider<CollabFileSaver>(
+  (ref) => _defaultCollabFileSaver,
+);
+
+final collabBlobsRepositoryProvider = Provider<CollabBlobsRepository>((ref) {
+  final repo = CollabBlobsRepository(ref.watch(hugoApiProvider));
+  ref.onDispose(repo.close);
+  return repo;
+});
+
 final boardsRepositoryProvider = Provider<BoardsRepository>(
   (ref) => BoardsRepository(ref.watch(hugoApiProvider)),
 );
@@ -997,13 +1326,22 @@ final promptsRepositoryProvider = Provider<PromptsRepository>(
   (ref) => PromptsRepository(ref.watch(hugoApiProvider)),
 );
 
-/// Connectivity override for CR-018 collaboration screens (defaults to online).
-final collabOnlineProvider = Provider<bool>((ref) => true);
+/// Real connectivity provider bridging [connectivityStatusProvider] (`X9`).
+final collabOnlineProvider = Provider<bool>(
+  (ref) => ref.watch(connectivityStatusProvider) == ConnectivityStatus.online,
+);
 
 /// Push-driven refresh stream bridging `/api/v1/events` into collaboration screens.
-/// Tests can override this provider with a `StreamController<String>` to verify
-/// instant push-driven refresh on board posts, DMs, and peer requests.
-final collabPushRefreshProvider = StreamProvider<String>((ref) {
+/// Filters strictly to collaboration event types (`A12`) so unrelated `run.delta`
+/// / `tool.started` chatter never reloads collaboration screens.
+final collabPushRefreshProvider = StreamProvider.autoDispose<String>((ref) {
+  final accountId = ref.watch(authStateProvider.select((s) => s.accountId));
+  if (accountId.isEmpty) {
+    return const Stream<String>.empty();
+  }
   final client = ref.watch(eventStreamClientProvider);
-  return client.events.map((event) => event.runtimeType.toString());
+  return client
+      .subscribe(EventSubscriptionScope.account(accountId))
+      .where((event) => kCollabPushEventTypes.contains(event.type))
+      .map((event) => event.type);
 });

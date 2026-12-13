@@ -5,7 +5,4 @@ export {
   type AgentDmsScreenProps,
 } from './AgentDmsScreen';
 export { BotIdentityPanel, type BotIdentityPanelProps } from './BotIdentityPanel';
-export {
-  ApprovalsInboxWithPeers,
-  type ApprovalsInboxWithPeersProps,
-} from './PeerApprovalCard';
+export { ApprovalsInboxWithPeers } from './PeerApprovalCard';

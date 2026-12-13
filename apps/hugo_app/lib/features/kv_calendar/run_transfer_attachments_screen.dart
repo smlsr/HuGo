@@ -7,33 +7,7 @@ import '../../app/auth_state.dart';
 import '../../app/screen_state.dart';
 import '../../data/repos/collab_repositories.dart';
 
-/// Descriptor returned by the platform/injected file picker when adding attachments.
-class PickedAttachmentFile {
-  const PickedAttachmentFile({
-    required this.filename,
-    required this.mimeType,
-    required this.sizeBytes,
-    required this.sha256,
-  });
-
-  final String filename;
-  final String mimeType;
-  final int sizeBytes;
-  final String sha256;
-}
-
-typedef AttachmentFilePicker = Future<PickedAttachmentFile?> Function();
-
-/// Injectable file picker provider so mobile/desktop and widget tests share the
-/// exact attachment upload flow without requiring native platform plugins.
-final attachmentFilePickerProvider = Provider<AttachmentFilePicker>(
-  (_) => () async => PickedAttachmentFile(
-        filename: 'attached-file.txt',
-        mimeType: 'text/plain',
-        sizeBytes: 256,
-        sha256: 'a' * 64,
-      ),
-);
+const int _maxStandingAttachments = 20;
 
 String runTransferStatusLabel(RunTransferStatus status) {
   switch (status) {
@@ -44,7 +18,7 @@ String runTransferStatusLabel(RunTransferStatus status) {
     case RunTransferStatus.granted:
       return 'Granted';
     case RunTransferStatus.resumed:
-      return 'Completed';
+      return 'Resumed';
     case RunTransferStatus.failed:
       return 'Failed';
     case RunTransferStatus.cancelled:
@@ -69,20 +43,20 @@ String replySentinelLabel(ReplySentinel sentinel) {
 class RunTransferAttachmentsScreen extends ConsumerStatefulWidget {
   const RunTransferAttachmentsScreen({
     super.key,
-    required this.runId,
-    this.botId = 'atlas',
+    this.runId,
+    this.botId,
     this.routineId,
     this.fireId,
     this.currentPlacement = RunTransferPlacement.companion,
-    this.currentDeviceId = 'companion-local',
+    this.currentDeviceId,
   });
 
-  final String runId;
-  final String botId;
+  final String? runId;
+  final String? botId;
   final String? routineId;
   final String? fireId;
   final RunTransferPlacement currentPlacement;
-  final String currentDeviceId;
+  final String? currentDeviceId;
 
   @override
   ConsumerState<RunTransferAttachmentsScreen> createState() =>
@@ -95,8 +69,10 @@ class _RunTransferAttachmentsScreenState
   String? _error;
   String? _statusMessage;
 
+  String? _resolvedBotId;
   List<RunTransfer> _transfers = const <RunTransfer>[];
   List<Attachment> _attachments = const <Attachment>[];
+  List<Attachment> _standingAttachments = const <Attachment>[];
   RoutineRunOutput? _routineOutput;
 
   bool _showTransferSheet = false;
@@ -104,55 +80,118 @@ class _RunTransferAttachmentsScreenState
   RunTransferMode _mode = RunTransferMode.checkpoint;
 
   final TextEditingController _taskNameCtrl = TextEditingController();
+  final TextEditingController _targetDeviceIdCtrl = TextEditingController();
+
+  String? get _effectiveRunId {
+    final direct = widget.runId;
+    if (direct != null && direct.isNotEmpty) return direct;
+    final fromRoutine = _routineOutput?.runId;
+    if (fromRoutine != null && fromRoutine.isNotEmpty) return fromRoutine;
+    return null;
+  }
+
+  String? get _effectiveBotId {
+    final direct = widget.botId;
+    if (direct != null && direct.isNotEmpty) return direct;
+    return _resolvedBotId;
+  }
+
+  bool get _hasRoutineTarget =>
+      widget.routineId != null &&
+      widget.routineId!.isNotEmpty &&
+      widget.fireId != null &&
+      widget.fireId!.isNotEmpty;
 
   @override
   void initState() {
     super.initState();
     _targetPlacement = widget.currentPlacement;
+    _resolvedBotId = widget.botId;
+    _targetDeviceIdCtrl.text = widget.currentDeviceId ?? '';
     _load();
   }
 
   @override
   void dispose() {
     _taskNameCtrl.dispose();
+    _targetDeviceIdCtrl.dispose();
     super.dispose();
   }
 
-  Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+  Future<void> _load({bool background = false}) async {
+    if (!background) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
     ShellPermissions perms;
     try {
       perms = await ref.read(shellPermissionsProvider.future);
     } catch (_) {
       perms = ShellPermissions.empty();
     }
+    if (!mounted) return;
+    final canRunRead = perms.can('run', 'read');
+    final canAttachmentRead = perms.can('attachment', 'read');
+    if (!canRunRead && !canAttachmentRead) {
+      if (!background) {
+        setState(() => _loading = false);
+      }
+      return;
+    }
+
     try {
       final repo = ref.read(transfersAndAttachmentsRepositoryProvider);
-      List<RunTransfer> transfers = const <RunTransfer>[];
-      if (perms.can('run', 'read')) {
-        transfers = await repo.listRunTransfers(widget.runId);
-      }
-      List<Attachment> attachments = const <Attachment>[];
-      if (perms.can('attachment', 'read')) {
-        attachments = await repo.listRunAttachments(widget.runId);
-      }
+
       RoutineRunOutput? routineOutput = _routineOutput;
-      if (widget.routineId != null &&
-          widget.fireId != null &&
-          (perms.can('routine', 'read') || perms.can('run', 'read'))) {
+      if (_hasRoutineTarget && canAttachmentRead) {
         routineOutput = await repo.getRoutineRunOutput(
           widget.routineId!,
           widget.fireId!,
         );
       }
+
+      List<Attachment> standingAttachments = _standingAttachments;
+      if (widget.routineId != null &&
+          widget.routineId!.isNotEmpty &&
+          canAttachmentRead) {
+        standingAttachments =
+            await repo.listRoutineAttachments(widget.routineId!);
+      }
+
+      final effectiveRunId = (widget.runId != null && widget.runId!.isNotEmpty)
+          ? widget.runId
+          : (routineOutput?.runId != null && routineOutput!.runId!.isNotEmpty
+              ? routineOutput.runId
+              : null);
+
+      String? botId = widget.botId;
+      List<RunTransfer> transfers = const <RunTransfer>[];
+      List<Attachment> attachments = const <Attachment>[];
+
+      if (effectiveRunId != null) {
+        if (canRunRead) {
+          if (botId == null || botId.isEmpty) {
+            final run = await repo.getRun(effectiveRunId);
+            if (run.botId != null && run.botId!.isNotEmpty) {
+              botId = run.botId;
+            }
+          }
+          transfers = await repo.listRunTransfers(effectiveRunId);
+        }
+        if (canAttachmentRead) {
+          attachments = await repo.listRunAttachments(effectiveRunId);
+        }
+      }
+
       if (!mounted) return;
       setState(() {
+        _routineOutput = routineOutput;
+        _standingAttachments = standingAttachments;
+        _resolvedBotId = botId;
         _transfers = transfers;
         _attachments = attachments;
-        _routineOutput = routineOutput;
         _loading = false;
       });
     } catch (e) {
@@ -164,17 +203,40 @@ class _RunTransferAttachmentsScreenState
     }
   }
 
+  String? _validatedTargetDeviceId() {
+    if (_targetPlacement != RunTransferPlacement.companion) {
+      return null;
+    }
+    final id = _targetDeviceIdCtrl.text.trim();
+    if (!isUlid(id)) {
+      return null;
+    }
+    return id;
+  }
+
+  bool get _canSubmitTransfer =>
+      _targetPlacement == RunTransferPlacement.host ||
+      isUlid(_targetDeviceIdCtrl.text.trim());
+
   Future<void> _confirmTransfer() async {
+    final runId = _effectiveRunId;
+    if (runId == null) return;
+    final targetDeviceId = _validatedTargetDeviceId();
+    if (_targetPlacement == RunTransferPlacement.companion &&
+        targetDeviceId == null) {
+      setState(() {
+        _error = 'Enter a valid target device ULID for companion transfers.';
+      });
+      return;
+    }
     try {
       final created = await ref
           .read(transfersAndAttachmentsRepositoryProvider)
           .createRunTransfer(
-            widget.runId,
+            runId,
             CreateRunTransferRequest(
               targetPlacement: _targetPlacement,
-              targetDeviceId: _targetPlacement == RunTransferPlacement.companion
-                  ? widget.currentDeviceId
-                  : null,
+              targetDeviceId: targetDeviceId,
               mode: _mode,
               includeWorkspace: true,
               includeKv: true,
@@ -184,6 +246,7 @@ class _RunTransferAttachmentsScreenState
       setState(() {
         _transfers = <RunTransfer>[created, ..._transfers];
         _showTransferSheet = false;
+        _error = null;
         _statusMessage =
             'Transfer ${runTransferStatusLabel(created.status)} (${created.id}).';
       });
@@ -203,6 +266,7 @@ class _RunTransferAttachmentsScreenState
         _transfers = _transfers
             .map((t) => t.id == transferId ? updated : t)
             .toList(growable: false);
+        _error = null;
         _statusMessage = 'Cancelled transfer $transferId.';
       });
     } catch (e) {
@@ -212,24 +276,32 @@ class _RunTransferAttachmentsScreenState
   }
 
   Future<void> _transferAllBotTasks() async {
+    final botId = _effectiveBotId;
+    if (botId == null || botId.isEmpty) return;
+    final targetDeviceId = _validatedTargetDeviceId();
+    if (_targetPlacement == RunTransferPlacement.companion &&
+        targetDeviceId == null) {
+      setState(() {
+        _error = 'Enter a valid target device ULID for companion transfers.';
+      });
+      return;
+    }
     try {
       final batch = await ref
           .read(transfersAndAttachmentsRepositoryProvider)
           .transferBotTasks(
-            widget.botId,
+            botId,
             TransferBotTasksRequest(
               targetPlacement: _targetPlacement,
-              targetDeviceId: _targetPlacement == RunTransferPlacement.companion
-                  ? widget.currentDeviceId
-                  : null,
+              targetDeviceId: targetDeviceId,
               mode: _mode,
             ),
           );
       if (!mounted) return;
       setState(() {
         _transfers = <RunTransfer>[...batch.items, ..._transfers];
-        _statusMessage =
-            'Moved ${batch.items.length} task(s) for @${widget.botId}.';
+        _error = null;
+        _statusMessage = 'Moved ${batch.items.length} task(s).';
       });
     } catch (e) {
       if (!mounted) return;
@@ -238,14 +310,18 @@ class _RunTransferAttachmentsScreenState
   }
 
   Future<void> _saveTaskName() async {
+    final runId = _effectiveRunId;
     final name = _taskNameCtrl.text.trim();
-    if (name.isEmpty) return;
+    if (runId == null || name.isEmpty) return;
     try {
       final task = await ref
           .read(transfersAndAttachmentsRepositoryProvider)
-          .setRunTaskName(widget.runId, name);
+          .setRunTaskName(runId, name);
       if (!mounted) return;
-      setState(() => _statusMessage = 'Task address set to ${task.address}.');
+      setState(() {
+        _error = null;
+        _statusMessage = 'Task address set to ${task.address}.';
+      });
     } catch (e) {
       if (!mounted) return;
       setState(() => _error = e.toString());
@@ -253,24 +329,30 @@ class _RunTransferAttachmentsScreenState
   }
 
   Future<void> _addAttachment() async {
+    final runId = _effectiveRunId;
+    if (runId == null) return;
     try {
-      final picked = await ref.read(attachmentFilePickerProvider)();
-      if (picked == null) return;
+      final picked = await ref.read(collabFilePickerProvider)(context);
+      if (picked == null || !mounted) return;
+      final uploaded = await ref
+          .read(collabBlobsRepositoryProvider)
+          .uploadPickedFile(picked);
       final att = await ref
           .read(transfersAndAttachmentsRepositoryProvider)
           .addRunAttachment(
-            widget.runId,
+            runId,
             AddAttachmentRequest(
-              sha256: picked.sha256,
-              filename: picked.filename,
-              mimeType: picked.mimeType,
-              sizeBytes: picked.sizeBytes,
+              sha256: uploaded.sha256,
+              filename: uploaded.filename,
+              mimeType: uploaded.mimeType,
+              sizeBytes: uploaded.sizeBytes,
               role: AttachmentRole.input,
             ),
           );
       if (!mounted) return;
       setState(() {
         _attachments = <Attachment>[att, ..._attachments];
+        _error = null;
         _statusMessage = 'Attached ${att.filename}.';
       });
     } catch (e) {
@@ -281,11 +363,16 @@ class _RunTransferAttachmentsScreenState
 
   Future<void> _downloadAttachment(Attachment att) async {
     try {
-      await ref
+      final bytes = await ref
           .read(transfersAndAttachmentsRepositoryProvider)
           .downloadAttachment(att.id);
       if (!mounted) return;
-      setState(() => _statusMessage = 'Downloaded ${att.filename}.');
+      await ref.read(collabFileSaverProvider)(context, att.filename, bytes);
+      if (!mounted) return;
+      setState(() {
+        _error = null;
+        _statusMessage = 'Downloaded ${att.filename}.';
+      });
     } catch (e) {
       if (!mounted) return;
       setState(() => _error = e.toString());
@@ -302,6 +389,7 @@ class _RunTransferAttachmentsScreenState
         _attachments = _attachments
             .where((a) => a.id != att.id)
             .toList(growable: false);
+        _error = null;
         _statusMessage = 'Deleted ${att.filename}.';
       });
     } catch (e) {
@@ -311,16 +399,74 @@ class _RunTransferAttachmentsScreenState
   }
 
   Future<void> _openRoutineOutput() async {
-    final routineId = widget.routineId ?? 'rt-1';
-    final fireId = widget.fireId ?? 'fire-1';
+    if (!_hasRoutineTarget) return;
     try {
       final output = await ref
           .read(transfersAndAttachmentsRepositoryProvider)
-          .getRoutineRunOutput(routineId, fireId);
+          .getRoutineRunOutput(widget.routineId!, widget.fireId!);
       if (!mounted) return;
       setState(() {
         _routineOutput = output;
-        _statusMessage = 'Loaded routine output for $routineId/$fireId.';
+        _error = null;
+        _statusMessage =
+            'Loaded routine output for ${widget.routineId}/${widget.fireId}.';
+      });
+      await _load(background: true);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _error = e.toString());
+    }
+  }
+
+  List<AddAttachmentRequest> _standingToRequests(List<Attachment> items) =>
+      items
+          .map(
+            (a) => AddAttachmentRequest(
+              sha256: a.sha256,
+              filename: a.filename,
+              mimeType: a.mimeType,
+              sizeBytes: a.sizeBytes,
+              role: a.role,
+              label: a.label,
+            ),
+          )
+          .toList(growable: false);
+
+  Future<void> _addRoutineStandingAttachment() async {
+    final routineId = widget.routineId;
+    if (routineId == null || routineId.isEmpty) return;
+    try {
+      final picked = await ref.read(collabFilePickerProvider)(context);
+      if (picked == null || !mounted) return;
+      final repo = ref.read(transfersAndAttachmentsRepositoryProvider);
+      final existing = await repo.listRoutineAttachments(routineId);
+      if (existing.length >= _maxStandingAttachments) {
+        if (!mounted) return;
+        setState(() {
+          _error =
+              'Maximum of $_maxStandingAttachments standing files reached.';
+        });
+        return;
+      }
+      final uploaded = await ref
+          .read(collabBlobsRepositoryProvider)
+          .uploadPickedFile(picked);
+      final merged = <AddAttachmentRequest>[
+        ..._standingToRequests(existing),
+        AddAttachmentRequest(
+          sha256: uploaded.sha256,
+          filename: uploaded.filename,
+          mimeType: uploaded.mimeType,
+          sizeBytes: uploaded.sizeBytes,
+          role: AttachmentRole.input,
+        ),
+      ];
+      final updated = await repo.putRoutineAttachments(routineId, merged);
+      if (!mounted) return;
+      setState(() {
+        _standingAttachments = updated;
+        _error = null;
+        _statusMessage = 'Saved routine attachments (${updated.length}).';
       });
     } catch (e) {
       if (!mounted) return;
@@ -328,25 +474,24 @@ class _RunTransferAttachmentsScreenState
     }
   }
 
-  Future<void> _saveRoutineAttachments() async {
-    final routineId = widget.routineId ?? 'rt-1';
+  Future<void> _removeRoutineStandingAttachment(Attachment att) async {
+    final routineId = widget.routineId;
+    if (routineId == null || routineId.isEmpty) return;
     try {
-      await ref
-          .read(transfersAndAttachmentsRepositoryProvider)
-          .putRoutineAttachments(
-            routineId,
-            <AddAttachmentRequest>[
-              AddAttachmentRequest(
-                sha256: 'b' * 64,
-                filename: 'routine-input.csv',
-                mimeType: 'text/csv',
-                sizeBytes: 512,
-                role: AttachmentRole.input,
-              ),
-            ],
-          );
+      final repo = ref.read(transfersAndAttachmentsRepositoryProvider);
+      final remaining = _standingAttachments
+          .where((a) => a.id != att.id)
+          .toList(growable: false);
+      final updated = await repo.putRoutineAttachments(
+        routineId,
+        _standingToRequests(remaining),
+      );
       if (!mounted) return;
-      setState(() => _statusMessage = 'Saved routine attachments.');
+      setState(() {
+        _standingAttachments = updated;
+        _error = null;
+        _statusMessage = 'Removed standing attachment ${att.filename}.';
+      });
     } catch (e) {
       if (!mounted) return;
       setState(() => _error = e.toString());
@@ -357,20 +502,33 @@ class _RunTransferAttachmentsScreenState
   Widget build(BuildContext context) {
     ref.listen<AsyncValue<String>>(collabPushRefreshProvider, (_, next) {
       if (next.hasValue && mounted) {
-        _load();
+        _load(background: true);
       }
     });
 
     final online = ref.watch(collabOnlineProvider);
-    final perms = ref.watch(shellPermissionsProvider).maybeWhen(
-          data: (p) => p,
-          orElse: ShellPermissions.empty,
-        );
+    final permsAsync = ref.watch(shellPermissionsProvider);
+    if (permsAsync.isLoading) {
+      return const KeyedSubtree(
+        key: Key('screen-run-transfer'),
+        child: HugoScreenStateView(
+          status: HugoScreenStatus.loading,
+          title: 'Run Transfer & Attachments',
+          animateSkeleton: false,
+          readyChild: SizedBox.shrink(),
+        ),
+      );
+    }
+    final perms = permsAsync.maybeWhen(
+      data: (p) => p,
+      orElse: ShellPermissions.empty,
+    );
     final canRunRead = perms.can('run', 'read');
+    final canRunWrite = perms.can('run', 'write');
     final canTransfer = perms.can('run', 'transfer');
     final canAttachmentRead = perms.can('attachment', 'read');
-    final canAttachmentWrite = perms.can('attachment', 'write');
-    final canRoutineWrite = perms.can('routine', 'write');
+    final canAttachmentWrite =
+        perms.can('attachment', 'write') && perms.can('blob', 'write');
 
     if (!canRunRead && !canAttachmentRead) {
       return const KeyedSubtree(
@@ -391,13 +549,21 @@ class _RunTransferAttachmentsScreenState
     } else if (_error != null &&
         _transfers.isEmpty &&
         _attachments.isEmpty &&
-        _routineOutput == null) {
+        _routineOutput == null &&
+        _standingAttachments.isEmpty) {
       status = HugoScreenStatus.error;
     } else {
       status = HugoScreenStatus.ready;
     }
 
+    final effectiveRunId = _effectiveRunId;
+    final effectiveBotId = _effectiveBotId;
     final latestTransfer = _transfers.isNotEmpty ? _transfers.first : null;
+    final headerTitle = effectiveRunId != null
+        ? 'Run $effectiveRunId'
+        : _hasRoutineTarget
+            ? 'Routine Output · ${widget.routineId}/${widget.fireId}'
+            : 'Run Transfer & Attachments';
 
     return KeyedSubtree(
       key: const Key('screen-run-transfer'),
@@ -419,7 +585,7 @@ class _RunTransferAttachmentsScreenState
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: <Widget>[
                   Text(
-                    'Run ${widget.runId}',
+                    headerTitle,
                     style: Theme.of(context).textTheme.headlineSmall,
                   ),
                   if (latestTransfer != null)
@@ -432,7 +598,7 @@ class _RunTransferAttachmentsScreenState
                               : HugoStatusKind.info,
                       label: runTransferStatusLabel(latestTransfer.status),
                     ),
-                  if (canTransfer) ...<Widget>[
+                  if (canTransfer && effectiveRunId != null)
                     HugoButton(
                       key: const Key('run-transfer-open'),
                       label: 'Move here',
@@ -441,21 +607,25 @@ class _RunTransferAttachmentsScreenState
                         () => _showTransferSheet = !_showTransferSheet,
                       ),
                     ),
+                  if (canTransfer &&
+                      effectiveBotId != null &&
+                      effectiveBotId.isNotEmpty)
                     HugoButton(
                       key: const Key('bot-transfer-all'),
                       label: 'Move all tasks',
                       variant: HugoButtonVariant.secondary,
                       size: HugoButtonSize.sm,
-                      onPressed: _transferAllBotTasks,
+                      onPressed:
+                          _canSubmitTransfer ? _transferAllBotTasks : null,
                     ),
-                  ],
-                  HugoButton(
-                    key: const Key('routine-output-open'),
-                    label: 'View routine output',
-                    variant: HugoButtonVariant.secondary,
-                    size: HugoButtonSize.sm,
-                    onPressed: _openRoutineOutput,
-                  ),
+                  if (_hasRoutineTarget && canAttachmentRead)
+                    HugoButton(
+                      key: const Key('routine-output-open'),
+                      label: 'View routine output',
+                      variant: HugoButtonVariant.secondary,
+                      size: HugoButtonSize.sm,
+                      onPressed: _openRoutineOutput,
+                    ),
                 ],
               ),
               if (_statusMessage != null) ...<Widget>[
@@ -466,7 +636,19 @@ class _RunTransferAttachmentsScreenState
                 const SizedBox(height: 8),
                 HugoStatusPill(kind: HugoStatusKind.error, label: _error!),
               ],
-              if (canTransfer && _showTransferSheet) ...<Widget>[
+              if (_hasRoutineTarget &&
+                  _routineOutput != null &&
+                  effectiveRunId == null) ...<Widget>[
+                const SizedBox(height: 10),
+                HugoStatusPill(
+                  key: const Key('routine-output-no-run'),
+                  kind: HugoStatusKind.idle,
+                  label: 'No run for this fire',
+                ),
+              ],
+              if (canTransfer &&
+                  effectiveRunId != null &&
+                  _showTransferSheet) ...<Widget>[
                 const SizedBox(height: 12),
                 Wrap(
                   spacing: 6,
@@ -490,15 +672,25 @@ class _RunTransferAttachmentsScreenState
                       ),
                   ],
                 ),
+                if (_targetPlacement == RunTransferPlacement.companion) ...<Widget>[
+                  const SizedBox(height: 8),
+                  HugoTextField(
+                    key: const Key('run-transfer-device-id'),
+                    controller: _targetDeviceIdCtrl,
+                    label: 'Target device ULID',
+                    hintText: '01J0SEED000000000000DEV001',
+                    onChanged: (_) => setState(() {}),
+                  ),
+                ],
                 const SizedBox(height: 8),
                 HugoButton(
                   key: const Key('run-transfer-confirm'),
                   label: 'Confirm transfer',
                   size: HugoButtonSize.sm,
-                  onPressed: _confirmTransfer,
+                  onPressed: _canSubmitTransfer ? _confirmTransfer : null,
                 ),
               ],
-              if (_transfers.isNotEmpty) ...<Widget>[
+              if (effectiveRunId != null && _transfers.isNotEmpty) ...<Widget>[
                 const SizedBox(height: 14),
                 Text(
                   'Transfer Timeline (${_transfers.length})',
@@ -526,8 +718,7 @@ class _RunTransferAttachmentsScreenState
                         ),
                         if (canTransfer &&
                             (t.status == RunTransferStatus.requested ||
-                                t.status == RunTransferStatus.parked ||
-                                t.status == RunTransferStatus.granted))
+                                t.status == RunTransferStatus.parked))
                           HugoButton(
                             key: const Key('run-transfer-cancel'),
                             label: 'Cancel transfer',
@@ -539,34 +730,36 @@ class _RunTransferAttachmentsScreenState
                     ),
                   ),
               ],
-              const SizedBox(height: 14),
-              Text(
-                'Task Name',
-                style: Theme.of(context).textTheme.titleMedium,
-              ),
-              const SizedBox(height: 6),
-              Row(
-                children: <Widget>[
-                  Expanded(
-                    child: HugoTextField(
-                      key: const Key('run-task-name'),
-                      controller: _taskNameCtrl,
-                      label: 'Task address slug',
-                      hintText: 'release-prep',
-                      onSubmitted: (_) => _saveTaskName(),
+              if (effectiveRunId != null && canRunWrite) ...<Widget>[
+                const SizedBox(height: 14),
+                Text(
+                  'Task Name',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: HugoTextField(
+                        key: const Key('run-task-name'),
+                        controller: _taskNameCtrl,
+                        label: 'Task address slug',
+                        hintText: 'release-prep',
+                        onSubmitted: (_) => _saveTaskName(),
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  HugoButton(
-                    key: const Key('run-task-name-save'),
-                    label: 'Save name',
-                    variant: HugoButtonVariant.secondary,
-                    size: HugoButtonSize.sm,
-                    onPressed: _saveTaskName,
-                  ),
-                ],
-              ),
-              if (canAttachmentRead) ...<Widget>[
+                    const SizedBox(width: 8),
+                    HugoButton(
+                      key: const Key('run-task-name-save'),
+                      label: 'Save name',
+                      variant: HugoButtonVariant.secondary,
+                      size: HugoButtonSize.sm,
+                      onPressed: _saveTaskName,
+                    ),
+                  ],
+                ),
+              ],
+              if (effectiveRunId != null && canAttachmentRead) ...<Widget>[
                 const SizedBox(height: 16),
                 Wrap(
                   spacing: 8,
@@ -582,14 +775,6 @@ class _RunTransferAttachmentsScreenState
                         label: 'Add file',
                         size: HugoButtonSize.sm,
                         onPressed: _addAttachment,
-                      ),
-                    if (canRoutineWrite)
-                      HugoButton(
-                        key: const Key('routine-attachments-save'),
-                        label: 'Save routine attachments',
-                        variant: HugoButtonVariant.secondary,
-                        size: HugoButtonSize.sm,
-                        onPressed: _saveRoutineAttachments,
                       ),
                   ],
                 ),
@@ -621,13 +806,74 @@ class _RunTransferAttachmentsScreenState
                             size: HugoButtonSize.sm,
                             onPressed: () => _downloadAttachment(att),
                           ),
-                          if (canAttachmentWrite)
+                          if (perms.can('attachment', 'write'))
                             HugoButton(
                               key: const Key('run-attachment-delete'),
                               label: 'Delete',
                               variant: HugoButtonVariant.danger,
                               size: HugoButtonSize.sm,
                               onPressed: () => _deleteAttachment(att),
+                            ),
+                        ],
+                      ),
+                    ),
+              ],
+              if (widget.routineId != null &&
+                  widget.routineId!.isNotEmpty &&
+                  canAttachmentRead) ...<Widget>[
+                const SizedBox(height: 16),
+                Wrap(
+                  spacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: <Widget>[
+                    Text(
+                      'Standing Routine Files (${_standingAttachments.length}/$_maxStandingAttachments)',
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                    if (canAttachmentWrite)
+                      HugoButton(
+                        key: const Key('routine-attachments-save'),
+                        label: 'Add standing file',
+                        variant: HugoButtonVariant.secondary,
+                        size: HugoButtonSize.sm,
+                        onPressed: _standingAttachments.length <
+                                _maxStandingAttachments
+                            ? _addRoutineStandingAttachment
+                            : null,
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                if (_standingAttachments.isEmpty)
+                  HugoStatusPill(
+                    kind: HugoStatusKind.idle,
+                    label: 'No standing files on this routine',
+                  )
+                else
+                  for (final att in _standingAttachments)
+                    Padding(
+                      key: ValueKey<String>('standing-${att.id}'),
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Wrap(
+                        spacing: 8,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: <Widget>[
+                          Text('${att.filename} (${att.role.value})'),
+                          HugoButton(
+                            key: Key('standing-attachment-open-${att.id}'),
+                            label: 'Download ${att.filename}',
+                            variant: HugoButtonVariant.secondary,
+                            size: HugoButtonSize.sm,
+                            onPressed: () => _downloadAttachment(att),
+                          ),
+                          if (perms.can('attachment', 'write'))
+                            HugoButton(
+                              key: Key('routine-attachment-remove-${att.id}'),
+                              label: 'Remove',
+                              variant: HugoButtonVariant.danger,
+                              size: HugoButtonSize.sm,
+                              onPressed: () =>
+                                  _removeRoutineStandingAttachment(att),
                             ),
                         ],
                       ),
@@ -671,7 +917,7 @@ class _RunTransferAttachmentsScreenState
                           key: ValueKey<String>('rt-att-${att.id}'),
                           padding: const EdgeInsets.only(bottom: 6),
                           child: HugoButton(
-                            key: const Key('run-attachment-open'),
+                            key: Key('routine-output-attachment-${att.id}'),
                             label: 'Download ${att.filename}',
                             variant: HugoButtonVariant.secondary,
                             size: HugoButtonSize.sm,
