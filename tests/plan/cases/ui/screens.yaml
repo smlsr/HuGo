@@ -181,7 +181,7 @@ screens:
   ready: root test id visible and no error state
 - id: S37
   route: /integrations
-  title: Integrations Hub
+  title: Top 20 Integrations & Discovery Policies
   clients: FW
   ready: root test id visible and no error state
 - id: S38
