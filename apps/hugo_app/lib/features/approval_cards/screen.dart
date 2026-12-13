@@ -539,8 +539,8 @@ class _ReadOnlyQuestionCard extends StatelessWidget {
           else
             Text(
               item.isSecret
-                  ? 'Inline secret submission is unavailable until the Question Answer API ships (GAP-REPORT G-055). Do not enter secrets into chat messages.'
-                  : 'Inline question replies are read-only until the Question Answer API ships (GAP-REPORT G-055).',
+                  ? 'Inline secret submission is unavailable until the Question Answer API ships (GAP-REPORT G-056). Do not enter secrets into chat messages.'
+                  : 'Inline question replies are read-only until the Question Answer API ships (GAP-REPORT G-056).',
               key: const Key('question-readonly-notice'),
               style: TextStyle(
                 fontSize: tokens.typeCaptionSize,

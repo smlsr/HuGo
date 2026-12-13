@@ -286,6 +286,36 @@ output "overview_dashboard_display_name" {
   value       = module.observability.overview_dashboard_display_name
 }
 
+output "site_domain" {
+  description = "Public site hostname for dev."
+  value       = module.edge.site_domain
+}
+
+output "public_base_url" {
+  description = "Public HTTPS base URL for dev (https://<site_domain>)."
+  value       = module.edge.public_base_url
+}
+
+output "edge_public_ip" {
+  description = "Public IPv4 address the dev site_domain A record must point at."
+  value       = module.edge.edge_public_ip
+}
+
+output "required_dns_records" {
+  description = "DNS records the external DNS operator must publish for dev (A <site_domain> -> edge_public_ip)."
+  value       = module.edge.required_dns_records
+}
+
+output "edge_dns_mode" {
+  description = "external (operator-managed DNS, default) or cloud-dns for dev."
+  value       = module.edge.dns_mode
+}
+
+output "edge_security_policy_name" {
+  description = "Cloud Armor edge security policy attached to dev Gateway backends (empty when disabled)."
+  value       = module.edge.security_policy_name
+}
+
 output "edge_static_ip_name" {
   description = "Name of the dev global external static IPv4 address for the GKE Gateway."
   value       = module.edge.static_ip_name
@@ -297,22 +327,22 @@ output "edge_static_ip_address" {
 }
 
 output "edge_dns_zone_name" {
-  description = "Cloud DNS managed zone name hosting dev app., api., and otlp. records."
+  description = "Cloud DNS managed zone name hosting dev edge records (null in external DNS mode)."
   value       = module.edge.dns_zone_name
 }
 
 output "edge_dns_zone_name_servers" {
-  description = "Authoritative name servers for the dev Cloud DNS managed zone."
+  description = "Authoritative name servers for the dev Cloud DNS managed zone (empty in external DNS mode)."
   value       = module.edge.dns_zone_name_servers
 }
 
 output "edge_domain" {
-  description = "Base DNS domain for dev edge hosts."
+  description = "Dev edge domain (same value as site_domain)."
   value       = module.edge.domain
 }
 
 output "edge_hosts" {
-  description = "Map of dev edge host role (app, api, otlp) to public FQDN."
+  description = "Map of dev edge host role (app, api, otlp) to public FQDN (each equals site_domain unless overridden)."
   value       = module.edge.hosts
 }
 

@@ -17,6 +17,8 @@ Options:
   --out <file>             Output values file path (default: values.<env>.yaml)
   --chart <dir>            Helm chart directory (default: deploy/helm/hugo)
   --bifrost-image <ref>    Override Bifrost upstream image (must include @sha256:<64hex>)
+  --site-domain <host>     Public site hostname (default: Terraform output site_domain / edge_domain);
+                           must match the hostname Terraform issued the edge certificate for
   --no-validate            Skip helm lint / helm template | kubeconform validation
   -h, --help               Show this help text
 EOF
@@ -29,6 +31,7 @@ TF_DIR=""
 OUT_FILE=""
 CHART_DIR="deploy/helm/hugo"
 BIFROST_IMAGE=""
+SITE_DOMAIN_ARG=""
 VALIDATE=1
 
 while [ $# -gt 0 ]; do
@@ -68,6 +71,11 @@ while [ $# -gt 0 ]; do
       BIFROST_IMAGE="$2"
       shift 2
       ;;
+    --site-domain)
+      [ $# -ge 2 ] || { echo "error: --site-domain requires a value" >&2; exit 2; }
+      SITE_DOMAIN_ARG="$2"
+      shift 2
+      ;;
     --no-validate)
       VALIDATE=0
       shift
@@ -92,6 +100,11 @@ fi
 
 if [[ ! "$ENV_NAME" =~ ^[a-z0-9-]+$ ]]; then
   echo "error: invalid --env '$ENV_NAME' (expected ^[a-z0-9-]+$)" >&2
+  exit 2
+fi
+
+if [ -n "$SITE_DOMAIN_ARG" ] && [[ ! "$SITE_DOMAIN_ARG" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$ ]]; then
+  echo "error: invalid --site-domain '$SITE_DOMAIN_ARG' (expected a lowercase DNS hostname such as hugoai.smldev.net)" >&2
   exit 2
 fi
 
@@ -155,8 +168,9 @@ fi
 
 RENDERED_TMP="$TMP_DIR/values.${ENV_NAME}.yaml"
 
-python3 - "$ENV_NAME" "$RELEASE_FILE" "$TF_JSON_PATH" "$CHART_DIR/values.yaml" "$BIFROST_IMAGE" "$RENDERED_TMP" <<'PY'
+HUGO_SITE_DOMAIN_ARG="$SITE_DOMAIN_ARG" python3 - "$ENV_NAME" "$RELEASE_FILE" "$TF_JSON_PATH" "$CHART_DIR/values.yaml" "$BIFROST_IMAGE" "$RENDERED_TMP" <<'PY'
 import json
+import os
 import re
 import sys
 
@@ -299,6 +313,8 @@ ALLOWED_TF_KEYS = {
     "edge_domain",
     "edge_hosts",
     "edge_gateway_class_name",
+    "edge_security_policy_name",
+    "site_domain",
 }
 
 tf = {}
@@ -367,11 +383,18 @@ sys_ns = wi_field("otel", "namespace", "hugo-system")
 gcp_project_id = infer_project_id()
 gcp_region = infer_region()
 
+# CR-019: one public site hostname; every role serves on it unless Terraform's edge_hosts
+# names a dedicated host. --site-domain replaces all three (deploy.sh refuses one that
+# differs from Terraform's, since the edge certificate only covers Terraform's hostnames).
+tf_site_domain = get_str(tf, "site_domain") or get_str(tf, "edge_domain")
+site_domain_arg = os.environ.get("HUGO_SITE_DOMAIN_ARG", "").strip()
+site_domain = site_domain_arg or tf_site_domain or "hugoai.smldev.net"
 edge_hosts = tf.get("edge_hosts") if isinstance(tf.get("edge_hosts"), dict) else {}
-edge_domain = get_str(tf, "edge_domain") or f"{env_name}.hugo.example.com"
-app_host = get_str(edge_hosts, "app") or f"app.{edge_domain}"
-api_host = get_str(edge_hosts, "api") or f"api.{edge_domain}"
-otlp_host = get_str(edge_hosts, "otlp") or f"otlp.{edge_domain}"
+if site_domain_arg and site_domain_arg != tf_site_domain:
+    edge_hosts = {}
+app_host = get_str(edge_hosts, "app") or site_domain
+api_host = get_str(edge_hosts, "api") or site_domain
+otlp_host = get_str(edge_hosts, "otlp") or site_domain
 
 secret_ids_raw = tf.get("secret_ids") if isinstance(tf.get("secret_ids"), dict) else {}
 secret_names_raw = tf.get("secret_names") if isinstance(tf.get("secret_names"), dict) else {}
@@ -423,6 +446,7 @@ doc = {
         "releaseVersion": version,
         "gcpProjectId": gcp_project_id,
         "region": gcp_region,
+        "siteDomain": site_domain,
         "baseUrl": f"https://{app_host}",
         "apiBaseUrl": f"https://{api_host}",
         "otlpEndpoint": f"http://hugo-otel-collector.{sys_ns}.svc.cluster.local:4317",
@@ -473,7 +497,7 @@ doc = {
         "gatewayClassName": get_str(tf, "edge_gateway_class_name", "gke-l7-global-external-managed"),
         "staticIpName": get_str(tf, "edge_static_ip_name", f"hugo-{env_name}-edge-ip"),
         "certificateMapName": get_str(tf, "edge_certificate_map_name", f"hugo-{env_name}-cert-map"),
-        "domain": edge_domain,
+        "securityPolicyName": get_str(tf, "edge_security_policy_name"),
         "hosts": {
             "app": app_host,
             "api": api_host,

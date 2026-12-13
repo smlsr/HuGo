@@ -308,7 +308,7 @@ void main() {
       expect(find.text('Bot driving'), findsOneWidget);
 
       // Re-taking over an already taken_over request sends refresh_live_view: true
-      // and surfaces clear recovery guidance if server replies HTTP 409 (G-057),
+      // and surfaces clear recovery guidance if server replies HTTP 409 (G-058),
       // while releasing the acquired WebSocket control lease (#6)!
       await tester.tap(find.byKey(const Key('screen-takeover')));
       await tester.pumpAndSettle();

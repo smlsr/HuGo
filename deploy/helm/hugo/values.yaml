@@ -19,8 +19,12 @@ global:
   releaseVersion: "0.1.0.0.dev"
   gcpProjectId: ""
   region: us-central1
-  baseUrl: "https://app.dev.hugo.example.com"
-  apiBaseUrl: "https://api.dev.hugo.example.com"
+  # Public site hostname (CR-019). HUGO_BASE_URL, HUGO_API_BASE_URL, HUGO_PUBLIC_PORTAL_URL,
+  # HUGO_PUBLIC_CORS_ORIGINS, the OIDC callback https://<siteDomain>/api/v1/auth/sso/callback
+  # and every edge hostname derive from it unless baseUrl/apiBaseUrl/edge.hosts override them.
+  siteDomain: hugoai.smldev.net
+  baseUrl: ""
+  apiBaseUrl: ""
   # Go services use OTLP gRPC exclusively (internal/telemetry/setup.go -> :4317).
   otlpEndpoint: "http://hugo-otel-collector.hugo-system.svc.cluster.local:4317"
   healthPublicDetail: true
@@ -251,7 +255,9 @@ edge:
   gatewayClassName: gke-l7-global-external-managed
   staticIpName: hugo-dev-edge-ip
   certificateMapName: hugo-dev-cert-map
-  domain: dev.hugo.example.com
+  # Cloud Armor policy from Terraform output edge_security_policy_name; empty skips it.
+  securityPolicyName: hugo-dev-edge-armor
+  # Empty hosts serve on global.siteDomain (single hostname, one DNS A record).
   hosts:
     app: ""
     api: ""

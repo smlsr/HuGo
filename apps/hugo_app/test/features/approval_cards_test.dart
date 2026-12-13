@@ -675,7 +675,7 @@ void main() {
       );
       expect(find.textContaining('Denied by owner@acme.test'), findsOneWidget);
 
-      // Non-approval ask_user & request_secret cards MUST render read-only (G-055)
+      // Non-approval ask_user & request_secret cards MUST render read-only (G-056)
       // with zero submit/input widgets and NEVER call answerApproval with free text.
       expect(find.byKey(const Key('question-readonly-notice')), findsNWidgets(2));
       expect(find.byKey(const Key('question-submit')), findsNothing);

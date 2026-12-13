@@ -933,13 +933,13 @@ txt = open(p, encoding="utf-8").read().replace('backend "gcs" {}', 'backend "loc
 open(p, "w", encoding="utf-8").write(txt)
 PY
   terraform -chdir="${work}/deploy/terraform/envs/dev" init -input=false >/dev/null
-  local dev_dot
-  dev_dot="$(terraform -chdir="${work}/deploy/terraform/envs/dev" graph -type=plan)"
+  local dev_dot="${work}/plan.dot"
+  terraform -chdir="${work}/deploy/terraform/envs/dev" graph -type=plan > "$dev_dot"
   python3 - "$dev_dot" <<'PY'
 import re, sys
 from collections import defaultdict, deque
 
-dot = sys.argv[1]
+dot = open(sys.argv[1], encoding="utf-8").read()
 edges = defaultdict(set)
 for m in re.finditer(r'"([^"]+)"\s*->\s*"([^"]+)"', dot):
     edges[m.group(1)].add(m.group(2))

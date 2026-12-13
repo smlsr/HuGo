@@ -18,6 +18,26 @@
 {{- .Values.global.imagePullPolicy | default "IfNotPresent" -}}
 {{- end -}}
 
+{{- /* Public site hostname: the one value a domain rename changes (global.siteDomain). */ -}}
+{{- define "hugo.siteDomain" -}}
+{{- .Values.global.siteDomain | default "hugoai.smldev.net" | trimSuffix "." | lower -}}
+{{- end -}}
+
+{{- /* Edge hostname for role app|api|otlp: edge.hosts.<role> when set, else global.siteDomain. */ -}}
+{{- define "hugo.edgeHost" -}}
+{{- $edge := .root.Values.edge | default dict -}}
+{{- $hosts := $edge.hosts | default dict -}}
+{{- index $hosts .role | default (include "hugo.siteDomain" .root) -}}
+{{- end -}}
+
+{{- define "hugo.baseUrl" -}}
+{{- .Values.global.baseUrl | default (printf "https://%s" (include "hugo.edgeHost" (dict "root" . "role" "app"))) -}}
+{{- end -}}
+
+{{- define "hugo.apiBaseUrl" -}}
+{{- .Values.global.apiBaseUrl | default (printf "https://%s" (include "hugo.edgeHost" (dict "root" . "role" "api"))) -}}
+{{- end -}}
+
 {{- define "hugo.commonLabels" -}}
 app.kubernetes.io/part-of: hugo
 app.kubernetes.io/managed-by: {{ .Release.Service }}
@@ -96,12 +116,12 @@ FLEET_ENDPOINTS: {{ toJson $fleet | quote }}
 GOOGLE_CLOUD_PROJECT: {{ .Values.global.gcpProjectId | default "" | quote }}
 GOOGLE_CLOUD_REGION: {{ .Values.global.region | default "us-central1" | quote }}
 HEALTH_PUBLIC_DETAIL: {{ printf "%t" $healthDetail | quote }}
-HUGO_API_BASE_URL: {{ .Values.global.apiBaseUrl | default "" | quote }}
-HUGO_BASE_URL: {{ .Values.global.baseUrl | default "" | quote }}
+HUGO_API_BASE_URL: {{ include "hugo.apiBaseUrl" . | quote }}
+HUGO_BASE_URL: {{ include "hugo.baseUrl" . | quote }}
 HUGO_ENV: {{ $env | quote }}
-HUGO_PUBLIC_CORS_ORIGINS: {{ $pub.corsOrigins | default "https://hugo.smldev.net" | quote }}
+HUGO_PUBLIC_CORS_ORIGINS: {{ $pub.corsOrigins | default (printf "https://hugo.smldev.net %s" (include "hugo.baseUrl" .)) | quote }}
 HUGO_PUBLIC_DOWNLOADS_BASE_URL: {{ $pub.downloadsBaseUrl | default "https://downloads.hugoai.smldev.net" | quote }}
-HUGO_PUBLIC_PORTAL_URL: {{ $pub.portalUrl | default (.Values.global.baseUrl | default "https://hugoai.smldev.net") | quote }}
+HUGO_PUBLIC_PORTAL_URL: {{ $pub.portalUrl | default (include "hugo.baseUrl" .) | quote }}
 HUGO_RELEASE_VERSION: {{ $ver | quote }}
 HUGO_SECRET_IDS_JSON: {{ toJson ($secrets.secretIds | default dict) | quote }}
 HUGO_SECRET_NAMES_JSON: {{ toJson ($secrets.secretNames | default dict) | quote }}

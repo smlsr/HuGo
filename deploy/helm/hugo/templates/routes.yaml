@@ -2,9 +2,11 @@
 {{- $ns := .Values.global.namespace | default "hugo" }}
 {{- $sysNs := .Values.global.systemNamespace | default "hugo-system" }}
 {{- $otelNs := .Values.edge.services.otel.namespace | default $sysNs }}
-{{- $appHost := .Values.edge.hosts.app | default (printf "app.%s" .Values.edge.domain) }}
-{{- $apiHost := .Values.edge.hosts.api | default (printf "api.%s" .Values.edge.domain) }}
-{{- $otlpHost := .Values.edge.hosts.otlp | default (printf "otlp.%s" .Values.edge.domain) }}
+{{- $appHost := include "hugo.edgeHost" (dict "root" . "role" "app") }}
+{{- $apiHost := include "hugo.edgeHost" (dict "root" . "role" "api") }}
+{{- $otlpHost := include "hugo.edgeHost" (dict "root" . "role" "otlp") }}
+{{- $edgeHosts := list $appHost $apiHost $otlpHost | uniq }}
+{{- $armor := .Values.edge.securityPolicyName | default "" }}
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
 metadata:
@@ -64,9 +66,9 @@ spec:
       namespace: {{ $ns | quote }}
       sectionName: http
   hostnames:
-    - {{ $appHost | quote }}
-    - {{ $apiHost | quote }}
-    - {{ $otlpHost | quote }}
+    {{- range $edgeHosts }}
+    - {{ . | quote }}
+    {{- end }}
   rules:
     - filters:
         - type: RequestRedirect
@@ -155,6 +157,7 @@ spec:
         - name: {{ .Values.edge.services.api.name | quote }}
           port: {{ .Values.edge.services.api.port }}
 ---
+{{- if ne $appHost $apiHost }}
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
@@ -180,6 +183,7 @@ spec:
         - name: {{ .Values.edge.services.api.name | quote }}
           port: {{ .Values.edge.services.api.port }}
 ---
+{{- end }}
 {{- $apiHC := .Values.edge.services.api.healthCheck | default dict }}
 apiVersion: networking.gke.io/v1
 kind: HealthCheckPolicy
@@ -239,6 +243,9 @@ metadata:
 spec:
   default:
     timeoutSec: {{ .Values.edge.services.hub.timeoutSec | default 86400 }}
+    {{- if $armor }}
+    securityPolicy: {{ $armor | quote }}
+    {{- end }}
     {{- $affinityType := .Values.edge.services.hub.sessionAffinity.type | default "GENERATED_COOKIE" }}
     sessionAffinity:
       type: {{ $affinityType | quote }}
@@ -303,9 +310,17 @@ spec:
         - name: {{ .Values.edge.services.otel.name | quote }}
           port: {{ .Values.edge.services.otel.port }}
     - matches:
+        {{- if has $otlpHost (list $appHost $apiHost) }}
+        {{- range list "/v1/traces" "/v1/metrics" "/v1/logs" }}
+        - path:
+            type: Exact
+            value: {{ . }}
+        {{- end }}
+        {{- else }}
         - path:
             type: PathPrefix
             value: /v1/
+        {{- end }}
       backendRefs:
         - name: {{ .Values.edge.services.otel.name | quote }}
           port: {{ .Values.edge.services.otel.port }}
@@ -331,4 +346,26 @@ spec:
     group: ""
     kind: Service
     name: {{ .Values.edge.services.otel.name | quote }}
+{{- if $armor }}
+{{- range $svc := list (dict "key" "web" "ns" $ns "component" "web") (dict "key" "api" "ns" $ns "component" "api") (dict "key" "otel" "ns" $otelNs "component" "otel") }}
+{{- $svcName := (index $.Values.edge.services $svc.key).name }}
+---
+apiVersion: networking.gke.io/v1
+kind: GCPBackendPolicy
+metadata:
+  name: {{ printf "%s-armor-policy" $svcName | quote }}
+  namespace: {{ $svc.ns | quote }}
+  labels:
+    app.kubernetes.io/part-of: hugo
+    app.kubernetes.io/component: {{ $svc.component }}
+    hugo.ai/env: {{ $.Values.global.env | quote }}
+spec:
+  default:
+    securityPolicy: {{ $armor | quote }}
+  targetRef:
+    group: ""
+    kind: Service
+    name: {{ $svcName | quote }}
+{{- end }}
+{{- end }}
 {{- end }}

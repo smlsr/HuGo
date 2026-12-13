@@ -46,7 +46,7 @@ class ApprovalCardsArgs {
 /// Only approval-backed choices whose values map to the OpenAPI approval answer
 /// enum (`allow_once`, `allow_conversation`, `allow_always`, `deny`) are
 /// interactive; general `ask_user` and `request_secret` cards render read-only
-/// until the Question Answer REST endpoint ships (`GAP-REPORT.md` G-055).
+/// until the Question Answer REST endpoint ships (`GAP-REPORT.md` G-056).
 @immutable
 class ApprovalQuestionItem {
   const ApprovalQuestionItem({
@@ -885,7 +885,7 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
     }
     if (!ref.mounted || gen != _subGen) return;
     // `approver` holds `signin:write` but not `sign_in:read`; gate REST polling
-    // on `sign_in:read` so approvers do not trigger noisy 403s (GAP-REPORT G-056).
+    // on `sign_in:read` so approvers do not trigger noisy 403s (GAP-REPORT G-057).
     if (!perms.can('sign_in', 'read')) return;
 
     try {
@@ -1485,7 +1485,7 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
   /// `allow_always`, `deny`).
   ///
   /// Standalone `ask_user` and `request_secret` questions currently have no
-  /// REST answer endpoint (`docs/spec/GAP-REPORT.md` G-055) and are rendered
+  /// REST answer endpoint (`docs/spec/GAP-REPORT.md` G-056) and are rendered
   /// read-only so neither free-text nor plaintext secrets are ever placed on
   /// `answerApproval` or sent to unrelated routes.
   Future<void> answerQuestion(String questionId, String answer) async {
