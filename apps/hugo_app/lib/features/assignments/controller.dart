@@ -375,6 +375,7 @@ class AssignmentsController extends Notifier<AssignmentsState> {
   }
 
   Future<void> setStatusFilter(String nextStatus) async {
+    if (!ref.mounted) return;
     final normalized = nextStatus.trim().toLowerCase();
     final gen = ++_generation;
     state = state.copyWith(
@@ -484,14 +485,20 @@ class AssignmentsController extends Notifier<AssignmentsState> {
           );
       if (!ref.mounted || session != _session) return false;
 
-      final nextItems = state.items
-          .map((item) => item.id == updated.id ? updated : item)
-          .toList(growable: false);
+      final mutableItems = List<Assignment>.from(state.items);
+      final existingIdx =
+          mutableItems.indexWhere((item) => item.id == updated.id);
+      if (existingIdx >= 0) {
+        mutableItems[existingIdx] = updated;
+      } else {
+        mutableItems.insert(0, updated);
+      }
       final filteredItems = state.statusFilter.isEmpty
-          ? nextItems
-          : nextItems
-              .where((item) => item.status.value == state.statusFilter)
-              .toList(growable: false);
+          ? List<Assignment>.unmodifiable(mutableItems)
+          : List<Assignment>.unmodifiable(
+              mutableItems
+                  .where((item) => item.status.value == state.statusFilter),
+            );
       final nextColumns = _replaceInColumns(state.resolvedColumns, updated);
       final nextTreeNodes = state.selectedTreeNodes
           ?.map((item) => item.id == updated.id ? updated : item)
@@ -598,13 +605,15 @@ class AssignmentsController extends Notifier<AssignmentsState> {
         ..sort((a, b) => a.seq.compareTo(b.seq));
       for (final entry in newerCancels) {
         final cancelled = entry.assignment;
-        mergedItems = mergedItems
-            .map((item) => item.id == cancelled.id ? cancelled : item)
-            .toList(growable: false);
+        final existingIdx =
+            mergedItems.indexWhere((item) => item.id == cancelled.id);
+        if (existingIdx >= 0) {
+          mergedItems[existingIdx] = cancelled;
+        } else {
+          mergedItems.insert(0, cancelled);
+        }
         if (activeFilter.isNotEmpty) {
-          mergedItems = mergedItems
-              .where((item) => item.status.value == activeFilter)
-              .toList(growable: false);
+          mergedItems.removeWhere((item) => item.status.value != activeFilter);
         }
         nextColumns = _replaceInColumns(nextColumns, cancelled);
       }

@@ -713,6 +713,97 @@ void main() {
         afterScopeSwitch.items.map((Credential c) => c.id).toList(),
         <String>['cred_acct_02'],
       );
+
+      // Part C: createCredential followed immediately by rotateCredential while
+      // an initial pre-create load() is still in flight must preserve isCreate
+      // so the rotated new credential is inserted when load() resolves.
+      final preCreateLoadCompleter = Completer<CredentialList>();
+      final createRotateDataSource = _FakeCredentialsDataSource()
+        ..listCompleter = preCreateLoadCompleter;
+      final createRotateContainer = ProviderContainer(
+        overrides: [
+          credentialsDataSourceProvider
+              .overrideWithValue(createRotateDataSource),
+          allEventsProvider.overrideWith(
+            (ref) => const Stream<HugoEvent>.empty(),
+          ),
+        ],
+      );
+      addTearDown(createRotateContainer.dispose);
+      createRotateContainer.read(authStateProvider.notifier).signIn(
+            accountId: '01J0000000000000000000ACME',
+            userId: 'usr_owner',
+          );
+      final createRotateSub = createRotateContainer.listen(
+        credentialsControllerProvider,
+        (_, _) {},
+        fireImmediately: true,
+      );
+      addTearDown(createRotateSub.close);
+
+      await tester.pump();
+      expect(
+        createRotateContainer.read(credentialsControllerProvider).status,
+        HugoScreenStatus.loading,
+      );
+
+      final createdOk = await createRotateContainer
+          .read(credentialsControllerProvider.notifier)
+          .createCredential(
+            name: 'Created Then Rotated',
+            kind: CredentialKind.apiToken,
+            scope: CredentialScope.user,
+            sitePatterns: const <String>['https://rotate-new.acme.test/*'],
+            secretValue: 'tok_initial_v1',
+          );
+      expect(createdOk, isTrue);
+
+      final newlyCreatedId =
+          createRotateContainer.read(credentialsControllerProvider).selectedId!;
+      final newlyCreatedPlaceholder = Credential(
+        id: newlyCreatedId,
+        scope: CredentialScope.user,
+        ownerUserId: 'usr_owner',
+        name: 'Created Then Rotated',
+        kind: CredentialKind.apiToken,
+        sitePatterns: const <String>['https://rotate-new.acme.test/*'],
+        keyVersion: 'kek-v1',
+        allowedTools: const <String>[],
+        allowedBotIds: const <String>[],
+        createdBy: 'usr_owner',
+        version: 1,
+        createdAt: DateTime.utc(2026, 12, 12, 12, 0),
+      );
+      final rotatedNewOk = await createRotateContainer
+          .read(credentialsControllerProvider.notifier)
+          .rotateCredential(
+            credential: newlyCreatedPlaceholder,
+            newSecretValue: 'tok_rotated_v2',
+          );
+      expect(rotatedNewOk, isTrue);
+
+      preCreateLoadCompleter.complete(
+        CredentialList(
+          items: <Credential>[
+            _FakeCredentialsDataSource._defaultCredentials().first,
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final afterCreateRotateLoad =
+          createRotateContainer.read(credentialsControllerProvider);
+      expect(afterCreateRotateLoad.status, HugoScreenStatus.ready);
+      expect(
+        afterCreateRotateLoad.items.map((Credential c) => c.id).toList(),
+        <String>[newlyCreatedId, 'cred_01'],
+      );
+      expect(
+        afterCreateRotateLoad.items
+            .firstWhere((Credential c) => c.id == newlyCreatedId)
+            .version,
+        2,
+      );
     },
   );
 }

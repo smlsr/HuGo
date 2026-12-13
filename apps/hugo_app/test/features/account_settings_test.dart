@@ -734,8 +734,27 @@ void main() {
         isFalse,
       );
 
-      // Now resolve initial load() with pre-toggle empty push state and a
+      // Now resolve initial load() with pre-toggle server endpoints and a
       // distinct email so only loadCompleter can satisfy the assertion.
+      final existingMobileEndpoint = NotificationEndpoint(
+        deviceId: 'dev_ios_existing',
+        deviceName: 'Owner iPhone',
+        endpointKind: NotificationEndpointKind.NotificationEndpointKindIos,
+        eligibleForNotifications: true,
+        pushRegistered: true,
+        pushTokenId: 'ptok_ios_existing',
+        appVersion: _stampedBuild.version,
+      );
+      final existingCompanionEndpoint = NotificationEndpoint(
+        deviceId: 'dev_comp_existing',
+        deviceName: 'Atlas Companion',
+        endpointKind:
+            NotificationEndpointKind.NotificationEndpointKindCompanion,
+        eligibleForNotifications: false,
+        pushRegistered: true,
+        pushTokenId: 'ptok_comp_existing',
+        appVersion: _stampedBuild.version,
+      );
       loadCompleter.complete(
         AccountSettingsSnapshot(
           me: Me(
@@ -749,7 +768,10 @@ void main() {
             acct: '01J0000000000000000000ACME',
             domain: 'acct:01J0000000000000000000ACME',
           ),
-          endpoints: const <NotificationEndpoint>[],
+          endpoints: <NotificationEndpoint>[
+            existingMobileEndpoint,
+            existingCompanionEndpoint,
+          ],
           activePushTokenId: null,
         ),
       );
@@ -759,6 +781,60 @@ void main() {
       expect(finalState.status, HugoScreenStatus.ready);
       expect(finalState.me?.email, 'initial-load@acme.test');
       expect(finalState.activePushTokenId, 'ptok_01');
+      expect(
+        finalState.endpoints.map((e) => e.pushTokenId).toList(),
+        <String?>['ptok_ios_existing', 'ptok_comp_existing', 'ptok_01'],
+      );
+
+      // 3. Verify disabling push during an in-flight reload excludes the
+      // deleted token from snapshot.endpoints while preserving other endpoints.
+      final reloadCompleter = Completer<AccountSettingsSnapshot>();
+      dataSource.loadCompleter = reloadCompleter;
+      final reloadFuture =
+          container.read(accountSettingsControllerProvider.notifier).load();
+      await tester.pump();
+      expect(
+        container.read(accountSettingsControllerProvider).status,
+        HugoScreenStatus.loading,
+      );
+
+      await container
+          .read(accountSettingsControllerProvider.notifier)
+          .togglePushNotifications();
+      expect(
+        container.read(accountSettingsControllerProvider).pushEnabled,
+        isFalse,
+      );
+
+      reloadCompleter.complete(
+        AccountSettingsSnapshot(
+          me: finalState.me!,
+          endpoints: <NotificationEndpoint>[
+            NotificationEndpoint(
+              deviceId: 'dev_current',
+              deviceName: 'HuGo linux',
+              endpointKind: resolveEndpointKind(),
+              eligibleForNotifications: true,
+              pushRegistered: true,
+              pushTokenId: 'ptok_01',
+              appVersion: _stampedBuild.version,
+            ),
+            existingMobileEndpoint,
+            existingCompanionEndpoint,
+          ],
+          activePushTokenId: 'ptok_01',
+        ),
+      );
+      await reloadFuture;
+      await tester.pumpAndSettle();
+
+      final afterDisable = container.read(accountSettingsControllerProvider);
+      expect(afterDisable.status, HugoScreenStatus.ready);
+      expect(afterDisable.pushEnabled, isFalse);
+      expect(
+        afterDisable.endpoints.map((e) => e.pushTokenId).toList(),
+        <String?>['ptok_ios_existing', 'ptok_comp_existing'],
+      );
     },
   );
 }

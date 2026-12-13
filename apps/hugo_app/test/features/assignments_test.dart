@@ -565,6 +565,45 @@ void main() {
         settled.resolvedColumns.cancelled.any((a) => a.id == 'asg_root_01'),
         isTrue,
       );
+
+      // When activeFilter == 'cancelled' load() was in flight before
+      // cancelAssignment resolved, reconciling the empty pre-cancel response
+      // must insert the newly cancelled assignment instead of showing empty.
+      final cancelledFilterCompleter = Completer<AssignmentListResponse>();
+      dataSource.listCompleter = cancelledFilterCompleter;
+      final cancelledFilterFuture = container
+          .read(assignmentsControllerProvider.notifier)
+          .load(statusFilter: 'cancelled');
+      await tester.pump();
+
+      final secondCancelled = await container
+          .read(assignmentsControllerProvider.notifier)
+          .cancelAssignment('asg_child_02', reason: 'aborted');
+      expect(secondCancelled, isTrue);
+
+      cancelledFilterCompleter.complete(
+        AssignmentListResponse(
+          items: const <Assignment>[],
+          columns: groupAssignmentsByColumn(
+            _FakeAssignmentsDataSource._defaultAssignments(),
+          ),
+        ),
+      );
+      await cancelledFilterFuture;
+      await tester.pumpAndSettle();
+
+      final settledCancelled = container.read(assignmentsControllerProvider);
+      expect(settledCancelled.status, HugoScreenStatus.ready);
+      expect(settledCancelled.statusFilter, 'cancelled');
+      expect(
+        settledCancelled.items.map((a) => a.id).toList(),
+        <String>['asg_child_02'],
+      );
+      expect(
+        settledCancelled.resolvedColumns.cancelled
+            .any((a) => a.id == 'asg_child_02'),
+        isTrue,
+      );
     },
   );
 }

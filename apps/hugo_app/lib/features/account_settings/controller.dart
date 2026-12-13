@@ -409,6 +409,18 @@ class AccountSettingsController extends Notifier<AccountSettingsState> {
   int _generation = 0;
   int _session = 0;
   int _pushStateSeq = 0;
+  final List<
+      ({
+        int seq,
+        String? removedTokenId,
+        NotificationEndpoint? registeredEndpoint,
+        List<NotificationEndpoint>? serverEndpoints,
+      })> _recentPushMutations = <({
+    int seq,
+    String? removedTokenId,
+    NotificationEndpoint? registeredEndpoint,
+    List<NotificationEndpoint>? serverEndpoints,
+  })>[];
 
   @override
   AccountSettingsState build() {
@@ -419,6 +431,7 @@ class AccountSettingsController extends Notifier<AccountSettingsState> {
     _generation++;
     _session++;
     _pushStateSeq++;
+    _recentPushMutations.clear();
 
     if (!authState.isSignedIn) {
       return const AccountSettingsState(status: HugoScreenStatus.empty);
@@ -482,15 +495,44 @@ class AccountSettingsController extends Notifier<AccountSettingsState> {
               .read(localPushTokenIdStoreProvider.notifier)
               .removeFor(accountKey);
         }
+        final newerMutations = _recentPushMutations
+            .where((entry) => entry.seq > pushSeqAtLoadStart)
+            .toList(growable: false);
+        var mergedEndpoints = List<NotificationEndpoint>.unmodifiable(
+          snapshot.endpoints,
+        );
+        for (final entry in newerMutations) {
+          if (entry.serverEndpoints != null) {
+            mergedEndpoints = List<NotificationEndpoint>.unmodifiable(
+              entry.serverEndpoints!,
+            );
+          } else if (entry.removedTokenId != null) {
+            mergedEndpoints = _excludePushToken(
+              mergedEndpoints,
+              entry.removedTokenId!,
+            );
+          } else if (entry.registeredEndpoint != null) {
+            mergedEndpoints = _upsertPushEndpoint(
+              mergedEndpoints,
+              entry.registeredEndpoint!,
+            );
+          }
+        }
+        _recentPushMutations
+            .removeWhere((entry) => entry.seq <= pushSeqAtLoadStart);
         state = state.copyWith(
           status: nextStatus,
           me: snapshot.me,
           account: snapshot.account,
           profile: snapshot.profile,
+          endpoints: mergedEndpoints,
           clearErrorMessage: true,
         );
         return;
       }
+
+      _recentPushMutations
+          .removeWhere((entry) => entry.seq <= pushSeqAtLoadStart);
 
       final storedTokenId =
           ref.read(localPushTokenIdStoreProvider.notifier).readFor(accountKey);
@@ -578,13 +620,18 @@ class AccountSettingsController extends Notifier<AccountSettingsState> {
             .read(localPushTokenIdStoreProvider.notifier)
             .removeFor(accountKey);
 
-        List<NotificationEndpoint> nextEndpoints = state.endpoints;
+        List<NotificationEndpoint> nextEndpoints;
+        List<NotificationEndpoint>? serverEndpoints;
         try {
-          nextEndpoints = await dataSource.listNotificationEndpoints();
+          final fetched = await dataSource.listNotificationEndpoints();
+          if (!ref.mounted || session != _session) return;
+          nextEndpoints = fetched;
+          serverEndpoints = fetched;
         } catch (_) {
+          if (!ref.mounted || session != _session) return;
           // 501/404 expected prior to CAP-NOTIFY-UNIVERSAL; keep local state.
+          nextEndpoints = _excludePushToken(state.endpoints, existingId);
         }
-        if (!ref.mounted || session != _session) return;
 
         final remainingTokenId = nextEndpoints.isNotEmpty
             ? selectActivePushTokenId(nextEndpoints)
@@ -598,7 +645,12 @@ class AccountSettingsController extends Notifier<AccountSettingsState> {
               accountId: accountKey,
             );
 
-        _pushStateSeq++;
+        _recentPushMutations.add((
+          seq: ++_pushStateSeq,
+          removedTokenId: existingId,
+          registeredEndpoint: null,
+          serverEndpoints: serverEndpoints,
+        ));
         state = state.copyWith(
           isUpdatingPush: false,
           endpoints: nextEndpoints,
@@ -624,13 +676,31 @@ class AccountSettingsController extends Notifier<AccountSettingsState> {
             .read(localPushTokenIdStoreProvider.notifier)
             .writeFor(accountKey, registered.id);
 
-        List<NotificationEndpoint> nextEndpoints = state.endpoints;
+        final registeredEndpoint = NotificationEndpoint(
+          deviceId: registered.deviceId,
+          pushTokenId: registered.id,
+          deviceName:
+              registered.deviceName ?? 'HuGo ${resolveClientPlatformLabel()}',
+          endpointKind: registered.endpointKind ?? resolveEndpointKind(),
+          eligibleForNotifications: true,
+          pushRegistered: true,
+          appVersion: registered.appVersion ?? buildInfo.version,
+        );
+        List<NotificationEndpoint> nextEndpoints;
+        List<NotificationEndpoint>? serverEndpoints;
         try {
-          nextEndpoints = await dataSource.listNotificationEndpoints();
+          final fetched = await dataSource.listNotificationEndpoints();
+          if (!ref.mounted || session != _session) return;
+          nextEndpoints = fetched;
+          serverEndpoints = fetched;
         } catch (_) {
+          if (!ref.mounted || session != _session) return;
           // 501/404 expected prior to CAP-NOTIFY-UNIVERSAL; keep local state.
+          nextEndpoints = _upsertPushEndpoint(
+            state.endpoints,
+            registeredEndpoint,
+          );
         }
-        if (!ref.mounted || session != _session) return;
 
         ref.read(hugoDataEventEmitterProvider).info(
               msg: 'push token registered',
@@ -638,7 +708,12 @@ class AccountSettingsController extends Notifier<AccountSettingsState> {
               accountId: accountKey,
             );
 
-        _pushStateSeq++;
+        _recentPushMutations.add((
+          seq: ++_pushStateSeq,
+          removedTokenId: null,
+          registeredEndpoint: registeredEndpoint,
+          serverEndpoints: serverEndpoints,
+        ));
         state = state.copyWith(
           isUpdatingPush: false,
           endpoints: nextEndpoints,
@@ -679,6 +754,7 @@ class AccountSettingsController extends Notifier<AccountSettingsState> {
     _session++;
     _generation++;
     _pushStateSeq++;
+    _recentPushMutations.clear();
     ref.read(localPushTokenIdStoreProvider.notifier).clearAll();
 
     try {
@@ -696,6 +772,48 @@ class AccountSettingsController extends Notifier<AccountSettingsState> {
     state = const AccountSettingsState(status: HugoScreenStatus.empty);
     ref.read(authStateProvider.notifier).signOut();
     return true;
+  }
+
+  List<NotificationEndpoint> _excludePushToken(
+    List<NotificationEndpoint> endpoints,
+    String tokenId,
+  ) {
+    final target = tokenId.trim();
+    if (target.isEmpty) return List<NotificationEndpoint>.unmodifiable(endpoints);
+    return List<NotificationEndpoint>.unmodifiable(
+      endpoints.where(
+        (NotificationEndpoint e) => (e.pushTokenId ?? '').trim() != target,
+      ),
+    );
+  }
+
+  List<NotificationEndpoint> _upsertPushEndpoint(
+    List<NotificationEndpoint> endpoints,
+    NotificationEndpoint registeredEndpoint,
+  ) {
+    final targetToken = (registeredEndpoint.pushTokenId ?? '').trim();
+    if (targetToken.isEmpty) {
+      return List<NotificationEndpoint>.unmodifiable(endpoints);
+    }
+    if (endpoints.any(
+      (NotificationEndpoint e) => (e.pushTokenId ?? '').trim() == targetToken,
+    )) {
+      return List<NotificationEndpoint>.unmodifiable(endpoints);
+    }
+    final targetDevice = (registeredEndpoint.deviceId ?? '').trim();
+    if (targetDevice.isNotEmpty) {
+      final deviceIdx = endpoints.indexWhere(
+        (NotificationEndpoint e) => (e.deviceId ?? '').trim() == targetDevice,
+      );
+      if (deviceIdx >= 0) {
+        final next = List<NotificationEndpoint>.from(endpoints);
+        next[deviceIdx] = registeredEndpoint;
+        return List<NotificationEndpoint>.unmodifiable(next);
+      }
+    }
+    return List<NotificationEndpoint>.unmodifiable(
+      <NotificationEndpoint>[...endpoints, registeredEndpoint],
+    );
   }
 
   String _describeError(Object err, {required bool offline}) {

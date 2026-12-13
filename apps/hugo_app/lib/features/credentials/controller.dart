@@ -281,6 +281,15 @@ class CredentialsController extends Notifier<CredentialsState> {
       _recentMutations =
       <String, ({int seq, Credential credential, bool isCreate})>{};
 
+  void _recordMutation(Credential credential, {bool isCreate = false}) {
+    final wasCreate = _recentMutations[credential.id]?.isCreate ?? false;
+    _recentMutations[credential.id] = (
+      seq: ++_mutationSeq,
+      credential: credential,
+      isCreate: isCreate || wasCreate,
+    );
+  }
+
   @override
   CredentialsState build() {
     // Watch auth & active tenant so sign-out or tenant switches wipe cached
@@ -409,11 +418,7 @@ class CredentialsController extends Notifier<CredentialsState> {
           );
       if (!ref.mounted || session != _session) return false;
 
-      _recentMutations[created.id] = (
-        seq: ++_mutationSeq,
-        credential: created,
-        isCreate: true,
-      );
+      _recordMutation(created, isCreate: true);
 
       final visible =
           state.scopeFilter == null || state.scopeFilter == created.scope;
@@ -504,11 +509,7 @@ class CredentialsController extends Notifier<CredentialsState> {
           );
       if (!ref.mounted || session != _session) return false;
 
-      _recentMutations[updated.id] = (
-        seq: ++_mutationSeq,
-        credential: updated,
-        isCreate: false,
-      );
+      _recordMutation(updated);
 
       ref.read(hugoDataEventEmitterProvider).info(
             msg: 'vault credential rotated',
@@ -578,11 +579,7 @@ class CredentialsController extends Notifier<CredentialsState> {
           );
       if (!ref.mounted || session != _session) return false;
 
-      _recentMutations[updated.id] = (
-        seq: ++_mutationSeq,
-        credential: updated,
-        isCreate: false,
-      );
+      _recordMutation(updated);
 
       ref.read(hugoDataEventEmitterProvider).info(
             msg: 'vault credential grants updated',
@@ -642,11 +639,7 @@ class CredentialsController extends Notifier<CredentialsState> {
 
       final revokedAt = DateTime.now().toUtc();
       final revokedRecord = credential.copyWith(revokedAt: revokedAt);
-      _recentMutations[credential.id] = (
-        seq: ++_mutationSeq,
-        credential: revokedRecord,
-        isCreate: false,
-      );
+      _recordMutation(revokedRecord);
 
       ref.read(hugoDataEventEmitterProvider).info(
             msg: 'vault credential revoked',
