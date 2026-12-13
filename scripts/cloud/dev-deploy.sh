@@ -73,6 +73,7 @@ GOOGLE_OIDC_CLIENT_ID="${HUGO_GOOGLE_OIDC_CLIENT_ID:-${GOOGLE_OIDC_CLIENT_ID:-}}
 GOOGLE_OIDC_CLIENT_ID_SECRET="${GOOGLE_OIDC_CLIENT_ID_SECRET:-hugo-google-oidc-client-id}"
 GOOGLE_OIDC_CLIENT_SECRET_ID="${GOOGLE_OIDC_CLIENT_SECRET_ID:-hugo-google-oidc-client-secret}"
 ADMIN_PASSWORD_SECRET_ID="${ADMIN_PASSWORD_SECRET_ID:-hugo-admin-password}"
+BOOTSTRAP_ADMIN_PASSWORD_SECRET_ID="${BOOTSTRAP_ADMIN_PASSWORD_SECRET_ID:-hugo-bootstrap-admin-password}"
 BIFROST_ADMIN_KEY_SECRET_ID="${BIFROST_ADMIN_KEY_SECRET_ID:-hugo-bifrost-admin-key}"
 BIFROST_VK_SECRET_ID="${BIFROST_VK_SECRET_ID:-hugo-bifrost-vk}"
 BIFROST_READY_VK_NAME="${BIFROST_READY_VK_NAME:-dev-ready-probe}"
@@ -455,7 +456,7 @@ PY
   log "Phase (c): Configuring Docker auth for ${REGION}-docker.pkg.dev"
   "$GCLOUD_BIN" auth configure-docker "${REGION}-docker.pkg.dev" --quiet
 
-  local image_concurrency="${IMAGE_BUILD_CONCURRENCY:-4}"
+  local image_concurrency="${IMAGE_BUILD_CONCURRENCY:-2}"
   log "Phase (c): Building, pushing (${PLATFORMS}), and signing all 7 images (concurrency=${image_concurrency})"
   DOCKER_BIN="$DOCKER_BIN" \
   COSIGN_BIN="$COSIGN_BIN" \
@@ -870,11 +871,23 @@ gsm_put_secret_if_changed() {
   }
 }
 
-# Ensures a strong dev bootstrap admin password exists in Secret Manager (`hugo-admin-password`),
-# grants `hugo-cloud-api` GSA secretAccessor on it when present, and loads it into DEV_ADMIN_PASSWORD
-# without ever printing it or placing it on argv.
+# Ensures a strong dev bootstrap admin password exists in Secret Manager (`hugo-admin-password`
+# and canonical CR-022/S41 manifest secret `hugo-bootstrap-admin-password`), grants `hugo-cloud-api`
+# GSA secretAccessor on both when present, and loads it into DEV_ADMIN_PASSWORD without ever
+# printing it or placing it on argv.
 ensure_dev_admin_password() {
   local api_gsa="${HUGO_API_GSA:-${TF_API_GSA:-hugo-${ENV_NAME}-api@${PROJECT_ID}.iam.gserviceaccount.com}}"
+  sync_bootstrap_admin_secret_mirror() {
+    local val="$1"
+    if [ -n "$BOOTSTRAP_ADMIN_PASSWORD_SECRET_ID" ] && [ "$BOOTSTRAP_ADMIN_PASSWORD_SECRET_ID" != "$ADMIN_PASSWORD_SECRET_ID" ]; then
+      gsm_put_secret_if_changed "$BOOTSTRAP_ADMIN_PASSWORD_SECRET_ID" "$val" \
+        || log "warning: failed to mirror ${ADMIN_PASSWORD_SECRET_ID} to ${BOOTSTRAP_ADMIN_PASSWORD_SECRET_ID}"
+      "$GCLOUD_BIN" secrets add-iam-policy-binding "$BOOTSTRAP_ADMIN_PASSWORD_SECRET_ID" \
+        --project="$PROJECT_ID" \
+        --member="serviceAccount:${api_gsa}" \
+        --role="roles/secretmanager.secretAccessor" >/dev/null 2>&1 || true
+    fi
+  }
   if [ -n "$DEV_ADMIN_PASSWORD" ]; then
     mask_secret "$DEV_ADMIN_PASSWORD"
     return 0
@@ -884,6 +897,23 @@ ensure_dev_admin_password() {
     if [ -n "$DEV_ADMIN_PASSWORD" ]; then
       mask_secret "$DEV_ADMIN_PASSWORD"
       "$GCLOUD_BIN" secrets add-iam-policy-binding "$ADMIN_PASSWORD_SECRET_ID" \
+        --project="$PROJECT_ID" \
+        --member="serviceAccount:${api_gsa}" \
+        --role="roles/secretmanager.secretAccessor" >/dev/null 2>&1 || true
+      sync_bootstrap_admin_secret_mirror "$DEV_ADMIN_PASSWORD"
+      return 0
+    fi
+  fi
+  if [ -n "$BOOTSTRAP_ADMIN_PASSWORD_SECRET_ID" ] && [ "$BOOTSTRAP_ADMIN_PASSWORD_SECRET_ID" != "$ADMIN_PASSWORD_SECRET_ID" ] && gsm_has_enabled_version "$BOOTSTRAP_ADMIN_PASSWORD_SECRET_ID"; then
+    DEV_ADMIN_PASSWORD="$(gsm_access_latest "$BOOTSTRAP_ADMIN_PASSWORD_SECRET_ID")"
+    if [ -n "$DEV_ADMIN_PASSWORD" ]; then
+      mask_secret "$DEV_ADMIN_PASSWORD"
+      gsm_put_secret_if_changed "$ADMIN_PASSWORD_SECRET_ID" "$DEV_ADMIN_PASSWORD" || true
+      "$GCLOUD_BIN" secrets add-iam-policy-binding "$ADMIN_PASSWORD_SECRET_ID" \
+        --project="$PROJECT_ID" \
+        --member="serviceAccount:${api_gsa}" \
+        --role="roles/secretmanager.secretAccessor" >/dev/null 2>&1 || true
+      "$GCLOUD_BIN" secrets add-iam-policy-binding "$BOOTSTRAP_ADMIN_PASSWORD_SECRET_ID" \
         --project="$PROJECT_ID" \
         --member="serviceAccount:${api_gsa}" \
         --role="roles/secretmanager.secretAccessor" >/dev/null 2>&1 || true
@@ -900,6 +930,7 @@ ensure_dev_admin_password() {
     --project="$PROJECT_ID" \
     --member="serviceAccount:${api_gsa}" \
     --role="roles/secretmanager.secretAccessor" >/dev/null 2>&1 || true
+  sync_bootstrap_admin_secret_mirror "$generated"
   DEV_ADMIN_PASSWORD="$generated"
   unset generated
   log "Bootstrapped Secret Manager secret ${ADMIN_PASSWORD_SECRET_ID} in project ${PROJECT_ID}"

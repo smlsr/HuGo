@@ -64,11 +64,45 @@ gcloud_check() {
   "$GCLOUD_BIN" "$@" >/dev/null 2>&1
 }
 
-CANDIDATE_SECRETS=(
-  "HUGO_GOOGLE_OIDC_CLIENT_SECRET:hugo-google-oidc-client-secret"
-  "HUGO_GOOGLE_OIDC_CLIENT_ID:hugo-google-oidc-client-id"
-  "HUGO_BOOTSTRAP_ADMIN_PASSWORD:hugo-bootstrap-admin-password"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+MANIFEST_PATH="${SECRETS_MANIFEST_PATH:-${REPO_ROOT}/scripts/secrets/manifest.yaml}"
+TARGET_ENV="${ENV_NAME:-$(basename "$ENV_DIR")}"
+
+CANDIDATE_SECRETS=()
+if [ -r "$MANIFEST_PATH" ] && command -v python3 >/dev/null 2>&1; then
+  while IFS= read -r pair; do
+    [ -n "$pair" ] && CANDIDATE_SECRETS+=("$pair")
+  done < <(python3 - "$MANIFEST_PATH" "$TARGET_ENV" <<'PY' 2>/dev/null || true
+import re, sys
+
+manifest_path, target_env = sys.argv[1], sys.argv[2]
+try:
+    import yaml
+    data = yaml.safe_load(open(manifest_path, encoding="utf-8")) or {}
+    for entry in data.get("secrets") or []:
+        if not isinstance(entry, dict):
+            continue
+        envs = entry.get("envs") or []
+        if target_env and target_env not in envs:
+            continue
+        key = str(entry.get("key") or "").strip()
+        sid = str(entry.get("secret_id") or "").strip()
+        if key and sid:
+            print(f"{key}:{sid}")
+except Exception:
+    sys.exit(1)
+PY
 )
+fi
+
+if [ "${#CANDIDATE_SECRETS[@]}" -eq 0 ]; then
+  CANDIDATE_SECRETS=(
+    "HUGO_GOOGLE_OIDC_CLIENT_SECRET:hugo-google-oidc-client-secret"
+    "HUGO_GOOGLE_OIDC_CLIENT_ID:hugo-google-oidc-client-id"
+    "HUGO_BOOTSTRAP_ADMIN_PASSWORD:hugo-bootstrap-admin-password"
+  )
+fi
 
 export TF_VAR_project_id="${TF_VAR_project_id:-$PROJECT_ID}"
 
