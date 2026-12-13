@@ -33,6 +33,7 @@ const List<String> hugoEventTypes = <String>[
   'plugin.revoked',
   'question.answered',
   'question.asked',
+  'research.bundle.updated',
   'routine.fired',
   'routine.paused',
   'routine.run.finished',
@@ -76,6 +77,7 @@ const Set<String> _hugoEventTypeSet = <String>{
   'plugin.revoked',
   'question.answered',
   'question.asked',
+  'research.bundle.updated',
   'routine.fired',
   'routine.paused',
   'routine.run.finished',
@@ -394,6 +396,18 @@ sealed class HugoEvent {
           conversationId: conversationId,
           runId: runId,
           data: QuestionAskedData.fromJson(rawData),
+        );
+      case 'research.bundle.updated':
+        return ResearchBundleUpdatedEvent(
+          accountId: accountId,
+          deviceId: deviceId,
+          seq: seq,
+          fence: fence,
+          at: at,
+          botId: botId,
+          conversationId: conversationId,
+          runId: runId,
+          data: ResearchBundleUpdatedData.fromJson(rawData),
         );
       case 'routine.fired':
         return RoutineFiredEvent(
@@ -1836,6 +1850,90 @@ final class QuestionAskedEvent extends HugoEvent {
   String get type => eventType;
 
   final QuestionAskedData data;
+
+  @override
+  Map<String, Object?> dataToJson() => data.toJson();
+}
+
+class ResearchBundleUpdatedData {
+  const ResearchBundleUpdatedData({
+    required this.bundleId,
+    required this.status,
+    required this.sourcesCount,
+    required this.notesCount,
+    required this.subQuestionsDone,
+    required this.subQuestionsTotal,
+    required this.artifactFormat,
+    this.artifactBlobSha,
+    this.contradictionsCount,
+    this.error,
+    this.storageTier,
+    this.title,
+  });
+
+  final String bundleId;
+  final String status;
+  final int sourcesCount;
+  final int notesCount;
+  final int subQuestionsDone;
+  final int subQuestionsTotal;
+  final String artifactFormat;
+  final String? artifactBlobSha;
+  final int? contradictionsCount;
+  final String? error;
+  final String? storageTier;
+  final String? title;
+
+  factory ResearchBundleUpdatedData.fromJson(Map<String, dynamic> json) => ResearchBundleUpdatedData(
+        bundleId: _reqString(json, 'bundle_id'),
+        status: _reqString(json, 'status'),
+        sourcesCount: _reqInt(json, 'sources_count'),
+        notesCount: _reqInt(json, 'notes_count'),
+        subQuestionsDone: _reqInt(json, 'sub_questions_done'),
+        subQuestionsTotal: _reqInt(json, 'sub_questions_total'),
+        artifactFormat: _reqString(json, 'artifact_format'),
+        artifactBlobSha: _optString(json, 'artifact_blob_sha'),
+        contradictionsCount: _optInt(json, 'contradictions_count'),
+        error: _optString(json, 'error'),
+        storageTier: _optString(json, 'storage_tier'),
+        title: _optString(json, 'title'),
+      );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'bundle_id': bundleId,
+        'status': status,
+        'sources_count': sourcesCount,
+        'notes_count': notesCount,
+        'sub_questions_done': subQuestionsDone,
+        'sub_questions_total': subQuestionsTotal,
+        'artifact_format': artifactFormat,
+        if (artifactBlobSha != null) 'artifact_blob_sha': artifactBlobSha,
+        if (contradictionsCount != null) 'contradictions_count': contradictionsCount,
+        if (error != null) 'error': error,
+        if (storageTier != null) 'storage_tier': storageTier,
+        if (title != null) 'title': title,
+      };
+}
+
+final class ResearchBundleUpdatedEvent extends HugoEvent {
+  const ResearchBundleUpdatedEvent({
+    required super.accountId,
+    required super.deviceId,
+    required super.seq,
+    required super.fence,
+    required super.at,
+    super.botId,
+    super.conversationId,
+    super.runId,
+    required this.data,
+  });
+
+  static const String eventType = 'research.bundle.updated';
+
+  @override
+  String get type => eventType;
+
+  final ResearchBundleUpdatedData data;
 
   @override
   Map<String, Object?> dataToJson() => data.toJson();

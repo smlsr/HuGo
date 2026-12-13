@@ -15,3 +15,6 @@
 #   210-260  SEED-OPS   (210-devices, 220-computers, 230-approvals, 240-audit, 250-billing, 260-registry)
 version: 1
 manifests:
+  - file: 170-research-bundles.yaml
+    owner: CAP-RESEARCH-GATHERER
+    description: Completed sample Acme atlas Research Bundle (Q4 Competitive Landscape) with 4 sub-questions, 8 tainted sources, and contradiction check.

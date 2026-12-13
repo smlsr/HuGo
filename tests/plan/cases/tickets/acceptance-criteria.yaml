@@ -5443,3 +5443,19 @@ criteria:
   kind: nfr
   text: 'Test: `bash scripts/gates/gverify.sh --dry-run` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make
     ci-local` is green.'
+- ticket: CAP-RESEARCH-GATHERER
+  id: AC-1
+  kind: happy
+  text: Starting a research bundle decomposes into sub-questions, fetches multiple fixture sources in parallel, persists snapshots off-context in `ports.Blobs`, and compiles a cited Markdown + HTML/PDF deliverable.
+- ticket: CAP-RESEARCH-GATHERER
+  id: AC-2
+  kind: happy
+  text: When two fixture sources present conflicting figures, the Gatherer flags the contradiction explicitly in `research_bundles.contradictions` and the compiled report.
+- ticket: CAP-RESEARCH-GATHERER
+  id: AC-3
+  kind: security
+  text: All fetched sources are marked `tainted=true`; prompt-injection text inside a gathered page cannot execute write tools or alter bot policy.
+- ticket: CAP-RESEARCH-GATHERER
+  id: AC-4
+  kind: nfr
+  text: 'Test: `go test -count=1 ./internal/research/gatherer/...` and `make ci-local` exit 0.'
