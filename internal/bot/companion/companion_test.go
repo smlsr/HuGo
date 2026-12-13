@@ -3924,3 +3924,803 @@ func TestR2_3_SlowUnwindingCancelTrackedRunEmitsRunCancelledOnceWithoutClobber(t
 		})
 	}
 }
+
+// TestR3_1_RunMessageCallerContextExpiryDoesNotSuppressDetachedRun verifies
+// Bugbot Round 3 Finding #1 (MEDIUM): entry.queue.Enqueue detaches execution
+// via context.WithoutCancel, so when RunMessage's caller context expires during
+// wait, RunMessage MUST NOT claim a.finalized or suppress the still-executing
+// run's assistant messages and terminal event in SQLite / eventlog; and the
+// caller can still explicitly cancel the detached run via CancelTrackedRun.
+func TestR3_1_RunMessageCallerContextExpiryDoesNotSuppressDetachedRun(t *testing.T) {
+	t.Run("detached_run_persists_assistant_message_and_terminal_event_after_caller_expiry", func(t *testing.T) {
+		ctx := ports.WithAccount(context.Background(), testAccountAcme)
+		clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 21, 0, 0, 0, time.UTC))
+
+		dir := filepath.Join(t.TempDir(), "detached-complete")
+		store, err := app.OpenSQLiteStore(ctx, filepath.Join(dir, "hugod.db"), nil)
+		if err != nil {
+			t.Fatalf("OpenSQLiteStore: %v", err)
+		}
+		defer func() { _ = store.Close() }()
+
+		evLog, err := eventlog.New(ctx, store.DB(), eventlog.Config{Clock: clk})
+		if err != nil {
+			t.Fatalf("eventlog.New: %v", err)
+		}
+
+		const convID = "conv-r3-1-complete"
+		inFlight := make(chan struct{})
+		releaseDriver := make(chan struct{})
+
+		drv := &scriptedDriver{
+			steps: []func(ctx context.Context, req ports.TurnRequest) (*ports.Message, error){
+				func(_ context.Context, req ports.TurnRequest) (*ports.Message, error) {
+					close(inFlight)
+					<-releaseDriver
+					return &ports.Message{
+						Role:   ports.RoleAssistant,
+						Model:  req.Model,
+						Blocks: []ports.ContentBlock{ports.TextBlock("Detached reply survived caller timeout")},
+						Usage:  ports.TokenUsage{InputTokens: 31, OutputTokens: 19, TotalTokens: 50},
+					}, nil
+				},
+			},
+		}
+		engReg := engregistry.New(engregistry.WithClock(clk))
+		if err := engReg.RegisterDriver("scripted", drv); err != nil {
+			t.Fatalf("RegisterDriver: %v", err)
+		}
+
+		act, err := companion.NewActivator(companion.ActivatorConfig{
+			DeviceID:  "dev-r3-1",
+			AccountID: testAccountAcme,
+			DataDir:   filepath.Join(dir, "memory"),
+			Puller: companion.CloudStatePullerFunc(func(_ context.Context, req companion.PullRequest) (companion.BotSnapshot, error) {
+				return companion.BotSnapshot{
+					Bot: app.BotRecord{
+						ID:           req.BotID,
+						AccountID:    req.AccountID,
+						Name:         "Atlas",
+						ApprovalMode: "full",
+						MemoryOn:     true,
+						ModelsJSON:   `{"main":{"engine":"scripted","model":"r1a1"}}`,
+						Version:      1,
+					},
+					Conversations: []app.ConversationRecord{{
+						ID:        convID,
+						AccountID: req.AccountID,
+						BotID:     req.BotID,
+						Kind:      "direct",
+						Title:     "Caller timeout",
+					}},
+				}, nil
+			}),
+			Store:    store,
+			Events:   evLog,
+			Registry: engReg,
+			Clock:    clk,
+		})
+		if err != nil {
+			t.Fatalf("NewActivator: %v", err)
+		}
+		defer func() { _ = act.Close(ctx) }()
+
+		p, _ := json.Marshal(gen.BotActivateEvent{BotID: testBotAtlas, DeviceID: "dev-r3-1", Fence: 2})
+		if res, err := act.ApplyActivate(ctx, ports.Command{AccountID: testAccountAcme, Type: companion.CommandTypeBotActivate, Payload: p}); err != nil || res.Rejected {
+			t.Fatalf("ApplyActivate: res=%+v err=%v", res, err)
+		}
+
+		callerCtx, callerCancel := context.WithCancel(ctx)
+		type runOutcome struct {
+			res companion.MessageResult
+			err error
+		}
+		outCh := make(chan runOutcome, 1)
+		go func() {
+			res, rErr := act.RunMessage(callerCtx, companion.MessageRequest{
+				AccountID:      testAccountAcme,
+				BotID:          testBotAtlas,
+				ConversationID: convID,
+				Text:           "Run past caller wait",
+			})
+			outCh <- runOutcome{res: res, err: rErr}
+		}()
+
+		select {
+		case <-inFlight:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for driver to enter execution")
+		}
+
+		// Cancel caller context while detached run is still executing.
+		callerCancel()
+
+		var outcome runOutcome
+		select {
+		case outcome = <-outCh:
+		case <-time.After(3 * time.Second):
+			t.Fatal("RunMessage did not return promptly after caller context cancellation")
+		}
+		if !errors.Is(outcome.err, context.Canceled) {
+			t.Fatalf("RunMessage err = %v, want context.Canceled", outcome.err)
+		}
+		runID := outcome.res.RunID
+		if runID == "" {
+			t.Fatal("RunMessage returned empty RunID on wait cancellation")
+		}
+
+		// Unblock the detached run and wait for it to finish cleanly.
+		close(releaseDriver)
+		deadline := time.Now().Add(3 * time.Second)
+		for act.HasActiveRun(runID) && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if act.HasActiveRun(runID) {
+			t.Fatalf("detached run %q remained active after driver unblocked", runID)
+		}
+
+		// SQLite Runs row MUST reflect the detached run's real terminal done state + UsageJSON.
+		runRec, err := store.Repos().Runs.Get(ctx, runID)
+		if err != nil {
+			t.Fatalf("Runs.Get: %v", err)
+		}
+		if runRec.Status != string(loop.StatusDone) {
+			t.Fatalf("Runs.Status = %q, want %q", runRec.Status, loop.StatusDone)
+		}
+		if runRec.EndedAt == nil {
+			t.Fatal("expected non-nil EndedAt on completed detached run")
+		}
+		var usage ports.TokenUsage
+		if err := json.Unmarshal([]byte(runRec.UsageJSON), &usage); err != nil {
+			t.Fatalf("unmarshal UsageJSON %q: %v", runRec.UsageJSON, err)
+		}
+		if usage.InputTokens != 31 || usage.OutputTokens != 19 {
+			t.Fatalf("persisted UsageJSON = %+v, want input=31 output=19", usage)
+		}
+
+		// SQLite Messages MUST contain the assistant message with exact event ID.
+		msgPage, err := store.Repos().Messages.List(ctx, ports.ListOpts{
+			Limit:  20,
+			Filter: map[string]string{"conversation_id": convID},
+		})
+		if err != nil {
+			t.Fatalf("Messages.List: %v", err)
+		}
+		var foundAsst *app.MessageRecord
+		for i := range msgPage.Items {
+			if msgPage.Items[i].Role == string(ports.RoleAssistant) && msgPage.Items[i].RunID == runID {
+				foundAsst = &msgPage.Items[i]
+			}
+		}
+		if foundAsst == nil {
+			t.Fatalf("detached assistant message missing from SQLite: %+v", msgPage.Items)
+		}
+		if foundAsst.ID != runID+"-msg-1" || !strings.Contains(foundAsst.BlocksJSON, "Detached reply survived caller timeout") {
+			t.Fatalf("unexpected persisted assistant message: %+v", *foundAsst)
+		}
+
+		// Event log MUST contain run.started, assistant message.created, and run.finished (0 run.cancelled).
+		evs, err := evLog.ListAfter(ctx, eventlog.ListFilter{BotID: testBotAtlas, Limit: 50})
+		if err != nil {
+			t.Fatalf("evLog.ListAfter: %v", err)
+		}
+		var started, asstMsg, finished, cancelled int
+		for _, ev := range evs {
+			if ev.RunID != runID {
+				continue
+			}
+			switch ev.Type {
+			case "run.started":
+				started++
+			case "message.created":
+				if bytes.Contains(ev.Data, []byte(`"role":"assistant"`)) {
+					asstMsg++
+				}
+			case "run.finished":
+				finished++
+			case "run.cancelled":
+				cancelled++
+			}
+		}
+		if started != 1 || asstMsg != 1 || finished != 1 || cancelled != 0 {
+			t.Fatalf("unexpected detached run events: started=%d asstMsg=%d finished=%d cancelled=%d", started, asstMsg, finished, cancelled)
+		}
+	})
+
+	t.Run("explicit_cancel_works_after_caller_expiry", func(t *testing.T) {
+		ctx := ports.WithAccount(context.Background(), testAccountAcme)
+		clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 21, 5, 0, 0, time.UTC))
+
+		dir := filepath.Join(t.TempDir(), "detached-cancel")
+		store, err := app.OpenSQLiteStore(ctx, filepath.Join(dir, "hugod.db"), nil)
+		if err != nil {
+			t.Fatalf("OpenSQLiteStore: %v", err)
+		}
+		defer func() { _ = store.Close() }()
+
+		evLog, err := eventlog.New(ctx, store.DB(), eventlog.Config{Clock: clk})
+		if err != nil {
+			t.Fatalf("eventlog.New: %v", err)
+		}
+
+		const convID = "conv-r3-1-cancel"
+		inFlight := make(chan struct{})
+		drv := &scriptedDriver{
+			steps: []func(ctx context.Context, req ports.TurnRequest) (*ports.Message, error){
+				func(stepCtx context.Context, _ ports.TurnRequest) (*ports.Message, error) {
+					close(inFlight)
+					<-stepCtx.Done()
+					return nil, stepCtx.Err()
+				},
+			},
+		}
+		engReg := engregistry.New(engregistry.WithClock(clk))
+		if err := engReg.RegisterDriver("scripted", drv); err != nil {
+			t.Fatalf("RegisterDriver: %v", err)
+		}
+
+		act, err := companion.NewActivator(companion.ActivatorConfig{
+			DeviceID:  "dev-r3-1c",
+			AccountID: testAccountAcme,
+			DataDir:   filepath.Join(dir, "memory"),
+			Puller: companion.CloudStatePullerFunc(func(_ context.Context, req companion.PullRequest) (companion.BotSnapshot, error) {
+				return companion.BotSnapshot{
+					Bot: app.BotRecord{
+						ID:           req.BotID,
+						AccountID:    req.AccountID,
+						Name:         "Atlas",
+						ApprovalMode: "full",
+						MemoryOn:     true,
+						ModelsJSON:   `{"main":{"engine":"scripted","model":"r1a1"}}`,
+						Version:      1,
+					},
+					Conversations: []app.ConversationRecord{{
+						ID:        convID,
+						AccountID: req.AccountID,
+						BotID:     req.BotID,
+						Kind:      "direct",
+						Title:     "Caller timeout then cancel",
+					}},
+				}, nil
+			}),
+			Store:    store,
+			Events:   evLog,
+			Registry: engReg,
+			Clock:    clk,
+		})
+		if err != nil {
+			t.Fatalf("NewActivator: %v", err)
+		}
+		defer func() { _ = act.Close(ctx) }()
+
+		p, _ := json.Marshal(gen.BotActivateEvent{BotID: testBotAtlas, DeviceID: "dev-r3-1c", Fence: 2})
+		if res, err := act.ApplyActivate(ctx, ports.Command{AccountID: testAccountAcme, Type: companion.CommandTypeBotActivate, Payload: p}); err != nil || res.Rejected {
+			t.Fatalf("ApplyActivate: res=%+v err=%v", res, err)
+		}
+
+		callerCtx, callerCancel := context.WithCancel(ctx)
+		outCh := make(chan companion.MessageResult, 1)
+		go func() {
+			res, _ := act.RunMessage(callerCtx, companion.MessageRequest{
+				AccountID:      testAccountAcme,
+				BotID:          testBotAtlas,
+				ConversationID: convID,
+				Text:           "Wait then cancel",
+			})
+			outCh <- res
+		}()
+
+		select {
+		case <-inFlight:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for driver")
+		}
+		callerCancel()
+		msgRes := <-outCh
+		if msgRes.RunID == "" {
+			t.Fatal("expected non-empty RunID")
+		}
+
+		rec, err := act.CancelTrackedRun(ctx, testAccountAcme, msgRes.RunID, "owner@acme.test", "user_abort")
+		if err != nil {
+			t.Fatalf("CancelTrackedRun: %v", err)
+		}
+		if rec.Status != string(loop.StatusCancelled) {
+			t.Fatalf("CancelTrackedRun status = %q, want cancelled", rec.Status)
+		}
+		if err := act.Close(ctx); err != nil {
+			t.Fatalf("act.Close: %v", err)
+		}
+
+		evs, err := evLog.ListAfter(ctx, eventlog.ListFilter{BotID: testBotAtlas, Limit: 50})
+		if err != nil {
+			t.Fatalf("evLog.ListAfter: %v", err)
+		}
+		var cancelled int
+		for _, ev := range evs {
+			if ev.RunID == msgRes.RunID && ev.Type == "run.cancelled" {
+				cancelled++
+			}
+		}
+		if cancelled != 1 {
+			t.Fatalf("run.cancelled count = %d, want 1", cancelled)
+		}
+	})
+}
+
+// TestR3_2_PostCancelToolAndRunScopedEventsSuppressedAfterTerminalClaim
+// verifies Bugbot Round 3 Finding #2 (MEDIUM): when CancelTrackedRun times out
+// waiting for a slow-unwinding tool call and commits RunCancelledEvent, the
+// unwinding loop.Runner.handleToolCall's post-cancel ToolFinishedEvent (and any
+// other late run-scoped event) MUST be suppressed so ZERO events appear after
+// run.cancelled in eventlog.
+func TestR3_2_PostCancelToolAndRunScopedEventsSuppressedAfterTerminalClaim(t *testing.T) {
+	ctx := ports.WithAccount(context.Background(), testAccountAcme)
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 21, 15, 0, 0, time.UTC))
+
+	dir := filepath.Join(t.TempDir(), "post-cancel-tool")
+	store, err := app.OpenSQLiteStore(ctx, filepath.Join(dir, "hugod.db"), nil)
+	if err != nil {
+		t.Fatalf("OpenSQLiteStore: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	evLog, err := eventlog.New(ctx, store.DB(), eventlog.Config{Clock: clk})
+	if err != nil {
+		t.Fatalf("eventlog.New: %v", err)
+	}
+
+	const convID = "conv-r3-2"
+	toolEntered := make(chan struct{})
+	releaseTool := make(chan struct{})
+
+	drv := &scriptedDriver{
+		steps: []func(ctx context.Context, req ports.TurnRequest) (*ports.Message, error){
+			func(_ context.Context, req ports.TurnRequest) (*ports.Message, error) {
+				return &ports.Message{
+					Role:  ports.RoleAssistant,
+					Model: req.Model,
+					Blocks: []ports.ContentBlock{
+						ports.ToolCallBlock(ports.ToolCall{
+							ID:        "tc-slow-1",
+							Name:      "box__slow_job",
+							Arguments: json.RawMessage(`{}`),
+						}),
+					},
+					Usage: ports.TokenUsage{InputTokens: 20, OutputTokens: 10, TotalTokens: 30},
+				}, nil
+			},
+			func(_ context.Context, req ports.TurnRequest) (*ports.Message, error) {
+				return &ports.Message{
+					Role:   ports.RoleAssistant,
+					Model:  req.Model,
+					Blocks: []ports.ContentBlock{ports.TextBlock("Should never be emitted")},
+				}, nil
+			},
+		},
+	}
+	engReg := engregistry.New(engregistry.WithClock(clk))
+	if err := engReg.RegisterDriver("scripted", drv); err != nil {
+		t.Fatalf("RegisterDriver: %v", err)
+	}
+
+	act, err := companion.NewActivator(companion.ActivatorConfig{
+		DeviceID:          "dev-r3-2",
+		AccountID:         testAccountAcme,
+		DataDir:           filepath.Join(dir, "memory"),
+		CancelWaitTimeout: 40 * time.Millisecond,
+		Puller: companion.CloudStatePullerFunc(func(_ context.Context, req companion.PullRequest) (companion.BotSnapshot, error) {
+			return companion.BotSnapshot{
+				Bot: app.BotRecord{
+					ID:           req.BotID,
+					AccountID:    req.AccountID,
+					Name:         "Atlas",
+					ApprovalMode: "full",
+					MemoryOn:     true,
+					ModelsJSON:   `{"main":{"engine":"scripted","model":"r1a1"}}`,
+					Version:      1,
+				},
+				Conversations: []app.ConversationRecord{{
+					ID:        convID,
+					AccountID: req.AccountID,
+					BotID:     req.BotID,
+					Kind:      "direct",
+					Title:     "Slow tool cancel",
+				}},
+			}, nil
+		}),
+		BaseTools: func(_ context.Context, _ string, reg *loop.ToolRegistry) error {
+			return reg.Register("box__slow_job", func(_ context.Context, _ loop.ToolContext) (loop.ToolResult, error) {
+				close(toolEntered)
+				// Ignore ctx.Done() to force CancelTrackedRun timeout before handleToolCall emits ToolFinishedEvent.
+				<-releaseTool
+				return loop.ToolResult{Content: "late tool output", Summary: "slow job done"}, nil
+			}, &ports.ToolAnnotations{ReadOnlyHint: true}, loop.WithActionKind(ports.ActionKindRead))
+		},
+		Store:    store,
+		Events:   evLog,
+		Registry: engReg,
+		Clock:    clk,
+	})
+	if err != nil {
+		t.Fatalf("NewActivator: %v", err)
+	}
+	defer func() { _ = act.Close(ctx) }()
+
+	p, _ := json.Marshal(gen.BotActivateEvent{BotID: testBotAtlas, DeviceID: "dev-r3-2", Fence: 6})
+	if res, err := act.ApplyActivate(ctx, ports.Command{AccountID: testAccountAcme, Type: companion.CommandTypeBotActivate, Payload: p}); err != nil || res.Rejected {
+		t.Fatalf("ApplyActivate: res=%+v err=%v", res, err)
+	}
+
+	convRec, err := store.Repos().Conversations.Get(ctx, convID)
+	if err != nil {
+		t.Fatalf("Conversations.Get: %v", err)
+	}
+	runID, _, err := act.EnqueueConversationMessage(ctx, testAccountAcme, convRec, []gen.EventMessageBlock{{Kind: "text", Text: "Run slow tool"}}, "user", "")
+	if err != nil {
+		t.Fatalf("EnqueueConversationMessage: %v", err)
+	}
+
+	select {
+	case <-toolEntered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for slow tool to start")
+	}
+
+	cancelledRec, err := act.CancelTrackedRun(ctx, testAccountAcme, runID, "owner@acme.test", "user_abort")
+	if err != nil {
+		t.Fatalf("CancelTrackedRun: %v", err)
+	}
+	if cancelledRec.Status != string(loop.StatusCancelled) {
+		t.Fatalf("CancelTrackedRun status = %q, want cancelled", cancelledRec.Status)
+	}
+
+	// Unblock the slow tool so loop.Runner.handleToolCall attempts its post-cancel
+	// ToolFinishedEvent (via context.WithoutCancel) and Execute attempts RunCancelledEvent.
+	close(releaseTool)
+	if err := act.Close(ctx); err != nil {
+		t.Fatalf("act.Close: %v", err)
+	}
+
+	evs, err := evLog.ListAfter(ctx, eventlog.ListFilter{BotID: testBotAtlas, Limit: 100})
+	if err != nil {
+		t.Fatalf("evLog.ListAfter: %v", err)
+	}
+	var cancelSeq int64
+	var cancelCount, toolStartedBefore int
+	var postCancelTypes []string
+	for _, ev := range evs {
+		if ev.RunID != runID {
+			continue
+		}
+		if ev.Type == "run.cancelled" {
+			cancelCount++
+			if cancelSeq == 0 {
+				cancelSeq = ev.Seq
+			}
+			continue
+		}
+		if cancelSeq == 0 {
+			if ev.Type == "tool.started" {
+				toolStartedBefore++
+			}
+		} else if ev.Seq > cancelSeq {
+			postCancelTypes = append(postCancelTypes, fmt.Sprintf("%s@seq=%d", ev.Type, ev.Seq))
+		}
+	}
+	if cancelCount != 1 || cancelSeq == 0 {
+		t.Fatalf("expected exactly 1 run.cancelled event, got count=%d seq=%d", cancelCount, cancelSeq)
+	}
+	if toolStartedBefore != 1 {
+		t.Fatalf("expected 1 tool.started before run.cancelled, got %d", toolStartedBefore)
+	}
+	if len(postCancelTypes) != 0 {
+		t.Fatalf("post-cancel run-scoped events leaked after run.cancelled@%d: %v", cancelSeq, postCancelTypes)
+	}
+
+	finalRec, err := store.Repos().Runs.Get(ctx, runID)
+	if err != nil {
+		t.Fatalf("Runs.Get: %v", err)
+	}
+	if finalRec.Status != string(loop.StatusCancelled) {
+		t.Fatalf("SQLite Runs.Status = %q, want cancelled", finalRec.Status)
+	}
+}
+
+type failingAssistantMsgSink struct {
+	inner loop.EventSink
+	err   error
+}
+
+func (f *failingAssistantMsgSink) Append(ctx context.Context, req eventlog.AppendRequest) (gen.EventEnvelope, error) {
+	if ev, ok := req.Event.(gen.MessageCreatedEvent); ok && strings.EqualFold(ev.Role, string(ports.RoleAssistant)) {
+		return gen.EventEnvelope{}, f.err
+	}
+	if ev, ok := req.Event.(*gen.MessageCreatedEvent); ok && ev != nil && strings.EqualFold(ev.Role, string(ports.RoleAssistant)) {
+		return gen.EventEnvelope{}, f.err
+	}
+	return f.inner.Append(ctx, req)
+}
+
+// TestR3_3_RejectedAssistantMessageRolledBackFromSQLite verifies Bugbot Round 3
+// Finding #3 (MEDIUM): when s.inner.Append rejects an assistant MessageCreatedEvent
+// (due to a stale lease fence or sink failure), companionPersistingEventSink
+// rolls back / deletes the uncommitted SQLite message row so rejected assistant
+// messages never leak into ListMessages or future conversation history.
+func TestR3_3_RejectedAssistantMessageRolledBackFromSQLite(t *testing.T) {
+	t.Run("stale_fence_rolls_back_assistant_message_and_excludes_from_history", func(t *testing.T) {
+		ctx := ports.WithAccount(context.Background(), testAccountAcme)
+		clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 21, 30, 0, 0, time.UTC))
+
+		dir := filepath.Join(t.TempDir(), "stale-fence-rollback")
+		store, err := app.OpenSQLiteStore(ctx, filepath.Join(dir, "hugod.db"), nil)
+		if err != nil {
+			t.Fatalf("OpenSQLiteStore: %v", err)
+		}
+		defer func() { _ = store.Close() }()
+
+		evLog, err := eventlog.New(ctx, store.DB(), eventlog.Config{Clock: clk})
+		if err != nil {
+			t.Fatalf("eventlog.New: %v", err)
+		}
+
+		const convID = "conv-r3-3-fence"
+		var observedSecondHistory []ports.Message
+		var staleFenceTriggeredOnMsg atomic.Bool
+
+		// Advance the eventlog fence right as assistant MessageCreatedEvent reaches
+		// evLog.Append (AFTER companionPersistingEventSink mirrored it into SQLite),
+		// proving both pre-publish mirroring AND post-ErrStaleFence rollback!
+		fenceFlipSink := &observingEventSink{
+			inner: evLog,
+			onAppend: func(evCtx context.Context, req eventlog.AppendRequest) {
+				if ev, ok := req.Event.(gen.MessageCreatedEvent); ok && strings.EqualFold(ev.Role, string(ports.RoleAssistant)) && req.Fence != nil && *req.Fence == 2 {
+					if _, gErr := store.Repos().Messages.Get(evCtx, ev.ID); gErr != nil {
+						t.Errorf("expected mirrored assistant message %q before evLog.Append, got %v", ev.ID, gErr)
+					}
+					if err := evLog.SetFence(evCtx, testBotAtlas, 5); err != nil {
+						t.Errorf("SetFence(5) before message.created append: %v", err)
+					}
+					staleFenceTriggeredOnMsg.Store(true)
+				}
+			},
+		}
+
+		drv := &scriptedDriver{
+			steps: []func(ctx context.Context, req ports.TurnRequest) (*ports.Message, error){
+				func(_ context.Context, req ports.TurnRequest) (*ports.Message, error) {
+					return &ports.Message{
+						Role:   ports.RoleAssistant,
+						Model:  req.Model,
+						Blocks: []ports.ContentBlock{ports.TextBlock("Fenced ghost reply that must NOT survive")},
+						Usage:  ports.TokenUsage{InputTokens: 12, OutputTokens: 8, TotalTokens: 20},
+					}, nil
+				},
+				func(_ context.Context, req ports.TurnRequest) (*ports.Message, error) {
+					observedSecondHistory = append([]ports.Message(nil), req.Messages...)
+					return &ports.Message{
+						Role:   ports.RoleAssistant,
+						Model:  req.Model,
+						Blocks: []ports.ContentBlock{ports.TextBlock("Clean reply on new fence")},
+						Usage:  ports.TokenUsage{InputTokens: 10, OutputTokens: 5, TotalTokens: 15},
+					}, nil
+				},
+			},
+		}
+		engReg := engregistry.New(engregistry.WithClock(clk))
+		if err := engReg.RegisterDriver("scripted", drv); err != nil {
+			t.Fatalf("RegisterDriver: %v", err)
+		}
+
+		act, err := companion.NewActivator(companion.ActivatorConfig{
+			DeviceID:  "dev-r3-3",
+			AccountID: testAccountAcme,
+			DataDir:   filepath.Join(dir, "memory"),
+			Puller: companion.CloudStatePullerFunc(func(_ context.Context, req companion.PullRequest) (companion.BotSnapshot, error) {
+				return companion.BotSnapshot{
+					Bot: app.BotRecord{
+						ID:           req.BotID,
+						AccountID:    req.AccountID,
+						Name:         "Atlas",
+						ApprovalMode: "full",
+						MemoryOn:     true,
+						ModelsJSON:   `{"main":{"engine":"scripted","model":"r1a1"}}`,
+						Version:      1,
+					},
+					Conversations: []app.ConversationRecord{{
+						ID:        convID,
+						AccountID: req.AccountID,
+						BotID:     req.BotID,
+						Kind:      "direct",
+						Title:     "Stale fence rollback",
+					}},
+				}, nil
+			}),
+			Store:     store,
+			Events:    evLog,
+			EventSink: fenceFlipSink,
+			Registry:  engReg,
+			Clock:     clk,
+		})
+		if err != nil {
+			t.Fatalf("NewActivator: %v", err)
+		}
+		defer func() { _ = act.Close(ctx) }()
+
+		p2, _ := json.Marshal(gen.BotActivateEvent{BotID: testBotAtlas, DeviceID: "dev-r3-3", Fence: 2})
+		if res, err := act.ApplyActivate(ctx, ports.Command{AccountID: testAccountAcme, Type: companion.CommandTypeBotActivate, Payload: p2}); err != nil || res.Rejected {
+			t.Fatalf("ApplyActivate(fence=2): res=%+v err=%v", res, err)
+		}
+
+		convRec, err := store.Repos().Conversations.Get(ctx, convID)
+		if err != nil {
+			t.Fatalf("Conversations.Get: %v", err)
+		}
+		runID, _, err := act.EnqueueConversationMessage(ctx, testAccountAcme, convRec, []gen.EventMessageBlock{{Kind: "text", Text: "First turn"}}, "user", "")
+		if err != nil {
+			t.Fatalf("EnqueueConversationMessage: %v", err)
+		}
+
+		deadline := time.Now().Add(3 * time.Second)
+		for act.HasActiveRun(runID) && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if act.HasActiveRun(runID) {
+			t.Fatalf("stale-fenced run %q remained active", runID)
+		}
+		if !staleFenceTriggeredOnMsg.Load() {
+			t.Fatal("expected assistant MessageCreatedEvent at fence=2 to actually reach evLog.Append and hit ErrStaleFence")
+		}
+
+		// 1. Run MUST be interrupted in SQLite.
+		rec, err := store.Repos().Runs.Get(ctx, runID)
+		if err != nil {
+			t.Fatalf("Runs.Get: %v", err)
+		}
+		if rec.Status != string(loop.StatusInterrupted) {
+			t.Fatalf("Runs.Status = %q, want %q", rec.Status, loop.StatusInterrupted)
+		}
+
+		// 2. Rejected assistant message MUST NOT remain in SQLite Messages.
+		msgs, err := store.Repos().Messages.List(ctx, ports.ListOpts{
+			Limit:  50,
+			Filter: map[string]string{"conversation_id": convID},
+		})
+		if err != nil {
+			t.Fatalf("Messages.List: %v", err)
+		}
+		for _, m := range msgs.Items {
+			if m.Role == string(ports.RoleAssistant) {
+				t.Fatalf("fenced assistant message leaked into SQLite Messages: %+v", m)
+			}
+		}
+
+		// 3. Re-activate at fence=5 and run a second turn: history MUST NOT contain the ghost reply.
+		p5, _ := json.Marshal(gen.BotActivateEvent{BotID: testBotAtlas, DeviceID: "dev-r3-3", Fence: 5})
+		if res, err := act.ApplyActivate(ctx, ports.Command{AccountID: testAccountAcme, Type: companion.CommandTypeBotActivate, Payload: p5}); err != nil || res.Rejected {
+			t.Fatalf("ApplyActivate(fence=5): res=%+v err=%v", res, err)
+		}
+		res2, err := act.RunMessage(ctx, companion.MessageRequest{
+			AccountID:      testAccountAcme,
+			BotID:          testBotAtlas,
+			ConversationID: convID,
+			Text:           "Second turn",
+		})
+		if err != nil {
+			t.Fatalf("second RunMessage: %v", err)
+		}
+		if res2.Text != "Clean reply on new fence" {
+			t.Fatalf("second reply = %q, want clean reply", res2.Text)
+		}
+		for _, hm := range observedSecondHistory {
+			if strings.Contains(hm.Text(), "Fenced ghost reply") {
+				t.Fatalf("rejected assistant message leaked into subsequent turn history: %+v", observedSecondHistory)
+			}
+		}
+	})
+
+	t.Run("sink_error_rolls_back_assistant_message", func(t *testing.T) {
+		ctx := ports.WithAccount(context.Background(), testAccountAcme)
+		clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 21, 35, 0, 0, time.UTC))
+
+		dir := filepath.Join(t.TempDir(), "sink-error-rollback")
+		store, err := app.OpenSQLiteStore(ctx, filepath.Join(dir, "hugod.db"), nil)
+		if err != nil {
+			t.Fatalf("OpenSQLiteStore: %v", err)
+		}
+		defer func() { _ = store.Close() }()
+
+		evLog, err := eventlog.New(ctx, store.DB(), eventlog.Config{Clock: clk})
+		if err != nil {
+			t.Fatalf("eventlog.New: %v", err)
+		}
+
+		const convID = "conv-r3-3-err"
+		drv := &scriptedDriver{
+			steps: []func(ctx context.Context, req ports.TurnRequest) (*ports.Message, error){
+				func(_ context.Context, req ports.TurnRequest) (*ports.Message, error) {
+					return &ports.Message{
+						Role:   ports.RoleAssistant,
+						Model:  req.Model,
+						Blocks: []ports.ContentBlock{ports.TextBlock("Uncommitted reply that must roll back")},
+					}, nil
+				},
+			},
+		}
+		engReg := engregistry.New(engregistry.WithClock(clk))
+		if err := engReg.RegisterDriver("scripted", drv); err != nil {
+			t.Fatalf("RegisterDriver: %v", err)
+		}
+
+		act, err := companion.NewActivator(companion.ActivatorConfig{
+			DeviceID:  "dev-r3-3e",
+			AccountID: testAccountAcme,
+			DataDir:   filepath.Join(dir, "memory"),
+			Puller: companion.CloudStatePullerFunc(func(_ context.Context, req companion.PullRequest) (companion.BotSnapshot, error) {
+				return companion.BotSnapshot{
+					Bot: app.BotRecord{
+						ID:           req.BotID,
+						AccountID:    req.AccountID,
+						Name:         "Atlas",
+						ApprovalMode: "full",
+						MemoryOn:     true,
+						ModelsJSON:   `{"main":{"engine":"scripted","model":"r1a1"}}`,
+						Version:      1,
+					},
+					Conversations: []app.ConversationRecord{{
+						ID:        convID,
+						AccountID: req.AccountID,
+						BotID:     req.BotID,
+						Kind:      "direct",
+						Title:     "Sink error rollback",
+					}},
+				}, nil
+			}),
+			Store:     store,
+			Events:    evLog,
+			EventSink: &failingAssistantMsgSink{inner: evLog, err: errors.New("simulated sink write failure")},
+			Registry:  engReg,
+			Clock:     clk,
+		})
+		if err != nil {
+			t.Fatalf("NewActivator: %v", err)
+		}
+		defer func() { _ = act.Close(ctx) }()
+
+		p, _ := json.Marshal(gen.BotActivateEvent{BotID: testBotAtlas, DeviceID: "dev-r3-3e", Fence: 1})
+		if res, err := act.ApplyActivate(ctx, ports.Command{AccountID: testAccountAcme, Type: companion.CommandTypeBotActivate, Payload: p}); err != nil || res.Rejected {
+			t.Fatalf("ApplyActivate: res=%+v err=%v", res, err)
+		}
+
+		res, runErr := act.RunMessage(ctx, companion.MessageRequest{
+			AccountID:      testAccountAcme,
+			BotID:          testBotAtlas,
+			ConversationID: convID,
+			Text:           "Trigger sink failure",
+		})
+		if runErr == nil {
+			t.Fatal("expected RunMessage error when assistant message.created append fails")
+		}
+
+		rec, err := store.Repos().Runs.Get(ctx, res.RunID)
+		if err != nil {
+			t.Fatalf("Runs.Get: %v", err)
+		}
+		if rec.Status != string(loop.StatusFailed) {
+			t.Fatalf("Runs.Status = %q, want failed", rec.Status)
+		}
+
+		msgs, err := store.Repos().Messages.List(ctx, ports.ListOpts{
+			Limit:  20,
+			Filter: map[string]string{"conversation_id": convID},
+		})
+		if err != nil {
+			t.Fatalf("Messages.List: %v", err)
+		}
+		for _, m := range msgs.Items {
+			if m.Role == string(ports.RoleAssistant) {
+				t.Fatalf("rejected assistant message was not rolled back from SQLite: %+v", m)
+			}
+		}
+	})
+}
