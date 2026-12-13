@@ -267,12 +267,13 @@ func TestHandler_CloudOIDCHygieneAndGoogleActivation(t *testing.T) {
 		t.Fatalf("dev with placeholder creds returned %+v, want []", items)
 	}
 
-	// 3. Real issuer + placeholder -placeholder.apps.googleusercontent.com client_id is still hidden.
+	// 3. Real issuer + placeholder -placeholder.apps.googleusercontent.com client_id is still hidden even when enabled=true.
 	gsmRef := "gsm:projects/hugo-517401/secrets/hugo-google-oidc-client-secret/versions/latest"
 	if err := cs.DB().Table("oidc_providers").Where("idp = ?", "google").Updates(map[string]any{
 		"issuer":     googlejitstore.GoogleAccountsIssuer,
 		"client_id":  "12345-placeholder.apps.googleusercontent.com",
 		"secret_ref": gsmRef,
+		"enabled":    true,
 	}).Error; err != nil {
 		t.Fatalf("update placeholder suffix client_id: %v", err)
 	}
@@ -280,10 +281,11 @@ func TestHandler_CloudOIDCHygieneAndGoogleActivation(t *testing.T) {
 		t.Fatalf("dev with -placeholder.apps.googleusercontent.com returned %+v, want []", items)
 	}
 
-	// 4. Real client_id but missing or placeholder secret is hidden.
+	// 4. Real client_id + enabled=true but missing or placeholder secret is hidden.
 	realClientID := "358682625795-mat97iqmpfq3lq790re44ic8l42v4c6d.apps.googleusercontent.com"
 	if err := cs.DB().Table("oidc_providers").Where("idp = ?", "google").Updates(map[string]any{
 		"client_id": realClientID,
+		"enabled":   true,
 	}).Error; err != nil {
 		t.Fatalf("update real client_id: %v", err)
 	}
@@ -435,5 +437,71 @@ func TestHandler_CloudOIDCHygieneAndGoogleActivation(t *testing.T) {
 	}
 	if cfg, ok, err := gs.GetEnabledProvider(ctx, "google"); err != nil || !ok || cfg.ID != googlejitstore.SeededGoogleOIDCProviderID {
 		t.Fatalf("GetEnabledProvider(google) after multi-row reconcile = (%+v, %v, %v), want id=%q", cfg, ok, err, googlejitstore.SeededGoogleOIDCProviderID)
+	}
+
+	// 10. Partial reconcile (valid client_id + missing/failing secret) leaves unactivated seed row
+	//     untouched (placeholder client_id + enabled=false) so a subsequent reconcile once the
+	//     secret becomes available atomically activates and enables it!
+	if err := cs.DB().Table("oidc_providers").Where("id = ?", "01J00000000000000000000100").Delete(&corestore.OIDCProvider{}).Error; err != nil {
+		t.Fatalf("delete second google provider: %v", err)
+	}
+	if err := cs.DB().Table("oidc_providers").Where("id = ?", googlejitstore.SeededGoogleOIDCProviderID).Updates(map[string]any{
+		"issuer":     "https://hugo.localtest.me/fake/idp/google",
+		"client_id":  "hugo-web-google",
+		"secret_ref": envSecretRef,
+		"enabled":    false,
+	}).Error; err != nil {
+		t.Fatalf("reset canonical google provider for partial reconcile: %v", err)
+	}
+	secOnlyClientID := stubSecrets{
+		"gsm:hugo-google-oidc-client-id": realClientID,
+	}
+	changedPartial, err := gs.ReconcileCloudGoogleProvider(ctx, "dev", "https://hugoai.smldev.net", "hugo-517401", func(string) (string, bool) { return "", false }, secOnlyClientID)
+	if err != nil {
+		t.Fatalf("ReconcileCloudGoogleProvider (partial) err = %v", err)
+	}
+	if changedPartial {
+		t.Fatalf("partial reconcile (missing secret) unexpectedly mutated unactivated seed row")
+	}
+	if err := cs.DB().Table("oidc_providers").Where("id = ?", googlejitstore.SeededGoogleOIDCProviderID).First(&updated).Error; err != nil {
+		t.Fatalf("reload canonical row after partial reconcile: %v", err)
+	}
+	if updated.ClientID != "hugo-web-google" || updated.Enabled {
+		t.Fatalf("partial reconcile corrupted unactivated seed row: %+v", updated)
+	}
+	// Now supply the secret too -> 2nd reconcile atomically writes real client_id, issuer, secret_ref, AND enabled=true!
+	changedComplete, err := gs.ReconcileCloudGoogleProvider(ctx, "dev", "https://hugoai.smldev.net", "hugo-517401", func(string) (string, bool) { return "", false }, secWithBoth)
+	if err != nil || !changedComplete {
+		t.Fatalf("ReconcileCloudGoogleProvider (after secret populated) = (%v, %v), want (true, nil)", changedComplete, err)
+	}
+	if err := cs.DB().Table("oidc_providers").Where("id = ?", googlejitstore.SeededGoogleOIDCProviderID).First(&updated).Error; err != nil {
+		t.Fatalf("reload canonical row after complete reconcile: %v", err)
+	}
+	if updated.ClientID != realClientID || updated.Issuer != googlejitstore.GoogleAccountsIssuer || !updated.Enabled {
+		t.Fatalf("post-partial complete reconcile = %+v, want real client_id, GoogleAccountsIssuer, enabled=true", updated)
+	}
+
+	// 11. Admin-disabled already-activated row using `env:HUGO_GOOGLE_OIDC_CLIENT_SECRET` rotating to
+	//     `gsm:hugo-google-oidc-client-secret` updates secret_ref while staying enabled=false!
+	if err := cs.DB().Table("oidc_providers").Where("id = ?", googlejitstore.SeededGoogleOIDCProviderID).Updates(map[string]any{
+		"issuer":     googlejitstore.GoogleAccountsIssuer,
+		"client_id":  realClientID,
+		"secret_ref": envSecretRef,
+		"enabled":    false,
+	}).Error; err != nil {
+		t.Fatalf("setup admin-disabled env-secret cloud google row: %v", err)
+	}
+	changedRotate, err := gs.ReconcileCloudGoogleProvider(ctx, "dev", "https://hugoai.smldev.net", "hugo-517401", func(string) (string, bool) { return "", false }, secWithBoth)
+	if err != nil || !changedRotate {
+		t.Fatalf("ReconcileCloudGoogleProvider (env->gsm rotation on admin-disabled row) = (%v, %v), want (true, nil)", changedRotate, err)
+	}
+	if err := cs.DB().Table("oidc_providers").Where("id = ?", googlejitstore.SeededGoogleOIDCProviderID).First(&updated).Error; err != nil {
+		t.Fatalf("reload canonical row after env->gsm rotation: %v", err)
+	}
+	if updated.SecretRef == nil || *updated.SecretRef != shortGSMRef {
+		t.Fatalf("rotated secret_ref = %v, want %s", updated.SecretRef, shortGSMRef)
+	}
+	if updated.Enabled {
+		t.Fatalf("admin-disabled env-secret cloud google row was unexpectedly re-enabled on secret_ref rotation")
 	}
 }

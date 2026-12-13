@@ -358,43 +358,34 @@ func (s *Store) ReconcileCloudGoogleProvider(
 		return strings.Compare(a.ID, b.ID)
 	})
 
-	anyEnabled := false
+	enabledCount := 0
 	for _, r := range rows {
 		if r.Enabled {
-			anyEnabled = true
-			break
+			enabledCount++
 		}
 	}
 
 	wantRedirects := CloudRedirectURIs(baseURL)
 	changed := false
 	for _, row := range rows {
-		updates := map[string]any{}
-
 		wasPlaceholderClientID := IsPlaceholderClientID(row.ClientID)
 		wasLocalIssuer := strings.TrimSpace(row.Issuer) == "" || IsLocalOrFakeProvider(row.IDP, PresetGoogle, row.Issuer)
+		unactivatedSeedRow := wasPlaceholderClientID || wasLocalIssuer
 
 		effectiveClientID := strings.TrimSpace(row.ClientID)
-		if clientID != "" && effectiveClientID != clientID {
-			updates["client_id"] = clientID
+		if clientID != "" {
 			effectiveClientID = clientID
-		}
-		if !IsPlaceholderClientID(effectiveClientID) && wasLocalIssuer {
-			updates["issuer"] = GoogleAccountsIssuer
 		}
 		currentSecretRef := ""
 		if row.SecretRef != nil {
 			currentSecretRef = strings.TrimSpace(*row.SecretRef)
 		}
-		wasSeedDefaultSecret := currentSecretRef == "" || currentSecretRef == "env:"+EnvGoogleOIDCClientSecret
 		effectiveSecretRef := currentSecretRef
 		switch {
 		case explicitSecretRef != "" && currentSecretRef != explicitSecretRef:
-			updates["secret_ref"] = explicitSecretRef
 			effectiveSecretRef = explicitSecretRef
 		case secretRef != "" && currentSecretRef != secretRef:
-			// Upgrade from empty, local env:, or unresolvable ref to the active cloud ref.
-			shouldUpgrade := wasSeedDefaultSecret
+			shouldUpgrade := currentSecretRef == "" || currentSecretRef == "env:"+EnvGoogleOIDCClientSecret
 			if !shouldUpgrade {
 				curVal, curErr := resolveReconcileSecret(ctx, lookupEnv, secrets, currentSecretRef)
 				if curErr != nil || IsPlaceholderSecret(curVal) {
@@ -402,33 +393,57 @@ func (s *Store) ReconcileCloudGoogleProvider(
 				}
 			}
 			if shouldUpgrade {
-				updates["secret_ref"] = secretRef
 				effectiveSecretRef = secretRef
 			}
 		}
-		if len(wantRedirects) > 0 && !IsPlaceholderClientID(effectiveClientID) {
-			merged := mergeCloudRedirects(row.RedirectURIs, wantRedirects)
-			if !slices.Equal([]string(row.RedirectURIs), merged) {
-				encoded, err := json.Marshal(merged)
-				if err != nil {
-					return changed, fmt.Errorf("googlejit: encode redirect_uris: %w", err)
-				}
-				updates["redirect_uris"] = string(encoded)
+
+		canEnable := false
+		if !IsPlaceholderClientID(effectiveClientID) && effectiveSecretRef != "" {
+			if resolved, rErr := resolveReconcileSecret(ctx, lookupEnv, secrets, effectiveSecretRef); rErr == nil && !IsPlaceholderSecret(resolved) {
+				canEnable = true
 			}
 		}
 
-		// Auto-enable ONLY when:
-		//   (a) zero `idp='google'` rows are currently enabled (preserves Store.EnabledByIDP single-enabled invariant), AND
-		//   (b) this row is transitioning off unconfigured seed defaults (placeholder client_id, local/empty issuer, or empty/env: secret_ref),
-		// so an operator's intentional `enabled = false` on an already-configured cloud provider is never overridden on pod restart.
-		upgradedFromSeedDefault := (wasPlaceholderClientID && updates["client_id"] != nil) ||
-			(wasLocalIssuer && updates["issuer"] != nil) ||
-			(wasSeedDefaultSecret && updates["secret_ref"] != nil)
-		if !row.Enabled && !anyEnabled && upgradedFromSeedDefault &&
-			!IsPlaceholderClientID(effectiveClientID) && effectiveSecretRef != "" {
-			if resolved, rErr := resolveReconcileSecret(ctx, lookupEnv, secrets, effectiveSecretRef); rErr == nil && !IsPlaceholderSecret(resolved) {
+		updates := map[string]any{}
+
+		// Atomic activation gate for unactivated seed rows: when either client_id
+		// or client_secret is missing/placeholder/unresolvable (`!canEnable`),
+		// leave the seed placeholder client_id/issuer/secret_ref intact (only
+		// ensuring `enabled = false` if currently enabled) so a partial reconcile
+		// or transient GSM failure never strands the row permanently disabled.
+		if unactivatedSeedRow && !canEnable {
+			if row.Enabled {
+				updates["enabled"] = false
+				enabledCount--
+			}
+		} else {
+			if effectiveClientID != strings.TrimSpace(row.ClientID) && !IsPlaceholderClientID(effectiveClientID) {
+				updates["client_id"] = effectiveClientID
+			}
+			if !IsPlaceholderClientID(effectiveClientID) && wasLocalIssuer {
+				updates["issuer"] = GoogleAccountsIssuer
+			}
+			if effectiveSecretRef != currentSecretRef {
+				updates["secret_ref"] = effectiveSecretRef
+			}
+			if len(wantRedirects) > 0 && !IsPlaceholderClientID(effectiveClientID) {
+				merged := mergeCloudRedirects(row.RedirectURIs, wantRedirects)
+				if !slices.Equal([]string(row.RedirectURIs), merged) {
+					encoded, err := json.Marshal(merged)
+					if err != nil {
+						return changed, fmt.Errorf("googlejit: encode redirect_uris: %w", err)
+					}
+					updates["redirect_uris"] = string(encoded)
+				}
+			}
+			// Auto-enable ONLY when transitioning an unactivated seed row to real
+			// credentials (`unactivatedSeedRow && canEnable`) and no google row is
+			// currently enabled (`enabledCount == 0`). Once activated, an operator's
+			// intentional `enabled = false` is permanently respected even across
+			// subsequent secret_ref or client_id rotations.
+			if unactivatedSeedRow && canEnable && !row.Enabled && enabledCount == 0 {
 				updates["enabled"] = true
-				anyEnabled = true
+				enabledCount++
 			}
 		}
 		if len(updates) == 0 {
