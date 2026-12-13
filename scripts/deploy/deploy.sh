@@ -746,6 +746,109 @@ PY
     "$cur_rev" "$cur_ver" "$prev_rev" "$prev_ver" "$latest_rev" "$latest_status" "$latest_ver"
 }
 
+# Collect redacted, secret-free Kubernetes status, warning events, and container log tails
+# BEFORE rollback or uninstall deletes failed hook Jobs or Pods. Never dumps Secret objects,
+# pod specs, or container env blocks; every byte of output passes through redact_cloud_stderr.
+dump_k8s_failure_diagnostics() {
+  local ns="$1"
+  local kind="$2"
+  local target="$3"
+
+  command -v "$KUBECTL_BIN" >/dev/null 2>&1 || return 0
+  [ -n "$ns" ] || return 0
+
+  local diag_file="$work_dir/k8s-diag.log"
+  local events_file="$work_dir/k8s-events.log"
+  : > "$diag_file"
+
+  local status_jp='jsonpath={range .items[*]}{.metadata.name} phase={.status.phase} init=[{range .status.initContainerStatuses[*]}{.name}:ready={.ready},restarts={.restartCount},state={.state},lastState={.lastState};{end}] containers=[{range .status.containerStatuses[*]}{.name}:ready={.ready},restarts={.restartCount},state={.state},lastState={.lastState};{end}]{"\n"}{end}'
+  local selector="app.kubernetes.io/name=${target}"
+
+  {
+    printf '=== k8s diagnostics (namespace=%s, kind=%s, target=%s; before rollback) ===\n' "$ns" "$kind" "$target"
+
+    if [ "$kind" = "helm" ]; then
+      printf '[jobs & pods in %s]\n' "$ns"
+      "$KUBECTL_BIN" -n "$ns" get jobs,pods -o wide --request-timeout=15s 2>&1 || true
+
+      if [ -n "$target" ]; then
+        printf '[job/%s status]\n' "$target"
+        "$KUBECTL_BIN" -n "$ns" get job "$target" \
+          -o 'jsonpath=active={.status.active} succeeded={.status.succeeded} failed={.status.failed} conditions={range .status.conditions[*]}{.type}={.status}({.reason}: {.message}); {end}{"\n"}' \
+          --request-timeout=15s 2>&1 || true
+      fi
+    else
+      printf '[pods for %s in %s]\n' "$target" "$ns"
+      "$KUBECTL_BIN" -n "$ns" get pods -l "$selector" -o wide --request-timeout=15s 2>&1 || true
+    fi
+
+    if [ -n "$target" ]; then
+      printf '[pod container statuses (%s)]\n' "$selector"
+      "$KUBECTL_BIN" -n "$ns" get pods -l "$selector" -o "$status_jp" --request-timeout=15s 2>&1 || true
+    fi
+
+    : > "$events_file"
+    "$KUBECTL_BIN" -n "$ns" get events --field-selector=type!=Normal --sort-by=.lastTimestamp --request-timeout=15s >"$events_file" 2>&1 || true
+    if [ -s "$events_file" ]; then
+      printf '[recent warning events in %s]\n' "$ns"
+      tail -n 30 "$events_file" || true
+    fi
+
+    if [ -n "$target" ]; then
+      printf '[container logs (%s, current)]\n' "$selector"
+      "$KUBECTL_BIN" -n "$ns" logs -l "$selector" --all-containers=true --prefix=true --tail=120 --request-timeout=15s 2>&1 || true
+
+      local prev_logs=""
+      if prev_logs="$("$KUBECTL_BIN" -n "$ns" logs -l "$selector" --all-containers=true --previous=true --prefix=true --tail=120 --request-timeout=15s 2>/dev/null)" && [ -n "$prev_logs" ]; then
+        printf '[container logs (%s, previous)]\n' "$selector"
+        printf '%s\n' "$prev_logs"
+      fi
+    fi
+
+    if [ "$kind" = "helm" ]; then
+      local check_ns pod_rows pod_name pod_phase pod_ready shown=0
+      local -a diag_namespaces=("$ns")
+      if [ -n "${SYS_NAMESPACE:-}" ] && [ "$SYS_NAMESPACE" != "$ns" ]; then
+        diag_namespaces+=("$SYS_NAMESPACE")
+      fi
+      for check_ns in "${diag_namespaces[@]}"; do
+        pod_rows="$("$KUBECTL_BIN" -n "$check_ns" get pods \
+          -o 'jsonpath={range .items[*]}{.metadata.name}|{.status.phase}|{range .status.conditions[?(@.type=="Ready")]}{.status}{end}{"\n"}{end}' \
+          --request-timeout=15s 2>/dev/null || true)"
+        [ -n "$pod_rows" ] || continue
+        while IFS='|' read -r pod_name pod_phase pod_ready; do
+          [ -n "$pod_name" ] || continue
+          [ "$pod_phase" = "Succeeded" ] && continue
+          [ "$pod_ready" = "True" ] && continue
+          if [ -n "$target" ]; then
+            case "$pod_name" in
+              "${target}"-*) continue ;;
+            esac
+          fi
+          [ "$shown" -lt 6 ] || break
+          shown=$((shown + 1))
+          printf '[unready pod %s/%s (phase=%s, ready=%s)]\n' "$check_ns" "$pod_name" "${pod_phase:-unknown}" "${pod_ready:-False}"
+          "$KUBECTL_BIN" -n "$check_ns" get pod "$pod_name" \
+            -o 'jsonpath=init=[{range .status.initContainerStatuses[*]}{.name}:ready={.ready},restarts={.restartCount},state={.state},lastState={.lastState};{end}] containers=[{range .status.containerStatuses[*]}{.name}:ready={.ready},restarts={.restartCount},state={.state},lastState={.lastState};{end}]{"\n"}' \
+            --request-timeout=15s 2>&1 || true
+          "$KUBECTL_BIN" -n "$check_ns" logs "$pod_name" --all-containers=true --prefix=true --tail=80 --request-timeout=15s 2>&1 || true
+          local unready_prev=""
+          if unready_prev="$("$KUBECTL_BIN" -n "$check_ns" logs "$pod_name" --all-containers=true --previous=true --prefix=true --tail=80 --request-timeout=15s 2>/dev/null)" && [ -n "$unready_prev" ]; then
+            printf '[unready pod %s/%s previous logs]\n' "$check_ns" "$pod_name"
+            printf '%s\n' "$unready_prev"
+          fi
+        done <<<"$pod_rows"
+      done
+    fi
+
+    printf '=== end k8s diagnostics ===\n'
+  } >"$diag_file" 2>&1 || true
+
+  if [ -s "$diag_file" ]; then
+    redact_cloud_stderr < "$diag_file" >&2 || true
+  fi
+}
+
 perform_rollback() {
   local reason="$1"
   local failed_ver="$2"
@@ -1498,6 +1601,7 @@ if ! "$HELM_BIN" "${helm_upgrade_args[@]}" --wait --timeout "$HELM_TIMEOUT" 2>"$
       "$NAMESPACE" "$RELEASE_NAME" "${hist_latest_rev:-unknown}" "${hist_latest_status:-unknown}" >&2
     exit 1
   fi
+  dump_k8s_failure_diagnostics "$NAMESPACE" "helm" "hugo-cloud-migrate"
   perform_rollback "helm upgrade failed" "$TARGET_VERSION" "$PREV_REVISION" "$PREV_VERSION"
   exit 1
 fi
@@ -1509,6 +1613,7 @@ if [ "$KUBECTL_WAIT" = "1" ] && command -v "$KUBECTL_BIN" >/dev/null 2>&1; then
     : > "$kubectl_err"
     if ! "$KUBECTL_BIN" -n "$NAMESPACE" rollout status "deployment/${dep}" --timeout="$HELM_TIMEOUT" 2>"$kubectl_err"; then
       [ -s "$kubectl_err" ] && redact_cloud_stderr < "$kubectl_err" >&2
+      dump_k8s_failure_diagnostics "$NAMESPACE" "deployment" "$dep"
       perform_rollback "deployment/${dep} rollout failed" "$TARGET_VERSION" "$PREV_REVISION" "$PREV_VERSION"
       exit 1
     fi
@@ -1516,6 +1621,7 @@ if [ "$KUBECTL_WAIT" = "1" ] && command -v "$KUBECTL_BIN" >/dev/null 2>&1; then
   : > "$kubectl_err"
   if ! "$KUBECTL_BIN" -n "$SYS_NAMESPACE" rollout status "deployment/hugo-otel-collector" --timeout="$HELM_TIMEOUT" 2>"$kubectl_err"; then
     [ -s "$kubectl_err" ] && redact_cloud_stderr < "$kubectl_err" >&2
+    dump_k8s_failure_diagnostics "$SYS_NAMESPACE" "deployment" "hugo-otel-collector"
     perform_rollback "deployment/hugo-otel-collector rollout failed" "$TARGET_VERSION" "$PREV_REVISION" "$PREV_VERSION"
     exit 1
   fi

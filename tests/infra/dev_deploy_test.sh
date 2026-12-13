@@ -9,6 +9,8 @@
 #   AC4: scripts/cloud/dev-deploy.sh reuses an already-indexed complete 7-image commit release.
 #   AC5: .github/workflows/dev-deploy.yml enforces timeout, concurrency, safe triggers, pinned
 #        dev variables, GCP_SA auth, and zero script injection.
+#   AC6: scripts/deploy/deploy.sh dumps redacted hugo-cloud-migrate diagnostics strictly before
+#        helm uninstall on a failed pre-install hook.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -626,6 +628,155 @@ PY
   ok "AC5 .github/workflows/dev-deploy.yml contract and safety checks pass"
 else
   bad "AC5 .github/workflows/dev-deploy.yml contract and safety checks pass"
+fi
+
+# ---------------------------------------------------------------------------
+# AC6: deploy.sh dumps redacted hugo-cloud-migrate diagnostics BEFORE fresh-install uninstall
+# ---------------------------------------------------------------------------
+DIAG_DIR="${TMP_DIR}/diag-test"
+mkdir -p "${DIAG_DIR}/bin" "${DIAG_DIR}/mirror"
+DIAG_ORDER_LOG="${DIAG_DIR}/order.log"
+: > "$DIAG_ORDER_LOG"
+
+cat > "${DIAG_DIR}/tf-outputs.json" <<JSON
+{
+  "project_id": {"value": "hugo-517401", "sensitive": false},
+  "region": {"value": "us-central1", "sensitive": false},
+  "sql_connection_name": {"value": "hugo-517401:us-central1:hugo-dev-pg", "sensitive": false},
+  "sql_private_ip": {"value": "10.0.0.5", "sensitive": false},
+  "sql_database_name": {"value": "hugo", "sensitive": false},
+  "sql_database_user": {"value": "hugo", "sensitive": false},
+  "redis_host": {"value": "10.0.0.6", "sensitive": false},
+  "redis_port": {"value": 6379, "sensitive": false},
+  "blobs_bucket_name": {"value": "hugo-517401-dev-hugo-blobs", "sensitive": false},
+  "releases_bucket_name": {"value": "hugo-517401-dev-hugo-releases", "sensitive": false},
+  "plugins_bucket_name": {"value": "hugo-517401-dev-hugo-plugins", "sensitive": false},
+  "kms_key_data_id": {"value": "projects/hugo-517401/locations/us-central1/keyRings/r/cryptoKeys/data", "sensitive": false},
+  "kms_key_tokens_id": {"value": "projects/hugo-517401/locations/us-central1/keyRings/r/cryptoKeys/tokens", "sensitive": false},
+  "secret_ids": {"value": {"DATABASE_URL": "hugo-database-url", "REDIS_URL": "hugo-redis-url"}, "sensitive": false},
+  "secret_names": {"value": {"DATABASE_URL": "projects/123/secrets/hugo-database-url"}, "sensitive": false},
+  "workload_identities": {"value": {"api": {"namespace": "hugo", "ksa_name": "hugo-cloud-api"}, "otel": {"namespace": "hugo-system", "ksa_name": "hugo-otel-collector"}}, "sensitive": false},
+  "site_domain": {"value": "hugoai.smldev.net", "sensitive": false}
+}
+JSON
+
+DIAG_DIGEST="sha256:$(printf 'a%.0s' {1..64})"
+DIAG_BUILD="$(python3 -c 'import sys; print(int(sys.argv[1].split(".")[3]))' "$TEST_VER")"
+DIAG_HASH="${TEST_VER##*.}"
+cat > "${DIAG_DIR}/release.json" <<JSON
+{
+  "version": "${TEST_VER}",
+  "baseVersion": "0.1.0",
+  "build": ${DIAG_BUILD},
+  "shortHash": "${DIAG_HASH}",
+  "commit": "${DIAG_HASH}0000000000000000000000000000000",
+  "images": {
+    "hugo-cloud": "us-central1-docker.pkg.dev/hugo-517401/hugo/hugo-cloud@${DIAG_DIGEST}",
+    "hugod": "us-central1-docker.pkg.dev/hugo-517401/hugo/hugod@${DIAG_DIGEST}",
+    "hugo-boxd": "us-central1-docker.pkg.dev/hugo-517401/hugo/hugo-boxd@${DIAG_DIGEST}",
+    "hugo-fakes": "us-central1-docker.pkg.dev/hugo-517401/hugo/hugo-fakes@${DIAG_DIGEST}",
+    "hugo-healthshim": "us-central1-docker.pkg.dev/hugo-517401/hugo/hugo-healthshim@${DIAG_DIGEST}",
+    "hugo-otel-collector": "us-central1-docker.pkg.dev/hugo-517401/hugo/hugo-otel-collector@${DIAG_DIGEST}",
+    "web": "us-central1-docker.pkg.dev/hugo-517401/hugo/web@${DIAG_DIGEST}"
+  }
+}
+JSON
+bash "${ROOT_DIR}/scripts/release/index.sh" --file "${DIAG_DIR}/release.json" --local-dir "${DIAG_DIR}/mirror" >/dev/null
+
+cat > "${DIAG_DIR}/bin/helm" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+case "${1:-}" in
+  lint|template)
+    # Delegate chart validation to real helm when available, else succeed minimally.
+    if [ "${1:-}" = "template" ]; then
+      printf 'image: "us-central1-docker.pkg.dev/hugo-517401/hugo/hugo-cloud@sha256:%064d"\n' 1
+    fi
+    exit 0
+    ;;
+  history)
+    echo "Error: release: not found" >&2
+    exit 1
+    ;;
+  upgrade)
+    echo "HELM_UPGRADE" >> "$DIAG_ORDER_LOG"
+    echo "Error: failed pre-install: resource Job/hugo/hugo-cloud-migrate not ready. status: Failed, message: Job Failed. failed: 1/1" >&2
+    exit 1
+    ;;
+  uninstall)
+    echo "HELM_UNINSTALL" >> "$DIAG_ORDER_LOG"
+    exit 0
+    ;;
+esac
+exit 0
+EOF
+chmod +x "${DIAG_DIR}/bin/helm"
+
+cat > "${DIAG_DIR}/bin/kubeconform" <<'EOF'
+#!/usr/bin/env bash
+cat >/dev/null
+exit 0
+EOF
+chmod +x "${DIAG_DIR}/bin/kubeconform"
+
+cat > "${DIAG_DIR}/bin/kubectl" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+echo "KUBECTL $*" >> "$DIAG_ORDER_LOG"
+case " $* " in
+  *" logs "*--previous=true*)
+    exit 1
+    ;;
+  *" logs "*)
+    echo "[pod/hugo-cloud-migrate-xyz/hugo-cloud-migrate] error: migrate: up (postgres): partial migration error (type:sql,version:16): ERROR: syntax error at or near \"CASE\" (SQLSTATE 42601)"
+    echo "leaked-dsn=postgres://hugo:SuperSecretPass99@10.0.0.5:5432/hugo?sslmode=require token=ya29.a0AfB_LiveSecretTok"
+    exit 0
+    ;;
+  *" get job hugo-cloud-migrate "*)
+    echo "active=0 succeeded=0 failed=1 conditions=Failed=True(BackoffLimitExceeded: Job has reached the specified backoff limit); "
+    exit 0
+    ;;
+  *" get jobs,pods "*)
+    echo "NAME                          COMPLETIONS   DURATION"
+    echo "job.batch/hugo-cloud-migrate  0/1           2m20s"
+    exit 0
+    ;;
+esac
+exit 0
+EOF
+chmod +x "${DIAG_DIR}/bin/kubectl"
+
+DIAG_ERR="${DIAG_DIR}/deploy.err"
+set +e
+DIAG_ORDER_LOG="$DIAG_ORDER_LOG" \
+HELM_BIN="${DIAG_DIR}/bin/helm" \
+KUBECONFORM_BIN="${DIAG_DIR}/bin/kubeconform" \
+KUBECTL_BIN="${DIAG_DIR}/bin/kubectl" \
+  bash "${ROOT_DIR}/scripts/deploy/deploy.sh" \
+    --env dev \
+    --rel "$TEST_VER" \
+    --local-dir "${DIAG_DIR}/mirror" \
+    --tf-outputs "${DIAG_DIR}/tf-outputs.json" \
+    --skip-public-smoke \
+    --no-impersonate >"${DIAG_DIR}/deploy.out" 2>"$DIAG_ERR"
+rc_diag=$?
+set -e
+assert_eq "AC6 deploy.sh exits 1 on failed pre-install hook" "$rc_diag" "1"
+assert_contains "AC6 prints hugo-cloud-migrate diagnostics header" "$DIAG_ERR" "k8s diagnostics (namespace=hugo, kind=helm, target=hugo-cloud-migrate; before rollback)"
+assert_contains "AC6 surfaces redacted migrate SQL failure in stderr" "$DIAG_ERR" "partial migration error (type:sql,version:16)"
+assert_not_contains "AC6 redacts Postgres password from pod logs" "$DIAG_ERR" "SuperSecretPass99"
+assert_not_contains "AC6 redacts OAuth token from pod logs" "$DIAG_ERR" "ya29.a0AfB_LiveSecretTok"
+if python3 - "$DIAG_ORDER_LOG" <<'PY'; then
+import sys
+lines = [l.strip() for l in open(sys.argv[1], encoding="utf-8") if l.strip()]
+k_logs = [i for i, l in enumerate(lines) if l.startswith("KUBECTL ") and " logs " in l]
+uninst = [i for i, l in enumerate(lines) if l == "HELM_UNINSTALL"]
+assert k_logs and uninst, f"expected kubectl logs and helm uninstall in {lines}"
+assert max(k_logs) < min(uninst), f"kubectl logs ({k_logs}) must run before helm uninstall ({uninst})"
+PY
+  ok "AC6 kubectl diagnostics run strictly before helm uninstall"
+else
+  bad "AC6 kubectl diagnostics run strictly before helm uninstall"
 fi
 
 printf '\nSummary: %d passed, %d failed\n' "$pass" "$fail"

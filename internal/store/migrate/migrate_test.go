@@ -1814,3 +1814,135 @@ func TestOutOfOrderMigrationsApplyCleanly(t *testing.T) {
 		}
 	}
 }
+
+// TestCloudMigrations_PostgresIndexExpressionsParenthesized guards against
+// PostgreSQL index_elem grammar failures (SQLSTATE 42601) such as bare
+// `CASE ... END` expressions inside CREATE [UNIQUE] INDEX column lists, which
+// SQLite accepts but PostgreSQL 17 rejects unless wrapped in parentheses.
+func TestCloudMigrations_PostgresIndexExpressionsParenthesized(t *testing.T) {
+	t.Parallel()
+
+	fsys := db.CloudMigrations()
+	entries, err := fs.ReadDir(fsys, ".")
+	if err != nil {
+		t.Fatalf("read embedded cloud migrations: %v", err)
+	}
+
+	splitIndexElems := func(list string) []string {
+		var elems []string
+		depth := 0
+		inQuote := false
+		start := 0
+		for i := 0; i < len(list); i++ {
+			ch := list[i]
+			if inQuote {
+				if ch == '\'' {
+					if i+1 < len(list) && list[i+1] == '\'' {
+						i++
+						continue
+					}
+					inQuote = false
+				}
+				continue
+			}
+			switch ch {
+			case '\'':
+				inQuote = true
+			case '(':
+				depth++
+			case ')':
+				depth--
+			case ',':
+				if depth == 0 {
+					elems = append(elems, strings.TrimSpace(list[start:i]))
+					start = i + 1
+				}
+			}
+		}
+		if tail := strings.TrimSpace(list[start:]); tail != "" {
+			elems = append(elems, tail)
+		}
+		return elems
+	}
+
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".sql") {
+			continue
+		}
+		raw, err := fs.ReadFile(fsys, entry.Name())
+		if err != nil {
+			t.Fatalf("read %s: %v", entry.Name(), err)
+		}
+		// Strip single-line SQL comments and stop at -- +goose Down.
+		var upLines []string
+		for _, line := range strings.Split(string(raw), "\n") {
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "-- +goose Down") {
+				break
+			}
+			if idx := strings.Index(line, "--"); idx >= 0 {
+				line = line[:idx]
+			}
+			upLines = append(upLines, line)
+		}
+		sqlText := strings.Join(upLines, "\n")
+		for _, stmt := range strings.Split(sqlText, ";") {
+			trimmedStmt := strings.TrimSpace(stmt)
+			upperNorm := strings.ToUpper(strings.NewReplacer("\r", " ", "\n", " ", "\t", " ").Replace(trimmedStmt))
+			if !strings.HasPrefix(upperNorm, "CREATE INDEX") && !strings.HasPrefix(upperNorm, "CREATE UNIQUE INDEX") {
+				continue
+			}
+			onIdx := strings.Index(upperNorm, " ON ")
+			if onIdx < 0 {
+				continue
+			}
+			rest := trimmedStmt[onIdx+4:]
+			openIdx := strings.IndexByte(rest, '(')
+			if openIdx < 0 {
+				continue
+			}
+			// Find the matching closing parenthesis for the index column list.
+			depth := 0
+			inQuote := false
+			closeIdx := -1
+			for i := openIdx; i < len(rest); i++ {
+				ch := rest[i]
+				if inQuote {
+					if ch == '\'' {
+						if i+1 < len(rest) && rest[i+1] == '\'' {
+							i++
+							continue
+						}
+						inQuote = false
+					}
+					continue
+				}
+				switch ch {
+				case '\'':
+					inQuote = true
+				case '(':
+					depth++
+				case ')':
+					depth--
+					if depth == 0 {
+						closeIdx = i
+					}
+				}
+				if closeIdx >= 0 {
+					break
+				}
+			}
+			if closeIdx < 0 {
+				t.Errorf("%s: unmatched parenthesis in CREATE INDEX statement", entry.Name())
+				continue
+			}
+			colList := rest[openIdx+1 : closeIdx]
+			for _, elem := range splitIndexElems(colList) {
+				elemUpper := strings.ToUpper(strings.TrimSpace(elem))
+				if strings.HasPrefix(elemUpper, "CASE ") || strings.HasPrefix(elemUpper, "CASE\t") || strings.HasPrefix(elemUpper, "CASE\n") {
+					t.Errorf("%s: PostgreSQL requires parenthesizing CASE expression in CREATE INDEX element: %s", entry.Name(), elem)
+				}
+			}
+		}
+	}
+}
