@@ -31,6 +31,7 @@ import (
 	platformapi "github.com/hugo-ai/hugo/internal/cloud/api/platform"
 	"github.com/hugo-ai/hugo/internal/httpx"
 	platformsvc "github.com/hugo-ai/hugo/internal/platform"
+	platformotel "github.com/hugo-ai/hugo/internal/platform/otel"
 	"github.com/hugo-ai/hugo/internal/seed"
 	"github.com/hugo-ai/hugo/internal/store/approvals"
 	storebilling "github.com/hugo-ai/hugo/internal/store/billing"
@@ -137,6 +138,17 @@ func setupPlatformAdminTestEnv(t *testing.T) *platformAdminTestEnv {
 		t.Fatalf("platformsvc.NewService: %v", err)
 	}
 
+	otelSvc := platformotel.NewService(platformotel.Config{
+		Store:            paStore,
+		DefaultProjectID: platformotel.DefaultProjectID,
+		ReloadMode:       platformotel.ReloadModeSighupThenRestart,
+		HealthCheckFunc:  func(context.Context) error { return nil },
+		HotReloadFunc:    func(context.Context, string) error { return nil },
+		RestartFunc:      func(context.Context, string) error { return nil },
+		Clock:            base.clock,
+		Logger:           base.logger,
+	})
+
 	handler := platformapi.NewHandler(platformapi.Config{
 		Enforcer:        base.enforcer,
 		Prober:          base.prober,
@@ -148,6 +160,7 @@ func setupPlatformAdminTestEnv(t *testing.T) *platformAdminTestEnv {
 		Commands:        base.commands,
 		Forwarder:       base.forwarder,
 		PlatformAdmin:   paSvc,
+		PlatformOtel:    otelSvc,
 		Logger:          base.logger,
 		Clock:           base.clock,
 	})

@@ -28,3 +28,6 @@ manifests:
   - file: 271-platform-secrets.yaml
     owner: CAP-PLAT-ADMIN-STORE-API
     description: Metadata-only platform-managed secret refs for Bifrost providers (OpenAI, Anthropic, xAI, Google AI Studio, Vertex ADC) and OTel collector (CR-014, D-076).
+  - file: 272-platform-observability.yaml
+    owner: CAP-PLAT-OTEL-SUPERVISOR
+    description: Baseline Platform OTel Collector config revision targeting GCP project hugo-517401 with sighup_then_restart supervision and offline local file-export parity (CR-014).

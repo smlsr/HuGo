@@ -3,6 +3,7 @@
 //
 
 // ignore_for_file: unused_element
+import 'package:hugo_api/src/model/platform_otel_validation_error.dart';
 import 'package:copy_with_extension/copy_with_extension.dart';
 import 'package:json_annotation/json_annotation.dart';
 
@@ -23,6 +24,14 @@ class PlatformConfigValidationResult {
      this.ok,
 
      this.messages,
+
+     this.errors,
+
+     this.digest,
+
+     this.exporterMode,
+
+     this.projectId,
   });
 
   @JsonKey(
@@ -49,17 +58,73 @@ class PlatformConfigValidationResult {
 
 
 
+  @JsonKey(
+    
+    name: r'errors',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final List<PlatformOtelValidationError>? errors;
+
+
+
+  @JsonKey(
+    
+    name: r'digest',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? digest;
+
+
+
+  @JsonKey(
+    
+    name: r'exporter_mode',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? exporterMode;
+
+
+
+  @JsonKey(
+    
+    name: r'project_id',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? projectId;
+
+
+
 
 
     @override
     bool operator ==(Object other) => identical(this, other) || other is PlatformConfigValidationResult &&
       other.ok == ok &&
-      other.messages == messages;
+      other.messages == messages &&
+      other.errors == errors &&
+      other.digest == digest &&
+      other.exporterMode == exporterMode &&
+      other.projectId == projectId;
 
     @override
     int get hashCode =>
         ok.hashCode +
-        messages.hashCode;
+        messages.hashCode +
+        errors.hashCode +
+        digest.hashCode +
+        exporterMode.hashCode +
+        projectId.hashCode;
 
   factory PlatformConfigValidationResult.fromJson(Map<String, dynamic> json) => _$PlatformConfigValidationResultFromJson(json);
 

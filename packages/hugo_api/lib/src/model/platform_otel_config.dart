@@ -3,6 +3,7 @@
 //
 
 // ignore_for_file: unused_element
+import 'package:hugo_api/src/model/platform_otel_revision_summary.dart';
 import 'package:copy_with_extension/copy_with_extension.dart';
 import 'package:json_annotation/json_annotation.dart';
 
@@ -27,6 +28,28 @@ class PlatformOtelConfig {
      this.exporterMode,
 
      this.projectId,
+
+     this.revisionNumber,
+
+     this.digest,
+
+     this.status,
+
+     this.reloadMode,
+
+     this.summary,
+
+     this.reason,
+
+     this.updatedBy,
+
+     this.updatedAt,
+
+     this.appliedAt,
+
+     this.auditId,
+
+     this.revisions,
   });
 
   @JsonKey(
@@ -77,6 +100,138 @@ class PlatformOtelConfig {
 
 
 
+  @JsonKey(
+    
+    name: r'revision_number',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final int? revisionNumber;
+
+
+
+  @JsonKey(
+    
+    name: r'digest',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? digest;
+
+
+
+  @JsonKey(
+    
+    name: r'status',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? status;
+
+
+
+  @JsonKey(
+    
+    name: r'reload_mode',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? reloadMode;
+
+
+
+  @JsonKey(
+    
+    name: r'summary',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? summary;
+
+
+
+  @JsonKey(
+    
+    name: r'reason',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? reason;
+
+
+
+  @JsonKey(
+    
+    name: r'updated_by',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? updatedBy;
+
+
+
+  @JsonKey(
+    
+    name: r'updated_at',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final DateTime? updatedAt;
+
+
+
+  @JsonKey(
+    
+    name: r'applied_at',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final DateTime? appliedAt;
+
+
+
+  @JsonKey(
+    
+    name: r'audit_id',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? auditId;
+
+
+
+  @JsonKey(
+    
+    name: r'revisions',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final List<PlatformOtelRevisionSummary>? revisions;
+
+
+
 
 
     @override
@@ -84,14 +239,36 @@ class PlatformOtelConfig {
       other.revision == revision &&
       other.configText == configText &&
       other.exporterMode == exporterMode &&
-      other.projectId == projectId;
+      other.projectId == projectId &&
+      other.revisionNumber == revisionNumber &&
+      other.digest == digest &&
+      other.status == status &&
+      other.reloadMode == reloadMode &&
+      other.summary == summary &&
+      other.reason == reason &&
+      other.updatedBy == updatedBy &&
+      other.updatedAt == updatedAt &&
+      other.appliedAt == appliedAt &&
+      other.auditId == auditId &&
+      other.revisions == revisions;
 
     @override
     int get hashCode =>
         revision.hashCode +
         configText.hashCode +
         exporterMode.hashCode +
-        projectId.hashCode;
+        projectId.hashCode +
+        revisionNumber.hashCode +
+        digest.hashCode +
+        status.hashCode +
+        reloadMode.hashCode +
+        summary.hashCode +
+        reason.hashCode +
+        updatedBy.hashCode +
+        updatedAt.hashCode +
+        appliedAt.hashCode +
+        auditId.hashCode +
+        revisions.hashCode;
 
   factory PlatformOtelConfig.fromJson(Map<String, dynamic> json) => _$PlatformOtelConfigFromJson(json);
 

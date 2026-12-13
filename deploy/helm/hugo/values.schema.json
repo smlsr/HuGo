@@ -516,6 +516,7 @@
         "replicas": { "type": "integer", "minimum": 0 },
         "serviceAccountName": { "type": "string", "minLength": 1 },
         "gcpProjectId": { "type": "string" },
+        "reloadMode": { "type": "string", "enum": ["sighup_then_restart", "restart_only", "sighup_only"] },
         "image": {
           "type": "object",
           "required": [

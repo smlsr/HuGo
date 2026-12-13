@@ -98,7 +98,9 @@ import 'package:hugo_api/src/model/platform_bifrost_status.dart';
 import 'package:hugo_api/src/model/platform_config_validation_result.dart';
 import 'package:hugo_api/src/model/platform_maintenance_state.dart';
 import 'package:hugo_api/src/model/platform_otel_config.dart';
+import 'package:hugo_api/src/model/platform_otel_revision_summary.dart';
 import 'package:hugo_api/src/model/platform_otel_status.dart';
+import 'package:hugo_api/src/model/platform_otel_validation_error.dart';
 import 'package:hugo_api/src/model/platform_secret_list_response.dart';
 import 'package:hugo_api/src/model/platform_secret_metadata.dart';
 import 'package:hugo_api/src/model/plugin_install.dart';
@@ -416,8 +418,12 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return PlatformMaintenanceState.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PlatformOtelConfig':
           return PlatformOtelConfig.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PlatformOtelRevisionSummary':
+          return PlatformOtelRevisionSummary.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PlatformOtelStatus':
           return PlatformOtelStatus.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PlatformOtelValidationError':
+          return PlatformOtelValidationError.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PlatformSecretListResponse':
           return PlatformSecretListResponse.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PlatformSecretMetadata':

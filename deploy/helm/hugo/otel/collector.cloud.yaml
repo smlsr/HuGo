@@ -42,6 +42,7 @@ processors:
 
 exporters:
   googlecloud:
+    project: ${env:GOOGLE_CLOUD_PROJECT:-hugo-517401}
     log:
       default_log_name: hugo-otel
     metric:
@@ -49,7 +50,8 @@ exporters:
       resource_filters:
         - prefix: service.
         - prefix: deployment.
-  googlemanagedprometheus: {}
+  googlemanagedprometheus:
+    project: ${env:GOOGLE_CLOUD_PROJECT:-hugo-517401}
 
 service:
   extensions: [health_check]

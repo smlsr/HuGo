@@ -121,8 +121,12 @@ Non-secret and secret configuration keys reserved for the `CR-014` implementatio
 | `VERTEX_PROJECT_ID` | `hugo-517401` | cloud / bot | no | `CAP-PLAT-BIFROST-VERTEX`; startup provisioning target project for Vertex AI |
 | `VERTEX_REGION`, `VERTEX_REGIONS` | `us-central1`, `us-central1` | cloud / bot | no | `CAP-PLAT-BIFROST-VERTEX`; cloud `make vertex` discovery + local ADC parity |
 | `GEMINI_API_KEY` | none | cloud / bot | yes | `CAP-PLAT-BIFROST-VERTEX`; used only when backend mode is `google_ai_studio` in the relevant secret plane |
-| `OTEL_GCP_PROJECT_ID` | `hugo-517401` | cloud | no | `CAP-PLAT-OTEL-SUPERVISOR`; default managed collector export project |
-| `OTEL_CONFIG_RELOAD_MODE` | `sighup_then_restart` | cloud | no | `CAP-PLAT-OTEL-SUPERVISOR`; hot reload first, supervised restart fallback |
+| `OTEL_GCP_PROJECT_ID` | `hugo-517401` | cloud / bot | no | `CAP-PLAT-OTEL-SUPERVISOR`; default managed collector export project (Helm precedence: `otel.gcpProjectId` -> `global.gcpProjectId` -> `hugo-517401` via `hugo.otelGcpProjectId`) |
+| `OTEL_CONFIG_RELOAD_MODE` | `sighup_then_restart` | cloud / bot | no | `CAP-PLAT-OTEL-SUPERVISOR`; hot reload (`SIGHUP`) first, supervised restart fallback (`sighup_then_restart`, `restart_only`, `sighup_only`) |
+| `OTEL_RELOAD_TIMEOUT_SECS` | `10` | cloud / bot | no | `CAP-PLAT-OTEL-SUPERVISOR`; seconds `deploy/compose/otel/entrypoint.sh` waits for collector `health_check` `upSince` change after `SIGHUP` before falling back to supervised restart (keep supervisor `AckTimeout >= 2*OTEL_RELOAD_TIMEOUT_SECS + 5s`) |
+| `OTEL_RUNTIME_CONFIG_PATH` | `/var/lib/hugo/otel/runtime/collector.yaml` | cloud / bot | no | `CAP-PLAT-OTEL-SUPERVISOR`; atomic config override target pointed to by `${OUT_DIR}/.active-collector.yaml` when present |
+| `OTEL_PID_FILE` | `/var/lib/hugo/otel/otelcol.pid` | cloud / bot | no | `CAP-PLAT-OTEL-SUPERVISOR`; entrypoint supervisor PID file for `SIGHUP`/`SIGUSR1` signaling plus nonce-correlated `${OTEL_PID_FILE}.req` / `${OTEL_PID_FILE}.ack` siblings |
+| `OTEL_HEALTHZ_URL` | `http://hugo-otel-collector.hugo-system.svc.cluster.local:8080/healthz` | cloud | no | `CAP-PLAT-OTEL-SUPERVISOR`; collector healthshim `/healthz` URL verified after every reload/restart (fail closed on unhealthy) |
 | `BIFROST_CONFIG_RELOAD_MODE` | `reload_or_restart` | cloud | no | `CAP-PLAT-BIFROST-VERTEX`; hot reload first, supervised restart fallback |
 | `CLEAN_LOGS_ALLOWLIST` | empty | all | no | `CAP-CLEAN-LOG-SWEEP`; newline / regex allowlist for explicitly accepted WARN / ERROR signatures |
 | `CLEAN_LOGS_SINCE_SECONDS` | `900` | all | no | `CAP-CLEAN-LOG-SWEEP`; lookback window for startup, seed, and smoke log inspection |

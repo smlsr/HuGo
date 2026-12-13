@@ -25,6 +25,10 @@ services:
       UPSTREAM_URL: http://127.0.0.1:4318
       UPSTREAM_HEALTH_URL: http://127.0.0.1:13133/
       OTEL_CONFIG_PATH: /etc/hugo/otel/collector.yaml
+      OTEL_RUNTIME_CONFIG_PATH: /var/lib/hugo/otel/runtime/collector.yaml
+      OTEL_PID_FILE: /var/lib/hugo/otel/otelcol.pid
+      OTEL_CONFIG_RELOAD_MODE: ${OTEL_CONFIG_RELOAD_MODE:-sighup_then_restart}
+      OTEL_GCP_PROJECT_ID: ${OTEL_GCP_PROJECT_ID:-hugo-517401}
       OTEL_OUTPUT_DIR: /var/lib/hugo/otel
     volumes:
       - ../otel/collector.yaml:/etc/hugo/otel/collector.yaml:ro

@@ -652,7 +652,7 @@ _responseData = rawData == null ? null : deserialize<PlatformMaintenanceState, P
   }
 
   /// Get Platform OTel Collector config
-  /// 
+  /// Returns the current persisted Platform OpenTelemetry Collector configuration revision, exporter mode, GCP project ID, digest, metadata, and recent revision history. Never includes plaintext secrets.  - Enforced strictly by Casbin (&#x60;x-authz: {obj: platform_otel, act: read}&#x60;). 
   ///
   /// Parameters:
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
@@ -732,7 +732,7 @@ _responseData = rawData == null ? null : deserialize<PlatformOtelConfig, Platfor
   }
 
   /// Get Platform OTel Collector status
-  /// 
+  /// Returns the current Platform OpenTelemetry Collector runtime status, live &#x60;/healthz&#x60; verification result, active revision metadata, exporter mode, GCP project ID (default &#x60;hugo-517401&#x60; in managed cloud mode), reload mode, restart count, last reload/restart outcome, and recent revision history. Never returns or logs secret values.  - Enforced strictly by Casbin (&#x60;x-authz: {obj: platform_otel, act: read}&#x60;). 
   ///
   /// Parameters:
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
@@ -1800,10 +1800,11 @@ _responseData = rawData == null ? null : deserialize<PlatformMaintenanceState, P
   }
 
   /// Put Platform OTel Collector config
-  /// 
+  /// Deterministically validates and persists a new Platform OpenTelemetry Collector configuration revision in &#x60;platform_config_revisions&#x60; (&#x60;component &#x3D; &#39;otel&#39;&#x60;) with an immutable &#x60;platform_admin_audit&#x60; record written before mutation. Invalid YAML, missing required collector sections, invalid GCP project IDs, or embedded plaintext secrets are rejected with &#x60;422&#x60; without mutating the active revision.  - Enforced strictly by Casbin (&#x60;x-authz: {obj: platform_otel, act: write}&#x60;). 
   ///
   /// Parameters:
   /// * [platformOtelConfig] 
+  /// * [idempotencyKey] 
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
   /// * [extras] - Can be used to add flags to the request
@@ -1815,6 +1816,7 @@ _responseData = rawData == null ? null : deserialize<PlatformMaintenanceState, P
   /// Throws [DioException] if API call or serialization fails
   Future<Response<PlatformOtelConfig>> putPlatformOtelConfig({ 
     required PlatformOtelConfig platformOtelConfig,
+    String? idempotencyKey,
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
     Map<String, dynamic>? extra,
@@ -1826,6 +1828,7 @@ _responseData = rawData == null ? null : deserialize<PlatformMaintenanceState, P
     final _options = Options(
       method: r'PUT',
       headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
         ...?headers,
       },
       extra: <String, dynamic>{
@@ -2085,9 +2088,10 @@ _responseData = rawData == null ? null : deserialize<PlatformBifrostStatus, Plat
   }
 
   /// Reload Platform OTel Collector config
-  /// 
+  /// Atomically writes the latest validated Platform OpenTelemetry Collector configuration (&#x60;tmp&#x60; + &#x60;fsync&#x60; + &#x60;rename&#x60;), attempts hot reload (&#x60;SIGHUP&#x60; or reload hook) first, falls back to a supervised restart if hot reload fails or is unsupported, and verifies post-action collector &#x60;/healthz&#x60; before reporting &#x60;health: ok&#x60;. If &#x60;/healthz&#x60; remains unhealthy, rolls back to the prior known-good configuration and fails closed with &#x60;503&#x60;.  - Enforced strictly by Casbin (&#x60;x-authz: {obj: platform_otel, act: admin}&#x60;). 
   ///
   /// Parameters:
+  /// * [idempotencyKey] 
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
   /// * [extras] - Can be used to add flags to the request
@@ -2098,6 +2102,7 @@ _responseData = rawData == null ? null : deserialize<PlatformBifrostStatus, Plat
   /// Returns a [Future] containing a [Response] with a [PlatformOtelStatus] as data
   /// Throws [DioException] if API call or serialization fails
   Future<Response<PlatformOtelStatus>> reloadPlatformOtelConfig({ 
+    String? idempotencyKey,
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
     Map<String, dynamic>? extra,
@@ -2109,6 +2114,7 @@ _responseData = rawData == null ? null : deserialize<PlatformBifrostStatus, Plat
     final _options = Options(
       method: r'POST',
       headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
         ...?headers,
       },
       extra: <String, dynamic>{
@@ -2330,9 +2336,10 @@ _responseData = rawData == null ? null : deserialize<PlatformBifrostStatus, Plat
   }
 
   /// Restart Platform OTel Collector
-  /// 
+  /// Performs a supervised restart of the Platform OpenTelemetry Collector process, writes an immutable &#x60;platform_admin_audit&#x60; record before the restart, and verifies post-action &#x60;/healthz&#x60; before reporting &#x60;health: ok&#x60;. Fails closed with &#x60;503&#x60; if the collector fails to become healthy.  - Enforced strictly by Casbin (&#x60;x-authz: {obj: platform_otel, act: admin}&#x60;). 
   ///
   /// Parameters:
+  /// * [idempotencyKey] 
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
   /// * [extras] - Can be used to add flags to the request
@@ -2343,6 +2350,7 @@ _responseData = rawData == null ? null : deserialize<PlatformBifrostStatus, Plat
   /// Returns a [Future] containing a [Response] with a [PlatformOtelStatus] as data
   /// Throws [DioException] if API call or serialization fails
   Future<Response<PlatformOtelStatus>> restartPlatformOtel({ 
+    String? idempotencyKey,
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
     Map<String, dynamic>? extra,
@@ -2354,6 +2362,7 @@ _responseData = rawData == null ? null : deserialize<PlatformBifrostStatus, Plat
     final _options = Options(
       method: r'POST',
       headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
         ...?headers,
       },
       extra: <String, dynamic>{
@@ -3004,7 +3013,7 @@ _responseData = rawData == null ? null : deserialize<PlatformConfigValidationRes
   }
 
   /// Validate Platform OTel Collector config
-  /// 
+  /// Performs deterministic validation of a candidate Platform OpenTelemetry Collector configuration without mutating the active revision, collector config file, or running process. Rejects malformed YAML, missing required sections (&#x60;health_check&#x60;, &#x60;otlp&#x60;, &#x60;exporters&#x60;, &#x60;service.pipelines&#x60;), invalid exporter/project settings, and embedded plaintext secrets. Never echoes or logs secret values.  - Enforced strictly by Casbin (&#x60;x-authz: {obj: platform_otel, act: write}&#x60;). 
   ///
   /// Parameters:
   /// * [platformOtelConfig] 
