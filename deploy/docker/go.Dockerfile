@@ -26,7 +26,9 @@ WORKDIR /src
 # as seed/ are included automatically once created without breaking builds.
 COPY . .
 
-RUN chmod +x ./scripts/buildinfo.sh \
+RUN --mount=type=cache,id=hugo-go-mod,target=/go/pkg/mod \
+    --mount=type=cache,id=hugo-go-build,target=/root/.cache/go-build \
+    chmod +x ./scripts/buildinfo.sh \
  && case "${BIN}" in \
       hugo-cloud|hugod|hugo-boxd|hugo-fakes|hugo-healthshim) ;; \
       *) echo "error: unsupported BIN '${BIN}' (expected hugo-cloud, hugod, hugo-boxd, hugo-fakes, or hugo-healthshim)" >&2; exit 2 ;; \
