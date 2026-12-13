@@ -31,6 +31,8 @@ class _FakeIntegrationsMcpApi implements McpApi {
   final List<IntegrationDomainPolicy> policies;
   final Completer<ListTop20Integrations200Response>? top20Completer;
   Object? failWith;
+  Map<String, Object?>? lastCreateMcpBody;
+  String? lastOAuthServerId;
 
   Response<T> _ok<T>(T data, String path) => Response<T>(
         data: data,
@@ -116,12 +118,39 @@ class _FakeIntegrationsMcpApi implements McpApi {
     ProgressCallback? onSendProgress,
     ProgressCallback? onReceiveProgress,
   }) async {
+    lastCreateMcpBody = Map<String, Object?>.from(requestBody);
     return _ok(
       McpServer(
         id: 'mcp_created_1',
         name: (requestBody['name'] ?? 'Connector').toString(),
       ),
       '/api/v1/mcp/servers',
+    );
+  }
+
+  @override
+  Future<Response<McpOAuthStartResponse>> startMcpOAuth({
+    required String serverId,
+    required Map<String, Object?> requestBody,
+    String? idempotencyKey,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    lastOAuthServerId = serverId;
+    return _ok(
+      McpOAuthStartResponse(
+        serverId: serverId,
+        authorizationUrl: 'https://auth.slack.com/oauth/v2/authorize?state=st_1',
+        state: 'st_1',
+        redirectUri: 'https://hugo.localtest.me/oauth/callback',
+        callbackMode: McpOAuthStartResponseCallbackModeEnum.cloud,
+        expiresAt: DateTime.utc(2026, 12, 12, 13, 0),
+      ),
+      '/api/v1/mcp/servers/$serverId/oauth/start',
     );
   }
 
@@ -399,6 +428,9 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('Connected'), findsOneWidget);
+      expect(api.lastCreateMcpBody?['source'], equals('catalog:slack'));
+      expect(api.lastCreateMcpBody?['connector_id'], equals('slack'));
+      expect(api.lastOAuthServerId, equals('mcp_created_1'));
 
       // 3 & 4: discovery input + discover button -> Origin Verified & Untrusted badges
       await tester.enterText(
@@ -456,6 +488,10 @@ void main() {
 
       expect(
         find.byKey(const ValueKey<String>('integration-connect-btn-slack')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('integration-discover-btn')),
         findsNothing,
       );
       expect(

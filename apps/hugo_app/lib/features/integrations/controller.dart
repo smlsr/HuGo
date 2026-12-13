@@ -6,6 +6,7 @@ import 'package:hugo_api/hugo_api.dart';
 import 'package:meta/meta.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../app/auth_state.dart';
 import '../../app/screen_state.dart';
 import '../../data/api_provider.dart';
 import '../../data/repos/repo_result.dart';
@@ -25,6 +26,7 @@ class IntegrationsState {
     this.discovered = const <DiscoveredIntegration>[],
     this.selectedTemplateId,
     this.connectedTemplateIds = const <String>{},
+    this.lastAuthorizationUrl,
     this.lastDiscoveryDomain,
     this.statusMessage,
     this.errorMessage,
@@ -38,6 +40,7 @@ class IntegrationsState {
   final List<DiscoveredIntegration> discovered;
   final String? selectedTemplateId;
   final Set<String> connectedTemplateIds;
+  final String? lastAuthorizationUrl;
   final String? lastDiscoveryDomain;
   final String? statusMessage;
   final String? errorMessage;
@@ -60,6 +63,8 @@ class IntegrationsState {
     String? selectedTemplateId,
     bool clearSelectedTemplate = false,
     Set<String>? connectedTemplateIds,
+    String? lastAuthorizationUrl,
+    bool clearAuthorizationUrl = false,
     String? lastDiscoveryDomain,
     String? statusMessage,
     bool clearStatusMessage = false,
@@ -77,6 +82,9 @@ class IntegrationsState {
           ? null
           : (selectedTemplateId ?? this.selectedTemplateId),
       connectedTemplateIds: connectedTemplateIds ?? this.connectedTemplateIds,
+      lastAuthorizationUrl: clearAuthorizationUrl
+          ? null
+          : (lastAuthorizationUrl ?? this.lastAuthorizationUrl),
       lastDiscoveryDomain: lastDiscoveryDomain ?? this.lastDiscoveryDomain,
       statusMessage:
           clearStatusMessage ? null : (statusMessage ?? this.statusMessage),
@@ -88,19 +96,39 @@ class IntegrationsState {
 
 class IntegrationsController extends Notifier<IntegrationsState> {
   static const Uuid _uuid = Uuid();
+  int _generation = 0;
 
   @override
   IntegrationsState build() {
-    final connectivity = ref.watch(connectivityStatusProvider);
-    Future<void>.microtask(load);
+    // Watch active tenant account and auth status so sign-out or account switch
+    // immediately discards prior tenant state and invalidates in-flight loads.
+    final activeAccountId = ref.watch(activeAccountIdProvider);
+    final auth = ref.watch(authStateProvider);
+    final buildGen = ++_generation;
+
+    ref.listen<ConnectivityStatus>(connectivityStatusProvider, (prev, next) {
+      if (!ref.mounted || _generation != buildGen) return;
+      if (next == ConnectivityStatus.offline) {
+        state = state.copyWith(status: HugoScreenStatus.offline);
+      } else if (prev == ConnectivityStatus.offline &&
+          next == ConnectivityStatus.online) {
+        Future<void>.microtask(load);
+      }
+    });
+
+    final initialOffline =
+        ref.read(connectivityStatusProvider) == ConnectivityStatus.offline;
+    if (auth.isSignedIn || activeAccountId.isEmpty) {
+      Future<void>.microtask(load);
+    }
     return IntegrationsState(
-      status: connectivity == ConnectivityStatus.offline
-          ? HugoScreenStatus.offline
-          : HugoScreenStatus.loading,
+      status:
+          initialOffline ? HugoScreenStatus.offline : HugoScreenStatus.loading,
     );
   }
 
   Future<void> load() async {
+    final gen = _generation;
     final api = ref.read(integrationsMcpApiProvider);
     final connectivity = ref.read(connectivityStatusProvider);
     if (state.top20.isEmpty && state.policies.isEmpty) {
@@ -110,7 +138,7 @@ class IntegrationsController extends Notifier<IntegrationsState> {
       final top20Resp = await api.listTop20Integrations();
       final dirResp = await api.listKnownDirectory(limit: 50);
       final policiesResp = await api.listDomainPolicies(limit: 50);
-      if (!ref.mounted) return;
+      if (!ref.mounted || _generation != gen) return;
       final top20 = top20Resp.data?.items ?? const <IntegrationTemplate>[];
       final directory =
           dirResp.data?.items ?? const <KnownConnectorDirectoryEntry>[];
@@ -128,7 +156,7 @@ class IntegrationsController extends Notifier<IntegrationsState> {
         clearError: true,
       );
     } catch (err) {
-      if (!ref.mounted) return;
+      if (!ref.mounted || _generation != gen) return;
       if (_isOfflineError(err)) {
         state = state.copyWith(
           status: HugoScreenStatus.offline,
@@ -147,34 +175,77 @@ class IntegrationsController extends Notifier<IntegrationsState> {
     state = state.copyWith(
       selectedTemplateId: templateId,
       clearStatusMessage: true,
+      clearError: true,
     );
   }
 
   Future<void> connectTop20(IntegrationTemplate template) async {
+    final gen = _generation;
     final api = ref.read(integrationsMcpApiProvider);
-    state = state.copyWith(isMutating: true, clearStatusMessage: true);
+    state = state.copyWith(
+      isMutating: true,
+      clearStatusMessage: true,
+      clearAuthorizationUrl: true,
+      clearError: true,
+    );
     try {
-      await api.createMcpServer(
+      final transport =
+          (template.defaultTransport ?? 'streamable-http').replaceAll('_', '-');
+      final domain =
+          template.domains.isNotEmpty ? template.domains.first.trim() : null;
+      final createResp = await api.createMcpServer(
         idempotencyKey: _uuid.v4(),
         requestBody: <String, Object?>{
           'name': template.vendorName,
-          'transport': template.defaultTransport ?? 'streamable_http',
+          'transport': transport,
           'url': template.defaultUrl,
           'runs_on': template.defaultRunsOn ?? 'cloud',
-          'source': 'top20',
-          'template_id': template.id,
+          'source': 'catalog:${template.id}',
+          'connector_id': template.id,
+          if (domain != null && domain.isNotEmpty) 'domain': domain,
         },
       );
-      if (!ref.mounted) return;
+      if (!ref.mounted || _generation != gen) return;
+      final createdId = createResp.data?.id;
+      String? authUrl;
+      if (template.authMethod == 'oauth21' &&
+          createdId != null &&
+          createdId.isNotEmpty) {
+        try {
+          final oauthResp = await api.startMcpOAuth(
+            serverId: createdId,
+            idempotencyKey: _uuid.v4(),
+            requestBody: const <String, Object?>{},
+          );
+          if (!ref.mounted || _generation != gen) return;
+          authUrl = oauthResp.data?.authorizationUrl;
+        } catch (_) {
+          // Connector record was created; surface honest fallback guidance below.
+        }
+      }
       final connected = <String>{...state.connectedTemplateIds, template.id};
+      final String message;
+      if (authUrl != null && authUrl.isNotEmpty) {
+        message =
+            'Registered ${template.vendorName} — authorize via OAuth 2.1: $authUrl';
+      } else if (template.authMethod == 'oauth21') {
+        message =
+            'Registered ${template.vendorName} connector — complete OAuth 2.1 sign-in to activate.';
+      } else if (template.authMethod == 'api_key' ||
+          template.authMethod == 'bearer') {
+        message =
+            'Registered ${template.vendorName} connector — attach tenant vault/secret refs (header_refs/env_refs) to authenticate.';
+      } else {
+        message = 'Registered ${template.vendorName} connector (${template.authMethod}).';
+      }
       state = state.copyWith(
         connectedTemplateIds: connected,
-        statusMessage:
-            'Started ${template.authMethod} connection flow for ${template.vendorName}',
+        lastAuthorizationUrl: authUrl,
+        statusMessage: message,
         isMutating: false,
       );
     } catch (err) {
-      if (!ref.mounted) return;
+      if (!ref.mounted || _generation != gen) return;
       state = state.copyWith(
         isMutating: false,
         errorMessage: _describeError(err),
@@ -185,6 +256,7 @@ class IntegrationsController extends Notifier<IntegrationsState> {
   Future<void> discoverDomain(String rawDomain) async {
     final domain = rawDomain.trim().toLowerCase();
     if (domain.isEmpty) return;
+    final gen = _generation;
     final api = ref.read(integrationsMcpApiProvider);
     state = state.copyWith(
       isMutating: true,
@@ -196,7 +268,7 @@ class IntegrationsController extends Notifier<IntegrationsState> {
         idempotencyKey: _uuid.v4(),
         integrationDiscoverRequest: IntegrationDiscoverRequest(domain: domain),
       );
-      if (!ref.mounted) return;
+      if (!ref.mounted || _generation != gen) return;
       final data = resp.data;
       final items = data?.items ?? const <DiscoveredIntegration>[];
       state = state.copyWith(
@@ -207,7 +279,7 @@ class IntegrationsController extends Notifier<IntegrationsState> {
         isMutating: false,
       );
     } catch (err) {
-      if (!ref.mounted) return;
+      if (!ref.mounted || _generation != gen) return;
       state = state.copyWith(
         isMutating: false,
         errorMessage: _describeError(err),
@@ -220,8 +292,13 @@ class IntegrationsController extends Notifier<IntegrationsState> {
     required IntegrationDecisionRequestDecisionEnum decision,
     String? reason,
   }) async {
+    final gen = _generation;
     final api = ref.read(integrationsMcpApiProvider);
-    state = state.copyWith(isMutating: true, clearStatusMessage: true);
+    state = state.copyWith(
+      isMutating: true,
+      clearStatusMessage: true,
+      clearError: true,
+    );
     try {
       final resp = await api.decideDiscoveredIntegration(
         id: item.id,
@@ -231,7 +308,7 @@ class IntegrationsController extends Notifier<IntegrationsState> {
           reason: reason,
         ),
       );
-      if (!ref.mounted) return;
+      if (!ref.mounted || _generation != gen) return;
       final data = resp.data;
       final updatedItem = data?.integration;
       final updatedPolicy = data?.policy;
@@ -259,7 +336,7 @@ class IntegrationsController extends Notifier<IntegrationsState> {
         isMutating: false,
       );
     } catch (err) {
-      if (!ref.mounted) return;
+      if (!ref.mounted || _generation != gen) return;
       state = state.copyWith(
         isMutating: false,
         errorMessage: _describeError(err),
@@ -271,8 +348,13 @@ class IntegrationsController extends Notifier<IntegrationsState> {
     String domain,
     PutIntegrationDomainPolicyRequestRoutingModeEnum mode,
   ) async {
+    final gen = _generation;
     final api = ref.read(integrationsMcpApiProvider);
-    state = state.copyWith(isMutating: true, clearStatusMessage: true);
+    state = state.copyWith(
+      isMutating: true,
+      clearStatusMessage: true,
+      clearError: true,
+    );
     try {
       final resp = await api.putDomainRoutingPolicy(
         idempotencyKey: _uuid.v4(),
@@ -281,7 +363,7 @@ class IntegrationsController extends Notifier<IntegrationsState> {
           routingMode: mode,
         ),
       );
-      if (!ref.mounted) return;
+      if (!ref.mounted || _generation != gen) return;
       final saved = resp.data;
       if (saved != null) {
         final exists = state.policies.any((p) => p.domain == saved.domain);
@@ -300,7 +382,7 @@ class IntegrationsController extends Notifier<IntegrationsState> {
         state = state.copyWith(isMutating: false);
       }
     } catch (err) {
-      if (!ref.mounted) return;
+      if (!ref.mounted || _generation != gen) return;
       state = state.copyWith(
         isMutating: false,
         errorMessage: _describeError(err),
@@ -328,6 +410,6 @@ class IntegrationsController extends Notifier<IntegrationsState> {
 }
 
 final integrationsControllerProvider =
-    NotifierProvider<IntegrationsController, IntegrationsState>(
+    NotifierProvider.autoDispose<IntegrationsController, IntegrationsState>(
   IntegrationsController.new,
 );

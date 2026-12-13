@@ -6,6 +6,7 @@ import 'package:hugo_api/hugo_api.dart';
 import 'package:meta/meta.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../app/auth_state.dart';
 import '../../app/screen_state.dart';
 import '../../data/api_provider.dart';
 import '../../data/repos/repo_result.dart';
@@ -26,6 +27,7 @@ class ModelProfilesState {
     this.effectivePolicy,
     this.testDecision,
     this.draftScope = ModelProfileScope.user,
+    this.draftBotId,
     this.draftLockMode = ModelLockMode.curated,
     this.draftLockedProfileId,
     this.draftAllowLocalByok = true,
@@ -44,6 +46,7 @@ class ModelProfilesState {
   final EffectiveModelPolicy? effectivePolicy;
   final SelectDecision? testDecision;
   final ModelProfileScope draftScope;
+  final String? draftBotId;
   final ModelLockMode draftLockMode;
   final String? draftLockedProfileId;
   final bool draftAllowLocalByok;
@@ -74,6 +77,8 @@ class ModelProfilesState {
     SelectDecision? testDecision,
     bool clearTestDecision = false,
     ModelProfileScope? draftScope,
+    String? draftBotId,
+    bool clearDraftBotId = false,
     ModelLockMode? draftLockMode,
     String? draftLockedProfileId,
     bool clearLockedProfile = false,
@@ -98,6 +103,7 @@ class ModelProfilesState {
       testDecision:
           clearTestDecision ? null : (testDecision ?? this.testDecision),
       draftScope: draftScope ?? this.draftScope,
+      draftBotId: clearDraftBotId ? null : (draftBotId ?? this.draftBotId),
       draftLockMode: draftLockMode ?? this.draftLockMode,
       draftLockedProfileId: clearLockedProfile
           ? null
@@ -117,19 +123,37 @@ class ModelProfilesState {
 
 class ModelProfilesController extends Notifier<ModelProfilesState> {
   static const Uuid _uuid = Uuid();
+  int _generation = 0;
 
   @override
   ModelProfilesState build() {
-    final connectivity = ref.watch(connectivityStatusProvider);
-    Future<void>.microtask(load);
+    final activeAccountId = ref.watch(activeAccountIdProvider);
+    final auth = ref.watch(authStateProvider);
+    final buildGen = ++_generation;
+
+    ref.listen<ConnectivityStatus>(connectivityStatusProvider, (prev, next) {
+      if (!ref.mounted || _generation != buildGen) return;
+      if (next == ConnectivityStatus.offline) {
+        state = state.copyWith(status: HugoScreenStatus.offline);
+      } else if (prev == ConnectivityStatus.offline &&
+          next == ConnectivityStatus.online) {
+        Future<void>.microtask(load);
+      }
+    });
+
+    final initialOffline =
+        ref.read(connectivityStatusProvider) == ConnectivityStatus.offline;
+    if (auth.isSignedIn || activeAccountId.isEmpty) {
+      Future<void>.microtask(load);
+    }
     return ModelProfilesState(
-      status: connectivity == ConnectivityStatus.offline
-          ? HugoScreenStatus.offline
-          : HugoScreenStatus.loading,
+      status:
+          initialOffline ? HugoScreenStatus.offline : HugoScreenStatus.loading,
     );
   }
 
   Future<void> load() async {
+    final gen = _generation;
     final api = ref.read(modelsApiProvider);
     final connectivity = ref.read(connectivityStatusProvider);
     if (state.profiles.isEmpty && state.effectivePolicy == null) {
@@ -144,7 +168,7 @@ class ModelProfilesController extends Notifier<ModelProfilesState> {
       final catalogResp = await api.listSelectableModels();
       final policyResp = await api.getAccountModelPolicy();
       final effectiveResp = await api.getEffectiveModelPolicy();
-      if (!ref.mounted) return;
+      if (!ref.mounted || _generation != gen) return;
       final items = profilesResp.data?.items ?? const <ModelProfile>[];
       final bundle = policyResp.data;
       final defaultPolicy = bundle?.defaultPolicy;
@@ -160,6 +184,9 @@ class ModelProfilesController extends Notifier<ModelProfilesState> {
               ? state.selectedProfileId
               : items.first.id)
           : null;
+      final loadedLockMode = defaultPolicy?.lockMode ??
+          effective?.lockMode ??
+          ModelLockMode.curated;
       state = state.copyWith(
         status: nextStatus,
         profiles: items,
@@ -168,20 +195,25 @@ class ModelProfilesController extends Notifier<ModelProfilesState> {
         catalog: catalogResp.data,
         policyBundle: bundle,
         effectivePolicy: effective,
-        draftLockMode: defaultPolicy?.lockMode ??
-            effective?.lockMode ??
-            ModelLockMode.curated,
+        draftLockMode: loadedLockMode,
         draftLockedProfileId:
             defaultPolicy?.lockedProfileId ?? effective?.lockedProfileId,
-        draftAllowLocalByok:
-            defaultPolicy?.allowLocalByok ?? effective?.allowLocalByok ?? true,
-        draftAllowCustomProfileText: defaultPolicy?.allowCustomProfileText ??
-            effective?.allowCustomProfileText ??
-            true,
+        draftAllowLocalByok: loadedLockMode == ModelLockMode.cloudAutoOnly
+            ? false
+            : (defaultPolicy?.allowLocalByok ??
+                effective?.allowLocalByok ??
+                true),
+        draftAllowCustomProfileText:
+            (loadedLockMode == ModelLockMode.cloudAutoOnly ||
+                    loadedLockMode == ModelLockMode.profileLocked)
+                ? false
+                : (defaultPolicy?.allowCustomProfileText ??
+                    effective?.allowCustomProfileText ??
+                    true),
         clearError: true,
       );
     } catch (err) {
-      if (!ref.mounted) return;
+      if (!ref.mounted || _generation != gen) return;
       if (_isOfflineError(err)) {
         state = state.copyWith(
           status: HugoScreenStatus.offline,
@@ -198,17 +230,38 @@ class ModelProfilesController extends Notifier<ModelProfilesState> {
 
   void selectProfile(String profileId) {
     final found = state.profiles.where((p) => p.id == profileId);
+    final selected = found.isNotEmpty ? found.first : null;
     state = state.copyWith(
       selectedProfileId: profileId,
-      draftScope: found.isNotEmpty ? found.first.scope : state.draftScope,
+      draftScope: selected?.scope ?? state.draftScope,
+      draftBotId: selected?.scope == ModelProfileScope.bot
+          ? selected?.botId
+          : null,
+      clearDraftBotId: selected?.scope != ModelProfileScope.bot,
       clearTestDecision: true,
       clearConflict: true,
       clearStatusMessage: true,
+      clearError: true,
     );
   }
 
-  void setDraftScope(ModelProfileScope scope) {
-    state = state.copyWith(draftScope: scope);
+  void setDraftScope(ModelProfileScope scope, {String? defaultBotId}) {
+    state = state.copyWith(
+      draftScope: scope,
+      draftBotId: scope == ModelProfileScope.bot
+          ? (state.draftBotId ?? defaultBotId)
+          : null,
+      clearDraftBotId: scope != ModelProfileScope.bot,
+      clearError: true,
+    );
+  }
+
+  void setDraftBotId(String? botId) {
+    state = state.copyWith(
+      draftBotId: botId,
+      clearDraftBotId: botId == null || botId.trim().isEmpty,
+      clearError: true,
+    );
   }
 
   Future<bool> saveProfile({
@@ -218,14 +271,28 @@ class ModelProfilesController extends Notifier<ModelProfilesState> {
     required String instructions,
     required String fallbackModelRef,
     required ModelProfileScope scope,
+    String? botId,
     ModelReasoningEffort defaultReasoningEffort = ModelReasoningEffort.medium,
   }) async {
     if (name.trim().isEmpty || instructions.trim().isEmpty) return false;
+    final resolvedBotId = (botId ?? state.draftBotId)?.trim();
+    if (existing == null &&
+        scope == ModelProfileScope.bot &&
+        (resolvedBotId == null || resolvedBotId.isEmpty)) {
+      state = state.copyWith(
+        errorMessage:
+            'Select a target bot before creating a bot-scoped model profile.',
+      );
+      return false;
+    }
+
+    final gen = _generation;
     final api = ref.read(modelsApiProvider);
     state = state.copyWith(
       isMutating: true,
       clearConflict: true,
       clearStatusMessage: true,
+      clearError: true,
     );
     try {
       ModelProfile? saved;
@@ -256,6 +323,7 @@ class ModelProfilesController extends Notifier<ModelProfilesState> {
           idempotencyKey: _uuid.v4(),
           createModelProfileRequest: CreateModelProfileRequest(
             scope: scope,
+            botId: scope == ModelProfileScope.bot ? resolvedBotId : null,
             slug: derivedSlug,
             name: name.trim(),
             instructions: instructions.trim(),
@@ -267,7 +335,7 @@ class ModelProfilesController extends Notifier<ModelProfilesState> {
         );
         saved = resp.data;
       }
-      if (!ref.mounted) return false;
+      if (!ref.mounted || _generation != gen) return false;
       if (saved != null) {
         final exists = state.profiles.any((p) => p.id == saved!.id);
         final next = exists
@@ -288,7 +356,7 @@ class ModelProfilesController extends Notifier<ModelProfilesState> {
       state = state.copyWith(isMutating: false);
       return false;
     } catch (err) {
-      if (!ref.mounted) return false;
+      if (!ref.mounted || _generation != gen) return false;
       state = state.copyWith(
         isMutating: false,
         conflictMessage: _isConflictError(err)
@@ -301,15 +369,17 @@ class ModelProfilesController extends Notifier<ModelProfilesState> {
   }
 
   Future<void> deleteProfile(ModelProfile profile) async {
+    final gen = _generation;
     final api = ref.read(modelsApiProvider);
     state = state.copyWith(
       isMutating: true,
       clearConflict: true,
       clearStatusMessage: true,
+      clearError: true,
     );
     try {
       await api.deleteModelProfile(profileId: profile.id);
-      if (!ref.mounted) return;
+      if (!ref.mounted || _generation != gen) return;
       final remaining = state.profiles
           .where((p) => p.id != profile.id)
           .toList(growable: false);
@@ -321,7 +391,7 @@ class ModelProfilesController extends Notifier<ModelProfilesState> {
         isMutating: false,
       );
     } catch (err) {
-      if (!ref.mounted) return;
+      if (!ref.mounted || _generation != gen) return;
       state = state.copyWith(
         isMutating: false,
         conflictMessage: _isConflictError(err)
@@ -339,18 +409,42 @@ class ModelProfilesController extends Notifier<ModelProfilesState> {
     required String samplePrompt,
   }) async {
     if (samplePrompt.trim().isEmpty) return;
+    final trimmedText = profileText?.trim();
+    final trimmedId = profileId?.trim();
+    // Enforce backend contract: exactly ONE of profileId or profileText.
+    final bool useText = trimmedText != null && trimmedText.isNotEmpty;
+    final String? effectiveProfileId = useText
+        ? null
+        : (trimmedId != null && trimmedId.isNotEmpty ? trimmedId : null);
+    final String? effectiveProfileText = useText ? trimmedText : null;
+    if (effectiveProfileId == null && effectiveProfileText == null) {
+      state = state.copyWith(
+        errorMessage:
+            'Enter profile routing instructions or select a saved profile before testing.',
+      );
+      return;
+    }
+
+    final gen = _generation;
     final api = ref.read(modelsApiProvider);
-    state = state.copyWith(isMutating: true, clearError: true);
+    state = state.copyWith(
+      isMutating: true,
+      clearError: true,
+      clearStatusMessage: true,
+    );
     try {
       final resp = await api.testModelProfile(
         testModelProfileRequest: TestModelProfileRequest(
-          profileId: profileId,
-          profileText: profileText,
-          fallbackModelRef: fallbackModelRef,
+          profileId: effectiveProfileId,
+          profileText: effectiveProfileText,
+          fallbackModelRef:
+              fallbackModelRef != null && fallbackModelRef.trim().isNotEmpty
+                  ? fallbackModelRef.trim()
+                  : null,
           samplePrompt: samplePrompt.trim(),
         ),
       );
-      if (!ref.mounted) return;
+      if (!ref.mounted || _generation != gen) return;
       state = state.copyWith(
         testDecision: resp.data,
         statusMessage: resp.data != null
@@ -359,7 +453,7 @@ class ModelProfilesController extends Notifier<ModelProfilesState> {
         isMutating: false,
       );
     } catch (err) {
-      if (!ref.mounted) return;
+      if (!ref.mounted || _generation != gen) return;
       state = state.copyWith(
         isMutating: false,
         errorMessage: _describeError(err),
@@ -372,10 +466,20 @@ class ModelProfilesController extends Notifier<ModelProfilesState> {
         ? (state.draftLockedProfileId ??
             (state.profiles.isNotEmpty ? state.profiles.first.id : null))
         : null;
+    final nextAllowLocal = mode == ModelLockMode.cloudAutoOnly
+        ? false
+        : state.draftAllowLocalByok;
+    final nextAllowCustom = (mode == ModelLockMode.cloudAutoOnly ||
+            mode == ModelLockMode.profileLocked)
+        ? false
+        : state.draftAllowCustomProfileText;
     state = state.copyWith(
       draftLockMode: mode,
       draftLockedProfileId: nextLockedId,
       clearLockedProfile: nextLockedId == null,
+      draftAllowLocalByok: nextAllowLocal,
+      draftAllowCustomProfileText: nextAllowCustom,
+      clearError: true,
     );
   }
 
@@ -383,26 +487,46 @@ class ModelProfilesController extends Notifier<ModelProfilesState> {
     state = state.copyWith(
       draftLockedProfileId: id,
       clearLockedProfile: id == null,
+      clearError: true,
     );
   }
 
   void toggleAllowLocalByok() {
+    if (state.draftLockMode == ModelLockMode.cloudAutoOnly) return;
     state = state.copyWith(draftAllowLocalByok: !state.draftAllowLocalByok);
   }
 
   void toggleAllowCustomProfileText() {
+    if (state.draftLockMode == ModelLockMode.cloudAutoOnly ||
+        state.draftLockMode == ModelLockMode.profileLocked) {
+      return;
+    }
     state = state.copyWith(
       draftAllowCustomProfileText: !state.draftAllowCustomProfileText,
     );
   }
 
   Future<void> saveGovernancePolicy() async {
+    if (state.draftLockMode == ModelLockMode.profileLocked &&
+        (state.draftLockedProfileId == null ||
+            state.draftLockedProfileId!.trim().isEmpty)) {
+      state = state.copyWith(
+        errorMessage:
+            'Select a profile to lock before saving a profile_locked governance policy.',
+      );
+      return;
+    }
+
+    final gen = _generation;
     final api = ref.read(modelsApiProvider);
-    final currentVersion = state.policyBundle?.defaultPolicy?.version ?? 1;
+    final existingDefault = state.policyBundle?.defaultPolicy;
+    // Backend expects version: 0 when creating the initial org default policy.
+    final currentVersion = existingDefault?.version ?? 0;
     state = state.copyWith(
       isMutating: true,
       clearConflict: true,
       clearStatusMessage: true,
+      clearError: true,
     );
     final allowedModes = switch (state.draftLockMode) {
       ModelLockMode.cloudAutoOnly => <ModelRoutingMode>[ModelRoutingMode.cloud],
@@ -416,7 +540,18 @@ class ModelProfilesController extends Notifier<ModelProfilesState> {
         ],
       ModelLockMode.unrestricted => ModelRoutingMode.values.toList(),
     };
+    final effectiveAllowLocal = state.draftLockMode == ModelLockMode.cloudAutoOnly
+        ? false
+        : state.draftAllowLocalByok;
+    final effectiveAllowCustom =
+        (state.draftLockMode == ModelLockMode.cloudAutoOnly ||
+                state.draftLockMode == ModelLockMode.profileLocked)
+            ? false
+            : state.draftAllowCustomProfileText;
+
     try {
+      // Full-replace PUT: preserve every existing org field so omitted fields
+      // are never reset to server defaults.
       final resp = await api.putAccountModelPolicy(
         idempotencyKey: _uuid.v4(),
         putAccountModelPolicyRequest: PutAccountModelPolicyRequest(
@@ -425,42 +560,54 @@ class ModelProfilesController extends Notifier<ModelProfilesState> {
           lockedProfileId: state.draftLockMode == ModelLockMode.profileLocked
               ? state.draftLockedProfileId
               : null,
-          allowLocalByok: state.draftAllowLocalByok,
-          allowCustomProfileText: state.draftAllowCustomProfileText,
+          defaultCloudModel: existingDefault?.defaultCloudModel ??
+              state.effectivePolicy?.defaultCloudModel,
+          allowedCloudModels: existingDefault?.allowedCloudModels ??
+              state.effectivePolicy?.allowedCloudModels,
+          allowedLocalProviders: existingDefault?.allowedLocalProviders ??
+              state.effectivePolicy?.allowedLocalProviders,
+          allowLocalByok: effectiveAllowLocal,
+          allowCustomProfileText: effectiveAllowCustom,
+          maxReasoningEffort: existingDefault?.maxReasoningEffort ??
+              state.effectivePolicy?.maxReasoningEffort,
+          maxCostTier: existingDefault?.maxCostTier ??
+              state.effectivePolicy?.maxCostTier,
           version: currentVersion,
         ),
       );
-      if (!ref.mounted) return;
+      if (!ref.mounted || _generation != gen) return;
       final saved = resp.data;
-      final nextEffective = EffectiveModelPolicy(
-        lockMode: saved?.lockMode ?? state.draftLockMode,
-        allowedModes: saved?.allowedModes ?? allowedModes,
-        lockedProfileId: saved?.lockedProfileId,
-        defaultCloudModel: saved?.defaultCloudModel,
-        allowedCloudModels: saved?.allowedCloudModels,
-        allowedLocalProviders: saved?.allowedLocalProviders,
-        allowLocalByok: saved?.allowLocalByok ?? state.draftAllowLocalByok,
-        allowCustomProfileText: saved?.allowCustomProfileText ??
-            state.draftAllowCustomProfileText,
-        maxReasoningEffort:
-            saved?.maxReasoningEffort ?? ModelReasoningEffort.high,
-        maxCostTier: saved?.maxCostTier ?? ModelCostTier.flagship,
-        appliedPolicyIds: <String>[if (saved != null) saved.id],
-      );
+      AccountModelPolicyBundle? nextBundle = saved != null
+          ? AccountModelPolicyBundle(
+              defaultPolicy: saved,
+              items: state.policyBundle?.items ?? <AccountModelPolicy>[saved],
+            )
+          : state.policyBundle;
+      EffectiveModelPolicy? nextEffective = state.effectivePolicy;
+      // Authoritatively re-fetch account bundle and intersected effective
+      // policy from the backend rather than synthesizing overrides locally.
+      final refreshedPolicy = await api.getAccountModelPolicy();
+      final refreshedEffective = await api.getEffectiveModelPolicy();
+      if (!ref.mounted || _generation != gen) return;
+      if (refreshedPolicy.data != null) {
+        nextBundle = refreshedPolicy.data;
+      }
+      if (refreshedEffective.data != null) {
+        nextEffective = refreshedEffective.data;
+      }
+      final reportedMode =
+          nextEffective?.lockMode ?? saved?.lockMode ?? state.draftLockMode;
       state = state.copyWith(
-        policyBundle: saved != null
-            ? AccountModelPolicyBundle(
-                defaultPolicy: saved,
-                items: state.policyBundle?.items ?? <AccountModelPolicy>[saved],
-              )
-            : state.policyBundle,
+        policyBundle: nextBundle,
         effectivePolicy: nextEffective,
+        draftAllowLocalByok: effectiveAllowLocal,
+        draftAllowCustomProfileText: effectiveAllowCustom,
         statusMessage:
-            'Saved governance policy: lock_mode = ${nextEffective.lockMode.value}',
+            'Saved governance policy: lock_mode = ${reportedMode.value}',
         isMutating: false,
       );
     } catch (err) {
-      if (!ref.mounted) return;
+      if (!ref.mounted || _generation != gen) return;
       state = state.copyWith(
         isMutating: false,
         conflictMessage: _isConflictError(err)
@@ -493,6 +640,6 @@ class ModelProfilesController extends Notifier<ModelProfilesState> {
 }
 
 final modelProfilesControllerProvider =
-    NotifierProvider<ModelProfilesController, ModelProfilesState>(
+    NotifierProvider.autoDispose<ModelProfilesController, ModelProfilesState>(
   ModelProfilesController.new,
 );

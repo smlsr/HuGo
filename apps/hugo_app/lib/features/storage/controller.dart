@@ -6,6 +6,7 @@ import 'package:hugo_api/hugo_api.dart';
 import 'package:meta/meta.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../app/auth_state.dart';
 import '../../app/screen_state.dart';
 import '../../data/api_provider.dart';
 import '../../data/repos/repo_result.dart';
@@ -42,6 +43,12 @@ class StorageState {
   final String? statusMessage;
   final String? errorMessage;
   final bool isMutating;
+
+  String? get activeDeviceId {
+    final fromSummary = summary?.deviceId.trim();
+    if (fromSummary != null && fromSummary.isNotEmpty) return fromSummary;
+    return null;
+  }
 
   List<StorageObject> get filteredObjects {
     final cat = selectedCategory;
@@ -83,19 +90,37 @@ class StorageState {
 
 class StorageController extends Notifier<StorageState> {
   static const Uuid _uuid = Uuid();
+  int _generation = 0;
 
   @override
   StorageState build() {
-    final connectivity = ref.watch(connectivityStatusProvider);
-    Future<void>.microtask(load);
+    final activeAccountId = ref.watch(activeAccountIdProvider);
+    final auth = ref.watch(authStateProvider);
+    final buildGen = ++_generation;
+
+    ref.listen<ConnectivityStatus>(connectivityStatusProvider, (prev, next) {
+      if (!ref.mounted || _generation != buildGen) return;
+      if (next == ConnectivityStatus.offline) {
+        state = state.copyWith(status: HugoScreenStatus.offline);
+      } else if (prev == ConnectivityStatus.offline &&
+          next == ConnectivityStatus.online) {
+        Future<void>.microtask(load);
+      }
+    });
+
+    final initialOffline =
+        ref.read(connectivityStatusProvider) == ConnectivityStatus.offline;
+    if (auth.isSignedIn || activeAccountId.isEmpty) {
+      Future<void>.microtask(load);
+    }
     return StorageState(
-      status: connectivity == ConnectivityStatus.offline
-          ? HugoScreenStatus.offline
-          : HugoScreenStatus.loading,
+      status:
+          initialOffline ? HugoScreenStatus.offline : HugoScreenStatus.loading,
     );
   }
 
   Future<void> load({String? deviceId}) async {
+    final gen = _generation;
     final api = ref.read(storageApiProvider);
     final connectivity = ref.read(connectivityStatusProvider);
     if (state.summary == null && state.objects.isEmpty) {
@@ -107,7 +132,7 @@ class StorageController extends Notifier<StorageState> {
         deviceId: deviceId,
         limit: 100,
       );
-      if (!ref.mounted) return;
+      if (!ref.mounted || _generation != gen) return;
       final summary = summaryResp.data;
       final items = objectsResp.data?.items ?? const <StorageObject>[];
       final isEmpty =
@@ -127,7 +152,7 @@ class StorageController extends Notifier<StorageState> {
         clearError: true,
       );
     } catch (err) {
-      if (!ref.mounted) return;
+      if (!ref.mounted || _generation != gen) return;
       if (_isOfflineError(err)) {
         state = state.copyWith(
           status: HugoScreenStatus.offline,
@@ -151,14 +176,31 @@ class StorageController extends Notifier<StorageState> {
   }
 
   void setDraftDefaultTier(StorageTier tier) {
-    state = state.copyWith(draftDefaultTier: tier, clearStatusMessage: true);
+    state = state.copyWith(
+      draftDefaultTier: tier,
+      clearStatusMessage: true,
+      clearError: true,
+    );
   }
 
   Future<void> savePolicy({required int cacheCapGb}) async {
+    final deviceId = state.activeDeviceId;
+    if (deviceId == null || deviceId.isEmpty) {
+      state = state.copyWith(
+        errorMessage:
+            'No host device connected — storage policy requires an active device.',
+      );
+      return;
+    }
+
+    final gen = _generation;
     final api = ref.read(storageApiProvider);
     final clampedGb = cacheCapGb.clamp(1, 1024);
-    final deviceId = state.summary?.deviceId ?? 'dev_local';
-    state = state.copyWith(isMutating: true, clearStatusMessage: true);
+    state = state.copyWith(
+      isMutating: true,
+      clearStatusMessage: true,
+      clearError: true,
+    );
     try {
       final resp = await api.putStoragePolicy(
         idempotencyKey: _uuid.v4(),
@@ -167,10 +209,10 @@ class StorageController extends Notifier<StorageState> {
           defaultTier: state.draftDefaultTier,
           cacheCapBytes: clampedGb * kBytesPerGigabyte,
           evictionPolicy: PutStoragePolicyRequestEvictionPolicyEnum.lruUnpinned,
-          protectAuthProfiles: true,
+          protectAuthProfiles: state.summary?.protectAuthProfiles ?? true,
         ),
       );
-      if (!ref.mounted) return;
+      if (!ref.mounted || _generation != gen) return;
       final saved = resp.data;
       final nextSummary = state.summary?.copyWith(
         defaultTier: saved?.defaultTier ?? state.draftDefaultTier,
@@ -185,7 +227,7 @@ class StorageController extends Notifier<StorageState> {
         isMutating: false,
       );
     } catch (err) {
-      if (!ref.mounted) return;
+      if (!ref.mounted || _generation != gen) return;
       state = state.copyWith(
         isMutating: false,
         errorMessage: _describeError(err),
@@ -194,8 +236,13 @@ class StorageController extends Notifier<StorageState> {
   }
 
   Future<void> togglePin(StorageObject obj) async {
+    final gen = _generation;
     final api = ref.read(storageApiProvider);
-    state = state.copyWith(isMutating: true, clearStatusMessage: true);
+    state = state.copyWith(
+      isMutating: true,
+      clearStatusMessage: true,
+      clearError: true,
+    );
     try {
       final resp = obj.pinned
           ? await api.unpinStorageObject(
@@ -210,7 +257,7 @@ class StorageController extends Notifier<StorageState> {
               pinStorageObjectRequest:
                   PinStorageObjectRequest(deviceId: obj.deviceId),
             );
-      if (!ref.mounted) return;
+      if (!ref.mounted || _generation != gen) return;
       final updated = resp.data ?? obj.copyWith(pinned: !obj.pinned);
       state = state.copyWith(
         objects: state.objects
@@ -222,7 +269,7 @@ class StorageController extends Notifier<StorageState> {
         isMutating: false,
       );
     } catch (err) {
-      if (!ref.mounted) return;
+      if (!ref.mounted || _generation != gen) return;
       state = state.copyWith(
         isMutating: false,
         errorMessage: _describeError(err),
@@ -231,42 +278,97 @@ class StorageController extends Notifier<StorageState> {
   }
 
   Future<void> clearLocalCache({List<StorageCategory>? categories}) async {
+    final gen = _generation;
     final api = ref.read(storageApiProvider);
-    final deviceId = state.summary?.deviceId ?? 'dev_local';
-    state = state.copyWith(isMutating: true, clearStatusMessage: true);
+    final targetDeviceId = state.activeDeviceId;
+    state = state.copyWith(
+      isMutating: true,
+      clearStatusMessage: true,
+      clearError: true,
+    );
     try {
       final resp = await api.clearLocalCache(
         idempotencyKey: _uuid.v4(),
         clearLocalCacheRequest: ClearLocalCacheRequest(
-          deviceId: deviceId,
+          deviceId: targetDeviceId,
           categories: categories?.map((c) => c.value).toList(growable: false),
         ),
       );
-      if (!ref.mounted) return;
+      if (!ref.mounted || _generation != gen) return;
       final result = resp.data;
-      final evictedCats = categories?.toSet();
-      final remaining = state.objects.where((o) {
-        if (o.pinned || !o.cloudSynced) return true;
-        if (evictedCats != null && !evictedCats.contains(o.category)) {
-          return true;
+      final resolvedDeviceId =
+          (result?.deviceId.trim().isNotEmpty == true)
+              ? result!.deviceId.trim()
+              : targetDeviceId;
+      // Authoritatively refresh summary and objects from backend so quota and
+      // category usage stay in sync with server eviction accounting.
+      StorageSummary? refreshedSummary = state.summary;
+      List<StorageObject> refreshedObjects;
+      try {
+        final summaryResp =
+            await api.getStorageSummary(deviceId: resolvedDeviceId);
+        final objectsResp = await api.listStorageObjects(
+          deviceId: resolvedDeviceId,
+          limit: 100,
+        );
+        if (!ref.mounted || _generation != gen) return;
+        refreshedSummary = summaryResp.data ?? state.summary;
+        refreshedObjects = objectsResp.data?.items ??
+            _filterClearedLocalCache(
+              state.objects,
+              deviceId: resolvedDeviceId,
+              categories: categories,
+            );
+      } catch (_) {
+        refreshedObjects = _filterClearedLocalCache(
+          state.objects,
+          deviceId: resolvedDeviceId,
+          categories: categories,
+        );
+        if (result != null && refreshedSummary != null) {
+          refreshedSummary = refreshedSummary.copyWith(
+            localCacheBytes: result.remainingBytes,
+          );
         }
-        return false;
-      }).toList(growable: false);
+      }
       state = state.copyWith(
-        objects: remaining,
+        summary: refreshedSummary,
+        objects: refreshedObjects,
         lastClearResult: result,
         statusMessage: result != null
-            ? 'Cleared ${result.evictedCount} unpinned objects (${formatBytes(result.freedBytes)} freed); browser_auth_profiles protected.'
+            ? 'Cleared ${result.evictedCount} unpinned objects (${formatBytes(result.freedBytes)} freed; ${formatBytes(result.remainingBytes)} remaining); browser_auth_profiles protected.'
             : 'Local cache cleared; browser_auth_profiles protected.',
         isMutating: false,
       );
     } catch (err) {
-      if (!ref.mounted) return;
+      if (!ref.mounted || _generation != gen) return;
       state = state.copyWith(
         isMutating: false,
         errorMessage: _describeError(err),
       );
     }
+  }
+
+  static List<StorageObject> _filterClearedLocalCache(
+    List<StorageObject> current, {
+    String? deviceId,
+    List<StorageCategory>? categories,
+  }) {
+    final evictedCats = categories?.toSet();
+    return current.where((o) {
+      if (o.tier != StorageTier.localCache) return true;
+      if (deviceId != null &&
+          deviceId.isNotEmpty &&
+          o.deviceId.isNotEmpty &&
+          o.deviceId != deviceId) {
+        return true;
+      }
+      if (o.pinned || !o.cloudSynced) return true;
+      if (evictedCats != null && !evictedCats.contains(o.category)) {
+        return true;
+      }
+      return false;
+    }).toList(growable: false);
   }
 
   static bool _isOfflineError(Object err) {
@@ -302,6 +404,6 @@ String formatBytes(int bytes) {
 }
 
 final storageControllerProvider =
-    NotifierProvider<StorageController, StorageState>(
+    NotifierProvider.autoDispose<StorageController, StorageState>(
   StorageController.new,
 );

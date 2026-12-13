@@ -5,6 +5,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app/auth_state.dart';
 import '../../app/screen_state.dart';
+import '../../data/repos/bot_repository.dart';
+import '../../data/repos/repo_result.dart';
 import 'controller.dart';
 import 'research_mode_chip.dart';
 
@@ -34,9 +36,9 @@ class _ResearchScreenState extends ConsumerState<ResearchScreen> {
     super.dispose();
   }
 
-  Future<void> _submitNewBundle() async {
+  Future<void> _submitNewBundle(String? botId) async {
     final ok = await ref.read(researchControllerProvider.notifier).createBundle(
-          botId: 'bot_atlas',
+          botId: botId,
           title: _titleController.text,
           query: _queryController.text,
         );
@@ -51,6 +53,14 @@ class _ResearchScreenState extends ConsumerState<ResearchScreen> {
   Widget build(BuildContext context) {
     final state = ref.watch(researchControllerProvider);
     final controller = ref.read(researchControllerProvider.notifier);
+    final availableBots = ref.watch(botsSnapshotProvider).maybeWhen(
+          data: (CachedSnapshot<List<Bot>> snap) => snap.data
+              .where(
+                (b) => b.id != null && b.id!.trim().isNotEmpty && b.deletedAt == null,
+              )
+              .toList(growable: false),
+          orElse: () => const <Bot>[],
+        );
     final perms = ref.watch(shellPermissionsProvider).maybeWhen(
           data: (ShellPermissions p) => p,
           orElse: ShellPermissions.empty,
@@ -60,13 +70,23 @@ class _ResearchScreenState extends ConsumerState<ResearchScreen> {
     final detail = state.detail;
     final selected = state.selectedBundle;
 
+    final effectiveBotId = state.selectedBotId ??
+        (availableBots.isNotEmpty
+            ? availableBots.first.id
+            : (selected?.botId.isNotEmpty == true ? selected!.botId : null));
+
     final isActiveRun = detail != null &&
         (detail.status == ResearchStatus.decomposing ||
             detail.status == ResearchStatus.gathering ||
             detail.status == ResearchStatus.synthesizing);
 
+    final effectiveStatus =
+        (state.status == HugoScreenStatus.empty && _showNewForm)
+            ? HugoScreenStatus.ready
+            : state.status;
+
     return HugoScreenStateView(
-      status: state.status,
+      status: effectiveStatus,
       title: 'Research Gatherer',
       emptyMessage:
           'No Research Mode bundles yet. Launch a deep multi-source investigation to inspect citations and contradictions.',
@@ -132,6 +152,15 @@ class _ResearchScreenState extends ConsumerState<ResearchScreen> {
                 ),
               ],
             ),
+            if (state.errorMessage != null) ...<Widget>[
+              const SizedBox(height: 12),
+              _ResearchCallout(
+                key: const ValueKey<String>('research-error-banner'),
+                kind: HugoStatusKind.error,
+                label: 'Error',
+                message: state.errorMessage!,
+              ),
+            ],
             if (state.statusMessage != null) ...<Widget>[
               const SizedBox(height: 12),
               _ResearchCallout(
@@ -160,6 +189,42 @@ class _ResearchScreenState extends ConsumerState<ResearchScreen> {
                         style: Theme.of(context).textTheme.titleMedium,
                       ),
                       const SizedBox(height: 10),
+                      if (availableBots.isNotEmpty) ...<Widget>[
+                        Text(
+                          'Target Bot',
+                          style: TextStyle(
+                            fontSize: tokens.typeCaptionSize,
+                            color: tokens.inkSecondary,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: <Widget>[
+                            for (final bot in availableBots)
+                              HugoChip(
+                                key: ValueKey<String>(
+                                  'research-bot-pick-${bot.id}',
+                                ),
+                                label: bot.name ?? bot.id ?? 'Bot',
+                                selected: effectiveBotId == bot.id,
+                                onTap: () =>
+                                    controller.setSelectedBotId(bot.id),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                      ] else if (effectiveBotId == null) ...<Widget>[
+                        Text(
+                          'No active bots available in this tenant. Create a bot before launching Research Mode.',
+                          style: TextStyle(
+                            fontSize: tokens.typeCaptionSize,
+                            color: tokens.statusWarn,
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                      ],
                       HugoTextField(
                         key: const ValueKey<String>('research-title-input'),
                         controller: _titleController,
@@ -180,7 +245,11 @@ class _ResearchScreenState extends ConsumerState<ResearchScreen> {
                         key: const ValueKey<String>('research-launch-submit'),
                         label: 'Start Gatherer',
                         loading: state.isMutating,
-                        onPressed: state.isMutating ? null : _submitNewBundle,
+                        onPressed: (state.isMutating ||
+                                effectiveBotId == null ||
+                                effectiveBotId.isEmpty)
+                            ? null
+                            : () => _submitNewBundle(effectiveBotId),
                       ),
                     ],
                   ),

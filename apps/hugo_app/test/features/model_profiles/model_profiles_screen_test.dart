@@ -7,6 +7,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hugo_api/hugo_api.dart';
 import 'package:hugo_app/app/auth_state.dart';
+import 'package:hugo_app/data/repos/bot_repository.dart';
+import 'package:hugo_app/data/repos/repo_result.dart';
 import 'package:hugo_app/features/model_profiles/model_profiles.dart';
 import 'package:hugo_ui/hugo_ui.dart';
 import 'package:material_ui/material_ui.dart';
@@ -26,6 +28,9 @@ class _FakeModelsApi implements ModelsApi {
   final Completer<ModelProfileList>? profilesCompleter;
   Object? failWith;
   bool failDeleteWith409 = false;
+  CreateModelProfileRequest? lastCreateRequest;
+  TestModelProfileRequest? lastTestRequest;
+  PutAccountModelPolicyRequest? lastPutPolicyRequest;
 
   Response<T> _ok<T>(T data, String path) => Response<T>(
         data: data,
@@ -147,9 +152,11 @@ class _FakeModelsApi implements ModelsApi {
     ProgressCallback? onReceiveProgress,
   }) async {
     final now = DateTime.utc(2026, 12, 12, 12, 0);
+    lastCreateRequest = createModelProfileRequest;
     final created = ModelProfile(
       id: 'prof_${profiles.length + 1}',
       scope: createModelProfileRequest.scope,
+      botId: createModelProfileRequest.botId,
       slug: createModelProfileRequest.slug,
       name: createModelProfileRequest.name,
       instructions: createModelProfileRequest.instructions,
@@ -228,6 +235,7 @@ class _FakeModelsApi implements ModelsApi {
     ProgressCallback? onSendProgress,
     ProgressCallback? onReceiveProgress,
   }) async {
+    lastTestRequest = testModelProfileRequest;
     return _ok(
       SelectDecision(
         selectionId: 'sel_1',
@@ -259,21 +267,40 @@ class _FakeModelsApi implements ModelsApi {
     ProgressCallback? onSendProgress,
     ProgressCallback? onReceiveProgress,
   }) async {
+    lastPutPolicyRequest = putAccountModelPolicyRequest;
     final saved = AccountModelPolicy(
       id: 'pol_acct_1',
       lockMode: putAccountModelPolicyRequest.lockMode,
       allowedModes: putAccountModelPolicyRequest.allowedModes ??
           <ModelRoutingMode>[ModelRoutingMode.cloud],
+      defaultCloudModel: putAccountModelPolicyRequest.defaultCloudModel,
+      allowedCloudModels: putAccountModelPolicyRequest.allowedCloudModels,
+      allowedLocalProviders: putAccountModelPolicyRequest.allowedLocalProviders,
       lockedProfileId: putAccountModelPolicyRequest.lockedProfileId,
       allowLocalByok: putAccountModelPolicyRequest.allowLocalByok ?? true,
       allowCustomProfileText:
           putAccountModelPolicyRequest.allowCustomProfileText ?? true,
-      maxReasoningEffort: ModelReasoningEffort.high,
-      maxCostTier: ModelCostTier.flagship,
-      version: (defaultPolicy?.version ?? 1) + 1,
+      maxReasoningEffort: putAccountModelPolicyRequest.maxReasoningEffort ??
+          ModelReasoningEffort.high,
+      maxCostTier:
+          putAccountModelPolicyRequest.maxCostTier ?? ModelCostTier.flagship,
+      version: (defaultPolicy?.version ?? 0) + 1,
       updatedAt: DateTime.utc(2026, 12, 12, 12, 15),
     );
     defaultPolicy = saved;
+    effectivePolicy = EffectiveModelPolicy(
+      lockMode: saved.lockMode,
+      allowedModes: saved.allowedModes,
+      defaultCloudModel: saved.defaultCloudModel,
+      allowedCloudModels: saved.allowedCloudModels,
+      allowedLocalProviders: saved.allowedLocalProviders,
+      lockedProfileId: saved.lockedProfileId,
+      allowLocalByok: saved.allowLocalByok,
+      allowCustomProfileText: saved.allowCustomProfileText,
+      maxReasoningEffort: saved.maxReasoningEffort,
+      maxCostTier: saved.maxCostTier,
+      appliedPolicyIds: <String>[saved.id],
+    );
     return _ok(saved, '/api/v1/models/policy');
   }
 
@@ -381,10 +408,13 @@ ShellPermissions _viewerPerms() => ShellPermissions.fromPayload(
       },
     );
 
+const String _kAtlasBotUlid = '01J00000000000000000000001';
+
 Future<void> _pumpModelProfiles(
   WidgetTester tester, {
   required _FakeModelsApi api,
   required ShellPermissions perms,
+  List<Bot>? bots,
 }) async {
   tester.view.physicalSize = const Size(1280, 2400);
   tester.view.devicePixelRatio = 1.0;
@@ -393,12 +423,25 @@ Future<void> _pumpModelProfiles(
     tester.view.resetDevicePixelRatio();
   });
 
+  final seededBots = bots ??
+      <Bot>[
+        Bot(id: _kAtlasBotUlid, name: 'Atlas'),
+      ];
+
   await tester.pumpWidget(
     ProviderScope(
       key: UniqueKey(),
       overrides: [
         modelsApiProvider.overrideWithValue(api),
         shellPermissionsProvider.overrideWith((ref) async => perms),
+        botsSnapshotProvider.overrideWith(
+          (ref) => Stream<CachedSnapshot<List<Bot>>>.value(
+            CachedSnapshot<List<Bot>>(
+              data: seededBots,
+              source: DataSource.network,
+            ),
+          ),
+        ),
       ],
       child: MaterialApp(
         theme: HugoTheme.dark(),
@@ -491,8 +534,10 @@ void main() {
         find.textContaining('Saved model profile "Finance Guard"'),
         findsOneWidget,
       );
+      expect(api.lastCreateRequest?.scope, equals(ModelProfileScope.bot));
+      expect(api.lastCreateRequest?.botId, equals(_kAtlasBotUlid));
 
-      // 4: profile-test-run
+      // 4: profile-test-run (strictly mutually exclusive profileId vs profileText)
       await tester.tap(find.byKey(const ValueKey<String>('profile-test-run')));
       await tester.pumpAndSettle();
       expect(
@@ -502,6 +547,11 @@ void main() {
       expect(
         find.textContaining('cloud:anthropic/claude-opus-4-5'),
         findsWidgets,
+      );
+      expect(
+        (api.lastTestRequest?.profileId != null) !=
+            (api.lastTestRequest?.profileText != null),
+        isTrue,
       );
 
       // 5: profile-delete (first verify 409 locked conflict, then clean delete)
@@ -546,14 +596,15 @@ void main() {
         find.byKey(const ValueKey<String>('policy-lock-mode-pick')),
       );
       await tester.pumpAndSettle();
-      await tester.tap(
+      // Under cloud_auto_only, local BYOK and custom profile text toggles are forced disabled (invalid under Auto Lockdown).
+      expect(
         find.byKey(const ValueKey<String>('policy-allow-local-toggle')),
+        findsOneWidget,
       );
-      await tester.pumpAndSettle();
-      await tester.tap(
+      expect(
         find.byKey(const ValueKey<String>('policy-allow-custom-toggle')),
+        findsOneWidget,
       );
-      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey<String>('policy-save')));
       await tester.pumpAndSettle();
       expect(find.text('CLOUD (Managed)'), findsWidgets);
@@ -561,6 +612,8 @@ void main() {
         find.textContaining('Managed by your organization — automatic cloud routing'),
         findsWidgets,
       );
+      expect(api.lastPutPolicyRequest?.allowLocalByok, isFalse);
+      expect(api.lastPutPolicyRequest?.allowCustomProfileText, isFalse);
 
       // Exercise ModelPickerSheet keys directly under curated policy
       ModelSelection? picked;
@@ -648,6 +701,129 @@ void main() {
       expect(
         find.byKey(const ValueKey<String>('profile-test-run')),
         findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'CAP-MDL-FL AC6 supports creating from empty state, blocks non-admin edit/delete on account/lockedByOrg profiles, and enforces picker policy & mutual exclusion',
+    (WidgetTester tester) async {
+      // 1. Empty state -> profile-new mounts profile-editor-card
+      final emptyApi = _FakeModelsApi(profiles: const <ModelProfile>[]);
+      await _pumpModelProfiles(tester, api: emptyApi, perms: _ownerPerms());
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('screen-state-empty')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey<String>('profile-new')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey<String>('profile-editor-card')),
+        findsOneWidget,
+      );
+
+      // 2. Member with model_profile:write (no admin) cannot edit/delete account or lockedByOrg profile
+      final memberPerms = ShellPermissions.fromPayload(
+        const <String, Object?>{
+          'permissions': <String>[
+            'model_profile:read',
+            'model_profile:write',
+            'model_policy:read',
+          ],
+        },
+      );
+      final seededApi = _FakeModelsApi(
+        profiles: _seededProfiles(),
+        defaultPolicy: _curatedAccountPolicy(),
+        effectivePolicy: _curatedEffectivePolicy(),
+      );
+      await _pumpModelProfiles(tester, api: seededApi, perms: memberPerms);
+      await tester.pumpAndSettle();
+      // First selected profile is prof_balanced (scope: account) -> save & delete hidden
+      expect(find.byKey(const ValueKey<String>('profile-save')), findsNothing);
+      expect(find.byKey(const ValueKey<String>('profile-delete')), findsNothing);
+
+      // Selecting user-scoped prof_local_first shows save & delete
+      await tester.tap(
+        find.byKey(const ValueKey<String>('model-profile-row-prof_local_first')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey<String>('profile-save')), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('profile-delete')), findsOneWidget);
+
+      // 3. ModelPickerSheet enforces mutual exclusion (profileId vs profileText) & allowLocalByok: false
+      ModelSelection? picked;
+      final restrictedPolicy = EffectiveModelPolicy(
+        lockMode: ModelLockMode.curated,
+        allowedModes: const <ModelRoutingMode>[
+          ModelRoutingMode.cloud,
+          ModelRoutingMode.profile,
+          ModelRoutingMode.manual,
+        ],
+        allowLocalByok: false,
+        allowCustomProfileText: true,
+        maxReasoningEffort: ModelReasoningEffort.medium,
+        maxCostTier: ModelCostTier.standard,
+        appliedPolicyIds: const <String>['pol_restricted'],
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: HugoTheme.dark(),
+          home: Scaffold(
+            body: ModelPickerSheet(
+              initialSelection: ModelSelection(
+                mode: ModelSelectionModeEnum.cloud,
+                reasoningEffort: ModelSelectionReasoningEffortEnum.auto,
+              ),
+              effectivePolicy: restrictedPolicy,
+              profiles: _seededProfiles(),
+              candidates: <SelectionCandidate>[
+                SelectionCandidate(
+                  modelRef: 'cloud:anthropic/claude-sonnet-4-5',
+                  providerScope: ModelProviderScope.cloud,
+                  provider: 'anthropic',
+                  modelId: 'claude-sonnet-4-5',
+                  displayName: 'Claude Sonnet 4.5',
+                  costTier: ModelCostTier.standard,
+                  supportsTools: true,
+                ),
+                SelectionCandidate(
+                  modelRef: 'local:ollama/qwen3-32b',
+                  providerScope: ModelProviderScope.local,
+                  provider: 'ollama',
+                  modelId: 'qwen3-32b',
+                  displayName: 'Qwen3 32B Local',
+                  costTier: ModelCostTier.economy,
+                  supportsTools: true,
+                ),
+              ],
+              onSelectionChanged: (ModelSelection s) => picked = s,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey<String>('model-mode-profile')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey<String>('model-profile-pick')));
+      await tester.pumpAndSettle();
+      expect(picked?.profileId, isNotNull);
+      expect(picked?.profileText, isNull);
+
+      await tester.enterText(
+        find.byKey(const ValueKey<String>('model-profile-custom-input')),
+        'Concise cloud only',
+      );
+      await tester.pumpAndSettle();
+      expect(picked?.profileId, isNull);
+      expect(picked?.profileText, equals('Concise cloud only'));
+
+      // Switching to manual only allows cloud candidate (local filtered out by allowLocalByok: false)
+      await tester.tap(find.byKey(const ValueKey<String>('model-mode-manual')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Qwen3 32B Local'), findsNothing);
+      expect(
+        picked?.modelRef,
+        equals('cloud:anthropic/claude-sonnet-4-5'),
       );
     },
   );

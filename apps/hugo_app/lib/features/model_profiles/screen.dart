@@ -5,6 +5,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app/auth_state.dart';
 import '../../app/screen_state.dart';
+import '../../data/repos/bot_repository.dart';
+import '../../data/repos/repo_result.dart';
 import 'controller.dart';
 import 'model_selector_widgets.dart';
 
@@ -72,6 +74,9 @@ class _ModelProfilesScreenState extends ConsumerState<ModelProfilesScreen> {
   }
 
   void _startNewProfile() {
+    ref
+        .read(modelProfilesControllerProvider.notifier)
+        .setDraftScope(ModelProfileScope.user);
     setState(() {
       _creatingNew = true;
       _syncedProfileId = null;
@@ -117,6 +122,14 @@ class _ModelProfilesScreenState extends ConsumerState<ModelProfilesScreen> {
   Widget build(BuildContext context) {
     final state = ref.watch(modelProfilesControllerProvider);
     final controller = ref.read(modelProfilesControllerProvider.notifier);
+    final availableBots = ref.watch(botsSnapshotProvider).maybeWhen(
+          data: (CachedSnapshot<List<Bot>> snap) => snap.data
+              .where(
+                (b) => b.id != null && b.id!.trim().isNotEmpty && b.deletedAt == null,
+              )
+              .toList(growable: false),
+          orElse: () => const <Bot>[],
+        );
     final perms = ref.watch(shellPermissionsProvider).maybeWhen(
           data: (ShellPermissions p) => p,
           orElse: ShellPermissions.empty,
@@ -129,6 +142,20 @@ class _ModelProfilesScreenState extends ConsumerState<ModelProfilesScreen> {
     final selected = state.selectedProfile;
     _syncProfileEditor(selected);
 
+    final bool canEditCurrentProfile;
+    if (_creatingNew) {
+      canEditCurrentProfile = state.draftScope == ModelProfileScope.account
+          ? canProfileAdmin
+          : (canProfileWrite || canProfileAdmin);
+    } else if (selected != null) {
+      canEditCurrentProfile =
+          (selected.scope == ModelProfileScope.account || selected.lockedByOrg)
+              ? canProfileAdmin
+              : (canProfileWrite || canProfileAdmin);
+    } else {
+      canEditCurrentProfile = false;
+    }
+
     final effective = state.effectivePolicy;
     final lockedProfileMatch = effective?.lockedProfileId != null
         ? state.profiles.where((p) => p.id == effective!.lockedProfileId)
@@ -136,8 +163,15 @@ class _ModelProfilesScreenState extends ConsumerState<ModelProfilesScreen> {
     final lockedProfileName =
         lockedProfileMatch.isNotEmpty ? lockedProfileMatch.first.name : null;
 
+    final effectiveStatus =
+        (state.status == HugoScreenStatus.empty && _creatingNew)
+            ? HugoScreenStatus.ready
+            : state.status;
+    final effectiveDraftBotId = state.draftBotId ??
+        (availableBots.isNotEmpty ? availableBots.first.id : null);
+
     return HugoScreenStateView(
-      status: state.status,
+      status: effectiveStatus,
       title: widget.governanceMode
           ? 'Model Governance'
           : 'Model Profiles & Governance',
@@ -149,7 +183,7 @@ class _ModelProfilesScreenState extends ConsumerState<ModelProfilesScreen> {
           'Offline — showing cached model profiles and effective governance policy.',
       onRetry: controller.load,
       animateSkeleton: false,
-      emptyAction: canProfileWrite
+      emptyAction: (canProfileWrite || canProfileAdmin)
           ? HugoButton(
               key: const ValueKey<String>('profile-new'),
               label: 'New profile',
@@ -196,8 +230,8 @@ class _ModelProfilesScreenState extends ConsumerState<ModelProfilesScreen> {
                         initialSelection: _previewSelection,
                         effectivePolicy: effective,
                         profiles: state.profiles,
-                        candidates:
-                            state.catalog?.items ?? const <SelectionCandidate>[],
+                        candidates: state.catalog?.items ??
+                            const <SelectionCandidate>[],
                         onSelectionChanged: (ModelSelection next) =>
                             setState(() => _previewSelection = next),
                       ),
@@ -211,6 +245,15 @@ class _ModelProfilesScreenState extends ConsumerState<ModelProfilesScreen> {
                 key: const ValueKey<String>('effective-model-policy-banner'),
                 effective: effective,
               ),
+            if (state.errorMessage != null) ...<Widget>[
+              const SizedBox(height: 10),
+              _ProfileCallout(
+                key: const ValueKey<String>('model-profiles-error-banner'),
+                kind: HugoStatusKind.error,
+                label: 'Error',
+                text: state.errorMessage!,
+              ),
+            ],
             if (state.statusMessage != null) ...<Widget>[
               const SizedBox(height: 10),
               _ProfileCallout(
@@ -239,7 +282,7 @@ class _ModelProfilesScreenState extends ConsumerState<ModelProfilesScreen> {
                     style: Theme.of(context).textTheme.titleMedium,
                   ),
                 ),
-                if (canProfileWrite)
+                if (canProfileWrite || canProfileAdmin)
                   HugoButton(
                     key: const ValueKey<String>('profile-new'),
                     label: 'New profile',
@@ -308,7 +351,8 @@ class _ModelProfilesScreenState extends ConsumerState<ModelProfilesScreen> {
                           key: const ValueKey<String>('profile-scope-pick'),
                           label: 'Scope: ${state.draftScope.value}',
                           variant: HugoButtonVariant.secondary,
-                          onPressed: canProfileWrite
+                          onPressed: (_creatingNew &&
+                                  (canProfileWrite || canProfileAdmin))
                               ? () {
                                   final allowed = <ModelProfileScope>[
                                     ModelProfileScope.user,
@@ -319,25 +363,58 @@ class _ModelProfilesScreenState extends ConsumerState<ModelProfilesScreen> {
                                   final idx = allowed.indexOf(state.draftScope);
                                   final next =
                                       allowed[(idx + 1) % allowed.length];
-                                  controller.setDraftScope(next);
+                                  controller.setDraftScope(
+                                    next,
+                                    defaultBotId: availableBots.isNotEmpty
+                                        ? availableBots.first.id
+                                        : null,
+                                  );
                                 }
                               : null,
                         ),
                       ],
                     ),
+                    if (_creatingNew &&
+                        state.draftScope == ModelProfileScope.bot) ...<Widget>[
+                      const SizedBox(height: 8),
+                      if (availableBots.isEmpty)
+                        Text(
+                          'No bots available in this tenant for a bot-scoped profile.',
+                          style: TextStyle(
+                            fontSize: tokens.typeCaptionSize,
+                            color: tokens.statusWarn,
+                          ),
+                        )
+                      else
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: <Widget>[
+                            for (final bot in availableBots)
+                              HugoChip(
+                                key: ValueKey<String>(
+                                  'profile-bot-pick-${bot.id}',
+                                ),
+                                label: bot.name ?? bot.id ?? 'Bot',
+                                selected: effectiveDraftBotId == bot.id,
+                                onTap: () => controller.setDraftBotId(bot.id),
+                              ),
+                          ],
+                        ),
+                    ],
                     const SizedBox(height: 10),
                     HugoTextField(
                       key: const ValueKey<String>('profile-name-input'),
                       controller: _nameController,
                       label: 'Profile name',
-                      enabled: canProfileWrite && !state.isMutating,
+                      enabled: canEditCurrentProfile && !state.isMutating,
                     ),
                     const SizedBox(height: 10),
                     HugoTextField(
                       key: const ValueKey<String>('profile-slug-input'),
                       controller: _slugController,
                       label: 'Slug',
-                      enabled: canProfileWrite && !state.isMutating,
+                      enabled: canEditCurrentProfile && !state.isMutating,
                     ),
                     const SizedBox(height: 10),
                     HugoTextField(
@@ -345,28 +422,33 @@ class _ModelProfilesScreenState extends ConsumerState<ModelProfilesScreen> {
                       controller: _instructionsController,
                       label: 'Natural-language routing instructions',
                       maxLines: 4,
-                      enabled: canProfileWrite && !state.isMutating,
+                      enabled: canEditCurrentProfile && !state.isMutating,
                     ),
                     const SizedBox(height: 10),
                     HugoTextField(
                       key: const ValueKey<String>('profile-fallback-input'),
                       controller: _fallbackController,
                       label: 'Fallback model reference (cloud: or local:)',
-                      enabled: canProfileWrite && !state.isMutating,
+                      enabled: canEditCurrentProfile && !state.isMutating,
                     ),
                     const SizedBox(height: 12),
                     Wrap(
                       spacing: 8,
                       runSpacing: 8,
                       children: <Widget>[
-                        if (canProfileWrite)
+                        if (canEditCurrentProfile)
                           HugoButton(
                             key: const ValueKey<String>('profile-save'),
                             label: _creatingNew
                                 ? 'Create profile'
                                 : 'Save profile',
                             loading: state.isMutating,
-                            onPressed: state.isMutating
+                            onPressed: (state.isMutating ||
+                                    (_creatingNew &&
+                                        state.draftScope ==
+                                            ModelProfileScope.bot &&
+                                        (effectiveDraftBotId == null ||
+                                            effectiveDraftBotId.isEmpty)))
                                 ? null
                                 : () async {
                                     final ok = await controller.saveProfile(
@@ -378,13 +460,19 @@ class _ModelProfilesScreenState extends ConsumerState<ModelProfilesScreen> {
                                       fallbackModelRef:
                                           _fallbackController.text,
                                       scope: state.draftScope,
+                                      botId: state.draftScope ==
+                                              ModelProfileScope.bot
+                                          ? effectiveDraftBotId
+                                          : null,
                                     );
                                     if (ok && mounted) {
                                       setState(() => _creatingNew = false);
                                     }
                                   },
                           ),
-                        if (canProfileWrite && !_creatingNew && selected != null)
+                        if (canEditCurrentProfile &&
+                            !_creatingNew &&
+                            selected != null)
                           HugoButton(
                             key: const ValueKey<String>('profile-delete'),
                             label: 'Delete profile',
@@ -414,12 +502,21 @@ class _ModelProfilesScreenState extends ConsumerState<ModelProfilesScreen> {
                       variant: HugoButtonVariant.secondary,
                       onPressed: state.isMutating
                           ? null
-                          : () => controller.testProfile(
-                                profileId: _creatingNew ? null : selected?.id,
-                                profileText: _instructionsController.text,
+                          : () {
+                              final draftText =
+                                  _instructionsController.text.trim();
+                              final isUnmodifiedSaved = !_creatingNew &&
+                                  selected != null &&
+                                  draftText == selected.instructions.trim();
+                              controller.testProfile(
+                                profileId:
+                                    isUnmodifiedSaved ? selected.id : null,
+                                profileText:
+                                    isUnmodifiedSaved ? null : draftText,
                                 fallbackModelRef: _fallbackController.text,
                                 samplePrompt: _samplePromptController.text,
-                              ),
+                              );
+                            },
                     ),
                     if (state.testDecision != null) ...<Widget>[
                       const SizedBox(height: 10),
@@ -526,7 +623,10 @@ class _ModelProfilesScreenState extends ConsumerState<ModelProfilesScreen> {
                                 ? 'Local BYOK: Allowed'
                                 : 'Local BYOK: Blocked',
                             selected: state.draftAllowLocalByok,
-                            onTap: controller.toggleAllowLocalByok,
+                            onTap: state.draftLockMode ==
+                                    ModelLockMode.cloudAutoOnly
+                                ? null
+                                : controller.toggleAllowLocalByok,
                           ),
                           HugoChip(
                             key: const ValueKey<String>(
@@ -536,7 +636,12 @@ class _ModelProfilesScreenState extends ConsumerState<ModelProfilesScreen> {
                                 ? 'Custom profile text: Allowed'
                                 : 'Custom profile text: Blocked',
                             selected: state.draftAllowCustomProfileText,
-                            onTap: controller.toggleAllowCustomProfileText,
+                            onTap: (state.draftLockMode ==
+                                        ModelLockMode.cloudAutoOnly ||
+                                    state.draftLockMode ==
+                                        ModelLockMode.profileLocked)
+                                ? null
+                                : controller.toggleAllowCustomProfileText,
                           ),
                         ],
                       ),
@@ -545,7 +650,11 @@ class _ModelProfilesScreenState extends ConsumerState<ModelProfilesScreen> {
                         key: const ValueKey<String>('policy-save'),
                         label: 'Save governance policy',
                         loading: state.isMutating,
-                        onPressed: state.isMutating
+                        onPressed: (state.isMutating ||
+                                (state.draftLockMode ==
+                                        ModelLockMode.profileLocked &&
+                                    (state.draftLockedProfileId == null ||
+                                        state.draftLockedProfileId!.isEmpty)))
                             ? null
                             : controller.saveGovernancePolicy,
                       ),

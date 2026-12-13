@@ -71,8 +71,7 @@ class _KnowledgeScreenState extends ConsumerState<KnowledgeScreen> {
           : 'Knowledge Hub & Learning Proposals',
       emptyMessage:
           'No knowledge entries or learning proposals recorded for this account yet.',
-      errorMessage:
-          state.errorMessage ?? 'Unable to load knowledge entries.',
+      errorMessage: state.errorMessage ?? 'Unable to load knowledge entries.',
       offlineMessage:
           'Offline — showing cached knowledge entries. Edits require reconnection.',
       onRetry: controller.load,
@@ -135,8 +134,7 @@ class _KnowledgeScreenState extends ConsumerState<KnowledgeScreen> {
                 message: state.conflictMessage!,
               ),
             ],
-            if (state.errorMessage != null &&
-                state.status == HugoScreenStatus.ready) ...<Widget>[
+            if (state.errorMessage != null) ...<Widget>[
               const SizedBox(height: 12),
               _BannerBox(
                 key: const ValueKey<String>('knowledge-error-banner'),
@@ -307,13 +305,30 @@ class _EntryDetailCard extends StatelessWidget {
   final VoidCallback onPromote;
   final ValueChanged<KnowledgeRevision?> onUndo;
 
+  KnowledgeRevision? _findPriorRevision() {
+    KnowledgeRevision? best;
+    for (final rev in revisions) {
+      if (rev.rev < entry.rev && (best == null || rev.rev > best.rev)) {
+        best = rev;
+      }
+    }
+    return best;
+  }
+
   @override
   Widget build(BuildContext context) {
     final tokens = context.hugoTokens;
     final isProposed = entry.status == KnowledgeStatus.proposed;
+    final isArchived = entry.status == KnowledgeStatus.archived;
+    final canEditEntry = entry.layer == KnowledgeLayer.globalKnowledge
+        ? canAdmin
+        : (canWrite || canAdmin);
     final canPromoteEntry =
         canAdmin && entry.layer != KnowledgeLayer.globalKnowledge;
-    final priorRevision = revisions.length > 1 ? revisions[1] : null;
+    final priorRevision = _findPriorRevision();
+    final undoLabel = priorRevision != null
+        ? 'Undo to rev ${priorRevision.rev}'
+        : (entry.rev > 1 ? 'Undo to rev ${entry.rev - 1}' : 'Archive rev 1');
 
     return DecoratedBox(
       decoration: BoxDecoration(
@@ -345,7 +360,7 @@ class _EntryDetailCard extends StatelessWidget {
               key: const ValueKey<String>('knowledge-title-input'),
               controller: titleController,
               label: 'Title',
-              enabled: canWrite && !isMutating,
+              enabled: canEditEntry && !isMutating,
             ),
             const SizedBox(height: 10),
             HugoTextField(
@@ -353,7 +368,7 @@ class _EntryDetailCard extends StatelessWidget {
               controller: contentController,
               label: 'Content',
               maxLines: 5,
-              enabled: canWrite && !isMutating,
+              enabled: canEditEntry && !isMutating,
             ),
             if (isProposed && canAdmin) ...<Widget>[
               const SizedBox(height: 10),
@@ -361,7 +376,8 @@ class _EntryDetailCard extends StatelessWidget {
                 key: const ValueKey<String>('knowledge-reject-reason-input'),
                 controller: rejectReasonController,
                 label: 'Rejection reason (optional)',
-                hintText: 'Explain why this learning proposal should not activate',
+                hintText:
+                    'Explain why this learning proposal should not activate',
                 enabled: !isMutating,
               ),
             ],
@@ -370,7 +386,7 @@ class _EntryDetailCard extends StatelessWidget {
               spacing: 8,
               runSpacing: 8,
               children: <Widget>[
-                if (canWrite)
+                if (canEditEntry)
                   HugoButton(
                     key: const ValueKey<String>('knowledge-save'),
                     label: 'Save revision',
@@ -398,14 +414,14 @@ class _EntryDetailCard extends StatelessWidget {
                     variant: HugoButtonVariant.secondary,
                     onPressed: isMutating ? null : onPromote,
                   ),
-                if (canWrite)
+                if (canEditEntry)
                   HugoButton(
                     key: const ValueKey<String>('knowledge-undo'),
-                    label: priorRevision != null
-                        ? 'Undo to rev ${priorRevision.rev}'
-                        : 'Undo revision',
+                    label: undoLabel,
                     variant: HugoButtonVariant.ghost,
-                    onPressed: isMutating ? null : () => onUndo(priorRevision),
+                    onPressed: (isMutating || isArchived)
+                        ? null
+                        : () => onUndo(priorRevision),
                   ),
               ],
             ),

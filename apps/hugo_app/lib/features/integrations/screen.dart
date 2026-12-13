@@ -40,6 +40,7 @@ class _IntegrationsScreenState extends ConsumerState<IntegrationsScreen> {
           orElse: ShellPermissions.empty,
         );
     final canConnect = perms.can('mcp_server', 'write');
+    final canPolicyWrite = perms.can('integration_policy', 'write');
     final canPolicyAdmin = perms.can('integration_policy', 'admin');
     final tokens = context.hugoTokens;
     final selectedTemplate = state.selectedTemplate;
@@ -88,6 +89,15 @@ class _IntegrationsScreenState extends ConsumerState<IntegrationsScreen> {
                 ),
               ],
             ),
+            if (state.errorMessage != null) ...<Widget>[
+              const SizedBox(height: 12),
+              _InfoStrip(
+                key: const ValueKey<String>('integrations-error-banner'),
+                kind: HugoStatusKind.error,
+                label: 'Error',
+                text: state.errorMessage!,
+              ),
+            ],
             if (state.statusMessage != null) ...<Widget>[
               const SizedBox(height: 12),
               _InfoStrip(
@@ -193,28 +203,40 @@ class _IntegrationsScreenState extends ConsumerState<IntegrationsScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
-                    HugoTextField(
-                      key: const ValueKey<String>('integration-discover-input'),
-                      controller: _discoverController,
-                      label: 'Domain to scan (Cloud Directory + DNS/Poppy + .well-known)',
-                      hintText: 'linear.app',
-                    ),
-                    const SizedBox(height: 10),
-                    HugoButton(
-                      key: const ValueKey<String>('integration-discover-btn'),
-                      label: 'Discover connectors',
-                      loading: state.isMutating,
-                      onPressed: state.isMutating
-                          ? null
-                          : () => controller
-                              .discoverDomain(_discoverController.text),
-                    ),
+                    if (canPolicyWrite) ...<Widget>[
+                      HugoTextField(
+                        key: const ValueKey<String>(
+                          'integration-discover-input',
+                        ),
+                        controller: _discoverController,
+                        label:
+                            'Domain to scan (Cloud Directory + DNS/Poppy + .well-known)',
+                        hintText: 'linear.app',
+                      ),
+                      const SizedBox(height: 10),
+                      HugoButton(
+                        key: const ValueKey<String>('integration-discover-btn'),
+                        label: 'Discover connectors',
+                        loading: state.isMutating,
+                        onPressed: state.isMutating
+                            ? null
+                            : () => controller
+                                .discoverDomain(_discoverController.text),
+                      ),
+                    ] else
+                      Text(
+                        'Discovery scanning requires integration_policy:write permission.',
+                        style: TextStyle(
+                          fontSize: tokens.typeCaptionSize,
+                          color: tokens.inkSecondary,
+                        ),
+                      ),
                     if (state.discovered.isNotEmpty) ...<Widget>[
                       const SizedBox(height: 12),
                       for (final item in state.discovered) ...<Widget>[
                         _DiscoveredRow(
                           item: item,
-                          canAdmin: canPolicyAdmin,
+                          canDecide: canPolicyWrite,
                           isMutating: state.isMutating,
                           onApprove: () => controller.decideDiscovered(
                             item,
@@ -344,17 +366,30 @@ class _IntegrationsScreenState extends ConsumerState<IntegrationsScreen> {
       };
 
   static HugoStatusKind _trustKind(String tier) {
-    final norm = tier.toLowerCase();
-    if (norm.contains('verified')) return HugoStatusKind.ok;
-    if (norm.contains('community')) return HugoStatusKind.info;
+    final norm = tier.trim().toLowerCase();
+    if (norm == 'verified' ||
+        norm == 'official' ||
+        norm == 'verified_first_party' ||
+        norm == 'verified_vendor' ||
+        norm == 'origin_verified') {
+      return HugoStatusKind.ok;
+    }
+    if (norm == 'community') return HugoStatusKind.info;
+    if (norm == 'untrusted') return HugoStatusKind.error;
+    if (norm == 'unverified') return HugoStatusKind.warn;
     return HugoStatusKind.warn;
   }
 
   static String _trustLabel(String tier) {
-    final norm = tier.toLowerCase();
+    final norm = tier.trim().toLowerCase();
+    if (norm == 'official') return 'Official';
+    if (norm == 'verified') return 'Verified';
     if (norm == 'verified_first_party') return 'Verified 1st Party';
     if (norm == 'verified_vendor') return 'Verified Vendor';
+    if (norm == 'origin_verified') return 'Origin Verified';
     if (norm == 'community') return 'Community';
+    if (norm == 'unverified') return 'Unverified';
+    if (norm == 'untrusted') return 'Untrusted';
     return tier;
   }
 }
@@ -362,21 +397,23 @@ class _IntegrationsScreenState extends ConsumerState<IntegrationsScreen> {
 class _DiscoveredRow extends StatelessWidget {
   const _DiscoveredRow({
     required this.item,
-    required this.canAdmin,
+    required this.canDecide,
     required this.isMutating,
     required this.onApprove,
     required this.onForceBrowser,
   });
 
   final DiscoveredIntegration item;
-  final bool canAdmin;
+  final bool canDecide;
   final bool isMutating;
   final VoidCallback onApprove;
   final VoidCallback onForceBrowser;
 
   bool get _isOriginVerified {
-    final t = item.trustTier.toLowerCase();
-    return t == 'verified_first_party' ||
+    final t = item.trustTier.trim().toLowerCase();
+    return t == 'official' ||
+        t == 'verified' ||
+        t == 'verified_first_party' ||
         t == 'verified_vendor' ||
         t == 'origin_verified';
   }
@@ -437,7 +474,7 @@ class _DiscoveredRow extends StatelessWidget {
                 ),
               ),
             ],
-            if (canAdmin) ...<Widget>[
+            if (canDecide) ...<Widget>[
               const SizedBox(height: 10),
               Wrap(
                 spacing: 8,

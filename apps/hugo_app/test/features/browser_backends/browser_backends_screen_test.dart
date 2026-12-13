@@ -7,6 +7,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hugo_api/hugo_api.dart';
 import 'package:hugo_app/app/auth_state.dart';
+import 'package:hugo_app/data/repos/bot_repository.dart';
+import 'package:hugo_app/data/repos/repo_result.dart';
 import 'package:hugo_app/features/browser_backends/browser_backends.dart';
 import 'package:hugo_ui/hugo_ui.dart';
 import 'package:material_ui/material_ui.dart';
@@ -23,6 +25,9 @@ class _FakeBrowserApi implements BrowserApi {
   Object? failWith;
   int policyVersion = 1;
   String? lastSubmittedSecret;
+  CreateBrowserBackendRequest? lastCreateRequest;
+  String? lastPutBotId;
+  PutBrowserRoutingRequest? lastPutRoutingRequest;
 
   Response<T> _ok<T>(T data, String path) => Response<T>(
         data: data,
@@ -67,6 +72,7 @@ class _FakeBrowserApi implements BrowserApi {
     ProgressCallback? onSendProgress,
     ProgressCallback? onReceiveProgress,
   }) async {
+    lastCreateRequest = createBrowserBackendRequest;
     lastSubmittedSecret = createBrowserBackendRequest.secret;
     final now = DateTime.utc(2026, 12, 12, 12, 0);
     final created = BrowserBackend(
@@ -202,10 +208,13 @@ class _FakeBrowserApi implements BrowserApi {
     ProgressCallback? onSendProgress,
     ProgressCallback? onReceiveProgress,
   }) async {
+    lastPutBotId = null;
+    lastPutRoutingRequest = putBrowserRoutingRequest;
     policyVersion++;
     return _ok(
       _policy(BrowserRoutingPolicyScopeEnum.org, null).copyWith(
         mode: putBrowserRoutingRequest.mode,
+        offlineFallback: putBrowserRoutingRequest.offlineFallback,
         rules: putBrowserRoutingRequest.rules ?? const <BrowserRoutingRule>[],
         version: policyVersion,
       ),
@@ -225,10 +234,13 @@ class _FakeBrowserApi implements BrowserApi {
     ProgressCallback? onSendProgress,
     ProgressCallback? onReceiveProgress,
   }) async {
+    lastPutBotId = botId;
+    lastPutRoutingRequest = putBrowserRoutingRequest;
     policyVersion++;
     return _ok(
       _policy(BrowserRoutingPolicyScopeEnum.bot, botId).copyWith(
         mode: putBrowserRoutingRequest.mode,
+        offlineFallback: putBrowserRoutingRequest.offlineFallback,
         rules: putBrowserRoutingRequest.rules ?? const <BrowserRoutingRule>[],
         version: policyVersion,
       ),
@@ -322,17 +334,25 @@ ShellPermissions _viewerPerms() => ShellPermissions.fromPayload(
       },
     );
 
+const String _kAtlasBotUlid = '01J00000000000000000000001';
+
 Future<void> _pumpBrowserScreen(
   WidgetTester tester, {
   required _FakeBrowserApi api,
   required ShellPermissions perms,
+  List<Bot>? bots,
 }) async {
-  tester.view.physicalSize = const Size(1280, 2200);
+  tester.view.physicalSize = const Size(1280, 2400);
   tester.view.devicePixelRatio = 1.0;
   addTearDown(() {
     tester.view.resetPhysicalSize();
     tester.view.resetDevicePixelRatio();
   });
+
+  final seededBots = bots ??
+      <Bot>[
+        Bot(id: _kAtlasBotUlid, name: 'Atlas'),
+      ];
 
   await tester.pumpWidget(
     ProviderScope(
@@ -340,6 +360,14 @@ Future<void> _pumpBrowserScreen(
       overrides: [
         browserApiProvider.overrideWithValue(api),
         shellPermissionsProvider.overrideWith((ref) async => perms),
+        botsSnapshotProvider.overrideWith(
+          (ref) => Stream<CachedSnapshot<List<Bot>>>.value(
+            CachedSnapshot<List<Bot>>(
+              data: seededBots,
+              source: DataSource.network,
+            ),
+          ),
+        ),
       ],
       child: MaterialApp(
         theme: HugoTheme.dark(),
@@ -400,14 +428,18 @@ void main() {
   );
 
   testWidgets(
-    'CAP-BRW-FL AC2 exercises all 11 S34 widget keys, clears BYOK secret after save, and blocks local_only + fallback_cloud_stealth',
+    'CAP-BRW-FL AC2 exercises all 11 S34 widget keys, clears BYOK secret after save, strips locked org rules on bot save, and blocks local_only + fallback_cloud_stealth',
     (WidgetTester tester) async {
       final api = _FakeBrowserApi(initialBackends: _seededBackends());
       await _pumpBrowserScreen(tester, api: api, perms: _ownerPerms());
       await tester.pumpAndSettle();
 
-      // 1 & 2: browser-backend-add & browser-backend-save (secret obscured + cleared)
+      // 1 & 2: browser-backend-add & browser-backend-save (secret obscured + cleared; select byok explicitly)
       await tester.tap(find.byKey(const ValueKey<String>('browser-backend-add')));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey<String>('browser-cred-source-byok')),
+      );
       await tester.pumpAndSettle();
       await tester.enterText(
         find.byKey(const ValueKey<String>('browser-backend-name-input')),
@@ -421,6 +453,10 @@ void main() {
       await tester.tap(find.byKey(const ValueKey<String>('browser-backend-save')));
       await tester.pumpAndSettle();
       expect(api.lastSubmittedSecret, equals(secretText));
+      expect(
+        api.lastCreateRequest?.credentialSource,
+        equals(BrowserCredentialSource.byok),
+      );
       expect(find.textContaining(secretText), findsNothing);
       expect(find.textContaining('Kernel Stealth'), findsWidgets);
 
@@ -437,23 +473,33 @@ void main() {
       expect(find.byKey(const ValueKey<String>('browser-test-result')), findsOneWidget);
       expect(find.textContaining('42 ms'), findsWidgets);
 
-      // 5 & 6: devtools-optin-toggle & devtools-revoke-tabs
+      // 5 & 6: devtools-optin-toggle calls BrowserApi; devtools-revoke-tabs is disabled host-local per D-047
       await tester.tap(
         find.byKey(const ValueKey<String>('devtools-optin-toggle')),
       );
       await tester.pumpAndSettle();
-      expect(find.textContaining('Opted in (Loopback)'), findsOneWidget);
-      await tester.tap(find.byKey(const ValueKey<String>('devtools-revoke-tabs')));
-      await tester.pumpAndSettle();
+      expect(find.text('Org enabled'), findsOneWidget);
       expect(
-        find.textContaining('Revoked all active Chrome DevTools MCP tab consents'),
+        find.byKey(const ValueKey<String>('devtools-revoke-tabs')),
         findsOneWidget,
       );
+      final revokeBtn = tester.widget<HugoButton>(
+        find.byKey(const ValueKey<String>('devtools-revoke-tabs')),
+      );
+      expect(revokeBtn.onPressed, isNull);
 
-      // 7 & 8: routing-scope-pick & routing-mode-pick
+      // 7 & 8: routing-scope-pick selects real ULID bot; selecting fallback_cloud_stealth then switching to local_only auto-resets offlineFallback to fail_host_offline
       await tester.tap(find.byKey(const ValueKey<String>('routing-scope-pick')));
       await tester.pumpAndSettle();
-      expect(find.textContaining('Bot: bot_atlas'), findsOneWidget);
+      expect(find.text('Bot: Atlas ($_kAtlasBotUlid)'), findsOneWidget);
+      await tester.tap(
+        find.byKey(
+          const ValueKey<String>(
+            'routing-offline-fallback-fallback_cloud_stealth',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey<String>('routing-mode-pick')));
       await tester.pumpAndSettle();
       expect(find.text('Mode: local_only'), findsOneWidget);
@@ -471,7 +517,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('VPN non-downgrade violation'), findsOneWidget);
 
-      // Fix offline action -> succeeds
+      // Fix offline action -> succeeds (and omits id; strips locked org rules on bot save)
       await tester.tap(
         find.byKey(const ValueKey<String>('new-rule-offline-queue_and_notify')),
       );
@@ -480,10 +526,20 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('#20 *.vpn.acme.test'), findsOneWidget);
 
-      // 10: routing-rule-save
+      // 10: routing-rule-save -> sends real ULID, omits rule id, strips locked org rule, uses fail_host_offline
       await tester.tap(find.byKey(const ValueKey<String>('routing-rule-save')));
       await tester.pumpAndSettle();
       expect(find.textContaining('Saved routing policy'), findsOneWidget);
+      expect(api.lastPutBotId, equals(_kAtlasBotUlid));
+      expect(
+        api.lastPutRoutingRequest?.offlineFallback,
+        equals(BrowserOfflineFallback.failHostOffline),
+      );
+      final sentRules = api.lastPutRoutingRequest?.rules ?? const <BrowserRoutingRule>[];
+      expect(sentRules.length, equals(1));
+      expect(sentRules.single.id, isNull);
+      expect(sentRules.single.locked, isNull);
+      expect(sentRules.single.domainPattern, equals('*.vpn.acme.test'));
 
       // 11: routing-preview-run
       await tester.tap(find.byKey(const ValueKey<String>('routing-preview-run')));
@@ -500,7 +556,7 @@ void main() {
   );
 
   testWidgets(
-    'CAP-BRW-FL AC3 hides/disables write and admin controls for viewer permission set',
+    'CAP-BRW-FL AC3 hides write and admin controls including browser-backend-test for viewer permission set',
     (WidgetTester tester) async {
       final api = _FakeBrowserApi(initialBackends: _seededBackends());
       await _pumpBrowserScreen(tester, api: api, perms: _viewerPerms());
@@ -509,6 +565,10 @@ void main() {
       expect(find.byKey(const ValueKey<String>('browser-backend-add')), findsNothing);
       expect(
         find.byKey(const ValueKey<String>('browser-backend-toggle')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('browser-backend-test')),
         findsNothing,
       );
       expect(
@@ -523,11 +583,7 @@ void main() {
         find.byKey(const ValueKey<String>('routing-rule-save')),
         findsNothing,
       );
-      // Read-only probe and route preview remain available.
-      expect(
-        find.byKey(const ValueKey<String>('browser-backend-test')),
-        findsOneWidget,
-      );
+      // Read-only route preview remains available with browser_routing:read.
       expect(
         find.byKey(const ValueKey<String>('routing-preview-run')),
         findsOneWidget,
@@ -536,7 +592,7 @@ void main() {
   );
 
   testWidgets(
-    'CAP-BRW-FL AC4 ProviderLiveViewPane opens signed URL on screen-takeover, supports handback, and completes signin-finish',
+    'CAP-BRW-FL AC4 ProviderLiveViewPane takes over when liveViewUrl is initially null, gates on sign_in:write, supports handback, and completes signin-finish',
     (WidgetTester tester) async {
       String? openedUrl;
       var handedBack = false;
@@ -547,11 +603,21 @@ void main() {
         status: 'pending',
         handoffMode: SignInRequestHandoffModeEnum.providerLiveView,
         backendKind: SignInRequestBackendKindEnum.browserbaseMcp,
-        liveViewUrl: 'https://live.browserbase.example/session/signed-token',
+        liveViewUrl: null,
+      );
+
+      final signInWriterPerms = ShellPermissions.fromPayload(
+        const <String, Object?>{
+          'permissions': <String>['sign_in:read', 'sign_in:write'],
+        },
       );
 
       await tester.pumpWidget(
         ProviderScope(
+          key: UniqueKey(),
+          overrides: [
+            shellPermissionsProvider.overrideWith((ref) async => signInWriterPerms),
+          ],
           child: MaterialApp(
             theme: HugoTheme.dark(),
             home: Scaffold(
@@ -560,6 +626,8 @@ void main() {
                 onOpenLiveViewUrl: (String u) => openedUrl = u,
                 onTakeOver: (SignInRequest r) async => r.copyWith(
                   status: 'taken_over',
+                  liveViewUrl:
+                      'https://live.browserbase.example/session/signed-token',
                 ),
                 onHandBack: () => handedBack = true,
                 onFinish: (SignInRequest r) async {
@@ -590,6 +658,68 @@ void main() {
       expect(finished, isTrue);
       expect(find.text('Completed'), findsOneWidget);
       expect(find.textContaining('Sign-in finished cleanly'), findsOneWidget);
+
+      // Without sign_in:write, takeover/handback/finish controls are hidden.
+      final signInViewerPerms = ShellPermissions.fromPayload(
+        const <String, Object?>{
+          'permissions': <String>['sign_in:read'],
+        },
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          key: UniqueKey(),
+          overrides: [
+            shellPermissionsProvider.overrideWith((ref) async => signInViewerPerms),
+          ],
+          child: MaterialApp(
+            theme: HugoTheme.dark(),
+            home: Scaffold(
+              body: ProviderLiveViewPane(signInRequest: req),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey<String>('screen-takeover')), findsNothing);
+      expect(find.byKey(const ValueKey<String>('screen-handback')), findsNothing);
+      expect(find.byKey(const ValueKey<String>('signin-finish')), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'CAP-BRW-FL AC6 renders add-backend form from empty state and supports vault_ref secretRef',
+    (WidgetTester tester) async {
+      final api = _FakeBrowserApi(initialBackends: const <BrowserBackend>[]);
+      await _pumpBrowserScreen(tester, api: api, perms: _ownerPerms());
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('screen-state-empty')), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey<String>('browser-backend-add')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey<String>('browser-backend-form')), findsOneWidget);
+
+      await tester.tap(
+        find.byKey(const ValueKey<String>('browser-cred-source-vault_ref')),
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey<String>('browser-backend-name-input')),
+        'Vault Stealth',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey<String>('browser-backend-secret-ref-input')),
+        'vault://secrets/browserbase-prod',
+      );
+      await tester.tap(find.byKey(const ValueKey<String>('browser-backend-save')));
+      await tester.pumpAndSettle();
+      expect(
+        api.lastCreateRequest?.credentialSource,
+        equals(BrowserCredentialSource.vaultRef),
+      );
+      expect(
+        api.lastCreateRequest?.secretRef,
+        equals('vault://secrets/browserbase-prod'),
+      );
     },
   );
 

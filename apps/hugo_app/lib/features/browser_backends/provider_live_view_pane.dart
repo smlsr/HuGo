@@ -4,6 +4,7 @@ import 'package:hugo_ui/hugo_ui.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../app/auth_state.dart';
 import 'controller.dart';
 
 /// Reusable `S07 Live computer` pane rendered whenever a [SignInRequest] uses
@@ -35,23 +36,42 @@ class _ProviderLiveViewPaneState extends ConsumerState<ProviderLiveViewPane> {
 
   late SignInRequest _request;
   bool _isTakenOver = false;
-  bool _isFinished = false;
   bool _busy = false;
   String? _statusMessage;
   String? _errorMessage;
 
+  bool get _isFinished => _request.status == 'finished';
+  bool get _isCancelled => _request.status == 'cancelled';
+  bool get _isTerminal => _isFinished || _isCancelled;
+
+  void _syncFromWidget(SignInRequest req) {
+    _request = req;
+    _isTakenOver = (req.status == 'taken_over') ||
+        (req.takeoverHolder != null && req.takeoverHolder!.isNotEmpty);
+    if (_isTerminal) {
+      _isTakenOver = false;
+    }
+  }
+
   @override
   void initState() {
     super.initState();
-    _request = widget.signInRequest;
-    _isTakenOver = (_request.status == 'taken_over') ||
-        (_request.takeoverHolder != null &&
-            _request.takeoverHolder!.isNotEmpty);
-    _isFinished = _request.status == 'finished';
+    _syncFromWidget(widget.signInRequest);
+  }
+
+  @override
+  void didUpdateWidget(covariant ProviderLiveViewPane oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.signInRequest != widget.signInRequest) {
+      setState(() {
+        _syncFromWidget(widget.signInRequest);
+        _errorMessage = null;
+      });
+    }
   }
 
   Future<void> _handleTakeOver() async {
-    if (_busy || _isFinished) return;
+    if (_busy || _isTerminal) return;
     setState(() {
       _busy = true;
       _errorMessage = null;
@@ -79,7 +99,7 @@ class _ProviderLiveViewPaneState extends ConsumerState<ProviderLiveViewPane> {
       if (!mounted) return;
       setState(() {
         _request = next;
-        _isTakenOver = true;
+        _isTakenOver = !_isTerminal;
         _busy = false;
         _statusMessage = liveUrl != null && liveUrl.isNotEmpty
             ? 'Live View session opened: $liveUrl'
@@ -95,7 +115,7 @@ class _ProviderLiveViewPaneState extends ConsumerState<ProviderLiveViewPane> {
   }
 
   void _handleHandBack() {
-    if (_busy || !_isTakenOver || _isFinished) return;
+    if (_busy || !_isTakenOver || _isTerminal) return;
     widget.onHandBack?.call();
     setState(() {
       _isTakenOver = false;
@@ -104,15 +124,17 @@ class _ProviderLiveViewPaneState extends ConsumerState<ProviderLiveViewPane> {
   }
 
   Future<void> _handleFinish() async {
-    if (_busy || _isFinished) return;
+    if (_busy || _isTerminal) return;
     setState(() {
       _busy = true;
       _errorMessage = null;
     });
     try {
       SignInRequest? updated;
+      bool acceptedQueued = false;
       if (widget.onFinish != null) {
         updated = await widget.onFinish!(_request);
+        acceptedQueued = updated?.queued == true && updated?.status != 'finished';
       } else if (_request.id != null && _request.id!.isNotEmpty) {
         final api = ref.read(browserSigninApiProvider);
         final resp = await api.finishSignIn(
@@ -123,14 +145,22 @@ class _ProviderLiveViewPaneState extends ConsumerState<ProviderLiveViewPane> {
           ),
         );
         updated = resp.data;
+        acceptedQueued = (resp.statusCode == 202 || updated?.queued == true) &&
+            updated?.status != 'finished';
       }
       if (!mounted) return;
       setState(() {
-        _request = updated ?? _request;
-        _isTakenOver = false;
-        _isFinished = true;
-        _busy = false;
-        _statusMessage = 'Sign-in finished cleanly';
+        if (acceptedQueued) {
+          _request = updated ?? _request;
+          _busy = false;
+          _statusMessage =
+              'Sign-in finish queued (202 Accepted) — waiting for offline host to confirm';
+        } else {
+          _request = updated ?? _request.copyWith(status: 'finished');
+          _isTakenOver = false;
+          _busy = false;
+          _statusMessage = 'Sign-in finished cleanly';
+        }
       });
     } catch (err) {
       if (!mounted) return;
@@ -144,6 +174,11 @@ class _ProviderLiveViewPaneState extends ConsumerState<ProviderLiveViewPane> {
   @override
   Widget build(BuildContext context) {
     final tokens = context.hugoTokens;
+    final perms = ref.watch(shellPermissionsProvider).maybeWhen(
+          data: (ShellPermissions p) => p,
+          orElse: ShellPermissions.empty,
+        );
+    final canSignInWrite = perms.can('sign_in', 'write');
     final isProviderLiveView =
         _request.handoffMode == SignInRequestHandoffModeEnum.providerLiveView;
 
@@ -152,6 +187,9 @@ class _ProviderLiveViewPaneState extends ConsumerState<ProviderLiveViewPane> {
     if (_isFinished) {
       pillKind = HugoStatusKind.ok;
       pillLabel = 'Completed';
+    } else if (_isCancelled) {
+      pillKind = HugoStatusKind.idle;
+      pillLabel = 'Cancelled';
     } else if (_isTakenOver) {
       pillKind = HugoStatusKind.info;
       pillLabel = 'Taken over';
@@ -226,34 +264,36 @@ class _ProviderLiveViewPaneState extends ConsumerState<ProviderLiveViewPane> {
                 ),
               ),
             ],
-            const SizedBox(height: 12),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: <Widget>[
-                HugoButton(
-                  key: const ValueKey<String>('screen-takeover'),
-                  label: _isTakenOver ? 'Live View open' : 'Take over',
-                  loading: _busy,
-                  onPressed:
-                      (_busy || _isFinished) ? null : _handleTakeOver,
-                ),
-                HugoButton(
-                  key: const ValueKey<String>('screen-handback'),
-                  label: 'Hand back',
-                  variant: HugoButtonVariant.secondary,
-                  onPressed: (_busy || !_isTakenOver || _isFinished)
-                      ? null
-                      : _handleHandBack,
-                ),
-                HugoButton(
-                  key: const ValueKey<String>('signin-finish'),
-                  label: 'Finish sign-in',
-                  variant: HugoButtonVariant.primary,
-                  onPressed: (_busy || _isFinished) ? null : _handleFinish,
-                ),
-              ],
-            ),
+            if (canSignInWrite) ...<Widget>[
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: <Widget>[
+                  HugoButton(
+                    key: const ValueKey<String>('screen-takeover'),
+                    label: _isTakenOver ? 'Live View open' : 'Take over',
+                    loading: _busy,
+                    onPressed:
+                        (_busy || _isTerminal) ? null : _handleTakeOver,
+                  ),
+                  HugoButton(
+                    key: const ValueKey<String>('screen-handback'),
+                    label: 'Hand back',
+                    variant: HugoButtonVariant.secondary,
+                    onPressed: (_busy || !_isTakenOver || _isTerminal)
+                        ? null
+                        : _handleHandBack,
+                  ),
+                  HugoButton(
+                    key: const ValueKey<String>('signin-finish'),
+                    label: 'Finish sign-in',
+                    variant: HugoButtonVariant.primary,
+                    onPressed: (_busy || _isTerminal) ? null : _handleFinish,
+                  ),
+                ],
+              ),
+            ],
           ],
         ),
       ),

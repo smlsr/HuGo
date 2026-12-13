@@ -7,6 +7,7 @@ import 'package:hugo_api/hugo_api.dart';
 import 'package:meta/meta.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../app/auth_state.dart';
 import '../../app/screen_state.dart';
 import '../../data/api_provider.dart';
 import '../../data/repos/repo_result.dart';
@@ -22,6 +23,7 @@ class ResearchState {
   const ResearchState({
     this.status = HugoScreenStatus.loading,
     this.bundles = const <ResearchBundle>[],
+    this.selectedBotId,
     this.selectedBundleId,
     this.detail,
     this.lastExportFormat,
@@ -33,6 +35,7 @@ class ResearchState {
 
   final HugoScreenStatus status;
   final List<ResearchBundle> bundles;
+  final String? selectedBotId;
   final String? selectedBundleId;
   final ResearchBundleDetail? detail;
   final ResearchArtifactFormat? lastExportFormat;
@@ -54,6 +57,8 @@ class ResearchState {
   ResearchState copyWith({
     HugoScreenStatus? status,
     List<ResearchBundle>? bundles,
+    String? selectedBotId,
+    bool clearSelectedBotId = false,
     String? selectedBundleId,
     bool clearSelection = false,
     ResearchBundleDetail? detail,
@@ -70,6 +75,9 @@ class ResearchState {
     return ResearchState(
       status: status ?? this.status,
       bundles: bundles ?? this.bundles,
+      selectedBotId: clearSelectedBotId
+          ? null
+          : (selectedBotId ?? this.selectedBotId),
       selectedBundleId:
           clearSelection ? null : (selectedBundleId ?? this.selectedBundleId),
       detail: clearDetail ? null : (detail ?? this.detail),
@@ -87,25 +95,45 @@ class ResearchState {
 
 class ResearchController extends Notifier<ResearchState> {
   static const Uuid _uuid = Uuid();
+  int _generation = 0;
 
   @override
   ResearchState build() {
-    final connectivity = ref.watch(connectivityStatusProvider);
+    final activeAccountId = ref.watch(activeAccountIdProvider);
+    final auth = ref.watch(authStateProvider);
+    final buildGen = ++_generation;
+
+    ref.listen<ConnectivityStatus>(connectivityStatusProvider, (prev, next) {
+      if (!ref.mounted || _generation != buildGen) return;
+      if (next == ConnectivityStatus.offline) {
+        state = state.copyWith(status: HugoScreenStatus.offline);
+      } else if (prev == ConnectivityStatus.offline &&
+          next == ConnectivityStatus.online) {
+        Future<void>.microtask(load);
+      }
+    });
+
     ref.listen<AsyncValue<HugoEvent>>(allEventsProvider, (_, next) {
+      if (!ref.mounted || _generation != buildGen) return;
       final event = next.asData?.value;
       if (event is ResearchBundleUpdatedEvent) {
         applyBundleUpdatedEvent(event);
       }
     });
-    Future<void>.microtask(load);
+
+    final initialOffline =
+        ref.read(connectivityStatusProvider) == ConnectivityStatus.offline;
+    if (auth.isSignedIn || activeAccountId.isEmpty) {
+      Future<void>.microtask(load);
+    }
     return ResearchState(
-      status: connectivity == ConnectivityStatus.offline
-          ? HugoScreenStatus.offline
-          : HugoScreenStatus.loading,
+      status:
+          initialOffline ? HugoScreenStatus.offline : HugoScreenStatus.loading,
     );
   }
 
   Future<void> load() async {
+    final gen = _generation;
     final api = ref.read(researchApiProvider);
     final connectivity = ref.read(connectivityStatusProvider);
     if (state.bundles.isEmpty) {
@@ -113,7 +141,7 @@ class ResearchController extends Notifier<ResearchState> {
     }
     try {
       final resp = await api.listResearchBundles(limit: 50);
-      if (!ref.mounted) return;
+      if (!ref.mounted || _generation != gen) return;
       final items = resp.data?.items ?? const <ResearchBundle>[];
       final nextStatus = connectivity == ConnectivityStatus.offline
           ? HugoScreenStatus.offline
@@ -134,7 +162,7 @@ class ResearchController extends Notifier<ResearchState> {
         await loadDetail(chosenId);
       }
     } catch (err) {
-      if (!ref.mounted) return;
+      if (!ref.mounted || _generation != gen) return;
       if (_isOfflineError(err)) {
         state = state.copyWith(
           status: HugoScreenStatus.offline,
@@ -149,32 +177,52 @@ class ResearchController extends Notifier<ResearchState> {
     }
   }
 
+  void setSelectedBotId(String? botId) {
+    state = state.copyWith(
+      selectedBotId: botId,
+      clearSelectedBotId: botId == null || botId.trim().isEmpty,
+      clearError: true,
+    );
+  }
+
   Future<void> loadDetail(String bundleId) async {
+    final gen = _generation;
     final api = ref.read(researchApiProvider);
     state = state.copyWith(
       selectedBundleId: bundleId,
       clearExport: true,
       clearStatusMessage: true,
+      clearError: true,
     );
     try {
       final resp = await api.getResearchBundle(id: bundleId);
-      if (!ref.mounted) return;
+      if (!ref.mounted || _generation != gen) return;
+      if (state.selectedBundleId != bundleId) return;
       if (resp.data != null) {
         state = state.copyWith(detail: resp.data);
       }
     } catch (err) {
-      if (!ref.mounted) return;
+      if (!ref.mounted || _generation != gen) return;
       state = state.copyWith(errorMessage: _describeError(err));
     }
   }
 
   Future<bool> createBundle({
-    required String botId,
+    String? botId,
     required String title,
     required String query,
     ResearchArtifactFormat artifactFormat = ResearchArtifactFormat.md,
   }) async {
     if (title.trim().isEmpty || query.trim().isEmpty) return false;
+    final resolvedBotId = (botId ?? state.selectedBotId)?.trim();
+    if (resolvedBotId == null || resolvedBotId.isEmpty) {
+      state = state.copyWith(
+        errorMessage: 'Select a target bot before launching a research bundle.',
+      );
+      return false;
+    }
+
+    final gen = _generation;
     final api = ref.read(researchApiProvider);
     state = state.copyWith(
       isMutating: true,
@@ -185,13 +233,13 @@ class ResearchController extends Notifier<ResearchState> {
       final resp = await api.createResearchBundle(
         idempotencyKey: _uuid.v4(),
         createResearchBundleRequest: CreateResearchBundleRequest(
-          botId: botId,
+          botId: resolvedBotId,
           title: title.trim(),
           query: query.trim(),
           artifactFormat: artifactFormat,
         ),
       );
-      if (!ref.mounted) return false;
+      if (!ref.mounted || _generation != gen) return false;
       final created = resp.data;
       if (created != null) {
         final summary = ResearchBundle(
@@ -225,7 +273,7 @@ class ResearchController extends Notifier<ResearchState> {
       state = state.copyWith(isMutating: false);
       return false;
     } catch (err) {
-      if (!ref.mounted) return false;
+      if (!ref.mounted || _generation != gen) return false;
       state = state.copyWith(
         isMutating: false,
         errorMessage: _describeError(err),
@@ -235,14 +283,19 @@ class ResearchController extends Notifier<ResearchState> {
   }
 
   Future<void> cancelBundle(String bundleId) async {
+    final gen = _generation;
     final api = ref.read(researchApiProvider);
-    state = state.copyWith(isMutating: true, clearStatusMessage: true);
+    state = state.copyWith(
+      isMutating: true,
+      clearStatusMessage: true,
+      clearError: true,
+    );
     try {
       final resp = await api.cancelResearchBundle(
         id: bundleId,
         idempotencyKey: _uuid.v4(),
       );
-      if (!ref.mounted) return;
+      if (!ref.mounted || _generation != gen) return;
       final cancelled = resp.data;
       if (cancelled != null) {
         final nextBundles = state.bundles
@@ -262,7 +315,7 @@ class ResearchController extends Notifier<ResearchState> {
         state = state.copyWith(isMutating: false);
       }
     } catch (err) {
-      if (!ref.mounted) return;
+      if (!ref.mounted || _generation != gen) return;
       state = state.copyWith(
         isMutating: false,
         errorMessage: _describeError(err),
@@ -274,15 +327,20 @@ class ResearchController extends Notifier<ResearchState> {
     String bundleId,
     ResearchArtifactFormat format,
   ) async {
+    final gen = _generation;
     final api = ref.read(researchApiProvider);
-    state = state.copyWith(isMutating: true, clearStatusMessage: true);
+    state = state.copyWith(
+      isMutating: true,
+      clearStatusMessage: true,
+      clearError: true,
+    );
     try {
       final resp = await api.exportResearchArtifact(
         id: bundleId,
         format: format,
         redirect: false,
       );
-      if (!ref.mounted) return;
+      if (!ref.mounted || _generation != gen) return;
       state = state.copyWith(
         lastExportFormat: format,
         lastExportContent: resp.data ?? '',
@@ -291,7 +349,7 @@ class ResearchController extends Notifier<ResearchState> {
         isMutating: false,
       );
     } catch (err) {
-      if (!ref.mounted) return;
+      if (!ref.mounted || _generation != gen) return;
       state = state.copyWith(
         isMutating: false,
         errorMessage: _describeError(err),
@@ -351,6 +409,6 @@ class ResearchController extends Notifier<ResearchState> {
 }
 
 final researchControllerProvider =
-    NotifierProvider<ResearchController, ResearchState>(
+    NotifierProvider.autoDispose<ResearchController, ResearchState>(
   ResearchController.new,
 );

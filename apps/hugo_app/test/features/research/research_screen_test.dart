@@ -8,6 +8,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hugo_api/events.gen.dart';
 import 'package:hugo_api/hugo_api.dart';
 import 'package:hugo_app/app/auth_state.dart';
+import 'package:hugo_app/data/repos/bot_repository.dart';
+import 'package:hugo_app/data/repos/repo_result.dart';
 import 'package:hugo_app/features/research/research.dart';
 import 'package:hugo_app/realtime/event_stream.dart';
 import 'package:hugo_ui/hugo_ui.dart';
@@ -23,6 +25,7 @@ class _FakeResearchApi implements ResearchApi {
   final List<ResearchBundle> bundles;
   final Completer<ResearchBundleList>? listCompleter;
   Object? failWith;
+  CreateResearchBundleRequest? lastCreateRequest;
 
   Response<T> _ok<T>(T data, String path) => Response<T>(
         data: data,
@@ -131,6 +134,7 @@ class _FakeResearchApi implements ResearchApi {
     ProgressCallback? onReceiveProgress,
   }) async {
     final now = DateTime.utc(2026, 12, 12, 12, 30);
+    lastCreateRequest = createResearchBundleRequest;
     final detail = ResearchBundleDetail(
       id: 'res_${bundles.length + 1}',
       botId: createResearchBundleRequest.botId,
@@ -251,11 +255,14 @@ ShellPermissions _viewerPerms() => ShellPermissions.fromPayload(
       },
     );
 
+const String _kAtlasBotUlid = '01J00000000000000000000001';
+
 Future<void> _pumpResearch(
   WidgetTester tester, {
   required _FakeResearchApi api,
   required ShellPermissions perms,
   StreamController<HugoEvent>? eventsController,
+  List<Bot>? bots,
 }) async {
   tester.view.physicalSize = const Size(1280, 1800);
   tester.view.devicePixelRatio = 1.0;
@@ -264,12 +271,25 @@ Future<void> _pumpResearch(
     tester.view.resetDevicePixelRatio();
   });
 
+  final seededBots = bots ??
+      <Bot>[
+        Bot(id: _kAtlasBotUlid, name: 'Atlas'),
+      ];
+
   await tester.pumpWidget(
     ProviderScope(
       key: UniqueKey(),
       overrides: [
         researchApiProvider.overrideWithValue(api),
         shellPermissionsProvider.overrideWith((ref) async => perms),
+        botsSnapshotProvider.overrideWith(
+          (ref) => Stream<CachedSnapshot<List<Bot>>>.value(
+            CachedSnapshot<List<Bot>>(
+              data: seededBots,
+              source: DataSource.network,
+            ),
+          ),
+        ),
         if (eventsController != null)
           allEventsProvider.overrideWith((ref) => eventsController.stream)
         else
@@ -411,6 +431,20 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.textContaining('API Gateway Benchmark'), findsWidgets);
+      expect(api.lastCreateRequest?.botId, equals(_kAtlasBotUlid));
+
+      // Empty state allows opening research-new-form directly
+      final emptyApi = _FakeResearchApi(initialBundles: const <ResearchBundle>[]);
+      await _pumpResearch(tester, api: emptyApi, perms: _writerPerms());
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('screen-state-empty')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey<String>('research-new-btn')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey<String>('research-new-form')), findsOneWidget);
+
+      // Re-pump ready state for cancel & viewer assertions
+      await _pumpResearch(tester, api: api, perms: _writerPerms());
+      await tester.pumpAndSettle();
 
       // research-bundle-row-<id> & research-cancel-btn
       await tester.tap(

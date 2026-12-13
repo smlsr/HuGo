@@ -6,6 +6,7 @@ import 'package:hugo_api/hugo_api.dart';
 import 'package:meta/meta.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../app/auth_state.dart';
 import '../../app/screen_state.dart';
 import '../../data/api_provider.dart';
 import '../../data/repos/repo_result.dart';
@@ -114,19 +115,37 @@ class KnowledgeState {
 
 class KnowledgeController extends Notifier<KnowledgeState> {
   static const Uuid _uuid = Uuid();
+  int _generation = 0;
 
   @override
   KnowledgeState build() {
-    final connectivity = ref.watch(connectivityStatusProvider);
-    Future<void>.microtask(load);
+    final activeAccountId = ref.watch(activeAccountIdProvider);
+    final auth = ref.watch(authStateProvider);
+    final buildGen = ++_generation;
+
+    ref.listen<ConnectivityStatus>(connectivityStatusProvider, (prev, next) {
+      if (!ref.mounted || _generation != buildGen) return;
+      if (next == ConnectivityStatus.offline) {
+        state = state.copyWith(status: HugoScreenStatus.offline);
+      } else if (prev == ConnectivityStatus.offline &&
+          next == ConnectivityStatus.online) {
+        Future<void>.microtask(load);
+      }
+    });
+
+    final initialOffline =
+        ref.read(connectivityStatusProvider) == ConnectivityStatus.offline;
+    if (auth.isSignedIn || activeAccountId.isEmpty) {
+      Future<void>.microtask(load);
+    }
     return KnowledgeState(
-      status: connectivity == ConnectivityStatus.offline
-          ? HugoScreenStatus.offline
-          : HugoScreenStatus.loading,
+      status:
+          initialOffline ? HugoScreenStatus.offline : HugoScreenStatus.loading,
     );
   }
 
   Future<void> load() async {
+    final gen = _generation;
     final api = ref.read(knowledgeApiProvider);
     final connectivity = ref.read(connectivityStatusProvider);
     if (state.entries.isEmpty) {
@@ -139,28 +158,33 @@ class KnowledgeController extends Notifier<KnowledgeState> {
 
     try {
       final resp = await api.listKnowledgeEntries(limit: 100);
-      if (!ref.mounted) return;
+      if (!ref.mounted || _generation != gen) return;
       final items = resp.data?.items ?? const <KnowledgeEntry>[];
       final nextStatus = connectivity == ConnectivityStatus.offline
           ? HugoScreenStatus.offline
           : (items.isEmpty ? HugoScreenStatus.empty : HugoScreenStatus.ready);
-      final chosenId = items.isNotEmpty
-          ? (items.any((e) => e.id == state.selectedEntryId)
+      final targetLayer = state.layerFilter.apiLayer;
+      final visible = targetLayer == null
+          ? items
+          : items.where((e) => e.layer == targetLayer).toList(growable: false);
+      final chosenId = visible.isNotEmpty
+          ? (visible.any((e) => e.id == state.selectedEntryId)
               ? state.selectedEntryId
-              : items.first.id)
+              : visible.first.id)
           : null;
       state = state.copyWith(
         status: nextStatus,
         entries: items,
         selectedEntryId: chosenId,
         clearSelection: chosenId == null,
+        revisions: chosenId == null ? const <KnowledgeRevision>[] : state.revisions,
         clearError: true,
       );
       if (chosenId != null) {
         await loadRevisions(chosenId);
       }
     } catch (err) {
-      if (!ref.mounted) return;
+      if (!ref.mounted || _generation != gen) return;
       if (_isOfflineError(err)) {
         state = state.copyWith(
           status: HugoScreenStatus.offline,
@@ -176,15 +200,17 @@ class KnowledgeController extends Notifier<KnowledgeState> {
   }
 
   Future<void> loadRevisions(String entryId) async {
+    final gen = _generation;
     final api = ref.read(knowledgeApiProvider);
     try {
       final resp = await api.listKnowledgeRevisions(entryId: entryId, limit: 50);
-      if (!ref.mounted) return;
+      if (!ref.mounted || _generation != gen) return;
+      if (state.selectedEntryId != entryId) return;
       state = state.copyWith(
         revisions: resp.data?.items ?? const <KnowledgeRevision>[],
       );
     } catch (_) {
-      // Keep existing revisions visible when revision history fetch fails.
+      // Non-fatal: entry remains readable even if revision history fails.
     }
   }
 
@@ -198,8 +224,10 @@ class KnowledgeController extends Notifier<KnowledgeState> {
       layerFilter: filter,
       selectedEntryId: nextId,
       clearSelection: nextId == null,
+      revisions: const <KnowledgeRevision>[],
       clearConflict: true,
       clearStatusMessage: true,
+      clearError: true,
     );
     if (nextId != null) {
       loadRevisions(nextId);
@@ -207,10 +235,13 @@ class KnowledgeController extends Notifier<KnowledgeState> {
   }
 
   void selectEntry(String entryId) {
+    if (state.selectedEntryId == entryId) return;
     state = state.copyWith(
       selectedEntryId: entryId,
+      revisions: const <KnowledgeRevision>[],
       clearConflict: true,
       clearStatusMessage: true,
+      clearError: true,
     );
     loadRevisions(entryId);
   }
@@ -221,11 +252,13 @@ class KnowledgeController extends Notifier<KnowledgeState> {
     required String content,
     String? summary,
   }) async {
+    final gen = _generation;
     final api = ref.read(knowledgeApiProvider);
     state = state.copyWith(
       isMutating: true,
       clearConflict: true,
       clearStatusMessage: true,
+      clearError: true,
     );
     try {
       final resp = await api.putKnowledgeEntry(
@@ -241,7 +274,7 @@ class KnowledgeController extends Notifier<KnowledgeState> {
           baseRev: entry.rev,
         ),
       );
-      if (!ref.mounted) return;
+      if (!ref.mounted || _generation != gen) return;
       final updated = resp.data;
       if (updated != null) {
         _replaceEntry(
@@ -253,7 +286,7 @@ class KnowledgeController extends Notifier<KnowledgeState> {
         state = state.copyWith(isMutating: false);
       }
     } catch (err) {
-      if (!ref.mounted) return;
+      if (!ref.mounted || _generation != gen) return;
       if (_isConflictError(err)) {
         state = state.copyWith(
           isMutating: false,
@@ -270,11 +303,13 @@ class KnowledgeController extends Notifier<KnowledgeState> {
   }
 
   Future<void> approveProposal(KnowledgeEntry entry) async {
+    final gen = _generation;
     final api = ref.read(knowledgeApiProvider);
     state = state.copyWith(
       isMutating: true,
       clearConflict: true,
       clearStatusMessage: true,
+      clearError: true,
     );
     try {
       final resp = await api.approveKnowledgeProposal(
@@ -284,7 +319,7 @@ class KnowledgeController extends Notifier<KnowledgeState> {
           expectedRev: entry.rev,
         ),
       );
-      if (!ref.mounted) return;
+      if (!ref.mounted || _generation != gen) return;
       final updated = resp.data;
       if (updated != null) {
         _replaceEntry(
@@ -296,7 +331,7 @@ class KnowledgeController extends Notifier<KnowledgeState> {
         state = state.copyWith(isMutating: false);
       }
     } catch (err) {
-      if (!ref.mounted) return;
+      if (!ref.mounted || _generation != gen) return;
       state = state.copyWith(
         isMutating: false,
         conflictMessage: _isConflictError(err)
@@ -308,11 +343,13 @@ class KnowledgeController extends Notifier<KnowledgeState> {
   }
 
   Future<void> rejectProposal(KnowledgeEntry entry, {String? reason}) async {
+    final gen = _generation;
     final api = ref.read(knowledgeApiProvider);
     state = state.copyWith(
       isMutating: true,
       clearConflict: true,
       clearStatusMessage: true,
+      clearError: true,
     );
     try {
       final resp = await api.rejectKnowledgeProposal(
@@ -325,7 +362,7 @@ class KnowledgeController extends Notifier<KnowledgeState> {
               : reason.trim(),
         ),
       );
-      if (!ref.mounted) return;
+      if (!ref.mounted || _generation != gen) return;
       final updated = resp.data;
       if (updated != null) {
         _replaceEntry(
@@ -337,7 +374,7 @@ class KnowledgeController extends Notifier<KnowledgeState> {
         state = state.copyWith(isMutating: false);
       }
     } catch (err) {
-      if (!ref.mounted) return;
+      if (!ref.mounted || _generation != gen) return;
       state = state.copyWith(
         isMutating: false,
         errorMessage: _describeError(err),
@@ -346,11 +383,13 @@ class KnowledgeController extends Notifier<KnowledgeState> {
   }
 
   Future<void> promoteEntry(KnowledgeEntry entry) async {
+    final gen = _generation;
     final api = ref.read(knowledgeApiProvider);
     state = state.copyWith(
       isMutating: true,
       clearConflict: true,
       clearStatusMessage: true,
+      clearError: true,
     );
     try {
       final resp = await api.promoteKnowledgeEntry(
@@ -360,7 +399,7 @@ class KnowledgeController extends Notifier<KnowledgeState> {
           targetLayer: KnowledgeLayer.globalKnowledge,
         ),
       );
-      if (!ref.mounted) return;
+      if (!ref.mounted || _generation != gen) return;
       final promoted = resp.data;
       if (promoted != null) {
         final exists = state.entries.any((e) => e.id == promoted.id);
@@ -369,9 +408,16 @@ class KnowledgeController extends Notifier<KnowledgeState> {
                 .map((e) => e.id == promoted.id ? promoted : e)
                 .toList(growable: false)
             : <KnowledgeEntry>[promoted, ...state.entries];
+        final nextFilter =
+            (state.layerFilter != KnowledgeLayerFilter.all &&
+                    state.layerFilter.apiLayer != promoted.layer)
+                ? KnowledgeLayerFilter.globalKnowledge
+                : state.layerFilter;
         state = state.copyWith(
           entries: updatedList,
+          layerFilter: nextFilter,
           selectedEntryId: promoted.id,
+          revisions: const <KnowledgeRevision>[],
           statusMessage:
               'Promoted ${promoted.key} to global_knowledge (${promoted.status.value})',
           isMutating: false,
@@ -381,7 +427,7 @@ class KnowledgeController extends Notifier<KnowledgeState> {
         state = state.copyWith(isMutating: false);
       }
     } catch (err) {
-      if (!ref.mounted) return;
+      if (!ref.mounted || _generation != gen) return;
       state = state.copyWith(
         isMutating: false,
         errorMessage: _describeError(err),
@@ -394,35 +440,46 @@ class KnowledgeController extends Notifier<KnowledgeState> {
     int? targetRev,
     String? revisionId,
   }) async {
+    final gen = _generation;
     final api = ref.read(knowledgeApiProvider);
     state = state.copyWith(
       isMutating: true,
       clearConflict: true,
       clearStatusMessage: true,
+      clearError: true,
     );
+    final isRev1Archive =
+        entry.rev <= 1 && targetRev == null && revisionId == null;
     try {
       final resp = await api.undoKnowledgeEntry(
         entryId: entry.id,
         idempotencyKey: _uuid.v4(),
-        undoKnowledgeEntryRequest: UndoKnowledgeEntryRequest(
-          targetRev: targetRev ?? (entry.rev > 1 ? entry.rev - 1 : 1),
-          revisionId: revisionId,
-          expectedRev: entry.rev,
-        ),
+        undoKnowledgeEntryRequest: isRev1Archive
+            ? UndoKnowledgeEntryRequest(
+                archiveOnRev1: true,
+                expectedRev: entry.rev,
+              )
+            : UndoKnowledgeEntryRequest(
+                targetRev: targetRev ?? (entry.rev - 1),
+                revisionId: revisionId,
+                expectedRev: entry.rev,
+              ),
       );
-      if (!ref.mounted) return;
+      if (!ref.mounted || _generation != gen) return;
       final restored = resp.data;
       if (restored != null) {
         _replaceEntry(
           restored,
-          statusMessage: 'Restored ${restored.key} to rev ${restored.rev}',
+          statusMessage: isRev1Archive
+              ? 'Archived ${restored.key} (rev 1)'
+              : 'Restored ${restored.key} to rev ${restored.rev}',
         );
         await loadRevisions(restored.id);
       } else {
         state = state.copyWith(isMutating: false);
       }
     } catch (err) {
-      if (!ref.mounted) return;
+      if (!ref.mounted || _generation != gen) return;
       state = state.copyWith(
         isMutating: false,
         errorMessage: _describeError(err),
@@ -473,6 +530,6 @@ class KnowledgeController extends Notifier<KnowledgeState> {
 }
 
 final knowledgeControllerProvider =
-    NotifierProvider<KnowledgeController, KnowledgeState>(
+    NotifierProvider.autoDispose<KnowledgeController, KnowledgeState>(
   KnowledgeController.new,
 );

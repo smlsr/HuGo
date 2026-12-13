@@ -41,7 +41,7 @@ class _StorageScreenState extends ConsumerState<StorageScreen> {
             ? 'Clear unpinned local cache?'
             : 'Clear ${categories.first.value} cache?',
         description:
-            'Only cloud-synced, unpinned objects are evicted. Pinned objects and browser_auth_profiles remain Protected from Clear Cache.',
+            'Only cloud-synced, unpinned local-cache objects are evicted. Pinned objects and browser_auth_profiles remain Protected from Clear Cache.',
         actions: <Widget>[
           HugoButton(
             key: const ValueKey<String>('storage-clear-cancel'),
@@ -83,6 +83,7 @@ class _StorageScreenState extends ConsumerState<StorageScreen> {
     }
 
     final summary = state.summary;
+    final hasActiveDevice = state.activeDeviceId != null;
 
     return HugoScreenStateView(
       status: state.status,
@@ -161,6 +162,36 @@ class _StorageScreenState extends ConsumerState<StorageScreen> {
                 ),
               ),
             ),
+            if (state.errorMessage != null) ...<Widget>[
+              const SizedBox(height: 12),
+              DecoratedBox(
+                key: const ValueKey<String>('storage-error-banner'),
+                decoration: BoxDecoration(
+                  color: tokens.surfaceElevated,
+                  borderRadius: BorderRadius.circular(tokens.radiusMd),
+                  border: Border.all(color: tokens.fillBorderStrong),
+                ),
+                child: Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  child: Row(
+                    children: <Widget>[
+                      HugoStatusPill(kind: HugoStatusKind.error, label: 'Error'),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          state.errorMessage!,
+                          style: TextStyle(
+                            fontSize: tokens.typeBodySize,
+                            color: tokens.inkPrimary,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
             if (state.statusMessage != null) ...<Widget>[
               const SizedBox(height: 12),
               DecoratedBox(
@@ -209,6 +240,16 @@ class _StorageScreenState extends ConsumerState<StorageScreen> {
                         'Device Storage Policy',
                         style: Theme.of(context).textTheme.titleMedium,
                       ),
+                      if (!hasActiveDevice) ...<Widget>[
+                        const SizedBox(height: 6),
+                        Text(
+                          'No host device connected — storage policy updates require an active device.',
+                          style: TextStyle(
+                            fontSize: tokens.typeCaptionSize,
+                            color: tokens.statusWarn,
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 10),
                       Wrap(
                         spacing: 8,
@@ -221,13 +262,15 @@ class _StorageScreenState extends ConsumerState<StorageScreen> {
                             label:
                                 'Default tier: ${state.draftDefaultTier.value}',
                             variant: HugoButtonVariant.secondary,
-                            onPressed: () {
-                              final next =
-                                  state.draftDefaultTier == StorageTier.cloud
-                                      ? StorageTier.host
-                                      : StorageTier.cloud;
-                              controller.setDraftDefaultTier(next);
-                            },
+                            onPressed: hasActiveDevice
+                                ? () {
+                                    final next = state.draftDefaultTier ==
+                                            StorageTier.cloud
+                                        ? StorageTier.host
+                                        : StorageTier.cloud;
+                                    controller.setDraftDefaultTier(next);
+                                  }
+                                : null,
                           ),
                         ],
                       ),
@@ -237,13 +280,14 @@ class _StorageScreenState extends ConsumerState<StorageScreen> {
                         controller: _capGbController,
                         label: 'Local cache cap (GB)',
                         hintText: '10',
+                        enabled: hasActiveDevice && !state.isMutating,
                       ),
                       const SizedBox(height: 12),
                       HugoButton(
                         key: const ValueKey<String>('storage-cache-save-btn'),
                         label: 'Save storage policy',
                         loading: state.isMutating,
-                        onPressed: state.isMutating
+                        onPressed: (state.isMutating || !hasActiveDevice)
                             ? null
                             : () {
                                 final parsed = int.tryParse(

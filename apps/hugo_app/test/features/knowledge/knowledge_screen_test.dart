@@ -23,6 +23,7 @@ class _FakeKnowledgeApi implements KnowledgeApi {
   final Completer<KnowledgeEntryList>? listCompleter;
   Object? failListWith;
   bool failPutWith409 = false;
+  UndoKnowledgeEntryRequest? lastUndoRequest;
 
   Response<T> _ok<T>(T data, String path) => Response<T>(
         data: data,
@@ -217,10 +218,14 @@ class _FakeKnowledgeApi implements KnowledgeApi {
     ProgressCallback? onSendProgress,
     ProgressCallback? onReceiveProgress,
   }) async {
+    lastUndoRequest = undoKnowledgeEntryRequest;
     final idx = entries.indexWhere((e) => e.id == entryId);
     final prev = entries[idx];
     final restored = prev.copyWith(
       content: 'Initial seeded content',
+      status: undoKnowledgeEntryRequest.archiveOnRev1 == true
+          ? KnowledgeStatus.archived
+          : prev.status,
       rev: prev.rev + 1,
     );
     entries[idx] = restored;
@@ -483,11 +488,19 @@ void main() {
         findsNothing,
       );
 
-      // Switch to a proposed global entry and verify approve/reject stay hidden.
+      // Switch to a proposed global entry and verify approve/reject/save/undo stay hidden for non-admin.
       await tester.tap(
         find.byKey(const ValueKey<String>('knowledge-entry-know_global_prop')),
       );
       await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey<String>('knowledge-save')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('knowledge-undo')),
+        findsNothing,
+      );
       expect(
         find.byKey(const ValueKey<String>('knowledge-proposal-approve')),
         findsNothing,
@@ -496,6 +509,35 @@ void main() {
         find.byKey(const ValueKey<String>('knowledge-proposal-reject')),
         findsNothing,
       );
+    },
+  );
+
+  testWidgets(
+    'CAP-KNOWLEDGE-FL AC4 sends archive_on_rev1 without target_rev when undoing a rev 1 entry',
+    (WidgetTester tester) async {
+      final now = DateTime.utc(2026, 12, 12, 9, 0);
+      final rev1Entry = KnowledgeEntry(
+        id: 'know_rev1',
+        layer: KnowledgeLayer.agentKnowledge,
+        scopeId: 'bot_atlas',
+        key: 'atlas.first',
+        title: 'First Rev Entry',
+        content: 'Initial content at rev 1',
+        status: KnowledgeStatus.active,
+        rev: 1,
+        updatedBy: 'atlas',
+        updatedAt: now,
+        createdAt: now,
+      );
+      final api = _FakeKnowledgeApi(initialEntries: <KnowledgeEntry>[rev1Entry]);
+      await _pumpKnowledge(tester, api: api, perms: _ownerPerms());
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey<String>('knowledge-undo')));
+      await tester.pumpAndSettle();
+      expect(api.lastUndoRequest?.archiveOnRev1, isTrue);
+      expect(api.lastUndoRequest?.targetRev, isNull);
+      expect(api.lastUndoRequest?.expectedRev, equals(1));
     },
   );
 

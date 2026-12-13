@@ -84,6 +84,31 @@ class ModelSelectorPill extends StatelessWidget {
   }
 }
 
+int _effortRank(ModelSelectionReasoningEffortEnum effort) => switch (effort) {
+      ModelSelectionReasoningEffortEnum.auto => 0,
+      ModelSelectionReasoningEffortEnum.none => 0,
+      ModelSelectionReasoningEffortEnum.low => 1,
+      ModelSelectionReasoningEffortEnum.medium => 2,
+      ModelSelectionReasoningEffortEnum.high => 3,
+      ModelSelectionReasoningEffortEnum.max => 4,
+    };
+
+int _policyMaxEffortRank(ModelReasoningEffort maxEffort) => switch (maxEffort) {
+      ModelReasoningEffort.auto => 4,
+      ModelReasoningEffort.none => 0,
+      ModelReasoningEffort.low => 1,
+      ModelReasoningEffort.medium => 2,
+      ModelReasoningEffort.high => 3,
+      ModelReasoningEffort.max => 4,
+    };
+
+int _costTierRank(ModelCostTier tier) => switch (tier) {
+      ModelCostTier.economy => 0,
+      ModelCostTier.standard => 1,
+      ModelCostTier.flagship => 2,
+      ModelCostTier.unlimited => 3,
+    };
+
 /// Presentation-only model selector sheet supporting `CLOUD`, `PROFILE`, and
 /// `MANUAL` (`cloud:` & `local:` grouped with explicit text scope, capability,
 /// and cost-tier labels) plus reasoning effort and inline profile saving.
@@ -118,19 +143,80 @@ class _ModelPickerSheetState extends State<ModelPickerSheet> {
   late ModelSelectionReasoningEffortEnum _effort;
   final TextEditingController _customTextController = TextEditingController();
 
+  bool get _isLockedCloud =>
+      widget.effectivePolicy.lockMode == ModelLockMode.cloudAutoOnly;
+
+  bool get _isProfileLocked =>
+      widget.effectivePolicy.lockMode == ModelLockMode.profileLocked;
+
+  bool get _canCloud =>
+      _isLockedCloud ||
+      (!_isProfileLocked &&
+          widget.effectivePolicy.allowedModes.contains(ModelRoutingMode.cloud));
+
+  bool get _canProfile =>
+      !_isLockedCloud &&
+      (_isProfileLocked ||
+          widget.effectivePolicy.allowedModes
+              .contains(ModelRoutingMode.profile));
+
+  bool get _canManual =>
+      !_isLockedCloud &&
+      !_isProfileLocked &&
+      widget.effectivePolicy.allowedModes.contains(ModelRoutingMode.manual);
+
+  bool _isEffortAllowed(ModelSelectionReasoningEffortEnum effort) {
+    final rank = _effortRank(effort);
+    if (rank == 0) return true; // `auto` always respects policy ceiling
+    return rank <= _policyMaxEffortRank(widget.effectivePolicy.maxReasoningEffort);
+  }
+
+  ModelSelectionModeEnum _coerceMode(ModelSelectionModeEnum requested) {
+    if (_isLockedCloud) return ModelSelectionModeEnum.cloud;
+    if (_isProfileLocked) return ModelSelectionModeEnum.profile;
+    return switch (requested) {
+      ModelSelectionModeEnum.cloud => _canCloud
+          ? ModelSelectionModeEnum.cloud
+          : (_canProfile
+              ? ModelSelectionModeEnum.profile
+              : ModelSelectionModeEnum.manual),
+      ModelSelectionModeEnum.profile => _canProfile
+          ? ModelSelectionModeEnum.profile
+          : (_canCloud
+              ? ModelSelectionModeEnum.cloud
+              : ModelSelectionModeEnum.manual),
+      ModelSelectionModeEnum.manual => _canManual
+          ? ModelSelectionModeEnum.manual
+          : (_canCloud
+              ? ModelSelectionModeEnum.cloud
+              : ModelSelectionModeEnum.profile),
+    };
+  }
+
   @override
   void initState() {
     super.initState();
-    _mode = widget.initialSelection.mode;
-    _selectedProfileId = widget.initialSelection.profileId ??
-        (widget.profiles.isNotEmpty ? widget.profiles.first.id : null);
+    _mode = _coerceMode(widget.initialSelection.mode);
+    final initialCustom = widget.initialSelection.profileText?.trim();
+    if (_isProfileLocked) {
+      _selectedProfileId = widget.effectivePolicy.lockedProfileId ??
+          (widget.profiles.isNotEmpty ? widget.profiles.first.id : null);
+    } else if (initialCustom != null &&
+        initialCustom.isNotEmpty &&
+        widget.effectivePolicy.allowCustomProfileText) {
+      _customTextController.text = initialCustom;
+      _selectedProfileId = null;
+    } else {
+      _selectedProfileId = widget.initialSelection.profileId ??
+          (widget.profiles.isNotEmpty ? widget.profiles.first.id : null);
+    }
     _selectedModelRef = widget.initialSelection.modelRef ??
         (widget.candidates.isNotEmpty ? widget.candidates.first.modelRef : null);
-    _effort = widget.initialSelection.reasoningEffort ??
+    final initialEffort = widget.initialSelection.reasoningEffort ??
         ModelSelectionReasoningEffortEnum.auto;
-    if (widget.initialSelection.profileText != null) {
-      _customTextController.text = widget.initialSelection.profileText!;
-    }
+    _effort = _isEffortAllowed(initialEffort)
+        ? initialEffort
+        : ModelSelectionReasoningEffortEnum.auto;
   }
 
   @override
@@ -140,16 +226,21 @@ class _ModelPickerSheetState extends State<ModelPickerSheet> {
   }
 
   void _emit() {
+    final customText = _customTextController.text.trim();
+    final useCustomText = _mode == ModelSelectionModeEnum.profile &&
+        !_isProfileLocked &&
+        widget.effectivePolicy.allowCustomProfileText &&
+        customText.isNotEmpty;
+    final effectiveProfileId = _mode == ModelSelectionModeEnum.profile
+        ? (_isProfileLocked
+            ? (widget.effectivePolicy.lockedProfileId ?? _selectedProfileId)
+            : (useCustomText ? null : _selectedProfileId))
+        : null;
     widget.onSelectionChanged(
       ModelSelection(
         mode: _mode,
-        profileId: _mode == ModelSelectionModeEnum.profile
-            ? _selectedProfileId
-            : null,
-        profileText: _mode == ModelSelectionModeEnum.profile &&
-                _customTextController.text.trim().isNotEmpty
-            ? _customTextController.text.trim()
-            : null,
+        profileId: effectiveProfileId,
+        profileText: useCustomText ? customText : null,
         modelRef: _mode == ModelSelectionModeEnum.manual
             ? _selectedModelRef
             : null,
@@ -162,14 +253,31 @@ class _ModelPickerSheetState extends State<ModelPickerSheet> {
   Widget build(BuildContext context) {
     final policy = widget.effectivePolicy;
     final tokens = context.hugoTokens;
-    final isLockedCloud = policy.lockMode == ModelLockMode.cloudAutoOnly;
-    final canProfile = !isLockedCloud &&
-        policy.allowedModes.contains(ModelRoutingMode.profile);
-    final canManual = !isLockedCloud &&
-        policy.allowedModes.contains(ModelRoutingMode.manual);
+    final visibleProfiles = _isProfileLocked && policy.lockedProfileId != null
+        ? widget.profiles
+            .where((p) => p.id == policy.lockedProfileId)
+            .toList(growable: false)
+        : widget.profiles;
+    final allowedCloud = policy.allowedCloudModels;
+    final allowedLocal = policy.allowedLocalProviders;
+    final maxCostRank = _costTierRank(policy.maxCostTier);
     final visibleCandidates = widget.candidates.where((c) {
-      if (c.providerScope == ModelProviderScope.local &&
-          !policy.allowLocalByok) {
+      if (c.providerScope == ModelProviderScope.local) {
+        if (!policy.allowLocalByok) return false;
+        if (allowedLocal != null &&
+            allowedLocal.isNotEmpty &&
+            !allowedLocal.contains(c.provider)) {
+          return false;
+        }
+      } else {
+        if (allowedCloud != null &&
+            allowedCloud.isNotEmpty &&
+            !allowedCloud.contains(c.modelRef) &&
+            !allowedCloud.contains(c.modelId)) {
+          return false;
+        }
+      }
+      if (_costTierRank(c.costTier) > maxCostRank) {
         return false;
       }
       return true;
@@ -177,9 +285,11 @@ class _ModelPickerSheetState extends State<ModelPickerSheet> {
 
     return HugoSheet(
       title: 'Model Selection',
-      subtitle: isLockedCloud
+      subtitle: _isLockedCloud
           ? 'Managed by your organization — automatic cloud routing'
-          : 'Choose CLOUD auto, a natural-language PROFILE, or a MANUAL model.',
+          : (_isProfileLocked
+              ? 'Locked by your organization to the assigned routing profile.'
+              : 'Choose CLOUD auto, a natural-language PROFILE, or a MANUAL model.'),
       child: SingleChildScrollView(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -189,26 +299,35 @@ class _ModelPickerSheetState extends State<ModelPickerSheet> {
               spacing: 8,
               runSpacing: 8,
               children: <Widget>[
-                HugoChip(
-                  key: const ValueKey<String>('model-mode-cloud'),
-                  label: 'CLOUD',
-                  selected: _mode == ModelSelectionModeEnum.cloud,
-                  onTap: () {
-                    setState(() => _mode = ModelSelectionModeEnum.cloud);
-                    _emit();
-                  },
-                ),
-                if (canProfile)
+                if (_canCloud)
+                  HugoChip(
+                    key: const ValueKey<String>('model-mode-cloud'),
+                    label: 'CLOUD',
+                    selected: _mode == ModelSelectionModeEnum.cloud,
+                    onTap: _isLockedCloud
+                        ? null
+                        : () {
+                            setState(
+                              () => _mode = ModelSelectionModeEnum.cloud,
+                            );
+                            _emit();
+                          },
+                  ),
+                if (_canProfile)
                   HugoChip(
                     key: const ValueKey<String>('model-mode-profile'),
                     label: 'PROFILE',
                     selected: _mode == ModelSelectionModeEnum.profile,
-                    onTap: () {
-                      setState(() => _mode = ModelSelectionModeEnum.profile);
-                      _emit();
-                    },
+                    onTap: _isProfileLocked
+                        ? null
+                        : () {
+                            setState(
+                              () => _mode = ModelSelectionModeEnum.profile,
+                            );
+                            _emit();
+                          },
                   ),
-                if (canManual)
+                if (_canManual)
                   HugoChip(
                     key: const ValueKey<String>('model-mode-manual'),
                     label: 'MANUAL',
@@ -221,37 +340,47 @@ class _ModelPickerSheetState extends State<ModelPickerSheet> {
               ],
             ),
             const SizedBox(height: 12),
-            if (_mode == ModelSelectionModeEnum.profile && canProfile) ...<Widget>[
+            if (_mode == ModelSelectionModeEnum.profile && _canProfile) ...<Widget>[
               Wrap(
                 spacing: 6,
                 runSpacing: 6,
                 children: <Widget>[
-                  for (var i = 0; i < widget.profiles.length; i++)
+                  for (var i = 0; i < visibleProfiles.length; i++)
                     HugoChip(
                       key: i == 0
                           ? const ValueKey<String>('model-profile-pick')
                           : ValueKey<String>(
-                              'model-profile-pick-${widget.profiles[i].id}',
+                              'model-profile-pick-${visibleProfiles[i].id}',
                             ),
-                      label: widget.profiles[i].name,
-                      selected: _selectedProfileId == widget.profiles[i].id,
-                      onTap: () {
-                        setState(
-                          () => _selectedProfileId = widget.profiles[i].id,
-                        );
-                        _emit();
-                      },
+                      label: visibleProfiles[i].name,
+                      selected: _selectedProfileId == visibleProfiles[i].id &&
+                          _customTextController.text.trim().isEmpty,
+                      onTap: _isProfileLocked
+                          ? null
+                          : () {
+                              _customTextController.clear();
+                              setState(
+                                () => _selectedProfileId = visibleProfiles[i].id,
+                              );
+                              _emit();
+                            },
                     ),
                 ],
               ),
-              if (policy.allowCustomProfileText) ...<Widget>[
+              if (!_isProfileLocked && policy.allowCustomProfileText) ...<Widget>[
                 const SizedBox(height: 10),
                 HugoTextField(
                   key: const ValueKey<String>('model-profile-custom-input'),
                   controller: _customTextController,
                   label: 'Ad-hoc routing instructions',
-                  hintText: 'Use fast cloud models for Q&A, deep reasoning for code',
-                  onChanged: (_) => _emit(),
+                  hintText:
+                      'Use fast cloud models for Q&A, deep reasoning for code',
+                  onChanged: (String value) {
+                    if (value.trim().isNotEmpty && _selectedProfileId != null) {
+                      setState(() => _selectedProfileId = null);
+                    }
+                    _emit();
+                  },
                 ),
                 const SizedBox(height: 8),
                 if (widget.onSaveInlineProfile != null)
@@ -269,7 +398,7 @@ class _ModelPickerSheetState extends State<ModelPickerSheet> {
                   ),
               ],
             ],
-            if (_mode == ModelSelectionModeEnum.manual && canManual) ...<Widget>[
+            if (_mode == ModelSelectionModeEnum.manual && _canManual) ...<Widget>[
               for (var i = 0; i < visibleCandidates.length; i++) ...<Widget>[
                 HugoListRow(
                   key: i == 0
@@ -312,7 +441,7 @@ class _ModelPickerSheetState extends State<ModelPickerSheet> {
             ],
             const SizedBox(height: 12),
             Text(
-              'Reasoning Effort',
+              'Reasoning Effort (max: ${policy.maxReasoningEffort.value})',
               style: TextStyle(
                 fontSize: tokens.typeCaptionSize,
                 color: tokens.inkSecondary,
@@ -326,21 +455,25 @@ class _ModelPickerSheetState extends State<ModelPickerSheet> {
                 for (var i = 0;
                     i < ModelSelectionReasoningEffortEnum.values.length;
                     i++)
-                  HugoChip(
-                    key: i == 0
-                        ? const ValueKey<String>('model-effort-pick')
-                        : ValueKey<String>(
-                            'model-effort-${ModelSelectionReasoningEffortEnum.values[i].value}',
-                          ),
-                    label: ModelSelectionReasoningEffortEnum.values[i].value,
-                    selected:
-                        _effort == ModelSelectionReasoningEffortEnum.values[i],
-                    onTap: () {
-                      setState(
-                        () => _effort =
-                            ModelSelectionReasoningEffortEnum.values[i],
+                  Builder(
+                    builder: (BuildContext _) {
+                      final effort = ModelSelectionReasoningEffortEnum.values[i];
+                      final allowed = _isEffortAllowed(effort);
+                      return HugoChip(
+                        key: i == 0
+                            ? const ValueKey<String>('model-effort-pick')
+                            : ValueKey<String>(
+                                'model-effort-${effort.value}',
+                              ),
+                        label: effort.value,
+                        selected: _effort == effort,
+                        onTap: allowed
+                            ? () {
+                                setState(() => _effort = effort);
+                                _emit();
+                              }
+                            : null,
                       );
-                      _emit();
                     },
                   ),
               ],

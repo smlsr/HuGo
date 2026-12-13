@@ -5,6 +5,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app/auth_state.dart';
 import '../../app/screen_state.dart';
+import '../../data/repos/bot_repository.dart';
+import '../../data/repos/repo_result.dart';
 import 'controller.dart';
 
 /// `S34 Browser Backends & Routing` (`/browser-backends`,
@@ -12,9 +14,10 @@ import 'controller.dart';
 ///
 /// Implements multi-backend Browser MCP configuration, metadata-only BYOK
 /// credential handling (input obscured and cleared on save; never displays
-/// plaintext secrets), local `hugod` Chrome DevTools MCP opt-in + tab consent
-/// revocation, org/bot hierarchical routing rules with VPN non-downgrade
-/// validation, and interactive URL routing preview (`CR-007`, `D-047`, `D-048`).
+/// plaintext secrets), org-level Chrome DevTools MCP availability (with
+/// device-local `hugod` opt-in/consent notice), org/bot hierarchical routing
+/// rules with VPN non-downgrade validation, and interactive URL routing
+/// preview (`CR-007`, `D-047`, `D-048`).
 class BrowserBackendsScreen extends ConsumerStatefulWidget {
   const BrowserBackendsScreen({
     super.key,
@@ -33,6 +36,7 @@ class BrowserBackendsScreen extends ConsumerStatefulWidget {
 class _BrowserBackendsScreenState extends ConsumerState<BrowserBackendsScreen> {
   final TextEditingController _backendNameController = TextEditingController();
   final TextEditingController _endpointUrlController = TextEditingController();
+  final TextEditingController _secretRefController = TextEditingController();
   final TextEditingController _secretController = TextEditingController();
   final TextEditingController _ruleDomainController = TextEditingController();
   final TextEditingController _previewUrlController = TextEditingController(
@@ -42,7 +46,7 @@ class _BrowserBackendsScreenState extends ConsumerState<BrowserBackendsScreen> {
   bool _showAddForm = false;
   BrowserBackendKind _newKind = BrowserBackendKind.playwrightMcp;
   BrowserRunsOn _newRunsOn = BrowserRunsOn.host;
-  final BrowserCredentialSource _newCredSource = BrowserCredentialSource.byok;
+  BrowserCredentialSource _newCredSource = BrowserCredentialSource.none;
   BrowserRoutingMode _newRuleMode = BrowserRoutingMode.localOnly;
   BrowserOfflineFallback _newRuleOffline =
       BrowserOfflineFallback.queueAndNotify;
@@ -62,6 +66,20 @@ class _BrowserBackendsScreenState extends ConsumerState<BrowserBackendsScreen> {
     super.initState();
     if (widget.initialBotId != null && widget.initialBotId!.isNotEmpty) {
       Future<void>.microtask(() {
+        if (!mounted) return;
+        ref
+            .read(browserBackendsControllerProvider.notifier)
+            .setRoutingScope(widget.initialBotId);
+      });
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant BrowserBackendsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialBotId != widget.initialBotId) {
+      Future<void>.microtask(() {
+        if (!mounted) return;
         ref
             .read(browserBackendsControllerProvider.notifier)
             .setRoutingScope(widget.initialBotId);
@@ -73,6 +91,7 @@ class _BrowserBackendsScreenState extends ConsumerState<BrowserBackendsScreen> {
   void dispose() {
     _backendNameController.dispose();
     _endpointUrlController.dispose();
+    _secretRefController.dispose();
     _secretController.dispose();
     _ruleDomainController.dispose();
     _previewUrlController.dispose();
@@ -93,6 +112,7 @@ class _BrowserBackendsScreenState extends ConsumerState<BrowserBackendsScreen> {
           credentialSource: secretValue.isNotEmpty
               ? BrowserCredentialSource.byok
               : _newCredSource,
+          secretRef: _secretRefController.text,
           secret: secretValue.isNotEmpty ? secretValue : null,
         );
     // Immediately clear secret text after save attempt so plaintext never
@@ -101,28 +121,72 @@ class _BrowserBackendsScreenState extends ConsumerState<BrowserBackendsScreen> {
     if (ok && mounted) {
       _backendNameController.clear();
       _endpointUrlController.clear();
-      setState(() => _showAddForm = false);
+      _secretRefController.clear();
+      setState(() {
+        _showAddForm = false;
+        _newCredSource = BrowserCredentialSource.none;
+      });
     }
+  }
+
+  List<String> _scopeCandidateBotIds(List<Bot> availableBots) {
+    final ids = <String>[];
+    if (widget.initialBotId != null && widget.initialBotId!.trim().isNotEmpty) {
+      ids.add(widget.initialBotId!.trim());
+    }
+    for (final bot in availableBots) {
+      final id = bot.id?.trim();
+      if (id != null &&
+          id.isNotEmpty &&
+          bot.deletedAt == null &&
+          !ids.contains(id)) {
+        ids.add(id);
+      }
+    }
+    return ids;
+  }
+
+  String _botLabel(List<Bot> availableBots, String botId) {
+    for (final bot in availableBots) {
+      if (bot.id == botId && bot.name != null && bot.name!.isNotEmpty) {
+        return '${bot.name} ($botId)';
+      }
+    }
+    return botId;
   }
 
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(browserBackendsControllerProvider);
     final controller = ref.read(browserBackendsControllerProvider.notifier);
+    final availableBots = ref.watch(botsSnapshotProvider).maybeWhen(
+          data: (CachedSnapshot<List<Bot>> snap) => snap.data,
+          orElse: () => const <Bot>[],
+        );
     final perms = ref.watch(shellPermissionsProvider).maybeWhen(
           data: (ShellPermissions p) => p,
           orElse: ShellPermissions.empty,
         );
-    final canBackendWrite = perms.can('browser_backend', 'write');
     final canBackendAdmin = perms.can('browser_backend', 'admin');
-    final canRoutingWrite = perms.can('browser_routing', 'write') ||
-        perms.can('browser_routing', 'admin');
+    final canBackendTest =
+        perms.can('browser_backend', 'write') || canBackendAdmin;
+    final canOrgRoutingAdmin = perms.can('browser_routing', 'admin');
+    final canBotRoutingWrite =
+        perms.can('browser_routing', 'write') || canOrgRoutingAdmin;
+    final canEditCurrentRoutingScope = state.routingScopeBotId == null
+        ? canOrgRoutingAdmin
+        : canBotRoutingWrite;
 
     final tokens = context.hugoTokens;
     final selected = state.selectedBackend;
+    final effectiveStatus =
+        (state.status == HugoScreenStatus.empty && _showAddForm)
+            ? HugoScreenStatus.ready
+            : state.status;
+    final candidateBotIds = _scopeCandidateBotIds(availableBots);
 
     return HugoScreenStateView(
-      status: state.status,
+      status: effectiveStatus,
       title: 'Browser Backends & Routing',
       emptyMessage: 'No browser backends registered for this account yet.',
       errorMessage:
@@ -131,7 +195,7 @@ class _BrowserBackendsScreenState extends ConsumerState<BrowserBackendsScreen> {
           'Offline — showing cached browser backend status and routing rules.',
       onRetry: controller.load,
       animateSkeleton: false,
-      emptyAction: canBackendWrite
+      emptyAction: canBackendAdmin
           ? HugoButton(
               key: const ValueKey<String>('browser-backend-add'),
               label: 'Add backend',
@@ -158,7 +222,7 @@ class _BrowserBackendsScreenState extends ConsumerState<BrowserBackendsScreen> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        'Manage Browser MCP adapters, metadata-only BYOK credentials, local Chrome DevTools opt-in, and domain routing rules.',
+                        'Manage Browser MCP adapters, metadata-only BYOK credentials, Chrome DevTools org availability, and domain routing rules.',
                         style: TextStyle(
                           fontSize: tokens.typeBodySize,
                           color: tokens.inkSecondary,
@@ -167,7 +231,7 @@ class _BrowserBackendsScreenState extends ConsumerState<BrowserBackendsScreen> {
                     ],
                   ),
                 ),
-                if (canBackendWrite)
+                if (canBackendAdmin)
                   HugoButton(
                     key: const ValueKey<String>('browser-backend-add'),
                     label: _showAddForm ? 'Close form' : 'Add backend',
@@ -177,6 +241,15 @@ class _BrowserBackendsScreenState extends ConsumerState<BrowserBackendsScreen> {
                   ),
               ],
             ),
+            if (state.errorMessage != null) ...<Widget>[
+              const SizedBox(height: 12),
+              _StatusCallout(
+                key: const ValueKey<String>('browser-error-banner'),
+                kind: HugoStatusKind.error,
+                label: 'Error',
+                text: state.errorMessage!,
+              ),
+            ],
             if (state.statusMessage != null) ...<Widget>[
               const SizedBox(height: 12),
               _StatusCallout(
@@ -195,20 +268,24 @@ class _BrowserBackendsScreenState extends ConsumerState<BrowserBackendsScreen> {
                 text: state.conflictMessage!,
               ),
             ],
-            if (_showAddForm && canBackendWrite) ...<Widget>[
+            if (_showAddForm && canBackendAdmin) ...<Widget>[
               const SizedBox(height: 16),
               _AddBackendCard(
                 nameController: _backendNameController,
                 endpointController: _endpointUrlController,
+                secretRefController: _secretRefController,
                 secretController: _secretController,
                 selectedKind: _newKind,
                 selectedRunsOn: _newRunsOn,
+                selectedCredSource: _newCredSource,
                 supportedKinds: _supportedKinds,
                 isMutating: state.isMutating,
                 onSelectKind: (BrowserBackendKind k) =>
                     setState(() => _newKind = k),
                 onSelectRunsOn: (BrowserRunsOn r) =>
                     setState(() => _newRunsOn = r),
+                onSelectCredSource: (BrowserCredentialSource c) =>
+                    setState(() => _newCredSource = c),
                 onSave: _saveNewBackend,
               ),
             ],
@@ -262,14 +339,15 @@ class _BrowserBackendsScreenState extends ConsumerState<BrowserBackendsScreen> {
                           ? null
                           : () => controller.toggleBackendEnabled(selected),
                     ),
-                  HugoButton(
-                    key: const ValueKey<String>('browser-backend-test'),
-                    label: 'Test health',
-                    variant: HugoButtonVariant.secondary,
-                    onPressed: state.isMutating
-                        ? null
-                        : () => controller.testBackend(selected),
-                  ),
+                  if (canBackendTest)
+                    HugoButton(
+                      key: const ValueKey<String>('browser-backend-test'),
+                      label: 'Test health',
+                      variant: HugoButtonVariant.secondary,
+                      onPressed: state.isMutating
+                          ? null
+                          : () => controller.testBackend(selected),
+                    ),
                 ],
               ),
               if (state.lastTestResult != null) ...<Widget>[
@@ -287,33 +365,51 @@ class _BrowserBackendsScreenState extends ConsumerState<BrowserBackendsScreen> {
               ],
             ],
             const SizedBox(height: 20),
-            _DevtoolsLocalCard(
-              optIn: state.devtoolsOptIn,
-              activeTabCount: state.activeDevtoolsTabConsents,
+            _DevtoolsOrgCard(
+              orgEnabled: state.devtoolsOrgEnabled,
               canAdmin: canBackendAdmin,
-              onToggleOptIn: controller.toggleDevtoolsOptIn,
-              onRevokeTabs: controller.revokeDevtoolsTabs,
+              isMutating: state.isMutating,
+              onToggleOrgAvailability: controller.toggleDevtoolsOrgAvailability,
             ),
             const SizedBox(height: 20),
             _RoutingPolicyCard(
               state: state,
-              canWrite: canRoutingWrite,
+              canWrite: canEditCurrentRoutingScope,
+              candidateBotIds: candidateBotIds,
+              botLabelBuilder: (String id) => _botLabel(availableBots, id),
               ruleDomainController: _ruleDomainController,
               newRuleMode: _newRuleMode,
               newRuleOffline: _newRuleOffline,
               previewUrlController: _previewUrlController,
               previewHostOnline: _previewHostOnline,
-              onToggleScope: () {
-                final nextScope =
-                    state.routingScopeBotId == null ? 'bot_atlas' : null;
-                controller.setRoutingScope(nextScope);
+              onCycleScope: () {
+                if (candidateBotIds.isEmpty) {
+                  if (state.routingScopeBotId != null) {
+                    controller.setRoutingScope(null);
+                  }
+                  return;
+                }
+                final current = state.routingScopeBotId;
+                if (current == null) {
+                  controller.setRoutingScope(candidateBotIds.first);
+                } else {
+                  final idx = candidateBotIds.indexOf(current);
+                  if (idx >= 0 && idx + 1 < candidateBotIds.length) {
+                    controller.setRoutingScope(candidateBotIds[idx + 1]);
+                  } else {
+                    controller.setRoutingScope(null);
+                  }
+                }
               },
+              onSelectScopeBot: (String? botId) =>
+                  controller.setRoutingScope(botId),
               onCycleMode: () {
                 const modes = BrowserRoutingMode.values;
                 final next = modes[
                     (modes.indexOf(state.draftMode) + 1) % modes.length];
                 controller.setDraftMode(next);
               },
+              onSelectOfflineFallback: controller.setDraftOfflineFallback,
               onSelectNewRuleMode: (BrowserRoutingMode m) =>
                   setState(() => _newRuleMode = m),
               onSelectNewRuleOffline: (BrowserOfflineFallback f) =>
@@ -365,25 +461,31 @@ class _AddBackendCard extends StatelessWidget {
   const _AddBackendCard({
     required this.nameController,
     required this.endpointController,
+    required this.secretRefController,
     required this.secretController,
     required this.selectedKind,
     required this.selectedRunsOn,
+    required this.selectedCredSource,
     required this.supportedKinds,
     required this.isMutating,
     required this.onSelectKind,
     required this.onSelectRunsOn,
+    required this.onSelectCredSource,
     required this.onSave,
   });
 
   final TextEditingController nameController;
   final TextEditingController endpointController;
+  final TextEditingController secretRefController;
   final TextEditingController secretController;
   final BrowserBackendKind selectedKind;
   final BrowserRunsOn selectedRunsOn;
+  final BrowserCredentialSource selectedCredSource;
   final List<BrowserBackendKind> supportedKinds;
   final bool isMutating;
   final ValueChanged<BrowserBackendKind> onSelectKind;
   final ValueChanged<BrowserRunsOn> onSelectRunsOn;
+  final ValueChanged<BrowserCredentialSource> onSelectCredSource;
   final VoidCallback onSave;
 
   @override
@@ -441,12 +543,36 @@ class _AddBackendCard extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 10),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: <Widget>[
+                for (final cred in BrowserCredentialSource.values)
+                  HugoChip(
+                    key: ValueKey<String>('browser-cred-source-${cred.value}'),
+                    label: 'Credentials: ${cred.value}',
+                    selected: selectedCredSource == cred,
+                    onTap: () => onSelectCredSource(cred),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 10),
             HugoTextField(
               key: const ValueKey<String>('browser-backend-endpoint-input'),
               controller: endpointController,
               label: 'Endpoint URL (optional)',
               hintText: 'https://mcp.browserbase.example/sse',
             ),
+            if (selectedCredSource ==
+                BrowserCredentialSource.vaultRef) ...<Widget>[
+              const SizedBox(height: 10),
+              HugoTextField(
+                key: const ValueKey<String>('browser-backend-secret-ref-input'),
+                controller: secretRefController,
+                label: 'Secret reference (vault / env / keychain)',
+                hintText: 'vault:acme/browserbase-api-key',
+              ),
+            ],
             const SizedBox(height: 10),
             HugoTextField(
               key: const ValueKey<String>('browser-backend-secret-input'),
@@ -469,20 +595,18 @@ class _AddBackendCard extends StatelessWidget {
   }
 }
 
-class _DevtoolsLocalCard extends StatelessWidget {
-  const _DevtoolsLocalCard({
-    required this.optIn,
-    required this.activeTabCount,
+class _DevtoolsOrgCard extends StatelessWidget {
+  const _DevtoolsOrgCard({
+    required this.orgEnabled,
     required this.canAdmin,
-    required this.onToggleOptIn,
-    required this.onRevokeTabs,
+    required this.isMutating,
+    required this.onToggleOrgAvailability,
   });
 
-  final bool optIn;
-  final int activeTabCount;
+  final bool orgEnabled;
   final bool canAdmin;
-  final VoidCallback onToggleOptIn;
-  final VoidCallback onRevokeTabs;
+  final bool isMutating;
+  final VoidCallback onToggleOrgAvailability;
 
   @override
   Widget build(BuildContext context) {
@@ -502,19 +626,19 @@ class _DevtoolsLocalCard extends StatelessWidget {
               children: <Widget>[
                 Expanded(
                   child: Text(
-                    'Local hugod Chrome DevTools MCP',
+                    'Chrome DevTools MCP (Org Availability & Local hugod)',
                     style: Theme.of(context).textTheme.titleMedium,
                   ),
                 ),
                 HugoStatusPill(
-                  kind: optIn ? HugoStatusKind.warn : HugoStatusKind.idle,
-                  label: optIn ? 'Opted in (Loopback)' : 'Opt-in off',
+                  kind: orgEnabled ? HugoStatusKind.warn : HugoStatusKind.idle,
+                  label: orgEnabled ? 'Org enabled' : 'Org disabled',
                 ),
               ],
             ),
             const SizedBox(height: 6),
             Text(
-              'Strict loopback-only (127.0.0.1) attachment with explicit domain allowlist and per-tab user consent. Active tab consents: $activeTabCount.',
+              'Org toggle controls whether chrome-devtools-mcp is permitted. Device opt-in (BROWSER_CHROME_DEVTOOLS_ENABLED on loopback 127.0.0.1) and per-tab consent revocation are device-local on each host\'s hugod tray banner (D-047).',
               style: TextStyle(
                 fontSize: tokens.typeCaptionSize,
                 color: tokens.inkSecondary,
@@ -528,17 +652,17 @@ class _DevtoolsLocalCard extends StatelessWidget {
                 children: <Widget>[
                   HugoButton(
                     key: const ValueKey<String>('devtools-optin-toggle'),
-                    label: optIn
-                        ? 'Disable DevTools opt-in'
-                        : 'Enable DevTools opt-in',
+                    label: orgEnabled
+                        ? 'Disable DevTools org availability'
+                        : 'Enable DevTools org availability',
                     variant: HugoButtonVariant.secondary,
-                    onPressed: onToggleOptIn,
+                    onPressed: isMutating ? null : onToggleOrgAvailability,
                   ),
-                  HugoButton(
-                    key: const ValueKey<String>('devtools-revoke-tabs'),
-                    label: 'Revoke all tab consents',
+                  const HugoButton(
+                    key: ValueKey<String>('devtools-revoke-tabs'),
+                    label: 'Revoke tabs (host-local on hugod)',
                     variant: HugoButtonVariant.danger,
-                    onPressed: onRevokeTabs,
+                    onPressed: null,
                   ),
                 ],
               ),
@@ -553,13 +677,17 @@ class _RoutingPolicyCard extends StatelessWidget {
   const _RoutingPolicyCard({
     required this.state,
     required this.canWrite,
+    required this.candidateBotIds,
+    required this.botLabelBuilder,
     required this.ruleDomainController,
     required this.newRuleMode,
     required this.newRuleOffline,
     required this.previewUrlController,
     required this.previewHostOnline,
-    required this.onToggleScope,
+    required this.onCycleScope,
+    required this.onSelectScopeBot,
     required this.onCycleMode,
+    required this.onSelectOfflineFallback,
     required this.onSelectNewRuleMode,
     required this.onSelectNewRuleOffline,
     required this.onAddRule,
@@ -570,13 +698,17 @@ class _RoutingPolicyCard extends StatelessWidget {
 
   final BrowserBackendsState state;
   final bool canWrite;
+  final List<String> candidateBotIds;
+  final String Function(String botId) botLabelBuilder;
   final TextEditingController ruleDomainController;
   final BrowserRoutingMode newRuleMode;
   final BrowserOfflineFallback newRuleOffline;
   final TextEditingController previewUrlController;
   final bool previewHostOnline;
-  final VoidCallback onToggleScope;
+  final VoidCallback onCycleScope;
+  final ValueChanged<String?> onSelectScopeBot;
   final VoidCallback onCycleMode;
+  final ValueChanged<BrowserOfflineFallback> onSelectOfflineFallback;
   final ValueChanged<BrowserRoutingMode> onSelectNewRuleMode;
   final ValueChanged<BrowserOfflineFallback> onSelectNewRuleOffline;
   final VoidCallback onAddRule;
@@ -610,7 +742,7 @@ class _RoutingPolicyCard extends StatelessWidget {
                   kind: HugoStatusKind.info,
                   label: state.routingScopeBotId == null
                       ? 'Org Default'
-                      : 'Bot: ${state.routingScopeBotId}',
+                      : 'Bot: ${botLabelBuilder(state.routingScopeBotId!)}',
                 ),
               ],
             ),
@@ -623,9 +755,12 @@ class _RoutingPolicyCard extends StatelessWidget {
                   key: const ValueKey<String>('routing-scope-pick'),
                   label: state.routingScopeBotId == null
                       ? 'Scope: Org Default'
-                      : 'Scope: Bot (${state.routingScopeBotId})',
+                      : 'Scope: Bot (${botLabelBuilder(state.routingScopeBotId!)})',
                   variant: HugoButtonVariant.secondary,
-                  onPressed: onToggleScope,
+                  onPressed: (candidateBotIds.isEmpty &&
+                          state.routingScopeBotId == null)
+                      ? null
+                      : onCycleScope,
                 ),
                 HugoButton(
                   key: const ValueKey<String>('routing-mode-pick'),
@@ -635,6 +770,81 @@ class _RoutingPolicyCard extends StatelessWidget {
                 ),
               ],
             ),
+            if (candidateBotIds.isNotEmpty) ...<Widget>[
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: <Widget>[
+                  HugoChip(
+                    key: const ValueKey<String>('routing-scope-org'),
+                    label: 'Org Default',
+                    selected: state.routingScopeBotId == null,
+                    onTap: () => onSelectScopeBot(null),
+                  ),
+                  for (final botId in candidateBotIds)
+                    HugoChip(
+                      key: ValueKey<String>('routing-scope-bot-$botId'),
+                      label: botLabelBuilder(botId),
+                      selected: state.routingScopeBotId == botId,
+                      onTap: () => onSelectScopeBot(botId),
+                    ),
+                ],
+              ),
+            ],
+            const SizedBox(height: 10),
+            Text(
+              'Policy Offline Fallback',
+              style: Theme.of(context).textTheme.titleSmall,
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: <Widget>[
+                for (final f in BrowserOfflineFallback.values)
+                  HugoChip(
+                    key: ValueKey<String>('routing-offline-fallback-${f.value}'),
+                    label: f.value,
+                    selected: state.draftOfflineFallback == f,
+                    onTap: (!canWrite ||
+                            (state.draftMode == BrowserRoutingMode.localOnly &&
+                                f ==
+                                    BrowserOfflineFallback
+                                        .fallbackCloudStealth))
+                        ? null
+                        : () => onSelectOfflineFallback(f),
+                  ),
+              ],
+            ),
+            if (state.inheritedOrgRules.isNotEmpty) ...<Widget>[
+              const SizedBox(height: 12),
+              Text(
+                'Inherited Org Rules (${state.inheritedOrgRules.length}, read-only)',
+                style: Theme.of(context).textTheme.titleSmall,
+              ),
+              const SizedBox(height: 6),
+              for (final rule in state.inheritedOrgRules) ...<Widget>[
+                HugoListRow(
+                  key: ValueKey<String>(
+                    'routing-inherited-rule-${rule.id ?? rule.domainPattern}',
+                  ),
+                  title: '#${rule.priority} ${rule.domainPattern}',
+                  subtitle:
+                      'Inherited · Mode: ${rule.mode.value} · Offline: ${rule.offlineFallback.value}',
+                  trailing: rule.locked == true
+                      ? HugoStatusPill(
+                          kind: HugoStatusKind.warn,
+                          label: 'Org Locked',
+                        )
+                      : HugoStatusPill(
+                          kind: HugoStatusKind.idle,
+                          label: rule.mode.value,
+                        ),
+                ),
+                const SizedBox(height: 6),
+              ],
+            ],
             const SizedBox(height: 12),
             Text(
               'Ordered Domain Rules (${state.draftRules.length})',
@@ -643,7 +853,9 @@ class _RoutingPolicyCard extends StatelessWidget {
             const SizedBox(height: 6),
             for (final rule in state.draftRules) ...<Widget>[
               HugoListRow(
-                key: ValueKey<String>('routing-rule-${rule.id ?? rule.domainPattern}'),
+                key: ValueKey<String>(
+                  'routing-rule-${rule.id ?? rule.domainPattern}',
+                ),
                 title: '#${rule.priority} ${rule.domainPattern}',
                 subtitle:
                     'Mode: ${rule.mode.value} · Offline: ${rule.offlineFallback.value}',

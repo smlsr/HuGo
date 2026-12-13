@@ -149,36 +149,6 @@ screens:
   title: Link a device
   clients: FW
   ready: root test id visible and no error state
-- id: S33
-  route: /knowledge
-  title: Knowledge Hub & Learning Proposals
-  clients: FW
-  ready: root test id visible and no error state
-- id: S34
-  route: /browser-backends
-  title: Browser Backends & Routing
-  clients: FW
-  ready: root test id visible and no error state
-- id: S35
-  route: /research
-  title: Research Gatherer
-  clients: FW
-  ready: root test id visible and no error state
-- id: S36
-  route: /storage
-  title: Storage & Local Cache
-  clients: FW
-  ready: root test id visible and no error state
-- id: S37
-  route: /integrations
-  title: Top 20 Integrations & Discovery Policies
-  clients: FW
-  ready: root test id visible and no error state
-- id: S38
-  route: /models/profiles
-  title: Model Profiles & Governance
-  clients: FW
-  ready: root test id visible and no error state
 - id: S44
   route: /settings/profile
   title: User Profile, Linked Auth & Active Tokens

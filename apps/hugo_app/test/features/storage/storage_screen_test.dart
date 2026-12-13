@@ -24,6 +24,8 @@ class _FakeStorageApi implements StorageApi {
   final Completer<StorageSummary>? summaryCompleter;
   Object? failWith;
   List<String>? lastClearedCategories;
+  ClearLocalCacheRequest? lastClearRequest;
+  PutStoragePolicyRequest? lastPutPolicyRequest;
 
   Response<T> _ok<T>(T data, String path) => Response<T>(
         data: data,
@@ -96,6 +98,7 @@ class _FakeStorageApi implements StorageApi {
     ProgressCallback? onSendProgress,
     ProgressCallback? onReceiveProgress,
   }) async {
+    lastPutPolicyRequest = putStoragePolicyRequest;
     return _ok(
       StoragePolicy(
         id: 'sp_1',
@@ -155,6 +158,7 @@ class _FakeStorageApi implements StorageApi {
     ProgressCallback? onSendProgress,
     ProgressCallback? onReceiveProgress,
   }) async {
+    lastClearRequest = clearLocalCacheRequest;
     lastClearedCategories = clearLocalCacheRequest?.categories;
     return _ok(
       ClearLocalCacheResult(
@@ -412,6 +416,60 @@ void main() {
         find.byKey(const ValueKey<String>('storage-clear-cache-btn')),
         findsOneWidget,
       );
+    },
+  );
+
+  testWidgets(
+    'CAP-CACHE-FL AC4 disables policy save when summary.deviceId is absent (never sends dev_local) and omits deviceId on clear cache',
+    (WidgetTester tester) async {
+      final now = DateTime.utc(2026, 12, 12, 12, 0);
+      final noDeviceSummary = StorageSummary(
+        deviceId: '',
+        defaultTier: StorageTier.cloud,
+        cacheCapBytes: 10 * kBytesPerGigabyte,
+        totalBytes: 2 * kBytesPerGigabyte,
+        localCacheBytes: 1 * kBytesPerGigabyte,
+        pinnedBytes: 0,
+        evictableBytes: 1 * kBytesPerGigabyte,
+        protectAuthProfiles: true,
+        categories: const <StorageCategoryUsage>[],
+        updatedAt: now,
+      );
+      final cloudObj = StorageObject(
+        id: 'obj_cloud',
+        deviceId: '',
+        blobSha: 'sha_cloud_001',
+        category: StorageCategory.artifacts,
+        tier: StorageTier.cloud,
+        sizeBytes: 64 * 1024 * 1024,
+        pinned: false,
+        cloudSynced: true,
+        lastAccessedAt: now,
+      );
+      final api = _FakeStorageApi(
+        summary: noDeviceSummary,
+        initialObjects: <StorageObject>[cloudObj],
+      );
+      await _pumpStorage(tester, api: api, perms: _ownerPerms());
+      await tester.pumpAndSettle();
+
+      final saveBtn = tester.widget<HugoButton>(
+        find.byKey(const ValueKey<String>('storage-cache-save-btn')),
+      );
+      expect(saveBtn.onPressed, isNull);
+      expect(api.lastPutPolicyRequest, isNull);
+
+      await tester.tap(
+        find.byKey(const ValueKey<String>('storage-clear-cache-btn')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey<String>('storage-clear-confirm')),
+      );
+      await tester.pumpAndSettle();
+      expect(api.lastClearRequest?.deviceId, isNull);
+      // Cloud-tier object remains visible after local cache clear.
+      expect(find.textContaining('sha_cloud_001'), findsOneWidget);
     },
   );
 
