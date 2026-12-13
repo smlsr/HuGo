@@ -80,10 +80,10 @@ run "AC1_data_provisions_sql_redis_buckets_and_secrets" {
     error_message = "Expected Cloud Storage service agent granted roles/cloudkms.cryptoKeyEncrypterDecrypter on foundation data KMS key."
   }
 
-  # Secret Manager shells for all 16 cloud keys in scripts/secrets/manifest.yaml (excluding local-only and companion-only keys).
+  # Secret Manager shells for all 18 cloud keys in scripts/secrets/manifest.yaml (excluding local-only and companion-only keys).
   assert {
-    condition     = length(google_secret_manager_secret.manifest) == 16 && length(output.secret_ids) == 16
-    error_message = "Expected exactly 16 Secret Manager secret shells matching cloud entries for env=dev in scripts/secrets/manifest.yaml."
+    condition     = length(google_secret_manager_secret.manifest) == 18 && length(output.secret_ids) == 18
+    error_message = "Expected exactly 18 Secret Manager secret shells matching cloud entries for env=dev in scripts/secrets/manifest.yaml."
   }
 
   assert {
@@ -103,7 +103,9 @@ run "AC1_data_provisions_sql_redis_buckets_and_secrets" {
       output.secret_ids["BROWSERBASE_PROJECT_ID"] == "hugo-browserbase-project-id" &&
       output.secret_ids["KERNEL_API_KEY"] == "hugo-kernel-api-key" &&
       output.secret_ids["HUGO_DIRECTORY_SIGNING_KEY"] == "hugo-directory-signing-key" &&
-      output.secret_ids["HUGO_GOOGLE_OIDC_CLIENT_SECRET"] == "hugo-google-oidc-client-secret"
+      output.secret_ids["HUGO_GOOGLE_OIDC_CLIENT_SECRET"] == "hugo-google-oidc-client-secret" &&
+      output.secret_ids["HUGO_GOOGLE_OIDC_CLIENT_ID"] == "hugo-google-oidc-client-id" &&
+      output.secret_ids["HUGO_BOOTSTRAP_ADMIN_PASSWORD"] == "hugo-bootstrap-admin-password"
     )
     error_message = "Expected secret_ids output to map every cloud manifest key to its exact secret_id."
   }
@@ -134,13 +136,14 @@ run "AC1_least_privilege_secret_iam_binds_only_manifest_consumers" {
     }
   }
 
-  # Total bindings across the 16 cloud secrets from scripts/secrets/manifest.yaml:
+  # Total bindings across the 18 cloud secrets from scripts/secrets/manifest.yaml:
   # DATABASE_URL(3) + REDIS_URL(4) + SESSION_SIGNING_KEY(2) + BIFROST_ADMIN_KEY(2) +
   # BILLING_WEBHOOK_SECRET(1) + MAIL_INBOUND_SECRET(1) + FLY(2) + E2B(2) + APNS(2) + FCM(2) + WEBPUSH(2) +
-  # BROWSERBASE_API_KEY(2) + BROWSERBASE_PROJECT_ID(2) + KERNEL_API_KEY(2) + HUGO_DIRECTORY_SIGNING_KEY(2) + HUGO_GOOGLE_OIDC_CLIENT_SECRET(1) = 32.
+  # BROWSERBASE_API_KEY(2) + BROWSERBASE_PROJECT_ID(2) + KERNEL_API_KEY(2) + HUGO_DIRECTORY_SIGNING_KEY(2) +
+  # HUGO_GOOGLE_OIDC_CLIENT_SECRET(1) + HUGO_GOOGLE_OIDC_CLIENT_ID(1) + HUGO_BOOTSTRAP_ADMIN_PASSWORD(1) = 34.
   assert {
-    condition     = length(google_secret_manager_secret_iam_member.consumer_accessor) == 32
-    error_message = "Expected exactly 32 least-privilege secretAccessor bindings matching manifest consumers."
+    condition     = length(google_secret_manager_secret_iam_member.consumer_accessor) == 34
+    error_message = "Expected exactly 34 least-privilege secretAccessor bindings matching manifest consumers."
   }
 
   assert {
@@ -228,7 +231,7 @@ run "AC3_second_plan_converges_with_zero_drift" {
   command = plan
 
   assert {
-    condition     = google_sql_database_instance.postgres.name == "hugo-dev-pg" && google_redis_instance.main.name == "hugo-dev-redis" && length(google_storage_bucket.buckets) == 3 && length(google_secret_manager_secret.manifest) == 16
+    condition     = google_sql_database_instance.postgres.name == "hugo-dev-pg" && google_redis_instance.main.name == "hugo-dev-redis" && length(google_storage_bucket.buckets) == 3 && length(google_secret_manager_secret.manifest) == 18
     error_message = "Expected second plan to converge cleanly with zero drift."
   }
 }

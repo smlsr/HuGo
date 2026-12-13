@@ -27,12 +27,14 @@ import {
   buildProviderStartHref,
   buildReturnToPath,
   exchangeSsoCallback,
+  formatProviderButtonLabel,
   isSafeNavigationUrl,
   persistHandoffAndStripHash,
   sanitizeHandoffId,
   stashLoginReturnPath,
   takePendingLoginReturnPath,
   useChooseAccountMutation,
+  usePasswordLoginMutation,
   usePublicAuthProvidersQuery,
   type ChooserChallenge,
   type PublicAuthProvider,
@@ -160,10 +162,14 @@ export function LoginRoute({
 
   const providersQuery = usePublicAuthProvidersQuery(online);
   const chooseAccountMutation = useChooseAccountMutation();
+  const passwordLoginMutation = usePasswordLoginMutation();
 
   const [chooser, setChooser] = useState<ChooserChallenge | null>(initialChooser ?? null);
   const [cookieChooserDismissed, setCookieChooserDismissed] = useState(false);
   const [manualAccountId, setManualAccountId] = useState('');
+  const [identifier, setIdentifier] = useState('');
+  const [password, setPassword] = useState('');
+  const [passwordError, setPasswordError] = useState<string | null>(null);
   const [callbackPending, setCallbackPending] = useState<boolean>(
     Boolean(callbackCode && callbackState),
   );
@@ -315,11 +321,65 @@ export function LoginRoute({
     return enterpriseProviders[0];
   }, [enterpriseProviders, selectedIdp]);
 
+  const hasAnySsoProvider = enterpriseProviders.length > 0 || Boolean(googleProvider);
+
+  const handlePasswordSubmit = useCallback(
+    async (e: React.FormEvent<HTMLFormElement>) => {
+      e.preventDefault();
+      const trimmedIdent = identifier.trim();
+      if (!online || passwordLoginMutation.isPending || trimmedIdent === '' || password === '') {
+        return;
+      }
+      setPasswordError(null);
+      setAuthError(null);
+      try {
+        const outcome = await passwordLoginMutation.mutateAsync({
+          identifier: trimmedIdent,
+          password,
+        });
+        if (outcome.kind === 'chooser') {
+          setChooser(outcome.challenge);
+          setPassword('');
+          return;
+        }
+        const tokens = extractSessionTokens(outcome.session);
+        if (tokens) {
+          tokenStore.setTokens(tokens);
+        }
+        const nextAuth = await auth.refreshAuth();
+        if (nextAuth.status !== 'authenticated') {
+          setPasswordError(
+            nextAuth.errorMessage ?? formatUnifiedAuthError(undefined),
+          );
+          return;
+        }
+        setPassword('');
+        completePostLoginNavigation();
+      } catch (err: unknown) {
+        setPasswordError(
+          err instanceof Error && err.message
+            ? err.message
+            : 'Invalid username, email, or password.',
+        );
+      }
+    },
+    [
+      auth,
+      completePostLoginNavigation,
+      identifier,
+      online,
+      password,
+      passwordLoginMutation,
+      tokenStore,
+    ],
+  );
+
   const handleSsoSignIn = useCallback(() => {
     if (!online || !activeEnterpriseProvider?.start_url) {
       return;
     }
     setAuthError(null);
+    setPasswordError(null);
     const href = buildProviderStartHref(activeEnterpriseProvider.start_url);
     if (!href || !isSafeNavigationUrl(href)) {
       setAuthError('Single sign-on is misconfigured. Please contact your administrator.');
@@ -334,6 +394,7 @@ export function LoginRoute({
       return;
     }
     setAuthError(null);
+    setPasswordError(null);
     const href = buildProviderStartHref(googleProvider.start_url);
     if (!href || !isSafeNavigationUrl(href)) {
       setAuthError('Google sign-in is misconfigured. Please contact your administrator.');
@@ -392,6 +453,7 @@ export function LoginRoute({
 
   const handleRetry = useCallback(() => {
     setAuthError(null);
+    setPasswordError(null);
     setCallbackPending(false);
     setChooser(null);
     setCookieChooserDismissed(true);
@@ -400,34 +462,25 @@ export function LoginRoute({
     void providersQuery.refetch();
   }, [refreshAuth, providersQuery, safeRedirect, safeHandoff]);
 
-  const providersEmpty =
-    providersQuery.isSuccess &&
-    providers.length === 0 &&
-    !chooserVisible;
-
+  // First-party password sign-in is always available on S01, so 0 SSO providers
+  // or a transient providers-list error must NEVER block or enter an empty state.
   let lifecycle: ScreenLifecycleState = 'ready';
   if (!online) {
     lifecycle = 'offline';
-  } else if (callbackPending || (providersQuery.isPending && !chooserVisible && !authError)) {
+  } else if (callbackPending) {
     lifecycle = 'loading';
-  } else if (authError || providersQuery.isError) {
+  } else if (authError) {
     lifecycle = 'error';
-  } else if (providersEmpty) {
-    lifecycle = 'empty';
   }
 
-  const effectiveError =
-    authError ??
-    (providersQuery.error instanceof Error
-      ? providersQuery.error.message
-      : 'Unable to load sign-in providers. Please retry.');
+  const effectiveError = authError ?? formatUnifiedAuthError(undefined);
 
   const statusTone =
     lifecycle === 'offline'
       ? 'warn'
-      : lifecycle === 'error'
+      : lifecycle === 'error' || Boolean(passwordError)
         ? 'error'
-        : lifecycle === 'loading'
+        : lifecycle === 'loading' || passwordLoginMutation.isPending
           ? 'info'
           : chooserVisible
             ? 'info'
@@ -436,25 +489,34 @@ export function LoginRoute({
   const statusLabel =
     lifecycle === 'offline'
       ? 'Offline'
-      : lifecycle === 'error'
+      : lifecycle === 'error' || Boolean(passwordError)
         ? 'Sign-in error'
         : lifecycle === 'loading'
-          ? callbackPending
-            ? 'Completing sign-in'
-            : 'Loading'
-          : chooserVisible
-            ? 'Select workspace'
-            : 'Ready to sign in';
+          ? 'Completing sign-in'
+          : passwordLoginMutation.isPending
+            ? 'Signing in'
+            : chooserVisible
+              ? 'Select workspace'
+              : 'Ready to sign in';
 
   return (
     <main
       data-testid="screen-login"
-      className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center gap-4 p-6"
+      className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center gap-6 p-6"
     >
+      <div className="flex items-center justify-center">
+        <img
+          src="/hugo-lockup-dark.svg"
+          alt="HuGo"
+          data-testid="brand-lockup"
+          className="h-11 w-auto"
+        />
+      </div>
+
       <Card>
         <CardHeader>
           <div className="flex items-center justify-between gap-2">
-            <CardTitle>Sign in to HUGO</CardTitle>
+            <CardTitle>Sign in to HuGo</CardTitle>
             <StatusPill
               data-testid="login-status-pill"
               tone={statusTone}
@@ -463,8 +525,8 @@ export function LoginRoute({
           </div>
           <CardDescription>
             {safeHandoff
-              ? 'Sign in to finish connecting your HUGO desktop or mobile app.'
-              : 'Sign in with your workspace identity provider to continue.'}
+              ? 'Sign in to finish connecting your HuGo desktop or mobile app.'
+              : 'Enter your username or email and password to continue.'}
           </CardDescription>
         </CardHeader>
 
@@ -487,8 +549,6 @@ export function LoginRoute({
 
           <ScreenState
             state={lifecycle}
-            emptyTitle="No sign-in providers configured"
-            emptyDescription="Ask your workspace administrator to configure an OIDC identity provider."
             errorMessage={effectiveError}
             onRetry={handleRetry}
             retryTestId="login-error-retry"
@@ -563,57 +623,157 @@ export function LoginRoute({
                 </Button>
               </form>
             ) : (
-              <div className="space-y-3">
-                {enterpriseProviders.length > 1 && (
+              <div className="space-y-4">
+                <form
+                  data-testid="login-password-form"
+                  className="space-y-3"
+                  onSubmit={(e) => void handlePasswordSubmit(e)}
+                >
                   <label className="block space-y-1 text-xs">
                     <span style={{ color: 'var(--hugo-ink-secondary)' }}>
-                      Identity provider
+                      Username or email
                     </span>
-                    <select
-                      data-testid="login-idp-select"
-                      value={activeEnterpriseProvider?.idp ?? ''}
-                      onChange={(e) => setSelectedIdp(e.target.value)}
-                      className="hugo-focus-ring w-full border px-3 py-2 text-sm"
+                    <Input
+                      data-testid="login-identifier-input"
+                      name="identifier"
+                      type="text"
+                      autoComplete="username"
+                      placeholder="owner or owner@acme.test"
+                      value={identifier}
+                      onChange={(e) => {
+                        setIdentifier(e.target.value);
+                        if (passwordError) setPasswordError(null);
+                      }}
+                      disabled={!online || passwordLoginMutation.isPending}
+                    />
+                  </label>
+
+                  <label className="block space-y-1 text-xs">
+                    <span style={{ color: 'var(--hugo-ink-secondary)' }}>
+                      Password
+                    </span>
+                    <Input
+                      data-testid="login-password-input"
+                      name="password"
+                      type="password"
+                      autoComplete="current-password"
+                      placeholder="Enter your password"
+                      value={password}
+                      onChange={(e) => {
+                        setPassword(e.target.value);
+                        if (passwordError) setPasswordError(null);
+                      }}
+                      disabled={!online || passwordLoginMutation.isPending}
+                    />
+                  </label>
+
+                  {passwordError && (
+                    <div
+                      data-testid="login-password-error"
+                      role="alert"
+                      className="border px-3 py-2 text-xs"
                       style={{
-                        backgroundColor: 'var(--hugo-fill-control)',
-                        borderColor: 'var(--hugo-fill-border-strong)',
+                        backgroundColor: 'var(--hugo-status-error-surface)',
+                        borderColor: 'var(--hugo-status-error)',
                         color: 'var(--hugo-ink-primary)',
-                        borderRadius: 'var(--hugo-radius-md)',
+                        borderRadius: 'var(--hugo-radius-sm)',
                       }}
                     >
-                      {enterpriseProviders.map((provider) => (
-                        <option key={provider.idp} value={provider.idp}>
-                          {provider.display_name}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                )}
+                      {passwordError}
+                    </div>
+                  )}
 
-                {enterpriseProviders.length > 0 && (
                   <Button
-                    data-testid="login-sso"
+                    type="submit"
+                    data-testid="login-password-submit"
                     variant="primary"
                     className="w-full"
-                    disabled={!online}
-                    onClick={handleSsoSignIn}
+                    disabled={
+                      !online ||
+                      passwordLoginMutation.isPending ||
+                      identifier.trim() === '' ||
+                      password === ''
+                    }
                   >
-                    {activeEnterpriseProvider
-                      ? `Sign in with ${activeEnterpriseProvider.display_name}`
-                      : 'Sign in with SSO'}
+                    {passwordLoginMutation.isPending ? 'Signing in…' : 'Sign in'}
                   </Button>
-                )}
+                </form>
 
-                {googleProvider && (
-                  <Button
-                    data-testid="login-google"
-                    variant="outline"
-                    className="w-full"
-                    disabled={!online}
-                    onClick={handleGoogleSignIn}
-                  >
-                    {googleProvider.display_name || 'Continue with Google'}
-                  </Button>
+                {hasAnySsoProvider && (
+                  <div data-testid="login-sso-section" className="space-y-3">
+                    <div className="relative flex items-center py-1">
+                      <div
+                        className="flex-grow border-t"
+                        style={{ borderColor: 'var(--hugo-fill-border)' }}
+                      />
+                      <span
+                        className="mx-3 shrink-0 text-xs"
+                        style={{ color: 'var(--hugo-ink-muted)' }}
+                      >
+                        Or continue with
+                      </span>
+                      <div
+                        className="flex-grow border-t"
+                        style={{ borderColor: 'var(--hugo-fill-border)' }}
+                      />
+                    </div>
+
+                    {enterpriseProviders.length > 1 && (
+                      <label className="block space-y-1 text-xs">
+                        <span style={{ color: 'var(--hugo-ink-secondary)' }}>
+                          Identity provider
+                        </span>
+                        <select
+                          data-testid="login-idp-select"
+                          value={activeEnterpriseProvider?.idp ?? ''}
+                          onChange={(e) => setSelectedIdp(e.target.value)}
+                          className="hugo-focus-ring w-full border px-3 py-2 text-sm"
+                          style={{
+                            backgroundColor: 'var(--hugo-fill-control)',
+                            borderColor: 'var(--hugo-fill-border-strong)',
+                            color: 'var(--hugo-ink-primary)',
+                            borderRadius: 'var(--hugo-radius-md)',
+                          }}
+                        >
+                          {enterpriseProviders.map((provider) => (
+                            <option key={provider.idp} value={provider.idp}>
+                              {provider.display_name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+
+                    {enterpriseProviders.length > 0 && (
+                      <Button
+                        data-testid="login-sso"
+                        variant="outline"
+                        className="w-full"
+                        disabled={!online}
+                        onClick={handleSsoSignIn}
+                      >
+                        {formatProviderButtonLabel(
+                          activeEnterpriseProvider?.display_name,
+                          'Sign in with SSO',
+                        )}
+                      </Button>
+                    )}
+
+                    {googleProvider && (
+                      <Button
+                        data-testid="login-google"
+                        variant="outline"
+                        className="w-full"
+                        disabled={!online}
+                        onClick={handleGoogleSignIn}
+                      >
+                        {formatProviderButtonLabel(
+                          googleProvider.display_name,
+                          'Continue with Google',
+                        )}
+                      </Button>
+                    )}
+                  </div>
                 )}
               </div>
             )}
@@ -622,7 +782,7 @@ export function LoginRoute({
 
         <CardFooter className="justify-between text-xs">
           <span style={{ color: 'var(--hugo-ink-muted)' }}>
-            Protected by OIDC PKCE
+            {hasAnySsoProvider ? 'Password & OIDC PKCE sign-in' : 'Protected password sign-in'}
           </span>
           {chooserVisible && (
             <Button
@@ -632,6 +792,7 @@ export function LoginRoute({
                 setChooser(null);
                 setCookieChooserDismissed(true);
                 setAuthError(null);
+                setPasswordError(null);
                 clearTransientLoginQueryParams(safeRedirect, safeHandoff);
               }}
             >

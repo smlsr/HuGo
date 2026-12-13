@@ -1536,3 +1536,132 @@ func TestAuthStartCB_4xxValidationLogsAtInfo(t *testing.T) {
 		})
 	}
 }
+
+// TestCR022_PlatformOperatorRefreshDomainScopingAndDBErrorRollback verifies:
+//  1. `casbin_rule` operator lookup constrains `v2` strictly to `*` or
+//     `acct:01J0000000000000000000PLAT` (a tenant-scoped role:operator row is rejected).
+//  2. DB query errors inside `isActivePlatformOperatorTx` propagate out of
+//     `RotateRefresh` and roll back the session `revoked_at` update instead of
+//     committing revocation and returning 401.
+func TestCR022_PlatformOperatorRefreshDomainScopingAndDBErrorRollback(t *testing.T) {
+	ctx := context.Background()
+	ts := newTestStack(t)
+
+	const (
+		platAcctID = "01J0000000000000000000PLAT"
+		opUserID   = "01J00000000000000000PLAT99"
+	)
+	now := ts.clock.Now().UTC()
+	if err := ts.store.DB().Table("accounts").Create(&corestore.Account{
+		ID:        platAcctID,
+		Name:      "HuGo Platform",
+		Slug:      "platform",
+		PlanID:    "team",
+		CreatedAt: now,
+	}).Error; err != nil {
+		t.Fatalf("seed platform account: %v", err)
+	}
+	opName := "Platform Operator"
+	if err := ts.store.DB().Table("users").Create(&corestore.User{
+		ID:          opUserID,
+		Email:       "op-refresh@hugo.test",
+		DisplayName: &opName,
+		AuthType:    "password",
+		Status:      "active",
+		CreatedAt:   now,
+	}).Error; err != nil {
+		t.Fatalf("seed platform operator user: %v", err)
+	}
+	if err := ts.store.DB().Exec(`
+		CREATE TABLE IF NOT EXISTS casbin_rule (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			ptype TEXT,
+			v0 TEXT,
+			v1 TEXT,
+			v2 TEXT,
+			v3 TEXT,
+			v4 TEXT,
+			v5 TEXT
+		)
+	`).Error; err != nil {
+		t.Fatalf("create casbin_rule: %v", err)
+	}
+
+	ident := authweb.AccountIdentity{
+		MembershipID: "plat-" + opUserID,
+		AccountID:    platAcctID,
+		AccountSlug:  "platform",
+		UserID:       opUserID,
+		Email:        "op-refresh@hugo.test",
+		DisplayName:  opName,
+	}
+
+	// 1. Grant role:operator ONLY in a non-platform tenant domain -> RotateRefresh must reject.
+	if err := ts.store.DB().Exec(`
+		INSERT INTO casbin_rule (ptype, v0, v1, v2) VALUES ('g', ?, 'role:operator', ?)
+	`, "user:"+opUserID, "acct:"+testAcmeAccountID).Error; err != nil {
+		t.Fatalf("insert tenant-domain operator rule: %v", err)
+	}
+	sWrongDomain, err := ts.sessions.IssueSession(ctx, ident)
+	if err != nil {
+		t.Fatalf("IssueSession (wrong domain): %v", err)
+	}
+	if _, err := ts.sessions.RotateRefresh(ctx, derefStr(sWrongDomain.RefreshToken)); !errors.Is(err, authweb.ErrInvalidRefresh) {
+		t.Fatalf("RotateRefresh with tenant-scoped role:operator err = %v, want ErrInvalidRefresh", err)
+	}
+
+	// 2. Grant role:operator in canonical platform domain -> RotateRefresh succeeds.
+	if err := ts.store.DB().Exec(`
+		INSERT INTO casbin_rule (ptype, v0, v1, v2) VALUES ('g', ?, 'role:operator', ?)
+	`, "user:"+opUserID, "acct:"+platAcctID).Error; err != nil {
+		t.Fatalf("insert platform-domain operator rule: %v", err)
+	}
+	sValid, err := ts.sessions.IssueSession(ctx, ident)
+	if err != nil {
+		t.Fatalf("IssueSession (valid platform domain): %v", err)
+	}
+	sRotated, err := ts.sessions.RotateRefresh(ctx, derefStr(sValid.RefreshToken))
+	if err != nil {
+		t.Fatalf("RotateRefresh with canonical platform domain failed: %v", err)
+	}
+	if derefStr(sRotated.SessionId) == "" || derefStr(sRotated.RefreshToken) == "" {
+		t.Fatalf("unexpected rotated session: %+v", sRotated)
+	}
+
+	// 3. Simulate a DB error inside isActivePlatformOperatorTx (platform_admins exists
+	//    but querying `status` fails): RotateRefresh must return a DB error (NOT
+	//    ErrInvalidRefresh) AND roll back the `revoked_at` update on the session row!
+	if err := ts.store.DB().Exec(`DROP TABLE IF EXISTS platform_admins`).Error; err != nil {
+		t.Fatalf("drop platform_admins: %v", err)
+	}
+	if err := ts.store.DB().Exec(`CREATE TABLE platform_admins (id TEXT PRIMARY KEY)`).Error; err != nil {
+		t.Fatalf("create broken platform_admins table: %v", err)
+	}
+
+	_, err = ts.sessions.RotateRefresh(ctx, derefStr(sRotated.RefreshToken))
+	if err == nil {
+		t.Fatal("RotateRefresh with broken platform_admins schema succeeded, want DB error")
+	}
+	if errors.Is(err, authweb.ErrInvalidRefresh) {
+		t.Fatalf("RotateRefresh swallowed DB error as ErrInvalidRefresh: %v", err)
+	}
+
+	var sessRow corestore.Session
+	if qErr := ts.store.DB().
+		Table("sessions").
+		Where("id = ?", derefStr(sRotated.SessionId)).
+		First(&sessRow).Error; qErr != nil {
+		t.Fatalf("query session row: %v", qErr)
+	}
+	if sessRow.RevokedAt != nil {
+		t.Fatalf("session %s revoked_at = %v after DB error, want NULL (transaction rolled back)", derefStr(sRotated.SessionId), sessRow.RevokedAt)
+	}
+
+	// Once the transient DB error clears, the rolled-back refresh token still rotates cleanly!
+	if err := ts.store.DB().Exec(`DROP TABLE platform_admins`).Error; err != nil {
+		t.Fatalf("drop broken platform_admins: %v", err)
+	}
+	if _, err := ts.sessions.RotateRefresh(ctx, derefStr(sRotated.RefreshToken)); err != nil {
+		t.Fatalf("RotateRefresh after DB recovery failed: %v", err)
+	}
+}

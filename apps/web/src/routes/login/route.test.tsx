@@ -10,6 +10,7 @@ import {
   buildAllowlistedReturnToOrigin,
   buildProviderStartHref,
   buildReturnToPath,
+  formatProviderButtonLabel,
   isSafeNavigationUrl,
   PENDING_HANDOFF_STORAGE_KEY,
   sanitizeHandoffId,
@@ -314,10 +315,10 @@ describe('WEB-LOGIN (S01 Sign in)', () => {
     expect(providerCalls).toBeGreaterThanOrEqual(2);
   });
 
-  it('AC4: Covers loading, empty, error, ready, and offline states with text status labels', async () => {
-    let resolveProviders!: (res: Response) => void;
-    const deferredProviders = new Promise<Response>((resolve) => {
-      resolveProviders = resolve;
+  it('AC4: Covers loading (callback), ready (0 providers without blocking), error, and offline states with text status labels', async () => {
+    let resolveCallback!: (res: Response) => void;
+    const deferredCallback = new Promise<Response>((resolve) => {
+      resolveCallback = resolve;
     });
 
     const stubFetch = vi.fn(async (input: Request): Promise<Response> => {
@@ -329,13 +330,16 @@ describe('WEB-LOGIN (S01 Sign in)', () => {
         return jsonResponse({ status: 401 }, 401);
       }
       if (url.pathname === '/api/v1/auth/providers') {
-        return deferredProviders;
+        return jsonResponse({ items: [] });
+      }
+      if (url.pathname === '/api/v1/auth/sso/callback') {
+        return deferredCallback;
       }
       return jsonResponse({}, 404);
     });
 
-    const history = createMemoryHistory({ initialEntries: ['/login'] });
-    render(
+    const history = createMemoryHistory({ initialEntries: ['/login?code=c1&state=s1'] });
+    const { unmount } = render(
       <WebAppShell
         buildInfo={STUB_BUILD_INFO}
         history={history}
@@ -344,16 +348,34 @@ describe('WEB-LOGIN (S01 Sign in)', () => {
       />,
     );
 
-    // 1. Loading state
+    // 1. Loading state during OIDC callback exchange
     expect(await screen.findByTestId('screen-login')).toBeInTheDocument();
     expect(document.querySelector('[data-state="loading"]')).toBeInTheDocument();
-    expect(screen.getByTestId('login-status-pill')).toHaveTextContent('Loading');
+    expect(screen.getByTestId('login-status-pill')).toHaveTextContent('Completing sign-in');
 
-    // 2. Empty state when 0 providers configured
-    resolveProviders(jsonResponse({ items: [] }));
-    await waitFor(() => {
-      expect(document.querySelector('[data-state="empty"]')).toBeInTheDocument();
-    });
+    // Resolve callback with 401 -> error state
+    resolveCallback(jsonResponse({ status: 401, code: 'invalid_credentials' }, 401));
+    expect(await screen.findByTestId('login-error-retry')).toBeInTheDocument();
+    unmount();
+
+    // 2. Ready state when 0 OIDC providers are configured (password form stays ready, no SSO divider)
+    render(
+      <WebAppShell
+        buildInfo={STUB_BUILD_INFO}
+        history={createMemoryHistory({ initialEntries: ['/login'] })}
+        queryClient={makeQueryClient()}
+        apiOptions={{ fetch: stubFetch, allowCookieRefresh: false }}
+      />,
+    );
+    expect(await screen.findByTestId('login-identifier-input')).toBeInTheDocument();
+    expect(screen.getByTestId('login-password-input')).toBeInTheDocument();
+    expect(screen.getByTestId('login-password-submit')).toBeInTheDocument();
+    expect(screen.getByTestId('brand-lockup')).toHaveAttribute('src', '/hugo-lockup-dark.svg');
+    expect(screen.getByTestId('brand-lockup')).toHaveAttribute('alt', 'HuGo');
+    expect(screen.queryByTestId('login-sso-section')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('login-sso')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('login-google')).not.toBeInTheDocument();
+    expect(screen.getByTestId('login-status-pill')).toHaveTextContent('Ready to sign in');
 
     // 3. Offline state
     act(() => {
@@ -364,6 +386,144 @@ describe('WEB-LOGIN (S01 Sign in)', () => {
       expect(document.querySelector('[data-state="offline"]')).toBeInTheDocument();
     });
     expect(screen.getByTestId('login-status-pill')).toHaveTextContent('Offline');
+  });
+
+  it('AC7 (CR-022): Password sign-in succeeds, bypasses refresh on 401 invalid credentials, handles 202 chooser, stays usable when providers 500, and avoids double-verb SSO labels', async () => {
+    const user = userEvent.setup();
+    let authed = false;
+    let refreshCalls = 0;
+    const passwordPosts: Array<{ identifier: string; password: string }> = [];
+
+    const stubFetch = vi.fn(async (input: Request): Promise<Response> => {
+      const url = new URL(input.url, 'http://localhost');
+      if (url.pathname === '/api/v1/healthz') {
+        return jsonResponse({ status: 'ok', version: STUB_BUILD_INFO.version, allUp: true });
+      }
+      if (url.pathname === '/api/v1/auth/refresh') {
+        refreshCalls += 1;
+        return jsonResponse({ status: 401, code: 'invalid_credentials' }, 401);
+      }
+      if (url.pathname === '/api/v1/me') {
+        return authed
+          ? jsonResponse({ id: 'usr_owner', email: 'owner@acme.test', name: 'Acme Owner' })
+          : jsonResponse({ status: 401, code: 'invalid_credentials' }, 401);
+      }
+      if (url.pathname === '/api/v1/me/permissions') {
+        return jsonResponse({ permissions: [{ obj: 'bot', act: 'read' }] });
+      }
+      if (url.pathname === '/api/v1/auth/providers') {
+        // Simulate transient backend failure on providers list; password form must stay ready!
+        return jsonResponse({ status: 500, detail: 'temporary error' }, 500);
+      }
+      if (url.pathname === '/api/v1/auth/password/login' && input.method === 'POST') {
+        const body = (await input.json()) as { identifier: string; password: string };
+        passwordPosts.push(body);
+        if (body.password === 'WrongPass!123') {
+          return jsonResponse({ status: 401, code: 'invalid_credentials' }, 401);
+        }
+        if (body.identifier === 'multi') {
+          return jsonResponse(
+            {
+              chooser_ticket: 'pw_chooser_ticket_1',
+              expires_in: 300,
+              expires_at: '2026-12-13T00:05:00Z',
+              accounts: [
+                { account_id: 'acct_acme', account_slug: 'acme', display_name: 'Acme Robotics', user_id: 'usr_m' },
+                { account_id: 'acct_beta', account_slug: 'beta', display_name: 'Beta Corp', user_id: 'usr_m' },
+              ],
+            },
+            202,
+          );
+        }
+        authed = true;
+        return jsonResponse({
+          access_token: 'tok_pw_ok',
+          refresh_token: 'ref_pw_ok',
+          token_type: 'Bearer',
+          expires_in: 900,
+        });
+      }
+      if (url.pathname === '/api/v1/auth/choose-account' && input.method === 'POST') {
+        authed = true;
+        return jsonResponse({
+          access_token: 'tok_pw_multi',
+          token_type: 'Bearer',
+          expires_in: 900,
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const history = createMemoryHistory({ initialEntries: ['/login'] });
+    const { unmount } = render(
+      <WebAppShell
+        buildInfo={STUB_BUILD_INFO}
+        history={history}
+        queryClient={makeQueryClient()}
+        apiOptions={{ fetch: stubFetch, allowCookieRefresh: true }}
+        screens={{
+          S02: () => <div data-testid="roster-after-password-login">Roster Loaded</div>,
+        }}
+      />,
+    );
+
+    // Password form stays ready even when GET /api/v1/auth/providers returns 500
+    const identInput = await screen.findByTestId('login-identifier-input');
+    const pwInput = screen.getByTestId('login-password-input');
+    const submitBtn = screen.getByTestId('login-password-submit');
+
+    // Capture refresh calls caused only by initial /api/v1/me check before password submit
+    const refreshesBeforeWrongSubmit = refreshCalls;
+
+    // 1. Invalid credentials -> 401 shows inline error and NEVER triggers POST /api/v1/auth/refresh
+    await user.type(identInput, 'owner');
+    await user.type(pwInput, 'WrongPass!123');
+    await user.click(submitBtn);
+
+    expect(await screen.findByTestId('login-password-error')).toHaveTextContent(
+      'Invalid username, email, or password.',
+    );
+    expect(refreshCalls).toBe(refreshesBeforeWrongSubmit);
+
+    // 2. Valid credentials -> 200 Session -> navigates to roster
+    await user.clear(pwInput);
+    await user.type(pwInput, 'HugoLocalDev!2026');
+    await user.click(submitBtn);
+
+    expect(await screen.findByTestId('roster-after-password-login')).toBeInTheDocument();
+    expect(passwordPosts).toHaveLength(2);
+    unmount();
+
+    // 3. Multi-account password login -> 202 ChooserChallenge -> select account -> navigates to roster
+    authed = false;
+    const history2 = createMemoryHistory({ initialEntries: ['/login'] });
+    render(
+      <WebAppShell
+        buildInfo={STUB_BUILD_INFO}
+        history={history2}
+        queryClient={makeQueryClient()}
+        apiOptions={{ fetch: stubFetch, allowCookieRefresh: false }}
+        screens={{
+          S02: () => <div data-testid="roster-after-chooser">Roster After Chooser</div>,
+        }}
+      />,
+    );
+
+    await user.type(await screen.findByTestId('login-identifier-input'), 'multi');
+    await user.type(screen.getByTestId('login-password-input'), 'MultiPass!2026');
+    await user.click(screen.getByTestId('login-password-submit'));
+
+    const pickButtons = await screen.findAllByTestId('login-account-pick');
+    expect(pickButtons).toHaveLength(2);
+    await user.click(pickButtons[1]!);
+    expect(await screen.findByTestId('roster-after-chooser')).toBeInTheDocument();
+
+    // 4. Double-verb label guard
+    expect(formatProviderButtonLabel('Continue with Google', 'Continue with Google')).toBe('Continue with Google');
+    expect(formatProviderButtonLabel('Sign in with Okta', 'Sign in with SSO')).toBe('Sign in with Okta');
+    expect(formatProviderButtonLabel('Log in with Entra', 'Sign in with SSO')).toBe('Log in with Entra');
+    expect(formatProviderButtonLabel('Acme Fake IdP', 'Sign in with SSO')).toBe('Sign in with Acme Fake IdP');
+    expect(formatProviderButtonLabel('', 'Continue with Google')).toBe('Continue with Google');
   });
 
   it('AC6: Renders ui-version footer and rejects open-redirect targets on /login', async () => {
