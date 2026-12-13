@@ -22,10 +22,13 @@ import (
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 
+	"github.com/hugo-ai/hugo/api/gen"
 	authzenforcer "github.com/hugo-ai/hugo/internal/authz/enforcer"
 	authzgrants "github.com/hugo-ai/hugo/internal/authz/grants"
 	authzload "github.com/hugo-ai/hugo/internal/authz/load"
 	"github.com/hugo-ai/hugo/internal/billing/meter"
+	cloudapprovals "github.com/hugo-ai/hugo/internal/cloud/api/approvals"
+	cloudlease "github.com/hugo-ai/hugo/internal/cloud/lease"
 	"github.com/hugo-ai/hugo/internal/plugins/bundle"
 	"github.com/hugo-ai/hugo/internal/plugins/install"
 	policyaudit "github.com/hugo-ai/hugo/internal/policy/audit"
@@ -387,6 +390,24 @@ func openSeedOpsSQLite(t *testing.T) (*corestore.Store, *seedOpsSQLiteStore, *fa
 			revoked_at DATETIME,
 			created_at DATETIME NOT NULL
 		)`,
+		`CREATE TABLE IF NOT EXISTS commands (
+			device_id text NOT NULL REFERENCES devices(id),
+			cseq integer NOT NULL,
+			account_id text NOT NULL,
+			type text NOT NULL,
+			payload text NOT NULL,
+			status text NOT NULL,
+			result text,
+			created_at DATETIME NOT NULL,
+			PRIMARY KEY (device_id, cseq)
+		)`,
+		`CREATE TABLE IF NOT EXISTS bot_leases (
+			bot_id text PRIMARY KEY,
+			account_id text NOT NULL,
+			device_id text NOT NULL REFERENCES devices(id),
+			fence integer NOT NULL,
+			expires_at DATETIME NOT NULL
+		)`,
 		`CREATE TABLE IF NOT EXISTS computers (
 			id text PRIMARY KEY,
 			account_id text NOT NULL,
@@ -710,6 +731,26 @@ func TestSEEDOPS_AC1_EmptyDBDevicesComputersApprovalsAuditBillingRegistry(t *tes
 		t.Fatalf("open approvals = %d, want 2", len(openPage.Items))
 	}
 	openKinds := map[string]bool{}
+	verifyApprovalDeviceTarget := func(card approvalsstore.Approval) {
+		var raw map[string]any
+		if err := json.Unmarshal(card.Detail, &raw); err != nil {
+			t.Errorf("card %s detail JSON invalid: %v", card.ID, err)
+			return
+		}
+		devID, _ := raw["device_id"].(string)
+		if devID == "" {
+			t.Errorf("card %s detail missing device_id target", card.ID)
+			return
+		}
+		dev, err := devStore.Devices.Get(acmeCtx, devID)
+		if err != nil {
+			t.Errorf("card %s detail.device_id %q not found in acme devices: %v", card.ID, devID, err)
+			return
+		}
+		if dev.RevokedAt != nil {
+			t.Errorf("card %s detail.device_id %q points to revoked device", card.ID, devID)
+		}
+	}
 	for _, card := range openPage.Items {
 		openKinds[card.Kind] = true
 		if card.Answer != nil || card.AnsweredBy != nil || card.AnsweredAt != nil {
@@ -722,6 +763,7 @@ func TestSEEDOPS_AC1_EmptyDBDevicesComputersApprovalsAuditBillingRegistry(t *tes
 		if detail.ExpiresAt != "" {
 			t.Errorf("open card %s should omit expires_at so seeded demo stays open, got %q", card.ID, detail.ExpiresAt)
 		}
+		verifyApprovalDeviceTarget(card)
 	}
 	if !openKinds["send"] || !openKinds["pay"] {
 		t.Errorf("open approval kinds = %v, want send and pay", openKinds)
@@ -740,6 +782,7 @@ func TestSEEDOPS_AC1_EmptyDBDevicesComputersApprovalsAuditBillingRegistry(t *tes
 		if card.Answer == nil || card.AnsweredBy == nil || card.AnsweredAt == nil {
 			t.Errorf("answered card %s missing answer/answered_by/answered_at", card.ID)
 		}
+		verifyApprovalDeviceTarget(card)
 	}
 	if _, err := apprStore.Approvals().Get(globexCtx, seedOpsOpenSendApprovalID); !errors.Is(err, ports.ErrNotFound) {
 		t.Errorf("cross-tenant approval read = %v, want ErrNotFound", err)
@@ -1104,9 +1147,11 @@ func TestSEEDOPS_AC2_IdempotentSecondRunZeroChanges(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewRunner(pg): %v", err)
 		}
-		pgR1, err := pgRunner.Run(ctx, seed.RunOptions{})
+		// Reset first so the test does not assume TEST_DATABASE_URL starts empty
+		// when shared with earlier seed test runs.
+		pgR1, err := pgRunner.Run(ctx, seed.RunOptions{Reset: true})
 		if err != nil {
-			t.Fatalf("pg Run #1: %v", err)
+			t.Fatalf("pg Run #1 (--reset clean baseline): %v", err)
 		}
 		if pgR1.RowsChanged != seedOpsFullTotal {
 			t.Fatalf("pg Run #1 rowsChanged = %d, want %d", pgR1.RowsChanged, seedOpsFullTotal)
@@ -1127,8 +1172,9 @@ func TestSEEDOPS_AC2_IdempotentSecondRunZeroChanges(t *testing.T) {
 		if err != nil {
 			t.Fatalf("pg Run --reset: %v", err)
 		}
-		if pgReset.RowsChanged != seedOpsFullTotal {
-			t.Fatalf("pg Run --reset rowsChanged = %d, want %d", pgReset.RowsChanged, seedOpsFullTotal)
+		if pgReset.RowsReset < seedOpsFullTotal || pgReset.RowsChanged != seedOpsFullTotal {
+			t.Fatalf("pg Run --reset = (reset=%d, changed=%d), want (>=[%d], %d)",
+				pgReset.RowsReset, pgReset.RowsChanged, seedOpsFullTotal, seedOpsFullTotal)
 		}
 		pgR3, err := pgRunner.Run(ctx, seed.RunOptions{})
 		if err != nil {
@@ -1250,6 +1296,70 @@ func TestSEEDOPS_AC3_ResetRestoresCanonicalStateAndOwnerAcmeUsable(t *testing.T)
 		if !ok {
 			t.Errorf("owner@acme.test denied (%s, %s) in acme", perm[0], perm[1])
 		}
+	}
+
+	// Verify owner@acme.test can answer both open seeded approval cards (send, pay)
+	// against a freshly seeded DB with no live bot_leases (queued offline via 202
+	// Accepted onto detail.device_id rather than failing with 503 bot_offline).
+	devGORM, err := devicesstore.OpenGORM(store.SQLDB(), devicesstore.DialectSQLite)
+	if err != nil {
+		t.Fatalf("devices.OpenGORM: %v", err)
+	}
+	devStore, err := devicesstore.NewStore(devGORM, devicesstore.DialectSQLite, devicesstore.WithClock(clk), devicesstore.WithLogger(logger))
+	if err != nil {
+		t.Fatalf("devices.NewStore: %v", err)
+	}
+	cmdAdapter := cloudlease.NewCommandAdapter(devStore.Commands)
+	apprHandler, err := cloudapprovals.NewHandler(cloudapprovals.Config{
+		Repo:     apprStore.Approvals(),
+		Enforcer: enf,
+		Audit:    cloudapprovals.NewAuditChainRecorder(apprStore.AuditChain()),
+		Commands: cmdAdapter,
+		Leases:   devStore.BotLeases,
+		Clock:    clk,
+		Logger:   logger,
+	})
+	if err != nil {
+		t.Fatalf("cloudapprovals.NewHandler: %v", err)
+	}
+	ownerCtx := authzenforcer.WithPrincipal(acmeCtx, authzenforcer.Principal{
+		Subject:    ownerSub,
+		UserID:     seedOpsOwnerAcmeID,
+		AccountID:  seedCoreAcmeID,
+		AuthMethod: "session",
+	})
+	for i, approvalID := range []string{seedOpsOpenSendApprovalID, seedOpsOpenPayApprovalID} {
+		idemKey := gen.IdempotencyKey(fmt.Sprintf("seed-ops-answer-%d", i+1))
+		body := gen.AnswerApprovalJSONRequestBody{"answer": "allow_once"}
+		resp, err := apprHandler.AnswerApproval(ownerCtx, gen.AnswerApprovalRequestObject{
+			ApprovalId: approvalID,
+			Params:     gen.AnswerApprovalParams{IdempotencyKey: &idemKey},
+			Body:       &body,
+		})
+		if err != nil {
+			t.Fatalf("AnswerApproval(%s): %v", approvalID, err)
+		}
+		accepted, ok := resp.(gen.AnswerApproval202JSONResponse)
+		if !ok {
+			t.Fatalf("AnswerApproval(%s) = %T, want 202 Accepted queued command (not 503 bot_offline)", approvalID, resp)
+		}
+		if accepted.Headers.XHugoCommandCSeq == nil || *accepted.Headers.XHugoCommandCSeq != fmt.Sprintf("%d", i+1) {
+			t.Errorf("AnswerApproval(%s) cseq header = %v, want %d", approvalID, accepted.Headers.XHugoCommandCSeq, i+1)
+		}
+		detailMap, _ := accepted.Body.Detail.(map[string]any)
+		if gotDev, _ := detailMap["queued_device_id"].(string); gotDev != seedOpsHostDeviceID {
+			t.Errorf("AnswerApproval(%s) queued_device_id = %q, want %q", approvalID, gotDev, seedOpsHostDeviceID)
+		}
+	}
+	queuedCmds, err := devStore.Commands.ListPending(acmeCtx, seedOpsHostDeviceID, 10)
+	if err != nil {
+		t.Fatalf("Commands.ListPending: %v", err)
+	}
+	if len(queuedCmds) != 2 {
+		t.Fatalf("queued approval commands for %s = %d, want 2", seedOpsHostDeviceID, len(queuedCmds))
+	}
+	if err := apprStore.AuditChain().Verify(acmeCtx, seedCoreAcmeID); err != nil {
+		t.Fatalf("AuditChain.Verify after answering open approvals: %v", err)
 	}
 }
 

@@ -4,6 +4,7 @@ depends_on:
   - 030-users
   - 110-bots
   - 120-conversations
+  - 210-devices
 entity: approvals
 name: 230-approvals
 natural_key:
@@ -19,6 +20,7 @@ records:
     detail:
       bot_id: 01J0SEED0000000000000B0T01
       conversation_id: 01J0SEED000000000000C0NV01
+      device_id: 01J0SEED000000000000DEV001
       origin: conversation
       reason: External or team email requires human approval
       recipients:
@@ -45,6 +47,7 @@ records:
       bot_id: 01J0SEED0000000000000B0T01
       conversation_id: 01J0SEED000000000000C0NV02
       currency: USD
+      device_id: 01J0SEED000000000000DEV001
       origin: conversation
       reason: Payment actions always require human approval
       rule_id: default.pay.ask
@@ -65,6 +68,7 @@ records:
     detail:
       bot_id: 01J0SEED0000000000000B0T01
       conversation_id: 01J0SEED000000000000C0NV01
+      device_id: 01J0SEED000000000000DEV001
       note: Verified dates against forecast sheet
       origin: conversation
       reason: Bulk CRM record update
@@ -86,6 +90,7 @@ records:
     detail:
       bot_id: 01J0SEED0000000000000B0T01
       conversation_id: 01J0SEED000000000000C0NV02
+      device_id: 01J0SEED000000000000DEV001
       note: Approved for internal docs staging
       origin: conversation
       reason: External publication requires approval
@@ -107,6 +112,7 @@ records:
     detail:
       bot_id: 01J0SEED0000000000000B0T01
       conversation_id: 01J0SEED000000000000C0NV03
+      device_id: 01J0SEED000000000000DEV001
       note: Allowed for remainder of conversation
       origin: conversation
       reason: Sharing workspace files requires approval
@@ -129,6 +135,7 @@ records:
     detail:
       bot_id: 01J0SEED0000000000000B0T01
       conversation_id: 01J0SEED000000000000C0NV04
+      device_id: 01J0SEED000000000000DEV001
       note: Keep archived records for quarterly audit
       origin: channel
       reason: Destructive deletion requires approval
@@ -150,6 +157,7 @@ records:
     detail:
       bot_id: 01J0SEED0000000000000B0T01
       conversation_id: 01J0SEED000000000000C0NV04
+      device_id: 01J0SEED000000000000DEV002
       kind_card: true
       note: Trusted inventory check on Atlas box
       origin: channel
