@@ -130,23 +130,30 @@ func (s *StoreGrantSyncer) GrantPlatformOperator(ctx context.Context, userID str
 	return nil
 }
 
-// RevokePlatformOperator removes `g, user:<userID>, role:operator, *` inside
-// the active SQL transaction.
+// RevokePlatformOperator removes all canonical `role:operator` Casbin bindings
+// for `user:<userID>` across `*` and any `acct:*` domains (plus any matching
+// `grants` rows) inside the active SQL transaction so revocation takes effect
+// across all domains and survives `grants.Backfill`.
 func (s *StoreGrantSyncer) RevokePlatformOperator(ctx context.Context, userID string) error {
-	if s == nil || s.store == nil || strings.TrimSpace(userID) == "" {
+	uid := strings.TrimSpace(userID)
+	if s == nil || s.store == nil || uid == "" {
 		return nil
 	}
 	tx := s.store.TxDB(ctx)
-	if !s.store.HasTable(ctx, "casbin_rule") {
-		return nil
-	}
-	sub := authzenforcer.SubjectForUser(userID)
-	roleSub := "role:" + platformadmin.CanonicalPlatformRole
-	dom := authzenforcer.PlatformDomain
+	if s.store.HasTable(ctx, "casbin_rule") {
+		sub := authzenforcer.SubjectForUser(uid)
+		roleSub := "role:" + platformadmin.CanonicalPlatformRole
 
-	if err := tx.Where("ptype = ? AND v0 = ? AND v1 = ? AND v2 = ?", "g", sub, roleSub, dom).
-		Delete(&corestore.CasbinRule{}).Error; err != nil {
-		return fmt.Errorf("platform: delete casbin platform grant: %w", err)
+		if err := tx.Where("ptype = ? AND v0 = ? AND v1 = ?", "g", sub, roleSub).
+			Delete(&corestore.CasbinRule{}).Error; err != nil {
+			return fmt.Errorf("platform: delete casbin platform grant: %w", err)
+		}
+	}
+	if s.store.HasTable(ctx, "grants") {
+		if err := tx.Where("user_id = ? AND role = ?", uid, platformadmin.CanonicalPlatformRole).
+			Delete(&corestore.Grant{}).Error; err != nil {
+			return fmt.Errorf("platform: delete platform operator grants: %w", err)
+		}
 	}
 	return nil
 }

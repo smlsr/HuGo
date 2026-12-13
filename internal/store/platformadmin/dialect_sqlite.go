@@ -253,6 +253,9 @@ CREATE TABLE IF NOT EXISTS platform_admins (
 );
 CREATE INDEX IF NOT EXISTS idx_platform_admins_status ON platform_admins (status);
 CREATE INDEX IF NOT EXISTS idx_platform_admins_user_id ON platform_admins (user_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_platform_admins_active_user_id
+  ON platform_admins (user_id)
+  WHERE status = 'active' AND user_id <> '';
 
 CREATE TABLE IF NOT EXISTS platform_maintenance (
   id TEXT PRIMARY KEY DEFAULT 'default',

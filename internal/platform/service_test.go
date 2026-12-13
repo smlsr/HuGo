@@ -257,3 +257,333 @@ func TestService_AuditBeforeMutationBlocksSideEffectOnFailure(t *testing.T) {
 		t.Fatalf("expected no admin row after failed audit write, got err=%v", err)
 	}
 }
+
+type recordingGrantSyncer struct {
+	mu          sync.Mutex
+	ensureCalls []string
+	grantCalls  []string
+	revokeCalls []string
+	notifyCalls int
+	emailToUID  map[string]string
+}
+
+func (r *recordingGrantSyncer) EnsurePlatformAdminUser(_ context.Context, email, _, requestedUserID string) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.ensureCalls = append(r.ensureCalls, email)
+	if uid, ok := r.emailToUID[strings.ToLower(strings.TrimSpace(email))]; ok {
+		return uid, nil
+	}
+	if strings.TrimSpace(requestedUserID) != "" {
+		return strings.TrimSpace(requestedUserID), nil
+	}
+	uid := "uid-" + strings.ToLower(strings.TrimSpace(email))
+	if r.emailToUID == nil {
+		r.emailToUID = make(map[string]string)
+	}
+	r.emailToUID[strings.ToLower(strings.TrimSpace(email))] = uid
+	return uid, nil
+}
+
+func (r *recordingGrantSyncer) GrantPlatformOperator(_ context.Context, userID string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.grantCalls = append(r.grantCalls, userID)
+	return nil
+}
+
+func (r *recordingGrantSyncer) RevokePlatformOperator(_ context.Context, userID string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.revokeCalls = append(r.revokeCalls, userID)
+	return nil
+}
+
+func (r *recordingGrantSyncer) NotifyPolicyChanged(_ context.Context) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.notifyCalls++
+}
+
+func TestBugbot3_AdminLifecycleDistinctUserIDAndReactivation(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "bugbot3_admin_lifecycle.db")
+	st, err := platformadmin.Open(ctx, platformadmin.DialectSQLite, dbPath)
+	if err != nil {
+		t.Fatalf("platformadmin.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	sqlDB, err := st.DB().DB()
+	if err != nil {
+		t.Fatalf("DB().DB(): %v", err)
+	}
+	if err := platformadmin.ApplySQLiteSchema(ctx, sqlDB); err != nil {
+		t.Fatalf("ApplySQLiteSchema: %v", err)
+	}
+
+	syncer := &recordingGrantSyncer{
+		emailToUID: map[string]string{
+			"alice@hugo.test":       "01J0000000000000000ALICE01",
+			"alice-alias@hugo.test": "01J0000000000000000ALICE01", // shares alice's UserID
+			"bob@hugo.test":         "01J000000000000000000BOB02",
+		},
+	}
+	now := time.Date(2026, 12, 12, 16, 0, 0, 0, time.UTC)
+	svc, err := NewService(Config{
+		Store:       st,
+		GrantSyncer: syncer,
+		Clock:       fakes.NewFakeClock(now),
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	// 1. Create alice@hugo.test -> binds user_id and calls GrantPlatformOperator.
+	alice, err := svc.CreateOrPromoteAdmin(ctx, CreateAdminInput{
+		Actor: "seed",
+		Email: "alice@hugo.test",
+	})
+	if err != nil {
+		t.Fatalf("CreateOrPromoteAdmin(alice): %v", err)
+	}
+	if alice.Admin.UserID != "01J0000000000000000ALICE01" {
+		t.Fatalf("alice.UserID = %q, want 01J0000000000000000ALICE01", alice.Admin.UserID)
+	}
+
+	// 2. Promoting a second email resolving to the SAME active UserID must fail with ErrAlreadyActive.
+	if _, err := svc.CreateOrPromoteAdmin(ctx, CreateAdminInput{
+		Actor: "seed",
+		Email: "alice-alias@hugo.test",
+	}); !errors.Is(err, ErrAlreadyActive) {
+		t.Fatalf("CreateOrPromoteAdmin(duplicate user_id) err = %v, want ErrAlreadyActive", err)
+	}
+
+	// 3. Insert a legacy revoked row with EMPTY user_id directly into SQLite, then
+	// reactivate it via UpdateAdmin -> MUST call EnsurePlatformAdminUser + GrantPlatformOperator!
+	revokedAt := now.Add(-time.Hour)
+	revokedRow := platformadmin.PlatformAdmin{
+		ID:            "legacy-revoked-bob",
+		UserID:        "",
+		Email:         "bob@hugo.test",
+		CanonicalRole: platformadmin.CanonicalPlatformRole,
+		RoleLabel:     platformadmin.AdminStatusRevoked,
+		Status:        platformadmin.AdminStatusRevoked,
+		CreatedBy:     "legacy",
+		CreatedAt:     now.Add(-2 * time.Hour),
+		UpdatedBy:     "legacy",
+		UpdatedAt:     revokedAt,
+		RevokedAt:     &revokedAt,
+	}
+	if err := st.DB().Create(&revokedRow).Error; err != nil {
+		t.Fatalf("insert legacy revoked row with empty user_id: %v", err)
+	}
+
+	activeStatus := platformadmin.AdminStatusActive
+	reactivated, err := svc.UpdateAdmin(ctx, UpdateAdminInput{
+		Actor:   "seed",
+		AdminID: "legacy-revoked-bob",
+		Status:  &activeStatus,
+		Reason:  "reactivate legacy admin",
+	})
+	if err != nil {
+		t.Fatalf("UpdateAdmin(reactivate empty user_id): %v", err)
+	}
+	if reactivated.Admin.UserID != "01J000000000000000000BOB02" {
+		t.Fatalf("reactivated.UserID = %q, want 01J000000000000000000BOB02", reactivated.Admin.UserID)
+	}
+	if reactivated.Admin.Status != platformadmin.AdminStatusActive {
+		t.Fatalf("reactivated.Status = %q, want active", reactivated.Admin.Status)
+	}
+	syncer.mu.Lock()
+	grantCount := len(syncer.grantCalls)
+	lastGrant := syncer.grantCalls[grantCount-1]
+	syncer.mu.Unlock()
+	if grantCount != 2 || lastGrant != "01J000000000000000000BOB02" {
+		t.Fatalf("expected GrantPlatformOperator called on reactivation: calls=%v", syncer.grantCalls)
+	}
+
+	// 4. CountActive counts distinct non-empty user_ids (= 2: alice + bob).
+	cnt, err := st.Admins().CountActive(ctx)
+	if err != nil || cnt != 2 {
+		t.Fatalf("CountActive = (%d, %v), want (2, nil)", cnt, err)
+	}
+
+	// 5. Removing bob leaves alice as last active distinct admin -> bob revoked, then alice blocked.
+	if _, err := svc.RemoveAdmin(ctx, "seed", "legacy-revoked-bob", "offboard bob"); err != nil {
+		t.Fatalf("RemoveAdmin(bob): %v", err)
+	}
+	syncer.mu.Lock()
+	revokeCalls := append([]string(nil), syncer.revokeCalls...)
+	syncer.mu.Unlock()
+	if len(revokeCalls) != 1 || revokeCalls[0] != "01J000000000000000000BOB02" {
+		t.Fatalf("revokeCalls = %v, want [01J000000000000000000BOB02]", revokeCalls)
+	}
+
+	if _, err := svc.RemoveAdmin(ctx, "seed", alice.Admin.ID, "attempt remove last"); !errors.Is(err, ErrLastActiveAdmin) {
+		t.Fatalf("RemoveAdmin(last active alice) err = %v, want ErrLastActiveAdmin", err)
+	}
+
+	if _, err := st.Audit().VerifyChain(ctx); err != nil {
+		t.Fatalf("VerifyChain: %v", err)
+	}
+}
+
+func TestBugbot4And8_SecretRotateRevokeCrossPlaneAndRefusalAudit(t *testing.T) {
+	ctx := context.Background()
+	svc, st, _ := newTestService(t)
+
+	// Seed a valid platform_managed secret AND a rogue non-platform row directly in DB.
+	valid, err := svc.CreateOrReplaceSecret(ctx, CreateSecretInput{
+		Actor:       "user:operator1",
+		Name:        "bifrost/openai/bugbot48",
+		Plane:       platformadmin.PlanePlatformManaged,
+		Provider:    "openai",
+		Service:     "bifrost",
+		SecretValue: "sk-initial-platform-secret",
+	})
+	if err != nil {
+		t.Fatalf("CreateOrReplaceSecret: %v", err)
+	}
+
+	now := time.Date(2026, 12, 12, 16, 5, 0, 0, time.UTC)
+	rogue := platformadmin.PlatformSecret{
+		ID:            "rogue-non-platform-sec",
+		Name:          "tenant/rogue/byok",
+		Plane:         "tenant_byok",
+		Provider:      "openai",
+		Service:       "bifrost",
+		Fingerprint:   "sha256:rogue",
+		ActiveVersion: 1,
+		Status:        platformadmin.SecretStatusActive,
+		Health:        platformadmin.SecretHealthOK,
+		CreatedBy:     "rogue",
+		UpdatedBy:     "rogue",
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+	if err := st.DB().Exec(`DROP TRIGGER IF EXISTS trg_platform_secrets_plane_insert`).Error; err != nil {
+		t.Fatalf("drop insert trigger for test: %v", err)
+	}
+	if err := st.DB().Exec(`PRAGMA ignore_check_constraints = ON`).Error; err != nil {
+		t.Fatalf("disable check constraints for test: %v", err)
+	}
+	if err := st.DB().Create(&rogue).Error; err != nil {
+		t.Fatalf("insert rogue row: %v", err)
+	}
+	if err := st.DB().Exec(`PRAGMA ignore_check_constraints = OFF`).Error; err != nil {
+		t.Fatalf("re-enable check constraints for test: %v", err)
+	}
+
+	// Finding #8a: RotateSecret with tenant/BYOK secret_ref MUST reject with /secret_ref validation error AND record cross_plane_refused audit.
+	var valErr *ValidationError
+	if _, err := svc.RotateSecret(ctx, RotateSecretInput{
+		Actor:     "operator@hugo.test",
+		SecretID:  valid.Secret.ID,
+		SecretRef: "tenant://acme/byok-key",
+	}); !errors.As(err, &valErr) || len(valErr.Fields) == 0 || valErr.Fields[0].Pointer != "/secret_ref" {
+		t.Fatalf("RotateSecret(BYOK ref) err = %v, want *ValidationError at /secret_ref", err)
+	}
+
+	// Finding #8b: RotateSecret against non-platform stored row MUST return ErrCrossPlaneRefused AND record refusal audit.
+	if _, err := svc.RotateSecret(ctx, RotateSecretInput{
+		Actor:       "operator@hugo.test",
+		SecretID:    rogue.ID,
+		SecretValue: "sk-rotate-rogue",
+	}); !errors.Is(err, ErrCrossPlaneRefused) {
+		t.Fatalf("RotateSecret(non-platform row) err = %v, want ErrCrossPlaneRefused", err)
+	}
+
+	// Finding #4a: RevokeSecretWithInput with non-platform plane MUST return ErrCrossPlaneRefused AND record refusal audit.
+	if _, err := svc.RevokeSecretWithInput(ctx, RevokeSecretInput{
+		Actor:    "operator@hugo.test",
+		SecretID: valid.Secret.ID,
+		Plane:    "tenant_byok",
+	}); !errors.Is(err, ErrCrossPlaneRefused) {
+		t.Fatalf("RevokeSecretWithInput(tenant_byok plane) err = %v, want ErrCrossPlaneRefused", err)
+	}
+
+	// Finding #4b: RevokeSecretWithInput with BYOK target ID MUST return ErrCrossPlaneRefused AND record refusal audit.
+	if _, err := svc.RevokeSecretWithInput(ctx, RevokeSecretInput{
+		Actor:    "operator@hugo.test",
+		SecretID: "cred_tenant_123",
+	}); !errors.Is(err, ErrCrossPlaneRefused) {
+		t.Fatalf("RevokeSecretWithInput(BYOK secretID) err = %v, want ErrCrossPlaneRefused", err)
+	}
+
+	// Finding #4c: RevokeSecretWithInput against non-platform stored row MUST return ErrCrossPlaneRefused AND record refusal audit.
+	if _, err := svc.RevokeSecretWithInput(ctx, RevokeSecretInput{
+		Actor:    "operator@hugo.test",
+		SecretID: rogue.ID,
+	}); !errors.Is(err, ErrCrossPlaneRefused) {
+		t.Fatalf("RevokeSecretWithInput(non-platform row) err = %v, want ErrCrossPlaneRefused", err)
+	}
+
+	// Verify all 5 cross_plane_refused audit rows exist and chain verifies cleanly.
+	audits, err := st.Audit().List(ctx, 50)
+	if err != nil {
+		t.Fatalf("Audit().List: %v", err)
+	}
+	crossPlaneCount := 0
+	for _, ev := range audits {
+		if ev.Outcome == "deny" && ev.Reason == "cross_plane_refused" {
+			crossPlaneCount++
+			if strings.Contains(ev.Actor, "@") {
+				t.Errorf("refusal audit row %s leaked unredacted email actor %q", ev.ID, ev.Actor)
+			}
+		}
+	}
+	if crossPlaneCount < 5 {
+		t.Fatalf("cross_plane_refused audit count = %d, want >= 5", crossPlaneCount)
+	}
+	if _, err := st.Audit().VerifyChain(ctx); err != nil {
+		t.Fatalf("VerifyChain: %v", err)
+	}
+}
+
+func TestBugbot5_RefusalAuditRedactsCallerEmail(t *testing.T) {
+	ctx := context.Background()
+	svc, st, _ := newTestService(t)
+
+	// Record authz refusal with raw email actor AND email-shaped resource ID.
+	if err := svc.RecordAuthzRefusal(ctx, "bob@acme.test", "authz.platform_admin.read", "platform_admin", "bob@acme.test", "forbidden"); err != nil {
+		t.Fatalf("RecordAuthzRefusal(email): %v", err)
+	}
+	if err := svc.RecordAuthzRefusal(ctx, "user:carol@globex.test", "authz.platform_secret.write", "platform_secret", "plat-sec-1", "cross_tenant"); err != nil {
+		t.Fatalf("RecordAuthzRefusal(user:email): %v", err)
+	}
+	// Non-email canonical ULID subject must remain intact.
+	if err := svc.RecordAuthzRefusal(ctx, "user:01J000000000000000000BOB02", "authz.platform_secret.write", "platform_secret", "plat-sec-1", "forbidden"); err != nil {
+		t.Fatalf("RecordAuthzRefusal(ulid): %v", err)
+	}
+
+	audits, err := st.Audit().List(ctx, 20)
+	if err != nil {
+		t.Fatalf("Audit().List: %v", err)
+	}
+	if len(audits) != 3 {
+		t.Fatalf("expected 3 audit rows, got %d", len(audits))
+	}
+
+	redactedCount := 0
+	preservedULID := false
+	for _, ev := range audits {
+		if strings.Contains(ev.Actor, "@") || strings.Contains(ev.ResourceID, "@") {
+			t.Errorf("refusal audit row %s leaked email address: actor=%q resource_id=%q", ev.ID, ev.Actor, ev.ResourceID)
+		}
+		if ev.Actor == "user:redacted" {
+			redactedCount++
+		}
+		if ev.Actor == "user:01J000000000000000000BOB02" {
+			preservedULID = true
+		}
+	}
+	if redactedCount != 2 {
+		t.Errorf("redacted actor count = %d, want 2", redactedCount)
+	}
+	if !preservedULID {
+		t.Errorf("expected canonical ULID actor to be preserved on refusal audit")
+	}
+	if _, err := st.Audit().VerifyChain(ctx); err != nil {
+		t.Fatalf("VerifyChain: %v", err)
+	}
+}

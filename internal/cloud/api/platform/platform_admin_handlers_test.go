@@ -1,13 +1,16 @@
 package platform_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -20,16 +23,21 @@ import (
 
 	"github.com/hugo-ai/hugo/api/gen"
 	"github.com/hugo-ai/hugo/internal/authz/enforcer"
+	meterfake "github.com/hugo-ai/hugo/internal/billing/meter/fake"
 	"github.com/hugo-ai/hugo/internal/buildinfo"
 	platformapi "github.com/hugo-ai/hugo/internal/cloud/api/platform"
 	"github.com/hugo-ai/hugo/internal/httpx"
 	platformsvc "github.com/hugo-ai/hugo/internal/platform"
 	"github.com/hugo-ai/hugo/internal/seed"
+	"github.com/hugo-ai/hugo/internal/store/approvals"
+	"github.com/hugo-ai/hugo/internal/store/computers"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	"github.com/hugo-ai/hugo/internal/store/platformadmin"
+	prodcapstore "github.com/hugo-ai/hugo/internal/store/prodcap"
 	"github.com/hugo-ai/hugo/internal/vault"
 	"github.com/hugo-ai/hugo/pkg/ports"
 	"github.com/hugo-ai/hugo/pkg/ports/core/fakes"
+	prodcapfake "github.com/hugo-ai/hugo/pkg/ports/prodcap/fake"
 )
 
 const (
@@ -908,4 +916,352 @@ func TestPlatformMaintenanceLifecycleIdempotencyAndCAS(t *testing.T) {
 		t.Fatalf("invalid drain_state status = %d, want 422 (body=%s)", recBad.Code, recBad.Body.String())
 	}
 	env.assertOpenAPIResponse(reqBad, recBad)
+}
+
+func TestBugbot1_JWTAuthenticatorCasbinGrantAndRevokeE2E(t *testing.T) {
+	ctx := context.Background()
+	env := setupPlatformAdminTestEnv(t)
+	now := env.clock.Now().UTC()
+
+	// Seed a brand-new non-operator user in corestore who has ZERO Casbin roles.
+	const newOpsEmail = "promoted-ops@hugo.test"
+	const newOpsUserID = "01J000000000000000NEWOPS01"
+	if err := env.store.Users().Put(ctx, corestore.User{
+		ID:        newOpsUserID,
+		Email:     newOpsEmail,
+		AuthType:  "oidc",
+		Status:    "active",
+		CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("create user %s: %v", newOpsEmail, err)
+	}
+
+	// Mint real JWTs for BOTH acme and globex accounts using JWTAuthenticator's signing key.
+	tokAcme := mintTestToken(t, newOpsEmail, "acme", now)
+	tokGlobex := mintTestToken(t, newOpsEmail, "globex", now)
+
+	doWithToken := func(method, path, token string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		env.router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Before grant: real JWTAuthenticator + Casbin Middleware MUST deny with 403.
+	if rec := doWithToken(http.MethodGet, "/api/v1/platform/maintenance", tokAcme); rec.Code != http.StatusForbidden {
+		t.Fatalf("before grant (acme) status = %d, want 403 (body=%s)", rec.Code, rec.Body.String())
+	}
+	if rec := doWithToken(http.MethodGet, "/api/v1/platform/maintenance", tokGlobex); rec.Code != http.StatusForbidden {
+		t.Fatalf("before grant (globex) status = %d, want 403 (body=%s)", rec.Code, rec.Body.String())
+	}
+
+	// Seed operator@hugo.test into platform_admins first so revoking newOpsEmail
+	// doesn't trip last-active-admin protection.
+	_, recSeedOp := env.do(http.MethodPost, "/api/v1/platform/admins", "operator@hugo.test", nil, map[string]any{
+		"email":      "operator@hugo.test",
+		"role_label": "Platform Admin",
+		"note":       "primary bootstrap admin",
+	})
+	if recSeedOp.Code != http.StatusCreated && recSeedOp.Code != http.StatusOK {
+		t.Fatalf("seed operator admin status = %d, want 201/200 (body=%s)", recSeedOp.Code, recSeedOp.Body.String())
+	}
+
+	// 2. Grant Platform Admin via live HTTP POST /api/v1/platform/admins (uses StoreGrantSyncer
+	// writing ONLY `g, user:<id>, role:operator, *` and calling ReloadPolicy).
+	_, recCreate := env.do(http.MethodPost, "/api/v1/platform/admins", "operator@hugo.test", nil, map[string]any{
+		"email":      newOpsEmail,
+		"role_label": "Platform Admin",
+		"note":       "bugbot-1 e2e grant",
+	})
+	if recCreate.Code != http.StatusCreated && recCreate.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/platform/admins status = %d, want 201/200 (body=%s)", recCreate.Code, recCreate.Body.String())
+	}
+	var created gen.PlatformAdminRecord
+	if err := json.Unmarshal(recCreate.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode created admin: %v", err)
+	}
+	if created.Id == nil || *created.Id == "" {
+		t.Fatalf("created admin missing id: %+v", created)
+	}
+
+	// 3. Immediately after grant: real JWTAuthenticator resolves `acct:<id>` domain and
+	// Casbin wildcard domain matching MUST allow 200 OK across BOTH acme and globex!
+	if rec := doWithToken(http.MethodGet, "/api/v1/platform/maintenance", tokAcme); rec.Code != http.StatusOK {
+		t.Fatalf("after grant (acme) status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+	}
+	if rec := doWithToken(http.MethodGet, "/api/v1/platform/maintenance", tokGlobex); rec.Code != http.StatusOK {
+		t.Fatalf("after grant (globex) status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+	}
+
+	// Tenant isolation sanity: acme owner MUST NOT bleed into globex or platform routes.
+	if allowed, err := env.enforcer.Enforce(ctx, enforcer.SubjectForUser(acmeOwnerID), enforcer.DomainForAccount(globexAccountID), "bot", "read"); err != nil || allowed {
+		t.Fatalf("tenant bleed detected: acme owner in globex = (%v, %v), want (false, nil)", allowed, err)
+	}
+	if allowed, err := env.enforcer.Enforce(ctx, enforcer.SubjectForUser(acmeOwnerID), enforcer.PlatformDomain, "platform_maintenance", "read"); err != nil || allowed {
+		t.Fatalf("tenant bleed detected: acme owner in * = (%v, %v), want (false, nil)", allowed, err)
+	}
+
+	// Also inject a legacy domain-scoped `acct:acme` operator binding to confirm revoke wipes ALL domains.
+	if _, err := env.enforcer.AddGroupingPolicy(ctx, enforcer.SubjectForUser(newOpsUserID), "role:operator", enforcer.DomainForAccount(acmeAccountID)); err != nil {
+		t.Fatalf("add legacy acct:acme operator binding: %v", err)
+	}
+
+	// 4. Revoke Platform Admin via live HTTP DELETE /api/v1/platform/admins/{id}.
+	_, recDel := env.do(http.MethodDelete, "/api/v1/platform/admins/"+*created.Id, "operator@hugo.test", nil, nil)
+	if recDel.Code != http.StatusOK {
+		t.Fatalf("DELETE /api/v1/platform/admins/%s status = %d, want 200 (body=%s)", *created.Id, recDel.Code, recDel.Body.String())
+	}
+
+	// 5. Immediately after revoke: real JWTAuthenticator requests MUST return 403 across ALL domains!
+	if rec := doWithToken(http.MethodGet, "/api/v1/platform/maintenance", tokAcme); rec.Code != http.StatusForbidden {
+		t.Fatalf("after revoke (acme) status = %d, want 403 (body=%s)", rec.Code, rec.Body.String())
+	}
+	if rec := doWithToken(http.MethodGet, "/api/v1/platform/maintenance", tokGlobex); rec.Code != http.StatusForbidden {
+		t.Fatalf("after revoke (globex) status = %d, want 403 (body=%s)", rec.Code, rec.Body.String())
+	}
+	if allowed, err := env.enforcer.Enforce(ctx, enforcer.SubjectForUser(newOpsUserID), enforcer.PlatformDomain, "platform_maintenance", "read"); err != nil || allowed {
+		t.Fatalf("after revoke (*) Enforce = (%v, %v), want (false, nil)", allowed, err)
+	}
+}
+
+func TestBugbot4_RevokePlatformSecretStrictBodyValidationAndCrossPlane(t *testing.T) {
+	ctx := context.Background()
+	env := setupPlatformAdminTestEnv(t)
+
+	// Create a valid platform_managed secret.
+	_, recCreate := env.do(http.MethodPost, "/api/v1/platform/secrets", "operator@hugo.test", nil, map[string]any{
+		"name":         "bifrost/openai/revoke_test",
+		"plane":        "platform_managed",
+		"provider":     "openai",
+		"service":      "bifrost",
+		"secret_value": "sk-platform-revoke-test-value",
+	})
+	if recCreate.Code != http.StatusOK {
+		t.Fatalf("create secret status = %d (body=%s)", recCreate.Code, recCreate.Body.String())
+	}
+	var created gen.PlatformSecretMetadata
+	if err := json.Unmarshal(recCreate.Body.Bytes(), &created); err != nil {
+		t.Fatalf("unmarshal secret: %v", err)
+	}
+	secretID := *created.Id
+
+	doRaw := func(path string, body []byte) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+env.tokens["operator@hugo.test"])
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		env.router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Malformed JSON -> 400 Bad Request.
+	if rec := doRaw("/api/v1/platform/secrets/"+secretID+"/revoke", []byte(`{"reason":`)); rec.Code != http.StatusBadRequest {
+		t.Fatalf("malformed JSON revoke status = %d, want 400 (body=%s)", rec.Code, rec.Body.String())
+	}
+	// 2. Non-object JSON -> 400 Bad Request.
+	if rec := doRaw("/api/v1/platform/secrets/"+secretID+"/revoke", []byte(`["not-an-object"]`)); rec.Code != http.StatusBadRequest {
+		t.Fatalf("non-object JSON revoke status = %d, want 400 (body=%s)", rec.Code, rec.Body.String())
+	}
+	// 3. Oversized body (> httpx.DefaultMaxBodyBytes) -> 413 Payload Too Large.
+	bigBody := append([]byte(`{"reason":"`), bytes.Repeat([]byte("a"), int(httpx.DefaultMaxBodyBytes)+1024)...)
+	bigBody = append(bigBody, []byte(`"}`)...)
+	if rec := doRaw("/api/v1/platform/secrets/"+secretID+"/revoke", bigBody); rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized body revoke status = %d, want 413 (body=%s)", rec.Code, rec.Body.String())
+	}
+	// 4. Forbidden cross-plane field (`account_id`) -> 422 + refusal audit row.
+	if rec := doRaw("/api/v1/platform/secrets/"+secretID+"/revoke", []byte(`{"account_id":"acme"}`)); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("cross-plane field revoke status = %d, want 422 (body=%s)", rec.Code, rec.Body.String())
+	}
+	// 5. Non-platform plane (`tenant_byok`) -> 422 + cross_plane_refused audit row.
+	if rec := doRaw("/api/v1/platform/secrets/"+secretID+"/revoke", []byte(`{"plane":"tenant_byok"}`)); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("tenant_byok plane revoke status = %d, want 422 (body=%s)", rec.Code, rec.Body.String())
+	}
+	// 6. BYOK target ID -> 422 + cross_plane_refused audit row.
+	if rec := doRaw("/api/v1/platform/secrets/cred_tenant_99/revoke", nil); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("BYOK target revoke status = %d, want 422 (body=%s)", rec.Code, rec.Body.String())
+	}
+	// 7. Unknown extra field -> 422.
+	if rec := doRaw("/api/v1/platform/secrets/"+secretID+"/revoke", []byte(`{"unknown_field":"nope"}`)); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("unknown field revoke status = %d, want 422 (body=%s)", rec.Code, rec.Body.String())
+	}
+
+	// Secret MUST still be active after all rejected revoke attempts.
+	stillActive, err := env.paStore.Secrets().Get(ctx, secretID)
+	if err != nil || stillActive.Status != platformadmin.SecretStatusActive {
+		t.Fatalf("secret status after rejected revokes = (%q, %v), want active", stillActive.Status, err)
+	}
+
+	// 8. Valid revoke with reason succeeds 200 OK and scrubs ciphertext/DEK.
+	reqOK := httptest.NewRequest(http.MethodPost, "/api/v1/platform/secrets/"+secretID+"/revoke", bytes.NewReader([]byte(`{"reason":"decommissioned"}`)))
+	reqOK.Header.Set("Authorization", "Bearer "+env.tokens["operator@hugo.test"])
+	reqOK.Header.Set("Content-Type", "application/json")
+	recOK := httptest.NewRecorder()
+	env.router.ServeHTTP(recOK, reqOK)
+	if recOK.Code != http.StatusOK {
+		t.Fatalf("valid revoke status = %d, want 200 (body=%s)", recOK.Code, recOK.Body.String())
+	}
+	env.assertOpenAPIResponse(reqOK, recOK)
+
+	// Confirm refusal audits were recorded and chain verifies cleanly.
+	audits, err := env.paStore.Audit().List(ctx, 50)
+	if err != nil {
+		t.Fatalf("Audit().List: %v", err)
+	}
+	seenFieldReject := false
+	seenCrossPlane := 0
+	for _, ev := range audits {
+		if ev.Outcome == "deny" && ev.Reason == "cross_plane_field_rejected" {
+			seenFieldReject = true
+		}
+		if ev.Outcome == "deny" && ev.Reason == "cross_plane_refused" {
+			seenCrossPlane++
+		}
+	}
+	if !seenFieldReject || seenCrossPlane < 2 {
+		t.Fatalf("missing refusal audits: fieldReject=%v crossPlaneCount=%d", seenFieldReject, seenCrossPlane)
+	}
+	if _, err := env.paStore.Audit().VerifyChain(ctx); err != nil {
+		t.Fatalf("VerifyChain: %v", err)
+	}
+}
+
+type spyApplierTx struct {
+	calls     int
+	commits   int
+	rollbacks int
+}
+
+func (s *spyApplierTx) InTx(ctx context.Context, fn func(context.Context) error) error {
+	s.calls++
+	if err := fn(ctx); err != nil {
+		s.rollbacks++
+		return err
+	}
+	s.commits++
+	return nil
+}
+
+type failingAuditAppender struct {
+	err error
+}
+
+func (f failingAuditAppender) Append(_ context.Context, _ approvals.AuditEvent) (approvals.AuditEvent, error) {
+	return approvals.AuditEvent{}, f.err
+}
+
+func TestBugbot7_AppliersUseCfgTxAtomically(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 12, 16, 30, 0, 0, time.UTC)
+	clk := fakes.NewFakeClock(now)
+
+	plans := fakes.NewMemoryRepo(func(p computers.Plan) string { return p.ID }, fakes.WithGlobalScope[computers.Plan]())
+	vpStore := prodcapfake.NewVersionPolicyStore(clk)
+	dirStore := fakes.NewMemoryRepo(func(e prodcapstore.KnownConnectorEntry) string { return e.ID }, fakes.WithGlobalScope[prodcapstore.KnownConnectorEntry]())
+	prices := meterfake.NewMemoryMeter()
+
+	tx := &spyApplierTx{}
+	reg := fakes.NewMemoryAppliers()
+	if err := platformapi.RegisterAppliers(reg, platformapi.ApplierConfig{
+		Plans:           plans,
+		VersionPolicies: vpStore,
+		Directory:       dirStore,
+		Prices:          prices,
+		Tx:              tx,
+		Clock:           clk,
+	}); err != nil {
+		t.Fatalf("RegisterAppliers: %v", err)
+	}
+
+	mustMarshal := func(v any) json.RawMessage {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatalf("marshal payload: %v", err)
+		}
+		return raw
+	}
+
+	// 1. All 4 appliers MUST execute inside cfg.Tx.InTx on success.
+	planPayload := mustMarshal(map[string]any{
+		"plan_id": "starter",
+		"request": map[string]any{
+			"name":         "Starter",
+			"entitlements": map[string]any{"max_bots": 3},
+		},
+	})
+	if res, err := reg.Apply(ctx, ports.Command{Type: platformapi.CommandPutPlan, AccountID: "acme", Payload: planPayload}); err != nil || res.Rejected {
+		t.Fatalf("Apply(putPlan) = (%+v, %v)", res, err)
+	}
+
+	vpPayload := mustMarshal(map[string]any{
+		"platform":   "web",
+		"updated_by": "operator@hugo.test",
+		"request": map[string]any{
+			"min_supported_version": "0.1.0",
+			"recommended_version":   "0.1.0",
+			"update_url":            "https://hugo.localtest.me/update/web",
+		},
+	})
+	if res, err := reg.Apply(ctx, ports.Command{Type: platformapi.CommandPutVersionPolicy, AccountID: "acme", Payload: vpPayload}); err != nil || res.Rejected {
+		t.Fatalf("Apply(putVersionPolicy) = (%+v, %v)", res, err)
+	}
+
+	dirPayload := mustMarshal(map[string]any{
+		"entry_id": "dir-tx-test",
+		"request": map[string]any{
+			"domain_pattern": "example.com",
+			"vendor_name":    "Example",
+			"connector_kind": "mcp",
+			"endpoint_url":   "https://example.com/mcp",
+			"transport":      "streamable_http",
+			"auth_method":    "oauth21",
+			"trust_tier":     "verified_vendor",
+			"capabilities":   []string{"read"},
+			"signature":      "ed25519:sig-test",
+		},
+	})
+	if res, err := reg.Apply(ctx, ports.Command{Type: platformapi.CommandPutDirectoryEntry, AccountID: "acme", Payload: dirPayload}); err != nil || res.Rejected {
+		t.Fatalf("Apply(putDirectoryEntry) = (%+v, %v)", res, err)
+	}
+
+	pricePayload := mustMarshal(map[string]any{
+		"request": map[string]any{
+			"model":                  "openai/gpt-5",
+			"sku_kind":               "llm",
+			"provider":               "openai",
+			"upstream_model":         "gpt-5",
+			"unit_kind":              "token",
+			"input_per_mtok_micros":  1000000,
+			"output_per_mtok_micros": 2000000,
+		},
+	})
+	if res, err := reg.Apply(ctx, ports.Command{Type: platformapi.CommandPutPriceListEntry, AccountID: "acme", Payload: pricePayload}); err != nil || res.Rejected {
+		t.Fatalf("Apply(putPriceListEntry) = (%+v, %v)", res, err)
+	}
+
+	if tx.calls != 4 || tx.commits != 4 || tx.rollbacks != 0 {
+		t.Fatalf("tx stats after 4 applies = (calls=%d commits=%d rollbacks=%d), want (4, 4, 0)", tx.calls, tx.commits, tx.rollbacks)
+	}
+
+	// 2. When audit fails inside cfg.Tx.InTx, the transaction rolls back cleanly with ZERO store write.
+	txFail := &spyApplierTx{}
+	plansFail := fakes.NewMemoryRepo(func(p computers.Plan) string { return p.ID }, fakes.WithGlobalScope[computers.Plan]())
+	regFail := fakes.NewMemoryAppliers()
+	if err := platformapi.RegisterAppliers(regFail, platformapi.ApplierConfig{
+		Plans:   plansFail,
+		Auditor: failingAuditAppender{err: errors.New("audit disk full")},
+		Tx:      txFail,
+		Clock:   clk,
+	}); err != nil {
+		t.Fatalf("RegisterAppliers(fail): %v", err)
+	}
+	if _, err := regFail.Apply(ctx, ports.Command{Type: platformapi.CommandPutPlan, AccountID: "acme", Payload: planPayload}); err == nil {
+		t.Fatal("expected error when audit fails inside cfg.Tx.InTx")
+	}
+	if txFail.calls != 1 || txFail.rollbacks != 1 || txFail.commits != 0 {
+		t.Fatalf("txFail stats = (calls=%d commits=%d rollbacks=%d), want (1, 0, 1)", txFail.calls, txFail.commits, txFail.rollbacks)
+	}
+	if _, err := plansFail.Get(ctx, "starter"); !errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("expected rolled-back plan not persisted, got err=%v", err)
+	}
 }
