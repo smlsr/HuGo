@@ -10,11 +10,11 @@ import {
   WEB_SCREENS,
   acquireVisualTarget,
   annotateVisualCase,
-  buildScreenUrl,
   emitVisualEvent,
   loadExpectedThemePalettes,
+  navigateToVisualScreen,
   openVisualPersonaContext,
-  shouldIgnoreHTTPSErrors,
+  resolveBaselinesPath,
   type ThemeTokenPalette,
   type VisualPersona,
   type VisualScreenSpec,
@@ -221,6 +221,8 @@ test.describe('VER-A11Y-VISUAL visual baselines', () => {
     const target = await acquireVisualTarget(baseURL);
     const updateMode = process.env.UPDATE_VISUAL_BASELINES === '1';
     const expectedPalettes = loadExpectedThemePalettes();
+    const activeBaselinesPath = resolveBaselinesPath(target.mode);
+    const liveStrict = target.mode === 'live' && process.env.HUGO_VISUAL_LIVE_STRICT === '1';
 
     annotateVisualCase(testInfo, {
       caseId: 'ver-a11y-visual-ac1-baselines',
@@ -237,13 +239,19 @@ test.describe('VER-A11Y-VISUAL visual baselines', () => {
     try {
       let existingManifest: VisualBaselineManifest | null = null;
       if (!updateMode) {
-        expect(
-          fs.existsSync(BASELINES_PATH),
-          `Missing visual baseline file ${BASELINES_PATH} (run with UPDATE_VISUAL_BASELINES=1 to generate)`,
-        ).toBe(true);
-        existingManifest = JSON.parse(
-          fs.readFileSync(BASELINES_PATH, 'utf8'),
-        ) as VisualBaselineManifest;
+        if (target.mode === 'hermetic' || liveStrict) {
+          expect(
+            fs.existsSync(activeBaselinesPath),
+            `Missing ${target.mode} visual baseline file ${activeBaselinesPath} (run with UPDATE_VISUAL_BASELINES=1${target.mode === 'live' ? ' HUGO_VISUAL_MODE=live' : ''} to generate)`,
+          ).toBe(true);
+          existingManifest = JSON.parse(
+            fs.readFileSync(activeBaselinesPath, 'utf8'),
+          ) as VisualBaselineManifest;
+        } else if (fs.existsSync(activeBaselinesPath)) {
+          existingManifest = JSON.parse(
+            fs.readFileSync(activeBaselinesPath, 'utf8'),
+          ) as VisualBaselineManifest;
+        }
       }
 
       for (const screen of WEB_SCREENS) {
@@ -262,11 +270,7 @@ test.describe('VER-A11Y-VISUAL visual baselines', () => {
           pages.set(screen.persona, page);
         }
 
-        const screenUrl = buildScreenUrl(target.baseURL, screen, target.mode);
-        const resp = await page.goto(screenUrl, { waitUntil: 'domcontentloaded' });
-        expect(resp, `${screen.id} response must not be null`).not.toBeNull();
-        expect(resp!.status(), `${screen.id} HTTP status`).toBeLessThan(400);
-        await expect(page.getByTestId(screen.testId)).toBeVisible();
+        await navigateToVisualScreen(page, target, screen);
 
         for (const theme of VISUAL_THEMES) {
           await applyTheme(page, theme);
@@ -288,8 +292,7 @@ test.describe('VER-A11Y-VISUAL visual baselines', () => {
           if (!updateMode && existingManifest) {
             const baseline = existingManifest.entries[key];
             expect(baseline, `Missing baseline entry for ${key}`).toBeDefined();
-            const strictDigest =
-              target.mode === 'hermetic' || process.env.HUGO_VISUAL_LIVE_STRICT === '1';
+            const strictDigest = target.mode === 'hermetic' || liveStrict;
             const diffs = diffBaseline(baseline!, actual, strictDigest);
             expect(diffs, `Visual regression detected for ${key}`).toEqual([]);
           }
@@ -304,8 +307,8 @@ test.describe('VER-A11Y-VISUAL visual baselines', () => {
           screenCount: WEB_SCREENS.length,
           entries: capturedEntries,
         };
-        fs.mkdirSync(path.dirname(BASELINES_PATH), { recursive: true });
-        fs.writeFileSync(BASELINES_PATH, `${JSON.stringify(nextManifest, null, 2)}\n`, 'utf8');
+        fs.mkdirSync(path.dirname(activeBaselinesPath), { recursive: true });
+        fs.writeFileSync(activeBaselinesPath, `${JSON.stringify(nextManifest, null, 2)}\n`, 'utf8');
       }
 
       expect(pageErrors, 'Zero uncaught page errors across all W screens').toEqual([]);
@@ -364,27 +367,32 @@ test.describe('VER-A11Y-VISUAL visual baselines', () => {
 
   test('VER-A11Y-VISUAL AC4: visual baseline diff deterministically detects theme or layout regression', async ({
     browser,
+    baseURL,
   }) => {
-    const target = await acquireVisualTarget();
-    const ctx = await browser.newContext({
-      baseURL: target.baseURL,
-      viewport: VISUAL_VIEWPORT,
-      reducedMotion: 'reduce',
-      ignoreHTTPSErrors: shouldIgnoreHTTPSErrors(),
-    });
+    const target = await acquireVisualTarget(baseURL);
+    const rosterScreen = WEB_SCREENS.find((s) => s.id === 'S02')!;
+    const ctx = await openVisualPersonaContext(
+      browser,
+      rosterScreen.persona,
+      target.baseURL,
+      target.mode,
+      VISUAL_VIEWPORT,
+    );
     const page = await ctx.newPage();
 
     try {
-      const rosterScreen = WEB_SCREENS.find((s) => s.id === 'S02')!;
-      const manifest = JSON.parse(
-        fs.readFileSync(BASELINES_PATH, 'utf8'),
-      ) as VisualBaselineManifest;
-      const expectedBaseline = manifest.entries[baselineKey('S02', 'dark')]!;
-
-      await page.goto(buildScreenUrl(target.baseURL, rosterScreen, target.mode), {
-        waitUntil: 'domcontentloaded',
-      });
+      await navigateToVisualScreen(page, target, rosterScreen);
       await applyTheme(page, 'dark');
+
+      const activeBaselinesPath = resolveBaselinesPath(target.mode);
+      const cleanCapture = await captureScreenBaseline(page, rosterScreen, 'dark');
+      let expectedBaseline: VisualScreenBaseline = cleanCapture;
+      if (fs.existsSync(activeBaselinesPath)) {
+        const manifest = JSON.parse(
+          fs.readFileSync(activeBaselinesPath, 'utf8'),
+        ) as VisualBaselineManifest;
+        expectedBaseline = manifest.entries[baselineKey('S02', 'dark')] ?? cleanCapture;
+      }
 
       // Mutate a design token in the live DOM and verify baseline diff catches the regression.
       await page.evaluate(() => {

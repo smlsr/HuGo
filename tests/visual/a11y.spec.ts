@@ -6,8 +6,8 @@ import {
   WEB_SCREENS,
   acquireVisualTarget,
   annotateVisualCase,
-  buildScreenUrl,
   emitVisualEvent,
+  navigateToVisualScreen,
   openVisualPersonaContext,
   startHermeticVisualServer,
   type VisualPersona,
@@ -61,11 +61,7 @@ test.describe('VER-A11Y-VISUAL accessibility checks', () => {
           pages.set(screen.persona, page);
         }
 
-        const screenUrl = buildScreenUrl(target.baseURL, screen, target.mode);
-        const resp = await page.goto(screenUrl, { waitUntil: 'domcontentloaded' });
-        expect(resp, `${screen.id} response must exist`).not.toBeNull();
-        expect(resp!.status(), `${screen.id} HTTP status`).toBeLessThan(400);
-        await expect(page.getByTestId(screen.testId)).toBeVisible();
+        await navigateToVisualScreen(page, target, screen);
 
         for (const theme of VISUAL_THEMES) {
           await setTheme(page, theme);

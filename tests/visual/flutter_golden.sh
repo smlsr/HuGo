@@ -171,11 +171,15 @@ for comp in components:
         golden_count += 1
 
 # 4. Verify HugoStatusPill enforces non-empty labels (no colour-only status pills).
-pill_src = (repo_root / "packages" / "hugo_ui" / "lib" / "src" / "components" / "status_pill.dart")
-if pill_src.is_file():
+pill_src = repo_root / "packages" / "hugo_ui" / "lib" / "src" / "components" / "hugo_status_pill.dart"
+if not pill_src.is_file():
+    errors.append(f"missing HugoStatusPill implementation: {pill_src.relative_to(repo_root)}")
+else:
     pill_text = pill_src.read_text(encoding="utf-8")
-    if "label.trim().isEmpty" not in pill_text and "label" not in pill_text:
-        errors.append("packages/hugo_ui status_pill.dart missing label enforcement")
+    if "required this.label" not in pill_text or not re.search(r"assert\s*\(\s*label\.trim\(\)\.isNotEmpty", pill_text):
+        errors.append(
+            "packages/hugo_ui/lib/src/components/hugo_status_pill.dart missing non-empty label assertion"
+        )
 
 for dart_file in sorted((repo_root / "apps" / "hugo_app" / "lib").rglob("*.dart")):
     src = dart_file.read_text(encoding="utf-8")
@@ -209,7 +213,7 @@ if [ "$CHECK_MANIFEST_ONLY" -eq 0 ]; then
     (
       cd "${REPO_ROOT}/packages/hugo_ui"
       flutter pub get >/dev/null
-      flutter test test/golden/components_golden_test.dart "${FLUTTER_ARGS[@]}"
+      flutter test test/golden/components_golden_test.dart ${FLUTTER_ARGS[@]+"${FLUTTER_ARGS[@]}"}
     )
     app_golden_files=()
     while IFS= read -r gf; do
@@ -220,7 +224,7 @@ if [ "$CHECK_MANIFEST_ONLY" -eq 0 ]; then
       cd "${REPO_ROOT}/apps/hugo_app"
       flutter pub get >/dev/null
       if [ "${#app_golden_files[@]}" -gt 0 ]; then
-        flutter test "${app_golden_files[@]}" "${FLUTTER_ARGS[@]}"
+        flutter test "${app_golden_files[@]}" ${FLUTTER_ARGS[@]+"${FLUTTER_ARGS[@]}"}
       fi
       flutter test test/app/shell_layout_and_permissions_test.dart test/app/version_footer_test.dart
     )

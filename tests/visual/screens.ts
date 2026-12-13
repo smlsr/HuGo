@@ -6,7 +6,7 @@ import https from 'node:https';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import type { Browser, BrowserContext } from '@playwright/test';
+import type { Browser, BrowserContext, Page } from '@playwright/test';
 
 function resolveVisualDir(): string {
   if (typeof __dirname === 'string' && fs.existsSync(path.join(__dirname, 'screens.ts'))) {
@@ -28,7 +28,12 @@ function resolveVisualDir(): string {
 export const VISUAL_DIR = resolveVisualDir();
 export const REPO_ROOT = path.resolve(VISUAL_DIR, '..', '..');
 export const BASELINES_PATH = path.join(VISUAL_DIR, 'baselines', 'screens.baseline.json');
+export const LIVE_BASELINES_PATH = path.join(VISUAL_DIR, 'baselines', 'screens.live.baseline.json');
 export const TOKENS_CSS_PATH = path.join(REPO_ROOT, 'packages', 'tokens', 'dist', 'tokens.css');
+
+export function resolveBaselinesPath(mode: ResolvedVisualMode): string {
+  return mode === 'live' ? LIVE_BASELINES_PATH : BASELINES_PATH;
+}
 
 export function shouldIgnoreHTTPSErrors(): boolean {
   const raw = (process.env.PW_IGNORE_HTTPS_ERRORS ?? '1').trim().toLowerCase();
@@ -697,6 +702,126 @@ function visualPersonaSlug(email: string): string {
   return `${local}-${domainHead}`.replace(/[^a-z0-9-]+/g, '-');
 }
 
+function cookieDomainMatchesHost(cookieDomain: string, targetHost: string): boolean {
+  const raw = cookieDomain.trim().toLowerCase();
+  const host = targetHost.trim().toLowerCase();
+  if (!raw || !host) {
+    return false;
+  }
+  if (raw.startsWith('.')) {
+    const suffix = raw.slice(1);
+    return suffix.length > 0 && (host === suffix || host.endsWith(`.${suffix}`));
+  }
+  return host === raw;
+}
+
+export function isValidCachedStorageState(statePath: string, baseURL: string): boolean {
+  if (!fs.existsSync(statePath)) {
+    return false;
+  }
+  let targetOrigin: string;
+  let targetHost: string;
+  try {
+    const parsedUrl = new URL(baseURL);
+    targetOrigin = parsedUrl.origin;
+    targetHost = parsedUrl.hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  try {
+    const raw = JSON.parse(fs.readFileSync(statePath, 'utf8')) as {
+      cookies?: Array<{ name?: unknown; domain?: unknown; value?: unknown; expires?: unknown }>;
+      origins?: Array<{
+        origin?: unknown;
+        localStorage?: Array<{ name?: unknown; value?: unknown }>;
+      }>;
+    };
+    if (!Array.isArray(raw.cookies) || raw.cookies.length === 0) {
+      return false;
+    }
+    const minValidUntilMs = Date.now() + 60_000;
+    const hasValidCookie = raw.cookies.some((cookie) => {
+      if (typeof cookie.domain !== 'string' || !cookieDomainMatchesHost(cookie.domain, targetHost)) {
+        return false;
+      }
+      if (typeof cookie.value !== 'string' || cookie.value.length === 0) {
+        return false;
+      }
+      if (typeof cookie.expires !== 'number') {
+        return false;
+      }
+      return cookie.expires === -1 || cookie.expires * 1000 > minValidUntilMs;
+    });
+    if (!hasValidCookie) {
+      return false;
+    }
+    if (Array.isArray(raw.origins)) {
+      const originEntry = raw.origins.find((entry) => entry.origin === targetOrigin);
+      const metaEntry = originEntry?.localStorage?.find((item) => item.name === 'hugo_verify_persona');
+      if (metaEntry && typeof metaEntry.value === 'string') {
+        try {
+          const meta = JSON.parse(metaEntry.value) as { exp?: unknown };
+          if (typeof meta.exp === 'number' && meta.exp * 1000 <= minValidUntilMs) {
+            return false;
+          }
+        } catch {
+          return false;
+        }
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function navigateToVisualScreen(
+  page: Page,
+  target: VisualTarget,
+  screen: VisualScreenSpec,
+): Promise<void> {
+  const screenUrl = buildScreenUrl(target.baseURL, screen, target.mode);
+  const nextParsed = new URL(screenUrl);
+
+  let isSameDocumentHashNav = false;
+  const currentRaw = page.url();
+  if (currentRaw && currentRaw !== 'about:blank') {
+    try {
+      const prevParsed = new URL(currentRaw);
+      isSameDocumentHashNav =
+        prevParsed.origin === nextParsed.origin &&
+        prevParsed.pathname === nextParsed.pathname &&
+        prevParsed.search === nextParsed.search &&
+        nextParsed.hash.length > 0;
+    } catch {
+      isSameDocumentHashNav = false;
+    }
+  }
+
+  const resp = await page.goto(screenUrl, { waitUntil: 'domcontentloaded' });
+  if (resp !== null) {
+    if (resp.status() >= 400) {
+      throw new Error(`${screen.id} (${screenUrl}) returned HTTP ${resp.status()}`);
+    }
+  } else {
+    if (!isSameDocumentHashNav) {
+      throw new Error(`${screen.id} (${screenUrl}) navigation returned null response`);
+    }
+    const landed = new URL(page.url());
+    if (
+      landed.origin !== nextParsed.origin ||
+      landed.pathname !== nextParsed.pathname ||
+      landed.hash !== nextParsed.hash
+    ) {
+      throw new Error(
+        `${screen.id} same-document hash navigation landed at ${page.url()}, expected ${screenUrl}`,
+      );
+    }
+  }
+
+  await page.getByTestId(screen.testId).waitFor({ state: 'visible' });
+}
+
 export async function openVisualPersonaContext(
   browser: Browser,
   persona: VisualPersona,
@@ -715,7 +840,7 @@ export async function openVisualPersonaContext(
 
   const authDir = path.join(REPO_ROOT, 'tests', 'playwright', '.auth');
   const statePath = path.join(authDir, `${visualPersonaSlug(persona)}.json`);
-  if (fs.existsSync(statePath)) {
+  if (isValidCachedStorageState(statePath, baseURL)) {
     return browser.newContext({
       baseURL,
       viewport,
@@ -732,6 +857,16 @@ export async function openVisualPersonaContext(
     ignoreHTTPSErrors: shouldIgnoreHTTPSErrors(),
   });
   const loginPage = await ctx.newPage();
+  const authorizePattern = '**/fake/idp/authorize*';
+  await ctx.route(authorizePattern, async (route) => {
+    const reqUrl = new URL(route.request().url());
+    if (!reqUrl.searchParams.has('login_hint')) {
+      reqUrl.searchParams.set('login_hint', persona);
+      await route.continue({ url: reqUrl.toString() });
+      return;
+    }
+    await route.continue();
+  });
   try {
     const cleanBase = baseURL.replace(/\/+$/, '');
     const idpSlug = process.env.HUGO_FAKE_IDP_SLUG?.trim() || 'fake';
@@ -739,8 +874,29 @@ export async function openVisualPersonaContext(
       `${cleanBase}/api/v1/auth/sso/start?idp=${encodeURIComponent(idpSlug)}` +
       `&return_to=${encodeURIComponent(`${cleanBase}/`)}` +
       `&login_hint=${encodeURIComponent(persona)}`;
-    await loginPage.goto(startUrl, { waitUntil: 'domcontentloaded' });
+    const resp = await loginPage.goto(startUrl, { waitUntil: 'domcontentloaded' });
+    if (!resp || resp.status() >= 400) {
+      throw new Error(
+        `SSO sign-in for ${persona} failed at ${startUrl}: HTTP ${resp ? resp.status() : 'no-response'}`,
+      );
+    }
+    const authCookies = await ctx.cookies(cleanBase);
+    if (authCookies.length === 0) {
+      throw new Error(`SSO sign-in for ${persona} completed at ${loginPage.url()} without setting session cookies on ${cleanBase}`);
+    }
+    fs.mkdirSync(authDir, { recursive: true });
+    const tmpPath = `${statePath}.${process.pid}.${Date.now()}.tmp`;
+    try {
+      await ctx.storageState({ path: tmpPath });
+      fs.renameSync(tmpPath, statePath);
+    } catch (err) {
+      if (fs.existsSync(tmpPath)) {
+        fs.unlinkSync(tmpPath);
+      }
+      throw err;
+    }
   } finally {
+    await ctx.unroute(authorizePattern);
     await loginPage.close();
   }
   return ctx;
