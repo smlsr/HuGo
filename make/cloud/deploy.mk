@@ -26,6 +26,7 @@ deploy: ## Deploy release REL=<build|hash|version|latest> to ENV=<env> with tier
 	if [ -n "$${HELM_TIMEOUT:-}" ]; then args+=(--helm-timeout "$${HELM_TIMEOUT}"); fi; \
 	if [ -n "$${DEPLOY_SMOKE_CMD:-$${SMOKE_CMD:-}}" ]; then args+=(--smoke-cmd "$${DEPLOY_SMOKE_CMD:-$${SMOKE_CMD}}"); fi; \
 	if [ "$${SKIP_SMOKE:-0}" = "1" ]; then args+=(--skip-smoke); fi; \
+	if [ "$${SKIP_PUBLIC_SMOKE:-0}" = "1" ]; then args+=(--skip-public-smoke); fi; \
 	if [ -n "$${BIFROST_IMAGE:-}" ]; then args+=(--bifrost-image "$${BIFROST_IMAGE}"); fi; \
 	if [ -n "$${BIFROST_CONFIG:-}" ]; then args+=(--bifrost-config "$${BIFROST_CONFIG}"); fi; \
 	if [ "$${NO_IMPERSONATE:-$${DEPLOY_NO_IMPERSONATE:-0}}" = "1" ]; then args+=(--no-impersonate); fi; \
@@ -259,7 +260,9 @@ cloud-up: ## Stand up ENV=<env> end to end: tf-apply, kube, secrets, vertex, dep
 	if [ -z "$${VERTEX_QUOTA_PROJECT_ID:-}" ] && [ -n "$${tf_vertex_quota}" ]; then vertex_vars+=(VERTEX_QUOTA_PROJECT_ID="$${tf_vertex_quota}"); fi; \
 	$(MAKE) --no-print-directory vertex "$${vertex_vars[@]}" "$${id_vars[@]}"; \
 	bifrost_cfg="$${BIFROST_CONFIG_OUT:-deploy/bifrost/config.rendered.json}"; \
-	$(MAKE) --no-print-directory deploy ENV="$${env_name}" REL="$${rel_val}" TF_DIR="$${env_dir}" BIFROST_CONFIG="$${bifrost_cfg}" "$${id_vars[@]}" $${scope_vars[@]+"$${scope_vars[@]}"}; \
+	deploy_extra=(); \
+	if [ "$${SKIP_PUBLIC_SMOKE:-0}" = "1" ]; then deploy_extra+=(SKIP_PUBLIC_SMOKE=1); fi; \
+	$(MAKE) --no-print-directory deploy ENV="$${env_name}" REL="$${rel_val}" TF_DIR="$${env_dir}" BIFROST_CONFIG="$${bifrost_cfg}" "$${id_vars[@]}" $${deploy_extra[@]+"$${deploy_extra[@]}"} $${scope_vars[@]+"$${scope_vars[@]}"}; \
 	if [ "$${env_name}" = "dev" ] && [ "$${SKIP_SEED:-0}" != "1" ]; then \
 		$(MAKE) --no-print-directory cloud-seed ENV="$${env_name}" TF_DIR="$${env_dir}" "$${id_vars[@]}" $${scope_vars[@]+"$${scope_vars[@]}"}; \
 	fi; \

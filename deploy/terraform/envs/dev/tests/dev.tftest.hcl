@@ -193,6 +193,20 @@ run "AC1_dev_env_site_domain_is_one_variable" {
   }
 }
 
+run "AC1_dev_env_wires_edge_dns_zone_domain_with_trailing_dot" {
+  command = plan
+
+  variables {
+    edge_manage_dns_zone = true
+    edge_dns_zone_domain = "smldev.net."
+  }
+
+  assert {
+    condition     = output.edge_dns_mode == "cloud-dns" && output.edge_dns_zone_name == "hugo-dev-zone" && module.edge.dns_zone_name == "hugo-dev-zone"
+    error_message = "Expected edge_dns_zone_domain to wire through dev into module.edge in Cloud DNS mode."
+  }
+}
+
 run "AC2_dev_env_rejects_public_sql_ip" {
   command = plan
 

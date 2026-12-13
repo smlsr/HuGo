@@ -4,11 +4,12 @@
 #
 #   1. Reserves or reads the static IPv4 hugo-<env>-edge-ip and refreshes the bootstrap operator
 #      config (scripts/cloud/provision-edge-ip.sh). The address does not change with the domain.
-#   2. Runs `make cloud-up ENV=<env> SITE_DOMAIN=<host> REL=<rel> SKIP_SEED=1 SKIP_READY=1`:
+#   2. Runs `make cloud-up ENV=<env> SITE_DOMAIN=<host> REL=<rel> SKIP_SEED=1 SKIP_READY=1 SKIP_PUBLIC_SMOKE=1`:
 #      Terraform re-issues the Google-managed certificate and certificate map entries for the new
 #      host, then the Helm release re-renders Gateway hosts, HUGO_BASE_URL, HUGO_API_BASE_URL,
 #      HUGO_PUBLIC_PORTAL_URL, HUGO_PUBLIC_CORS_ORIGINS and the OIDC callback
-#      https://<host>/api/v1/auth/sso/callback in one `helm upgrade`.
+#      https://<host>/api/v1/auth/sso/callback in one `helm upgrade` and verifies in-cluster
+#      tier-parity via kubectl proxy without rolling back while external DNS/TLS provisions.
 #   3. Prints the one DNS A record to publish at the external DNS provider.
 #   4. With --wait-dns <sec> (or DNS_WAIT_SEC), waits until <host> resolves to the edge IP and
 #      then runs `make ready ENV=<env>`; otherwise prints that command.
@@ -98,14 +99,17 @@ run() {
 }
 
 # 1. Static IP + bootstrap operator config (no secret values printed).
-ip_args=(--env "$ENV_NAME" --project "$PROJECT_ID" --site-domain "$SITE_DOMAIN")
+ip_args=(--env "$ENV_NAME" --project "$PROJECT_ID" --site-domain "$SITE_DOMAIN" --tf-envs-dir "$TF_ENVS_DIR")
 [ "$DRY_RUN" -eq 0 ] || ip_args+=(--dry-run)
 ip_out="$(bash "${REPO_ROOT}/scripts/cloud/provision-edge-ip.sh" "${ip_args[@]}")"
 printf '%s\n' "$ip_out"
 edge_ip="$(sed -n 's/^EDGE_IP=//p' <<<"$ip_out" | tail -n1)"
 
 # 2. Terraform (certificate, certificate map, Cloud Armor) then Helm (Gateway hosts, URLs, CORS, OIDC).
-up_vars=(ENV="$ENV_NAME" PROJECT="$PROJECT_ID" REL="$REL" SITE_DOMAIN="$SITE_DOMAIN" SKIP_SEED=1 SKIP_READY=1)
+#    SKIP_PUBLIC_SMOKE=1 verifies in-cluster tier-parity via kubectl proxy so deploy.sh does not roll
+#    back the new domain before external DNS points at the static IP and the Google-managed TLS cert
+#    finishes PROVISIONING.
+up_vars=(ENV="$ENV_NAME" PROJECT="$PROJECT_ID" REL="$REL" SITE_DOMAIN="$SITE_DOMAIN" SKIP_SEED=1 SKIP_READY=1 SKIP_PUBLIC_SMOKE=1)
 [ -z "$REGION_NAME" ] || up_vars+=(REGION="$REGION_NAME")
 run "$MAKE_BIN" -C "$REPO_ROOT" --no-print-directory cloud-up "${up_vars[@]}"
 

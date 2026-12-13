@@ -109,6 +109,7 @@ module "edge" {
   enabled_services            = module.foundation.enabled_services
   manage_dns_zone             = var.edge_manage_dns_zone
   create_dns_zone             = var.edge_create_dns_zone
+  dns_zone_domain             = var.edge_dns_zone_domain
   existing_dns_zone_name      = var.edge_existing_dns_zone_name
   dns_ttl                     = var.edge_dns_ttl
   enable_cloud_armor          = var.edge_enable_cloud_armor

@@ -30,7 +30,7 @@ locals {
 
   dns_hosts = var.manage_dns_zone ? local.host_hashes : {}
 
-  dns_zone_domain = coalesce(trimspace(var.dns_zone_domain), var.site_domain)
+  dns_zone_domain = coalesce(trimsuffix(trimspace(var.dns_zone_domain), "."), var.site_domain)
 
   dns_zone_name = (
     !var.manage_dns_zone ? null :
@@ -62,6 +62,9 @@ resource "google_compute_global_address" "edge" {
   ip_version   = "IPV4"
 
   lifecycle {
+    # Pre-reserved addresses imported by scripts/cloud/adopt-edge.sh must never be replaced on description drift.
+    ignore_changes = [description]
+
     precondition {
       condition     = length(var.enabled_services) == 0 || contains(var.enabled_services, "compute.googleapis.com")
       error_message = "Foundation must enable compute.googleapis.com before reserving the global edge IP address."

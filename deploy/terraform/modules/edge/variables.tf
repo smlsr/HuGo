@@ -64,9 +64,17 @@ variable "create_dns_zone" {
 }
 
 variable "dns_zone_domain" {
-  description = "When manage_dns_zone and create_dns_zone are true: DNS name of the zone to create. Defaults to site_domain."
+  description = "When manage_dns_zone and create_dns_zone are true: DNS name of the zone to create (optional trailing dot is normalized). Defaults to site_domain."
   type        = string
   default     = ""
+
+  validation {
+    condition = (
+      trimspace(var.dns_zone_domain) == "" ||
+      can(regex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+\\.?$", trimspace(var.dns_zone_domain)))
+    )
+    error_message = "dns_zone_domain must be empty or a valid lowercase DNS hostname with at most one trailing dot (for example smldev.net or smldev.net.)."
+  }
 }
 
 variable "existing_dns_zone_name" {

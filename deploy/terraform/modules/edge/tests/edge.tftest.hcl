@@ -273,6 +273,33 @@ run "AC2_missing_existing_zone_name_in_cloud_dns_mode_fails" {
   ]
 }
 
+run "AC1_cloud_dns_mode_normalizes_trailing_dot_dns_zone_domain" {
+  command = plan
+
+  variables {
+    manage_dns_zone = true
+    dns_zone_domain = "smldev.net."
+  }
+
+  assert {
+    condition     = length(google_dns_managed_zone.env) == 1 && google_dns_managed_zone.env[0].dns_name == "smldev.net."
+    error_message = "Expected dns_zone_domain with trailing dot to normalize cleanly without double trailing dots."
+  }
+}
+
+run "AC2_invalid_dns_zone_domain_rejected" {
+  command = plan
+
+  variables {
+    manage_dns_zone = true
+    dns_zone_domain = "smldev.net.."
+  }
+
+  expect_failures = [
+    var.dns_zone_domain,
+  ]
+}
+
 run "AC3_second_plan_converges_with_zero_drift" {
   command = plan
 

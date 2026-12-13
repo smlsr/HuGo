@@ -5,6 +5,9 @@ cloud-ip: ## Reserve or read the edge static IPv4 for ENV=<env> and print the DN
 	args=(--env "$${ENV:-dev}" --site-domain "$${SITE_DOMAIN:-hugoai.smldev.net}"); \
 	if [ -n "$${PROJECT:-}" ]; then args+=(--project "$${PROJECT}"); fi; \
 	if [ -n "$${OPERATOR_EMAIL:-}" ]; then args+=(--operator-email "$${OPERATOR_EMAIL}"); fi; \
+	if [ -n "$${IMPERSONATE_SA:-}" ]; then args+=(--impersonate-sa "$${IMPERSONATE_SA}"); fi; \
+	if [ "$${NO_IMPERSONATE:-0}" = "1" ]; then args+=(--no-impersonate); fi; \
+	if [ -n "$${TF_ENVS_DIR:-}" ]; then args+=(--tf-envs-dir "$${TF_ENVS_DIR}"); fi; \
 	if [ "$${DRY_RUN:-0}" = "1" ]; then args+=(--dry-run); fi; \
 	bash scripts/cloud/provision-edge-ip.sh "$${args[@]}"
 

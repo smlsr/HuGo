@@ -197,6 +197,12 @@ variable "edge_create_dns_zone" {
   default     = true
 }
 
+variable "edge_dns_zone_domain" {
+  description = "When edge_manage_dns_zone and edge_create_dns_zone are true: DNS name of the Cloud DNS managed zone to create (defaults to site_domain; an optional trailing dot is normalized)."
+  type        = string
+  default     = ""
+}
+
 variable "edge_existing_dns_zone_name" {
   description = "Existing Cloud DNS managed zone name reused when edge_manage_dns_zone is true and edge_create_dns_zone is false."
   type        = string
