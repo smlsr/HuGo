@@ -1,0 +1,225 @@
+// Ticket: FL-ACCOUNT-SETTINGS
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:dio/dio.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:hugo_api/hugo_api.dart';
+import 'package:hugo_app/app/app.dart';
+import 'package:hugo_app/app/auth_state.dart';
+import 'package:hugo_app/app/router.dart';
+import 'package:hugo_app/app/version_footer.dart';
+import 'package:hugo_app/data/data.dart';
+import 'package:hugo_app/platform/build_info.dart';
+import 'package:hugo_ui/hugo_ui.dart';
+import 'package:material_ui/material_ui.dart';
+
+const UiBuildInfo _buildInfo = UiBuildInfo(
+  version: '0.1.0.80.123456789',
+  baseVersion: '0.1.0',
+  build: '80',
+  commit: '1234567890abcdef1234567890abcdef12345678',
+  shortHash: '123456789',
+  buildDate: '2026-12-12T12:00:00Z',
+);
+
+class _SettingsWireAdapter implements HttpClientAdapter {
+  bool pushRegistered = false;
+  bool loggedOut = false;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    final path = options.uri.path;
+    final method = options.method.toUpperCase();
+
+    if (method == 'GET' && path == '/api/v1/me') {
+      final me = Me(
+        id: 'usr_owner',
+        userId: 'usr_owner',
+        sub: 'user:usr_owner',
+        email: 'owner@acme.test',
+        displayName: 'Acme Owner',
+        accountId: 'acct_acme',
+        accountSlug: 'acme',
+        acct: 'acct_acme',
+        domain: 'acct:acct_acme',
+      );
+      return _json(200, me.toJson());
+    }
+
+    if (method == 'GET' && path == '/api/v1/accounts/acct_acme') {
+      final acct = Account(
+        id: 'acct_acme',
+        name: 'Acme Corp',
+        slug: 'acme',
+        planId: 'plan_team',
+        status: AccountStatusEnum.active,
+      );
+      return _json(200, acct.toJson());
+    }
+
+    if (method == 'GET' && path == '/api/v1/me/profile') {
+      final profile = UserProfile(
+        userId: 'usr_owner',
+        email: 'owner@acme.test',
+        displayName: 'Acme Owner',
+        locale: 'en-US',
+        timezone: 'America/New_York',
+        updatedAt: DateTime.utc(2026, 12, 12, 10, 0),
+      );
+      return _json(200, profile.toJson());
+    }
+
+    if (method == 'GET' && path == '/api/v1/notifications/endpoints') {
+      final list = NotificationEndpointList(
+        items: <NotificationEndpoint>[
+          NotificationEndpoint(
+            deviceId: 'dev_web_01',
+            endpointKind: NotificationEndpointKind.NotificationEndpointKindWeb,
+            deviceName: 'Owner Workstation',
+            appVersion: _buildInfo.version,
+            eligibleForNotifications: true,
+            pushRegistered: pushRegistered,
+            pushTokenId: pushRegistered ? 'ptok_01' : null,
+          ),
+        ],
+      );
+      return _json(200, list.toJson());
+    }
+
+    if (method == 'POST' && path == '/api/v1/push/tokens') {
+      pushRegistered = true;
+      final token = PushToken(
+        id: 'ptok_01',
+        userId: 'usr_owner',
+        platform: PushTokenPlatformEnum.web,
+        endpointKind: NotificationEndpointKind.NotificationEndpointKindWeb,
+        deviceName: 'Owner Workstation',
+        createdAt: DateTime.utc(2026, 12, 12, 12, 0),
+      );
+      return _json(201, token.toJson());
+    }
+
+    if (method == 'DELETE' && path.startsWith('/api/v1/push/tokens/')) {
+      pushRegistered = false;
+      return ResponseBody.fromString('', 204);
+    }
+
+    if (method == 'POST' && path == '/api/v1/auth/logout') {
+      loggedOut = true;
+      return ResponseBody.fromString('', 204);
+    }
+
+    return ResponseBody.fromString('{}', 404);
+  }
+
+  ResponseBody _json(int status, Map<String, Object?> payload) =>
+      ResponseBody.fromString(
+        jsonEncode(payload),
+        status,
+        headers: const <String, List<String>>{
+          Headers.contentTypeHeader: <String>[Headers.jsonContentType],
+        },
+      );
+
+  @override
+  void close({bool force = false}) {}
+}
+
+void main() {
+  testWidgets(
+    'FL-ACCOUNT-SETTINGS integration: /settings toggles theme, registers push, opens About dialog, and signs out to /login',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final wire = _SettingsWireAdapter();
+      final dio = Dio(BaseOptions(baseUrl: 'https://hugo.localtest.me'))
+        ..httpClientAdapter = wire;
+      final api = HugoApi(dio: dio);
+
+      final tokenStore = InMemoryAuthTokenStore(
+        const AuthSessionTokens(
+          accessToken: 'tok_int_settings',
+          refreshToken: 'ref_int_settings',
+          accountId: 'acct_acme',
+        ),
+      );
+      addTearDown(tokenStore.dispose);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            buildInfoProvider.overrideWithValue(_buildInfo),
+            authTokenStoreProvider.overrideWithValue(tokenStore),
+            hugoApiProvider.overrideWithValue(api),
+            initialRouteLocationProvider.overrideWithValue(HugoRoutes.settings),
+            fleetVersionFetcherProvider.overrideWithValue(
+              () async => FleetReport(
+                status: 'ok',
+                service: 'hugo-cloud-api',
+                mode: 'live',
+                checkedAt: '2026-12-12T12:00:00Z',
+                version: _buildInfo.version,
+                allUp: true,
+                allVersionMatch: true,
+                totalServices: 1,
+                upServices: 1,
+                matchedServices: 1,
+                services: const <FleetServiceRow>[],
+                runnerd: const <FleetServiceRow>[],
+              ),
+            ),
+            shellPermissionsProvider.overrideWith(
+              (ref) async => ShellPermissions.fromPairs(
+                const <PermissionRequirement>[
+                  PermissionRequirement('self', 'read'),
+                  PermissionRequirement('self', 'write'),
+                  PermissionRequirement('account', 'read'),
+                ],
+              ),
+            ),
+          ],
+          child: const HugoApp(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('settings-page')), findsOneWidget);
+      expect(find.text('owner@acme.test'), findsOneWidget);
+
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(HugoApp)),
+      );
+      expect(container.read(appThemeModeProvider), HugoThemeMode.dark);
+      await tester.tap(find.byKey(const Key('settings-theme')));
+      await tester.pumpAndSettle();
+      expect(container.read(appThemeModeProvider), HugoThemeMode.light);
+
+      await tester.ensureVisible(find.byKey(const Key('settings-push-toggle')));
+      await tester.tap(find.byKey(const Key('settings-push-toggle')));
+      await tester.pumpAndSettle();
+      expect(wire.pushRegistered, isTrue);
+
+      await tester.ensureVisible(find.byKey(const Key('about-dialog-open')));
+      await tester.tap(find.byKey(const Key('about-dialog-open')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('about-dialog')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('about-dialog-close')));
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.byKey(const Key('settings-logout')));
+      await tester.tap(find.byKey(const Key('settings-logout')));
+      await tester.pumpAndSettle();
+      expect(wire.loggedOut, isTrue);
+      expect(find.byKey(const Key('login-page')), findsOneWidget);
+    },
+  );
+}

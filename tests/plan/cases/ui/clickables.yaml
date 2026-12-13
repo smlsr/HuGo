@@ -564,6 +564,46 @@ clickables:
   testid: link-code-submit
   expect: device linked message
   persona: owner@acme.test
+- screen: S31
+  route: /assignments
+  testid: assignment-filter-status
+  expect: filters assignments by status (open, working, waiting, done, failed, cancelled)
+  persona: owner@acme.test
+- screen: S31
+  route: /assignments
+  testid: assignment-row
+  expect: opens delegation tree, structured payload/artifact refs, and audit trail
+  persona: owner@acme.test
+- screen: S31
+  route: /assignments
+  testid: assignment-cancel
+  expect: cancels an active assignment with visible confirmation
+  persona: owner@acme.test
+- screen: S32
+  route: /credentials
+  testid: credential-new
+  expect: opens masked create form (name, kind, site_patterns, username_hint, masked secret)
+  persona: owner@acme.test
+- screen: S32
+  route: /credentials
+  testid: credential-save
+  expect: saves encrypted credential; list shows metadata only, never plaintext
+  persona: owner@acme.test
+- screen: S32
+  route: /credentials
+  testid: credential-rotate
+  expect: replaces secret ciphertext and updates rotated_at
+  persona: owner@acme.test
+- screen: S32
+  route: /credentials
+  testid: credential-grants-save
+  expect: saves bot access bindings
+  persona: owner@acme.test
+- screen: S32
+  route: /credentials
+  testid: credential-revoke
+  expect: marks credential revoked after confirm
+  persona: owner@acme.test
 - screen: S44
   route: /settings/profile
   testid: profile-display-name

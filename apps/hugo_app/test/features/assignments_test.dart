@@ -1,0 +1,332 @@
+import 'dart:io';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:hugo_api/events.gen.dart';
+import 'package:hugo_api/hugo_api.dart';
+import 'package:hugo_app/app/auth_state.dart';
+import 'package:hugo_app/app/screen_state.dart';
+import 'package:hugo_app/data/data.dart';
+import 'package:hugo_app/features/assignments/assignments.dart';
+import 'package:hugo_ui/hugo_ui.dart';
+import 'package:material_ui/material_ui.dart';
+
+class _FakeAssignmentsDataSource implements AssignmentsDataSource {
+  _FakeAssignmentsDataSource({
+    List<Assignment>? items,
+    this.listError,
+  }) : _items = List<Assignment>.from(items ?? _defaultAssignments());
+
+  final List<Assignment> _items;
+  Object? listError;
+  final List<String?> recordedStatusFilters = <String?>[];
+  final List<String> cancelledIds = <String>[];
+
+  static List<Assignment> _defaultAssignments() => <Assignment>[
+        Assignment(
+          id: 'asg_root_01',
+          rootId: 'asg_root_01',
+          rootRunId: 'run_100',
+          depth: 1,
+          origin: AssignmentOriginEnum.person,
+          policyMode: AssignmentPolicyModeEnum.ask,
+          tainted: false,
+          requester: AssignmentParty(
+            kind: AssignmentPartyKindEnum.bot,
+            id: 'bot_atlas',
+            botId: 'bot_atlas',
+            delegatedByUser: 'usr_owner',
+          ),
+          assignee: AssignmentParty(
+            kind: AssignmentPartyKindEnum.bot,
+            id: 'bot_scout',
+            botId: 'bot_scout',
+          ),
+          brief: 'Audit Q4 vendor invoices',
+          mode: AssignmentModeEnum.work,
+          status: AssignmentStatusEnum.working,
+          payload: const <String, Object?>{
+            'quarter': 'Q4',
+            'currency': 'USD',
+          },
+          artifactRefs: <ArtifactRef>[
+            ArtifactRef(
+              blobId: 'blob_inv_01',
+              sha256:
+                  'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+              mimeType: 'application/pdf',
+              filename: 'q4-invoices.pdf',
+              sizeBytes: 4096,
+            ),
+          ],
+          delegatedByUserId: 'usr_owner',
+          routedDeviceId: 'dev_host_01',
+          routedCommandId: 'cmd_a2a_01',
+        ),
+        Assignment(
+          id: 'asg_child_02',
+          rootId: 'asg_root_01',
+          parentId: 'asg_root_01',
+          rootRunId: 'run_100',
+          depth: 2,
+          origin: AssignmentOriginEnum.person,
+          policyMode: AssignmentPolicyModeEnum.ask,
+          tainted: true,
+          requester: AssignmentParty(
+            kind: AssignmentPartyKindEnum.bot,
+            id: 'bot_scout',
+            botId: 'bot_scout',
+          ),
+          assignee: AssignmentParty(
+            kind: AssignmentPartyKindEnum.bot,
+            id: 'bot_ledger',
+            botId: 'bot_ledger',
+          ),
+          brief: 'Cross-check ERP ledger totals',
+          mode: AssignmentModeEnum.consult,
+          status: AssignmentStatusEnum.done,
+          result: 'Totals reconciled with zero discrepancies.',
+          delegatedByUserId: 'usr_owner',
+        ),
+      ];
+
+  @override
+  Future<AssignmentListResponse> listAssignments({
+    String? status,
+    int limit = 50,
+  }) async {
+    recordedStatusFilters.add(status);
+    if (listError != null) throw listError!;
+    final filtered = status == null || status.isEmpty
+        ? List<Assignment>.unmodifiable(_items)
+        : _items
+            .where((Assignment a) => a.status.value == status)
+            .toList(growable: false);
+    return AssignmentListResponse(
+      items: filtered,
+      columns: groupAssignmentsByColumn(_items),
+    );
+  }
+
+  @override
+  Future<Assignment> getAssignment(String id) async {
+    return _items.firstWhere((Assignment a) => a.id == id);
+  }
+
+  @override
+  Future<Assignment> createAssignment({
+    required CreateAssignmentRequest request,
+    String? idempotencyKey,
+  }) async {
+    throw UnimplementedError();
+  }
+
+  @override
+  Future<Assignment> cancelAssignment({
+    required String id,
+    CancelAssignmentRequest? request,
+    String? idempotencyKey,
+  }) async {
+    cancelledIds.add(id);
+    final idx = _items.indexWhere((Assignment a) => a.id == id);
+    final updated = _items[idx].copyWith(status: AssignmentStatusEnum.cancelled);
+    _items[idx] = updated;
+    return updated;
+  }
+}
+
+ShellPermissions _ownerAssignmentPermissions() => ShellPermissions.fromPairs(
+      const <PermissionRequirement>[
+        PermissionRequirement('assignment', 'read'),
+        PermissionRequirement('assignment', 'write'),
+        PermissionRequirement('bot', 'delegate'),
+      ],
+    );
+
+ShellPermissions _viewerAssignmentPermissions() => ShellPermissions.fromPairs(
+      const <PermissionRequirement>[
+        PermissionRequirement('assignment', 'read'),
+      ],
+    );
+
+Future<void> _pumpAssignments(
+  WidgetTester tester, {
+  required _FakeAssignmentsDataSource dataSource,
+  ShellPermissions? permissions,
+  HugoScreenStatus? forcedStatus,
+  Size size = const Size(1280, 800),
+}) async {
+  tester.view.physicalSize = size;
+  tester.view.devicePixelRatio = 1.0;
+  addTearDown(tester.view.resetPhysicalSize);
+  addTearDown(tester.view.resetDevicePixelRatio);
+
+  await tester.pumpWidget(
+    ProviderScope(
+      overrides: [
+        assignmentsDataSourceProvider.overrideWithValue(dataSource),
+        allEventsProvider.overrideWith(
+          (ref) => const Stream<HugoEvent>.empty(),
+        ),
+        shellPermissionsProvider.overrideWith(
+          (ref) async => permissions ?? _ownerAssignmentPermissions(),
+        ),
+      ],
+      child: MaterialApp(
+        theme: HugoTheme.build(mode: HugoThemeMode.dark),
+        home: Scaffold(
+          body: AssignmentsScreen(forcedStatus: forcedStatus),
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  testWidgets(
+    'AC1: assignment-filter-status filters board and assignment-row opens tree, payload, artifacts, and audit trail',
+    (WidgetTester tester) async {
+      final dataSource = _FakeAssignmentsDataSource();
+      await _pumpAssignments(tester, dataSource: dataSource);
+
+      expect(find.byKey(const Key('assignments-page')), findsOneWidget);
+      expect(find.byKey(const Key('assignment-row')), findsNWidgets(2));
+      expect(find.byKey(const Key('assignment-column-open')), findsOneWidget);
+      expect(find.byKey(const Key('assignment-column-working')), findsOneWidget);
+      expect(find.byKey(const Key('assignment-column-waiting')), findsOneWidget);
+      expect(find.byKey(const Key('assignment-column-done')), findsOneWidget);
+      expect(find.byKey(const Key('assignment-column-failed')), findsOneWidget);
+      expect(
+        find.byKey(const Key('assignment-column-cancelled')),
+        findsOneWidget,
+      );
+
+      // Filter by 'working' via assignment-filter-status popup menu.
+      await tester.tap(find.byKey(const Key('assignment-filter-status')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('assignment-filter-option-working')));
+      await tester.pumpAndSettle();
+
+      expect(dataSource.recordedStatusFilters.last, 'working');
+      expect(find.byKey(const Key('assignment-row')), findsOneWidget);
+
+      // Open detail pane via assignment-row.
+      await tester.tap(find.byKey(const Key('assignment-row')).first);
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('assignment-detail-pane')), findsOneWidget);
+      expect(find.byKey(const Key('assignment-detail-payload')), findsOneWidget);
+      expect(find.textContaining('"quarter": "Q4"'), findsOneWidget);
+      expect(
+        find.byKey(const Key('assignment-detail-artifacts')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('q4-invoices.pdf'), findsOneWidget);
+      expect(find.byKey(const Key('assignment-detail-audit')), findsOneWidget);
+      expect(find.textContaining('cmd_a2a_01'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'AC2: assignment-cancel prompts confirmation and cancels active assignment',
+    (WidgetTester tester) async {
+      final dataSource = _FakeAssignmentsDataSource();
+      await _pumpAssignments(tester, dataSource: dataSource);
+
+      await tester.tap(find.byKey(const Key('assignment-row')).first);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('assignment-cancel')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('assignment-cancel')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('assignment-cancel-dialog')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('assignment-cancel-confirm')));
+      await tester.pumpAndSettle();
+
+      expect(dataSource.cancelledIds, contains('asg_root_01'));
+      expect(
+        find.byKey(const Key('assignment-cancel-feedback')),
+        findsOneWidget,
+      );
+      expect(find.text('Cancelled'), findsWidgets);
+    },
+  );
+
+  testWidgets(
+    'AC3: all five states render cleanly at wide and narrow viewports',
+    (WidgetTester tester) async {
+      final dataSource = _FakeAssignmentsDataSource();
+
+      for (final size in <Size>[const Size(1280, 800), const Size(390, 844)]) {
+        for (final status in HugoScreenStatus.values) {
+          await _pumpAssignments(
+            tester,
+            dataSource: dataSource,
+            forcedStatus: status,
+            size: size,
+          );
+          expect(find.byKey(const Key('assignments-page')), findsOneWidget);
+          expect(
+            find.byKey(Key('screen-state-${status.name}')),
+            findsOneWidget,
+          );
+          expect(tester.takeException(), isNull);
+        }
+      }
+    },
+  );
+
+  testWidgets(
+    'AC4: viewer@acme.test with assignment:read only hides assignment-cancel',
+    (WidgetTester tester) async {
+      final dataSource = _FakeAssignmentsDataSource();
+      await _pumpAssignments(
+        tester,
+        dataSource: dataSource,
+        permissions: _viewerAssignmentPermissions(),
+      );
+
+      await tester.tap(find.byKey(const Key('assignment-row')).first);
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('assignment-detail-pane')), findsOneWidget);
+      expect(find.byKey(const Key('assignment-cancel')), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'AC5: 403 and offline failures show retry and recover cleanly; NFR guard passes',
+    (WidgetTester tester) async {
+      final dataSource = _FakeAssignmentsDataSource(
+        listError: const HugoApiException(statusCode: 403, message: 'forbidden'),
+      );
+      await _pumpAssignments(tester, dataSource: dataSource);
+      expect(find.byKey(const Key('screen-state-error')), findsOneWidget);
+
+      dataSource.listError = const SocketException('offline');
+      await tester.tap(find.byKey(const Key('screen-error-retry')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('screen-state-offline')), findsOneWidget);
+      expect(find.byKey(const Key('offline-banner')), findsOneWidget);
+
+      dataSource.listError = null;
+      await tester.tap(find.byKey(const Key('assignments-refresh')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('screen-state-ready')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      final dir = Directory('lib/features/assignments');
+      expect(dir.existsSync(), isTrue);
+      final forbiddenRoleCheck = RegExp(
+        r'\b(role\s*==|role\s*!=|\.role\b|isAdmin|isOwner|isOperator)\b',
+      );
+      for (final entity in dir.listSync(recursive: true).whereType<File>()) {
+        if (!entity.path.endsWith('.dart')) continue;
+        final src = entity.readAsStringSync();
+        expect(forbiddenRoleCheck.hasMatch(src), isFalse, reason: entity.path);
+      }
+    },
+  );
+}

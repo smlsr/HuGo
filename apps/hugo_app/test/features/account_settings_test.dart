@@ -1,0 +1,396 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:hugo_api/hugo_api.dart';
+import 'package:hugo_app/app/app.dart';
+import 'package:hugo_app/app/auth_state.dart';
+import 'package:hugo_app/app/router.dart';
+import 'package:hugo_app/app/screen_state.dart';
+import 'package:hugo_app/app/version_footer.dart';
+import 'package:hugo_app/data/data.dart';
+import 'package:hugo_app/features/account_settings/account_settings.dart';
+import 'package:hugo_app/features/health/health.dart';
+import 'package:hugo_app/platform/build_info.dart';
+import 'package:hugo_ui/hugo_ui.dart';
+import 'package:material_ui/material_ui.dart';
+
+const UiBuildInfo _stampedBuild = UiBuildInfo(
+  version: '0.1.0.55.abc123def',
+  baseVersion: '0.1.0',
+  build: '55',
+  commit: 'abc123def456789012345678901234567890abcd',
+  shortHash: 'abc123def',
+  buildDate: '2026-12-12T12:00:00Z',
+);
+
+class _FakeAccountSettingsDataSource implements AccountSettingsDataSource {
+  _FakeAccountSettingsDataSource({
+    this.loadError,
+    this.registerCompleter,
+  });
+
+  Object? loadError;
+  Completer<PushToken>? registerCompleter;
+
+  int registerCalls = 0;
+  int deleteCalls = 0;
+  int logoutCalls = 0;
+  RegisterPushTokenRequest? lastRegisterRequest;
+  String? lastDeletedTokenId;
+
+  @override
+  Future<AccountSettingsSnapshot> load() async {
+    if (loadError != null) throw loadError!;
+    return AccountSettingsSnapshot(
+      me: Me(
+        id: 'usr_owner',
+        userId: 'usr_owner',
+        sub: 'user:usr_owner',
+        email: 'owner@acme.test',
+        displayName: 'Acme Owner',
+        accountId: 'acct_acme',
+        accountSlug: 'acme',
+        acct: 'acct_acme',
+        domain: 'acct:acct_acme',
+      ),
+      account: Account(
+        id: 'acct_acme',
+        name: 'Acme Corp',
+        slug: 'acme',
+        planId: 'plan_team',
+        status: AccountStatusEnum.active,
+      ),
+      profile: UserProfile(
+        userId: 'usr_owner',
+        email: 'owner@acme.test',
+        displayName: 'Acme Owner',
+        locale: 'en-US',
+        timezone: 'America/New_York',
+        updatedAt: DateTime.utc(2026, 12, 12, 10, 0),
+      ),
+      endpoints: <NotificationEndpoint>[
+        NotificationEndpoint(
+          deviceId: 'dev_iphone',
+          deviceName: 'Owner iPhone',
+          endpointKind: NotificationEndpointKind.NotificationEndpointKindIos,
+          eligibleForNotifications: true,
+          pushRegistered: false,
+          appVersion: _stampedBuild.version,
+        ),
+        NotificationEndpoint(
+          deviceId: 'dev_comp_1',
+          deviceName: 'Atlas Companion',
+          endpointKind:
+              NotificationEndpointKind.NotificationEndpointKindCompanion,
+          eligibleForNotifications: false,
+          pushRegistered: false,
+          appVersion: _stampedBuild.version,
+        ),
+      ],
+    );
+  }
+
+  @override
+  Future<PushToken> registerPushToken({
+    required RegisterPushTokenRequest request,
+    String? idempotencyKey,
+  }) async {
+    registerCalls++;
+    lastRegisterRequest = request;
+    if (registerCompleter != null) return registerCompleter!.future;
+    return PushToken(
+      id: 'ptok_01',
+      userId: 'usr_owner',
+      platform: PushTokenPlatformEnum.apns,
+      createdAt: DateTime.utc(2026, 12, 12, 12, 0),
+      endpointKind: request.endpointKind,
+      deviceName: request.deviceName,
+      notificationsEnabled: true,
+      appVersion: request.appVersion,
+    );
+  }
+
+  @override
+  Future<void> deletePushToken({
+    required String tokenId,
+    String? idempotencyKey,
+  }) async {
+    deleteCalls++;
+    lastDeletedTokenId = tokenId;
+  }
+
+  @override
+  Future<void> logout() async {
+    logoutCalls++;
+  }
+}
+
+class _SignedInAuthController extends AuthStateController {
+  @override
+  AuthState build() => const AuthState.signedIn(
+        userId: 'usr_owner',
+        accountId: 'acct_acme',
+      );
+}
+
+ShellPermissions _ownerSettingsPermissions() => ShellPermissions.fromPairs(
+      const <PermissionRequirement>[
+        PermissionRequirement('self', 'read'),
+        PermissionRequirement('self', 'write'),
+        PermissionRequirement('account', 'read'),
+        PermissionRequirement('account', 'admin'),
+      ],
+    );
+
+ShellPermissions _viewerReadOnlyPermissions() => ShellPermissions.fromPairs(
+      const <PermissionRequirement>[
+        PermissionRequirement('self', 'read'),
+      ],
+    );
+
+FleetReport _matchingFleet() => FleetReport(
+      status: 'ok',
+      service: 'hugo-cloud-api',
+      mode: 'live',
+      checkedAt: '2026-12-12T12:00:00Z',
+      version: _stampedBuild.version,
+      allUp: true,
+      allVersionMatch: true,
+      totalServices: 1,
+      upServices: 1,
+      matchedServices: 1,
+      services: <FleetServiceRow>[
+        FleetServiceRow(
+          service: 'hugo-cloud-api',
+          program: 'Platform',
+          module: 'API',
+          kind: 'gateway',
+          status: 'ok',
+          version: _stampedBuild.version,
+          versionMatch: true,
+        ),
+      ],
+      runnerd: const <FleetServiceRow>[],
+    );
+
+Future<void> _pumpSettingsApp(
+  WidgetTester tester, {
+  required _FakeAccountSettingsDataSource dataSource,
+  ShellPermissions? permissions,
+  Size size = const Size(1280, 800),
+}) async {
+  tester.view.physicalSize = size;
+  tester.view.devicePixelRatio = 1.0;
+  addTearDown(tester.view.resetPhysicalSize);
+  addTearDown(tester.view.resetDevicePixelRatio);
+
+  await tester.pumpWidget(
+    ProviderScope(
+      overrides: [
+        initialRouteLocationProvider.overrideWithValue(HugoRoutes.settings),
+        authStateProvider.overrideWith(_SignedInAuthController.new),
+        buildInfoProvider.overrideWithValue(_stampedBuild),
+        fleetVersionCheckIntervalProvider.overrideWithValue(Duration.zero),
+        healthAutoRefreshIntervalProvider.overrideWithValue(Duration.zero),
+        fleetVersionFetcherProvider.overrideWithValue(() async => _matchingFleet()),
+        accountSettingsDataSourceProvider.overrideWithValue(dataSource),
+        shellPermissionsProvider.overrideWith(
+          (ref) async => permissions ?? _ownerSettingsPermissions(),
+        ),
+      ],
+      child: const HugoApp(),
+    ),
+  );
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  testWidgets(
+    'AC1: settings-theme switches theme and settings-open-profile navigates to /settings/profile',
+    (WidgetTester tester) async {
+      final dataSource = _FakeAccountSettingsDataSource();
+      await _pumpSettingsApp(tester, dataSource: dataSource);
+
+      expect(find.byKey(const Key('settings-page')), findsOneWidget);
+      expect(find.text('Theme: Dark'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('settings-theme')));
+      await tester.pumpAndSettle();
+      expect(find.text('Theme: Light'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('settings-theme')));
+      await tester.pumpAndSettle();
+      expect(find.text('Theme: High contrast'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('settings-open-profile')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('profile-page')), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'AC2: settings-logout signs out and returns to /login',
+    (WidgetTester tester) async {
+      final dataSource = _FakeAccountSettingsDataSource();
+      await _pumpSettingsApp(tester, dataSource: dataSource);
+
+      await tester.tap(find.byKey(const Key('settings-logout')));
+      await tester.pumpAndSettle();
+
+      expect(dataSource.logoutCalls, 1);
+      expect(find.byKey(const Key('login-page')), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'AC3: settings-push-toggle registers/deletes push token and About dialog works',
+    (WidgetTester tester) async {
+      final completer = Completer<PushToken>();
+      final dataSource = _FakeAccountSettingsDataSource(
+        registerCompleter: completer,
+      );
+      await _pumpSettingsApp(tester, dataSource: dataSource);
+
+      expect(find.text('Push off'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('settings-push-toggle')));
+      await tester.pump();
+      expect(dataSource.registerCalls, 1);
+
+      completer.complete(
+        PushToken(
+          id: 'ptok_live_1',
+          userId: 'usr_owner',
+          platform: PushTokenPlatformEnum.web,
+          createdAt: DateTime.utc(2026, 12, 12, 12, 0),
+          notificationsEnabled: true,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Push enabled'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('settings-push-toggle')));
+      await tester.pumpAndSettle();
+      expect(dataSource.deleteCalls, 1);
+      expect(dataSource.lastDeletedTokenId, 'ptok_live_1');
+      expect(find.text('Push off'), findsOneWidget);
+
+      // About HuGo dialog surfaces stamped build version, copies, and opens /health.
+      await tester.tap(find.byKey(const Key('about-dialog-open')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('about-dialog')), findsOneWidget);
+      expect(find.text('v${_stampedBuild.version}'), findsWidgets);
+
+      await tester.tap(find.byKey(const Key('about-version-copy')));
+      await tester.pumpAndSettle();
+      expect(find.text('Copied'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('about-open-health')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('system-health-page')), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'AC4: all five states render cleanly at wide and narrow viewports with human/companion endpoint badges',
+    (WidgetTester tester) async {
+      final dataSource = _FakeAccountSettingsDataSource();
+
+      for (final size in <Size>[const Size(1280, 800), const Size(390, 844)]) {
+        tester.view.physicalSize = size;
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        for (final status in HugoScreenStatus.values) {
+          await tester.pumpWidget(
+            ProviderScope(
+              overrides: [
+                buildInfoProvider.overrideWithValue(_stampedBuild),
+                fleetVersionCheckIntervalProvider
+                    .overrideWithValue(Duration.zero),
+                fleetVersionFetcherProvider
+                    .overrideWithValue(() async => _matchingFleet()),
+                accountSettingsDataSourceProvider.overrideWithValue(dataSource),
+                shellPermissionsProvider
+                    .overrideWith((ref) async => _ownerSettingsPermissions()),
+              ],
+              child: MaterialApp(
+                theme: HugoTheme.build(mode: HugoThemeMode.dark),
+                home: Scaffold(
+                  body: AccountSettingsScreen(forcedStatus: status),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(
+            find.byKey(Key('screen-state-${status.name}')),
+            findsOneWidget,
+          );
+          if (status == HugoScreenStatus.ready) {
+            expect(find.text('Companion · Skipped'), findsOneWidget);
+          }
+          expect(tester.takeException(), isNull);
+        }
+      }
+    },
+  );
+
+  testWidgets(
+    'AC5: viewer@acme.test without self:write hides settings-push-toggle',
+    (WidgetTester tester) async {
+      final dataSource = _FakeAccountSettingsDataSource();
+      await _pumpSettingsApp(
+        tester,
+        dataSource: dataSource,
+        permissions: _viewerReadOnlyPermissions(),
+      );
+
+      expect(find.byKey(const Key('settings-page')), findsOneWidget);
+      expect(find.byKey(const Key('settings-push-toggle')), findsNothing);
+      expect(find.byKey(const Key('settings-theme')), findsOneWidget);
+      expect(find.byKey(const Key('settings-logout')), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'AC6: 403 and offline failures show retry and recover cleanly; NFR guard passes',
+    (WidgetTester tester) async {
+      final dataSource = _FakeAccountSettingsDataSource(
+        loadError: const HugoApiException(statusCode: 403, message: 'forbidden'),
+      );
+      await _pumpSettingsApp(tester, dataSource: dataSource);
+      expect(find.byKey(const Key('screen-state-error')), findsOneWidget);
+
+      dataSource.loadError = const SocketException('offline');
+      await tester.tap(find.byKey(const Key('screen-error-retry')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('screen-state-offline')), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('settings-page')),
+          matching: find.byKey(const Key('offline-banner')),
+        ),
+        findsOneWidget,
+      );
+
+      dataSource.loadError = null;
+      await tester.tap(find.byKey(const Key('settings-theme')));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      final dir = Directory('lib/features/account_settings');
+      expect(dir.existsSync(), isTrue);
+      final forbiddenRoleCheck = RegExp(
+        r'\b(role\s*==|role\s*!=|\.role\b|isAdmin|isOwner|isOperator)\b',
+      );
+      for (final entity in dir.listSync(recursive: true).whereType<File>()) {
+        if (!entity.path.endsWith('.dart')) continue;
+        final src = entity.readAsStringSync();
+        expect(forbiddenRoleCheck.hasMatch(src), isFalse, reason: entity.path);
+      }
+    },
+  );
+}

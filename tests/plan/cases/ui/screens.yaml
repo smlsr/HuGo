@@ -149,6 +149,16 @@ screens:
   title: Link a device
   clients: FW
   ready: root test id visible and no error state
+- id: S31
+  route: /assignments
+  title: A2A Delegation Board
+  clients: FW
+  ready: root test id visible and no error state
+- id: S32
+  route: /credentials
+  title: Credentials & Saved Logins Vault
+  clients: FW
+  ready: root test id visible and no error state
 - id: S44
   route: /settings/profile
   title: User Profile, Linked Auth & Active Tokens
