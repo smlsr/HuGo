@@ -1207,7 +1207,8 @@ reconcile_cloud_google_oidc() {
   local list_code=""
   list_code="$("$CURL_BIN" -sS --max-time 15 -K "$auth_cfg" -o "$list_body" -w '%{http_code}' "${api_base}/api/v1/oidc-providers" 2>"${work_dir}/oidc-list.err" || echo "000")"
   if [ "$list_code" != "200" ]; then
-    printf '{"items":[]}\n' >"$list_body"
+    redact_stream <"${work_dir}/oidc-list.err" >&2 || true
+    die "GET ${api_base}/api/v1/oidc-providers returned HTTP ${list_code}; refusing to skip OIDC provider cleanup"
   fi
 
   local fake_ids="" google_ids="" has_canonical_google="0" stray_google_enabled_ids=""

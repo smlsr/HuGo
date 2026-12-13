@@ -19,14 +19,12 @@ async function waitForLoginPageSettled(
   page: Page,
   targetBaseURL: string,
 ): Promise<void> {
-  const providersRespPromise = page
-    .waitForResponse(
-      (resp) =>
-        resp.url().includes('/api/v1/auth/providers') &&
-        resp.request().method() === 'GET',
-      { timeout: 15_000 },
-    )
-    .catch(() => null);
+  const providersRespPromise = page.waitForResponse(
+    (resp) =>
+      resp.url().includes('/api/v1/auth/providers') &&
+      resp.request().method() === 'GET',
+    { timeout: 15_000 },
+  );
 
   const navResp = await page.goto(`${targetBaseURL}/login`, {
     waitUntil: 'domcontentloaded',
@@ -35,7 +33,17 @@ async function waitForLoginPageSettled(
   const loginRoot = page.getByTestId('screen-login');
   await expect(loginRoot).toBeVisible();
   await expect(page.getByTestId('ui-version')).toBeVisible();
-  await providersRespPromise;
+  const providersResp = await providersRespPromise;
+  expect(providersResp.status()).toBe(200);
+  // Wait for the response body to finish and React to commit the rendered provider buttons
+  // before any negative `toHaveCount(0)` assertions run.
+  await providersResp.text();
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
 
   await expect(
     loginRoot.locator('[data-state="loading"], [aria-busy="true"]'),
