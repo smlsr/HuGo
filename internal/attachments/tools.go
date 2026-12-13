@@ -49,7 +49,11 @@ func RoutineFireFromContext(ctx context.Context) (RoutineFireContext, bool) {
 // ToolConfig configures workspace bounds and secret scrubbing for attachment tools.
 type ToolConfig struct {
 	WorkspaceDir string
-	KnownSecrets []string
+	// WorkspaceDirForCall optionally resolves an isolated workspace directory per
+	// tool invocation (e.g. per-account/per-bot isolation on a shared registry).
+	// When set and attach_file supplies a file path, any error rejects the path read.
+	WorkspaceDirForCall func(ctx context.Context, tc loop.ToolContext) (string, error)
+	KnownSecrets        []string
 }
 
 var attachFileSchema = json.RawMessage(`{
@@ -123,7 +127,15 @@ func NewAttachFileHandler(svc *Service, cfg ToolConfig) loop.ToolHandler {
 			return loop.ToolResult{Content: "invalid attach_file arguments", IsError: true}, nil
 		}
 
-		data, resolvedName, err := loadAttachmentPayload(args, cfg.WorkspaceDir, svc.MaxBytes())
+		wsDir := cfg.WorkspaceDir
+		if cfg.WorkspaceDirForCall != nil && strings.TrimSpace(args.Path) != "" {
+			resolved, rErr := cfg.WorkspaceDirForCall(ctx, tc)
+			if rErr != nil {
+				return loop.ToolResult{Content: rErr.Error(), IsError: true}, nil
+			}
+			wsDir = resolved
+		}
+		data, resolvedName, err := loadAttachmentPayload(args, wsDir, svc.MaxBytes())
 		if err != nil {
 			return loop.ToolResult{Content: err.Error(), IsError: true}, nil
 		}

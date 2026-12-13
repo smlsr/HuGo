@@ -691,6 +691,10 @@ func EvaluateTaintHardBlock(req ports.PolicyRequest) (ports.PolicyDecision, bool
 // from a tainted run (covering memory writes, skill_run_script,
 // knowledge_write/knowledge_propose, and skill/routine/memory mutations).
 func IsTaintEscalated(req ports.PolicyRequest) bool {
+	exactTool := strings.ToLower(strings.TrimSpace(req.Call.Name))
+	if exactTool == "fetch_page" || exactTool == "web_fetch" || exactTool == "http_fetch" {
+		return true
+	}
 	kind := classifyKind(req)
 	if kind == ports.ActionKindRead {
 		return false
@@ -699,6 +703,11 @@ func IsTaintEscalated(req ports.PolicyRequest) bool {
 		return true
 	}
 	toolTokens := tokenizeWords(req.Call.Name)
+	if containsPhrase(toolTokens, []string{"fetch", "page"}) ||
+		containsPhrase(toolTokens, []string{"web", "fetch"}) ||
+		containsPhrase(toolTokens, []string{"http", "fetch"}) {
+		return true
+	}
 	if containsPhrase(toolTokens, []string{"skill", "run", "script"}) ||
 		containsPhrase(toolTokens, []string{"skills", "run", "script"}) ||
 		containsPhrase(toolTokens, []string{"run", "script"}) {

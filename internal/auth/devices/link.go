@@ -858,6 +858,9 @@ func (s *Service) GetDevice(ctx context.Context, deviceID string) (dev storedevi
 	if err != nil {
 		return storedevices.Device{}, false, err
 	}
+	if storedevices.IsVirtualCloudDeviceID(deviceID) {
+		return storedevices.Device{}, false, ports.ErrNotFound
+	}
 	dev, err = s.devices.Get(ctx, deviceID)
 	if err == nil {
 		return dev, false, nil
@@ -886,7 +889,7 @@ func (s *Service) RevokeDevice(ctx context.Context, deviceID, revokedBy, reason 
 		}
 	}
 	deviceID = strings.TrimSpace(deviceID)
-	if deviceID == "" {
+	if deviceID == "" || storedevices.IsVirtualCloudDeviceID(deviceID) {
 		return storedevices.Device{}, false, ports.ErrNotFound
 	}
 

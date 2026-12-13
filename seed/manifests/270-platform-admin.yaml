@@ -180,7 +180,7 @@ sections:
         metadata:
           google_backend_mode: google_vertex
           default_vertex_project_id: hugo-517401
-          default_vertex_region: us-central1
+          default_vertex_region: global
           reload_mode: reload_or_restart
           credential_source: platform_managed
           routing:
