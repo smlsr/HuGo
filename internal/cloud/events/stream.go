@@ -2288,11 +2288,12 @@ func (c *clientConn) deliverLive(ev liveEvent) {
 	}
 
 	var (
-		shouldSend     bool
-		durableSeq     int64
-		durableSubs    []*streamSub
-		cursorAttaches []pendingLiveAttach
-		ephState       *ephemeralWriteState
+		shouldSend      bool
+		durableSeq      int64
+		durableSubs     []*streamSub
+		cursorAttaches  []pendingLiveAttach
+		ephState        *ephemeralWriteState
+		liveBufOverflow bool
 	)
 	if ev.ephemeral {
 		ephState = &ephemeralWriteState{}
@@ -2309,14 +2310,9 @@ func (c *clientConn) deliverLive(ev liveEvent) {
 		if sub.replaying {
 			maxBuf := max(c.h.sendQueueSize*4, 1024)
 			if len(sub.liveBuffer) >= maxBuf {
+				liveBufOverflow = true
 				sub.mu.Unlock()
-				ephState.markFailed()
-				for _, att := range cursorAttaches {
-					att.sub.noteDevice(ev.envelope.DeviceID)
-					att.state.attachDurableUpdate(att.sub, ev.envelope.DeviceID, att.seq)
-				}
-				c.triggerSlowConsumer()
-				return
+				continue
 			}
 			sub.liveBuffer = append(sub.liveBuffer, ev)
 			sub.mu.Unlock()
@@ -2344,6 +2340,17 @@ func (c *clientConn) deliverLive(ev liveEvent) {
 	for _, att := range cursorAttaches {
 		att.sub.noteDevice(ev.envelope.DeviceID)
 		att.state.attachDurableUpdate(att.sub, ev.envelope.DeviceID, att.seq)
+	}
+
+	if liveBufOverflow {
+		ephState.markFailed()
+		if durableSeq > 0 && ev.envelope.DeviceID != "" {
+			for _, sub := range durableSubs {
+				sub.noteDevice(ev.envelope.DeviceID)
+			}
+		}
+		c.triggerSlowConsumer()
+		return
 	}
 
 	if shouldSend {
