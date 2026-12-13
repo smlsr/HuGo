@@ -4,12 +4,17 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,8 +23,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/hashicorp/yamux"
 
+	authdevices "github.com/hugo-ai/hugo/internal/auth/devices"
 	botapp "github.com/hugo-ai/hugo/internal/bot/app"
 	accountsapi "github.com/hugo-ai/hugo/internal/cloud/api/accounts"
 	approvalsapi "github.com/hugo-ai/hugo/internal/cloud/api/approvals"
@@ -2074,4 +2081,639 @@ func TestAC3_BugbotFix6_HelloValidatedBeforeDisplacingActiveStream(t *testing.T)
 	if len(gotApplied) != 2 || gotApplied[0] != 1 || gotApplied[1] != 2 {
 		t.Fatalf("expected applied [1 2], got %v", gotApplied)
 	}
+}
+
+type failRejectOnceStore struct {
+	inner            *commands.MemoryStore
+	failRejectCSeq   int64
+	rejectFailRemain atomic.Int32
+}
+
+func (s *failRejectOnceStore) Enqueue(ctx context.Context, deviceID, cmdType string, payload json.RawMessage) (ports.Command, error) {
+	return s.inner.Enqueue(ctx, deviceID, cmdType, payload)
+}
+
+func (s *failRejectOnceStore) GetByCSeq(ctx context.Context, deviceID string, cseq int64) (ports.Command, error) {
+	return s.inner.GetByCSeq(ctx, deviceID, cseq)
+}
+
+func (s *failRejectOnceStore) ListUnacked(ctx context.Context, deviceID string, limit int) ([]ports.Command, error) {
+	return s.inner.ListUnacked(ctx, deviceID, limit)
+}
+
+func (s *failRejectOnceStore) UpdateStatus(ctx context.Context, deviceID string, cseq int64, status ports.CommandStatus, result json.RawMessage) (ports.Command, error) {
+	if cseq == s.failRejectCSeq && status == ports.CommandStatusRejected {
+		if s.rejectFailRemain.Add(-1) >= 0 {
+			return ports.Command{}, errors.New("transient store failure on oversized reject")
+		}
+	}
+	return s.inner.UpdateStatus(ctx, deviceID, cseq, status, result)
+}
+
+// TestAC3_Round2Fix1_OversizedMiddleRowAndFailedRejectMaintainOrder verifies:
+//   - An oversized DB row behind an in-flight unacked command is NOT rejected
+//     early and never lets a later cseq jump ahead out of order; once the
+//     earlier command is acked, the oversized row becomes head, rejects
+//     cleanly, and the subsequent command drains with an accurate BaselineCSeq.
+//   - If HandleAck/UpdateStatus fails while auto-rejecting a head oversized
+//     row, baselineCSeq is NOT advanced and subsequent commands are NOT sent
+//     out of order; on reconnect when storage recovers, all commands complete.
+func TestAC3_Round2Fix1_OversizedMiddleRowAndFailedRejectMaintainOrder(t *testing.T) {
+	t.Parallel()
+
+	t.Run("OversizedMiddleRowWaitsForEarlierInFlightAck", func(t *testing.T) {
+		t.Parallel()
+		ctx := ports.WithAccount(context.Background(), testAccountA)
+		const smallMaxFrame int64 = 512
+
+		memStore := commands.NewMemoryStore(nil)
+		queue, err := commands.NewQueue(commands.QueueConfig{
+			Store:         memStore,
+			MaxFrameBytes: smallMaxFrame,
+		})
+		if err != nil {
+			t.Fatalf("NewQueue: %v", err)
+		}
+
+		// cseq 1: valid (held in applier via gate), cseq 2: oversized, cseq 3: valid.
+		if _, err := queue.Enqueue(ctx, testDevice1, "step.op", json.RawMessage(`{"n":1}`)); err != nil {
+			t.Fatalf("Enqueue 1: %v", err)
+		}
+		oversized := json.RawMessage(`{"blob":"` + strings.Repeat("Z", 1024) + `"}`)
+		if _, err := memStore.Enqueue(ctx, testDevice1, "step.op", oversized); err != nil {
+			t.Fatalf("direct Enqueue 2: %v", err)
+		}
+		if _, err := queue.Enqueue(ctx, testDevice1, "step.op", json.RawMessage(`{"n":3}`)); err != nil {
+			t.Fatalf("Enqueue 3: %v", err)
+		}
+
+		cseq1Started := make(chan struct{})
+		releaseCSeq1 := make(chan struct{})
+		var (
+			mu      sync.Mutex
+			applied []int64
+		)
+
+		reg := commands.NewRegistry()
+		_ = reg.Register("step.op", func(_ context.Context, cmd ports.Command) (ports.CommandResult, error) {
+			if cmd.CSeq == 1 {
+				close(cseq1Started)
+				<-releaseCSeq1
+			}
+			mu.Lock()
+			applied = append(applied, cmd.CSeq)
+			mu.Unlock()
+			return ports.CommandResult{Data: json.RawMessage(`{"ok":true}`)}, nil
+		})
+		inbox, err := commands.NewInbox(commands.InboxConfig{
+			Registry:      reg,
+			MaxFrameBytes: smallMaxFrame,
+		})
+		if err != nil {
+			t.Fatalf("NewInbox: %v", err)
+		}
+
+		stop := connectPipe(t, queue, inbox, testAccountA, testDevice1)
+		select {
+		case <-cseq1Started:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for cseq 1 to start")
+		}
+
+		// While cseq 1 is still in flight unacked, cseq 2 must remain pending
+		// (neither prematurely delivered nor auto-rejected) and cseq 3 must
+		// remain pending as well.
+		time.Sleep(30 * time.Millisecond)
+		mid2, _ := queue.Get(ctx, testDevice1, 2)
+		mid3, _ := queue.Get(ctx, testDevice1, 3)
+		if mid2.Status != ports.CommandStatusPending {
+			t.Fatalf("cseq 2 must remain pending while earlier cseq 1 is still in flight, got %s", mid2.Status)
+		}
+		if mid3.Status != ports.CommandStatusPending {
+			t.Fatalf("cseq 3 must remain pending until cseq 1 & 2 finish, got %s", mid3.Status)
+		}
+
+		// Release cseq 1: cseq 1 acks -> cseq 2 rejects at head -> cseq 3 applies cleanly!
+		close(releaseCSeq1)
+		waitForCondition(t, 3*time.Second, "all 3 commands terminal in order", func() bool {
+			rem, lErr := queue.ListUnacked(ctx, testDevice1, 10)
+			return lErr == nil && len(rem) == 0
+		})
+		stop()
+
+		g1, _ := queue.Get(ctx, testDevice1, 1)
+		g2, _ := queue.Get(ctx, testDevice1, 2)
+		g3, _ := queue.Get(ctx, testDevice1, 3)
+		if g1.Status != ports.CommandStatusApplied || g2.Status != ports.CommandStatusRejected || g3.Status != ports.CommandStatusApplied {
+			t.Fatalf("unexpected final statuses: c1=%s c2=%s c3=%s", g1.Status, g2.Status, g3.Status)
+		}
+		mu.Lock()
+		gotApplied := append([]int64(nil), applied...)
+		mu.Unlock()
+		if len(gotApplied) != 2 || gotApplied[0] != 1 || gotApplied[1] != 3 {
+			t.Fatalf("expected bot applied [1 3], got %v", gotApplied)
+		}
+	})
+
+	t.Run("OversizedHeadRejectFailureDoesNotAdvanceBaselineOrSkip", func(t *testing.T) {
+		t.Parallel()
+		ctx := ports.WithAccount(context.Background(), testAccountA)
+		const smallMaxFrame int64 = 512
+
+		memStore := commands.NewMemoryStore(nil)
+		flaky := &failRejectOnceStore{
+			inner:          memStore,
+			failRejectCSeq: 1,
+		}
+		flaky.rejectFailRemain.Store(1)
+
+		queue, err := commands.NewQueue(commands.QueueConfig{
+			Store:         flaky,
+			MaxFrameBytes: smallMaxFrame,
+		})
+		if err != nil {
+			t.Fatalf("NewQueue: %v", err)
+		}
+
+		oversized := json.RawMessage(`{"blob":"` + strings.Repeat("Q", 1024) + `"}`)
+		if _, err := memStore.Enqueue(ctx, testDevice1, "step.op", oversized); err != nil {
+			t.Fatalf("direct Enqueue 1: %v", err)
+		}
+		if _, err := queue.Enqueue(ctx, testDevice1, "step.op", json.RawMessage(`{"n":2}`)); err != nil {
+			t.Fatalf("Enqueue 2: %v", err)
+		}
+
+		var cseq2Runs atomic.Int32
+		reg := commands.NewRegistry()
+		_ = reg.Register("step.op", func(_ context.Context, cmd ports.Command) (ports.CommandResult, error) {
+			if cmd.CSeq == 2 {
+				cseq2Runs.Add(1)
+			}
+			return ports.CommandResult{Data: json.RawMessage(`{"ok":true}`)}, nil
+		})
+		inbox, err := commands.NewInbox(commands.InboxConfig{
+			Registry:      reg,
+			MaxFrameBytes: smallMaxFrame,
+		})
+		if err != nil {
+			t.Fatalf("NewInbox: %v", err)
+		}
+
+		// Stream 1: rejecting cseq 1 fails transiently -> ServeStream must return
+		// the error immediately without delivering cseq 2 or leaving stream wedged.
+		c1, b1 := net.Pipe()
+		srvErrCh := make(chan error, 1)
+		botErrCh := make(chan error, 1)
+		go func() {
+			srvErrCh <- queue.ServeStream(context.Background(), testAccountA, testDevice1, c1)
+			_ = c1.Close()
+		}()
+		go func() {
+			botErrCh <- inbox.RunStream(context.Background(), testAccountA, testDevice1, b1)
+			_ = b1.Close()
+		}()
+
+		select {
+		case srvErr := <-srvErrCh:
+			if srvErr == nil {
+				t.Fatal("expected ServeStream to return store error when oversized reject fails")
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("ServeStream wedged instead of closing when oversized reject failed")
+		}
+		<-botErrCh
+
+		if cseq2Runs.Load() != 0 {
+			t.Fatalf("cseq 2 must NOT run when cseq 1 reject failed, ran %d times", cseq2Runs.Load())
+		}
+		if queue.HasActiveStream(testAccountA, testDevice1) {
+			t.Fatal("dead stream must be unregistered from q.streams after writer error")
+		}
+
+		// Stream 2 (after transient DB error resolves): cseq 1 rejects cleanly and cseq 2 applies!
+		stop2 := connectPipe(t, queue, inbox, testAccountA, testDevice1)
+		waitForCondition(t, 3*time.Second, "cseq 1 rejected and cseq 2 applied on reconnect", func() bool {
+			rem, lErr := queue.ListUnacked(ctx, testDevice1, 10)
+			return lErr == nil && len(rem) == 0
+		})
+		stop2()
+
+		g1, _ := queue.Get(ctx, testDevice1, 1)
+		g2, _ := queue.Get(ctx, testDevice1, 2)
+		if g1.Status != ports.CommandStatusRejected || g2.Status != ports.CommandStatusApplied || cseq2Runs.Load() != 1 {
+			t.Fatalf("unexpected recovery state: g1=%s g2=%s runs=%d", g1.Status, g2.Status, cseq2Runs.Load())
+		}
+	})
+}
+
+type failPollStore struct {
+	inner     *commands.MemoryStore
+	mu        sync.Mutex
+	armFail   bool
+	failed    bool
+	failFired chan struct{}
+}
+
+func (s *failPollStore) Enqueue(ctx context.Context, deviceID, cmdType string, payload json.RawMessage) (ports.Command, error) {
+	return s.inner.Enqueue(ctx, deviceID, cmdType, payload)
+}
+
+func (s *failPollStore) GetByCSeq(ctx context.Context, deviceID string, cseq int64) (ports.Command, error) {
+	return s.inner.GetByCSeq(ctx, deviceID, cseq)
+}
+
+func (s *failPollStore) UpdateStatus(ctx context.Context, deviceID string, cseq int64, status ports.CommandStatus, result json.RawMessage) (ports.Command, error) {
+	return s.inner.UpdateStatus(ctx, deviceID, cseq, status, result)
+}
+
+func (s *failPollStore) ListUnacked(ctx context.Context, deviceID string, limit int) ([]ports.Command, error) {
+	s.mu.Lock()
+	shouldFail := s.armFail && !s.failed
+	if shouldFail {
+		s.failed = true
+		close(s.failFired)
+	}
+	s.mu.Unlock()
+	if shouldFail {
+		return nil, errors.New("transient poll ListUnacked error")
+	}
+	return s.inner.ListUnacked(ctx, deviceID, limit)
+}
+
+// TestAC3_Round2Fix2_PollDrainErrorTearsDownStreamAndBotReopens verifies that
+// a store error during pollTicker drain immediately cancels streamCtx, closes
+// the stream, unblocks runStreamReader, unregisters the dead stream from
+// q.streams, and allows Inbox.RunSessionLoop to reopen a fresh stream and
+// drain subsequent commands cleanly.
+func TestAC3_Round2Fix2_PollDrainErrorTearsDownStreamAndBotReopens(t *testing.T) {
+	t.Parallel()
+	ctx := ports.WithAccount(context.Background(), testAccountA)
+
+	fps := &failPollStore{
+		inner:     commands.NewMemoryStore(nil),
+		failFired: make(chan struct{}),
+	}
+	queue, err := commands.NewQueue(commands.QueueConfig{
+		Store:             fps,
+		DrainPollInterval: 15 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewQueue: %v", err)
+	}
+
+	if _, err := queue.Enqueue(ctx, testDevice1, "bot.sync", json.RawMessage(`{"n":1}`)); err != nil {
+		t.Fatalf("Enqueue 1: %v", err)
+	}
+
+	reg := commands.NewRegistry()
+	var applied atomic.Int32
+	_ = reg.Register("bot.sync", func(_ context.Context, _ ports.Command) (ports.CommandResult, error) {
+		applied.Add(1)
+		return ports.CommandResult{Data: json.RawMessage(`{"ok":true}`)}, nil
+	})
+	inbox, err := commands.NewInbox(commands.InboxConfig{
+		Registry:        reg,
+		RetryBackoffMin: 5 * time.Millisecond,
+		RetryBackoffMax: 20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewInbox: %v", err)
+	}
+
+	loopCtx, loopCancel := context.WithCancel(context.Background())
+	var srvWG sync.WaitGroup
+	firstServeDone := make(chan error, 1)
+	sess := &mockStreamSession{
+		openFn: func(attempt int) (net.Conn, error) {
+			cloudConn, botConn := net.Pipe()
+			srvWG.Add(1)
+			go func(n int) {
+				defer srvWG.Done()
+				sErr := queue.ServeStream(loopCtx, testAccountA, testDevice1, cloudConn)
+				_ = cloudConn.Close()
+				if n == 1 {
+					firstServeDone <- sErr
+				}
+			}(attempt)
+			return botConn, nil
+		},
+	}
+
+	loopDone := make(chan struct{})
+	go func() {
+		defer close(loopDone)
+		inbox.RunSessionLoop(loopCtx, testAccountA, testDevice1, sess)
+	}()
+
+	// Wait for cseq 1 to apply on stream 1.
+	waitForCondition(t, 3*time.Second, "cseq 1 applied on stream 1", func() bool {
+		got, gErr := queue.Get(ctx, testDevice1, 1)
+		return gErr == nil && got.Status == ports.CommandStatusApplied
+	})
+
+	// Arm a pollTicker ListUnacked error on stream 1.
+	fps.mu.Lock()
+	fps.armFail = true
+	fps.mu.Unlock()
+
+	select {
+	case <-fps.failFired:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for pollTicker to trigger failPollStore")
+	}
+
+	// Stream 1's ServeStream MUST exit promptly with the poll error (not wedge!).
+	select {
+	case sErr := <-firstServeDone:
+		if sErr == nil {
+			t.Fatal("expected stream 1 ServeStream to return poll error")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("stream 1 ServeStream wedged after poll drain error")
+	}
+
+	// Inbox.RunSessionLoop MUST automatically reopen stream 2!
+	waitForCondition(t, 3*time.Second, "bot reopened stream 2 and hub registered it", func() bool {
+		return sess.opens.Load() >= 2 && queue.HasActiveStream(testAccountA, testDevice1)
+	})
+
+	// Enqueue cseq 2 and confirm it drains cleanly on reopened stream 2.
+	if _, err := queue.Enqueue(ctx, testDevice1, "bot.sync", json.RawMessage(`{"n":2}`)); err != nil {
+		t.Fatalf("Enqueue 2: %v", err)
+	}
+	waitForCondition(t, 3*time.Second, "cseq 2 applied on reopened stream 2", func() bool {
+		got, gErr := queue.Get(ctx, testDevice1, 2)
+		return gErr == nil && got.Status == ports.CommandStatusApplied && applied.Load() == 2
+	})
+
+	loopCancel()
+	<-loopDone
+	srvWG.Wait()
+}
+
+// TestAC3_Round2Fix3_WireHubChainsFallbackSyncStreamHandler verifies:
+//   - WireHub chains a pre-registered tunnelhub.SyncStreamHandler stored under
+//     RepoNameSyncStreamHandler instead of clobbering it, and is idempotent on
+//     repeated calls (never self-chaining).
+//   - HandleSyncConn forwards non-command streams losslessly (preserving both
+//     the peeked first line and any pipelined bytes) to the chained fallback
+//     handler without disturbing an active command stream.
+func TestAC3_Round2Fix3_WireHubChainsFallbackSyncStreamHandler(t *testing.T) {
+	t.Parallel()
+	ctx := ports.WithAccount(context.Background(), testAccountA)
+
+	// 1. Verify WireHub idempotently chains an already-registered handler on RoleHub
+	//    and never self-chains even if WireHub runs again after swapping hubs.
+	gotPriorPayload := make(chan string, 2)
+	priorHandler := tunnelhub.SyncStreamHandler(func(_ context.Context, _ *tunnelhub.Session, conn net.Conn) {
+		defer func() { _ = conn.Close() }()
+		all, _ := io.ReadAll(conn)
+		gotPriorPayload <- string(all)
+	})
+	hubApp, err := cloudapp.New(
+		context.Background(),
+		cloudapp.Config{
+			Role:        cloudapp.RoleHub,
+			ServiceName: "hugo-cloud-hub-chain-test",
+			ListenAddr:  "127.0.0.1:0",
+		},
+		noExportTelemetryOpt(),
+		cloudapp.WithRegistrations(
+			func(a *cloudapp.App) {
+				a.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+				a.Repos.Register(commands.RepoNameSyncStreamHandler, priorHandler)
+			},
+			commands.WireCloud,
+			tunnelhub.WireApp,
+			commands.WireHub,
+			// Calling WireHub again on the same hub or on a swapped hub must
+			// never overwrite fallback with q.HandleSyncStream (no self-chain!).
+			commands.WireHub,
+		),
+	)
+	if err != nil {
+		t.Fatalf("cloudapp.New(RoleHub): %v", err)
+	}
+	t.Cleanup(func() { _ = hubApp.Close(context.Background()) })
+
+	q := commands.QueueFromApp(hubApp)
+	if q == nil {
+		t.Fatal("expected QueueFromApp(hubApp) non-nil")
+	}
+
+	// Swap in a second Hub instance and re-run WireHub: must preserve priorHandler
+	// rather than chaining q onto itself.
+	secondHub := tunnelhub.New(tunnelhub.Config{
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	t.Cleanup(func() { _ = secondHub.Close() })
+	hubApp.Repos.Register(tunnelhub.RepoNameHub, secondHub)
+	commands.WireHub(hubApp)
+
+	// Invoke the registered RepoNameSyncStreamHandler (which WireHub installed)
+	// directly with a non-command stream through HandleSyncConn's fallback chain
+	// by verifying the registered handler is non-nil and forwards cleanly.
+	rawRegistered, ok := hubApp.Repos.Lookup(commands.RepoNameSyncStreamHandler)
+	if !ok {
+		t.Fatal("expected RepoNameSyncStreamHandler registered after WireHub")
+	}
+	registeredHandler, ok := rawRegistered.(tunnelhub.SyncStreamHandler)
+	if !ok || registeredHandler == nil {
+		t.Fatalf("expected tunnelhub.SyncStreamHandler in repos, got %T", rawRegistered)
+	}
+
+	// 2. Keep an active command stream connected while forwarding non-command streams.
+	reg := commands.NewRegistry()
+	_ = reg.Register("bot.ping", func(_ context.Context, _ ports.Command) (ports.CommandResult, error) {
+		return ports.CommandResult{Data: json.RawMessage(`{"pong":true}`)}, nil
+	})
+	inbox, err := commands.NewInbox(commands.InboxConfig{Registry: reg})
+	if err != nil {
+		t.Fatalf("NewInbox: %v", err)
+	}
+	stopCmd := connectPipe(t, q, inbox, testAccountA, testDevice1)
+	waitForCondition(t, 2*time.Second, "command stream active", func() bool {
+		return q.HasActiveStream(testAccountA, testDevice1)
+	})
+
+	// 2a. Pipelined 2-line NDJSON non-command stream (e.g., SYNC-INGEST).
+	const payloadLines = "{\"type\":\"events.hello\",\"seq\":1}\n{\"type\":\"event.batch\",\"items\":[1,2]}\n"
+	srvConn, cliConn := net.Pipe()
+	gotFallback := make(chan string, 1)
+	go func() {
+		q.HandleSyncConn(context.Background(), testAccountA, testDevice1, srvConn, func(_ context.Context, conn net.Conn) {
+			defer func() { _ = conn.Close() }()
+			all, _ := io.ReadAll(conn)
+			gotFallback <- string(all)
+		})
+	}()
+	if _, err := cliConn.Write([]byte(payloadLines)); err != nil {
+		t.Fatalf("write non-command lines: %v", err)
+	}
+	_ = cliConn.Close()
+
+	select {
+	case got := <-gotFallback:
+		if got != payloadLines {
+			t.Fatalf("fallback handler lost or corrupted bytes: got %q, want %q", got, payloadLines)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for chained fallback sync stream handler")
+	}
+
+	// 2b. Non-JSON, non-newline protocol forwards immediately without blocking on '\n'.
+	const binaryPayload = "PING-NO-NEWLINE"
+	srvConn2, cliConn2 := net.Pipe()
+	gotBinary := make(chan string, 1)
+	go func() {
+		q.HandleSyncConn(context.Background(), testAccountA, testDevice1, srvConn2, func(_ context.Context, conn net.Conn) {
+			defer func() { _ = conn.Close() }()
+			buf := make([]byte, len(binaryPayload))
+			if _, rErr := io.ReadFull(conn, buf); rErr != nil {
+				gotBinary <- "ERR:" + rErr.Error()
+				return
+			}
+			gotBinary <- string(buf)
+		})
+	}()
+	if _, err := cliConn2.Write([]byte(binaryPayload)); err != nil {
+		t.Fatalf("write non-newline payload: %v", err)
+	}
+	select {
+	case got := <-gotBinary:
+		if got != binaryPayload {
+			t.Fatalf("non-newline fallback mismatch: got %q, want %q", got, binaryPayload)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("non-newline fallback blocked waiting for newline")
+	}
+	_ = cliConn2.Close()
+
+	// 2c. Verify HandleSyncStream itself routes through the wired priorHandler
+	//     over a real Ed25519 WebSocket + yamux tunnelhub session (proving
+	//     WireHub wired the fallback chain cleanly without self-chaining even
+	//     after swapping Hub instances on the same App).
+	pubKey, privKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("ed25519.GenerateKey: %v", err)
+	}
+	devLookup := staticDeviceLookup{
+		dev: devices.Device{
+			ID:        testDevice2,
+			AccountID: testAccountA,
+			Name:      "chain-test-bot",
+			Kind:      "bot",
+			PublicKey: pubKey,
+		},
+	}
+	secondHubAuth := tunnelhub.New(tunnelhub.Config{
+		Verifier:   authdevices.NewVerifier(devLookup, slog.New(slog.NewTextHandler(io.Discard, nil))),
+		ServerName: "hugo.localtest.me",
+		Logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	t.Cleanup(func() { _ = secondHubAuth.Close() })
+	hubApp.Repos.Register(tunnelhub.RepoNameHub, secondHubAuth)
+	commands.WireHub(hubApp)
+
+	hubMux := http.NewServeMux()
+	hubMux.Handle("/api/v1/tunnel", secondHubAuth)
+	hubSrv := httptest.NewServer(hubMux)
+	t.Cleanup(hubSrv.Close)
+	wsURL := "ws" + strings.TrimPrefix(hubSrv.URL, "http") + "/api/v1/tunnel"
+
+	dialCtx, dialCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer dialCancel()
+	ws, _, err := websocket.Dial(dialCtx, wsURL, &websocket.DialOptions{
+		Subprotocols: []string{tunnelhub.Subprotocol},
+	})
+	if err != nil {
+		t.Fatalf("websocket.Dial: %v", err)
+	}
+	_, rawCh, err := ws.Read(dialCtx)
+	if err != nil {
+		t.Fatalf("read challenge: %v", err)
+	}
+	var ch tunnelhub.ChallengeFrame
+	if err := json.Unmarshal(rawCh, &ch); err != nil {
+		t.Fatalf("unmarshal challenge: %v", err)
+	}
+	nonce, err := base64.StdEncoding.DecodeString(ch.Nonce)
+	if err != nil {
+		t.Fatalf("decode nonce: %v", err)
+	}
+	sig, err := authdevices.SignChallenge(privKey, nonce, testDevice2, ch.ServerName)
+	if err != nil {
+		t.Fatalf("SignChallenge: %v", err)
+	}
+	authBytes, err := json.Marshal(tunnelhub.AuthFrame{
+		Type:      "auth",
+		DeviceID:  testDevice2,
+		Signature: base64.StdEncoding.EncodeToString(sig),
+	})
+	if err != nil {
+		t.Fatalf("marshal auth: %v", err)
+	}
+	if err := ws.Write(dialCtx, websocket.MessageText, authBytes); err != nil {
+		t.Fatalf("write auth: %v", err)
+	}
+	if _, _, err := ws.Read(dialCtx); err != nil {
+		t.Fatalf("read ready: %v", err)
+	}
+
+	sessCtx, sessCancel := context.WithCancel(context.Background())
+	defer sessCancel()
+	netConn := websocket.NetConn(sessCtx, ws, websocket.MessageBinary)
+	ymxCfg := yamux.DefaultConfig()
+	ymxCfg.LogOutput = io.Discard
+	botMux, err := yamux.Server(netConn, ymxCfg)
+	if err != nil {
+		t.Fatalf("yamux.Server: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = botMux.Close()
+		_ = netConn.Close()
+	})
+
+	nonCmdStream, err := botMux.Open()
+	if err != nil {
+		t.Fatalf("botMux.Open: %v", err)
+	}
+	if _, err := nonCmdStream.Write([]byte(payloadLines)); err != nil {
+		t.Fatalf("write non-command yamux stream: %v", err)
+	}
+	_ = nonCmdStream.Close()
+
+	select {
+	case got := <-gotPriorPayload:
+		if got != payloadLines {
+			t.Fatalf("chained priorHandler via real yamux stream got %q, want %q", got, payloadLines)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for chained priorHandler over real yamux stream")
+	}
+	sessCancel()
+
+	// Active command stream MUST still be healthy and drain a newly enqueued command.
+	if !q.HasActiveStream(testAccountA, testDevice1) {
+		t.Fatal("expected command stream to remain active after forwarding non-command stream")
+	}
+	if _, err := q.Enqueue(ctx, testDevice1, "bot.ping", json.RawMessage(`{}`)); err != nil {
+		t.Fatalf("Enqueue after fallback: %v", err)
+	}
+	waitForCondition(t, 3*time.Second, "command drained after fallback stream", func() bool {
+		got, gErr := q.Get(ctx, testDevice1, 1)
+		return gErr == nil && got.Status == ports.CommandStatusApplied
+	})
+	stopCmd()
+}
+
+type staticDeviceLookup struct {
+	dev devices.Device
+}
+
+func (l staticDeviceLookup) GetDeviceByID(_ context.Context, deviceID string) (devices.Device, error) {
+	if deviceID != l.dev.ID {
+		return devices.Device{}, ports.ErrNotFound
+	}
+	return l.dev, nil
 }

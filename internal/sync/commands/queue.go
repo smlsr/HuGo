@@ -2,6 +2,7 @@ package commands
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -31,6 +32,14 @@ const (
 	// RepoNameQueue is the repository registry key used by WireCloud on
 	// hugo-cloud's App.Repos.
 	RepoNameQueue = "sync.commands.queue"
+
+	// RepoNameSyncStreamHandler is the shared repository registry key holding
+	// the active tunnelhub.SyncStreamHandler so multiple sync subsystems (such
+	// as SYNC-COMMANDS and SYNC-INGEST) can chain/multiplex bot-opened yamux
+	// streams without clobbering one another.
+	RepoNameSyncStreamHandler = "tunnel.sync_stream_handler"
+
+	repoNameSyncStreamOwner = "tunnel.sync_stream_handler.owner"
 )
 
 // CommandStore is the cloud-side durable storage contract used by Queue.
@@ -313,8 +322,10 @@ type Queue struct {
 	busReconnectBackoff time.Duration
 	onAck               func(ctx context.Context, cmd ports.Command, ack CommandAck)
 
-	mu      sync.Mutex
-	streams map[deviceKey]*activeDeviceStream
+	mu                  sync.Mutex
+	streams             map[deviceKey]*activeDeviceStream
+	fallbackSyncHandler tunnelhub.SyncStreamHandler
+	boundHubs           map[*tunnelhub.Hub]bool
 }
 
 var _ ports.Commands = (*Queue)(nil)
@@ -372,6 +383,7 @@ func NewQueue(cfg QueueConfig) (*Queue, error) {
 		busReconnectBackoff: busBackoff,
 		onAck:               cfg.OnAck,
 		streams:             make(map[deviceKey]*activeDeviceStream),
+		boundHubs:           make(map[*tunnelhub.Hub]bool),
 	}, nil
 }
 
@@ -621,17 +633,119 @@ func (q *Queue) HandleAck(ctx context.Context, accountID, deviceID string, ack C
 	return updated, nil
 }
 
-// HandleSyncStream satisfies tunnelhub.SyncStreamHandler. It owns closing
-// stream when delivery terminates.
+// SetFallbackSyncStreamHandler registers a chained tunnelhub.SyncStreamHandler
+// invoked for bot-opened sync streams whose first frame is not commands.hello
+// (for example, SYNC-INGEST event streams). All already-peeked bytes are
+// replayed losslessly to fn via a wrapped net.Conn.
+func (q *Queue) SetFallbackSyncStreamHandler(fn tunnelhub.SyncStreamHandler) {
+	if q == nil {
+		return
+	}
+	q.mu.Lock()
+	q.fallbackSyncHandler = fn
+	q.mu.Unlock()
+}
+
+func (q *Queue) getFallbackSyncStreamHandler() tunnelhub.SyncStreamHandler {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.fallbackSyncHandler
+}
+
+// prefixedConn replays peeked bytes before delegating subsequent Reads to the
+// underlying net.Conn so a chained sync stream handler receives every byte.
+type prefixedConn struct {
+	net.Conn
+	prefix *bytes.Reader
+}
+
+func (c *prefixedConn) Read(p []byte) (int, error) {
+	if c.prefix != nil && c.prefix.Len() > 0 {
+		return c.prefix.Read(p)
+	}
+	return c.Conn.Read(p)
+}
+
+// HandleSyncStream satisfies tunnelhub.SyncStreamHandler. It inspects the
+// initial frame first: commands.hello streams are handled by Queue (which owns
+// closing stream when done), while non-command streams are forwarded
+// losslessly to any chained fallback SyncStreamHandler without disrupting an
+// active command stream.
 func (q *Queue) HandleSyncStream(ctx context.Context, sess *tunnelhub.Session, stream net.Conn) {
 	if stream == nil {
 		return
 	}
-	defer func() { _ = stream.Close() }()
 	if sess == nil {
+		_ = stream.Close()
 		return
 	}
-	_ = q.ServeStream(ctx, sess.AccountID(), sess.DeviceID(), stream)
+	var fallback func(context.Context, net.Conn)
+	if fb := q.getFallbackSyncStreamHandler(); fb != nil {
+		fallback = func(fCtx context.Context, conn net.Conn) {
+			fb(fCtx, sess, conn)
+		}
+	}
+	q.HandleSyncConn(ctx, sess.AccountID(), sess.DeviceID(), stream, fallback)
+}
+
+// HandleSyncConn multiplexes one authenticated bot-opened net.Conn by peeking
+// the first NDJSON line: commands.hello streams are served by Queue (closing
+// stream on return), while non-command streams replay all peeked/buffered
+// bytes losslessly to fallback (if non-nil) without touching q.streams.
+func (q *Queue) HandleSyncConn(ctx context.Context, accountID, deviceID string, stream net.Conn, fallback func(context.Context, net.Conn)) {
+	if stream == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	accountID = strings.TrimSpace(accountID)
+	deviceID = strings.TrimSpace(deviceID)
+	if accountID == "" || deviceID == "" {
+		_ = stream.Close()
+		return
+	}
+
+	br := bufio.NewReader(stream)
+	firstLine, maybeJSON, err := q.sniffSyncStreamHeader(ctx, stream, br)
+	if err != nil {
+		logCommandEvent(ctx, q.logger, slog.LevelWarn, accountID, "", "", deviceID, 0, "", "stream_hello_rejected")
+		_ = stream.Close()
+		return
+	}
+
+	var frame StreamFrame
+	isCommandHello := false
+	if maybeJSON && json.Unmarshal(bytes.TrimSpace(firstLine), &frame) == nil && frame.Type == FrameTypeHello {
+		isCommandHello = true
+	}
+
+	if !isCommandHello {
+		if fallback != nil {
+			buffered := make([]byte, br.Buffered())
+			if len(buffered) > 0 {
+				_, _ = io.ReadFull(br, buffered)
+			}
+			prefix := make([]byte, 0, len(firstLine)+len(buffered))
+			prefix = append(prefix, firstLine...)
+			prefix = append(prefix, buffered...)
+			wrapped := &prefixedConn{Conn: stream, prefix: bytes.NewReader(prefix)}
+			logCommandEvent(ctx, q.logger, slog.LevelInfo, accountID, "", "", deviceID, 0, "", "stream_forwarded_fallback")
+			fallback(ctx, wrapped)
+			return
+		}
+		logCommandEvent(ctx, q.logger, slog.LevelWarn, accountID, "", "", deviceID, 0, "", "stream_hello_rejected")
+		_ = stream.Close()
+		return
+	}
+
+	defer func() { _ = stream.Close() }()
+	if err := validateHelloFrame(frame, accountID, deviceID); err != nil {
+		logCommandEvent(ctx, q.logger, slog.LevelWarn, accountID, "", "", deviceID, 0, "", "stream_hello_rejected")
+		return
+	}
+	_ = q.serveValidatedStream(ctx, accountID, deviceID, stream, br, frame)
 }
 
 type readDeadlineSetter interface {
@@ -639,8 +753,8 @@ type readDeadlineSetter interface {
 }
 
 // ServeStream serves one authenticated bot command stream until ctx cancels,
-// the peer disconnects, or a newer validated command stream supersedes it for
-// the same device.
+// the peer disconnects, an error tears down the stream, or a newer validated
+// command stream supersedes it for the same device.
 //
 // ServeStream validates FrameTypeHello FIRST before claiming q.streams[key] or
 // starting delivery so non-command streams, probes, or timed-out streams never
@@ -658,10 +772,26 @@ func (q *Queue) ServeStream(ctx context.Context, accountID, deviceID string, str
 		return fmt.Errorf("%w: device_id and stream are required", ports.ErrInvalidInput)
 	}
 
+	br := bufio.NewReader(stream)
+	hello, err := q.readHello(ctx, accountID, deviceID, stream, br)
+	if err != nil {
+		logCommandEvent(ctx, q.logger, slog.LevelWarn, accountID, "", "", deviceID, 0, "", "stream_hello_rejected")
+		return err
+	}
+	return q.serveValidatedStream(ctx, accountID, deviceID, stream, br, hello)
+}
+
+func (q *Queue) serveValidatedStream(
+	ctx context.Context,
+	accountID, deviceID string,
+	stream io.ReadWriter,
+	br *bufio.Reader,
+	hello StreamFrame,
+) error {
 	streamCtx, cancel := context.WithCancel(ports.WithAccount(ctx, accountID))
 	defer cancel()
 
-	// Ensure blocked stream Reads unblock when streamCtx cancels.
+	// Ensure blocked stream Reads unblock whenever streamCtx cancels.
 	closer, hasCloser := stream.(io.Closer)
 	stopWatch := make(chan struct{})
 	watchDone := make(chan struct{})
@@ -682,17 +812,9 @@ func (q *Queue) ServeStream(ctx context.Context, accountID, deviceID string, str
 		<-watchDone
 	}()
 
-	// Step 1: Read and validate FrameTypeHello BEFORE displacing any active
-	// command stream or writing frames to the peer.
-	br := bufio.NewReader(stream)
-	hello, err := q.readHello(streamCtx, accountID, deviceID, stream, br)
-	if err != nil {
-		logCommandEvent(streamCtx, q.logger, slog.LevelWarn, accountID, "", "", deviceID, 0, "", "stream_hello_rejected")
-		return err
-	}
 	logCommandEvent(streamCtx, q.logger, slog.LevelInfo, accountID, "", "", deviceID, hello.LastCSeq, "", "stream_hello")
 
-	// Step 2: Claim the active device slot only after hello succeeded.
+	// Claim the active device slot only after hello succeeded.
 	ds := &activeDeviceStream{
 		cancel: cancel,
 		notify: make(chan struct{}, 1),
@@ -718,11 +840,22 @@ func (q *Queue) ServeStream(ctx context.Context, accountID, deviceID string, str
 
 	writerDone := make(chan error, 1)
 	go func() {
-		writerDone <- q.runStreamWriter(streamCtx, accountID, deviceID, stream, ds.notify)
+		wErr := q.runStreamWriter(streamCtx, accountID, deviceID, stream, ds.notify)
+		// Immediately tear down streamCtx + stream when writer exits so
+		// runStreamReader unblocks, q.streams unregisters this dead stream,
+		// and the bot session loop reopens a fresh command stream cleanly.
+		cancel()
+		if hasCloser {
+			_ = closer.Close()
+		}
+		writerDone <- wErr
 	}()
 
 	readErr := q.runStreamReader(streamCtx, accountID, deviceID, br)
 	cancel()
+	if hasCloser {
+		_ = closer.Close()
+	}
 	writeErr := <-writerDone
 
 	logCommandEvent(streamCtx, q.logger, slog.LevelInfo, accountID, "", "", deviceID, 0, "", "stream_closed")
@@ -739,48 +872,123 @@ func (q *Queue) ServeStream(ctx context.Context, accountID, deviceID string, str
 	return nil
 }
 
-func (q *Queue) readHello(ctx context.Context, accountID, deviceID string, stream io.ReadWriter, br *bufio.Reader) (StreamFrame, error) {
+// sniffSyncStreamHeader reads just enough bytes from br under helloTimeout to
+// classify a bot-opened sync stream. If the first non-whitespace byte is not
+// '{', it returns immediately with maybeJSON=false so non-JSON / non-newline
+// fallback protocols forward without blocking on '\n'. Otherwise it reads the
+// first newline-delimited JSON frame bounded by maxFrameBytes.
+func (q *Queue) sniffSyncStreamHeader(ctx context.Context, stream io.ReadWriter, br *bufio.Reader) ([]byte, bool, error) {
 	ds, hasDeadline := stream.(readDeadlineSetter)
 	if hasDeadline {
 		_ = ds.SetReadDeadline(time.Now().Add(q.helloTimeout))
 		defer func() { _ = ds.SetReadDeadline(time.Time{}) }()
-	} else {
-		// Fallback timer when stream does not implement SetReadDeadline.
-		helloDone := make(chan struct{})
-		helloWatchDone := make(chan struct{})
-		if closer, ok := stream.(io.Closer); ok {
-			go func() {
-				defer close(helloWatchDone)
-				timer := time.NewTimer(q.helloTimeout)
-				defer timer.Stop()
+	}
+	// Watch ctx (and helloTimeout when stream has no SetReadDeadline) so Read
+	// never hangs indefinitely.
+	done := make(chan struct{})
+	watchDone := make(chan struct{})
+	if closer, ok := stream.(io.Closer); ok {
+		go func() {
+			defer close(watchDone)
+			if hasDeadline {
 				select {
-				case <-timer.C:
-					_ = closer.Close()
-				case <-helloDone:
 				case <-ctx.Done():
+					_ = closer.Close()
+				case <-done:
 				}
-			}()
-		} else {
-			close(helloWatchDone)
-		}
-		defer func() {
-			close(helloDone)
-			<-helloWatchDone
+				return
+			}
+			timer := time.NewTimer(q.helloTimeout)
+			defer timer.Stop()
+			select {
+			case <-timer.C:
+				_ = closer.Close()
+			case <-ctx.Done():
+				_ = closer.Close()
+			case <-done:
+			}
 		}()
+	} else {
+		close(watchDone)
+	}
+	defer func() {
+		close(done)
+		<-watchDone
+	}()
+
+	var buf bytes.Buffer
+	for {
+		b, err := br.ReadByte()
+		if err != nil {
+			return nil, false, err
+		}
+		if int64(buf.Len()+1) > q.maxFrameBytes {
+			return nil, false, ErrFrameTooLarge
+		}
+		buf.WriteByte(b)
+		switch b {
+		case ' ', '\t', '\r', '\n':
+			continue
+		case '{':
+			goto readJSONLine
+		default:
+			return buf.Bytes(), false, nil
+		}
 	}
 
-	frame, err := decodeFrame(br, q.maxFrameBytes)
+readJSONLine:
+	for {
+		chunk, err := br.ReadSlice('\n')
+		if len(chunk) > 0 {
+			if int64(buf.Len()+len(chunk)) > q.maxFrameBytes {
+				return nil, false, ErrFrameTooLarge
+			}
+			buf.Write(chunk)
+		}
+		if err == nil {
+			break
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		return nil, false, err
+	}
+	if len(bytes.TrimSpace(buf.Bytes())) == 0 {
+		return nil, false, fmt.Errorf("%w: empty frame", ports.ErrInvalidInput)
+	}
+	return buf.Bytes(), true, nil
+}
+
+func validateHelloFrame(frame StreamFrame, accountID, deviceID string) error {
+	if frame.Type != FrameTypeHello {
+		return fmt.Errorf("%w: expected %s first, got %q", ports.ErrInvalidInput, FrameTypeHello, frame.Type)
+	}
+	if frame.DeviceID != "" && strings.TrimSpace(frame.DeviceID) != deviceID {
+		return fmt.Errorf("%w: hello device_id mismatch", ports.ErrInvalidInput)
+	}
+	if frame.AccountID != "" && strings.TrimSpace(frame.AccountID) != accountID {
+		return fmt.Errorf("%w: hello account_id mismatch", ports.ErrInvalidInput)
+	}
+	return nil
+}
+
+func (q *Queue) readHello(ctx context.Context, accountID, deviceID string, stream io.ReadWriter, br *bufio.Reader) (StreamFrame, error) {
+	raw, maybeJSON, err := q.sniffSyncStreamHeader(ctx, stream, br)
 	if err != nil {
 		return StreamFrame{}, err
 	}
-	if frame.Type != FrameTypeHello {
-		return StreamFrame{}, fmt.Errorf("%w: expected %s first, got %q", ports.ErrInvalidInput, FrameTypeHello, frame.Type)
+	if !maybeJSON {
+		return StreamFrame{}, fmt.Errorf("%w: invalid frame json: expected object", ports.ErrInvalidInput)
 	}
-	if frame.DeviceID != "" && strings.TrimSpace(frame.DeviceID) != deviceID {
-		return StreamFrame{}, fmt.Errorf("%w: hello device_id mismatch", ports.ErrInvalidInput)
+	var frame StreamFrame
+	if err := json.Unmarshal(bytes.TrimSpace(raw), &frame); err != nil {
+		return StreamFrame{}, fmt.Errorf("%w: invalid frame json: %v", ports.ErrInvalidInput, err)
 	}
-	if frame.AccountID != "" && strings.TrimSpace(frame.AccountID) != accountID {
-		return StreamFrame{}, fmt.Errorf("%w: hello account_id mismatch", ports.ErrInvalidInput)
+	if err := validateHelloFrame(frame, accountID, deviceID); err != nil {
+		return StreamFrame{}, err
 	}
 	return frame, nil
 }
@@ -851,7 +1059,7 @@ func (q *Queue) runStreamWriter(
 				baselineCSeq = lowestUnacked - 1
 			}
 
-			sentInPass := 0
+			progressedInPass := 0
 			for _, cmd := range unacked {
 				if _, alreadySent := sentInFlight[cmd.CSeq]; alreadySent {
 					continue
@@ -859,6 +1067,39 @@ func (q *Queue) runStreamWriter(
 				// Defensive guard: never deliver or retry terminal commands.
 				if isTerminalStatus(cmd.Status) {
 					continue
+				}
+				frame := StreamFrame{
+					Type:    FrameTypeCommand,
+					Command: commandToWire(cmd, baselineCSeq),
+				}
+				rawFrame, err := marshalFrameBytes(frame, q.maxFrameBytes)
+				if err != nil {
+					if errors.Is(err, ErrFrameTooLarge) {
+						// Only auto-reject a pre-existing oversized DB row when
+						// it is at the exact head of the unacked window (no
+						// earlier cseq still in flight). If earlier commands
+						// are still unacked, break cleanly without mutating DB
+						// state and wait until they are acked first.
+						if len(sentInFlight) > 0 || cmd.CSeq != baselineCSeq+1 {
+							break
+						}
+						if _, ackErr := q.HandleAck(ctx, accountID, deviceID, CommandAck{
+							DeviceID:  deviceID,
+							AccountID: accountID,
+							CSeq:      cmd.CSeq,
+							Status:    ports.CommandStatusRejected,
+							Reason:    "command frame exceeds max_frame_bytes",
+						}); ackErr != nil {
+							logCommandEvent(ctx, q.logger, slog.LevelWarn, accountID, "", "", deviceID, cmd.CSeq, cmd.Type, "delivered_oversized_reject_error")
+							return ackErr
+						}
+						baselineCSeq = cmd.CSeq
+						progressedInPass++
+						logCommandEvent(ctx, q.logger, slog.LevelWarn, accountID, "", "", deviceID, cmd.CSeq, cmd.Type, "delivered_oversized_rejected")
+						continue
+					}
+					logCommandEvent(ctx, q.logger, slog.LevelWarn, accountID, "", "", deviceID, cmd.CSeq, cmd.Type, "drain_write_error")
+					return err
 				}
 				if cmd.Status == ports.CommandStatusPending {
 					updated, uErr := st.UpdateStatus(ctx, deviceID, cmd.CSeq, ports.CommandStatusDelivered, nil)
@@ -871,40 +1112,17 @@ func (q *Queue) runStreamWriter(
 					}
 					cmd = updated
 				}
-				frame := StreamFrame{
-					Type:    FrameTypeCommand,
-					Command: commandToWire(cmd, baselineCSeq),
-				}
-				if err := encodeFrame(w, frame, q.maxFrameBytes); err != nil {
-					if errors.Is(err, ErrFrameTooLarge) {
-						// Reject a pre-existing oversized DB row permanently so it
-						// cannot head-of-line wedge subsequent commands, and advance
-						// baselineCSeq if it was the lowest unacked command so the
-						// bot's inbox fast-forwards past it cleanly.
-						_, _ = q.HandleAck(ctx, accountID, deviceID, CommandAck{
-							DeviceID:  deviceID,
-							AccountID: accountID,
-							CSeq:      cmd.CSeq,
-							Status:    ports.CommandStatusRejected,
-							Reason:    "command frame exceeds max_frame_bytes",
-						})
-						if cmd.CSeq == baselineCSeq+1 {
-							baselineCSeq = cmd.CSeq
-						} else {
-							logCommandEvent(ctx, q.logger, slog.LevelWarn, accountID, "", "", deviceID, cmd.CSeq, cmd.Type, "delivered_oversized_rejected")
-							break
-						}
-						logCommandEvent(ctx, q.logger, slog.LevelWarn, accountID, "", "", deviceID, cmd.CSeq, cmd.Type, "delivered_oversized_rejected")
-						continue
-					}
+				rawFrame = append(rawFrame, '\n')
+				if _, err := w.Write(rawFrame); err != nil {
+					logCommandEvent(ctx, q.logger, slog.LevelWarn, accountID, "", "", deviceID, cmd.CSeq, cmd.Type, "drain_write_error")
 					return err
 				}
 				sentInFlight[cmd.CSeq] = struct{}{}
-				sentInPass++
+				progressedInPass++
 				logCommandEvent(ctx, q.logger, slog.LevelInfo, accountID, "", "", deviceID, cmd.CSeq, cmd.Type, "delivered")
 			}
 
-			if len(unacked) < q.drainBatchSize || sentInPass == 0 {
+			if len(unacked) < q.drainBatchSize || progressedInPass == 0 {
 				return nil
 			}
 		}
@@ -928,6 +1146,7 @@ func (q *Queue) runStreamWriter(
 			}
 		case <-pollTicker.C:
 			if err := drain(); err != nil {
+				logCommandEvent(ctx, q.logger, slog.LevelWarn, accountID, "", "", deviceID, 0, "", "drain_poll_error")
 				return err
 			}
 		}
@@ -1083,8 +1302,11 @@ func QueueFromApp(a *app.App) *Queue {
 }
 
 // WireHub binds the registered cloud command Queue onto tunnelhub.Hub's sync
-// stream handler. It is safe to call before or after tunnelhub.WireApp and is
-// also invoked automatically when RoleHub starts serving.
+// stream handler. If another sync handler was previously registered on a.Repos
+// under RepoNameSyncStreamHandler, WireHub chains it as Queue's fallback
+// handler so non-command streams multiplex cleanly without clobbering. WireHub
+// is idempotent per *tunnelhub.Hub instance and is also invoked when RoleHub
+// starts serving.
 func WireHub(a *app.App) {
 	if a == nil || a.Repos == nil {
 		return
@@ -1093,11 +1315,34 @@ func WireHub(a *app.App) {
 	if q == nil {
 		return
 	}
-	if rawHub, ok := a.Repos.Lookup(tunnelhub.RepoNameHub); ok {
-		if hub, ok := rawHub.(*tunnelhub.Hub); ok && hub != nil {
-			hub.SetSyncStreamHandler(q.HandleSyncStream)
-		}
+	rawHub, ok := a.Repos.Lookup(tunnelhub.RepoNameHub)
+	if !ok {
+		return
 	}
+	hub, ok := rawHub.(*tunnelhub.Hub)
+	if !ok || hub == nil {
+		return
+	}
+
+	q.mu.Lock()
+	if q.boundHubs[hub] {
+		q.mu.Unlock()
+		return
+	}
+	q.boundHubs[hub] = true
+	q.mu.Unlock()
+
+	if rawOwner, hasOwner := a.Repos.Lookup(repoNameSyncStreamOwner); !hasOwner || rawOwner != q {
+		if rawPrev, hasPrev := a.Repos.Lookup(RepoNameSyncStreamHandler); hasPrev {
+			if prev, ok := rawPrev.(tunnelhub.SyncStreamHandler); ok && prev != nil {
+				q.SetFallbackSyncStreamHandler(prev)
+			}
+		}
+		handler := tunnelhub.SyncStreamHandler(q.HandleSyncStream)
+		a.Repos.Register(RepoNameSyncStreamHandler, handler)
+		a.Repos.Register(repoNameSyncStreamOwner, q)
+	}
+	hub.SetSyncStreamHandler(q.HandleSyncStream)
 }
 
 // WireCloud wires the cloud command queue into hugo-cloud's composition root.
