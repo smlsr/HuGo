@@ -43,7 +43,7 @@ func newSelectCommand(deps *core.Deps) *cobra.Command {
 				return &core.UsageError{Msg: "hugo models select: --bot is required"}
 			}
 
-			sel, err := buildModelSelection(mode, profileID, profileText, modelRef, effort, true)
+			sel, err := buildModelSelection(mode, profileID, profileText, modelRef, effort)
 			if err != nil {
 				return err
 			}

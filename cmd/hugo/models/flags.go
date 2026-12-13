@@ -3,6 +3,7 @@ package models
 import (
 	"fmt"
 	"log/slog"
+	"regexp"
 	"strings"
 
 	"github.com/spf13/pflag"
@@ -11,6 +12,16 @@ import (
 	"github.com/hugo-ai/hugo/cmd/hugo/core"
 	"github.com/hugo-ai/hugo/internal/telemetry"
 	"github.com/hugo-ai/hugo/pkg/ports/modelselect"
+)
+
+var (
+	// safeProfileULIDPattern matches canonical 26-character Crockford Base32 ULIDs
+	// used for model_profiles IDs, rejecting opaque tokens, API keys, and emails.
+	safeProfileULIDPattern = regexp.MustCompile(`^[0-7][0-9A-HJKMNP-TV-Z]{25}$`)
+
+	// safeModelRefPattern constrains logged model references to canonical
+	// cloud:<provider>/<model> or local:<engine>/<model> identifiers.
+	safeModelRefPattern = regexp.MustCompile(`^(cloud|local):[a-z0-9][a-z0-9._-]{0,63}/[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$`)
 )
 
 // SelectionFlags binds reusable model-selection CLI flags (`--model-mode`,
@@ -55,38 +66,103 @@ func (f *SelectionFlags) Build() (*gen.ModelSelection, error) {
 	if f == nil || !f.IsSet() {
 		return nil, nil
 	}
-	return buildModelSelection(f.Mode, f.ProfileID, f.ProfileText, f.ModelRef, f.ReasoningEffort, false)
+	return buildModelSelection(f.Mode, f.ProfileID, f.ProfileText, f.ModelRef, f.ReasoningEffort)
 }
 
 // LogValue implements slog.LogValuer so logging SelectionFlags never emits
 // tokens, API keys, or BYOK secrets.
 func (f SelectionFlags) LogValue() slog.Value {
 	return slog.GroupValue(
-		slog.String("mode", strings.TrimSpace(f.Mode)),
-		slog.String("profile_id", strings.TrimSpace(f.ProfileID)),
+		slog.String("mode", sanitizeLogMode(f.Mode)),
+		slog.String("profile_id", sanitizeLogProfileID(f.ProfileID)),
 		slog.Bool("has_profile_text", strings.TrimSpace(f.ProfileText) != ""),
-		slog.String("model_ref", telemetry.ScrubString(strings.TrimSpace(f.ModelRef), false)),
-		slog.String("reasoning_effort", strings.TrimSpace(f.ReasoningEffort)),
+		slog.String("model_ref", sanitizeLogModelRef(f.ModelRef)),
+		slog.String("reasoning_effort", sanitizeLogEffort(f.ReasoningEffort)),
 	)
 }
 
 // String returns a scrubbed summary safe for diagnostics (never echoes raw secrets).
 func (f SelectionFlags) String() string {
 	return fmt.Sprintf("mode=%s profile_id=%s has_profile_text=%t model_ref=%s effort=%s",
-		strings.TrimSpace(f.Mode),
-		strings.TrimSpace(f.ProfileID),
+		sanitizeLogMode(f.Mode),
+		sanitizeLogProfileID(f.ProfileID),
 		strings.TrimSpace(f.ProfileText) != "",
-		telemetry.ScrubString(strings.TrimSpace(f.ModelRef), false),
-		strings.TrimSpace(f.ReasoningEffort),
+		sanitizeLogModelRef(f.ModelRef),
+		sanitizeLogEffort(f.ReasoningEffort),
 	)
 }
 
-func buildModelSelection(rawMode, rawProfileID, rawProfileText, rawModelRef, rawEffort string, defaultToCloud bool) (*gen.ModelSelection, error) {
+func sanitizeLogMode(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return ""
+	}
+	switch s {
+	case "auto", "cloud", "local", "profile", "manual":
+		return s
+	default:
+		return telemetry.RedactedPlaceholder
+	}
+}
+
+func sanitizeLogEffort(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return ""
+	}
+	switch s {
+	case string(gen.ModelReasoningEffortAuto),
+		string(gen.ModelReasoningEffortNone),
+		string(gen.ModelReasoningEffortLow),
+		string(gen.ModelReasoningEffortMedium),
+		string(gen.ModelReasoningEffortHigh),
+		string(gen.ModelReasoningEffortMax):
+		return s
+	default:
+		return telemetry.RedactedPlaceholder
+	}
+}
+
+func sanitizeLogModelRef(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if len(s) > 128 || telemetry.ScrubString(s, true) != s {
+		return telemetry.RedactedPlaceholder
+	}
+	parsed, err := modelselect.ParseModelRef(s)
+	if err != nil {
+		return telemetry.RedactedPlaceholder
+	}
+	canonical := parsed.String()
+	if telemetry.ScrubString(parsed.Model, true) != parsed.Model || !safeModelRefPattern.MatchString(canonical) {
+		return telemetry.RedactedPlaceholder
+	}
+	return canonical
+}
+
+func sanitizeLogProfileID(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if telemetry.ScrubString(s, true) != s || !safeProfileULIDPattern.MatchString(s) {
+		return telemetry.RedactedPlaceholder
+	}
+	return s
+}
+
+func buildModelSelection(rawMode, rawProfileID, rawProfileText, rawModelRef, rawEffort string) (*gen.ModelSelection, error) {
 	modeStr := strings.ToLower(strings.TrimSpace(rawMode))
 	profileID := strings.TrimSpace(rawProfileID)
 	profileText := strings.TrimSpace(rawProfileText)
 	modelRef := strings.TrimSpace(rawModelRef)
 	effortStr := strings.ToLower(strings.TrimSpace(rawEffort))
+
+	if modeStr == "" && profileID == "" && profileText == "" && modelRef == "" && effortStr == "" {
+		return nil, nil
+	}
 
 	if profileID != "" && profileText != "" {
 		return nil, &core.UsageError{Msg: "model selection: --profile and --profile-text are mutually exclusive"}
@@ -100,10 +176,8 @@ func buildModelSelection(rawMode, rawProfileID, rawProfileText, rawModelRef, raw
 			modeStr = string(gen.ModelSelectionModeManual)
 		case profileID != "" || profileText != "":
 			modeStr = string(gen.ModelSelectionModeProfile)
-		case defaultToCloud:
-			modeStr = string(gen.ModelSelectionModeCloud)
 		default:
-			modeStr = string(gen.ModelSelectionModeCloud)
+			return nil, &core.UsageError{Msg: "model selection: reasoning effort requires --mode (or --profile, --profile-text, or --model)"}
 		}
 	}
 
@@ -300,6 +374,14 @@ func validateCanonicalModelRef(raw string) (string, error) {
 	parsed, err := modelselect.ParseModelRef(strings.TrimSpace(raw))
 	if err != nil {
 		return "", &core.UsageError{Msg: "invalid model ref (expected cloud:<provider>/<model> or local:<engine>/<model>)"}
+	}
+	return parsed.String(), nil
+}
+
+func validateCloudModelRef(raw string) (string, error) {
+	parsed, err := modelselect.ParseModelRef(strings.TrimSpace(raw))
+	if err != nil || parsed.Scope != modelselect.ProviderScopeCloud {
+		return "", &core.UsageError{Msg: "invalid --default-cloud-model (expected cloud:<provider>/<model>)"}
 	}
 	return parsed.String(), nil
 }

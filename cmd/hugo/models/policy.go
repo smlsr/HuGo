@@ -233,11 +233,17 @@ func newPolicySetCommand(deps *core.Deps) *cobra.Command {
 				body.AllowedModes = &modes
 			}
 			if cmd.Flags().Changed("default-cloud-model") {
-				dcm, err := validateCanonicalModelRef(defaultCloudModel)
-				if err != nil {
-					return err
+				trimmed := strings.TrimSpace(defaultCloudModel)
+				if trimmed == "" {
+					empty := ""
+					body.DefaultCloudModel = &empty
+				} else {
+					dcm, err := validateCloudModelRef(trimmed)
+					if err != nil {
+						return err
+					}
+					body.DefaultCloudModel = &dcm
 				}
-				body.DefaultCloudModel = &dcm
 			}
 			if cmd.Flags().Changed("allowed-cloud-models") {
 				cleaned := splitCleanCSV(allowedCloudModels)

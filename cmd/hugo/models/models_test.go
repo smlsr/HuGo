@@ -419,6 +419,14 @@ func (f *fakeModelsServer) handlePutPolicy(w http.ResponseWriter, rawBody []byte
 	if req.LockedProfileId != nil {
 		f.policy.LockedProfileId = req.LockedProfileId
 	}
+	if req.DefaultCloudModel != nil {
+		if strings.TrimSpace(*req.DefaultCloudModel) == "" {
+			f.policy.DefaultCloudModel = nil
+		} else {
+			v := strings.TrimSpace(*req.DefaultCloudModel)
+			f.policy.DefaultCloudModel = &v
+		}
+	}
 	f.policy.Version++
 	f.policyItems = []gen.AccountModelPolicy{f.policy}
 	writeJSONResp(w, http.StatusOK, f.policy)
@@ -464,8 +472,12 @@ func (f *fakeModelsServer) handleSelectRunModel(w http.ResponseWriter, rawBody [
 	if req.Selection != nil && req.Selection.Mode != "" {
 		mode = req.Selection.Mode
 	}
-	if pol.LockMode == gen.ModelLockModeCloudAutoOnly && mode != gen.ModelSelectionModeCloud {
+	if pol.LockMode == gen.ModelLockModeCloudAutoOnly && req.Selection != nil && mode != gen.ModelSelectionModeCloud {
 		writeProblem(w, http.StatusForbidden, "model_policy_violation", "account locked to cloud_auto_only")
+		return
+	}
+	if pol.LockMode == gen.ModelLockModeProfileLocked && req.Selection != nil && mode != gen.ModelSelectionModeProfile {
+		writeProblem(w, http.StatusForbidden, "model_policy_violation", "account locked to profile_locked")
 		return
 	}
 
@@ -926,5 +938,194 @@ func TestAC4_SelectionFlagsHelpersAndUsageValidation(t *testing.T) {
 	_, errOut, code, _ = runModelsCLI(t, "http://127.0.0.1:1", testBearerToken, "select")
 	if code != 2 || !strings.Contains(errOut, "--bot") {
 		t.Fatalf("expected exit 2 requiring --bot, got code=%d stderr=%q", code, errOut)
+	}
+}
+
+func TestBugbot1_SelectionFlagsRedactsSecretsInLogAndString(t *testing.T) {
+	secrets := []string{
+		testOpaqueToken,
+		testBearerToken,
+		testBYOKSecret,
+		"Bearer " + testOpaqueToken,
+		"owner@acme.test",
+		"cloud:openai/" + testBYOKSecret,
+		"opaque_provider_key_9f8e7d6c5b4a3210",
+	}
+
+	for _, sec := range secrets {
+		flags := SelectionFlags{
+			Mode:            sec,
+			ProfileID:       sec,
+			ProfileText:     sec,
+			ModelRef:        sec,
+			ReasoningEffort: sec,
+		}
+		strOut := flags.String()
+		logOut := flags.LogValue().String()
+		for _, out := range []string{strOut, logOut} {
+			if strings.Contains(out, sec) {
+				t.Fatalf("secret %q leaked into output: %q", sec, out)
+			}
+			if strings.Contains(out, testBYOKSecret) || strings.Contains(out, testOpaqueToken) || strings.Contains(out, testBearerToken) || strings.Contains(out, "owner@acme.test") {
+				t.Fatalf("sensitive material leaked into output: %q", out)
+			}
+			if !strings.Contains(out, "[REDACTED]") {
+				t.Fatalf("expected [REDACTED] placeholder for secret %q, got: %q", sec, out)
+			}
+		}
+	}
+
+	// Valid allowlisted values and canonical ULID / cloud: / local: refs remain visible
+	validCloud := SelectionFlags{
+		Mode:            "profile",
+		ProfileID:       testProfileID,
+		ProfileText:     "never print raw instructions",
+		ModelRef:        "cloud:google/gemini-4-neon",
+		ReasoningEffort: "high",
+	}
+	for _, out := range []string{validCloud.String(), validCloud.LogValue().String()} {
+		for _, want := range []string{"profile", testProfileID, "cloud:google/gemini-4-neon", "high"} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("expected valid field %q preserved in %q", want, out)
+			}
+		}
+		if strings.Contains(out, "never print raw instructions") {
+			t.Fatalf("raw ProfileText must never appear in %q", out)
+		}
+	}
+
+	validLocal := SelectionFlags{
+		Mode:            "manual",
+		ModelRef:        "local:ollama/qwen3-coder:32b",
+		ReasoningEffort: "auto",
+	}
+	for _, out := range []string{validLocal.String(), validLocal.LogValue().String()} {
+		if !strings.Contains(out, "local:ollama/qwen3-coder:32b") || !strings.Contains(out, "manual") || !strings.Contains(out, "auto") {
+			t.Fatalf("expected valid local ref preserved in %q", out)
+		}
+	}
+}
+
+func TestBugbot2_SelectOmitsSelectionWhenUnsetAndRejectsEffortWithoutMode(t *testing.T) {
+	fs, srv := newFakeModelsServer(t)
+
+	// Switch org policy to profile_locked (which forbids explicit mode: cloud)
+	_, errOut, code, err := runModelsCLI(t, srv.URL, testBearerToken,
+		"policy", "set",
+		"--lock-mode", "profile_locked",
+		"--locked-profile", testProfileID,
+		"--allowed-modes", "profile",
+	)
+	if code != 0 || err != nil {
+		t.Fatalf("policy set profile_locked exit=%d err=%v stderr=%s", code, err, errOut)
+	}
+
+	// 1. `hugo models select --bot <id> --prompt "..."` with no selection flags omits `selection`
+	// so server precedence (conversation -> bot -> policy) applies and does NOT fail with 403.
+	out, errOut, code, err := runModelsCLI(t, srv.URL, testBearerToken,
+		"select",
+		"--bot", testBotID,
+		"--prompt", "Use default precedence",
+		"--dry-run",
+		"--json",
+	)
+	if code != 0 || err != nil {
+		t.Fatalf("select without flags under profile_locked exit=%d err=%v stderr=%s", code, err, errOut)
+	}
+	req := fs.lastRequest()
+	if _, hasSelection := req.Body["selection"]; hasSelection {
+		t.Fatalf("expected omitted selection field in request body, got: %+v", req.Body)
+	}
+	var dec gen.SelectDecision
+	if uErr := json.Unmarshal([]byte(out), &dec); uErr != nil {
+		t.Fatalf("decode select decision: %v", uErr)
+	}
+
+	// 2. Passing ONLY --effort without --mode/--profile/--profile-text/--model returns exit 2
+	// rather than silently forcing mode=cloud.
+	reqCountBefore := len(fs.requests)
+	_, errOut, code, _ = runModelsCLI(t, srv.URL, testBearerToken,
+		"select",
+		"--bot", testBotID,
+		"--effort", "high",
+	)
+	if code != 2 {
+		t.Fatalf("select --effort without mode exit=%d, want 2; stderr=%q", code, errOut)
+	}
+	if len(fs.requests) != reqCountBefore {
+		t.Fatalf("expected zero HTTP calls when --effort is supplied without mode")
+	}
+
+	// 3. SelectionFlags with only ReasoningEffort also returns UsageError instead of forcing cloud
+	onlyEffort := SelectionFlags{ReasoningEffort: "high"}
+	_, err = onlyEffort.Build()
+	var usageErr *core.UsageError
+	if !errors.As(err, &usageErr) {
+		t.Fatalf("expected UsageError for ReasoningEffort without mode, got %T: %v", err, err)
+	}
+}
+
+func TestBugbot3_PolicySetDefaultCloudModelValidationAndClearing(t *testing.T) {
+	fs, srv := newFakeModelsServer(t)
+
+	// 1. Reject local:* ref client-side with exit code 2 and zero HTTP requests
+	reqCountBefore := len(fs.requests)
+	_, errOut, code, _ := runModelsCLI(t, srv.URL, testBearerToken,
+		"policy", "set",
+		"--lock-mode", "curated",
+		"--default-cloud-model", "local:ollama/llama3:8b",
+	)
+	if code != 2 {
+		t.Fatalf("policy set --default-cloud-model local:* exit=%d, want 2; stderr=%q", code, errOut)
+	}
+	if !strings.Contains(errOut, "cloud:<provider>/<model>") {
+		t.Fatalf("expected cloud namespace error in stderr, got: %q", errOut)
+	}
+	if strings.Contains(errOut, "local:ollama/llama3:8b") {
+		t.Fatalf("UsageError must not echo raw arg: %q", errOut)
+	}
+	if len(fs.requests) != reqCountBefore {
+		t.Fatalf("expected zero HTTP calls when --default-cloud-model uses local:*")
+	}
+
+	// 2. Accept valid cloud:* model ref
+	out, errOut, code, err := runModelsCLI(t, srv.URL, testBearerToken,
+		"policy", "set",
+		"--lock-mode", "curated",
+		"--default-cloud-model", "cloud:anthropic/claude-sonnet-4-5",
+		"--json",
+	)
+	if code != 0 || err != nil {
+		t.Fatalf("policy set valid cloud default exit=%d err=%v stderr=%s", code, err, errOut)
+	}
+	var updated gen.AccountModelPolicy
+	if uErr := json.Unmarshal([]byte(out), &updated); uErr != nil {
+		t.Fatalf("decode updated policy: %v", uErr)
+	}
+	if updated.DefaultCloudModel == nil || *updated.DefaultCloudModel != "cloud:anthropic/claude-sonnet-4-5" {
+		t.Fatalf("unexpected default_cloud_model: %+v", updated.DefaultCloudModel)
+	}
+
+	// 3. Allow clearing with --default-cloud-model ""
+	out, errOut, code, err = runModelsCLI(t, srv.URL, testBearerToken,
+		"policy", "set",
+		"--lock-mode", "curated",
+		"--default-cloud-model", "",
+		"--json",
+	)
+	if code != 0 || err != nil {
+		t.Fatalf("policy set clear default_cloud_model exit=%d err=%v stderr=%s", code, err, errOut)
+	}
+	req := fs.lastRequest()
+	rawDCM, hasKey := req.Body["default_cloud_model"]
+	if !hasKey || rawDCM != "" {
+		t.Fatalf("expected explicit empty default_cloud_model in PUT body, got: %+v", req.Body)
+	}
+	var cleared gen.AccountModelPolicy
+	if uErr := json.Unmarshal([]byte(out), &cleared); uErr != nil {
+		t.Fatalf("decode cleared policy: %v", uErr)
+	}
+	if cleared.DefaultCloudModel != nil {
+		t.Fatalf("expected cleared DefaultCloudModel == nil, got %q", *cleared.DefaultCloudModel)
 	}
 }
