@@ -61,6 +61,7 @@ class _FakeSkillsGateway implements SkillsGateway {
   SkillImportRequest? lastImportCommitReq;
   SkillRollbackRequest? lastRollbackReq;
   SkillFilePutRequest? lastPutFileReq;
+  int? lastGetFileRevision;
   Future<SkillFileContent> Function(String skillId, String path)?
       customGetSkillFile;
 
@@ -243,6 +244,7 @@ class _FakeSkillsGateway implements SkillsGateway {
     String path, {
     int? revision,
   }) async {
+    lastGetFileRevision = revision;
     if (customGetSkillFile != null) {
       return customGetSkillFile!(skillId, path);
     }
@@ -1072,6 +1074,223 @@ void main() {
         expect(find.text('print("verified script")'), findsNothing);
         expect(find.byKey(const Key('skill-script-approve')), findsNothing);
         expect(find.textContaining('Unable to load scripts/broken.py'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'FL-SKILLS R3 regressions: overlapping openFile on same path drops out-of-order response/error, and mismatched sha256/revision hides selectedFileContentForView and script approval',
+      (WidgetTester tester) async {
+        await tester.binding.setSurfaceSize(const Size(1280, 960));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        // 1. Overlapping openFile calls on the SAME (skillId, path) resolving out of order.
+        final req1 = Completer<SkillFileContent>();
+        final req2 = Completer<SkillFileContent>();
+        final req3Err = Completer<SkillFileContent>();
+        final req4Ok = Completer<SkillFileContent>();
+        var callIndex = 0;
+
+        final overlapGw = _FakeSkillsGateway(
+          skills: <Skill>[
+            Skill(
+              id: 'sk_overlap',
+              name: 'overlap-skill',
+              revision: 2,
+              enabled: true,
+            ),
+          ],
+          files: <String, List<SkillFile>>{
+            'sk_overlap': <SkillFile>[
+              SkillFile(
+                skillId: 'sk_overlap',
+                revision: 2,
+                path: 'scripts/run.py',
+                contentType: 'text/x-python',
+                sizeBytes: 32,
+                sha256: 'sha_rev2',
+              ),
+            ],
+          },
+          fileContents: <String, String>{
+            'sk_overlap::scripts/run.py': 'initial',
+          },
+        );
+
+        final container = ProviderContainer(
+          overrides: [
+            skillsGatewayProvider.overrideWithValue(overlapGw),
+            connectivityStatusProvider.overrideWith(
+              () => _FixedConnectivityController(ConnectivityStatus.online),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+        final sub = container.listen(skillsControllerProvider, (_, _) {});
+        addTearDown(sub.close);
+
+        final ctrl = container.read(skillsControllerProvider.notifier);
+        await ctrl.load();
+        await tester.pump();
+        expect(overlapGw.lastGetFileRevision, 2);
+
+        overlapGw.customGetSkillFile = (String skillId, String path) {
+          callIndex++;
+          switch (callIndex) {
+            case 1:
+              return req1.future;
+            case 2:
+              return req2.future;
+            case 3:
+              return req3Err.future;
+            default:
+              return req4Ok.future;
+          }
+        };
+
+        final f1 = ctrl.openFile('sk_overlap', 'scripts/run.py');
+        final f2 = ctrl.openFile('sk_overlap', 'scripts/run.py');
+
+        // Newer call #2 finishes first.
+        req2.complete(
+          SkillFileContent(
+            skillId: 'sk_overlap',
+            revision: 2,
+            path: 'scripts/run.py',
+            content: 'print("newer")',
+            sha256: 'sha_rev2',
+          ),
+        );
+        await f2;
+        expect(
+          container
+              .read(skillsControllerProvider)
+              .selectedFileContentForView
+              ?.content,
+          'print("newer")',
+        );
+
+        // Earlier call #1 finishes late with stale body -> must be dropped.
+        req1.complete(
+          SkillFileContent(
+            skillId: 'sk_overlap',
+            revision: 2,
+            path: 'scripts/run.py',
+            content: 'print("stale")',
+            sha256: 'sha_rev2',
+          ),
+        );
+        await f1;
+        expect(
+          container
+              .read(skillsControllerProvider)
+              .selectedFileContentForView
+              ?.content,
+          'print("newer")',
+        );
+        expect(container.read(skillsControllerProvider).errorMessage, isNull);
+
+        // Earlier failing call #3 finishing after newer succeeding call #4 must NOT overwrite errorMessage.
+        final f3 = ctrl.openFile('sk_overlap', 'scripts/run.py');
+        final f4 = ctrl.openFile('sk_overlap', 'scripts/run.py');
+        req4Ok.complete(
+          SkillFileContent(
+            skillId: 'sk_overlap',
+            revision: 2,
+            path: 'scripts/run.py',
+            content: 'print("latest")',
+            sha256: 'sha_rev2',
+          ),
+        );
+        await f4;
+        req3Err.completeError(
+          const HugoApiException(message: 'stale timeout', statusCode: 504),
+        );
+        await f3;
+        expect(
+          container
+              .read(skillsControllerProvider)
+              .selectedFileContentForView
+              ?.content,
+          'print("latest")',
+        );
+        expect(container.read(skillsControllerProvider).errorMessage, isNull);
+
+        // 2. Mismatched sha256 or revision hides selectedFileContentForView and skill-script-approve.
+        var mode = 'bad_sha';
+        final mismatchGw = _FakeSkillsGateway(
+          skills: <Skill>[
+            Skill(
+              id: 'sk_dig',
+              name: 'digest-skill',
+              revision: 2,
+              enabled: true,
+            ),
+          ],
+          files: <String, List<SkillFile>>{
+            'sk_dig': <SkillFile>[
+              SkillFile(
+                skillId: 'sk_dig',
+                revision: 2,
+                path: 'scripts/deploy.py',
+                contentType: 'text/x-python',
+                sizeBytes: 32,
+                sha256: 'sha_rev2_expected',
+              ),
+            ],
+          },
+        );
+        mismatchGw.customGetSkillFile = (String skillId, String path) async {
+          if (mode == 'bad_sha') {
+            return SkillFileContent(
+              skillId: skillId,
+              revision: 2,
+              path: path,
+              content: 'print("WRONG DIGEST")',
+              sha256: 'sha_rev1_other',
+            );
+          }
+          if (mode == 'bad_rev') {
+            return SkillFileContent(
+              skillId: skillId,
+              revision: 1,
+              path: path,
+              content: 'print("WRONG REVISION")',
+              sha256: 'sha_rev2_expected',
+            );
+          }
+          return SkillFileContent(
+            skillId: skillId,
+            revision: 2,
+            path: path,
+            content: 'print("EXACT MATCH")',
+            sha256: 'sha_rev2_expected',
+          );
+        };
+
+        // Case A: mismatched sha256 hides content and approve button.
+        await tester.pumpWidget(_wrapSkills(gateway: mismatchGw));
+        await tester.pumpAndSettle();
+        expect(mismatchGw.lastGetFileRevision, 2);
+        expect(find.text('print("WRONG DIGEST")'), findsNothing);
+        expect(find.byKey(const Key('skill-script-approve')), findsNothing);
+
+        // Case B: mismatched revision hides content and approve button.
+        mode = 'bad_rev';
+        await tester.tap(
+          find.byKey(const Key('skill-file-row-scripts/deploy.py')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('print("WRONG REVISION")'), findsNothing);
+        expect(find.byKey(const Key('skill-script-approve')), findsNothing);
+
+        // Case C: matching sha256 + revision renders content and unlocks script approval.
+        mode = 'match';
+        await tester.tap(
+          find.byKey(const Key('skill-file-row-scripts/deploy.py')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('print("EXACT MATCH")'), findsOneWidget);
+        expect(find.byKey(const Key('skill-script-approve')), findsOneWidget);
       },
     );
   });

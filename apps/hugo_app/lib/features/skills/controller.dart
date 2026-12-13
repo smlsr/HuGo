@@ -467,9 +467,19 @@ class SkillsState {
     final content = selectedFileContent;
     final file = selectedFile;
     if (content == null || file == null) return null;
-    return content.skillId == selectedSkill?.id && content.path == file.path
-        ? content
-        : null;
+    if (content.skillId != selectedSkill?.id || content.path != file.path) {
+      return null;
+    }
+    final fileSha = file.sha256?.trim() ?? '';
+    if (fileSha.isNotEmpty && content.sha256 != fileSha) {
+      return null;
+    }
+    if (file.revision != null &&
+        content.revision != null &&
+        content.revision != file.revision) {
+      return null;
+    }
+    return content;
   }
 
   Set<String> attachedBotsFor(String skillId) =>
@@ -550,6 +560,7 @@ class SkillsState {
 /// Riverpod controller backing `S12` Skills (`FL-SKILLS`).
 class SkillsController extends Notifier<SkillsState> {
   final Random _random = Random.secure();
+  int _fileRequestSeq = 0;
 
   @override
   SkillsState build() {
@@ -645,12 +656,19 @@ class SkillsController extends Notifier<SkillsState> {
           ? HugoScreenStatus.offline
           : (skills.isEmpty ? HugoScreenStatus.empty : HugoScreenStatus.ready);
 
+      final selectionChanged = selectedId != state.selectedSkillId;
+      if (selectedId == null || selectionChanged) {
+        _fileRequestSeq++;
+      }
+
       state = state.copyWith(
         status: nextStatus,
         skills: skills,
         bots: bots,
         selectedSkillId: selectedId,
         clearSelectedSkill: selectedId == null,
+        clearSelectedFile: selectedId == null || selectionChanged,
+        clearSelectedFileContent: selectedId == null || selectionChanged,
         attachedBotsBySkillId: frozenAttached,
         selectedAttachBotId: defaultAttachBot,
       );
@@ -677,6 +695,7 @@ class SkillsController extends Notifier<SkillsState> {
 
   Future<void> selectSkill(String skillId) async {
     if (skillId.isEmpty) return;
+    _fileRequestSeq++;
     state = state.copyWith(
       selectedSkillId: skillId,
       clearSelectedFile: true,
@@ -717,6 +736,7 @@ class SkillsController extends Notifier<SkillsState> {
       }
 
       final initialPath = files.isNotEmpty ? files.first.path : null;
+      _fileRequestSeq++;
 
       state = state.copyWith(
         revisionsBySkillId: nextRevs,
@@ -736,21 +756,39 @@ class SkillsController extends Notifier<SkillsState> {
 
   Future<void> openFile(String skillId, String path) async {
     if (state.selectedSkill?.id != skillId) return;
+    final seq = ++_fileRequestSeq;
+    SkillFile? targetFile;
+    for (final file in state.filesBySkillId[skillId] ?? const <SkillFile>[]) {
+      if (file.path == path) {
+        targetFile = file;
+        break;
+      }
+    }
+    final targetRevision = targetFile?.revision ?? state.selectedSkill?.revision;
     state = state.copyWith(
       selectedFilePath: path,
       clearSelectedFileContent: true,
       clearError: true,
     );
     try {
-      final content =
-          await ref.read(skillsGatewayProvider).getSkillFile(skillId, path);
-      if (!ref.mounted || !_isCurrentFile(skillId, path)) return;
+      final content = await ref
+          .read(skillsGatewayProvider)
+          .getSkillFile(skillId, path, revision: targetRevision);
+      if (!ref.mounted ||
+          seq != _fileRequestSeq ||
+          !_isCurrentFile(skillId, path)) {
+        return;
+      }
       state = state.copyWith(
         selectedFilePath: path,
         selectedFileContent: content,
       );
     } catch (err) {
-      if (!ref.mounted || !_isCurrentFile(skillId, path)) return;
+      if (!ref.mounted ||
+          seq != _fileRequestSeq ||
+          !_isCurrentFile(skillId, path)) {
+        return;
+      }
       state = state.copyWith(
         errorMessage: 'Unable to load $path: ${_formatError(err)}',
       );
@@ -813,6 +851,7 @@ class SkillsController extends Notifier<SkillsState> {
         );
         return;
       }
+      _fileRequestSeq++;
       state = state.copyWith(
         editorOpen: true,
         importOpen: false,
@@ -944,6 +983,7 @@ class SkillsController extends Notifier<SkillsState> {
             )
           : state.selectedFileContent;
 
+      _fileRequestSeq++;
       state = state.copyWith(
         status: HugoScreenStatus.ready,
         skills: List<Skill>.unmodifiable(nextSkills),
@@ -1019,15 +1059,26 @@ class SkillsController extends Notifier<SkillsState> {
 
       SkillFileContent? refreshedContent;
       if (activePath != null && activePath.isNotEmpty) {
+        SkillFile? activeFile;
+        for (final f in files) {
+          if (f.path == activePath) {
+            activeFile = f;
+            break;
+          }
+        }
         try {
-          refreshedContent =
-              await gateway.getSkillFile(skill.id!, activePath);
+          refreshedContent = await gateway.getSkillFile(
+            skill.id!,
+            activePath,
+            revision: activeFile?.revision ?? rolledBack.revision,
+          );
         } catch (_) {
           refreshedContent = null;
         }
       }
       if (!ref.mounted) return;
 
+      _fileRequestSeq++;
       state = state.copyWith(
         skills: nextSkills,
         revisionsBySkillId: nextRevMap,
@@ -1239,6 +1290,7 @@ class SkillsController extends Notifier<SkillsState> {
           Map<String, List<SkillRevision>>.from(state.revisionsBySkillId)
             ..[skill.id!] = revs;
 
+      _fileRequestSeq++;
       state = state.copyWith(
         skills: nextSkills,
         filesBySkillId: nextFilesMap,
@@ -1246,7 +1298,7 @@ class SkillsController extends Notifier<SkillsState> {
         selectedFilePath: savedPath,
         selectedFileContent: SkillFileContent(
           skillId: skill.id,
-          revision: updatedSkill.revision,
+          revision: resp.file?.revision ?? updatedSkill.revision,
           path: savedPath,
           encoding: SkillFileContentEncodingEnum.utf8,
           content: savedContent,
@@ -1325,13 +1377,18 @@ class SkillsController extends Notifier<SkillsState> {
       SkillFileContent? nextContent;
       if (nextPath != null && nextPath.isNotEmpty) {
         try {
-          nextContent = await gateway.getSkillFile(skill.id!, nextPath);
+          nextContent = await gateway.getSkillFile(
+            skill.id!,
+            nextPath,
+            revision: remaining.first.revision ?? updatedSkill.revision,
+          );
         } catch (_) {
           nextContent = null;
         }
       }
       if (!ref.mounted) return;
 
+      _fileRequestSeq++;
       state = state.copyWith(
         skills: nextSkills,
         filesBySkillId: nextFilesMap,
