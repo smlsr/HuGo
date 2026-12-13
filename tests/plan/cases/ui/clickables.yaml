@@ -691,6 +691,16 @@ clickables:
   persona: owner@acme.test
 - screen: S22
   route: /settings
+  testid: about-version-copy
+  expect: copies the stamped 5-part build version string from About HuGo dialog (`CR-017`)
+  persona: owner@acme.test
+- screen: S22
+  route: /settings
+  testid: about-open-health
+  expect: navigates from About HuGo dialog to `/health` (`CR-017`)
+  persona: owner@acme.test
+- screen: S22
+  route: /settings
   testid: settings-about-open
   expect: opens the About HuGo dialog (`about-dialog`) from Settings
   persona: owner@acme.test

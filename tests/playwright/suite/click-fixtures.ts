@@ -2,8 +2,8 @@
 import type { Page, Route } from '@playwright/test';
 import { SEED_IDS } from './helpers.js';
 
-const NOW_ISO = '2026-12-13T12:00:00Z';
-const FUTURE_ISO = '2026-12-13T12:30:00Z';
+const NOW_ISO = new Date().toISOString();
+const FUTURE_ISO = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
 const ACME_ACCOUNT_ID = '01J0000000000000000000ACME';
 const BOT_SCOUT_ID = '01J0SEED0000000000000B0T02';
 const BOT_LEDGER_ID = '01J0SEED0000000000000B0T03';
@@ -233,6 +233,7 @@ async function installS01Fixture(page: Page, testid: string): Promise<void> {
   }
 
   if (testid === 'login-account-pick') {
+    let chosen = false;
     await page.route('**/api/v1/auth/providers*', (route) => json(route, PUBLIC_PROVIDERS));
     await page.route('**/api/v1/auth/sso/callback*', (route) =>
       json(route, {
@@ -243,13 +244,60 @@ async function installS01Fixture(page: Page, testid: string): Promise<void> {
         ],
       }),
     );
-    await page.route('**/api/v1/auth/choose-account*', (route) =>
-      json(route, {
+    await page.route('**/api/v1/auth/choose-account*', (route) => {
+      chosen = true;
+      return json(route, {
         access_token: 'tok-chooser-ok',
         account_id: ACME_ACCOUNT_ID,
         user_id: 'usr-multi',
+      });
+    });
+    await page.route('**/api/v1/me/permissions*', (route) => {
+      if (!chosen) {
+        return json(route, { code: 'unauthenticated', message: 'Sign in required' }, 401);
+      }
+      return json(route, {
+        account_id: ACME_ACCOUNT_ID,
+        role: 'owner',
+        permissions: [
+          { obj: 'bot', act: 'read' },
+          { obj: 'bot', act: 'write' },
+          { obj: 'channel', act: 'read' },
+          { obj: 'approval', act: 'read' },
+          { obj: 'self', act: 'read' },
+        ],
+      });
+    });
+    await page.route('**/api/v1/me', (route) => {
+      if (!chosen) {
+        return json(route, { code: 'unauthenticated', message: 'Sign in required' }, 401);
+      }
+      return json(route, {
+        id: 'usr-multi',
+        email: 'multi@acme.test',
+        name: 'Multi-Workspace Member',
+        account_id: ACME_ACCOUNT_ID,
+        account_slug: 'acme',
+        role: 'owner',
+      });
+    });
+    await page.route('**/api/v1/bots', (route) =>
+      json(route, {
+        items: [
+          {
+            id: SEED_IDS.botId,
+            name: 'atlas',
+            summary: 'Operations assistant',
+            status: 'active',
+            approval_mode: 'ask',
+            placement: 'cloud',
+            default_conversation_id: SEED_IDS.conversationId,
+          },
+        ],
       }),
     );
+    await page.route('**/api/v1/channels*', (route) => json(route, { items: [] }));
+    await page.route('**/api/v1/approvals*', (route) => json(route, { items: [] }));
     return;
   }
 
@@ -412,7 +460,49 @@ async function installS03Fixture(page: Page, testid: string): Promise<void> {
     return json(route, { items: messages });
   });
 
-  await page.route(`**/api/v1/runs/${runId}/events*`, (route) => {
+  let resolveCancelGate: ((reason: 'cancelled' | 'closed') => void) | null = null;
+  let cancelGateResolved = false;
+  const cancelGate = new Promise<'cancelled' | 'closed'>((resolve) => {
+    resolveCancelGate = (reason) => {
+      if (cancelGateResolved) return;
+      cancelGateResolved = true;
+      resolve(reason);
+    };
+  });
+  page.once('close', () => resolveCancelGate?.('closed'));
+
+  await page.route(`**/api/v1/runs/${runId}/events*`, async (route) => {
+    if (testid === 'run-cancel') {
+      const outcome = await Promise.race([
+        cancelGate,
+        new Promise<'closed'>((resolve) => setTimeout(() => resolve('closed'), 10_000)),
+      ]);
+      if (outcome === 'closed') {
+        await route.abort().catch(() => {});
+        return;
+      }
+      const cancelledEvent = {
+        account_id: ACME_ACCOUNT_ID,
+        device_id: SEED_IDS.deviceId,
+        seq: 1,
+        fence: 1,
+        at: NOW_ISO,
+        bot_id: botId,
+        conversation_id: convId,
+        run_id: runId,
+        type: 'run.cancelled',
+        data: { run_id: runId, status: 'cancelled' },
+      };
+      await route
+        .fulfill({
+          status: 200,
+          contentType: 'text/event-stream',
+          body: `data: ${JSON.stringify(cancelledEvent)}\n\n`,
+        })
+        .catch(() => {});
+      return;
+    }
+
     const events = [
       {
         account_id: ACME_ACCOUNT_ID,
@@ -494,9 +584,10 @@ async function installS03Fixture(page: Page, testid: string): Promise<void> {
     }),
   );
 
-  await page.route(`**/api/v1/runs/${runId}/cancel*`, (route) =>
-    json(route, { id: runId, status: 'cancelled' }),
-  );
+  await page.route(`**/api/v1/runs/${runId}/cancel*`, (route) => {
+    resolveCancelGate?.('cancelled');
+    return json(route, { id: runId, status: 'cancelled' });
+  });
   await page.route(`**/api/v1/runs/${runId}`, (route) =>
     json(route, {
       id: runId,
@@ -788,6 +879,7 @@ async function installS05Fixture(page: Page): Promise<void> {
 }
 
 async function installS06Fixture(page: Page): Promise<void> {
+  const newBotId = '01J0NEWBOT0000000000000001';
   await page.route('**/api/v1/registry/plugins*', (route) =>
     json(route, {
       items: [
@@ -807,14 +899,32 @@ async function installS06Fixture(page: Page): Promise<void> {
       default_conversation_id: SEED_IDS.conversationId,
     }, 201),
   );
-  await page.route('**/api/v1/bots/*/conversations*', (route) =>
-    json(route, { id: SEED_IDS.conversationId, bot_id: '01J0NEWBOT0000000000000001', title: 'New chat' }, 201),
+  await page.route(`**/api/v1/bots/${newBotId}`, (route) =>
+    json(route, {
+      id: newBotId,
+      name: 'Suite Bot',
+      approval_mode: 'ask',
+      placement: 'cloud',
+      models: { main: { engine: 'anthropic', model: 'claude-sonnet-4-5' } },
+      model_selection: { mode: 'cloud' },
+      version: 1,
+    }),
+  );
+  await page.route('**/api/v1/bots/*/conversations*', (route) => {
+    if (route.request().method() === 'POST') {
+      return json(route, { id: SEED_IDS.conversationId, bot_id: newBotId, title: 'New chat' }, 201);
+    }
+    return json(route, { items: [{ id: SEED_IDS.conversationId, bot_id: newBotId, title: 'New chat' }] });
+  });
+  await page.route(`**/api/v1/conversations/${SEED_IDS.conversationId}/messages*`, (route) =>
+    json(route, { items: [] }),
   );
   await page.route('**/api/v1/bots', (route) => {
     if (route.request().method() === 'POST') {
+      const body = readJsonBody<{ name?: string }>(route);
       return json(
         route,
-        { id: '01J0NEWBOT0000000000000001', name: 'Proposed Bot', default_conversation_id: SEED_IDS.conversationId },
+        { id: newBotId, name: body.name ?? 'Suite Bot', default_conversation_id: SEED_IDS.conversationId },
         201,
       );
     }
@@ -824,6 +934,18 @@ async function installS06Fixture(page: Page): Promise<void> {
 
 async function installS07Fixture(page: Page): Promise<void> {
   const compId = SEED_IDS.computerId;
+  await page.routeWebSocket(`**/api/v1/computers/${compId}/screen**`, (ws) => {
+    ws.send(JSON.stringify({ type: 'ready', capability: 'view', fence: 1 }));
+    ws.onMessage((raw) => {
+      if (typeof raw !== 'string') return;
+      const msg = JSON.parse(raw) as { type?: string };
+      if (msg.type === 'takeover') {
+        ws.send(JSON.stringify({ type: 'takeover_ack', fence: 2 }));
+      } else if (msg.type === 'handback') {
+        ws.send(JSON.stringify({ type: 'handback_ack', fence: 2 }));
+      }
+    });
+  });
   await page.route(`**/api/v1/computers/${compId}`, (route) =>
     json(route, { id: compId, name: 'Atlas box', provider: 'docker', state: 'running' }),
   );
@@ -1645,8 +1767,20 @@ async function installS21Fixture(page: Page, testid: string): Promise<void> {
           status: 'ok',
           version: '9.9.9.999.deadbeef0',
           commit: 'deadbeef0',
+          shortHash: 'deadbeef0',
+          allUp: true,
           allVersionMatch: false,
-          services: [{ name: 'hugo-cloud-api', status: 'ok', version: '9.9.9.999.deadbeef0' }],
+          services: [
+            {
+              name: 'hugo-cloud',
+              status: 'ok',
+              up: true,
+              version: '9.9.9.999.deadbeef0',
+              commit: 'deadbeef0',
+              shortHash: 'deadbeef0',
+              latencyMs: 5,
+            },
+          ],
         },
         200,
         { 'X-Hugo-Version': '9.9.9.999.deadbeef0', 'X-Hugo-Commit': 'deadbeef0' },
@@ -1914,8 +2048,16 @@ async function installS26Fixture(page: Page): Promise<void> {
   ];
   await page.route('**/api/v1/oidc-providers**', (route) => {
     const url = route.request().url();
-    if (url.includes('/test') || url.includes('/probe')) {
-      return json(route, { ok: true, issuer: 'https://hugo.localtest.me/fake/idp', jwks_keys: 1 });
+    if (url.includes(':test') || url.includes('/test') || url.includes('/probe')) {
+      return json(route, {
+        id: '01J0OIDC000000000000000001',
+        idp: 'fake',
+        issuer: 'https://hugo.localtest.me/fake/idp',
+        reachable: true,
+        discovery_reachable: true,
+        jwks_reachable: true,
+        latency_ms: 18,
+      });
     }
     if (isWriteMethod(route)) {
       const created = { id: '01J0OIDC000000000000000002', idp: 'okta-test', issuer: 'https://okta.acme.test', client_id: 'cid-1', enabled: true };
@@ -2387,14 +2529,17 @@ async function installS36Fixture(page: Page): Promise<void> {
     json(route, { freed_bytes: 512 * 1024 * 1024, evicted_count: 1, protected_preserved: true }),
   );
   await page.route('**/api/v1/storage/objects**', (route) => {
-    const url = route.request().url();
-    if (url.includes('/unpin')) {
-      objects = objects.map((o, i) => (i === 0 ? { ...o, pinned: false } : o));
-      return json(route, objects[0]);
-    }
-    if (url.includes('/pin')) {
-      objects = objects.map((o, i) => (i === 0 ? { ...o, pinned: true } : o));
-      return json(route, objects[0]);
+    const pathname = new URL(route.request().url()).pathname;
+    const actionMatch = /\/api\/v1\/storage\/objects\/([^/]+)\/(pin|unpin)\/?$/.exec(pathname);
+    if (actionMatch && actionMatch[1]) {
+      const targetId = decodeURIComponent(actionMatch[1]);
+      const nextPinned = actionMatch[2] === 'pin';
+      const target = objects.find((o) => o.id === targetId);
+      if (!target) {
+        return json(route, { code: 'not_found', message: `Object ${targetId} not found` }, 404);
+      }
+      objects = objects.map((o) => (o.id === targetId ? { ...o, pinned: nextPinned } : o));
+      return json(route, objects.find((o) => o.id === targetId)!);
     }
     return json(route, { items: objects });
   });
@@ -2478,7 +2623,14 @@ async function installS37Fixture(page: Page): Promise<void> {
   });
   await page.route('**/api/v1/mcp/servers**', (route) => {
     if (route.request().url().includes('/oauth/start')) {
-      return json(route, { authorize_url: 'https://hugo.localtest.me/fake/idp/authorize?mcp=top20' });
+      return json(route, {
+        server_id: 'mcp_top20_1',
+        authorization_url: 'https://hugo.localtest.me/fake/idp/authorize?mcp=top20',
+        state: 'st_top20_1',
+        redirect_uri: 'https://hugo.localtest.me/api/v1/mcp/oauth/callback',
+        callback_mode: 'cloud',
+        expires_at: FUTURE_ISO,
+      });
     }
     if (isWriteMethod(route)) {
       return json(route, { id: 'mcp_top20_1', name: 'GitHub', transport: 'http', url: 'https://api.githubcopilot.com/mcp/', runs_on: 'cloud', enabled: true }, 201);
@@ -2599,21 +2751,43 @@ async function installS38Fixture(page: Page): Promise<void> {
 
 async function installS39Fixture(page: Page): Promise<void> {
   let maintenanceMode = false;
+  let drainState: 'idle' | 'draining' = 'idle';
+  let cacheState: 'warm' | 'reconciling' = 'warm';
   await page.route('**/api/v1/platform/maintenance**', (route) => {
-    const url = route.request().url();
-    if (url.includes('/drain')) return json(route, { operation_id: 'op_drain_1', status: 'queued' });
-    if (url.includes('/reconcile') || url.includes('/cache')) return json(route, { operation_id: 'op_cache_1', status: 'queued' });
     if (isWriteMethod(route)) {
-      const body = readJsonBody<{ maintenance_mode?: boolean; enabled?: boolean }>(route);
-      maintenanceMode =
-        typeof body.maintenance_mode === 'boolean'
-          ? body.maintenance_mode
-          : typeof body.enabled === 'boolean'
-            ? body.enabled
-            : !maintenanceMode;
-      return json(route, { maintenance_mode: maintenanceMode, enabled: maintenanceMode, updated_at: NOW_ISO });
+      const body = readJsonBody<{
+        maintenance_mode?: boolean;
+        drain_action?: 'start' | 'cancel' | 'none';
+        cache_action?: 'reconcile' | 'none';
+      }>(route);
+      if (typeof body.maintenance_mode === 'boolean') {
+        maintenanceMode = body.maintenance_mode;
+      }
+      if (body.drain_action === 'start') {
+        drainState = 'draining';
+      } else if (body.drain_action === 'cancel') {
+        drainState = 'idle';
+      }
+      if (body.cache_action === 'reconcile') {
+        cacheState = 'reconciling';
+      }
+      return json(route, {
+        maintenance_mode: maintenanceMode,
+        drain_state: drainState,
+        cache_state: cacheState,
+        fleet_version: '0.1.0.194.suite',
+        fleet_health: 'ok',
+        updated_at: NOW_ISO,
+      });
     }
-    return json(route, { maintenance_mode: maintenanceMode, enabled: maintenanceMode, updated_at: NOW_ISO, drain_status: 'idle', cache_status: 'clean' });
+    return json(route, {
+      maintenance_mode: maintenanceMode,
+      drain_state: drainState,
+      cache_state: cacheState,
+      fleet_version: '0.1.0.194.suite',
+      fleet_health: 'ok',
+      updated_at: NOW_ISO,
+    });
   });
 }
 
@@ -2652,43 +2826,135 @@ async function installS41Fixture(page: Page): Promise<void> {
 }
 
 async function installS42Fixture(page: Page): Promise<void> {
+  let configText = 'receivers:\n  otlp:\n    protocols:\n      grpc: {}';
+  let revision = 'rev-1';
   await page.route('**/api/v1/platform/otel**', (route) => {
     const url = route.request().url();
-    if (url.includes('/validate')) return json(route, { valid: true, errors: [] });
-    if (url.includes('/reload')) return json(route, { reloaded: true, healthy: true, revision: 2 });
-    if (url.includes('/restart')) return json(route, { restarted: true, healthy: true, revision: 2 });
-    if (isWriteMethod(route)) return json(route, { revision: 2, config_yaml: 'receivers:\n  otlp:\n', exporter_mode: 'gcp', project_id: 'hugo-demo' });
-    if (url.includes('/config')) return json(route, { revision: 1, config_yaml: 'receivers:\n  otlp:\n', exporter_mode: 'gcp', project_id: 'hugo-demo' });
-    return json(route, { status: 'healthy', revision: 1, exporter_status: 'connected', updated_at: NOW_ISO });
+    if (url.includes('/validate')) {
+      return json(route, { ok: true, messages: ['pipeline valid'] });
+    }
+    if (url.includes('/reload')) {
+      return json(route, {
+        service: 'hugo-otel-collector',
+        health: 'ok',
+        exporter_mode: 'googlecloud',
+        project_id: 'hugo-demo',
+        reload_mode: 'sighup',
+      });
+    }
+    if (url.includes('/restart')) {
+      return json(route, {
+        service: 'hugo-otel-collector',
+        health: 'ok',
+        exporter_mode: 'googlecloud',
+        project_id: 'hugo-demo',
+        reload_mode: 'supervised_restart',
+      });
+    }
+    if (url.includes('/config')) {
+      if (isWriteMethod(route)) {
+        const body = readJsonBody<{ config_text?: string }>(route);
+        if (typeof body.config_text === 'string' && body.config_text.trim().length > 0) {
+          configText = body.config_text;
+        }
+        revision = 'rev-2';
+      }
+      return json(route, {
+        revision,
+        config_text: configText,
+        exporter_mode: 'googlecloud',
+        project_id: 'hugo-demo',
+      });
+    }
+    return json(route, {
+      service: 'hugo-otel-collector',
+      health: 'ok',
+      exporter_mode: 'googlecloud',
+      project_id: 'hugo-demo',
+      reload_mode: 'sighup',
+    });
   });
 }
 
 async function installS43Fixture(page: Page): Promise<void> {
-  let googleMode = 'google_vertex';
+  let googleBackendMode = 'google_vertex';
+  let configText = 'providers:\n  google:\n    mode: google_vertex';
+  let revision = 'bf-1';
   await page.route('**/api/v1/platform/bifrost**', (route) => {
     const url = route.request().url();
-    if (url.includes('/validate')) return json(route, { valid: true, errors: [] });
-    if (url.includes('/reload')) return json(route, { reloaded: true, healthy: true, revision: 2 });
-    if (url.includes('/restart')) return json(route, { restarted: true, healthy: true, revision: 2 });
-    if (url.includes('/test')) return json(route, { ok: true, provider: 'openai', latency_ms: 31 });
-    if (url.includes('/secret') && isWriteMethod(route)) return json(route, { provider: 'openai', rotated: true, version: 2 });
+    if (url.includes('/validate')) {
+      return json(route, { ok: true, messages: ['routing valid'] });
+    }
+    if (url.includes('/reload')) {
+      return json(route, {
+        service: 'hugo-bifrost',
+        health: 'ok',
+        active_provider_pools: ['google', 'openai'],
+        google_backend_mode: googleBackendMode,
+        reload_mode: 'reload',
+      });
+    }
+    if (url.includes('/restart')) {
+      return json(route, {
+        service: 'hugo-bifrost',
+        health: 'ok',
+        active_provider_pools: ['google', 'openai'],
+        google_backend_mode: googleBackendMode,
+        reload_mode: 'restart',
+      });
+    }
+    if (url.includes('/test')) {
+      return json(route, { ok: true, provider: 'openai', latency_ms: 31 });
+    }
+    if (url.includes('/secret') && isWriteMethod(route)) {
+      return json(route, { provider: 'openai', rotated: true, version: 2 });
+    }
     if (url.includes('/providers')) {
       return json(route, {
         items: [
-          { id: 'openai', provider: 'openai', mode: 'api_key', health: 'healthy', has_secret: true },
-          { id: 'google', provider: 'google', mode: googleMode, health: 'healthy', has_secret: true },
+          {
+            provider_id: 'openai',
+            provider: 'openai',
+            credential_source: 'platform_managed',
+            health: 'ok',
+            fingerprint: 'sha256:oai',
+            rotated_at: NOW_ISO,
+          },
+          {
+            provider_id: 'google',
+            provider: 'google',
+            credential_source: 'platform_managed',
+            health: 'ok',
+            fingerprint: 'adc',
+            rotated_at: NOW_ISO,
+          },
         ],
       });
     }
     if (url.includes('/config')) {
       if (isWriteMethod(route)) {
-        const body = readJsonBody<{ google_mode?: string }>(route);
-        if (body.google_mode) googleMode = body.google_mode;
-        return json(route, { revision: 2, google_mode: googleMode, config_json: '{"fallback":true}' });
+        const body = readJsonBody<{ google_backend_mode?: string; config_text?: string }>(route);
+        if (body.google_backend_mode) googleBackendMode = body.google_backend_mode;
+        if (typeof body.config_text === 'string' && body.config_text.trim().length > 0) {
+          configText = body.config_text;
+        }
+        revision = 'bf-2';
       }
-      return json(route, { revision: 1, google_mode: googleMode, config_json: '{"fallback":true}' });
+      return json(route, {
+        revision,
+        config_text: configText,
+        google_backend_mode: googleBackendMode,
+        default_vertex_project_id: 'hugo-demo',
+        default_vertex_region: 'us-central1',
+      });
     }
-    return json(route, { status: 'healthy', revision: 1, google_mode: googleMode });
+    return json(route, {
+      service: 'hugo-bifrost',
+      health: 'ok',
+      active_provider_pools: ['google', 'openai'],
+      google_backend_mode: googleBackendMode,
+      reload_mode: 'reload_or_restart',
+    });
   });
 }
 

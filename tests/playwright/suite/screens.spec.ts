@@ -33,6 +33,11 @@ async function installG083ScreenFallback(
     return;
   }
   const compId = SEED_IDS.computerId;
+  if (screen.id === 'S07') {
+    await page.routeWebSocket(`**/api/v1/computers/${compId}/screen**`, (ws) => {
+      ws.send(JSON.stringify({ type: 'ready', capability: 'view', fence: 1 }));
+    });
+  }
   if (screen.id === 'S08') {
     await page.routeWebSocket(`**/api/v1/computers/${compId}/terminal**`, (ws) => {
       ws.send(JSON.stringify({ type: 'started', cols: 80, rows: 24 }));

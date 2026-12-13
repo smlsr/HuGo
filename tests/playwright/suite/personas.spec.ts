@@ -45,8 +45,10 @@ async function probeSsoSignIn(
   const resp = await page.goto(ssoUrl.toString(), { waitUntil: 'domcontentloaded' });
   const status = resp?.status() ?? 0;
   const bodyText = await page.evaluate(() => document.body?.innerText ?? '').catch(() => '');
-  const cookies = await page.context().cookies(new URL(targetBaseURL).origin);
-  const hasSessionCookie = cookies.some((c) => c.name === 'hugo_session' && c.value.length > 0);
+  const cookies = await page.context().cookies();
+  const hasSessionCookie = cookies.some(
+    (c) => (c.name === 'hugo_refresh' || c.name === 'hugo_session') && c.value.length > 0,
+  );
   return { status, finalUrl: page.url(), bodyText, hasSessionCookie };
 }
 
@@ -191,15 +193,19 @@ test.describe('VER-PW-JOURNEYS: Personas sign-in suite', () => {
             await expect(page.getByTestId('login-error-retry')).toBeVisible();
           }
         } else {
-          // Multi-account user: lands on account chooser (`login-account-pick`) or directly on roster.
-          const chooser = page.getByTestId('login-account-pick');
+          // Multi-account user: lands on account chooser (`login-account-pick` / `login-account-id-input`) or directly on roster.
+          const chooser = page.getByTestId('login-account-pick').first();
+          const manualChooser = page.getByTestId('login-account-id-input');
           const roster = page.getByTestId('screen-roster');
-          const loginScreen = page.getByTestId('screen-login');
-          await expect(chooser.or(roster).or(loginScreen)).toBeVisible();
+          await expect(chooser.or(manualChooser).or(roster).first()).toBeVisible();
 
-          if (await chooser.first().isVisible()) {
-            await chooser.first().click();
-            await expect(roster.or(loginScreen)).toBeVisible();
+          if (await chooser.isVisible()) {
+            await chooser.click();
+            await expect(roster).toBeVisible();
+          } else if (await manualChooser.isVisible()) {
+            await manualChooser.fill('01J0000000000000000000ACME');
+            await page.getByTestId('login-account-submit').click();
+            await expect(roster).toBeVisible();
           }
           await expect(page.getByTestId('ui-version')).toBeVisible();
         }

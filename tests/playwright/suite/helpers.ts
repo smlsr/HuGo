@@ -221,7 +221,9 @@ export async function assertScreenReady(
   await expect(root, `screen ${screenId} root [${rootTestId}] should be visible`).toBeVisible();
   await expect(page.getByTestId('ui-version')).toBeVisible();
   await expect(page.getByTestId('shell-forbidden')).toHaveCount(0);
+  await expect(root.locator('[data-state="loading"]')).toHaveCount(0);
   await expect(root.locator('[data-state="error"]')).toHaveCount(0);
+  await expect(root.locator('[data-state="offline"]')).toHaveCount(0);
 }
 
 export function recordCaseMetadata(

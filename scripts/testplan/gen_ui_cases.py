@@ -49,6 +49,11 @@ DEFAULT_OPERATOR_PERSONA = "operator@hugo.test"
 
 OPERATOR_SCREENS = frozenset({"S29", "S39", "S40", "S41", "S42", "S43"})
 OPERATOR_CLICKABLES = frozenset({("S21", "health-open-operator")})
+GLOBAL_ABOUT_HEADING_RE = re.compile(r"(?m)^##\s+Global Version Footer\b.*$")
+GLOBAL_ABOUT_CLICKABLE_DEFAULTS: dict[str, str] = {
+    "about-version-copy": "copies the stamped 5-part build version string from About HuGo dialog",
+    "about-open-health": "navigates from About HuGo dialog to /health",
+}
 
 
 @dataclass(frozen=True)
@@ -282,6 +287,47 @@ def parse_screens_markdown(text: str) -> tuple[list[ScreenSpec], list[ClickableS
                         persona=_resolve_clickable_persona(screen_spec, testid),
                     )
                 )
+
+    # Preserve global About HuGo dialog clickables (`about-version-copy`, `about-open-health`)
+    # declared under `## Global Version Footer & About Surface` on S22 even if S22's table
+    # delegates them to the global section.
+    about_match = GLOBAL_ABOUT_HEADING_RE.search(text)
+    s22_screen = next((s for s in screens if s.id == "S22"), None)
+    if about_match and s22_screen is not None:
+        about_start = about_match.end()
+        next_h2 = NEXT_H2_RE.search(text, about_start)
+        about_body = text[about_start : next_h2.start()] if next_h2 else text[about_start:]
+        existing_s22 = {c.testid for c in clickables if c.screen == "S22"}
+        insert_idx = max(
+            (i + 1 for i, c in enumerate(clickables) if c.screen == "S22"),
+            default=len(clickables),
+        )
+        for raw_line in about_body.splitlines():
+            stripped = raw_line.strip()
+            if not stripped.startswith("|") or re.match(r"^\|\s*:?-{2,}", stripped):
+                continue
+            raw_inner = stripped[1:-1] if stripped.endswith("|") else stripped[1:]
+            cells = [
+                c.replace(r"\|", "|").strip()
+                for c in re.split(r"(?<!\\)\|", raw_inner)
+            ]
+            if len(cells) < 3 or "about dialog" not in cells[0].lower():
+                continue
+            for testid in _extract_cell_testids(cells[1]):
+                if testid not in GLOBAL_ABOUT_CLICKABLE_DEFAULTS or testid in existing_s22:
+                    continue
+                existing_s22.add(testid)
+                clickables.insert(
+                    insert_idx,
+                    ClickableSpec(
+                        screen="S22",
+                        route=s22_screen.route,
+                        testid=testid,
+                        expect=GLOBAL_ABOUT_CLICKABLE_DEFAULTS[testid],
+                        persona=DEFAULT_TENANT_PERSONA,
+                    ),
+                )
+                insert_idx += 1
 
     return screens, clickables
 
@@ -562,6 +608,19 @@ class GenUICasesSelftest(unittest.TestCase):
         self.assertIn(("S37", "integration-policy-force-browser"), tids)
         self.assertIn(("S35", "research-source-inspect"), tids)
         self.assertNotIn(("S35", "research-source-inspect-<id>"), tids)
+        self.assertIn(("S22", "about-version-copy"), tids)
+        self.assertIn(("S22", "about-open-health"), tids)
+
+        # Verify S22 global About dialog clickables survive even if omitted from S22's table.
+        stripped_doc = "\n".join(
+            line
+            for line in DEFAULT_SCREENS_DOC.read_text(encoding="utf-8").splitlines()
+            if "`about-version-copy`" not in line or "About dialog" in line
+        )
+        _, fallback_clickables = parse_screens_markdown(stripped_doc)
+        fallback_tids = {(c.screen, c.testid) for c in fallback_clickables}
+        self.assertIn(("S22", "about-version-copy"), fallback_tids)
+        self.assertIn(("S22", "about-open-health"), fallback_tids)
 
         # Verify S01 /auth/app-complete and S38 /portal/model-governance route binding.
         by_key = {(c.screen, c.testid): c for c in clickables}

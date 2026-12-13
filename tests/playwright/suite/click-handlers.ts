@@ -123,12 +123,22 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
     await expect(page.getByTestId('login-google').or(page.getByTestId('login-sso')).first()).toBeVisible();
   },
   'S01:login-account-pick': async ({ page }) => {
-    const input = page.locator('input[name="account"], [data-testid="login-account-input"]').first();
-    if ((await input.count()) > 0 && (await input.isVisible())) {
-      await input.fill('acme');
+    const manualInput = page.getByTestId('login-account-id-input');
+    const pickButton = page.getByTestId('login-account-pick').first();
+    await expect(pickButton.or(manualInput).first()).toBeVisible();
+    if (await pickButton.isVisible()) {
+      await Promise.all([
+        page.waitForResponse((r) => r.url().includes('/api/v1/auth/choose-account') && r.ok()),
+        pickButton.click(),
+      ]);
+    } else {
+      await manualInput.fill('01J0000000000000000000ACME');
+      await Promise.all([
+        page.waitForResponse((r) => r.url().includes('/api/v1/auth/choose-account') && r.ok()),
+        page.getByTestId('login-account-submit').click(),
+      ]);
     }
-    await clickVisible(page, 'login-account-pick');
-    await expect(page.getByTestId('screen-roster').or(page.getByTestId('screen-login')).first()).toBeVisible();
+    await expect(page.getByTestId('screen-roster')).toBeVisible();
   },
   'S01:login-error-retry': async ({ page }) => {
     await clickVisible(page, 'login-error-retry');
@@ -150,13 +160,23 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
   },
   'S01:app-auth-copy-code': async ({ page }) => {
     await page.evaluate(() => {
+      const w = window as unknown as Record<string, unknown>;
+      w.__copiedCode = '';
       Object.defineProperty(navigator, 'clipboard', {
         configurable: true,
-        value: { writeText: async () => undefined },
+        value: {
+          writeText: async (text: string) => {
+            w.__copiedCode = text;
+          },
+        },
       });
     });
     await clickVisible(page, 'app-auth-copy-code');
-    await expect(page.getByTestId('app-auth-copy-code')).toContainText(/copied|copy/i);
+    await expect(page.getByTestId('app-auth-copy-code')).toContainText(/copied/i);
+    const copied = await page.evaluate(
+      () => (window as unknown as Record<string, unknown>).__copiedCode,
+    );
+    expect(copied).toBe('HUGO-4829-1053');
   },
   'S01:app-auth-return-web': async ({ page }) => {
     await clickVisible(page, 'app-auth-return-web');
@@ -199,10 +219,15 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
     await fillAndVerify(page, 'composer-input', 'Long running task');
     await clickVisible(page, 'composer-send');
     const cancelBtn = page.getByTestId('run-cancel');
-    if ((await cancelBtn.count()) > 0 && (await cancelBtn.isVisible())) {
-      await cancelBtn.click();
-    }
-    await expect(page.getByTestId('screen-chat')).toBeVisible();
+    await expect(cancelBtn).toBeVisible();
+    await Promise.all([
+      page.waitForResponse(
+        (r) => r.url().includes('/api/v1/runs/') && r.url().includes('/cancel') && r.ok(),
+      ),
+      cancelBtn.click(),
+    ]);
+    await expect(cancelBtn).toHaveCount(0);
+    await expect(page.getByTestId('run-usage-receipt')).toBeVisible();
   },
   'S03:run-usage-receipt': async ({ page }) => {
     await clickVisible(page, 'run-usage-receipt');
@@ -373,8 +398,9 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
     await expect(page.getByTestId('screen-browser-backends')).toBeVisible();
   },
   'S05:bot-instructions-save': async ({ page }) => {
+    await fillAndVerify(page, 'bot-instructions', 'Updated Atlas instructions from suite.');
     await clickVisible(page, 'bot-instructions-save');
-    await expect(page.getByTestId('screen-bot-panel')).toBeVisible();
+    await expect(page.getByTestId('bot-panel-feedback')).toContainText(/instructions saved/i);
   },
   'S05:perm-toggle': async ({ page }) => {
     await clickPanelTabIfPresent(page, /permission|grant|tool/i);
@@ -383,7 +409,7 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
   'S05:bot-export': async ({ page }) => {
     await clickPanelTabIfPresent(page, /placement|computer/i);
     await clickVisible(page, 'bot-export');
-    await expect(page.getByTestId('screen-bot-panel')).toBeVisible();
+    await expect(page.getByTestId('bot-export-ready')).toBeVisible();
   },
 
   // === S06 Create a bot ===
@@ -395,16 +421,25 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
   'S06:newbot-accept': async ({ page }) => {
     await fillAndVerify(page, 'newbot-describe-input', 'Draft weekly customer briefing');
     await clickVisible(page, 'newbot-describe-send');
-    const nameInput = page.getByTestId('bot-name');
-    if ((await nameInput.count()) > 0 && (await nameInput.isVisible())) {
-      await nameInput.fill('Suite Bot');
-    }
-    await clickVisible(page, 'newbot-accept');
-    await expect(page.getByTestId('screen-chat').or(page.getByTestId('screen-create-bot')).first()).toBeVisible();
+    await fillAndVerify(page, 'bot-name', 'Suite Bot');
+    await Promise.all([
+      page.waitForResponse(
+        (r) =>
+          r.request().method() === 'POST' &&
+          new URL(r.url()).pathname.endsWith('/api/v1/bots') &&
+          r.ok(),
+      ),
+      clickVisible(page, 'newbot-accept'),
+    ]);
+    await expect(page.getByTestId('screen-chat')).toBeVisible();
+    expect(page.url()).toContain('/bots/01J0NEWBOT0000000000000001/c/');
   },
   'S06:newbot-template': async ({ page }) => {
+    const nameInput = page.getByTestId('bot-name');
+    const beforeName = await nameInput.inputValue();
     await clickVisible(page, 'newbot-template');
-    await expect(page.getByTestId('screen-create-bot')).toContainText(/dossier|template/i);
+    await expect(nameInput).not.toHaveValue(beforeName);
+    await expect(nameInput).toHaveValue(/dossier|work-sales-dossier/i);
   },
   'S06:newbot-import': async ({ page }) => {
     const [chooser] = await Promise.all([
@@ -478,7 +513,11 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
   'S09:teach-protected-input': async ({ page }) => {
     await clickVisible(page, 'teach-start');
     await clickVisible(page, 'teach-protected-input');
-    await expect(page.getByTestId('teach-protected-status')).toBeVisible();
+    await expect(page.getByTestId('teach-protected-input')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('teach-protected-status')).toContainText(
+      /protected input active/i,
+    );
+    await expect(page.getByTestId('teach-protected-field')).toHaveAttribute('type', 'password');
   },
   'S09:teach-stop': async ({ page }) => {
     await clickVisible(page, 'teach-start');
@@ -600,7 +639,8 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
   },
   'S12:skill-file-delete': async ({ page }) => {
     const row = page.getByTestId('skill-file-row').filter({ hasText: 'references/guide.md' }).first();
-    if ((await row.count()) > 0) await row.click();
+    await expect(row).toBeVisible();
+    await row.click();
     await clickVisible(page, 'skill-file-delete');
     await expect(page.getByTestId('skills-action-notice').or(page.getByTestId('skill-file-tree')).first()).toBeVisible();
   },
@@ -747,12 +787,11 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
     await expect(page.getByTestId('memory-save-notice')).toBeVisible();
   },
   'S18:memory-undo': async ({ page }) => {
-    const journalBtn = page.getByTestId('memory-journal-open');
-    if ((await journalBtn.count()) > 0 && (await journalBtn.isVisible())) {
-      await journalBtn.click();
-    }
     await clickVisible(page, 'memory-undo');
-    await expect(page.getByTestId('screen-memory')).toBeVisible();
+    await expect(page.getByTestId('memory-editor')).toHaveValue('Previous memory content.');
+    await expect(page.getByTestId('memory-save-notice')).toContainText(
+      /previous content restored/i,
+    );
   },
   'S18:memory-toggle': async ({ page }) => {
     await toggleSwitch(page, 'memory-toggle');
@@ -806,12 +845,17 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
     await expect(page.getByTestId('system-health-page')).toBeVisible();
   },
   'S21:ui-version-update': async ({ page }) => {
-    await clickVisible(page, 'system-health-refresh');
     const updateBtn = page.getByTestId('ui-version-update');
-    if ((await updateBtn.count()) > 0 && (await updateBtn.isVisible())) {
-      await updateBtn.click();
-    }
+    await expect(updateBtn).toBeVisible();
+    await page.evaluate(() => {
+      (window as unknown as Record<string, unknown>).__beforeVersionReload = true;
+    });
+    await Promise.all([page.waitForEvent('load'), updateBtn.click()]);
     await expect(page.getByTestId('system-health-page')).toBeVisible();
+    const persisted = await page.evaluate(
+      () => (window as unknown as Record<string, unknown>).__beforeVersionReload,
+    );
+    expect(persisted).toBeUndefined();
   },
 
   // === S22 Account & Settings ===
@@ -820,8 +864,11 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
     await expect(page.getByTestId('screen-settings-profile')).toBeVisible();
   },
   'S22:settings-theme': async ({ page }) => {
+    const themeValue = page.getByTestId('settings-theme-value');
+    await expect(themeValue).toBeVisible();
+    const beforeTheme = (await themeValue.innerText()).trim();
     await clickVisible(page, 'settings-theme');
-    await expect(page.getByTestId('screen-settings')).toBeVisible();
+    await expect(themeValue).not.toHaveText(beforeTheme);
   },
   'S22:settings-logout': async ({ page }) => {
     await clickVisible(page, 'settings-logout');
@@ -834,6 +881,35 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
   'S22:about-dialog-open': async ({ page }) => {
     await clickVisible(page, 'about-dialog-open');
     await expect(page.getByTestId('about-dialog')).toBeVisible();
+  },
+  'S22:about-version-copy': async ({ page }) => {
+    await page.evaluate(() => {
+      const w = window as unknown as Record<string, unknown>;
+      w.__copiedVersion = '';
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async (text: string) => {
+            w.__copiedVersion = text;
+          },
+        },
+      });
+    });
+    await clickVisible(page, 'about-dialog-open');
+    await expect(page.getByTestId('about-dialog')).toBeVisible();
+    await clickVisible(page, 'about-version-copy');
+    await expect(page.getByTestId('about-version-copy')).toContainText(/copied/i);
+    const copied = await page.evaluate(
+      () => String((window as unknown as Record<string, unknown>).__copiedVersion ?? ''),
+    );
+    expect(copied).toMatch(/HuGo Web v\d+\.\d+\.\d+\.\d+\.[0-9a-f]+/i);
+  },
+  'S22:about-open-health': async ({ page }) => {
+    await clickVisible(page, 'about-dialog-open');
+    await expect(page.getByTestId('about-dialog')).toBeVisible();
+    await clickVisible(page, 'about-open-health');
+    await expect(page.getByTestId('system-health-page')).toBeVisible();
+    expect(page.url()).toContain('/health');
   },
   'S22:settings-about-open': async ({ page }) => {
     await clickVisible(page, 'settings-about-open');
@@ -907,7 +983,11 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
   },
   'S26:oidc-test': async ({ page }) => {
     await clickVisible(page, 'oidc-test');
-    await expect(page.getByTestId('oidc-test-result')).toBeVisible();
+    const res = page.getByTestId('oidc-test-result');
+    await expect(res).toBeVisible();
+    await expect(res).toContainText(/reachable/i);
+    await expect(res).toContainText(/discovery ok/i);
+    await expect(res).toContainText(/jwks ok/i);
   },
 
   // === S27 Policies ===
@@ -1328,11 +1408,11 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
   },
   'S39:maintenance-drain-run': async ({ page }) => {
     await clickVisible(page, 'maintenance-drain-run');
-    await expect(page.getByTestId('maintenance-action-banner').or(page.getByTestId('maintenance-drain-status')).first()).toBeVisible();
+    await expect(page.getByTestId('maintenance-drain-status')).toContainText(/draining/i);
   },
   'S39:maintenance-cache-reconcile': async ({ page }) => {
     await clickVisible(page, 'maintenance-cache-reconcile');
-    await expect(page.getByTestId('maintenance-action-banner').or(page.getByTestId('maintenance-cache-status')).first()).toBeVisible();
+    await expect(page.getByTestId('maintenance-cache-status')).toContainText(/reconciling/i);
   },
   'S39:maintenance-fleet-refresh': async ({ page }) => {
     await clickVisible(page, 'maintenance-fleet-refresh');
@@ -1383,7 +1463,7 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
   // === S42 Platform OTel ===
   'S42:otel-config-validate': async ({ page }) => {
     await clickVisible(page, 'otel-config-validate');
-    await expect(page.getByTestId('otel-validation-result')).toBeVisible();
+    await expect(page.getByTestId('otel-validation-result')).toContainText(/valid/i);
   },
   'S42:otel-config-save': async ({ page }) => {
     await clickVisible(page, 'otel-config-save');
@@ -1420,7 +1500,7 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
   },
   'S43:bifrost-config-validate': async ({ page }) => {
     await clickVisible(page, 'bifrost-config-validate');
-    await expect(page.getByTestId('bifrost-validation-result')).toBeVisible();
+    await expect(page.getByTestId('bifrost-validation-result')).toContainText(/valid/i);
   },
   'S43:bifrost-config-save': async ({ page }) => {
     await clickVisible(page, 'bifrost-config-save');
