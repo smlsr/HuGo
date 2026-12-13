@@ -224,10 +224,6 @@ export function IntegrationsScreen() {
     if (!connectingTemplate) {
       return;
     }
-    if (connectResult?.serverId && connectResult.oauthError) {
-      await handleRetryOAuth();
-      return;
-    }
     setNotice(null);
     try {
       const outcome = await connectMutation.mutateAsync({
@@ -935,7 +931,10 @@ export function IntegrationsScreen() {
                   id="connect-server-name"
                   data-testid="integration-connect-name"
                   value={connectServerName}
-                  onChange={(e) => setConnectServerName(e.target.value)}
+                  onChange={(e) => {
+                    setConnectServerName(e.target.value);
+                    setConnectResult(null);
+                  }}
                   required
                 />
               </div>
@@ -949,7 +948,10 @@ export function IntegrationsScreen() {
                     id="connect-endpoint-url"
                     data-testid="integration-connect-url"
                     value={connectEndpointUrl}
-                    onChange={(e) => setConnectEndpointUrl(e.target.value)}
+                    onChange={(e) => {
+                      setConnectEndpointUrl(e.target.value);
+                      setConnectResult(null);
+                    }}
                     required
                   />
                 </div>
@@ -962,9 +964,10 @@ export function IntegrationsScreen() {
                   </label>
                   <Input
                     value={connectEnvRefs[key] ?? ''}
-                    onChange={(e) =>
-                      setConnectEnvRefs((prev) => ({ ...prev, [key]: e.target.value }))
-                    }
+                    onChange={(e) => {
+                      setConnectEnvRefs((prev) => ({ ...prev, [key]: e.target.value }));
+                      setConnectResult(null);
+                    }}
                     placeholder={defaultVaultSecretRef(connectingTemplate.id, key)}
                   />
                 </div>
@@ -977,9 +980,10 @@ export function IntegrationsScreen() {
                   </label>
                   <Input
                     value={connectHeaderRefs[key] ?? ''}
-                    onChange={(e) =>
-                      setConnectHeaderRefs((prev) => ({ ...prev, [key]: e.target.value }))
-                    }
+                    onChange={(e) => {
+                      setConnectHeaderRefs((prev) => ({ ...prev, [key]: e.target.value }));
+                      setConnectResult(null);
+                    }}
                     placeholder={defaultVaultSecretRef(connectingTemplate.id, key)}
                   />
                 </div>

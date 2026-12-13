@@ -270,19 +270,45 @@ export function ModelProfilesScreen({
     setLockedByOrgDraft(selectedProfile.locked_by_org);
   }, [selectedProfile, isCreatingNew]);
 
+  const cleanOverrideBotId = overrideBotIdDraft.trim();
+  const cleanOverrideRole = overrideRoleDraft.trim();
+  const isDefaultPolicyScope = !cleanOverrideBotId && !cleanOverrideRole;
+
+  const targetExisting: AccountModelPolicy | undefined = useMemo(() => {
+    if (isDefaultPolicyScope) {
+      return defaultPolicy;
+    }
+    return policyOverrides.find(
+      (ov) =>
+        (ov.bot_id ?? '') === cleanOverrideBotId &&
+        (ov.role_name ?? '').toLowerCase() === cleanOverrideRole.toLowerCase(),
+    );
+  }, [isDefaultPolicyScope, defaultPolicy, policyOverrides, cleanOverrideBotId, cleanOverrideRole]);
+
   useEffect(() => {
-    if (!defaultPolicy) {
+    if (!policyBundleQuery.data) {
       return;
     }
-    setLockModeDraft(defaultPolicy.lock_mode);
-    setLockedProfileIdDraft(defaultPolicy.locked_profile_id ?? '');
-    setAllowLocalDraft(defaultPolicy.allow_local_byok);
-    setAllowCustomTextDraft(defaultPolicy.allow_custom_profile_text);
-    setMaxEffortDraft(defaultPolicy.max_reasoning_effort);
-    setMaxCostTierDraft(defaultPolicy.max_cost_tier);
-    setDefaultCloudModelDraft(defaultPolicy.default_cloud_model ?? '');
-    setAllowedCloudModelsDraft((defaultPolicy.allowed_cloud_models ?? []).join(', '));
-  }, [defaultPolicy]);
+    if (!targetExisting) {
+      setLockModeDraft('unrestricted');
+      setLockedProfileIdDraft('');
+      setAllowLocalDraft(true);
+      setAllowCustomTextDraft(true);
+      setMaxEffortDraft('max');
+      setMaxCostTierDraft('unlimited');
+      setDefaultCloudModelDraft('');
+      setAllowedCloudModelsDraft('');
+      return;
+    }
+    setLockModeDraft(targetExisting.lock_mode);
+    setLockedProfileIdDraft(targetExisting.locked_profile_id ?? '');
+    setAllowLocalDraft(targetExisting.allow_local_byok);
+    setAllowCustomTextDraft(targetExisting.allow_custom_profile_text);
+    setMaxEffortDraft(targetExisting.max_reasoning_effort);
+    setMaxCostTierDraft(targetExisting.max_cost_tier);
+    setDefaultCloudModelDraft(targetExisting.default_cloud_model ?? '');
+    setAllowedCloudModelsDraft((targetExisting.allowed_cloud_models ?? []).join(', '));
+  }, [policyBundleQuery.data, targetExisting, isDefaultPolicyScope]);
 
   const resolvedActiveTab: 'profiles' | 'governance' = useMemo(() => {
     if (activeTab === 'profiles' && !canReadProfiles && canReadPolicy) {
@@ -522,24 +548,9 @@ export function ModelProfilesScreen({
       .map((s) => s.trim())
       .filter((s) => s.length > 0);
 
-    const cleanBotId = overrideBotIdDraft.trim();
-    const cleanRole = overrideRoleDraft.trim();
-    const isDefaultScope = !cleanBotId && !cleanRole;
-    const targetExisting = isDefaultScope
-      ? defaultPolicy
-      : policyOverrides.find(
-          (ov) =>
-            (ov.bot_id ?? '') === cleanBotId &&
-            (ov.role_name ?? '').toLowerCase() === cleanRole.toLowerCase(),
-        );
-
-    const defaultPolicyCloudModel = defaultPolicy?.default_cloud_model ?? '';
-    const trimmedDefaultCloudDraft = defaultCloudModelDraft.trim();
-    const effectiveDefaultCloudModel = isDefaultScope
-      ? trimmedDefaultCloudDraft
-      : trimmedDefaultCloudDraft !== defaultPolicyCloudModel
-        ? trimmedDefaultCloudDraft
-        : (targetExisting?.default_cloud_model ?? '');
+    const cleanBotId = cleanOverrideBotId;
+    const cleanRole = cleanOverrideRole;
+    const effectiveDefaultCloudModel = defaultCloudModelDraft.trim();
 
     if (effectiveDefaultCloudModel && !isValidCloudModelRef(effectiveDefaultCloudModel)) {
       setNotice(
@@ -547,13 +558,6 @@ export function ModelProfilesScreen({
       );
       return;
     }
-
-    const defaultPolicyAllowlistStr = (defaultPolicy?.allowed_cloud_models ?? []).join(', ');
-    const effectiveAllowedCloudModels = isDefaultScope
-      ? parsedAllowlist
-      : allowedCloudModelsDraft.trim() !== defaultPolicyAllowlistStr.trim()
-        ? parsedAllowlist
-        : (targetExisting?.allowed_cloud_models ?? []);
 
     if (lockModeDraft === 'profile_locked') {
       if (!lockedProfileIdDraft) {
@@ -590,9 +594,7 @@ export function ModelProfilesScreen({
         allowed_modes: resolveCompatibleAllowedModes(lockModeDraft, targetExisting),
         ...(effectiveLockedProfileId ? { locked_profile_id: effectiveLockedProfileId } : {}),
         ...(effectiveDefaultCloudModel ? { default_cloud_model: effectiveDefaultCloudModel } : {}),
-        ...(effectiveAllowedCloudModels.length > 0
-          ? { allowed_cloud_models: effectiveAllowedCloudModels }
-          : {}),
+        ...(parsedAllowlist.length > 0 ? { allowed_cloud_models: parsedAllowlist } : {}),
         ...(targetExisting?.allowed_local_providers &&
         targetExisting.allowed_local_providers.length > 0
           ? { allowed_local_providers: [...targetExisting.allowed_local_providers] }
@@ -1357,9 +1359,13 @@ export function ModelProfilesScreen({
 
                       <CardFooter className="px-0 pb-0 justify-between">
                         <span className="text-xs" style={{ color: 'var(--hugo-ink-muted)' }}>
-                          {defaultPolicy
-                            ? `Current default version: v${defaultPolicy.version}`
-                            : 'No default policy persisted yet'}
+                          {targetExisting
+                            ? isDefaultPolicyScope
+                              ? `Current default version: v${targetExisting.version}`
+                              : `Editing override version: v${targetExisting.version}`
+                            : isDefaultPolicyScope
+                              ? 'No default policy persisted yet'
+                              : 'New scoped override (not persisted yet)'}
                         </span>
                         <PermissionGate require={{ obj: 'model_policy', act: 'admin' }}>
                           <Button

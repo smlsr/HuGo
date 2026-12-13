@@ -315,7 +315,7 @@ describe('S36 Storage & Local Cache Manager (CAP-CACHE-WEB)', () => {
     const pinBodies: Array<{ device_id?: string }> = [];
     let savedCapBytes = 0;
 
-    // 6 zero-count categories (real backend shape) -> empty state, not ready or loading
+    // 6 zero-count categories (clean device / post-clear) keep policy + protected banner interactive with inline empty states
     const emptyView = renderStorage({
       fetchImpl: async (req) => {
         const url = new URL(req.url);
@@ -346,8 +346,12 @@ describe('S36 Storage & Local Cache Manager (CAP-CACHE-WEB)', () => {
       },
     });
     await waitFor(() => {
+      expect(screen.getByTestId('storage-policy-card')).toBeInTheDocument();
+      expect(screen.getByTestId('storage-auth-profiles-protected')).toBeInTheDocument();
+      expect(screen.getByTestId('storage-categories-empty')).toBeInTheDocument();
       expect(document.querySelector('[data-state="empty"]')).toBeInTheDocument();
     });
+    expect(screen.getByTestId('storage-cache-save-btn')).toBeEnabled();
     emptyView.unmount();
 
     // Device-scoped objects + pin body + fractional GB cache cap

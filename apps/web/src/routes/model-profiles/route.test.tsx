@@ -650,8 +650,13 @@ describe('S38 Model Profiles & Governance (CAP-MDL-WEB)', () => {
       version: 4,
     });
 
-    // Saving an existing bot override in cloud_auto_only merges override row's version & fields and obeys cloud_auto_only 422 rules
+    // Saving an existing bot override hydrates drafts from targetExisting and obeys cloud_auto_only 422 rules
     await user.type(screen.getByTestId('policy-override-bot-input'), '01J0SEED0000000000000B0T01');
+    await waitFor(() => {
+      expect(screen.getByTestId('policy-default-cloud-model-input')).toHaveValue(
+        'cloud:openai/gpt-5',
+      );
+    });
     await user.selectOptions(screen.getByTestId('policy-lock-mode-pick'), 'cloud_auto_only');
     await user.click(screen.getByTestId('policy-save'));
     await waitFor(() => expect(putBodies).toHaveLength(2));
@@ -666,5 +671,21 @@ describe('S38 Model Profiles & Governance (CAP-MDL-WEB)', () => {
       version: 7,
     });
     expect(putBodies[1]?.locked_profile_id).toBeUndefined();
+
+    // Creating a brand-new override resets drafts to empty (never leaking defaultPolicy fields) and serializes directly
+    await user.type(screen.getByTestId('policy-override-bot-input'), '01J0NEWBOT0000000000000002');
+    await waitFor(() => {
+      expect(screen.getByTestId('policy-default-cloud-model-input')).toHaveValue('');
+      expect(screen.getByTestId('policy-cloud-allowlist-input')).toHaveValue('');
+    });
+    await user.click(screen.getByTestId('policy-save'));
+    await waitFor(() => expect(putBodies).toHaveLength(3));
+    expect(putBodies[2]).toMatchObject({
+      bot_id: '01J0NEWBOT0000000000000002',
+      lock_mode: 'unrestricted',
+      allowed_modes: ['cloud', 'profile', 'manual'],
+    });
+    expect(putBodies[2]?.default_cloud_model).toBeUndefined();
+    expect(putBodies[2]?.version).toBeUndefined();
   });
 });

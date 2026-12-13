@@ -138,8 +138,9 @@ export function StorageScreen({ deviceId }: StorageScreenProps = {}) {
 
   const objects = objectsQuery.data?.items ?? [];
   const summaryHasNoItems =
-    !summary ||
-    (summary.total_bytes === 0 && summary.categories.every((c) => c.object_count === 0));
+    Boolean(summary) &&
+    summary!.total_bytes === 0 &&
+    summary!.categories.every((c) => c.object_count === 0);
 
   let lifecycle: ScreenLifecycleState = 'ready';
   if (!permissionsLoaded) {
@@ -152,9 +153,7 @@ export function StorageScreen({ deviceId }: StorageScreenProps = {}) {
     lifecycle = 'offline';
   } else if (summaryQuery.isError) {
     lifecycle = 'error';
-  } else if (summaryHasNoItems && objectsQuery.isLoading) {
-    lifecycle = 'loading';
-  } else if (summaryHasNoItems && !objectsQuery.isError && !objectsQuery.isLoading && objects.length === 0) {
+  } else if (!summary) {
     lifecycle = 'empty';
   }
 
@@ -533,6 +532,15 @@ export function StorageScreen({ deviceId }: StorageScreenProps = {}) {
                     );
                   })}
                 </div>
+                {summaryHasNoItems && (
+                  <p
+                    data-testid="storage-categories-empty"
+                    className="mt-3 mb-0 text-xs"
+                    style={{ color: 'var(--hugo-ink-secondary)' }}
+                  >
+                    No cached objects stored on this device yet. Storage tier and quota settings remain active.
+                  </p>
+                )}
               </CardContent>
             </Card>
 

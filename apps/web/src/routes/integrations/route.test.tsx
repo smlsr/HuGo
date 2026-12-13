@@ -447,6 +447,15 @@ describe('S37 Integrations Hub (CAP-INTEGRATIONS-WEB)', () => {
     });
     expect(createdPayloads).toHaveLength(1);
     expect(oauthAttempts).toBe(2);
+
+    // Editing a form field clears connectResult so submitting sends updated values
+    const nameInput = screen.getByTestId('integration-connect-name');
+    await user.clear(nameInput);
+    await user.type(nameInput, 'github-prod');
+    expect(screen.queryByTestId('integration-connect-result')).not.toBeInTheDocument();
+    await user.click(screen.getByTestId('integration-top20-connect'));
+    await waitFor(() => expect(createdPayloads).toHaveLength(2));
+    expect(createdPayloads[1]?.name).toBe('github-prod');
     await user.click(screen.getByRole('button', { name: 'Close' }));
 
     // Switching policy to ask_on_discover preserves id, bot_id, approved_connectors, denied_connectors, reason
