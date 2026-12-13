@@ -2479,3 +2479,704 @@ func TestBugbotR1_8_WireCloudRegistersRoleHubRunnerWhenBusSetLate(t *testing.T) 
 		t.Fatalf("expected clean nil return when Bus is nil at runtime, got %v", err)
 	}
 }
+
+// --- Round 2 Bugbot regression tests (3 findings) ---
+
+// Finding 1 (HIGH): Empty-text conflict resolutions (`ChoiceMine`,
+// `ChoiceTheirs`, and `ChoiceMerged` with explicit clear or empty pointer)
+// persist ClearText=true on ConflictCard, Resolution, and
+// ConfigApplyCommandPayload so Instructions/text is cleared both in cloud
+// storage and on paired devices receiving `config.apply`.
+func TestBugbotR2_1_EmptyTextConflictResolutionsClearConfig(t *testing.T) {
+	ctx := context.Background()
+	acmeCtx := ports.WithAccount(ctx, testAcctAcme)
+
+	openBotWithSeed := func(t *testing.T, clk ports.Clock, initialInstructions string) (*botapp.App, ports.CommandApplier) {
+		t.Helper()
+		dir := t.TempDir()
+		ba, err := botapp.New(ctx, botapp.Config{
+			DataDir:          dir,
+			SQLiteDSN:        filepath.Join(dir, "hugod_r2_1.db"),
+			InstallToken:     "test-token-r2-1",
+			DisableTelemetry: true,
+			Clock:            clk,
+			Logger:           slog.New(slog.NewTextHandler(io.Discard, nil)),
+			Registrars:       []func(*botapp.App) error{commands.WireBot, conflict.WireBot},
+		})
+		if err != nil {
+			t.Fatalf("botapp.New: %v", err)
+		}
+		t.Cleanup(func() { _ = ba.Close(ctx) })
+		if err := ba.Repos.Bots.Put(acmeCtx, botapp.BotRecord{
+			ID:           testBotAtlas,
+			AccountID:    testAcctAcme,
+			Name:         "Atlas",
+			Instructions: initialInstructions,
+			ModelsJSON:   "{}",
+			Placement:    "host",
+			ApprovalMode: "balanced",
+			MemoryOn:     true,
+			Version:      4,
+			CreatedAt:    clk.Now().UTC(),
+		}); err != nil {
+			t.Fatalf("seed hugod bot: %v", err)
+		}
+		reg := commands.RegistryFromApp(ba)
+		applier, ok := reg.Lookup(conflict.CommandTypeConfigApply)
+		if !ok {
+			t.Fatal("missing config.apply applier")
+		}
+		return ba, applier
+	}
+
+	t.Run("ChoiceMine_clears_instructions_on_cloud_and_devices", func(t *testing.T) {
+		fx := openSQLiteCloudFixture(t)
+		sqlStore, err := conflict.NewSQLStore(fx.coreStore.DB(), fx.clock)
+		if err != nil {
+			t.Fatalf("NewSQLStore: %v", err)
+		}
+		det, err := conflict.NewDetector(conflict.DetectorConfig{
+			Configs: sqlStore, Conflicts: sqlStore, Commands: fx.queue, Tx: sqlStore, Bus: fx.bus, Clock: fx.clock,
+		})
+		if err != nil {
+			t.Fatalf("NewDetector: %v", err)
+		}
+		res, err := conflict.NewResolver(conflict.ResolverConfig{
+			Configs: sqlStore, Conflicts: sqlStore, Commands: fx.queue, Devices: sqlStore, Idempotency: sqlStore, Tx: sqlStore, Bus: fx.bus, Clock: fx.clock,
+		})
+		if err != nil {
+			t.Fatalf("NewResolver: %v", err)
+		}
+
+		// Offline device explicitly cleared instructions while cloud holds non-empty v4.
+		evRes, err := det.Evaluate(acmeCtx, conflict.ConfigEvent{
+			DeviceID:     testDeviceA,
+			BotID:        testBotAtlas,
+			ObjectType:   conflict.ObjectTypeBot,
+			ObjectID:     testBotAtlas,
+			Field:        "instructions",
+			BaseVersion:  3,
+			LocalVersion: 4,
+			Text:         "",
+			ClearText:    true,
+			Seq:          201,
+			At:           fx.clock.Now().UTC(),
+		})
+		if err != nil || evRes.Card == nil {
+			t.Fatalf("Evaluate: res=%+v err=%v", evRes, err)
+		}
+		// Verify LocalClearText persisted in SQL.
+		persistedCard, err := sqlStore.GetCard(acmeCtx, evRes.Card.ID)
+		if err != nil || !persistedCard.LocalClearText || persistedCard.CloudClearText {
+			t.Fatalf("expected LocalClearText=true CloudClearText=false in SQL, got %+v err=%v", persistedCard, err)
+		}
+
+		resolved, err := res.Resolve(acmeCtx, conflict.ResolveRequest{
+			CardID:         evRes.Card.ID,
+			Choice:         conflict.ChoiceMine,
+			Actor:          testUserOwner,
+			IdempotencyKey: "idem-r2-1-mine-clear",
+		})
+		if err != nil || resolved.Version != 5 {
+			t.Fatalf("Resolve(ChoiceMine): res=%+v err=%v", resolved, err)
+		}
+		if resolved.Card.Resolution == nil || !resolved.Card.Resolution.ClearText {
+			t.Fatalf("expected Resolution.ClearText=true, got %+v", resolved.Card.Resolution)
+		}
+		cloudBot, err := fx.botStore.Bots().Get(acmeCtx, testBotAtlas)
+		if err != nil || cloudBot.Version != 5 || cloudBot.Instructions != "" {
+			t.Fatalf("expected cloud Instructions cleared to \"\" at v5, got %+v err=%v", cloudBot, err)
+		}
+
+		// Deliver the emitted config.apply command to a real SQLite-backed hugod device
+		// that still had non-empty Instructions at v4.
+		ba, applyApplier := openBotWithSeed(t, fx.clock, "Stale non-empty local instructions v4")
+		unackedB, err := fx.queue.ListUnacked(acmeCtx, testDeviceB, 10)
+		if err != nil || len(unackedB) != 1 || unackedB[0].Type != conflict.CommandTypeConfigApply {
+			t.Fatalf("expected 1 config.apply command for device B, got %+v err=%v", unackedB, err)
+		}
+		applyRes, err := applyApplier(acmeCtx, unackedB[0])
+		if err != nil || applyRes.Rejected {
+			t.Fatalf("apply config.apply on hugod: res=%+v err=%v", applyRes, err)
+		}
+		localBot, err := ba.Repos.Bots.Get(acmeCtx, testBotAtlas)
+		if err != nil || localBot.Version != 5 || localBot.Instructions != "" {
+			t.Fatalf("expected hugod Instructions cleared to \"\" at v5, got %+v err=%v", localBot, err)
+		}
+	})
+
+	t.Run("ChoiceTheirs_clears_instructions_on_cloud_and_devices", func(t *testing.T) {
+		fx := openSQLiteCloudFixture(t)
+		sqlStore, err := conflict.NewSQLStore(fx.coreStore.DB(), fx.clock)
+		if err != nil {
+			t.Fatalf("NewSQLStore: %v", err)
+		}
+		// Advance cloud bot to empty Instructions at v4.
+		cloudBot, err := fx.botStore.Bots().Get(acmeCtx, testBotAtlas)
+		if err != nil {
+			t.Fatalf("Bots.Get: %v", err)
+		}
+		cloudBot.Instructions = ""
+		if err := fx.botStore.Bots().Put(acmeCtx, cloudBot); err != nil {
+			t.Fatalf("Bots.Put empty cloud instructions: %v", err)
+		}
+
+		det, err := conflict.NewDetector(conflict.DetectorConfig{
+			Configs: sqlStore, Conflicts: sqlStore, Commands: fx.queue, Tx: sqlStore, Bus: fx.bus, Clock: fx.clock,
+		})
+		if err != nil {
+			t.Fatalf("NewDetector: %v", err)
+		}
+		res, err := conflict.NewResolver(conflict.ResolverConfig{
+			Configs: sqlStore, Conflicts: sqlStore, Commands: fx.queue, Devices: sqlStore, Idempotency: sqlStore, Tx: sqlStore, Bus: fx.bus, Clock: fx.clock,
+		})
+		if err != nil {
+			t.Fatalf("NewResolver: %v", err)
+		}
+
+		// Offline device has non-empty instructions while cloud has "".
+		evRes, err := det.Evaluate(acmeCtx, conflict.ConfigEvent{
+			DeviceID:     testDeviceA,
+			BotID:        testBotAtlas,
+			ObjectType:   conflict.ObjectTypeBot,
+			ObjectID:     testBotAtlas,
+			Field:        "instructions",
+			BaseVersion:  3,
+			LocalVersion: 4,
+			Text:         "Offline non-empty draft on device A",
+			Seq:          202,
+			At:           fx.clock.Now().UTC(),
+		})
+		if err != nil || evRes.Card == nil {
+			t.Fatalf("Evaluate: res=%+v err=%v", evRes, err)
+		}
+		persistedCard, err := sqlStore.GetCard(acmeCtx, evRes.Card.ID)
+		if err != nil || !persistedCard.CloudClearText || persistedCard.LocalClearText {
+			t.Fatalf("expected CloudClearText=true LocalClearText=false in SQL, got %+v err=%v", persistedCard, err)
+		}
+
+		resolved, err := res.Resolve(acmeCtx, conflict.ResolveRequest{
+			CardID:         evRes.Card.ID,
+			Choice:         conflict.ChoiceTheirs,
+			Actor:          testUserOwner,
+			IdempotencyKey: "idem-r2-1-theirs-clear",
+		})
+		if err != nil || resolved.Version != 5 {
+			t.Fatalf("Resolve(ChoiceTheirs): res=%+v err=%v", resolved, err)
+		}
+		if resolved.Card.Resolution == nil || !resolved.Card.Resolution.ClearText {
+			t.Fatalf("expected Resolution.ClearText=true, got %+v", resolved.Card.Resolution)
+		}
+
+		// Device A had non-empty offline draft; config.apply MUST clear it back to "".
+		ba, applyApplier := openBotWithSeed(t, fx.clock, "Offline non-empty draft on device A")
+		unackedB, err := fx.queue.ListUnacked(acmeCtx, testDeviceB, 10)
+		if err != nil || len(unackedB) != 1 {
+			t.Fatalf("expected 1 config.apply command for device B, got %+v err=%v", unackedB, err)
+		}
+		if applyRes, err := applyApplier(acmeCtx, unackedB[0]); err != nil || applyRes.Rejected {
+			t.Fatalf("apply config.apply on hugod: res=%+v err=%v", applyRes, err)
+		}
+		localBot, err := ba.Repos.Bots.Get(acmeCtx, testBotAtlas)
+		if err != nil || localBot.Version != 5 || localBot.Instructions != "" {
+			t.Fatalf("expected hugod Instructions cleared to \"\" via ChoiceTheirs, got %+v err=%v", localBot, err)
+		}
+	})
+
+	t.Run("ChoiceMerged_empty_ptr_and_clear_text_clear_instructions", func(t *testing.T) {
+		fx := openSQLiteCloudFixture(t)
+		sqlStore, err := conflict.NewSQLStore(fx.coreStore.DB(), fx.clock)
+		if err != nil {
+			t.Fatalf("NewSQLStore: %v", err)
+		}
+		det, err := conflict.NewDetector(conflict.DetectorConfig{
+			Configs: sqlStore, Conflicts: sqlStore, Commands: fx.queue, Tx: sqlStore, Bus: fx.bus, Clock: fx.clock,
+		})
+		if err != nil {
+			t.Fatalf("NewDetector: %v", err)
+		}
+		res, err := conflict.NewResolver(conflict.ResolverConfig{
+			Configs: sqlStore, Conflicts: sqlStore, Commands: fx.queue, Devices: sqlStore, Idempotency: sqlStore, Tx: sqlStore, Bus: fx.bus, Clock: fx.clock,
+		})
+		if err != nil {
+			t.Fatalf("NewResolver: %v", err)
+		}
+
+		evRes, err := det.Evaluate(acmeCtx, conflict.ConfigEvent{
+			DeviceID:     testDeviceA,
+			BotID:        testBotAtlas,
+			ObjectType:   conflict.ObjectTypeBot,
+			ObjectID:     testBotAtlas,
+			Field:        "instructions",
+			BaseVersion:  3,
+			LocalVersion: 4,
+			Text:         "Offline text v3",
+			Seq:          203,
+			At:           fx.clock.Now().UTC(),
+		})
+		if err != nil || evRes.Card == nil {
+			t.Fatalf("Evaluate: res=%+v err=%v", evRes, err)
+		}
+
+		// MergedTextPtr pointing to "" explicitly clears non-empty cloud + device instructions.
+		emptyStr := ""
+		resolved, err := res.Resolve(acmeCtx, conflict.ResolveRequest{
+			CardID:         evRes.Card.ID,
+			Choice:         conflict.ChoiceMerged,
+			MergedTextPtr:  &emptyStr,
+			Actor:          testUserOwner,
+			IdempotencyKey: "idem-r2-1-merged-clear",
+		})
+		if err != nil || resolved.Version != 5 {
+			t.Fatalf("Resolve(ChoiceMerged, empty ptr): res=%+v err=%v", resolved, err)
+		}
+		if resolved.Card.Resolution == nil || !resolved.Card.Resolution.ClearText {
+			t.Fatalf("expected Resolution.ClearText=true for MergedTextPtr=\"\", got %+v", resolved.Card.Resolution)
+		}
+		cloudBot, err := fx.botStore.Bots().Get(acmeCtx, testBotAtlas)
+		if err != nil || cloudBot.Version != 5 || cloudBot.Instructions != "" {
+			t.Fatalf("expected cloud Instructions cleared to \"\" via ChoiceMerged, got %+v err=%v", cloudBot, err)
+		}
+
+		ba, applyApplier := openBotWithSeed(t, fx.clock, "Local instructions v4")
+		unackedB, err := fx.queue.ListUnacked(acmeCtx, testDeviceB, 10)
+		if err != nil || len(unackedB) != 1 {
+			t.Fatalf("expected 1 config.apply command for device B, got %+v err=%v", unackedB, err)
+		}
+		if applyRes, err := applyApplier(acmeCtx, unackedB[0]); err != nil || applyRes.Rejected {
+			t.Fatalf("apply config.apply on hugod: res=%+v err=%v", applyRes, err)
+		}
+		localBot, err := ba.Repos.Bots.Get(acmeCtx, testBotAtlas)
+		if err != nil || localBot.Version != 5 || localBot.Instructions != "" {
+			t.Fatalf("expected hugod Instructions cleared to \"\" via ChoiceMerged, got %+v err=%v", localBot, err)
+		}
+	})
+
+	t.Run("ChoiceMine_non_text_snapshot_still_preserves_instructions", func(t *testing.T) {
+		fx := openSQLiteCloudFixture(t)
+		sqlStore, err := conflict.NewSQLStore(fx.coreStore.DB(), fx.clock)
+		if err != nil {
+			t.Fatalf("NewSQLStore: %v", err)
+		}
+		det, err := conflict.NewDetector(conflict.DetectorConfig{
+			Configs: sqlStore, Conflicts: sqlStore, Commands: fx.queue, Tx: sqlStore, Bus: fx.bus, Clock: fx.clock,
+		})
+		if err != nil {
+			t.Fatalf("NewDetector: %v", err)
+		}
+		res, err := conflict.NewResolver(conflict.ResolverConfig{
+			Configs: sqlStore, Conflicts: sqlStore, Commands: fx.queue, Devices: sqlStore, Idempotency: sqlStore, Tx: sqlStore, Bus: fx.bus, Clock: fx.clock,
+		})
+		if err != nil {
+			t.Fatalf("NewResolver: %v", err)
+		}
+
+		evRes, err := det.Evaluate(acmeCtx, conflict.ConfigEvent{
+			DeviceID:     testDeviceA,
+			BotID:        testBotAtlas,
+			ObjectType:   conflict.ObjectTypeBot,
+			ObjectID:     testBotAtlas,
+			Field:        "approval_mode",
+			BaseVersion:  3,
+			LocalVersion: 4,
+			Text:         "",
+			ClearText:    false,
+			Snapshot:     json.RawMessage(`{"approval_mode":"strict"}`),
+			Seq:          204,
+			At:           fx.clock.Now().UTC(),
+		})
+		if err != nil || evRes.Card == nil {
+			t.Fatalf("Evaluate: res=%+v err=%v", evRes, err)
+		}
+		if evRes.Card.LocalClearText {
+			t.Fatalf("expected LocalClearText=false for non-text approval_mode snapshot, got %+v", evRes.Card)
+		}
+		resolved, err := res.Resolve(acmeCtx, conflict.ResolveRequest{
+			CardID: evRes.Card.ID,
+			Choice: conflict.ChoiceMine,
+			Actor:  testUserOwner,
+		})
+		if err != nil || resolved.Version != 5 {
+			t.Fatalf("Resolve(ChoiceMine non-text): res=%+v err=%v", resolved, err)
+		}
+		cloudBot, err := fx.botStore.Bots().Get(acmeCtx, testBotAtlas)
+		if err != nil || cloudBot.ApprovalMode != "strict" || cloudBot.Instructions != "Cloud instructions v4 — authoritative cloud policy" {
+			t.Fatalf("expected ApprovalMode=strict and Instructions preserved, got %+v err=%v", cloudBot, err)
+		}
+	})
+}
+
+// Finding 2 (HIGH): Multiple independent RoleHub replicas (separate Detector
+// and SQLStore instances with no shared process-local mutex) concurrently
+// evaluating the identical `(device_id, seq)` fast-forward or conflict event
+// against shared SQL NEVER raise false conflicts or create duplicate cards or
+// duplicate `config_conflict` commands.
+func TestBugbotR2_2_MultiReplicaRoleHubConcurrentEvaluateNoFalseConflictOrDuplicates(t *testing.T) {
+	ctx := context.Background()
+	acmeCtx := ports.WithAccount(ctx, testAcctAcme)
+
+	const numReplicas = 6
+
+	t.Run("concurrent_fast_forward_same_device_seq", func(t *testing.T) {
+		fx := openSQLiteCloudFixture(t)
+		detectors := make([]*conflict.Detector, numReplicas)
+		for i := range numReplicas {
+			store, err := conflict.NewSQLStore(fx.coreStore.DB(), fx.clock)
+			if err != nil {
+				t.Fatalf("NewSQLStore replica %d: %v", i, err)
+			}
+			det, err := conflict.NewDetector(conflict.DetectorConfig{
+				Configs:   store,
+				Conflicts: store,
+				Commands:  fx.queue,
+				Tx:        store,
+				Bus:       fx.bus,
+				Clock:     fx.clock,
+			})
+			if err != nil {
+				t.Fatalf("NewDetector replica %d: %v", i, err)
+			}
+			detectors[i] = det
+		}
+
+		ev := conflict.ConfigEvent{
+			DeviceID:     testDeviceA,
+			BotID:        testBotAtlas,
+			ObjectType:   conflict.ObjectTypeBot,
+			ObjectID:     testBotAtlas,
+			Field:        "instructions",
+			BaseVersion:  4,
+			LocalVersion: 5,
+			Text:         "Multi-replica fast-forward v5",
+			Seq:          501,
+			At:           fx.clock.Now().UTC(),
+		}
+
+		start := make(chan struct{})
+		results := make([]conflict.EvalResult, numReplicas)
+		errs := make([]error, numReplicas)
+		var wg sync.WaitGroup
+		for i := range numReplicas {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				<-start
+				results[idx], errs[idx] = detectors[idx].Evaluate(acmeCtx, ev)
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+
+		var applied, dupes, conflicts int
+		for i := range numReplicas {
+			if errs[i] != nil {
+				t.Fatalf("replica %d Evaluate error: %v", i, errs[i])
+			}
+			switch results[i].Outcome {
+			case conflict.OutcomeApplied:
+				applied++
+			case conflict.OutcomeDuplicate:
+				dupes++
+			case conflict.OutcomeConflict:
+				conflicts++
+			}
+			if results[i].Version != 5 {
+				t.Fatalf("replica %d expected Version=5, got %+v", i, results[i])
+			}
+		}
+		if applied != 1 || dupes != numReplicas-1 || conflicts != 0 {
+			t.Fatalf("expected 1 applied, %d duplicates, 0 false conflicts; got applied=%d dupes=%d conflicts=%d",
+				numReplicas-1, applied, dupes, conflicts)
+		}
+
+		cards, err := detectors[0].ListCards(acmeCtx, conflict.CardFilter{})
+		if err != nil || len(cards) != 0 {
+			t.Fatalf("expected 0 conflict cards on concurrent fast-forward, got %d err=%v", len(cards), err)
+		}
+		unacked, err := fx.queue.ListUnacked(acmeCtx, testDeviceA, 20)
+		if err != nil || len(unacked) != 0 {
+			t.Fatalf("expected 0 config_conflict commands on concurrent fast-forward, got %d err=%v", len(unacked), err)
+		}
+		cloudBot, err := fx.botStore.Bots().Get(acmeCtx, testBotAtlas)
+		if err != nil || cloudBot.Version != 5 || cloudBot.Instructions != "Multi-replica fast-forward v5" {
+			t.Fatalf("unexpected bot state after concurrent fast-forward: %+v err=%v", cloudBot, err)
+		}
+	})
+
+	t.Run("concurrent_conflict_same_device_seq", func(t *testing.T) {
+		fx := openSQLiteCloudFixture(t)
+		detectors := make([]*conflict.Detector, numReplicas)
+		for i := range numReplicas {
+			store, err := conflict.NewSQLStore(fx.coreStore.DB(), fx.clock)
+			if err != nil {
+				t.Fatalf("NewSQLStore replica %d: %v", i, err)
+			}
+			det, err := conflict.NewDetector(conflict.DetectorConfig{
+				Configs:   store,
+				Conflicts: store,
+				Commands:  fx.queue,
+				Tx:        store,
+				Bus:       fx.bus,
+				Clock:     fx.clock,
+			})
+			if err != nil {
+				t.Fatalf("NewDetector replica %d: %v", i, err)
+			}
+			detectors[i] = det
+		}
+
+		ev := conflict.ConfigEvent{
+			DeviceID:     testDeviceA,
+			BotID:        testBotAtlas,
+			ObjectType:   conflict.ObjectTypeBot,
+			ObjectID:     testBotAtlas,
+			Field:        "instructions",
+			BaseVersion:  3,
+			LocalVersion: 4,
+			Text:         "Multi-replica stale v3 edit",
+			Seq:          502,
+			At:           fx.clock.Now().UTC(),
+		}
+
+		start := make(chan struct{})
+		results := make([]conflict.EvalResult, numReplicas)
+		errs := make([]error, numReplicas)
+		var wg sync.WaitGroup
+		for i := range numReplicas {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				<-start
+				results[idx], errs[idx] = detectors[idx].Evaluate(acmeCtx, ev)
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+
+		var conflicts, dupes int
+		var sharedCardID string
+		for i := range numReplicas {
+			if errs[i] != nil {
+				t.Fatalf("replica %d Evaluate error: %v", i, errs[i])
+			}
+			if results[i].Card == nil || results[i].Card.ID == "" {
+				t.Fatalf("replica %d missing Card in result: %+v", i, results[i])
+			}
+			if sharedCardID == "" {
+				sharedCardID = results[i].Card.ID
+			} else if results[i].Card.ID != sharedCardID {
+				t.Fatalf("replica %d returned divergent card ID %q vs %q", i, results[i].Card.ID, sharedCardID)
+			}
+			switch results[i].Outcome {
+			case conflict.OutcomeConflict:
+				conflicts++
+			case conflict.OutcomeDuplicate:
+				dupes++
+			default:
+				t.Fatalf("replica %d unexpected outcome %q", i, results[i].Outcome)
+			}
+		}
+		if conflicts != 1 || dupes != numReplicas-1 {
+			t.Fatalf("expected 1 conflict winner and %d duplicates; got conflicts=%d dupes=%d",
+				numReplicas-1, conflicts, dupes)
+		}
+
+		cards, err := detectors[0].ListCards(acmeCtx, conflict.CardFilter{})
+		if err != nil || len(cards) != 1 || cards[0].ID != sharedCardID {
+			t.Fatalf("expected exactly 1 conflict card (%s), got %+v err=%v", sharedCardID, cards, err)
+		}
+		unacked, err := fx.queue.ListUnacked(acmeCtx, testDeviceA, 20)
+		if err != nil || len(unacked) != 1 || unacked[0].Type != conflict.CommandTypeConfigConflict {
+			t.Fatalf("expected exactly 1 config_conflict command across %d replicas, got %+v err=%v", numReplicas, unacked, err)
+		}
+	})
+}
+
+// Finding 3 (MEDIUM): Replaying a `(device_id, seq)` event whose conflict card
+// still has CommandCSeq == 0 AFTER Resolver.Resolve already resolved the card
+// returns OutcomeDuplicate immediately without enqueueing config_conflict or
+// emitting config.conflict; and botConflictApplier never overwrites an already-
+// resolved local conflict card or emits a stale conflict event.
+func TestBugbotR2_3_ReplayAfterResolvedCardWithZeroCommandCSeqDoesNotReemit(t *testing.T) {
+	ctx := context.Background()
+	acmeCtx := ports.WithAccount(ctx, testAcctAcme)
+
+	t.Run("cloud_detector_does_not_reemit_after_resolve", func(t *testing.T) {
+		fx := openSQLiteCloudFixture(t)
+		sqlStore, err := conflict.NewSQLStore(fx.coreStore.DB(), fx.clock)
+		if err != nil {
+			t.Fatalf("NewSQLStore: %v", err)
+		}
+		flaky := newFlakyCommands(fx.queue)
+		det, err := conflict.NewDetector(conflict.DetectorConfig{
+			Configs: sqlStore, Conflicts: sqlStore, Commands: flaky, Tx: sqlStore, Bus: fx.bus, Clock: fx.clock,
+		})
+		if err != nil {
+			t.Fatalf("NewDetector: %v", err)
+		}
+		res, err := conflict.NewResolver(conflict.ResolverConfig{
+			Configs: sqlStore, Conflicts: sqlStore, Commands: fx.queue, Devices: sqlStore, Idempotency: sqlStore, Tx: sqlStore, Bus: fx.bus, Clock: fx.clock,
+		})
+		if err != nil {
+			t.Fatalf("NewResolver: %v", err)
+		}
+
+		staleEvt := conflict.ConfigEvent{
+			DeviceID:     testDeviceA,
+			BotID:        testBotAtlas,
+			ObjectType:   conflict.ObjectTypeBot,
+			ObjectID:     testBotAtlas,
+			Field:        "instructions",
+			BaseVersion:  3,
+			LocalVersion: 4,
+			Text:         "Offline edit whose enqueue initially failed",
+			Seq:          601,
+			At:           fx.clock.Now().UTC(),
+		}
+
+		// Step 1: Enqueue fails transiently so card is persisted open with CommandCSeq == 0.
+		transientErr := errors.New("transient enqueue failure")
+		flaky.SetError(testDeviceA, transientErr)
+		if _, err := det.Evaluate(acmeCtx, staleEvt); !errors.Is(err, transientErr) {
+			t.Fatalf("expected transient enqueue error, got %v", err)
+		}
+		cards, err := det.ListCards(acmeCtx, conflict.CardFilter{Status: conflict.CardStatusOpen})
+		if err != nil || len(cards) != 1 || cards[0].CommandCSeq != 0 {
+			t.Fatalf("expected 1 open card with CommandCSeq=0, got %+v err=%v", cards, err)
+		}
+		cardID := cards[0].ID
+
+		// Step 2: Person resolves the card from cloud UI while CommandCSeq is still 0.
+		flaky.SetError(testDeviceA, nil)
+		resolved, err := res.Resolve(acmeCtx, conflict.ResolveRequest{
+			CardID:         cardID,
+			Choice:         conflict.ChoiceMine,
+			Actor:          testUserOwner,
+			IdempotencyKey: "idem-r2-3-resolve",
+		})
+		if err != nil || resolved.Version != 5 {
+			t.Fatalf("Resolve failed: res=%+v err=%v", resolved, err)
+		}
+
+		// Step 3: Subscribe to config.conflict on ports.Bus and replay staleEvt.
+		subCtx, subCancel := context.WithCancel(ctx)
+		defer subCancel()
+		conflictSub, err := fx.bus.Subscribe(subCtx, string(gen.EventTypeConfigConflict))
+		if err != nil {
+			t.Fatalf("bus.Subscribe(config.conflict): %v", err)
+		}
+		defer func() { _ = conflictSub.Unsubscribe() }()
+
+		callsBefore := flaky.Calls(testDeviceA)
+		replayRes, err := det.Evaluate(acmeCtx, staleEvt)
+		if err != nil {
+			t.Fatalf("replayed Evaluate failed: %v", err)
+		}
+		if replayRes.Outcome != conflict.OutcomeDuplicate || replayRes.Card == nil || replayRes.Card.Status != conflict.CardStatusResolved {
+			t.Fatalf("expected OutcomeDuplicate for already-resolved card, got %+v", replayRes)
+		}
+		if replayRes.Command != nil {
+			t.Fatalf("expected nil Command on replay of resolved card, got %+v", replayRes.Command)
+		}
+		if flaky.Calls(testDeviceA) != callsBefore {
+			t.Fatalf("replayed resolved card unexpectedly called cmds.Enqueue: before=%d after=%d", callsBefore, flaky.Calls(testDeviceA))
+		}
+		select {
+		case msg := <-conflictSub.Messages():
+			t.Fatalf("unexpected stale config.conflict bus message emitted on replay of resolved card: %s", string(msg.Payload))
+		case <-time.After(50 * time.Millisecond):
+		}
+
+		cardAfter, err := sqlStore.GetCard(acmeCtx, cardID)
+		if err != nil || cardAfter.Status != conflict.CardStatusResolved || cardAfter.CommandCSeq != 0 {
+			t.Fatalf("expected resolved card unchanged with CommandCSeq=0, got %+v err=%v", cardAfter, err)
+		}
+	})
+
+	t.Run("bot_applier_does_not_overwrite_resolved_card", func(t *testing.T) {
+		clk := newFixedClock(time.Date(2026, 12, 12, 20, 0, 0, 0, time.UTC))
+		bus := fakes.NewMemoryBus(clk)
+		dir := t.TempDir()
+		ba, err := botapp.New(ctx, botapp.Config{
+			DataDir:          dir,
+			SQLiteDSN:        filepath.Join(dir, "hugod_r2_3.db"),
+			InstallToken:     "test-token-r2-3",
+			DisableTelemetry: true,
+			Clock:            clk,
+			Bus:              bus,
+			Logger:           slog.New(slog.NewTextHandler(io.Discard, nil)),
+			Registrars:       []func(*botapp.App) error{commands.WireBot, conflict.WireBot},
+		})
+		if err != nil {
+			t.Fatalf("botapp.New: %v", err)
+		}
+		defer func() { _ = ba.Close(ctx) }()
+
+		reg := commands.RegistryFromApp(ba)
+		confApplier, _ := reg.Lookup(conflict.CommandTypeConfigConflict)
+		applyApplier, _ := reg.Lookup(conflict.CommandTypeConfigApply)
+
+		cardID := "card-bot-already-resolved-r2-3"
+		rawConf, _ := json.Marshal(conflict.ConflictCommandPayload{
+			CardID:       cardID,
+			ObjectType:   conflict.ObjectTypeBot,
+			ObjectID:     testBotAtlas,
+			Field:        "instructions",
+			BaseVersion:  3,
+			LocalVersion: 4,
+			CloudVersion: 4,
+			LocalText:    "Local draft",
+			CloudText:    "Cloud v4",
+			CreatedAt:    clk.Now().UTC(),
+		})
+		if _, err := confApplier(acmeCtx, ports.Command{
+			AccountID: testAcctAcme, DeviceID: testDeviceA, CSeq: 1, Type: conflict.CommandTypeConfigConflict, Payload: rawConf,
+		}); err != nil {
+			t.Fatalf("initial config_conflict: %v", err)
+		}
+
+		rawApply, _ := json.Marshal(conflict.ConfigApplyCommandPayload{
+			CardID:      cardID,
+			ObjectType:  conflict.ObjectTypeBot,
+			ObjectID:    testBotAtlas,
+			Field:       "instructions",
+			BaseVersion: 4,
+			Version:     5,
+			Text:        "Resolved v5",
+			Choice:      conflict.ChoiceMine,
+			ResolvedBy:  testUserOwner,
+			ResolvedAt:  clk.Now().UTC(),
+		})
+		if _, err := applyApplier(acmeCtx, ports.Command{
+			AccountID: testAcctAcme, DeviceID: testDeviceA, CSeq: 2, Type: conflict.CommandTypeConfigApply, Payload: rawApply,
+		}); err != nil {
+			t.Fatalf("config.apply: %v", err)
+		}
+
+		// Subscribe AFTER resolution so any stale event from late config_conflict is caught.
+		subCtx, subCancel := context.WithCancel(ctx)
+		defer subCancel()
+		botConfSub, err := bus.Subscribe(subCtx, string(gen.EventTypeConfigConflict))
+		if err != nil {
+			t.Fatalf("bus.Subscribe: %v", err)
+		}
+		defer func() { _ = botConfSub.Unsubscribe() }()
+
+		lateRes, err := confApplier(acmeCtx, ports.Command{
+			AccountID: testAcctAcme, DeviceID: testDeviceA, CSeq: 3, Type: conflict.CommandTypeConfigConflict, Payload: rawConf,
+		})
+		if err != nil || lateRes.Rejected {
+			t.Fatalf("late config_conflict ack failed: res=%+v err=%v", lateRes, err)
+		}
+
+		storedCard, err := conflict.BotConflictStoreFromApp(ba).GetCard(acmeCtx, cardID)
+		if err != nil || storedCard.Status != conflict.CardStatusResolved {
+			t.Fatalf("late config_conflict overwrote resolved card: card=%+v err=%v", storedCard, err)
+		}
+		select {
+		case msg := <-botConfSub.Messages():
+			t.Fatalf("unexpected stale config.conflict bus event on bot for resolved card: %s", string(msg.Payload))
+		case <-time.After(50 * time.Millisecond):
+		}
+	})
+}

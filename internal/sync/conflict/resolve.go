@@ -33,11 +33,14 @@ import (
 )
 
 // ResolveRequest describes a person's resolution decision for an open
-// ConflictCard.
+// ConflictCard. For ChoiceMerged, set ClearText: true or pass a non-nil
+// MergedTextPtr pointing to "" to explicitly clear text/instructions.
 type ResolveRequest struct {
 	CardID          string          `json:"card_id"`
 	Choice          Choice          `json:"choice"`
 	MergedText      string          `json:"merged_text,omitempty"`
+	MergedTextPtr   *string         `json:"-"`
+	ClearText       bool            `json:"clear_text,omitempty"`
 	MergedSnapshot  json.RawMessage `json:"merged_snapshot,omitempty"`
 	Actor           string          `json:"actor,omitempty"`
 	IdempotencyKey  string          `json:"idempotency_key,omitempty"`
@@ -374,19 +377,23 @@ func (r *Resolver) Resolve(ctx context.Context, req ResolveRequest) (ResolveResu
 	}
 
 	var (
-		resolvedText     string
-		resolvedSnapshot json.RawMessage
+		resolvedText      string
+		resolvedClearText bool
+		resolvedSnapshot  json.RawMessage
 	)
 	switch normReq.Choice {
 	case ChoiceMine:
 		resolvedText = card.LocalText
 		resolvedSnapshot = cloneRawMessage(card.LocalSnapshot)
+		resolvedClearText = card.LocalClearText || inferTextClearIntent(card.LocalText, normReq.ClearText, card.Field, card.LocalSnapshot)
 	case ChoiceTheirs:
 		resolvedText = card.CloudText
 		resolvedSnapshot = cloneRawMessage(card.CloudSnapshot)
+		resolvedClearText = card.CloudClearText || inferTextClearIntent(card.CloudText, normReq.ClearText, card.Field, card.CloudSnapshot)
 	case ChoiceMerged:
 		resolvedText = normReq.MergedText
 		resolvedSnapshot = cloneRawMessage(normReq.MergedSnapshot)
+		resolvedClearText = resolvedText == "" && (normReq.ClearText || snapshotHasExplicitEmptyText(normReq.MergedSnapshot))
 	default:
 		return ResolveResult{}, fmt.Errorf("%w: invalid choice %q", ports.ErrInvalidInput, normReq.Choice)
 	}
@@ -415,6 +422,7 @@ func (r *Resolver) Resolve(ctx context.Context, req ResolveRequest) (ResolveResu
 			Field:      card.Field,
 			Version:    nextVersion,
 			Text:       resolvedText,
+			ClearText:  resolvedClearText,
 			Snapshot:   cloneRawMessage(resolvedSnapshot),
 			UpdatedBy:  actor,
 			UpdatedAt:  now,
@@ -434,6 +442,7 @@ func (r *Resolver) Resolve(ctx context.Context, req ResolveRequest) (ResolveResu
 			Choice:           normReq.Choice,
 			ResolvedVersion:  nextVersion,
 			ResolvedText:     resolvedText,
+			ClearText:        resolvedClearText,
 			ResolvedSnapshot: cloneRawMessage(resolvedSnapshot),
 			ResolvedBy:       actor,
 			IdempotencyKey:   normReq.IdempotencyKey,
@@ -768,8 +777,18 @@ func normalizeResolveRequest(req ResolveRequest) (ResolveRequest, error) {
 	}
 	req.MergedSnapshot = snap
 
-	if req.Choice == ChoiceMerged && strings.TrimSpace(req.MergedText) == "" && len(req.MergedSnapshot) == 0 {
-		return ResolveRequest{}, fmt.Errorf("%w: merged choice requires merged_text or merged_snapshot", ports.ErrInvalidInput)
+	if req.MergedTextPtr != nil {
+		req.MergedText = *req.MergedTextPtr
+		if req.MergedText == "" {
+			req.ClearText = true
+		}
+	}
+	if req.Choice == ChoiceMerged && req.MergedText == "" && snapshotHasExplicitEmptyText(req.MergedSnapshot) {
+		req.ClearText = true
+	}
+
+	if req.Choice == ChoiceMerged && strings.TrimSpace(req.MergedText) == "" && len(req.MergedSnapshot) == 0 && !req.ClearText {
+		return ResolveRequest{}, fmt.Errorf("%w: merged choice requires merged_text, merged_snapshot, or clear_text", ports.ErrInvalidInput)
 	}
 
 	if len(req.TargetDeviceIDs) > 0 {
@@ -813,6 +832,12 @@ func hashResolveRequest(req ResolveRequest) string {
 	_, _ = io.WriteString(h, string(req.Choice))
 	_, _ = io.WriteString(h, "\x00")
 	_, _ = io.WriteString(h, req.MergedText)
+	_, _ = io.WriteString(h, "\x00")
+	if req.ClearText {
+		_, _ = io.WriteString(h, "clear:1")
+	} else {
+		_, _ = io.WriteString(h, "clear:0")
+	}
 	_, _ = io.WriteString(h, "\x00")
 	_, _ = io.WriteString(h, canonicalSnap)
 	_, _ = io.WriteString(h, "\x00")
@@ -878,7 +903,11 @@ type SQLiteBotConflictStore struct {
 	writeMu sync.Mutex
 }
 
-var _ ConflictStore = (*SQLiteBotConflictStore)(nil)
+var (
+	_ ConflictStore      = (*SQLiteBotConflictStore)(nil)
+	_ CardInserter       = (*SQLiteBotConflictStore)(nil)
+	_ CardEnqueueClaimer = (*SQLiteBotConflictStore)(nil)
+)
 
 // NewSQLiteBotConflictStore creates a SQLiteBotConflictStore and idempotently
 // ensures its local SQLite tables exist.
@@ -924,6 +953,7 @@ func (s *SQLiteBotConflictStore) GetCard(ctx context.Context, cardID string) (Co
 	err = s.db.QueryRowContext(ctx, `
 		SELECT id, account_id, device_id, bot_id, object_type, object_id, field,
 		       base_version, local_version, cloud_version, local_text, cloud_text,
+		       local_clear_text, cloud_clear_text,
 		       local_snapshot, cloud_snapshot, source_seq, command_cseq, summary,
 		       status, resolution_json, created_at, resolved_at
 		FROM sync_conflict_cards
@@ -931,6 +961,7 @@ func (s *SQLiteBotConflictStore) GetCard(ctx context.Context, cardID string) (Co
 	`, acct, cardID).Scan(
 		&row.ID, &row.AccountID, &row.DeviceID, &row.BotID, &row.ObjectType, &row.ObjectID, &row.Field,
 		&row.BaseVersion, &row.LocalVersion, &row.CloudVersion, &row.LocalText, &row.CloudText,
+		&row.LocalClearText, &row.CloudClearText,
 		&row.LocalSnapshot, &row.CloudSnapshot, &row.SourceSeq, &row.CommandCSeq, &row.Summary,
 		&row.Status, &row.ResolutionJSON, &row.CreatedAt, &row.ResolvedAt,
 	)
@@ -955,6 +986,7 @@ func (s *SQLiteBotConflictStore) FindBySource(ctx context.Context, deviceID stri
 	err = s.db.QueryRowContext(ctx, `
 		SELECT id, account_id, device_id, bot_id, object_type, object_id, field,
 		       base_version, local_version, cloud_version, local_text, cloud_text,
+		       local_clear_text, cloud_clear_text,
 		       local_snapshot, cloud_snapshot, source_seq, command_cseq, summary,
 		       status, resolution_json, created_at, resolved_at
 		FROM sync_conflict_cards
@@ -964,6 +996,7 @@ func (s *SQLiteBotConflictStore) FindBySource(ctx context.Context, deviceID stri
 	`, acct, strings.TrimSpace(deviceID), seq, strings.TrimSpace(string(objectType)), strings.TrimSpace(objectID)).Scan(
 		&row.ID, &row.AccountID, &row.DeviceID, &row.BotID, &row.ObjectType, &row.ObjectID, &row.Field,
 		&row.BaseVersion, &row.LocalVersion, &row.CloudVersion, &row.LocalText, &row.CloudText,
+		&row.LocalClearText, &row.CloudClearText,
 		&row.LocalSnapshot, &row.CloudSnapshot, &row.SourceSeq, &row.CommandCSeq, &row.Summary,
 		&row.Status, &row.ResolutionJSON, &row.CreatedAt, &row.ResolvedAt,
 	)
@@ -1008,6 +1041,7 @@ func (s *SQLiteBotConflictStore) ListCards(ctx context.Context, filter CardFilte
 	query := `
 		SELECT id, account_id, device_id, bot_id, object_type, object_id, field,
 		       base_version, local_version, cloud_version, local_text, cloud_text,
+		       local_clear_text, cloud_clear_text,
 		       local_snapshot, cloud_snapshot, source_seq, command_cseq, summary,
 		       status, resolution_json, created_at, resolved_at
 		FROM sync_conflict_cards
@@ -1025,6 +1059,7 @@ func (s *SQLiteBotConflictStore) ListCards(ctx context.Context, filter CardFilte
 		if err := rows.Scan(
 			&row.ID, &row.AccountID, &row.DeviceID, &row.BotID, &row.ObjectType, &row.ObjectID, &row.Field,
 			&row.BaseVersion, &row.LocalVersion, &row.CloudVersion, &row.LocalText, &row.CloudText,
+			&row.LocalClearText, &row.CloudClearText,
 			&row.LocalSnapshot, &row.CloudSnapshot, &row.SourceSeq, &row.CommandCSeq, &row.Summary,
 			&row.Status, &row.ResolutionJSON, &row.CreatedAt, &row.ResolvedAt,
 		); err != nil {
@@ -1043,38 +1078,57 @@ func (s *SQLiteBotConflictStore) ListCards(ctx context.Context, filter CardFilte
 }
 
 func (s *SQLiteBotConflictStore) PutCard(ctx context.Context, card ConflictCard) error {
+	_, _, err := s.PutCardIfAbsent(ctx, card)
+	return err
+}
+
+func (s *SQLiteBotConflictStore) PutCardIfAbsent(ctx context.Context, card ConflictCard) (ConflictCard, bool, error) {
 	acct, err := ports.RequireAccount(ctx)
 	if err != nil {
-		return err
+		return ConflictCard{}, false, err
 	}
 	card.ID = strings.TrimSpace(card.ID)
 	if card.ID == "" {
-		return fmt.Errorf("%w: card id is required", ports.ErrInvalidInput)
+		return ConflictCard{}, false, fmt.Errorf("%w: card id is required", ports.ErrInvalidInput)
 	}
 	card.AccountID = acct
 	row, err := sqlRowFromConflictCard(card)
 	if err != nil {
-		return err
+		return ConflictCard{}, false, err
 	}
 	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	_, err = s.db.ExecContext(ctx, `
+	execRes, execErr := s.db.ExecContext(ctx, `
 		INSERT OR IGNORE INTO sync_conflict_cards (
 			id, account_id, device_id, bot_id, object_type, object_id, field,
 			base_version, local_version, cloud_version, local_text, cloud_text,
+			local_clear_text, cloud_clear_text,
 			local_snapshot, cloud_snapshot, source_seq, command_cseq, summary,
 			status, resolution_json, created_at, resolved_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
 		row.ID, row.AccountID, row.DeviceID, row.BotID, row.ObjectType, row.ObjectID, row.Field,
 		row.BaseVersion, row.LocalVersion, row.CloudVersion, row.LocalText, row.CloudText,
+		row.LocalClearText, row.CloudClearText,
 		row.LocalSnapshot, row.CloudSnapshot, row.SourceSeq, row.CommandCSeq, row.Summary,
 		row.Status, row.ResolutionJSON, row.CreatedAt, row.ResolvedAt,
 	)
-	if err != nil {
-		return fmt.Errorf("sync/conflict: bot sqlite put card: %w", err)
+	s.writeMu.Unlock()
+	if execErr != nil {
+		return ConflictCard{}, false, fmt.Errorf("sync/conflict: bot sqlite put card: %w", execErr)
 	}
-	return nil
+	if n, _ := execRes.RowsAffected(); n > 0 {
+		return cloneConflictCard(card), true, nil
+	}
+	if card.SourceSeq > 0 {
+		if existing, found, fErr := s.FindBySource(ctx, card.DeviceID, card.SourceSeq, card.ObjectType, card.ObjectID); fErr == nil && found {
+			return existing, false, nil
+		}
+	}
+	existing, gErr := s.GetCard(ctx, card.ID)
+	if gErr != nil {
+		return ConflictCard{}, false, gErr
+	}
+	return existing, false, nil
 }
 
 func (s *SQLiteBotConflictStore) UpdateCardCommandCSeq(ctx context.Context, cardID string, cseq int64) error {
@@ -1094,6 +1148,24 @@ func (s *SQLiteBotConflictStore) UpdateCardCommandCSeq(ctx context.Context, card
 		return ports.ErrNotFound
 	}
 	return nil
+}
+
+func (s *SQLiteBotConflictStore) ClaimCardEnqueue(ctx context.Context, cardID string) (bool, error) {
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return false, err
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE sync_conflict_cards SET command_cseq = ?
+		WHERE account_id = ? AND id = ? AND status = ? AND command_cseq = 0
+	`, commandCSeqInFlight, acct, strings.TrimSpace(cardID), string(CardStatusOpen))
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
 }
 
 func (s *SQLiteBotConflictStore) ResolveCardIfOpen(ctx context.Context, cardID string, res Resolution) (ConflictCard, error) {
@@ -1714,25 +1786,38 @@ func (a *botConflictApplier) applyConflictCard(ctx context.Context, cmd ports.Co
 		createdAt = a.clock.Now().UTC()
 	}
 
+	// Guard against late or replayed config_conflict commands overwriting an
+	// already-resolved card or emitting a stale config.conflict bus event.
+	if existing, gErr := a.conflicts.GetCard(acctCtx, payload.CardID); gErr == nil && existing.Status != CardStatusOpen {
+		ackData, _ := json.Marshal(map[string]any{
+			"card_id":          existing.ID,
+			"cloud_version":    existing.CloudVersion,
+			"already_resolved": true,
+		})
+		return ports.CommandResult{Data: ackData}, nil
+	}
+
 	card := ConflictCard{
-		ID:            payload.CardID,
-		AccountID:     acct,
-		DeviceID:      strings.TrimSpace(cmd.DeviceID),
-		BotID:         botID,
-		ObjectType:    payload.ObjectType,
-		ObjectID:      payload.ObjectID,
-		Field:         strings.TrimSpace(payload.Field),
-		BaseVersion:   payload.BaseVersion,
-		LocalVersion:  payload.LocalVersion,
-		CloudVersion:  payload.CloudVersion,
-		LocalText:     payload.LocalText,
-		CloudText:     payload.CloudText,
-		LocalSnapshot: cloneRawMessage(payload.LocalSnapshot),
-		CloudSnapshot: cloneRawMessage(payload.CloudSnapshot),
-		CommandCSeq:   cmd.CSeq,
-		Summary:       payload.Summary,
-		Status:        CardStatusOpen,
-		CreatedAt:     createdAt,
+		ID:             payload.CardID,
+		AccountID:      acct,
+		DeviceID:       strings.TrimSpace(cmd.DeviceID),
+		BotID:          botID,
+		ObjectType:     payload.ObjectType,
+		ObjectID:       payload.ObjectID,
+		Field:          strings.TrimSpace(payload.Field),
+		BaseVersion:    payload.BaseVersion,
+		LocalVersion:   payload.LocalVersion,
+		CloudVersion:   payload.CloudVersion,
+		LocalText:      payload.LocalText,
+		CloudText:      payload.CloudText,
+		LocalClearText: payload.LocalClearText,
+		CloudClearText: payload.CloudClearText,
+		LocalSnapshot:  cloneRawMessage(payload.LocalSnapshot),
+		CloudSnapshot:  cloneRawMessage(payload.CloudSnapshot),
+		CommandCSeq:    cmd.CSeq,
+		Summary:        payload.Summary,
+		Status:         CardStatusOpen,
+		CreatedAt:      createdAt,
 	}
 	if err := a.conflicts.PutCard(acctCtx, card); err != nil {
 		return ports.CommandResult{}, err
@@ -1966,11 +2051,25 @@ func (l *lazyCloudStore) PutCard(ctx context.Context, card ConflictCard) error {
 	return l.memCards.PutCard(ctx, card)
 }
 
+func (l *lazyCloudStore) PutCardIfAbsent(ctx context.Context, card ConflictCard) (ConflictCard, bool, error) {
+	if s := l.sql(); s != nil {
+		return s.PutCardIfAbsent(ctx, card)
+	}
+	return l.memCards.PutCardIfAbsent(ctx, card)
+}
+
 func (l *lazyCloudStore) UpdateCardCommandCSeq(ctx context.Context, cardID string, cseq int64) error {
 	if s := l.sql(); s != nil {
 		return s.UpdateCardCommandCSeq(ctx, cardID, cseq)
 	}
 	return l.memCards.UpdateCardCommandCSeq(ctx, cardID, cseq)
+}
+
+func (l *lazyCloudStore) ClaimCardEnqueue(ctx context.Context, cardID string) (bool, error) {
+	if s := l.sql(); s != nil {
+		return s.ClaimCardEnqueue(ctx, cardID)
+	}
+	return l.memCards.ClaimCardEnqueue(ctx, cardID)
 }
 
 func (l *lazyCloudStore) ResolveCardIfOpen(ctx context.Context, cardID string, res Resolution) (ConflictCard, error) {
