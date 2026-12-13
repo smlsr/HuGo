@@ -1,0 +1,123 @@
+# Contract test cases for Cloud API: showcase bot task templates (CAP-SHOWCASE-TASKS, 3 operations).
+# Executed by tests/harness/api/runner.go against https://hugo.localtest.me or an in-process test server.
+cases:
+  - id: showcase-list-allow
+    name: listShowcaseTemplates allows owner, admin, member, and viewer and denies approver
+    operationId: listShowcaseTemplates
+    area: showcase
+    method: GET
+    path: /api/v1/showcase-templates
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+    deny:
+      - approver
+    cross_tenant: n/a
+    expected_status: 200
+    validate_schema: true
+
+  - id: showcase-list-realm-filter
+    name: listShowcaseTemplates filters by website realm
+    operationId: listShowcaseTemplates
+    area: showcase
+    method: GET
+    path: /api/v1/showcase-templates
+    persona: owner
+    query:
+      realm: for_founders
+    expected_status: 200
+    validate_schema: true
+
+  - id: showcase-list-invalid-realm
+    name: listShowcaseTemplates rejects an unknown realm with 422 and pointer /realm
+    operationId: listShowcaseTemplates
+    area: showcase
+    method: GET
+    path: /api/v1/showcase-templates
+    persona: owner
+    query:
+      realm: at_school
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      pointer: /realm
+    validate_schema: true
+
+  - id: showcase-get-allow
+    name: getShowcaseTemplate allows owner, admin, member, and viewer and denies approver
+    operationId: getShowcaseTemplate
+    area: showcase
+    method: GET
+    path: /api/v1/showcase-templates/home-morning
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+    deny:
+      - approver
+    cross_tenant: n/a
+    expected_status: 200
+    validate_schema: true
+
+  - id: showcase-get-unknown
+    name: getShowcaseTemplate returns 404 for an unknown template
+    operationId: getShowcaseTemplate
+    area: showcase
+    method: GET
+    path: /api/v1/showcase-templates/no-such-template
+    persona: owner
+    expected_status: 404
+    expected_json:
+      code: not_found
+    validate_schema: true
+
+  - id: showcase-plan-allow
+    name: planShowcaseTemplate allows owner, admin, member, and viewer and denies approver
+    operationId: planShowcaseTemplate
+    area: showcase
+    method: POST
+    path: /api/v1/showcase-templates/founder-ops/plan
+    body:
+      variables:
+        churn_alert_count: 5
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+    deny:
+      - approver
+    cross_tenant: n/a
+    expected_status: 200
+    validate_schema: true
+
+  - id: showcase-plan-unknown
+    name: planShowcaseTemplate returns 404 for an unknown template
+    operationId: planShowcaseTemplate
+    area: showcase
+    method: POST
+    path: /api/v1/showcase-templates/no-such-template/plan
+    persona: owner
+    body: {}
+    expected_status: 404
+    expected_json:
+      code: not_found
+    validate_schema: true
+
+  - id: showcase-plan-invalid-variable
+    name: planShowcaseTemplate rejects an undeclared variable with 422
+    operationId: planShowcaseTemplate
+    area: showcase
+    method: POST
+    path: /api/v1/showcase-templates/founder-ops/plan
+    persona: owner
+    body:
+      variables:
+        not_a_variable: 1
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+    validate_schema: true

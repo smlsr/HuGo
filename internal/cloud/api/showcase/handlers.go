@@ -58,7 +58,7 @@ func (h *Handler) ListShowcaseTemplates(w http.ResponseWriter, r *http.Request, 
 	if params.Realm != nil {
 		parsed, err := rostershowcase.ParseRealm(string(*params.Realm))
 		if err != nil {
-			h.fail(w, r, &httpx.FieldError{Field: "realm", Message: "realm must be one of at_home, at_work, for_builders, for_founders"})
+			h.fail(w, r, &httpx.FieldError{Field: "/realm", Message: "realm must be one of at_home, at_work, for_builders, for_founders"})
 			return
 		}
 		realm = parsed
@@ -208,7 +208,7 @@ func decodeOptionalJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 	dec := json.NewDecoder(strings.NewReader(string(raw)))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
-		return &httpx.FieldError{Field: "body", Message: "request body must be a ShowcasePlanRequest object"}
+		return &httpx.FieldError{Field: "/", Message: "request body must be a ShowcasePlanRequest object"}
 	}
 	return nil
 }
