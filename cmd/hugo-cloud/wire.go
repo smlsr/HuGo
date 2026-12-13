@@ -22,6 +22,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/cloud/entitlements"
 	"github.com/hugo-ai/hugo/internal/cloud/fleet"
+	"github.com/hugo-ai/hugo/internal/cloud/placement"
 	"github.com/hugo-ai/hugo/internal/inference/stage"
 	integrationcatalog "github.com/hugo-ai/hugo/internal/integrations/catalog"
 	"github.com/hugo-ai/hugo/internal/mfa"
@@ -96,4 +97,5 @@ func init() {
 	register(skillsapi.WireCloud)
 	register(tunnelhub.WireApp)
 	register(syncingest.WireApp)
+	register(placement.WireApp)
 }
