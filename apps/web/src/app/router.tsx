@@ -5,7 +5,7 @@ import {
   useState,
   type ComponentType,
 } from 'react';
-import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
   Link,
   Outlet,
@@ -34,17 +34,11 @@ import {
   StatusPill,
   type ScreenLifecycleState,
 } from '../components/ui';
-import {
-  FLEET_HEALTH_QUERY_KEY,
-  UI_BUILD_INFO,
-  isUnreachable,
-  type UiBuildInfo,
-} from '../lib/buildinfo';
+import { UI_BUILD_INFO, type UiBuildInfo } from '../lib/buildinfo';
 import {
   ApiClientProvider,
   createHugoApiClient,
   createMemoryTokenStore,
-  useApiClient,
   type ApiClient,
   type HugoApiClientOptions,
 } from './api';
@@ -68,7 +62,14 @@ import {
   type ShellNavItem,
   type ShellTheme,
 } from './routes';
-import { VersionFooter, fetchFleetHealthFromApi } from './VersionFooter';
+import { VersionFooter } from './VersionFooter';
+import { AccountSettingsRoute } from '../routes/account-settings';
+import { AuditRoute } from '../routes/audit';
+import { BillingRoute } from '../routes/billing';
+import { HealthRoute } from '../routes/health';
+import { PlanLimitsRoute } from '../routes/plan-limits';
+import { PortalTokenPoliciesPage } from '../routes/portal-token-policies';
+import { SettingsProfileScreen } from '../routes/settings-profile';
 
 export {
   SHELL_NAV_ITEMS,
@@ -125,114 +126,6 @@ function navSectionLabel(section: NavSection): string {
       return _exhaustive;
     }
   }
-}
-
-function statusPillToneForHealth(status: string): { tone: 'ok' | 'warn' | 'error'; label: string } {
-  const normalized = status.toLowerCase();
-  if (normalized === 'ok' || normalized === 'up' || normalized === 'ready') {
-    return { tone: 'ok', label: 'UP' };
-  }
-  if (normalized === 'down') {
-    return { tone: 'error', label: 'DOWN' };
-  }
-  return { tone: 'warn', label: status.toUpperCase() || 'DEGRADED' };
-}
-
-function ShellHealthView({ buildInfo }: { buildInfo: UiBuildInfo }) {
-  const api = useApiClient();
-  const online = useOnlineStatus();
-  const healthQuery = useQuery({
-    queryKey: FLEET_HEALTH_QUERY_KEY,
-    queryFn: ({ signal }) => fetchFleetHealthFromApi(api, signal),
-    staleTime: 0,
-  });
-
-  const report = healthQuery.data;
-  const unreachable = report !== undefined && isUnreachable(report);
-
-  let lifecycle: ScreenLifecycleState = 'ready';
-  if (healthQuery.isPending) {
-    lifecycle = 'loading';
-  } else if (!online && !report) {
-    lifecycle = 'offline';
-  }
-
-  const fleetBadge = report
-    ? report.allUp
-      ? statusPillToneForHealth('up')
-      : report.status === 'down'
-        ? statusPillToneForHealth('down')
-        : statusPillToneForHealth('degraded')
-    : statusPillToneForHealth('down');
-
-  return (
-    <main data-testid="system-health-page" className="mx-auto w-full max-w-5xl space-y-4 p-6">
-      <header className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1 className="m-0 text-xl font-semibold">System Health &amp; Build Versions</h1>
-          <p className="mt-1 text-sm" style={{ color: 'var(--hugo-ink-secondary)' }}>
-            Live linker build info (Major.Minor.Rel.Build.Hash), runtime status, and version alignment.
-          </p>
-        </div>
-        <Button
-          data-testid="system-health-refresh"
-          disabled={healthQuery.isFetching}
-          onClick={() => void healthQuery.refetch()}
-        >
-          {healthQuery.isFetching ? 'Refreshing…' : 'Refresh health'}
-        </Button>
-      </header>
-
-      {!online && (
-        <div data-testid="system-health-offline" role="status">
-          <StatusPill tone="warn" label="Offline" />
-        </div>
-      )}
-
-      <ScreenState state={lifecycle}>
-        {report && (
-          <div className="space-y-4">
-            {unreachable && (
-              <Card data-testid="system-health-unreachable" role="alert">
-                <CardHeader>
-                  <CardTitle>Backend unreachable</CardTitle>
-                  <CardDescription>
-                    The fleet report could not be fetched; services are shown as down until the API answers.
-                  </CardDescription>
-                </CardHeader>
-              </Card>
-            )}
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-              <Card data-testid="health-card-ui">
-                <CardHeader>
-                  <div className="flex items-center justify-between gap-2">
-                    <CardTitle>Web UI Bundle</CardTitle>
-                    <StatusPill tone="ok" label="UP" />
-                  </div>
-                  <CardDescription className="font-mono">{buildInfo.version}</CardDescription>
-                </CardHeader>
-              </Card>
-              <Card data-testid="health-card-fleet">
-                <CardHeader>
-                  <div className="flex items-center justify-between gap-2">
-                    <CardTitle>Backend Fleet Reference</CardTitle>
-                    <StatusPill tone={fleetBadge.tone} label={fleetBadge.label} />
-                  </div>
-                  <CardDescription className="font-mono">{report.version}</CardDescription>
-                </CardHeader>
-                <CardContent>
-                  <span data-testid="health-card-fleet-summary" className="font-mono text-xs">
-                    {report.upServices}/{report.totalServices} services up · {report.matchedServices}/
-                    {report.totalServices} version-aligned
-                  </span>
-                </CardContent>
-              </Card>
-            </div>
-          </div>
-        )}
-      </ScreenState>
-    </main>
-  );
 }
 
 function DefaultLoginScreen() {
@@ -662,7 +555,7 @@ export function createAppRouter({
     path: '/health',
     component: () => {
       const Custom = screens?.S21;
-      return Custom ? <Custom /> : <ShellHealthView buildInfo={buildInfo} />;
+      return Custom ? <Custom /> : <HealthRoute buildInfo={buildInfo} />;
     },
   });
 
@@ -689,7 +582,41 @@ export function createAppRouter({
       path: def.path,
       component: () => {
         const Custom = screens?.[def.id];
-        return Custom ? <Custom /> : <ShellScreenView definition={def} />;
+        if (Custom) {
+          return <Custom />;
+        }
+        switch (def.id) {
+          case 'S20':
+            return <AuditRoute />;
+          case 'S22':
+            return <AccountSettingsRoute buildInfo={buildInfo} />;
+          case 'S23':
+            return <BillingRoute />;
+          case 'S24':
+            return <PlanLimitsRoute />;
+          case 'S44':
+            return <SettingsProfileScreen />;
+          case 'S45':
+            return (
+              <PermissionGate
+                require={def.requiredPermissions}
+                fallback={
+                  <section data-testid={def.testId}>
+                    <div data-testid="shell-forbidden">
+                      <ScreenState
+                        state="error"
+                        errorMessage="You do not have permission to view token policies."
+                      />
+                    </div>
+                  </section>
+                }
+              >
+                <PortalTokenPoliciesPage />
+              </PermissionGate>
+            );
+          default:
+            return <ShellScreenView definition={def} />;
+        }
       },
     }),
   );
@@ -717,7 +644,7 @@ export function createAppRouter({
             </section>
           }
         >
-          {Custom ? <Custom /> : <ShellHealthView buildInfo={buildInfo} />}
+          {Custom ? <Custom /> : <HealthRoute buildInfo={buildInfo} />}
         </PermissionGate>
       );
     },
