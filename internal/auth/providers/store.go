@@ -449,6 +449,17 @@ func (s *Store) ResolveSecret(ctx context.Context, ref string) (string, error) {
 	}
 
 	raw, err := s.secrets.Get(ctx, parsedRef.String())
+	if err != nil && errors.Is(err, ports.ErrNotFound) && parsedRef.Scheme == ports.SecretSchemeEnv && parsedRef.Key == "HUGO_GOOGLE_OIDC_CLIENT_SECRET" {
+		for _, fallbackRef := range []string{
+			"gsm:HUGO_GOOGLE_OIDC_CLIENT_SECRET",
+			"gsm:hugo-google-oidc-client-secret",
+		} {
+			if fbVal, fbErr := s.secrets.Get(ctx, fallbackRef); fbErr == nil && strings.TrimSpace(fbVal) != "" {
+				raw, err = fbVal, nil
+				break
+			}
+		}
+	}
 	if err != nil {
 		s.logOutcome(ctx, slog.LevelError, "", "provider_secret_resolve_error")
 		return "", ErrSecretResolution

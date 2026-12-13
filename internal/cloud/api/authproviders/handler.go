@@ -15,6 +15,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/buildinfo"
 	"github.com/hugo-ai/hugo/internal/httpx"
 	googlejitstore "github.com/hugo-ai/hugo/internal/store/googlejit"
+	"github.com/hugo-ai/hugo/pkg/ports"
 )
 
 const (
@@ -31,16 +32,26 @@ type ProviderLister interface {
 	ListPublicProviders(ctx context.Context, accountSlug string) ([]googlejitstore.PublicProvider, error)
 }
 
+// EnvProviderLister optionally filters public login providers for the active
+// runtime environment using ports.Secrets (CR-022).
+type EnvProviderLister interface {
+	ListPublicProvidersForEnv(ctx context.Context, accountSlug, env string, secrets ports.Secrets) ([]googlejitstore.PublicProvider, error)
+}
+
 // Config configures the public auth providers HTTP handler.
 type Config struct {
-	Store  ProviderLister
-	Logger *slog.Logger
+	Store   ProviderLister
+	Env     string
+	Secrets ports.Secrets
+	Logger  *slog.Logger
 }
 
 // Handler serves `GET /api/v1/auth/providers` (`listPublicAuthProviders`).
 type Handler struct {
-	store  ProviderLister
-	logger *slog.Logger
+	store   ProviderLister
+	env     string
+	secrets ports.Secrets
+	logger  *slog.Logger
 }
 
 // NewHandler constructs a Handler from cfg.
@@ -53,8 +64,10 @@ func NewHandler(cfg Config) (*Handler, error) {
 		logger = slog.New(slog.DiscardHandler)
 	}
 	return &Handler{
-		store:  cfg.Store,
-		logger: logger,
+		store:   cfg.Store,
+		env:     strings.TrimSpace(cfg.Env),
+		secrets: cfg.Secrets,
+		logger:  logger,
 	}, nil
 }
 
@@ -95,7 +108,19 @@ func (h *Handler) ListPublicAuthProviders(
 		}
 	}
 
-	rows, err := h.store.ListPublicProviders(ctx, slug)
+	var (
+		rows []googlejitstore.PublicProvider
+		err  error
+	)
+	if h.env != "" {
+		if envStore, ok := h.store.(EnvProviderLister); ok {
+			rows, err = envStore.ListPublicProvidersForEnv(ctx, slug, h.env, h.secrets)
+		} else {
+			rows, err = h.store.ListPublicProviders(ctx, slug)
+		}
+	} else {
+		rows, err = h.store.ListPublicProviders(ctx, slug)
+	}
 	if err != nil {
 		h.logger.LogAttrs(ctx, slog.LevelError, logEventName,
 			slog.String("account_id", ""),

@@ -58,6 +58,7 @@ var expectedCloudMigrations = []struct {
 	{26, "0026_kv_calendar.sql"},
 	{27, "0027_agent_addressing_peer_dm.sql"},
 	{28, "0028_message_boards.sql"},
+	{29, "0029_user_password_credentials.sql"},
 }
 
 var expectedBotMigrations = []struct {

@@ -377,3 +377,10 @@ Key constraints:
 - `bots.peer_inbound_mode`: `allow_all`, `approve_requests` or `deny_all`, default `approve_requests` (`D-086`); `handle` is unique per account on `lower(handle)`.
 - `peer_requests` and `peer_grants`: one `pending` request per `(to_bot_id, from_bot_id, COALESCE(from_task_slug, ''))` (`uq_peer_requests_pending`) and one non-revoked grant per `(target_bot_id, peer_kind, peer_id, COALESCE(dm_id, ''))` (`uq_peer_grants_live`), enforced in both cloud Postgres and bot SQLite.
 - `channels`: `channels_board_shape_check` (cloud-enforced; bot `0012` is a synced read-only mirror) requires either `kind = 'room'` with `tier IS NULL`, `slug IS NULL`, and `visibility <> 'public'`, or `kind = 'board'` with non-null `tier` (`account_all`, `org_all`, or `community`), non-null `slug`, and `visibility <> 'public'` unless `tier = 'community'`. `uq_channels_board_slug` is cloud-enforced.
+
+### 0029_user_password_credentials (`CR-022`, implemented)
+
+| Table | Scope | Columns |
+| --- | --- | --- |
+| `user_password_credentials` | global | `user_id` ulid pk/fk=users(id) on delete cascade, `username` varchar(64) nullable, `password_hash` text nn (Argon2id PHC string), `must_change_password` bool nn default `false`, `created_at` ts nn default `CURRENT_TIMESTAMP`, `updated_at` ts nn default `CURRENT_TIMESTAMP`; partial unique index `uq_user_password_credentials_username` on `((LOWER(username))) WHERE username IS NOT NULL` |
+

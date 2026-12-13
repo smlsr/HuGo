@@ -295,6 +295,87 @@
         $ref: '../hugo.v1.yaml#/components/responses/Internal'
       '503':
         $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/me/password:
+  put:
+    operationId: changeMyPassword
+    tags:
+    - me
+    summary: Set or rotate my password
+    description: |
+      Sets or rotates the authenticated user's Argon2id password credential in
+      `user_password_credentials` (`CR-022`).
+
+      - Enforced by the shared Casbin enforcer (`x-authz: {obj: profile, act: write}`)
+        in domain `acct:<account_id>`.
+      - When the caller already has a password credential, `current_password` is
+        required and verified in constant time (missing or wrong password returns
+        uniform `401 invalid_credentials` logged at `INFO` without credentials).
+      - Enforces `new_password` length between 12 and 128 characters
+        (`422 validation_failed` with RFC 6901 `pointer: "/new_password"`).
+      - Clears `must_change_password` and writes a hash-chained `audit_events`
+        row in the same database transaction.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CR-022
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: profile
+      act: write
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/ChangeMyPasswordRequest'
+          examples:
+            rotatePassword:
+              summary: Rotate an existing password credential
+              value:
+                current_password: old-password-1234
+                new_password: new-strong-password-5678
+    responses:
+      '200':
+        description: Password credential created or updated.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PasswordUpdated'
+            examples:
+              updated:
+                summary: Password rotated
+                value:
+                  updated: true
+                  must_change_password: false
+                  updated_at: '2026-12-13T14:30:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
 /api/v1/me/auth-methods:
   get:
     operationId: listMyAuthMethods

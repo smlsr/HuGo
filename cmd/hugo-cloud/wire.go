@@ -7,6 +7,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/auth/apikeys"
 	authdevices "github.com/hugo-ai/hugo/internal/auth/devices"
 	googlejitauth "github.com/hugo-ai/hugo/internal/auth/googlejit"
+	passwordauth "github.com/hugo-ai/hugo/internal/auth/password"
 	provideradmin "github.com/hugo-ai/hugo/internal/auth/provideradmin"
 	authproviders "github.com/hugo-ai/hugo/internal/auth/providers"
 	scimgroups "github.com/hugo-ai/hugo/internal/auth/scim/groups"
@@ -191,6 +192,7 @@ func init() {
 	register(notificationsstore.WireCloud)
 	register(notificationsapi.WireApp)
 	register(authtoken.WireApp)
+	register(passwordauth.WireApp)
 	register(browserbackendsapi.WireApp)
 	register(ingress.WireApp)
 	register(modelprofilesapi.WireApp)

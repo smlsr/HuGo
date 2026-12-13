@@ -389,7 +389,7 @@ func (s *SessionService) RotateRefresh(ctx context.Context, rawRefresh string) (
 			return nil
 		}
 
-		ident, ok, lookupErr := loadActiveAccountIdentityTx(tx, existing.UserID, existing.AccountID)
+		ident, ok, lookupErr := loadActiveAccountIdentityTx(ctx, tx, existing.UserID, existing.AccountID)
 		if lookupErr != nil {
 			return lookupErr
 		}
@@ -776,7 +776,12 @@ func revokeAccountSessionsTx(tx *gorm.DB, userID, accountID string, now time.Tim
 		Update("revoked_at", now).Error
 }
 
-func loadActiveAccountIdentityTx(tx *gorm.DB, userID, accountID string) (AccountIdentity, bool, error) {
+const canonicalPlatformOperatorDomain = "acct:01J0000000000000000000PLAT"
+
+func loadActiveAccountIdentityTx(ctx context.Context, tx *gorm.DB, userID, accountID string) (AccountIdentity, bool, error) {
+	if ctx != nil {
+		tx = tx.WithContext(ctx)
+	}
 	var user corestore.User
 	if err := tx.Table("users").Where("id = ?", userID).First(&user).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -794,16 +799,6 @@ func loadActiveAccountIdentityTx(tx *gorm.DB, userID, accountID string) (Account
 		}
 	}
 
-	var membership corestore.Membership
-	if err := tx.Table("memberships").
-		Where("account_id = ? AND user_id = ?", accountID, userID).
-		First(&membership).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return AccountIdentity{}, false, nil
-		}
-		return AccountIdentity{}, false, err
-	}
-
 	var account corestore.Account
 	if err := tx.Table("accounts").Where("id = ?", accountID).First(&account).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -812,18 +807,109 @@ func loadActiveAccountIdentityTx(tx *gorm.DB, userID, accountID string) (Account
 		return AccountIdentity{}, false, err
 	}
 
+	membershipID := ""
+	var membership corestore.Membership
+	if err := tx.Table("memberships").
+		Where("account_id = ? AND user_id = ?", accountID, userID).
+		First(&membership).Error; err != nil {
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return AccountIdentity{}, false, err
+		}
+		// Pure platform operators (e.g. platform-admin@hugo.test or cloud bootstrap
+		// admins without tenant rows) hold sessions bound to the canonical `platform`
+		// account backed by an active `platform_admins` row or Casbin `role:operator`
+		// grant in the platform domain rather than a tenant `memberships` row.
+		if !strings.EqualFold(strings.TrimSpace(account.Slug), "platform") {
+			return AccountIdentity{}, false, nil
+		}
+		isOp, opErr := isActivePlatformOperatorTx(ctx, tx, userID)
+		if opErr != nil {
+			return AccountIdentity{}, false, opErr
+		}
+		if !isOp {
+			return AccountIdentity{}, false, nil
+		}
+		membershipID = "plat-" + strings.TrimSpace(user.ID)
+	} else {
+		membershipID = strings.TrimSpace(membership.ID)
+	}
+
 	displayName := ""
 	if user.DisplayName != nil {
 		displayName = strings.TrimSpace(*user.DisplayName)
 	}
 	return AccountIdentity{
-		MembershipID: strings.TrimSpace(membership.ID),
+		MembershipID: membershipID,
 		AccountID:    strings.TrimSpace(account.ID),
 		AccountSlug:  strings.TrimSpace(account.Slug),
 		UserID:       strings.TrimSpace(user.ID),
 		Email:        strings.TrimSpace(user.Email),
 		DisplayName:  displayName,
 	}, true, nil
+}
+
+func isActivePlatformOperatorTx(ctx context.Context, tx *gorm.DB, userID string) (bool, error) {
+	if tx == nil || strings.TrimSpace(userID) == "" {
+		return false, nil
+	}
+	if ctx != nil {
+		tx = tx.WithContext(ctx)
+	}
+	isPostgres := tx.Dialector != nil && strings.EqualFold(tx.Dialector.Name(), string(corestore.DialectPostgres))
+
+	hasPA, err := hasTableTx(tx, isPostgres, "platform_admins")
+	if err != nil {
+		return false, err
+	}
+	if hasPA {
+		var cnt int64
+		if err := tx.Table("platform_admins").
+			Where("user_id = ? AND LOWER(status) = ?", userID, "active").
+			Count(&cnt).Error; err != nil {
+			return false, fmt.Errorf("auth/web: query platform_admins: %w", err)
+		}
+		if cnt > 0 {
+			return true, nil
+		}
+	}
+
+	hasCasbin, err := hasTableTx(tx, isPostgres, "casbin_rule")
+	if err != nil {
+		return false, err
+	}
+	if hasCasbin {
+		var cnt int64
+		if err := tx.Table("casbin_rule").
+			Where("ptype = ? AND v0 = ? AND v1 = ? AND v2 IN ?",
+				"g", "user:"+userID, "role:operator",
+				[]string{"*", canonicalPlatformOperatorDomain},
+			).
+			Count(&cnt).Error; err != nil {
+			return false, fmt.Errorf("auth/web: query casbin_rule platform operator: %w", err)
+		}
+		if cnt > 0 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func hasTableTx(tx *gorm.DB, isPostgres bool, name string) (bool, error) {
+	if tx == nil || name == "" {
+		return false, nil
+	}
+	if isPostgres {
+		var exists bool
+		if err := tx.Raw("SELECT to_regclass(?) IS NOT NULL", name).Scan(&exists).Error; err != nil {
+			return false, fmt.Errorf("auth/web: check table %s: %w", name, err)
+		}
+		return exists, nil
+	}
+	var cnt int64
+	if err := tx.Raw("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?", name).Scan(&cnt).Error; err != nil {
+		return false, fmt.Errorf("auth/web: check table %s: %w", name, err)
+	}
+	return cnt > 0, nil
 }
 
 func buildSessionResponse(

@@ -137,8 +137,8 @@ func New(cfg Config) (*Store, error) {
 }
 
 // Get resolves ref from the TTL cache or Google Cloud Secret Manager.
-// It returns ports.ErrInvalidSecretRef for malformed references and
-// ports.ErrNotFound when the secret does not exist.
+// It returns ports.ErrInvalidSecretRef for malformed or unsupported references
+// and ports.ErrNotFound when the secret does not exist.
 func (s *Store) Get(ctx context.Context, ref string) (string, error) {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
@@ -154,7 +154,11 @@ func (s *Store) Get(ctx context.Context, ref string) (string, error) {
 		return "", ports.ErrInvalidSecretRef
 	}
 
-	cacheKey := parsed.String()
+	project, secretID, err := s.resolveTarget(parsed)
+	if err != nil {
+		return "", err
+	}
+	cacheKey := canonicalCacheKey(project, secretID)
 	now := s.clock.Now()
 
 	s.mu.RLock()
@@ -167,8 +171,7 @@ func (s *Store) Get(ctx context.Context, ref string) (string, error) {
 	startGen := s.keyGen[cacheKey]
 	s.mu.RUnlock()
 
-	secretID := s.resolveSecretID(parsed)
-	val, err := s.backend.AccessLatest(ctx, s.project, secretID)
+	val, err := s.backend.AccessLatest(ctx, project, secretID)
 	if err != nil {
 		if errors.Is(err, ports.ErrNotFound) {
 			return "", fmt.Errorf("gsm: secret %q: %w", parsed.Key, ports.ErrNotFound)
@@ -208,10 +211,13 @@ func (s *Store) Put(ctx context.Context, ref string, value string) error {
 		return ports.ErrInvalidSecretRef
 	}
 
-	cacheKey := parsed.String()
-	secretID := s.resolveSecretID(parsed)
+	project, secretID, err := s.resolveTarget(parsed)
+	if err != nil {
+		return err
+	}
+	cacheKey := canonicalCacheKey(project, secretID)
 
-	if err := s.backend.AddVersion(ctx, s.project, secretID, value); err != nil {
+	if err := s.backend.AddVersion(ctx, project, secretID, value); err != nil {
 		return fmt.Errorf("gsm: write secret %q: %w", parsed.Key, err)
 	}
 
@@ -237,7 +243,14 @@ func (s *Store) Invalidate(ref string) {
 	if err != nil {
 		return
 	}
-	cacheKey := parsed.String()
+	if s.strictScheme && parsed.Scheme != ports.SecretSchemeGSM {
+		return
+	}
+	project, secretID, err := s.resolveTarget(parsed)
+	if err != nil {
+		return
+	}
+	cacheKey := canonicalCacheKey(project, secretID)
 	s.mu.Lock()
 	s.keyGen[cacheKey]++
 	delete(s.cache, cacheKey)
@@ -254,14 +267,65 @@ func (s *Store) ClearCache() {
 	s.mu.Unlock()
 }
 
-func (s *Store) resolveSecretID(parsed ports.SecretRef) string {
+func canonicalCacheKey(project, secretID string) string {
+	return project + "/" + secretID
+}
+
+func (s *Store) resolveTarget(parsed ports.SecretRef) (string, string, error) {
 	if parsed.Scheme == ports.SecretSchemeGSM {
-		if mapped, ok := s.secretIDs[parsed.Key]; ok && mapped != "" {
-			return mapped
+		trimmed := strings.Trim(parsed.Key, "/")
+		if strings.HasPrefix(trimmed, "projects/") || trimmed == "projects" {
+			proj, sid, ok := parseGSMResourcePath(parsed.Key)
+			if !ok {
+				return "", "", fmt.Errorf("gsm: invalid or unsupported resource ref %q (only /versions/latest or unversioned refs are supported): %w", parsed.Key, ports.ErrInvalidSecretRef)
+			}
+			return proj, sid, nil
 		}
-		return sanitizeSecretID(parsed.Key)
+		if mapped, ok := s.secretIDs[parsed.Key]; ok && mapped != "" {
+			return s.project, mapped, nil
+		}
+		return s.project, sanitizeSecretID(parsed.Key), nil
 	}
-	return string(parsed.Scheme) + "--" + sanitizeSecretID(parsed.Key)
+	return s.project, string(parsed.Scheme) + "--" + sanitizeSecretID(parsed.Key), nil
+}
+
+// parseGSMResourcePath parses canonical GCP Secret Manager resource names:
+//   - projects/<project>/secrets/<secret_id>
+//   - projects/<project>/secrets/<secret_id>/versions/latest
+//
+// Pinned non-`latest` versions (e.g. `/versions/1`) are rejected so callers
+// never silently read `latest` when requesting a specific version.
+func parseGSMResourcePath(key string) (project, secretID string, ok bool) {
+	parts := strings.Split(strings.Trim(key, "/"), "/")
+	if len(parts) != 4 && len(parts) != 6 {
+		return "", "", false
+	}
+	if parts[0] != "projects" || parts[2] != "secrets" {
+		return "", "", false
+	}
+	proj := strings.TrimSpace(parts[1])
+	sid := strings.TrimSpace(parts[3])
+	if proj == "" || sid == "" || !isSafeGSMPathSegment(proj) || !isSafeGSMPathSegment(sid) {
+		return "", "", false
+	}
+	if len(parts) == 6 {
+		if parts[4] != "versions" {
+			return "", "", false
+		}
+		if strings.TrimSpace(parts[5]) != "latest" {
+			return "", "", false
+		}
+	}
+	return proj, sid, true
+}
+
+func isSafeGSMPathSegment(seg string) bool {
+	for i := 0; i < len(seg); i++ {
+		if !isGSMSafeByte(seg[i]) {
+			return false
+		}
+	}
+	return len(seg) > 0
 }
 
 // sanitizeSecretID encodes keys into valid GCP Secret Manager IDs ([A-Za-z0-9_-]).

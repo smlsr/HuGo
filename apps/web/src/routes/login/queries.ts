@@ -9,8 +9,30 @@ export type ChooserChallenge = components['schemas']['ChooserChallenge'];
 export type ChooserAccount = components['schemas']['ChooserAccount'];
 export type ChooseAccountBody =
   operations['chooseAccount']['requestBody']['content']['application/json'];
+export type PasswordLoginBody =
+  operations['passwordLogin']['requestBody']['content']['application/json'];
 export type SessionResponse = components['schemas']['Session'];
 export type ApiProblem = components['schemas']['Problem'];
+
+const LEADING_AUTH_VERB_PATTERN = /^(sign in|continue|log in)\b/i;
+
+/**
+ * Formats an identity provider display name into a clean CTA label without
+ * double-verb prefixes such as "Sign in with Continue with Google".
+ */
+export function formatProviderButtonLabel(
+  displayName: string | undefined,
+  fallback: string,
+): string {
+  const trimmed = displayName?.trim() ?? '';
+  if (trimmed === '') {
+    return fallback;
+  }
+  if (LEADING_AUTH_VERB_PATTERN.test(trimmed)) {
+    return trimmed;
+  }
+  return `Sign in with ${trimmed}`;
+}
 
 export const AUTH_PROVIDERS_QUERY_KEY = ['auth', 'providers'] as const;
 export const PENDING_HANDOFF_STORAGE_KEY = 'hugo.app_auth.pending_handoff';
@@ -305,5 +327,46 @@ export function useChooseAccountMutation() {
   const api = useApiClient();
   return useMutation({
     mutationFn: (body: ChooseAccountBody) => submitChooseAccount(api, body),
+  });
+}
+
+/**
+ * Authenticates via first-party username/email + password (`POST /api/v1/auth/password/login`).
+ * Returns either a single-account `Session` (200) or a multi-account `ChooserChallenge` (202).
+ * Never echoes raw credentials or reveals account existence on refusal (`AUTH-TENANCY.md` §12).
+ */
+export async function submitPasswordLogin(
+  api: ApiClient,
+  body: PasswordLoginBody,
+): Promise<AuthExchangeOutcome> {
+  const { data, response } = await api.POST('/api/v1/auth/password/login', {
+    body,
+  });
+
+  if (response.status === 202 && isChooserChallenge(data)) {
+    return { kind: 'chooser', challenge: data };
+  }
+  if (response.ok && data) {
+    if (isChooserChallenge(data)) {
+      return { kind: 'chooser', challenge: data };
+    }
+    return { kind: 'session', session: data as SessionResponse };
+  }
+  if (response.status === 429) {
+    throw new Error('Too many sign-in attempts. Please wait a moment and try again.');
+  }
+  if (response.status === 422) {
+    throw new Error('Enter both your username or email and password.');
+  }
+  if (response.status === 401 || response.status === 403) {
+    throw new Error('Invalid username, email, or password.');
+  }
+  throw new Error('Sign-in failed due to a temporary server error. Please retry.');
+}
+
+export function usePasswordLoginMutation() {
+  const api = useApiClient();
+  return useMutation({
+    mutationFn: (body: PasswordLoginBody) => submitPasswordLogin(api, body),
   });
 }

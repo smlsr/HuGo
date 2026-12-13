@@ -146,6 +146,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Obj:         "sign_in",
 		Act:         "write",
 	},
+	"changeMyPassword": {
+		OperationID: "changeMyPassword",
+		Method:      "PUT",
+		Path:        "/api/v1/me/password",
+		Obj:         "profile",
+		Act:         "write",
+	},
 	"claimPublisher": {
 		OperationID: "claimPublisher",
 		Method:      "POST",
@@ -2631,6 +2638,12 @@ var PublicOperationAuthzTable = map[string]PublicOperationAuthz{
 		Path:        "/api/v1/tunnel",
 		Reason:      "authenticated by the Ed25519 device challenge inside the WebSocket handshake",
 	},
+	"passwordLogin": {
+		OperationID: "passwordLogin",
+		Method:      "POST",
+		Path:        "/api/v1/auth/password/login",
+		Reason:      "first-party username or email and password sign-in before any session exists",
+	},
 	"pollDeviceLink": {
 		OperationID: "pollDeviceLink",
 		Method:      "POST",
@@ -2897,6 +2910,7 @@ var operationAuthzByRoute = map[routeAuthzKey]OperationAuthz{
 	{method: "PUT", path: "/api/v1/mcp/servers/{serverId}/tools/{tool}/policy"}:                    OperationAuthzTable["putMcpToolPolicy"],
 	{method: "GET", path: "/api/v1/me"}:                                                            OperationAuthzTable["getMe"],
 	{method: "GET", path: "/api/v1/me/auth-methods"}:                                               OperationAuthzTable["listMyAuthMethods"],
+	{method: "PUT", path: "/api/v1/me/password"}:                                                   OperationAuthzTable["changeMyPassword"],
 	{method: "GET", path: "/api/v1/me/permissions"}:                                                OperationAuthzTable["getMyPermissions"],
 	{method: "GET", path: "/api/v1/me/profile"}:                                                    OperationAuthzTable["getMyProfile"],
 	{method: "PATCH", path: "/api/v1/me/profile"}:                                                  OperationAuthzTable["updateMyProfile"],
@@ -3067,6 +3081,7 @@ var publicOperationAuthzByRoute = map[routeAuthzKey]PublicOperationAuthz{
 	{method: "POST", path: "/api/v1/auth/app/handoffs/exchange"}:            PublicOperationAuthzTable["exchangeAppAuthHandoff"],
 	{method: "POST", path: "/api/v1/auth/choose-account"}:                   PublicOperationAuthzTable["chooseAccount"],
 	{method: "POST", path: "/api/v1/auth/login"}:                            PublicOperationAuthzTable["login"],
+	{method: "POST", path: "/api/v1/auth/password/login"}:                   PublicOperationAuthzTable["passwordLogin"],
 	{method: "GET", path: "/api/v1/auth/providers"}:                         PublicOperationAuthzTable["listPublicAuthProviders"],
 	{method: "POST", path: "/api/v1/auth/reauth/requests"}:                  PublicOperationAuthzTable["createReauthRequest"],
 	{method: "POST", path: "/api/v1/auth/reauth/requests/{requestId}/poll"}: PublicOperationAuthzTable["pollReauthRequest"],
