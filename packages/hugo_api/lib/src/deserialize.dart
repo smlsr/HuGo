@@ -55,6 +55,7 @@ import 'package:hugo_api/src/model/member_allocation.dart';
 import 'package:hugo_api/src/model/memory_file.dart';
 import 'package:hugo_api/src/model/my_permissions.dart';
 import 'package:hugo_api/src/model/oidc_provider.dart';
+import 'package:hugo_api/src/model/open_tunnel426_response.dart';
 import 'package:hugo_api/src/model/permission_pair.dart';
 import 'package:hugo_api/src/model/plan.dart';
 import 'package:hugo_api/src/model/plugin_install.dart';
@@ -99,6 +100,7 @@ import 'package:hugo_api/src/model/skill_test_request.dart';
 import 'package:hugo_api/src/model/skill_test_response.dart';
 import 'package:hugo_api/src/model/skill_test_script_status.dart';
 import 'package:hugo_api/src/model/teach_session.dart';
+import 'package:hugo_api/src/model/tunnel.dart';
 import 'package:hugo_api/src/model/update_credential_request.dart';
 import 'package:hugo_api/src/model/usage_token_counts.dart';
 import 'package:hugo_api/src/model/webhook_endpoint.dart';
@@ -253,6 +255,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return MyPermissions.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'OidcProvider':
           return OidcProvider.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'OpenTunnel426Response':
+          return OpenTunnel426Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PermissionPair':
           return PermissionPair.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Plan':
@@ -341,6 +345,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return SkillTestScriptStatus.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'TeachSession':
           return TeachSession.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'Tunnel':
+          return Tunnel.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'UpdateCredentialRequest':
           return UpdateCredentialRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'UsageTokenCounts':
