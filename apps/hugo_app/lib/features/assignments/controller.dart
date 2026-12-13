@@ -6,6 +6,7 @@ import 'package:hugo_api/events.gen.dart';
 import 'package:hugo_api/hugo_api.dart';
 import 'package:meta/meta.dart';
 
+import '../../app/auth_state.dart';
 import '../../app/screen_state.dart';
 import '../../data/data.dart';
 
@@ -14,6 +15,8 @@ import '../../data/data.dart';
 abstract interface class AssignmentsDataSource {
   Future<AssignmentListResponse> listAssignments({
     String? status,
+    String? rootId,
+    bool includeClosed = true,
     int limit = 50,
   });
 
@@ -41,13 +44,16 @@ class ApiAssignmentsDataSource implements AssignmentsDataSource {
   @override
   Future<AssignmentListResponse> listAssignments({
     String? status,
+    String? rootId,
+    bool includeClosed = true,
     int limit = 50,
   }) async {
     try {
       final resp = await _api.listAssignments(
         status: status,
+        rootId: rootId,
         limit: limit,
-        includeClosed: true,
+        includeClosed: includeClosed,
       );
       return resp.data ??
           AssignmentListResponse(
@@ -179,6 +185,7 @@ class AssignmentsState {
     this.columns,
     this.statusFilter = '',
     this.selectedAssignment,
+    this.selectedTreeNodes,
     this.isLoadingDetail = false,
     this.isCancelling = false,
     this.isCreating = false,
@@ -192,6 +199,7 @@ class AssignmentsState {
   final AssignmentBoardColumns? columns;
   final String statusFilter;
   final Assignment? selectedAssignment;
+  final List<Assignment>? selectedTreeNodes;
   final bool isLoadingDetail;
   final bool isCancelling;
   final bool isCreating;
@@ -203,15 +211,28 @@ class AssignmentsState {
       columns ?? groupAssignmentsByColumn(items);
 
   /// Delegation tree nodes sharing the same `rootId` as [selectedAssignment],
-  /// sorted by depth ascending.
+  /// sorted by depth ascending. Uses [selectedTreeNodes] fetched via `root_id`
+  /// when available so status filters never hide sibling or parent nodes.
   List<Assignment> get selectedTree {
     final current = selectedAssignment;
     if (current == null) return const <Assignment>[];
-    final matches = items
-        .where((item) => item.rootId == current.rootId)
-        .toList(growable: false)
-      ..sort((a, b) => a.depth.compareTo(b.depth));
-    if (matches.isEmpty) return <Assignment>[current];
+    final source =
+        (selectedTreeNodes != null && selectedTreeNodes!.isNotEmpty)
+            ? selectedTreeNodes!
+            : items;
+    final byId = <String, Assignment>{};
+    for (final item in source) {
+      if (item.rootId == current.rootId) {
+        byId[item.id] = item;
+      }
+    }
+    byId[current.id] = current;
+    final matches = byId.values.toList(growable: false)
+      ..sort((a, b) {
+        final depthCmp = a.depth.compareTo(b.depth);
+        if (depthCmp != 0) return depthCmp;
+        return a.id.compareTo(b.id);
+      });
     return matches;
   }
 
@@ -222,6 +243,8 @@ class AssignmentsState {
     String? statusFilter,
     Assignment? selectedAssignment,
     bool clearSelectedAssignment = false,
+    List<Assignment>? selectedTreeNodes,
+    bool clearSelectedTreeNodes = false,
     bool? isLoadingDetail,
     bool? isCancelling,
     bool? isCreating,
@@ -240,6 +263,9 @@ class AssignmentsState {
       selectedAssignment: clearSelectedAssignment
           ? null
           : (selectedAssignment ?? this.selectedAssignment),
+      selectedTreeNodes: clearSelectedTreeNodes
+          ? null
+          : (selectedTreeNodes ?? this.selectedTreeNodes),
       isLoadingDetail: isLoadingDetail ?? this.isLoadingDetail,
       isCancelling: isCancelling ?? this.isCancelling,
       isCreating: isCreating ?? this.isCreating,
@@ -254,12 +280,50 @@ class AssignmentsState {
   }
 }
 
+AssignmentBoardColumns _replaceInColumns(
+  AssignmentBoardColumns existing,
+  Assignment updated,
+) {
+  final merged = <String, Assignment>{};
+  for (final group in <List<Assignment>>[
+    existing.open,
+    existing.working,
+    existing.waiting,
+    existing.done,
+    existing.failed,
+    existing.cancelled,
+  ]) {
+    for (final item in group) {
+      merged[item.id] = item;
+    }
+  }
+  merged[updated.id] = updated;
+  return groupAssignmentsByColumn(merged.values.toList(growable: false));
+}
+
 /// Riverpod controller for S31 A2A Delegation Board (`CAP-A2A-FL`).
 class AssignmentsController extends Notifier<AssignmentsState> {
   int _generation = 0;
+  int _detailGeneration = 0;
 
   @override
   AssignmentsState build() {
+    // Watch auth & active tenant so sign-out or tenant switches wipe cached
+    // assignments, board columns, and selected delegation trees immediately.
+    final authState = ref.watch(authStateProvider);
+    ref.watch(activeAccountIdProvider);
+    final permissionsAsync = ref.watch(shellPermissionsProvider);
+    _generation++;
+    _detailGeneration++;
+
+    if (!authState.isSignedIn) {
+      return const AssignmentsState(status: HugoScreenStatus.empty);
+    }
+    if (permissionsAsync.hasValue &&
+        !permissionsAsync.requireValue.can('assignment', 'read')) {
+      return const AssignmentsState(status: HugoScreenStatus.empty);
+    }
+
     ref.listen<AsyncValue<HugoEvent>>(allEventsProvider, (_, next) {
       next.whenData((event) {
         if (event is AssignmentCreatedEvent ||
@@ -295,7 +359,11 @@ class AssignmentsController extends Notifier<AssignmentsState> {
       clearActionError: true,
     );
 
-    await _fetchList(activeFilter, generation: gen);
+    await _fetchList(
+      activeFilter,
+      generation: gen,
+      refreshUnfilteredColumns: true,
+    );
   }
 
   Future<void> setStatusFilter(String nextStatus) async {
@@ -306,7 +374,11 @@ class AssignmentsController extends Notifier<AssignmentsState> {
       clearErrorMessage: true,
       clearActionError: true,
     );
-    await _fetchList(normalized, generation: gen);
+    await _fetchList(
+      normalized,
+      generation: gen,
+      refreshUnfilteredColumns: state.columns == null,
+    );
   }
 
   Future<void> refresh({bool silent = false}) async {
@@ -314,28 +386,59 @@ class AssignmentsController extends Notifier<AssignmentsState> {
     if (!silent) {
       state = state.copyWith(clearErrorMessage: true, clearActionError: true);
     }
-    await _fetchList(state.statusFilter, generation: gen);
+    await _fetchList(
+      state.statusFilter,
+      generation: gen,
+      refreshUnfilteredColumns: true,
+    );
   }
 
   Future<void> selectAssignment(Assignment assignment) async {
+    final detailGen = ++_detailGeneration;
     state = state.copyWith(
       selectedAssignment: assignment,
+      clearSelectedTreeNodes: true,
       isLoadingDetail: true,
       clearActionError: true,
     );
 
+    final dataSource = ref.read(assignmentsDataSourceProvider);
+    final treeFuture = dataSource
+        .listAssignments(
+          rootId: assignment.rootId,
+          includeClosed: true,
+          limit: 200,
+        )
+        .then<List<Assignment>?>((resp) => resp.items)
+        .catchError((Object _) => null);
+
     try {
-      final detailed =
-          await ref.read(assignmentsDataSourceProvider).getAssignment(assignment.id);
-      if (!ref.mounted) return;
+      final detailed = await dataSource.getAssignment(assignment.id);
+      final treeNodes = await treeFuture;
+      if (!ref.mounted ||
+          detailGen != _detailGeneration ||
+          state.selectedAssignment?.id != assignment.id) {
+        return;
+      }
       state = state.copyWith(
         selectedAssignment: detailed,
+        selectedTreeNodes: treeNodes != null
+            ? List<Assignment>.unmodifiable(treeNodes)
+            : null,
         isLoadingDetail: false,
       );
     } catch (err) {
-      if (!ref.mounted) return;
+      final treeNodes = await treeFuture;
+      if (!ref.mounted ||
+          detailGen != _detailGeneration ||
+          state.selectedAssignment?.id != assignment.id) {
+        return;
+      }
       // Preserve summary view while surfacing non-fatal detail error.
       state = state.copyWith(
+        selectedTreeNodes: treeNodes != null
+            ? List<Assignment>.unmodifiable(treeNodes)
+            : null,
         isLoadingDetail: false,
         actionError: _describeError(err, offline: isNetworkOfflineError(err)),
       );
@@ -343,11 +446,17 @@ class AssignmentsController extends Notifier<AssignmentsState> {
   }
 
   void clearSelection() {
-    state = state.copyWith(clearSelectedAssignment: true);
+    _detailGeneration++;
+    state = state.copyWith(
+      clearSelectedAssignment: true,
+      clearSelectedTreeNodes: true,
+      isLoadingDetail: false,
+    );
   }
 
   Future<bool> cancelAssignment(String id, {String? reason}) async {
     if (state.isCancelling) return false;
+    final opGen = _generation;
     state = state.copyWith(
       isCancelling: true,
       clearActionError: true,
@@ -364,7 +473,7 @@ class AssignmentsController extends Notifier<AssignmentsState> {
             ),
             idempotencyKey: resolveIdempotencyKey(null),
           );
-      if (!ref.mounted) return false;
+      if (!ref.mounted || opGen != _generation) return false;
 
       final nextItems = state.items
           .map((item) => item.id == updated.id ? updated : item)
@@ -374,6 +483,10 @@ class AssignmentsController extends Notifier<AssignmentsState> {
           : nextItems
               .where((item) => item.status.value == state.statusFilter)
               .toList(growable: false);
+      final nextColumns = _replaceInColumns(state.resolvedColumns, updated);
+      final nextTreeNodes = state.selectedTreeNodes
+          ?.map((item) => item.id == updated.id ? updated : item)
+          .toList(growable: false);
 
       ref.read(hugoDataEventEmitterProvider).info(
             msg: 'assignment cancelled',
@@ -387,16 +500,19 @@ class AssignmentsController extends Notifier<AssignmentsState> {
             ? HugoScreenStatus.empty
             : HugoScreenStatus.ready,
         items: filteredItems,
-        columns: groupAssignmentsByColumn(nextItems),
+        columns: nextColumns,
         selectedAssignment: state.selectedAssignment?.id == updated.id
             ? updated
             : state.selectedAssignment,
+        selectedTreeNodes: nextTreeNodes != null
+            ? List<Assignment>.unmodifiable(nextTreeNodes)
+            : null,
         isCancelling: false,
         feedbackMessage: 'Assignment ${updated.id} cancelled.',
       );
       return true;
     } catch (err) {
-      if (!ref.mounted) return false;
+      if (!ref.mounted || opGen != _generation) return false;
       final offline = isNetworkOfflineError(err);
       ref.read(hugoDataEventEmitterProvider).warn(
             msg: 'assignment cancel failed',
@@ -415,13 +531,27 @@ class AssignmentsController extends Notifier<AssignmentsState> {
   Future<void> _fetchList(
     String activeFilter, {
     required int generation,
+    required bool refreshUnfilteredColumns,
   }) async {
     try {
-      final response = await ref
-          .read(assignmentsDataSourceProvider)
-          .listAssignments(
-            status: activeFilter.isEmpty ? null : activeFilter,
+      final dataSource = ref.read(assignmentsDataSourceProvider);
+      AssignmentBoardColumns? unfilteredColumns = state.columns;
+      if (activeFilter.isNotEmpty && refreshUnfilteredColumns) {
+        try {
+          final unfiltered = await dataSource.listAssignments(
+            includeClosed: true,
           );
+          if (!ref.mounted || generation != _generation) return;
+          unfilteredColumns = unfiltered.columns;
+        } catch (_) {
+          // Proceed with the filtered query and preserve cached columns if any.
+        }
+      }
+
+      final response = await dataSource.listAssignments(
+        status: activeFilter.isEmpty ? null : activeFilter,
+        includeClosed: true,
+      );
       if (!ref.mounted || generation != _generation) return;
 
       ref
@@ -430,6 +560,9 @@ class AssignmentsController extends Notifier<AssignmentsState> {
       final items = List<Assignment>.unmodifiable(response.items);
       final nextStatus =
           items.isEmpty ? HugoScreenStatus.empty : HugoScreenStatus.ready;
+      final nextColumns = activeFilter.isEmpty
+          ? response.columns
+          : (unfilteredColumns ?? response.columns);
 
       Assignment? refreshedSelected = state.selectedAssignment;
       if (refreshedSelected != null) {
@@ -446,10 +579,11 @@ class AssignmentsController extends Notifier<AssignmentsState> {
       state = state.copyWith(
         status: nextStatus,
         items: items,
-        columns: response.columns,
+        columns: nextColumns,
         statusFilter: activeFilter,
         selectedAssignment: refreshedSelected,
         clearSelectedAssignment: refreshedSelected == null,
+        clearSelectedTreeNodes: refreshedSelected == null,
         clearErrorMessage: true,
       );
     } catch (err) {

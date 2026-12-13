@@ -1,6 +1,7 @@
 // Ticket: CAP-VAULT-FL
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
@@ -14,6 +15,7 @@ import 'package:hugo_app/app/router.dart';
 import 'package:hugo_app/app/version_footer.dart';
 import 'package:hugo_app/data/data.dart';
 import 'package:hugo_app/platform/build_info.dart';
+import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 const UiBuildInfo _buildInfo = UiBuildInfo(
@@ -25,9 +27,23 @@ const UiBuildInfo _buildInfo = UiBuildInfo(
   buildDate: '2026-12-12T12:00:00Z',
 );
 
+Uri? _resolveLiveBaseUrl(Uri? override) {
+  if (override != null) return override;
+  const fromDefine = String.fromEnvironment('HUGO_BASE_URL');
+  if (fromDefine.trim().isNotEmpty) return Uri.parse(fromDefine.trim());
+  final fromEnv = Platform.environment['HUGO_BASE_URL']?.trim() ?? '';
+  if (fromEnv.isNotEmpty) return Uri.parse(fromEnv);
+  final liveFlag = Platform.environment['INTEGRATION_LIVE']?.trim() ?? '';
+  if (liveFlag == '1' || liveFlag.toLowerCase() == 'true') {
+    return Uri.parse('https://hugo.localtest.me');
+  }
+  return null;
+}
+
 class _CredentialsWireAdapter implements HttpClientAdapter {
   final List<Credential> items = <Credential>[];
   final List<String> seenPaths = <String>[];
+  Map<String, dynamic>? lastRotatePayload;
 
   @override
   Future<ResponseBody> fetch(
@@ -72,6 +88,9 @@ class _CredentialsWireAdapter implements HttpClientAdapter {
     }
 
     if (method == 'POST' && path.endsWith('/rotate')) {
+      lastRotatePayload = bodyMap['payload'] is Map
+          ? Map<String, dynamic>.from(bodyMap['payload'] as Map)
+          : null;
       final segments = path.split('/');
       final id = segments[segments.length - 2];
       final idx = items.indexWhere((c) => c.id == id);
@@ -122,9 +141,9 @@ class _CredentialsWireAdapter implements HttpClientAdapter {
   void close({bool force = false}) {}
 }
 
-void main() {
+void registerCredentialsIntegrationTests({Uri? liveBaseUrl}) {
   testWidgets(
-    'CAP-VAULT-FL integration: /credentials creates, rotates, grants, and revokes via real CredentialsApi with zero plaintext leak',
+    'CAP-VAULT-FL integration: /credentials creates, rotates (preserving login username), grants, and revokes via real CredentialsApi with zero plaintext leak',
     (WidgetTester tester) async {
       const initialSecret = 'IntVault-Secret-ZeroLeak-001!';
       const rotatedSecret = 'IntVault-Rotated-ZeroLeak-002!';
@@ -133,6 +152,48 @@ void main() {
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
+
+      final resolvedLive = _resolveLiveBaseUrl(liveBaseUrl);
+      if (resolvedLive != null) {
+        final accessToken = Platform.environment['HUGO_ACCESS_TOKEN'] ?? '';
+        final refreshToken = Platform.environment['HUGO_REFRESH_TOKEN'] ?? '';
+        final accountId = Platform.environment['HUGO_ACCOUNT_ID'] ?? 'acct_acme';
+        final tokenStore = InMemoryAuthTokenStore(
+          accessToken.isNotEmpty
+              ? AuthSessionTokens(
+                  accessToken: accessToken,
+                  refreshToken: refreshToken,
+                  accountId: accountId,
+                )
+              : null,
+        );
+        addTearDown(tokenStore.dispose);
+        final dio = Dio(
+          BaseOptions(
+            baseUrl: resolvedLive.toString(),
+            headers: <String, Object?>{
+              if (accessToken.isNotEmpty) 'Authorization': 'Bearer $accessToken',
+              if (accountId.isNotEmpty) 'X-Hugo-Account': accountId,
+            },
+          ),
+        );
+        final api = HugoApi(dio: dio);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              authTokenStoreProvider.overrideWithValue(tokenStore),
+              hugoApiProvider.overrideWithValue(api),
+              initialRouteLocationProvider
+                  .overrideWithValue(HugoRoutes.credentials),
+            ],
+            child: const HugoApp(),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('credentials-page')), findsOneWidget);
+        return;
+      }
 
       final wire = _CredentialsWireAdapter();
       final dio = Dio(BaseOptions(baseUrl: 'https://hugo.localtest.me'))
@@ -157,6 +218,7 @@ void main() {
             initialRouteLocationProvider.overrideWithValue(
               HugoRoutes.credentials,
             ),
+            fleetVersionCheckIntervalProvider.overrideWithValue(Duration.zero),
             fleetVersionFetcherProvider.overrideWithValue(
               () async => FleetReport(
                 status: 'ok',
@@ -205,6 +267,10 @@ void main() {
         'https://billing.acme.test/*',
       );
       await tester.enterText(
+        find.byKey(const Key('credential-username-input')),
+        'billing@acme.test',
+      );
+      await tester.enterText(
         find.byKey(const Key('credential-secret-input')),
         initialSecret,
       );
@@ -225,6 +291,8 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.textContaining(rotatedSecret), findsNothing);
+      expect(wire.lastRotatePayload?['username'], 'billing@acme.test');
+      expect(wire.lastRotatePayload?['password'], rotatedSecret);
       expect(
         wire.seenPaths.any(
           (p) => p == 'POST /api/v1/credentials/cred_int_1/rotate',
@@ -261,4 +329,9 @@ void main() {
       expect(find.byKey(const Key('credential-revoke')), findsNothing);
     },
   );
+}
+
+void main() {
+  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  registerCredentialsIntegrationTests();
 }

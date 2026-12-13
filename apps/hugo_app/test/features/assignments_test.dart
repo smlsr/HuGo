@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -19,7 +20,10 @@ class _FakeAssignmentsDataSource implements AssignmentsDataSource {
 
   final List<Assignment> _items;
   Object? listError;
+  final Map<String, Completer<Assignment>> detailCompleters =
+      <String, Completer<Assignment>>{};
   final List<String?> recordedStatusFilters = <String?>[];
+  final List<String?> recordedRootIds = <String?>[];
   final List<String> cancelledIds = <String>[];
 
   static List<Assignment> _defaultAssignments() => <Assignment>[
@@ -93,23 +97,35 @@ class _FakeAssignmentsDataSource implements AssignmentsDataSource {
   @override
   Future<AssignmentListResponse> listAssignments({
     String? status,
+    String? rootId,
+    bool includeClosed = true,
     int limit = 50,
   }) async {
-    recordedStatusFilters.add(status);
+    if (rootId != null && rootId.isNotEmpty) {
+      recordedRootIds.add(rootId);
+    } else {
+      recordedStatusFilters.add(status);
+    }
     if (listError != null) throw listError!;
-    final filtered = status == null || status.isEmpty
-        ? List<Assignment>.unmodifiable(_items)
-        : _items
-            .where((Assignment a) => a.status.value == status)
-            .toList(growable: false);
+    final filtered = _items.where((Assignment a) {
+      if (rootId != null && rootId.isNotEmpty && a.rootId != rootId) {
+        return false;
+      }
+      if (status != null && status.isNotEmpty && a.status.value != status) {
+        return false;
+      }
+      return true;
+    }).toList(growable: false);
     return AssignmentListResponse(
       items: filtered,
-      columns: groupAssignmentsByColumn(_items),
+      columns: groupAssignmentsByColumn(filtered),
     );
   }
 
   @override
   Future<Assignment> getAssignment(String id) async {
+    final completer = detailCompleters[id];
+    if (completer != null) return completer.future;
     return _items.firstWhere((Assignment a) => a.id == id);
   }
 
@@ -155,15 +171,27 @@ Future<void> _pumpAssignments(
   ShellPermissions? permissions,
   HugoScreenStatus? forcedStatus,
   Size size = const Size(1280, 800),
+  Key? scopeKey,
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1.0;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
 
+  final tokenStore = InMemoryAuthTokenStore(
+    const AuthSessionTokens(
+      accessToken: 'tok_test_a2a',
+      refreshToken: 'ref_test_a2a',
+      accountId: 'acct_acme',
+    ),
+  );
+  addTearDown(tokenStore.dispose);
+
   await tester.pumpWidget(
     ProviderScope(
+      key: scopeKey,
       overrides: [
+        authTokenStoreProvider.overrideWithValue(tokenStore),
         assignmentsDataSourceProvider.overrideWithValue(dataSource),
         allEventsProvider.overrideWith(
           (ref) => const Stream<HugoEvent>.empty(),
@@ -327,6 +355,69 @@ void main() {
         final src = entity.readAsStringSync();
         expect(forbiddenRoleCheck.hasMatch(src), isFalse, reason: entity.path);
       }
+    },
+  );
+
+  testWidgets(
+    'AC6: status filter keeps unfiltered column counts, root_id loads full tree, stale getAssignment race is discarded, and missing assignment:read renders 403',
+    (WidgetTester tester) async {
+      final dataSource = _FakeAssignmentsDataSource();
+      await _pumpAssignments(tester, dataSource: dataSource);
+
+      // Filter to 'working' — 'Done (1)' column badge must remain intact.
+      await tester.tap(find.byKey(const Key('assignment-filter-status')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('assignment-filter-option-working')));
+      await tester.pumpAndSettle();
+      expect(find.text('Done (1)'), findsOneWidget);
+      expect(find.text('Working (1)'), findsOneWidget);
+
+      // Selecting the working root fetches full tree via root_id so child node
+      // in 'done' status is still present in selectedTree.
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(AssignmentsScreen)),
+      );
+      await tester.tap(find.byKey(const Key('assignment-row')).first);
+      await tester.pumpAndSettle();
+      expect(dataSource.recordedRootIds, contains('asg_root_01'));
+      expect(container.read(assignmentsControllerProvider).selectedTree.length, 2);
+
+      // Out-of-order detail fetch race: slow first request must not overwrite
+      // the newer second selection.
+      final slowFirst = Completer<Assignment>();
+      dataSource.detailCompleters['asg_root_01'] = slowFirst;
+      final items = _FakeAssignmentsDataSource._defaultAssignments();
+      final firstFuture = container
+          .read(assignmentsControllerProvider.notifier)
+          .selectAssignment(items[0]);
+      await container
+          .read(assignmentsControllerProvider.notifier)
+          .selectAssignment(items[1]);
+      slowFirst.complete(items[0]);
+      await firstFuture;
+      expect(
+        container.read(assignmentsControllerProvider).selectedAssignment?.id,
+        'asg_child_02',
+      );
+
+      // Sign-out wipes cached assignments immediately.
+      container.read(authStateProvider.notifier).signOut();
+      await tester.pumpAndSettle();
+      expect(container.read(assignmentsControllerProvider).items, isEmpty);
+
+      // Missing assignment:read renders 403 view and avoids listing assignments.
+      final deniedSource = _FakeAssignmentsDataSource();
+      await _pumpAssignments(
+        tester,
+        dataSource: deniedSource,
+        permissions: ShellPermissions.fromPairs(
+          const <PermissionRequirement>[PermissionRequirement('self', 'read')],
+        ),
+        scopeKey: const Key('denied-assignments-scope'),
+      );
+      expect(find.byKey(const Key('assignments-forbidden')), findsOneWidget);
+      expect(find.byKey(const Key('assignment-filter-status')), findsNothing);
+      expect(deniedSource.recordedStatusFilters, isEmpty);
     },
   );
 }

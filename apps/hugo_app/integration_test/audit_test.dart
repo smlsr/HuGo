@@ -1,6 +1,7 @@
 // Ticket: FL-AUDIT
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
@@ -15,6 +16,7 @@ import 'package:hugo_app/app/version_footer.dart';
 import 'package:hugo_app/data/data.dart';
 import 'package:hugo_app/features/audit/audit.dart';
 import 'package:hugo_app/platform/build_info.dart';
+import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 const UiBuildInfo _buildInfo = UiBuildInfo(
@@ -25,6 +27,19 @@ const UiBuildInfo _buildInfo = UiBuildInfo(
   shortHash: '123456789',
   buildDate: '2026-12-12T12:00:00Z',
 );
+
+Uri? _resolveLiveBaseUrl(Uri? override) {
+  if (override != null) return override;
+  const fromDefine = String.fromEnvironment('HUGO_BASE_URL');
+  if (fromDefine.trim().isNotEmpty) return Uri.parse(fromDefine.trim());
+  final fromEnv = Platform.environment['HUGO_BASE_URL']?.trim() ?? '';
+  if (fromEnv.isNotEmpty) return Uri.parse(fromEnv);
+  final liveFlag = Platform.environment['INTEGRATION_LIVE']?.trim() ?? '';
+  if (liveFlag == '1' || liveFlag.toLowerCase() == 'true') {
+    return Uri.parse('https://hugo.localtest.me');
+  }
+  return null;
+}
 
 class _AuditWireAdapter implements HttpClientAdapter {
   _AuditWireAdapter(this.events);
@@ -81,7 +96,7 @@ class _AuditWireAdapter implements HttpClientAdapter {
   void close({bool force = false}) {}
 }
 
-void main() {
+void registerAuditIntegrationTests({Uri? liveBaseUrl}) {
   testWidgets(
     'FL-AUDIT integration: signed-in /audit filters, exports CSV, and reloads on AuditAppendedEvent via real HugoApi',
     (WidgetTester tester) async {
@@ -89,6 +104,47 @@ void main() {
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
+
+      final resolvedLive = _resolveLiveBaseUrl(liveBaseUrl);
+      if (resolvedLive != null) {
+        final accessToken = Platform.environment['HUGO_ACCESS_TOKEN'] ?? '';
+        final refreshToken = Platform.environment['HUGO_REFRESH_TOKEN'] ?? '';
+        final accountId = Platform.environment['HUGO_ACCOUNT_ID'] ?? 'acct_acme';
+        final tokenStore = InMemoryAuthTokenStore(
+          accessToken.isNotEmpty
+              ? AuthSessionTokens(
+                  accessToken: accessToken,
+                  refreshToken: refreshToken,
+                  accountId: accountId,
+                )
+              : null,
+        );
+        addTearDown(tokenStore.dispose);
+        final dio = Dio(
+          BaseOptions(
+            baseUrl: resolvedLive.toString(),
+            headers: <String, Object?>{
+              if (accessToken.isNotEmpty) 'Authorization': 'Bearer $accessToken',
+              if (accountId.isNotEmpty) 'X-Hugo-Account': accountId,
+            },
+          ),
+        );
+        final api = HugoApi(dio: dio);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              authTokenStoreProvider.overrideWithValue(tokenStore),
+              hugoApiProvider.overrideWithValue(api),
+              initialRouteLocationProvider.overrideWithValue(HugoRoutes.audit),
+            ],
+            child: const HugoApp(),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('audit-page')), findsOneWidget);
+        return;
+      }
 
       final wire = _AuditWireAdapter(<AuditEvent>[
         AuditEvent(
@@ -138,6 +194,7 @@ void main() {
             authTokenStoreProvider.overrideWithValue(tokenStore),
             hugoApiProvider.overrideWithValue(api),
             initialRouteLocationProvider.overrideWithValue(HugoRoutes.audit),
+            fleetVersionCheckIntervalProvider.overrideWithValue(Duration.zero),
             fleetVersionFetcherProvider.overrideWithValue(
               () async => FleetReport(
                 status: 'ok',
@@ -238,4 +295,9 @@ void main() {
       expect(find.byKey(const Key('audit-row-aud_03_live')), findsOneWidget);
     },
   );
+}
+
+void main() {
+  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  registerAuditIntegrationTests();
 }

@@ -34,6 +34,8 @@ class AccountSettingsSnapshot {
 abstract interface class AccountSettingsDataSource {
   Future<AccountSettingsSnapshot> load();
 
+  Future<List<NotificationEndpoint>> listNotificationEndpoints();
+
   Future<PushToken> registerPushToken({
     required RegisterPushTokenRequest request,
     String? idempotencyKey,
@@ -45,6 +47,35 @@ abstract interface class AccountSettingsDataSource {
   });
 
   Future<void> logout();
+}
+
+/// Selects the active push token ID belonging to the current device's
+/// [NotificationEndpointKind] among eligible, registered endpoints.
+///
+/// Never returns companion endpoints (`eligibleForNotifications == false`) or
+/// tokens belonging to other client platforms.
+String? selectActivePushTokenId(
+  List<NotificationEndpoint> endpoints, {
+  NotificationEndpointKind? expectedKind,
+  String? preferredTokenId,
+}) {
+  final targetKind = expectedKind ?? resolveEndpointKind();
+  final preferred = (preferredTokenId ?? '').trim();
+  String? fallbackId;
+  for (final endpoint in endpoints) {
+    final tokenId = (endpoint.pushTokenId ?? '').trim();
+    if (!endpoint.eligibleForNotifications ||
+        !endpoint.pushRegistered ||
+        tokenId.isEmpty ||
+        endpoint.endpointKind != targetKind) {
+      continue;
+    }
+    if (preferred.isNotEmpty && tokenId == preferred) {
+      return tokenId;
+    }
+    fallbackId ??= tokenId;
+  }
+  return fallbackId;
 }
 
 /// Resolves the normalized client platform label used for push registration
@@ -147,18 +178,9 @@ class ApiAccountSettingsDataSource implements AccountSettingsDataSource {
     List<NotificationEndpoint> endpoints = const <NotificationEndpoint>[];
     String? activeTokenId;
     try {
-      final resp = await _notificationsApi.listNotificationEndpoints();
-      endpoints = List<NotificationEndpoint>.unmodifiable(
-        resp.data?.items ?? const <NotificationEndpoint>[],
-      );
-      for (final endpoint in endpoints) {
-        if (endpoint.pushRegistered &&
-            (endpoint.pushTokenId ?? '').isNotEmpty) {
-          activeTokenId = endpoint.pushTokenId;
-          break;
-        }
-      }
-    } on DioException {
+      endpoints = await listNotificationEndpoints();
+      activeTokenId = selectActivePushTokenId(endpoints);
+    } on HugoApiException {
       // Optional enrichment when notifications endpoint list is unavailable.
     }
 
@@ -169,6 +191,18 @@ class ApiAccountSettingsDataSource implements AccountSettingsDataSource {
       endpoints: endpoints,
       activePushTokenId: activeTokenId,
     );
+  }
+
+  @override
+  Future<List<NotificationEndpoint>> listNotificationEndpoints() async {
+    try {
+      final resp = await _notificationsApi.listNotificationEndpoints();
+      return List<NotificationEndpoint>.unmodifiable(
+        resp.data?.items ?? const <NotificationEndpoint>[],
+      );
+    } on DioException catch (err) {
+      throw HugoApiException.fromDio(err);
+    }
   }
 
   @override
@@ -218,10 +252,57 @@ final accountSettingsDataSourceProvider = Provider<AccountSettingsDataSource>(
   ),
 );
 
+/// Stable per-install/session device push token string so repeated toggle-on
+/// calls reuse the backend's `(user, token)` deduplication key instead of
+/// inserting orphan push token rows (`internal/cloud/api/push/handlers.go`).
+final stableDevicePushTokenProvider = Provider<String>(
+  (ref) => 'hugo-device-token-${resolveClientPlatformLabel()}',
+);
+
 /// Supplies a device push token for `registerPushToken` (never logged or
 /// displayed in UI).
 final pushTokenSupplierProvider = Provider<Future<String> Function()>(
-  (ref) => () async => 'hugo-device-token-${DateTime.now().millisecondsSinceEpoch}',
+  (ref) {
+    final stableToken = ref.watch(stableDevicePushTokenProvider);
+    return () async => stableToken;
+  },
+);
+
+/// Per-account, per-platform local store retaining the `PushToken.id` returned
+/// by `registerPushToken`. Required as the source of truth until planned
+/// `GET /api/v1/notifications/endpoints` (`CAP-NOTIFY-UNIVERSAL`) is served
+/// instead of HTTP 501.
+class LocalPushTokenIdStore extends Notifier<Map<String, String>> {
+  @override
+  Map<String, String> build() => const <String, String>{};
+
+  static String _key(String accountId) =>
+      '${accountId.trim()}|${resolveClientPlatformLabel()}';
+
+  String? readFor(String accountId) => state[_key(accountId)];
+
+  void writeFor(String accountId, String tokenId) {
+    final trimmed = tokenId.trim();
+    if (trimmed.isEmpty) return;
+    state = <String, String>{...state, _key(accountId): trimmed};
+  }
+
+  void removeFor(String accountId) {
+    final k = _key(accountId);
+    if (!state.containsKey(k)) return;
+    final next = <String, String>{...state}..remove(k);
+    state = next;
+  }
+
+  void clearAll() {
+    if (state.isEmpty) return;
+    state = const <String, String>{};
+  }
+}
+
+final localPushTokenIdStoreProvider =
+    NotifierProvider<LocalPushTokenIdStore, Map<String, String>>(
+  LocalPushTokenIdStore.new,
 );
 
 /// Immutable view state for S22 Account and settings (`/settings`).
@@ -301,6 +382,16 @@ class AccountSettingsController extends Notifier<AccountSettingsState> {
 
   @override
   AccountSettingsState build() {
+    // Watch auth & active tenant so sign-out or tenant switches wipe cached
+    // identity, account, profile, endpoint, and push-token state immediately.
+    final authState = ref.watch(authStateProvider);
+    ref.watch(activeAccountIdProvider);
+    _generation++;
+
+    if (!authState.isSignedIn) {
+      return const AccountSettingsState(status: HugoScreenStatus.empty);
+    }
+
     ref.listen<ConnectivityStatus>(connectivityStatusProvider, (_, next) {
       if (next == ConnectivityStatus.offline &&
           state.status == HugoScreenStatus.ready) {
@@ -341,14 +432,33 @@ class AccountSettingsController extends Notifier<AccountSettingsState> {
             accountId: snapshot.me.accountId,
           );
 
+      final accountKey = snapshot.me.accountId.trim().isNotEmpty
+          ? snapshot.me.accountId.trim()
+          : ref.read(activeAccountIdProvider);
+      final storedTokenId =
+          ref.read(localPushTokenIdStoreProvider.notifier).readFor(accountKey);
+      final resolvedActiveTokenId = snapshot.endpoints.isNotEmpty
+          ? (selectActivePushTokenId(
+                snapshot.endpoints,
+                preferredTokenId: snapshot.activePushTokenId ?? storedTokenId,
+              ) ??
+              storedTokenId)
+          : (snapshot.activePushTokenId ?? storedTokenId);
+      if (resolvedActiveTokenId != null &&
+          resolvedActiveTokenId.trim().isNotEmpty) {
+        ref
+            .read(localPushTokenIdStoreProvider.notifier)
+            .writeFor(accountKey, resolvedActiveTokenId);
+      }
+
       state = state.copyWith(
         status: nextStatus,
         me: snapshot.me,
         account: snapshot.account,
         profile: snapshot.profile,
         endpoints: snapshot.endpoints,
-        activePushTokenId: snapshot.activePushTokenId,
-        clearActivePushTokenId: snapshot.activePushTokenId == null,
+        activePushTokenId: resolvedActiveTokenId,
+        clearActivePushTokenId: resolvedActiveTokenId == null,
         clearErrorMessage: true,
       );
     } catch (err) {
@@ -385,6 +495,7 @@ class AccountSettingsController extends Notifier<AccountSettingsState> {
 
   Future<void> togglePushNotifications() async {
     if (state.isUpdatingPush) return;
+    final toggleGen = _generation;
 
     state = state.copyWith(
       isUpdatingPush: true,
@@ -395,6 +506,8 @@ class AccountSettingsController extends Notifier<AccountSettingsState> {
     final dataSource = ref.read(accountSettingsDataSourceProvider);
     final buildInfo = ref.read(buildInfoProvider);
     final existingId = state.activePushTokenId;
+    final accountKey =
+        state.me?.accountId ?? ref.read(activeAccountIdProvider) ?? '';
 
     try {
       if (existingId != null && existingId.trim().isNotEmpty) {
@@ -402,17 +515,37 @@ class AccountSettingsController extends Notifier<AccountSettingsState> {
           tokenId: existingId,
           idempotencyKey: resolveIdempotencyKey(null),
         );
-        if (!ref.mounted) return;
+        if (!ref.mounted || toggleGen != _generation) return;
+
+        ref
+            .read(localPushTokenIdStoreProvider.notifier)
+            .removeFor(accountKey);
+
+        List<NotificationEndpoint> nextEndpoints = state.endpoints;
+        try {
+          nextEndpoints = await dataSource.listNotificationEndpoints();
+        } catch (_) {
+          // 501/404 expected prior to CAP-NOTIFY-UNIVERSAL; keep local state.
+        }
+        if (!ref.mounted || toggleGen != _generation) return;
+
+        final remainingTokenId = nextEndpoints.isNotEmpty
+            ? selectActivePushTokenId(nextEndpoints)
+            : null;
+        final nextActiveId =
+            remainingTokenId == existingId ? null : remainingTokenId;
 
         ref.read(hugoDataEventEmitterProvider).info(
               msg: 'push token removed',
               outcome: 'fl_account_settings_push_removed',
-              accountId: state.me?.accountId ?? ref.read(activeAccountIdProvider),
+              accountId: accountKey,
             );
 
         state = state.copyWith(
           isUpdatingPush: false,
-          clearActivePushTokenId: true,
+          endpoints: nextEndpoints,
+          activePushTokenId: nextActiveId,
+          clearActivePushTokenId: nextActiveId == null,
           feedbackMessage: 'Push notifications disabled for this device.',
         );
       } else {
@@ -427,22 +560,35 @@ class AccountSettingsController extends Notifier<AccountSettingsState> {
           ),
           idempotencyKey: resolveIdempotencyKey(null),
         );
-        if (!ref.mounted) return;
+        if (!ref.mounted || toggleGen != _generation) return;
+
+        ref
+            .read(localPushTokenIdStoreProvider.notifier)
+            .writeFor(accountKey, registered.id);
+
+        List<NotificationEndpoint> nextEndpoints = state.endpoints;
+        try {
+          nextEndpoints = await dataSource.listNotificationEndpoints();
+        } catch (_) {
+          // 501/404 expected prior to CAP-NOTIFY-UNIVERSAL; keep local state.
+        }
+        if (!ref.mounted || toggleGen != _generation) return;
 
         ref.read(hugoDataEventEmitterProvider).info(
               msg: 'push token registered',
               outcome: 'fl_account_settings_push_registered',
-              accountId: state.me?.accountId ?? ref.read(activeAccountIdProvider),
+              accountId: accountKey,
             );
 
         state = state.copyWith(
           isUpdatingPush: false,
+          endpoints: nextEndpoints,
           activePushTokenId: registered.id,
           feedbackMessage: 'Push notifications enabled for this device.',
         );
       }
     } catch (err) {
-      if (!ref.mounted) return;
+      if (!ref.mounted || toggleGen != _generation) return;
       final offline = isNetworkOfflineError(err);
       ref.read(hugoDataEventEmitterProvider).warn(
             msg: 'push notification toggle failed',
@@ -479,8 +625,10 @@ class AccountSettingsController extends Notifier<AccountSettingsState> {
           outcome: 'fl_account_settings_logout',
           accountId: state.me?.accountId ?? ref.read(activeAccountIdProvider),
         );
+    _generation++;
+    ref.read(localPushTokenIdStoreProvider.notifier).clearAll();
+    state = const AccountSettingsState(status: HugoScreenStatus.empty);
     ref.read(authStateProvider.notifier).signOut();
-    state = state.copyWith(isLoggingOut: false);
     return true;
   }
 

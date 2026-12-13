@@ -203,15 +203,24 @@ class HealthScreenState {
 /// Riverpod controller binding `getFleetHealth(all: true)` for S21 (`/health`)
 /// with 30-second auto-refresh and fleet-footer parity sync (`FL-HEALTH`).
 class HealthController extends Notifier<HealthScreenState> {
+  static const Duration _kMinPollInterval = Duration(seconds: 5);
+
   Timer? _autoRefreshTimer;
+  DateTime? _rateLimitedUntil;
   int _generation = 0;
 
   @override
   HealthScreenState build() {
-    final interval = ref.watch(healthAutoRefreshIntervalProvider);
+    final configured = ref.watch(healthAutoRefreshIntervalProvider);
     _autoRefreshTimer?.cancel();
-    if (interval > Duration.zero) {
-      _autoRefreshTimer = Timer.periodic(interval, (_) {
+    if (configured > Duration.zero) {
+      final effective =
+          configured < _kMinPollInterval ? _kMinPollInterval : configured;
+      _autoRefreshTimer = Timer.periodic(effective, (_) {
+        final until = _rateLimitedUntil;
+        if (until != null && DateTime.now().toUtc().isBefore(until)) {
+          return;
+        }
         unawaited(refresh(background: true));
       });
     }
@@ -239,6 +248,7 @@ class HealthController extends Notifier<HealthScreenState> {
       final report = await fetcher();
       if (!ref.mounted || gen != _generation) return;
 
+      _rateLimitedUntil = null;
       final unreachable = report.version.trim().isEmpty ||
           report.version.trim() == kUnreachableFleetVersion;
 
@@ -247,6 +257,9 @@ class HealthController extends Notifier<HealthScreenState> {
             .read(connectivityStatusProvider.notifier)
             .setStatus(ConnectivityStatus.online);
       }
+      // Reuse the already-fetched report to sync VersionFooter with zero
+      // duplicate HTTP calls against the 60 req/min public health endpoint.
+      ref.read(fleetVersionStateProvider.notifier).syncReport(report);
 
       final nextStatus = unreachable
           ? HugoScreenStatus.offline
@@ -271,17 +284,31 @@ class HealthController extends Notifier<HealthScreenState> {
     } catch (err) {
       if (!ref.mounted || gen != _generation) return;
 
-      final offline = isNetworkOfflineError(err);
+      final statusCode = err is HugoApiException ? err.statusCode : null;
+      final rateLimited = statusCode == 429;
+      final unavailable = statusCode == 503;
+      final offline = isNetworkOfflineError(err) || unavailable || rateLimited;
+      if (rateLimited) {
+        _rateLimitedUntil =
+            DateTime.now().toUtc().add(const Duration(seconds: 60));
+      }
       if (offline) {
         final synthesized = buildUnreachableFleetReport(
-          message: 'FLEET_UNREACHABLE',
+          message: rateLimited ? 'RATE_LIMITED' : 'FLEET_UNREACHABLE',
         );
-        ref
-            .read(connectivityStatusProvider.notifier)
-            .setStatus(ConnectivityStatus.offline);
+        if (!rateLimited) {
+          ref
+              .read(connectivityStatusProvider.notifier)
+              .setStatus(ConnectivityStatus.offline);
+        }
+        ref.read(fleetVersionStateProvider.notifier).markUnreachable();
         ref.read(hugoDataEventEmitterProvider).warn(
-              msg: 'fleet health unreachable',
-              outcome: 'fl_health_unreachable',
+              msg: rateLimited
+                  ? 'fleet health rate limited (429)'
+                  : 'fleet health unreachable',
+              outcome: rateLimited
+                  ? 'fl_health_rate_limited'
+                  : 'fl_health_unreachable',
               accountId: ref.read(activeAccountIdProvider),
             );
         state = state.copyWith(
@@ -289,14 +316,14 @@ class HealthController extends Notifier<HealthScreenState> {
           report: synthesized,
           isRefreshing: false,
           isUnreachable: true,
-          errorMessage:
-              'Backend unreachable — every service is shown as down until the API answers again.',
+          errorMessage: rateLimited
+              ? 'Health endpoint rate-limited (429) — pausing background refresh before retrying.'
+              : 'Backend unreachable — every service is shown as down until the API answers again.',
           refreshCount: state.refreshCount + 1,
         );
         return;
       }
 
-      final statusCode = err is HugoApiException ? err.statusCode : null;
       final message = statusCode == 403
           ? 'Access denied (403) while fetching fleet health.'
           : (err is HugoApiException
@@ -321,4 +348,6 @@ class HealthController extends Notifier<HealthScreenState> {
 }
 
 final healthControllerProvider =
-    NotifierProvider<HealthController, HealthScreenState>(HealthController.new);
+    NotifierProvider.autoDispose<HealthController, HealthScreenState>(
+  HealthController.new,
+);

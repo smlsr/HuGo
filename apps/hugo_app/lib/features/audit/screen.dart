@@ -79,9 +79,11 @@ class _AuditScreenState extends ConsumerState<AuditScreen> {
   @override
   void initState() {
     super.initState();
-    _actorController = TextEditingController();
-    _actionController = TextEditingController();
-    _targetController = TextEditingController();
+    final activeFilter = ref.read(auditControllerProvider).filter;
+    _actorController = TextEditingController(text: activeFilter.actor);
+    _actionController = TextEditingController(text: activeFilter.action);
+    _targetController = TextEditingController(text: activeFilter.target);
+    _selectedOutcome = activeFilter.outcome;
   }
 
   @override

@@ -149,6 +149,44 @@ class FleetVersionNotifier extends Notifier<FleetVersionState> {
     return const FleetVersionState();
   }
 
+  /// Synchronizes the shell parity state from an already-fetched [FleetReport]
+  /// (e.g. from `/health`) without issuing a second rate-limited HTTP request.
+  void syncReport(FleetReport report) {
+    if (_disposed || !ref.mounted) return;
+    final localInfo = ref.read(buildInfoProvider);
+    final emitter = ref.read(hugoShellEventEmitterProvider);
+    final remoteVersion = report.version.trim();
+    final unreachable =
+        remoteVersion.isEmpty || remoteVersion == kUnreachableFleetVersion;
+    final next = FleetVersionState(
+      fleetVersion: remoteVersion,
+      isUnreachable: unreachable,
+      hasChecked: true,
+      lastCheckedAt: DateTime.now().toUtc(),
+      lastReport: report,
+    );
+    state = next;
+    if (next.hasUpdateFor(localInfo)) {
+      emitter.info(
+        msg: 'fleet reference version differs from client build',
+        outcome: 'version_drift_detected',
+      );
+    }
+  }
+
+  /// Marks the fleet version state unreachable when a live health fetch fails
+  /// (offline, HTTP 503 `fleet_unavailable`, or HTTP 429 rate limit).
+  void markUnreachable() {
+    if (_disposed || !ref.mounted) return;
+    state = FleetVersionState(
+      fleetVersion: null,
+      isUnreachable: true,
+      hasChecked: true,
+      lastCheckedAt: DateTime.now().toUtc(),
+      lastReport: null,
+    );
+  }
+
   /// Runs a single-flight fleet version parity check immediately.
   Future<FleetVersionState> checkNow() {
     if (_disposed || !ref.mounted) {

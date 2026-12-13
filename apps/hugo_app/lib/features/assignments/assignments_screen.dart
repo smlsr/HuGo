@@ -85,7 +85,15 @@ class AssignmentsScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final boardState = ref.watch(assignmentsControllerProvider);
+    final permissionsAsync = ref.watch(shellPermissionsProvider);
+    final permissions = permissionsAsync.maybeWhen(
+      data: (ShellPermissions p) => p,
+      orElse: ShellPermissions.empty,
+    );
+    final canRead = permissions.can('assignment', 'read');
     final effectiveStatus = forcedStatus ?? boardState.status;
+    final showRestricted =
+        !canRead && forcedStatus == null && permissionsAsync.hasValue;
 
     return KeyedSubtree(
       key: const Key('assignments-page'),
@@ -98,6 +106,7 @@ class AssignmentsScreen extends ConsumerWidget {
               _AssignmentsHeader(
                 statusFilter: boardState.statusFilter,
                 columns: boardState.resolvedColumns,
+                canRead: !showRestricted,
                 onFilterStatus: (String nextStatus) {
                   ref
                       .read(assignmentsControllerProvider.notifier)
@@ -128,49 +137,55 @@ class AssignmentsScreen extends ConsumerWidget {
                   ),
                 ),
               Expanded(
-                child: HugoScreenStateView(
-                  status: effectiveStatus,
-                  title: 'A2A Delegation Board',
-                  emptyMessage: boardState.statusFilter.isEmpty
-                      ? 'No agent-to-agent assignments recorded yet.'
-                      : 'No assignments in "${_assignmentStatusLabel(boardState.statusFilter)}" status.',
-                  errorMessage: boardState.errorMessage ??
-                      'Unable to load A2A delegation board.',
-                  offlineMessage: boardState.errorMessage ??
-                      'Offline — showing cached A2A delegation board',
-                  animateSkeleton: false,
-                  onRetry: () {
-                    ref.read(assignmentsControllerProvider.notifier).refresh();
-                  },
-                  emptyAction: boardState.statusFilter.isNotEmpty
-                      ? HugoButton(
-                          key: const Key('assignment-filter-reset'),
-                          label: 'Show all statuses',
-                          variant: HugoButtonVariant.secondary,
-                          onPressed: () {
+                child: showRestricted
+                    ? _AssignmentsRestrictedView()
+                    : HugoScreenStateView(
+                        status: effectiveStatus,
+                        title: 'A2A Delegation Board',
+                        emptyMessage: boardState.statusFilter.isEmpty
+                            ? 'No agent-to-agent assignments recorded yet.'
+                            : 'No assignments in "${_assignmentStatusLabel(boardState.statusFilter)}" status.',
+                        errorMessage: boardState.errorMessage ??
+                            'Unable to load A2A delegation board.',
+                        offlineMessage: boardState.errorMessage ??
+                            'Offline — showing cached A2A delegation board',
+                        animateSkeleton: false,
+                        onRetry: () {
+                          ref
+                              .read(assignmentsControllerProvider.notifier)
+                              .refresh();
+                        },
+                        emptyAction: boardState.statusFilter.isNotEmpty
+                            ? HugoButton(
+                                key: const Key('assignment-filter-reset'),
+                                label: 'Show all statuses',
+                                variant: HugoButtonVariant.secondary,
+                                onPressed: () {
+                                  ref
+                                      .read(
+                                        assignmentsControllerProvider.notifier,
+                                      )
+                                      .setStatusFilter('');
+                                },
+                              )
+                            : null,
+                        readyChild: _AssignmentsBody(
+                          isWide: isWide,
+                          state: boardState,
+                          onSelect: (Assignment assignment) {
                             ref
                                 .read(assignmentsControllerProvider.notifier)
-                                .setStatusFilter('');
+                                .selectAssignment(assignment);
                           },
-                        )
-                      : null,
-                  readyChild: _AssignmentsBody(
-                    isWide: isWide,
-                    state: boardState,
-                    onSelect: (Assignment assignment) {
-                      ref
-                          .read(assignmentsControllerProvider.notifier)
-                          .selectAssignment(assignment);
-                    },
-                    onCloseDetail: () {
-                      ref
-                          .read(assignmentsControllerProvider.notifier)
-                          .clearSelection();
-                    },
-                    onRequestCancel: (Assignment assignment) =>
-                        _confirmCancel(context, ref, assignment),
-                  ),
-                ),
+                          onCloseDetail: () {
+                            ref
+                                .read(assignmentsControllerProvider.notifier)
+                                .clearSelection();
+                          },
+                          onRequestCancel: (Assignment assignment) =>
+                              _confirmCancel(context, ref, assignment),
+                        ),
+                      ),
               ),
             ],
           );
@@ -237,16 +252,52 @@ class AssignmentsScreen extends ConsumerWidget {
   }
 }
 
+class _AssignmentsRestrictedView extends StatelessWidget {
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.hugoTokens;
+    return Center(
+      key: const Key('assignments-forbidden'),
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 480),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              HugoStatusPill(
+                kind: HugoStatusKind.error,
+                label: 'Access denied (403)',
+              ),
+              const SizedBox(height: 12),
+              Text(
+                'Access denied (403): assignment:read permission is required.',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: tokens.typeBodySize,
+                  color: tokens.inkSecondary,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _AssignmentsHeader extends StatelessWidget {
   const _AssignmentsHeader({
     required this.statusFilter,
     required this.columns,
+    required this.canRead,
     required this.onFilterStatus,
     required this.onRefresh,
   });
 
   final String statusFilter;
   final AssignmentBoardColumns columns;
+  final bool canRead;
   final ValueChanged<String> onFilterStatus;
   final VoidCallback onRefresh;
 
@@ -277,120 +328,125 @@ class _AssignmentsHeader extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 12),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: <Widget>[
-                PopupMenuButton<String>(
-                  key: const Key('assignment-filter-status'),
-                  initialValue: statusFilter,
-                  onSelected: onFilterStatus,
-                  itemBuilder: (BuildContext context) => _kAssignmentStatuses
-                      .map(
-                        (String value) => PopupMenuItem<String>(
-                          key: Key(
-                            value.isEmpty
-                                ? 'assignment-filter-option-all'
-                                : 'assignment-filter-option-$value',
+            if (canRead) ...<Widget>[
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: <Widget>[
+                  PopupMenuButton<String>(
+                    key: const Key('assignment-filter-status'),
+                    initialValue: statusFilter,
+                    onSelected: onFilterStatus,
+                    itemBuilder: (BuildContext context) => _kAssignmentStatuses
+                        .map(
+                          (String value) => PopupMenuItem<String>(
+                            key: Key(
+                              value.isEmpty
+                                  ? 'assignment-filter-option-all'
+                                  : 'assignment-filter-option-$value',
+                            ),
+                            value: value,
+                            child: Text(_assignmentStatusLabel(value)),
                           ),
-                          value: value,
-                          child: Text(_assignmentStatusLabel(value)),
-                        ),
-                      )
-                      .toList(growable: false),
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: tokens.fillControl,
-                      borderRadius: BorderRadius.circular(tokens.radiusMd),
-                      border: Border.all(color: tokens.fillBorder),
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 8,
+                        )
+                        .toList(growable: false),
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: tokens.fillControl,
+                        borderRadius: BorderRadius.circular(tokens.radiusMd),
+                        border: Border.all(color: tokens.fillBorder),
                       ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          Icon(
-                            Icons.filter_list,
-                            size: 16,
-                            color: tokens.inkPrimary,
-                          ),
-                          const SizedBox(width: 6),
-                          Text(
-                            'Status: ${_assignmentStatusLabel(statusFilter)}',
-                            style: TextStyle(
-                              fontSize: tokens.typeBodySize,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            Icon(
+                              Icons.filter_list,
+                              size: 16,
                               color: tokens.inkPrimary,
                             ),
-                          ),
-                        ],
+                            const SizedBox(width: 6),
+                            Text(
+                              'Status: ${_assignmentStatusLabel(statusFilter)}',
+                              style: TextStyle(
+                                fontSize: tokens.typeBodySize,
+                                color: tokens.inkPrimary,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
-                ),
-                HugoButton(
-                  key: const Key('assignments-refresh'),
-                  label: 'Refresh',
-                  leadingIcon: Icons.refresh,
-                  variant: HugoButtonVariant.secondary,
-                  size: HugoButtonSize.sm,
-                  onPressed: onRefresh,
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              children: <Widget>[
-                _ColumnChip(
-                  status: 'open',
-                  label: 'Open (${columns.open.length})',
-                  selected: statusFilter == 'open',
-                  onTap: () =>
-                      onFilterStatus(statusFilter == 'open' ? '' : 'open'),
-                ),
-                _ColumnChip(
-                  status: 'working',
-                  label: 'Working (${columns.working.length})',
-                  selected: statusFilter == 'working',
-                  onTap: () =>
-                      onFilterStatus(statusFilter == 'working' ? '' : 'working'),
-                ),
-                _ColumnChip(
-                  status: 'waiting',
-                  label: 'Waiting (${columns.waiting.length})',
-                  selected: statusFilter == 'waiting',
-                  onTap: () =>
-                      onFilterStatus(statusFilter == 'waiting' ? '' : 'waiting'),
-                ),
-                _ColumnChip(
-                  status: 'done',
-                  label: 'Done (${columns.done.length})',
-                  selected: statusFilter == 'done',
-                  onTap: () =>
-                      onFilterStatus(statusFilter == 'done' ? '' : 'done'),
-                ),
-                _ColumnChip(
-                  status: 'failed',
-                  label: 'Failed (${columns.failed.length})',
-                  selected: statusFilter == 'failed',
-                  onTap: () =>
-                      onFilterStatus(statusFilter == 'failed' ? '' : 'failed'),
-                ),
-                _ColumnChip(
-                  status: 'cancelled',
-                  label: 'Cancelled (${columns.cancelled.length})',
-                  selected: statusFilter == 'cancelled',
-                  onTap: () => onFilterStatus(
-                    statusFilter == 'cancelled' ? '' : 'cancelled',
+                  HugoButton(
+                    key: const Key('assignments-refresh'),
+                    label: 'Refresh',
+                    leadingIcon: Icons.refresh,
+                    variant: HugoButtonVariant.secondary,
+                    size: HugoButtonSize.sm,
+                    onPressed: onRefresh,
                   ),
-                ),
-              ],
-            ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: <Widget>[
+                  _ColumnChip(
+                    status: 'open',
+                    label: 'Open (${columns.open.length})',
+                    selected: statusFilter == 'open',
+                    onTap: () =>
+                        onFilterStatus(statusFilter == 'open' ? '' : 'open'),
+                  ),
+                  _ColumnChip(
+                    status: 'working',
+                    label: 'Working (${columns.working.length})',
+                    selected: statusFilter == 'working',
+                    onTap: () => onFilterStatus(
+                      statusFilter == 'working' ? '' : 'working',
+                    ),
+                  ),
+                  _ColumnChip(
+                    status: 'waiting',
+                    label: 'Waiting (${columns.waiting.length})',
+                    selected: statusFilter == 'waiting',
+                    onTap: () => onFilterStatus(
+                      statusFilter == 'waiting' ? '' : 'waiting',
+                    ),
+                  ),
+                  _ColumnChip(
+                    status: 'done',
+                    label: 'Done (${columns.done.length})',
+                    selected: statusFilter == 'done',
+                    onTap: () =>
+                        onFilterStatus(statusFilter == 'done' ? '' : 'done'),
+                  ),
+                  _ColumnChip(
+                    status: 'failed',
+                    label: 'Failed (${columns.failed.length})',
+                    selected: statusFilter == 'failed',
+                    onTap: () => onFilterStatus(
+                      statusFilter == 'failed' ? '' : 'failed',
+                    ),
+                  ),
+                  _ColumnChip(
+                    status: 'cancelled',
+                    label: 'Cancelled (${columns.cancelled.length})',
+                    selected: statusFilter == 'cancelled',
+                    onTap: () => onFilterStatus(
+                      statusFilter == 'cancelled' ? '' : 'cancelled',
+                    ),
+                  ),
+                ],
+              ),
+            ],
           ],
         ),
       ),

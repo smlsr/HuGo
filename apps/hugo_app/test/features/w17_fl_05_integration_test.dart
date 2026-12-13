@@ -12,10 +12,10 @@ import '../../integration_test/health_test.dart' as health_int;
 
 void main() {
   group('W17-FL-05 end-to-end HugoApp + HugoApi integration tests', () {
-    audit_int.main();
-    health_int.main();
-    account_settings_int.main();
-    assignments_int.main();
-    credentials_int.main();
+    audit_int.registerAuditIntegrationTests();
+    health_int.registerHealthIntegrationTests();
+    account_settings_int.registerAccountSettingsIntegrationTests();
+    assignments_int.registerAssignmentsIntegrationTests();
+    credentials_int.registerCredentialsIntegrationTests();
   });
 }

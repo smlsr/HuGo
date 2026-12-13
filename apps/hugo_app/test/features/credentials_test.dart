@@ -178,10 +178,20 @@ Future<void> _pumpVault(
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
 
+  final tokenStore = InMemoryAuthTokenStore(
+    const AuthSessionTokens(
+      accessToken: 'tok_test_vault',
+      refreshToken: 'ref_test_vault',
+      accountId: 'acct_acme',
+    ),
+  );
+  addTearDown(tokenStore.dispose);
+
   await tester.pumpWidget(
     ProviderScope(
       key: scopeKey,
       overrides: [
+        authTokenStoreProvider.overrideWithValue(tokenStore),
         credentialsDataSourceProvider.overrideWithValue(dataSource),
         allEventsProvider.overrideWith(
           (ref) => const Stream<HugoEvent>.empty(),
@@ -396,6 +406,82 @@ void main() {
         final src = entity.readAsStringSync();
         expect(forbiddenRoleCheck.hasMatch(src), isFalse, reason: entity.path);
       }
+    },
+  );
+
+  testWidgets(
+    'AC6: payload keys match Vault contract (totp_seed, login username+password on rotate), selection/revoke clears secret input & resyncs grants, and sign-out wipes vault state',
+    (WidgetTester tester) async {
+      // Payload key contract verification.
+      expect(
+        buildCredentialPayload(
+          kind: CredentialKind.totpSeed,
+          secretValue: 'JBSWY3DPEHPK3PXP',
+        ),
+        const <String, String>{'totp_seed': 'JBSWY3DPEHPK3PXP'},
+      );
+      expect(
+        buildCredentialPayload(
+          kind: CredentialKind.login,
+          secretValue: 'Secret!1',
+          usernameHint: 'ops@acme.test',
+        ),
+        const <String, String>{
+          'username': 'ops@acme.test',
+          'password': 'Secret!1',
+        },
+      );
+      expect(
+        buildCredentialPayload(
+          kind: CredentialKind.apiToken,
+          secretValue: 'tok_123',
+        ),
+        const <String, String>{'token': 'tok_123'},
+      );
+
+      final dataSource = _FakeCredentialsDataSource();
+      await _pumpVault(tester, dataSource: dataSource);
+
+      // Rotating login credential preserves username from usernameHint.
+      await tester.ensureVisible(
+        find.byKey(const Key('credential-rotate-secret-input')),
+      );
+      await tester.enterText(
+        find.byKey(const Key('credential-rotate-secret-input')),
+        'NewPassword!2',
+      );
+      await tester.tap(find.byKey(const Key('credential-rotate')));
+      await tester.pumpAndSettle();
+      expect(dataSource.rotatedRequests.last.payload?['username'], 'ops@acme.test');
+      expect(dataSource.rotatedRequests.last.payload?['password'], 'NewPassword!2');
+
+      // Typing a draft secret then revoking clears the rotate secret input.
+      await tester.enterText(
+        find.byKey(const Key('credential-rotate-secret-input')),
+        'DraftSecretBeforeRevoke',
+      );
+      await tester.ensureVisible(find.byKey(const Key('credential-revoke')));
+      await tester.tap(find.byKey(const Key('credential-revoke')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('credential-revoke-confirm')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('DraftSecretBeforeRevoke'), findsNothing);
+
+      // Switching to cred_acct_02 syncs its exact allowedBotIds.
+      await tester.tap(find.byKey(const Key('credential-row-cred_acct_02')));
+      await tester.pumpAndSettle();
+      final grantsField = tester.widget<HugoTextField>(
+        find.byKey(const Key('credential-grants-input')),
+      );
+      expect(grantsField.controller?.text, 'bot_atlas, bot_ledger');
+
+      // Sign-out wipes cached credentials immediately.
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(CredentialsScreen)),
+      );
+      container.read(authStateProvider.notifier).signOut();
+      await tester.pumpAndSettle();
+      expect(container.read(credentialsControllerProvider).items, isEmpty);
     },
   );
 }

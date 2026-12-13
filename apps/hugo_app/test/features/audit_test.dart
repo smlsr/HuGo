@@ -137,9 +137,19 @@ Future<void> _pumpAudit(
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
 
+  final tokenStore = InMemoryAuthTokenStore(
+    const AuthSessionTokens(
+      accessToken: 'tok_test_audit',
+      refreshToken: 'ref_test_audit',
+      accountId: 'acct_acme',
+    ),
+  );
+  addTearDown(tokenStore.dispose);
+
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
+        authTokenStoreProvider.overrideWithValue(tokenStore),
         auditDataSourceProvider.overrideWithValue(dataSource),
         allEventsProvider.overrideWith(
           (ref) => const Stream<HugoEvent>.empty(),
@@ -323,4 +333,83 @@ void main() {
       );
     }
   });
+
+  testWidgets(
+    'AC7: sign-out and tenant switch wipe cached audit events/CSV and remount restores active filter controls',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final dataSource = _FakeAuditDataSource();
+      final tokenStore = InMemoryAuthTokenStore(
+        const AuthSessionTokens(
+          accessToken: 'tok_test_audit',
+          refreshToken: 'ref_test_audit',
+          accountId: 'acct_acme',
+        ),
+      );
+      addTearDown(tokenStore.dispose);
+
+      final container = ProviderContainer(
+        overrides: [
+          authTokenStoreProvider.overrideWithValue(tokenStore),
+          auditDataSourceProvider.overrideWithValue(dataSource),
+          allEventsProvider.overrideWith(
+            (ref) => const Stream<HugoEvent>.empty(),
+          ),
+          shellPermissionsProvider.overrideWith(
+            (ref) async => _ownerAuditPermissions(),
+          ),
+          auditExportSaverProvider.overrideWithValue(
+            (String filename, String csv) async => filename,
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: HugoTheme.build(mode: HugoThemeMode.dark),
+            home: const Scaffold(
+              body: AuditScreen(key: Key('initial-audit')),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await container.read(auditControllerProvider.notifier).applyFilter(
+            const AuditFilter(actor: 'owner@acme.test', outcome: 'allow'),
+          );
+      await container.read(auditControllerProvider.notifier).exportCsv();
+      await tester.pumpAndSettle();
+      expect(container.read(auditControllerProvider).events, isNotEmpty);
+      expect(container.read(auditControllerProvider).lastExport, isNotNull);
+
+      // Remounting AuditScreen seeds text controllers & outcome from controller filter.
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: HugoTheme.build(mode: HugoThemeMode.dark),
+            home: const Scaffold(
+              body: AuditScreen(key: Key('remounted-audit')),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('owner@acme.test'), findsWidgets);
+
+      // Sign-out wipes cached events and lastExport immediately.
+      container.read(authStateProvider.notifier).signOut();
+      await tester.pumpAndSettle();
+      expect(container.read(auditControllerProvider).events, isEmpty);
+      expect(container.read(auditControllerProvider).lastExport, isNull);
+    },
+  );
 }

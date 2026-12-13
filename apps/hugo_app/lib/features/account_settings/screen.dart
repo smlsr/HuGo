@@ -150,6 +150,25 @@ class AccountSettingsScreen extends ConsumerWidget {
                     message: settingsState.actionError!,
                   ),
                 ),
+              if (effectiveStatus == HugoScreenStatus.offline)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: HugoButton(
+                      key: const Key('settings-offline-retry'),
+                      label: 'Retry connection',
+                      leadingIcon: Icons.refresh,
+                      variant: HugoButtonVariant.secondary,
+                      size: HugoButtonSize.sm,
+                      onPressed: () {
+                        ref
+                            .read(accountSettingsControllerProvider.notifier)
+                            .load();
+                      },
+                    ),
+                  ),
+                ),
               Expanded(
                 child: HugoScreenStateView(
                   status: effectiveStatus,
@@ -200,20 +219,11 @@ class AccountSettingsScreen extends ConsumerWidget {
     required FleetVersionState fleetState,
   }) async {
     final platform = resolveClientPlatformLabel();
-    final fleetVersion = fleetState.fleetVersion ?? kUnreachableFleetVersion;
-    final bool unreachable =
-        fleetVersion.isEmpty || fleetVersion == kUnreachableFleetVersion;
-    final bool drifted = fleetState.hasUpdateFor(buildInfo);
-    final bool matched = !unreachable && !drifted;
-    final parityKind = unreachable
-        ? HugoStatusKind.error
-        : (matched ? HugoStatusKind.ok : HugoStatusKind.warn);
-    final parityLabel =
-        unreachable ? 'UNREACHABLE' : (matched ? 'MATCH' : 'DRIFT');
+    final parity = _resolveFleetParity(buildInfo, fleetState);
 
     final copyPayload =
         'HuGo v${buildInfo.version} (build #${buildInfo.build}, commit ${buildInfo.shortHash}, '
-        'built ${buildInfo.buildDate}, platform $platform, api $fleetVersion, parity $parityLabel)';
+        'built ${buildInfo.buildDate}, platform $platform, api ${parity.fleetVersion}, parity ${parity.label})';
 
     await showHugoDialog<void>(
       context: context,
@@ -221,9 +231,9 @@ class AccountSettingsScreen extends ConsumerWidget {
         return _AboutHugoDialog(
           buildInfo: buildInfo,
           platform: platform,
-          fleetVersion: fleetVersion,
-          parityKind: parityKind,
-          parityLabel: parityLabel,
+          fleetVersion: parity.fleetVersion,
+          parityKind: parity.kind,
+          parityLabel: parity.label,
           copyPayload: copyPayload,
           onOpenHealth: () {
             Navigator.of(dialogContext).pop();
@@ -233,6 +243,29 @@ class AccountSettingsScreen extends ConsumerWidget {
       },
     );
   }
+}
+
+({HugoStatusKind kind, String label, String fleetVersion}) _resolveFleetParity(
+  UiBuildInfo buildInfo,
+  FleetVersionState fleetState,
+) {
+  final fleetVersion = fleetState.fleetVersion ?? kUnreachableFleetVersion;
+  final unreachable = fleetState.isUnreachable ||
+      fleetVersion.trim().isEmpty ||
+      fleetVersion == kUnreachableFleetVersion;
+  if (unreachable) {
+    return (
+      kind: HugoStatusKind.error,
+      label: 'UNREACHABLE',
+      fleetVersion: kUnreachableFleetVersion,
+    );
+  }
+  final drifted = fleetState.hasUpdateFor(buildInfo);
+  return (
+    kind: drifted ? HugoStatusKind.warn : HugoStatusKind.ok,
+    label: drifted ? 'DRIFT' : 'MATCH',
+    fleetVersion: fleetVersion,
+  );
 }
 
 class _AboutHugoDialog extends StatefulWidget {
@@ -700,13 +733,12 @@ class _SettingsBody extends StatelessWidget {
       ),
     );
 
+    final versionParity = _resolveFleetParity(buildInfo, fleetState);
     final versionCard = _SettingsSectionCard(
       key: const Key('app-version-footer'),
       title: 'Client Build & Version Info',
-      statusKind: fleetState.hasUpdateFor(buildInfo)
-          ? HugoStatusKind.warn
-          : HugoStatusKind.ok,
-      statusLabel: fleetState.hasUpdateFor(buildInfo) ? 'DRIFT' : 'MATCH',
+      statusKind: versionParity.kind,
+      statusLabel: versionParity.label,
       child: Wrap(
         spacing: 12,
         runSpacing: 8,

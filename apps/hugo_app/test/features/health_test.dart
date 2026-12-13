@@ -122,6 +122,7 @@ Future<void> _pumpHealth(
   ShellPermissions? permissions,
   HugoScreenStatus? forcedStatus,
   Size size = const Size(1280, 800),
+  Key? scopeKey,
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1.0;
@@ -130,6 +131,7 @@ Future<void> _pumpHealth(
 
   await tester.pumpWidget(
     ProviderScope(
+      key: scopeKey,
       overrides: [
         buildInfoProvider.overrideWithValue(_localBuild),
         fleetVersionFetcherProvider.overrideWithValue(fetcher),
@@ -361,4 +363,105 @@ void main() {
       expect(forbiddenRoleCheck.hasMatch(src), isFalse, reason: entity.path);
     }
   });
+
+  testWidgets(
+    'AC7: compact loading view never overflows, down rows render DOWN (never DRIFT), absent corpus shows NOT REPORTED, and 503/429 mark unreachable',
+    (WidgetTester tester) async {
+      // Compact viewport loading state must scroll without RenderFlex overflow
+      // (body height < 360px skeleton stack height).
+      await _pumpHealth(
+        tester,
+        fetcher: () async => _fleetReport(),
+        forcedStatus: HugoScreenStatus.loading,
+        size: const Size(390, 420),
+      );
+      expect(find.byKey(const Key('system-health-loading')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      // Down row (including stale runnerd with real version) shows DOWN, never DRIFT,
+      // and absent corpus rows render NOT REPORTED (not UP).
+      final downReport = FleetReport(
+        status: 'degraded',
+        service: 'hugo-cloud-api',
+        mode: 'live',
+        checkedAt: '2026-12-12T10:00:00Z',
+        version: _localBuild.version,
+        schemaVersion: '00014',
+        allUp: false,
+        allVersionMatch: false,
+        totalServices: 2,
+        upServices: 1,
+        matchedServices: 1,
+        services: <FleetServiceRow>[
+          FleetServiceRow(
+            service: 'hugo-cloud-api',
+            program: 'Platform',
+            module: 'API',
+            kind: 'gateway',
+            status: 'ok',
+            version: _localBuild.version,
+            versionMatch: true,
+          ),
+          FleetServiceRow(
+            service: 'hugo-cloud-worker',
+            program: 'Platform',
+            module: 'WORKER',
+            kind: 'worker',
+            status: 'down',
+            version: '0.1.0.41.1a2b3c4d5',
+            versionMatch: false,
+          ),
+        ],
+        runnerd: <FleetServiceRow>[
+          FleetServiceRow(
+            service: 'agent-1',
+            program: 'Host',
+            module: 'HUGOD',
+            kind: 'agent',
+            status: 'down',
+            version: _localBuild.version,
+            versionMatch: false,
+          ),
+        ],
+      );
+      await _pumpHealth(
+        tester,
+        fetcher: () async => downReport,
+        scopeKey: const Key('health-down-scope'),
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('health-row-hugo-cloud-worker')),
+          matching: find.text('DRIFT'),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('health-row-hugo-cloud-worker')),
+          matching: find.text('DOWN'),
+        ),
+        findsWidgets,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('health-card-corpus')),
+          matching: find.text('NOT REPORTED'),
+        ),
+        findsOneWidget,
+      );
+
+      // HTTP 429 transitions to unreachable offline state.
+      await _pumpHealth(
+        tester,
+        fetcher: () async => throw const HugoApiException(
+          statusCode: 429,
+          message: 'rate limited',
+        ),
+        scopeKey: const Key('health-429-scope'),
+      );
+      expect(find.byKey(const Key('screen-state-offline')), findsOneWidget);
+      expect(find.byKey(const Key('system-health-unreachable')), findsOneWidget);
+    },
+  );
 }

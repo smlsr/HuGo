@@ -1,6 +1,7 @@
 // Ticket: CAP-A2A-FL
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
@@ -14,6 +15,7 @@ import 'package:hugo_app/app/router.dart';
 import 'package:hugo_app/app/version_footer.dart';
 import 'package:hugo_app/data/data.dart';
 import 'package:hugo_app/platform/build_info.dart';
+import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 const UiBuildInfo _buildInfo = UiBuildInfo(
@@ -25,11 +27,25 @@ const UiBuildInfo _buildInfo = UiBuildInfo(
   buildDate: '2026-12-12T12:00:00Z',
 );
 
+Uri? _resolveLiveBaseUrl(Uri? override) {
+  if (override != null) return override;
+  const fromDefine = String.fromEnvironment('HUGO_BASE_URL');
+  if (fromDefine.trim().isNotEmpty) return Uri.parse(fromDefine.trim());
+  final fromEnv = Platform.environment['HUGO_BASE_URL']?.trim() ?? '';
+  if (fromEnv.isNotEmpty) return Uri.parse(fromEnv);
+  final liveFlag = Platform.environment['INTEGRATION_LIVE']?.trim() ?? '';
+  if (liveFlag == '1' || liveFlag.toLowerCase() == 'true') {
+    return Uri.parse('https://hugo.localtest.me');
+  }
+  return null;
+}
+
 class _AssignmentsWireAdapter implements HttpClientAdapter {
   _AssignmentsWireAdapter(this.items);
 
   final List<Assignment> items;
   final List<String> cancelledIds = <String>[];
+  final List<String?> seenRootIds = <String?>[];
 
   @override
   Future<ResponseBody> fetch(
@@ -42,7 +58,14 @@ class _AssignmentsWireAdapter implements HttpClientAdapter {
 
     if (method == 'GET' && path == '/api/v1/assignments') {
       final statusFilter = options.queryParameters['status']?.toString();
+      final rootId = options.queryParameters['root_id']?.toString();
+      if (rootId != null && rootId.isNotEmpty) {
+        seenRootIds.add(rootId);
+      }
       final filtered = items.where((a) {
+        if (rootId != null && rootId.isNotEmpty && a.rootId != rootId) {
+          return false;
+        }
         if (statusFilter != null &&
             statusFilter.isNotEmpty &&
             a.status.value != statusFilter) {
@@ -110,14 +133,56 @@ class _AssignmentsWireAdapter implements HttpClientAdapter {
   void close({bool force = false}) {}
 }
 
-void main() {
+void registerAssignmentsIntegrationTests({Uri? liveBaseUrl}) {
   testWidgets(
-    'CAP-A2A-FL integration: /assignments filters, inspects detail pane, and cancels via real AssignmentsApi',
+    'CAP-A2A-FL integration: /assignments filters, inspects full root_id tree + detail pane, and cancels via real AssignmentsApi',
     (WidgetTester tester) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
+
+      final resolvedLive = _resolveLiveBaseUrl(liveBaseUrl);
+      if (resolvedLive != null) {
+        final accessToken = Platform.environment['HUGO_ACCESS_TOKEN'] ?? '';
+        final refreshToken = Platform.environment['HUGO_REFRESH_TOKEN'] ?? '';
+        final accountId = Platform.environment['HUGO_ACCOUNT_ID'] ?? 'acct_acme';
+        final tokenStore = InMemoryAuthTokenStore(
+          accessToken.isNotEmpty
+              ? AuthSessionTokens(
+                  accessToken: accessToken,
+                  refreshToken: refreshToken,
+                  accountId: accountId,
+                )
+              : null,
+        );
+        addTearDown(tokenStore.dispose);
+        final dio = Dio(
+          BaseOptions(
+            baseUrl: resolvedLive.toString(),
+            headers: <String, Object?>{
+              if (accessToken.isNotEmpty) 'Authorization': 'Bearer $accessToken',
+              if (accountId.isNotEmpty) 'X-Hugo-Account': accountId,
+            },
+          ),
+        );
+        final api = HugoApi(dio: dio);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              authTokenStoreProvider.overrideWithValue(tokenStore),
+              hugoApiProvider.overrideWithValue(api),
+              initialRouteLocationProvider
+                  .overrideWithValue(HugoRoutes.assignments),
+            ],
+            child: const HugoApp(),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('assignments-page')), findsOneWidget);
+        return;
+      }
 
       final wire = _AssignmentsWireAdapter(<Assignment>[
         Assignment(
@@ -178,6 +243,7 @@ void main() {
             initialRouteLocationProvider.overrideWithValue(
               HugoRoutes.assignments,
             ),
+            fleetVersionCheckIntervalProvider.overrideWithValue(Duration.zero),
             fleetVersionFetcherProvider.overrideWithValue(
               () async => FleetReport(
                 status: 'ok',
@@ -218,6 +284,7 @@ void main() {
       await tester.tap(find.byKey(const Key('assignment-row')));
       await tester.pumpAndSettle();
 
+      expect(wire.seenRootIds, contains('asgn_01'));
       expect(find.byKey(const Key('assignment-detail-pane')), findsOneWidget);
       expect(find.textContaining('sha256-manifest.txt'), findsOneWidget);
 
@@ -230,4 +297,9 @@ void main() {
       expect(find.byKey(const Key('assignment-cancel')), findsNothing);
     },
   );
+}
+
+void main() {
+  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  registerAssignmentsIntegrationTests();
 }

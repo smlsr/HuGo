@@ -7,6 +7,7 @@ import 'package:hugo_api/events.gen.dart';
 import 'package:hugo_api/hugo_api.dart';
 import 'package:meta/meta.dart';
 
+import '../../app/auth_state.dart';
 import '../../app/screen_state.dart';
 import '../../data/data.dart';
 
@@ -266,6 +267,16 @@ class AuditController extends Notifier<AuditState> {
 
   @override
   AuditState build() {
+    // Watch auth & active tenant so signing out or switching accounts wipes
+    // cached audit events, filters, and CSV export results immediately.
+    final authState = ref.watch(authStateProvider);
+    ref.watch(activeAccountIdProvider);
+    _requestGeneration++;
+
+    if (!authState.isSignedIn) {
+      return const AuditState(status: HugoScreenStatus.empty);
+    }
+
     ref.listen<AsyncValue<HugoEvent>>(allEventsProvider, (_, next) {
       next.whenData((event) {
         if (event is AuditAppendedEvent) {

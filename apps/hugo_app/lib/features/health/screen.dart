@@ -11,6 +11,17 @@ import 'controller.dart';
 
 const double _kHealthWideBreakpoint = 840.0;
 
+bool _isRowUp(String status) {
+  switch (status.trim().toLowerCase()) {
+    case 'ok':
+    case 'up':
+    case 'ready':
+      return true;
+    default:
+      return false;
+  }
+}
+
 HugoStatusKind _serviceStatusKind(String status) {
   switch (status.trim().toLowerCase()) {
     case 'ok':
@@ -194,11 +205,12 @@ class _HealthHeader extends StatelessWidget {
 class _HealthLoadingView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
-    return Padding(
+    return SingleChildScrollView(
       key: const Key('system-health-loading'),
       padding: const EdgeInsets.all(20),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           HugoStatusPill(kind: HugoStatusKind.info, label: 'Loading'),
           const SizedBox(height: 16),
@@ -231,31 +243,86 @@ class _HealthReadyBody extends StatelessWidget {
         buildUnreachableFleetReport(message: 'FLEET_UNREACHABLE');
     final drifted = state.driftedServices;
 
-    final fleetKind = state.isUnreachable || report.status.toLowerCase() == 'down'
+    final fleetKind = state.isUnreachable
         ? HugoStatusKind.error
-        : (report.allUp ? HugoStatusKind.ok : HugoStatusKind.warn);
-    final fleetBadge =
-        state.isUnreachable || report.status.toLowerCase() == 'down'
-            ? 'DOWN'
-            : (report.allUp ? 'UP' : 'DEGRADED');
+        : (report.allUp && report.allVersionMatch
+            ? HugoStatusKind.ok
+            : HugoStatusKind.warn);
+    final fleetBadge = state.isUnreachable
+        ? 'UNREACHABLE'
+        : (report.allUp && report.allVersionMatch ? 'UP' : 'DEGRADED');
 
-    FleetServiceRow? corpusRow;
+    final corpusRows = <FleetServiceRow>[];
+    FleetServiceRow? computerImageRow;
+    FleetServiceRow? pluginsBundleRow;
     for (final row in report.services) {
-      if (row.kind.toLowerCase() == 'corpus') {
-        corpusRow = row;
-        break;
+      final svc = row.service.trim().toLowerCase();
+      final mod = row.module.trim().toLowerCase();
+      final isCorpus = row.kind.trim().toLowerCase() == 'corpus';
+      if (isCorpus) {
+        corpusRows.add(row);
+      }
+      if (computerImageRow == null &&
+          (svc == 'computer-image' || (isCorpus && mod == 'computer'))) {
+        computerImageRow = row;
+      }
+      if (pluginsBundleRow == null &&
+          (svc == 'plugins-bundle' || (isCorpus && mod == 'plugins'))) {
+        pluginsBundleRow = row;
       }
     }
-    final corpusUp = !state.isUnreachable &&
-        (corpusRow == null
-            ? report.allUp && (report.schemaVersion ?? '').isNotEmpty
-            : corpusRow.versionMatch &&
-                _serviceStatusKind(corpusRow.status) == HugoStatusKind.ok);
-    final corpusVersion = corpusRow?.version ??
+
+    final hasSchemaVersion = (report.schemaVersion ?? '').trim().isNotEmpty;
+    final hasCorpusRows = corpusRows.isNotEmpty;
+    final allCorpusRowsUp = corpusRows.every(
+      (row) => _isRowUp(row.status) && row.versionMatch,
+    );
+    final HugoStatusKind corpusKind;
+    final String corpusBadge;
+    if (state.isUnreachable) {
+      corpusKind = HugoStatusKind.error;
+      corpusBadge = 'UNREACHABLE';
+    } else if (!hasCorpusRows) {
+      corpusKind = hasSchemaVersion ? HugoStatusKind.idle : HugoStatusKind.warn;
+      corpusBadge = hasSchemaVersion ? 'NOT REPORTED' : 'DEGRADED';
+    } else if (hasSchemaVersion && allCorpusRowsUp) {
+      corpusKind = HugoStatusKind.ok;
+      corpusBadge = 'UP';
+    } else {
+      corpusKind = HugoStatusKind.warn;
+      corpusBadge = 'DEGRADED';
+    }
+
+    final corpusVersion = computerImageRow?.version ??
+        pluginsBundleRow?.version ??
+        (hasCorpusRows ? corpusRows.first.version : null) ??
         report.skillsBundleVersion ??
-        report.version;
-    final corpusShortHash =
-        corpusRow?.shortHash ?? report.shortHash ?? '—';
+        'not reported';
+    final corpusBuildDate = computerImageRow?.buildDate ??
+        pluginsBundleRow?.buildDate ??
+        (hasCorpusRows ? corpusRows.first.buildDate : null) ??
+        report.buildDate ??
+        'not reported';
+
+    String formatCorpusArtifact(
+      String label,
+      FleetServiceRow? row,
+      String? fallback,
+    ) {
+      if (row == null) {
+        final trimmedFallback = (fallback ?? '').trim();
+        return trimmedFallback.isNotEmpty
+            ? '$label $trimmedFallback'
+            : '$label: not reported';
+      }
+      final ref = (row.shortHash ?? '').trim().isNotEmpty
+          ? row.shortHash!.trim()
+          : row.version;
+      final stateTag = _isRowUp(row.status)
+          ? (row.versionMatch ? 'MATCH' : 'DRIFT')
+          : 'DOWN';
+      return '$label $ref ($stateTag)';
+    }
 
     final cards = <Widget>[
       _SummaryCard(
@@ -280,11 +347,13 @@ class _HealthReadyBody extends StatelessWidget {
       _SummaryCard(
         key: const Key('health-card-corpus'),
         title: 'Computer Image, Plugins & Schema',
-        badgeKind: corpusUp ? HugoStatusKind.ok : HugoStatusKind.warn,
-        badgeLabel: corpusUp ? 'UP' : 'DEGRADED',
+        badgeKind: corpusKind,
+        badgeLabel: corpusBadge,
         value: corpusVersion,
         subtitle:
-            'Plugins bundle $corpusShortHash · Schema v${report.schemaVersion ?? '—'} · Built ${report.buildDate ?? '—'}',
+            '${formatCorpusArtifact('Computer image', computerImageRow, null)} · '
+            '${formatCorpusArtifact('Plugins bundle', pluginsBundleRow, report.skillsBundleVersion)} · '
+            'Schema ${hasSchemaVersion ? 'v${report.schemaVersion!.trim()}' : 'not reported'} · Built $corpusBuildDate',
       ),
     ];
 
@@ -585,18 +654,23 @@ class _FleetServiceTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final tokens = context.hugoTokens;
     final monoFamily = tokens.typeFontMono.split(',').first.trim();
+    final isUp = _isRowUp(row.status);
     final isDrifted =
-        !row.versionMatch && row.version != kUnreachableFleetVersion;
+        isUp && !row.versionMatch && row.version != kUnreachableFleetVersion;
     final uptimeLabel = formatUptime(row.uptimeSec);
     final latencyLabel = row.latencyMs != null ? ' (${row.latencyMs}ms)' : '';
     final runtimeLabel = '${row.go ?? '—'} · $uptimeLabel$latencyLabel';
 
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: isDrifted ? tokens.statusWarnSurface : tokens.surfaceCard,
+        color: !isUp
+            ? tokens.statusErrorSurface
+            : (isDrifted ? tokens.statusWarnSurface : tokens.surfaceCard),
         borderRadius: BorderRadius.circular(tokens.radiusLg),
         border: Border.all(
-          color: isDrifted ? tokens.statusWarn : tokens.fillBorder,
+          color: !isUp
+              ? tokens.statusError
+              : (isDrifted ? tokens.statusWarn : tokens.fillBorder),
         ),
       ),
       child: Padding(
@@ -664,10 +738,14 @@ class _FleetServiceTile extends StatelessWidget {
                   ),
                 ),
                 HugoStatusPill(
-                  kind: row.versionMatch
-                      ? HugoStatusKind.ok
-                      : HugoStatusKind.warn,
-                  label: row.versionMatch ? 'MATCH' : 'DRIFT',
+                  kind: !isUp
+                      ? HugoStatusKind.error
+                      : (row.versionMatch
+                          ? HugoStatusKind.ok
+                          : HugoStatusKind.warn),
+                  label: !isUp
+                      ? 'DOWN'
+                      : (row.versionMatch ? 'MATCH' : 'DRIFT'),
                 ),
               ],
             ),

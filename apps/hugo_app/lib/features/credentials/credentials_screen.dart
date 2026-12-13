@@ -91,6 +91,8 @@ class _CredentialsScreenState extends ConsumerState<CredentialsScreen> {
   CredentialKind _createKind = CredentialKind.login;
   CredentialScope _createScope = CredentialScope.user;
   String? _syncedGrantsForId;
+  int? _syncedGrantsVersion;
+  String? _syncedGrantsValue;
 
   @override
   void initState() {
@@ -117,11 +119,30 @@ class _CredentialsScreenState extends ConsumerState<CredentialsScreen> {
   }
 
   void _syncGrantsController(Credential? selected) {
-    if (selected == null) return;
+    if (selected == null || selected.revokedAt != null) {
+      if (_syncedGrantsForId != null ||
+          _rotateSecretController.text.isNotEmpty ||
+          _grantsController.text.isNotEmpty) {
+        _syncedGrantsForId = null;
+        _syncedGrantsVersion = null;
+        _syncedGrantsValue = null;
+        _rotateSecretController.clear();
+        _grantsController.clear();
+      }
+      return;
+    }
+    final nextGrants = selected.allowedBotIds.join(', ');
     if (_syncedGrantsForId != selected.id) {
       _syncedGrantsForId = selected.id;
-      _grantsController.text = selected.allowedBotIds.join(', ');
+      _syncedGrantsVersion = selected.version;
+      _syncedGrantsValue = nextGrants;
+      _grantsController.text = nextGrants;
       _rotateSecretController.clear();
+    } else if (_syncedGrantsVersion != selected.version ||
+        _syncedGrantsValue != nextGrants) {
+      _syncedGrantsVersion = selected.version;
+      _syncedGrantsValue = nextGrants;
+      _grantsController.text = nextGrants;
     }
   }
 

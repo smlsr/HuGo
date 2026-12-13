@@ -32,17 +32,50 @@ class _FakeAccountSettingsDataSource implements AccountSettingsDataSource {
   });
 
   Object? loadError;
+  Object? endpointsError;
   Completer<PushToken>? registerCompleter;
+  List<NotificationEndpoint>? customEndpoints;
 
   int registerCalls = 0;
   int deleteCalls = 0;
   int logoutCalls = 0;
+  int listEndpointsCalls = 0;
   RegisterPushTokenRequest? lastRegisterRequest;
   String? lastDeletedTokenId;
+  bool _registered = false;
+  String? _activeTokenId;
+
+  List<NotificationEndpoint> _currentEndpoints() {
+    if (customEndpoints != null) return customEndpoints!;
+    return <NotificationEndpoint>[
+      NotificationEndpoint(
+        deviceId: 'dev_current',
+        deviceName: 'Owner Workstation',
+        endpointKind: resolveEndpointKind(),
+        eligibleForNotifications: true,
+        pushRegistered: _registered,
+        pushTokenId: _registered ? _activeTokenId : null,
+        appVersion: _stampedBuild.version,
+      ),
+      NotificationEndpoint(
+        deviceId: 'dev_comp_1',
+        deviceName: 'Atlas Companion',
+        endpointKind: NotificationEndpointKind.NotificationEndpointKindCompanion,
+        eligibleForNotifications: false,
+        pushRegistered: true,
+        pushTokenId: 'ptok_companion_ignored',
+        appVersion: _stampedBuild.version,
+      ),
+    ];
+  }
 
   @override
   Future<AccountSettingsSnapshot> load() async {
     if (loadError != null) throw loadError!;
+    List<NotificationEndpoint> endpoints = const <NotificationEndpoint>[];
+    if (endpointsError == null) {
+      endpoints = _currentEndpoints();
+    }
     return AccountSettingsSnapshot(
       me: Me(
         id: 'usr_owner',
@@ -70,26 +103,16 @@ class _FakeAccountSettingsDataSource implements AccountSettingsDataSource {
         timezone: 'America/New_York',
         updatedAt: DateTime.utc(2026, 12, 12, 10, 0),
       ),
-      endpoints: <NotificationEndpoint>[
-        NotificationEndpoint(
-          deviceId: 'dev_iphone',
-          deviceName: 'Owner iPhone',
-          endpointKind: NotificationEndpointKind.NotificationEndpointKindIos,
-          eligibleForNotifications: true,
-          pushRegistered: false,
-          appVersion: _stampedBuild.version,
-        ),
-        NotificationEndpoint(
-          deviceId: 'dev_comp_1',
-          deviceName: 'Atlas Companion',
-          endpointKind:
-              NotificationEndpointKind.NotificationEndpointKindCompanion,
-          eligibleForNotifications: false,
-          pushRegistered: false,
-          appVersion: _stampedBuild.version,
-        ),
-      ],
+      endpoints: endpoints,
+      activePushTokenId: selectActivePushTokenId(endpoints),
     );
+  }
+
+  @override
+  Future<List<NotificationEndpoint>> listNotificationEndpoints() async {
+    listEndpointsCalls++;
+    if (endpointsError != null) throw endpointsError!;
+    return _currentEndpoints();
   }
 
   @override
@@ -99,7 +122,14 @@ class _FakeAccountSettingsDataSource implements AccountSettingsDataSource {
   }) async {
     registerCalls++;
     lastRegisterRequest = request;
-    if (registerCompleter != null) return registerCompleter!.future;
+    if (registerCompleter != null) {
+      final tok = await registerCompleter!.future;
+      _registered = true;
+      _activeTokenId = tok.id;
+      return tok;
+    }
+    _registered = true;
+    _activeTokenId = 'ptok_01';
     return PushToken(
       id: 'ptok_01',
       userId: 'usr_owner',
@@ -119,6 +149,8 @@ class _FakeAccountSettingsDataSource implements AccountSettingsDataSource {
   }) async {
     deleteCalls++;
     lastDeletedTokenId = tokenId;
+    _registered = false;
+    _activeTokenId = null;
   }
 
   @override
@@ -307,6 +339,7 @@ void main() {
           await tester.pumpWidget(
             ProviderScope(
               overrides: [
+                authStateProvider.overrideWith(_SignedInAuthController.new),
                 buildInfoProvider.overrideWithValue(_stampedBuild),
                 fleetVersionCheckIntervalProvider
                     .overrideWithValue(Duration.zero),
@@ -377,8 +410,10 @@ void main() {
       );
 
       dataSource.loadError = null;
-      await tester.tap(find.byKey(const Key('settings-theme')));
+      await tester.tap(find.byKey(const Key('settings-offline-retry')));
       await tester.pumpAndSettle();
+      expect(find.byKey(const Key('screen-state-ready')), findsOneWidget);
+      expect(find.text('owner@acme.test'), findsOneWidget);
       expect(tester.takeException(), isNull);
 
       final dir = Directory('lib/features/account_settings');
@@ -391,6 +426,99 @@ void main() {
         final src = entity.readAsStringSync();
         expect(forbiddenRoleCheck.hasMatch(src), isFalse, reason: entity.path);
       }
+    },
+  );
+
+  testWidgets(
+    'AC7: unreachable fleet shows UNREACHABLE in version card, 501 endpoints keeps push token ID locally, and companion/other-platform tokens are never selected',
+    (WidgetTester tester) async {
+      // Pure unit check on selectActivePushTokenId.
+      final endpoints = <NotificationEndpoint>[
+        NotificationEndpoint(
+          deviceId: 'dev_comp',
+          endpointKind:
+              NotificationEndpointKind.NotificationEndpointKindCompanion,
+          eligibleForNotifications: false,
+          pushRegistered: true,
+          pushTokenId: 'ptok_companion',
+        ),
+        NotificationEndpoint(
+          deviceId: 'dev_ios',
+          endpointKind: NotificationEndpointKind.NotificationEndpointKindIos,
+          eligibleForNotifications: true,
+          pushRegistered: true,
+          pushTokenId: 'ptok_ios',
+        ),
+      ];
+      expect(
+        selectActivePushTokenId(
+          endpoints,
+          expectedKind: NotificationEndpointKind.NotificationEndpointKindWeb,
+        ),
+        isNull,
+      );
+
+      final dataSource = _FakeAccountSettingsDataSource()
+        ..endpointsError =
+            const HugoApiException(statusCode: 501, message: 'planned');
+
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            initialRouteLocationProvider.overrideWithValue(HugoRoutes.settings),
+            authStateProvider.overrideWith(_SignedInAuthController.new),
+            buildInfoProvider.overrideWithValue(_stampedBuild),
+            fleetVersionCheckIntervalProvider.overrideWithValue(Duration.zero),
+            fleetVersionFetcherProvider.overrideWithValue(
+              () async => throw const SocketException('fleet offline'),
+            ),
+            accountSettingsDataSourceProvider.overrideWithValue(dataSource),
+            shellPermissionsProvider
+                .overrideWith((ref) async => _ownerSettingsPermissions()),
+          ],
+          child: const HugoApp(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // app-version-footer matches About dialog parity when fleet is unreachable.
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('app-version-footer')),
+          matching: find.text('UNREACHABLE'),
+        ),
+        findsOneWidget,
+      );
+
+      // Register push when /notifications/endpoints returns 501 and verify
+      // reload keeps enabled state & stable token string.
+      await tester.ensureVisible(find.byKey(const Key('settings-push-toggle')));
+      await tester.tap(find.byKey(const Key('settings-push-toggle')));
+      await tester.pumpAndSettle();
+      final firstToken = dataSource.lastRegisterRequest?.token;
+      expect(firstToken, isNotNull);
+      expect(find.text('Push enabled'), findsOneWidget);
+
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(HugoApp)),
+      );
+      await container.read(accountSettingsControllerProvider.notifier).load();
+      await tester.pumpAndSettle();
+      expect(find.text('Push enabled'), findsOneWidget);
+
+      // Logout wipes cached account settings immediately.
+      await container.read(accountSettingsControllerProvider.notifier).logout();
+      await tester.pumpAndSettle();
+      expect(container.read(accountSettingsControllerProvider).me, isNull);
+      expect(
+        container.read(accountSettingsControllerProvider).activePushTokenId,
+        isNull,
+      );
     },
   );
 }

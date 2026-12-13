@@ -1,5 +1,6 @@
 // Ticket: FL-ACCOUNT-SETTINGS
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
@@ -11,8 +12,10 @@ import 'package:hugo_app/app/auth_state.dart';
 import 'package:hugo_app/app/router.dart';
 import 'package:hugo_app/app/version_footer.dart';
 import 'package:hugo_app/data/data.dart';
+import 'package:hugo_app/features/account_settings/account_settings.dart';
 import 'package:hugo_app/platform/build_info.dart';
 import 'package:hugo_ui/hugo_ui.dart';
+import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 const UiBuildInfo _buildInfo = UiBuildInfo(
@@ -24,9 +27,26 @@ const UiBuildInfo _buildInfo = UiBuildInfo(
   buildDate: '2026-12-12T12:00:00Z',
 );
 
+Uri? _resolveLiveBaseUrl(Uri? override) {
+  if (override != null) return override;
+  const fromDefine = String.fromEnvironment('HUGO_BASE_URL');
+  if (fromDefine.trim().isNotEmpty) return Uri.parse(fromDefine.trim());
+  final fromEnv = Platform.environment['HUGO_BASE_URL']?.trim() ?? '';
+  if (fromEnv.isNotEmpty) return Uri.parse(fromEnv);
+  final liveFlag = Platform.environment['INTEGRATION_LIVE']?.trim() ?? '';
+  if (liveFlag == '1' || liveFlag.toLowerCase() == 'true') {
+    return Uri.parse('https://hugo.localtest.me');
+  }
+  return null;
+}
+
 class _SettingsWireAdapter implements HttpClientAdapter {
+  _SettingsWireAdapter({this.endpointsReturn501 = false});
+
+  final bool endpointsReturn501;
   bool pushRegistered = false;
   bool loggedOut = false;
+  final List<String> registeredTokens = <String>[];
 
   @override
   Future<ResponseBody> fetch(
@@ -76,11 +96,18 @@ class _SettingsWireAdapter implements HttpClientAdapter {
     }
 
     if (method == 'GET' && path == '/api/v1/notifications/endpoints') {
+      if (endpointsReturn501) {
+        return _json(501, <String, Object?>{
+          'title': 'Not Implemented',
+          'status': 501,
+          'detail': 'CAP-NOTIFY-UNIVERSAL planned',
+        });
+      }
       final list = NotificationEndpointList(
         items: <NotificationEndpoint>[
           NotificationEndpoint(
             deviceId: 'dev_web_01',
-            endpointKind: NotificationEndpointKind.NotificationEndpointKindWeb,
+            endpointKind: resolveEndpointKind(),
             deviceName: 'Owner Workstation',
             appVersion: _buildInfo.version,
             eligibleForNotifications: true,
@@ -93,12 +120,19 @@ class _SettingsWireAdapter implements HttpClientAdapter {
     }
 
     if (method == 'POST' && path == '/api/v1/push/tokens') {
+      final raw = options.data;
+      final body = raw is String && raw.isNotEmpty
+          ? jsonDecode(raw) as Map<String, dynamic>
+          : (raw is Map<String, dynamic> ? raw : <String, dynamic>{});
+      if (body['token'] is String) {
+        registeredTokens.add(body['token'] as String);
+      }
       pushRegistered = true;
       final token = PushToken(
         id: 'ptok_01',
         userId: 'usr_owner',
         platform: PushTokenPlatformEnum.web,
-        endpointKind: NotificationEndpointKind.NotificationEndpointKindWeb,
+        endpointKind: resolveEndpointKind(),
         deviceName: 'Owner Workstation',
         createdAt: DateTime.utc(2026, 12, 12, 12, 0),
       );
@@ -131,16 +165,58 @@ class _SettingsWireAdapter implements HttpClientAdapter {
   void close({bool force = false}) {}
 }
 
-void main() {
+void registerAccountSettingsIntegrationTests({Uri? liveBaseUrl}) {
   testWidgets(
-    'FL-ACCOUNT-SETTINGS integration: /settings toggles theme, registers push, opens About dialog, and signs out to /login',
+    'FL-ACCOUNT-SETTINGS integration: /settings toggles theme, registers push (including 501 endpoints fallback), opens About dialog, and signs out to /login',
     (WidgetTester tester) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
 
-      final wire = _SettingsWireAdapter();
+      final resolvedLive = _resolveLiveBaseUrl(liveBaseUrl);
+      if (resolvedLive != null) {
+        final accessToken = Platform.environment['HUGO_ACCESS_TOKEN'] ?? '';
+        final refreshToken = Platform.environment['HUGO_REFRESH_TOKEN'] ?? '';
+        final accountId = Platform.environment['HUGO_ACCOUNT_ID'] ?? 'acct_acme';
+        final tokenStore = InMemoryAuthTokenStore(
+          accessToken.isNotEmpty
+              ? AuthSessionTokens(
+                  accessToken: accessToken,
+                  refreshToken: refreshToken,
+                  accountId: accountId,
+                )
+              : null,
+        );
+        addTearDown(tokenStore.dispose);
+        final dio = Dio(
+          BaseOptions(
+            baseUrl: resolvedLive.toString(),
+            headers: <String, Object?>{
+              if (accessToken.isNotEmpty) 'Authorization': 'Bearer $accessToken',
+              if (accountId.isNotEmpty) 'X-Hugo-Account': accountId,
+            },
+          ),
+        );
+        final api = HugoApi(dio: dio);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              authTokenStoreProvider.overrideWithValue(tokenStore),
+              hugoApiProvider.overrideWithValue(api),
+              initialRouteLocationProvider
+                  .overrideWithValue(HugoRoutes.settings),
+            ],
+            child: const HugoApp(),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('settings-page')), findsOneWidget);
+        return;
+      }
+
+      final wire = _SettingsWireAdapter(endpointsReturn501: true);
       final dio = Dio(BaseOptions(baseUrl: 'https://hugo.localtest.me'))
         ..httpClientAdapter = wire;
       final api = HugoApi(dio: dio);
@@ -161,6 +237,7 @@ void main() {
             authTokenStoreProvider.overrideWithValue(tokenStore),
             hugoApiProvider.overrideWithValue(api),
             initialRouteLocationProvider.overrideWithValue(HugoRoutes.settings),
+            fleetVersionCheckIntervalProvider.overrideWithValue(Duration.zero),
             fleetVersionFetcherProvider.overrideWithValue(
               () async => FleetReport(
                 status: 'ok',
@@ -203,10 +280,20 @@ void main() {
       await tester.pumpAndSettle();
       expect(container.read(appThemeModeProvider), HugoThemeMode.light);
 
+      // Register push when /notifications/endpoints returns 501; reload must
+      // preserve enabled state via localPushTokenIdStoreProvider.
       await tester.ensureVisible(find.byKey(const Key('settings-push-toggle')));
       await tester.tap(find.byKey(const Key('settings-push-toggle')));
       await tester.pumpAndSettle();
       expect(wire.pushRegistered, isTrue);
+      final reloadFuture =
+          container.read(accountSettingsControllerProvider.notifier).load();
+      await tester.pumpAndSettle();
+      await reloadFuture;
+      expect(
+        container.read(accountSettingsControllerProvider).pushEnabled,
+        isTrue,
+      );
 
       await tester.ensureVisible(find.byKey(const Key('about-dialog-open')));
       await tester.tap(find.byKey(const Key('about-dialog-open')));
@@ -220,6 +307,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(wire.loggedOut, isTrue);
       expect(find.byKey(const Key('login-page')), findsOneWidget);
+      expect(container.read(accountSettingsControllerProvider).me, isNull);
     },
   );
+}
+
+void main() {
+  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  registerAccountSettingsIntegrationTests();
 }

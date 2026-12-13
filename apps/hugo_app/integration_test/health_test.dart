@@ -1,5 +1,6 @@
 // Ticket: FL-HEALTH
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
@@ -13,6 +14,7 @@ import 'package:hugo_app/app/version_footer.dart';
 import 'package:hugo_app/data/data.dart';
 import 'package:hugo_app/features/health/health.dart';
 import 'package:hugo_app/platform/build_info.dart';
+import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 const UiBuildInfo _buildInfo = UiBuildInfo(
@@ -24,8 +26,22 @@ const UiBuildInfo _buildInfo = UiBuildInfo(
   buildDate: '2026-12-12T12:00:00Z',
 );
 
+Uri? _resolveLiveBaseUrl(Uri? override) {
+  if (override != null) return override;
+  const fromDefine = String.fromEnvironment('HUGO_BASE_URL');
+  if (fromDefine.trim().isNotEmpty) return Uri.parse(fromDefine.trim());
+  final fromEnv = Platform.environment['HUGO_BASE_URL']?.trim() ?? '';
+  if (fromEnv.isNotEmpty) return Uri.parse(fromEnv);
+  final liveFlag = Platform.environment['INTEGRATION_LIVE']?.trim() ?? '';
+  if (liveFlag == '1' || liveFlag.toLowerCase() == 'true') {
+    return Uri.parse('https://hugo.localtest.me');
+  }
+  return null;
+}
+
 class _HealthWireAdapter implements HttpClientAdapter {
   int fetchCount = 0;
+  bool drifted = true;
 
   @override
   Future<ResponseBody> fetch(
@@ -36,13 +52,13 @@ class _HealthWireAdapter implements HttpClientAdapter {
     if (options.uri.path == '/api/v1/healthz' &&
         options.uri.queryParameters['all'] == 'true') {
       fetchCount += 1;
-      final drifted = fetchCount == 1;
       final report = FleetReport(
         status: drifted ? 'degraded' : 'ok',
         service: 'hugo-cloud-api',
         mode: 'live',
         checkedAt: '2026-12-12T12:00:00Z',
         version: _buildInfo.version,
+        schemaVersion: '00014',
         allUp: true,
         allVersionMatch: !drifted,
         totalServices: 2,
@@ -109,14 +125,40 @@ class _HealthWireAdapter implements HttpClientAdapter {
   void close({bool force = false}) {}
 }
 
-void main() {
+void registerHealthIntegrationTests({Uri? liveBaseUrl}) {
   testWidgets(
-    'FL-HEALTH integration: public /health renders fleet + runnerd via real HealthApi, shows drift, and refreshes clean',
+    'FL-HEALTH integration: public /health renders fleet + runnerd via real HealthApi, syncs VersionFooter without extra HTTP calls, and refreshes clean',
     (WidgetTester tester) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
+
+      final resolvedLive = _resolveLiveBaseUrl(liveBaseUrl);
+      if (resolvedLive != null) {
+        final dio = Dio(BaseOptions(baseUrl: resolvedLive.toString()));
+        final api = HugoApi(dio: dio);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              hugoApiProvider.overrideWithValue(api),
+              initialRouteLocationProvider.overrideWithValue(HugoRoutes.health),
+              healthAutoRefreshIntervalProvider
+                  .overrideWithValue(Duration.zero),
+              fleetVersionCheckIntervalProvider
+                  .overrideWithValue(Duration.zero),
+            ],
+            child: const HugoApp(),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('system-health-page')), findsOneWidget);
+        expect(find.byKey(const Key('health-card-ui')), findsOneWidget);
+        expect(find.byKey(const Key('health-card-fleet')), findsOneWidget);
+        expect(find.byKey(const Key('health-card-corpus')), findsOneWidget);
+        return;
+      }
 
       final wire = _HealthWireAdapter();
       final dio = Dio(BaseOptions(baseUrl: 'https://hugo.localtest.me'))
@@ -149,11 +191,21 @@ void main() {
       expect(find.byKey(const Key('health-card-ui')), findsOneWidget);
       expect(find.byKey(const Key('health-card-fleet')), findsOneWidget);
       expect(find.byKey(const Key('health-card-corpus')), findsOneWidget);
+      expect(find.textContaining('not reported'), findsWidgets);
       expect(find.byKey(const Key('system-health-drift-note')), findsOneWidget);
       expect(find.byKey(const Key('system-health-runnerd')), findsOneWidget);
       expect(find.byKey(const Key('health-operator-diagnostics')), findsOneWidget);
       expect(wire.fetchCount, 1);
 
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(HugoApp)),
+      );
+      expect(
+        container.read(fleetVersionStateProvider).fleetVersion,
+        _buildInfo.version,
+      );
+
+      wire.drifted = false;
       await tester.tap(find.byKey(const Key('system-health-refresh')));
       await tester.pumpAndSettle();
 
@@ -161,4 +213,9 @@ void main() {
       expect(find.byKey(const Key('system-health-drift-note')), findsNothing);
     },
   );
+}
+
+void main() {
+  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  registerHealthIntegrationTests();
 }

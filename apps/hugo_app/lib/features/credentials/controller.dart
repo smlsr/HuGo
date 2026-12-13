@@ -6,6 +6,7 @@ import 'package:hugo_api/events.gen.dart';
 import 'package:hugo_api/hugo_api.dart';
 import 'package:meta/meta.dart';
 
+import '../../app/auth_state.dart';
 import '../../app/screen_state.dart';
 import '../../data/data.dart';
 
@@ -246,12 +247,47 @@ class CredentialsState {
   }
 }
 
+/// Builds the write-only Vault payload map matching backend resolver keys
+/// (`internal/vault`, `internal/mfa/totp.go`, `internal/cloud/api/credentials`).
+Map<String, String> buildCredentialPayload({
+  required CredentialKind kind,
+  required String secretValue,
+  String? usernameHint,
+}) {
+  final trimmedUsername = (usernameHint ?? '').trim();
+  switch (kind) {
+    case CredentialKind.login:
+      return <String, String>{
+        if (trimmedUsername.isNotEmpty) 'username': trimmedUsername,
+        'password': secretValue,
+      };
+    case CredentialKind.password:
+      return <String, String>{'password': secretValue};
+    case CredentialKind.apiToken:
+      return <String, String>{'token': secretValue};
+    case CredentialKind.totpSeed:
+      return <String, String>{'totp_seed': secretValue};
+    case CredentialKind.headerBundle:
+      return <String, String>{'header': secretValue};
+  }
+}
+
 /// Riverpod controller for S32 Credentials & Saved Logins Vault (`CAP-VAULT-FL`).
 class CredentialsController extends Notifier<CredentialsState> {
   int _generation = 0;
 
   @override
   CredentialsState build() {
+    // Watch auth & active tenant so sign-out or tenant switches wipe cached
+    // vault metadata, selection, and feedback immediately.
+    final authState = ref.watch(authStateProvider);
+    ref.watch(activeAccountIdProvider);
+    _generation++;
+
+    if (!authState.isSignedIn) {
+      return const CredentialsState(status: HugoScreenStatus.empty);
+    }
+
     ref.listen<AsyncValue<HugoEvent>>(allEventsProvider, (_, next) {
       next.whenData((event) {
         if (event is CredentialUsedEvent ||
@@ -337,12 +373,11 @@ class CredentialsController extends Notifier<CredentialsState> {
       clearFeedbackMessage: true,
     );
 
-    final payloadKey = switch (kind) {
-      CredentialKind.login || CredentialKind.password => 'password',
-      CredentialKind.apiToken => 'token',
-      CredentialKind.totpSeed => 'seed',
-      CredentialKind.headerBundle => 'header',
-    };
+    final payload = buildCredentialPayload(
+      kind: kind,
+      secretValue: secretValue,
+      usernameHint: usernameHint,
+    );
 
     try {
       final created = await ref
@@ -356,7 +391,7 @@ class CredentialsController extends Notifier<CredentialsState> {
               usernameHint: (usernameHint ?? '').trim().isEmpty
                   ? null
                   : usernameHint!.trim(),
-              payload: <String, String>{payloadKey: secretValue},
+              payload: payload,
             ),
             idempotencyKey: resolveIdempotencyKey(null),
           );
@@ -410,13 +445,6 @@ class CredentialsController extends Notifier<CredentialsState> {
       clearFeedbackMessage: true,
     );
 
-    final payloadKey = switch (credential.kind) {
-      CredentialKind.login || CredentialKind.password => 'password',
-      CredentialKind.apiToken => 'token',
-      CredentialKind.totpSeed => 'seed',
-      CredentialKind.headerBundle => 'header',
-    };
-
     try {
       final updated = await ref
           .read(credentialsDataSourceProvider)
@@ -425,7 +453,11 @@ class CredentialsController extends Notifier<CredentialsState> {
             request: RotateCredentialRequest(
               expectedVersion: credential.version,
               payload: (newSecretValue != null && newSecretValue.isNotEmpty)
-                  ? <String, String>{payloadKey: newSecretValue}
+                  ? buildCredentialPayload(
+                      kind: credential.kind,
+                      secretValue: newSecretValue,
+                      usernameHint: credential.usernameHint,
+                    )
                   : null,
             ),
             idempotencyKey: resolveIdempotencyKey(null),
