@@ -1,0 +1,2779 @@
+// Ticket: VER-PW-JOURNEYS
+import type { Page, Route } from '@playwright/test';
+import { SEED_IDS } from './helpers.js';
+
+const NOW_ISO = '2026-12-13T12:00:00Z';
+const FUTURE_ISO = '2026-12-13T12:30:00Z';
+const ACME_ACCOUNT_ID = '01J0000000000000000000ACME';
+const BOT_SCOUT_ID = '01J0SEED0000000000000B0T02';
+const BOT_LEDGER_ID = '01J0SEED0000000000000B0T03';
+
+function json(route: Route, body: unknown, status = 200, headers?: Record<string, string>) {
+  return route.fulfill({
+    status,
+    contentType: 'application/json',
+    headers,
+    body: JSON.stringify(body),
+  });
+}
+
+function isWriteMethod(route: Route): boolean {
+  const m = route.request().method();
+  return m === 'POST' || m === 'PUT' || m === 'PATCH' || m === 'DELETE';
+}
+
+function readJsonBody<T = Record<string, unknown>>(route: Route): T {
+  try {
+    return (route.request().postDataJSON() ?? {}) as T;
+  } catch {
+    return {} as T;
+  }
+}
+
+/**
+ * Installs deterministic, non-mutating API route interceptors for `clicks.spec.ts`
+ * so activating every clickable across Chromium, Firefox, and WebKit in parallel
+ * never corrupts shared seed state and exercises conditional states (pending
+ * approvals, MFA quick-entry, version drift, active teach/research runs, and G-083
+ * terminal/files endpoints).
+ */
+export async function installClickFixture(
+  page: Page,
+  screen: string,
+  testid: string,
+): Promise<void> {
+  if (screen === 'S22' && testid === 'settings-logout') {
+    await page.route('**/api/v1/auth/logout', (r) => json(r, { ok: true }));
+    return;
+  }
+
+  switch (screen) {
+    case 'S01':
+      await installS01Fixture(page, testid);
+      return;
+    case 'S02':
+      await installS02Fixture(page);
+      return;
+    case 'S03':
+      await installS03Fixture(page, testid);
+      return;
+    case 'S04':
+      await installS04Fixture(page);
+      return;
+    case 'S05':
+      await installS05Fixture(page);
+      return;
+    case 'S06':
+      await installS06Fixture(page);
+      return;
+    case 'S07':
+      await installS07Fixture(page);
+      return;
+    case 'S08':
+      await installS08Fixture(page);
+      return;
+    case 'S09':
+      await installS09Fixture(page);
+      return;
+    case 'S10':
+      await installS10Fixture(page);
+      return;
+    case 'S11':
+      await installS11Fixture(page);
+      return;
+    case 'S12':
+      await installS12Fixture(page);
+      return;
+    case 'S13':
+      await installS13Fixture(page);
+      return;
+    case 'S14':
+      await installS14Fixture(page);
+      return;
+    case 'S15':
+      await installS15Fixture(page, testid);
+      return;
+    case 'S16':
+      await installS16Fixture(page);
+      return;
+    case 'S17':
+      await installS17Fixture(page);
+      return;
+    case 'S18':
+      await installS18Fixture(page);
+      return;
+    case 'S19':
+      await installS19Fixture(page);
+      return;
+    case 'S20':
+      await installS20Fixture(page);
+      return;
+    case 'S21':
+      await installS21Fixture(page, testid);
+      return;
+    case 'S22':
+      await installS22Fixture(page);
+      return;
+    case 'S23':
+      await installS23Fixture(page);
+      return;
+    case 'S24':
+      await installS24Fixture(page);
+      return;
+    case 'S25':
+      await installS25Fixture(page);
+      return;
+    case 'S26':
+      await installS26Fixture(page);
+      return;
+    case 'S27':
+      await installS27Fixture(page);
+      return;
+    case 'S28':
+      await installS28Fixture(page);
+      return;
+    case 'S29':
+      await installS29Fixture(page);
+      return;
+    case 'S30':
+      await installS30Fixture(page);
+      return;
+    case 'S31':
+      await installS31Fixture(page);
+      return;
+    case 'S32':
+      await installS32Fixture(page);
+      return;
+    case 'S33':
+      await installS33Fixture(page);
+      return;
+    case 'S34':
+      await installS34Fixture(page);
+      return;
+    case 'S35':
+      await installS35Fixture(page);
+      return;
+    case 'S36':
+      await installS36Fixture(page);
+      return;
+    case 'S37':
+      await installS37Fixture(page);
+      return;
+    case 'S38':
+      await installS38Fixture(page);
+      return;
+    case 'S39':
+      await installS39Fixture(page);
+      return;
+    case 'S40':
+      await installS40Fixture(page);
+      return;
+    case 'S41':
+      await installS41Fixture(page);
+      return;
+    case 'S42':
+      await installS42Fixture(page);
+      return;
+    case 'S43':
+      await installS43Fixture(page);
+      return;
+    case 'S44':
+      await installS44Fixture(page);
+      return;
+    case 'S45':
+      await installS45Fixture(page);
+      return;
+    default:
+      return;
+  }
+}
+
+const PUBLIC_PROVIDERS = {
+  items: [
+    {
+      idp: 'fake',
+      provider_preset: 'fake',
+      display_name: 'Enterprise SSO',
+      start_url: '/api/v1/auth/sso/start?idp=fake',
+      jit_provision: false,
+    },
+    {
+      idp: 'google',
+      provider_preset: 'google',
+      display_name: 'Google',
+      start_url: '/api/v1/auth/sso/start?idp=google',
+      jit_provision: true,
+    },
+  ],
+};
+
+async function installS01Fixture(page: Page, testid: string): Promise<void> {
+  if (testid === 'login-google-retry') {
+    let calls = 0;
+    await page.route('**/api/v1/auth/providers*', (route) => {
+      calls += 1;
+      if (calls === 1) {
+        return json(route, { title: 'Provider probe failed', detail: 'Temporary outage' }, 503);
+      }
+      return json(route, PUBLIC_PROVIDERS);
+    });
+    return;
+  }
+
+  if (testid === 'login-sso' || testid === 'login-google' || testid === 'login-error-retry') {
+    await page.route('**/api/v1/auth/providers*', (route) => json(route, PUBLIC_PROVIDERS));
+    await page.route('**/api/v1/auth/sso/start*', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'text/html',
+        body: '<!doctype html><html><body><main data-testid="fake-idp-redirect">Redirected to OIDC IdP</main></body></html>',
+      }),
+    );
+    return;
+  }
+
+  if (testid === 'login-account-pick') {
+    await page.route('**/api/v1/auth/providers*', (route) => json(route, PUBLIC_PROVIDERS));
+    await page.route('**/api/v1/auth/sso/callback*', (route) =>
+      json(route, {
+        chooser_ticket: 'tkt_multi_001',
+        accounts: [
+          { account_id: ACME_ACCOUNT_ID, name: 'Acme Robotics', slug: 'acme', role: 'owner' },
+          { account_id: '01J0000000000000000000GLOB', name: 'Globex Corp', slug: 'globex', role: 'member' },
+        ],
+      }),
+    );
+    await page.route('**/api/v1/auth/choose-account*', (route) =>
+      json(route, {
+        access_token: 'tok-chooser-ok',
+        account_id: ACME_ACCOUNT_ID,
+        user_id: 'usr-multi',
+      }),
+    );
+    return;
+  }
+
+  if (testid.startsWith('app-auth-')) {
+    const isDeepLink = testid === 'app-auth-open-app';
+    await page.route('**/api/v1/auth/app/handoffs/*/complete*', (route) =>
+      json(route, {
+        handoff_id: '01J0HANDOFF000000000000001',
+        exchange_code: 'exc_code_demo_001',
+        manual_code: 'HUGO-4829-1053',
+        state: 'state_key_demo_001',
+        callback_url: isDeepLink
+          ? 'hugo://auth/callback'
+          : 'http://127.0.0.1:49152/auth/callback',
+        callback_mode: isDeepLink ? 'deep_link' : 'loopback_post',
+        expires_at: FUTURE_ISO,
+      }),
+    );
+    await page.route('http://127.0.0.1:49152/auth/callback*', (route) =>
+      route.abort('connectionrefused'),
+    );
+  }
+}
+
+async function installS02Fixture(page: Page): Promise<void> {
+  await page.route('**/api/v1/bots/*/conversations*', (route) => {
+    if (isWriteMethod(route)) {
+      return json(route, { id: SEED_IDS.conversationId, bot_id: SEED_IDS.botId, title: 'Atlas Ops' }, 201);
+    }
+    return json(route, {
+      items: [{ id: SEED_IDS.conversationId, bot_id: SEED_IDS.botId, title: 'Atlas Ops' }],
+    });
+  });
+  await page.route('**/api/v1/bots', (route) => {
+    if (isWriteMethod(route)) return json(route, { id: SEED_IDS.botId, name: 'atlas' }, 201);
+    return json(route, {
+      items: [
+        {
+          id: SEED_IDS.botId,
+          name: 'atlas',
+          summary: 'Operations assistant',
+          status: 'active',
+          approval_mode: 'ask',
+          placement: 'cloud',
+          unread_count: 1,
+          attention: 'approval',
+          default_conversation_id: SEED_IDS.conversationId,
+        },
+        {
+          id: BOT_SCOUT_ID,
+          name: 'scout',
+          summary: 'Research specialist',
+          status: 'idle',
+          approval_mode: 'auto',
+          placement: 'cloud',
+          unread_count: 0,
+          default_conversation_id: '01J0SEED000000000000C0NV02',
+        },
+      ],
+    });
+  });
+  await page.route('**/api/v1/channels*', (route) =>
+    json(route, {
+      items: [
+        {
+          id: SEED_IDS.channelId,
+          name: 'ops',
+          routing: 'lead',
+          lead_bot_id: SEED_IDS.botId,
+          conversation_id: SEED_IDS.conversationId,
+          members: [
+            { member_kind: 'bot', member_id: SEED_IDS.botId },
+            { member_kind: 'bot', member_id: BOT_SCOUT_ID },
+          ],
+          unread_count: 2,
+        },
+      ],
+    }),
+  );
+  await page.route('**/api/v1/approvals*', (route) => json(route, { items: [] }));
+}
+
+async function installS03Fixture(page: Page, testid: string): Promise<void> {
+  const botId = SEED_IDS.botId;
+  const convId = SEED_IDS.conversationId;
+  const runId = '01J0SEED000000000000RUN001';
+
+  const messages: Array<Record<string, unknown>> = [
+    {
+      id: 'msg_001',
+      kind: 'user',
+      title: 'Check quarterly spend.',
+      body: 'Check quarterly spend.',
+      created_at: NOW_ISO,
+    },
+    {
+      id: 'msg_002',
+      kind: 'activity',
+      run_id: runId,
+      data: {
+        call_id: 'tc_1',
+        tool: 'billing__summary',
+        kind: 'read',
+        decision: 'allow',
+        outcome: 'ok',
+        summary: 'Fetched Q3 billing ledger',
+        duration_ms: 85,
+      },
+      created_at: NOW_ISO,
+    },
+    {
+      id: 'msg_003',
+      kind: 'assistant',
+      run_id: runId,
+      resolved_model: 'cloud:anthropic/claude-sonnet-4-5',
+      title: 'Reviewed Q3 billing ledger.',
+      body: 'Reviewed Q3 billing ledger.',
+      created_at: NOW_ISO,
+    },
+  ];
+
+  await page.route(`**/api/v1/bots/${botId}`, (route) =>
+    json(route, {
+      id: botId,
+      name: 'atlas',
+      approval_mode: 'ask',
+      placement: 'cloud',
+      models: { main: { engine: 'anthropic', model: 'claude-sonnet-4-5' } },
+      model_selection: { mode: 'cloud' },
+      version: 1,
+    }),
+  );
+
+  await page.route(`**/api/v1/bots/${botId}/conversations*`, (route) => {
+    if (route.request().method() === 'POST') {
+      return json(route, { id: '01J0SEED000000000000C0NV99', bot_id: botId, title: 'New chat' }, 201);
+    }
+    return json(route, {
+      items: [{ id: convId, bot_id: botId, title: 'Atlas Ops' }],
+    });
+  });
+
+  await page.route(`**/api/v1/conversations/${convId}/messages*`, (route) => {
+    if (route.request().method() === 'POST') {
+      const body = readJsonBody<{ text?: string; body?: string; content?: string }>(route);
+      const text = body.text ?? body.body ?? body.content ?? 'Ping from suite';
+      messages.push({ id: 'msg_sent_001', kind: 'user', title: text, body: text, created_at: NOW_ISO });
+      return json(
+        route,
+        {
+          id: 'msg_sent_001',
+          run_id: runId,
+          resolved_model: 'cloud:anthropic/claude-sonnet-4-5',
+          conversation_id: convId,
+        },
+        200,
+        { 'X-Hugo-Message-Id': 'msg_sent_001', 'X-Hugo-Run-Id': runId },
+      );
+    }
+    return json(route, { items: messages });
+  });
+
+  await page.route(`**/api/v1/runs/${runId}/events*`, (route) => {
+    const events = [
+      {
+        account_id: ACME_ACCOUNT_ID,
+        device_id: SEED_IDS.deviceId,
+        seq: 1,
+        fence: 1,
+        at: NOW_ISO,
+        bot_id: botId,
+        conversation_id: convId,
+        run_id: runId,
+        type: 'tool.started',
+        data: { call_id: 'tc_1', tool: 'billing__summary', kind: 'read', decision: 'allow', summary: 'Fetching Q3 billing' },
+      },
+      {
+        account_id: ACME_ACCOUNT_ID,
+        device_id: SEED_IDS.deviceId,
+        seq: 2,
+        fence: 1,
+        at: NOW_ISO,
+        bot_id: botId,
+        conversation_id: convId,
+        run_id: runId,
+        type: 'tool.finished',
+        data: { call_id: 'tc_1', tool: 'billing__summary', kind: 'read', decision: 'allow', outcome: 'ok', summary: 'Fetched Q3 billing ledger', duration_ms: 85 },
+      },
+      {
+        account_id: ACME_ACCOUNT_ID,
+        device_id: SEED_IDS.deviceId,
+        seq: 3,
+        fence: 1,
+        at: NOW_ISO,
+        bot_id: botId,
+        conversation_id: convId,
+        run_id: runId,
+        type: 'run.delta',
+        data: { run_id: runId, status: 'done', kind: 'text', text: 'Fetched Q3 billing summary.' },
+      },
+    ];
+    return route.fulfill({
+      status: 200,
+      contentType: 'text/event-stream',
+      body: events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(''),
+    });
+  });
+
+  await page.route(`**/api/v1/runs/${runId}/usage*`, (route) =>
+    json(route, {
+      run_id: runId,
+      cloud_billed: {
+        events: 1,
+        tokens: { input_tokens: 1200, output_tokens: 450, total_tokens: 1650 },
+        billed_cost_micros: 12500,
+        estimated_provider_cost_micros: 10000,
+      },
+      byok: {
+        events: 0,
+        tokens: { input_tokens: 0, output_tokens: 0, total_tokens: 0 },
+        billed_cost_micros: 0,
+        estimated_provider_cost_micros: 0,
+      },
+      local: {
+        events: 0,
+        tokens: { input_tokens: 0, output_tokens: 0, total_tokens: 0 },
+        billed_cost_micros: 0,
+        estimated_provider_cost_micros: 0,
+      },
+      platform_included: {
+        events: 0,
+        tokens: { input_tokens: 0, output_tokens: 0, total_tokens: 0 },
+        billed_cost_micros: 0,
+        estimated_provider_cost_micros: 0,
+      },
+      by_call_kind: {},
+      total_events: 1,
+      total_tokens: { input_tokens: 1200, output_tokens: 450, total_tokens: 1650 },
+      total_billed_micros: 12500,
+      total_estimated_provider_micros: 10000,
+      items: [],
+    }),
+  );
+
+  await page.route(`**/api/v1/runs/${runId}/cancel*`, (route) =>
+    json(route, { id: runId, status: 'cancelled' }),
+  );
+  await page.route(`**/api/v1/runs/${runId}`, (route) =>
+    json(route, {
+      id: runId,
+      conversation_id: convId,
+      status: testid === 'run-cancel' ? 'running' : 'done',
+      resolved_model: 'cloud:anthropic/claude-sonnet-4-5',
+    }),
+  );
+
+  await page.route('**/api/v1/model-profiles*', (route) => {
+    if (route.request().method() === 'POST') {
+      return json(
+        route,
+        {
+          id: '01J0PROF000000000000000099',
+          slug: 'inline-fast',
+          name: 'Inline Fast',
+          scope: 'account',
+          instructions: 'Prefer fast low-cost models',
+          fallback_model_ref: 'cloud:anthropic/claude-sonnet-4-5',
+          default_reasoning_effort: 'medium',
+          is_default: false,
+          locked_by_org: false,
+          version: 1,
+          created_at: NOW_ISO,
+          updated_at: NOW_ISO,
+        },
+        201,
+      );
+    }
+    return json(route, {
+      items: [
+        {
+          id: '01J0PROF000000000000000001',
+          slug: 'balanced-default',
+          name: 'Balanced Default',
+          scope: 'account',
+          description: 'Balance cost and quality',
+          instructions: 'Balance cost and quality',
+          fallback_model_ref: 'cloud:anthropic/claude-sonnet-4-5',
+          default_reasoning_effort: 'medium',
+          is_default: true,
+          locked_by_org: false,
+          version: 1,
+          created_at: NOW_ISO,
+          updated_at: NOW_ISO,
+        },
+      ],
+    });
+  });
+
+  await page.route('**/api/v1/model-policy/effective*', (route) =>
+    json(route, {
+      lock_mode: 'unrestricted',
+      allowed_modes: ['cloud', 'profile', 'manual'],
+      allow_local_byok: true,
+      allow_custom_profile_text: true,
+      max_reasoning_effort: 'max',
+      max_cost_tier: 'unlimited',
+      applied_policy_ids: ['pol-default'],
+    }),
+  );
+
+  await page.route('**/api/v1/inference/models*', (route) =>
+    json(route, {
+      items: [
+        {
+          id: 'claude-sonnet-4-5',
+          provider: 'anthropic',
+          display_name: 'Claude Sonnet 4.5',
+          context_window: 200000,
+          vision: true,
+          tool_calls: true,
+          reasoning_effort: true,
+          input_per_mtok_micros: 3_000_000,
+          output_per_mtok_micros: 15_000_000,
+          cost_tier: 'standard',
+        },
+        {
+          id: 'grok-4',
+          provider: 'xai',
+          display_name: 'Grok 4',
+          context_window: 131072,
+          vision: true,
+          tool_calls: true,
+          reasoning_effort: true,
+          input_per_mtok_micros: 3_000_000,
+          output_per_mtok_micros: 15_000_000,
+          cost_tier: 'standard',
+        },
+      ],
+    }),
+  );
+
+  await page.route('**/api/v1/blobs/uploads*', (route) =>
+    json(route, {
+      blob_id: 'blob_001',
+      sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+      upload_url: '/fake/blob-upload/blob_001',
+      upload_headers: {},
+      status: 'finalized',
+    }),
+  );
+  await page.route('**/fake/blob-upload/**', (route) => route.fulfill({ status: 200, body: '' }));
+}
+
+async function installS04Fixture(page: Page): Promise<void> {
+  const botId = SEED_IDS.botId;
+  const convId = SEED_IDS.conversationId;
+
+  await page.route('**/api/v1/approvals**', (route) => {
+    if (route.request().method() === 'POST' && route.request().url().endsWith('/answer')) {
+      const body = readJsonBody<{ answer?: string }>(route);
+      return json(route, {
+        id: SEED_IDS.approvalId,
+        status: 'answered',
+        answer: body.answer ?? 'allow_once',
+      });
+    }
+    return json(route, {
+      items: [
+        {
+          id: SEED_IDS.approvalId,
+          kind: 'send',
+          summary: 'Send Q3 report to ops@acme.test',
+          status: 'open',
+          detail: {
+            origin: 'routine',
+            routine_name: 'Morning Ops Routine',
+            bot_id: botId,
+            conversation_id: convId,
+            tool: 'email__send',
+            discovered_integration: {
+              id: 'disc_linear',
+              domain: 'linear.app',
+              connector_kind: 'mcp',
+              trust_tier: 'verified',
+              discovery_source: 'well_known',
+              status: 'discovered',
+            },
+          },
+        },
+      ],
+    });
+  });
+
+  await page.route('**/api/v1/sign-in-requests**', (route) => {
+    const url = route.request().url();
+    if (url.endsWith('/mfa-code')) {
+      return json(route, {
+        request_id: 'sir_mfa_1',
+        strategy: 'hitl_quick_entry',
+        accepted: true,
+        attempt: 1,
+        attempts_remaining: 2,
+        expires_at: FUTURE_ISO,
+      });
+    }
+    if (url.endsWith('/take-over')) {
+      return json(route, {
+        id: 'sir_mfa_1',
+        status: 'taken_over',
+        handoff_mode: 'provider_live_view',
+        live_view_url: '/fake/browser-mcp/live-view/lv_mfa',
+        live_view_expires_at: FUTURE_ISO,
+      });
+    }
+    return json(route, {
+      items: [
+        {
+          id: 'sir_mfa_1',
+          bot_id: botId,
+          computer_id: SEED_IDS.computerId,
+          site: 'apple.com',
+          status: 'pending',
+          reason: 'Enter 6-digit MFA code',
+        },
+      ],
+    });
+  });
+
+  await page.route('**/api/v1/integrations/discover/*:decide', (route) => {
+    const body = readJsonBody<{ decision?: string }>(route);
+    const mode = body.decision === 'deny_and_force_browser' ? 'force_browser' : 'digital_preferred';
+    return json(route, {
+      integration: {
+        id: 'disc_linear',
+        domain: 'linear.app',
+        connector_kind: 'mcp',
+        trust_tier: 'verified',
+        status: body.decision === 'approve' ? 'approved' : 'denied',
+      },
+      policy: {
+        id: 'pol_linear',
+        domain: 'linear.app',
+        routing_mode: mode,
+        updated_at: NOW_ISO,
+      },
+    });
+  });
+}
+
+async function installS05Fixture(page: Page): Promise<void> {
+  const botId = SEED_IDS.botId;
+  let botState: Record<string, unknown> = {
+    id: botId,
+    name: 'atlas',
+    summary: 'Operations assistant',
+    approval_mode: 'ask',
+    placement: 'cloud',
+    instructions: 'Always summarize cleanly.',
+    models: {
+      main: { engine: 'fake', model: 'fake-smart' },
+      fast: { engine: 'fake', model: 'fake-smart' },
+      computer: { engine: 'xai', model: 'grok-4' },
+    },
+    model_selection: { mode: 'cloud' },
+    default_model_selection: { mode: 'cloud' },
+    version: 1,
+  };
+  let grants = [
+    { capability: 'web_search', granted: true, label: 'Web Search' },
+    { capability: 'email_send', granted: false, label: 'Send Email' },
+  ];
+
+  await page.route(`**/api/v1/bots/${botId}/instructions*`, (route) =>
+    json(route, { bot_id: botId, content: 'Always summarize cleanly.', rev: 2 }),
+  );
+  await page.route(`**/api/v1/bots/${botId}/grants*`, (route) => {
+    if (isWriteMethod(route)) {
+      const body = readJsonBody<{ grants?: typeof grants; capability?: string; granted?: boolean }>(route);
+      if (Array.isArray(body.grants)) {
+        grants = body.grants;
+      } else if (body.capability) {
+        grants = grants.map((g) =>
+          g.capability === body.capability ? { ...g, granted: Boolean(body.granted) } : g,
+        );
+      } else {
+        grants = grants.map((g, i) => (i === 0 ? { ...g, granted: !g.granted } : g));
+      }
+      return json(route, { bot_id: botId, grants });
+    }
+    return json(route, { bot_id: botId, grants });
+  });
+  await page.route(`**/api/v1/bots/${botId}/placement*`, (route) => {
+    if (isWriteMethod(route)) {
+      const body = readJsonBody<{ placement?: string }>(route);
+      if (body.placement) botState = { ...botState, placement: body.placement };
+    }
+    return json(route, botState);
+  });
+  await page.route(`**/api/v1/bots/${botId}/export*`, (route) =>
+    json(route, { bot: botState, version: 1 }),
+  );
+  await page.route(`**/api/v1/bots/${botId}`, (route) => {
+    if (isWriteMethod(route)) {
+      const body = readJsonBody<Record<string, unknown>>(route);
+      botState = {
+        ...botState,
+        ...body,
+        ...(body.models && typeof body.models === 'object'
+          ? { models: { ...(botState.models as Record<string, unknown>), ...(body.models as Record<string, unknown>) } }
+          : {}),
+        version: Number(botState.version ?? 1) + 1,
+      };
+      return json(route, botState);
+    }
+    return json(route, botState);
+  });
+  await page.route('**/api/v1/inference/models*', (route) =>
+    json(route, {
+      items: [
+        { id: 'fake/fake-smart', provider: 'fake', display_name: 'Fake Smart', context_window: 128000, vision: true, tool_calls: true },
+        { id: 'anthropic/claude-sonnet-4-5', provider: 'anthropic', display_name: 'Claude Sonnet 4.5', context_window: 200000, vision: true, tool_calls: true },
+        { id: 'xai/grok-4', provider: 'xai', display_name: 'Grok 4', context_window: 131072, vision: true, tool_calls: true },
+      ],
+    }),
+  );
+  await page.route('**/api/v1/model-profiles*', (route) =>
+    json(route, {
+      items: [
+        { id: 'prof_1', slug: 'balanced-default', name: 'Balanced Default', scope: 'account', instructions: 'Balanced', fallback_model_ref: 'cloud:anthropic/claude-sonnet-4-5', default_reasoning_effort: 'medium', is_default: true, locked_by_org: false, version: 1, created_at: NOW_ISO, updated_at: NOW_ISO },
+      ],
+    }),
+  );
+  await page.route('**/api/v1/computers*', (route) =>
+    json(route, { items: [{ id: SEED_IDS.computerId, name: 'Atlas box', provider: 'docker', size: 'small', state: 'running' }] }),
+  );
+}
+
+async function installS06Fixture(page: Page): Promise<void> {
+  await page.route('**/api/v1/registry/plugins*', (route) =>
+    json(route, {
+      items: [
+        {
+          name: 'work-sales-dossier',
+          display_name: 'Pre-Meeting Client Dossiers',
+          description: 'Automatic pre-meeting client dossiers',
+          version: '1.0.0',
+        },
+      ],
+    }),
+  );
+  await page.route('**/api/v1/bots/import*', (route) =>
+    json(route, {
+      id: '01J0NEWBOT0000000000000002',
+      name: 'Imported Bot',
+      default_conversation_id: SEED_IDS.conversationId,
+    }, 201),
+  );
+  await page.route('**/api/v1/bots/*/conversations*', (route) =>
+    json(route, { id: SEED_IDS.conversationId, bot_id: '01J0NEWBOT0000000000000001', title: 'New chat' }, 201),
+  );
+  await page.route('**/api/v1/bots', (route) => {
+    if (route.request().method() === 'POST') {
+      return json(
+        route,
+        { id: '01J0NEWBOT0000000000000001', name: 'Proposed Bot', default_conversation_id: SEED_IDS.conversationId },
+        201,
+      );
+    }
+    return route.continue();
+  });
+}
+
+async function installS07Fixture(page: Page): Promise<void> {
+  const compId = SEED_IDS.computerId;
+  await page.route(`**/api/v1/computers/${compId}`, (route) =>
+    json(route, { id: compId, name: 'Atlas box', provider: 'docker', state: 'running' }),
+  );
+  await page.route(`**/api/v1/computers/${compId}/restart-browser`, (route) =>
+    json(route, { computer_id: compId, restarted: true, throttled: false }),
+  );
+  let status = 'pending';
+  await page.route('**/api/v1/sign-in-requests**', (route) => {
+    const url = route.request().url();
+    if (url.endsWith('/take-over')) {
+      status = 'taken_over';
+      return json(route, {
+        id: 'sir_live_1',
+        computer_id: compId,
+        site: 'crm.acme.test',
+        status,
+        handoff_mode: 'provider_live_view',
+        backend_kind: 'browserbase-mcp',
+        live_view_expires_at: FUTURE_ISO,
+        live_view_url: '/fake/browser-mcp/live-view/lv_demo',
+      });
+    }
+    if (url.endsWith('/finish')) {
+      status = 'finished';
+      return json(route, { id: 'sir_live_1', status });
+    }
+    if (url.endsWith('/cancel')) {
+      status = 'cancelled';
+      return json(route, { id: 'sir_live_1', status });
+    }
+    return json(route, {
+      items:
+        status === 'finished' || status === 'cancelled'
+          ? []
+          : [
+              {
+                id: 'sir_live_1',
+                computer_id: compId,
+                site: 'crm.acme.test',
+                reason: 'Sign in required for CRM',
+                status,
+                handoff_mode: 'provider_live_view',
+                backend_kind: 'browserbase-mcp',
+                live_view_expires_at: FUTURE_ISO,
+                ...(status === 'taken_over'
+                  ? { live_view_url: '/fake/browser-mcp/live-view/lv_demo' }
+                  : {}),
+              },
+            ],
+    });
+  });
+}
+
+async function installS08Fixture(page: Page): Promise<void> {
+  const compId = SEED_IDS.computerId;
+  const files = [
+    { path: 'README.md', name: 'README.md', is_dir: false, size: 32, mode: '0644', mod_time: NOW_ISO },
+  ];
+  let procs = [
+    { pid: 1, user: 'root', state: 'S', command: '/sbin/init' },
+    { pid: 504, user: 'hugo', state: 'R', command: 'node worker.js' },
+  ];
+
+  await page.routeWebSocket(`**/api/v1/computers/${compId}/terminal**`, (ws) => {
+    ws.send(JSON.stringify({ type: 'started', cols: 80, rows: 24 }));
+    ws.onMessage((raw) => {
+      if (typeof raw !== 'string') return;
+      const msg = JSON.parse(raw) as { type?: string; data?: string };
+      if (msg.type === 'input' && msg.data) {
+        ws.send(JSON.stringify({ type: 'output', encoding: 'utf8', data: `out: ${msg.data}` }));
+      }
+    });
+  });
+  await page.route(`**/api/v1/computers/${compId}`, (route) =>
+    json(route, { id: compId, name: 'Atlas box', state: 'running' }),
+  );
+  await page.route(`**/api/v1/computers/${compId}/files**`, (route) => {
+    if (route.request().url().includes('/files/content')) {
+      if (route.request().method() === 'PUT') {
+        const body = readJsonBody<{ path: string; content: string }>(route);
+        files.push({
+          path: body.path || 'new.txt',
+          name: body.path || 'new.txt',
+          is_dir: false,
+          size: (body.content || 'ok').length,
+          mode: '0644',
+          mod_time: NOW_ISO,
+        });
+        return json(route, { computer_id: compId, path: body.path || 'new.txt', bytes_written: (body.content || 'ok').length });
+      }
+      return json(route, {
+        computer_id: compId,
+        path: 'README.md',
+        encoding: 'utf8',
+        content: 'Welcome to Atlas companion box.\n',
+        size: 32,
+        eof: true,
+      });
+    }
+    return json(route, { path: '.', items: files });
+  });
+  await page.route(`**/api/v1/computers/${compId}/processes**`, (route) => {
+    if (route.request().method() === 'POST' && route.request().url().endsWith('/kill')) {
+      procs = procs.filter((p) => p.pid !== 504);
+      return json(route, { computer_id: compId, pid: 504, signal: 'TERM', killed: true });
+    }
+    return json(route, { items: procs });
+  });
+}
+
+async function installS09Fixture(page: Page): Promise<void> {
+  const botId = SEED_IDS.botId;
+  const sid = 'teach_sess_001';
+  const skillId = 'skill_draft_001';
+
+  await page.route(`**/api/v1/bots/${botId}`, (route) =>
+    json(route, { id: botId, name: 'atlas', approval_mode: 'ask' }),
+  );
+  await page.route(`**/api/v1/bots/${botId}/teach/sessions*`, (route) =>
+    json(route, { id: sid, bot_id: botId, status: 'recording', started_at: NOW_ISO }, 201),
+  );
+  await page.route(`**/api/v1/teach/sessions/${sid}/stop*`, (route) =>
+    json(route, {
+      id: sid,
+      status: 'draft_ready',
+      draft: {
+        name: 'export-weekly-csv',
+        description: 'Exports the weekly CSV report',
+        skill_md: '---\nname: export-weekly-csv\n---\n1. Open report\n2. Click export\n',
+        replay_yaml: 'steps:\n  - click: "#export"\n',
+      },
+    }),
+  );
+  await page.route(`**/api/v1/teach/sessions/${sid}/draft*`, (route) =>
+    json(route, {
+      name: 'export-weekly-csv',
+      description: 'Exports the weekly CSV report',
+      skill_md: '---\nname: export-weekly-csv\n---\n1. Open report\n2. Click export\n',
+      replay_yaml: 'steps:\n  - click: "#export"\n',
+    }),
+  );
+  await page.route(`**/api/v1/teach/sessions/${sid}/save*`, (route) =>
+    json(route, { skill: { id: skillId, name: 'export-weekly-csv', rev: 1 }, id: skillId, skill_id: skillId, name: 'export-weekly-csv', rev: 1 }, 201),
+  );
+  await page.route('**/api/v1/skills/*/test*', (route) =>
+    json(route, { ok: true, run_id: 'run_test_001', skill_id: skillId, status: 'passed', summary: 'Dry run passed' }),
+  );
+}
+
+async function installS10Fixture(page: Page): Promise<void> {
+  await page.route('**/api/v1/bots*', (route) =>
+    json(route, {
+      items: [
+        { id: SEED_IDS.botId, name: 'atlas' },
+        { id: BOT_SCOUT_ID, name: 'scout' },
+      ],
+    }),
+  );
+  await page.route('**/api/v1/approvals**', (route) => {
+    if (route.request().method() === 'POST') {
+      return json(route, { status: 'answered', answer: 'allow_once' });
+    }
+    return json(route, {
+      items: [
+        {
+          id: SEED_IDS.approvalId,
+          kind: 'send',
+          summary: 'Send Q3 summary email',
+          status: 'open',
+          action_fingerprint: 'fp_send_q3',
+          detail: { bot_id: SEED_IDS.botId, conversation_id: SEED_IDS.conversationId, tool: 'email__send' },
+        },
+        {
+          id: '01J0SEED000000000000APR002',
+          kind: 'send',
+          summary: 'Send Q3 summary email',
+          status: 'open',
+          action_fingerprint: 'fp_send_q3',
+          detail: { bot_id: SEED_IDS.botId, conversation_id: SEED_IDS.conversationId, tool: 'email__send' },
+        },
+      ],
+    });
+  });
+}
+
+async function installS11Fixture(page: Page): Promise<void> {
+  const rtnId = '01J0SEED000000000000RTN001';
+  let enabled = true;
+  let runs: Array<Record<string, unknown>> = [
+    {
+      id: 'run_rtn_1',
+      fire_id: 'fire_dag_001',
+      routine_id: rtnId,
+      status: 'done',
+      started_at: NOW_ISO,
+      finished_at: NOW_ISO,
+      briefing_url: '/api/v1/routines/briefings/run_rtn_1',
+      briefing_summary: 'All 3 checks passed.',
+    },
+  ];
+  const makeRoutine = () => ({
+    id: rtnId,
+    bot_id: SEED_IDS.botId,
+    name: 'Morning Briefing',
+    instruction: 'Summarize daily KPIs',
+    enabled,
+    status: enabled ? 'active' : 'paused',
+    paused: !enabled,
+    workflow_mode: 'dag',
+    steps: [
+      { id: 'step_1', name: 'Collect KPIs', bot_id: SEED_IDS.botId, instruction: 'Gather daily metrics', depends_on: [] },
+    ],
+    webhook_url: 'https://hugo.localtest.me/api/v1/hooks/rtn1',
+    webhook_token_id: 'wht_1',
+    next_fires: ['2026-12-14T08:00:00Z', '2026-12-15T08:00:00Z', '2026-12-16T08:00:00Z'],
+    triggers: [
+      { id: 'trg_1', kind: 'schedule', cron: '0 8 * * 1-5', timezone: 'UTC' },
+      { id: 'trg_2', kind: 'webhook', url: 'https://hugo.localtest.me/api/v1/hooks/rtn1' },
+    ],
+    version: 1,
+    runs,
+  });
+
+  await page.route('**/api/v1/bots/*/routines**', (route) => {
+    if (route.request().method() === 'POST') {
+      const body = readJsonBody<Record<string, unknown>>(route);
+      return json(route, { ...makeRoutine(), ...body, id: 'rtn_new_1' }, 201);
+    }
+    return json(route, { items: [makeRoutine()] });
+  });
+  await page.route('**/api/v1/bots', (route) =>
+    json(route, { items: [{ id: SEED_IDS.botId, name: 'atlas', status: 'online' }] }),
+  );
+  await page.route('**/api/v1/routines/**', (route) => {
+    const url = route.request().url();
+    const method = route.request().method();
+    if (url.includes('/webhook:rotate') || url.includes('/webhook')) {
+      if (method === 'POST') {
+        return json(route, {
+          routine_id: rtnId,
+          webhook_url: 'https://hugo.localtest.me/api/v1/hooks/rtn1',
+          secret: 'whsec_suite_rotated_once_001',
+          webhook_secret: 'whsec_suite_rotated_once_001',
+        });
+      }
+      return json(route, { routine_id: rtnId, webhook_url: 'https://hugo.localtest.me/api/v1/hooks/rtn1' });
+    }
+    if (url.endsWith('/run')) {
+      const next = { id: `run_rtn_${runs.length + 1}`, routine_id: rtnId, status: 'running', started_at: NOW_ISO };
+      runs = [next, ...runs];
+      return json(route, next, 201);
+    }
+    if (url.includes('/runs') && url.includes('/steps')) {
+      return json(route, {
+        routine_id: rtnId,
+        fire_id: 'fire_dag_001',
+        workflow_mode: 'dag',
+        briefing_template: 'morning-executive-v1',
+        briefing_url: '/api/v1/artifacts/briefing-001.md',
+        items: [
+          {
+            id: 'srun_1',
+            routine_run_id: 'run_rtn_1',
+            step_id: 'step_1',
+            step_key: 'kpis',
+            title: 'Collect KPIs',
+            bot_id: SEED_IDS.botId,
+            status: 'done',
+            attempt: 1,
+            wave: 0,
+            output_summary: 'All 3 checks passed.',
+            started_at: NOW_ISO,
+            finished_at: NOW_ISO,
+          },
+        ],
+      });
+    }
+    if (url.includes('/runs')) {
+      return json(route, { items: runs });
+    }
+    if (method === 'PATCH' || method === 'PUT') {
+      const body = readJsonBody<{ enabled?: boolean; paused?: boolean; status?: string }>(route);
+      if (typeof body.enabled === 'boolean') enabled = body.enabled;
+      else if (typeof body.paused === 'boolean') enabled = !body.paused;
+      else if (body.status) enabled = body.status !== 'paused';
+      else enabled = !enabled;
+      return json(route, makeRoutine());
+    }
+    return json(route, makeRoutine());
+  });
+}
+
+async function installS12Fixture(page: Page): Promise<void> {
+  const skillId = '01J0SEED000000000000SKL001';
+  const files = [
+    { path: 'SKILL.md', size: 64, sha256: 'aaa111', is_script: false, approved: true },
+    { path: 'scripts/check.sh', size: 42, sha256: 'bbb222', is_script: true, approved: false },
+    { path: 'references/guide.md', size: 28, sha256: 'ccc333', is_script: false, approved: true },
+  ];
+  await page.route('**/api/v1/bots/*/skills/*', (route) =>
+    json(route, { skill_id: skillId, bot_id: SEED_IDS.botId, attached: true }),
+  );
+  await page.route('**/api/v1/bots', (route) =>
+    json(route, { items: [{ id: SEED_IDS.botId, name: 'atlas' }] }),
+  );
+  await page.route('**/api/v1/skills**', (route) => {
+    const url = route.request().url();
+    const method = route.request().method();
+    if (url.includes('/import')) {
+      return json(route, {
+        preview: { name: 'imported-skill', files: ['SKILL.md'], digest: 'sha256:imp001' },
+        skill: { id: 'skill_imp_1', name: 'imported-skill', rev: 1 },
+      });
+    }
+    if (url.includes('/rollback')) {
+      return json(route, { id: skillId, name: 'weekly-digest', rev: 3, active_rev: 1 });
+    }
+    if (url.includes('/scripts/approvals')) {
+      if (isWriteMethod(route)) {
+        return json(route, { id: 'appr_1', path: 'scripts/check.sh', sha256: 'bbb222', approved: true }, 201);
+      }
+      return json(route, { items: [] });
+    }
+    if (url.includes('/files/content')) {
+      if (method === 'PUT' || method === 'POST') {
+        return json(route, { path: 'references/notes.md', size: 12, rev: 3 }, 201);
+      }
+      if (method === 'DELETE') {
+        return json(route, { deleted: true, rev: 3 });
+      }
+      return json(route, { path: 'references/guide.md', encoding: 'utf8', content: '# Guide\n' });
+    }
+    if (url.includes('/files')) {
+      if (method === 'DELETE') return json(route, { deleted: true, rev: 3 });
+      if (method === 'PUT' || method === 'POST') return json(route, { path: 'references/notes.md', size: 12, rev: 3 }, 201);
+      return json(route, { items: files });
+    }
+    if (url.includes('/revisions')) {
+      return json(route, {
+        items: [
+          { rev: 2, revision: 2, digest: 'sha256:r2', created_at: NOW_ISO, summary: 'Added script' },
+          { rev: 1, revision: 1, digest: 'sha256:r1', created_at: NOW_ISO, summary: 'Initial' },
+        ],
+      });
+    }
+    if (isWriteMethod(route)) {
+      return json(route, { id: skillId, name: 'weekly-digest', rev: 3, skill_md: '---\nname: weekly-digest\n---\nUpdated.' }, 201);
+    }
+    if (url.endsWith(`/${skillId}`)) {
+      return json(route, {
+        id: skillId,
+        name: 'weekly-digest',
+        summary: 'Compiles weekly digest',
+        source: 'authored',
+        rev: 2,
+        skill_md: '---\nname: weekly-digest\n---\nCompile weekly digest.',
+        bot_ids: [SEED_IDS.botId],
+        files,
+      });
+    }
+    return json(route, {
+      items: [
+        {
+          id: skillId,
+          name: 'weekly-digest',
+          summary: 'Compiles weekly digest',
+          source: 'authored',
+          rev: 2,
+          skill_md: '---\nname: weekly-digest\n---\nCompile weekly digest.',
+          bot_ids: [SEED_IDS.botId],
+          files,
+        },
+      ],
+    });
+  });
+}
+
+async function installS13Fixture(page: Page): Promise<void> {
+  await page.route('**/api/v1/registry/plugins*', (route) =>
+    json(route, {
+      items: [
+        {
+          name: 'acme/slack-digest',
+          version: '1.2.0',
+          latest_version: '1.2.0',
+          digest: 'sha256:1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef',
+          summary: 'Slack daily digest plugin',
+          description: 'Slack daily digest plugin',
+          verified: true,
+          listing: 'public',
+          permissions: ['messages:read', 'channels:read'],
+          signature: 'sig_ok_120',
+          publisher: 'acme',
+        },
+      ],
+    }),
+  );
+  await page.route('**/api/v1/plugins**', (route) => {
+    const method = route.request().method();
+    if (method === 'POST' || method === 'PUT') {
+      return json(route, { name: 'acme/slack-digest', version: '1.2.0', status: 'installed', signature_ok: true }, 201);
+    }
+    if (method === 'DELETE') {
+      return json(route, { removed: true });
+    }
+    return json(route, {
+      items: [
+        {
+          name: 'acme/github-ops',
+          version: '1.0.0',
+          latest_version: '1.1.0',
+          digest: 'sha256:abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890',
+          update_available: true,
+          permissions: ['repo:read'],
+          latest_permissions: ['repo:read', 'issues:write'],
+          signature_ok: true,
+        },
+      ],
+    });
+  });
+}
+
+async function installS14Fixture(page: Page): Promise<void> {
+  const srvId = 'mcp_srv_001';
+  let enabled = true;
+  let tools = [
+    { name: 'list_issues', description: 'List issues', policy: 'allow', read_only: true },
+    { name: 'create_issue', description: 'Create issue', policy: 'ask', destructive: true },
+  ];
+
+  await page.route('**/api/v1/mcp/parse*', (route) =>
+    json(route, {
+      kind: 'json',
+      drafts: [
+        {
+          name: 'linear-mcp',
+          transport: 'streamable-http',
+          url: 'https://mcp.linear.app/sse',
+          runs_on: 'cloud',
+          missing_fields: [],
+          warnings: [],
+        },
+      ],
+    }),
+  );
+  await page.route('**/api/v1/mcp/servers**', (route) => {
+    const url = route.request().url();
+    const method = route.request().method();
+    if (url.includes('/tools/') && url.endsWith('/policy')) {
+      const body = readJsonBody<{ policy?: string }>(route);
+      tools = tools.map((t, i) => (i === 0 ? { ...t, policy: body.policy ?? 'ask' } : t));
+      return json(route, tools[0]);
+    }
+    if (url.endsWith('/tools')) {
+      return json(route, { items: tools });
+    }
+    if (url.endsWith('/test')) {
+      return json(route, { server_id: srvId, ok: true, tools_count: tools.length, message: 'Connected: 2 tools' });
+    }
+    if (url.includes('/oauth/start')) {
+      return json(route, {
+        server_id: srvId,
+        authorization_url: 'https://hugo.localtest.me/fake/idp/authorize?mcp=1',
+        state: 'st_mcp_1',
+        redirect_uri: 'https://hugo.localtest.me/api/v1/mcp/oauth/callback',
+        callback_mode: 'cloud',
+        expires_at: FUTURE_ISO,
+      });
+    }
+    if (method === 'PATCH' || method === 'PUT') {
+      const body = readJsonBody<{ enabled?: boolean }>(route);
+      enabled = typeof body.enabled === 'boolean' ? body.enabled : !enabled;
+      return json(route, { id: srvId, name: 'Linear MCP', transport: 'streamable-http', url: 'https://mcp.linear.app/sse', runs_on: 'cloud', enabled, health: 'healthy', version: 2 });
+    }
+    if (method === 'POST') {
+      return json(route, { id: 'mcp_srv_new', name: 'Linear MCP', transport: 'streamable-http', url: 'https://mcp.linear.app/sse', runs_on: 'cloud', enabled: true, health: 'healthy', version: 1 }, 201);
+    }
+    return json(route, {
+      items: [
+        {
+          id: srvId,
+          name: 'Linear MCP',
+          url: 'https://mcp.linear.app/sse',
+          transport: 'streamable-http',
+          runs_on: 'cloud',
+          enabled,
+          health: 'healthy',
+          version: 1,
+        },
+      ],
+    });
+  });
+  await page.route('**/api/v1/integrations/domain-policies**', (route) => {
+    if (isWriteMethod(route)) {
+      return json(route, { id: 'pol_1', domain: 'linear.app', routing_mode: 'force_browser', updated_at: NOW_ISO }, 201);
+    }
+    return json(route, { items: [] });
+  });
+}
+
+async function installS15Fixture(page: Page, testid: string): Promise<void> {
+  await page.route('**/api/v1/entitlements*', (route) =>
+    json(route, {
+      plan_id: 'pro',
+      limits: {
+        max_companions: testid === 'companion-limit' ? 1 : 5,
+        allowed_providers: ['docker', 'fly', 'e2b'],
+        allowed_sizes: ['small', 'medium'],
+      },
+      usage: { companions: 1 },
+    }),
+  );
+  await page.route('**/api/v1/computers**', (route) => {
+    const url = route.request().url();
+    const method = route.request().method();
+    if (url.endsWith('/wake')) return json(route, { id: SEED_IDS.computerId, state: 'running' });
+    if (url.endsWith('/sleep')) return json(route, { id: SEED_IDS.computerId, state: 'stopped' });
+    if (method === 'DELETE') return json(route, { deleted: true });
+    if (method === 'POST') {
+      if (testid === 'companion-limit') {
+        return json(
+          route,
+          {
+            code: 'companion_limit',
+            title: 'Companion limit reached',
+            detail: 'Your plan allows up to 1 companion.',
+            upgrade_url: '/portal/plan',
+          },
+          402,
+        );
+      }
+      return json(route, { id: 'comp_new_1', name: 'Suite Box', provider: 'fly', size: 'small', state: 'creating' }, 201);
+    }
+    return json(route, {
+      items: [
+        { id: SEED_IDS.computerId, name: 'Atlas box', provider: 'docker', size: 'small', role: 'primary', state: 'running' },
+        { id: '01J0SEED000000000000CMP002', name: 'Research box', provider: 'fly', size: 'medium', role: 'additional', state: 'stopped' },
+      ],
+    });
+  });
+}
+
+async function installS16Fixture(page: Page): Promise<void> {
+  let devices = [
+    {
+      id: SEED_IDS.deviceId,
+      name: 'MacBook Pro',
+      kind: 'desktop',
+      status: 'linked',
+      revoked_at: null as string | null,
+      last_seen_at: NOW_ISO,
+    },
+  ];
+  await page.route('**/api/v1/devices**', (route) => {
+    const url = route.request().url();
+    const method = route.request().method();
+    if (url.includes('/link/approve')) {
+      const created = { id: 'dev_linked_2', name: 'Suite Laptop', kind: 'desktop', status: 'linked', revoked_at: null, last_seen_at: NOW_ISO };
+      devices = [...devices, created];
+      return json(route, created, 200);
+    }
+    if (url.includes('/revoke') || method === 'DELETE') {
+      devices = devices.map((d) => ({ ...d, status: 'revoked', revoked_at: NOW_ISO }));
+      return json(route, { id: SEED_IDS.deviceId, status: 'revoked', revoked_at: NOW_ISO });
+    }
+    return json(route, { items: devices });
+  });
+  await page.route('**/api/v1/auth/reauth/requests**', (route) => json(route, { items: [] }));
+}
+
+async function installS17Fixture(page: Page): Promise<void> {
+  await page.route('**/api/v1/inference/models*', (route) =>
+    json(route, {
+      items: [
+        {
+          id: 'anthropic/claude-sonnet-4-5',
+          provider: 'anthropic',
+          display_name: 'Claude Sonnet 4.5',
+          context_window: 200000,
+          vision: true,
+          tool_calls: true,
+          structured_outputs: true,
+          reasoning_effort: true,
+          input_per_mtok_micros: 3_000_000,
+          output_per_mtok_micros: 15_000_000,
+          cost_tier: 'standard',
+        },
+        {
+          id: 'xai/grok-4',
+          provider: 'xai',
+          display_name: 'Grok 4',
+          context_window: 131072,
+          vision: true,
+          tool_calls: true,
+          structured_outputs: true,
+          reasoning_effort: true,
+          input_per_mtok_micros: 3_000_000,
+          output_per_mtok_micros: 15_000_000,
+          cost_tier: 'standard',
+        },
+        {
+          id: 'google/gemini-2.5-pro',
+          provider: 'google',
+          display_name: 'Gemini 2.5 Pro',
+          context_window: 1000000,
+          vision: true,
+          tool_calls: true,
+          structured_outputs: true,
+          reasoning_effort: true,
+          input_per_mtok_micros: 1_250_000,
+          output_per_mtok_micros: 10_000_000,
+          cost_tier: 'standard',
+        },
+      ],
+    }),
+  );
+  await page.route('**/api/v1/billing/balance*', (route) =>
+    json(route, { balance_micros: 42_500_000, available_micros: 42_500_000, balance_usd: 42.5, currency: 'USD' }),
+  );
+  await page.route('**/api/v1/credentials**', (route) => {
+    if (isWriteMethod(route)) {
+      return json(route, {
+        id: 'cred_eng_1',
+        scope: 'account',
+        name: 'engine:xai',
+        kind: 'api_token',
+        site_patterns: [],
+        key_version: 'v1',
+        allowed_tools: [],
+        allowed_bot_ids: [],
+        created_by: 'usr_1',
+        version: 1,
+        created_at: NOW_ISO,
+      }, 201);
+    }
+    return json(route, {
+      items: [
+        {
+          id: 'cred_eng_g',
+          scope: 'account',
+          name: 'engine:google',
+          kind: 'api_token',
+          site_patterns: [],
+          key_version: 'v1',
+          allowed_tools: [],
+          allowed_bot_ids: [],
+          created_by: 'usr_1',
+          version: 1,
+          created_at: NOW_ISO,
+        },
+      ],
+    });
+  });
+  let keys: Array<Record<string, unknown>> = [
+    { id: 'key_001', name: 'ci-runner', prefix: 'hg_live_abc', scopes: ['bots:read', 'chat:write'], status: 'active', created_at: NOW_ISO },
+  ];
+  await page.route('**/api/v1/api-keys**', (route) => {
+    const method = route.request().method();
+    if (method === 'POST') {
+      const created = {
+        id: 'key_002',
+        name: 'suite-key',
+        prefix: 'hg_live_xyz',
+        scopes: ['bots:read', 'chat:write'],
+        secret: 'hg_live_xyz_once_only',
+        key: 'hg_live_xyz_once_only',
+        status: 'active',
+        created_at: NOW_ISO,
+      };
+      keys = [created, ...keys];
+      return json(route, created, 201);
+    }
+    if (method === 'DELETE' || route.request().url().includes('/revoke')) {
+      keys = keys.map((k) => ({ ...k, status: 'revoked', revoked_at: NOW_ISO }));
+      return json(route, { id: 'key_001', status: 'revoked', revoked_at: NOW_ISO });
+    }
+    return json(route, { items: keys });
+  });
+}
+
+async function installS18Fixture(page: Page): Promise<void> {
+  const botId = SEED_IDS.botId;
+  let memoryOn = true;
+  let content = 'Seeded Atlas memory.';
+  let rev = 2;
+
+  await page.route(`**/api/v1/bots/${botId}/memory**`, (route) => {
+    const url = route.request().url();
+    const method = route.request().method();
+    if (url.includes('/memory/journal')) {
+      return json(route, {
+        items: [
+          {
+            id: 'jrn_2',
+            bot_id: botId,
+            path: 'MEMORY.md',
+            before: 'Previous memory content.',
+            after: content,
+            run_id: 'run_1',
+            actor: 'bot:atlas',
+            created_at: NOW_ISO,
+          },
+        ],
+      });
+    }
+    if (url.includes('/memory/file')) {
+      if (method === 'PUT' || method === 'POST') {
+        const body = readJsonBody<{ content?: string }>(route);
+        content = body.content ?? 'Updated memory content.';
+        rev += 1;
+        return json(route, { bot_id: botId, path: 'MEMORY.md', content, rev, updated_at: FUTURE_ISO });
+      }
+      return json(route, { bot_id: botId, path: 'MEMORY.md', content, rev, updated_at: NOW_ISO });
+    }
+    if (url.includes('/undo')) {
+      content = 'Previous memory content.';
+      rev += 1;
+      return json(route, { bot_id: botId, path: 'MEMORY.md', content, rev, updated_at: FUTURE_ISO });
+    }
+    return json(route, {
+      items: [{ path: 'MEMORY.md', content, rev, updated_at: NOW_ISO }],
+    });
+  });
+  await page.route(`**/api/v1/bots/${botId}`, (route) => {
+    if (isWriteMethod(route)) {
+      const body = readJsonBody<{ memory_on?: boolean; memory_enabled?: boolean }>(route);
+      if (typeof body.memory_on === 'boolean') memoryOn = body.memory_on;
+      else if (typeof body.memory_enabled === 'boolean') memoryOn = body.memory_enabled;
+      else memoryOn = !memoryOn;
+    }
+    return json(route, { id: botId, name: 'atlas', memory_on: memoryOn, memory_enabled: memoryOn, version: 1 });
+  });
+  await page.route('**/api/v1/knowledge*', (route) => json(route, { items: [] }));
+  await page.route('**/api/v1/memory/shared*', (route) => json(route, { items: [] }));
+}
+
+async function installS19Fixture(page: Page): Promise<void> {
+  const chId = SEED_IDS.channelId;
+  const convId = SEED_IDS.conversationId;
+  let channel: Record<string, unknown> = {
+    id: chId,
+    name: 'ops',
+    instructions: 'Daily operations channel.',
+    routing: 'lead',
+    lead_bot_id: SEED_IDS.botId,
+    version: 1,
+    conversation_id: convId,
+    members: [
+      { member_kind: 'bot', member_id: SEED_IDS.botId },
+      { member_kind: 'bot', member_id: BOT_SCOUT_ID },
+      { member_kind: 'bot', member_id: BOT_LEDGER_ID },
+    ],
+  };
+  const msgs: Array<Record<string, unknown>> = [
+    { id: 'cmsg_1', bot_id: SEED_IDS.botId, kind: 'assistant', title: 'Welcome to #ops.', created_at: NOW_ISO },
+  ];
+
+  await page.route(`**/api/v1/conversations/${convId}/messages*`, (route) =>
+    json(route, { items: msgs }),
+  );
+  await page.route(`**/api/v1/channels/${chId}/messages*`, (route) => {
+    if (route.request().method() === 'POST') {
+      const body = readJsonBody<{ body?: string; text?: string }>(route);
+      const text = body.text ?? body.body ?? '@atlas suite check';
+      msgs.push({ id: `cmsg_${msgs.length + 1}`, kind: 'user', title: text, created_at: NOW_ISO });
+      return json(route, { ...channel, message_id: `cmsg_${msgs.length}`, run_id: 'run_ops_2' });
+    }
+    return json(route, { items: msgs });
+  });
+  await page.route(`**/api/v1/channels/${chId}/members*`, (route) => {
+    if (isWriteMethod(route)) {
+      const body = readJsonBody<{ members?: unknown[] }>(route);
+      if (Array.isArray(body.members)) {
+        channel = { ...channel, members: body.members, version: Number(channel.version) + 1 };
+      }
+      return json(route, channel);
+    }
+    return json(route, channel);
+  });
+  await page.route(`**/api/v1/channels/${chId}`, (route) => {
+    if (isWriteMethod(route)) {
+      const body = readJsonBody<Record<string, unknown>>(route);
+      channel = { ...channel, ...body, version: Number(channel.version) + 1 };
+      return json(route, channel);
+    }
+    return json(route, channel);
+  });
+  await page.route('**/api/v1/channels', (route) => json(route, { items: [channel] }));
+  await page.route('**/api/v1/bots', (route) =>
+    json(route, {
+      items: [
+        { id: SEED_IDS.botId, name: 'atlas' },
+        { id: BOT_SCOUT_ID, name: 'scout' },
+        { id: BOT_LEDGER_ID, name: 'ledger' },
+      ],
+    }),
+  );
+}
+
+async function installS20Fixture(page: Page): Promise<void> {
+  await page.route('**/api/v1/audit**', (route) => {
+    if (route.request().url().includes('format=csv') || route.request().url().includes('/export')) {
+      return route.fulfill({ status: 200, contentType: 'text/csv', body: 'id,actor,action\naud_1,owner@acme.test,bot.create\n' });
+    }
+    return json(route, {
+      items: [
+        { id: 'aud_1', actor: 'owner@acme.test', action: 'bot.create', kind: 'write', decision: 'allow', outcome: 'ok', at: NOW_ISO, created_at: NOW_ISO },
+      ],
+    });
+  });
+}
+
+async function installS21Fixture(page: Page, testid: string): Promise<void> {
+  if (testid === 'ui-version-update') {
+    await page.route('**/api/v1/healthz*', (route) =>
+      json(
+        route,
+        {
+          status: 'ok',
+          version: '9.9.9.999.deadbeef0',
+          commit: 'deadbeef0',
+          allVersionMatch: false,
+          services: [{ name: 'hugo-cloud-api', status: 'ok', version: '9.9.9.999.deadbeef0' }],
+        },
+        200,
+        { 'X-Hugo-Version': '9.9.9.999.deadbeef0', 'X-Hugo-Commit': 'deadbeef0' },
+      ),
+    );
+  }
+}
+
+async function installS22Fixture(page: Page): Promise<void> {
+  let pushId: string | null = 'ptok_001';
+  await page.route('**/api/v1/push/tokens**', (route) => {
+    if (route.request().method() === 'POST') {
+      pushId = 'ptok_001';
+      return json(route, { id: pushId, platform: 'web', token: 'web-tok-1' }, 201);
+    }
+    if (route.request().method() === 'DELETE') {
+      pushId = null;
+      return json(route, { deleted: true });
+    }
+    return json(route, { items: pushId ? [{ id: pushId, platform: 'web' }] : [] });
+  });
+  await page.route('**/api/v1/notifications/endpoints*', (route) =>
+    json(route, {
+      items: pushId ? [{ id: pushId, endpoint_kind: 'web', push_registered: true, push_token_id: pushId, enabled: true }] : [],
+    }),
+  );
+  await page.route('**/api/v1/storage/summary*', (route) =>
+    json(route, { device_id: SEED_IDS.deviceId, default_tier: 'cloud', cache_cap_bytes: 8_000_000_000, total_bytes: 1_000_000, local_cache_bytes: 1_000_000, pinned_bytes: 0, evictable_bytes: 1_000_000, protect_auth_profiles: true, categories: [] }),
+  );
+  await page.route('**/api/v1/mfa/site-policies*', (route) => json(route, { items: [] }));
+}
+
+async function installS23Fixture(page: Page): Promise<void> {
+  const tokens = {
+    input_tokens: 15_000,
+    uncached_input_tokens: 5_000,
+    cache_read_tokens: 8_000,
+    cache_write_tokens: 2_000,
+    output_tokens: 3_000,
+    reasoning_tokens: 1_200,
+    total_tokens: 19_200,
+  };
+  await page.route('**/api/v1/billing/balance*', (route) =>
+    json(route, {
+      balance_micros: 50_000_000,
+      reserved_micros: 0,
+      available_micros: 50_000_000,
+      currency: 'USD',
+      monthly_cloud_spend_micros: 12_500_000,
+      monthly_limit_micros: 500_000_000,
+      alert_threshold_pct: 80,
+      hard_stop_enabled: false,
+    }),
+  );
+  await page.route('**/api/v1/billing/usage**', (route) => {
+    const url = route.request().url();
+    if (url.includes('/usage/summary')) {
+      return json(route, {
+        group_by: 'model',
+        total_events: 2,
+        total_tokens: tokens,
+        total_provider_cost_micros: 100_000,
+        total_markup_micros: 15_000,
+        total_billed_micros: 115_000,
+        total_estimated_provider_micros: 100_000,
+        cloud_billed_micros: 12_500_000,
+        byok_estimated_micros: 75_000,
+        local_events: 1,
+        groups: [
+          {
+            key: 'claude-sonnet-4-5',
+            hosted_by: 'hugo_cloud',
+            billing_mode: 'hugo_cloud',
+            event_count: 2,
+            tokens,
+            provider_cost_micros: 100_000,
+            markup_micros: 15_000,
+            billed_cost_micros: 115_000,
+            estimated_provider_cost_micros: 100_000,
+          },
+        ],
+      });
+    }
+    if (url.includes('/usage/export')) {
+      return route.fulfill({
+        status: 200,
+        contentType: 'text/csv',
+        body: 'id,at,hosted_by,model,total_tokens,billed_cost_micros\n01J0U1,2026-12-13T12:00:00Z,hugo_cloud,claude-sonnet-4-5,19200,115000\n',
+      });
+    }
+    return json(route, {
+      items: [
+        {
+          id: '01J00000000000000000000U01',
+          at: NOW_ISO,
+          hosted_by: 'hugo_cloud',
+          billing_mode: 'hugo_cloud',
+          call_kind: 'turn',
+          model: 'claude-sonnet-4-5',
+          provider: 'anthropic',
+          tokens,
+          provider_cost_micros: 100_000,
+          markup_micros: 15_000,
+          billed_cost_micros: 115_000,
+          estimated_provider_cost_micros: 100_000,
+        },
+      ],
+    });
+  });
+  await page.route('**/api/v1/billing/invoices*', (route) =>
+    json(route, {
+      items: [
+        {
+          id: '01J000000000000000000INV01',
+          period_start: '2026-11-01T00:00:00Z',
+          period_end: '2026-12-01T00:00:00Z',
+          total_micros: 25_000_000,
+          provider_ref: 'in_stripe_001',
+          status: 'paid',
+        },
+      ],
+    }),
+  );
+  await page.route('**/api/v1/billing/checkout*', (route) =>
+    json(route, {
+      id: 'cs_suite_1',
+      url: 'https://hugo.localtest.me/fake/checkout/cs_suite_1',
+      amount_micros: 25_000_000,
+      currency: 'usd',
+      status: 'open',
+    }),
+  );
+  await page.route('**/api/v1/billing/budget*', (route) =>
+    json(route, {
+      period: '2026-12',
+      monthly_cloud_spend_micros: 12_500_000,
+      budget: {
+        id: '01J00000000000000000000BG1',
+        monthly_limit_micros: 500_000_000,
+        alert_threshold_pct: 80,
+        hard_stop_enabled: false,
+        version: 3,
+        updated_at: NOW_ISO,
+        created_at: NOW_ISO,
+      },
+      items: [],
+    }),
+  );
+  await page.route('**/api/v1/billing/price-list*', (route) => json(route, { items: [] }));
+}
+
+async function installS24Fixture(page: Page): Promise<void> {
+  await page.route('**/api/v1/entitlements*', (route) =>
+    json(route, {
+      account_id: ACME_ACCOUNT_ID,
+      plan_id: 'pro',
+      plan_name: 'Pro',
+      limits: {
+        max_bots: 10,
+        max_companions: 5,
+        max_always_on: 2,
+        allowed_sizes: ['small', 'standard', 'large'],
+        allowed_providers: ['docker', 'e2b', 'fly'],
+        computer_hours_per_mo: 100,
+        max_routines_per_bot: 50,
+        inference_credit_usd: 50,
+      },
+      plan_defaults: {
+        max_bots: 10,
+        max_companions: 3,
+        max_always_on: 1,
+        allowed_sizes: ['small', 'standard'],
+        allowed_providers: ['docker', 'e2b'],
+        computer_hours_per_mo: 50,
+        max_routines_per_bot: 50,
+        inference_credit_usd: 50,
+      },
+      usage: {
+        bots: 4,
+        companions: 2,
+        managed_companions: 1,
+        own_provider_companions: 1,
+        local_docker_computers: 1,
+        always_on: 1,
+        computer_hours_used: 12.5,
+        routines_max_per_bot: 4,
+        inference_credit_used_usd: 8.25,
+      },
+      overrides: [],
+      member_allocations: [],
+    }),
+  );
+  await page.route('**/api/v1/billing/checkout*', (route) =>
+    json(route, {
+      id: 'cs_upgrade_1',
+      url: 'https://hugo.localtest.me/fake/checkout/cs_upgrade_1',
+      amount_micros: 49_000_000,
+      currency: 'usd',
+      status: 'open',
+    }),
+  );
+}
+
+async function installS25Fixture(page: Page): Promise<void> {
+  let members = [
+    {
+      id: '01J00000000000000000ACME01',
+      user_id: '01J00000000000000000ACME01',
+      email: 'owner@acme.test',
+      display_name: 'Acme Owner',
+      role: 'owner',
+      status: 'active',
+      auth_type: 'oidc',
+    },
+    {
+      id: '01J00000000000000000ACME03',
+      user_id: '01J00000000000000000ACME03',
+      email: 'member@acme.test',
+      display_name: 'Acme Member',
+      role: 'member',
+      status: 'active',
+      auth_type: 'oidc',
+    },
+  ];
+  await page.route('**/api/v1/accounts/*/members**', (route) => {
+    const method = route.request().method();
+    if (method === 'POST') {
+      const body = readJsonBody<{ email?: string; role?: string; display_name?: string }>(route);
+      const created = {
+        id: '01J00000000000000000NEW001',
+        user_id: '01J00000000000000000NEW001',
+        email: body.email ?? 'invitee@acme.test',
+        display_name: body.display_name ?? body.email ?? 'Invitee',
+        role: body.role ?? 'member',
+        status: 'invited',
+        auth_type: 'oidc',
+      };
+      members = [...members, created];
+      return json(route, created, 200);
+    }
+    if (method === 'PATCH' || method === 'PUT') {
+      const body = readJsonBody<{ role?: string }>(route);
+      members = members.map((m) =>
+        m.user_id === '01J00000000000000000ACME03' ? { ...m, role: body.role ?? 'admin' } : m,
+      );
+      return json(route, members[1]);
+    }
+    if (method === 'DELETE') {
+      members = members.filter((m) => m.user_id !== '01J00000000000000000ACME03');
+      return json(route, { removed: true });
+    }
+    return json(route, { items: members });
+  });
+}
+
+async function installS26Fixture(page: Page): Promise<void> {
+  const providers = [
+    {
+      id: '01J0OIDC000000000000000001',
+      idp: 'fake',
+      issuer: 'https://hugo.localtest.me/fake/idp',
+      client_id: 'hugo-web',
+      enabled: true,
+    },
+  ];
+  await page.route('**/api/v1/oidc-providers**', (route) => {
+    const url = route.request().url();
+    if (url.includes('/test') || url.includes('/probe')) {
+      return json(route, { ok: true, issuer: 'https://hugo.localtest.me/fake/idp', jwks_keys: 1 });
+    }
+    if (isWriteMethod(route)) {
+      const created = { id: '01J0OIDC000000000000000002', idp: 'okta-test', issuer: 'https://okta.acme.test', client_id: 'cid-1', enabled: true };
+      providers.push(created);
+      return json(route, created, 201);
+    }
+    return json(route, { items: providers });
+  });
+}
+
+async function installS27Fixture(page: Page): Promise<void> {
+  await page.route('**/api/v1/policies**', (route) => {
+    if (route.request().url().includes('/test')) {
+      return json(route, { decision: 'ask', matched_rule: 'rule-send-email' });
+    }
+    if (isWriteMethod(route)) {
+      return json(route, { version: 2, rules: [{ id: 'rule-send-email', scope: 'org', when: 'action.kind == "send"', then: 'ask', reason: 'Suite rule' }] });
+    }
+    return json(route, {
+      version: 1,
+      rules: [{ id: 'rule-send-email', scope: 'org', when: 'action.kind == "send"', then: 'ask', reason: 'Require approval' }],
+    });
+  });
+}
+
+async function installS28Fixture(page: Page): Promise<void> {
+  await page.route('**/api/v1/registry/plugins**', (route) => {
+    const url = route.request().url();
+    if (url.includes('/revoke')) return json(route, { version: '1.0.0', revoked: true });
+    if (url.includes('/versions')) {
+      return json(route, { items: [{ version: '1.0.0', revoked: false, published_at: NOW_ISO, digest: 'sha256:aaa111' }] });
+    }
+    return json(route, {
+      items: [
+        {
+          name: 'acme/suite-plugin',
+          publisher_id: 'pub_acme',
+          namespace: 'acme',
+          version: '1.0.0',
+          latest_version: '1.0.0',
+          listing: 'public',
+          versions: [{ version: '1.0.0', revoked: false, published_at: NOW_ISO }],
+        },
+      ],
+    });
+  });
+  await page.route('**/api/v1/registry/publish*', (route) =>
+    json(route, { name: 'acme/suite-plugin', version: '1.1.0', status: 'published' }, 201),
+  );
+  await page.route('**/api/v1/registry/publishers**', (route) => {
+    const url = route.request().url();
+    const method = route.request().method();
+    if (url.includes('/keys') && method === 'POST') {
+      return json(route, { id: 'pkey_2', public_key: 'a'.repeat(64), fingerprint: 'sha256:k2', created_at: NOW_ISO }, 201);
+    }
+    if (method === 'POST') {
+      return json(route, { id: 'pub_acme', namespace: 'acme', domain: 'acme.test', verified: true }, 201);
+    }
+    return json(route, {
+      id: 'pub_acme',
+      namespace: 'acme',
+      domain: 'acme.test',
+      verified: true,
+      keys: [{ id: 'pkey_1', fingerprint: 'sha256:k1', created_at: NOW_ISO }],
+      plugins: [
+        {
+          name: 'acme/suite-plugin',
+          versions: [{ version: '1.0.0', revoked: false, published_at: NOW_ISO }],
+        },
+      ],
+    });
+  });
+}
+
+async function installS29Fixture(page: Page): Promise<void> {
+  let forceUpdate = false;
+  await page.route('**/api/v1/admin/fleet*', (route) =>
+    json(route, {
+      status: 'ok',
+      service: 'hugo-cloud-api',
+      mode: 'live',
+      checkedAt: NOW_ISO,
+      version: '0.1.0.193.f8a30efe8',
+      allUp: true,
+      allVersionMatch: true,
+      totalServices: 2,
+      upServices: 2,
+      matchedServices: 2,
+      services: [
+        { service: 'hugo-cloud-api', program: 'Platform', module: 'API', kind: 'gateway', status: 'ok', version: '0.1.0.193.f8a30efe8', versionMatch: true },
+      ],
+      runnerd: [
+        { service: 'runnerd-01', program: 'Runner', module: 'Box', kind: 'runnerd', status: 'ok', version: '0.1.0.193.f8a30efe8', versionMatch: true },
+      ],
+    }),
+  );
+  await page.route('**/api/v1/admin/plans**', (route) => {
+    if (isWriteMethod(route)) {
+      return json(route, { id: 'pro', name: 'Pro', entitlements: { max_bots: 20, max_companions: 5 } });
+    }
+    return json(route, {
+      items: [
+        { id: 'free', name: 'Free', entitlements: { max_bots: 1, max_companions: 1 } },
+        { id: 'pro', name: 'Pro', entitlements: { max_bots: 10, max_companions: 3 } },
+      ],
+    });
+  });
+  await page.route('**/api/v1/admin/accounts/*/entitlement-overrides*', (route) =>
+    json(route, { account_id: ACME_ACCOUNT_ID, overrides: [{ key: 'max_bots', value: 50, reason: 'Suite verification' }] }),
+  );
+  await page.route('**/api/v1/inference/models*', (route) =>
+    json(route, {
+      items: [
+        { id: 'anthropic/claude-sonnet-4-5', provider: 'anthropic', display_name: 'Claude Sonnet 4.5', context_window: 200000, input_per_mtok_micros: 3_000_000, output_per_mtok_micros: 15_000_000, cost_tier: 'standard' },
+      ],
+    }),
+  );
+  await page.route('**/api/v1/operator/price-list*', (route) =>
+    json(route, { id: 'sku_1', model: 'anthropic/claude-sonnet-4-5', provider: 'anthropic', saved: true, updated_at: NOW_ISO }),
+  );
+  await page.route('**/api/v1/client/version-policy*', (route) =>
+    json(route, {
+      platform: 'web',
+      min_supported_version: '0.1.0',
+      recommended_version: '0.1.0',
+      force_update: forceUpdate,
+      update_url: 'https://hugo.localtest.me/download',
+    }),
+  );
+  await page.route('**/api/v1/admin/client-version-policies/*', (route) => {
+    const body = readJsonBody<{ force_update?: boolean; min_supported_version?: string; recommended_version?: string; update_url?: string }>(route);
+    if (typeof body.force_update === 'boolean') forceUpdate = body.force_update;
+    return json(route, {
+      platform: 'web',
+      min_supported_version: body.min_supported_version ?? '0.2.0',
+      recommended_version: body.recommended_version ?? '0.2.1',
+      force_update: forceUpdate,
+      update_url: body.update_url ?? 'https://hugo.localtest.me/download',
+      updated_at: FUTURE_ISO,
+    });
+  });
+  await page.route('**/api/v1/integrations/directory*', (route) =>
+    json(route, {
+      items: [
+        { id: 'dir_linear', domain: 'linear.app', vendor_name: 'Linear', connector_kind: 'mcp', endpoint_url: 'https://mcp.linear.app/sse', transport: 'sse', auth_method: 'oauth21', trust_tier: 'verified_vendor' },
+      ],
+    }),
+  );
+  await page.route('**/api/v1/admin/integrations/directory/*', (route) =>
+    json(route, { id: 'dir_linear', domain: 'linear.app', vendor_name: 'Linear', connector_kind: 'mcp', endpoint_url: 'https://mcp.linear.app/sse', transport: 'sse', auth_method: 'oauth21', trust_tier: 'verified_vendor' }),
+  );
+}
+
+async function installS30Fixture(page: Page): Promise<void> {
+  await page.route('**/api/v1/devices/link/approve*', (route) =>
+    json(route, { id: 'dev_linked_s30', name: 'Linked CLI', status: 'linked' }),
+  );
+}
+
+async function installS31Fixture(page: Page): Promise<void> {
+  let status = 'working';
+  const makeAssignment = () => ({
+    id: '01JASSIGNROOT0000000000001',
+    root_id: '01JASSIGNROOT0000000000001',
+    root_run_id: '01JRUN00000000000000000001',
+    depth: 0,
+    origin: 'person',
+    policy_mode: 'ask',
+    tainted: false,
+    requester: { kind: 'person', id: 'owner@acme.test', approval_mode: 'ask' },
+    assignee: { kind: 'bot', id: SEED_IDS.botId, bot_id: 'atlas' },
+    brief: 'Compile Q4 vendor renewal brief',
+    mode: 'work',
+    status,
+    payload: { quarter: 'Q4', vendors: ['acme-cloud'] },
+    artifact_refs: [{ blob_id: '01JBLOB01', sha256: 'abc123', filename: 'renewal-inputs.csv' }],
+    audit_trail: [{ id: 'aud_1', event: 'created', at: NOW_ISO, actor: 'owner@acme.test' }],
+    created_at: NOW_ISO,
+    updated_at: NOW_ISO,
+  });
+
+  await page.route('**/api/v1/assignments**', (route) => {
+    const url = route.request().url();
+    if (url.includes('/cancel')) {
+      status = 'cancelled';
+      return json(route, makeAssignment());
+    }
+    if (url.endsWith('/01JASSIGNROOT0000000000001')) {
+      return json(route, makeAssignment());
+    }
+    return json(route, { items: [makeAssignment()] });
+  });
+}
+
+async function installS32Fixture(page: Page): Promise<void> {
+  let creds = [
+    {
+      id: '01JCRED0000000000000000001',
+      scope: 'account',
+      name: 'Acme ERP Prod',
+      kind: 'login',
+      site_patterns: ['https://erp.acme.test/*'],
+      username_hint: 'erp-bot@acme.test',
+      key_version: 'kms-v1',
+      allowed_tools: ['browser.fill'],
+      allowed_bot_ids: [SEED_IDS.botId],
+      created_by: '01JUSEROWNER00000000000001',
+      rotated_at: NOW_ISO,
+      version: 1,
+      created_at: NOW_ISO,
+    },
+  ];
+  await page.route('**/api/v1/bots*', (route) =>
+    json(route, { items: [{ id: SEED_IDS.botId, name: 'atlas' }] }),
+  );
+  await page.route('**/api/v1/credentials**', (route) => {
+    const url = route.request().url();
+    const method = route.request().method();
+    if (url.includes('/rotate')) {
+      creds = creds.map((c) => ({ ...c, version: c.version + 1, rotated_at: FUTURE_ISO }));
+      return json(route, creds[0]);
+    }
+    if (url.includes('/grants')) {
+      return json(route, creds[0]);
+    }
+    if (method === 'DELETE' || url.includes('/revoke')) {
+      creds = [];
+      return json(route, { id: '01JCRED0000000000000000001', status: 'revoked' });
+    }
+    if (method === 'POST') {
+      const created = {
+        ...creds[0]!,
+        id: '01JCRED0000000000000000002',
+        name: 'Suite Vault Entry',
+        site_patterns: ['https://app.acme.test/*'],
+        username_hint: 'bot@acme.test',
+      };
+      creds = [created, ...creds];
+      return json(route, created, 201);
+    }
+    return json(route, { items: creds });
+  });
+}
+
+async function installS33Fixture(page: Page): Promise<void> {
+  const entries = [
+    {
+      id: '01JKNOWTASK000000000000001',
+      layer: 'task_knowledge',
+      scope_id: 'invoice-triage',
+      key: 'erp/export-format',
+      title: 'ERP Export Format SOP',
+      content: 'Use ISO-8601 dates and UTF-8 CSV headers.',
+      status: 'proposed',
+      rev: 2,
+      updated_by: 'atlas',
+      updated_at: NOW_ISO,
+      created_at: NOW_ISO,
+    },
+    {
+      id: '01JKNOWPROP000000000000002',
+      layer: 'agent_knowledge',
+      scope_id: SEED_IDS.botId,
+      key: 'ops/runbook',
+      title: 'Ops Runbook',
+      content: 'Check healthz before deploy.',
+      status: 'active',
+      rev: 2,
+      updated_by: 'owner@acme.test',
+      updated_at: NOW_ISO,
+      created_at: NOW_ISO,
+    },
+  ];
+  await page.route('**/api/v1/knowledge**', (route) => {
+    const url = route.request().url();
+    if (url.includes('/approve')) return json(route, { ...entries[0], status: 'active', rev: 3 });
+    if (url.includes('/reject')) return json(route, { ...entries[0], status: 'rejected', rev: 3 });
+    if (url.includes('/promote')) return json(route, { ...entries[0], layer: 'global_knowledge', rev: 3 });
+    if (url.includes('/undo')) return json(route, { ...entries[0], rev: 3, content: 'Prior content' });
+    if (url.includes('/revisions')) {
+      return json(route, {
+        items: [
+          { rev: 2, summary: 'Latest', updated_by: 'atlas', created_at: NOW_ISO },
+          { rev: 1, summary: 'Initial', updated_by: 'owner@acme.test', created_at: NOW_ISO },
+        ],
+      });
+    }
+    if (isWriteMethod(route)) return json(route, { ...entries[0], rev: 3, content: 'Updated runbook entry.' });
+    return json(route, { items: entries });
+  });
+}
+
+async function installS34Fixture(page: Page): Promise<void> {
+  let backends = [
+    {
+      id: '01JBRW00000000000000000001',
+      name: 'Host Playwright Persistent',
+      kind: 'playwright-persistent-mcp',
+      tier: 'tier2_local_portal',
+      runs_on: 'host',
+      enabled: true,
+      credential_source: 'none',
+      has_secret: false,
+      health: 'healthy',
+      version: 1,
+      created_at: NOW_ISO,
+      updated_at: NOW_ISO,
+    },
+    {
+      id: '01JBRW00000000000000000002',
+      name: 'Chrome DevTools Local',
+      kind: 'chrome-devtools-mcp',
+      tier: 'tier1_devtools_attach',
+      runs_on: 'host',
+      enabled: false,
+      credential_source: 'none',
+      has_secret: false,
+      health: 'unknown',
+      version: 1,
+      created_at: NOW_ISO,
+      updated_at: NOW_ISO,
+    },
+  ];
+  await page.route('**/api/v1/browser/backends**', (route) => {
+    const url = route.request().url();
+    const method = route.request().method();
+    if (url.endsWith('/test')) {
+      return json(route, { id: backends[0]!.id, ok: true, health: 'healthy', latency_ms: 42 });
+    }
+    if (method === 'PATCH' || method === 'PUT') {
+      const body = readJsonBody<{ enabled?: boolean }>(route);
+      backends = backends.map((b) =>
+        url.includes(b.id)
+          ? { ...b, enabled: typeof body.enabled === 'boolean' ? body.enabled : !b.enabled, version: b.version + 1 }
+          : b,
+      );
+      const updated = backends.find((b) => url.includes(b.id)) ?? backends[0];
+      return json(route, updated);
+    }
+    if (method === 'POST') {
+      const created = { ...backends[0]!, id: '01JBRW00000000000000000003', name: 'Suite Browserbase', kind: 'browserbase-mcp' };
+      backends = [...backends, created];
+      return json(route, created, 201);
+    }
+    return json(route, { items: backends });
+  });
+  await page.route('**/api/v1/browser/routing**', (route) => {
+    if (route.request().url().includes('/preview')) {
+      return json(route, { winning_tier: 'tier3_cloud_stealth', backend_id: backends[0]!.id, backend_name: backends[0]!.name, fallback_chain: ['tier2_local_portal'] });
+    }
+    if (isWriteMethod(route)) {
+      return json(route, { version: 2, mode: 'auto', fallback: 'cloud_stateless', rules: [{ pattern: '*.acme.test', mode: 'cloud_stateless' }] });
+    }
+    return json(route, {
+      version: 1,
+      mode: 'auto',
+      fallback: 'cloud_stateless',
+      rules: [{ pattern: '*.acme.test', mode: 'cloud_stateless', fallback: 'local_only' }],
+    });
+  });
+  await page.route('**/api/v1/bots/*/browser-routing*', (route) =>
+    json(route, { version: 1, mode: 'auto', fallback: 'cloud_stateless', rules: [] }),
+  );
+}
+
+async function installS35Fixture(page: Page): Promise<void> {
+  const bundleId = '01J0RBND000000000000000001';
+  let status = 'gathering';
+  const makeBundle = () => ({
+    id: bundleId,
+    bot_id: SEED_IDS.botId,
+    title: 'Q4 Competitive Landscape',
+    query: 'Compare enterprise agent platforms on revenue and compliance.',
+    status,
+    sub_questions: ['What are reported Q4 revenues?', 'What compliance certifications exist?'],
+    contradictions: [
+      {
+        topic: 'Q4 Revenue',
+        claim_a: 'Vendor Alpha reported $120M in Q4 press release.',
+        source_a: 'Vendor Alpha Press Release',
+        claim_b: 'Analyst filing estimates $85M.',
+        source_b: 'Analyst Filing',
+        resolution: 'Verify against audited annual report.',
+      },
+    ],
+    artifact_format: 'md',
+    storage_tier: 'cloud',
+    source_count: 1,
+    note_count: 1,
+    dispatch_mode: 'local',
+    sources: [
+      {
+        id: '01J0GSRC000000000000000001',
+        bundle_id: bundleId,
+        source_kind: 'web',
+        uri: 'https://news.alpha.example/q4',
+        title: 'Vendor Alpha Press Release',
+        snapshot_blob_sha: 'sha256:1111',
+        content_hash: 'aaaa',
+        tainted: true,
+        fetched_at: NOW_ISO,
+      },
+    ],
+    notes: [
+      {
+        id: '01J0GNOT000000000000000001',
+        bundle_id: bundleId,
+        source_id: '01J0GSRC000000000000000001',
+        sub_question_idx: 0,
+        claim: 'Vendor Alpha reported $120M in Q4 revenue.',
+        excerpt: 'Press release states $120M quarterly revenue.',
+        confidence: 'high',
+        created_at: NOW_ISO,
+      },
+    ],
+    created_at: NOW_ISO,
+    updated_at: NOW_ISO,
+  });
+
+  await page.route('**/api/v1/bots*', (route) =>
+    json(route, { items: [{ id: SEED_IDS.botId, name: 'atlas' }] }),
+  );
+  await page.route('**/api/v1/research/bundles**', (route) => {
+    const url = route.request().url();
+    const method = route.request().method();
+    if (url.includes('/export')) {
+      return json(route, { bundle_id: bundleId, format: 'md', url: 'https://hugo.localtest.me/fake/exports/res_001.md', content: '# Report\n' });
+    }
+    if (method === 'DELETE' || url.includes('/cancel')) {
+      status = 'failed';
+      return json(route, makeBundle());
+    }
+    if (method === 'POST') {
+      return json(route, { ...makeBundle(), id: '01J0RBND000000000000000002', title: 'Suite Market Analysis' }, 201);
+    }
+    if (url.endsWith(`/${bundleId}`)) {
+      return json(route, makeBundle());
+    }
+    return json(route, { items: [makeBundle()] });
+  });
+}
+
+async function installS36Fixture(page: Page): Promise<void> {
+  let objects = [
+    {
+      id: 'obj-1',
+      device_id: SEED_IDS.deviceId,
+      blob_sha: 'sha256-artifact-aaa111',
+      category: 'artifacts',
+      tier: 'cloud',
+      size_bytes: 512 * 1024 * 1024,
+      pinned: false,
+      cloud_synced: true,
+      last_accessed_at: NOW_ISO,
+    },
+    {
+      id: 'obj-2',
+      device_id: SEED_IDS.deviceId,
+      blob_sha: 'sha256-recording-bbb222',
+      category: 'recordings',
+      tier: 'cloud',
+      size_bytes: 1024 * 1024 * 1024,
+      pinned: true,
+      cloud_synced: true,
+      last_accessed_at: NOW_ISO,
+    },
+  ];
+  await page.route('**/api/v1/storage/cache/clear*', (route) =>
+    json(route, { freed_bytes: 512 * 1024 * 1024, evicted_count: 1, protected_preserved: true }),
+  );
+  await page.route('**/api/v1/storage/objects**', (route) => {
+    const url = route.request().url();
+    if (url.includes('/unpin')) {
+      objects = objects.map((o, i) => (i === 0 ? { ...o, pinned: false } : o));
+      return json(route, objects[0]);
+    }
+    if (url.includes('/pin')) {
+      objects = objects.map((o, i) => (i === 0 ? { ...o, pinned: true } : o));
+      return json(route, objects[0]);
+    }
+    return json(route, { items: objects });
+  });
+  await page.route('**/api/v1/storage/policy*', (route) =>
+    json(route, { device_id: SEED_IDS.deviceId, default_tier: 'cloud', cache_cap_bytes: 10 * 1024 * 1024 * 1024, protect_auth_profiles: true, updated_at: NOW_ISO }),
+  );
+  await page.route('**/api/v1/storage/summary*', (route) =>
+    json(route, {
+      device_id: SEED_IDS.deviceId,
+      default_tier: 'cloud',
+      cache_cap_bytes: 10 * 1024 * 1024 * 1024,
+      total_bytes: 4 * 1024 * 1024 * 1024,
+      local_cache_bytes: 3 * 1024 * 1024 * 1024,
+      pinned_bytes: 512 * 1024 * 1024,
+      evictable_bytes: 2 * 1024 * 1024 * 1024,
+      protect_auth_profiles: true,
+      categories: [
+        { category: 'artifacts', object_count: 1, total_bytes: 512 * 1024 * 1024, pinned_bytes: 0, evictable_bytes: 512 * 1024 * 1024 },
+        { category: 'recordings', object_count: 1, total_bytes: 1024 * 1024 * 1024, pinned_bytes: 512 * 1024 * 1024, evictable_bytes: 512 * 1024 * 1024 },
+      ],
+      updated_at: NOW_ISO,
+    }),
+  );
+}
+
+async function installS37Fixture(page: Page): Promise<void> {
+  const templates = [
+    {
+      id: 'github',
+      vendor_name: 'GitHub',
+      category: 'developer',
+      connector_kind: 'mcp',
+      domains: ['github.com'],
+      default_transport: 'http',
+      default_url: 'https://api.githubcopilot.com/mcp/',
+      default_runs_on: 'cloud',
+      auth_method: 'oauth2',
+      oauth_scopes: ['repo', 'read:user'],
+      trust_tier: 'official',
+      summary: 'Official GitHub MCP server for repos, PRs, and issues.',
+    },
+  ];
+  let policies = [
+    { id: 'pol_gh', domain: 'github.com', routing_mode: 'digital_preferred', reason: 'Official MCP', updated_at: NOW_ISO },
+  ];
+  await page.route('**/api/v1/integrations/top20*', (route) => json(route, { items: templates }));
+  await page.route('**/api/v1/integrations/directory*', (route) => json(route, { items: templates }));
+  await page.route('**/api/v1/integrations/discover**', (route) => {
+    const url = route.request().url();
+    if (url.includes(':decide')) {
+      const body = readJsonBody<{ decision?: string }>(route);
+      return json(route, {
+        integration: { id: 'cand-notion-1', domain: 'notion.so', connector_kind: 'mcp', trust_tier: 'official', status: body.decision === 'approve' ? 'approved' : 'denied' },
+        policy: { id: 'pol_notion', domain: 'notion.so', routing_mode: body.decision === 'deny_and_force_browser' ? 'force_browser' : 'digital_preferred', updated_at: NOW_ISO },
+      });
+    }
+    return json(route, {
+      domain: 'notion.so',
+      routing_mode: 'ask_on_discover',
+      auto_install: false,
+      items: [
+        {
+          id: 'cand-notion-1',
+          domain: 'notion.so',
+          connector_kind: 'mcp',
+          endpoint_url: 'https://mcp.notion.so/sse',
+          trust_tier: 'official',
+          status: 'discovered',
+        },
+      ],
+    });
+  });
+  await page.route('**/api/v1/integrations/domain-policies**', (route) => {
+    if (isWriteMethod(route)) {
+      const body = readJsonBody<{ domain?: string; routing_mode?: string; reason?: string }>(route);
+      const saved = { id: 'pol_saved', domain: body.domain ?? 'linear.app', routing_mode: body.routing_mode ?? 'force_browser', reason: body.reason ?? '', updated_at: NOW_ISO };
+      policies = [saved, ...policies.filter((p) => p.domain !== saved.domain)];
+      return json(route, saved, 200);
+    }
+    return json(route, { items: policies });
+  });
+  await page.route('**/api/v1/mcp/servers**', (route) => {
+    if (route.request().url().includes('/oauth/start')) {
+      return json(route, { authorize_url: 'https://hugo.localtest.me/fake/idp/authorize?mcp=top20' });
+    }
+    if (isWriteMethod(route)) {
+      return json(route, { id: 'mcp_top20_1', name: 'GitHub', transport: 'http', url: 'https://api.githubcopilot.com/mcp/', runs_on: 'cloud', enabled: true }, 201);
+    }
+    return json(route, { items: [] });
+  });
+}
+
+async function installS38Fixture(page: Page): Promise<void> {
+  const effectivePolicy = {
+    lock_mode: 'unrestricted',
+    allowed_modes: ['cloud', 'profile', 'manual'],
+    allow_local_byok: true,
+    allow_custom_profile_text: true,
+    max_reasoning_effort: 'max',
+    max_cost_tier: 'unlimited',
+    applied_policy_ids: ['pol-default'],
+  };
+  let defaultPolicy = {
+    id: 'pol-default',
+    lock_mode: 'unrestricted',
+    allowed_modes: ['cloud', 'profile', 'manual'],
+    allow_local_byok: true,
+    allow_custom_profile_text: true,
+    max_reasoning_effort: 'max',
+    max_cost_tier: 'unlimited',
+    version: 1,
+    updated_at: NOW_ISO,
+  };
+  await page.route('**/api/v1/model-profiles**', (route) => {
+    const url = route.request().url();
+    const method = route.request().method();
+    if (url.includes(':test')) {
+      return json(route, {
+        selection_id: 'sel-1',
+        mode_requested: 'profile',
+        resolved_target: 'cloud:anthropic/claude-opus-4-5',
+        provider_scope: 'cloud',
+        reasoning_effort: 'high',
+        complexity: 'expert',
+        decision_source: 'router_fast',
+        rationale_short: 'Selected Opus for complex synthesis.',
+        router_latency_ms: 38,
+        staged: false,
+      });
+    }
+    if (method === 'DELETE') return route.fulfill({ status: 204 });
+    if (isWriteMethod(route)) {
+      return json(route, {
+        id: 'prof-user-1',
+        scope: 'user',
+        slug: 'suite-profile',
+        name: 'Suite Profile',
+        instructions: 'Fast models for triage',
+        fallback_model_ref: 'cloud:anthropic/claude-sonnet-4-5',
+        default_reasoning_effort: 'medium',
+        is_default: false,
+        locked_by_org: false,
+        version: 2,
+        created_at: NOW_ISO,
+        updated_at: NOW_ISO,
+      }, 201);
+    }
+    return json(route, {
+      items: [
+        {
+          id: 'prof-user-1',
+          scope: 'user',
+          slug: 'coding-fast-hard',
+          name: 'Fast & Hard Coding',
+          instructions: 'Prefer fast reasoning models',
+          fallback_model_ref: 'cloud:anthropic/claude-sonnet-4-5',
+          default_reasoning_effort: 'high',
+          is_default: true,
+          locked_by_org: false,
+          version: 1,
+          created_at: NOW_ISO,
+          updated_at: NOW_ISO,
+        },
+        {
+          id: 'prof-acct-1',
+          scope: 'account',
+          slug: 'org-safe-default',
+          name: 'Org Safe Default',
+          instructions: 'Route standard tasks to sonnet.',
+          fallback_model_ref: 'cloud:anthropic/claude-sonnet-4-5',
+          default_reasoning_effort: 'medium',
+          is_default: false,
+          locked_by_org: true,
+          version: 2,
+          created_at: NOW_ISO,
+          updated_at: NOW_ISO,
+        },
+      ],
+    });
+  });
+  await page.route('**/api/v1/models/catalog*', (route) =>
+    json(route, {
+      items: [
+        { model_ref: 'cloud:anthropic/claude-sonnet-4-5', provider_scope: 'cloud', provider: 'anthropic', model_id: 'claude-sonnet-4-5', display_name: 'Claude Sonnet 4.5', cost_tier: 'standard' },
+      ],
+      effective_policy: effectivePolicy,
+    }),
+  );
+  await page.route('**/api/v1/model-policy**', (route) => {
+    const url = route.request().url();
+    if (url.includes('/effective')) {
+      return json(route, effectivePolicy);
+    }
+    if (isWriteMethod(route)) {
+      const body = readJsonBody<Record<string, unknown>>(route);
+      defaultPolicy = { ...defaultPolicy, ...body, version: defaultPolicy.version + 1, updated_at: FUTURE_ISO };
+      return json(route, defaultPolicy);
+    }
+    return json(route, { default_policy: defaultPolicy, items: [defaultPolicy] });
+  });
+}
+
+async function installS39Fixture(page: Page): Promise<void> {
+  let maintenanceMode = false;
+  await page.route('**/api/v1/platform/maintenance**', (route) => {
+    const url = route.request().url();
+    if (url.includes('/drain')) return json(route, { operation_id: 'op_drain_1', status: 'queued' });
+    if (url.includes('/reconcile') || url.includes('/cache')) return json(route, { operation_id: 'op_cache_1', status: 'queued' });
+    if (isWriteMethod(route)) {
+      const body = readJsonBody<{ maintenance_mode?: boolean; enabled?: boolean }>(route);
+      maintenanceMode =
+        typeof body.maintenance_mode === 'boolean'
+          ? body.maintenance_mode
+          : typeof body.enabled === 'boolean'
+            ? body.enabled
+            : !maintenanceMode;
+      return json(route, { maintenance_mode: maintenanceMode, enabled: maintenanceMode, updated_at: NOW_ISO });
+    }
+    return json(route, { maintenance_mode: maintenanceMode, enabled: maintenanceMode, updated_at: NOW_ISO, drain_status: 'idle', cache_status: 'clean' });
+  });
+}
+
+async function installS40Fixture(page: Page): Promise<void> {
+  let admins = [
+    { id: 'padm_1', user_id: 'usr_op1', email: 'operator@hugo.test', name: 'Hugo Platform Operator', status: 'active', created_at: NOW_ISO },
+    { id: 'padm_2', user_id: 'usr_op2', email: 'backup-op@hugo.test', name: 'Backup Operator', status: 'active', created_at: NOW_ISO },
+  ];
+  await page.route('**/api/v1/platform/admins**', (route) => {
+    const method = route.request().method();
+    if (method === 'POST') {
+      const created = { id: 'padm_3', user_id: 'usr_op3', email: 'new-op@hugo.test', name: 'New Operator', status: 'active', created_at: NOW_ISO };
+      admins = [...admins, created];
+      return json(route, created, 201);
+    }
+    if (method === 'DELETE') {
+      admins = admins.filter((a) => a.id !== 'padm_2');
+      return json(route, { revoked: true });
+    }
+    return json(route, { items: admins });
+  });
+}
+
+async function installS41Fixture(page: Page): Promise<void> {
+  const secrets = [
+    { id: 'psec_1', name: 'bifrost-openai', provider: 'openai', ref: 'gsm:hugo-openai', fingerprint: 'sha256:abcd', version: 1, status: 'active', rotated_at: NOW_ISO },
+  ];
+  await page.route('**/api/v1/platform/secrets**', (route) => {
+    const url = route.request().url();
+    const method = route.request().method();
+    if (url.includes('/rotate')) return json(route, { ...secrets[0], version: 2, rotated_at: FUTURE_ISO });
+    if (url.includes('/revoke') || method === 'DELETE') return json(route, { ...secrets[0], status: 'revoked' });
+    if (method === 'POST') return json(route, { id: 'psec_2', name: 'otel-export', provider: 'gcp', fingerprint: 'sha256:ef01', version: 1, status: 'active' }, 201);
+    return json(route, { items: secrets });
+  });
+}
+
+async function installS42Fixture(page: Page): Promise<void> {
+  await page.route('**/api/v1/platform/otel**', (route) => {
+    const url = route.request().url();
+    if (url.includes('/validate')) return json(route, { valid: true, errors: [] });
+    if (url.includes('/reload')) return json(route, { reloaded: true, healthy: true, revision: 2 });
+    if (url.includes('/restart')) return json(route, { restarted: true, healthy: true, revision: 2 });
+    if (isWriteMethod(route)) return json(route, { revision: 2, config_yaml: 'receivers:\n  otlp:\n', exporter_mode: 'gcp', project_id: 'hugo-demo' });
+    if (url.includes('/config')) return json(route, { revision: 1, config_yaml: 'receivers:\n  otlp:\n', exporter_mode: 'gcp', project_id: 'hugo-demo' });
+    return json(route, { status: 'healthy', revision: 1, exporter_status: 'connected', updated_at: NOW_ISO });
+  });
+}
+
+async function installS43Fixture(page: Page): Promise<void> {
+  let googleMode = 'google_vertex';
+  await page.route('**/api/v1/platform/bifrost**', (route) => {
+    const url = route.request().url();
+    if (url.includes('/validate')) return json(route, { valid: true, errors: [] });
+    if (url.includes('/reload')) return json(route, { reloaded: true, healthy: true, revision: 2 });
+    if (url.includes('/restart')) return json(route, { restarted: true, healthy: true, revision: 2 });
+    if (url.includes('/test')) return json(route, { ok: true, provider: 'openai', latency_ms: 31 });
+    if (url.includes('/secret') && isWriteMethod(route)) return json(route, { provider: 'openai', rotated: true, version: 2 });
+    if (url.includes('/providers')) {
+      return json(route, {
+        items: [
+          { id: 'openai', provider: 'openai', mode: 'api_key', health: 'healthy', has_secret: true },
+          { id: 'google', provider: 'google', mode: googleMode, health: 'healthy', has_secret: true },
+        ],
+      });
+    }
+    if (url.includes('/config')) {
+      if (isWriteMethod(route)) {
+        const body = readJsonBody<{ google_mode?: string }>(route);
+        if (body.google_mode) googleMode = body.google_mode;
+        return json(route, { revision: 2, google_mode: googleMode, config_json: '{"fallback":true}' });
+      }
+      return json(route, { revision: 1, google_mode: googleMode, config_json: '{"fallback":true}' });
+    }
+    return json(route, { status: 'healthy', revision: 1, google_mode: googleMode });
+  });
+}
+
+async function installS44Fixture(page: Page): Promise<void> {
+  let tokens = [
+    { id: 'tok_active_1', token_class: 'interactive_app', label: 'MacBook Pro', endpoint_kind: 'desktop', created_at: NOW_ISO, expires_at: FUTURE_ISO, reauth_required: false, current: false },
+  ];
+  let reauth = [
+    { id: 'reauth_1', token_class: 'companion_daemon', device_name: 'MacBook Companion', status: 'pending', reason: 'TTL elapsed', created_at: NOW_ISO, expires_at: FUTURE_ISO },
+  ];
+  let devices = [
+    { id: SEED_IDS.deviceId, name: 'MacBook Pro', kind: 'desktop', status: 'linked', revoked_at: null as string | null, last_seen_at: NOW_ISO },
+  ];
+  await page.route('**/api/v1/me/profile*', (route) => {
+    if (isWriteMethod(route)) {
+      const body = readJsonBody<Record<string, unknown>>(route);
+      return json(route, {
+        user_id: '01J00000000000000000000001',
+        email: 'owner@acme.test',
+        display_name: body.display_name ?? 'Acme Owner',
+        avatar_url: body.avatar_url ?? 'https://acme.test/avatar.png',
+        locale: body.locale ?? 'en-US',
+        timezone: body.timezone ?? 'America/New_York',
+        bio: body.bio ?? 'Ops lead',
+        job_title: body.job_title ?? 'Owner',
+        notification_preferences: { reauth_alerts: true, approval_alerts: true, system_alerts: true },
+        updated_at: FUTURE_ISO,
+      });
+    }
+    return json(route, {
+      user_id: '01J00000000000000000000001',
+      email: 'owner@acme.test',
+      display_name: 'Acme Owner',
+      avatar_url: 'https://acme.test/avatar.png',
+      locale: 'en-US',
+      timezone: 'America/New_York',
+      bio: 'Ops lead',
+      job_title: 'Owner',
+      notification_preferences: { reauth_alerts: true, approval_alerts: true, system_alerts: true },
+      updated_at: NOW_ISO,
+    });
+  });
+  await page.route('**/api/v1/me/auth-methods*', (route) =>
+    json(route, { items: [{ id: 'am_1', idp: 'fake', provider_preset: 'fake', email: 'owner@acme.test', verified: true, linked_at: NOW_ISO }] }),
+  );
+  await page.route('**/api/v1/me/tokens**', (route) => {
+    if (route.request().method() === 'DELETE' || route.request().url().includes('/revoke')) {
+      tokens = [];
+      return json(route, { revoked: true });
+    }
+    return json(route, { items: tokens });
+  });
+  await page.route('**/api/v1/auth/reauth/requests**', (route) => {
+    if (isWriteMethod(route)) {
+      reauth = [];
+      return json(route, { id: 'reauth_1', status: 'approved' });
+    }
+    return json(route, { items: reauth });
+  });
+  await page.route('**/api/v1/devices**', (route) => {
+    if (isWriteMethod(route)) {
+      devices = devices.map((d) => ({ ...d, status: 'revoked', revoked_at: NOW_ISO }));
+      return json(route, { id: SEED_IDS.deviceId, status: 'revoked', revoked_at: NOW_ISO });
+    }
+    return json(route, { items: devices });
+  });
+}
+
+async function installS45Fixture(page: Page): Promise<void> {
+  const classes = ['web_session', 'interactive_app', 'companion_daemon', 'subagent_worker', 'api_key'];
+  const policies = classes.map((tc) => ({
+    token_class: tc,
+    access_ttl_seconds: 900,
+    max_lifetime_seconds: 86400,
+    idle_expiry_seconds: 3600,
+    reauth_notify_before_seconds: 300,
+    platform_min_access_ttl_seconds: 300,
+    platform_max_lifetime_seconds: 604800,
+    version: 1,
+  }));
+  await page.route('**/api/v1/token-policies**', (route) => {
+    if (isWriteMethod(route)) {
+      const body = readJsonBody<Record<string, unknown>>(route);
+      return json(route, { ...policies[0], ...body, version: 2, updated_at: FUTURE_ISO });
+    }
+    return json(route, { items: policies });
+  });
+}

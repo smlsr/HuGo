@@ -53,8 +53,10 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | Clickable (test id) | Result |
 | --- | --- |
 | `roster-row` | opens the bot chat |
+| `roster-channel` | opens the channel conversation |
 | `roster-new-bot` | opens the create-bot flow |
 | `roster-filter` | filters by status |
+| `roster-search` | filters bots and channels by search query |
 | `cmdk-open` | opens the command palette |
 
 ## S03 Chat
@@ -82,6 +84,8 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `model-manual-pick` | selects a permitted `cloud:<provider>/<model>` or `local:<engine>/<model>` entry |
 | `model-effort-pick` | sets optional `reasoning_effort` within policy `max_reasoning_effort` |
 | `model-manage-profiles` | navigates to `S38` (`/models/profiles`) |
+| `composer-mode-research` | toggles Special Research Mode and shows Gatherer progress card |
+| `bot-panel-open` | opens the bot panel |
 
 ## S04 Approval and question cards
 
@@ -119,6 +123,8 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `bot-mode-pick` | saves the approval mode |
 | `bot-placement-pick` | saves placement |
 | `bot-browser-routing` | opens bot browser backend & routing override (`S34`) |
+| `bot-instructions-save` | saves standing bot instructions |
+| `perm-toggle` | updates non-secret capability grants |
 | `bot-export` | downloads the export file |
 
 ## S06 Create a bot
