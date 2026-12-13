@@ -84,7 +84,7 @@ test.describe('WEB-ACCOUNT-SETTINGS (S22: Account and settings)', () => {
       await expect(page.getByTestId('settings-mfa-policy-save')).toHaveCount(0);
 
       await page.goto(`${targetBaseURL}/portal/token-policies`, { waitUntil: 'domcontentloaded' });
-      await expect(page.getByTestId('screen-token-policies')).toBeVisible();
+      await expect(page.getByTestId('screen-portal-token-policies')).toBeVisible();
       await expect(page.getByTestId('token-policy-save')).toHaveCount(0);
 
       expect(pageErrors).toEqual([]);
