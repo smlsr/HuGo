@@ -22,6 +22,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/cloud/entitlements"
 	"github.com/hugo-ai/hugo/internal/cloud/fleet"
+	cloudoffline "github.com/hugo-ai/hugo/internal/cloud/offline"
 	"github.com/hugo-ai/hugo/internal/inference/stage"
 	integrationcatalog "github.com/hugo-ai/hugo/internal/integrations/catalog"
 	"github.com/hugo-ai/hugo/internal/mfa"
@@ -31,6 +32,7 @@ import (
 	mcpskills "github.com/hugo-ai/hugo/internal/store/mcp-skills"
 	"github.com/hugo-ai/hugo/internal/store/modelprofiles"
 	prodcapstore "github.com/hugo-ai/hugo/internal/store/prodcap"
+	synccommands "github.com/hugo-ai/hugo/internal/sync/commands"
 	tunnelforward "github.com/hugo-ai/hugo/internal/tunnel/forward"
 	tunnelhub "github.com/hugo-ai/hugo/internal/tunnel/hub"
 	tunnelrouting "github.com/hugo-ai/hugo/internal/tunnel/routing"
@@ -83,6 +85,7 @@ func init() {
 	register(mfa.WireCloud)
 	register(integrationcatalog.WireCloud)
 	register(stage.WireApp)
+	register(synccommands.WireCloud)
 	register(apipush.WireApp)
 	register(pluginsapi.WireApp)
 	register(apikeys.WireApp)
@@ -98,4 +101,6 @@ func init() {
 	register(tunnelhub.WireApp)
 	register(tunnelrouting.WireApp)
 	register(tunnelforward.WireApp)
+	register(synccommands.WireHub)
+	register(cloudoffline.WireApp)
 }
