@@ -103,6 +103,7 @@ import 'package:hugo_api/src/model/list_platform_bifrost_providers200_response.d
 import 'package:hugo_api/src/model/list_platform_secrets200_response.dart';
 import 'package:hugo_api/src/model/list_policy_rules200_response.dart';
 import 'package:hugo_api/src/model/list_routines200_response.dart';
+import 'package:hugo_api/src/model/list_showcase_templates200_response.dart';
 import 'package:hugo_api/src/model/list_sign_in_requests200_response.dart';
 import 'package:hugo_api/src/model/list_skill_files200_response.dart';
 import 'package:hugo_api/src/model/list_skill_revisions200_response.dart';
@@ -241,6 +242,26 @@ import 'package:hugo_api/src/model/scim_user_list_response.dart';
 import 'package:hugo_api/src/model/search_registry200_response.dart';
 import 'package:hugo_api/src/model/send_notification_request.dart';
 import 'package:hugo_api/src/model/session.dart';
+import 'package:hugo_api/src/model/showcase_bot.dart';
+import 'package:hugo_api/src/model/showcase_channel.dart';
+import 'package:hugo_api/src/model/showcase_grant.dart';
+import 'package:hugo_api/src/model/showcase_outputs.dart';
+import 'package:hugo_api/src/model/showcase_plan.dart';
+import 'package:hugo_api/src/model/showcase_plan_request.dart';
+import 'package:hugo_api/src/model/showcase_plan_step.dart';
+import 'package:hugo_api/src/model/showcase_policy_rule.dart';
+import 'package:hugo_api/src/model/showcase_prerequisite.dart';
+import 'package:hugo_api/src/model/showcase_realm.dart';
+import 'package:hugo_api/src/model/showcase_routine.dart';
+import 'package:hugo_api/src/model/showcase_skill_ref.dart';
+import 'package:hugo_api/src/model/showcase_step.dart';
+import 'package:hugo_api/src/model/showcase_step_authz.dart';
+import 'package:hugo_api/src/model/showcase_template.dart';
+import 'package:hugo_api/src/model/showcase_template_summary.dart';
+import 'package:hugo_api/src/model/showcase_tool_binding.dart';
+import 'package:hugo_api/src/model/showcase_trigger.dart';
+import 'package:hugo_api/src/model/showcase_variable.dart';
+import 'package:hugo_api/src/model/showcase_website_copy.dart';
 import 'package:hugo_api/src/model/sign_in_cancel_input.dart';
 import 'package:hugo_api/src/model/sign_in_finish_input.dart';
 import 'package:hugo_api/src/model/sign_in_mfa_code_input.dart';
@@ -579,6 +600,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return ListPolicyRules200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListRoutines200Response':
           return ListRoutines200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ListShowcaseTemplates200Response':
+          return ListShowcaseTemplates200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListSignInRequests200Response':
           return ListSignInRequests200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListSkillFiles200Response':
@@ -939,6 +962,53 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return SendNotificationRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Session':
           return Session.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ShowcaseBot':
+          return ShowcaseBot.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ShowcaseChannel':
+          return ShowcaseChannel.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ShowcaseGrant':
+          return ShowcaseGrant.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ShowcaseOutputs':
+          return ShowcaseOutputs.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ShowcasePlan':
+          return ShowcasePlan.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ShowcasePlanRequest':
+          return ShowcasePlanRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ShowcasePlanStep':
+          return ShowcasePlanStep.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ShowcasePolicyRule':
+          return ShowcasePolicyRule.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ShowcasePrerequisite':
+          return ShowcasePrerequisite.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ShowcaseRealm':
+          if (value is ShowcaseRealm) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return ShowcaseRealm.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown ShowcaseRealm value: $value'),
+          ) as ReturnType;
+        case 'ShowcaseRoutine':
+          return ShowcaseRoutine.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ShowcaseSkillRef':
+          return ShowcaseSkillRef.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ShowcaseStep':
+          return ShowcaseStep.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ShowcaseStepAuthz':
+          return ShowcaseStepAuthz.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ShowcaseTemplate':
+          return ShowcaseTemplate.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ShowcaseTemplateSummary':
+          return ShowcaseTemplateSummary.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ShowcaseToolBinding':
+          return ShowcaseToolBinding.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ShowcaseTrigger':
+          return ShowcaseTrigger.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ShowcaseVariable':
+          return ShowcaseVariable.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ShowcaseWebsiteCopy':
+          return ShowcaseWebsiteCopy.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'SignInCancelInput':
           return SignInCancelInput.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'SignInFinishInput':

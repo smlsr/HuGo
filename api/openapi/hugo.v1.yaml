@@ -24,6 +24,7 @@ tags:
 - name: channels
 - name: assignments
 - name: routines
+- name: showcase
 - name: skills
 - name: teach
 - name: computers
@@ -477,6 +478,12 @@ paths:
     $ref: paths/scim.yaml#/~1scim~1v2~1Groups
   /scim/v2/Groups/{id}:
     $ref: paths/scim.yaml#/~1scim~1v2~1Groups~1{id}
+  /api/v1/showcase-templates:
+    $ref: paths/showcase.yaml#/~1api~1v1~1showcase-templates
+  /api/v1/showcase-templates/{templateId}:
+    $ref: paths/showcase.yaml#/~1api~1v1~1showcase-templates~1{templateId}
+  /api/v1/showcase-templates/{templateId}/plan:
+    $ref: paths/showcase.yaml#/~1api~1v1~1showcase-templates~1{templateId}~1plan
 components:
   securitySchemes:
     session:
@@ -510,6 +517,15 @@ components:
       schema:
         type: string
         maxLength: 128
+    ShowcaseTemplateId:
+      name: templateId
+      in: path
+      required: true
+      description: Showcase template id, for example `founder-ops`.
+      schema:
+        type: string
+        pattern: ^[a-z][a-z0-9-]{1,63}$
+      example: founder-ops
   headers:
     Version:
       schema:
@@ -3879,6 +3895,549 @@ components:
           format: date-time
         has_refresh:
           type: boolean
+    ShowcaseRealm:
+      type: string
+      description: hugo.smldev.net use-case realm.
+      enum:
+      - at_home
+      - at_work
+      - for_builders
+      - for_founders
+    ShowcaseWebsiteCopy:
+      type: object
+      description: The use case's website copy, verbatim, with its source revision.
+      required:
+      - source
+      - time_tag
+      - headline
+      - ask
+      - what_hugo_does
+      - human_control
+      - outcome
+      - tools_used
+      properties:
+        source:
+          type: string
+        time_tag:
+          type: string
+        headline:
+          type: string
+        ask:
+          type: string
+        what_hugo_does:
+          type: array
+          items:
+            type: string
+        human_control:
+          type: string
+        outcome:
+          type: string
+        tools_used:
+          type: array
+          items:
+            type: string
+    ShowcaseVariable:
+      type: object
+      description: A typed template variable referenced as `{{vars.<key>}}`.
+      required:
+      - key
+      - type
+      - description
+      - default
+      properties:
+        key:
+          type: string
+        type:
+          type: string
+          enum:
+          - string
+          - int
+          - number
+          - bool
+        description:
+          type: string
+        default:
+          description: Default value of the declared type.
+    ShowcaseToolBinding:
+      type: object
+      description: A tool the template exposes to its bots and the policy action kind it is gated as.
+      required:
+      - name
+      - tool
+      - builtin
+      - kind
+      - read_only
+      - catalog_ask
+      - purpose
+      properties:
+        name:
+          type: string
+          description: Registered tool name (`<integration>__<tool>` for connector tools).
+        integration:
+          type: string
+        tool:
+          type: string
+        builtin:
+          type: boolean
+        kind:
+          type: string
+          description: Policy action kind (never weaker than the catalog or the classifier).
+        read_only:
+          type: boolean
+        catalog_ask:
+          type: boolean
+          description: True when the integration catalog defaults the tool to `ask`.
+        purpose:
+          type: string
+    ShowcaseSkillRef:
+      type: object
+      required:
+      - ref
+      - source
+      - bot
+      - note
+      properties:
+        ref:
+          type: string
+        source:
+          type: string
+          enum:
+          - teach
+          - plugin
+          - example
+        bot:
+          type: string
+        note:
+          type: string
+    ShowcasePrerequisite:
+      type: object
+      description: Something the owner connects once (never a secret value).
+      required:
+      - kind
+      - ref
+      - note
+      properties:
+        kind:
+          type: string
+          enum:
+          - integration
+          - credential
+          - skill
+          - plugin
+          - model
+          - workspace
+        ref:
+          type: string
+        note:
+          type: string
+    ShowcaseGrant:
+      type: object
+      required:
+      - kind
+      - ref
+      properties:
+        kind:
+          type: string
+        ref:
+          type: string
+    ShowcaseBot:
+      type: object
+      required:
+      - key
+      - name
+      - instructions
+      - approval_mode
+      - placement
+      - memory_on
+      - grants
+      properties:
+        key:
+          type: string
+        name:
+          type: string
+        avatar:
+          type: string
+        instructions:
+          type: string
+        approval_mode:
+          type: string
+        placement:
+          type: string
+        memory_on:
+          type: boolean
+        models:
+          type: object
+          additionalProperties: true
+        default_selection:
+          type: object
+          additionalProperties: true
+        grants:
+          type: array
+          items:
+            $ref: '#/components/schemas/ShowcaseGrant'
+    ShowcaseChannel:
+      type: object
+      required:
+      - name
+      - instructions
+      - routing
+      - members
+      properties:
+        name:
+          type: string
+        instructions:
+          type: string
+        routing:
+          type: string
+        lead_bot:
+          type: string
+        members:
+          type: array
+          items:
+            type: string
+    ShowcaseTrigger:
+      type: object
+      required:
+      - kind
+      - spec
+      properties:
+        kind:
+          type: string
+        spec:
+          type: object
+          additionalProperties: true
+    ShowcaseStep:
+      type: object
+      required:
+      - step_key
+      - title
+      - depends_on
+      - tool_or_prompt
+      - timeout_sec
+      - on_failure
+      properties:
+        step_key:
+          type: string
+        title:
+          type: string
+        depends_on:
+          type: array
+          items:
+            type: string
+        condition_cel:
+          type: string
+        tool_or_prompt:
+          type: object
+          additionalProperties: true
+        timeout_sec:
+          type: integer
+        retry_policy:
+          type: object
+          additionalProperties: true
+        on_failure:
+          type: string
+    ShowcaseRoutine:
+      type: object
+      required:
+      - key
+      - bot
+      - name
+      - instruction
+      - enabled
+      - remember_items
+      - retry
+      - workflow_mode
+      - triggers
+      properties:
+        key:
+          type: string
+        bot:
+          type: string
+        name:
+          type: string
+        instruction:
+          type: string
+        model:
+          type: object
+          additionalProperties: true
+        enabled:
+          type: boolean
+        remember_items:
+          type: boolean
+        retry:
+          type: string
+        workflow_mode:
+          type: string
+        briefing_template:
+          type: string
+        triggers:
+          type: array
+          items:
+            $ref: '#/components/schemas/ShowcaseTrigger'
+        steps:
+          type: array
+          items:
+            $ref: '#/components/schemas/ShowcaseStep'
+    ShowcasePolicyRule:
+      type: object
+      required:
+      - rule_id
+      - bot
+      - when_cel
+      - then
+      - reason
+      properties:
+        rule_id:
+          type: string
+        bot:
+          type: string
+        when_cel:
+          type: string
+        then:
+          type: string
+          description: Templates may only tighten policy.
+          pattern: ^(ask|deny)$
+        reason:
+          type: string
+        granted_on_kind_card:
+          type: boolean
+    ShowcaseOutputs:
+      type: object
+      required:
+      - deliver
+      - description
+      properties:
+        deliver:
+          type: string
+        formats:
+          type: array
+          items:
+            type: string
+        description:
+          type: string
+    ShowcaseTemplateSummary:
+      type: object
+      required:
+      - id
+      - realm
+      - rank
+      - headline
+      - time_tag
+      - summary
+      - creation_modes
+      - integrations
+      - bot_count
+      - routine_count
+      - gaps
+      properties:
+        id:
+          type: string
+        realm:
+          $ref: '#/components/schemas/ShowcaseRealm'
+        rank:
+          type: integer
+        headline:
+          type: string
+        time_tag:
+          type: string
+        summary:
+          type: string
+        creation_modes:
+          type: array
+          items:
+            type: string
+        integrations:
+          type: array
+          items:
+            type: string
+        bot_count:
+          type: integer
+        routine_count:
+          type: integer
+        gaps:
+          type: array
+          description: GAP-REPORT ids for capabilities the use case still lacks.
+          items:
+            type: string
+    ShowcaseTemplate:
+      type: object
+      required:
+      - id
+      - realm
+      - rank
+      - headline
+      - time_tag
+      - summary
+      - creation_modes
+      - integrations
+      - bot_count
+      - routine_count
+      - gaps
+      - website
+      - variables
+      - tools
+      - prerequisites
+      - bots
+      - routines
+      - policy_rules
+      - outputs
+      properties:
+        id:
+          type: string
+        realm:
+          $ref: '#/components/schemas/ShowcaseRealm'
+        rank:
+          type: integer
+        headline:
+          type: string
+        time_tag:
+          type: string
+        summary:
+          type: string
+        creation_modes:
+          type: array
+          items:
+            type: string
+        integrations:
+          type: array
+          items:
+            type: string
+        bot_count:
+          type: integer
+        routine_count:
+          type: integer
+        gaps:
+          type: array
+          items:
+            type: string
+        website:
+          $ref: '#/components/schemas/ShowcaseWebsiteCopy'
+        variables:
+          type: array
+          items:
+            $ref: '#/components/schemas/ShowcaseVariable'
+        tools:
+          type: array
+          items:
+            $ref: '#/components/schemas/ShowcaseToolBinding'
+        skills:
+          type: array
+          items:
+            $ref: '#/components/schemas/ShowcaseSkillRef'
+        prerequisites:
+          type: array
+          items:
+            $ref: '#/components/schemas/ShowcasePrerequisite'
+        bots:
+          type: array
+          items:
+            $ref: '#/components/schemas/ShowcaseBot'
+        channel:
+          $ref: '#/components/schemas/ShowcaseChannel'
+        routines:
+          type: array
+          items:
+            $ref: '#/components/schemas/ShowcaseRoutine'
+        policy_rules:
+          type: array
+          items:
+            $ref: '#/components/schemas/ShowcasePolicyRule'
+        outputs:
+          $ref: '#/components/schemas/ShowcaseOutputs'
+    ShowcasePlanRequest:
+      type: object
+      properties:
+        variables:
+          type: object
+          description: Typed overrides keyed by variable key.
+          additionalProperties: true
+    ShowcasePlanStep:
+      type: object
+      required:
+      - key
+      - operation
+      - method
+      - path
+      - body
+      - authz
+      properties:
+        key:
+          type: string
+        operation:
+          type: string
+          description: operationId of the existing API call this step makes.
+          enum:
+          - importBot
+          - createChannel
+          - createRoutine
+          - putPolicyRules
+        method:
+          type: string
+        path:
+          type: string
+        path_params:
+          type: object
+          additionalProperties:
+            type: string
+        body:
+          type: object
+          additionalProperties: true
+        binds:
+          type: string
+          description: Binding name (`bots.<key>` or `channel`) that later steps reference as `{{<binds>.id}}`.
+        requires:
+          type: array
+          items:
+            type: string
+        authz:
+          $ref: '#/components/schemas/ShowcaseStepAuthz'
+    ShowcaseStepAuthz:
+      type: object
+      required:
+      - obj
+      - act
+      properties:
+        obj:
+          type: string
+        act:
+          type: string
+    ShowcasePlan:
+      type: object
+      required:
+      - template_id
+      - realm
+      - headline
+      - variables
+      - prerequisites
+      - tools
+      - steps
+      - gaps
+      properties:
+        template_id:
+          type: string
+        realm:
+          $ref: '#/components/schemas/ShowcaseRealm'
+        headline:
+          type: string
+        variables:
+          type: object
+          additionalProperties: true
+        prerequisites:
+          type: array
+          items:
+            $ref: '#/components/schemas/ShowcasePrerequisite'
+        tools:
+          type: array
+          items:
+            $ref: '#/components/schemas/ShowcaseToolBinding'
+        steps:
+          type: array
+          items:
+            $ref: '#/components/schemas/ShowcasePlanStep'
+        gaps:
+          type: array
+          items:
+            type: string
     IntegrationTemplate:
       type: object
       description: Canonical Top-20 connector template (secret values never included).

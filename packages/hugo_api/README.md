@@ -296,6 +296,9 @@ Class | Method | HTTP request | Description
 [*ScimApi*](doc/ScimApi.md) | [**scimListUsers**](doc/ScimApi.md#scimlistusers) | **GET** /scim/v2/Users | Scim list users
 [*ScimApi*](doc/ScimApi.md) | [**scimPatchGroup**](doc/ScimApi.md#scimpatchgroup) | **PATCH** /scim/v2/Groups/{id} | Scim patch group
 [*ScimApi*](doc/ScimApi.md) | [**scimPatchUser**](doc/ScimApi.md#scimpatchuser) | **PATCH** /scim/v2/Users/{id} | Scim patch user
+[*ShowcaseApi*](doc/ShowcaseApi.md) | [**getShowcaseTemplate**](doc/ShowcaseApi.md#getshowcasetemplate) | **GET** /api/v1/showcase-templates/{templateId} | Get a showcase template
+[*ShowcaseApi*](doc/ShowcaseApi.md) | [**listShowcaseTemplates**](doc/ShowcaseApi.md#listshowcasetemplates) | **GET** /api/v1/showcase-templates | List showcase bot task templates
+[*ShowcaseApi*](doc/ShowcaseApi.md) | [**planShowcaseTemplate**](doc/ShowcaseApi.md#planshowcasetemplate) | **POST** /api/v1/showcase-templates/{templateId}/plan | Render a showcase template into a creation plan
 [*SigninApi*](doc/SigninApi.md) | [**cancelSignIn**](doc/SigninApi.md#cancelsignin) | **POST** /api/v1/sign-in-requests/{requestId}/cancel | Cancel sign in
 [*SigninApi*](doc/SigninApi.md) | [**finishSignIn**](doc/SigninApi.md#finishsignin) | **POST** /api/v1/sign-in-requests/{requestId}/finish | Finish sign in
 [*SigninApi*](doc/SigninApi.md) | [**listMFASitePolicies**](doc/SigninApi.md#listmfasitepolicies) | **GET** /api/v1/mfa/site-policies | List per-site MFA policies
@@ -444,6 +447,7 @@ Class | Method | HTTP request | Description
  - [ListPlatformSecrets200Response](doc/ListPlatformSecrets200Response.md)
  - [ListPolicyRules200Response](doc/ListPolicyRules200Response.md)
  - [ListRoutines200Response](doc/ListRoutines200Response.md)
+ - [ListShowcaseTemplates200Response](doc/ListShowcaseTemplates200Response.md)
  - [ListSignInRequests200Response](doc/ListSignInRequests200Response.md)
  - [ListSkillFiles200Response](doc/ListSkillFiles200Response.md)
  - [ListSkillRevisions200Response](doc/ListSkillRevisions200Response.md)
@@ -582,6 +586,26 @@ Class | Method | HTTP request | Description
  - [SearchRegistry200Response](doc/SearchRegistry200Response.md)
  - [SendNotificationRequest](doc/SendNotificationRequest.md)
  - [Session](doc/Session.md)
+ - [ShowcaseBot](doc/ShowcaseBot.md)
+ - [ShowcaseChannel](doc/ShowcaseChannel.md)
+ - [ShowcaseGrant](doc/ShowcaseGrant.md)
+ - [ShowcaseOutputs](doc/ShowcaseOutputs.md)
+ - [ShowcasePlan](doc/ShowcasePlan.md)
+ - [ShowcasePlanRequest](doc/ShowcasePlanRequest.md)
+ - [ShowcasePlanStep](doc/ShowcasePlanStep.md)
+ - [ShowcasePolicyRule](doc/ShowcasePolicyRule.md)
+ - [ShowcasePrerequisite](doc/ShowcasePrerequisite.md)
+ - [ShowcaseRealm](doc/ShowcaseRealm.md)
+ - [ShowcaseRoutine](doc/ShowcaseRoutine.md)
+ - [ShowcaseSkillRef](doc/ShowcaseSkillRef.md)
+ - [ShowcaseStep](doc/ShowcaseStep.md)
+ - [ShowcaseStepAuthz](doc/ShowcaseStepAuthz.md)
+ - [ShowcaseTemplate](doc/ShowcaseTemplate.md)
+ - [ShowcaseTemplateSummary](doc/ShowcaseTemplateSummary.md)
+ - [ShowcaseToolBinding](doc/ShowcaseToolBinding.md)
+ - [ShowcaseTrigger](doc/ShowcaseTrigger.md)
+ - [ShowcaseVariable](doc/ShowcaseVariable.md)
+ - [ShowcaseWebsiteCopy](doc/ShowcaseWebsiteCopy.md)
  - [SignInCancelInput](doc/SignInCancelInput.md)
  - [SignInFinishInput](doc/SignInFinishInput.md)
  - [SignInMFACodeInput](doc/SignInMFACodeInput.md)

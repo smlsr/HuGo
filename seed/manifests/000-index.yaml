@@ -80,3 +80,6 @@ manifests:
   - file: 265-client-version-policy.yaml
     owner: CAP-UPDATE-GATE
     description: Default client_version_policies rows for all 7 platforms aligned to root VERSION (D-051).
+  - file: 290-showcase-routines.yaml
+    owner: CAP-SHOWCASE-TASKS
+    description: Disabled hugo.smldev.net showcase routine presets (9 routines, 10 triggers, 54 DAG steps) on the acme atlas, scout, ledger and relay bots, generated from internal/roster/showcase.

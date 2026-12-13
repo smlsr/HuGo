@@ -68,6 +68,17 @@
           "minimum": 1,
           "type": "integer"
         }
+      },
+      "ShowcaseTemplateId": {
+        "description": "Showcase template id, for example `founder-ops`.",
+        "example": "founder-ops",
+        "in": "path",
+        "name": "templateId",
+        "required": true,
+        "schema": {
+          "pattern": "^[a-z][a-z0-9-]{1,63}$",
+          "type": "string"
+        }
       }
     },
     "responses": {
@@ -8672,6 +8683,765 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "ShowcaseBot": {
+        "properties": {
+          "approval_mode": {
+            "type": "string"
+          },
+          "avatar": {
+            "type": "string"
+          },
+          "default_selection": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "grants": {
+            "items": {
+              "$ref": "#/components/schemas/ShowcaseGrant"
+            },
+            "type": "array"
+          },
+          "instructions": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "memory_on": {
+            "type": "boolean"
+          },
+          "models": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "name": {
+            "type": "string"
+          },
+          "placement": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "name",
+          "instructions",
+          "approval_mode",
+          "placement",
+          "memory_on",
+          "grants"
+        ],
+        "type": "object"
+      },
+      "ShowcaseChannel": {
+        "properties": {
+          "instructions": {
+            "type": "string"
+          },
+          "lead_bot": {
+            "type": "string"
+          },
+          "members": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "routing": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "instructions",
+          "routing",
+          "members"
+        ],
+        "type": "object"
+      },
+      "ShowcaseGrant": {
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "ref"
+        ],
+        "type": "object"
+      },
+      "ShowcaseOutputs": {
+        "properties": {
+          "deliver": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "formats": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "deliver",
+          "description"
+        ],
+        "type": "object"
+      },
+      "ShowcasePlan": {
+        "properties": {
+          "gaps": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "headline": {
+            "type": "string"
+          },
+          "prerequisites": {
+            "items": {
+              "$ref": "#/components/schemas/ShowcasePrerequisite"
+            },
+            "type": "array"
+          },
+          "realm": {
+            "$ref": "#/components/schemas/ShowcaseRealm"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/ShowcasePlanStep"
+            },
+            "type": "array"
+          },
+          "template_id": {
+            "type": "string"
+          },
+          "tools": {
+            "items": {
+              "$ref": "#/components/schemas/ShowcaseToolBinding"
+            },
+            "type": "array"
+          },
+          "variables": {
+            "additionalProperties": true,
+            "type": "object"
+          }
+        },
+        "required": [
+          "template_id",
+          "realm",
+          "headline",
+          "variables",
+          "prerequisites",
+          "tools",
+          "steps",
+          "gaps"
+        ],
+        "type": "object"
+      },
+      "ShowcasePlanRequest": {
+        "properties": {
+          "variables": {
+            "additionalProperties": true,
+            "description": "Typed overrides keyed by variable key.",
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "ShowcasePlanStep": {
+        "properties": {
+          "authz": {
+            "$ref": "#/components/schemas/ShowcaseStepAuthz"
+          },
+          "binds": {
+            "description": "Binding name (`bots.\u003ckey\u003e` or `channel`) that later steps reference as `{{\u003cbinds\u003e.id}}`.",
+            "type": "string"
+          },
+          "body": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "key": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "operation": {
+            "description": "operationId of the existing API call this step makes.",
+            "enum": [
+              "importBot",
+              "createChannel",
+              "createRoutine",
+              "putPolicyRules"
+            ],
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "path_params": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "requires": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "key",
+          "operation",
+          "method",
+          "path",
+          "body",
+          "authz"
+        ],
+        "type": "object"
+      },
+      "ShowcasePolicyRule": {
+        "properties": {
+          "bot": {
+            "type": "string"
+          },
+          "granted_on_kind_card": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "rule_id": {
+            "type": "string"
+          },
+          "then": {
+            "description": "Templates may only tighten policy.",
+            "pattern": "^(ask|deny)$",
+            "type": "string"
+          },
+          "when_cel": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "rule_id",
+          "bot",
+          "when_cel",
+          "then",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "ShowcasePrerequisite": {
+        "description": "Something the owner connects once (never a secret value).",
+        "properties": {
+          "kind": {
+            "enum": [
+              "integration",
+              "credential",
+              "skill",
+              "plugin",
+              "model",
+              "workspace"
+            ],
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "ref",
+          "note"
+        ],
+        "type": "object"
+      },
+      "ShowcaseRealm": {
+        "description": "hugo.smldev.net use-case realm.",
+        "enum": [
+          "at_home",
+          "at_work",
+          "for_builders",
+          "for_founders"
+        ],
+        "type": "string"
+      },
+      "ShowcaseRoutine": {
+        "properties": {
+          "bot": {
+            "type": "string"
+          },
+          "briefing_template": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "instruction": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "model": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "name": {
+            "type": "string"
+          },
+          "remember_items": {
+            "type": "boolean"
+          },
+          "retry": {
+            "type": "string"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/ShowcaseStep"
+            },
+            "type": "array"
+          },
+          "triggers": {
+            "items": {
+              "$ref": "#/components/schemas/ShowcaseTrigger"
+            },
+            "type": "array"
+          },
+          "workflow_mode": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "bot",
+          "name",
+          "instruction",
+          "enabled",
+          "remember_items",
+          "retry",
+          "workflow_mode",
+          "triggers"
+        ],
+        "type": "object"
+      },
+      "ShowcaseSkillRef": {
+        "properties": {
+          "bot": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "teach",
+              "plugin",
+              "example"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "ref",
+          "source",
+          "bot",
+          "note"
+        ],
+        "type": "object"
+      },
+      "ShowcaseStep": {
+        "properties": {
+          "condition_cel": {
+            "type": "string"
+          },
+          "depends_on": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "on_failure": {
+            "type": "string"
+          },
+          "retry_policy": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "step_key": {
+            "type": "string"
+          },
+          "timeout_sec": {
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          },
+          "tool_or_prompt": {
+            "additionalProperties": true,
+            "type": "object"
+          }
+        },
+        "required": [
+          "step_key",
+          "title",
+          "depends_on",
+          "tool_or_prompt",
+          "timeout_sec",
+          "on_failure"
+        ],
+        "type": "object"
+      },
+      "ShowcaseStepAuthz": {
+        "properties": {
+          "act": {
+            "type": "string"
+          },
+          "obj": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "obj",
+          "act"
+        ],
+        "type": "object"
+      },
+      "ShowcaseTemplate": {
+        "properties": {
+          "bot_count": {
+            "type": "integer"
+          },
+          "bots": {
+            "items": {
+              "$ref": "#/components/schemas/ShowcaseBot"
+            },
+            "type": "array"
+          },
+          "channel": {
+            "$ref": "#/components/schemas/ShowcaseChannel"
+          },
+          "creation_modes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "gaps": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "headline": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "integrations": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "outputs": {
+            "$ref": "#/components/schemas/ShowcaseOutputs"
+          },
+          "policy_rules": {
+            "items": {
+              "$ref": "#/components/schemas/ShowcasePolicyRule"
+            },
+            "type": "array"
+          },
+          "prerequisites": {
+            "items": {
+              "$ref": "#/components/schemas/ShowcasePrerequisite"
+            },
+            "type": "array"
+          },
+          "rank": {
+            "type": "integer"
+          },
+          "realm": {
+            "$ref": "#/components/schemas/ShowcaseRealm"
+          },
+          "routine_count": {
+            "type": "integer"
+          },
+          "routines": {
+            "items": {
+              "$ref": "#/components/schemas/ShowcaseRoutine"
+            },
+            "type": "array"
+          },
+          "skills": {
+            "items": {
+              "$ref": "#/components/schemas/ShowcaseSkillRef"
+            },
+            "type": "array"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "time_tag": {
+            "type": "string"
+          },
+          "tools": {
+            "items": {
+              "$ref": "#/components/schemas/ShowcaseToolBinding"
+            },
+            "type": "array"
+          },
+          "variables": {
+            "items": {
+              "$ref": "#/components/schemas/ShowcaseVariable"
+            },
+            "type": "array"
+          },
+          "website": {
+            "$ref": "#/components/schemas/ShowcaseWebsiteCopy"
+          }
+        },
+        "required": [
+          "id",
+          "realm",
+          "rank",
+          "headline",
+          "time_tag",
+          "summary",
+          "creation_modes",
+          "integrations",
+          "bot_count",
+          "routine_count",
+          "gaps",
+          "website",
+          "variables",
+          "tools",
+          "prerequisites",
+          "bots",
+          "routines",
+          "policy_rules",
+          "outputs"
+        ],
+        "type": "object"
+      },
+      "ShowcaseTemplateSummary": {
+        "properties": {
+          "bot_count": {
+            "type": "integer"
+          },
+          "creation_modes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "gaps": {
+            "description": "GAP-REPORT ids for capabilities the use case still lacks.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "headline": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "integrations": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "rank": {
+            "type": "integer"
+          },
+          "realm": {
+            "$ref": "#/components/schemas/ShowcaseRealm"
+          },
+          "routine_count": {
+            "type": "integer"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "time_tag": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "realm",
+          "rank",
+          "headline",
+          "time_tag",
+          "summary",
+          "creation_modes",
+          "integrations",
+          "bot_count",
+          "routine_count",
+          "gaps"
+        ],
+        "type": "object"
+      },
+      "ShowcaseToolBinding": {
+        "description": "A tool the template exposes to its bots and the policy action kind it is gated as.",
+        "properties": {
+          "builtin": {
+            "type": "boolean"
+          },
+          "catalog_ask": {
+            "description": "True when the integration catalog defaults the tool to `ask`.",
+            "type": "boolean"
+          },
+          "integration": {
+            "type": "string"
+          },
+          "kind": {
+            "description": "Policy action kind (never weaker than the catalog or the classifier).",
+            "type": "string"
+          },
+          "name": {
+            "description": "Registered tool name (`\u003cintegration\u003e__\u003ctool\u003e` for connector tools).",
+            "type": "string"
+          },
+          "purpose": {
+            "type": "string"
+          },
+          "read_only": {
+            "type": "boolean"
+          },
+          "tool": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "tool",
+          "builtin",
+          "kind",
+          "read_only",
+          "catalog_ask",
+          "purpose"
+        ],
+        "type": "object"
+      },
+      "ShowcaseTrigger": {
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "spec": {
+            "additionalProperties": true,
+            "type": "object"
+          }
+        },
+        "required": [
+          "kind",
+          "spec"
+        ],
+        "type": "object"
+      },
+      "ShowcaseVariable": {
+        "description": "A typed template variable referenced as `{{vars.\u003ckey\u003e}}`.",
+        "properties": {
+          "default": {
+            "description": "Default value of the declared type."
+          },
+          "description": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "string",
+              "int",
+              "number",
+              "bool"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "type",
+          "description",
+          "default"
+        ],
+        "type": "object"
+      },
+      "ShowcaseWebsiteCopy": {
+        "description": "The use case's website copy, verbatim, with its source revision.",
+        "properties": {
+          "ask": {
+            "type": "string"
+          },
+          "headline": {
+            "type": "string"
+          },
+          "human_control": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "time_tag": {
+            "type": "string"
+          },
+          "tools_used": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "what_hugo_does": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "source",
+          "time_tag",
+          "headline",
+          "ask",
+          "what_hugo_does",
+          "human_control",
+          "outcome",
+          "tools_used"
+        ],
         "type": "object"
       },
       "SignInCancelInput": {
@@ -37106,6 +37876,477 @@
         "x-ticket": "API-RUNS"
       }
     },
+    "/api/v1/showcase-templates": {
+      "get": {
+        "description": "Lists the first-class bot and task templates for every hugo.smldev.net use case\n(AT HOME, AT WORK, FOR BUILDERS, FOR FOUNDERS), in the website's order.\n\n- Templates are a read-only, versioned catalog compiled into the cloud binary\n  (`internal/roster/showcase/manifests/*.yaml`); every template is validated against\n  the integration catalog, schedule parser, DAG validator and CEL compiler at load.\n- Enforced by Casbin (`x-authz: {obj: showcase_template, act: read}`) in domain `acct:\u003caccount_id\u003e`.\n- `realm` filters to one website realm; an unknown realm returns `422 validation_failed`.\n",
+        "operationId": "listShowcaseTemplates",
+        "parameters": [
+          {
+            "description": "Website realm to filter by.",
+            "in": "query",
+            "name": "realm",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/ShowcaseRealm"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "items": [
+                    {
+                      "bot_count": 1,
+                      "creation_modes": [
+                        "scheduled_routine",
+                        "watch_trigger",
+                        "dag_pipeline"
+                      ],
+                      "gaps": [
+                        "G-049",
+                        "G-053"
+                      ],
+                      "headline": "Revenue Guardian \u0026 Content Engine",
+                      "id": "founder-ops",
+                      "integrations": [
+                        "stripe",
+                        "research-news",
+                        "web",
+                        "slack"
+                      ],
+                      "rank": 1,
+                      "realm": "for_founders",
+                      "routine_count": 2,
+                      "summary": "Nightly Stripe guard with pre-AI checks and a weekly LinkedIn draft; charges, refunds and posts always ask.",
+                      "time_tag": "24/7 Business Pulse"
+                    }
+                  ]
+                },
+                "schema": {
+                  "properties": {
+                    "items": {
+                      "items": {
+                        "$ref": "#/components/schemas/ShowcaseTemplateSummary"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "items"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Templates in website order.",
+            "headers": {
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateRemaining"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "List showcase bot task templates",
+        "tags": [
+          "showcase"
+        ],
+        "x-audience": "external",
+        "x-authz": {
+          "act": "read",
+          "obj": "showcase_template"
+        },
+        "x-status": "implemented",
+        "x-ticket": "CAP-SHOWCASE-TASKS"
+      }
+    },
+    "/api/v1/showcase-templates/{templateId}": {
+      "get": {
+        "description": "Returns one template: the verbatim website copy, variables, resolved tool bindings\n(with the policy action kind each tool is gated as), skills, prerequisites, bots,\noptional channel, routines (triggers, multi-stage DAG steps), policy rules and outputs.\n\n- Enforced by Casbin (`x-authz: {obj: showcase_template, act: read}`).\n- Unknown `templateId` returns `404 not_found`.\n",
+        "operationId": "getShowcaseTemplate",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ShowcaseTemplateId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "bot_count": 1,
+                  "bots": [
+                    {
+                      "approval_mode": "ask",
+                      "grants": [
+                        {
+                          "kind": "builtin",
+                          "ref": "files"
+                        }
+                      ],
+                      "instructions": "Sort receipts locally.",
+                      "key": "ledger",
+                      "memory_on": false,
+                      "name": "Ledger",
+                      "placement": "local"
+                    }
+                  ],
+                  "creation_modes": [
+                    "interactive_task",
+                    "local_only"
+                  ],
+                  "gaps": [
+                    "G-054"
+                  ],
+                  "headline": "Private Financial Sorting",
+                  "id": "home-finances",
+                  "integrations": [],
+                  "outputs": {
+                    "deliver": "workspace",
+                    "description": "Workbook in the workspace."
+                  },
+                  "policy_rules": [
+                    {
+                      "bot": "ledger",
+                      "reason": "Nothing leaves this device.",
+                      "rule_id": "block-egress",
+                      "then": "deny",
+                      "when_cel": "action.bot == \"{{bot.id}}\" \u0026\u0026 action.kind in [\"send\", \"share\", \"publish\"]"
+                    }
+                  ],
+                  "prerequisites": [
+                    {
+                      "kind": "model",
+                      "note": "Run a local OpenAI-compatible model server.",
+                      "ref": "openaicompat"
+                    }
+                  ],
+                  "rank": 3,
+                  "realm": "at_home",
+                  "routine_count": 1,
+                  "routines": [
+                    {
+                      "bot": "ledger",
+                      "enabled": true,
+                      "instruction": "Sort the receipts into the workbook.",
+                      "key": "sort-receipts",
+                      "name": "Sort receipts",
+                      "remember_items": false,
+                      "retry": "none",
+                      "triggers": [
+                        {
+                          "kind": "manual",
+                          "spec": {}
+                        }
+                      ],
+                      "workflow_mode": "single"
+                    }
+                  ],
+                  "summary": "Local-only receipt sorting with a pinned local model and no egress.",
+                  "time_tag": "Weekend Admin",
+                  "tools": [
+                    {
+                      "builtin": true,
+                      "catalog_ask": false,
+                      "kind": "read",
+                      "name": "read_file",
+                      "purpose": "Read receipts in the inbox folder.",
+                      "read_only": true,
+                      "tool": "read_file"
+                    }
+                  ],
+                  "variables": [
+                    {
+                      "default": 2026,
+                      "description": "Tax year to sort.",
+                      "key": "tax_year",
+                      "type": "int"
+                    }
+                  ],
+                  "website": {
+                    "ask": "\"Sort my receipts into a tax workbook without anything leaving this laptop.\"",
+                    "headline": "Private Financial Sorting",
+                    "human_control": "Every script run and file write waits for your approval.",
+                    "outcome": "A finished workbook, privately.",
+                    "source": "smlsr/HuGo-Web@656bfd96 src/data/scenarios.ts#home-finances",
+                    "time_tag": "Weekend Admin",
+                    "tools_used": [
+                      "Local Model"
+                    ],
+                    "what_hugo_does": [
+                      "Reads every receipt in your tax inbox."
+                    ]
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ShowcaseTemplate"
+                }
+              }
+            },
+            "description": "The template.",
+            "headers": {
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateRemaining"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "Get a showcase template",
+        "tags": [
+          "showcase"
+        ],
+        "x-audience": "external",
+        "x-authz": {
+          "act": "read",
+          "obj": "showcase_template"
+        },
+        "x-status": "implemented",
+        "x-ticket": "CAP-SHOWCASE-TASKS"
+      }
+    },
+    "/api/v1/showcase-templates/{templateId}/plan": {
+      "post": {
+        "description": "Renders a template with variable overrides into the ordered list of existing API\ncalls that instantiate it: `importBot` for each bot, one `putPolicyRules` (applied\nbefore any channel or routine so org `ask`/`deny` guardrails are live first; `D-077`),\noptional `createChannel`, and `createRoutine` for each routine. Rendering has no side\neffects; the caller (Web, Flutter, `hugo showcase create`, or any API client) executes\nthe steps with its own credentials, so each step is authorized by that step's own\n`x-authz`.\n\n- Bodies may contain `{{bots.\u003ckey\u003e.id}}` / `{{channel.id}}` references to ids\n  created by earlier steps (listed in `requires`); the client substitutes them.\n- Credentials and secrets are never part of a plan; they are listed in `prerequisites`.\n- Enforced by Casbin (`x-authz: {obj: showcase_template, act: read}`).\n- Unknown `templateId` returns `404 not_found`; an unknown variable, a wrong type,\n  template delimiters (`{{`/`}}`), an invalid rendered schedule/DAG/check, or a value\n  unsafe inside a policy expression returns `422 validation_failed`.\n",
+        "operationId": "planShowcaseTemplate",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ShowcaseTemplateId"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "founderThreshold": {
+                  "summary": "Raise the enterprise invoice threshold",
+                  "value": {
+                    "variables": {
+                      "alert_channel": "#revenue",
+                      "enterprise_invoice_min_usd": 2500
+                    }
+                  }
+                }
+              },
+              "schema": {
+                "$ref": "#/components/schemas/ShowcasePlanRequest"
+              }
+            }
+          },
+          "description": "Optional typed variable overrides; omitted variables use their defaults.",
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "gaps": [
+                    "G-049"
+                  ],
+                  "headline": "Revenue Guardian \u0026 Content Engine",
+                  "prerequisites": [
+                    {
+                      "kind": "integration",
+                      "note": "Connect Stripe with a restricted read key.",
+                      "ref": "stripe"
+                    }
+                  ],
+                  "realm": "for_founders",
+                  "steps": [
+                    {
+                      "authz": {
+                        "act": "write",
+                        "obj": "bot"
+                      },
+                      "binds": "bots.guardian",
+                      "body": {
+                        "bot": {
+                          "approval_mode": "auto",
+                          "instructions": "You guard revenue.",
+                          "memory_on": true,
+                          "name": "Revenue Guardian",
+                          "placement": "host_with_failover"
+                        },
+                        "grants": [
+                          {
+                            "kind": "connector",
+                            "ref": "stripe"
+                          }
+                        ]
+                      },
+                      "key": "bot:guardian",
+                      "method": "POST",
+                      "operation": "importBot",
+                      "path": "/api/v1/bots/import"
+                    },
+                    {
+                      "authz": {
+                        "act": "write",
+                        "obj": "routine"
+                      },
+                      "body": {
+                        "enabled": true,
+                        "instruction": "Investigate failed enterprise invoices.",
+                        "name": "Nightly Stripe churn and failed-invoice guard",
+                        "remember_items": true,
+                        "retry": "safe",
+                        "triggers": [
+                          {
+                            "kind": "schedule",
+                            "spec": {
+                              "cron": "0 2 * * *",
+                              "tz": "America/New_York"
+                            }
+                          }
+                        ],
+                        "workflow_mode": "dag"
+                      },
+                      "key": "routine:nightly-revenue",
+                      "method": "POST",
+                      "operation": "createRoutine",
+                      "path": "/api/v1/bots/{botId}/routines",
+                      "path_params": {
+                        "botId": "{{bots.guardian.id}}"
+                      },
+                      "requires": [
+                        "bots.guardian"
+                      ]
+                    }
+                  ],
+                  "template_id": "founder-ops",
+                  "tools": [
+                    {
+                      "builtin": false,
+                      "catalog_ask": true,
+                      "integration": "stripe",
+                      "kind": "pay",
+                      "name": "stripe__create_charge",
+                      "purpose": "Retry a charge after explicit approval.",
+                      "read_only": false,
+                      "tool": "create_charge"
+                    }
+                  ],
+                  "variables": {
+                    "enterprise_invoice_min_usd": 2500
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ShowcasePlan"
+                }
+              }
+            },
+            "description": "The creation plan.",
+            "headers": {
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateRemaining"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "Render a showcase template into a creation plan",
+        "tags": [
+          "showcase"
+        ],
+        "x-audience": "external",
+        "x-authz": {
+          "act": "read",
+          "obj": "showcase_template"
+        },
+        "x-status": "implemented",
+        "x-ticket": "CAP-SHOWCASE-TASKS"
+      }
+    },
     "/api/v1/sign-in-requests": {
       "get": {
         "description": "Lists tenant-scoped interactive sign-in requests from cloud storage (works while bots are offline). Includes CR-007 Live View metadata (`handoff_mode`, `backend_kind`, `live_view_expires_at`) and NEVER decrypts or returns `live_view_url`.",
@@ -42976,6 +44217,9 @@
     },
     {
       "name": "routines"
+    },
+    {
+      "name": "showcase"
     },
     {
       "name": "skills"

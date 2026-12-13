@@ -594,6 +594,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Obj:         "memory",
 		Act:         "read",
 	},
+	"getShowcaseTemplate": {
+		OperationID: "getShowcaseTemplate",
+		Method:      "GET",
+		Path:        "/api/v1/showcase-templates/{templateId}",
+		Obj:         "showcase_template",
+		Act:         "read",
+	},
 	"getSkill": {
 		OperationID: "getSkill",
 		Method:      "GET",
@@ -951,6 +958,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Obj:         "routine",
 		Act:         "read",
 	},
+	"listShowcaseTemplates": {
+		OperationID: "listShowcaseTemplates",
+		Method:      "GET",
+		Path:        "/api/v1/showcase-templates",
+		Obj:         "showcase_template",
+		Act:         "read",
+	},
 	"listSignInRequests": {
 		OperationID: "listSignInRequests",
 		Method:      "GET",
@@ -1062,6 +1076,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Path:        "/api/v1/storage/objects/{sha}/pin",
 		Obj:         "storage",
 		Act:         "write",
+	},
+	"planShowcaseTemplate": {
+		OperationID: "planShowcaseTemplate",
+		Method:      "POST",
+		Path:        "/api/v1/showcase-templates/{templateId}/plan",
+		Obj:         "showcase_template",
+		Act:         "read",
 	},
 	"promoteKnowledgeEntry": {
 		OperationID: "promoteKnowledgeEntry",
@@ -2092,6 +2113,9 @@ var operationAuthzByRoute = map[routeAuthzKey]OperationAuthz{
 	{method: "POST", path: "/api/v1/runs/{runId}/cancel"}:                               OperationAuthzTable["cancelRun"],
 	{method: "GET", path: "/api/v1/runs/{runId}/events"}:                                OperationAuthzTable["streamRunEvents"],
 	{method: "GET", path: "/api/v1/runs/{runId}/usage"}:                                 OperationAuthzTable["getRunUsage"],
+	{method: "GET", path: "/api/v1/showcase-templates"}:                                 OperationAuthzTable["listShowcaseTemplates"],
+	{method: "GET", path: "/api/v1/showcase-templates/{templateId}"}:                    OperationAuthzTable["getShowcaseTemplate"],
+	{method: "POST", path: "/api/v1/showcase-templates/{templateId}/plan"}:              OperationAuthzTable["planShowcaseTemplate"],
 	{method: "GET", path: "/api/v1/sign-in-requests"}:                                   OperationAuthzTable["listSignInRequests"],
 	{method: "POST", path: "/api/v1/sign-in-requests/{requestId}/cancel"}:               OperationAuthzTable["cancelSignIn"],
 	{method: "POST", path: "/api/v1/sign-in-requests/{requestId}/finish"}:               OperationAuthzTable["finishSignIn"],
