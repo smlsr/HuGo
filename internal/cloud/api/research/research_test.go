@@ -2018,31 +2018,50 @@ func (s *stubComputerRepo) Get(_ context.Context, id string) (computers.Computer
 }
 
 // TestStoreDeviceResolverStrictBotScopingAndExpiredLease verifies Bugbot Round 2
-// Finding 1: StoreDeviceResolver never scans or falls back to unrelated tenant
-// devices; cloud-placed and unleased host bots return "" so CreateResearchBundle
-// executes locally in cloud via h.gatherer.StartBundle; expired bot_leases rows
-// still route disconnected companion/host bots to Forwarder -> ErrBotOffline ->
-// offline command queue for THAT bot's own device; and revoked leased devices
-// never jump to another bot's device.
+// Finding 1 & Round 3 Finding 1:
+//   - StoreDeviceResolver never scans or falls back to unrelated tenant devices;
+//   - cloud-placed bots always return "" (executing h.gatherer.StartBundle in cloud);
+//   - host/local bots accept desktop/server leases (live or expired) and REJECT
+//     stale companion failover leases;
+//   - companion bots accept companion-kind leases (matching bot.ComputerID when
+//     bound) and fall through stale desktop or mismatched leases to bot.ComputerID;
+//   - hybrid bots prefer a live non-revoked lease, then bot.ComputerID on expired/
+//     absent lease, else fall back to the bot's own non-revoked leased device.
 func TestStoreDeviceResolverStrictBotScopingAndExpiredLease(t *testing.T) {
 	const (
-		cloudBotID            = "01J0CLDB000000000000000001"
-		unleasedHostBotID     = "01J0HSTB000000000000000002"
-		expiredLeaseBotID     = "01J0EXPB000000000000000003"
-		revokedLeaseBotID     = "01J0REVB000000000000000004"
-		unleasedCompBotID     = "01J0CMPB000000000000000005"
-		boundCompBotID        = "01J0BCMB000000000000000006"
-		boundComputerID       = "01J0COMP000000000000000001"
-		unrelatedTenantDevID  = acmeDeviceID
-		botSpecificCompanion  = acmeSecondDeviceID
+		cloudBotID             = "01J0CLDB000000000000000001"
+		unleasedHostBotID      = "01J0HSTB000000000000000002"
+		expiredCompLeaseBotID  = "01J0EXPB000000000000000003"
+		revokedLeaseBotID      = "01J0REVB000000000000000004"
+		unleasedCompBotID      = "01J0CMPB000000000000000005"
+		boundCompBotID         = "01J0BCMB000000000000000006"
+		hostStaleCompLeaseID   = "01J0HSTC000000000000000007"
+		localDesktopLeaseID    = "01J0LOCD000000000000000008"
+		compStaleDeskNoCompID  = "01J0CSDN000000000000000009"
+		compStaleDeskWithCmpID = "01J0CSDW000000000000000010"
+		compMismatchedLeaseID  = "01J0CMIS000000000000000011"
+		hybridLiveDesktopID    = "01J0HYBL000000000000000012"
+		hybridExpWithCompID    = "01J0HYBE000000000000000013"
+		hybridNoLeaseCompID    = "01J0HYBN000000000000000014"
+		hybridExpNoCompID      = "01J0HYBF000000000000000015"
+
+		boundComputerID      = "01J0COMP000000000000000001"
+		unrelatedTenantDevID = acmeDeviceID
+		desktopDevID         = acmeSecondDeviceID
+		botSpecificCompanion = "01J0DEV0000000000000000009"
 	)
 
 	ownerAcme := mintToken(t, acmeOwnerID, "owner@acme.test", acmeAccountID, "acme")
-	fixedNow := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
 	fwd := &stubForwarder{offline: true}
 	cmds := &stubCommands{}
 	compDev := botSpecificCompanion
 	compID := boundComputerID
+
+	fx := newTestFixture(t, func(cfg *research.Config) {
+		cfg.Forwarder = fwd
+		cfg.Commands = cmds
+	})
+	fixedNow := fx.clock.Now().UTC()
 	compRepo := &stubComputerRepo{
 		items: map[string]computers.Computer{
 			boundComputerID: {
@@ -2058,38 +2077,57 @@ func TestStoreDeviceResolverStrictBotScopingAndExpiredLease(t *testing.T) {
 			},
 		},
 	}
-
-	var devStoreRef *devices.Store
-	var botStoreRef *storebots.Store
-	fx := newTestFixture(t, func(cfg *research.Config) {
-		cfg.Forwarder = fwd
-		cfg.Commands = cmds
-	})
-	devStoreRef = fx.devStore
-	botStoreRef = fx.botStore
+	devStoreRef := fx.devStore
+	botStoreRef := fx.botStore
 
 	acmeCtx := ports.WithAccount(context.Background(), acmeAccountID)
+	// Seed a dedicated companion-kind device (acmeSecondDeviceID is desktop-kind).
+	if err := devStoreRef.Devices.Put(acmeCtx, devices.Device{
+		ID: botSpecificCompanion, AccountID: acmeAccountID, Name: "atlas-companion-box",
+		Kind: devices.DeviceKindCompanion, PublicKey: []byte("atlas-comp-pub"), CreatedAt: fixedNow,
+	}); err != nil {
+		t.Fatalf("seed botSpecificCompanion: %v", err)
+	}
+
 	for _, b := range []storebots.Bot{
-		{ID: cloudBotID, AccountID: acmeAccountID, Name: "CloudBot", Instructions: "Cloud", Models: storebots.JSON(`{}`), Placement: "cloud", ApprovalMode: "auto", MemoryOn: true, Version: 1, CreatedAt: fixedNow},
+		{ID: cloudBotID, AccountID: acmeAccountID, Name: "CloudBot", Instructions: "Cloud", Models: storebots.JSON(`{}`), Placement: "cloud", ComputerID: &compID, ApprovalMode: "auto", MemoryOn: true, Version: 1, CreatedAt: fixedNow},
 		{ID: unleasedHostBotID, AccountID: acmeAccountID, Name: "HostUnleased", Instructions: "Host", Models: storebots.JSON(`{}`), Placement: "host", ApprovalMode: "auto", MemoryOn: true, Version: 1, CreatedAt: fixedNow},
-		{ID: expiredLeaseBotID, AccountID: acmeAccountID, Name: "OfflineBot", Instructions: "Offline", Models: storebots.JSON(`{}`), Placement: "companion", ApprovalMode: "auto", MemoryOn: true, Version: 1, CreatedAt: fixedNow},
+		{ID: expiredCompLeaseBotID, AccountID: acmeAccountID, Name: "OfflineCompBot", Instructions: "Offline", Models: storebots.JSON(`{}`), Placement: "companion", ApprovalMode: "auto", MemoryOn: true, Version: 1, CreatedAt: fixedNow},
 		{ID: revokedLeaseBotID, AccountID: acmeAccountID, Name: "RevokedLeaseBot", Instructions: "Revoked", Models: storebots.JSON(`{}`), Placement: "companion", ApprovalMode: "auto", MemoryOn: true, Version: 1, CreatedAt: fixedNow},
 		{ID: unleasedCompBotID, AccountID: acmeAccountID, Name: "UnleasedCompBot", Instructions: "Comp", Models: storebots.JSON(`{}`), Placement: "companion", ApprovalMode: "auto", MemoryOn: true, Version: 1, CreatedAt: fixedNow},
 		{ID: boundCompBotID, AccountID: acmeAccountID, Name: "BoundCompBot", Instructions: "BoundComp", Models: storebots.JSON(`{}`), Placement: "companion", ComputerID: &compID, ApprovalMode: "auto", MemoryOn: true, Version: 1, CreatedAt: fixedNow},
+		{ID: hostStaleCompLeaseID, AccountID: acmeAccountID, Name: "HostStaleComp", Instructions: "Host", Models: storebots.JSON(`{}`), Placement: "host", ApprovalMode: "auto", MemoryOn: true, Version: 1, CreatedAt: fixedNow},
+		{ID: localDesktopLeaseID, AccountID: acmeAccountID, Name: "LocalDesktop", Instructions: "Local", Models: storebots.JSON(`{}`), Placement: "local", ApprovalMode: "auto", MemoryOn: true, Version: 1, CreatedAt: fixedNow},
+		{ID: compStaleDeskNoCompID, AccountID: acmeAccountID, Name: "CompStaleDeskNoComp", Instructions: "Comp", Models: storebots.JSON(`{}`), Placement: "companion", ApprovalMode: "auto", MemoryOn: true, Version: 1, CreatedAt: fixedNow},
+		{ID: compStaleDeskWithCmpID, AccountID: acmeAccountID, Name: "CompStaleDeskWithComp", Instructions: "Comp", Models: storebots.JSON(`{}`), Placement: "companion", ComputerID: &compID, ApprovalMode: "auto", MemoryOn: true, Version: 1, CreatedAt: fixedNow},
+		{ID: compMismatchedLeaseID, AccountID: acmeAccountID, Name: "CompMismatch", Instructions: "Comp", Models: storebots.JSON(`{}`), Placement: "companion", ComputerID: &compID, ApprovalMode: "auto", MemoryOn: true, Version: 1, CreatedAt: fixedNow},
+		{ID: hybridLiveDesktopID, AccountID: acmeAccountID, Name: "HybridLive", Instructions: "Hybrid", Models: storebots.JSON(`{}`), Placement: "hybrid", ComputerID: &compID, ApprovalMode: "auto", MemoryOn: true, Version: 1, CreatedAt: fixedNow},
+		{ID: hybridExpWithCompID, AccountID: acmeAccountID, Name: "HybridExpComp", Instructions: "Hybrid", Models: storebots.JSON(`{}`), Placement: "hybrid", ComputerID: &compID, ApprovalMode: "auto", MemoryOn: true, Version: 1, CreatedAt: fixedNow},
+		{ID: hybridNoLeaseCompID, AccountID: acmeAccountID, Name: "HybridNoLease", Instructions: "Hybrid", Models: storebots.JSON(`{}`), Placement: "hybrid", ComputerID: &compID, ApprovalMode: "auto", MemoryOn: true, Version: 1, CreatedAt: fixedNow},
+		{ID: hybridExpNoCompID, AccountID: acmeAccountID, Name: "HybridExpFallback", Instructions: "Hybrid", Models: storebots.JSON(`{}`), Placement: "hybrid", ApprovalMode: "auto", MemoryOn: true, Version: 1, CreatedAt: fixedNow},
 	} {
 		if err := botStoreRef.Bots().Put(acmeCtx, b); err != nil {
 			t.Fatalf("seed bot %s: %v", b.ID, err)
 		}
 	}
 
-	// Seed leases:
-	// - cloudBotID has a stale lease to unrelatedTenantDevID (must still resolve "" because placement == "cloud").
-	// - expiredLeaseBotID has an EXPIRED lease to botSpecificCompanion (must STILL resolve to botSpecificCompanion).
-	// - revokedLeaseBotID has a lease to acmeRevokedDeviceID (must resolve "", NEVER falling back to unrelatedTenantDevID).
 	for _, l := range []devices.BotLease{
 		{BotID: cloudBotID, AccountID: acmeAccountID, DeviceID: unrelatedTenantDevID, Fence: 1, ExpiresAt: fixedNow.Add(time.Hour)},
-		{BotID: expiredLeaseBotID, AccountID: acmeAccountID, DeviceID: botSpecificCompanion, Fence: 3, ExpiresAt: fixedNow.Add(-10 * time.Minute)},
+		{BotID: expiredCompLeaseBotID, AccountID: acmeAccountID, DeviceID: botSpecificCompanion, Fence: 3, ExpiresAt: fixedNow.Add(-10 * time.Minute)},
 		{BotID: revokedLeaseBotID, AccountID: acmeAccountID, DeviceID: acmeRevokedDeviceID, Fence: 2, ExpiresAt: fixedNow.Add(time.Hour)},
+		// Stale companion failover lease on a host-placed bot -> MUST be rejected!
+		{BotID: hostStaleCompLeaseID, AccountID: acmeAccountID, DeviceID: unrelatedTenantDevID, Fence: 2, ExpiresAt: fixedNow.Add(time.Hour)},
+		// Expired desktop lease on a local-placed bot -> MUST route to desktopDevID!
+		{BotID: localDesktopLeaseID, AccountID: acmeAccountID, DeviceID: desktopDevID, Fence: 2, ExpiresAt: fixedNow.Add(-5 * time.Minute)},
+		// Stale desktop lease on companion-placed bots -> MUST NOT route to desktopDevID!
+		{BotID: compStaleDeskNoCompID, AccountID: acmeAccountID, DeviceID: desktopDevID, Fence: 2, ExpiresAt: fixedNow.Add(time.Hour)},
+		{BotID: compStaleDeskWithCmpID, AccountID: acmeAccountID, DeviceID: desktopDevID, Fence: 2, ExpiresAt: fixedNow.Add(time.Hour)},
+		// Mismatched companion lease (unrelatedTenantDevID != bound botSpecificCompanion) -> falls through to bot.ComputerID!
+		{BotID: compMismatchedLeaseID, AccountID: acmeAccountID, DeviceID: unrelatedTenantDevID, Fence: 2, ExpiresAt: fixedNow.Add(time.Hour)},
+		// Hybrid placement cases:
+		{BotID: hybridLiveDesktopID, AccountID: acmeAccountID, DeviceID: desktopDevID, Fence: 5, ExpiresAt: fixedNow.Add(time.Hour)},
+		{BotID: hybridExpWithCompID, AccountID: acmeAccountID, DeviceID: desktopDevID, Fence: 5, ExpiresAt: fixedNow.Add(-5 * time.Minute)},
+		{BotID: hybridExpNoCompID, AccountID: acmeAccountID, DeviceID: desktopDevID, Fence: 5, ExpiresAt: fixedNow.Add(-5 * time.Minute)},
 	} {
 		if err := devStoreRef.BotLeases.Put(acmeCtx, l); err != nil {
 			t.Fatalf("seed lease %s: %v", l.BotID, err)
@@ -2103,12 +2141,21 @@ func TestStoreDeviceResolverStrictBotScopingAndExpiredLease(t *testing.T) {
 		botID  string
 		wantID string
 	}{
-		{name: "cloud_placed_returns_empty_even_with_stale_lease", botID: cloudBotID, wantID: ""},
+		{name: "cloud_placed_returns_empty_even_with_live_lease_and_computer", botID: cloudBotID, wantID: ""},
 		{name: "unleased_host_bot_never_jumps_to_unrelated_tenant_device", botID: unleasedHostBotID, wantID: ""},
-		{name: "expired_lease_keeps_routing_to_bots_own_non_revoked_device", botID: expiredLeaseBotID, wantID: botSpecificCompanion},
+		{name: "host_bot_rejects_stale_companion_failover_lease", botID: hostStaleCompLeaseID, wantID: ""},
+		{name: "local_bot_routes_to_non_companion_desktop_lease_even_when_expired", botID: localDesktopLeaseID, wantID: desktopDevID},
+		{name: "companion_expired_companion_lease_keeps_routing_to_own_companion", botID: expiredCompLeaseBotID, wantID: botSpecificCompanion},
+		{name: "companion_rejects_stale_desktop_lease_when_unbound", botID: compStaleDeskNoCompID, wantID: ""},
+		{name: "companion_falls_through_stale_desktop_lease_to_bound_computer", botID: compStaleDeskWithCmpID, wantID: botSpecificCompanion},
+		{name: "companion_falls_through_mismatched_companion_lease_to_bound_computer", botID: compMismatchedLeaseID, wantID: botSpecificCompanion},
 		{name: "revoked_leased_device_never_falls_back_to_other_device", botID: revokedLeaseBotID, wantID: ""},
 		{name: "companion_without_lease_or_computer_returns_empty", botID: unleasedCompBotID, wantID: ""},
 		{name: "companion_with_bound_computer_resolves_its_own_device", botID: boundCompBotID, wantID: botSpecificCompanion},
+		{name: "hybrid_prefers_live_desktop_lease_over_bound_computer", botID: hybridLiveDesktopID, wantID: desktopDevID},
+		{name: "hybrid_fails_over_to_bound_computer_when_lease_expired", botID: hybridExpWithCompID, wantID: botSpecificCompanion},
+		{name: "hybrid_resolves_bound_computer_when_no_lease_exists", botID: hybridNoLeaseCompID, wantID: botSpecificCompanion},
+		{name: "hybrid_falls_back_to_expired_non_revoked_lease_when_no_computer", botID: hybridExpNoCompID, wantID: desktopDevID},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2125,7 +2172,7 @@ func TestStoreDeviceResolverStrictBotScopingAndExpiredLease(t *testing.T) {
 	// End-to-end handler check with StoreDeviceResolver + local Gatherer + offline Forwarder + Commands:
 	// 1. Cloud-placed bot runs h.gatherer.StartBundle directly in cloud (dispatch_mode=local, status=done, zero forwards/queues).
 	// 2. Unleased host bot also runs h.gatherer.StartBundle directly in cloud (dispatch_mode=local, zero forwards/queues).
-	// 3. Disconnected companion bot with EXPIRED lease routes to Forwarder -> ErrBotOffline -> Commands.Enqueue on botSpecificCompanion!
+	// 3. Disconnected companion bot with EXPIRED companion lease routes to Forwarder -> ErrBotOffline -> Commands.Enqueue on botSpecificCompanion!
 	var e2eResolver research.DeviceResolver
 	e2e := newTestFixture(t, func(cfg *research.Config) {
 		cfg.Forwarder = fwd
@@ -2136,17 +2183,23 @@ func TestStoreDeviceResolverStrictBotScopingAndExpiredLease(t *testing.T) {
 	})
 	e2eResolver = research.NewStoreDeviceResolver(e2e.botStore.Bots(), e2e.devStore.Devices, e2e.devStore.BotLeases, compRepo, e2e.clock)
 	e2eAcmeCtx := ports.WithAccount(context.Background(), acmeAccountID)
+	if err := e2e.devStore.Devices.Put(e2eAcmeCtx, devices.Device{
+		ID: botSpecificCompanion, AccountID: acmeAccountID, Name: "atlas-companion-box",
+		Kind: devices.DeviceKindCompanion, PublicKey: []byte("atlas-comp-pub"), CreatedAt: fixedNow,
+	}); err != nil {
+		t.Fatalf("seed e2e botSpecificCompanion: %v", err)
+	}
 	for _, b := range []storebots.Bot{
 		{ID: cloudBotID, AccountID: acmeAccountID, Name: "CloudBot", Instructions: "Cloud", Models: storebots.JSON(`{}`), Placement: "cloud", ApprovalMode: "auto", MemoryOn: true, Version: 1, CreatedAt: fixedNow},
 		{ID: unleasedHostBotID, AccountID: acmeAccountID, Name: "HostUnleased", Instructions: "Host", Models: storebots.JSON(`{}`), Placement: "host", ApprovalMode: "auto", MemoryOn: true, Version: 1, CreatedAt: fixedNow},
-		{ID: expiredLeaseBotID, AccountID: acmeAccountID, Name: "OfflineBot", Instructions: "Offline", Models: storebots.JSON(`{}`), Placement: "companion", ApprovalMode: "auto", MemoryOn: true, Version: 1, CreatedAt: fixedNow},
+		{ID: expiredCompLeaseBotID, AccountID: acmeAccountID, Name: "OfflineBot", Instructions: "Offline", Models: storebots.JSON(`{}`), Placement: "companion", ApprovalMode: "auto", MemoryOn: true, Version: 1, CreatedAt: fixedNow},
 	} {
 		if err := e2e.botStore.Bots().Put(e2eAcmeCtx, b); err != nil {
 			t.Fatalf("seed e2e bot %s: %v", b.ID, err)
 		}
 	}
 	if err := e2e.devStore.BotLeases.Put(e2eAcmeCtx, devices.BotLease{
-		BotID:     expiredLeaseBotID,
+		BotID:     expiredCompLeaseBotID,
 		AccountID: acmeAccountID,
 		DeviceID:  botSpecificCompanion,
 		Fence:     4,
@@ -2184,7 +2237,7 @@ func TestStoreDeviceResolverStrictBotScopingAndExpiredLease(t *testing.T) {
 	}
 
 	// Expired-lease companion bot -> forwards to botSpecificCompanion -> ErrBotOffline -> enqueues research.bundle.start on botSpecificCompanion!
-	rExp := e2e.doJSON(t, http.MethodPost, "/api/v1/research/bundles", ownerAcme, nil, map[string]any{"bot_id": expiredLeaseBotID, "title": "Offline Companion Run", "query": "Queue to bot own device despite expired lease."})
+	rExp := e2e.doJSON(t, http.MethodPost, "/api/v1/research/bundles", ownerAcme, nil, map[string]any{"bot_id": expiredCompLeaseBotID, "title": "Offline Companion Run", "query": "Queue to bot own device despite expired lease."})
 	if rExp.Code != http.StatusCreated {
 		t.Fatalf("expired-lease bot create expected 201, got %d: %s", rExp.Code, rExp.Body.String())
 	}
@@ -2266,6 +2319,18 @@ func TestCancelPinnedRevokedDeviceDoesNotFallbackToOtherDevice(t *testing.T) {
 	_ = json.Unmarshal(rCancel.Body.Bytes(), &cancelled)
 	if cancelled.Status != gen.Failed {
 		t.Fatalf("cancelled status = %s, want failed", cancelled.Status)
+	}
+
+	// 4. Observe terminal bundle via GET/LIST and call DELETE a second time: pin must stay
+	//    retained AND already-terminal cancel must still NEVER fallback to acmeDeviceID!
+	if rGet := fx.doJSON(t, http.MethodGet, "/api/v1/research/bundles/"+created.Id, ownerAcme, nil, nil); rGet.Code != http.StatusOK {
+		t.Fatalf("get expected 200, got %d", rGet.Code)
+	}
+	if rList := fx.doJSON(t, http.MethodGet, "/api/v1/research/bundles", ownerAcme, nil, nil); rList.Code != http.StatusOK {
+		t.Fatalf("list expected 200, got %d", rList.Code)
+	}
+	if rCancel2 := fx.doJSON(t, http.MethodDelete, "/api/v1/research/bundles/"+created.Id, ownerAcme, nil, nil); rCancel2.Code != http.StatusOK {
+		t.Fatalf("second cancel expected 200, got %d: %s", rCancel2.Code, rCancel2.Body.String())
 	}
 	if len(fwd.requests) != 1 {
 		t.Fatalf("cancel after pinned device revocation MUST NOT forward to fallback device; got forwards=%v", fwd.requests)
