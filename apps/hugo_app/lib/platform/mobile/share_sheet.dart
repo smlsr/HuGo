@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:hugo_api/hugo_api.dart';
+import 'package:uuid/uuid.dart';
 
 /// Shared media/file attachment forwarded from iOS Share Extension or Android
 /// `ACTION_SEND` / `ACTION_SEND_MULTIPLE` intent.
@@ -40,14 +41,21 @@ class HugoSharedPayload {
       (url == null || url!.trim().isEmpty) &&
       attachments.isEmpty;
 
-  /// Formats the user-visible message text combining optional text and URL.
+  /// Formats the user-visible message text combining optional text, URL, and
+  /// attachment metadata so attachments are never silently omitted.
   String buildMessageText() {
     final parts = <String>[
       if (text != null && text!.trim().isNotEmpty) text!.trim(),
       if (url != null && url!.trim().isNotEmpty) url!.trim(),
     ];
-    if (parts.isEmpty && attachments.isNotEmpty) {
-      return 'Shared ${attachments.length == 1 ? attachments.first.name : '${attachments.length} files'}';
+    if (attachments.isNotEmpty) {
+      final summary = attachments
+          .map((a) => '${a.name} (${a.mimeType})')
+          .join(', ');
+      if (parts.isEmpty) {
+        return 'Shared ${attachments.length == 1 ? attachments.first.name : '${attachments.length} files'}: $summary';
+      }
+      parts.add('Attachments: $summary');
     }
     return parts.join('\n');
   }
@@ -88,19 +96,23 @@ typedef SendSharedMessageFn = Future<String> Function({
 ///
 /// Enforces active sign-in before sending (prompting sign-in when signed out)
 /// and forwards URLs, text, photos, and files to the chosen bot (`atlas` by
-/// default) with a deterministic `Idempotency-Key`.
+/// default) with a unique per-submission `Idempotency-Key`.
 class HugoShareSheetController {
   HugoShareSheetController({
     required this.isSignedIn,
     required this.sendSharedMessage,
     this.isOnline,
     this.maxAttachmentBytes = 50 * 1024 * 1024,
-  });
+    String Function()? idempotencyKeyGenerator,
+  }) : _nextNonce = idempotencyKeyGenerator ?? _defaultUuid.v4;
+
+  static const Uuid _defaultUuid = Uuid();
 
   final bool Function() isSignedIn;
   final bool Function()? isOnline;
   final SendSharedMessageFn sendSharedMessage;
   final int maxAttachmentBytes;
+  final String Function() _nextNonce;
 
   Future<HugoShareOutcome> submitShare({
     required HugoSharedPayload payload,
@@ -136,8 +148,16 @@ class HugoShareSheetController {
     }
 
     final text = payload.buildMessageText();
-    final key = idempotencyKey ??
-        'share:$botId:${text.hashCode}:${payload.attachments.length}';
+    final nonce = _nextNonce();
+    final rawKey = idempotencyKey ?? 'share:$botId:$nonce';
+    final String key;
+    if (rawKey.length <= 128) {
+      key = rawKey;
+    } else if (idempotencyKey == null && (128 - 7 - nonce.length) > 0) {
+      key = 'share:${botId.substring(0, 128 - 7 - nonce.length)}:$nonce';
+    } else {
+      key = rawKey.substring(0, 128);
+    }
     try {
       final convId = await sendSharedMessage(
         botId: botId,
@@ -192,12 +212,30 @@ class _HugoShareSheetViewState extends State<HugoShareSheetView> {
   bool _submitting = false;
   String? _statusMessage;
 
+  List<Bot> get _validBots =>
+      widget.bots.where((b) => b.id != null && b.id!.isNotEmpty).toList(growable: false);
+
+  void _reconcileSelectedBot() {
+    final validIds = _validBots.map((b) => b.id!).toList(growable: false);
+    if (validIds.isEmpty) {
+      _selectedBotId = null;
+      return;
+    }
+    if (_selectedBotId == null || !validIds.contains(_selectedBotId)) {
+      _selectedBotId = validIds.first;
+    }
+  }
+
   @override
   void initState() {
     super.initState();
-    if (widget.bots.isNotEmpty) {
-      _selectedBotId = widget.bots.first.id;
-    }
+    _reconcileSelectedBot();
+  }
+
+  @override
+  void didUpdateWidget(covariant HugoShareSheetView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _reconcileSelectedBot();
   }
 
   Future<void> _send() async {
@@ -256,6 +294,10 @@ class _HugoShareSheetViewState extends State<HugoShareSheetView> {
       );
     }
 
+    final validBots = _validBots;
+    final hasValidSelection =
+        _selectedBotId != null && _selectedBotId!.isNotEmpty && validBots.any((b) => b.id == _selectedBotId);
+
     return Scaffold(
       key: const Key('share-sheet-view'),
       appBar: AppBar(title: const Text('Share to HUGO')),
@@ -285,35 +327,39 @@ class _HugoShareSheetViewState extends State<HugoShareSheetView> {
                 ),
               ),
             const SizedBox(height: 16),
-            if (widget.bots.isEmpty)
+            if (validBots.isEmpty)
               const Text(
                 'No bots available',
                 key: Key('share-sheet-empty-bots'),
               )
             else
-              DropdownButtonFormField<String>(
-                key: const Key('share-sheet-bot-picker'),
-                initialValue: _selectedBotId,
+              InputDecorator(
                 decoration: const InputDecoration(labelText: 'Destination bot'),
-                items: widget.bots
-                    .where((b) => b.id != null)
-                    .map(
-                      (b) => DropdownMenuItem<String>(
-                        value: b.id,
-                        child: Text(b.name ?? b.id!),
-                      ),
-                    )
-                    .toList(growable: false),
-                onChanged: _submitting
-                    ? null
-                    : (value) => setState(() => _selectedBotId = value),
+                child: DropdownButtonHideUnderline(
+                  child: DropdownButton<String>(
+                    key: const Key('share-sheet-bot-picker'),
+                    isExpanded: true,
+                    value: hasValidSelection ? _selectedBotId : null,
+                    items: validBots
+                        .map(
+                          (b) => DropdownMenuItem<String>(
+                            value: b.id,
+                            child: Text(b.name ?? b.id!),
+                          ),
+                        )
+                        .toList(growable: false),
+                    onChanged: _submitting
+                        ? null
+                        : (value) => setState(() => _selectedBotId = value),
+                  ),
+                ),
               ),
             const SizedBox(height: 16),
             FilledButton(
               key: const Key('share-sheet-send-btn'),
               onPressed: (_submitting ||
                       widget.isOffline ||
-                      widget.bots.isEmpty ||
+                      !hasValidSelection ||
                       widget.payload.isEmpty)
                   ? null
                   : _send,

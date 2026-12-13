@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
@@ -14,8 +16,24 @@ enum HugoMobileStorePlatform {
   final String actionLabel;
 }
 
+/// Validates that a store or release-notes URL is a clean `https://` URL with
+/// a non-empty host and no userinfo.
+String? _sanitizeHttpsUrl(String? raw) {
+  if (raw == null) return null;
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return null;
+  final uri = Uri.tryParse(trimmed);
+  if (uri == null ||
+      uri.scheme.toLowerCase() != 'https' ||
+      uri.host.isEmpty ||
+      uri.userInfo.isNotEmpty) {
+    return null;
+  }
+  return uri.toString();
+}
+
 /// Native store update intent bridge (Google Play In-App Updates `IMMEDIATE`
-/// on Android; `itms-apps://` / `https://apps.apple.com/...` on iOS).
+/// on Android; `https://apps.apple.com/...` on iOS).
 abstract interface class HugoMobileUpdateAdapter {
   Future<bool> launchImmediateUpdate({
     required HugoMobileStorePlatform platform,
@@ -113,33 +131,83 @@ class HugoMobileUpdateController {
   HugoForceUpdateRequirement? get activeRequirement => _activeRequirement;
   bool get requiresImmediateUpdate => _activeRequirement != null;
 
+  String get _defaultStoreUrl => platform == HugoMobileStorePlatform.ios
+      ? 'https://apps.apple.com/app/hugo'
+      : 'https://play.google.com/store/apps/details?id=ai.hugo.hugo_app';
+
   void enforceRequirement(HugoForceUpdateRequirement requirement) {
-    _activeRequirement = requirement;
+    final safeUpdateUrl =
+        _sanitizeHttpsUrl(requirement.updateUrl) ?? _defaultStoreUrl;
+    final safeNotesUrl = _sanitizeHttpsUrl(requirement.releaseNotesUrl);
+    _activeRequirement = HugoForceUpdateRequirement(
+      minSupportedVersion: requirement.minSupportedVersion.trim().isEmpty
+          ? 'latest'
+          : requirement.minSupportedVersion.trim(),
+      updateUrl: safeUpdateUrl,
+      releaseNotesUrl: safeNotesUrl,
+      message: requirement.message,
+    );
   }
 
-  /// Evaluates HTTP response status/headers from `hugo-cloud` (`426 Upgrade Required`
-  /// or `X-Hugo-Client-Update: required`).
+  Map<String, Object?> _decodeProblemBody(Object? body) {
+    if (body == null) return const <String, Object?>{};
+    if (body is Map) {
+      return Map<String, Object?>.from(body);
+    }
+    if (body is String && body.trim().isNotEmpty) {
+      try {
+        final decoded = jsonDecode(body);
+        if (decoded is Map) {
+          return Map<String, Object?>.from(decoded);
+        }
+      } catch (_) {
+        return const <String, Object?>{};
+      }
+    }
+    return const <String, Object?>{};
+  }
+
+  String? _readNonEmptyString(Map<String, Object?> map, String key) {
+    final val = map[key];
+    if (val is String && val.trim().isNotEmpty) return val.trim();
+    return null;
+  }
+
+  /// Evaluates HTTP response status, headers, and RFC 9457 `application/problem+json`
+  /// body from `hugo-cloud` (`426 Upgrade Required` / `ForceUpdateProblem` or
+  /// `X-Hugo-Client-Update: required`).
   bool inspectServerResponse({
     required int statusCode,
     required Map<String, String> headers,
+    Object? responseBody,
     String? fallbackUpdateUrl,
   }) {
     final normalized = <String, String>{
       for (final entry in headers.entries)
-        entry.key.toLowerCase(): entry.value.trim(),
+        if (entry.value.trim().isNotEmpty)
+          entry.key.toLowerCase(): entry.value.trim(),
     };
     final updateHeader = normalized['x-hugo-client-update']?.toLowerCase();
     if (statusCode == 426 || updateHeader == 'required') {
-      final minVer = normalized['x-hugo-min-version'] ?? 'latest';
-      final url = normalized['x-hugo-update-url'] ??
-          fallbackUpdateUrl ??
-          (platform == HugoMobileStorePlatform.ios
-              ? 'https://apps.apple.com/app/hugo'
-              : 'https://play.google.com/store/apps/details?id=ai.hugo.app');
+      final problem = _decodeProblemBody(responseBody);
+      final minVer = _readNonEmptyString(problem, 'min_supported_version') ??
+          normalized['x-hugo-min-version'] ??
+          'latest';
+      final rawUrl = _readNonEmptyString(problem, 'update_url') ??
+          normalized['x-hugo-update-url'] ??
+          fallbackUpdateUrl;
+      final url = _sanitizeHttpsUrl(rawUrl) ?? _defaultStoreUrl;
+      final rawNotesUrl = _readNonEmptyString(problem, 'release_notes_url') ??
+          normalized['x-hugo-release-notes-url'];
+      final notesUrl = _sanitizeHttpsUrl(rawNotesUrl);
+      final message = _readNonEmptyString(problem, 'message') ??
+          _readNonEmptyString(problem, 'detail');
+
       _activeRequirement = HugoForceUpdateRequirement(
         minSupportedVersion: minVer,
         updateUrl: url,
-        releaseNotesUrl: normalized['x-hugo-release-notes-url'],
+        releaseNotesUrl: notesUrl,
+        message: message,
       );
       return true;
     }
@@ -149,15 +217,17 @@ class HugoMobileUpdateController {
   Future<bool> triggerPlatformUpdate() async {
     final req = _activeRequirement;
     if (req == null) return false;
+    final safeUrl = _sanitizeHttpsUrl(req.updateUrl);
+    if (safeUrl == null) return false;
     return adapter.launchImmediateUpdate(
       platform: platform,
-      updateUrl: req.updateUrl,
+      updateUrl: safeUrl,
     );
   }
 
   Future<bool> openReleaseNotes() async {
-    final notesUrl = _activeRequirement?.releaseNotesUrl;
-    if (notesUrl == null || notesUrl.trim().isEmpty) return false;
+    final notesUrl = _sanitizeHttpsUrl(_activeRequirement?.releaseNotesUrl);
+    if (notesUrl == null) return false;
     return adapter.openReleaseNotes(notesUrl);
   }
 }
@@ -197,7 +267,7 @@ class _ForceUpdateScreenState extends State<ForceUpdateScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final notesUrl = widget.requirement.releaseNotesUrl;
+    final notesUrl = _sanitizeHttpsUrl(widget.requirement.releaseNotesUrl);
     return PopScope(
       canPop: false,
       child: Scaffold(
@@ -239,7 +309,7 @@ class _ForceUpdateScreenState extends State<ForceUpdateScreen> {
                     onPressed: _launching ? null : _onUpdatePressed,
                     child: Text(widget.controller.platform.actionLabel),
                   ),
-                  if (notesUrl != null && notesUrl.trim().isNotEmpty) ...<Widget>[
+                  if (notesUrl != null) ...<Widget>[
                     const SizedBox(height: 12),
                     TextButton(
                       key: const Key('force-update-release-notes-link'),

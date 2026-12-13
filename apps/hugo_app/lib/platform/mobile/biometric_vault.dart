@@ -140,7 +140,7 @@ class FakeHugoBiometricPasskeyAdapter implements HugoBiometricPasskeyAdapter {
 }
 
 /// Manages Biometric & Passkey unlock sessions for the Credential Vault with
-/// automatic idle lock TTL and immediate lock on sign-out.
+/// automatic idle lock TTL, lock-epoch race prevention, and immediate lock on sign-out.
 class HugoBiometricVaultController {
   HugoBiometricVaultController({
     required this.adapter,
@@ -154,6 +154,7 @@ class HugoBiometricVaultController {
 
   DateTime? _unlockedUntil;
   HugoVaultUnlockMethod? _lastMethod;
+  int _lockEpoch = 0;
 
   bool get isUnlocked {
     final until = _unlockedUntil;
@@ -168,13 +169,16 @@ class HugoBiometricVaultController {
   HugoVaultUnlockMethod? get lastUnlockMethod => isUnlocked ? _lastMethod : null;
 
   /// Attempts biometric unlock first (when available), falling back to Passkey
-  /// when biometrics are unavailable or explicitly requested.
+  /// when biometrics are unavailable or explicitly requested. If `lock()` is
+  /// called while authentication is in flight, the stale auth result is
+  /// discarded so logout/backgrounding cannot be raced open.
   Future<HugoVaultAuthResult> unlock({
     required String rpId,
     required String challenge,
     String reason = 'Unlock HUGO Credential Vault',
     bool preferPasskey = false,
   }) async {
+    final capturedEpoch = _lockEpoch;
     HugoVaultAuthResult result;
     if (!preferPasskey && await adapter.isBiometricAvailable()) {
       result = await adapter.authenticateBiometric(reason: reason);
@@ -191,6 +195,14 @@ class HugoBiometricVaultController {
       );
     }
 
+    if (_lockEpoch != capturedEpoch) {
+      return HugoVaultAuthResult(
+        authenticated: false,
+        method: result.method,
+        errorCode: 'lock_interrupted',
+      );
+    }
+
     if (result.authenticated) {
       _unlockedUntil = _clock().toUtc().add(unlockTtl);
       _lastMethod = result.method;
@@ -202,6 +214,7 @@ class HugoBiometricVaultController {
 
   /// Locks the vault immediately (called on background timeout or logout).
   void lock() {
+    _lockEpoch += 1;
     _unlockedUntil = null;
     _lastMethod = null;
   }

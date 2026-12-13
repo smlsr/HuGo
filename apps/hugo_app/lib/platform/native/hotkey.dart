@@ -103,9 +103,14 @@ class MethodChannelHugoHotkeyAdapter implements HugoHotkeyAdapter {
 class FakeHugoHotkeyAdapter implements HugoHotkeyAdapter {
   final Map<String, HugoHotkeyChord> registered = <String, HugoHotkeyChord>{};
   int summonCount = 0;
+  bool failNextRegister = false;
 
   @override
   Future<void> registerHotkey(String id, HugoHotkeyChord chord) async {
+    if (failNextRegister) {
+      failNextRegister = false;
+      throw StateError('Simulated hotkey registration failure');
+    }
     registered[id] = chord;
   }
 
@@ -126,26 +131,29 @@ class HugoGlobalHotkeyController {
     required this.adapter,
     required this.onSummonComposer,
     HugoHotkeyChord? initialChord,
-  }) : _activeChord = initialChord ?? HugoHotkeyChord.defaultMacOS;
+  }) : _defaultChord = initialChord ?? HugoHotkeyChord.defaultMacOS;
 
   static const String summonShortcutId = 'hugo.summon';
 
   final HugoHotkeyAdapter adapter;
   final VoidCallback onSummonComposer;
+  final HugoHotkeyChord _defaultChord;
 
-  HugoHotkeyChord _activeChord;
+  HugoHotkeyChord? _activeChord;
   bool _registered = false;
 
-  HugoHotkeyChord get activeChord => _activeChord;
+  HugoHotkeyChord? get activeChord => _activeChord;
   bool get isRegistered => _registered;
 
   Future<void> register([HugoHotkeyChord? chord]) async {
-    final target = chord ?? _activeChord;
+    final target = chord ?? _activeChord ?? _defaultChord;
     if (target.key.trim().isEmpty || (!target.meta && !target.control && !target.alt)) {
       throw ArgumentError('Global shortcut requires a modifier (Cmd/Ctrl/Alt) and key');
     }
     if (_registered) {
       await adapter.unregisterHotkey(summonShortcutId);
+      _registered = false;
+      _activeChord = null;
     }
     await adapter.registerHotkey(summonShortcutId, target);
     _activeChord = target;
@@ -156,6 +164,7 @@ class HugoGlobalHotkeyController {
     if (!_registered) return;
     await adapter.unregisterHotkey(summonShortcutId);
     _registered = false;
+    _activeChord = null;
   }
 
   Future<void> handleTriggered(String id) async {

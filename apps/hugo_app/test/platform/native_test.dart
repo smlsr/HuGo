@@ -187,5 +187,47 @@ void main() {
       expect(offline.statusLabel, 'Offline');
       expect(offline.tooltip, contains('Offline'));
     });
+
+    test('Bugbot R1 (#26, #27, #35, #36): strict deep links, HugoRoutes mapping, tray tracker sync, and hotkey reset on failure', () async {
+      // #26 & #27: routes match HugoRoutes, reject encoded traversal & bots/new collision, allow share & voice.
+      expect(parseHugoDeepLink('hugo://bots/atlas').route, '/bots/atlas/panel');
+      expect(parseHugoDeepLink('hugo://approvals/app_1').route, '/approvals?approval_id=app_1');
+      expect(parseHugoDeepLink('hugo://settings/devices').route, '/devices');
+      expect(parseHugoDeepLink('hugo://share').kind, HugoDeepLinkKind.share);
+      expect(parseHugoDeepLink('hugo://voice/atlas').route, '/bots/atlas/panel');
+      expect(parseHugoDeepLink('hugo://bots/new').kind, HugoDeepLinkKind.notFound);
+      expect(parseHugoDeepLink('hugo://bots/atlas%2F..%2Fadmin').kind, HugoDeepLinkKind.notFound);
+      expect(parseHugoDeepLink('hugo://bots/atlas%5cadmin').kind, HugoDeepLinkKind.notFound);
+      expect(parseHugoDeepLink('hugo://bots/%2e%2e').kind, HugoDeepLinkKind.notFound);
+
+      // #35: updateFromSignals synchronizes internal tracker so subsequent setOnline preserves counts.
+      final trayAdapter = FakeHugoTrayAdapter();
+      final tray = HugoDesktopTrayController(
+        adapter: trayAdapter,
+        onNavigate: (_) {},
+      );
+      await tray.updateFromSignals(const AttentionSignals(online: false, pendingApprovals: 2));
+      expect(tray.snapshot.state, AttentionState.attentionNeeded);
+      expect(tray.snapshot.badgeCount, 2);
+      final afterOnline = await tray.setOnline(true);
+      expect(afterOnline.snapshot.state, AttentionState.attentionNeeded);
+      expect(afterOnline.snapshot.badgeCount, 2);
+
+      // #36: failed re-registration leaves controller marked unregistered with null activeChord.
+      final hkAdapter = FakeHugoHotkeyAdapter();
+      final hkCtrl = HugoGlobalHotkeyController(
+        adapter: hkAdapter,
+        onSummonComposer: () {},
+      );
+      await hkCtrl.register(HugoHotkeyChord.defaultMacOS);
+      expect(hkCtrl.isRegistered, isTrue);
+      hkAdapter.failNextRegister = true;
+      await expectLater(
+        hkCtrl.register(HugoHotkeyChord.defaultWindowsLinux),
+        throwsStateError,
+      );
+      expect(hkCtrl.isRegistered, isFalse);
+      expect(hkCtrl.activeChord, isNull);
+    });
   });
 }

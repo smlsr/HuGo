@@ -15,6 +15,16 @@ const defaultLocalPushSinkURL = "http://hugo-fakes:8080/fake/sink/push"
 
 // WireApp wires the MOB-PUSH concrete ports.Push router ("push.provider") and
 // event fan-out service ("push.service") onto hugo-cloud's API and worker apps.
+//
+// Role & authorization contract:
+//   - "authz.enforcer" is wired only on RoleAPI by internal/authz/enforcer.
+//     When running on RoleWorker (or any role without a pre-registered enforcer),
+//     WireApp constructs a local fail-closed Casbin enforcer backed by core.store
+//     and registers enf.Close via a.AddCloser so worker pushes stay strictly
+//     entitlement-checked without modifying out-of-lock packages.
+//   - Bus fan-out runs strictly on RoleWorker via a.AddRoleRunner (never at wire
+//     time during migrate/seed, and never duplicated across both API and Worker),
+//     and registers svc.Stop via a.AddCloser.
 func WireApp(a *app.App) {
 	if a == nil || a.Repos == nil {
 		return
@@ -36,13 +46,11 @@ func WireApp(a *app.App) {
 		return
 	}
 
-	var enf EntitlementChecker
-	if raw, ok := a.Repos.Lookup("authz.enforcer"); ok {
-		if e, ok := raw.(*authzenforcer.Enforcer); ok && e != nil {
-			enf = e
-		}
-	}
+	enf := resolveEnforcer(a)
 
+	// Keep nil-safe platform endpoint-kind fallback unless an explicit
+	// DeviceMetaLookup is registered (corestore.PushToken has no device_id
+	// column yet; see docs/spec/GAP-REPORT.md G-048).
 	var devLookup DeviceMetaLookup
 	if raw, ok := a.Repos.Lookup("push.device_lookup"); ok {
 		if d, ok := raw.(DeviceMetaLookup); ok && d != nil {
@@ -64,9 +72,54 @@ func WireApp(a *app.App) {
 	}
 
 	a.Repos.Register(RepoKeyService, svc)
-	if a.Bus != nil {
-		_ = svc.Start(context.Background())
+	a.AddCloser(func(context.Context) error { return svc.Stop() })
+
+	if a.Config.Role == app.RoleWorker && a.Bus != nil {
+		a.AddRoleRunner(app.RoleWorker, func(ctx context.Context) error {
+			if err := svc.Start(ctx); err != nil {
+				return err
+			}
+			<-ctx.Done()
+			return svc.Stop()
+		})
 	}
+}
+
+func resolveEnforcer(a *app.App) EntitlementChecker {
+	if raw, ok := a.Repos.Lookup("authz.enforcer"); ok {
+		if e, ok := raw.(*authzenforcer.Enforcer); ok && e != nil {
+			return e
+		}
+		if e, ok := raw.(EntitlementChecker); ok && e != nil {
+			return e
+		}
+	}
+	if a.Enforcer != nil {
+		if e, ok := a.Enforcer.(EntitlementChecker); ok {
+			return e
+		}
+	}
+	// Worker fallback: construct a local lazy-loaded Casbin enforcer backed by
+	// core.store so Service.isEntitled fails closed without silencing valid pushes.
+	rawStore, ok := a.Repos.Lookup("core.store")
+	if !ok {
+		return nil
+	}
+	store, ok := rawStore.(*corestore.Store)
+	if !ok || store == nil || store.DB() == nil {
+		return nil
+	}
+	enf, err := authzenforcer.New(authzenforcer.Config{
+		DB:       store.DB(),
+		Logger:   a.Logger,
+		Clock:    a.Clock,
+		LazyLoad: true,
+	})
+	if err != nil {
+		return nil
+	}
+	a.AddCloser(enf.Close)
+	return enf
 }
 
 func buildRouterFromEnv(a *app.App, lookupEnv func(string) (string, bool)) *Router {
@@ -87,25 +140,39 @@ func buildRouterFromEnv(a *app.App, lookupEnv func(string) (string, bool)) *Rout
 	var cfg RouterConfig
 
 	if apnsKey := get("APNS_KEY"); apnsKey != "" {
-		cfg.APNs = NewAPNsTransport(APNsConfig{
-			Endpoint:  get("APNS_ENDPOINT"),
-			Topic:     get("APNS_TOPIC"),
-			AuthToken: apnsKey,
-			Clock:     a.Clock,
-		})
+		apnsCfg := APNsConfig{
+			Endpoint: get("APNS_ENDPOINT"),
+			Topic:    get("APNS_TOPIC"),
+			KeyID:    get("APNS_KEY_ID"),
+			TeamID:   get("APNS_TEAM_ID"),
+			Clock:    a.Clock,
+		}
+		if strings.Contains(apnsKey, "-----BEGIN") {
+			apnsCfg.PrivateKeyPEM = apnsKey
+		} else {
+			apnsCfg.AuthToken = apnsKey
+		}
+		cfg.APNs = NewAPNsTransport(apnsCfg)
 	}
 	if fcmCreds := get("FCM_CREDENTIALS"); fcmCreds != "" {
-		if ep := get("FCM_ENDPOINT"); ep != "" {
-			cfg.FCM = NewFCMTransport(FCMConfig{
-				Endpoint:    ep,
-				AccessToken: fcmCreds,
-				Clock:       a.Clock,
-			})
+		fcmCfg := FCMConfig{
+			Endpoint:      get("FCM_ENDPOINT"),
+			TokenEndpoint: get("FCM_TOKEN_ENDPOINT"),
+			Clock:         a.Clock,
+		}
+		if strings.HasPrefix(fcmCreds, "{") {
+			fcmCfg.ServiceAccountJSON = fcmCreds
+		} else if fcmCfg.Endpoint != "" {
+			fcmCfg.AccessToken = fcmCreds
+		}
+		if fcmCfg.ServiceAccountJSON != "" || fcmCfg.AccessToken != "" {
+			cfg.FCM = NewFCMTransport(fcmCfg)
 		}
 	}
-	if vapid := get("WEBPUSH_VAPID_PRIVATE"); vapid != "" {
+	if vapidPriv := get("WEBPUSH_VAPID_PRIVATE"); vapidPriv != "" {
 		cfg.Web = NewWebPushTransport(WebPushConfig{
-			VAPIDAuthHeader: vapid,
+			VAPIDPrivateKey: vapidPriv,
+			VAPIDPublicKey:  get("WEBPUSH_VAPID_PUBLIC"),
 			Subscriber:      get("WEBPUSH_SUBJECT"),
 			Clock:           a.Clock,
 		})

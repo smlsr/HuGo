@@ -8,14 +8,27 @@ package push
 import (
 	"bytes"
 	"context"
+	"crypto"
+	"crypto/ecdh"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha1"
 	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"math/big"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -180,10 +193,26 @@ type DeliverySummary struct {
 // -----------------------------------------------------------------------------
 
 var (
-	otpDigitRunRe    = regexp.MustCompile(`\b\d{4,8}\b`)
+	// Matches 4-to-10-digit OTP sequences including space- or hyphen-grouped
+	// verification codes (e.g. "123456", "123 456", "123-456", "1234-5678").
+	otpDigitRunRe    = regexp.MustCompile(`\b\d(?:[\s-]?\d){3,9}\b`)
 	bearerSecretRe   = regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{8,}\b`)
 	sensitiveKeyPart = []string{"token", "secret", "password", "passwd", "otp", "totp", "code", "authorization", "cookie", "key", "jwt", "credential"}
 )
+
+// isStructuredMetadataKey returns true for keys that legitimately hold dates,
+// timestamps, ULIDs/IDs, URLs, or 5-part versions so OTP digit scrubbing does
+// not mangle structured fields while still redacting free-text values.
+func isStructuredMetadataKey(k string) bool {
+	low := strings.ToLower(strings.TrimSpace(k))
+	if low == "date" || low == "timestamp" || low == "version" || low == "deep_link" || low == "link" {
+		return true
+	}
+	return strings.HasSuffix(low, "_id") ||
+		strings.HasSuffix(low, "_url") ||
+		strings.HasSuffix(low, "_at") ||
+		strings.Contains(low, "version")
+}
 
 // SanitizeMediaURL allows only https:// URLs without control characters or
 // userinfo for rich notification icons and images.
@@ -255,6 +284,9 @@ func ScrubMetadata(in map[string]string) map[string]string {
 			cleanVal = stripControlChars(cleanVal)
 		}
 		cleanVal = bearerSecretRe.ReplaceAllString(cleanVal, "[REDACTED]")
+		if !isStructuredMetadataKey(cleanKey) {
+			cleanVal = otpDigitRunRe.ReplaceAllString(cleanVal, "[REDACTED]")
+		}
 		if len(cleanVal) > maxMetadataValLen {
 			cleanVal = cleanVal[:maxMetadataValLen]
 		}
@@ -372,22 +404,168 @@ func defaultHTTPClient() *http.Client {
 	return &http.Client{Timeout: 10 * time.Second}
 }
 
+// DefaultAPNsTopic matches the iOS Runner PRODUCT_BUNDLE_IDENTIFIER
+// (`apps/hugo_app/ios/Runner.xcodeproj/project.pbxproj` and Fastlane Appfile).
+const DefaultAPNsTopic = "ai.hugo.hugoApp"
+
+// RFC 4122 DNS-derived namespace UUID for deterministic APNs UUIDv5 apns-id values.
+var apnsIDNamespace = [16]byte{
+	0x6b, 0xa7, 0xb8, 0x10, 0x9d, 0xad, 0x11, 0xd1,
+	0x80, 0xb4, 0x00, 0xc0, 0x4f, 0xd4, 0x30, 0xc8,
+}
+
+func deterministicUUIDv5(ns [16]byte, name string) string {
+	h := sha1.New()
+	_, _ = h.Write(ns[:])
+	_, _ = h.Write([]byte(name))
+	var sum [20]byte
+	h.Sum(sum[:0])
+	var u [16]byte
+	copy(u[:], sum[:16])
+	u[6] = (u[6] & 0x0f) | 0x50 // version 5
+	u[8] = (u[8] & 0x3f) | 0x80 // RFC 4122 variant
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",
+		u[0:4], u[4:6], u[6:8], u[8:10], u[10:16])
+}
+
+func isValidCompactJWT(tok string) bool {
+	if tok == "" || strings.ContainsAny(tok, " \t\r\n{}") || strings.Contains(tok, "-----BEGIN") {
+		return false
+	}
+	parts := strings.Split(tok, ".")
+	if len(parts) != 3 {
+		return false
+	}
+	for _, p := range parts {
+		if len(p) == 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func parseP256PrivateKey(raw string) (*ecdsa.PrivateKey, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, errors.New("empty private key")
+	}
+	if strings.Contains(trimmed, "-----BEGIN") {
+		block, _ := pem.Decode([]byte(trimmed))
+		if block == nil {
+			return nil, errors.New("invalid PEM block")
+		}
+		if key, err := x509.ParsePKCS8PrivateKey(block.Bytes); err == nil {
+			ec, ok := key.(*ecdsa.PrivateKey)
+			if !ok || ec.Curve != elliptic.P256() {
+				return nil, errors.New("PKCS8 key is not P-256 ECDSA")
+			}
+			return ec, nil
+		}
+		if ec, err := x509.ParseECPrivateKey(block.Bytes); err == nil {
+			if ec.Curve != elliptic.P256() {
+				return nil, errors.New("SEC1 key is not P-256 ECDSA")
+			}
+			return ec, nil
+		}
+		return nil, errors.New("unsupported EC private key format")
+	}
+	// Accept base64url (unpadded or padded) or standard base64 32-byte raw P-256 scalar.
+	var rawBytes []byte
+	var err error
+	for _, enc := range []*base64.Encoding{
+		base64.RawURLEncoding,
+		base64.URLEncoding,
+		base64.RawStdEncoding,
+		base64.StdEncoding,
+	} {
+		if b, decErr := enc.DecodeString(trimmed); decErr == nil && len(b) == 32 {
+			rawBytes = b
+			err = nil
+			break
+		} else {
+			err = decErr
+		}
+	}
+	if len(rawBytes) != 32 {
+		if err == nil {
+			err = errors.New("expected 32-byte P-256 scalar")
+		}
+		return nil, err
+	}
+	ecdhPriv, err := ecdh.P256().NewPrivateKey(rawBytes)
+	if err != nil {
+		return nil, err
+	}
+	pubBytes := ecdhPriv.PublicKey().Bytes()
+	if len(pubBytes) != 65 || pubBytes[0] != 0x04 {
+		return nil, errors.New("invalid derived P-256 public key")
+	}
+	return &ecdsa.PrivateKey{
+		PublicKey: ecdsa.PublicKey{
+			Curve: elliptic.P256(),
+			X:     new(big.Int).SetBytes(pubBytes[1:33]),
+			Y:     new(big.Int).SetBytes(pubBytes[33:65]),
+		},
+		D: new(big.Int).SetBytes(rawBytes),
+	}, nil
+}
+
+func uncompressedP256PublicKeyB64(priv *ecdsa.PrivateKey) (string, error) {
+	ecdhPriv, err := priv.ECDH()
+	if err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(ecdhPriv.PublicKey().Bytes()), nil
+}
+
+func signES256JWT(priv *ecdsa.PrivateKey, header, claims map[string]any) (string, error) {
+	hBytes, err := json.Marshal(header)
+	if err != nil {
+		return "", err
+	}
+	cBytes, err := json.Marshal(claims)
+	if err != nil {
+		return "", err
+	}
+	signingInput := base64.RawURLEncoding.EncodeToString(hBytes) + "." +
+		base64.RawURLEncoding.EncodeToString(cBytes)
+	sum := sha256.Sum256([]byte(signingInput))
+	r, s, err := ecdsa.Sign(rand.Reader, priv, sum[:])
+	if err != nil {
+		return "", err
+	}
+	var sig [64]byte
+	r.FillBytes(sig[:32])
+	s.FillBytes(sig[32:])
+	return signingInput + "." + base64.RawURLEncoding.EncodeToString(sig[:]), nil
+}
+
 // APNsConfig configures APNs HTTP/2 push delivery.
 type APNsConfig struct {
-	Endpoint  string // e.g. https://api.push.apple.com or https://api.sandbox.push.apple.com
-	Topic     string // bundle identifier, e.g. ai.hugo.app
-	AuthToken string // bearer JWT derived from APNS_KEY (never logged)
-	Client    HTTPDoer
-	Clock     ports.Clock
+	Endpoint      string // e.g. https://api.push.apple.com or https://api.sandbox.push.apple.com
+	Topic         string // bundle identifier; defaults to ai.hugo.hugoApp
+	PrivateKeyPEM string // P-256 .p8 private key PEM used to mint ES256 provider JWTs (never sent raw)
+	KeyID         string // 10-character Apple Key ID for ES256 JWT kid header
+	TeamID        string // 10-character Apple Team ID for ES256 JWT iss claim
+	AuthToken     string // optional pre-minted compact JWT (raw PEM is rejected)
+	Client        HTTPDoer
+	Clock         ports.Clock
 }
 
 // APNsTransport implements ports.Push for Apple Push Notification service.
 type APNsTransport struct {
-	endpoint  string
-	topic     string
-	authToken string
-	client    HTTPDoer
-	clock     ports.Clock
+	endpoint    string
+	topic       string
+	authToken   string
+	privKey     *ecdsa.PrivateKey
+	keyID       string
+	teamID      string
+	configErr   error
+	client      HTTPDoer
+	clock       ports.Clock
+	jwtMu       sync.Mutex
+	cachedJWT   string
+	cachedJWTAt time.Time
 }
 
 // NewAPNsTransport creates an APNsTransport.
@@ -398,19 +576,73 @@ func NewAPNsTransport(cfg APNsConfig) *APNsTransport {
 	}
 	topic := strings.TrimSpace(cfg.Topic)
 	if topic == "" {
-		topic = "ai.hugo.app"
+		topic = DefaultAPNsTopic
 	}
 	client := cfg.Client
 	if client == nil {
 		client = defaultHTTPClient()
 	}
-	return &APNsTransport{
-		endpoint:  ep,
-		topic:     topic,
-		authToken: strings.TrimSpace(cfg.AuthToken),
-		client:    client,
-		clock:     cfg.Clock,
+
+	t := &APNsTransport{
+		endpoint: ep,
+		topic:    topic,
+		keyID:    strings.TrimSpace(cfg.KeyID),
+		teamID:   strings.TrimSpace(cfg.TeamID),
+		client:   client,
+		clock:    cfg.Clock,
 	}
+
+	pemStr := strings.TrimSpace(cfg.PrivateKeyPEM)
+	tokStr := strings.TrimSpace(cfg.AuthToken)
+	// Never allow raw PEM key material passed via AuthToken to leak in Authorization header.
+	if pemStr == "" && strings.Contains(tokStr, "-----BEGIN") {
+		pemStr = tokStr
+		tokStr = ""
+	}
+	if pemStr != "" {
+		priv, err := parseP256PrivateKey(pemStr)
+		if err != nil {
+			t.configErr = fmt.Errorf("apns: invalid private key: %w", err)
+		} else if t.keyID == "" || t.teamID == "" {
+			t.configErr = errors.New("apns: APNS_KEY_ID and APNS_TEAM_ID are required when signing with a PEM key")
+		} else {
+			t.privKey = priv
+		}
+	} else if tokStr != "" {
+		if !isValidCompactJWT(tokStr) {
+			t.configErr = errors.New("apns: AuthToken must be a valid compact JWT, never raw key material")
+		} else {
+			t.authToken = tokStr
+		}
+	}
+
+	return t
+}
+
+func (t *APNsTransport) bearerToken() (string, error) {
+	if t.configErr != nil {
+		return "", t.configErr
+	}
+	if t.privKey != nil {
+		now := nowUTC(t.clock)
+		t.jwtMu.Lock()
+		defer t.jwtMu.Unlock()
+		if t.cachedJWT != "" && now.Sub(t.cachedJWTAt) < 45*time.Minute {
+			return t.cachedJWT, nil
+		}
+		tok, err := signES256JWT(
+			t.privKey,
+			map[string]any{"alg": "ES256", "kid": t.keyID},
+			map[string]any{"iss": t.teamID, "iat": now.Unix()},
+		)
+		if err != nil {
+			return "", fmt.Errorf("apns: sign provider JWT: %w", err)
+		}
+		t.cachedJWT = tok
+		t.cachedJWTAt = now
+		return tok, nil
+	}
+	return t.authToken, nil
 }
 
 // Send dispatches an APNs push payload with mutable-content support for rich
@@ -461,13 +693,17 @@ func (t *APNsTransport) Send(ctx context.Context, msg ports.PushMessage) (ports.
 		req.Header.Set("apns-priority", "5")
 	}
 	if msg.CollapseKey != "" {
-		req.Header.Set("apns-collapse-id", msg.CollapseKey)
+		req.Header.Set("apns-collapse-id", clampText(msg.CollapseKey, 64))
 	}
 	if msg.IdempotencyKey != "" {
-		req.Header.Set("apns-id", msg.IdempotencyKey)
+		req.Header.Set("apns-id", deterministicUUIDv5(apnsIDNamespace, msg.IdempotencyKey))
 	}
-	if t.authToken != "" {
-		req.Header.Set("Authorization", "bearer "+t.authToken)
+	bearer, err := t.bearerToken()
+	if err != nil {
+		return ports.PushReceipt{}, err
+	}
+	if bearer != "" {
+		req.Header.Set("Authorization", "bearer "+bearer)
 	}
 
 	resp, err := t.client.Do(req)
@@ -506,27 +742,80 @@ func isAPNsUnregistered(status int, body []byte) bool {
 		return false
 	}
 	switch parsed.Reason {
-	case "BadDeviceToken", "Unregistered", "DeviceTokenNotForTopic":
+	case "BadDeviceToken", "Unregistered":
 		return true
 	default:
+		// Never prune valid tokens on DeviceTokenNotForTopic (topic mismatch is server config).
 		return false
 	}
 }
 
+type fcmServiceAccount struct {
+	ClientEmail string `json:"client_email"`
+	PrivateKey  string `json:"private_key"`
+	TokenURI    string `json:"token_uri"`
+	ProjectID   string `json:"project_id"`
+}
+
+func parseRSAPrivateKey(pemStr string) (*rsa.PrivateKey, error) {
+	block, _ := pem.Decode([]byte(strings.TrimSpace(pemStr)))
+	if block == nil {
+		return nil, errors.New("invalid RSA PEM block")
+	}
+	if key, err := x509.ParsePKCS8PrivateKey(block.Bytes); err == nil {
+		rsaKey, ok := key.(*rsa.PrivateKey)
+		if !ok {
+			return nil, errors.New("PKCS8 key is not RSA")
+		}
+		return rsaKey, nil
+	}
+	return x509.ParsePKCS1PrivateKey(block.Bytes)
+}
+
+func signRS256JWT(priv *rsa.PrivateKey, header, claims map[string]any) (string, error) {
+	hBytes, err := json.Marshal(header)
+	if err != nil {
+		return "", err
+	}
+	cBytes, err := json.Marshal(claims)
+	if err != nil {
+		return "", err
+	}
+	signingInput := base64.RawURLEncoding.EncodeToString(hBytes) + "." +
+		base64.RawURLEncoding.EncodeToString(cBytes)
+	sum := sha256.Sum256([]byte(signingInput))
+	sig, err := rsa.SignPKCS1v15(rand.Reader, priv, crypto.SHA256, sum[:])
+	if err != nil {
+		return "", err
+	}
+	return signingInput + "." + base64.RawURLEncoding.EncodeToString(sig), nil
+}
+
 // FCMConfig configures FCM HTTP v1 push delivery.
 type FCMConfig struct {
-	Endpoint    string // e.g. https://fcm.googleapis.com/v1/projects/<project>/messages:send
-	AccessToken string // OAuth2 access token (never logged)
-	Client      HTTPDoer
-	Clock       ports.Clock
+	Endpoint           string                                // e.g. https://fcm.googleapis.com/v1/projects/<project>/messages:send
+	ServiceAccountJSON string                                // GCP service account JSON exchanged for an OAuth2 access token (never sent raw)
+	TokenEndpoint      string                                // optional OAuth2 token URL override (defaults to SA token_uri or https://oauth2.googleapis.com/token)
+	TokenSource        func(context.Context) (string, error) // optional custom OAuth2 token provider
+	AccessToken        string                                // optional pre-minted OAuth2 bearer token (raw JSON/PEM rejected)
+	Client             HTTPDoer
+	Clock              ports.Clock
 }
 
 // FCMTransport implements ports.Push for Firebase Cloud Messaging HTTP v1.
 type FCMTransport struct {
-	endpoint    string
-	accessToken string
-	client      HTTPDoer
-	clock       ports.Clock
+	endpoint      string
+	accessToken   string
+	tokenSource   func(context.Context) (string, error)
+	saEmail       string
+	saKey         *rsa.PrivateKey
+	saTokenURI    string
+	configErr     error
+	client        HTTPDoer
+	clock         ports.Clock
+	tokMu         sync.Mutex
+	cachedToken   string
+	cachedExpires time.Time
 }
 
 // NewFCMTransport creates an FCMTransport.
@@ -535,12 +824,121 @@ func NewFCMTransport(cfg FCMConfig) *FCMTransport {
 	if client == nil {
 		client = defaultHTTPClient()
 	}
-	return &FCMTransport{
+	t := &FCMTransport{
 		endpoint:    strings.TrimSpace(cfg.Endpoint),
-		accessToken: strings.TrimSpace(cfg.AccessToken),
+		tokenSource: cfg.TokenSource,
 		client:      client,
 		clock:       cfg.Clock,
 	}
+
+	saJSON := strings.TrimSpace(cfg.ServiceAccountJSON)
+	rawTok := strings.TrimSpace(cfg.AccessToken)
+	// Never transmit raw service-account JSON as a Bearer token.
+	if saJSON == "" && strings.HasPrefix(rawTok, "{") {
+		saJSON = rawTok
+		rawTok = ""
+	}
+	if saJSON != "" {
+		var sa fcmServiceAccount
+		if err := json.Unmarshal([]byte(saJSON), &sa); err != nil {
+			t.configErr = fmt.Errorf("fcm: invalid service account JSON: %w", err)
+		} else if strings.TrimSpace(sa.ClientEmail) == "" || strings.TrimSpace(sa.PrivateKey) == "" {
+			t.configErr = errors.New("fcm: service account JSON missing client_email or private_key")
+		} else if rsaKey, err := parseRSAPrivateKey(sa.PrivateKey); err != nil {
+			t.configErr = fmt.Errorf("fcm: invalid service account private_key: %w", err)
+		} else {
+			t.saEmail = strings.TrimSpace(sa.ClientEmail)
+			t.saKey = rsaKey
+			t.saTokenURI = strings.TrimSpace(cfg.TokenEndpoint)
+			if t.saTokenURI == "" {
+				t.saTokenURI = strings.TrimSpace(sa.TokenURI)
+			}
+			if t.saTokenURI == "" {
+				t.saTokenURI = "https://oauth2.googleapis.com/token"
+			}
+			if t.endpoint == "" && strings.TrimSpace(sa.ProjectID) != "" {
+				t.endpoint = fmt.Sprintf("https://fcm.googleapis.com/v1/projects/%s/messages:send", strings.TrimSpace(sa.ProjectID))
+			}
+		}
+	} else if rawTok != "" {
+		if strings.ContainsAny(rawTok, " \t\r\n{}") || strings.Contains(rawTok, "-----BEGIN") {
+			t.configErr = errors.New("fcm: AccessToken must be a clean OAuth2 bearer token, never raw credentials JSON or PEM")
+		} else {
+			t.accessToken = rawTok
+		}
+	}
+
+	return t
+}
+
+func (t *FCMTransport) resolveAccessToken(ctx context.Context) (string, error) {
+	if t.configErr != nil {
+		return "", t.configErr
+	}
+	if t.tokenSource != nil {
+		return t.tokenSource(ctx)
+	}
+	if t.saKey != nil {
+		now := nowUTC(t.clock)
+		t.tokMu.Lock()
+		if t.cachedToken != "" && now.Add(60*time.Second).Before(t.cachedExpires) {
+			tok := t.cachedToken
+			t.tokMu.Unlock()
+			return tok, nil
+		}
+		t.tokMu.Unlock()
+
+		assertion, err := signRS256JWT(
+			t.saKey,
+			map[string]any{"alg": "RS256", "typ": "JWT"},
+			map[string]any{
+				"iss":   t.saEmail,
+				"sub":   t.saEmail,
+				"aud":   t.saTokenURI,
+				"scope": "https://www.googleapis.com/auth/firebase.messaging",
+				"iat":   now.Unix(),
+				"exp":   now.Add(time.Hour).Unix(),
+			},
+		)
+		if err != nil {
+			return "", fmt.Errorf("fcm: sign OAuth2 assertion: %w", err)
+		}
+		form := url.Values{}
+		form.Set("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer")
+		form.Set("assertion", assertion)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.saTokenURI, strings.NewReader(form.Encode()))
+		if err != nil {
+			return "", fmt.Errorf("fcm: build token request: %w", err)
+		}
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		resp, err := t.client.Do(req)
+		if err != nil {
+			return "", fmt.Errorf("fcm: OAuth2 token exchange error: %w", err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return "", fmt.Errorf("fcm: OAuth2 token exchange rejected with HTTP %d", resp.StatusCode)
+		}
+		var parsed struct {
+			AccessToken string `json:"access_token"`
+			ExpiresIn   int64  `json:"expires_in"`
+		}
+		if err := json.Unmarshal(body, &parsed); err != nil || strings.TrimSpace(parsed.AccessToken) == "" {
+			return "", errors.New("fcm: OAuth2 token exchange returned empty access_token")
+		}
+		ttl := time.Duration(parsed.ExpiresIn) * time.Second
+		if ttl <= 0 {
+			ttl = time.Hour
+		}
+		t.tokMu.Lock()
+		t.cachedToken = strings.TrimSpace(parsed.AccessToken)
+		t.cachedExpires = now.Add(ttl)
+		tok := t.cachedToken
+		t.tokMu.Unlock()
+		return tok, nil
+	}
+	return t.accessToken, nil
 }
 
 // Send dispatches an FCM HTTP v1 message carrying rich notification image/icon,
@@ -609,8 +1007,12 @@ func (t *FCMTransport) Send(ctx context.Context, msg ports.PushMessage) (ports.P
 		return ports.PushReceipt{}, fmt.Errorf("fcm: build request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if t.accessToken != "" {
-		req.Header.Set("Authorization", "Bearer "+t.accessToken)
+	accessToken, err := t.resolveAccessToken(ctx)
+	if err != nil {
+		return ports.PushReceipt{}, err
+	}
+	if accessToken != "" {
+		req.Header.Set("Authorization", "Bearer "+accessToken)
 	}
 
 	resp, err := t.client.Do(req)
@@ -647,25 +1049,138 @@ func isFCMUnregistered(body []byte) bool {
 	return strings.Contains(s, "UNREGISTERED") || strings.Contains(s, "REGISTRATION_TOKEN_NOT_REGISTERED")
 }
 
-// WebPushConfig configures standards-based Web Push (RFC 8030 / VAPID) delivery.
+var (
+	cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
+	zeroPrefix  = netip.MustParsePrefix("0.0.0.0/8")
+	resPrefix   = netip.MustParsePrefix("240.0.0.0/4")
+	docV4A      = netip.MustParsePrefix("192.0.2.0/24")
+	docV4B      = netip.MustParsePrefix("198.51.100.0/24")
+	docV4C      = netip.MustParsePrefix("203.0.113.0/24")
+	docV6       = netip.MustParsePrefix("2001:db8::/32")
+)
+
+// isForbiddenPushIP blocks SSRF targets: loopback, RFC 1918 private networks,
+// IPv6 ULA, link-local (including cloud metadata 169.254.169.254), multicast,
+// unspecified, CGNAT, and reserved ranges.
+func isForbiddenPushIP(addr netip.Addr) bool {
+	if !addr.IsValid() {
+		return true
+	}
+	ip := addr.Unmap()
+	if ip.IsLoopback() ||
+		ip.IsPrivate() ||
+		ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() ||
+		ip.IsMulticast() ||
+		ip.IsInterfaceLocalMulticast() ||
+		ip.IsUnspecified() {
+		return true
+	}
+	if ip.Is4() {
+		if cgnatPrefix.Contains(ip) || zeroPrefix.Contains(ip) || resPrefix.Contains(ip) ||
+			docV4A.Contains(ip) || docV4B.Contains(ip) || docV4C.Contains(ip) {
+			return true
+		}
+	} else if docV6.Contains(ip) {
+		return true
+	}
+	return false
+}
+
+// newSSRFHardenedHTTPClient constructs an *http.Client that refuses redirects
+// and validates every DNS-resolved destination IP before dialing it directly.
+func newSSRFHardenedHTTPClient() *http.Client {
+	dialer := &net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}
+	tr := &http.Transport{
+		Proxy: nil, // Never route user-supplied push endpoints through an internal proxy.
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, fmt.Errorf("webpush: invalid target address: %w", err)
+			}
+			if ip, err := netip.ParseAddr(host); err == nil {
+				if isForbiddenPushIP(ip) {
+					return nil, fmt.Errorf("webpush: endpoint IP %s is forbidden (SSRF protection)", ip)
+				}
+				return dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+			}
+			ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+			if err != nil || len(ips) == 0 {
+				return nil, fmt.Errorf("webpush: resolve endpoint host: %w", err)
+			}
+			var allowed []netip.Addr
+			for _, ip := range ips {
+				if isForbiddenPushIP(ip) {
+					return nil, fmt.Errorf("webpush: endpoint resolved to forbidden IP (SSRF protection)")
+				}
+				allowed = append(allowed, ip)
+			}
+			var lastErr error
+			for _, ip := range allowed {
+				conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+				if dialErr == nil {
+					return conn, nil
+				}
+				lastErr = dialErr
+			}
+			return nil, lastErr
+		},
+	}
+	return &http.Client{
+		Timeout:   10 * time.Second,
+		Transport: tr,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
+// sanitizeWebPushTopic restricts RFC 8030 Topic header values strictly to
+// `[A-Za-z0-9_-]{1,32}`.
+func sanitizeWebPushTopic(raw string) string {
+	var b strings.Builder
+	for _, r := range strings.TrimSpace(raw) {
+		switch {
+		case (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('_')
+		}
+		if b.Len() >= 32 {
+			break
+		}
+	}
+	return strings.Trim(b.String(), "_")
+}
+
+// WebPushConfig configures standards-based Web Push (RFC 8030 / RFC 8292 VAPID)
+// delivery with SSRF endpoint protection.
 type WebPushConfig struct {
-	VAPIDAuthHeader string // optional VAPID authorization header (never logged)
-	Subscriber      string // mailto: or https: subject
-	DefaultTTL      int    // seconds; defaults to 3600
-	Client          HTTPDoer
-	Clock           ports.Clock
+	VAPIDPrivateKey       string // P-256 private key (base64url raw 32-byte scalar or EC PEM); never transmitted raw
+	VAPIDPublicKey        string // optional uncompressed P-256 base64url public key (derived automatically if omitted)
+	VAPIDAuthHeader       string // optional pre-formatted "vapid t=..., k=..." header (raw private keys rejected)
+	Subscriber            string // mailto: or https: subject (defaults to mailto:push@hugo.ai)
+	DefaultTTL            int    // seconds; defaults to 3600
+	AllowInsecureLoopback bool   // test-only opt-in allowing http://127.0.0.1 / ::1 endpoints
+	Client                HTTPDoer
+	Clock                 ports.Clock
 }
 
 // WebPushTransport implements ports.Push for browser PWA Web Push endpoints.
 type WebPushTransport struct {
-	vapidAuth  string
-	subscriber string
-	defaultTTL int
-	client     HTTPDoer
-	clock      ports.Clock
+	vapidPriv             *ecdsa.PrivateKey
+	vapidPubB64           string
+	vapidAuth             string
+	subscriber            string
+	defaultTTL            int
+	allowInsecureLoopback bool
+	configErr             error
+	client                HTTPDoer
+	clock                 ports.Clock
 }
 
-// NewWebPushTransport creates a WebPushTransport.
+// NewWebPushTransport creates a WebPushTransport with SSRF-hardened egress and
+// RFC 8292 VAPID ES256 signing.
 func NewWebPushTransport(cfg WebPushConfig) *WebPushTransport {
 	ttl := cfg.DefaultTTL
 	if ttl <= 0 {
@@ -673,22 +1188,98 @@ func NewWebPushTransport(cfg WebPushConfig) *WebPushTransport {
 	}
 	client := cfg.Client
 	if client == nil {
-		client = defaultHTTPClient()
+		if cfg.AllowInsecureLoopback {
+			client = &http.Client{
+				Timeout: 10 * time.Second,
+				CheckRedirect: func(*http.Request, []*http.Request) error {
+					return http.ErrUseLastResponse
+				},
+			}
+		} else {
+			client = newSSRFHardenedHTTPClient()
+		}
 	}
-	return &WebPushTransport{
-		vapidAuth:  strings.TrimSpace(cfg.VAPIDAuthHeader),
-		subscriber: strings.TrimSpace(cfg.Subscriber),
-		defaultTTL: ttl,
-		client:     client,
-		clock:      cfg.Clock,
+	sub := strings.TrimSpace(cfg.Subscriber)
+	if sub == "" {
+		sub = "mailto:push@hugo.ai"
 	}
+
+	t := &WebPushTransport{
+		subscriber:            sub,
+		defaultTTL:            ttl,
+		allowInsecureLoopback: cfg.AllowInsecureLoopback,
+		client:                client,
+		clock:                 cfg.Clock,
+	}
+
+	privRaw := strings.TrimSpace(cfg.VAPIDPrivateKey)
+	authHdr := strings.TrimSpace(cfg.VAPIDAuthHeader)
+	if privRaw != "" {
+		priv, err := parseP256PrivateKey(privRaw)
+		if err != nil {
+			t.configErr = fmt.Errorf("webpush: invalid VAPID private key: %w", err)
+		} else {
+			derivedPub, err := uncompressedP256PublicKeyB64(priv)
+			if err != nil {
+				t.configErr = fmt.Errorf("webpush: derive VAPID public key: %w", err)
+			} else {
+				pubOverride := strings.TrimSpace(cfg.VAPIDPublicKey)
+				if pubOverride != "" && pubOverride != derivedPub {
+					t.configErr = errors.New("webpush: WEBPUSH_VAPID_PUBLIC does not match WEBPUSH_VAPID_PRIVATE")
+				} else {
+					t.vapidPriv = priv
+					t.vapidPubB64 = derivedPub
+				}
+			}
+		}
+	} else if authHdr != "" {
+		lower := strings.ToLower(authHdr)
+		if !strings.HasPrefix(lower, "vapid ") || !strings.Contains(authHdr, "t=") || !strings.Contains(authHdr, "k=") {
+			t.configErr = errors.New("webpush: VAPIDAuthHeader must be formatted as 'vapid t=<jwt>, k=<pubkey>', never a raw private key")
+		} else {
+			t.vapidAuth = authHdr
+		}
+	}
+
+	return t
 }
 
-// Send dispatches a Web Push notification to the endpoint URL carried in
-// msg.Token (either raw https:// endpoint URL or JSON subscription with
-// an "endpoint" field).
+func (t *WebPushTransport) authorizationHeader(endpointURL string) (string, error) {
+	if t.configErr != nil {
+		return "", t.configErr
+	}
+	if t.vapidPriv != nil {
+		u, err := url.Parse(endpointURL)
+		if err != nil || u.Scheme == "" || u.Host == "" {
+			return "", ports.ErrInvalidInput
+		}
+		aud := u.Scheme + "://" + u.Host
+		now := nowUTC(t.clock)
+		jwtTok, err := signES256JWT(
+			t.vapidPriv,
+			map[string]any{"typ": "JWT", "alg": "ES256"},
+			map[string]any{
+				"aud": aud,
+				"exp": now.Add(12 * time.Hour).Unix(),
+				"sub": t.subscriber,
+			},
+		)
+		if err != nil {
+			return "", fmt.Errorf("webpush: sign VAPID JWT: %w", err)
+		}
+		return fmt.Sprintf("vapid t=%s, k=%s", jwtTok, t.vapidPubB64), nil
+	}
+	return t.vapidAuth, nil
+}
+
+// Send dispatches a Web Push notification to the validated https:// endpoint
+// URL carried in msg.Token (either raw URL or JSON subscription with "endpoint").
 func (t *WebPushTransport) Send(ctx context.Context, msg ports.PushMessage) (ports.PushReceipt, error) {
-	endpoint, err := extractWebPushEndpoint(msg.Token)
+	endpoint, err := extractWebPushEndpoint(msg.Token, t.allowInsecureLoopback)
+	if err != nil {
+		return ports.PushReceipt{}, err
+	}
+	authHeader, err := t.authorizationHeader(endpoint)
 	if err != nil {
 		return ports.PushReceipt{}, err
 	}
@@ -721,11 +1312,11 @@ func (t *WebPushTransport) Send(ctx context.Context, msg ports.PushMessage) (por
 	} else {
 		req.Header.Set("Urgency", "normal")
 	}
-	if msg.CollapseKey != "" {
-		req.Header.Set("Topic", clampText(msg.CollapseKey, 32))
+	if topic := sanitizeWebPushTopic(msg.CollapseKey); topic != "" {
+		req.Header.Set("Topic", topic)
 	}
-	if t.vapidAuth != "" {
-		req.Header.Set("Authorization", t.vapidAuth)
+	if authHeader != "" {
+		req.Header.Set("Authorization", authHeader)
 	}
 
 	resp, err := t.client.Do(req)
@@ -737,6 +1328,9 @@ func (t *WebPushTransport) Send(ctx context.Context, msg ports.PushMessage) (por
 
 	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
 		return ports.PushReceipt{}, ports.ErrPushTokenUnregistered
+	}
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return ports.PushReceipt{}, fmt.Errorf("webpush: redirects are forbidden (HTTP %d)", resp.StatusCode)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return ports.PushReceipt{}, fmt.Errorf("webpush: provider rejected request with HTTP %d", resp.StatusCode)
@@ -753,9 +1347,9 @@ func (t *WebPushTransport) Send(ctx context.Context, msg ports.PushMessage) (por
 	}, nil
 }
 
-func extractWebPushEndpoint(raw string) (string, error) {
+func extractWebPushEndpoint(raw string, allowInsecureLoopback bool) (string, error) {
 	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
+	if trimmed == "" || hasControlChars(trimmed) {
 		return "", ports.ErrInvalidInput
 	}
 	if strings.HasPrefix(trimmed, "{") {
@@ -767,9 +1361,39 @@ func extractWebPushEndpoint(raw string) (string, error) {
 		}
 		trimmed = strings.TrimSpace(sub.Endpoint)
 	}
-	u, err := url.Parse(trimmed)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+	if hasControlChars(trimmed) {
 		return "", ports.ErrInvalidInput
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Host == "" || u.User != nil {
+		return "", ports.ErrInvalidInput
+	}
+	scheme := strings.ToLower(u.Scheme)
+	host := u.Hostname()
+	if host == "" {
+		return "", ports.ErrInvalidInput
+	}
+	if scheme == "http" {
+		if !allowInsecureLoopback {
+			return "", ports.ErrInvalidInput
+		}
+		if ip, parseErr := netip.ParseAddr(host); parseErr != nil || !ip.Unmap().IsLoopback() {
+			if !strings.EqualFold(host, "localhost") {
+				return "", ports.ErrInvalidInput
+			}
+		}
+		return u.String(), nil
+	}
+	if scheme != "https" {
+		return "", ports.ErrInvalidInput
+	}
+	if !allowInsecureLoopback {
+		if strings.EqualFold(host, "localhost") || strings.HasSuffix(strings.ToLower(host), ".localhost") {
+			return "", ports.ErrInvalidInput
+		}
+		if ip, parseErr := netip.ParseAddr(host); parseErr == nil && isForbiddenPushIP(ip) {
+			return "", ports.ErrInvalidInput
+		}
 	}
 	return u.String(), nil
 }
@@ -1053,9 +1677,12 @@ type Service struct {
 	clock        ports.Clock
 	logger       *slog.Logger
 
-	mu     sync.Mutex
-	cancel context.CancelFunc
-	subs   []ports.Subscription
+	mu        sync.Mutex
+	runCtx    context.Context
+	cancel    context.CancelFunc
+	subs      []ports.Subscription
+	mfaSeen   map[string]time.Time
+	mfaTopics map[string]struct{}
 }
 
 // NewService constructs a MOB-PUSH Service.
@@ -1279,7 +1906,7 @@ func (s *Service) HandleMFARequested(ctx context.Context, evt MFARequestedPayloa
 			url.PathEscape(evt.ChallengeID),
 		)
 	} else {
-		deepLink = fmt.Sprintf("hugo://mfa/%s", url.PathEscape(evt.ChallengeID))
+		deepLink = fmt.Sprintf("hugo://approvals#mfa-%s", url.PathEscape(evt.ChallengeID))
 	}
 
 	attentionCount := evt.AttentionCount
@@ -1340,7 +1967,7 @@ func (s *Service) HandleForceUpdateRequired(ctx context.Context, evt ForceUpdate
 		"min_supported_version": minVer,
 		"target_platform":       strings.ToLower(strings.TrimSpace(evt.TargetPlatform)),
 		"update_url":            updateURL,
-	}, rich, "hugo://update/required")
+	}, rich, "hugo://settings")
 
 	return s.fanOut(ctx, fanOutSpec{
 		accountID:       acctID,
@@ -1444,18 +2071,61 @@ func (s *Service) Start(ctx context.Context) error {
 		subs = append(subs, sub)
 		go s.consumeLoop(runCtx, topic, sub)
 	}
+	s.runCtx = runCtx
 	s.cancel = cancel
 	s.subs = subs
+	if s.mfaSeen == nil {
+		s.mfaSeen = make(map[string]time.Time)
+	}
+	if s.mfaTopics == nil {
+		s.mfaTopics = make(map[string]struct{})
+	}
 	return nil
 }
 
-// Stop closes all bus subscriptions started by Start.
+// SubscribeAccountMFA attaches a per-account subscription for `mfa.<accountID>`
+// matching `internal/mfa.EventTopic(accountID)` so flat MFAEvent publications
+// are fanned out when a live ports.Bus is configured.
+func (s *Service) SubscribeAccountMFA(ctx context.Context, accountID string) error {
+	if s.bus == nil {
+		return nil
+	}
+	acct := strings.TrimSpace(accountID)
+	if acct == "" {
+		return ports.ErrInvalidInput
+	}
+	topic := "mfa." + acct
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.mfaTopics == nil {
+		s.mfaTopics = make(map[string]struct{})
+	}
+	if _, exists := s.mfaTopics[topic]; exists {
+		return nil
+	}
+	subCtx := s.runCtx
+	if subCtx == nil {
+		subCtx = ctx
+	}
+	sub, err := s.bus.Subscribe(subCtx, topic)
+	if err != nil {
+		return fmt.Errorf("push service: subscribe %s: %w", topic, err)
+	}
+	s.subs = append(s.subs, sub)
+	s.mfaTopics[topic] = struct{}{}
+	go s.consumeLoop(subCtx, topic, sub)
+	return nil
+}
+
+// Stop closes all bus subscriptions started by Start or SubscribeAccountMFA.
 func (s *Service) Stop() error {
 	s.mu.Lock()
 	cancel := s.cancel
 	subs := s.subs
+	s.runCtx = nil
 	s.cancel = nil
 	s.subs = nil
+	s.mfaTopics = nil
 	s.mu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -1606,24 +2276,41 @@ func (s *Service) dispatchBusMessage(ctx context.Context, topic string, raw []by
 			})
 		}
 	case TopicSignInRequested, TopicSigninMFARequested, TopicMFAHITLRequested:
+		// Supports both flat internal/mfa.MFAEvent payloads (`domain`,
+		// `sign_in_request_id`, `challenge_id`) and nested `data` envelopes.
 		var d struct {
-			ID             string `json:"id"`
-			ChallengeID    string `json:"challenge_id"`
-			RequestID      string `json:"request_id"`
-			SiteDomain     string `json:"site_domain"`
-			Origin         string `json:"origin"`
-			BotName        string `json:"bot_name"`
-			AttentionCount int    `json:"attention_count"`
+			ID              string `json:"id"`
+			ChallengeID     string `json:"challenge_id"`
+			SignInRequestID string `json:"sign_in_request_id"`
+			RequestID       string `json:"request_id"`
+			Domain          string `json:"domain"`
+			Site            string `json:"site"`
+			SiteDomain      string `json:"site_domain"`
+			Origin          string `json:"origin"`
+			BotName         string `json:"bot_name"`
+			AttentionCount  int    `json:"attention_count"`
 		}
 		if json.Unmarshal(dataBytes, &d) == nil {
 			chID := d.ChallengeID
+			if chID == "" {
+				chID = d.SignInRequestID
+			}
 			if chID == "" {
 				chID = d.RequestID
 			}
 			if chID == "" {
 				chID = d.ID
 			}
-			domain := d.SiteDomain
+			if !s.claimMFAChallenge(env.AccountID, chID) {
+				return
+			}
+			domain := d.Domain
+			if domain == "" {
+				domain = d.SiteDomain
+			}
+			if domain == "" {
+				domain = d.Site
+			}
 			if domain == "" {
 				domain = hostFromOrigin(d.Origin)
 			}
@@ -1639,6 +2326,8 @@ func (s *Service) dispatchBusMessage(ctx context.Context, topic string, raw []by
 			})
 		}
 	case TopicClientUpdateRequired:
+		// Only dispatch account-scoped force-update events; per-426 versiongate
+		// notifications carry no account_id and must NOT trigger a global push storm.
 		var d struct {
 			Platform            string `json:"platform"`
 			MinSupportedVersion string `json:"min_supported_version"`
@@ -1655,6 +2344,29 @@ func (s *Service) dispatchBusMessage(ctx context.Context, topic string, raw []by
 			})
 		}
 	}
+}
+
+func (s *Service) claimMFAChallenge(accountID, challengeID string) bool {
+	if strings.TrimSpace(challengeID) == "" {
+		return true
+	}
+	key := accountID + ":" + challengeID
+	now := nowUTC(s.clock)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.mfaSeen == nil {
+		s.mfaSeen = make(map[string]time.Time)
+	}
+	for k, seenAt := range s.mfaSeen {
+		if now.Sub(seenAt) > 15*time.Minute {
+			delete(s.mfaSeen, k)
+		}
+	}
+	if _, dup := s.mfaSeen[key]; dup {
+		return false
+	}
+	s.mfaSeen[key] = now
+	return true
 }
 
 type fanOutSpec struct {
@@ -1772,9 +2484,11 @@ func (s *Service) fanOut(ctx context.Context, spec fanOutSpec) (DeliverySummary,
 	return summary, nil
 }
 
+// isEntitled fails CLOSED whenever no Casbin enforcer is configured or userID
+// is empty, ensuring unentitled users never receive push notifications.
 func (s *Service) isEntitled(ctx context.Context, userID, accountID, obj, act string) (bool, error) {
 	if s.enforcer == nil {
-		return true, nil
+		return false, nil
 	}
 	sub := strings.TrimSpace(userID)
 	if sub == "" {

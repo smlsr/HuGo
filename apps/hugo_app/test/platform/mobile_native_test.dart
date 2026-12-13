@@ -1,6 +1,19 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hugo_attention/hugo_attention.dart';
 import 'package:hugo_app/platform/mobile/mobile.dart';
+
+class _DelayedBiometricAdapter extends FakeHugoBiometricPasskeyAdapter {
+  Completer<HugoVaultAuthResult>? completer;
+
+  @override
+  Future<HugoVaultAuthResult> authenticateBiometric({required String reason}) {
+    final c = Completer<HugoVaultAuthResult>();
+    completer = c;
+    return c.future;
+  }
+}
 
 void main() {
   group('MOB-NATIVE Widgets, Shortcuts, Voice-to-Bot, and Biometric/Passkey Vault', () {
@@ -24,7 +37,7 @@ void main() {
       final data = await ctrl.syncHomeWidget(snap);
       expect(data.attentionState, AttentionState.attentionNeeded);
       expect(data.statusLabel, 'Needs input');
-      expect(data.primaryRoute, '/approvals/app-1');
+      expect(data.primaryRoute, '/approvals?approval_id=app-1');
 
       await ctrl.updateRunLiveActivity(
         runId: 'run-1',
@@ -130,6 +143,52 @@ void main() {
       ctrl.lock();
       expect(ctrl.isUnlocked, isFalse);
       expect(ctrl.lastUnlockMethod, isNull);
+    });
+
+    test('Bugbot R1 (#26, #29, #33): unique shortcut/voice idempotency keys, /panel fallback, and lock-epoch race safety', () async {
+      final voice = FakeHugoVoiceAdapter(permissionGranted: true, nextUtterance: 'Run daily check');
+      final keys = <String>[];
+      final routes = <String>[];
+      final ctrl = HugoShortcutsVoiceController(
+        voiceAdapter: voice,
+        defaultBotId: 'atlas',
+        sendPromptToBot: ({required botId, required prompt, required idempotencyKey}) async {
+          keys.add(idempotencyKey);
+          return 'conv-1';
+        },
+        triggerRoutine: ({required routineId, required idempotencyKey}) async {
+          keys.add(idempotencyKey);
+        },
+        onNavigate: routes.add,
+      );
+
+      // #26: empty askBot navigates to real /bots/:botId/panel route.
+      final panelRoute = await ctrl.handleShortcut(
+        const HugoShortcutInvocation(action: HugoShortcutAction.askBot, botId: 'atlas'),
+      );
+      expect(panelRoute, '/bots/atlas/panel');
+
+      // #29: repeated identical prompts & routines emit distinct <=128 char idempotency keys.
+      await ctrl.handleShortcut(const HugoShortcutInvocation(action: HugoShortcutAction.askBot, prompt: 'ping'));
+      await ctrl.handleShortcut(const HugoShortcutInvocation(action: HugoShortcutAction.askBot, prompt: 'ping'));
+      await ctrl.handleShortcut(const HugoShortcutInvocation(action: HugoShortcutAction.runRoutine, routineId: 'r1'));
+      await ctrl.handleShortcut(const HugoShortcutInvocation(action: HugoShortcutAction.runRoutine, routineId: 'r1'));
+      expect(keys.toSet().length, 4);
+      expect(keys.every((k) => k.length <= 128), isTrue);
+
+      // #33: lock() called while biometric auth is in flight discards stale auth result.
+      final delayed = _DelayedBiometricAdapter();
+      final vault = HugoBiometricVaultController(adapter: delayed);
+      final pendingUnlock = vault.unlock(rpId: 'hugo.ai', challenge: 'chg-race');
+      await Future<void>.delayed(Duration.zero);
+      vault.lock();
+      delayed.completer!.complete(
+        const HugoVaultAuthResult(authenticated: true, method: HugoVaultUnlockMethod.biometric),
+      );
+      final res = await pendingUnlock;
+      expect(res.authenticated, isFalse);
+      expect(res.errorCode, 'lock_interrupted');
+      expect(vault.isUnlocked, isFalse);
     });
   });
 }

@@ -3,12 +3,22 @@ package push_test
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"log/slog"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -377,7 +387,9 @@ func TestAC2_UnregisteredTokenPrunedFromRepo(t *testing.T) {
 		w.WriteHeader(http.StatusGone)
 	}))
 	defer webGoneSrv.Close()
-	if _, err := cloudpush.NewWebPushTransport(cloudpush.WebPushConfig{}).Send(ctx, ports.PushMessage{
+	if _, err := cloudpush.NewWebPushTransport(cloudpush.WebPushConfig{
+		AllowInsecureLoopback: true,
+	}).Send(ctx, ports.PushMessage{
 		Platform: ports.PushPlatformWeb, Token: webGoneSrv.URL + "/sub/1", Title: "t", Body: "b",
 	}); !errors.Is(err, ports.ErrPushTokenUnregistered) {
 		t.Fatalf("WebPush 410 err = %v, want ErrPushTokenUnregistered", err)
@@ -625,5 +637,410 @@ func TestAC_CR009_1_MFAPushSecretFreeAndForceUpdateAndWireApp(t *testing.T) {
 	}
 	if _, ok := cloudApp.Repos.Lookup(cloudpush.RepoKeyService); !ok {
 		t.Fatalf("WireApp did not register %q", cloudpush.RepoKeyService)
+	}
+}
+
+// Bugbot R1 regression tests (#14, #15, #17, #18, #19 + APNs topic).
+func TestBugbotR1_WebPushSSRFAndVAPIDSigningAndTopicSanitization(t *testing.T) {
+	ctx := context.Background()
+	clk := corefakes.NewFakeClock(time.Date(2026, 12, 12, 19, 0, 0, 0, time.UTC))
+
+	// 1. SSRF protection blocks http://, cloud metadata, loopback, RFC1918, and IPv6 loopback by default.
+	ssrfTransport := cloudpush.NewWebPushTransport(cloudpush.WebPushConfig{Clock: clk})
+	for _, bad := range []string{
+		"http://169.254.169.254/latest/meta-data/",
+		"https://169.254.169.254/latest/meta-data/",
+		"https://127.0.0.1/push",
+		"https://10.0.0.5/push",
+		"https://192.168.1.10/push",
+		"https://[::1]/push",
+		"https://localhost/push",
+		"http://push.example.com/sub",
+	} {
+		if _, err := ssrfTransport.Send(ctx, ports.PushMessage{
+			Platform: ports.PushPlatformWeb, Token: bad, Title: "t", Body: "b",
+		}); err == nil {
+			t.Fatalf("expected SSRF/scheme rejection for %q, got nil error", bad)
+		}
+	}
+
+	// 2. HTTP redirects are refused (CheckRedirect -> ErrUseLastResponse -> non-2xx error).
+	redirected := false
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		redirected = true
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer targetSrv.Close()
+	redirSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, targetSrv.URL, http.StatusFound)
+	}))
+	defer redirSrv.Close()
+
+	loopTransport := cloudpush.NewWebPushTransport(cloudpush.WebPushConfig{
+		AllowInsecureLoopback: true,
+		Clock:                 clk,
+	})
+	if _, err := loopTransport.Send(ctx, ports.PushMessage{
+		Platform: ports.PushPlatformWeb, Token: redirSrv.URL + "/sub", Title: "t", Body: "b",
+	}); err == nil {
+		t.Fatalf("expected redirect refusal error, got nil")
+	}
+	if redirected {
+		t.Fatalf("WebPush followed HTTP redirect to secondary target")
+	}
+
+	// 3. RFC 8292 VAPID ES256 signing & WebPush Topic header sanitization.
+	vapidKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate P-256 key: %v", err)
+	}
+	var rawScalar [32]byte
+	vapidKey.D.FillBytes(rawScalar[:])
+	privB64 := base64.RawURLEncoding.EncodeToString(rawScalar[:])
+
+	var gotAuth, gotTopic string
+	webSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		gotTopic = r.Header.Get("Topic")
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer webSrv.Close()
+
+	signedWeb := cloudpush.NewWebPushTransport(cloudpush.WebPushConfig{
+		VAPIDPrivateKey:       privB64,
+		Subscriber:            "mailto:security@hugo.ai",
+		AllowInsecureLoopback: true,
+		Clock:                 clk,
+	})
+	if _, err := signedWeb.Send(ctx, ports.PushMessage{
+		Platform:    ports.PushPlatformWeb,
+		Token:       webSrv.URL + "/push/sub1",
+		Title:       "Alert",
+		Body:        "Body",
+		CollapseKey: "approval:01JAPP.bad/chars!@#1234567890",
+	}); err != nil {
+		t.Fatalf("signed WebPush Send failed: %v", err)
+	}
+	if strings.Contains(gotAuth, privB64) {
+		t.Fatalf("Authorization header leaked raw VAPID private key")
+	}
+	if !strings.HasPrefix(gotAuth, "vapid t=") || !strings.Contains(gotAuth, ", k=") {
+		t.Fatalf("Authorization header = %q, want RFC 8292 vapid t=..., k=...", gotAuth)
+	}
+	// Verify ES256 JWT signature against derived P-256 public key.
+	trimmed := strings.TrimPrefix(gotAuth, "vapid t=")
+	jwtAndKey := strings.SplitN(trimmed, ", k=", 2)
+	jwtParts := strings.Split(jwtAndKey[0], ".")
+	if len(jwtParts) != 3 {
+		t.Fatalf("VAPID JWT parts = %d, want 3", len(jwtParts))
+	}
+	sigBytes, err := base64.RawURLEncoding.DecodeString(jwtParts[2])
+	if err != nil || len(sigBytes) != 64 {
+		t.Fatalf("invalid ES256 sig len=%d err=%v", len(sigBytes), err)
+	}
+	sum := sha256.Sum256([]byte(jwtParts[0] + "." + jwtParts[1]))
+	rInt := new(big.Int).SetBytes(sigBytes[:32])
+	sInt := new(big.Int).SetBytes(sigBytes[32:])
+	if !ecdsa.Verify(&vapidKey.PublicKey, sum[:], rInt, sInt) {
+		t.Fatalf("VAPID ES256 signature verification failed")
+	}
+	if !regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`).MatchString(gotTopic) {
+		t.Fatalf("WebPush Topic header = %q, must match ^[A-Za-z0-9_-]{1,32}$", gotTopic)
+	}
+}
+
+func TestBugbotR1_APNsUUIDv5AndJWTAndTopicAndFCMOAuth2(t *testing.T) {
+	ctx := context.Background()
+	clk := corefakes.NewFakeClock(time.Date(2026, 12, 12, 19, 5, 0, 0, time.UTC))
+
+	// Generate ephemeral P-256 .p8 key for APNs ES256 provider JWT.
+	apnsKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate APNs P-256 key: %v", err)
+	}
+	apnsDER, err := x509.MarshalPKCS8PrivateKey(apnsKey)
+	if err != nil {
+		t.Fatalf("marshal APNs PKCS8: %v", err)
+	}
+	apnsPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: apnsDER}))
+
+	var gotTopic, gotApnsID, gotAuth string
+	apnsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotTopic = r.Header.Get("apns-topic")
+		gotApnsID = r.Header.Get("apns-id")
+		gotAuth = r.Header.Get("Authorization")
+		w.Header().Set("apns-id", gotApnsID)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer apnsSrv.Close()
+
+	apns := cloudpush.NewAPNsTransport(cloudpush.APNsConfig{
+		Endpoint:      apnsSrv.URL,
+		PrivateKeyPEM: apnsPEM,
+		KeyID:         "KEY1234567",
+		TeamID:        "TEAM123456",
+		Client:        apnsSrv.Client(),
+		Clock:         clk,
+	})
+	if _, err := apns.Send(ctx, ports.PushMessage{
+		Platform:       ports.PushPlatformAPNs,
+		Token:          "ios-dev-tok",
+		Title:          "Hello",
+		Body:           "World",
+		IdempotencyKey: "approval.requested:01JAPP1:tok1",
+	}); err != nil {
+		t.Fatalf("APNs Send failed: %v", err)
+	}
+	if gotTopic != "ai.hugo.hugoApp" {
+		t.Fatalf("default apns-topic = %q, want ai.hugo.hugoApp", gotTopic)
+	}
+	uuidv5Re := regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+	if !uuidv5Re.MatchString(gotApnsID) {
+		t.Fatalf("apns-id = %q, want RFC 4122 UUIDv5", gotApnsID)
+	}
+	if !strings.HasPrefix(gotAuth, "bearer ") || strings.Contains(gotAuth, "BEGIN PRIVATE KEY") {
+		t.Fatalf("APNs Authorization leaked raw PEM or missing bearer JWT: %q", gotAuth)
+	}
+
+	// APNs DeviceTokenNotForTopic must NOT prune valid tokens.
+	topicMismatchSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"reason":"DeviceTokenNotForTopic"}`))
+	}))
+	defer topicMismatchSrv.Close()
+	if _, err := cloudpush.NewAPNsTransport(cloudpush.APNsConfig{
+		Endpoint: topicMismatchSrv.URL,
+		Client:   topicMismatchSrv.Client(),
+	}).Send(ctx, ports.PushMessage{Platform: ports.PushPlatformAPNs, Token: "ios-tok", Title: "t", Body: "b"}); errors.Is(err, ports.ErrPushTokenUnregistered) {
+		t.Fatalf("DeviceTokenNotForTopic must NOT return ErrPushTokenUnregistered")
+	}
+
+	// Raw PEM passed without KeyID/TeamID must fail closed.
+	if _, err := cloudpush.NewAPNsTransport(cloudpush.APNsConfig{
+		Endpoint:  apnsSrv.URL,
+		AuthToken: apnsPEM,
+		Client:    apnsSrv.Client(),
+	}).Send(ctx, ports.PushMessage{Platform: ports.PushPlatformAPNs, Token: "ios-tok", Title: "t", Body: "b"}); err == nil {
+		t.Fatalf("expected APNs PEM without KeyID/TeamID to fail closed")
+	}
+
+	// FCM: real RS256 OAuth2 Service Account JWT exchange; never sends raw SA JSON as Bearer.
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate RSA key: %v", err)
+	}
+	rsaDER, err := x509.MarshalPKCS8PrivateKey(rsaKey)
+	if err != nil {
+		t.Fatalf("marshal RSA PKCS8: %v", err)
+	}
+	rsaPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: rsaDER}))
+
+	var tokenExchangeCalled bool
+	var fcmAuthHeader string
+	fcmMux := http.NewServeMux()
+	fcmMux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		tokenExchangeCalled = true
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"ya29.minted-fcm-oauth-token","expires_in":3600}`))
+	})
+	fcmMux.HandleFunc("/send", func(w http.ResponseWriter, r *http.Request) {
+		fcmAuthHeader = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"name":"projects/hugo/messages/123"}`))
+	})
+	fcmSrv := httptest.NewServer(fcmMux)
+	defer fcmSrv.Close()
+
+	saJSON, _ := json.Marshal(map[string]string{
+		"client_email": "push-bot@hugo-test.iam.gserviceaccount.com",
+		"private_key":  rsaPEM,
+		"token_uri":    fcmSrv.URL + "/token",
+		"project_id":   "hugo-test",
+	})
+	fcm := cloudpush.NewFCMTransport(cloudpush.FCMConfig{
+		Endpoint:           fcmSrv.URL + "/send",
+		ServiceAccountJSON: string(saJSON),
+		Client:             fcmSrv.Client(),
+		Clock:              clk,
+	})
+	if _, err := fcm.Send(ctx, ports.PushMessage{
+		Platform: ports.PushPlatformFCM, Token: "fcm-tok", Title: "t", Body: "b",
+	}); err != nil {
+		t.Fatalf("FCM Send with SA OAuth2 exchange failed: %v", err)
+	}
+	if !tokenExchangeCalled || fcmAuthHeader != "Bearer ya29.minted-fcm-oauth-token" {
+		t.Fatalf("FCM OAuth2 exchange=%v header=%q", tokenExchangeCalled, fcmAuthHeader)
+	}
+
+	// Malformed JSON passed as AccessToken must fail closed.
+	if _, err := cloudpush.NewFCMTransport(cloudpush.FCMConfig{
+		Endpoint:    fcmSrv.URL + "/send",
+		AccessToken: `{"not":"valid-sa"}`,
+		Client:      fcmSrv.Client(),
+	}).Send(ctx, ports.PushMessage{Platform: ports.PushPlatformFCM, Token: "fcm-tok", Title: "t", Body: "b"}); err == nil {
+		t.Fatalf("expected raw JSON AccessToken to fail closed")
+	}
+}
+
+func TestBugbotR1_FailClosedEnforcerWorkerWiringAndFlatMFAAndOTPScrub(t *testing.T) {
+	ctx := ports.WithAccount(context.Background(), testAcmeAccountID)
+	clk := corefakes.NewFakeClock(time.Date(2026, 12, 12, 19, 10, 0, 0, time.UTC))
+	repo := newMemoryTokenRepo()
+	fakePush := miscfakes.NewPush()
+
+	tok := corestore.PushToken{
+		ID: "01JPT000000000000000000050", AccountID: testAcmeAccountID, UserID: testOwnerID,
+		Platform: string(ports.PushPlatformAPNs), Token: "apns-owner-1", CreatedAt: clk.Now(),
+	}
+	if err := repo.Put(ctx, tok); err != nil {
+		t.Fatalf("put token: %v", err)
+	}
+
+	// #15: nil Enforcer MUST fail closed (0 delivered, 1 skipped unentitled).
+	failClosedSvc, err := cloudpush.NewService(cloudpush.ServiceConfig{
+		Push:   fakePush,
+		Tokens: repo,
+		Clock:  clk,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	sum, err := failClosedSvc.HandleApprovalRequested(ctx, cloudpush.ApprovalRequestedPayload{
+		AccountID: testAcmeAccountID, ApprovalID: "01JAPP_FC", Summary: "Test",
+	})
+	if err != nil {
+		t.Fatalf("HandleApprovalRequested: %v", err)
+	}
+	if sum.Delivered != 0 || sum.SkippedUnentitle != 1 {
+		t.Fatalf("nil enforcer must fail closed: got %+v, want Delivered=0 SkippedUnentitle=1", sum)
+	}
+	if _, err := failClosedSvc.SendDirectToDevice(ctx, cloudpush.DirectDevicePushRequest{
+		AccountID: testAcmeAccountID, Token: tok, Title: "t", Body: "b",
+	}); !errors.Is(err, cloudpush.ErrForbidden) {
+		t.Fatalf("SendDirectToDevice with nil enforcer err = %v, want ErrForbidden", err)
+	}
+
+	// #15 + #17: RoleWorker constructs local Casbin enforcer from core.store AND
+	// wires bus runner strictly on RoleWorker (not RoleAPI).
+	dbPath := filepath.Join(t.TempDir(), "worker_push_test.db")
+	store, err := corestore.Open(ctx, corestore.Config{Dialect: corestore.DialectSQLite, DSN: dbPath})
+	if err != nil {
+		t.Fatalf("corestore.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("corestore.Migrate: %v", err)
+	}
+	if _, err := authzload.NewLoader(store, nil).LoadDefault(ctx); err != nil {
+		t.Fatalf("LoadDefault: %v", err)
+	}
+	// Seed owner role grouping into DB so worker's local enforcer loads it.
+	seedEnf, err := enforcer.New(enforcer.Config{DB: store.DB()})
+	if err != nil {
+		t.Fatalf("seed enforcer.New: %v", err)
+	}
+	_, _ = seedEnf.AddGroupingPolicy(ctx, enforcer.SubjectForUser(testOwnerID), "role:owner", enforcer.DomainForAccount(testAcmeAccountID))
+	_ = seedEnf.Close(ctx)
+
+	workerBus := corefakes.NewMemoryBus(clk)
+	workerApp, err := app.New(
+		ctx,
+		app.Config{Role: app.RoleWorker, Env: "local", ListenAddr: "127.0.0.1:0"},
+		app.WithClock(clk),
+		app.WithRegistrations(
+			func(a *app.App) {
+				a.Bus = workerBus
+				a.Repos.Register("core.store", store)
+				a.Repos.Register("core.push_tokens", ports.PushTokenRepo[corestore.PushToken](repo))
+			},
+			cloudpush.WireApp,
+		),
+	)
+	if err != nil {
+		t.Fatalf("app.New(RoleWorker): %v", err)
+	}
+	t.Cleanup(func() { _ = workerApp.Close(context.Background()) })
+
+	rawSvc, ok := workerApp.Repos.Lookup(cloudpush.RepoKeyService)
+	if !ok {
+		t.Fatalf("RoleWorker WireApp did not register push.service")
+	}
+	workerSvc := rawSvc.(*cloudpush.Service)
+	// Verify worker's locally-constructed Casbin enforcer authorizes testOwnerID
+	// (fails closed for viewer) instead of silencing valid worker pushes.
+	workerSum, err := workerSvc.HandleApprovalRequested(ctx, cloudpush.ApprovalRequestedPayload{
+		AccountID: testAcmeAccountID, ApprovalID: "01JAPP_WKR", Summary: "Worker check",
+	})
+	if err != nil {
+		t.Fatalf("workerSvc.HandleApprovalRequested: %v", err)
+	}
+	if workerSum.Attempted != 1 || workerSum.SkippedUnentitle != 0 {
+		t.Fatalf("worker local enforcer should authorize owner: got %+v", workerSum)
+	}
+
+	// #17: SubscribeAccountMFA receives flat internal/mfa.MFAEvent on mfa.<accountID>
+	// and deduplicates repeated challenge_id.
+	mfaFakePush := miscfakes.NewPush()
+	mfaSvc, _ := cloudpush.NewService(cloudpush.ServiceConfig{
+		Push:     mfaFakePush,
+		Tokens:   repo,
+		Enforcer: newTestEnforcer(t),
+		Bus:      workerBus,
+		Clock:    clk,
+	})
+	_ = mfaSvc.Start(ctx)
+	defer func() { _ = mfaSvc.Stop() }()
+	if err := mfaSvc.SubscribeAccountMFA(ctx, testAcmeAccountID); err != nil {
+		t.Fatalf("SubscribeAccountMFA: %v", err)
+	}
+	flatMFA, _ := json.Marshal(map[string]any{
+		"type":               cloudpush.TopicMFAHITLRequested,
+		"account_id":         testAcmeAccountID,
+		"bot_id":             testBotAtlasID,
+		"run_id":             "01JRUN_FLAT",
+		"domain":             "corp.okta.com",
+		"sign_in_request_id": "01JSI_999",
+		"challenge_id":       "01JCHG_FLAT_1",
+	})
+	_ = workerBus.Publish(ctx, "mfa."+testAcmeAccountID, flatMFA)
+	_ = workerBus.Publish(ctx, "mfa."+testAcmeAccountID, flatMFA) // duplicate must dedupe
+	// Account-less client.update.required (per-426) must NOT fan out globally.
+	noAcctUpdate, _ := json.Marshal(map[string]any{
+		"type": cloudpush.TopicClientUpdateRequired,
+		"data": map[string]any{"platform": "ios", "min_supported_version": "0.2.0"},
+	})
+	_ = workerBus.Publish(ctx, cloudpush.TopicClientUpdateRequired, noAcctUpdate)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for len(mfaFakePush.Sent()) == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if len(mfaFakePush.Sent()) != 1 {
+		t.Fatalf("expected exactly 1 deduplicated flat MFA push (and 0 global 426 storm pushes), got %d", len(mfaFakePush.Sent()))
+	}
+	if !strings.Contains(mfaFakePush.Sent()[0].Title, "corp.okta.com") {
+		t.Fatalf("flat MFA domain not decoded: title=%q", mfaFakePush.Sent()[0].Title)
+	}
+
+	// #19: ScrubMetadata redacts space/hyphen-grouped 4-10 digit OTPs in free-text
+	// values while preserving structured dates & 5-part versions.
+	scrubbed := cloudpush.ScrubMetadata(map[string]string{
+		"note":        "Enter 123 456 or 987-654 or 1234-567890",
+		"app_version": "0.1.0.4567.abcdef123",
+		"created_at":  "2026-12-12T19:10:00Z",
+		"otp_secret":  "999999",
+	})
+	if strings.Contains(scrubbed["note"], "123") || strings.Contains(scrubbed["note"], "987") || strings.Contains(scrubbed["note"], "567890") {
+		t.Fatalf("ScrubMetadata failed to redact grouped OTP digits: %q", scrubbed["note"])
+	}
+	if scrubbed["app_version"] != "0.1.0.4567.abcdef123" {
+		t.Fatalf("ScrubMetadata mangled structured app_version: %q", scrubbed["app_version"])
+	}
+	if scrubbed["created_at"] != "2026-12-12T19:10:00Z" {
+		t.Fatalf("ScrubMetadata mangled structured created_at: %q", scrubbed["created_at"])
+	}
+	if _, leaked := scrubbed["otp_secret"]; leaked {
+		t.Fatalf("ScrubMetadata kept sensitive key otp_secret")
 	}
 }

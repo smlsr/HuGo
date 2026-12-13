@@ -106,6 +106,33 @@ jobs:
           channel: stable
           cache: true
 
+      - name: Import Apple Developer ID certificate into ephemeral keychain
+        if: ${{ !inputs.dry_run }}
+        env:
+          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          APPLE_CERTIFICATE_P12_BASE64: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          KEYCHAIN_PASSWORD: ${{ secrets.APPLE_KEYCHAIN_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          cert_b64="${APPLE_CERTIFICATE_BASE64:-${APPLE_CERTIFICATE_P12_BASE64:-}}"
+          if [ -z "$cert_b64" ]; then
+            echo "error: APPLE_CERTIFICATE_BASE64 (or APPLE_CERTIFICATE_P12_BASE64) is required for signed macOS builds" >&2
+            exit 1
+          fi
+          KEYCHAIN_PATH="${RUNNER_TEMP}/hugo-signing.keychain-db"
+          CERT_PATH="${RUNNER_TEMP}/developer-id.p12"
+          KC_PASS="${KEYCHAIN_PASSWORD:-hugo-ephemeral-keychain}"
+          printf '%s' "$cert_b64" | base64 --decode > "$CERT_PATH"
+          security create-keychain -p "$KC_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KC_PASS" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "${APPLE_CERTIFICATE_PASSWORD:-}" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PASS" "$KEYCHAIN_PATH"
+          rm -f "$CERT_PATH"
+
       - name: Build, sign, notarize, and verify macOS artifact
         env:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
@@ -121,24 +148,32 @@ jobs:
             (umask 077 && printf '%s' "$APPLE_NOTARY_KEY_BASE64" | base64 --decode > "${RUNNER_TEMP}/notary-key.p8")
             export APPLE_NOTARY_KEY="${RUNNER_TEMP}/notary-key.p8"
           fi
-          extra_args=()
           if [ "${DRY_RUN}" = "1" ]; then
-            extra_args+=(--dry-run)
+            bash apps/hugo_app/packaging/macos/build.sh \
+              --out-dir dist/native/macos \
+              --sparkle-feed-url "${DOWNLOAD_BASE_URL%/}/macos/appcast.xml" \
+              --download-base-url "${DOWNLOAD_BASE_URL%/}/macos" \
+              --dry-run
+            bash apps/hugo_app/packaging/macos/verify.sh --dry-run
+          else
+            bash apps/hugo_app/packaging/macos/build.sh \
+              --out-dir dist/native/macos \
+              --sparkle-feed-url "${DOWNLOAD_BASE_URL%/}/macos/appcast.xml" \
+              --download-base-url "${DOWNLOAD_BASE_URL%/}/macos"
+            bash apps/hugo_app/packaging/macos/verify.sh \
+              --artifact "dist/native/macos/HUGO-${VERSION}-macos-universal.dmg" \
+              --expected-version "$VERSION"
           fi
-          bash apps/hugo_app/packaging/macos/build.sh \
-            --out-dir dist/native/macos \
-            --sparkle-feed-url "${DOWNLOAD_BASE_URL%/}/macos/appcast.xml" \
-            --download-base-url "${DOWNLOAD_BASE_URL%/}/macos" \
-            "${extra_args[@]}"
-          bash apps/hugo_app/packaging/macos/verify.sh \
-            --artifact "dist/native/macos/HUGO-${VERSION}-macos-universal.dmg" \
-            --expected-version "$VERSION"
 
-      - name: Clean up ephemeral signing files
+      - name: Clean up ephemeral keychain and signing files
         if: always()
-        run: rm -f "${RUNNER_TEMP}/notary-key.p8"
+        run: |
+          set -euo pipefail
+          security delete-keychain "${RUNNER_TEMP}/hugo-signing.keychain-db" >/dev/null 2>&1 || true
+          rm -f "${RUNNER_TEMP}/developer-id.p12" "${RUNNER_TEMP}/notary-key.p8"
 
       - name: Upload macOS native artifact
+        if: ${{ !inputs.dry_run }}
         uses: actions/upload-artifact@v4
         with:
           name: native-macos-${{ needs.version.outputs.version }}
@@ -177,24 +212,29 @@ jobs:
       - name: Build, Authenticode-sign, and verify Windows package
         shell: bash
         env:
-          WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
-          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+          WINDOWS_SIGN_PFX_BASE64: ${{ secrets.WINDOWS_SIGN_PFX_BASE64 }}
+          WINDOWS_SIGN_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGN_PFX_PASSWORD }}
+          WINDOWS_SIGN_CERT_THUMBPRINT: ${{ secrets.WINDOWS_SIGN_CERT_THUMBPRINT }}
         run: |
           set -euo pipefail
           (cd apps/hugo_app && flutter pub get)
-          extra_args=()
           if [ "${DRY_RUN}" = "1" ]; then
-            extra_args+=(--dry-run)
+            bash apps/hugo_app/packaging/windows/build.sh \
+              --out-dir dist/native/windows \
+              --arch amd64 \
+              --dry-run
+            bash apps/hugo_app/packaging/windows/verify.sh --dry-run
+          else
+            bash apps/hugo_app/packaging/windows/build.sh \
+              --out-dir dist/native/windows \
+              --arch amd64
+            bash apps/hugo_app/packaging/windows/verify.sh \
+              --artifact-dir dist/native/windows \
+              --version "$VERSION"
           fi
-          bash apps/hugo_app/packaging/windows/build.sh \
-            --out-dir dist/native/windows \
-            --arch amd64 \
-            "${extra_args[@]}"
-          bash apps/hugo_app/packaging/windows/verify.sh \
-            --out-dir dist/native/windows \
-            --expected-version "$VERSION"
 
       - name: Upload Windows native artifact
+        if: ${{ !inputs.dry_run }}
         uses: actions/upload-artifact@v4
         with:
           name: native-windows-${{ needs.version.outputs.version }}
@@ -232,25 +272,48 @@ jobs:
 
       - name: Build, GPG-sign, and verify Linux package
         env:
+          HUGO_APT_GPG_PRIVATE_KEY: ${{ secrets.HUGO_APT_GPG_PRIVATE_KEY }}
           HUGO_GPG_PRIVATE_KEY: ${{ secrets.HUGO_GPG_PRIVATE_KEY }}
-          HUGO_GPG_KEY_ID: ${{ secrets.HUGO_GPG_KEY_ID }}
-          HUGO_GPG_PASSPHRASE: ${{ secrets.HUGO_GPG_PASSPHRASE }}
+          HUGO_APT_GPG_KEY_ID: ${{ secrets.HUGO_APT_GPG_KEY_ID }}
+          HUGO_APT_GPG_PASSPHRASE: ${{ secrets.HUGO_APT_GPG_PASSPHRASE }}
         run: |
           set -euo pipefail
           (cd apps/hugo_app && flutter pub get)
-          extra_args=()
           if [ "${DRY_RUN}" = "1" ]; then
-            extra_args+=(--allow-unsigned)
+            bash apps/hugo_app/packaging/linux/build.sh \
+              --out-dir dist/native/linux \
+              --arch amd64 \
+              --allow-unsigned \
+              --dry-run
+            bash apps/hugo_app/packaging/linux/verify.sh --dry-run
+          else
+            gpg_home="${RUNNER_TEMP}/hugo-gnupg"
+            mkdir -p "$gpg_home"
+            chmod 0700 "$gpg_home"
+            gpg_key_pem="${HUGO_APT_GPG_PRIVATE_KEY:-${HUGO_GPG_PRIVATE_KEY:-}}"
+            if [ -z "$gpg_key_pem" ] || [ -z "${HUGO_APT_GPG_KEY_ID:-}" ]; then
+              echo "error: HUGO_APT_GPG_PRIVATE_KEY (or HUGO_GPG_PRIVATE_KEY) and HUGO_APT_GPG_KEY_ID are required for signed Linux builds" >&2
+              exit 1
+            fi
+            printf '%s' "$gpg_key_pem" | gpg --batch --no-tty --homedir "$gpg_home" --import >/dev/null 2>&1
+            bash apps/hugo_app/packaging/linux/build.sh \
+              --out-dir dist/native/linux \
+              --arch amd64 \
+              --gpg-key "${HUGO_APT_GPG_KEY_ID}" \
+              --gpg-home "$gpg_home"
+            bash apps/hugo_app/packaging/linux/verify.sh \
+              --deb "dist/native/linux/hugo_${VERSION}_amd64.deb" \
+              --appimage "dist/native/linux/HuGo-${VERSION}-x86_64.AppImage" \
+              --apt-dir dist/native/linux/apt \
+              --expected-version "$VERSION"
           fi
-          bash apps/hugo_app/packaging/linux/build.sh \
-            --out-dir dist/native/linux \
-            --arch amd64 \
-            "${extra_args[@]}"
-          bash apps/hugo_app/packaging/linux/verify.sh \
-            --out-dir dist/native/linux \
-            --expected-version "$VERSION"
+
+      - name: Clean up ephemeral GPG home
+        if: always()
+        run: rm -rf "${RUNNER_TEMP}/hugo-gnupg"
 
       - name: Upload Linux native artifact
+        if: ${{ !inputs.dry_run }}
         uses: actions/upload-artifact@v4
         with:
           name: native-linux-${{ needs.version.outputs.version }}
@@ -273,6 +336,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Flutter SDK
         uses: subosito/flutter-action@v2
@@ -296,6 +361,7 @@ jobs:
           fi
 
       - name: Upload iOS native artifact
+        if: ${{ !inputs.dry_run }}
         uses: actions/upload-artifact@v4
         with:
           name: native-ios-${{ needs.version.outputs.version }}
@@ -318,6 +384,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Flutter SDK
         uses: subosito/flutter-action@v2
@@ -342,6 +410,7 @@ jobs:
           fi
 
       - name: Upload Android native artifact
+        if: ${{ !inputs.dry_run }}
         uses: actions/upload-artifact@v4
         with:
           name: native-android-${{ needs.version.outputs.version }}
@@ -356,11 +425,18 @@ jobs:
     timeout-minutes: 20
     env:
       VERSION: ${{ needs.version.outputs.version }}
+      BASE_VERSION: ${{ needs.version.outputs.base_version }}
+      BUILD_NUMBER: ${{ needs.version.outputs.build_number }}
+      COMMIT_HASH: ${{ needs.version.outputs.commit_hash }}
+      RELEASE_SHA: ${{ needs.version.outputs.commit_hash }}
+      BUILD_DATE: ${{ needs.version.outputs.build_date }}
       DOWNLOAD_BASE_URL: ${{ inputs.download_base_url || 'https://releases.hugo.ai' }}
       DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Node 22 and pnpm
         uses: actions/setup-node@v4
@@ -384,6 +460,7 @@ jobs:
             "${extra_args[@]}"
 
       - name: Upload browser extension artifact
+        if: ${{ !inputs.dry_run }}
         uses: actions/upload-artifact@v4
         with:
           name: native-extension-${{ needs.version.outputs.version }}
@@ -394,6 +471,7 @@ jobs:
   publish-manifests:
     name: Sign and assemble unified multi-platform release manifest
     needs: [version, macos, windows, linux, ios, android, extension]
+    if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:

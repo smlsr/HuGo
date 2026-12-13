@@ -18,11 +18,17 @@ for sh_file in \
   fi
 done
 
-printf '[verify-packaging] Checking Fastlane buildinfo version stamping...\n'
+printf '[verify-packaging] Checking Fastlane buildinfo version stamping & bundle IDs...\n'
 FASTFILE="${REPO_ROOT}/apps/hugo_app/fastlane/Fastfile"
+APPFILE="${REPO_ROOT}/apps/hugo_app/fastlane/Appfile"
 [ -f "$FASTFILE" ] || { printf 'missing %s\n' "$FASTFILE" >&2; exit 1; }
+[ -f "$APPFILE" ] || { printf 'missing %s\n' "$APPFILE" >&2; exit 1; }
 grep -Fq 'scripts' "$FASTFILE"
 grep -Fq 'buildinfo.sh' "$FASTFILE"
+grep -Fq 'chdir: repo_root' "$FASTFILE"
+grep -Fq 'Dir.chdir(hugo_app_root)' "$FASTFILE"
+grep -Fq 'ai.hugo.hugoApp' "$APPFILE"
+grep -Fq 'ai.hugo.hugo_app' "$APPFILE"
 
 printf '[verify-packaging] Checking iOS & Android native manifests and extensions...\n'
 python3 - "$REPO_ROOT" <<'PYEOF'
@@ -60,7 +66,18 @@ for rel in (
     full = os.path.join(root, rel)
     assert os.path.isfile(full) and os.path.getsize(full) > 0, f"missing or empty {rel}"
 
-# AndroidManifest.xml + shortcuts.xml + widget info
+widget_swift = open(os.path.join(root, "apps/hugo_app/ios/Extras/Widgets/HugoApprovalsWidget.swift"), encoding="utf-8").read()
+assert "Context()" not in widget_swift, "HugoApprovalsWidget.swift must not call inaccessible Context()"
+assert "@main" in widget_swift and "WidgetBundle" in widget_swift, "HugoApprovalsWidget.swift must declare @main WidgetBundle"
+
+intents_swift = open(os.path.join(root, "apps/hugo_app/ios/Extras/Widgets/HugoAppIntents.swift"), encoding="utf-8").read()
+assert "\\(.$botSlug)" not in intents_swift, "HugoAppIntents.swift must not interpolate open-ended String? in AppShortcut phrase"
+
+share_swift = open(os.path.join(root, "apps/hugo_app/ios/Extras/ShareExtension/ShareViewController.swift"), encoding="utf-8").read()
+assert share_swift.index("UTType.fileURL") < share_swift.index("UTType.url"), "ShareViewController must check UTType.fileURL before UTType.url"
+assert "containerURL(forSecurityApplicationGroupIdentifier:" in share_swift, "ShareViewController must copy files into App Group container"
+
+# AndroidManifest.xml + shortcuts.xml + strings.xml + widget layout & info
 android_manifest = os.path.join(root, "apps/hugo_app/android/app/src/main/AndroidManifest.xml")
 manifest_text = open(android_manifest, encoding="utf-8").read()
 ET.fromstring(manifest_text)
@@ -75,10 +92,17 @@ for required in (
     assert required in manifest_text, f"AndroidManifest.xml missing {required}"
 
 for rel in (
+    "apps/hugo_app/android/app/src/main/res/values/strings.xml",
     "apps/hugo_app/android/app/src/main/res/xml/shortcuts.xml",
+    "apps/hugo_app/android/app/src/main/res/layout/hugo_approvals_widget.xml",
     "apps/hugo_app/android/app/src/main/res/xml/hugo_approvals_widget_info.xml",
 ):
     ET.parse(os.path.join(root, rel))
+
+shortcuts_xml = open(os.path.join(root, "apps/hugo_app/android/app/src/main/res/xml/shortcuts.xml"), encoding="utf-8").read()
+assert "@string/shortcut_" in shortcuts_xml, "shortcuts.xml must reference @string resources"
+widget_info_xml = open(os.path.join(root, "apps/hugo_app/android/app/src/main/res/xml/hugo_approvals_widget_info.xml"), encoding="utf-8").read()
+assert 'android:initialLayout="@layout/hugo_approvals_widget"' in widget_info_xml, "hugo_approvals_widget_info.xml must declare android:initialLayout"
 PYEOF
 
 printf '[verify-packaging] Checking .github/workflows/release-native.yml triggers & guardrails...\n'
@@ -107,6 +131,20 @@ assert not re.search(r"(?m)^\s*make\s+deploy\b", raw), "release-native.yml must 
 jobs = doc.get("jobs") or {}
 for req_job in ("version", "macos", "windows", "linux", "ios", "android", "extension", "publish-manifests"):
     assert req_job in jobs, f"release-native.yml missing job: {req_job}"
+
+# Verify packaging script CLI contracts & secret env wiring
+win_run = "\n".join(str(s.get("run", "")) for s in jobs["windows"]["steps"])
+assert "--artifact-dir dist/native/windows" in win_run, "windows verify.sh must pass --artifact-dir"
+assert "--version \"$VERSION\"" in win_run, "windows verify.sh must pass --version"
+assert "WINDOWS_SIGN_PFX_BASE64" in raw, "windows job must pass WINDOWS_SIGN_PFX_BASE64"
+
+lin_run = "\n".join(str(s.get("run", "")) for s in jobs["linux"]["steps"])
+assert "--deb " in lin_run and "--appimage " in lin_run and "--apt-dir " in lin_run, "linux verify.sh must pass --deb/--appimage/--apt-dir"
+assert "HUGO_APT_GPG_KEY_ID" in raw, "linux job must pass HUGO_APT_GPG_KEY_ID"
+
+mac_run = "\n".join(str(s.get("run", "")) for s in jobs["macos"]["steps"])
+assert "security create-keychain" in mac_run, "macos job must import Developer ID certificate into ephemeral keychain"
+assert "macos/verify.sh --dry-run" in mac_run, "macos dry-run must invoke macos/verify.sh --dry-run"
 
 for jname, jdef in jobs.items():
     for step in jdef.get("steps") or []:

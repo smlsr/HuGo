@@ -123,13 +123,19 @@ class HugoDesktopTrayController {
   final bool reducedMotion;
 
   AttentionEventTracker _tracker = AttentionEventTracker();
+  int _maxBadgeCount = defaultMaxBadgeCount;
   HugoTrayRenderState? _current;
 
   HugoTrayRenderState? get current => _current;
-  AttentionSnapshot get snapshot => _tracker.toSnapshot();
+  AttentionSnapshot get snapshot =>
+      _tracker.toSnapshot(maxBadgeCount: _maxBadgeCount);
 
-  /// Computes and applies a fresh tray state from [signals].
+  /// Computes and applies a fresh tray state from [signals] and synchronizes
+  /// the internal event tracker so subsequent `setOnline` or `applyStreamEvent`
+  /// calls preserve the latest signal state instead of clobbering it.
   Future<HugoTrayRenderState> updateFromSignals(AttentionSignals signals) async {
+    _maxBadgeCount = signals.maxBadgeCount;
+    _tracker = _trackerFromSignals(signals);
     final snap = computeAttentionState(signals);
     return _publishSnapshot(snap);
   }
@@ -138,13 +144,45 @@ class HugoDesktopTrayController {
   /// badge, and status menu item deterministically.
   Future<HugoTrayRenderState> applyStreamEvent(AttentionStreamEvent event) async {
     _tracker = _tracker.applyEvent(event);
-    return _publishSnapshot(_tracker.toSnapshot());
+    return _publishSnapshot(
+      _tracker.toSnapshot(maxBadgeCount: _maxBadgeCount),
+    );
   }
 
   /// Updates online/offline connectivity and refreshes the tray state.
   Future<HugoTrayRenderState> setOnline(bool online) async {
     _tracker = _tracker.setOnline(online);
-    return _publishSnapshot(_tracker.toSnapshot());
+    return _publishSnapshot(
+      _tracker.toSnapshot(maxBadgeCount: _maxBadgeCount),
+    );
+  }
+
+  static Set<String> _syntheticIds(String prefix, int count) {
+    if (count <= 0) return const <String>{};
+    return <String>{for (var i = 0; i < count; i++) '$prefix:$i'};
+  }
+
+  static AttentionEventTracker _trackerFromSignals(AttentionSignals signals) {
+    final targetsByKey = <String, AttentionTarget>{};
+    for (var i = 0; i < signals.targets.length; i++) {
+      final t = signals.targets[i];
+      targetsByKey['signal:${t.kind.name}:${t.id}:$i'] = t;
+    }
+    final urgentCount =
+        (signals.failedRuns < 0 ? 0 : signals.failedRuns) +
+        (signals.urgentAlerts < 0 ? 0 : signals.urgentAlerts);
+    return AttentionEventTracker(
+      activeRunIds: _syntheticIds('signal_active', signals.activeRuns),
+      failedRunIds: _syntheticIds('signal_urgent', urgentCount),
+      approvalIds: _syntheticIds('signal_approval', signals.pendingApprovals),
+      mfaIds: _syntheticIds('signal_mfa', signals.pendingMfaPrompts),
+      signInIds: _syntheticIds('signal_signin', signals.pendingSignInRequests),
+      questionIds: _syntheticIds('signal_question', signals.pendingQuestions),
+      discoveryIds:
+          _syntheticIds('signal_discovery', signals.pendingDiscoveryConsents),
+      targetsByKey: targetsByKey,
+      online: signals.online,
+    );
   }
 
   /// Handles clicking the tray icon or selecting the primary attention item:
@@ -152,7 +190,7 @@ class HugoDesktopTrayController {
   /// pending item (`primaryTarget.route`), falling back to `/approvals` or `/`.
   Future<String> handleTrayClick({String? menuItemId}) async {
     await adapter.showMainWindow();
-    final currentSnap = _current?.snapshot ?? _tracker.toSnapshot();
+    final currentSnap = _current?.snapshot ?? snapshot;
 
     if (menuItemId == 'open_approvals') {
       onNavigate('/approvals');

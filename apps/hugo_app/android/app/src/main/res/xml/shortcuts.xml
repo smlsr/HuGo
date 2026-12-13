@@ -3,11 +3,11 @@
     <shortcut
         android:shortcutId="ask_atlas"
         android:enabled="true"
-        android:shortcutShortLabel="Ask Atlas"
-        android:shortcutLongLabel="Send a message to Atlas">
+        android:shortcutShortLabel="@string/shortcut_ask_atlas_short"
+        android:shortcutLongLabel="@string/shortcut_ask_atlas_long">
         <intent
             android:action="android.intent.action.VIEW"
-            android:data="hugo://bots/atlas"
+            android:data="hugo://bots/atlas/panel"
             android:targetPackage="ai.hugo.hugo_app"
             android:targetClass="ai.hugo.hugo_app.MainActivity" />
         <categories android:name="android.shortcut.conversation" />
@@ -15,8 +15,8 @@
     <shortcut
         android:shortcutId="open_approvals"
         android:enabled="true"
-        android:shortcutShortLabel="Approvals"
-        android:shortcutLongLabel="Open pending HUGO approvals">
+        android:shortcutShortLabel="@string/shortcut_approvals_short"
+        android:shortcutLongLabel="@string/shortcut_approvals_long">
         <intent
             android:action="android.intent.action.VIEW"
             android:data="hugo://approvals"
@@ -26,8 +26,8 @@
     <shortcut
         android:shortcutId="voice_to_bot"
         android:enabled="true"
-        android:shortcutShortLabel="Voice to Bot"
-        android:shortcutLongLabel="Dictate a voice prompt to HUGO">
+        android:shortcutShortLabel="@string/shortcut_voice_short"
+        android:shortcutLongLabel="@string/shortcut_voice_long">
         <intent
             android:action="android.intent.action.VIEW"
             android:data="hugo://voice/atlas"

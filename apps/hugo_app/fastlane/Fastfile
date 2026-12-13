@@ -7,15 +7,30 @@ require "open3"
 
 default_platform(:ios)
 
+def hugo_app_root
+  File.expand_path("..", __dir__)
+end
+
+def hugo_repo_root
+  File.expand_path("../../..", __dir__)
+end
+
 def load_hugo_buildinfo
-  repo_root = File.expand_path("../../..", __dir__)
+  repo_root = hugo_repo_root
   script = File.join(repo_root, "scripts", "buildinfo.sh")
-  stdout, stderr, status = Open3.capture3("bash", script, "--json")
+  stdout, stderr, status = Open3.capture3("bash", script, "--json", chdir: repo_root)
   UI.user_error!("scripts/buildinfo.sh --json failed: #{stderr}") unless status.success?
   info = JSON.parse(stdout)
-  version = info.fetch("version")
-  if version.to_s.split(".").length != 5
-    UI.user_error!("Expected 5-part version from buildinfo.sh, got: #{version.inspect}")
+  version = info.fetch("version").to_s
+  build = info.fetch("build").to_s
+  short_hash = info.fetch("shortHash").to_s
+  commit = info.fetch("commit").to_s
+
+  unless version.match?(/\A[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\.[0-9a-f]{9}\z/)
+    UI.user_error!("Expected stamped 5-part version from buildinfo.sh, got: #{version.inspect}")
+  end
+  if build == "0" || short_hash == "dev" || commit == "unknown"
+    UI.user_error!("Refusing store build with unstamped fallback version: #{version.inspect}")
   end
   info
 end
@@ -36,20 +51,27 @@ platform :ios do
   lane :build_ipa do
     info = load_hugo_buildinfo
     defines = flutter_dart_defines(info)
-    sh(
-      "flutter", "build", "ipa", "--release",
-      "--build-name=#{info.fetch('baseVersion')}",
-      "--build-number=#{info.fetch('build')}",
-      *defines
-    )
+    Dir.chdir(hugo_app_root) do
+      sh(
+        "flutter", "build", "ipa", "--release",
+        "--build-name=#{info.fetch('baseVersion')}",
+        "--build-number=#{info.fetch('build')}",
+        *defines
+      )
+    end
   end
 
   desc "Upload signed iOS .ipa to TestFlight (never runs automatically on PR/main)"
   lane :beta do
     build_ipa
+    ipa_path = ENV["HUGO_IPA_PATH"]
+    if ipa_path.nil? || ipa_path.empty?
+      ipa_path = Dir.glob(File.join(hugo_app_root, "build/ios/ipa/*.ipa")).sort.first
+    end
+    UI.user_error!("Exported .ipa not found under build/ios/ipa/") if ipa_path.nil? || !File.exist?(ipa_path)
     upload_to_testflight(
       skip_waiting_for_build_processing: true,
-      ipa: ENV["HUGO_IPA_PATH"] || "build/ios/ipa/hugo_app.ipa"
+      ipa: ipa_path
     )
   end
 end
@@ -59,20 +81,27 @@ platform :android do
   lane :build_aab do
     info = load_hugo_buildinfo
     defines = flutter_dart_defines(info)
-    sh(
-      "flutter", "build", "appbundle", "--release",
-      "--build-name=#{info.fetch('baseVersion')}",
-      "--build-number=#{info.fetch('build')}",
-      *defines
-    )
+    Dir.chdir(hugo_app_root) do
+      sh(
+        "flutter", "build", "appbundle", "--release",
+        "--build-name=#{info.fetch('baseVersion')}",
+        "--build-number=#{info.fetch('build')}",
+        *defines
+      )
+    end
   end
 
   desc "Upload signed Android .aab to Google Play internal track"
   lane :internal do
     build_aab
+    aab_path = ENV["HUGO_AAB_PATH"]
+    if aab_path.nil? || aab_path.empty?
+      aab_path = File.join(hugo_app_root, "build/app/outputs/bundle/release/app-release.aab")
+    end
+    UI.user_error!("Exported .aab not found at #{aab_path}") unless File.exist?(aab_path)
     upload_to_play_store(
       track: ENV["GOOGLE_PLAY_TRACK"] || "internal",
-      aab: ENV["HUGO_AAB_PATH"] || "build/app/outputs/bundle/release/app-release.aab",
+      aab: aab_path,
       skip_upload_metadata: true,
       skip_upload_images: true,
       skip_upload_screenshots: true

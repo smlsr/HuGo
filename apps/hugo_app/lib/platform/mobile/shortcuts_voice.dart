@@ -1,5 +1,8 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:uuid/uuid.dart';
+
+import '../../app/router.dart';
 
 /// Canonical mobile OS shortcut actions exposed via iOS Siri / App Intents
 /// and Android Google Assistant App Actions / ShortcutManager.
@@ -99,30 +102,48 @@ class HugoShortcutsVoiceController {
     required this.sendPromptToBot,
     required this.triggerRoutine,
     required this.onNavigate,
-  });
+    String Function()? idempotencyKeyGenerator,
+  }) : _nextNonce = idempotencyKeyGenerator ?? _defaultUuid.v4;
+
+  static const Uuid _defaultUuid = Uuid();
 
   final HugoVoiceAdapter voiceAdapter;
   final String defaultBotId;
   final SendPromptToBotFn sendPromptToBot;
   final TriggerRoutineFn triggerRoutine;
   final void Function(String route) onNavigate;
+  final String Function() _nextNonce;
+
+  static const int _maxIdempotencyKeyLength = 128;
+
+  String _boundedKey(String prefix, String target, String nonce) {
+    final full = '$prefix:$target:$nonce';
+    if (full.length <= _maxIdempotencyKeyLength) return full;
+    final room = _maxIdempotencyKeyLength - prefix.length - nonce.length - 2;
+    if (room > 0) {
+      return '$prefix:${target.substring(0, room)}:$nonce';
+    }
+    return full.substring(0, _maxIdempotencyKeyLength);
+  }
 
   /// Dispatches a Siri / Google Assistant shortcut invocation.
+  /// Generates a unique per-invocation `Idempotency-Key` (<= 128 chars) when
+  /// [idempotencyKey] is omitted so repeating the same shortcut triggers a fresh run.
   Future<String?> handleShortcut(
     HugoShortcutInvocation invocation, {
     String? idempotencyKey,
   }) async {
     switch (invocation.action) {
       case HugoShortcutAction.openApprovals:
-        onNavigate('/approvals');
-        return '/approvals';
+        onNavigate(HugoRoutes.approvals);
+        return HugoRoutes.approvals;
       case HugoShortcutAction.askBot:
         final botId = (invocation.botId?.trim().isNotEmpty ?? false)
             ? invocation.botId!.trim()
             : defaultBotId;
         final prompt = invocation.prompt?.trim() ?? '';
         if (prompt.isEmpty) {
-          final route = '/bots/$botId';
+          final route = HugoRoutes.botPanelPath(botId);
           onNavigate(route);
           return route;
         }
@@ -130,9 +151,9 @@ class HugoShortcutsVoiceController {
           botId: botId,
           prompt: prompt,
           idempotencyKey:
-              idempotencyKey ?? 'shortcut:ask:$botId:${prompt.hashCode}',
+              idempotencyKey ?? _boundedKey('shortcut:ask', botId, _nextNonce()),
         );
-        final route = '/bots/$botId/c/$convId';
+        final route = HugoRoutes.chatPath(botId, convId);
         onNavigate(route);
         return route;
       case HugoShortcutAction.runRoutine:
@@ -142,11 +163,11 @@ class HugoShortcutsVoiceController {
         }
         await triggerRoutine(
           routineId: routineId,
-          idempotencyKey: idempotencyKey ?? 'shortcut:routine:$routineId',
+          idempotencyKey: idempotencyKey ??
+              _boundedKey('shortcut:routine', routineId, _nextNonce()),
         );
-        const route = '/routines';
-        onNavigate(route);
-        return route;
+        onNavigate(HugoRoutes.routines);
+        return HugoRoutes.routines;
       case HugoShortcutAction.voiceToBot:
         final botId = (invocation.botId?.trim().isNotEmpty ?? false)
             ? invocation.botId!.trim()
@@ -176,9 +197,9 @@ class HugoShortcutsVoiceController {
       botId: targetBotId,
       prompt: utterance,
       idempotencyKey:
-          idempotencyKey ?? 'voice:$targetBotId:${utterance.hashCode}',
+          idempotencyKey ?? _boundedKey('voice', targetBotId, _nextNonce()),
     );
-    final route = '/bots/$targetBotId/c/$convId';
+    final route = HugoRoutes.chatPath(targetBotId, convId);
     onNavigate(route);
     return route;
   }

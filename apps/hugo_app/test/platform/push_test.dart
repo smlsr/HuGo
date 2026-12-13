@@ -180,5 +180,58 @@ void main() {
       expect(adapter.lastBadgeCount, 0);
       expect(ctrl.registeredTokenId, isNull);
     });
+
+    test('Bugbot R1 (#26, #28, #32): strict route allowlist, persisted tokenId across restarts, and badge-clear resilience', () async {
+      // #26 & #28: untrusted internal paths / traversal / percent-encoded slashes are rejected.
+      final evilPayload = HugoPushPayload.fromMap(const <String, Object?>{
+        'category': HugoPushCategory.runFinished,
+        'action_url': '/login?return_to=https://evil.test',
+        'deep_link': 'hugo://bots/atlas%2F..%2Fadmin',
+        'bot_id': 'atlas',
+      });
+      expect(evilPayload.deepLink, isNull);
+      expect(evilPayload.actionUrl, isNull);
+      expect(evilPayload.resolveAppRoute(), '/bots/atlas/panel');
+
+      final approvalPayload = HugoPushPayload.fromMap(const <String, Object?>{
+        'category': HugoPushCategory.approvalRequested,
+        'approval_id': '01JAPP_77',
+        'deep_link': 'hugo://approvals/01JAPP_77',
+      });
+      expect(approvalPayload.resolveAppRoute(), '/approvals?approval_id=01JAPP_77');
+
+      // #32: tokenId survives restart via HugoPushTokenIdStore and badge throw does not block deleteTokenFn.
+      final store = InMemoryHugoPushTokenIdStore();
+      final deleted = <String>[];
+      final adapter1 = FakeHugoPushAdapter(tokenToIssue: 'apns-restart-tok');
+      final ctrl1 = HugoPushClientController(
+        adapter: adapter1,
+        platform: 'apns',
+        endpointKind: NotificationEndpointKind.NotificationEndpointKindIos,
+        tokenIdStore: store,
+        registerTokenFn: (_, {idempotencyKey}) async => _fakePushToken('persisted-tok-42'),
+        deleteTokenFn: (id, {idempotencyKey}) async => deleted.add(id),
+        answerApprovalFn: (_, _, {required idempotencyKey, answeringDeviceId}) async {},
+        onNavigate: (_) {},
+      );
+      await ctrl1.registerDevice();
+
+      // Simulate cold app restart with a fresh controller sharing the persistent tokenIdStore
+      // and an adapter whose badge clear throws PlatformException.
+      final adapter2 = FakeHugoPushAdapter(throwOnBadgeClear: true);
+      final ctrl2 = HugoPushClientController(
+        adapter: adapter2,
+        platform: 'apns',
+        endpointKind: NotificationEndpointKind.NotificationEndpointKindIos,
+        tokenIdStore: store,
+        registerTokenFn: (_, {idempotencyKey}) async => _fakePushToken('unused'),
+        deleteTokenFn: (id, {idempotencyKey}) async => deleted.add(id),
+        answerApprovalFn: (_, _, {required idempotencyKey, answeringDeviceId}) async {},
+        onNavigate: (_) {},
+      );
+      await ctrl2.unregisterOnLogout();
+      expect(deleted, <String>['persisted-tok-42']);
+      expect(await store.readTokenId(), isNull);
+    });
   });
 }

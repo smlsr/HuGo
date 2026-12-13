@@ -8,6 +8,17 @@ struct HugoApprovalsEntry: TimelineEntry {
     let pendingApprovals: Int
     let activeRuns: Int
     let primaryRoute: String
+
+    static func defaultEntry(date: Date = Date()) -> HugoApprovalsEntry {
+        HugoApprovalsEntry(
+            date: date,
+            attentionState: "idle",
+            statusLabel: "Ready",
+            pendingApprovals: 0,
+            activeRuns: 0,
+            primaryRoute: "/approvals"
+        )
+    }
 }
 
 struct HugoApprovalsProvider: TimelineProvider {
@@ -15,14 +26,7 @@ struct HugoApprovalsProvider: TimelineProvider {
     private static let widgetDataKey = "hugo.widget.summary"
 
     func placeholder(in context: Context) -> HugoApprovalsEntry {
-        HugoApprovalsEntry(
-            date: Date(),
-            attentionState: "idle",
-            statusLabel: "Ready",
-            pendingApprovals: 0,
-            activeRuns: 0,
-            primaryRoute: "/approvals"
-        )
+        HugoApprovalsEntry.defaultEntry()
     }
 
     func getSnapshot(in context: Context, completion: @escaping (HugoApprovalsEntry) -> Void) {
@@ -39,7 +43,7 @@ struct HugoApprovalsProvider: TimelineProvider {
         guard let defaults = UserDefaults(suiteName: Self.appGroupID),
               let data = defaults.data(forKey: Self.widgetDataKey),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return placeholder(in: Context())
+            return HugoApprovalsEntry.defaultEntry()
         }
         return HugoApprovalsEntry(
             date: Date(),
@@ -55,6 +59,13 @@ struct HugoApprovalsProvider: TimelineProvider {
 struct HugoApprovalsWidgetView: View {
     var entry: HugoApprovalsEntry
 
+    private var deepLinkURL: URL? {
+        let normalized = entry.primaryRoute.hasPrefix("/")
+            ? entry.primaryRoute
+            : "/\(entry.primaryRoute)"
+        return URL(string: "hugo:/\(normalized)")
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("HUGO")
@@ -65,7 +76,7 @@ struct HugoApprovalsWidgetView: View {
                 .font(.caption2)
         }
         .padding()
-        .widgetURL(URL(string: "hugo:/\(entry.primaryRoute)"))
+        .widgetURL(deepLinkURL)
     }
 }
 
@@ -79,5 +90,16 @@ struct HugoApprovalsWidget: Widget {
         .configurationDisplayName("HUGO Status & Approvals")
         .description("Shows pending approvals, active runs, and attention status.")
         .supportedFamilies([.systemSmall, .systemMedium])
+    }
+}
+
+@main
+struct HugoWidgetsBundle: WidgetBundle {
+    @WidgetBundleBuilder
+    var body: some Widget {
+        HugoApprovalsWidget()
+        if #available(iOS 16.2, *) {
+            HugoRunLiveActivity()
+        }
     }
 }

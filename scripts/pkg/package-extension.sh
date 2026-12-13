@@ -134,6 +134,10 @@ with open(os.path.join(stage, "manifest.json"), "w", encoding="utf-8") as fh:
 PYEOF
     cp -R "${EXT_DIR}/public/icon" "${stage_dir}/icon"
   else
+    export BUILD_NUMBER="$BUILD_NUMBER"
+    export COMMIT_HASH="$COMMIT_HASH"
+    export RELEASE_SHA="$COMMIT_HASH"
+    export BUILD_DATE="$BUILD_DATE"
     export HUGO_VERSION="$RESOLVED_VERSION"
     export HUGO_BASE_VERSION="$BASE_VERSION"
     export HUGO_BUILD="$BUILD_NUMBER"

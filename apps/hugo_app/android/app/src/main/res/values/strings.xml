@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="shortcut_ask_atlas_short">Ask Atlas</string>
+    <string name="shortcut_ask_atlas_long">Send a message to Atlas</string>
+    <string name="shortcut_approvals_short">Approvals</string>
+    <string name="shortcut_approvals_long">Open pending HUGO approvals</string>
+    <string name="shortcut_voice_short">Voice to Bot</string>
+    <string name="shortcut_voice_long">Dictate a voice prompt to HUGO</string>
+    <string name="widget_title">HUGO</string>
+    <string name="widget_status_ready">Ready</string>
+    <string name="widget_counts_placeholder">Approvals: 0 • Active: 0</string>
+</resources>

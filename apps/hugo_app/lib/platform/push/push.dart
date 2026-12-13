@@ -5,9 +5,11 @@ import 'package:flutter/services.dart';
 import 'package:hugo_api/hugo_api.dart';
 import 'package:hugo_attention/hugo_attention.dart';
 
+import '../../app/router.dart';
 import '../../data/repos/approval_repository.dart';
 import '../../data/repos/resource_repositories.dart';
 import '../build_info.dart';
+import '../native/links.dart';
 
 /// Canonical push notification categories emitted by `internal/cloud/push`.
 abstract final class HugoPushCategory {
@@ -40,34 +42,42 @@ bool isHumanAttendedEndpoint(NotificationEndpointKind kind) {
 }
 
 /// Sanitizes rich notification media URLs (`icon_url`, `image_url`), accepting
-/// only well-formed `https://` URLs with a non-empty host.
+/// only well-formed `https://` URLs with a non-empty host and no userinfo.
 String? sanitizePushMediaUrl(String? raw) {
   if (raw == null) return null;
   final trimmed = raw.trim();
   if (trimmed.isEmpty) return null;
   final uri = Uri.tryParse(trimmed);
-  if (uri == null || uri.scheme.toLowerCase() != 'https' || uri.host.isEmpty) {
+  if (uri == null ||
+      uri.scheme.toLowerCase() != 'https' ||
+      uri.host.isEmpty ||
+      uri.userInfo.isNotEmpty) {
     return null;
   }
   return uri.toString();
 }
 
-/// Sanitizes a push `action_url` or `deep_link`, permitting `hugo://`,
-/// `https://`, or an internal app-relative `/...` route.
+/// Sanitizes a push `action_url` or `deep_link`, accepting ONLY validated
+/// `https://` URLs (without userinfo) or allowlisted `hugo://` / internal
+/// app-relative `/...` routes (rejecting percent-encoded traversal and
+/// arbitrary paths).
 String? sanitizePushActionUrl(String? raw) {
   if (raw == null) return null;
   final trimmed = raw.trim();
   if (trimmed.isEmpty) return null;
-  if (trimmed.startsWith('/') && !trimmed.startsWith('//') && !trimmed.contains('..')) {
-    return trimmed;
-  }
+
   final uri = Uri.tryParse(trimmed);
-  if (uri == null) return null;
-  final scheme = uri.scheme.toLowerCase();
-  if (scheme == 'hugo' || (scheme == 'https' && uri.host.isNotEmpty)) {
+  if (uri != null && uri.scheme.toLowerCase() == 'https') {
+    if (uri.host.isEmpty || uri.userInfo.isNotEmpty) return null;
     return uri.toString();
   }
-  return null;
+
+  final safeRoute = sanitizeInternalAppRoute(trimmed);
+  if (safeRoute == null) return null;
+  if (trimmed.toLowerCase().startsWith('hugo://')) {
+    return trimmed;
+  }
+  return safeRoute;
 }
 
 /// Parsed incoming push payload supporting APNs, FCM, and Web Push envelopes
@@ -177,43 +187,48 @@ class HugoPushPayload {
   final String? updateUrl;
   final Map<String, String> metadata;
 
-  /// Resolves the in-app GoRouter route for tapping this notification.
+  /// Resolves the validated in-app GoRouter route registered in `HugoRoutes`
+  /// for tapping this notification. Untrusted/invalid paths are rejected and
+  /// safely fall back to typed payload fields or `/approvals`.
   String resolveAppRoute() {
-    final candidate = deepLink ?? actionUrl;
-    if (candidate != null) {
-      if (candidate.startsWith('/')) {
-        return candidate;
-      }
-      final uri = Uri.tryParse(candidate);
-      if (uri != null && uri.scheme.toLowerCase() == 'hugo') {
-        final segments = <String>[
-          if (uri.host.isNotEmpty) uri.host,
-          ...uri.pathSegments.where((s) => s.isNotEmpty),
-        ];
-        if (segments.isNotEmpty && !segments.contains('..')) {
-          final base = '/${segments.join('/')}';
-          return uri.fragment.isNotEmpty ? '$base#${uri.fragment}' : base;
-        }
+    for (final candidate in <String?>[deepLink, actionUrl]) {
+      final safe = sanitizeInternalAppRoute(candidate);
+      if (safe != null) {
+        return safe;
       }
     }
 
     if (category == HugoPushCategory.approvalRequested ||
         category == HugoPushCategory.approvalAnswered) {
-      return approvalId != null ? '/approvals/$approvalId' : '/approvals';
+      if (approvalId != null && isSafeRouteSegment(approvalId!)) {
+        return '${HugoRoutes.approvals}?approval_id=${Uri.encodeQueryComponent(approvalId!)}';
+      }
+      return HugoRoutes.approvals;
     }
     if (category == HugoPushCategory.mfaQuickEntry &&
         botId != null &&
-        conversationId != null) {
-      final frag = challengeId != null ? '#mfa-$challengeId' : '#mfa';
-      return '/bots/$botId/c/$conversationId$frag';
+        conversationId != null &&
+        isSafeRouteSegment(botId!) &&
+        botId!.toLowerCase() != 'new' &&
+        isSafeRouteSegment(conversationId!)) {
+      final frag = challengeId != null && isSafeRouteSegment(challengeId!)
+          ? 'mfa-$challengeId'
+          : 'mfa';
+      return HugoRoutes.chatPath(botId!, conversationId!, fragment: frag);
     }
-    if (botId != null && conversationId != null) {
-      return '/bots/$botId/c/$conversationId';
+    if (botId != null &&
+        conversationId != null &&
+        isSafeRouteSegment(botId!) &&
+        botId!.toLowerCase() != 'new' &&
+        isSafeRouteSegment(conversationId!)) {
+      return HugoRoutes.chatPath(botId!, conversationId!);
     }
-    if (botId != null) {
-      return '/bots/$botId';
+    if (botId != null &&
+        isSafeRouteSegment(botId!) &&
+        botId!.toLowerCase() != 'new') {
+      return HugoRoutes.botPanelPath(botId!);
     }
-    return '/approvals';
+    return HugoRoutes.approvals;
   }
 }
 
@@ -229,6 +244,28 @@ class ForceUpdateDirective {
   final String minSupportedVersion;
   final String? updateUrl;
   final String? message;
+}
+
+/// Persistent storage hook for the currently registered push token ID so
+/// logout reliably unregisters tokens even after an app restart.
+abstract interface class HugoPushTokenIdStore {
+  Future<String?> readTokenId();
+  Future<void> writeTokenId(String? tokenId);
+}
+
+/// Default in-memory token ID store for tests and ephemeral sessions.
+class InMemoryHugoPushTokenIdStore implements HugoPushTokenIdStore {
+  InMemoryHugoPushTokenIdStore([this._tokenId]);
+
+  String? _tokenId;
+
+  @override
+  Future<String?> readTokenId() async => _tokenId;
+
+  @override
+  Future<void> writeTokenId(String? tokenId) async {
+    _tokenId = tokenId;
+  }
 }
 
 /// OS push bridge abstraction (APNs on iOS/macOS, FCM on Android, Web Push on web).
@@ -260,9 +297,10 @@ class MethodChannelHugoPushAdapter implements HugoPushPlatformAdapter {
 
 /// Deterministic in-memory adapter for unit and widget tests.
 class FakeHugoPushAdapter implements HugoPushPlatformAdapter {
-  FakeHugoPushAdapter({this.tokenToIssue});
+  FakeHugoPushAdapter({this.tokenToIssue, this.throwOnBadgeClear = false});
 
   String? tokenToIssue;
+  bool throwOnBadgeClear;
   int lastBadgeCount = 0;
   String? lastBadgeAccessibleLabel;
   int permissionRequests = 0;
@@ -275,6 +313,9 @@ class FakeHugoPushAdapter implements HugoPushPlatformAdapter {
 
   @override
   Future<void> setAppBadgeCount(int count, {String? accessibleLabel}) async {
+    if (throwOnBadgeClear && count == 0) {
+      throw PlatformException(code: 'badge_unavailable', message: 'Badge unsupported');
+    }
     lastBadgeCount = count < 0 ? 0 : count;
     lastBadgeAccessibleLabel = accessibleLabel;
   }
@@ -311,8 +352,10 @@ class HugoPushClientController {
     this.onForceUpdate,
     this.deviceId,
     this.deviceName,
+    HugoPushTokenIdStore? tokenIdStore,
     UiBuildInfo? buildInfo,
-  }) : buildInfo = buildInfo ?? UiBuildInfo.fromEnvironment();
+  })  : _tokenIdStore = tokenIdStore ?? InMemoryHugoPushTokenIdStore(),
+        buildInfo = buildInfo ?? UiBuildInfo.fromEnvironment();
 
   factory HugoPushClientController.withRepositories({
     required HugoPushPlatformAdapter adapter,
@@ -324,6 +367,7 @@ class HugoPushClientController {
     void Function(ForceUpdateDirective directive)? onForceUpdate,
     String? deviceId,
     String? deviceName,
+    HugoPushTokenIdStore? tokenIdStore,
     UiBuildInfo? buildInfo,
   }) {
     return HugoPushClientController(
@@ -332,6 +376,7 @@ class HugoPushClientController {
       endpointKind: endpointKind,
       deviceId: deviceId,
       deviceName: deviceName,
+      tokenIdStore: tokenIdStore,
       buildInfo: buildInfo,
       onNavigate: onNavigate,
       onForceUpdate: onForceUpdate,
@@ -350,7 +395,7 @@ class HugoPushClientController {
         await approvalRepository.answerApproval(
           approvalId,
           <String, Object?>{
-            'decision': decision,
+            'answer': decision,
             if (answeringDeviceId != null && answeringDeviceId.isNotEmpty)
               'answering_device_id': answeringDeviceId,
           },
@@ -370,6 +415,7 @@ class HugoPushClientController {
   final void Function(ForceUpdateDirective directive)? onForceUpdate;
   final String? deviceId;
   final String? deviceName;
+  final HugoPushTokenIdStore _tokenIdStore;
   final UiBuildInfo buildInfo;
 
   String? _registeredTokenId;
@@ -399,17 +445,24 @@ class HugoPushClientController {
     );
     final saved = await registerTokenFn(req, idempotencyKey: idempotencyKey);
     _registeredTokenId = saved.id;
+    await _tokenIdStore.writeTokenId(saved.id);
     return saved;
   }
 
-  /// Unregisters the active push token on logout and clears the OS app badge.
+  /// Unregisters the active push token on logout (including tokens persisted
+  /// across app restarts) and clears the OS app badge best-effort.
   Future<void> unregisterOnLogout({String? idempotencyKey}) async {
-    final tokenId = _registeredTokenId;
+    final tokenId = _registeredTokenId ?? await _tokenIdStore.readTokenId();
     _registeredTokenId = null;
-    await adapter.setAppBadgeCount(0, accessibleLabel: 'Ready');
+    try {
+      await adapter.setAppBadgeCount(0, accessibleLabel: 'Ready');
+    } catch (_) {
+      // Badge clearing is best-effort; never skip server-side token deletion.
+    }
     if (tokenId != null && tokenId.isNotEmpty) {
       await deleteTokenFn(tokenId, idempotencyKey: idempotencyKey);
     }
+    await _tokenIdStore.writeTokenId(null);
   }
 
   /// Syncs the OS app badge count from the shared [AttentionSnapshot] (`D-052`).

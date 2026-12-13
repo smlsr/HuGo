@@ -1,9 +1,20 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:hugo_api/hugo_api.dart';
 
+import '../../app/router.dart';
 import '../../data/repos/repo_result.dart';
 
-/// Parsed `hugo://` deep link target.
+final RegExp _safeSegmentPattern = RegExp(r'^[A-Za-z0-9_-]{1,128}$');
+final RegExp _encodedTraversalOrSlash =
+    RegExp(r'%2f|%5c|%2e|%00', caseSensitive: false);
+final RegExp _controlCharsPattern = RegExp(r'[\x00-\x1f\x7f]');
+
+/// Returns true iff [segment] is a safe identifier/slug segment with no slashes,
+/// backslashes, traversal dots, percent encodings, query, or fragment chars.
+bool isSafeRouteSegment(String segment) => _safeSegmentPattern.hasMatch(segment);
+
+/// Parsed `hugo://` deep link target mapped strictly to routes registered in
+/// `HugoRoutes` (`apps/hugo_app/lib/app/router.dart`).
 @immutable
 class HugoDeepLinkTarget {
   const HugoDeepLinkTarget({
@@ -24,21 +35,252 @@ class HugoDeepLinkTarget {
 }
 
 enum HugoDeepLinkKind {
+  roster,
   bot,
   conversation,
   approvals,
   approvalDetail,
   settingsDevices,
+  settings,
+  routines,
   audit,
+  share,
+  voice,
   notFound,
 }
 
+bool _hasRawPathInjection(String raw) {
+  if (raw.isEmpty ||
+      _controlCharsPattern.hasMatch(raw) ||
+      raw.contains(r'\') ||
+      _encodedTraversalOrSlash.hasMatch(raw)) {
+    return true;
+  }
+  return false;
+}
+
+HugoDeepLinkTarget _mapAllowedSegments(
+  List<String> segments, {
+  String? fragment,
+  Map<String, String> queryParameters = const <String, String>{},
+}) {
+  if (segments.isEmpty) {
+    return const HugoDeepLinkTarget(
+      route: HugoRoutes.roster,
+      kind: HugoDeepLinkKind.roster,
+    );
+  }
+  for (final seg in segments) {
+    if (!isSafeRouteSegment(seg)) {
+      return const HugoDeepLinkTarget(
+        route: '/not-found',
+        kind: HugoDeepLinkKind.notFound,
+      );
+    }
+  }
+  String? validFrag;
+  if (fragment != null && fragment.isNotEmpty) {
+    if (!isSafeRouteSegment(fragment)) {
+      return const HugoDeepLinkTarget(
+        route: '/not-found',
+        kind: HugoDeepLinkKind.notFound,
+      );
+    }
+    validFrag = fragment;
+  }
+  final suffix = validFrag != null ? '#$validFrag' : '';
+
+  if (segments[0] == 'roster' && segments.length == 1) {
+    return HugoDeepLinkTarget(
+      route: '${HugoRoutes.roster}$suffix',
+      kind: HugoDeepLinkKind.roster,
+      fragment: validFrag,
+    );
+  }
+  if (segments[0] == 'share' && segments.length == 1) {
+    return const HugoDeepLinkTarget(
+      route: HugoRoutes.roster,
+      kind: HugoDeepLinkKind.share,
+    );
+  }
+  if (segments[0] == 'voice' && segments.length == 1) {
+    return const HugoDeepLinkTarget(
+      route: HugoRoutes.roster,
+      kind: HugoDeepLinkKind.voice,
+    );
+  }
+  if (segments[0] == 'voice' && segments.length == 2) {
+    final botSlug = segments[1];
+    if (botSlug.toLowerCase() == 'new') {
+      return const HugoDeepLinkTarget(
+        route: '/not-found',
+        kind: HugoDeepLinkKind.notFound,
+      );
+    }
+    return HugoDeepLinkTarget(
+      route: '${HugoRoutes.botPanelPath(botSlug)}$suffix',
+      kind: HugoDeepLinkKind.voice,
+      botId: botSlug,
+      fragment: validFrag,
+    );
+  }
+  if (segments[0] == 'bots' && segments.length == 2) {
+    final botId = segments[1];
+    // Reject `new` so bot deep links cannot collide with the `/bots/new` wizard.
+    if (botId.toLowerCase() == 'new') {
+      return const HugoDeepLinkTarget(
+        route: '/not-found',
+        kind: HugoDeepLinkKind.notFound,
+      );
+    }
+    return HugoDeepLinkTarget(
+      route: '${HugoRoutes.botPanelPath(botId)}$suffix',
+      kind: HugoDeepLinkKind.bot,
+      botId: botId,
+      fragment: validFrag,
+    );
+  }
+  if (segments[0] == 'bots' && segments.length == 3) {
+    final botId = segments[1];
+    if (botId.toLowerCase() == 'new') {
+      return const HugoDeepLinkTarget(
+        route: '/not-found',
+        kind: HugoDeepLinkKind.notFound,
+      );
+    }
+    switch (segments[2]) {
+      case 'panel':
+        return HugoDeepLinkTarget(
+          route: '${HugoRoutes.botPanelPath(botId)}$suffix',
+          kind: HugoDeepLinkKind.bot,
+          botId: botId,
+          fragment: validFrag,
+        );
+      case 'teach':
+        return HugoDeepLinkTarget(
+          route: '${HugoRoutes.teachPath(botId)}$suffix',
+          kind: HugoDeepLinkKind.bot,
+          botId: botId,
+          fragment: validFrag,
+        );
+      case 'memory':
+        return HugoDeepLinkTarget(
+          route: '${HugoRoutes.botMemoryPath(botId)}$suffix',
+          kind: HugoDeepLinkKind.bot,
+          botId: botId,
+          fragment: validFrag,
+        );
+    }
+  }
+  if (segments[0] == 'bots' && segments.length == 4 && segments[2] == 'c') {
+    final botId = segments[1];
+    final convId = segments[3];
+    if (botId.toLowerCase() == 'new') {
+      return const HugoDeepLinkTarget(
+        route: '/not-found',
+        kind: HugoDeepLinkKind.notFound,
+      );
+    }
+    return HugoDeepLinkTarget(
+      route: HugoRoutes.chatPath(botId, convId, fragment: validFrag),
+      kind: HugoDeepLinkKind.conversation,
+      botId: botId,
+      conversationId: convId,
+      fragment: validFrag,
+    );
+  }
+  if (segments[0] == 'approvals' && segments.length == 1) {
+    final qId = queryParameters['approval_id'];
+    if (qId != null && qId.isNotEmpty) {
+      if (!isSafeRouteSegment(qId)) {
+        return const HugoDeepLinkTarget(
+          route: '/not-found',
+          kind: HugoDeepLinkKind.notFound,
+        );
+      }
+      return HugoDeepLinkTarget(
+        route: '${HugoRoutes.approvals}?approval_id=${Uri.encodeQueryComponent(qId)}$suffix',
+        kind: HugoDeepLinkKind.approvalDetail,
+        approvalId: qId,
+        fragment: validFrag,
+      );
+    }
+    return HugoDeepLinkTarget(
+      route: '${HugoRoutes.approvals}$suffix',
+      kind: HugoDeepLinkKind.approvals,
+      fragment: validFrag,
+    );
+  }
+  if (segments[0] == 'approvals' && segments.length == 2) {
+    final approvalId = segments[1];
+    return HugoDeepLinkTarget(
+      route: '${HugoRoutes.approvals}?approval_id=${Uri.encodeQueryComponent(approvalId)}$suffix',
+      kind: HugoDeepLinkKind.approvalDetail,
+      approvalId: approvalId,
+      fragment: validFrag,
+    );
+  }
+  if (segments[0] == 'devices' && segments.length == 1) {
+    return const HugoDeepLinkTarget(
+      route: HugoRoutes.devices,
+      kind: HugoDeepLinkKind.settingsDevices,
+    );
+  }
+  if (segments[0] == 'settings' &&
+      segments.length == 2 &&
+      segments[1] == 'devices') {
+    return const HugoDeepLinkTarget(
+      route: HugoRoutes.devices,
+      kind: HugoDeepLinkKind.settingsDevices,
+    );
+  }
+  if (segments[0] == 'settings' && segments.length == 1) {
+    return const HugoDeepLinkTarget(
+      route: HugoRoutes.settings,
+      kind: HugoDeepLinkKind.settings,
+    );
+  }
+  if (segments[0] == 'routines' && segments.length == 1) {
+    return const HugoDeepLinkTarget(
+      route: HugoRoutes.routines,
+      kind: HugoDeepLinkKind.routines,
+    );
+  }
+  if (segments[0] == 'audit' && segments.length == 1) {
+    return const HugoDeepLinkTarget(
+      route: HugoRoutes.audit,
+      kind: HugoDeepLinkKind.audit,
+    );
+  }
+
+  return const HugoDeepLinkTarget(
+    route: '/not-found',
+    kind: HugoDeepLinkKind.notFound,
+  );
+}
+
 /// Parses a `hugo://` deep link URI strictly, rejecting unknown schemes,
-/// traversal segments (`..`), and unrecognised hosts.
+/// raw percent-encoded path separators/traversal (`%2f`, `%5c`, `%2e`),
+/// unallowlisted route segments, and unrecognised hosts.
 HugoDeepLinkTarget parseHugoDeepLink(String rawUri) {
   final trimmed = rawUri.trim();
+  if (_hasRawPathInjection(trimmed)) {
+    return const HugoDeepLinkTarget(
+      route: '/not-found',
+      kind: HugoDeepLinkKind.notFound,
+    );
+  }
   final uri = Uri.tryParse(trimmed);
-  if (uri == null || uri.scheme.toLowerCase() != 'hugo') {
+  if (uri == null ||
+      uri.scheme.toLowerCase() != 'hugo' ||
+      uri.userInfo.isNotEmpty) {
+    return const HugoDeepLinkTarget(
+      route: '/not-found',
+      kind: HugoDeepLinkKind.notFound,
+    );
+  }
+
+  if (_hasRawPathInjection(uri.path.isEmpty ? 'ok' : uri.path)) {
     return const HugoDeepLinkTarget(
       route: '/not-found',
       kind: HugoDeepLinkKind.notFound,
@@ -49,73 +291,53 @@ HugoDeepLinkTarget parseHugoDeepLink(String rawUri) {
     if (uri.host.isNotEmpty) uri.host,
     ...uri.pathSegments.where((s) => s.isNotEmpty),
   ];
-  if (segments.isEmpty || segments.any((s) => s == '.' || s == '..')) {
+  if (segments.isEmpty) {
     return const HugoDeepLinkTarget(
       route: '/not-found',
       kind: HugoDeepLinkKind.notFound,
     );
   }
 
-  final frag = uri.fragment.isNotEmpty ? uri.fragment : null;
-  final suffix = frag != null ? '#$frag' : '';
-
-  if (segments[0] == 'bots' && segments.length == 2) {
-    final botId = segments[1];
-    return HugoDeepLinkTarget(
-      route: '/bots/$botId$suffix',
-      kind: HugoDeepLinkKind.bot,
-      botId: botId,
-      fragment: frag,
-    );
-  }
-  if (segments[0] == 'bots' &&
-      segments.length == 4 &&
-      segments[2] == 'c') {
-    final botId = segments[1];
-    final convId = segments[3];
-    return HugoDeepLinkTarget(
-      route: '/bots/$botId/c/$convId$suffix',
-      kind: HugoDeepLinkKind.conversation,
-      botId: botId,
-      conversationId: convId,
-      fragment: frag,
-    );
-  }
-  if (segments[0] == 'approvals' && segments.length == 1) {
-    return HugoDeepLinkTarget(
-      route: '/approvals$suffix',
-      kind: HugoDeepLinkKind.approvals,
-      fragment: frag,
-    );
-  }
-  if (segments[0] == 'approvals' && segments.length == 2) {
-    final approvalId = segments[1];
-    return HugoDeepLinkTarget(
-      route: '/approvals/$approvalId$suffix',
-      kind: HugoDeepLinkKind.approvalDetail,
-      approvalId: approvalId,
-      fragment: frag,
-    );
-  }
-  if (segments[0] == 'settings' &&
-      segments.length == 2 &&
-      segments[1] == 'devices') {
-    return const HugoDeepLinkTarget(
-      route: '/settings/devices',
-      kind: HugoDeepLinkKind.settingsDevices,
-    );
-  }
-  if (segments[0] == 'audit' && segments.length == 1) {
-    return const HugoDeepLinkTarget(
-      route: '/audit',
-      kind: HugoDeepLinkKind.audit,
-    );
-  }
-
-  return const HugoDeepLinkTarget(
-    route: '/not-found',
-    kind: HugoDeepLinkKind.notFound,
+  return _mapAllowedSegments(
+    segments,
+    fragment: uri.fragment.isNotEmpty ? uri.fragment : null,
+    queryParameters: uri.queryParameters,
   );
+}
+
+/// Validates an internal app route (either a `hugo://` URI or an allowlisted
+/// app-relative `/...` route), checking decoded segments strictly against
+/// registered `HugoRoutes` paths. Returns `null` if invalid or outside allowlist.
+String? sanitizeInternalAppRoute(String? raw) {
+  if (raw == null) return null;
+  final trimmed = raw.trim();
+  if (_hasRawPathInjection(trimmed)) {
+    return null;
+  }
+
+  if (trimmed.startsWith('/')) {
+    if (trimmed.startsWith('//')) return null;
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null || uri.hasScheme || uri.hasAuthority) return null;
+    if (uri.path == '/') {
+      if (uri.fragment.isNotEmpty && !isSafeRouteSegment(uri.fragment)) {
+        return null;
+      }
+      return uri.fragment.isNotEmpty
+          ? '${HugoRoutes.roster}#${uri.fragment}'
+          : HugoRoutes.roster;
+    }
+    final segments = uri.pathSegments.where((s) => s.isNotEmpty).toList();
+    final target = _mapAllowedSegments(
+      segments,
+      fragment: uri.fragment.isNotEmpty ? uri.fragment : null,
+      queryParameters: uri.queryParameters,
+    );
+    return target.kind == HugoDeepLinkKind.notFound ? null : target.route;
+  }
+
+  final target = parseHugoDeepLink(trimmed);
+  return target.kind == HugoDeepLinkKind.notFound ? null : target.route;
 }
 
 /// Resolution result when opening a `hugo://` deep link in the active account.
@@ -280,7 +502,9 @@ class HugoFileDropController {
         continue;
       }
       if (file.sizeBytes < 0 || file.sizeBytes > maxFileBytes) {
-        rejected.add('$trimmedName: exceeds ${(maxFileBytes / (1024 * 1024)).round()} MiB limit');
+        rejected.add(
+          '$trimmedName: exceeds ${(maxFileBytes / (1024 * 1024)).round()} MiB limit',
+        );
         continue;
       }
       accepted.add(

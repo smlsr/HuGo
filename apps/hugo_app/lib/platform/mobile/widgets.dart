@@ -2,6 +2,9 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:hugo_attention/hugo_attention.dart';
 
+import '../../app/router.dart';
+import '../native/links.dart';
+
 /// Home-screen widget snapshot pushed to iOS WidgetKit and Android AppWidget.
 @immutable
 class HugoMobileWidgetData {
@@ -146,7 +149,9 @@ class HugoMobileWidgetsController {
       activeRuns: snapshot.totals.working,
       badgeCount: snapshot.badgeCount,
       badgeText: snapshot.badgeText,
-      primaryRoute: snapshot.primaryTarget?.route ?? '/approvals',
+      primaryRoute:
+          sanitizeInternalAppRoute(snapshot.primaryTarget?.route) ??
+          HugoRoutes.approvals,
     );
     await adapter.updateHomeWidget(data);
     return data;

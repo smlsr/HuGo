@@ -42,7 +42,7 @@ struct HugoAppShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
             intent: AskHugoBotIntent(),
-            phrases: ["Ask \(\.$botSlug) in \(.applicationName)", "Ask \(.applicationName)"],
+            phrases: ["Ask \(.applicationName)", "Message a bot in \(.applicationName)"],
             shortTitle: "Ask HUGO Bot",
             systemImageName: "bubble.left.and.bubble.right"
         )

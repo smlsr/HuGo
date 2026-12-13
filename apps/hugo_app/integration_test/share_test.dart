@@ -211,5 +211,89 @@ void main() {
       expect(la.statusLabel, 'Needs input (2)');
       expect(widgetAdapter.activeLiveActivities['01JRUN_9']?.statusLabel, 'Needs input (2)');
     });
+
+    testWidgets('Bugbot R1 (#30, #31, #34): unique share keys, attachment metadata, bot picker didUpdateWidget, and HTTP 426 problem+json parsing', (tester) async {
+      final keys = <String>[];
+      final texts = <String>[];
+      final shareCtrl = HugoShareSheetController(
+        isSignedIn: () => true,
+        sendSharedMessage: ({required botId, required text, required attachments, required idempotencyKey}) async {
+          keys.add(idempotencyKey);
+          texts.add(text);
+          return 'conv-share';
+        },
+      );
+
+      // #30: attachment metadata included alongside text/URL & distinct keys on repeat submit.
+      const payload = HugoSharedPayload(
+        text: 'Review this diagram',
+        url: 'https://hugo.ai/spec',
+        attachments: <HugoSharedAttachment>[
+          HugoSharedAttachment(name: 'arch.png', uri: 'file:///tmp/arch.png', mimeType: 'image/png', sizeBytes: 1024),
+        ],
+      );
+      await shareCtrl.submitShare(payload: payload, botId: 'atlas');
+      await shareCtrl.submitShare(payload: payload, botId: 'atlas');
+      expect(keys.toSet().length, 2);
+      expect(keys.every((k) => k.length <= 128), isTrue);
+      expect(texts.first, contains('Review this diagram'));
+      expect(texts.first, contains('https://hugo.ai/spec'));
+      expect(texts.first, contains('arch.png'));
+
+      // #31: didUpdateWidget reconciles _selectedBotId when bots list loads asynchronously or empties.
+      await tester.pumpWidget(
+        MaterialApp(
+          home: HugoShareSheetView(
+            controller: shareCtrl,
+            isSignedIn: true,
+            payload: payload,
+            bots: const <Bot>[],
+          ),
+        ),
+      );
+      expect(tester.widget<FilledButton>(find.byKey(const Key('share-sheet-send-btn'))).onPressed, isNull);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: HugoShareSheetView(
+            controller: shareCtrl,
+            isSignedIn: true,
+            payload: payload,
+            bots: <Bot>[Bot(id: '01JBOT_HERA', name: 'Hera')],
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(tester.widget<FilledButton>(find.byKey(const Key('share-sheet-send-btn'))).onPressed, isNotNull);
+
+      // #34: HTTP 426 application/problem+json body parsed with strict https:// URL validation.
+      final updCtrl = HugoMobileUpdateController(
+        adapter: FakeHugoMobileUpdateAdapter(),
+        platform: HugoMobileStorePlatform.ios,
+      );
+      final enforced = updCtrl.inspectServerResponse(
+        statusCode: 426,
+        headers: const <String, String>{},
+        responseBody: '{"status":426,"code":"HUGO_FORCE_UPDATE_REQUIRED","min_supported_version":"0.3.0","update_url":"https://apps.apple.com/app/hugo","release_notes_url":"https://hugo.ai/notes/0.3.0","message":"Critical patch"}',
+      );
+      expect(enforced, isTrue);
+      expect(updCtrl.activeRequirement?.minSupportedVersion, '0.3.0');
+      expect(updCtrl.activeRequirement?.updateUrl, 'https://apps.apple.com/app/hugo');
+      expect(updCtrl.activeRequirement?.releaseNotesUrl, 'https://hugo.ai/notes/0.3.0');
+      expect(updCtrl.activeRequirement?.message, 'Critical patch');
+
+      // Malicious javascript: update_url falls back to canonical https store URL.
+      updCtrl.inspectServerResponse(
+        statusCode: 426,
+        headers: const <String, String>{},
+        responseBody: const <String, Object?>{
+          'min_supported_version': '0.4.0',
+          'update_url': 'javascript:alert(1)',
+          'release_notes_url': 'http://insecure.example/notes',
+        },
+      );
+      expect(updCtrl.activeRequirement?.updateUrl, 'https://apps.apple.com/app/hugo');
+      expect(updCtrl.activeRequirement?.releaseNotesUrl, isNull);
+    });
   });
 }

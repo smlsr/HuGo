@@ -1,8 +1,10 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import '../../app/router.dart';
 import '../../data/repos/approval_repository.dart';
 import '../push/push.dart';
+import 'links.dart';
 
 /// Actionable desktop OS notification button definition.
 @immutable
@@ -151,7 +153,7 @@ class HugoDesktopNotificationsController {
         await approvalRepository.answerApproval(
           approvalId,
           <String, Object?>{
-            'decision': decision,
+            'answer': decision,
             if (answeringDeviceId != null && answeringDeviceId.isNotEmpty)
               'answering_device_id': answeringDeviceId,
           },
@@ -241,7 +243,9 @@ class HugoDesktopNotificationsController {
       return true;
     }
 
-    final route = approvalId != null ? '/approvals/$approvalId' : '/approvals';
+    final route = (approvalId != null && isSafeRouteSegment(approvalId))
+        ? '${HugoRoutes.approvals}?approval_id=${Uri.encodeQueryComponent(approvalId)}'
+        : HugoRoutes.approvals;
     onNavigate(route);
     return true;
   }
