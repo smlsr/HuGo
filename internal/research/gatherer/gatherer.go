@@ -1008,33 +1008,42 @@ func sanitizeQueryValues(q url.Values) (url.Values, bool) {
 	return q, changed
 }
 
-func sanitizeFallbackQuery(rawQuery string) string {
+func sanitizeRawQuery(rawQuery string) string {
 	if rawQuery == "" {
 		return ""
 	}
 	if q, err := url.ParseQuery(rawQuery); err == nil {
-		cleaned, _ := sanitizeQueryValues(q)
+		cleaned, changed := sanitizeQueryValues(q)
+		if !changed {
+			return rawQuery
+		}
 		return cleaned.Encode()
 	}
-	parts := strings.Split(rawQuery, "&")
+	// Fallback when rawQuery contains semicolon separators or malformed percent-escapes:
+	// split on both '&' and ';' and fail closed on any malformed escape, sensitive key,
+	// or prompt-injection key/value.
+	parts := strings.FieldsFunc(rawQuery, func(r rune) bool {
+		return r == '&' || r == ';'
+	})
 	kept := make([]string, 0, len(parts))
 	for _, part := range parts {
 		if part == "" {
 			continue
 		}
-		k, v, _ := strings.Cut(part, "=")
-		decK, err := url.QueryUnescape(k)
-		if err != nil {
-			decK = k
-		}
-		decV, err := url.QueryUnescape(v)
-		if err != nil {
-			decV = v
+		k, v, hasEq := strings.Cut(part, "=")
+		decK, errK := url.QueryUnescape(k)
+		decV, errV := url.QueryUnescape(v)
+		if errK != nil || errV != nil {
+			continue
 		}
 		if isSensitiveQueryParam(decK) || ContainsPromptInjection(decK) || ContainsPromptInjection(decV) {
 			continue
 		}
-		kept = append(kept, part)
+		if hasEq {
+			kept = append(kept, url.QueryEscape(decK)+"="+url.QueryEscape(decV))
+		} else {
+			kept = append(kept, url.QueryEscape(decK))
+		}
 	}
 	return strings.Join(kept, "&")
 }
@@ -1064,9 +1073,7 @@ func sanitizeSourceURI(rawURI string, scrubber ports.SecretScrubber) string {
 	if parsed, err := url.Parse(s); err == nil && parsed.Scheme != "" {
 		parsed.User = nil
 		if parsed.RawQuery != "" {
-			if cleaned, changed := sanitizeQueryValues(parsed.Query()); changed {
-				parsed.RawQuery = cleaned.Encode()
-			}
+			parsed.RawQuery = sanitizeRawQuery(parsed.RawQuery)
 		}
 		if ContainsPromptInjection(parsed.Path) {
 			parsed.Path = ""
@@ -1091,7 +1098,7 @@ func sanitizeSourceURI(rawURI string, scrubber ports.SecretScrubber) string {
 			query = base[idx+1:]
 			base = base[:idx]
 		}
-		query = sanitizeFallbackQuery(query)
+		query = sanitizeRawQuery(query)
 		if decFrag, err := url.PathUnescape(fragment); (err == nil && ContainsPromptInjection(decFrag)) || ContainsPromptInjection(fragment) {
 			fragment = ""
 		}

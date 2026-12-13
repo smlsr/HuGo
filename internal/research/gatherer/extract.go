@@ -36,11 +36,14 @@ var (
 	}
 
 	// Case-insensitive HTML stripping that preserves paragraph/block boundaries as newlines.
+	// Per the HTML5 tag-open grammar, real markup tags require `<` to be followed immediately
+	// (with no leading whitespace or digit) by `[A-Za-z]`, `/[A-Za-z]`, `![A-Za-z-[]`, or `?[A-Za-z]`,
+	// so prose comparisons like `latency < 5 ms`, `a < b`, or `score &lt; baseline` are preserved.
 	htmlScriptRe      = regexp.MustCompile(`(?is)<script\b[^>]*>.*?</script>`)
 	htmlStyleRe       = regexp.MustCompile(`(?is)<style\b[^>]*>.*?</style>`)
 	htmlBlockTagRe    = regexp.MustCompile(`(?i)</?(?:p|div|li|tr|td|th|br|hr|h[1-6]|section|article|header|footer|aside|blockquote|pre|ul|ol|table|thead|tbody)\b[^>]*>`)
-	htmlTagRe         = regexp.MustCompile(`<[^>]+>`)
-	htmlUnclosedTagRe = regexp.MustCompile(`(?i)<\s*/?\s*(?:[a-z][a-z0-9:-]*|[!?])[^>\r\n]*`)
+	htmlTagRe         = regexp.MustCompile(`(?i)<(?:/?[a-z][a-z0-9:-]*(?:[\s/][^>]*)?|!(?:--[\s\S]*?--|[a-z\[][^>]*)|\?[a-z][^>]*)>`)
+	htmlUnclosedTagRe = regexp.MustCompile(`(?i)<(?:/?[a-z][a-z0-9:-]*(?:[\s/][^>\r\n]*)?|!(?:--|[a-z\[])[^>\r\n]*|\?[a-z][^>\r\n]*)`)
 	sentenceSplitRe   = regexp.MustCompile(`(?m)(?:\r?\n)+|(?:\.\s+)`)
 
 	// numericFigureRe extracts currency, percentage, duration, or scaled numeric figures
