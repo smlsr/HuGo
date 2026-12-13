@@ -92,6 +92,17 @@ describe('CR-032 EntityLabel & Control Padding', () => {
     );
     expect(el).toHaveAttribute('data-id-pinned', 'false');
     expect(el).toHaveTextContent('Scout Bot');
+
+    // Returning to the original id stays unpinned instead of re-pinning stale state
+    rerender(
+      <EntityLabel
+        id="bot_01J0ATLAS000000000000001"
+        displayName="Atlas Ops Bot"
+        testId="reused-entity"
+      />,
+    );
+    expect(el).toHaveAttribute('data-id-pinned', 'false');
+    expect(el).toHaveTextContent('Atlas Ops Bot');
   });
 
   it('AC1: formats clean friendly fallback when displayName is missing or identical to a UUID/opaque ID, and supports nested mode inside clickable buttons', async () => {
@@ -131,7 +142,8 @@ describe('CR-032 EntityLabel & Control Padding', () => {
 
     const nestedEl = screen.getByTestId('nested-entity');
     expect(nestedEl.tagName).toBe('SPAN');
-    expect(nestedEl).toHaveAttribute('role', 'button');
+    expect(nestedEl).not.toHaveAttribute('role');
+    expect(nestedEl).not.toHaveAttribute('tabindex');
     await user.click(nestedEl);
     expect(outerClick).not.toHaveBeenCalled();
     expect(nestedEl).toHaveTextContent('bot_01J0NESTED0000000000001');

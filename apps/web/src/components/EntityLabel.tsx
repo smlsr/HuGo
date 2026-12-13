@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent } from 'react';
+import { useEffect, useId, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
 import { cn } from './ui/cn';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -85,8 +85,8 @@ export interface EntityLabelProps {
   className?: string;
   testId?: string;
   /**
-   * Render `<span role="button">` instead of `<button>` when nested inside
-   * another interactive button or link row to preserve valid DOM nesting.
+   * Render a non-focusable `<span>` instead of `<button>` when nested inside
+   * another interactive button or link row to preserve valid HTML/ARIA nesting.
    */
   nested?: boolean;
 }
@@ -113,6 +113,11 @@ export function EntityLabel({
   const resolvedLabel = hasUsableDisplay
     ? cleanDisplay
     : formatFriendlyEntityFallback(cleanId, fallbackLabel);
+
+  useEffect(() => {
+    setPinnedId(null);
+    setHovered(false);
+  }, [cleanId]);
 
   useEffect(() => {
     if (!pinned) {
@@ -158,14 +163,6 @@ export function EntityLabel({
     setPinnedId((prev) => (prev === cleanId ? null : cleanId));
   };
 
-  const handleKeyToggle = (event: KeyboardEvent<HTMLElement>) => {
-    if (event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault();
-      event.stopPropagation();
-      setPinnedId((prev) => (prev === cleanId ? null : cleanId));
-    }
-  };
-
   const titleText = pinned
     ? `${resolvedLabel} — click to show name`
     : `ID: ${cleanId} — click to pin`;
@@ -204,7 +201,6 @@ export function EntityLabel({
     'data-entity-id': cleanId,
     'data-id-pinned': pinned ? 'true' : 'false',
     'data-entity-label-trigger': 'true',
-    'aria-pressed': pinned,
     'aria-describedby': showTooltip ? tooltipId : undefined,
     title: titleText,
     onClick: handleToggle,
@@ -223,11 +219,11 @@ export function EntityLabel({
   return (
     <span ref={wrapRef} className="relative inline-flex max-w-full items-center align-baseline">
       {nested ? (
-        <span role="button" tabIndex={0} onKeyDown={handleKeyToggle} {...sharedProps}>
+        <span {...sharedProps}>
           {pinned ? cleanId : resolvedLabel}
         </span>
       ) : (
-        <button type="button" {...sharedProps}>
+        <button type="button" aria-pressed={pinned} {...sharedProps}>
           {pinned ? cleanId : resolvedLabel}
         </button>
       )}
