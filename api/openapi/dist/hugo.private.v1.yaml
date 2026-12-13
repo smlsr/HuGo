@@ -512,6 +512,87 @@ paths:
         obj: member
       x-status: implemented
       x-ticket: API-ACCOUNTS
+  /api/v1/accounts/{accountId}/summary:
+    get:
+      description: |
+        Returns the Team/Org or personal workspace metadata (`kind`, `membership_type`),
+        counts (`member_count`, `bot_count`, `channel_count`, `connector_count`, `rule_count`),
+        shared Org bots, and active Org policy/approval rules inherited by Org members (`CR-030`).
+        Cross-tenant requests fail closed with `404 not_found`.
+      operationId: getAccountSummary
+      parameters:
+        - description: Target tenant account ULID (or slug resolved to the caller's
+            account).
+          example: 01J0000000000000000000ACME
+          in: path
+          name: accountId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              example:
+                account:
+                  id: 01J0000000000000000000ACME
+                  kind: org
+                  name: Acme Robotics
+                  plan_id: pro
+                  slug: acme
+                account_kind: org
+                bot_count: 4
+                channel_count: 1
+                connector_count: 2
+                member_count: 5
+                membership_type: member
+                policy_rules:
+                  - id: 01J0SEED000000000000POL001
+                    reason: External sends require org approval
+                    rule_id: org-approve-external-send
+                    scope: account
+                    then: ask
+                    when_cel: kind == 'send'
+                rule_count: 1
+                shared_bots:
+                  - approval_mode: ask
+                    description: Executive assistant bot
+                    id: 01J0SEED0000000000000B0T01
+                    name: atlas
+              schema:
+                $ref: '#/components/schemas/AccountSummary'
+          description: OK
+          headers:
+            X-Hugo-Version:
+              $ref: '#/components/headers/Version'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateRemaining'
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "429":
+          $ref: '#/components/responses/RateLimited'
+        "500":
+          $ref: '#/components/responses/Internal'
+        "503":
+          $ref: '#/components/responses/Unavailable'
+      security:
+        - session: []
+        - apiKey: []
+      summary: Get Team/Org summary, shared resources, and active policy rules
+      tags:
+        - accounts
+      x-audience: external
+      x-authz:
+        act: read
+        obj: account
+      x-status: implemented
+      x-ticket: CR-030
   /api/v1/addresses:
     get:
       description: |
@@ -2648,6 +2729,27 @@ paths:
           name: until
           schema:
             type: string
+        - description: Case-insensitive substring search across actor, action, kind,
+            target, rule_id, and outcome.
+          in: query
+          name: q
+          schema:
+            type: string
+        - description: Filter events by resource type or kind (`kind` or `target`
+            resource prefix).
+          in: query
+          name: resource_type
+          schema:
+            type: string
+        - description: Sort order by ULID (`asc` or `desc`; defaults to `desc` newest-first
+            when specified, or `asc` when omitted for cursor compatibility).
+          in: query
+          name: order
+          schema:
+            enum:
+              - asc
+              - desc
+            type: string
       responses:
         "200":
           content:
@@ -2806,6 +2908,18 @@ paths:
         - description: Inclusive RFC 3339 upper bound on event timestamp (`at <= until`).
           in: query
           name: until
+          schema:
+            type: string
+        - description: Case-insensitive substring search across actor, action, kind,
+            target, rule_id, and outcome.
+          in: query
+          name: q
+          schema:
+            type: string
+        - description: Filter events by resource type or kind (`kind` or `target`
+            resource prefix).
+          in: query
+          name: resource_type
           schema:
             type: string
       responses:
@@ -23438,6 +23552,294 @@ paths:
         obj: platform_admin
       x-status: implemented
       x-ticket: CAP-PLAT-ADMIN-STORE-API
+  /api/v1/platform/audit/events:
+    get:
+      description: |
+        Returns immutable hash-chained audit events from `platform_admin_audit`
+        (`scope=platform`), cross-org `audit_events` (`scope=org`), or a merged
+        chronological view (`scope=all`, default) with search and filters (`CR-030`).
+        Enforced strictly by Casbin `x-authz: {obj: platform_audit, act: read}`.
+      operationId: listPlatformAuditEvents
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - description: Audit log source scope (`all`, `platform`, or `org`; defaults
+            to `all`).
+          in: query
+          name: scope
+          required: false
+          schema:
+            enum:
+              - all
+              - platform
+              - org
+            type: string
+        - description: Optional tenant account ULID filter when querying `org` or
+            `all` scope.
+          in: query
+          name: account_id
+          required: false
+          schema:
+            type: string
+        - description: Filter by exact actor identifier or email.
+          in: query
+          name: actor
+          required: false
+          schema:
+            type: string
+        - description: Filter by exact action name.
+          in: query
+          name: action
+          required: false
+          schema:
+            type: string
+        - description: Filter by resource type or kind.
+          in: query
+          name: resource_type
+          required: false
+          schema:
+            type: string
+        - description: Filter by event outcome (`allow`, `deny`, `ok`, `error`, `ask`,
+            `rejected`).
+          in: query
+          name: outcome
+          required: false
+          schema:
+            type: string
+        - description: Case-insensitive substring search across actor, action, resource_type,
+            resource_id, reason, and outcome.
+          in: query
+          name: q
+          required: false
+          schema:
+            type: string
+        - description: Inclusive RFC 3339 lower bound on timestamp.
+          in: query
+          name: since
+          required: false
+          schema:
+            type: string
+        - description: Inclusive RFC 3339 upper bound on timestamp.
+          in: query
+          name: until
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              example:
+                chain_valid: true
+                items:
+                  - action: platform.org.created
+                    actor: platform-admin@hugo.test
+                    at: "2026-12-13T18:00:00Z"
+                    hash: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+                    hash_prev: "0000000000000000000000000000000000000000000000000000000000000000"
+                    id: 01J00000000000000000PAUD01
+                    outcome: allow
+                    reason: Created Team/Org Acme Robotics
+                    resource_id: 01J0000000000000000000ACME
+                    resource_type: account
+                    scope: platform
+              schema:
+                $ref: '#/components/schemas/PlatformAuditEventList'
+          description: Platform and cross-org audit events page.
+          headers:
+            Cache-Control:
+              description: Always `no-store`.
+              schema:
+                type: string
+            X-Hugo-Commit:
+              description: 9-character lowercase commit short hash (or dev) of the
+                responding API instance.
+              schema:
+                type: string
+            X-Hugo-Version:
+              $ref: '#/components/headers/Version'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateRemaining'
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "422":
+          $ref: '#/components/responses/Validation'
+        "429":
+          $ref: '#/components/responses/RateLimited'
+        "500":
+          $ref: '#/components/responses/Internal'
+        "503":
+          $ref: '#/components/responses/Unavailable'
+      security:
+        - session: []
+        - apiKey: []
+      summary: List Platform / System and Cross-Org Audit Events (Platform Admin)
+      tags:
+        - platform
+      x-audience: internal
+      x-authz:
+        act: read
+        obj: platform_audit
+      x-status: implemented
+      x-ticket: CR-030
+  /api/v1/platform/audit/export:
+    get:
+      description: |
+        Exports filtered Platform/System and cross-org audit events as CSV, JSON,
+        or NDJSON (`CR-030`). Enforced strictly by Casbin `platform_audit:read`.
+      operationId: exportPlatformAuditEvents
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - description: Export format (`csv`, `json`, or `ndjson`; defaults to `csv`).
+          in: query
+          name: format
+          required: false
+          schema:
+            enum:
+              - csv
+              - json
+              - ndjson
+            type: string
+        - description: Audit log source scope (`all`, `platform`, or `org`; defaults
+            to `all`).
+          in: query
+          name: scope
+          required: false
+          schema:
+            enum:
+              - all
+              - platform
+              - org
+            type: string
+        - description: Optional tenant account ULID filter.
+          in: query
+          name: account_id
+          required: false
+          schema:
+            type: string
+        - description: Filter by actor.
+          in: query
+          name: actor
+          required: false
+          schema:
+            type: string
+        - description: Filter by action.
+          in: query
+          name: action
+          required: false
+          schema:
+            type: string
+        - description: Filter by resource type or kind.
+          in: query
+          name: resource_type
+          required: false
+          schema:
+            type: string
+        - description: Filter by outcome.
+          in: query
+          name: outcome
+          required: false
+          schema:
+            type: string
+        - description: Case-insensitive substring search.
+          in: query
+          name: q
+          required: false
+          schema:
+            type: string
+        - description: Inclusive RFC 3339 lower bound on timestamp.
+          in: query
+          name: since
+          required: false
+          schema:
+            type: string
+        - description: Inclusive RFC 3339 upper bound on timestamp.
+          in: query
+          name: until
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              example:
+                chain_valid: true
+                count: 1
+                exported_at: "2026-12-13T18:05:00Z"
+                items:
+                  - action: platform.org.created
+                    actor: platform-admin@hugo.test
+                    at: "2026-12-13T18:00:00Z"
+                    hash: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+                    hash_prev: "0000000000000000000000000000000000000000000000000000000000000000"
+                    id: 01J00000000000000000PAUD01
+                    outcome: allow
+                    reason: Created Team/Org
+                    resource_id: 01J0000000000000000000ACME
+                    resource_type: account
+                    scope: platform
+              schema:
+                $ref: '#/components/schemas/PlatformAuditEventExport'
+            application/x-ndjson:
+              example: |
+                {"id":"01J00000000000000000PAUD01","at":"2026-12-13T18:00:00Z","scope":"platform","actor":"platform-admin@hugo.test","action":"platform.org.created","outcome":"allow","hash_prev":"0000000000000000000000000000000000000000000000000000000000000000","hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+              schema:
+                type: string
+            text/csv:
+              example: |
+                id,at,scope,account_id,actor,action,resource_type,resource_id,outcome,reason,hash_prev,hash
+                01J00000000000000000PAUD01,2026-12-13T18:00:00Z,platform,,platform-admin@hugo.test,platform.org.created,account,01J0000000000000000000ACME,allow,Created Team/Org,0000000000000000000000000000000000000000000000000000000000000000,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+              schema:
+                type: string
+          description: Exported platform audit stream.
+          headers:
+            Cache-Control:
+              description: Always `no-store`.
+              schema:
+                type: string
+            Content-Disposition:
+              description: Attachment filename hint.
+              schema:
+                type: string
+            X-Hugo-Commit:
+              description: 9-character lowercase commit short hash (or dev) of the
+                responding API instance.
+              schema:
+                type: string
+            X-Hugo-Version:
+              $ref: '#/components/headers/Version'
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "422":
+          $ref: '#/components/responses/Validation'
+        "429":
+          $ref: '#/components/responses/RateLimited'
+        "500":
+          $ref: '#/components/responses/Internal'
+        "503":
+          $ref: '#/components/responses/Unavailable'
+      security:
+        - session: []
+        - apiKey: []
+      summary: Export Platform / System and Cross-Org Audit Events (Platform Admin)
+      tags:
+        - platform
+      x-audience: internal
+      x-authz:
+        act: read
+        obj: platform_audit
+      x-status: implemented
+      x-ticket: CR-030
   /api/v1/platform/bifrost/config:
     get:
       description: |
@@ -24316,6 +24718,225 @@ paths:
         obj: platform_maintenance
       x-status: implemented
       x-ticket: CAP-PLAT-ADMIN-STORE-API
+  /api/v1/platform/orgs:
+    get:
+      description: |
+        Lists all Teams/Orgs (`kind=org`) and optionally standalone personal accounts
+        (`kind=personal` or `kind=all`) along with member counts, bot counts, and
+        active policy rule counts (`CR-030`). Enforced strictly by Casbin
+        `x-authz: {obj: platform_org, act: read}` in domain `*`.
+      operationId: listPlatformOrgs
+      parameters:
+        - description: Filter accounts by kind (`org`, `personal`, or `all`; defaults
+            to `all`).
+          in: query
+          name: kind
+          required: false
+          schema:
+            enum:
+              - org
+              - personal
+              - all
+            type: string
+        - description: Case-insensitive substring filter on account name or slug.
+          in: query
+          name: q
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              example:
+                items:
+                  - bot_count: 4
+                    created_at: "2026-01-01T00:00:00Z"
+                    id: 01J0000000000000000000ACME
+                    kind: org
+                    member_count: 5
+                    name: Acme Robotics
+                    plan_id: pro
+                    rule_count: 1
+                    slug: acme
+                total: 1
+              schema:
+                $ref: '#/components/schemas/PlatformOrgList'
+          description: List of accounts with resource and rule counts.
+          headers:
+            X-Hugo-Version:
+              $ref: '#/components/headers/Version'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateRemaining'
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "429":
+          $ref: '#/components/responses/RateLimited'
+        "500":
+          $ref: '#/components/responses/Internal'
+        "503":
+          $ref: '#/components/responses/Unavailable'
+      security:
+        - session: []
+        - apiKey: []
+      summary: List Teams/Orgs and Personal Workspaces (Platform Admin)
+      tags:
+        - platform
+      x-audience: internal
+      x-authz:
+        act: read
+        obj: platform_org
+      x-status: implemented
+      x-ticket: CR-030
+    post:
+      description: |
+        Creates a new Team/Org (`kind: org` by default), optionally assigning an initial
+        owner by `owner_user_id` or `owner_email`, syncing Casbin `g` policy, and writing
+        an immutable `platform_admin_audit` record (`CR-030`).
+      operationId: createPlatformOrg
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        content:
+          application/json:
+            example:
+              kind: org
+              name: Platform Engineering
+              plan_id: team
+              slug: platform-eng
+            schema:
+              $ref: '#/components/schemas/PlatformOrgCreateRequest'
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              example:
+                bot_count: 0
+                created_at: "2026-12-13T18:00:00Z"
+                id: 01J0000000000000000NEW0RG1
+                kind: org
+                member_count: 1
+                name: Platform Engineering
+                plan_id: team
+                rule_count: 0
+                slug: platform-eng
+              schema:
+                $ref: '#/components/schemas/PlatformOrg'
+          description: Team/Org created.
+          headers:
+            X-Hugo-Version:
+              $ref: '#/components/headers/Version'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateRemaining'
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "409":
+          $ref: '#/components/responses/Conflict'
+        "422":
+          $ref: '#/components/responses/Validation'
+        "429":
+          $ref: '#/components/responses/RateLimited'
+        "500":
+          $ref: '#/components/responses/Internal'
+        "503":
+          $ref: '#/components/responses/Unavailable'
+      security:
+        - session: []
+        - apiKey: []
+      summary: Create a Team/Org (Platform Admin)
+      tags:
+        - platform
+      x-audience: internal
+      x-authz:
+        act: write
+        obj: platform_org
+      x-status: implemented
+      x-ticket: CR-030
+  /api/v1/platform/orgs/{accountId}:
+    patch:
+      description: |
+        Updates a Team/Org's `name`, `slug`, `plan_id`, or `kind` (`org` | `personal`)
+        and records an immutable `platform_admin_audit` entry (`CR-030`).
+      operationId: updatePlatformOrg
+      parameters:
+        - description: Target account ULID.
+          example: 01J0000000000000000000ACME
+          in: path
+          name: accountId
+          required: true
+          schema:
+            type: string
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        content:
+          application/json:
+            example:
+              name: Acme Robotics Global
+              plan_id: team
+            schema:
+              $ref: '#/components/schemas/PlatformOrgUpdateRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              example:
+                bot_count: 4
+                created_at: "2026-01-01T00:00:00Z"
+                id: 01J0000000000000000000ACME
+                kind: org
+                member_count: 5
+                name: Acme Robotics Global
+                plan_id: team
+                rule_count: 1
+                slug: acme
+              schema:
+                $ref: '#/components/schemas/PlatformOrg'
+          description: Team/Org updated.
+          headers:
+            X-Hugo-Version:
+              $ref: '#/components/headers/Version'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateRemaining'
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "409":
+          $ref: '#/components/responses/Conflict'
+        "422":
+          $ref: '#/components/responses/Validation'
+        "429":
+          $ref: '#/components/responses/RateLimited'
+        "500":
+          $ref: '#/components/responses/Internal'
+        "503":
+          $ref: '#/components/responses/Unavailable'
+      security:
+        - session: []
+        - apiKey: []
+      summary: Update a Team/Org (Platform Admin)
+      tags:
+        - platform
+      x-audience: internal
+      x-authz:
+        act: write
+        obj: platform_org
+      x-status: implemented
+      x-ticket: CR-030
   /api/v1/platform/otel/config:
     get:
       description: |
@@ -25533,6 +26154,182 @@ paths:
         obj: platform
       x-status: implemented
       x-ticket: CAP-AUTH-TOKEN-TTL
+  /api/v1/platform/users:
+    get:
+      description: |
+        Lists every user across the platform with explicit `membership_type`
+        (`individual` vs `member`), primary account/org metadata, and full memberships
+        list (`CR-030`). Enforced strictly by Casbin `platform_org:read`.
+      operationId: listPlatformUsers
+      parameters:
+        - description: Filter users by tenancy classification (`individual`, `member`,
+            or `all`).
+          in: query
+          name: membership_type
+          required: false
+          schema:
+            enum:
+              - individual
+              - member
+              - all
+            type: string
+        - description: Case-insensitive substring filter on email or display name.
+          in: query
+          name: q
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              example:
+                items:
+                  - auth_type: sso
+                    created_at: "2026-01-01T00:00:00Z"
+                    display_name: Acme Owner
+                    email: owner@acme.test
+                    id: 01J00000000000000000ACME01
+                    membership_type: member
+                    memberships:
+                      - account_id: 01J0000000000000000000ACME
+                        account_kind: org
+                        account_name: Acme Robotics
+                        account_slug: acme
+                        membership_type: member
+                        role: owner
+                    primary_account_id: 01J0000000000000000000ACME
+                    primary_account_kind: org
+                    primary_account_name: Acme Robotics
+                    primary_account_slug: acme
+                    primary_role: owner
+                    status: active
+                total: 1
+              schema:
+                $ref: '#/components/schemas/PlatformUserList'
+          description: Platform user directory.
+          headers:
+            X-Hugo-Version:
+              $ref: '#/components/headers/Version'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateRemaining'
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "429":
+          $ref: '#/components/responses/RateLimited'
+        "500":
+          $ref: '#/components/responses/Internal'
+        "503":
+          $ref: '#/components/responses/Unavailable'
+      security:
+        - session: []
+        - apiKey: []
+      summary: List all users with individual vs Org member classification (Platform
+        Admin)
+      tags:
+        - platform
+      x-audience: internal
+      x-authz:
+        act: read
+        obj: platform_org
+      x-status: implemented
+      x-ticket: CR-030
+  /api/v1/platform/users/{userId}/membership:
+    put:
+      description: |
+        Assigns or moves a user into a Team/Org (`membership_type: member`) with a
+        canonical role (`owner`, `admin`, `member`, `viewer`, `approver`), or removes
+        them from shared Org memberships back to a standalone `individual` personal
+        workspace (`membership_type: individual`), protecting against removing the
+        last owner of an Org (`409 conflict`), syncing Casbin `g` policy, and writing
+        immutable audit entries (`CR-030`).
+      operationId: assignPlatformUserMembership
+      parameters:
+        - description: Target user ULID.
+          example: 01J00000000000000000ACME03
+          in: path
+          name: userId
+          required: true
+          schema:
+            type: string
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        content:
+          application/json:
+            example:
+              account_id: 01J0000000000000000000ACME
+              membership_type: member
+              role: admin
+            schema:
+              $ref: '#/components/schemas/PlatformUserMembershipAssignRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              example:
+                auth_type: sso
+                created_at: "2026-01-01T00:00:00Z"
+                display_name: Acme Member
+                email: member@acme.test
+                id: 01J00000000000000000ACME03
+                membership_type: member
+                memberships:
+                  - account_id: 01J0000000000000000000ACME
+                    account_kind: org
+                    account_name: Acme Robotics
+                    account_slug: acme
+                    membership_type: member
+                    role: admin
+                primary_account_id: 01J0000000000000000000ACME
+                primary_account_kind: org
+                primary_account_name: Acme Robotics
+                primary_account_slug: acme
+                primary_role: admin
+                status: active
+              schema:
+                $ref: '#/components/schemas/PlatformUser'
+          description: Updated user membership view.
+          headers:
+            X-Hugo-Version:
+              $ref: '#/components/headers/Version'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateRemaining'
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "409":
+          $ref: '#/components/responses/Conflict'
+        "422":
+          $ref: '#/components/responses/Validation'
+        "429":
+          $ref: '#/components/responses/RateLimited'
+        "500":
+          $ref: '#/components/responses/Internal'
+        "503":
+          $ref: '#/components/responses/Unavailable'
+      security:
+        - session: []
+        - apiKey: []
+      summary: Assign user to a Team/Org or revert to standalone Individual (Platform
+        Admin)
+      tags:
+        - platform
+      x-audience: internal
+      x-authz:
+        act: admin
+        obj: platform_org
+      x-status: implemented
+      x-ticket: CR-030
   /api/v1/plugins:
     get:
       description: |
@@ -35882,6 +36679,10 @@ components:
             - Local
             - Oidc
             - Scim
+        bot_count:
+          description: Total bots belonging to the account when summarized.
+          minimum: 0
+          type: integer
         created_at:
           format: date-time
           type: string
@@ -35893,8 +36694,26 @@ components:
         id:
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
           type: string
+        kind:
+          description: Account tenancy kind (`personal` individual workspace vs `org`
+            shared Team/Org).
+          enum:
+            - personal
+            - org
+          type: string
+        member_count:
+          description: Total active/invited members in the account when summarized.
+          minimum: 0
+          type: integer
         membership_id:
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          type: string
+        membership_type:
+          description: Explicit user classification (`individual` vs `member` of a
+            shared Team/Org).
+          enum:
+            - individual
+            - member
           type: string
         name:
           type: string
@@ -35918,6 +36737,11 @@ components:
               - approver
             type: string
           type: array
+        rule_count:
+          description: Total active policy/approval rules belonging to the account
+            when summarized.
+          minimum: 0
+          type: integer
         slug:
           type: string
         status:
@@ -36002,6 +36826,95 @@ components:
           type: array
       required:
         - items
+      type: object
+    AccountPolicyRuleSummary:
+      description: Lightweight summary of an Org policy/approval rule inherited by
+        Org members.
+      properties:
+        id:
+          type: string
+        reason:
+          type: string
+        rule_id:
+          type: string
+        scope:
+          type: string
+        then:
+          type: string
+        when_cel:
+          type: string
+      required:
+        - id
+        - scope
+        - rule_id
+        - when_cel
+        - then
+      type: object
+    AccountResourceBot:
+      description: Lightweight summary of an Org-shared bot visible to Org members.
+      properties:
+        approval_mode:
+          type: string
+        description:
+          type: string
+        id:
+          type: string
+        name:
+          type: string
+      required:
+        - id
+        - name
+      type: object
+    AccountSummary:
+      description: Team/Org overview including tenancy kind, counts, shared bots/resources,
+        and active Org policy/approval rules (`CR-030`).
+      properties:
+        account:
+          $ref: '#/components/schemas/Account'
+        account_kind:
+          enum:
+            - personal
+            - org
+          type: string
+        bot_count:
+          minimum: 0
+          type: integer
+        channel_count:
+          minimum: 0
+          type: integer
+        connector_count:
+          minimum: 0
+          type: integer
+        member_count:
+          minimum: 0
+          type: integer
+        membership_type:
+          enum:
+            - individual
+            - member
+          type: string
+        policy_rules:
+          items:
+            $ref: '#/components/schemas/AccountPolicyRuleSummary'
+          type: array
+        rule_count:
+          minimum: 0
+          type: integer
+        shared_bots:
+          items:
+            $ref: '#/components/schemas/AccountResourceBot'
+          type: array
+      required:
+        - account
+        - account_kind
+        - membership_type
+        - member_count
+        - bot_count
+        - channel_count
+        - connector_count
+        - rule_count
+        - shared_bots
+        - policy_rules
       type: object
     AddAttachmentRequest:
       description: Link an uploaded blob as an attachment.
@@ -41883,6 +42796,13 @@ components:
         account_id:
           description: Canonical active tenant account ULID.
           type: string
+        account_kind:
+          description: Active account kind (`personal` standalone workspace vs `org`
+            shared Team/Org).
+          enum:
+            - personal
+            - org
+          type: string
         account_slug:
           description: Active tenant account slug (e.g. `acme`).
           type: string
@@ -41902,8 +42822,34 @@ components:
         id:
           description: Canonical user ULID (or subject identifier when unresolved).
           type: string
+        membership_type:
+          description: Explicit tenancy classification (`individual` standalone user
+            vs `member` belonging to a shared Team/Org).
+          enum:
+            - individual
+            - member
+          type: string
+        memberships:
+          description: All accounts (personal and shared Teams/Orgs) the authenticated
+            user belongs to.
+          items:
+            $ref: '#/components/schemas/UserMembershipSummary'
+          type: array
         name:
           description: Optional human-readable display name alias for web clients.
+          type: string
+        org_id:
+          description: Active Team/Org ULID when `membership_type` is `member`.
+          type: string
+        org_name:
+          description: Active Team/Org display name when `membership_type` is `member`.
+          type: string
+        org_role:
+          description: Caller's canonical role in the active Team/Org (`owner`, `admin`,
+            `member`, `viewer`, `approver`).
+          type: string
+        org_slug:
+          description: Active Team/Org slug when `membership_type` is `member`.
           type: string
         session_id:
           description: Active session identifier (`sid`), when present.
@@ -43038,6 +43984,99 @@ components:
           description: Canonical `users.id` bound to the platform `operator` grant.
           type: string
       type: object
+    PlatformAuditEvent:
+      description: Unified immutable audit row returned by Platform Audit Logs endpoints
+        (`platform_admin_audit` and cross-org `audit_events`, `CR-030`).
+      properties:
+        account_id:
+          type: string
+        action:
+          type: string
+        actor:
+          type: string
+        at:
+          format: date-time
+          type: string
+        bot_id:
+          type: string
+        hash:
+          type: string
+        hash_prev:
+          type: string
+        id:
+          type: string
+        ip_address:
+          type: string
+        metadata:
+          additionalProperties: true
+          type: object
+        outcome:
+          type: string
+        reason:
+          type: string
+        request_id:
+          type: string
+        resource_id:
+          type: string
+        resource_type:
+          type: string
+        rule_id:
+          type: string
+        run_id:
+          type: string
+        scope:
+          enum:
+            - platform
+            - org
+          type: string
+      required:
+        - id
+        - at
+        - scope
+        - actor
+        - action
+        - outcome
+        - hash_prev
+        - hash
+      type: object
+    PlatformAuditEventExport:
+      description: Structured JSON export payload returned by `GET /api/v1/platform/audit/export`
+        (`CR-030`).
+      properties:
+        chain_valid:
+          type: boolean
+        count:
+          minimum: 0
+          type: integer
+        exported_at:
+          format: date-time
+          type: string
+        items:
+          items:
+            $ref: '#/components/schemas/PlatformAuditEvent'
+          type: array
+        next_cursor:
+          type: string
+      required:
+        - items
+        - count
+        - exported_at
+        - chain_valid
+      type: object
+    PlatformAuditEventList:
+      description: Paginated Platform / System and cross-org audit log response (`CR-030`).
+      properties:
+        chain_valid:
+          type: boolean
+        items:
+          items:
+            $ref: '#/components/schemas/PlatformAuditEvent'
+          type: array
+        next_cursor:
+          type: string
+      required:
+        - items
+      type: object
     PlatformBifrostCircuitBreaker:
       description: Circuit-breaker policy governing platform-managed Bifrost upstream
         provider pools.
@@ -43362,6 +44401,108 @@ components:
           description: Monotonically increasing optimistic concurrency version.
           format: int64
           type: integer
+      type: object
+    PlatformOrg:
+      description: Platform-level summary of an Account (Team/Org or Personal workspace)
+        with resource counts (`CR-030`).
+      properties:
+        bot_count:
+          minimum: 0
+          type: integer
+        created_at:
+          format: date-time
+          type: string
+        id:
+          type: string
+        kind:
+          enum:
+            - personal
+            - org
+          type: string
+        member_count:
+          minimum: 0
+          type: integer
+        name:
+          type: string
+        plan_id:
+          type: string
+        rule_count:
+          minimum: 0
+          type: integer
+        slug:
+          type: string
+      required:
+        - id
+        - name
+        - slug
+        - kind
+        - plan_id
+        - member_count
+        - bot_count
+        - rule_count
+        - created_at
+      type: object
+    PlatformOrgCreateRequest:
+      description: Request body to create a new Team/Org from Platform Admin (`CR-030`).
+      properties:
+        kind:
+          enum:
+            - org
+            - personal
+          type: string
+        name:
+          maxLength: 128
+          minLength: 1
+          type: string
+        owner_email:
+          format: email
+          type: string
+        owner_user_id:
+          type: string
+        plan_id:
+          type: string
+        slug:
+          maxLength: 64
+          minLength: 2
+          type: string
+      required:
+        - name
+        - slug
+      type: object
+    PlatformOrgList:
+      description: List of Teams/Orgs and personal workspaces returned to Platform
+        Admins (`CR-030`).
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/PlatformOrg'
+          type: array
+        total:
+          minimum: 0
+          type: integer
+      required:
+        - items
+        - total
+      type: object
+    PlatformOrgUpdateRequest:
+      description: Request body to update an existing Team/Org from Platform Admin
+        (`CR-030`).
+      properties:
+        kind:
+          enum:
+            - org
+            - personal
+          type: string
+        name:
+          maxLength: 128
+          minLength: 1
+          type: string
+        plan_id:
+          type: string
+        slug:
+          maxLength: 64
+          minLength: 2
+          type: string
       type: object
     PlatformOtelConfig:
       properties:
@@ -43694,6 +44835,95 @@ components:
         - min_idle_expiry_sec
         - max_idle_expiry_sec
         - reauth_grace_sec
+      type: object
+    PlatformUser:
+      description: Platform-level directory row distinguishing standalone `individual`
+        users from Org `member` users (`CR-030`).
+      properties:
+        auth_type:
+          type: string
+        created_at:
+          format: date-time
+          type: string
+        display_name:
+          type: string
+        email:
+          format: email
+          type: string
+        id:
+          type: string
+        membership_type:
+          enum:
+            - individual
+            - member
+          type: string
+        memberships:
+          items:
+            $ref: '#/components/schemas/UserMembershipSummary'
+          type: array
+        primary_account_id:
+          type: string
+        primary_account_kind:
+          enum:
+            - personal
+            - org
+          type: string
+        primary_account_name:
+          type: string
+        primary_account_slug:
+          type: string
+        primary_role:
+          type: string
+        status:
+          type: string
+      required:
+        - id
+        - email
+        - display_name
+        - status
+        - auth_type
+        - membership_type
+        - memberships
+        - created_at
+      type: object
+    PlatformUserList:
+      description: Platform user directory response (`CR-030`).
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/PlatformUser'
+          type: array
+        total:
+          minimum: 0
+          type: integer
+      required:
+        - items
+        - total
+      type: object
+    PlatformUserMembershipAssignRequest:
+      description: Assign/move a user into a Team/Org (`member`) with a canonical
+        role or revert them to a standalone `individual` personal account (`CR-030`).
+      properties:
+        account_id:
+          description: Target Team/Org ULID required when `membership_type` is `member`.
+          type: string
+        membership_type:
+          enum:
+            - individual
+            - member
+          type: string
+        role:
+          description: Org role to assign when `membership_type` is `member` (defaults
+            to `member`).
+          enum:
+            - owner
+            - admin
+            - member
+            - viewer
+            - approver
+          type: string
+      required:
+        - membership_type
       type: object
     PluginInstall:
       description: Projection of table `plugins_installed` (secret and tenant columns
@@ -49665,6 +50895,36 @@ components:
         - output_tokens
         - reasoning_tokens
         - total_tokens
+      type: object
+    UserMembershipSummary:
+      description: Summary of one account membership (standalone personal workspace
+        or shared Team/Org).
+      properties:
+        account_id:
+          type: string
+        account_kind:
+          enum:
+            - personal
+            - org
+          type: string
+        account_name:
+          type: string
+        account_slug:
+          type: string
+        membership_type:
+          enum:
+            - individual
+            - member
+          type: string
+        role:
+          type: string
+      required:
+        - account_id
+        - account_name
+        - account_slug
+        - account_kind
+        - membership_type
+        - role
       type: object
     UserProfile:
       description: Authenticated user profile projection (`S44`); `email` is the canonical

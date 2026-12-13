@@ -222,6 +222,9 @@ func (h *Handler) PasswordLogin(w http.ResponseWriter, r *http.Request) {
 
 	matched, verifyErr := VerifyPassword(req.Password, user.PasswordHash)
 	if verifyErr != nil || !matched {
+		if len(user.Accounts) > 0 {
+			_ = h.store.RecordLoginAudit(ctx, user.Accounts[0].AccountID, "user:redacted", "auth:password", "deny", h.clock.Now())
+		}
 		h.logOutcome(ctx, slog.LevelInfo, "", "password_login", "invalid_credentials")
 		writeUniformAuthRefusal(w, r)
 		return
@@ -295,6 +298,11 @@ func (h *Handler) PasswordLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	setRefreshCookie(w, r, derefString(sess.RefreshToken), authweb.DefaultRefreshTTL)
+	sessionTarget := "user:" + user.UserID
+	if sess.SessionId != nil && strings.TrimSpace(*sess.SessionId) != "" {
+		sessionTarget = "session:" + strings.TrimSpace(*sess.SessionId)
+	}
+	_ = h.store.RecordLoginAudit(ctx, acct.AccountID, "user:"+user.UserID, sessionTarget, "allow", h.clock.Now())
 	h.logOutcome(ctx, slog.LevelInfo, acct.AccountID, "password_login", "session_issued")
 	_ = httpx.WriteJSON(w, http.StatusOK, sess)
 }

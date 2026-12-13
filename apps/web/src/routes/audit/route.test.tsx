@@ -252,4 +252,131 @@ describe('WEB-AUDIT (S20: Activity and audit)', () => {
     });
     expect(screen.getByTestId('audit-status-pill')).toHaveTextContent('Empty');
   });
+
+  it('CR-030 AC4: switches to Platform Audit scope, searches, inspects metadata drawer, and exports JSON', async () => {
+    const user = userEvent.setup();
+    const downloads: AuditExportResult[] = [];
+    const seenUrls: string[] = [];
+
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      seenUrls.push(url);
+      if (url.includes('/api/v1/platform/audit/export')) {
+        return new Response(
+          JSON.stringify({
+            exported_at: '2026-12-13T20:00:00Z',
+            count: 1,
+            chain_valid: true,
+            items: [
+              {
+                id: '01J00000000000000000PLAT01',
+                at: '2026-12-13T19:59:00Z',
+                scope: 'platform',
+                actor: 'operator@hugo.test',
+                action: 'platform.org.created',
+                resource_type: 'org',
+                resource_id: '01J0000000000000000000ACME',
+                outcome: 'allow',
+                reason: 'Provisioned Acme Robotics',
+                request_id: 'req-trace-99',
+                metadata: { org_name: 'Acme Robotics', slug: 'acme' },
+                hash_prev: '0000',
+                hash: 'abcd1234',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/platform/audit/events')) {
+        return new Response(
+          JSON.stringify({
+            chain_valid: true,
+            items: [
+              {
+                id: '01J00000000000000000PLAT01',
+                at: '2026-12-13T19:59:00Z',
+                scope: 'platform',
+                account_id: '01J0000000000000000000ACME',
+                actor: 'operator@hugo.test',
+                action: 'platform.org.created',
+                resource_type: 'org',
+                resource_id: '01J0000000000000000000ACME',
+                outcome: 'allow',
+                reason: 'Provisioned Acme Robotics',
+                request_id: 'req-trace-99',
+                metadata: { org_name: 'Acme Robotics', slug: 'acme' },
+                hash_prev: '0000',
+                hash: 'abcd1234',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ items: SAMPLE_EVENTS }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as unknown as typeof fetch;
+
+    renderAudit({
+      permissions: [
+        { obj: 'audit', act: 'read' },
+        { obj: 'platform_audit', act: 'read' },
+        { obj: 'self', act: 'read' },
+      ],
+      fetchImpl,
+      onDownload: (res) => downloads.push(res),
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('audit-scope-platform')).toBeInTheDocument();
+    });
+
+    // Verify search input has generous oval horizontal padding (CR-032).
+    const searchInput = screen.getByTestId('audit-filter-search');
+    expect(searchInput.style.paddingLeft).toBe('14px');
+    expect(searchInput.style.paddingRight).toBe('14px');
+
+    await user.click(screen.getByTestId('audit-scope-platform'));
+    await waitFor(() => {
+      expect(screen.getByTestId('audit-row-01J00000000000000000PLAT01')).toBeInTheDocument();
+    });
+
+    // Human-readable org name displays by default; clicking toggles raw ID and outside click reverts.
+    const orgLabel = screen.getByTestId('audit-org-label-01J00000000000000000PLAT01');
+    expect(orgLabel).toHaveTextContent('Acme Robotics');
+    expect(orgLabel).toHaveAttribute('title', 'ID: 01J0000000000000000000ACME');
+    await user.click(orgLabel);
+    expect(orgLabel).toHaveTextContent('01J0000000000000000000ACME');
+    await user.click(searchInput);
+    expect(orgLabel).toHaveTextContent('Acme Robotics');
+
+    // Search + resource_type filter applies cleanly.
+    await user.type(searchInput, 'acme');
+    await user.type(screen.getByTestId('audit-filter-resource-type'), 'org');
+    await user.click(screen.getByTestId('audit-filter'));
+    await waitFor(() => {
+      expect(
+        seenUrls.some((u) => u.includes('/api/v1/platform/audit/events') && u.includes('q=acme') && u.includes('resource_type=org')),
+      ).toBe(true);
+    });
+
+    // Clicking Inspect opens the event detail drawer with formatted metadata & request ID.
+    await user.click(screen.getByTestId('audit-inspect-01J00000000000000000PLAT01'));
+    const drawer = await screen.findByTestId('audit-detail-drawer');
+    expect(drawer).toHaveTextContent('req-trace-99');
+    expect(drawer).toHaveTextContent('Provisioned Acme Robotics');
+    expect(screen.getByTestId('audit-detail-metadata')).toHaveTextContent('"org_name": "Acme Robotics"');
+    await user.click(screen.getByTestId('audit-detail-close'));
+
+    // JSON export downloads platform audit payload.
+    await user.click(screen.getByTestId('audit-export-json'));
+    await waitFor(() => {
+      expect(downloads).toHaveLength(1);
+      expect(downloads[0]?.format).toBe('json');
+      expect(downloads[0]?.rowCount).toBe(1);
+    });
+  });
 });

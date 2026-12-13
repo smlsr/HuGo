@@ -10,7 +10,9 @@ import (
 
 	passwordauth "github.com/hugo-ai/hugo/internal/auth/password"
 	authzgrants "github.com/hugo-ai/hugo/internal/authz/grants"
+	"github.com/hugo-ai/hugo/internal/store/approvals"
 	googlejitstore "github.com/hugo-ai/hugo/internal/store/googlejit"
+	"github.com/hugo-ai/hugo/internal/store/platformadmin"
 	"github.com/hugo-ai/hugo/pkg/ports"
 )
 
@@ -23,6 +25,10 @@ const (
 	BootstrapAdminGrantID = "01J0000000000000000B00TGNT"
 	// BootstrapPlatformAdminID is the deterministic Crockford Base32 ULID in platform_admins for the bootstrap admin.
 	BootstrapPlatformAdminID = "01J0000000000000000B00TPAD"
+	// BootstrapPlatformAuditID is the deterministic Crockford Base32 ULID for the cloud bootstrap row in platform_admin_audit.
+	BootstrapPlatformAuditID = "01J0000000000000000B00TPAT"
+	// BootstrapAccountAuditID is the deterministic Crockford Base32 ULID for the cloud bootstrap row in audit_events (platform account).
+	BootstrapAccountAuditID = "01J0000000000000000B00TAUD"
 
 	// DefaultBootstrapAdminEmail is used when HUGO_BOOTSTRAP_ADMIN_EMAIL is unset.
 	DefaultBootstrapAdminEmail = "admin@hugoai.smldev.net"
@@ -56,6 +62,8 @@ func runOptionsFromContext(ctx context.Context) RunOptions {
 //   - `050-oidc` (fake IdP pointing at hugo-fakes / .localtest.me) is skipped.
 //   - `284-password-credentials` (public local dev password) is skipped; cloud
 //     environments provision credentials via `HUGO_BOOTSTRAP_ADMIN_PASSWORD`.
+//   - `240-audit` and `270-platform-admin` are explicitly preserved so cloud
+//     deployments retain valid hash-chained org and platform audit histories.
 func ShouldSkipManifestForEnv(env, manifestName string) bool {
 	if googlejitstore.IsLocalOrTestEnv(env) {
 		return false
@@ -63,6 +71,8 @@ func ShouldSkipManifestForEnv(env, manifestName string) bool {
 	switch strings.TrimSpace(manifestName) {
 	case "050-oidc", "284-password-credentials":
 		return true
+	case "240-audit", "270-platform-admin":
+		return false
 	default:
 		return false
 	}
@@ -455,7 +465,167 @@ func UpsertBootstrapAdminTx(ctx context.Context, tx *sql.Tx, isPostgres bool, op
 		}
 	}
 
+	// 5. Ensure canonical org kind on `platform` account when `accounts.kind` exists
+	// (do not override `globex` which is intentionally seeded as `personal` in 291-message-boards).
+	hasAccountKind, err := sqlColumnExistsTx(ctx, tx, isPostgres, "accounts", "kind")
+	if err != nil {
+		return false, err
+	}
+	if hasAccountKind {
+		res, err := tx.ExecContext(ctx,
+			rebindSQL("UPDATE accounts SET kind = 'org' WHERE LOWER(slug) = 'platform' AND COALESCE(kind, '') <> 'org'", isPostgres),
+		)
+		if err != nil {
+			return false, fmt.Errorf("ensure platform account kind: %w", err)
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			changed = true
+		}
+	}
+
+	// 6. Idempotently record a hash-chained bootstrap event in `platform_admin_audit`
+	// and `audit_events` (on `platform`) so cloud deployments always carry verifiable
+	// platform & account audit trails even before the first operator mutation.
+	auditChanged, err := ensureBootstrapAuditRowsTx(ctx, tx, isPostgres, email, now)
+	if err != nil {
+		return false, err
+	}
+	if auditChanged {
+		changed = true
+	}
+
 	return changed, nil
+}
+
+func ensureBootstrapAuditRowsTx(ctx context.Context, tx *sql.Tx, isPostgres bool, actorEmail string, now time.Time) (bool, error) {
+	changed := false
+	actor := strings.TrimSpace(actorEmail)
+	if actor == "" {
+		actor = DefaultBootstrapAdminEmail
+	}
+
+	hasPAAudit, err := sqlTableExistsTx(ctx, tx, isPostgres, "platform_admin_audit")
+	if err != nil {
+		return false, err
+	}
+	if hasPAAudit {
+		var exists int
+		if err := tx.QueryRowContext(ctx,
+			rebindSQL("SELECT COUNT(*) FROM platform_admin_audit WHERE id = ?", isPostgres),
+			BootstrapPlatformAuditID,
+		).Scan(&exists); err != nil {
+			return false, fmt.Errorf("check bootstrap platform_admin_audit row: %w", err)
+		}
+		if exists == 0 {
+			hashPrev := platformadmin.AuditGenesisHash
+			var lastHash string
+			errLast := tx.QueryRowContext(ctx, "SELECT hash FROM platform_admin_audit ORDER BY id DESC LIMIT 1").Scan(&lastHash)
+			if errLast == nil && strings.TrimSpace(lastHash) != "" {
+				hashPrev = strings.TrimSpace(lastHash)
+			} else if errLast != nil && !errors.Is(errLast, sql.ErrNoRows) {
+				return false, fmt.Errorf("lookup last platform_admin_audit hash: %w", errLast)
+			}
+			meta := platformadmin.JSONMap{"source": "cloud_bootstrap", "ticket": "CR-030"}
+			ev := platformadmin.PlatformAdminAudit{
+				ID:           BootstrapPlatformAuditID,
+				At:           now.UTC(),
+				Actor:        actor,
+				Action:       "platform.bootstrap.initialized",
+				ResourceType: "platform",
+				ResourceID:   "bootstrap",
+				Outcome:      "ok",
+				Reason:       "cloud bootstrap admin verified",
+				Metadata:     meta,
+				HashPrev:     hashPrev,
+			}
+			evHash, hashErr := platformadmin.ComputeAuditHash(ev)
+			if hashErr != nil {
+				return false, fmt.Errorf("compute bootstrap platform_admin_audit hash: %w", hashErr)
+			}
+			ev.Hash = evHash
+			if _, err := tx.ExecContext(ctx,
+				rebindSQL(`INSERT INTO platform_admin_audit
+					(id, at, actor, action, resource_type, resource_id, outcome, reason, metadata, hash_prev, hash)
+					VALUES (?, ?, ?, ?, ?, ?, ?, ?, '{"source":"cloud_bootstrap","ticket":"CR-030"}', ?, ?)`, isPostgres),
+				ev.ID, ev.At, ev.Actor, ev.Action, ev.ResourceType, ev.ResourceID, ev.Outcome, ev.Reason, ev.HashPrev, ev.Hash,
+			); err != nil {
+				return false, fmt.Errorf("insert bootstrap platform_admin_audit row: %w", err)
+			}
+			changed = true
+		}
+	}
+
+	hasAuditEvents, err := sqlTableExistsTx(ctx, tx, isPostgres, "audit_events")
+	if err != nil {
+		return false, err
+	}
+	if hasAuditEvents {
+		var platRows int
+		if err := tx.QueryRowContext(ctx,
+			rebindSQL("SELECT COUNT(*) FROM audit_events WHERE account_id = ?", isPostgres),
+			seedPlatformAccountID,
+		).Scan(&platRows); err != nil {
+			return false, fmt.Errorf("check platform audit_events count: %w", err)
+		}
+		if platRows == 0 {
+			kind := "auth"
+			target := "account:platform"
+			ev := approvals.AuditEvent{
+				ID:        BootstrapAccountAuditID,
+				AccountID: seedPlatformAccountID,
+				At:        now.UTC(),
+				Actor:     actor,
+				Action:    "platform.bootstrap.initialized",
+				Kind:      &kind,
+				Target:    &target,
+				Outcome:   "allow",
+				HashPrev:  approvals.GenesisHash,
+			}
+			ev.Hash = approvals.ComputeAuditHash(approvals.GenesisHash, ev)
+			if _, err := tx.ExecContext(ctx,
+				rebindSQL(`INSERT INTO audit_events
+					(id, account_id, at, actor, action, kind, target, outcome, hash_prev, hash)
+					VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, isPostgres),
+				ev.ID, ev.AccountID, ev.At, ev.Actor, ev.Action, kind, target, ev.Outcome, ev.HashPrev, ev.Hash,
+			); err != nil {
+				return false, fmt.Errorf("insert bootstrap platform audit_events row: %w", err)
+			}
+			changed = true
+		}
+	}
+
+	return changed, nil
+}
+
+func sqlColumnExistsTx(ctx context.Context, tx *sql.Tx, isPostgres bool, table, column string) (bool, error) {
+	if isPostgres {
+		var cnt int
+		if err := tx.QueryRowContext(ctx,
+			"SELECT COUNT(*) FROM information_schema.columns WHERE table_name = $1 AND column_name = $2",
+			table, column,
+		).Scan(&cnt); err != nil {
+			return false, fmt.Errorf("check column %s.%s: %w", table, column, err)
+		}
+		return cnt > 0, nil
+	}
+	rows, err := tx.QueryContext(ctx, fmt.Sprintf("PRAGMA table_info(%s)", table))
+	if err != nil {
+		return false, fmt.Errorf("pragma table_info(%s): %w", table, err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var cid int
+		var name, colType string
+		var notNull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+			return false, err
+		}
+		if strings.EqualFold(name, column) {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 func upsertPasswordCredentialIfChangedTx(

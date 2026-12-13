@@ -78,6 +78,24 @@
       description: Inclusive RFC 3339 upper bound on event timestamp (`at <= until`).
       schema:
         type: string
+    - name: q
+      in: query
+      description: Case-insensitive substring search across actor, action, kind, target, rule_id, and outcome.
+      schema:
+        type: string
+    - name: resource_type
+      in: query
+      description: Filter events by resource type or kind (`kind` or `target` resource prefix).
+      schema:
+        type: string
+    - name: order
+      in: query
+      description: Sort order by ULID (`asc` or `desc`; defaults to `desc` newest-first when specified, or `asc` when omitted for cursor compatibility).
+      schema:
+        type: string
+        enum:
+        - asc
+        - desc
     responses:
       '200':
         description: OK
@@ -231,6 +249,16 @@
     - name: until
       in: query
       description: Inclusive RFC 3339 upper bound on event timestamp (`at <= until`).
+      schema:
+        type: string
+    - name: q
+      in: query
+      description: Case-insensitive substring search across actor, action, kind, target, rule_id, and outcome.
+      schema:
+        type: string
+    - name: resource_type
+      in: query
+      description: Filter events by resource type or kind (`kind` or `target` resource prefix).
       schema:
         type: string
     responses:

@@ -164,8 +164,10 @@ func setupPlatformAdminTestEnv(t *testing.T) *platformAdminTestEnv {
 	})
 
 	handler := platformapi.NewHandler(platformapi.Config{
-		Enforcer:        base.enforcer,
-		Prober:          base.prober,
+		Enforcer:           base.enforcer,
+		CoreStore:          base.store,
+		PlatformAdminStore: paStore,
+		Prober:             base.prober,
 		Plans:           base.plans,
 		VersionPolicies: base.versionPolicies,
 		Directory:       base.directory,

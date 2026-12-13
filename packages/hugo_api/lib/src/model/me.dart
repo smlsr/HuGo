@@ -3,6 +3,7 @@
 //
 
 // ignore_for_file: unused_element
+import 'package:hugo_api/src/model/user_membership_summary.dart';
 import 'package:copy_with_extension/copy_with_extension.dart';
 import 'package:json_annotation/json_annotation.dart';
 
@@ -41,6 +42,20 @@ class Me {
     required  this.domain,
 
      this.sessionId,
+
+     this.accountKind,
+
+     this.membershipType,
+
+     this.orgId,
+
+     this.orgName,
+
+     this.orgSlug,
+
+     this.orgRole,
+
+     this.memberships,
   });
 
       /// Canonical user ULID (or subject identifier when unresolved).
@@ -186,6 +201,97 @@ class Me {
 
 
 
+      /// Active account kind (`personal` standalone workspace vs `org` shared Team/Org).
+  @JsonKey(
+    
+    name: r'account_kind',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final MeAccountKindEnum? accountKind;
+
+
+
+      /// Explicit tenancy classification (`individual` standalone user vs `member` belonging to a shared Team/Org).
+  @JsonKey(
+    
+    name: r'membership_type',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final MeMembershipTypeEnum? membershipType;
+
+
+
+      /// Active Team/Org ULID when `membership_type` is `member`.
+  @JsonKey(
+    
+    name: r'org_id',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? orgId;
+
+
+
+      /// Active Team/Org display name when `membership_type` is `member`.
+  @JsonKey(
+    
+    name: r'org_name',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? orgName;
+
+
+
+      /// Active Team/Org slug when `membership_type` is `member`.
+  @JsonKey(
+    
+    name: r'org_slug',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? orgSlug;
+
+
+
+      /// Caller's canonical role in the active Team/Org (`owner`, `admin`, `member`, `viewer`, `approver`).
+  @JsonKey(
+    
+    name: r'org_role',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? orgRole;
+
+
+
+      /// All accounts (personal and shared Teams/Orgs) the authenticated user belongs to.
+  @JsonKey(
+    
+    name: r'memberships',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final List<UserMembershipSummary>? memberships;
+
+
+
 
 
     @override
@@ -200,7 +306,14 @@ class Me {
       other.accountSlug == accountSlug &&
       other.acct == acct &&
       other.domain == domain &&
-      other.sessionId == sessionId;
+      other.sessionId == sessionId &&
+      other.accountKind == accountKind &&
+      other.membershipType == membershipType &&
+      other.orgId == orgId &&
+      other.orgName == orgName &&
+      other.orgSlug == orgSlug &&
+      other.orgRole == orgRole &&
+      other.memberships == memberships;
 
     @override
     int get hashCode =>
@@ -214,7 +327,14 @@ class Me {
         accountSlug.hashCode +
         acct.hashCode +
         domain.hashCode +
-        sessionId.hashCode;
+        sessionId.hashCode +
+        accountKind.hashCode +
+        membershipType.hashCode +
+        orgId.hashCode +
+        orgName.hashCode +
+        orgSlug.hashCode +
+        orgRole.hashCode +
+        memberships.hashCode;
 
   factory Me.fromJson(Map<String, dynamic> json) => _$MeFromJson(json);
 
@@ -226,4 +346,36 @@ class Me {
   }
 
 }
+
+/// Active account kind (`personal` standalone workspace vs `org` shared Team/Org).
+enum MeAccountKindEnum {
+@JsonValue(r'personal')
+personal(r'personal'),
+@JsonValue(r'org')
+org(r'org');
+
+const MeAccountKindEnum(this.value);
+
+final String value;
+
+@override
+String toString() => value;
+}
+
+
+/// Explicit tenancy classification (`individual` standalone user vs `member` belonging to a shared Team/Org).
+enum MeMembershipTypeEnum {
+@JsonValue(r'individual')
+individual(r'individual'),
+@JsonValue(r'member')
+member(r'member');
+
+const MeMembershipTypeEnum(this.value);
+
+final String value;
+
+@override
+String toString() => value;
+}
+
 

@@ -254,3 +254,13 @@ screens:
   title: Run Transfer & Attachments
   clients: FW
   ready: root test id visible and no error state
+- id: S52
+  route: /admin/platform/orgs
+  title: Platform Teams, Orgs & Users Manager
+  clients: W
+  ready: root test id visible and no error state
+- id: S53
+  route: /admin/platform/audit
+  title: Platform Audit Logs
+  clients: W
+  ready: root test id visible and no error state

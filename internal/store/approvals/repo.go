@@ -157,6 +157,14 @@ func (s *Store) InTx(ctx context.Context, fn func(ctx context.Context) error) (r
 		}
 	}()
 
+	if s.dialect == DialectPostgres {
+		if acct, ok := ports.AccountFromContext(ctx); ok && strings.TrimSpace(acct) != "" {
+			if err := tx.Exec("SELECT set_config('app.account_id', ?, true)", strings.TrimSpace(acct)).Error; err != nil {
+				return fmt.Errorf("approvals: set postgres account context: %w", err)
+			}
+		}
+	}
+
 	txCtx := context.WithValue(ctx, txContextKey{store: s}, tx)
 	if err := fn(txCtx); err != nil {
 		return err
@@ -698,11 +706,35 @@ func (r *AuditEventRepo) List(ctx context.Context, opts ports.ListOpts) (ports.P
 	}
 	limit := opts.NormalizeLimit()
 
+	orderDesc := false
 	q := r.store.dbFromContext(ctx).Where("account_id = ?", acct)
 	for k, v := range opts.Filter {
 		switch k {
 		case "actor", "bot_id", "run_id", "action", "kind", "target", "rule_id", "outcome":
 			q = q.Where(k+" = ?", v)
+		case "resource_type":
+			rt := strings.ToLower(strings.TrimSpace(v))
+			if rt != "" {
+				q = q.Where("(LOWER(COALESCE(kind, '')) = ? OR LOWER(COALESCE(target, '')) LIKE ?)", rt, rt+":%")
+			}
+		case "q":
+			term := strings.ToLower(strings.TrimSpace(v))
+			if term != "" {
+				pat := "%" + term + "%"
+				q = q.Where(
+					"(LOWER(actor) LIKE ? OR LOWER(action) LIKE ? OR LOWER(COALESCE(kind, '')) LIKE ? OR LOWER(COALESCE(target, '')) LIKE ? OR LOWER(COALESCE(rule_id, '')) LIKE ? OR LOWER(outcome) LIKE ?)",
+					pat, pat, pat, pat, pat, pat,
+				)
+			}
+		case "order":
+			switch strings.ToLower(strings.TrimSpace(v)) {
+			case "", "asc":
+				orderDesc = false
+			case "desc":
+				orderDesc = true
+			default:
+				return ports.Page[AuditEvent]{}, fmt.Errorf("%w: invalid order %q", ports.ErrInvalidInput, v)
+			}
 		case "since":
 			ts, parseErr := time.Parse(time.RFC3339Nano, strings.TrimSpace(v))
 			if parseErr != nil {
@@ -719,12 +751,18 @@ func (r *AuditEventRepo) List(ctx context.Context, opts ports.ListOpts) (ports.P
 			return ports.Page[AuditEvent]{}, fmt.Errorf("%w: unsupported audit_events filter %q", ports.ErrInvalidInput, k)
 		}
 	}
-	if cursorID != "" {
+	orderClause := "id ASC"
+	if orderDesc {
+		orderClause = "id DESC"
+		if cursorID != "" {
+			q = q.Where("id < ?", cursorID)
+		}
+	} else if cursorID != "" {
 		q = q.Where("id > ?", cursorID)
 	}
 
 	var items []AuditEvent
-	if err := q.Order("id ASC").Limit(limit + 1).Find(&items).Error; err != nil {
+	if err := q.Order(orderClause).Limit(limit + 1).Find(&items).Error; err != nil {
 		return ports.Page[AuditEvent]{}, fmt.Errorf("approvals: list audit events: %w", err)
 	}
 

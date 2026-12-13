@@ -67,6 +67,7 @@ All URIs are relative to *https://hugo.localtest.me*
 Class | Method | HTTP request | Description
 ------------ | ------------- | ------------- | -------------
 [*AccountsApi*](doc/AccountsApi.md) | [**getAccount**](doc/AccountsApi.md#getaccount) | **GET** /api/v1/accounts/{accountId} | Get account
+[*AccountsApi*](doc/AccountsApi.md) | [**getAccountSummary**](doc/AccountsApi.md#getaccountsummary) | **GET** /api/v1/accounts/{accountId}/summary | Get Team/Org summary, shared resources, and active policy rules
 [*AccountsApi*](doc/AccountsApi.md) | [**inviteMember**](doc/AccountsApi.md#invitemember) | **POST** /api/v1/accounts/{accountId}/members | Invite member
 [*AccountsApi*](doc/AccountsApi.md) | [**listMembers**](doc/AccountsApi.md#listmembers) | **GET** /api/v1/accounts/{accountId}/members | List members
 [*AccountsApi*](doc/AccountsApi.md) | [**removeMember**](doc/AccountsApi.md#removemember) | **DELETE** /api/v1/accounts/{accountId}/members/{userId} | Remove member
@@ -308,8 +309,11 @@ Class | Method | HTTP request | Description
 [*OidcApi*](doc/OidcApi.md) | [**listOidcProviders**](doc/OidcApi.md#listoidcproviders) | **GET** /api/v1/oidc-providers | List oidc providers
 [*OidcApi*](doc/OidcApi.md) | [**testOidcProvider**](doc/OidcApi.md#testoidcprovider) | **POST** /api/v1/oidc-providers/{providerId}:test | Test oidc provider
 [*OidcApi*](doc/OidcApi.md) | [**updateOidcProvider**](doc/OidcApi.md#updateoidcprovider) | **PATCH** /api/v1/oidc-providers/{providerId} | Update oidc provider
+[*PlatformApi*](doc/PlatformApi.md) | [**assignPlatformUserMembership**](doc/PlatformApi.md#assignplatformusermembership) | **PUT** /api/v1/platform/users/{userId}/membership | Assign user to a Team/Org or revert to standalone Individual (Platform Admin)
 [*PlatformApi*](doc/PlatformApi.md) | [**createPlatformAdmin**](doc/PlatformApi.md#createplatformadmin) | **POST** /api/v1/platform/admins | Create or promote a Platform Admin
+[*PlatformApi*](doc/PlatformApi.md) | [**createPlatformOrg**](doc/PlatformApi.md#createplatformorg) | **POST** /api/v1/platform/orgs | Create a Team/Org (Platform Admin)
 [*PlatformApi*](doc/PlatformApi.md) | [**createPlatformSecret**](doc/PlatformApi.md#createplatformsecret) | **POST** /api/v1/platform/secrets | Create or replace a Platform secret ref
+[*PlatformApi*](doc/PlatformApi.md) | [**exportPlatformAuditEvents**](doc/PlatformApi.md#exportplatformauditevents) | **GET** /api/v1/platform/audit/export | Export Platform / System and Cross-Org Audit Events (Platform Admin)
 [*PlatformApi*](doc/PlatformApi.md) | [**getClientVersionPolicy**](doc/PlatformApi.md#getclientversionpolicy) | **GET** /api/v1/client/version-policy | Get client version policy
 [*PlatformApi*](doc/PlatformApi.md) | [**getFleetDetail**](doc/PlatformApi.md#getfleetdetail) | **GET** /api/v1/admin/fleet | Get fleet detail
 [*PlatformApi*](doc/PlatformApi.md) | [**getPlatformBifrostConfig**](doc/PlatformApi.md#getplatformbifrostconfig) | **GET** /api/v1/platform/bifrost/config | Get Platform Bifrost config
@@ -321,10 +325,13 @@ Class | Method | HTTP request | Description
 [*PlatformApi*](doc/PlatformApi.md) | [**getPrivateOpenAPIYAML**](doc/PlatformApi.md#getprivateopenapiyaml) | **GET** /api/v1/openapi.yaml | Get full private and external OpenAPI 3.1 specification (YAML)
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlans**](doc/PlatformApi.md#listplans) | **GET** /api/v1/admin/plans | List plans
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformAdmins**](doc/PlatformApi.md#listplatformadmins) | **GET** /api/v1/platform/admins | List Platform Admins
+[*PlatformApi*](doc/PlatformApi.md) | [**listPlatformAuditEvents**](doc/PlatformApi.md#listplatformauditevents) | **GET** /api/v1/platform/audit/events | List Platform / System and Cross-Org Audit Events (Platform Admin)
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformBifrostProviders**](doc/PlatformApi.md#listplatformbifrostproviders) | **GET** /api/v1/platform/bifrost/providers | List Platform Bifrost provider pools
+[*PlatformApi*](doc/PlatformApi.md) | [**listPlatformOrgs**](doc/PlatformApi.md#listplatformorgs) | **GET** /api/v1/platform/orgs | List Teams/Orgs and Personal Workspaces (Platform Admin)
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformPromptOverrides**](doc/PlatformApi.md#listplatformpromptoverrides) | **GET** /api/v1/platform/prompt-overrides | List platform prompt overrides
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformSecrets**](doc/PlatformApi.md#listplatformsecrets) | **GET** /api/v1/platform/secrets | List Platform secret metadata
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformTokenPolicies**](doc/PlatformApi.md#listplatformtokenpolicies) | **GET** /api/v1/platform/token-policies | List platform token TTL defaults and hard bounds
+[*PlatformApi*](doc/PlatformApi.md) | [**listPlatformUsers**](doc/PlatformApi.md#listplatformusers) | **GET** /api/v1/platform/users | List all users with individual vs Org member classification (Platform Admin)
 [*PlatformApi*](doc/PlatformApi.md) | [**putClientVersionPolicy**](doc/PlatformApi.md#putclientversionpolicy) | **PUT** /api/v1/admin/client-version-policies/{platform} | Put client version policy
 [*PlatformApi*](doc/PlatformApi.md) | [**putKnownDirectoryEntry**](doc/PlatformApi.md#putknowndirectoryentry) | **PUT** /api/v1/admin/integrations/directory/{entryId} | Put known connector directory entry
 [*PlatformApi*](doc/PlatformApi.md) | [**putPlan**](doc/PlatformApi.md#putplan) | **PUT** /api/v1/admin/plans/{planId} | Put plan
@@ -345,6 +352,7 @@ Class | Method | HTTP request | Description
 [*PlatformApi*](doc/PlatformApi.md) | [**rotatePlatformSecret**](doc/PlatformApi.md#rotateplatformsecret) | **POST** /api/v1/platform/secrets/{secretId}/rotate | Rotate a Platform secret
 [*PlatformApi*](doc/PlatformApi.md) | [**testPlatformBifrostProvider**](doc/PlatformApi.md#testplatformbifrostprovider) | **POST** /api/v1/platform/bifrost/providers/{providerId}/test | Test Platform Bifrost provider connectivity
 [*PlatformApi*](doc/PlatformApi.md) | [**updatePlatformAdmin**](doc/PlatformApi.md#updateplatformadmin) | **PATCH** /api/v1/platform/admins/{adminId} | Update Platform Admin metadata
+[*PlatformApi*](doc/PlatformApi.md) | [**updatePlatformOrg**](doc/PlatformApi.md#updateplatformorg) | **PATCH** /api/v1/platform/orgs/{accountId} | Update a Team/Org (Platform Admin)
 [*PlatformApi*](doc/PlatformApi.md) | [**validatePlatformBifrostConfig**](doc/PlatformApi.md#validateplatformbifrostconfig) | **POST** /api/v1/platform/bifrost/validate | Validate Platform Bifrost config
 [*PlatformApi*](doc/PlatformApi.md) | [**validatePlatformOtelConfig**](doc/PlatformApi.md#validateplatformotelconfig) | **POST** /api/v1/platform/otel/validate | Validate Platform OTel Collector config
 [*PluginsApi*](doc/PluginsApi.md) | [**getInstalledPlugin**](doc/PluginsApi.md#getinstalledplugin) | **GET** /api/v1/plugins/{name} | Get installed plugin
@@ -460,6 +468,9 @@ Class | Method | HTTP request | Description
  - [Account](doc/Account.md)
  - [AccountModelPolicy](doc/AccountModelPolicy.md)
  - [AccountModelPolicyBundle](doc/AccountModelPolicyBundle.md)
+ - [AccountPolicyRuleSummary](doc/AccountPolicyRuleSummary.md)
+ - [AccountResourceBot](doc/AccountResourceBot.md)
+ - [AccountSummary](doc/AccountSummary.md)
  - [AddAttachmentRequest](doc/AddAttachmentRequest.md)
  - [AddressDirectory](doc/AddressDirectory.md)
  - [AddressDirectoryEntry](doc/AddressDirectoryEntry.md)
@@ -757,6 +768,9 @@ Class | Method | HTTP request | Description
  - [Plan](doc/Plan.md)
  - [PlatformAdminListResponse](doc/PlatformAdminListResponse.md)
  - [PlatformAdminRecord](doc/PlatformAdminRecord.md)
+ - [PlatformAuditEvent](doc/PlatformAuditEvent.md)
+ - [PlatformAuditEventExport](doc/PlatformAuditEventExport.md)
+ - [PlatformAuditEventList](doc/PlatformAuditEventList.md)
  - [PlatformBifrostCircuitBreaker](doc/PlatformBifrostCircuitBreaker.md)
  - [PlatformBifrostConfig](doc/PlatformBifrostConfig.md)
  - [PlatformBifrostProvider](doc/PlatformBifrostProvider.md)
@@ -765,6 +779,10 @@ Class | Method | HTTP request | Description
  - [PlatformBifrostStatus](doc/PlatformBifrostStatus.md)
  - [PlatformConfigValidationResult](doc/PlatformConfigValidationResult.md)
  - [PlatformMaintenanceState](doc/PlatformMaintenanceState.md)
+ - [PlatformOrg](doc/PlatformOrg.md)
+ - [PlatformOrgCreateRequest](doc/PlatformOrgCreateRequest.md)
+ - [PlatformOrgList](doc/PlatformOrgList.md)
+ - [PlatformOrgUpdateRequest](doc/PlatformOrgUpdateRequest.md)
  - [PlatformOtelConfig](doc/PlatformOtelConfig.md)
  - [PlatformOtelRevisionSummary](doc/PlatformOtelRevisionSummary.md)
  - [PlatformOtelStatus](doc/PlatformOtelStatus.md)
@@ -774,6 +792,9 @@ Class | Method | HTTP request | Description
  - [PlatformTokenPolicy](doc/PlatformTokenPolicy.md)
  - [PlatformTokenPolicyList](doc/PlatformTokenPolicyList.md)
  - [PlatformTokenPolicyPutRequest](doc/PlatformTokenPolicyPutRequest.md)
+ - [PlatformUser](doc/PlatformUser.md)
+ - [PlatformUserList](doc/PlatformUserList.md)
+ - [PlatformUserMembershipAssignRequest](doc/PlatformUserMembershipAssignRequest.md)
  - [PluginInstall](doc/PluginInstall.md)
  - [PolicyRule](doc/PolicyRule.md)
  - [PolicyRuleInput](doc/PolicyRuleInput.md)
@@ -985,6 +1006,7 @@ Class | Method | HTTP request | Description
  - [UsageSummary](doc/UsageSummary.md)
  - [UsageSummaryGroup](doc/UsageSummaryGroup.md)
  - [UsageTokenCounts](doc/UsageTokenCounts.md)
+ - [UserMembershipSummary](doc/UserMembershipSummary.md)
  - [UserProfile](doc/UserProfile.md)
  - [UserProfileUpdateRequest](doc/UserProfileUpdateRequest.md)
  - [UserTokenList](doc/UserTokenList.md)

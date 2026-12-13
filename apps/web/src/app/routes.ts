@@ -51,7 +51,9 @@ export type ScreenId =
   | 'S48'
   | 'S49'
   | 'S50'
-  | 'S51';
+  | 'S51'
+  | 'S52'
+  | 'S53';
 
 export type ShellTheme = 'dark' | 'light' | 'high-contrast';
 
@@ -701,5 +703,21 @@ export const WEB_SCREEN_ROUTES: readonly ScreenRouteDefinition[] = [
       { obj: 'run', act: 'read' },
       { obj: 'attachment', act: 'read' },
     ],
+  },
+  {
+    id: 'S52',
+    path: '/admin/platform/orgs',
+    title: 'Teams, Organizations & Users',
+    description: 'Manage Teams/Orgs, distinguish Individual vs Org Member accounts, and assign organization memberships.',
+    testId: 'screen-platform-orgs',
+    requiredPermissions: [{ obj: 'platform_org', act: 'read' }],
+  },
+  {
+    id: 'S53',
+    path: '/admin/platform/audit',
+    title: 'Platform & System Audit Logs',
+    description: 'Search, filter, inspect, and export immutable platform and cross-organization audit logs.',
+    testId: 'screen-platform-audit',
+    requiredPermissions: [{ obj: 'platform_audit', act: 'read' }],
   },
 ] as const;

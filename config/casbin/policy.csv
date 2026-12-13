@@ -387,3 +387,8 @@ p, role:approver, *, dm, read, allow
 p, role:owner, *, dm, write, allow
 p, role:admin, *, dm, write, allow
 p, role:member, *, dm, write, allow
+# CR-030 platform org/user manager and platform audit logs
+p, role:operator, *, platform_audit, read, allow
+p, role:operator, *, platform_org, admin, allow
+p, role:operator, *, platform_org, read, allow
+p, role:operator, *, platform_org, write, allow

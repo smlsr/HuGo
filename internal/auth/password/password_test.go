@@ -724,12 +724,19 @@ func TestAC6_ChangeMyPassword_AuthzRotationAuditAndFirstTimeSet(t *testing.T) {
 	if err := appStore.AuditChain().Verify(context.Background(), testAcctAcmeID); err != nil {
 		t.Fatalf("AuditChain.Verify: %v", err)
 	}
-	var auditCount int64
-	if err := env.db.Table("audit_events").Where("account_id = ?", testAcctAcmeID).Count(&auditCount).Error; err != nil {
-		t.Fatalf("count audit_events: %v", err)
+	var changedAuditCount int64
+	if err := env.db.Table("audit_events").Where("account_id = ? AND action = ?", testAcctAcmeID, "password_updated").Count(&changedAuditCount).Error; err != nil {
+		t.Fatalf("count password changed audit_events: %v", err)
 	}
-	if auditCount != 2 {
-		t.Fatalf("audit count=%d want 2", auditCount)
+	if changedAuditCount != 2 {
+		t.Fatalf("password changed audit count=%d want 2", changedAuditCount)
+	}
+	var loginAuditCount int64
+	if err := env.db.Table("audit_events").Where("account_id = ? AND action = ?", testAcctAcmeID, "auth.password.login").Count(&loginAuditCount).Error; err != nil {
+		t.Fatalf("count password login audit_events: %v", err)
+	}
+	if loginAuditCount < 1 {
+		t.Fatalf("password login audit count=%d want >= 1", loginAuditCount)
 	}
 }
 

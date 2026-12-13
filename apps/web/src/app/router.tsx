@@ -104,6 +104,7 @@ import {
   PlatformAdminsPage,
   PlatformBifrostPage,
   PlatformMaintenancePage,
+  PlatformOrgsPage,
   PlatformOtelPage,
   PlatformSecretsPage,
 } from '../routes/platform-admin';
@@ -294,6 +295,22 @@ const CAPABILITY_NAV_ITEMS: readonly NavEntry[] = [
     section: 'operator',
     requiredPermissions: [{ obj: 'platform_bifrost', act: 'read' }],
   },
+  {
+    id: 'platform-orgs',
+    label: 'Teams & Orgs',
+    to: '/admin/platform/orgs',
+    testId: 'nav-platform-orgs',
+    section: 'operator',
+    requiredPermissions: [{ obj: 'platform_org', act: 'read' }],
+  },
+  {
+    id: 'platform-audit',
+    label: 'Platform Audit',
+    to: '/admin/platform/audit',
+    testId: 'nav-platform-audit',
+    section: 'operator',
+    requiredPermissions: [{ obj: 'platform_audit', act: 'read' }],
+  },
 ] as const;
 
 const ALL_NAV_ITEMS: readonly NavEntry[] = [...SHELL_NAV_ITEMS, ...CAPABILITY_NAV_ITEMS];
@@ -308,6 +325,8 @@ const DEDICATED_CAPABILITY_SCREEN_IDS = new Set<ScreenId>([
   'S41',
   'S42',
   'S43',
+  'S52',
+  'S53',
 ]);
 
 const THEME_ORDER: readonly ShellTheme[] = ['dark', 'light', 'high-contrast'] as const;
@@ -1514,6 +1533,24 @@ export function createAppRouter({
     },
   });
 
+  const platformOrgsRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/admin/platform/orgs',
+    component: () => {
+      const Custom = screens?.S52;
+      return Custom ? <Custom /> : <PlatformOrgsPage />;
+    },
+  });
+
+  const platformAuditRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/admin/platform/audit',
+    component: () => {
+      const Custom = screens?.S53;
+      return Custom ? <Custom /> : <AuditRoute initialScope="platform" />;
+    },
+  });
+
   const routeTree = rootRoute.addChildren([
     loginRoute,
     healthRoute,
@@ -1534,6 +1571,8 @@ export function createAppRouter({
       platformSecretsRoute,
       platformOtelRoute,
       platformBifrostRoute,
+      platformOrgsRoute,
+      platformAuditRoute,
     ]),
   ]);
 

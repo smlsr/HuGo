@@ -5,6 +5,7 @@ Identity is the owner's `ssokit` (rule 22). Authorization is one Casbin enforcer
 ## 1. Tenancy
 
 - **Account** (`accounts`) is the tenant and the kit's `Org`. There is no separate Tenant level. Platform operators / Platform Admins act in domain `*`.
+- **Individual vs. Org Member tenancy (`CR-030`):** Every `accounts` row carries `kind IN ('personal', 'org')`. A user whose active account has `kind = 'personal'` is an **`individual`** (`membership_type = "individual"`): a standalone personal workspace with access strictly to their own personal bots, connectors, and settings. A user who holds an active `memberships` row + tenant grant (`owner`, `admin` / Team Manager, `member`, `viewer`, or `approver`) in an account with `kind = 'org'` is an **`member`** (`membership_type = "member"`), granting authorized access to that Org's shared bots, channels, connectors, and inherited Org `policy_rules` / approval rules. Fail-closed isolation: an `individual` user (or member of another Org) cannot read or mutate an Org's account details, members, shared bots/resources, or Org policy rules (`404 not_found` with a cross-tenant refusal audit row omitting target names and caller email). `/api/v1/me` surfaces `account_kind`, `membership_type`, active org metadata (`org_id`, `org_name`, `org_slug`, `org_role`), and the user's `memberships` list.
 - Casbin domain for every tenant object: `acct:<account id>`. Bots, channels, routines, skills, computers and every other row belong to exactly one account.
 - Isolation: another account's object answers **404** (no existence leak); a visible object without permission answers **403**; no session answers **401** `invalid_credentials`.
 - Default seeded project for every test: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test`; the other tenant is `globex`.
@@ -65,7 +66,7 @@ Device-link invariants (`AUTH-DEVICE-CRED`, `internal/auth/devices`):
 | obj | act | owner | admin | member | viewer | approver | operator | operations |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `account` | `admin` | allow | allow | deny | deny | deny | deny | updateAccount |
-| `account` | `read` | allow | allow | allow | allow | deny | deny | getAccount |
+| `account` | `read` | allow | allow | allow | allow | deny | deny | getAccount, getAccountSummary (CR-030) |
 | `api_key` | `admin` | allow | allow | deny | deny | deny | deny | listApiKeys, createApiKey, revokeApiKey |
 | `approval` | `answer` | allow | allow | allow | deny | allow | deny | answerApproval |
 | `approval` | `read` | allow | allow | allow | allow | allow | deny | listApprovals, getApproval |
@@ -115,11 +116,15 @@ Device-link invariants (`AUTH-DEVICE-CRED`, `internal/auth/devices`):
 | `platform_admin` | `admin` | deny | deny | deny | deny | deny | allow | removePlatformAdmin |
 | `platform_admin` | `read` | deny | deny | deny | deny | deny | allow | listPlatformAdmins |
 | `platform_admin` | `write` | deny | deny | deny | deny | deny | allow | createPlatformAdmin, updatePlatformAdmin |
+| `platform_audit` | `read` | deny | deny | deny | deny | deny | allow | listPlatformAuditEvents, exportPlatformAuditEvents (CR-030) |
 | `platform_bifrost` | `admin` | deny | deny | deny | deny | deny | allow | reloadPlatformBifrostConfig, restartPlatformBifrost, revokePlatformBifrostProviderSecret |
 | `platform_bifrost` | `read` | deny | deny | deny | deny | deny | allow | getPlatformBifrostStatus, getPlatformBifrostConfig, listPlatformBifrostProviders, testPlatformBifrostProvider |
 | `platform_bifrost` | `write` | deny | deny | deny | deny | deny | allow | putPlatformBifrostConfig, validatePlatformBifrostConfig, putPlatformBifrostProviderSecret |
 | `platform_maintenance` | `read` | deny | deny | deny | deny | deny | allow | getPlatformMaintenance |
 | `platform_maintenance` | `write` | deny | deny | deny | deny | deny | allow | putPlatformMaintenance |
+| `platform_org` | `admin` | deny | deny | deny | deny | deny | allow | assignPlatformUserMembership (CR-030) |
+| `platform_org` | `read` | deny | deny | deny | deny | deny | allow | listPlatformOrgs, listPlatformUsers (CR-030) |
+| `platform_org` | `write` | deny | deny | deny | deny | deny | allow | createPlatformOrg, updatePlatformOrg (CR-030) |
 | `platform_otel` | `admin` | deny | deny | deny | deny | deny | allow | reloadPlatformOtelConfig, restartPlatformOtel |
 | `platform_otel` | `read` | deny | deny | deny | deny | deny | allow | getPlatformOtelStatus, getPlatformOtelConfig |
 | `platform_otel` | `write` | deny | deny | deny | deny | deny | allow | putPlatformOtelConfig, validatePlatformOtelConfig |
