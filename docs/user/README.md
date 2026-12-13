@@ -331,6 +331,18 @@ echo "Current build version: $(make version)"
 - **Screenshot (current build):** `verification/screenshots/s51-run-transfer-<hash>.png` (indexed in `verification/report.html`)
 - **What you can do:** Move a running task or all open bot tasks between host and companion in checkpoint or live mode (`run-transfer-open`, `run-transfer-confirm`, `run-transfer-cancel`, `bot-transfer-all`), upload and download run and standing routine attachments (`run-attachment-add-file`, `run-attachment-add`, `run-attachment-open`), and inspect scheduled routine run outputs and reply sentinels.
 
+### S52 Team / Org Inference & BYOK Governance
+
+- **Route:** `/portal/team-inference` · **Clients:** Web Portal (`W`)
+- **Screenshot (current build):** `verification/screenshots/s52-team-inference-<hash>.png` (indexed in `verification/report.html`)
+- **What you can do:** Available to Organization accounts (`accounts.kind = "org"`, gated by Casbin `team_inference:read` / `team_inference:admin`). Toggle Team/Org Token availability (`team-token-enabled-toggle`) and Team BYOK usage (`team-byok-enabled-toggle`), set a monthly Org Token budget (`team-monthly-budget-input`), choose which HuGo Inference and Team BYOK models Org members may run (`team-model-toggle-*`, `team-inference-save`), and vault, rotate, or revoke write-only Team BYOK provider keys (`team-byok-key-provider`, `team-byok-key-label`, `team-byok-key-secret`, `team-byok-key-submit`, `team-byok-key-revoke-*`). Team BYOK traffic routes directly to the upstream provider and never enters Cloud Bifrost.
+
+### S53 Personal BYOK & Bot Models
+
+- **Route:** `/settings/models` · **Clients:** Web (`W`)
+- **Screenshot (current build):** `verification/screenshots/s53-personal-byok-models-<hash>.png` (indexed in `verification/report.html`)
+- **What you can do:** Browse all three tiers of models available to your bots (`available-tier-hugo`, `available-tier-team`, `available-tier-personal`), vault write-only personal BYOK provider keys isolated to your `(account_id, user_id)` (`my-byok-key-provider`, `my-byok-key-label`, `my-byok-key-secret`, `my-byok-key-submit`, `my-byok-key-revoke-*`), and register, enable/disable, or delete custom personal models (`my-byok-model-key`, `my-byok-model-name`, `my-byok-model-display`, `my-byok-model-submit`, `my-byok-model-toggle-*`, `my-byok-model-delete-*`). Personal BYOK traffic routes directly to the upstream provider and never enters Cloud Bifrost.
+
 ### Global Version Footer & About Surface
 
 - **Route:** Persistent on every Web, Flutter, and Extension screen
