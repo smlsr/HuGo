@@ -7,7 +7,7 @@
     description: |
       Starts a voluntary host <-> companion transfer of one run (`D-080`): the source finishes the current tool call, parks the run (`transferring`), uploads the park snapshot, workspace manifest, attachments and KV snapshot as content-addressed blobs; the cloud grants the bot lease to the target with `fence + 1`; the target resumes with the pinned prompt pack (`prompt_pack_sha`) and pinned models. One transfer in flight per run; refused (`409`) while an approval card is open. Browser profiles never move.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-TASK-TRANSFER-ATTACH-02
     security:
     - session: []
@@ -101,7 +101,7 @@
     description: |
       Lists the transfer history of a run, newest first.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-TASK-TRANSFER-ATTACH-02
     security:
     - session: []
@@ -179,7 +179,7 @@
     description: |
       Moves the bot lease and every active or parked run of the bot to the target in one batch. `pin_placement` also pins the bot's placement.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-TASK-TRANSFER-ATTACH-02
     security:
     - session: []
@@ -275,7 +275,7 @@
     description: |
       Returns one transfer with phase, fences, byte counts and failure code.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-TASK-TRANSFER-ATTACH-02
     security:
     - session: []
@@ -351,7 +351,7 @@
     description: |
       Cancels a transfer before the lease is granted; the source resumes the run in place.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-TASK-TRANSFER-ATTACH-02
     security:
     - session: []

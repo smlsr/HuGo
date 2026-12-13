@@ -59,6 +59,9 @@ Devices export through the tunnel to the cloud collector; a user switch turns de
 | `hugo.inference.stage.ops` | counter | 1 | op (put/consume/evict/expired/miss) | inference dashboard |
 | `hugo.inference.selections` | counter | 1 | mode (cloud/profile/manual), provider_scope (cloud/local), decision_source (direct/router_fast/fallback_heuristic), outcome (ok/policy_denied/error) | inference dashboard |
 | `hugo.inference.selector.duration` | histogram | ms | mode, decision_source | inference dashboard |
+| `hugo.attachments.bytes` | counter | By | direction (input/output), source | overview |
+| `hugo.transfer.events` | counter | 1 | mode (checkpoint/live), status (requested/parked/granted/resumed/failed/cancelled) | failover dashboard |
+| `hugo.transfer.duration` | histogram | s | mode (checkpoint/live) | failover dashboard |
 
 Cardinality budget: no attribute may carry an id (account, bot, run, user). Ids go in spans and logs only.
 
@@ -78,8 +81,7 @@ Each owning ticket moves its rows into the instrument catalog above when it emit
 - `hugo.pipeline.side_calls` (counter; `caller` = `autoreview`, `router`, `engagement`, `precheck`, `compaction`, `learning`, `selector`, `outcome`) — `PIPELINE-05`.
 - `hugo.prompt.pack.bytes` (histogram, By; `placement`) and `hugo.prompt.overrides.active` (gauge; `scope_kind`) — `PIPELINE-04`, `PIPELINE-02`.
 - `hugo.run.sentinels` (counter; `sentinel` = `none`, `silent`, `needs_input`, `failure`, `origin`) — `PIPELINE-05`.
-- `hugo.transfer.events` (counter; `mode`, `status`) and `hugo.transfer.duration` (histogram, s; `mode`) — `XFER-02`.
-- `hugo.attachments.bytes` (counter, By; `direction`, `source`) — `XFER-01`.
+- `hugo.transfer.events`, `hugo.transfer.duration`, and `hugo.attachments.bytes` — promoted into `## Instrument catalog` above (`CAP-TASK-TRANSFER-ATTACH-01`, `CAP-TASK-TRANSFER-ATTACH-02`).
 - `hugo.kv.ops` (counter; `op` = `get`, `set`, `delete`, `list`, `expire`, `outcome` = `ok`, `conflict`, `too_large`, `denied`) — `KVC-01`.
 - `hugo.calendar.wakes` (counter; `kind`, `late` = true or false) — `KVC-02`.
 - `hugo.peer.deliveries` (counter; `channel` = `direct_message`, `board`, `assignment`, `outcome` = `delivered`, `held`, `refused`) and `hugo.peer.requests.decided` (counter; `decision`) — `ROOMS-02`.

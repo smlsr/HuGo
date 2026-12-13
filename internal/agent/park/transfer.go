@@ -1,0 +1,488 @@
+package park
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
+
+	"github.com/hugo-ai/hugo/api/gen"
+	"github.com/hugo-ai/hugo/internal/agent/contextasm"
+	"github.com/hugo-ai/hugo/internal/agent/loop"
+	"github.com/hugo-ai/hugo/internal/engine/registry"
+	"github.com/hugo-ai/hugo/pkg/ports"
+)
+
+const (
+	// TransferBundleVersion identifies the wire format version of TransferBundle.
+	TransferBundleVersion = 1
+
+	// ErrorCodePromptPackMismatch is returned when an imported bundle's prompt_pack_sha
+	// disagrees with the transfer record's pinned prompt_pack_sha.
+	ErrorCodePromptPackMismatch = "prompt_pack_mismatch"
+)
+
+// DefaultNotMoved lists runtime state classes that NEVER move during host <-> companion
+// task transfer (CR-018, D-080, docs/spec/DOMAIN-FLOWS.md F35).
+var DefaultNotMoved = []string{
+	"browser_sessions",
+	"browser_profiles",
+	"computer_sessions",
+	"local_keychain_secrets",
+}
+
+var (
+	// ErrOpenApprovalForTransfer indicates a run has an unanswered approval card
+	// and cannot be transferred until the person answers it.
+	ErrOpenApprovalForTransfer = fmt.Errorf("%w: cannot transfer run with open approval card", ports.ErrConflict)
+
+	// ErrPromptPackMismatch indicates the target bundle's prompt_pack_sha does not
+	// match the expected pinned prompt pack hash.
+	ErrPromptPackMismatch = fmt.Errorf("%w: prompt_pack_sha mismatch", ports.ErrConflict)
+)
+
+// AttachmentRef records one content-addressed attachment carried in a TransferBundle.
+type AttachmentRef struct {
+	AttachmentID string `json:"attachment_id"`
+	BlobSHA256   string `json:"blob_sha256"`
+	Filename     string `json:"filename"`
+	MimeType     string `json:"mime_type"`
+	SizeBytes    int64  `json:"size_bytes"`
+	Direction    string `json:"direction"`
+	Role         string `json:"role"`
+	Source       string `json:"source"`
+	Tainted      bool   `json:"tainted"`
+}
+
+// WorkspaceFileEntry records one content-addressed file from the workspace manifest.
+type WorkspaceFileEntry struct {
+	Path      string `json:"path"`
+	SHA256    string `json:"sha256"`
+	SizeBytes int64  `json:"size_bytes"`
+	Mode      string `json:"mode,omitempty"`
+}
+
+// TransferBundle is the JSON-serializable park snapshot uploaded to the blob store
+// when moving a run between host and companion (CR-018, D-080). It NEVER contains
+// raw secret values, browser profiles, or computer sessions.
+type TransferBundle struct {
+	Version           int                          `json:"version"`
+	TransferID        string                       `json:"transfer_id"`
+	RunID             string                       `json:"run_id"`
+	AccountID         string                       `json:"account_id"`
+	BotID             string                       `json:"bot_id"`
+	ConversationID    string                       `json:"conversation_id"`
+	SourceDeviceID    string                       `json:"source_device_id"`
+	TargetDeviceID    string                       `json:"target_device_id"`
+	Mode              string                       `json:"mode"`
+	FromFence         int64                        `json:"from_fence"`
+	PromptPackSHA     string                       `json:"prompt_pack_sha"`
+	PinnedModels      registry.ModelRoles          `json:"pinned_models"`
+	AuthType          string                       `json:"auth_type"`
+	RoleAuthTypes     map[registry.RoleName]string `json:"role_auth_types,omitempty"`
+	KVSnapshotVersion int64                        `json:"kv_snapshot_version"`
+	Checkpoint        Checkpoint                   `json:"checkpoint"`
+	Attachments       []AttachmentRef              `json:"attachments,omitempty"`
+	WorkspaceManifest []WorkspaceFileEntry         `json:"workspace_manifest,omitempty"`
+	NotMoved          []string                     `json:"not_moved"`
+	ExportedAt        time.Time                    `json:"exported_at"`
+}
+
+// ExportTransferRequest supplies transfer metadata when exporting a run snapshot.
+type ExportTransferRequest struct {
+	TransferID        string
+	RunID             string
+	SourceDeviceID    string
+	TargetDeviceID    string
+	Mode              string
+	FromFence         int64
+	PromptPackSHA     string
+	KVSnapshotVersion int64
+	Attachments       []AttachmentRef
+	WorkspaceManifest []WorkspaceFileEntry
+	// Checkpoint optionally overrides loading from m.store when exporting a freshly
+	// drained live run that has not yet been written to run_checkpoints.
+	Checkpoint *Checkpoint
+	// Secrets carries runtime-only secret values to scrub before serializing the bundle.
+	Secrets []contextasm.NamedSecret
+}
+
+// ImportTransferRequest configures target-side validation and resumption of a TransferBundle.
+type ImportTransferRequest struct {
+	Bundle                TransferBundle
+	ToFence               int64
+	ExpectedPromptPackSHA string
+	// TransferEnvelope is the locked harness-rendered `envelope.transfer` text injected
+	// on the first resumed turn so the model and transcript know what moved and what did not.
+	TransferEnvelope string
+	// AutoRun controls whether the target immediately continues the agent loop after
+	// validating pinned models and injecting the transfer envelope. When false, the
+	// checkpoint is persisted locally at ToFence for explicit step-by-step resumption.
+	AutoRun   bool
+	Secrets   []contextasm.NamedSecret
+	Workspace contextasm.WorkspaceWriter
+	Compact   contextasm.CompactConfig
+}
+
+// ComputePromptPackSHA deterministically hashes a TurnContext snapshot's system prompt
+// blocks and pinned model ref so source and target always verify an identical prompt pack.
+func ComputePromptPackSHA(snap contextasm.Snapshot, pinned registry.ModelRoles) string {
+	h := sha256.New()
+	_, _ = h.Write([]byte("prompt_pack_v1\n"))
+	_, _ = h.Write([]byte(pinned.Main.Engine + "/" + pinned.Main.Model + "\n"))
+	for _, b := range snap.System {
+		_, _ = h.Write([]byte(string(b.Kind) + ":" + b.Text + "\n"))
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// ExportForTransfer loads (or validates) a run checkpoint, refuses if an approval card is open,
+// pins prompt_pack_sha and model roles, strips runtime secrets, and encodes a TransferBundle.
+func (m *Manager) ExportForTransfer(ctx context.Context, req ExportTransferRequest) (TransferBundle, []byte, error) {
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return TransferBundle{}, nil, err
+	}
+	runID := strings.TrimSpace(req.RunID)
+	if runID == "" && req.Checkpoint != nil {
+		runID = strings.TrimSpace(req.Checkpoint.RunID)
+	}
+	if runID == "" {
+		return TransferBundle{}, nil, fmt.Errorf("%w: run_id is required", ports.ErrInvalidInput)
+	}
+
+	var cp Checkpoint
+	if req.Checkpoint != nil {
+		cp = cloneCheckpoint(*req.Checkpoint)
+		cp.AccountID = acct
+		if cp.RunID == "" {
+			cp.RunID = runID
+		}
+	} else {
+		loaded, getErr := m.store.Get(ctx, runID)
+		if getErr != nil {
+			return TransferBundle{}, nil, getErr
+		}
+		cp = loaded
+	}
+
+	if cp.Status == loop.StatusWaitingApproval {
+		return TransferBundle{}, nil, ErrOpenApprovalForTransfer
+	}
+	if cp.State == StateCancelled || cp.State == StateDone || cp.State == StateFailed {
+		return TransferBundle{}, nil, fmt.Errorf("%w: run %q is terminal (%s)", ports.ErrConflict, runID, cp.State)
+	}
+
+	promptPackSHA := strings.TrimSpace(req.PromptPackSHA)
+	if promptPackSHA == "" {
+		promptPackSHA = strings.TrimSpace(cp.PromptPackSHA)
+	}
+	if promptPackSHA == "" {
+		promptPackSHA = ComputePromptPackSHA(cp.Context, cp.PinnedModels)
+	}
+	cp.PromptPackSHA = promptPackSHA
+
+	fromFence := req.FromFence
+	if fromFence <= 0 && cp.Fence != nil && *cp.Fence > 0 {
+		fromFence = *cp.Fence
+	}
+	if fromFence <= 0 {
+		fromFence = 1
+	}
+
+	mode := strings.TrimSpace(req.Mode)
+	if mode == "" {
+		mode = "checkpoint"
+	}
+
+	scrub := newSecretScrubber(req.Secrets)
+	scrubCheckpointForTransfer(&cp, scrub)
+
+	now := m.clock.Now().UTC()
+	bundle := TransferBundle{
+		Version:           TransferBundleVersion,
+		TransferID:        strings.TrimSpace(req.TransferID),
+		RunID:             cp.RunID,
+		AccountID:         acct,
+		BotID:             cp.BotID,
+		ConversationID:    cp.ConversationID,
+		SourceDeviceID:    strings.TrimSpace(req.SourceDeviceID),
+		TargetDeviceID:    strings.TrimSpace(req.TargetDeviceID),
+		Mode:              mode,
+		FromFence:         fromFence,
+		PromptPackSHA:     promptPackSHA,
+		PinnedModels:      cloneModelRoles(cp.PinnedModels),
+		AuthType:          cp.AuthType,
+		RoleAuthTypes:     maps.Clone(cp.RoleAuthTypes),
+		KVSnapshotVersion: req.KVSnapshotVersion,
+		Checkpoint:        cp,
+		Attachments:       slices.Clone(req.Attachments),
+		WorkspaceManifest: slices.Clone(req.WorkspaceManifest),
+		NotMoved:          slices.Clone(DefaultNotMoved),
+		ExportedAt:        now,
+	}
+
+	raw, err := json.Marshal(bundle)
+	if err != nil {
+		return TransferBundle{}, nil, fmt.Errorf("park: marshal transfer bundle: %w", err)
+	}
+	return bundle, raw, nil
+}
+
+// ImportAndResumeFromTransfer validates a received TransferBundle on the target device,
+// enforces strictly pinned models and prompt_pack_sha, injects the locked envelope.transfer
+// line into the conversation transcript and TurnContext, updates the fencing token to
+// ToFence, and either continues execution (AutoRun=true) or persists the transferred
+// checkpoint locally (AutoRun=false).
+func (m *Manager) ImportAndResumeFromTransfer(ctx context.Context, req ImportTransferRequest) (*Result, error) {
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ctx = ports.WithAccount(ctx, acct)
+
+	b := req.Bundle
+	if b.Version != TransferBundleVersion {
+		return nil, fmt.Errorf("%w: unsupported transfer bundle version %d", ports.ErrInvalidInput, b.Version)
+	}
+	if strings.TrimSpace(b.AccountID) != "" && strings.TrimSpace(b.AccountID) != acct {
+		return nil, ports.ErrNotFound
+	}
+	if strings.TrimSpace(b.RunID) == "" || strings.TrimSpace(b.BotID) == "" || strings.TrimSpace(b.ConversationID) == "" {
+		return nil, fmt.Errorf("%w: transfer bundle missing run_id, bot_id, or conversation_id", ports.ErrInvalidInput)
+	}
+	if req.ToFence <= b.FromFence {
+		return nil, fmt.Errorf("%w: target fence %d must exceed source fence %d", ports.ErrConflict, req.ToFence, b.FromFence)
+	}
+	if wantSHA := strings.TrimSpace(req.ExpectedPromptPackSHA); wantSHA != "" && strings.TrimSpace(b.PromptPackSHA) != wantSHA {
+		return nil, fmt.Errorf("%w: got %q, want %q", ErrPromptPackMismatch, b.PromptPackSHA, wantSHA)
+	}
+
+	cp := cloneCheckpoint(b.Checkpoint)
+	cp.AccountID = acct
+	cp.RunID = b.RunID
+	cp.BotID = b.BotID
+	cp.ConversationID = b.ConversationID
+	cp.PromptPackSHA = b.PromptPackSHA
+	cp.PinnedModels = cloneModelRoles(b.PinnedModels)
+	if b.AuthType != "" {
+		cp.AuthType = b.AuthType
+	}
+	if len(b.RoleAuthTypes) > 0 {
+		cp.RoleAuthTypes = maps.Clone(b.RoleAuthTypes)
+	}
+	newFence := req.ToFence
+	cp.Fence = &newFence
+
+	// Strictly verify pinned models and auth types before mutating target state.
+	pinned, pinErr := m.resolvePinnedDriversStrict(ctx, cp)
+	if pinErr != nil {
+		return nil, pinErr
+	}
+
+	compactCfg := req.Compact
+	if compactCfg.Workspace == nil && req.Workspace != nil {
+		compactCfg.Workspace = req.Workspace
+	}
+	if compactCfg.UpkeepDriver == nil && pinned.upkeep != nil {
+		compactCfg.UpkeepDriver = pinned.upkeep
+		if compactCfg.UpkeepModel == "" {
+			compactCfg.UpkeepModel = pinned.upkeepModel
+		}
+	}
+	if compactCfg.ContextWindow <= 0 && pinned.contextWindow > 0 {
+		compactCfg.ContextWindow = pinned.contextWindow
+	}
+
+	tc, err := contextasm.Restore(cp.Context, compactCfg, m.logger, req.Secrets...)
+	if err != nil {
+		return nil, fmt.Errorf("park: restore transferred context: %w", err)
+	}
+
+	envelope := strings.TrimSpace(req.TransferEnvelope)
+	if envelope != "" {
+		envMsg := ports.Message{
+			Role: ports.RoleUser,
+			Blocks: []ports.ContentBlock{
+				{Kind: ports.BlockKindText, Text: envelope},
+			},
+		}
+		if err := tc.Append(ctx, envMsg); err != nil {
+			return nil, fmt.Errorf("park: append transfer envelope: %w", err)
+		}
+	}
+
+	cp.Context = tc.Snapshot()
+	cp.UpdatedAt = m.clock.Now().UTC()
+
+	ctx, rootSpan := m.tracer.Start(ctx, "run.transfer_resume",
+		trace.WithAttributes(
+			attribute.String("account_id", acct),
+			attribute.String("bot_id", cp.BotID),
+			attribute.String("run_id", cp.RunID),
+			attribute.Int64("to_fence", newFence),
+		),
+	)
+	defer rootSpan.End()
+
+	scrub := newSecretScrubber(req.Secrets)
+	state := &execState{
+		runID:         cp.RunID,
+		accountID:     acct,
+		botID:         cp.BotID,
+		convID:        cp.ConversationID,
+		parentRunID:   cp.ParentRunID,
+		origin:        normalizeOrigin(cp.Origin),
+		policyMode:    normalizePolicyMode(cp.PolicyMode),
+		fence:         &newFence,
+		pinnedModels:  cloneModelRoles(cp.PinnedModels),
+		authType:      cp.AuthType,
+		roleAuthTypes: maps.Clone(cp.RoleAuthTypes),
+		modelName:     firstNonEmpty(cp.PinnedModels.Main.Model, cp.Context.Model),
+		stepsExecuted: cp.StepsExecuted,
+		maxSteps:      cp.MaxSteps,
+		usage:         cp.Usage,
+		startedAt:     cp.StartedAt,
+		scrub:         scrub,
+	}
+	if state.maxSteps <= 0 {
+		state.maxSteps = m.maxSteps
+	}
+
+	if envelope != "" {
+		now := m.clock.Now().UTC()
+		if status, code, errMsg, evErr := m.appendEventOrFail(ctx, state, gen.MessageCreatedEvent{
+			ID:             fmt.Sprintf("%s-xfer-%d", cp.RunID, newFence),
+			Role:           string(ports.RoleUser),
+			Blocks:         []gen.EventMessageBlock{{Kind: "text", Text: scrub(envelope)}},
+			ConversationID: cp.ConversationID,
+			RunID:          cp.RunID,
+			CreatedAt:      now.Format(time.RFC3339Nano),
+		}); evErr != nil {
+			return m.finalizeTerminal(ctx, rootSpan, state, status, code, code, errMsg, nil, evErr)
+		}
+	}
+
+	if !req.AutoRun {
+		if cp.Status == "" {
+			cp.Status = StatusTransferring
+		}
+		// Always mint a fresh per-transfer wait_id so round-trip transfers back to a
+		// prior device (host -> companion -> host) never collide with archived waits
+		// in run_checkpoint_waits.
+		if tid := strings.TrimSpace(b.TransferID); tid != "" {
+			cp.WaitID = fmt.Sprintf("xfer_%s_f%d", tid, newFence)
+		} else {
+			cp.WaitID = fmt.Sprintf("xfer_%s_f%d", cp.RunID, newFence)
+		}
+		if cp.WaitKind == "" {
+			cp.WaitKind = WaitKindTransfer
+		}
+		cp.State = StateParked
+		if err := m.store.Save(ctx, cp); err != nil {
+			return nil, fmt.Errorf("park: save transferred checkpoint: %w", err)
+		}
+		m.notifyStatus(ctx, cp.RunID, cp.Status, cp.Usage, nil)
+		return &Result{
+			RunID:      cp.RunID,
+			Status:     cp.Status,
+			WaitID:     cp.WaitID,
+			WaitKind:   cp.WaitKind,
+			Steps:      cp.StepsExecuted,
+			Usage:      cp.Usage,
+			Checkpoint: &cp,
+		}, nil
+	}
+
+	m.notifyStatus(ctx, cp.RunID, loop.StatusRunning, state.usage, nil)
+	return m.runSteps(ctx, rootSpan, state, pinned.main, tc, cp.Step+1)
+}
+
+// CloseTransferredSource marks a source device's local copy of runID closed
+// (`StateInterrupted`) once ownership has moved to the target device at toFence.
+// Returns nil if the source store already has no active checkpoint for runID.
+func (m *Manager) CloseTransferredSource(ctx context.Context, runID, targetDeviceID string, toFence int64) error {
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return err
+	}
+	cp, err := m.store.Get(ctx, runID)
+	if errors.Is(err, ports.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	res := &Result{
+		RunID:     cp.RunID,
+		Status:    loop.StatusInterrupted,
+		Steps:     cp.StepsExecuted,
+		Usage:     cp.Usage,
+		ErrorCode: "transferred",
+	}
+	if err := m.store.Complete(ctx, cp.RunID, cp.WaitID, fmt.Sprintf("transferred:%s:%d", targetDeviceID, toFence), loop.StatusInterrupted, res); err != nil {
+		return err
+	}
+	m.notifyStatus(ctx, cp.RunID, loop.StatusInterrupted, cp.Usage, nil)
+	m.logger.InfoContext(ctx, "run.transfer_source_closed",
+		slog.String("account_id", acct),
+		slog.String("bot_id", cp.BotID),
+		slog.String("run_id", cp.RunID),
+		slog.String("target_device_id", targetDeviceID),
+		slog.Int64("to_fence", toFence),
+	)
+	return nil
+}
+
+// ResumeAfterTransferCancel returns a source-side checkpoint parked in StatusTransferring
+// back to an active/resumable state when a transfer is cancelled before lease grant.
+func (m *Manager) ResumeAfterTransferCancel(ctx context.Context, runID string) (Checkpoint, error) {
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return Checkpoint{}, err
+	}
+	cp, err := m.store.Get(ctx, runID)
+	if err != nil {
+		return Checkpoint{}, err
+	}
+	if cp.State == StateCancelled || cp.State == StateDone || cp.State == StateInterrupted {
+		return Checkpoint{}, fmt.Errorf("%w: run %q cannot resume after transfer cancel (state=%s)", ports.ErrConflict, runID, cp.State)
+	}
+	cp.State = StateParked
+	cp.UpdatedAt = m.clock.Now().UTC()
+	if err := m.store.Save(ctx, cp); err != nil {
+		return Checkpoint{}, err
+	}
+	m.notifyStatus(ctx, cp.RunID, loop.StatusRunning, cp.Usage, nil)
+	m.logger.InfoContext(ctx, "run.transfer_cancel_resumed",
+		slog.String("account_id", acct),
+		slog.String("bot_id", cp.BotID),
+		slog.String("run_id", cp.RunID),
+	)
+	return cp, nil
+}
+
+func scrubCheckpointForTransfer(cp *Checkpoint, scrub func(string) string) {
+	if cp == nil || scrub == nil {
+		return
+	}
+	cp.PendingSummary = scrub(cp.PendingSummary)
+	for i := range cp.Context.System {
+		cp.Context.System[i].Text = scrub(cp.Context.System[i].Text)
+	}
+	for i := range cp.Context.Messages {
+		for j := range cp.Context.Messages[i].Blocks {
+			cp.Context.Messages[i].Blocks[j].Text = scrub(cp.Context.Messages[i].Blocks[j].Text)
+		}
+	}
+}

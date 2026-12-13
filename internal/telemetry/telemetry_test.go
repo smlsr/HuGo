@@ -1087,6 +1087,9 @@ func TestAC4_CatalogInstrumentsNoIDsRedactionAndNoForbiddenImports(t *testing.T)
 		inst.InferenceStageOps.Add(ctx, 1, attribute.String("op", "put"))
 		inst.InferenceSelections.Add(ctx, 1, attribute.String("mode", "profile"), attribute.String("provider_scope", "cloud"), attribute.String("decision_source", "router_fast"), attribute.String("outcome", "ok"))
 		inst.InferenceSelectorDuration.Record(ctx, 42.5, attribute.String("mode", "profile"), attribute.String("decision_source", "router_fast"))
+		inst.AttachmentsBytes.Add(ctx, 1024, attribute.String("direction", "input"), attribute.String("source", "user"))
+		inst.TransferEvents.Add(ctx, 1, attribute.String("mode", "checkpoint"), attribute.String("status", "resumed"))
+		inst.TransferDuration.Record(ctx, 3.2, attribute.String("mode", "checkpoint"))
 
 		var rm metricdata.ResourceMetrics
 		if err := reader.Collect(ctx, &rm); err != nil {

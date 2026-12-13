@@ -1,0 +1,137 @@
+package transfer
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"github.com/hugo-ai/hugo/internal/agent/loop"
+	xferstore "github.com/hugo-ai/hugo/internal/store/transfers"
+	"github.com/hugo-ai/hugo/pkg/ports"
+)
+
+const (
+	// ToolMoveTask is the canonical model tool name for initiating a voluntary
+	// host <-> companion transfer from inside a run (docs/spec/DOMAIN-FLOWS.md F35).
+	ToolMoveTask = "move_task"
+)
+
+var moveTaskSchema = json.RawMessage(`{
+	"type": "object",
+	"required": ["target_placement"],
+	"properties": {
+		"target_placement": {
+			"type": "string",
+			"enum": ["host", "companion"],
+			"description": "Destination side for this task: host or companion."
+		},
+		"target_device_id": {
+			"type": "string",
+			"description": "Optional explicit target device ULID."
+		},
+		"mode": {
+			"type": "string",
+			"enum": ["checkpoint", "live"],
+			"default": "checkpoint"
+		},
+		"reason": {
+			"type": "string",
+			"description": "Short human-readable reason for moving the task."
+		},
+		"pin_placement": {
+			"type": "boolean",
+			"default": false
+		}
+	}
+}`)
+
+type moveTaskArgs struct {
+	TargetPlacement string `json:"target_placement"`
+	TargetDeviceID  string `json:"target_device_id,omitempty"`
+	Mode            string `json:"mode,omitempty"`
+	Reason          string `json:"reason,omitempty"`
+	PinPlacement    bool   `json:"pin_placement,omitempty"`
+}
+
+// MoveTaskPolicyGate enforces F35 §1 policy rules for bot-initiated `move_task`:
+// default policy Ask; tainted runs are denied until a person confirms.
+func MoveTaskPolicyGate(ctx context.Context, pol ports.Policy, req ports.PolicyRequest) (ports.PolicyDecision, error) {
+	if req.Tainted && req.Mode != ports.PolicyModeFull {
+		return ports.PolicyDecision{
+			Outcome: ports.PolicyOutcomeDeny,
+			Kind:    ports.ActionKindChange,
+			Reason:  "tainted runs cannot invoke move_task without human confirmation",
+		}, nil
+	}
+	if pol == nil {
+		return ports.PolicyDecision{
+			Outcome: ports.PolicyOutcomeAsk,
+			Kind:    ports.ActionKindChange,
+			Reason:  "move_task requires human approval",
+		}, nil
+	}
+	if req.Kind == "" {
+		req.Kind = ports.ActionKindChange
+	}
+	return pol.Decide(ctx, req)
+}
+
+// RegisterTools registers the `move_task` tool on reg, backed by svc.
+// Tool dispatch through loop.Runner / park.Manager always executes policy.Decide
+// and writes the audit row strictly prior to invoking this handler.
+func RegisterTools(reg *loop.ToolRegistry, svc *Service) error {
+	if reg == nil {
+		return fmt.Errorf("%w: tool registry is required", ports.ErrInvalidInput)
+	}
+	if svc == nil {
+		return fmt.Errorf("%w: transfer service is required", ports.ErrInvalidInput)
+	}
+
+	handler := func(ctx context.Context, tc loop.ToolContext) (loop.ToolResult, error) {
+		var args moveTaskArgs
+		if err := json.Unmarshal(tc.Call.Arguments, &args); err != nil {
+			return loop.ToolResult{Content: fmt.Sprintf("invalid arguments: %v", err), IsError: true}, nil
+		}
+		mode := strings.TrimSpace(args.Mode)
+		if mode == "" {
+			mode = xferstore.ModeCheckpoint
+		}
+		acctCtx := ports.WithAccount(ctx, tc.AccountID)
+		tx, err := svc.CreateRunTransfer(acctCtx, tc.RunID, CreateTransferInput{
+			TargetPlacement:  strings.TrimSpace(args.TargetPlacement),
+			TargetDeviceID:   strings.TrimSpace(args.TargetDeviceID),
+			Mode:             mode,
+			Reason:           strings.TrimSpace(args.Reason),
+			IncludeWorkspace: true,
+			IncludeKV:        true,
+			PinPlacement:     args.PinPlacement,
+		}, Actor{Kind: xferstore.ActorBot, ID: tc.BotID})
+		if err != nil {
+			return loop.ToolResult{Content: fmt.Sprintf("transfer refused: %v", err), IsError: true}, nil
+		}
+		out, _ := json.Marshal(map[string]any{
+			"transfer_id":      tx.ID,
+			"run_id":           tx.RunID,
+			"status":           tx.Status,
+			"source_device_id": tx.SourceDeviceID,
+			"target_device_id": tx.TargetDeviceID,
+			"from_fence":       tx.FromFence,
+			"to_fence":         tx.ToFence,
+		})
+		return loop.ToolResult{
+			Content: string(out),
+			Summary: fmt.Sprintf("Initiated %s transfer %s to %s (%s)", tx.Mode, tx.ID, args.TargetPlacement, tx.Status),
+		}, nil
+	}
+
+	return reg.Register(
+		ToolMoveTask,
+		handler,
+		&ports.ToolAnnotations{ReadOnlyHint: false, IdempotentHint: false},
+		loop.WithDescription("Move the current running task between host and companion (parks snapshot, hands over bot lease at fence+1, and resumes with pinned prompt pack). Browser profiles and computer sessions never move."),
+		loop.WithInputSchema(moveTaskSchema),
+		loop.WithClass(loop.ToolClassBuiltin),
+		loop.WithActionKind(ports.ActionKindChange),
+	)
+}

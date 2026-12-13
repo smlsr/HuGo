@@ -1,0 +1,240 @@
+# CR-018 / CAP-TASK-TRANSFER-ATTACH-03: seeded task attachments, routine fire
+# outputs (reply sentinels), and host <-> companion run transfers for `acme`
+# (`docs/spec/SEED.md`, `docs/spec/DOMAIN-FLOWS.md` F35/F36).
+#
+# Creates:
+#   - Two settled `morning-brief` routine_runs:
+#       * `01J0000000000000000000FR01` (`reply_sentinel: none`) delivering `report.md`
+#       * `01J0000000000000000000FR02` (`reply_sentinel: silent`) suppressing delivery
+#   - Four `task_attachments` rows:
+#       * `01J0000000000000000000AF01` (`report.md`, routine output on `01J0000000000000000000FR01`)
+#       * `01J0000000000000000000AF02` (`morning-brief-context.md`, standing context)
+#       * `01J0000000000000000000AF03` (`leads-input.csv`, user input on `atlas` run)
+#       * `01J0000000000000000000AF04` (`leads-summary.md`, tool output on `atlas` run)
+#   - Two `run_transfers` rows:
+#       * `01J0000000000000000000TX01` (completed `checkpoint` host -> companion `Atlas box`)
+#       * `01J0000000000000000000TX02` (failed transfer with `failure_code: target_device_offline`)
+#
+# Loaded after 020-accounts, 030-users, 110-bots, 120-conversations,
+# 140-routines, 210-devices; idempotent natural-key upserts.
+version: 1
+name: 294-attachments-transfers
+depends_on:
+  - 020-accounts
+  - 030-users
+  - 110-bots
+  - 120-conversations
+  - 140-routines
+  - 210-devices
+sections:
+  - entity: routine_runs
+    natural_key: [fire_id]
+    tenant_scoped: true
+    records:
+      # Settled morning-brief fire with reply_sentinel=none and report.md attachment
+      - fire_id: 01J0000000000000000000FR01
+        account_id: 01J0000000000000000000ACME
+        routine_id: 01J0SEED000000000000RTN001
+        trigger_id: 01J0SEED000000000000TRG001
+        scheduled_at: "2026-01-08T14:00:00Z"
+        status: done
+        run_id: 01J0SEED000000000000RVN002
+        device_id: 01J0SEED000000000000DEV001
+        reply_sentinel: none
+        output_message_id: 01J0SEED000000000000MSG006
+        output_summary: "Morning brief compiled: 25 CRM leads, $420k active pipeline, 0 overdue renewals."
+        delivered_to:
+          - kind: conversation
+            id: 01J0SEED000000000000C0NV02
+        created_at: "2026-01-08T14:00:01Z"
+        completed_at: "2026-01-08T14:00:08Z"
+
+      # Settled morning-brief fire with reply_sentinel=silent (delivery suppressed)
+      - fire_id: 01J0000000000000000000FR02
+        account_id: 01J0000000000000000000ACME
+        routine_id: 01J0SEED000000000000RTN001
+        trigger_id: 01J0SEED000000000000TRG001
+        scheduled_at: "2026-01-09T14:00:00Z"
+        status: no_changes
+        run_id: null
+        device_id: 01J0SEED000000000000DEV001
+        reply_sentinel: silent
+        output_message_id: null
+        output_summary: "[SILENT]"
+        delivered_to: []
+        created_at: "2026-01-09T14:00:01Z"
+        completed_at: "2026-01-09T14:00:03Z"
+
+  - entity: task_attachments
+    natural_key: [account_id, id]
+    tenant_scoped: true
+    records:
+      # Routine run output report.md on morning-brief fire 01J0000000000000000000FR01
+      - id: 01J0000000000000000000AF01
+        account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T01
+        run_id: 01J0SEED000000000000RVN002
+        conversation_id: 01J0SEED000000000000C0NV02
+        message_id: 01J0SEED000000000000MSG006
+        assignment_id: null
+        routine_id: 01J0SEED000000000000RTN001
+        routine_fire_id: 01J0000000000000000000FR01
+        board_post_id: null
+        dm_message_id: null
+        transfer_id: null
+        direction: output
+        role: report
+        source: routine_output
+        blob_sha256: 6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d
+        filename: report.md
+        mime_type: text/markdown
+        size_bytes: 1284
+        label: Morning Brief Report
+        standing: false
+        tainted: true
+        created_by_kind: bot
+        created_by_id: 01J0SEED0000000000000B0T01
+        created_at: "2026-01-08T14:00:07Z"
+        deleted_at: null
+
+      # Standing context file for morning-brief (injected into every fire)
+      - id: 01J0000000000000000000AF02
+        account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T01
+        run_id: null
+        conversation_id: null
+        message_id: null
+        assignment_id: null
+        routine_id: 01J0SEED000000000000RTN001
+        routine_fire_id: null
+        board_post_id: null
+        dm_message_id: null
+        transfer_id: null
+        direction: input
+        role: input
+        source: routine_context
+        blob_sha256: 4b227777d4dd1fc61c6f884f48641d02b4d121d3fd328cb08b5531fcacdabf8a
+        filename: morning-brief-context.md
+        mime_type: text/markdown
+        size_bytes: 612
+        label: Morning Brief Standing Rubric
+        standing: true
+        tainted: false
+        created_by_kind: user
+        created_by_id: 01J00000000000000000ACME01
+        created_at: "2026-01-05T08:30:00Z"
+        deleted_at: null
+
+      # Person-uploaded input attachment on atlas run 01J0SEED000000000000RVN001
+      - id: 01J0000000000000000000AF03
+        account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T01
+        run_id: 01J0SEED000000000000RVN001
+        conversation_id: 01J0SEED000000000000C0NV01
+        message_id: 01J0SEED000000000000MSG001
+        assignment_id: null
+        routine_id: null
+        routine_fire_id: null
+        board_post_id: null
+        dm_message_id: null
+        transfer_id: null
+        direction: input
+        role: input
+        source: user
+        blob_sha256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+        filename: leads-input.csv
+        mime_type: text/csv
+        size_bytes: 2048
+        label: Weekly Leads Input
+        standing: false
+        tainted: false
+        created_by_kind: user
+        created_by_id: 01J00000000000000000ACME01
+        created_at: "2026-01-05T09:00:02Z"
+        deleted_at: null
+
+      # Tool output attachment on atlas run 01J0SEED000000000000RVN001
+      - id: 01J0000000000000000000AF04
+        account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T01
+        run_id: 01J0SEED000000000000RVN001
+        conversation_id: 01J0SEED000000000000C0NV01
+        message_id: 01J0SEED000000000000MSG002
+        assignment_id: null
+        routine_id: null
+        routine_fire_id: null
+        board_post_id: null
+        dm_message_id: null
+        transfer_id: null
+        direction: output
+        role: artifact
+        source: tool
+        blob_sha256: 2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae
+        filename: leads-summary.md
+        mime_type: text/markdown
+        size_bytes: 1536
+        label: Exported Leads Summary
+        standing: false
+        tainted: true
+        created_by_kind: bot
+        created_by_id: 01J0SEED0000000000000B0T01
+        created_at: "2026-01-05T09:00:10Z"
+        deleted_at: null
+
+  - entity: run_transfers
+    natural_key: [account_id, id]
+    tenant_scoped: true
+    records:
+      # Completed checkpoint transfer of atlas run from host desktop to companion Atlas box
+      - id: 01J0000000000000000000TX01
+        account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T01
+        run_id: 01J0SEED000000000000RVN001
+        batch_id: null
+        source_device_id: 01J0SEED000000000000DEV001
+        target_device_id: 01J0SEED000000000000DEV002
+        mode: checkpoint
+        status: resumed
+        from_fence: 1
+        to_fence: 2
+        snapshot_sha256: 8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4
+        manifest_sha256: 3a7bd3e2360a3d29eea436fcfb7e44c735d117c42d1c1835420b6b9942dd4f1b
+        prompt_pack_sha: 5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8
+        kv_snapshot_version: 3
+        attachment_count: 2
+        bytes_total: 3584
+        bytes_moved: 3584
+        failure_code: null
+        reason: Move active CRM lead export from desktop host to always-on companion
+        requested_by_kind: user
+        requested_by_id: 01J00000000000000000ACME01
+        created_at: "2026-01-08T12:00:00Z"
+        updated_at: "2026-01-08T12:00:05Z"
+        completed_at: "2026-01-08T12:00:05Z"
+
+      # Failed transfer demonstrating structured failure_code observability
+      - id: 01J0000000000000000000TX02
+        account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T01
+        run_id: 01J0SEED000000000000RVN003
+        batch_id: null
+        source_device_id: 01J0SEED000000000000DEV001
+        target_device_id: 01J0SEED000000000000DEV002
+        mode: checkpoint
+        status: failed
+        from_fence: 1
+        to_fence: null
+        snapshot_sha256: null
+        manifest_sha256: null
+        prompt_pack_sha: null
+        kv_snapshot_version: null
+        attachment_count: 0
+        bytes_total: 0
+        bytes_moved: 0
+        failure_code: target_device_offline
+        reason: Target companion offline during scheduled maintenance window
+        requested_by_kind: user
+        requested_by_id: 01J00000000000000000ACME01
+        created_at: "2026-01-08T12:15:00Z"
+        updated_at: "2026-01-08T12:15:02Z"
+        completed_at: "2026-01-08T12:15:02Z"

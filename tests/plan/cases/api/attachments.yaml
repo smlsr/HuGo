@@ -1,0 +1,208 @@
+# Contract test cases for CAP-TASK-TRANSFER-ATTACH-01 (10 attachment & routine output
+# operations: listAttachments, getAttachment, downloadAttachment, deleteAttachment,
+# listRunAttachments, addRunAttachment, addConversationAttachment,
+# listRoutineAttachments, putRoutineAttachments, getRoutineRunOutput).
+# Covers allow personas, Casbin 403 deny personas, and cross-tenant 404 isolation
+# per docs/spec/VERIFICATION.md and docs/spec/AUTH-TENANCY.md.
+cases:
+  - id: attachments-list
+    name: "CAP-TASK-TRANSFER-ATTACH-01 listAttachments persona matrix"
+    operationId: listAttachments
+    area: attachments
+    tags:
+      - CAP-TASK-TRANSFER-ATTACH-01
+      - attachments
+    method: GET
+    path: /api/v1/attachments
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    deny: []
+    cross_tenant: n/a
+
+  - id: attachments-get
+    name: "CAP-TASK-TRANSFER-ATTACH-01 getAttachment persona matrix"
+    operationId: getAttachment
+    area: attachments
+    tags:
+      - CAP-TASK-TRANSFER-ATTACH-01
+      - attachments
+    method: GET
+    path: /api/v1/attachments/{attachmentId}
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    deny: []
+    cross_tenant: "404"
+
+  - id: attachments-download
+    name: "CAP-TASK-TRANSFER-ATTACH-01 downloadAttachment persona matrix"
+    operationId: downloadAttachment
+    area: attachments
+    tags:
+      - CAP-TASK-TRANSFER-ATTACH-01
+      - attachments
+    method: GET
+    path: /api/v1/attachments/{attachmentId}/content
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    deny: []
+    cross_tenant: "404"
+
+  - id: attachments-delete
+    name: "CAP-TASK-TRANSFER-ATTACH-01 deleteAttachment persona matrix"
+    operationId: deleteAttachment
+    area: attachments
+    tags:
+      - CAP-TASK-TRANSFER-ATTACH-01
+      - attachments
+    method: DELETE
+    path: /api/v1/attachments/{attachmentId}
+    path_params:
+      attachmentId: 01J0000000000000000000AF04
+    expected_statuses: [204, 404]
+    allow:
+      - owner
+      - admin
+      - member
+    deny:
+      - viewer
+      - approver
+    cross_tenant: "404"
+
+  - id: attachments-run-list
+    name: "CAP-TASK-TRANSFER-ATTACH-01 listRunAttachments persona matrix"
+    operationId: listRunAttachments
+    area: attachments
+    tags:
+      - CAP-TASK-TRANSFER-ATTACH-01
+      - attachments
+    method: GET
+    path: /api/v1/runs/{runId}/attachments
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    deny: []
+    cross_tenant: "404"
+
+  - id: attachments-run-add
+    name: "CAP-TASK-TRANSFER-ATTACH-01 addRunAttachment persona matrix"
+    operationId: addRunAttachment
+    area: attachments
+    tags:
+      - CAP-TASK-TRANSFER-ATTACH-01
+      - attachments
+    method: POST
+    path: /api/v1/runs/{runId}/attachments
+    body:
+      sha256: 2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae
+      filename: notes.txt
+      mime_type: text/plain
+      size_bytes: 3
+      role: input
+    allow:
+      - owner
+      - admin
+      - member
+    deny:
+      - viewer
+      - approver
+    cross_tenant: "404"
+
+  - id: attachments-conversation-add
+    name: "CAP-TASK-TRANSFER-ATTACH-01 addConversationAttachment persona matrix"
+    operationId: addConversationAttachment
+    area: attachments
+    tags:
+      - CAP-TASK-TRANSFER-ATTACH-01
+      - attachments
+    method: POST
+    path: /api/v1/conversations/{conversationId}/attachments
+    body:
+      sha256: 2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae
+      filename: context.txt
+      mime_type: text/plain
+      size_bytes: 3
+      role: input
+    allow:
+      - owner
+      - admin
+      - member
+    deny:
+      - viewer
+      - approver
+    cross_tenant: "404"
+
+  - id: attachments-routine-list
+    name: "CAP-TASK-TRANSFER-ATTACH-01 listRoutineAttachments persona matrix"
+    operationId: listRoutineAttachments
+    area: attachments
+    tags:
+      - CAP-TASK-TRANSFER-ATTACH-01
+      - attachments
+    method: GET
+    path: /api/v1/routines/{routineId}/attachments
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    deny: []
+    cross_tenant: "404"
+
+  - id: attachments-routine-put
+    name: "CAP-TASK-TRANSFER-ATTACH-01 putRoutineAttachments persona matrix"
+    operationId: putRoutineAttachments
+    area: attachments
+    tags:
+      - CAP-TASK-TRANSFER-ATTACH-01
+      - attachments
+    method: PUT
+    path: /api/v1/routines/{routineId}/attachments
+    body:
+      items:
+        - sha256: 4b227777d4dd1fc61c6f884f48641d02b4d121d3fd328cb08b5531fcacdabf8a
+          filename: morning-brief-context.md
+          mime_type: text/markdown
+          size_bytes: 1
+          label: Morning Brief Standing Rubric
+    allow:
+      - owner
+      - admin
+      - member
+    deny:
+      - viewer
+      - approver
+    cross_tenant: "404"
+
+  - id: attachments-routine-run-output
+    name: "CAP-TASK-TRANSFER-ATTACH-01 getRoutineRunOutput persona matrix"
+    operationId: getRoutineRunOutput
+    area: attachments
+    tags:
+      - CAP-TASK-TRANSFER-ATTACH-01
+      - attachments
+    method: GET
+    path: /api/v1/routines/{routineId}/runs/{fireId}/output
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    deny: []
+    cross_tenant: "404"
