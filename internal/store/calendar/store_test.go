@@ -428,21 +428,54 @@ func TestStore_ReleaseReminder_EnsureEventReminders_CancelClearsWakeTrigger(t *t
 	if err != nil || !won {
 		t.Fatalf("ClaimReminder: won=%v err=%v", won, err)
 	}
-	requeued, err := st.ReleaseReminder(acmeCtx, rem.ID, now.Add(time.Minute), ev.StartsAt.Add(15*time.Minute))
+	origDue := storecal.NormalizeTS(rem.DueAt)
+	requeued, err := st.ReleaseReminder(acmeCtx, rem.ID, now.Add(time.Minute), origDue.Add(15*time.Minute))
 	if err != nil || !requeued {
 		t.Fatalf("ReleaseReminder within grace: requeued=%v err=%v", requeued, err)
 	}
-	// Re-claim succeeds after ReleaseReminder, and due_at was backed off to now+1m.
+	// DueAt remains immutable while NextAttemptAt is backed off to now+1m.
 	remsAfterRelease, err := st.ListRemindersForEvent(acmeCtx, ev.ID)
-	if err != nil || len(remsAfterRelease) != 1 || !remsAfterRelease[0].DueAt.Equal(storecal.NormalizeTS(now.Add(time.Minute))) {
-		t.Fatalf("ReleaseReminder should bump due_at to now+1m, got %+v err=%v", remsAfterRelease, err)
+	if err != nil || len(remsAfterRelease) != 1 ||
+		!remsAfterRelease[0].DueAt.Equal(origDue) ||
+		remsAfterRelease[0].NextAttemptAt == nil ||
+		!remsAfterRelease[0].NextAttemptAt.Equal(storecal.NormalizeTS(now.Add(time.Minute))) {
+		t.Fatalf("ReleaseReminder should keep due_at=%v immutable and set next_attempt_at=%v, got %+v err=%v",
+			origDue, storecal.NormalizeTS(now.Add(time.Minute)), remsAfterRelease, err)
+	}
+	// SyncEventReminders & EnsureEventReminders during backoff must NOT create duplicates.
+	if err := st.EnsureEventReminders(acmeCtx, ev.ID, &v1, []storecal.Reminder{{
+		ID:           "01J0REM0000000000000000090",
+		OccurrenceAt: rem.OccurrenceAt,
+		DueAt:        rem.DueAt,
+	}}); err != nil {
+		t.Fatalf("EnsureEventReminders during backoff: %v", err)
+	}
+	if err := st.SyncEventReminders(acmeCtx, ev.ID, []storecal.Reminder{{
+		ID:           "01J0REM0000000000000000091",
+		OccurrenceAt: rem.OccurrenceAt,
+		DueAt:        rem.DueAt,
+	}}); err != nil {
+		t.Fatalf("SyncEventReminders during backoff: %v", err)
+	}
+	remsNoDup, err := st.ListRemindersForEvent(acmeCtx, ev.ID)
+	if err != nil || len(remsNoDup) != 1 {
+		t.Fatalf("expected 1 deduplicated reminder row after Sync/Ensure during backoff, got %+v err=%v", remsNoDup, err)
+	}
+	// ListDueReminders skips backed-off row at now, includes it at now+1m.
+	dueNow, err := st.ListDueReminders(acmeCtx, now, 10)
+	if err != nil || len(dueNow) != 0 {
+		t.Fatalf("ListDueReminders at now want 0 (backed off), got %+v err=%v", dueNow, err)
+	}
+	dueLater, err := st.ListDueReminders(acmeCtx, now.Add(time.Minute), 10)
+	if err != nil || len(dueLater) != 1 || dueLater[0].Reminder.ID != rem.ID {
+		t.Fatalf("ListDueReminders at now+1m want rem, got %+v err=%v", dueLater, err)
 	}
 	wonAgain, err := st.ClaimReminder(acmeCtx, rem.ID, now.Add(time.Minute))
 	if err != nil || !wonAgain {
 		t.Fatalf("ClaimReminder after ReleaseReminder: won=%v err=%v", wonAgain, err)
 	}
 	// Release past maxRetryAt expires terminally to cancelled instead of re-queueing forever.
-	requeuedPast, err := st.ReleaseReminder(acmeCtx, rem.ID, ev.StartsAt.Add(20*time.Minute), ev.StartsAt.Add(15*time.Minute))
+	requeuedPast, err := st.ReleaseReminder(acmeCtx, rem.ID, origDue.Add(20*time.Minute), origDue.Add(15*time.Minute))
 	if err != nil || requeuedPast {
 		t.Fatalf("ReleaseReminder past grace want (false, nil), got (%v, %v)", requeuedPast, err)
 	}

@@ -417,6 +417,7 @@ sections:
         due_at: "2026-12-14T13:30:00Z"
         status: pending
         fired_at: null
+        next_attempt_at: null
 
       - id: 01J0SEED000000000000REM002
         account_id: 01J0000000000000000000ACME
@@ -425,3 +426,4 @@ sections:
         due_at: "2026-12-15T14:45:00Z"
         status: pending
         fired_at: null
+        next_attempt_at: null

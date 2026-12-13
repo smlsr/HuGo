@@ -65,6 +65,7 @@ CREATE TABLE IF NOT EXISTS calendar_reminders (
   due_at DATETIME NOT NULL,
   status TEXT NOT NULL,
   fired_at DATETIME,
+  next_attempt_at DATETIME,
   PRIMARY KEY (id),
   UNIQUE (event_id, occurrence_at, due_at)
 );

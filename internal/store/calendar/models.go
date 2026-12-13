@@ -179,13 +179,14 @@ type Event struct {
 
 // Reminder is the domain representation of one row in `calendar_reminders`.
 type Reminder struct {
-	ID           string
-	AccountID    string
-	EventID      string
-	OccurrenceAt time.Time
-	DueAt        time.Time
-	Status       string
-	FiredAt      *time.Time
+	ID            string
+	AccountID     string
+	EventID       string
+	OccurrenceAt  time.Time
+	DueAt         time.Time
+	Status        string
+	FiredAt       *time.Time
+	NextAttemptAt *time.Time
 }
 
 // DueReminder pairs a pending reminder with its parent event for firing.
@@ -267,13 +268,14 @@ func (EventRow) TableName() string { return "calendar_events" }
 
 // ReminderRow is the GORM table model for `calendar_reminders`.
 type ReminderRow struct {
-	ID           string     `gorm:"column:id;primaryKey"`
-	AccountID    string     `gorm:"column:account_id;not null"`
-	EventID      string     `gorm:"column:event_id;not null"`
-	OccurrenceAt time.Time  `gorm:"column:occurrence_at;not null"`
-	DueAt        time.Time  `gorm:"column:due_at;not null"`
-	Status       string     `gorm:"column:status;not null"`
-	FiredAt      *time.Time `gorm:"column:fired_at"`
+	ID            string     `gorm:"column:id;primaryKey"`
+	AccountID     string     `gorm:"column:account_id;not null"`
+	EventID       string     `gorm:"column:event_id;not null"`
+	OccurrenceAt  time.Time  `gorm:"column:occurrence_at;not null"`
+	DueAt         time.Time  `gorm:"column:due_at;not null"`
+	Status        string     `gorm:"column:status;not null"`
+	FiredAt       *time.Time `gorm:"column:fired_at"`
+	NextAttemptAt *time.Time `gorm:"column:next_attempt_at"`
 }
 
 // TableName returns the canonical SQL table name.
@@ -388,14 +390,20 @@ func (r ReminderRow) toDomain() Reminder {
 		u := normalizeTS(*r.FiredAt)
 		firedAt = &u
 	}
+	var nextAttemptAt *time.Time
+	if r.NextAttemptAt != nil {
+		u := normalizeTS(*r.NextAttemptAt)
+		nextAttemptAt = &u
+	}
 	return Reminder{
-		ID:           strings.TrimSpace(r.ID),
-		AccountID:    strings.TrimSpace(r.AccountID),
-		EventID:      strings.TrimSpace(r.EventID),
-		OccurrenceAt: normalizeTS(r.OccurrenceAt),
-		DueAt:        normalizeTS(r.DueAt),
-		Status:       strings.TrimSpace(r.Status),
-		FiredAt:      firedAt,
+		ID:            strings.TrimSpace(r.ID),
+		AccountID:     strings.TrimSpace(r.AccountID),
+		EventID:       strings.TrimSpace(r.EventID),
+		OccurrenceAt:  normalizeTS(r.OccurrenceAt),
+		DueAt:         normalizeTS(r.DueAt),
+		Status:        strings.TrimSpace(r.Status),
+		FiredAt:       firedAt,
+		NextAttemptAt: nextAttemptAt,
 	}
 }
 

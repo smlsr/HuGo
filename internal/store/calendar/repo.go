@@ -404,7 +404,10 @@ func (s *Store) CancelEvent(ctx context.Context, id string, expectedVersion *int
 		}
 		if err := tx.Model(&ReminderRow{}).
 			Where("account_id = ? AND event_id = ? AND status = ?", accountID, trimmed, ReminderPending).
-			Update("status", ReminderCancelled).Error; err != nil {
+			Updates(map[string]any{
+				"status":          ReminderCancelled,
+				"next_attempt_at": nil,
+			}).Error; err != nil {
 			return fmt.Errorf("calendar: cancel pending reminders: %w", err)
 		}
 		cancelled = nextRow.toDomain()
@@ -547,10 +550,13 @@ func (s *Store) ListRemindersForEvent(ctx context.Context, eventID string) ([]Re
 	return out, err
 }
 
-// ListDueReminders returns pending reminders whose due_at <= now paired with
-// their parent events. When ctx carries a tenant account ID, results are scoped
-// to that tenant; when no account is attached (e.g. local scheduler tick),
-// pending reminders across all accounts on this node are returned.
+// ListDueReminders returns pending reminders whose due_at <= now and whose
+// optional retry backoff next_attempt_at is NULL or <= now, paired with their
+// parent events. Ordering uses COALESCE(r.next_attempt_at, r.due_at) so
+// backed-off retries never jump ahead of healthy reminders due earlier.
+// When ctx carries a tenant account ID, results are scoped to that tenant;
+// when no account is attached (e.g. local scheduler tick), pending reminders
+// across all accounts on this node are returned.
 func (s *Store) ListDueReminders(ctx context.Context, now time.Time, limit int) ([]DueReminder, error) {
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("%w: calendar store is nil", ports.ErrInvalidInput)
@@ -568,12 +574,12 @@ func (s *Store) ListDueReminders(ctx context.Context, now time.Time, limit int) 
 		q := tx.Table("calendar_reminders AS r").
 			Select("r.*").
 			Joins("JOIN calendar_events AS e ON e.id = r.event_id AND e.account_id = r.account_id").
-			Where("r.status = ? AND r.due_at <= ? AND e.status = ?", ReminderPending, nowNorm, StatusScheduled)
+			Where("r.status = ? AND r.due_at <= ? AND (r.next_attempt_at IS NULL OR r.next_attempt_at <= ?) AND e.status = ?", ReminderPending, nowNorm, nowNorm, StatusScheduled)
 		if acct != "" {
 			q = q.Where("r.account_id = ?", acct)
 		}
 		var rRows []ReminderRow
-		if err := q.Order("r.due_at ASC, r.id ASC").Limit(limit).Find(&rRows).Error; err != nil {
+		if err := q.Order("COALESCE(r.next_attempt_at, r.due_at) ASC, r.id ASC").Limit(limit).Find(&rRows).Error; err != nil {
 			return nil, fmt.Errorf("calendar: list due reminders: %w", err)
 		}
 		out := make([]DueReminder, 0, len(rRows))
@@ -643,17 +649,17 @@ func (s *Store) ClaimReminder(ctx context.Context, reminderID string, firedAt ti
 	return claimed, err
 }
 
-// DefaultReminderRetryGrace is the maximum time after an occurrence start
-// during which a failed reminder dispatch may be re-queued with backoff.
+// DefaultReminderRetryGrace is the maximum time after a reminder's immutable
+// due_at during which a failed reminder dispatch may be re-queued with backoff.
 const DefaultReminderRetryGrace = 15 * time.Minute
 
 // ReleaseReminder transitions a claimed (`fired`) reminder back to `pending`
-// with a backed-off `due_at` (>= retryAt) when downstream unattended run
-// dispatch fails so the next tick retries it without starving healthy due
-// reminders at the head of ListDueReminders. If backing off would push past
-// maxRetryAt (defaulting to occurrence_at + DefaultReminderRetryGrace when
-// zero), the reminder is marked terminally `cancelled` instead of re-queueing
-// forever. Returns true when re-queued as `pending`.
+// with a backed-off `next_attempt_at` (>= retryAt) while leaving `due_at`
+// completely immutable (preserving `(event_id, occurrence_at, due_at)`
+// deduplication, wake classification, and lateness accounting). If backing off
+// would push past maxRetryAt (defaulting to due_at + DefaultReminderRetryGrace
+// when zero), the reminder is marked terminally `cancelled` instead of
+// re-queueing forever. Returns true when re-queued as `pending`.
 func (s *Store) ReleaseReminder(ctx context.Context, reminderID string, retryAt, maxRetryAt time.Time) (bool, error) {
 	trimmed := strings.TrimSpace(reminderID)
 	if trimmed == "" {
@@ -674,39 +680,32 @@ func (s *Store) ReleaseReminder(ctx context.Context, reminderID string, retryAt,
 			return fmt.Errorf("calendar: load reminder for release: %w", err)
 		}
 
+		origDueAt := normalizeTS(row.DueAt)
 		deadline := normalizeTS(maxRetryAt)
 		if maxRetryAt.IsZero() {
-			deadline = normalizeTS(row.OccurrenceAt.Add(DefaultReminderRetryGrace))
+			deadline = normalizeTS(origDueAt.Add(DefaultReminderRetryGrace))
 		}
-		nextDue := normalizeTS(retryAt)
+		nextAttempt := normalizeTS(retryAt)
 		if retryAt.IsZero() {
-			nextDue = normalizeTS(s.clock.Now().Add(time.Minute))
+			nextAttempt = normalizeTS(s.clock.Now().Add(time.Minute))
 		}
-		if !nextDue.After(row.DueAt) {
-			nextDue = normalizeTS(row.DueAt.Add(time.Minute))
+		if !nextAttempt.After(origDueAt) {
+			nextAttempt = normalizeTS(origDueAt.Add(time.Minute))
+		}
+		if row.NextAttemptAt != nil {
+			prevNext := normalizeTS(*row.NextAttemptAt)
+			if !nextAttempt.After(prevNext) {
+				nextAttempt = normalizeTS(prevNext.Add(time.Minute))
+			}
 		}
 
-		// Avoid colliding with another reminder sharing (event_id, occurrence_at, due_at).
-		for !nextDue.After(deadline) {
-			var clash int64
-			if cErr := tx.Model(&ReminderRow{}).
-				Where("account_id = ? AND event_id = ? AND occurrence_at = ? AND due_at = ? AND id <> ?",
-					accountID, row.EventID, normalizeTS(row.OccurrenceAt), nextDue, row.ID).
-				Count(&clash).Error; cErr != nil {
-				return fmt.Errorf("calendar: check retry due_at collision: %w", cErr)
-			}
-			if clash == 0 {
-				break
-			}
-			nextDue = normalizeTS(nextDue.Add(time.Second))
-		}
-
-		if nextDue.After(deadline) {
+		if nextAttempt.After(deadline) {
 			res := tx.Model(&ReminderRow{}).
 				Where("account_id = ? AND id = ? AND status = ?", accountID, trimmed, ReminderFired).
 				Updates(map[string]any{
-					"status":   ReminderCancelled,
-					"fired_at": nil,
+					"status":          ReminderCancelled,
+					"fired_at":        nil,
+					"next_attempt_at": nil,
 				})
 			if res.Error != nil {
 				return fmt.Errorf("calendar: expire reminder past retry grace: %w", res.Error)
@@ -718,9 +717,9 @@ func (s *Store) ReleaseReminder(ctx context.Context, reminderID string, retryAt,
 		res := tx.Model(&ReminderRow{}).
 			Where("account_id = ? AND id = ? AND status = ?", accountID, trimmed, ReminderFired).
 			Updates(map[string]any{
-				"status":   ReminderPending,
-				"fired_at": nil,
-				"due_at":   nextDue,
+				"status":          ReminderPending,
+				"fired_at":        nil,
+				"next_attempt_at": nextAttempt,
 			})
 		if res.Error != nil {
 			return fmt.Errorf("calendar: release reminder: %w", res.Error)

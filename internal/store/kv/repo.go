@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"math/big"
-	"strconv"
 	"strings"
 	"time"
 
@@ -857,44 +856,107 @@ func jsonValueEqual(a, b any) bool {
 	}
 }
 
-const maxExactRatExponent = 1000
+type canonicalDecimal struct {
+	neg    bool
+	digits string
+	exp    *big.Int
+}
+
+// canonicalizeJSONNumber normalizes any RFC 8259 JSON number string into an
+// exact canonical decimal representation (neg, digits, exp) in O(n) time and
+// memory with no float64/big.Float precision loss or huge-exponent expansion.
+func canonicalizeJSONNumber(s string) (canonicalDecimal, bool) {
+	if s == "" {
+		return canonicalDecimal{}, false
+	}
+	neg := false
+	i := 0
+	if s[0] == '-' {
+		neg = true
+		i = 1
+	}
+	mantissaStr := s[i:]
+	if mantissaStr == "" {
+		return canonicalDecimal{}, false
+	}
+
+	expVal := new(big.Int)
+	if eIdx := strings.IndexAny(mantissaStr, "eE"); eIdx >= 0 {
+		expPart := mantissaStr[eIdx+1:]
+		mantissaStr = mantissaStr[:eIdx]
+		if expPart == "" {
+			return canonicalDecimal{}, false
+		}
+		j := 0
+		if expPart[0] == '+' || expPart[0] == '-' {
+			j = 1
+		}
+		if j >= len(expPart) {
+			return canonicalDecimal{}, false
+		}
+		for ; j < len(expPart); j++ {
+			if expPart[j] < '0' || expPart[j] > '9' {
+				return canonicalDecimal{}, false
+			}
+		}
+		if _, ok := expVal.SetString(expPart, 10); !ok {
+			return canonicalDecimal{}, false
+		}
+	}
+
+	intPart := mantissaStr
+	fracPart := ""
+	if dotIdx := strings.IndexByte(mantissaStr, '.'); dotIdx >= 0 {
+		intPart = mantissaStr[:dotIdx]
+		fracPart = mantissaStr[dotIdx+1:]
+		if fracPart == "" || strings.IndexByte(fracPart, '.') >= 0 {
+			return canonicalDecimal{}, false
+		}
+	}
+	if intPart == "" {
+		return canonicalDecimal{}, false
+	}
+	for k := 0; k < len(intPart); k++ {
+		if intPart[k] < '0' || intPart[k] > '9' {
+			return canonicalDecimal{}, false
+		}
+	}
+	for k := 0; k < len(fracPart); k++ {
+		if fracPart[k] < '0' || fracPart[k] > '9' {
+			return canonicalDecimal{}, false
+		}
+	}
+
+	combined := intPart + fracPart
+	lead := 0
+	for lead < len(combined) && combined[lead] == '0' {
+		lead++
+	}
+	if lead == len(combined) {
+		return canonicalDecimal{neg: false, digits: "0", exp: new(big.Int)}, true
+	}
+	trimmed := combined[lead:]
+	trail := 0
+	for trail < len(trimmed) && trimmed[len(trimmed)-1-trail] == '0' {
+		trail++
+	}
+	digits := trimmed[:len(trimmed)-trail]
+
+	// value = (-1)^neg * int(digits) * 10^(expVal - len(fracPart) + trail)
+	adj := big.NewInt(int64(trail) - int64(len(fracPart)))
+	expVal.Add(expVal, adj)
+	return canonicalDecimal{neg: neg, digits: digits, exp: expVal}, true
+}
 
 func jsonNumberEqual(a, b json.Number) bool {
 	sa, sb := string(a), string(b)
 	if sa == sb {
 		return true
 	}
-	if ia, errA := strconv.ParseInt(sa, 10, 64); errA == nil {
-		if ib, errB := strconv.ParseInt(sb, 10, 64); errB == nil {
-			return ia == ib
-		}
-	}
-	if withinExactRatBounds(sa) && withinExactRatBounds(sb) {
-		ra, okA := new(big.Rat).SetString(sa)
-		rb, okB := new(big.Rat).SetString(sb)
-		if okA && okB {
-			return ra.Cmp(rb) == 0
-		}
-	}
-	fa, _, errA := big.ParseFloat(sa, 10, 256, big.ToNearestEven)
-	fb, _, errB := big.ParseFloat(sb, 10, 256, big.ToNearestEven)
-	if errA == nil && errB == nil {
-		return fa.Cmp(fb) == 0
-	}
-	return false
-}
-
-func withinExactRatBounds(s string) bool {
-	if len(s) > 1024 {
+	ca, okA := canonicalizeJSONNumber(sa)
+	cb, okB := canonicalizeJSONNumber(sb)
+	if !okA || !okB {
 		return false
 	}
-	idx := strings.IndexAny(s, "eE")
-	if idx < 0 {
-		return true
-	}
-	exp, err := strconv.ParseInt(s[idx+1:], 10, 64)
-	if err != nil {
-		return false
-	}
-	return exp >= -maxExactRatExponent && exp <= maxExactRatExponent
+	return ca.neg == cb.neg && ca.digits == cb.digits && ca.exp.Cmp(cb.exp) == 0
 }

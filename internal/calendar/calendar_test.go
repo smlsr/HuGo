@@ -886,7 +886,7 @@ func TestReminderRunner_RaceAndRetryOnDispatchError(t *testing.T) {
 		t.Fatalf("CreateEvent: %v", err)
 	}
 
-	// First tick: runner errors -> error returned, reminder released back to pending with backed-off due_at.
+	// First tick: runner errors -> error returned, reminder released back to pending with immutable due_at and backed-off next_attempt_at.
 	r1, err := svc.ProcessDueReminders(context.Background())
 	if err == nil {
 		t.Fatalf("tick 1 expected dispatch error, got nil")
@@ -895,8 +895,11 @@ func TestReminderRunner_RaceAndRetryOnDispatchError(t *testing.T) {
 		t.Fatalf("tick 1 want 0 fired on runner error, got %d", len(r1))
 	}
 	rems, err := st.ListRemindersForEvent(ctx, ev.ID)
-	if err != nil || len(rems) != 1 || rems[0].Status != storecal.ReminderPending || !rems[0].DueAt.Equal(now.Add(domaincal.ReminderRetryBackoff)) {
-		t.Fatalf("after failed dispatch reminder should be pending with backed-off due_at=%v, got %+v err=%v", now.Add(domaincal.ReminderRetryBackoff), rems, err)
+	if err != nil || len(rems) != 1 || rems[0].Status != storecal.ReminderPending ||
+		!rems[0].DueAt.Equal(now) ||
+		rems[0].NextAttemptAt == nil || !rems[0].NextAttemptAt.Equal(now.Add(domaincal.ReminderRetryBackoff)) {
+		t.Fatalf("after failed dispatch reminder should keep due_at=%v and set next_attempt_at=%v, got %+v err=%v",
+			now, now.Add(domaincal.ReminderRetryBackoff), rems, err)
 	}
 
 	// Immediate tick before backoff elapses must NOT re-fire the failing reminder.
@@ -981,13 +984,15 @@ func TestReminderRelease_BackoffPreventsStarvationAndSurvivesCancelledCtx(t *tes
 		return "01J0RUN0000000000000000099", nil
 	}))
 
-	// Tick at T0: failingEv fails with context.Canceled, backs off to T0+1m via detached ctx (NOT stuck in fired!).
+	// Tick at T0: failingEv fails with context.Canceled, backs off next_attempt_at to T0+1m via detached ctx (due_at stays T0-5m).
 	fired1, err1 := svc.ProcessDueReminders(tickCtx)
 	if err1 == nil || len(fired1) != 0 {
 		t.Fatalf("tick at T0 want error and 0 fired, got (%d, %v)", len(fired1), err1)
 	}
 	rems1, err := st.ListRemindersForEvent(ctx, failingEv.ID)
-	if err != nil || len(rems1) != 1 || rems1[0].Status != storecal.ReminderPending || !rems1[0].DueAt.Equal(now.Add(domaincal.ReminderRetryBackoff)) {
+	if err != nil || len(rems1) != 1 || rems1[0].Status != storecal.ReminderPending ||
+		!rems1[0].DueAt.Equal(now.Add(-5*time.Minute)) ||
+		rems1[0].NextAttemptAt == nil || !rems1[0].NextAttemptAt.Equal(now.Add(domaincal.ReminderRetryBackoff)) {
 		t.Fatalf("cancelled-ctx release failed: got %+v err=%v", rems1, err)
 	}
 
@@ -998,8 +1003,8 @@ func TestReminderRelease_BackoffPreventsStarvationAndSurvivesCancelledCtx(t *tes
 		t.Fatalf("tick at T0+10s want healthyEv fired cleanly, got (%+v, %v)", fired2, err2)
 	}
 
-	// Advance past failingEv.StartsAt + ReminderRetryGrace -> next failure marks it terminally cancelled.
-	clk.Set(now.Add(10*time.Minute + domaincal.ReminderRetryGrace + time.Minute))
+	// Advance past failingEv.due_at + ReminderRetryGrace -> next failure marks it terminally cancelled.
+	clk.Set(now.Add(-5*time.Minute + domaincal.ReminderRetryGrace + time.Minute))
 	_, err3 := svc.ProcessDueReminders(context.Background())
 	if err3 == nil {
 		t.Fatalf("expected error on failingEv past grace")
@@ -1008,6 +1013,150 @@ func TestReminderRelease_BackoffPreventsStarvationAndSurvivesCancelledCtx(t *tes
 	if err != nil || len(remsFinal) != 1 || remsFinal[0].Status != storecal.ReminderCancelled {
 		t.Fatalf("failingEv past grace want status=cancelled, got %+v err=%v", remsFinal, err)
 	}
+}
+
+func TestReminderRelease_ImmutableDueAt_FreshPostFailureClock_AndTerminalRecurringTopUp(t *testing.T) {
+	t.Run("immutable_due_at_preserves_dedup_wake_kind_lateness_and_fresh_clock_backoff", func(t *testing.T) {
+		now := time.Date(2026, 12, 12, 14, 0, 0, 0, time.UTC)
+		svc, st, clk, _ := newTestCalendarEnv(t, now)
+		acmeAcct := "01J0000000000000000000ACME"
+		botID := "01J0SEED0000000000000B0T01"
+		ctx := ports.WithAccount(context.Background(), acmeAcct)
+		insertTestBot(t, st, acmeAcct, botID, "UTC", now)
+
+		tz := "UTC"
+		// KindEvent with Wake=true and no remind_before_minutes materializes a single 0m wake row (due_at == occurrence_at).
+		ev, err := svc.CreateEvent(ctx, domaincal.CreateEventInput{
+			Kind:          storecal.KindEvent,
+			Title:         "Wake on start",
+			BotID:         &botID,
+			StartsAt:      now,
+			Timezone:      &tz,
+			Wake:          true,
+			CreatedByKind: storecal.ActorUser,
+			CreatedByID:   "01J00000000000000000ACME01",
+		})
+		if err != nil {
+			t.Fatalf("CreateEvent: %v", err)
+		}
+
+		// Tick 1: StartReminderRun takes 30s (advances fake clock) then fails.
+		attempts := 0
+		svc.SetReminderRunner(domaincal.ReminderRunnerFunc(func(_ context.Context, _ domaincal.ReminderWakeRequest) (string, error) {
+			attempts++
+			if attempts == 1 {
+				clk.Advance(30 * time.Second)
+				return "", errors.New("slow timeout")
+			}
+			return "01J0RUN0000000000000000201", nil
+		}))
+
+		if _, err := svc.ProcessDueReminders(context.Background()); err == nil {
+			t.Fatalf("tick 1 expected error")
+		}
+
+		// Verify due_at remained immutable at T0 and next_attempt_at was computed from post-failure T0+30s -> T0+90s!
+		wantNextAttempt := now.Add(30*time.Second + domaincal.ReminderRetryBackoff)
+		rems, err := st.ListRemindersForEvent(ctx, ev.ID)
+		if err != nil || len(rems) != 1 || !rems[0].DueAt.Equal(now) || rems[0].NextAttemptAt == nil || !rems[0].NextAttemptAt.Equal(wantNextAttempt) {
+			t.Fatalf("want immutable due_at=%v and post-failure next_attempt_at=%v, got %+v err=%v", now, wantNextAttempt, rems, err)
+		}
+
+		// Updating event title (triggering SyncEventReminders) while backed off must NOT create a duplicate reminder row.
+		newTitle := "Wake on start (edited)"
+		if _, err := svc.UpdateEvent(ctx, domaincal.UpdateEventInput{ID: ev.ID, Title: &newTitle}); err != nil {
+			t.Fatalf("UpdateEvent while backed off: %v", err)
+		}
+		remsAfterSync, err := st.ListRemindersForEvent(ctx, ev.ID)
+		if err != nil || len(remsAfterSync) != 1 {
+			t.Fatalf("SyncEventReminders during backoff created duplicate rows: %+v err=%v", remsAfterSync, err)
+		}
+
+		// At T0+60s (before post-failure T0+90s backoff expires), reminder is NOT yet due.
+		clk.Set(now.Add(60 * time.Second))
+		if resEarly, err := svc.ProcessDueReminders(context.Background()); err != nil || len(resEarly) != 0 {
+			t.Fatalf("at T0+60s want 0 fired (post-failure backoff ends at T0+90s), got (%d, %v)", len(resEarly), err)
+		}
+
+		// At T0+2m (past T0+90s), retry succeeds with original due_at=T0, WakeKind="wake", MinutesLate=2.
+		clk.Set(now.Add(2 * time.Minute))
+		res2, err := svc.ProcessDueReminders(context.Background())
+		if err != nil || len(res2) != 1 {
+			t.Fatalf("at T0+2m want 1 fired, got (%d, %v)", len(res2), err)
+		}
+		if res2[0].WakeKind != "wake" || !res2[0].Request.DueAt.Equal(now) || res2[0].Request.MinutesLate != 2 {
+			t.Fatalf("retry should see immutable due_at=%v, wakeKind=wake, minutesLate=2; got wakeKind=%q dueAt=%v minutesLate=%d",
+				now, res2[0].WakeKind, res2[0].Request.DueAt, res2[0].Request.MinutesLate)
+		}
+	})
+
+	t.Run("terminal_cancellation_still_tops_up_recurring_series", func(t *testing.T) {
+		start := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+		svc, st, clk, _ := newTestCalendarEnv(t, start)
+		acmeAcct := "01J0000000000000000000ACME"
+		botID := "01J0SEED0000000000000B0T01"
+		ctx := ports.WithAccount(context.Background(), acmeAcct)
+		insertTestBot(t, st, acmeAcct, botID, "UTC", start)
+
+		tz := "UTC"
+		rrule := "FREQ=DAILY"
+		ev, err := svc.CreateEvent(ctx, domaincal.CreateEventInput{
+			Kind:                storecal.KindReminder,
+			Title:               "Daily report check-in",
+			BotID:               &botID,
+			StartsAt:            start.Add(time.Hour), // 10:00Z each day, due 09:45Z
+			Timezone:            &tz,
+			RRule:               &rrule,
+			RemindBeforeMinutes: []int{15},
+			CreatedByKind:       storecal.ActorUser,
+			CreatedByID:         "01J00000000000000000ACME01",
+		})
+		if err != nil {
+			t.Fatalf("CreateEvent: %v", err)
+		}
+
+		// Delete all initially materialized reminders EXCEPT the last one (12th day, Dec 12 10:00Z)
+		// to simulate reaching the end of the initial 12-occurrence horizon.
+		initialRems, err := st.ListRemindersForEvent(ctx, ev.ID)
+		if err != nil || len(initialRems) != domaincal.MaxScheduledReminderOccurrences {
+			t.Fatalf("expected %d initial reminders, got %d err=%v", domaincal.MaxScheduledReminderOccurrences, len(initialRems), err)
+		}
+		lastRem := initialRems[len(initialRems)-1]
+		if err := st.DB().Exec(`DELETE FROM calendar_reminders WHERE event_id = ? AND id <> ?`, ev.ID, lastRem.ID).Error; err != nil {
+			t.Fatalf("prune earlier reminders: %v", err)
+		}
+
+		// Fail the last materialized occurrence past its ReminderRetryGrace -> terminally cancelled.
+		svc.SetReminderRunner(domaincal.ReminderRunnerFunc(func(_ context.Context, _ domaincal.ReminderWakeRequest) (string, error) {
+			return "", errors.New("runner down")
+		}))
+		clk.Set(lastRem.DueAt.Add(domaincal.ReminderRetryGrace + time.Minute))
+		if _, err := svc.ProcessDueReminders(context.Background()); err == nil {
+			t.Fatalf("expected dispatch error on last occurrence")
+		}
+
+		// Verify lastRem was terminally cancelled AND rolling top-up materialized future pending occurrences!
+		afterRems, err := st.ListRemindersForEvent(ctx, ev.ID)
+		if err != nil {
+			t.Fatalf("ListRemindersForEvent after terminal cancel: %v", err)
+		}
+		foundCancelledLast := false
+		futurePending := 0
+		for _, r := range afterRems {
+			if r.ID == lastRem.ID && r.Status == storecal.ReminderCancelled {
+				foundCancelledLast = true
+			}
+			if r.OccurrenceAt.After(lastRem.OccurrenceAt) && r.Status == storecal.ReminderPending {
+				futurePending++
+			}
+		}
+		if !foundCancelledLast {
+			t.Fatalf("expected last materialized reminder %s to be terminally cancelled, got %+v", lastRem.ID, afterRems)
+		}
+		if futurePending == 0 {
+			t.Fatalf("terminal cancellation stalled recurring series: expected future pending reminders after %v, got %+v", lastRem.OccurrenceAt, afterRems)
+		}
+	})
 }
 
 func TestRollingTopUp_StaleSnapshotCancelledOrUpdatedEvent(t *testing.T) {

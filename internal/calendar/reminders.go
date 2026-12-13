@@ -25,13 +25,14 @@ const (
 	// LateThreshold marks a calendar wake late when fired >= 15 minutes past due.
 	LateThreshold = 15 * time.Minute
 
-	// ReminderRetryBackoff shifts a failed reminder's due_at forward so
-	// persistently failing rows move behind healthy due reminders in
-	// ListDueReminders rather than starving the global batch.
+	// ReminderRetryBackoff sets a failed reminder's next_attempt_at forward
+	// (while leaving due_at immutable) so persistently failing rows move behind
+	// healthy due reminders in ListDueReminders rather than starving the batch.
 	ReminderRetryBackoff = 1 * time.Minute
 
-	// ReminderRetryGrace is the maximum window after an occurrence start during
-	// which a failed reminder dispatch is re-queued before expiring terminally.
+	// ReminderRetryGrace is the maximum window after a reminder's immutable
+	// due_at during which a failed dispatch is re-queued before expiring
+	// terminally.
 	ReminderRetryGrace = storecal.DefaultReminderRetryGrace
 
 	// reminderReleaseTimeout bounds the detached cleanup context used to
@@ -115,6 +116,42 @@ func (s *Service) ProcessDueReminders(ctx context.Context) ([]ReminderFireResult
 	results := make([]ReminderFireResult, 0, len(dueList))
 	toppedUp := make(map[string]struct{})
 	var errs []error
+	// topUpRecurring materializes upcoming recurring occurrences beyond
+	// MaxScheduledReminderOccurrences using the live event row guarded by
+	// status/version so cancelled or updated events never receive stale rows.
+	topUpRecurring := func(topCtx context.Context, item storecal.DueReminder, refTime time.Time) {
+		if item.Event.RRule == nil || strings.TrimSpace(*item.Event.RRule) == "" {
+			return
+		}
+		topKey := item.Reminder.AccountID + ":" + item.Event.ID
+		if _, done := toppedUp[topKey]; done {
+			return
+		}
+		toppedUp[topKey] = struct{}{}
+		freshEv, getErr := s.store.GetEvent(topCtx, item.Event.ID)
+		if getErr != nil {
+			if !errors.Is(getErr, ports.ErrNotFound) {
+				errs = append(errs, getErr)
+			}
+			return
+		}
+		if freshEv.Status != storecal.StatusScheduled || freshEv.RRule == nil || strings.TrimSpace(*freshEv.RRule) == "" {
+			return
+		}
+		topUpFrom := item.Reminder.OccurrenceAt.Add(time.Microsecond)
+		if refTime.After(topUpFrom) {
+			topUpFrom = refTime
+		}
+		nextReminders, bErr := s.buildReminders(freshEv, topUpFrom)
+		if bErr != nil || len(nextReminders) == 0 {
+			return
+		}
+		ver := freshEv.Version
+		if eErr := s.store.EnsureEventReminders(topCtx, freshEv.ID, &ver, nextReminders); eErr != nil {
+			errs = append(errs, eErr)
+		}
+	}
+
 	for _, item := range dueList {
 		acctCtx := ports.WithAccount(ctx, item.Reminder.AccountID)
 		claimed, claimErr := s.store.ClaimReminder(acctCtx, item.Reminder.ID, now)
@@ -167,18 +204,25 @@ func (s *Service) ProcessDueReminders(ctx context.Context) ([]ReminderFireResult
 			runID, runErr = runner.StartReminderRun(acctCtx, req)
 			if runErr != nil {
 				errs = append(errs, runErr)
-				retryBase := now
+				// Compute retryAt from fresh post-failure clock reading so slow
+				// dispatch timeouts do not collapse the backoff window.
+				failNow := storecal.NormalizeTS(s.clock.Now())
+				retryBase := failNow
 				if item.Reminder.DueAt.After(retryBase) {
 					retryBase = item.Reminder.DueAt
 				}
 				retryAt := retryBase.Add(ReminderRetryBackoff)
-				maxRetryAt := item.Reminder.OccurrenceAt.Add(ReminderRetryGrace)
+				maxRetryAt := item.Reminder.DueAt.Add(ReminderRetryGrace)
 				cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(acctCtx), reminderReleaseTimeout)
 				requeued, relErr := s.store.ReleaseReminder(cleanupCtx, item.Reminder.ID, retryAt, maxRetryAt)
-				cancel()
 				if relErr != nil {
 					errs = append(errs, relErr)
+				} else if !requeued {
+					// Reminder expired terminally past retry grace: still top up
+					// future recurring occurrences so the series never stalls.
+					topUpRecurring(cleanupCtx, item, failNow)
 				}
+				cancel()
 				s.logger.ErrorContext(acctCtx, LogEvent,
 					slog.String("account_id", item.Reminder.AccountID),
 					slog.String("bot_id", botID),
@@ -191,34 +235,7 @@ func (s *Service) ProcessDueReminders(ctx context.Context) ([]ReminderFireResult
 			}
 		}
 
-		// Rolling top-up for recurring events so occurrences beyond
-		// MaxScheduledReminderOccurrences keep materialising as earlier ones fire.
-		// Re-read the live event row and guard EnsureEventReminders with its
-		// live version/status so an event updated or cancelled during
-		// StartReminderRun never receives stale future reminders.
-		if item.Event.RRule != nil && strings.TrimSpace(*item.Event.RRule) != "" {
-			topKey := item.Reminder.AccountID + ":" + item.Event.ID
-			if _, done := toppedUp[topKey]; !done {
-				toppedUp[topKey] = struct{}{}
-				freshEv, getErr := s.store.GetEvent(acctCtx, item.Event.ID)
-				if getErr != nil {
-					if !errors.Is(getErr, ports.ErrNotFound) {
-						errs = append(errs, getErr)
-					}
-				} else if freshEv.Status == storecal.StatusScheduled && freshEv.RRule != nil && strings.TrimSpace(*freshEv.RRule) != "" {
-					topUpFrom := item.Reminder.OccurrenceAt.Add(time.Microsecond)
-					if now.After(topUpFrom) {
-						topUpFrom = now
-					}
-					if nextReminders, bErr := s.buildReminders(freshEv, topUpFrom); bErr == nil && len(nextReminders) > 0 {
-						ver := freshEv.Version
-						if eErr := s.store.EnsureEventReminders(acctCtx, freshEv.ID, &ver, nextReminders); eErr != nil {
-							errs = append(errs, eErr)
-						}
-					}
-				}
-			}
-		}
+		topUpRecurring(acctCtx, item, now)
 
 		s.recordWakeMetric(acctCtx, wakeKind, late)
 		s.publishReminderDue(acctCtx, req, wakeKind, runID)
