@@ -219,12 +219,13 @@ export function BrowserBackendsPage({
   const online = useOnlineStatus();
   const queryClient = useQueryClient();
 
-  const canReadBackends = perms.hasPermission('browser_backend', 'read');
-  const canTestBackends = perms.hasPermission('browser_backend', 'write');
-  const canAdminBackends = perms.hasPermission('browser_backend', 'admin');
-  const canReadRouting = perms.hasPermission('browser_routing', 'read');
-  const canWriteRouting = perms.hasPermission('browser_routing', 'write');
-  const canAdminRouting = perms.hasPermission('browser_routing', 'admin');
+  const permissionsLoaded = perms.permissionsLoaded;
+  const canReadBackends = permissionsLoaded && perms.hasPermission('browser_backend', 'read');
+  const canTestBackends = permissionsLoaded && perms.hasPermission('browser_backend', 'write');
+  const canAdminBackends = permissionsLoaded && perms.hasPermission('browser_backend', 'admin');
+  const canReadRouting = permissionsLoaded && perms.hasPermission('browser_routing', 'read');
+  const canWriteRouting = permissionsLoaded && perms.hasPermission('browser_routing', 'write');
+  const canAdminRouting = permissionsLoaded && perms.hasPermission('browser_routing', 'admin');
 
   const [scope, setScope] = useState<'org' | 'bot'>(initialBotId ? 'bot' : 'org');
   const [botId, setBotId] = useState(initialBotId ?? 'atlas');
@@ -237,10 +238,6 @@ export function BrowserBackendsPage({
   const [newCredSource, setNewCredSource] = useState<BrowserCredentialSource>('byok');
   // Write-only masked BYOK secret; wiped immediately on submit/close.
   const [newSecretInput, setNewSecretInput] = useState('');
-
-  // Local Chrome DevTools opt-in state (D-048 loopback + allowlist consent)
-  const [devToolsOptIn, setDevToolsOptIn] = useState(false);
-  const [activeDevToolsTabs, setActiveDevToolsTabs] = useState(2);
 
   // Per-backend probe results
   const [testResults, setTestResults] = useState<Record<string, BrowserBackendTestResult>>({});
@@ -469,14 +466,14 @@ export function BrowserBackendsPage({
 
   const previewMutation = useMutation({
     mutationFn: async (): Promise<BrowserRoutingPreviewResponse> => {
-      const { data, error } = await api.POST('/api/v1/browser/routing/preview', {
+      const { data, error, response } = await api.POST('/api/v1/browser/routing/preview', {
         body: {
           url: previewUrl.trim(),
           bot_id: scope === 'bot' ? botId.trim() : undefined,
           host_online: previewHostOnline,
         },
       });
-      if (error || !data) {
+      if (error || !response.ok || !data) {
         throw new Error(extractProblemMessage(error, 'Routing preview failed.'));
       }
       return data;
@@ -492,40 +489,158 @@ export function BrowserBackendsPage({
     },
   });
 
-  const backends = backendsQuery.data ?? [];
+  const backends = useMemo(
+    () => (canReadBackends ? (backendsQuery.data ?? []) : []),
+    [canReadBackends, backendsQuery.data],
+  );
+  const devToolsBackend = useMemo(
+    () => backends.find((b) => b.kind === 'chrome-devtools-mcp') ?? null,
+    [backends],
+  );
+  const devToolsOptIn = Boolean(devToolsBackend?.enabled);
+
+  const devToolsOptInMutation = useMutation({
+    mutationFn: async (enabled: boolean): Promise<BrowserBackend> => {
+      if (devToolsBackend) {
+        const { data, error, response } = await api.PATCH('/api/v1/browser/backends/{backendId}', {
+          params: {
+            path: { backendId: devToolsBackend.id },
+            header: { 'Idempotency-Key': createIdempotencyKey('devtools-optin') },
+          },
+          body: {
+            version: devToolsBackend.version,
+            enabled,
+          },
+        });
+        if (error || !response.ok || !data) {
+          if (response.status === 409) {
+            void queryClient.invalidateQueries({ queryKey: BACKENDS_QUERY_KEY });
+            throw new Error(
+              extractProblemMessage(
+                error,
+                'Chrome DevTools backend version conflict (409). Reloaded latest backend state.',
+              ),
+            );
+          }
+          throw new Error(
+            extractProblemMessage(error, 'Failed to update Chrome DevTools MCP opt-in.'),
+          );
+        }
+        return data;
+      }
+
+      const { data, error, response } = await api.POST('/api/v1/browser/backends', {
+        params: {
+          header: { 'Idempotency-Key': createIdempotencyKey('devtools-create') },
+        },
+        body: {
+          name: 'local-chrome-devtools',
+          kind: 'chrome-devtools-mcp',
+          runs_on: 'host',
+          enabled,
+          endpoint_url: 'http://127.0.0.1:9222',
+          credential_source: 'none',
+        },
+      });
+      if (error || !response.ok || !data) {
+        throw new Error(
+          extractProblemMessage(error, 'Failed to configure local Chrome DevTools MCP backend.'),
+        );
+      }
+      return data;
+    },
+    onSuccess: (updated) => {
+      setBanner({
+        tone: 'ok',
+        text: updated.enabled
+          ? 'Enabled local Chrome DevTools MCP backend on loopback host.'
+          : 'Disabled local Chrome DevTools MCP backend.',
+      });
+      void queryClient.invalidateQueries({ queryKey: BACKENDS_QUERY_KEY });
+    },
+    onError: (err) => {
+      setBanner({
+        tone: 'error',
+        text: extractProblemMessage(err, 'Failed to update Chrome DevTools MCP opt-in.'),
+      });
+    },
+  });
+
   const canEditRouting = scope === 'org' ? canAdminRouting : canWriteRouting;
 
+  const backendsLoading = canReadBackends && backendsQuery.isLoading;
+  const routingOnlyLoading = !canReadBackends && canReadRouting && routingQuery.isLoading;
+  const backendsErrored = canReadBackends && backendsQuery.isError;
+  const routingOnlyErrored = !canReadBackends && canReadRouting && routingQuery.isError;
+
   const lifecycle: ScreenLifecycleState = useMemo(() => {
-    if (!online) {
-      return 'offline';
+    if (!permissionsLoaded) {
+      return 'loading';
     }
     if (!canReadBackends && !canReadRouting) {
       return 'error';
     }
-    if (backendsQuery.isPending) {
+    if (!online) {
+      return 'offline';
+    }
+    if (backendsLoading || routingOnlyLoading) {
       return 'loading';
     }
-    if (backendsQuery.isError) {
+    if (backendsErrored || routingOnlyErrored) {
       return 'error';
     }
-    if (backends.length === 0 && !showAddForm) {
+    if (canReadBackends && backends.length === 0 && !showAddForm) {
       return 'empty';
     }
     return 'ready';
   }, [
-    online,
+    permissionsLoaded,
     canReadBackends,
     canReadRouting,
-    backendsQuery.isPending,
-    backendsQuery.isError,
+    online,
+    backendsLoading,
+    routingOnlyLoading,
+    backendsErrored,
+    routingOnlyErrored,
     backends.length,
     showAddForm,
   ]);
 
-  const errorMessage =
-    !canReadBackends && !canReadRouting
-      ? 'You do not have permission to view browser backends or routing policies.'
-      : extractProblemMessage(backendsQuery.error, 'Unable to load browser backends.');
+  if (!permissionsLoaded) {
+    return (
+      <section
+        data-testid={
+          mode === 'portal' ? 'screen-portal-browser-backends' : 'screen-browser-backends'
+        }
+        className="space-y-5"
+      >
+        <ScreenState state="loading" />
+      </section>
+    );
+  }
+
+  if (!canReadBackends && !canReadRouting) {
+    return (
+      <section
+        data-testid={
+          mode === 'portal' ? 'screen-portal-browser-backends' : 'screen-browser-backends'
+        }
+        className="space-y-5"
+      >
+        <div data-testid="shell-forbidden">
+          <ScreenState
+            state="error"
+            errorMessage="You do not have permission to view browser backends or routing policies."
+          />
+        </div>
+      </section>
+    );
+  }
+
+  const errorMessage = extractProblemMessage(
+    backendsErrored ? backendsQuery.error : routingQuery.error,
+    'Unable to load browser backends.',
+  );
 
   return (
     <section
@@ -711,86 +826,96 @@ export function BrowserBackendsPage({
         emptyTitle="No browser backends configured"
         emptyDescription="Add a Playwright, Chrome DevTools, Browserbase, or Kernel MCP adapter to enable automated browsing."
         errorMessage={errorMessage}
-        onRetry={canReadBackends ? () => void backendsQuery.refetch() : undefined}
+        onRetry={
+          canReadBackends
+            ? () => void backendsQuery.refetch()
+            : canReadRouting
+              ? () => void routingQuery.refetch()
+              : undefined
+        }
         retryTestId="browser-backends-retry"
       >
-        <div className="grid gap-3 md:grid-cols-2" data-testid="browser-backend-list">
-          {backends.map((backend) => {
-            const probe = testResults[backend.id];
-            return (
-              <Card key={backend.id} data-testid={`browser-backend-card-${backend.id}`}>
-                <CardHeader className="flex flex-wrap flex-row items-center justify-between gap-2">
-                  <div>
-                    <CardTitle>{backend.name}</CardTitle>
-                    <CardDescription>
-                      {backend.kind} · {tierLabel(backend.tier)} · {runsOnLabel(backend.runs_on)}
-                    </CardDescription>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <StatusPill
-                      tone={backend.enabled ? 'ok' : 'idle'}
-                      label={backend.enabled ? 'Enabled' : 'Disabled'}
-                    />
-                    <StatusPill
-                      tone={healthTone(probe?.health ?? backend.health)}
-                      label={healthLabel(probe?.health ?? backend.health)}
-                    />
-                  </div>
-                </CardHeader>
-                <CardContent className="space-y-3">
-                  <div
-                    className="grid gap-1 text-xs"
-                    style={{ color: 'var(--hugo-ink-secondary)' }}
-                  >
+        {canReadBackends && (
+          <div className="grid gap-3 md:grid-cols-2" data-testid="browser-backend-list">
+            {backends.map((backend) => {
+              const probe = testResults[backend.id];
+              return (
+                <Card key={backend.id} data-testid={`browser-backend-card-${backend.id}`}>
+                  <CardHeader className="flex flex-wrap flex-row items-center justify-between gap-2">
                     <div>
-                      <strong>Credential:</strong> {backend.credential_source} ·{' '}
-                      {backend.has_secret ? 'Secret configured (write-only)' : 'No BYOK secret'}
+                      <CardTitle>{backend.name}</CardTitle>
+                      <CardDescription>
+                        {backend.kind} · {tierLabel(backend.tier)} · {runsOnLabel(backend.runs_on)}
+                      </CardDescription>
                     </div>
-                    {backend.endpoint_url && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <StatusPill
+                        tone={backend.enabled ? 'ok' : 'idle'}
+                        label={backend.enabled ? 'Enabled' : 'Disabled'}
+                      />
+                      <StatusPill
+                        tone={healthTone(probe?.health ?? backend.health)}
+                        label={healthLabel(probe?.health ?? backend.health)}
+                      />
+                    </div>
+                  </CardHeader>
+                  <CardContent className="space-y-3">
+                    <div
+                      className="grid gap-1 text-xs"
+                      style={{ color: 'var(--hugo-ink-secondary)' }}
+                    >
                       <div>
-                        <strong>Endpoint:</strong> {backend.endpoint_url}
+                        <strong>Credential:</strong> {backend.credential_source} ·{' '}
+                        {backend.has_secret ? 'Secret configured (write-only)' : 'No BYOK secret'}
                       </div>
-                    )}
-                    {probe && (
-                      <div data-testid={`browser-probe-result-${backend.id}`}>
-                        <strong>Last probe:</strong> {healthLabel(probe.health)}
-                        {probe.latency_ms !== undefined ? ` · ${probe.latency_ms} ms` : ''}
-                        {probe.message ? ` · ${probe.message}` : ''}
-                      </div>
-                    )}
-                  </div>
+                      {backend.endpoint_url && (
+                        <div>
+                          <strong>Endpoint:</strong> {backend.endpoint_url}
+                        </div>
+                      )}
+                      {probe && (
+                        <div data-testid={`browser-probe-result-${backend.id}`}>
+                          <strong>Last probe:</strong> {healthLabel(probe.health)}
+                          {probe.latency_ms !== undefined ? ` · ${probe.latency_ms} ms` : ''}
+                          {probe.message ? ` · ${probe.message}` : ''}
+                        </div>
+                      )}
+                    </div>
 
-                  <div className="flex flex-wrap items-center gap-2">
-                    <PermissionGate require={{ obj: 'browser_backend', act: 'admin' }}>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        data-testid="browser-backend-toggle"
-                        disabled={toggleBackendMutation.isPending}
-                        onClick={() => toggleBackendMutation.mutate(backend)}
-                      >
-                        {backend.enabled ? 'Disable' : 'Enable'}
-                      </Button>
-                    </PermissionGate>
-                    <PermissionGate require={{ obj: 'browser_backend', act: 'write' }}>
-                      <Button
-                        size="sm"
-                        variant="primary"
-                        data-testid="browser-backend-test"
-                        disabled={!canTestBackends || testBackendMutation.isPending}
-                        onClick={() => testBackendMutation.mutate(backend.id)}
-                      >
-                        Test connection
-                      </Button>
-                    </PermissionGate>
-                  </div>
-                </CardContent>
-              </Card>
-            );
-          })}
-        </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <PermissionGate require={{ obj: 'browser_backend', act: 'admin' }}>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          data-testid="browser-backend-toggle"
+                          disabled={toggleBackendMutation.isPending}
+                          onClick={() => toggleBackendMutation.mutate(backend)}
+                        >
+                          {backend.enabled ? 'Disable' : 'Enable'}
+                        </Button>
+                      </PermissionGate>
+                      <PermissionGate require={{ obj: 'browser_backend', act: 'write' }}>
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          data-testid="browser-backend-test"
+                          disabled={!canTestBackends || testBackendMutation.isPending}
+                          onClick={() => testBackendMutation.mutate(backend.id)}
+                        >
+                          Test connection
+                        </Button>
+                      </PermissionGate>
+                    </div>
+                  </CardContent>
+                </Card>
+              );
+            })}
+          </div>
+        )}
+      </ScreenState>
 
-        {/* Local Chrome DevTools MCP Opt-In & Tab Revocation Panel (D-048) */}
+      {/* Local Chrome DevTools MCP Opt-In & Tab Revocation Panel (D-048) — remains accessible even with 0 backends */}
+      {online && !backendsLoading && !backendsErrored && canReadBackends && (
         <Card data-testid="devtools-optin-panel">
           <CardHeader className="flex flex-wrap flex-row items-center justify-between gap-2">
             <div>
@@ -810,26 +935,25 @@ export function BrowserBackendsPage({
               <Switch
                 data-testid="devtools-optin-toggle"
                 checked={devToolsOptIn}
-                disabled={!canAdminBackends}
-                onCheckedChange={(checked) => setDevToolsOptIn(checked)}
+                disabled={!canAdminBackends || devToolsOptInMutation.isPending}
+                onCheckedChange={(checked) => devToolsOptInMutation.mutate(checked)}
                 label="Enable local hugod Chrome DevTools MCP consent"
               />
               <Button
                 size="sm"
                 variant="danger"
                 data-testid="devtools-revoke-tabs"
-                disabled={!canAdminBackends || activeDevToolsTabs === 0}
-                onClick={() => {
-                  setActiveDevToolsTabs(0);
-                  setBanner({
-                    tone: 'ok',
-                    text: 'Revoked all active Chrome DevTools MCP tab consents on local hugod.',
-                  });
-                }}
+                disabled
+                title="Tab consent revocation runs locally on hugod (no cloud revoke endpoint available)."
               >
-                Revoke all tab consents ({activeDevToolsTabs})
+                Revoke tab consents (requires local hugod)
               </Button>
             </div>
+            <p className="m-0 text-xs" style={{ color: 'var(--hugo-ink-secondary)' }}>
+              Device opt-in is also gated locally by <code>BROWSER_CHROME_DEVTOOLS_ENABLED</code> on{' '}
+              <code>hugod</code>. Per-tab consents live only on your local daemon and are revoked
+              from <code>hugod</code> directly.
+            </p>
             {devToolsOptIn && (
               <div
                 role="status"
@@ -848,10 +972,11 @@ export function BrowserBackendsPage({
             )}
           </CardContent>
         </Card>
+      )}
 
-        {/* Hierarchical Routing Policy Editor & URL Preview */}
-        {canReadRouting && (
-          <div className="grid gap-4 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
+      {/* Hierarchical Routing Policy Editor & URL Preview — remains accessible even with 0 backends */}
+      {online && !routingOnlyLoading && !routingOnlyErrored && !backendsLoading && !backendsErrored && canReadRouting && (
+        <div className="grid gap-4 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
             <Card data-testid="browser-routing-editor">
               <CardHeader className="flex flex-wrap flex-row items-center justify-between gap-2">
                 <div>
@@ -1179,7 +1304,6 @@ export function BrowserBackendsPage({
             </Card>
           </div>
         )}
-      </ScreenState>
     </section>
   );
 }

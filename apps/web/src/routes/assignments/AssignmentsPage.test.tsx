@@ -290,4 +290,91 @@ describe('CAP-A2A-WEB S31 AssignmentsPage', () => {
     });
     expect(document.querySelector('[data-state="offline"]')).toBeInTheDocument();
   });
+
+  it('Bugbot R1 #14: fetches full paginated root_id delegation tree without status filter even when board is filtered', async () => {
+    const user = userEvent.setup();
+    const treeRequests: string[] = [];
+    const grandchild: Assignment = {
+      id: '01JASSIGNGRANDCHILD0000004',
+      root_id: '01JASSIGNROOT0000000000001',
+      parent_id: '01JASSIGNCHILD000000000002',
+      root_run_id: '01JRUN00000000000000000001',
+      depth: 2,
+      origin: 'routine',
+      policy_mode: 'auto',
+      tainted: false,
+      requester: { kind: 'bot', id: '01JBOTLEDGER00000000000002', bot_id: 'ledger' },
+      assignee: { kind: 'bot', id: '01JBOTARCHIVE0000000000003', bot_id: 'archive' },
+      brief: 'Archive reconciled vendor ledger',
+      mode: 'notify',
+      status: 'done',
+    };
+
+    const stubFetch: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      const parsed = new URL(url, 'http://localhost');
+
+      if (parsed.pathname === '/api/v1/assignments') {
+        const rootId = parsed.searchParams.get('root_id');
+        if (rootId) {
+          treeRequests.push(parsed.search);
+          const cursor = parsed.searchParams.get('cursor');
+          if (!cursor) {
+            return new Response(
+              JSON.stringify({
+                ...buildBoardResponse([SEEDED_ASSIGNMENTS[0]!, SEEDED_ASSIGNMENTS[1]!]),
+                next_cursor: 'page-2',
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } },
+            );
+          }
+          return new Response(JSON.stringify(buildBoardResponse([grandchild])), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        const statusParam = parsed.searchParams.get('status');
+        const filtered = statusParam
+          ? SEEDED_ASSIGNMENTS.filter((a) => a.status === statusParam)
+          : SEEDED_ASSIGNMENTS;
+        return new Response(JSON.stringify(buildBoardResponse(filtered)), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+
+      const detailMatch = /^\/api\/v1\/assignments\/([^/]+)$/.exec(parsed.pathname);
+      if (detailMatch) {
+        const found = SEEDED_ASSIGNMENTS.find((a) => a.id === detailMatch[1]);
+        return new Response(JSON.stringify(found), {
+          status: found ? 200 : 404,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('{}', { status: 404 });
+    };
+
+    renderAssignments({
+      permissions: [{ obj: 'assignment', act: 'read' }],
+      customFetch: stubFetch,
+    });
+
+    await screen.findByText('Compile Q4 vendor renewal brief');
+    await user.selectOptions(screen.getByTestId('assignment-filter-status'), 'working');
+    const row = await screen.findByTestId('assignment-row');
+    await user.click(row);
+
+    const tree = await screen.findByTestId('assignment-delegation-tree');
+    await waitFor(() => {
+      expect(tree).toHaveTextContent('01JASSIGNROOT0000000000001');
+      expect(tree).toHaveTextContent('01JASSIGNCHILD000000000002');
+      expect(tree).toHaveTextContent('01JASSIGNGRANDCHILD0000004');
+    });
+    expect(treeRequests.length).toBe(2);
+    expect(treeRequests[0]).toContain('root_id=01JASSIGNROOT0000000000001');
+    expect(treeRequests[0]).toContain('include_closed=true');
+    expect(treeRequests[0]).toContain('limit=200');
+    expect(treeRequests[0]).not.toContain('status=');
+    expect(treeRequests[1]).toContain('cursor=page-2');
+  });
 });

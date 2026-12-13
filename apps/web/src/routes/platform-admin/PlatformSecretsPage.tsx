@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { components } from '@hugo/api-client-ts';
 import { useApiClient } from '../../app/api';
@@ -43,27 +43,43 @@ export function PlatformSecretsPage() {
   const online = useOnlineStatus();
   const queryClient = useQueryClient();
 
-  const canRead = perms.hasPermission('platform_secret', 'read');
-  const canWrite = perms.hasPermission('platform_secret', 'write');
-  const canAdmin = perms.hasPermission('platform_secret', 'admin');
+  const permissionsLoaded = perms.permissionsLoaded;
+  const canRead = permissionsLoaded && perms.hasPermission('platform_secret', 'read');
+  const canWrite = permissionsLoaded && perms.hasPermission('platform_secret', 'write');
+  const canAdmin = permissionsLoaded && perms.hasPermission('platform_secret', 'admin');
 
   const [filterText, setFilterText] = useState('');
   const [showCreateForm, setShowCreateForm] = useState(false);
   const [secretName, setSecretName] = useState('');
   const [provider, setProvider] = useState('google_ai_studio');
-  // Write-only secret value; cleared immediately on submit/cancel and never rendered.
+  // Write-only secret value; cleared immediately on submit/close/offline/unmount and never rendered.
   const [secretValueInput, setSecretValueInput] = useState('');
 
   const [rotatingSecretId, setRotatingSecretId] = useState<string | null>(null);
   const [rotateValueInput, setRotateValueInput] = useState('');
   const [banner, setBanner] = useState<{ tone: StatusTone; text: string } | null>(null);
 
+  // Wipe transient secret inputs on unmount so plaintext never lingers in component state.
+  useEffect(() => {
+    return () => {
+      setSecretValueInput('');
+      setRotateValueInput('');
+    };
+  }, []);
+
+  // Wipe transient secret inputs when forms are hidden, offline, or permissions revoked.
+  useEffect(() => {
+    if (!showCreateForm || !canWrite || !online) {
+      setSecretValueInput('');
+    }
+  }, [showCreateForm, canWrite, online]);
+
   const listQuery = useQuery({
     queryKey: SECRETS_QUERY_KEY,
     enabled: canRead && online,
     queryFn: async (): Promise<PlatformSecretMetadata[]> => {
-      const { data, error } = await api.GET('/api/v1/platform/secrets');
-      if (error || !data) {
+      const { data, error, response } = await api.GET('/api/v1/platform/secrets');
+      if (error || !response.ok || !data) {
         throw new Error(extractError(error, 'Unable to load platform secrets metadata.'));
       }
       return data.items ?? [];
@@ -76,7 +92,7 @@ export function PlatformSecretsPage() {
       provider: string;
       secretValue: string;
     }): Promise<PlatformSecretMetadata> => {
-      const { data, error } = await api.POST('/api/v1/platform/secrets', {
+      const { data, error, response } = await api.POST('/api/v1/platform/secrets', {
         body: {
           name: input.name,
           plane: 'platform_managed',
@@ -84,7 +100,7 @@ export function PlatformSecretsPage() {
           secret_value: input.secretValue,
         },
       });
-      if (error || !data) {
+      if (error || !response.ok || !data) {
         throw new Error(extractError(error, 'Failed to store platform secret.'));
       }
       return data;
@@ -110,11 +126,11 @@ export function PlatformSecretsPage() {
       secretId: string;
       secretValue: string;
     }): Promise<PlatformSecretMetadata> => {
-      const { data, error } = await api.POST('/api/v1/platform/secrets/{secretId}/rotate', {
+      const { data, error, response } = await api.POST('/api/v1/platform/secrets/{secretId}/rotate', {
         params: { path: { secretId: input.secretId } },
         body: { secret_value: input.secretValue },
       });
-      if (error || !data) {
+      if (error || !response.ok || !data) {
         throw new Error(extractError(error, 'Failed to rotate platform secret.'));
       }
       return data;
@@ -136,15 +152,17 @@ export function PlatformSecretsPage() {
 
   const revokeMutation = useMutation({
     mutationFn: async (secretId: string): Promise<PlatformSecretMetadata> => {
-      const { data, error } = await api.POST('/api/v1/platform/secrets/{secretId}/revoke', {
+      const { data, error, response } = await api.POST('/api/v1/platform/secrets/{secretId}/revoke', {
         params: { path: { secretId } },
       });
-      if (error || !data) {
+      if (error || !response.ok || !data) {
         throw new Error(extractError(error, 'Failed to revoke platform secret.'));
       }
       return data;
     },
     onSuccess: (revoked) => {
+      setRotateValueInput('');
+      setRotatingSecretId(null);
       setBanner({
         tone: 'ok',
         text: `Revoked platform secret "${revoked.name ?? revoked.id}".`,
@@ -156,7 +174,7 @@ export function PlatformSecretsPage() {
     },
   });
 
-  const allSecrets = listQuery.data ?? [];
+  const allSecrets = useMemo(() => (canRead ? (listQuery.data ?? []) : []), [canRead, listQuery.data]);
   const filteredSecrets = useMemo(() => {
     const q = filterText.trim().toLowerCase();
     if (!q) {
@@ -170,14 +188,36 @@ export function PlatformSecretsPage() {
     );
   }, [allSecrets, filterText]);
 
+  // Clear rotation secret input whenever the targeted secret is closed, filtered out, revoked, or offline.
+  useEffect(() => {
+    if (!rotatingSecretId || !canWrite || !online) {
+      setRotateValueInput('');
+      if (!canWrite || !online) {
+        setRotatingSecretId(null);
+      }
+      return;
+    }
+    const visible = filteredSecrets.find(
+      (s) => (s.id ?? s.name ?? 'secret') === rotatingSecretId,
+    );
+    const isRevoked = visible?.version === 'revoked' || visible?.health === 'revoked';
+    if (!visible || isRevoked) {
+      setRotateValueInput('');
+      setRotatingSecretId(null);
+    }
+  }, [rotatingSecretId, filteredSecrets, canWrite, online]);
+
   const lifecycle: ScreenLifecycleState = useMemo(() => {
-    if (!online) {
-      return 'offline';
+    if (!permissionsLoaded) {
+      return 'loading';
     }
     if (!canRead) {
       return 'error';
     }
-    if (listQuery.isPending) {
+    if (!online) {
+      return 'offline';
+    }
+    if (listQuery.isLoading) {
       return 'loading';
     }
     if (listQuery.isError) {
@@ -187,7 +227,36 @@ export function PlatformSecretsPage() {
       return 'empty';
     }
     return 'ready';
-  }, [online, canRead, listQuery.isPending, listQuery.isError, filteredSecrets.length, showCreateForm]);
+  }, [
+    permissionsLoaded,
+    canRead,
+    online,
+    listQuery.isLoading,
+    listQuery.isError,
+    filteredSecrets.length,
+    showCreateForm,
+  ]);
+
+  if (!permissionsLoaded) {
+    return (
+      <section data-testid="screen-platform-secrets" className="space-y-4">
+        <ScreenState state="loading" />
+      </section>
+    );
+  }
+
+  if (!canRead) {
+    return (
+      <section data-testid="screen-platform-secrets" className="space-y-4">
+        <div data-testid="shell-forbidden">
+          <ScreenState
+            state="error"
+            errorMessage="Forbidden: platform_secret:read capability is required."
+          />
+        </div>
+      </section>
+    );
+  }
 
   return (
     <section data-testid="screen-platform-secrets" className="space-y-4">
@@ -205,7 +274,7 @@ export function PlatformSecretsPage() {
             aria-label="Filter platform secrets"
             data-testid="platform-secret-filter"
             placeholder="Filter by service or provider"
-            disabled={!canRead || !online}
+            disabled={!online}
             value={filterText}
             onChange={(event) => setFilterText(event.target.value)}
           />
@@ -214,7 +283,10 @@ export function PlatformSecretsPage() {
               variant="primary"
               data-testid="platform-secret-create"
               disabled={!online}
-              onClick={() => setShowCreateForm((prev) => !prev)}
+              onClick={() => {
+                setSecretValueInput('');
+                setShowCreateForm((prev) => !prev);
+              }}
             >
               {showCreateForm ? 'Close form' : 'Create platform secret'}
             </Button>
@@ -224,7 +296,7 @@ export function PlatformSecretsPage() {
 
       {banner && (
         <div
-          role="status"
+          role={banner.tone === 'error' ? 'alert' : 'status'}
           data-testid="platform-secret-banner"
           className="flex items-center gap-2 border px-3 py-2 text-sm"
           style={{
@@ -321,12 +393,8 @@ export function PlatformSecretsPage() {
         state={lifecycle}
         emptyTitle="No platform secrets match this filter"
         emptyDescription="Platform-managed KMS secret metadata will appear here."
-        errorMessage={
-          !canRead
-            ? 'Forbidden: platform_secret:read capability is required.'
-            : extractError(listQuery.error, 'Unable to load platform secrets.')
-        }
-        onRetry={canRead ? () => void listQuery.refetch() : undefined}
+        errorMessage={extractError(listQuery.error, 'Unable to load platform secrets.')}
+        onRetry={() => void listQuery.refetch()}
         retryTestId="platform-secrets-retry"
       >
         <div className="space-y-3" data-testid="platform-secret-list">
@@ -364,9 +432,10 @@ export function PlatformSecretsPage() {
                           size="sm"
                           variant="outline"
                           data-testid="platform-secret-rotate"
+                          disabled={!online}
                           onClick={() => {
-                            setRotatingSecretId(rotatingSecretId === secId ? null : secId);
                             setRotateValueInput('');
+                            setRotatingSecretId(rotatingSecretId === secId ? null : secId);
                           }}
                         >
                           Rotate
@@ -377,7 +446,7 @@ export function PlatformSecretsPage() {
                           size="sm"
                           variant="danger"
                           data-testid="platform-secret-revoke"
-                          disabled={!canAdmin || revokeMutation.isPending}
+                          disabled={!online || !canAdmin || revokeMutation.isPending}
                           onClick={() => revokeMutation.mutate(secId)}
                         >
                           Revoke
@@ -386,7 +455,7 @@ export function PlatformSecretsPage() {
                     </div>
                   )}
 
-                  {rotatingSecretId === secId && canWrite && !isRevoked && (
+                  {rotatingSecretId === secId && canWrite && online && !isRevoked && (
                     <form
                       data-testid="platform-secret-rotate-form"
                       className="flex flex-wrap items-end gap-2 border-t pt-3"

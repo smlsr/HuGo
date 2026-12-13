@@ -40,15 +40,38 @@ function extractError(error: unknown, fallback: string): string {
   return fallback;
 }
 
+function isEmptyOtelState(
+  status: PlatformOtelStatus | undefined,
+  cfg: PlatformOtelConfig | undefined,
+): boolean {
+  if (!status && !cfg) {
+    return true;
+  }
+  const cfgRec = cfg as Record<string, unknown> | undefined;
+  if (cfgRec && (cfgRec.audit_id === null || cfgRec.version === 0)) {
+    return true;
+  }
+  const configEmpty = !cfg || (!cfg.revision && !(cfg.config_text && cfg.config_text.trim()));
+  const statusEmpty =
+    !status ||
+    (!status.service &&
+      !status.health &&
+      !status.exporter_mode &&
+      !status.project_id &&
+      !status.reload_mode);
+  return configEmpty && (statusEmpty || !cfg?.revision);
+}
+
 export function PlatformOtelPage() {
   const api = useApiClient();
   const perms = usePermissions();
   const online = useOnlineStatus();
   const queryClient = useQueryClient();
 
-  const canRead = perms.hasPermission('platform_otel', 'read');
-  const canWrite = perms.hasPermission('platform_otel', 'write');
-  const canAdmin = perms.hasPermission('platform_otel', 'admin');
+  const permissionsLoaded = perms.permissionsLoaded;
+  const canRead = permissionsLoaded && perms.hasPermission('platform_otel', 'read');
+  const canWrite = permissionsLoaded && perms.hasPermission('platform_otel', 'write');
+  const canAdmin = permissionsLoaded && perms.hasPermission('platform_otel', 'admin');
 
   const [draftConfigText, setDraftConfigText] = useState<string | null>(null);
   const [draftProjectId, setDraftProjectId] = useState<string | null>(null);
@@ -62,8 +85,8 @@ export function PlatformOtelPage() {
     queryKey: OTEL_STATUS_KEY,
     enabled: canRead && online,
     queryFn: async (): Promise<PlatformOtelStatus> => {
-      const { data, error } = await api.GET('/api/v1/platform/otel/status');
-      if (error || !data) {
+      const { data, error, response } = await api.GET('/api/v1/platform/otel/status');
+      if (error || !response.ok || !data) {
         throw new Error(extractError(error, 'Unable to load OTel Collector status.'));
       }
       return data;
@@ -74,16 +97,16 @@ export function PlatformOtelPage() {
     queryKey: OTEL_CONFIG_KEY,
     enabled: canRead && online,
     queryFn: async (): Promise<PlatformOtelConfig> => {
-      const { data, error } = await api.GET('/api/v1/platform/otel/config');
-      if (error || !data) {
+      const { data, error, response } = await api.GET('/api/v1/platform/otel/config');
+      if (error || !response.ok || !data) {
         throw new Error(extractError(error, 'Unable to load OTel Collector config.'));
       }
       return data;
     },
   });
 
-  const cfg = configQuery.data;
-  const status = statusQuery.data;
+  const cfg = canRead ? configQuery.data : undefined;
+  const status = canRead ? statusQuery.data : undefined;
 
   const effectiveConfigText = draftConfigText ?? cfg?.config_text ?? '';
   const effectiveProjectId = draftProjectId ?? cfg?.project_id ?? '';
@@ -98,10 +121,10 @@ export function PlatformOtelPage() {
 
   const validateMutation = useMutation({
     mutationFn: async (): Promise<PlatformConfigValidationResult> => {
-      const { data, error } = await api.POST('/api/v1/platform/otel/validate', {
+      const { data, error, response } = await api.POST('/api/v1/platform/otel/validate', {
         body: currentPayload(),
       });
-      if (error || !data) {
+      if (error || !response.ok || !data) {
         throw new Error(extractError(error, 'Validation request failed.'));
       }
       return data;
@@ -122,10 +145,10 @@ export function PlatformOtelPage() {
 
   const saveMutation = useMutation({
     mutationFn: async (): Promise<PlatformOtelConfig> => {
-      const { data, error } = await api.PUT('/api/v1/platform/otel/config', {
+      const { data, error, response } = await api.PUT('/api/v1/platform/otel/config', {
         body: currentPayload(),
       });
-      if (error || !data) {
+      if (error || !response.ok || !data) {
         throw new Error(extractError(error, 'Failed to save OTel config.'));
       }
       return data;
@@ -147,8 +170,8 @@ export function PlatformOtelPage() {
 
   const reloadMutation = useMutation({
     mutationFn: async (): Promise<PlatformOtelStatus> => {
-      const { data, error } = await api.POST('/api/v1/platform/otel/reload');
-      if (error || !data) {
+      const { data, error, response } = await api.POST('/api/v1/platform/otel/reload');
+      if (error || !response.ok || !data) {
         throw new Error(extractError(error, 'Failed to reload OTel Collector.'));
       }
       return data;
@@ -167,8 +190,8 @@ export function PlatformOtelPage() {
 
   const restartMutation = useMutation({
     mutationFn: async (): Promise<PlatformOtelStatus> => {
-      const { data, error } = await api.POST('/api/v1/platform/otel/restart');
-      if (error || !data) {
+      const { data, error, response } = await api.POST('/api/v1/platform/otel/restart');
+      if (error || !response.ok || !data) {
         throw new Error(extractError(error, 'Failed to restart OTel Collector.'));
       }
       return data;
@@ -186,32 +209,57 @@ export function PlatformOtelPage() {
   });
 
   const lifecycle: ScreenLifecycleState = useMemo(() => {
-    if (!online) {
-      return 'offline';
+    if (!permissionsLoaded) {
+      return 'loading';
     }
     if (!canRead) {
       return 'error';
     }
-    if (statusQuery.isPending || configQuery.isPending) {
+    if (!online) {
+      return 'offline';
+    }
+    if (statusQuery.isLoading || configQuery.isLoading) {
       return 'loading';
     }
     if (statusQuery.isError || configQuery.isError) {
       return 'error';
     }
-    if (!status && !cfg) {
+    if (isEmptyOtelState(status, cfg)) {
       return 'empty';
     }
     return 'ready';
   }, [
-    online,
+    permissionsLoaded,
     canRead,
-    statusQuery.isPending,
-    configQuery.isPending,
+    online,
+    statusQuery.isLoading,
+    configQuery.isLoading,
     statusQuery.isError,
     configQuery.isError,
     status,
     cfg,
   ]);
+
+  if (!permissionsLoaded) {
+    return (
+      <section data-testid="screen-platform-otel" className="space-y-4">
+        <ScreenState state="loading" />
+      </section>
+    );
+  }
+
+  if (!canRead) {
+    return (
+      <section data-testid="screen-platform-otel" className="space-y-4">
+        <div data-testid="shell-forbidden">
+          <ScreenState
+            state="error"
+            errorMessage="Forbidden: platform_otel:read capability is required."
+          />
+        </div>
+      </section>
+    );
+  }
 
   return (
     <section data-testid="screen-platform-otel" className="space-y-4">
@@ -250,7 +298,7 @@ export function PlatformOtelPage() {
 
       {banner && (
         <div
-          role="status"
+          role={banner.tone === 'error' ? 'alert' : 'status'}
           data-testid="otel-action-banner"
           className="flex items-center gap-2 border px-3 py-2 text-sm"
           style={{
@@ -268,19 +316,11 @@ export function PlatformOtelPage() {
         state={lifecycle}
         emptyTitle="No OTel Collector telemetry available"
         emptyDescription="Check collector registration in the platform control plane."
-        errorMessage={
-          !canRead
-            ? 'Forbidden: platform_otel:read capability is required.'
-            : extractError(statusQuery.error ?? configQuery.error, 'Unable to load OTel admin.')
-        }
-        onRetry={
-          canRead
-            ? () => {
-                void statusQuery.refetch();
-                void configQuery.refetch();
-              }
-            : undefined
-        }
+        errorMessage={extractError(statusQuery.error ?? configQuery.error, 'Unable to load OTel admin.')}
+        onRetry={() => {
+          void statusQuery.refetch();
+          void configQuery.refetch();
+        }}
         retryTestId="otel-retry"
       >
         <div className="space-y-4">
@@ -314,7 +354,7 @@ export function PlatformOtelPage() {
                   <span className="font-medium">Exporter mode</span>
                   <Input
                     data-testid="otel-exporter-mode-input"
-                    disabled={!canWrite}
+                    disabled={!canWrite || !online}
                     value={effectiveExporterMode}
                     onChange={(event) => setDraftExporterMode(event.target.value)}
                   />
@@ -323,7 +363,7 @@ export function PlatformOtelPage() {
                   <span className="font-medium">GCP Project ID</span>
                   <Input
                     data-testid="otel-project-id-input"
-                    disabled={!canWrite}
+                    disabled={!canWrite || !online}
                     value={effectiveProjectId}
                     onChange={(event) => setDraftProjectId(event.target.value)}
                   />
@@ -335,7 +375,7 @@ export function PlatformOtelPage() {
                 <textarea
                   rows={7}
                   data-testid="otel-config-textarea"
-                  disabled={!canWrite}
+                  disabled={!canWrite || !online}
                   value={effectiveConfigText}
                   onChange={(event) => setDraftConfigText(event.target.value)}
                   className="hugo-focus-ring border p-2.5 font-mono text-xs"
@@ -367,7 +407,7 @@ export function PlatformOtelPage() {
                     size="sm"
                     variant="outline"
                     data-testid="otel-config-validate"
-                    disabled={validateMutation.isPending}
+                    disabled={!online || validateMutation.isPending}
                     onClick={() => validateMutation.mutate()}
                   >
                     Validate config
@@ -376,7 +416,7 @@ export function PlatformOtelPage() {
                     size="sm"
                     variant="primary"
                     data-testid="otel-config-save"
-                    disabled={saveMutation.isPending}
+                    disabled={!online || saveMutation.isPending}
                     onClick={() => saveMutation.mutate()}
                   >
                     Save config

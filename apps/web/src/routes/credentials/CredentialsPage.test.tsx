@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { components } from '@hugo/api-client-ts';
 import { ApiClientProvider, createHugoApiClient } from '../../app/api';
 import { AuthProvider, createAuthController, toPermissionSet, type PermissionCheck } from '../../app/auth';
-import { CredentialsPage } from './CredentialsPage';
+import { CredentialsPage, buildCredentialPayload } from './CredentialsPage';
 
 type Credential = components['schemas']['Credential'];
 
@@ -260,5 +260,141 @@ describe('CAP-VAULT-WEB S32 CredentialsPage', () => {
       customFetch: async () => new Response(JSON.stringify({ items: [] }), { status: 200 }),
     });
     expect(document.querySelector('[data-state="offline"]')).toBeInTheDocument();
+  });
+
+  it('Bugbot R1 #6 & #10: sends canonical per-kind vault payload keys and hides account/non-owned mutations without credential:admin', async () => {
+    const user = userEvent.setup();
+
+    // #6: Unit-verify canonical payload mapping matching backend SecretTyper & actions.go
+    expect(buildCredentialPayload('login', 'pw123', 'alice@acme.test')).toEqual({
+      username: 'alice@acme.test',
+      password: 'pw123',
+    });
+    expect(buildCredentialPayload('password', 'pw123')).toEqual({ password: 'pw123' });
+    expect(buildCredentialPayload('api_token', 'tok_abc')).toEqual({ token: 'tok_abc' });
+    expect(buildCredentialPayload('totp_seed', ' JBSWY3DPEHPK3PXP ')).toEqual({
+      totp_seed: 'JBSWY3DPEHPK3PXP',
+    });
+    expect(buildCredentialPayload('header_bundle', '{"X-Api-Key":"k1","X-Org":"acme"}')).toEqual({
+      'X-Api-Key': 'k1',
+      'X-Org': 'acme',
+    });
+    expect(buildCredentialPayload('header_bundle', 'X-Api-Key: k1\nX-Org: acme')).toEqual({
+      'X-Api-Key': 'k1',
+      'X-Org': 'acme',
+    });
+    expect(() => buildCredentialPayload('header_bundle', '{"nested":{"bad":true}}')).toThrow();
+    expect(() => buildCredentialPayload('header_bundle', '{malformed')).toThrow();
+
+    // #6 integration: create api_token -> { token }, rotate login -> preserves { username, password }
+    const createdPayloads: Array<Record<string, unknown>> = [];
+    const rotatedPayloads: Array<Record<string, unknown>> = [];
+    const items: Credential[] = [
+      { ...SEEDED_CREDENTIAL },
+      {
+        ...SEEDED_CREDENTIAL,
+        id: '01JCREDOTHERUSER0000000002',
+        scope: 'user',
+        name: 'Other User Personal Login',
+        owner_user_id: '01JOTHERUSER00000000000099',
+        created_by: '01JOTHERUSER00000000000099',
+      },
+      {
+        ...SEEDED_CREDENTIAL,
+        id: '01JCREDMYUSER0000000000003',
+        scope: 'user',
+        name: 'My Personal Login',
+        owner_user_id: '01JUSEROWNER00000000000001',
+        created_by: '01JUSEROWNER00000000000001',
+      },
+    ];
+
+    const stubFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
+      const parsed = new URL(url, 'http://localhost');
+
+      if (parsed.pathname === '/api/v1/credentials' && method === 'GET') {
+        return new Response(JSON.stringify({ items }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (parsed.pathname === '/api/v1/credentials' && method === 'POST') {
+        const raw = input instanceof Request ? await input.text() : String(init?.body ?? '{}');
+        const body = JSON.parse(raw) as Record<string, unknown>;
+        createdPayloads.push(body);
+        const created: Credential = {
+          ...SEEDED_CREDENTIAL,
+          id: '01JCREDNEWTOKEN00000000004',
+          scope: 'bot',
+          kind: 'api_token',
+          name: String(body.name ?? 'Token'),
+        };
+        items.push(created);
+        return new Response(JSON.stringify(created), {
+          status: 201,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      const rotateMatch = /^\/api\/v1\/credentials\/([^/]+)\/rotate$/.exec(parsed.pathname);
+      if (rotateMatch && method === 'POST') {
+        const raw = input instanceof Request ? await input.text() : String(init?.body ?? '{}');
+        rotatedPayloads.push(JSON.parse(raw) as Record<string, unknown>);
+        const idx = items.findIndex((c) => c.id === rotateMatch[1]);
+        items[idx] = { ...items[idx]!, version: items[idx]!.version + 1 };
+        return new Response(JSON.stringify(items[idx]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('{}', { status: 404 });
+    };
+
+    // Member has credential:read + credential:write ONLY (NO credential:admin)
+    renderCredentials({
+      permissions: [
+        { obj: 'credential', act: 'read' },
+        { obj: 'credential', act: 'write' },
+      ],
+      customFetch: stubFetch,
+    });
+
+    await screen.findByText('Acme ERP Prod');
+
+    // #10: account-scoped card & other-user personal card must hide rotate/grants/revoke!
+    const acctCard = screen.getByTestId('credential-card-01JCRED0000000000000000001');
+    expect(acctCard.querySelector('[data-testid="credential-rotate"]')).toBeNull();
+    expect(acctCard.querySelector('[data-testid="credential-revoke"]')).toBeNull();
+
+    const otherUserCard = screen.getByTestId('credential-card-01JCREDOTHERUSER0000000002');
+    expect(otherUserCard.querySelector('[data-testid="credential-rotate"]')).toBeNull();
+    expect(otherUserCard.querySelector('[data-testid="credential-revoke"]')).toBeNull();
+
+    // Own personal credential IS mutable by write-only member, and rotating login preserves username_hint!
+    const myCard = screen.getByTestId('credential-card-01JCREDMYUSER0000000000003');
+    const myRotateBtn = myCard.querySelector('[data-testid="credential-rotate"]') as HTMLElement;
+    expect(myRotateBtn).not.toBeNull();
+    await user.click(myRotateBtn);
+    await user.type(screen.getByTestId('credential-rotate-secret-input'), 'NewLoginPw!77');
+    await user.click(screen.getByTestId('credential-rotate-submit'));
+    await waitFor(() => {
+      expect(rotatedPayloads.length).toBe(1);
+    });
+    expect(rotatedPayloads[0]?.payload).toEqual({
+      username: 'erp-bot@acme.test',
+      password: 'NewLoginPw!77',
+    });
+
+    // Creating an api_token sends `{ token: ... }` (NOT `{ secret }` or `{ api_token }`)
+    await user.click(screen.getByTestId('credential-new'));
+    await user.type(screen.getByTestId('credential-name-input'), 'Stripe Live Key');
+    await user.selectOptions(screen.getByTestId('credential-kind-select'), 'api_token');
+    await user.type(screen.getByTestId('credential-secret-input'), 'sk_test_xyz987');
+    await user.click(screen.getByTestId('credential-save'));
+    await waitFor(() => {
+      expect(createdPayloads.length).toBe(1);
+    });
+    expect(createdPayloads[0]?.payload).toEqual({ token: 'sk_test_xyz987' });
   });
 });

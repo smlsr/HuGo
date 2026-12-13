@@ -52,9 +52,10 @@ export function PlatformAdminsPage() {
   const online = useOnlineStatus();
   const queryClient = useQueryClient();
 
-  const canRead = perms.hasPermission('platform_admin', 'read');
-  const canWrite = perms.hasPermission('platform_admin', 'write');
-  const canAdmin = perms.hasPermission('platform_admin', 'admin');
+  const permissionsLoaded = perms.permissionsLoaded;
+  const canRead = permissionsLoaded && perms.hasPermission('platform_admin', 'read');
+  const canWrite = permissionsLoaded && perms.hasPermission('platform_admin', 'write');
+  const canAdmin = permissionsLoaded && perms.hasPermission('platform_admin', 'admin');
 
   const [showAddForm, setShowAddForm] = useState(false);
   const [emailInput, setEmailInput] = useState('');
@@ -69,8 +70,8 @@ export function PlatformAdminsPage() {
     queryKey: ADMINS_QUERY_KEY,
     enabled: canRead && online,
     queryFn: async (): Promise<PlatformAdminRecord[]> => {
-      const { data, error } = await api.GET('/api/v1/platform/admins');
-      if (error || !data) {
+      const { data, error, response } = await api.GET('/api/v1/platform/admins');
+      if (error || !response.ok || !data) {
         throw new Error(extractError(error, 'Unable to load Platform Admins.'));
       }
       return data.items ?? [];
@@ -82,7 +83,7 @@ export function PlatformAdminsPage() {
       const { data, error, response } = await api.POST('/api/v1/platform/admins', {
         body: { email, mode: 'promote' },
       });
-      if (error || !data) {
+      if (error || !response.ok || !data) {
         throw new AdminApiError(
           response.status,
           extractError(error, 'Unable to promote Platform Admin.'),
@@ -116,7 +117,7 @@ export function PlatformAdminsPage() {
       const { data, error, response } = await api.DELETE('/api/v1/platform/admins/{adminId}', {
         params: { path: { adminId } },
       });
-      if (error || !data) {
+      if (error || !response.ok || !data) {
         throw new AdminApiError(
           response.status,
           extractError(error, 'Cannot revoke Platform Admin.'),
@@ -149,16 +150,19 @@ export function PlatformAdminsPage() {
     },
   });
 
-  const admins = listQuery.data ?? [];
+  const admins = canRead ? (listQuery.data ?? []) : [];
 
   const lifecycle: ScreenLifecycleState = useMemo(() => {
-    if (!online) {
-      return 'offline';
+    if (!permissionsLoaded) {
+      return 'loading';
     }
     if (!canRead) {
       return 'error';
     }
-    if (listQuery.isPending) {
+    if (!online) {
+      return 'offline';
+    }
+    if (listQuery.isLoading) {
       return 'loading';
     }
     if (listQuery.isError) {
@@ -168,7 +172,28 @@ export function PlatformAdminsPage() {
       return 'empty';
     }
     return 'ready';
-  }, [online, canRead, listQuery.isPending, listQuery.isError, admins.length, showAddForm]);
+  }, [permissionsLoaded, canRead, online, listQuery.isLoading, listQuery.isError, admins.length, showAddForm]);
+
+  if (!permissionsLoaded) {
+    return (
+      <section data-testid="screen-platform-admins" className="space-y-4">
+        <ScreenState state="loading" />
+      </section>
+    );
+  }
+
+  if (!canRead) {
+    return (
+      <section data-testid="screen-platform-admins" className="space-y-4">
+        <div data-testid="shell-forbidden">
+          <ScreenState
+            state="error"
+            errorMessage="Forbidden: platform_admin:read capability is required."
+          />
+        </div>
+      </section>
+    );
+  }
 
   return (
     <section data-testid="screen-platform-admins" className="space-y-4">
@@ -256,12 +281,8 @@ export function PlatformAdminsPage() {
         state={lifecycle}
         emptyTitle="No Platform Admins listed"
         emptyDescription="Add a Platform Admin to manage global control-plane operations."
-        errorMessage={
-          !canRead
-            ? 'Forbidden: platform_admin:read capability is required.'
-            : extractError(listQuery.error, 'Unable to load Platform Admins.')
-        }
-        onRetry={canRead ? () => void listQuery.refetch() : undefined}
+        errorMessage={extractError(listQuery.error, 'Unable to load Platform Admins.')}
+        onRetry={() => void listQuery.refetch()}
         retryTestId="platform-admins-retry"
       >
         <div className="space-y-3" data-testid="platform-admin-list">
@@ -297,7 +318,7 @@ export function PlatformAdminsPage() {
                       size="sm"
                       variant="danger"
                       data-testid="platform-admin-revoke"
-                      disabled={!canAdmin || revokeMutation.isPending}
+                      disabled={!online || !canAdmin || revokeMutation.isPending}
                       onClick={() => revokeMutation.mutate(adminId)}
                     >
                       Revoke Platform Admin

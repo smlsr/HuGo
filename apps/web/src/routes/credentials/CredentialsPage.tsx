@@ -1,8 +1,8 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { components } from '@hugo/api-client-ts';
 import { createIdempotencyKey, useApiClient } from '../../app/api';
-import { PermissionGate, useOnlineStatus, usePermissions } from '../../app/auth';
+import { PermissionGate, useAuth, useOnlineStatus, usePermissions } from '../../app/auth';
 import {
   Button,
   Card,
@@ -73,6 +73,109 @@ function parseCsvList(raw: string): string[] {
     .filter((entry) => entry.length > 0);
 }
 
+function secretPlaceholderForKind(kind: CredentialKind): string {
+  switch (kind) {
+    case 'login':
+      return 'Enter account password';
+    case 'password':
+      return 'Enter password';
+    case 'api_token':
+      return 'Enter API token';
+    case 'totp_seed':
+      return 'Enter Base32 TOTP seed or otpauth:// URI';
+    case 'header_bundle':
+      return 'JSON object {"Authorization":"Bearer ..."} or Header: value';
+    default: {
+      const _exhaustive: never = kind;
+      return _exhaustive;
+    }
+  }
+}
+
+/**
+ * Builds the canonical write-only vault payload map matching backend consumers
+ * (`SecretTyper`, `extractTOTPFromVaultPayload`, and skill sandbox injection).
+ */
+export function buildCredentialPayload(
+  kind: CredentialKind,
+  secretValue: string,
+  usernameHint?: string,
+): Record<string, string> {
+  switch (kind) {
+    case 'login': {
+      const payload: Record<string, string> = { password: secretValue };
+      const trimmedUser = usernameHint?.trim();
+      if (trimmedUser) {
+        payload.username = trimmedUser;
+      }
+      return payload;
+    }
+    case 'password':
+      return { password: secretValue };
+    case 'api_token':
+      return { token: secretValue };
+    case 'totp_seed':
+      return { totp_seed: secretValue.trim() };
+    case 'header_bundle': {
+      const trimmed = secretValue.trim();
+      if (!trimmed) {
+        throw new Error('Header bundle cannot be empty.');
+      }
+      if (trimmed.startsWith('{')) {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(trimmed);
+        } catch {
+          throw new Error('Header bundle JSON must be a valid JSON object of string header values.');
+        }
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new Error('Header bundle JSON must be an object mapping header names to strings.');
+        }
+        const headers: Record<string, string> = {};
+        for (const [key, val] of Object.entries(parsed as Record<string, unknown>)) {
+          const k = key.trim();
+          if (!k || typeof val !== 'string' || !val.trim()) {
+            throw new Error('Every header_bundle entry must have a non-empty name and string value.');
+          }
+          headers[k] = val.trim();
+        }
+        if (Object.keys(headers).length === 0) {
+          throw new Error('Header bundle must contain at least one header.');
+        }
+        return headers;
+      }
+      if (trimmed.includes(':')) {
+        const headers: Record<string, string> = {};
+        for (const line of trimmed.split(/\r?\n/)) {
+          const cleanLine = line.trim();
+          if (!cleanLine) {
+            continue;
+          }
+          const colonIdx = cleanLine.indexOf(':');
+          if (colonIdx <= 0) {
+            throw new Error('Header lines must use "Header-Name: value" format.');
+          }
+          const key = cleanLine.slice(0, colonIdx).trim();
+          const val = cleanLine.slice(colonIdx + 1).trim();
+          if (!key || !val) {
+            throw new Error('Header lines must have non-empty name and value.');
+          }
+          headers[key] = val;
+        }
+        if (Object.keys(headers).length === 0) {
+          throw new Error('Header bundle must contain at least one header.');
+        }
+        return headers;
+      }
+      return { Authorization: trimmed };
+    }
+    default: {
+      const _exhaustive: never = kind;
+      return _exhaustive;
+    }
+  }
+}
+
 function extractErrorMessage(error: unknown, fallback: string): string {
   if (error && typeof error === 'object') {
     const rec = error as Record<string, unknown>;
@@ -91,13 +194,16 @@ function extractErrorMessage(error: unknown, fallback: string): string {
 
 export function CredentialsPage() {
   const api = useApiClient();
+  const auth = useAuth();
   const perms = usePermissions();
   const online = useOnlineStatus();
   const queryClient = useQueryClient();
 
-  const canRead = perms.hasPermission('credential', 'read');
-  const canWrite = perms.hasPermission('credential', 'write');
-  const canAdmin = perms.hasPermission('credential', 'admin');
+  const permissionsLoaded = perms.permissionsLoaded;
+  const canRead = permissionsLoaded && perms.hasPermission('credential', 'read');
+  const canWrite = permissionsLoaded && perms.hasPermission('credential', 'write');
+  const canAdmin = permissionsLoaded && perms.hasPermission('credential', 'admin');
+  const currentUserId = auth.user?.id;
 
   const [showCreateForm, setShowCreateForm] = useState(false);
   const [name, setName] = useState('');
@@ -106,7 +212,7 @@ export function CredentialsPage() {
   const [sitePatternsInput, setSitePatternsInput] = useState('');
   const [usernameHint, setUsernameHint] = useState('');
   const [allowedBotsInput, setAllowedBotsInput] = useState('');
-  // Write-only masked secret input; wiped immediately after submission.
+  // Write-only masked secret input; wiped immediately on submit/close/unmount.
   const [secretInput, setSecretInput] = useState('');
 
   const [rotatingId, setRotatingId] = useState<string | null>(null);
@@ -118,14 +224,33 @@ export function CredentialsPage() {
   const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
   const [banner, setBanner] = useState<{ tone: StatusTone; text: string } | null>(null);
 
+  useEffect(() => {
+    return () => {
+      setSecretInput('');
+      setRotateSecretInput('');
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!showCreateForm || !canWrite || !online) {
+      setSecretInput('');
+    }
+  }, [showCreateForm, canWrite, online]);
+
+  useEffect(() => {
+    if (!rotatingId || !canWrite || !online) {
+      setRotateSecretInput('');
+    }
+  }, [rotatingId, canWrite, online]);
+
   const listQuery = useQuery({
     queryKey: CREDENTIALS_QUERY_KEY,
     enabled: canRead && online,
     queryFn: async (): Promise<CredentialList> => {
-      const { data, error } = await api.GET('/api/v1/credentials', {
+      const { data, error, response } = await api.GET('/api/v1/credentials', {
         params: { query: { include_revoked: true } },
       });
-      if (error || !data) {
+      if (error || !response.ok || !data) {
         throw new Error(extractErrorMessage(error, 'Unable to load credentials vault.'));
       }
       return data;
@@ -140,9 +265,9 @@ export function CredentialsPage() {
       sitePatterns: string[];
       usernameHint: string;
       allowedBotIds: string[];
-      secretValue: string;
+      payload: Record<string, string>;
     }): Promise<Credential> => {
-      const { data, error } = await api.POST('/api/v1/credentials', {
+      const { data, error, response } = await api.POST('/api/v1/credentials', {
         params: {
           header: { 'Idempotency-Key': createIdempotencyKey('credential-create') },
         },
@@ -153,10 +278,10 @@ export function CredentialsPage() {
           site_patterns: input.sitePatterns,
           username_hint: input.usernameHint || undefined,
           allowed_bot_ids: input.allowedBotIds,
-          payload: { secret: input.secretValue },
+          payload: input.payload,
         },
       });
-      if (error || !data) {
+      if (error || !response.ok || !data) {
         throw new Error(extractErrorMessage(error, 'Failed to seal credential.'));
       }
       return data;
@@ -186,19 +311,19 @@ export function CredentialsPage() {
   const rotateMutation = useMutation({
     mutationFn: async (input: {
       credential: Credential;
-      secretValue: string;
+      payload: Record<string, string>;
     }): Promise<Credential> => {
-      const { data, error } = await api.POST('/api/v1/credentials/{credentialId}/rotate', {
+      const { data, error, response } = await api.POST('/api/v1/credentials/{credentialId}/rotate', {
         params: {
           path: { credentialId: input.credential.id },
           header: { 'Idempotency-Key': createIdempotencyKey('credential-rotate') },
         },
         body: {
           expected_version: input.credential.version,
-          payload: { secret: input.secretValue },
+          payload: input.payload,
         },
       });
-      if (error || !data) {
+      if (error || !response.ok || !data) {
         throw new Error(extractErrorMessage(error, 'Failed to rotate credential.'));
       }
       return data;
@@ -226,7 +351,7 @@ export function CredentialsPage() {
       credentialId: string;
       allowedBotIds: string[];
     }): Promise<Credential> => {
-      const { data, error } = await api.PUT('/api/v1/credentials/{credentialId}/grants', {
+      const { data, error, response } = await api.PUT('/api/v1/credentials/{credentialId}/grants', {
         params: {
           path: { credentialId: input.credentialId },
           header: { 'Idempotency-Key': createIdempotencyKey('credential-grants') },
@@ -235,7 +360,7 @@ export function CredentialsPage() {
           allowed_bot_ids: input.allowedBotIds,
         },
       });
-      if (error || !data) {
+      if (error || !response.ok || !data) {
         throw new Error(extractErrorMessage(error, 'Failed to update bot access grants.'));
       }
       return data;
@@ -258,23 +383,22 @@ export function CredentialsPage() {
   });
 
   const revokeMutation = useMutation({
-    mutationFn: async (credentialId: string): Promise<string> => {
-      const { error } = await api.DELETE('/api/v1/credentials/{credentialId}', {
+    mutationFn: async (credentialId: string): Promise<void> => {
+      const { error, response } = await api.DELETE('/api/v1/credentials/{credentialId}', {
         params: {
           path: { credentialId },
           header: { 'Idempotency-Key': createIdempotencyKey('credential-revoke') },
         },
       });
-      if (error) {
+      if (error || !response.ok) {
         throw new Error(extractErrorMessage(error, 'Failed to revoke credential.'));
       }
-      return credentialId;
     },
-    onSuccess: (revokedId) => {
+    onSuccess: () => {
       setConfirmRevokeId(null);
       setBanner({
         tone: 'ok',
-        text: `Revoked credential ${revokedId}.`,
+        text: 'Credential revoked. Bots can no longer use this entry.',
       });
       void queryClient.invalidateQueries({ queryKey: CREDENTIALS_QUERY_KEY });
     },
@@ -286,16 +410,19 @@ export function CredentialsPage() {
     },
   });
 
-  const items = listQuery.data?.items ?? [];
+  const items = canRead ? (listQuery.data?.items ?? []) : [];
 
   const lifecycle: ScreenLifecycleState = useMemo(() => {
-    if (!online) {
-      return 'offline';
+    if (!permissionsLoaded) {
+      return 'loading';
     }
     if (!canRead) {
       return 'error';
     }
-    if (listQuery.isPending) {
+    if (!online) {
+      return 'offline';
+    }
+    if (listQuery.isLoading) {
       return 'loading';
     }
     if (listQuery.isError) {
@@ -305,11 +432,30 @@ export function CredentialsPage() {
       return 'empty';
     }
     return 'ready';
-  }, [online, canRead, listQuery.isPending, listQuery.isError, items.length, showCreateForm]);
+  }, [permissionsLoaded, canRead, online, listQuery.isLoading, listQuery.isError, items.length, showCreateForm]);
 
-  const errorMessage = !canRead
-    ? 'Unauthorized: your account permissions do not include credential vault access.'
-    : extractErrorMessage(listQuery.error, 'Unable to load credentials vault.');
+  if (!permissionsLoaded) {
+    return (
+      <section data-testid="screen-credentials" className="space-y-4">
+        <ScreenState state="loading" />
+      </section>
+    );
+  }
+
+  if (!canRead) {
+    return (
+      <section data-testid="screen-credentials" className="space-y-4">
+        <div data-testid="shell-forbidden">
+          <ScreenState
+            state="error"
+            errorMessage="Unauthorized: you do not have permission to view credentials in this vault."
+          />
+        </div>
+      </section>
+    );
+  }
+
+  const errorMessage = extractErrorMessage(listQuery.error, 'Unable to load credentials vault.');
 
   return (
     <section data-testid="screen-credentials" className="space-y-4">
@@ -317,16 +463,20 @@ export function CredentialsPage() {
         <div>
           <h1 className="m-0 text-xl font-semibold">Credentials &amp; Saved Logins Vault</h1>
           <p className="m-0 mt-1 text-sm" style={{ color: 'var(--hugo-ink-secondary)' }}>
-            Envelope-encrypted logins, passwords, and tokens scoped by site patterns and allowed
-            bots. Saved secrets are write-only and never displayed.
+            Store, rotate, scope (`site_patterns`, `allowed_bot_ids`), and revoke encrypted
+            credentials. Plaintext secrets are write-only and never returned or displayed.
           </p>
         </div>
+
         <PermissionGate require={{ obj: 'credential', act: 'write' }}>
           <Button
             variant="primary"
             data-testid="credential-new"
             disabled={!online}
-            onClick={() => setShowCreateForm((prev) => !prev)}
+            onClick={() => {
+              setSecretInput('');
+              setShowCreateForm((prev) => !prev);
+            }}
           >
             {showCreateForm ? 'Close form' : 'New credential'}
           </Button>
@@ -335,7 +485,7 @@ export function CredentialsPage() {
 
       {banner && (
         <div
-          role="status"
+          role={banner.tone === 'error' ? 'alert' : 'status'}
           data-testid="credential-action-banner"
           className="flex items-center gap-2 border px-3 py-2 text-sm"
           style={{
@@ -344,7 +494,7 @@ export function CredentialsPage() {
             borderRadius: 'var(--hugo-radius-sm)',
           }}
         >
-          <StatusPill tone={banner.tone} label={banner.tone === 'ok' ? 'Saved' : 'Error'} />
+          <StatusPill tone={banner.tone} label={banner.tone === 'ok' ? 'Updated' : 'Error'} />
           <span>{banner.text}</span>
         </div>
       )}
@@ -369,6 +519,16 @@ export function CredentialsPage() {
                 }
                 const payloadSecret = secretInput;
                 setSecretInput('');
+                let sealedPayload: Record<string, string>;
+                try {
+                  sealedPayload = buildCredentialPayload(kind, payloadSecret, usernameHint);
+                } catch (err) {
+                  setBanner({
+                    tone: 'error',
+                    text: extractErrorMessage(err, 'Invalid secret payload format.'),
+                  });
+                  return;
+                }
                 createMutation.mutate({
                   name: name.trim(),
                   kind,
@@ -376,7 +536,7 @@ export function CredentialsPage() {
                   sitePatterns: parseCsvList(sitePatternsInput),
                   usernameHint: usernameHint.trim(),
                   allowedBotIds: parseCsvList(allowedBotsInput),
-                  secretValue: payloadSecret,
+                  payload: sealedPayload,
                 });
               }}
             >
@@ -469,7 +629,7 @@ export function CredentialsPage() {
                   type="password"
                   autoComplete="new-password"
                   data-testid="credential-secret-input"
-                  placeholder="Enter password or token"
+                  placeholder={secretPlaceholderForKind(kind)}
                   value={secretInput}
                   onChange={(event) => setSecretInput(event.target.value)}
                 />
@@ -505,12 +665,25 @@ export function CredentialsPage() {
         emptyTitle="No credentials stored yet"
         emptyDescription="Add a site login or API token with scoped bot grants. Secrets are encrypted and never readable in the UI."
         errorMessage={errorMessage}
-        onRetry={canRead ? () => void listQuery.refetch() : undefined}
+        onRetry={() => void listQuery.refetch()}
         retryTestId="credentials-retry"
       >
         <div className="space-y-3" data-testid="credential-list">
           {items.map((cred) => {
             const isRevoked = Boolean(cred.revoked_at);
+            const ownerId = cred.owner_user_id || cred.created_by;
+            const requiresAdmin =
+              cred.scope === 'account' ||
+              (cred.scope === 'user' &&
+                Boolean(ownerId && currentUserId && ownerId !== currentUserId));
+            const canMutateCred = canWrite && (!requiresAdmin || canAdmin);
+            const mutationChecks = requiresAdmin
+              ? [
+                  { obj: 'credential', act: 'write' },
+                  { obj: 'credential', act: 'admin' },
+                ]
+              : [{ obj: 'credential', act: 'write' }];
+
             return (
               <Card key={cred.id} data-testid={`credential-card-${cred.id}`}>
                 <CardHeader className="flex flex-wrap flex-row items-center justify-between gap-2">
@@ -554,15 +727,16 @@ export function CredentialsPage() {
                   </div>
 
                   {!isRevoked && (
-                    <PermissionGate require={{ obj: 'credential', act: 'write' }}>
+                    <PermissionGate require={mutationChecks} match="all">
                       <div className="flex flex-wrap items-center gap-2">
                         <Button
                           size="sm"
                           variant="outline"
                           data-testid="credential-rotate"
+                          disabled={!online}
                           onClick={() => {
-                            setRotatingId(rotatingId === cred.id ? null : cred.id);
                             setRotateSecretInput('');
+                            setRotatingId(rotatingId === cred.id ? null : cred.id);
                           }}
                         >
                           Rotate secret
@@ -571,6 +745,7 @@ export function CredentialsPage() {
                           size="sm"
                           variant="outline"
                           data-testid={`credential-grants-open-${cred.id}`}
+                          disabled={!online}
                           onClick={() => {
                             if (grantsEditId === cred.id) {
                               setGrantsEditId(null);
@@ -588,7 +763,7 @@ export function CredentialsPage() {
                               size="sm"
                               variant="danger"
                               data-testid="credential-revoke-confirm"
-                              disabled={revokeMutation.isPending}
+                              disabled={!online || revokeMutation.isPending}
                               onClick={() => revokeMutation.mutate(cred.id)}
                             >
                               Confirm revoke
@@ -606,6 +781,7 @@ export function CredentialsPage() {
                             size="sm"
                             variant="danger"
                             data-testid="credential-revoke"
+                            disabled={!online}
                             onClick={() => setConfirmRevokeId(cred.id)}
                           >
                             Revoke
@@ -615,7 +791,7 @@ export function CredentialsPage() {
                     </PermissionGate>
                   )}
 
-                  {rotatingId === cred.id && canWrite && !isRevoked && (
+                  {rotatingId === cred.id && canMutateCred && online && !isRevoked && (
                     <form
                       data-testid="credential-rotate-form"
                       className="flex flex-wrap items-end gap-2 border-t pt-3"
@@ -627,9 +803,23 @@ export function CredentialsPage() {
                         }
                         const nextSecret = rotateSecretInput;
                         setRotateSecretInput('');
+                        let rotatedPayload: Record<string, string>;
+                        try {
+                          rotatedPayload = buildCredentialPayload(
+                            cred.kind,
+                            nextSecret,
+                            cred.username_hint,
+                          );
+                        } catch (err) {
+                          setBanner({
+                            tone: 'error',
+                            text: extractErrorMessage(err, 'Invalid replacement secret format.'),
+                          });
+                          return;
+                        }
                         rotateMutation.mutate({
                           credential: cred,
-                          secretValue: nextSecret,
+                          payload: rotatedPayload,
                         });
                       }}
                     >
@@ -639,6 +829,7 @@ export function CredentialsPage() {
                           type="password"
                           autoComplete="new-password"
                           data-testid="credential-rotate-secret-input"
+                          placeholder={secretPlaceholderForKind(cred.kind)}
                           value={rotateSecretInput}
                           onChange={(event) => setRotateSecretInput(event.target.value)}
                         />
@@ -655,7 +846,7 @@ export function CredentialsPage() {
                     </form>
                   )}
 
-                  {grantsEditId === cred.id && canWrite && !isRevoked && (
+                  {grantsEditId === cred.id && canMutateCred && online && !isRevoked && (
                     <form
                       data-testid="credential-grants-form"
                       className="flex flex-wrap items-end gap-2 border-t pt-3"

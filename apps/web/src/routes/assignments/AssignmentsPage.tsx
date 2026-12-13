@@ -128,8 +128,9 @@ export function AssignmentsPage() {
   const online = useOnlineStatus();
   const queryClient = useQueryClient();
 
-  const canRead = perms.hasPermission('assignment', 'read');
-  const canWrite = perms.hasPermission('assignment', 'write');
+  const permissionsLoaded = perms.permissionsLoaded;
+  const canRead = permissionsLoaded && perms.hasPermission('assignment', 'read');
+  const canWrite = permissionsLoaded && perms.hasPermission('assignment', 'write');
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -141,7 +142,7 @@ export function AssignmentsPage() {
     queryKey: [...ASSIGNMENTS_QUERY_KEY, statusFilter],
     enabled: canRead && online,
     queryFn: async (): Promise<AssignmentListResponse> => {
-      const { data, error } = await api.GET('/api/v1/assignments', {
+      const { data, error, response } = await api.GET('/api/v1/assignments', {
         params: {
           query: {
             include_closed: true,
@@ -149,7 +150,7 @@ export function AssignmentsPage() {
           },
         },
       });
-      if (error || !data) {
+      if (error || !response.ok || !data) {
         throw new Error(extractProblemMessage(error, 'Failed to load assignments.'));
       }
       return data;
@@ -160,26 +161,71 @@ export function AssignmentsPage() {
     queryKey: ['assignments', 'detail', selectedId],
     enabled: canRead && online && selectedId !== null,
     queryFn: async (): Promise<Assignment> => {
-      const { data, error } = await api.GET('/api/v1/assignments/{id}', {
+      const { data, error, response } = await api.GET('/api/v1/assignments/{id}', {
         params: { path: { id: selectedId! } },
       });
-      if (error || !data) {
+      if (error || !response.ok || !data) {
         throw new Error(extractProblemMessage(error, 'Failed to load assignment details.'));
       }
       return data;
     },
   });
 
+  const items = useMemo(() => (canRead ? (listQuery.data?.items ?? []) : []), [canRead, listQuery.data?.items]);
+  const selectedFromList = useMemo(
+    () => items.find((item) => item.id === selectedId) ?? null,
+    [items, selectedId],
+  );
+  const activeAssignment = detailQuery.data ?? selectedFromList;
+  const activeRootId = activeAssignment?.root_id ?? null;
+
+  const treeQuery = useQuery({
+    queryKey: ['assignments', 'tree', activeRootId],
+    enabled: canRead && online && activeRootId !== null,
+    queryFn: async (): Promise<Assignment[]> => {
+      const collected: Assignment[] = [];
+      const seen = new Set<string>();
+      let cursor: string | undefined;
+      const maxPages = 25;
+      for (let page = 0; page < maxPages; page += 1) {
+        const { data, error, response } = await api.GET('/api/v1/assignments', {
+          params: {
+            query: {
+              root_id: activeRootId!,
+              include_closed: true,
+              limit: 200,
+              ...(cursor ? { cursor } : {}),
+            },
+          },
+        });
+        if (error || !response.ok || !data) {
+          throw new Error(extractProblemMessage(error, 'Failed to load delegation tree.'));
+        }
+        for (const entry of data.items ?? []) {
+          if (!seen.has(entry.id)) {
+            seen.add(entry.id);
+            collected.push(entry);
+          }
+        }
+        if (!data.next_cursor || data.next_cursor === cursor) {
+          break;
+        }
+        cursor = data.next_cursor;
+      }
+      return collected;
+    },
+  });
+
   const cancelMutation = useMutation({
     mutationFn: async (input: { id: string; reason?: string }): Promise<Assignment> => {
-      const { data, error } = await api.POST('/api/v1/assignments/{id}/cancel', {
+      const { data, error, response } = await api.POST('/api/v1/assignments/{id}/cancel', {
         params: {
           path: { id: input.id },
           header: { 'Idempotency-Key': createIdempotencyKey('assignment-cancel') },
         },
         body: input.reason?.trim() ? { reason: input.reason.trim() } : {},
       });
-      if (error || !data) {
+      if (error || !response.ok || !data) {
         throw new Error(extractProblemMessage(error, 'Unable to cancel assignment.'));
       }
       return data;
@@ -193,6 +239,7 @@ export function AssignmentsPage() {
       });
       void queryClient.invalidateQueries({ queryKey: ASSIGNMENTS_QUERY_KEY });
       void queryClient.invalidateQueries({ queryKey: ['assignments', 'detail', updated.id] });
+      void queryClient.invalidateQueries({ queryKey: ['assignments', 'tree'] });
     },
     onError: (err) => {
       setBanner({
@@ -202,7 +249,6 @@ export function AssignmentsPage() {
     },
   });
 
-  const items = listQuery.data?.items ?? [];
   const visibleItems = useMemo(() => {
     if (statusFilter === 'all') {
       return items;
@@ -210,29 +256,35 @@ export function AssignmentsPage() {
     return items.filter((item) => item.status === statusFilter);
   }, [items, statusFilter]);
 
-  const selectedFromList = useMemo(
-    () => items.find((item) => item.id === selectedId) ?? null,
-    [items, selectedId],
-  );
-  const activeAssignment = detailQuery.data ?? selectedFromList;
-
   const delegationTree = useMemo(() => {
     if (!activeAssignment) {
       return [];
     }
-    return items
-      .filter((item) => item.root_id === activeAssignment.root_id)
-      .sort((a, b) => a.depth - b.depth || a.id.localeCompare(b.id));
-  }, [activeAssignment, items]);
+    const source =
+      treeQuery.data && treeQuery.data.length > 0
+        ? treeQuery.data
+        : items.filter((item) => item.root_id === activeAssignment.root_id);
+    const byId = new Map<string, Assignment>();
+    for (const node of source) {
+      byId.set(node.id, node);
+    }
+    if (!byId.has(activeAssignment.id)) {
+      byId.set(activeAssignment.id, activeAssignment);
+    }
+    return [...byId.values()].sort((a, b) => a.depth - b.depth || a.id.localeCompare(b.id));
+  }, [activeAssignment, treeQuery.data, items]);
 
   const lifecycle: ScreenLifecycleState = useMemo(() => {
-    if (!online) {
-      return 'offline';
+    if (!permissionsLoaded) {
+      return 'loading';
     }
     if (!canRead) {
       return 'error';
     }
-    if (listQuery.isPending) {
+    if (!online) {
+      return 'offline';
+    }
+    if (listQuery.isLoading) {
       return 'loading';
     }
     if (listQuery.isError) {
@@ -242,11 +294,30 @@ export function AssignmentsPage() {
       return 'empty';
     }
     return 'ready';
-  }, [online, canRead, listQuery.isPending, listQuery.isError, visibleItems.length]);
+  }, [permissionsLoaded, canRead, online, listQuery.isLoading, listQuery.isError, visibleItems.length]);
 
-  const errorMessage = !canRead
-    ? 'You do not have permission to view A2A delegation assignments.'
-    : extractProblemMessage(listQuery.error, 'Unable to load assignments.');
+  if (!permissionsLoaded) {
+    return (
+      <section data-testid="screen-assignments" className="space-y-4">
+        <ScreenState state="loading" />
+      </section>
+    );
+  }
+
+  if (!canRead) {
+    return (
+      <section data-testid="screen-assignments" className="space-y-4">
+        <div data-testid="shell-forbidden">
+          <ScreenState
+            state="error"
+            errorMessage="You do not have permission to view A2A delegation assignments."
+          />
+        </div>
+      </section>
+    );
+  }
+
+  const errorMessage = extractProblemMessage(listQuery.error, 'Unable to load assignments.');
 
   return (
     <section data-testid="screen-assignments" className="space-y-4">

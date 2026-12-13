@@ -6,7 +6,7 @@ import type { components } from '@hugo/api-client-ts';
 import { ApiClientProvider, createHugoApiClient } from '../../app/api';
 import { AuthProvider, createAuthController, toPermissionSet, type PermissionCheck } from '../../app/auth';
 import { BrowserBackendsPage } from './BrowserBackendsPage';
-import { ProviderLiveViewFrame } from './ProviderLiveViewFrame';
+import { ProviderLiveViewFrame, validateLiveViewUrl } from './ProviderLiveViewFrame';
 
 type BrowserBackend = components['schemas']['BrowserBackend'];
 type BrowserRoutingPolicy = components['schemas']['BrowserRoutingPolicy'];
@@ -268,15 +268,20 @@ describe('CAP-BRW-WEB S34 BrowserBackendsPage & ProviderLiveViewFrame', () => {
         });
       }
       if (parsed.pathname === '/api/v1/browser/backends' && method === 'POST') {
+        const raw = input instanceof Request ? await input.text() : String(init?.body ?? '{}');
+        const body = JSON.parse(raw) as Partial<BrowserBackend>;
+        const nextNum = backends.length + 1;
         const created: BrowserBackend = {
-          id: '01JBRW00000000000000000003',
-          name: 'Kernel Stealth Pool',
-          kind: 'kernel-mcp',
-          tier: 'tier3_cloud_stealth',
-          runs_on: 'cloud',
-          enabled: true,
-          credential_source: 'byok',
-          has_secret: true,
+          id: `01JBRW0000000000000000000${nextNum}`,
+          name: body.name ?? 'Kernel Stealth Pool',
+          kind: body.kind ?? 'kernel-mcp',
+          tier:
+            body.kind === 'chrome-devtools-mcp' ? 'tier2_local_portal' : 'tier3_cloud_stealth',
+          runs_on: body.runs_on ?? (body.kind === 'chrome-devtools-mcp' ? 'host' : 'cloud'),
+          enabled: body.enabled ?? true,
+          endpoint_url: body.endpoint_url,
+          credential_source: body.credential_source ?? 'byok',
+          has_secret: body.credential_source === 'byok',
           health: 'unknown',
           version: 1,
           created_at: '2026-12-12T18:00:00Z',
@@ -290,10 +295,12 @@ describe('CAP-BRW-WEB S34 BrowserBackendsPage & ProviderLiveViewFrame', () => {
       }
       const patchMatch = /^\/api\/v1\/browser\/backends\/([^/]+)$/.exec(parsed.pathname);
       if (patchMatch && method === 'PATCH') {
+        const raw = input instanceof Request ? await input.text() : String(init?.body ?? '{}');
+        const body = JSON.parse(raw) as { enabled?: boolean };
         const idx = backends.findIndex((b) => b.id === patchMatch[1]);
         backends[idx] = {
           ...backends[idx]!,
-          enabled: !backends[idx]!.enabled,
+          enabled: typeof body.enabled === 'boolean' ? body.enabled : !backends[idx]!.enabled,
           version: backends[idx]!.version + 1,
         };
         return new Response(JSON.stringify(backends[idx]), {
@@ -358,13 +365,11 @@ describe('CAP-BRW-WEB S34 BrowserBackendsPage & ProviderLiveViewFrame', () => {
     await user.click(toggleBtns[0]!);
     expect(await screen.findByTestId('browser-action-banner')).toHaveTextContent('disabled');
 
-    // 4 & 5: devtools-optin-toggle & devtools-revoke-tabs
+    // 4 & 5: devtools-optin-toggle creates/patches chrome-devtools-mcp backend; devtools-revoke-tabs is truthfully disabled (local hugod only)
     await user.click(screen.getByTestId('devtools-optin-toggle'));
     expect(await screen.findByTestId('devtools-loopback-warning')).toBeInTheDocument();
-    await user.click(screen.getByTestId('devtools-revoke-tabs'));
-    expect(await screen.findByTestId('browser-action-banner')).toHaveTextContent(
-      'Revoked all active Chrome DevTools MCP tab consents',
-    );
+    expect(screen.getByTestId('devtools-revoke-tabs')).toBeDisabled();
+    expect(screen.getByTestId('devtools-revoke-tabs')).toHaveTextContent(/requires local hugod/i);
 
     // 6, 7, 8, 9: routing-scope-pick, routing-mode-pick, routing-rule-add (inline VPN guard), routing-rule-save
     await user.selectOptions(screen.getByTestId('routing-scope-pick'), 'bot');
@@ -391,33 +396,53 @@ describe('CAP-BRW-WEB S34 BrowserBackendsPage & ProviderLiveViewFrame', () => {
     );
     view.unmount();
 
-    // Shared ProviderLiveViewFrame for S07
+    // Shared ProviderLiveViewFrame for S07 (cross-origin absolute HTTPS URL + sign_in:write permission)
     const onTakeover = vi.fn();
     const onHandback = vi.fn();
     const onSignInFinish = vi.fn();
     const futureExpiry = new Date(Date.now() + 180_000).toISOString();
+    const liveBundle = createHugoApiClient({ fetch: stubFetch, baseUrl: '' });
+    const liveAuth = createAuthController({
+      apiClient: liveBundle.client,
+      tokenStore: liveBundle.tokenStore,
+      initialState: {
+        status: 'authenticated',
+        user: { id: '01JUSEROWNER00000000000001', email: 'owner@acme.test' },
+        permissions: toPermissionSet([{ obj: 'sign_in', act: 'write' }]),
+        permissionsLoaded: true,
+      },
+    });
 
     render(
-      <ProviderLiveViewFrame
-        liveViewUrl="/fake/browser-mcp/live-view/tok_123"
-        backendKind="browserbase-mcp"
-        expiresAt={futureExpiry}
-        onTakeover={onTakeover}
-        onHandback={onHandback}
-        onSignInFinish={onSignInFinish}
-      />,
+      <ApiClientProvider bundle={liveBundle}>
+        <AuthProvider controller={liveAuth}>
+          <ProviderLiveViewFrame
+            liveViewUrl="https://live.browserbase.test/session/tok_123"
+            backendKind="browserbase-mcp"
+            expiresAt={futureExpiry}
+            onTakeover={onTakeover}
+            onHandback={onHandback}
+            onSignInFinish={onSignInFinish}
+          />
+        </AuthProvider>
+      </ApiClientProvider>,
     );
 
     const iframe = screen.getByTestId('provider-live-view-iframe');
-    expect(iframe).toHaveAttribute('src', '/fake/browser-mcp/live-view/tok_123');
+    expect(iframe).toHaveAttribute('src', 'https://live.browserbase.test/session/tok_123');
     expect(iframe).toHaveAttribute('sandbox', 'allow-scripts allow-forms allow-same-origin');
+    expect(iframe).toHaveAttribute('data-interactive', 'false');
+    expect(screen.getByTestId('provider-live-view-shield')).toBeInTheDocument();
     expect(screen.getByTestId('provider-live-view-badge')).toHaveTextContent('Backend: Browserbase');
     expect(screen.getByTestId('provider-live-view-countdown')).toHaveTextContent(/remaining/);
 
     await user.click(screen.getByTestId('screen-takeover'));
     expect(onTakeover).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('provider-live-view-shield')).not.toBeInTheDocument();
+    expect(iframe).toHaveAttribute('data-interactive', 'true');
     await user.click(screen.getByTestId('screen-handback'));
     expect(onHandback).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('provider-live-view-shield')).toBeInTheDocument();
     await user.click(screen.getByTestId('signin-finish'));
     expect(onSignInFinish).toHaveBeenCalledTimes(1);
   });
@@ -460,5 +485,175 @@ describe('CAP-BRW-WEB S34 BrowserBackendsPage & ProviderLiveViewFrame', () => {
       customFetch: async () => new Response(JSON.stringify({ items: [] }), { status: 200 }),
     });
     expect(document.querySelector('[data-state="offline"]')).toBeInTheDocument();
+  });
+
+  it('Bugbot R1 #7, #8, #11, #13: enforces Live View URL/sandbox/sign_in:write gates, real DevTools PATCH, and routing-only/empty access', async () => {
+    const user = userEvent.setup();
+
+    // #7: URL validator mirrors internal/browser/live/takeover.go + flags same-origin
+    expect(validateLiveViewUrl('/fake/browser-mcp/live-view/tok_123').ok).toBe(false);
+    expect(validateLiveViewUrl('javascript:alert(1)').ok).toBe(false);
+    expect(validateLiveViewUrl('https://user:pass@live.browserbase.test/s/1').ok).toBe(false);
+    expect(validateLiveViewUrl('https://live.browserbase.test/devtools/browser/abc').ok).toBe(false);
+    expect(validateLiveViewUrl('https://live.browserbase.test/s/1?api_key=leak').ok).toBe(false);
+    expect(validateLiveViewUrl('https://live.browserbase.test/s/1#secret=leak').ok).toBe(false);
+    const sameOriginRes = validateLiveViewUrl(
+      'https://hugo.localtest.me/fake/browser-mcp/live-view/tok_123',
+      'https://hugo.localtest.me',
+    );
+    expect(sameOriginRes).toEqual({
+      ok: true,
+      href: 'https://hugo.localtest.me/fake/browser-mcp/live-view/tok_123',
+      isSameOrigin: true,
+    });
+
+    // #7 + #8: Same-origin drops allow-same-origin; viewer without sign_in:write sees zero takeover/finish buttons
+    const dummyBundle = createHugoApiClient({ fetch: async () => new Response('{}'), baseUrl: '' });
+    const viewerAuth = createAuthController({
+      apiClient: dummyBundle.client,
+      tokenStore: dummyBundle.tokenStore,
+      initialState: {
+        status: 'authenticated',
+        user: { id: '01JVIEWER', email: 'viewer@acme.test' },
+        permissions: toPermissionSet([
+          { obj: 'sign_in', act: 'read' },
+          { obj: 'computer', act: 'control' },
+        ]),
+        permissionsLoaded: true,
+      },
+    });
+    const sameOriginUrl = `${window.location.origin}/fake/browser-mcp/live-view/tok_123`;
+    const lvView = render(
+      <ApiClientProvider bundle={dummyBundle}>
+        <AuthProvider controller={viewerAuth}>
+          <ProviderLiveViewFrame
+            liveViewUrl={sameOriginUrl}
+            backendKind="kernel-mcp"
+            expiresAt={new Date(Date.now() + 60_000).toISOString()}
+          />
+        </AuthProvider>
+      </ApiClientProvider>,
+    );
+    const sameIframe = screen.getByTestId('provider-live-view-iframe');
+    expect(sameIframe).toHaveAttribute('sandbox', 'allow-scripts allow-forms');
+    expect(screen.queryByTestId('screen-takeover')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('signin-finish')).not.toBeInTheDocument();
+    expect(screen.getByTestId('provider-live-view-shield')).toBeInTheDocument();
+    lvView.unmount();
+
+    // Unsafe URL renders alert without mounting iframe
+    const badView = render(
+      <ApiClientProvider bundle={dummyBundle}>
+        <AuthProvider controller={viewerAuth}>
+          <ProviderLiveViewFrame
+            liveViewUrl="javascript:alert(1)"
+            backendKind="browserbase-mcp"
+            expiresAt={new Date(Date.now() + 60_000).toISOString()}
+          />
+        </AuthProvider>
+      </ApiClientProvider>,
+    );
+    expect(screen.getByTestId('provider-live-view-invalid-url')).toBeInTheDocument();
+    expect(screen.queryByTestId('provider-live-view-iframe')).not.toBeInTheDocument();
+    badView.unmount();
+
+    // #13a: Routing-only permission (no browser_backend:read) does NOT hang in loading
+    let backendsFetched = false;
+    const routingOnlyView = renderBrowserBackends({
+      permissions: [{ obj: 'browser_routing', act: 'read' }],
+      customFetch: async (input) => {
+        const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+        if (url.includes('/api/v1/browser/backends')) {
+          backendsFetched = true;
+          return new Response(JSON.stringify({ detail: 'forbidden' }), { status: 403 });
+        }
+        return new Response(JSON.stringify(SEEDED_ORG_ROUTING), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      },
+    });
+    expect(await screen.findByTestId('browser-routing-editor')).toBeInTheDocument();
+    expect(screen.getByTestId('browser-routing-preview')).toBeInTheDocument();
+    expect(document.querySelector('[data-state="loading"]')).not.toBeInTheDocument();
+    expect(backendsFetched).toBe(false);
+    routingOnlyView.unmount();
+
+    // #13b + #11: With 0 backends, empty state renders while devtools-optin & routing remain accessible,
+    // and existing chrome-devtools-mcp backend toggles via PATCH { version, enabled }.
+    const patchedBodies: Array<Record<string, unknown>> = [];
+    const devToolsItem: BrowserBackend = {
+      id: '01JBRWDEVTOOLS000000000001',
+      name: 'local-chrome-devtools',
+      kind: 'chrome-devtools-mcp',
+      tier: 'tier2_local_portal',
+      runs_on: 'host',
+      enabled: false,
+      endpoint_url: 'http://127.0.0.1:9222',
+      credential_source: 'none',
+      has_secret: false,
+      health: 'healthy',
+      version: 4,
+      created_at: '2026-12-10T10:00:00Z',
+      updated_at: '2026-12-10T10:00:00Z',
+    };
+    const emptyBackendsView = renderBrowserBackends({
+      permissions: [
+        { obj: 'browser_backend', act: 'read' },
+        { obj: 'browser_routing', act: 'read' },
+      ],
+      customFetch: async (input) => {
+        const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+        if (url.includes('/api/v1/browser/routing')) {
+          return new Response(JSON.stringify(SEEDED_ORG_ROUTING), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({ items: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      },
+    });
+    await waitFor(() => {
+      expect(document.querySelector('[data-state="empty"]')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('devtools-optin-panel')).toBeInTheDocument();
+    expect(screen.getByTestId('browser-routing-editor')).toBeInTheDocument();
+    emptyBackendsView.unmount();
+
+    const patchView = renderBrowserBackends({
+      permissions: [
+        { obj: 'browser_backend', act: 'read' },
+        { obj: 'browser_backend', act: 'admin' },
+      ],
+      customFetch: async (input, init) => {
+        const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+        const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
+        if (method === 'PATCH' && url.includes(devToolsItem.id)) {
+          const raw = input instanceof Request ? await input.text() : String(init?.body ?? '{}');
+          const body = JSON.parse(raw) as Record<string, unknown>;
+          patchedBodies.push(body);
+          devToolsItem.enabled = Boolean(body.enabled);
+          devToolsItem.version += 1;
+          return new Response(JSON.stringify(devToolsItem), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({ items: [devToolsItem] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      },
+    });
+    await screen.findByText('local-chrome-devtools');
+    await user.click(screen.getByTestId('devtools-optin-toggle'));
+    await waitFor(() => {
+      expect(patchedBodies.length).toBe(1);
+    });
+    expect(patchedBodies[0]).toEqual({ version: 4, enabled: true });
+    patchView.unmount();
   });
 });

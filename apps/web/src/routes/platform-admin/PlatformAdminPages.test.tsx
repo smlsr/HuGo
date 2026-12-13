@@ -632,4 +632,275 @@ describe('CAP-PLAT-ADMIN-WEB S39-S43 Platform Admin Screens', () => {
       view.unmount();
     }
   });
+
+  it('Bugbot R1 #1-#5: enforces guard order when offline/loading, healthz fleet version & errors, secret clearing, Bifrost ADC/mode safety, and reachable empty states', async () => {
+    const user = userEvent.setup();
+
+    // #1: Unauthorized + offline must render shell-forbidden with zero interactive controls,
+    // and permissionsLoaded=false must render loading with zero API calls.
+    Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: false });
+    let fetchCalls = 0;
+    const countingFetch: typeof fetch = async () => {
+      fetchCalls += 1;
+      return new Response('{}', { status: 200 });
+    };
+
+    const platformPages = [
+      <PlatformMaintenancePage key="s39" />,
+      <PlatformAdminsPage key="s40" />,
+      <PlatformSecretsPage key="s41" />,
+      <PlatformOtelPage key="s42" />,
+      <PlatformBifrostPage key="s43" />,
+    ];
+    for (const page of platformPages) {
+      const v = renderWithAuth({
+        permissions: [{ obj: 'bot', act: 'read' }],
+        customFetch: countingFetch,
+        children: page,
+      });
+      expect(screen.getByTestId('shell-forbidden')).toBeInTheDocument();
+      expect(document.querySelector('[data-state="offline"]')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('maintenance-fleet-refresh')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('platform-secret-filter')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('bifrost-provider-filter')).not.toBeInTheDocument();
+      v.unmount();
+    }
+    expect(fetchCalls).toBe(0);
+
+    // permissionsLoaded=false -> loading state, zero fetches
+    Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: true });
+    const loadingBundle = createHugoApiClient({ fetch: countingFetch, baseUrl: '' });
+    const loadingController = createAuthController({
+      apiClient: loadingBundle.client,
+      tokenStore: loadingBundle.tokenStore,
+      initialState: {
+        status: 'authenticated',
+        user: { id: '01JOP', email: 'operator@hugo.test' },
+        permissions: toPermissionSet([]),
+        permissionsLoaded: false,
+      },
+    });
+    const permLoadingView = render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <ApiClientProvider bundle={loadingBundle}>
+          <AuthProvider controller={loadingController}>
+            <PlatformMaintenancePage />
+          </AuthProvider>
+        </ApiClientProvider>
+      </QueryClientProvider>,
+    );
+    expect(document.querySelector('[data-state="loading"]')).toBeInTheDocument();
+    expect(screen.queryByTestId('shell-forbidden')).not.toBeInTheDocument();
+    expect(fetchCalls).toBe(0);
+    permLoadingView.unmount();
+
+    // #2: Maintenance refresh calls /api/v1/healthz?all=true, reads top-level FleetReport.version,
+    // and surfaces error banner when /api/v1/healthz fails.
+    let failHealth = false;
+    let sawAllParam = false;
+    const maintFetch: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      const parsed = new URL(url, 'http://localhost');
+      if (parsed.pathname === '/api/v1/platform/maintenance') {
+        return new Response(
+          JSON.stringify({
+            maintenance_mode: false,
+            drain_state: 'idle',
+            cache_state: 'warm',
+            fleet_health: 'ok',
+            updated_at: '2026-12-12T16:00:00Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (parsed.pathname === '/api/v1/healthz') {
+        sawAllParam = parsed.searchParams.get('all') === 'true';
+        if (failHealth) {
+          return new Response(JSON.stringify({ detail: 'Fleet probe failed' }), {
+            status: 503,
+            headers: { 'Content-Type': 'application/problem+json' },
+          });
+        }
+        return new Response(
+          JSON.stringify({ status: 'ok', version: '1.9.0-top-level', services: [] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    };
+
+    const maintView = renderWithAuth({
+      permissions: ALL_PLATFORM_PERMS,
+      customFetch: maintFetch,
+      children: <PlatformMaintenancePage />,
+    });
+    expect(await screen.findByTestId('maintenance-mode-status')).toBeInTheDocument();
+    await user.click(screen.getByTestId('maintenance-fleet-refresh'));
+    expect(await screen.findByTestId('maintenance-fleet-summary')).toHaveTextContent('1.9.0-top-level');
+    expect(sawAllParam).toBe(true);
+
+    failHealth = true;
+    await user.click(screen.getByTestId('maintenance-fleet-refresh'));
+    expect(await screen.findByTestId('maintenance-action-banner')).toHaveTextContent('Fleet probe failed');
+    maintView.unmount();
+
+    // #3: PlatformSecretsPage clears draft secret inputs when form closes or row is filtered out.
+    const secretsClearFetch: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      if (url.includes('/api/v1/platform/secrets')) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                id: 'ps_1',
+                name: 'ALPHA_KEY',
+                plane: 'platform_managed',
+                provider: 'openai',
+                fingerprint: 'sha256:aaa1',
+                version: '1',
+                health: 'ok',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    };
+    const secClearView = renderWithAuth({
+      permissions: ALL_PLATFORM_PERMS,
+      customFetch: secretsClearFetch,
+      children: <PlatformSecretsPage />,
+    });
+    await screen.findByTestId('platform-secret-row-ps_1');
+    await user.click(screen.getByTestId('platform-secret-create'));
+    await user.type(screen.getByTestId('platform-secret-value-input'), 'UnsentSecret123');
+    await user.click(screen.getByTestId('platform-secret-create')); // close
+    await user.click(screen.getByTestId('platform-secret-create')); // reopen
+    expect(screen.getByTestId('platform-secret-value-input')).toHaveValue('');
+
+    await user.click(screen.getByTestId('platform-secret-rotate'));
+    await user.type(screen.getByTestId('platform-secret-rotate-input'), 'UnsentRotate456');
+    await user.type(screen.getByTestId('platform-secret-filter'), 'NONEXISTENT');
+    await user.clear(screen.getByTestId('platform-secret-filter'));
+    expect(screen.queryByTestId('platform-secret-rotate-form')).not.toBeInTheDocument();
+    secClearView.unmount();
+
+    // #4: Bifrost mode switch sends persisted config_text (preserving unsaved textarea edits),
+    // reverts on error, and hides Google API-key rotation in Vertex ADC mode.
+    const capturedConfigPuts: Array<Record<string, unknown>> = [];
+    let failModePut = false;
+    const bifrostFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
+      const parsed = new URL(url, 'http://localhost');
+      if (parsed.pathname === '/api/v1/platform/bifrost/status') {
+        return new Response(
+          JSON.stringify({ service: 'hugo-bifrost', health: 'ok', google_backend_mode: 'google_vertex' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (parsed.pathname === '/api/v1/platform/bifrost/config' && method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            revision: 'bf-10',
+            config_text: 'persisted: true',
+            google_backend_mode: 'google_vertex',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (parsed.pathname === '/api/v1/platform/bifrost/config' && method === 'PUT') {
+        const raw = input instanceof Request ? await input.text() : String(init?.body ?? '{}');
+        capturedConfigPuts.push(JSON.parse(raw) as Record<string, unknown>);
+        if (failModePut) {
+          return new Response(JSON.stringify({ detail: 'Mode switch rejected' }), {
+            status: 422,
+            headers: { 'Content-Type': 'application/problem+json' },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            revision: 'bf-11',
+            config_text: 'persisted: true',
+            google_backend_mode: 'google_ai_studio',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (parsed.pathname === '/api/v1/platform/bifrost/providers') {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                provider_id: 'google',
+                provider: 'google',
+                credential_source: 'platform_managed',
+                health: 'ok',
+                fingerprint: 'adc',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    };
+    const bfView = renderWithAuth({
+      permissions: ALL_PLATFORM_PERMS,
+      customFetch: bifrostFetch,
+      children: <PlatformBifrostPage />,
+    });
+    expect(await screen.findByTestId('bifrost-provider-adc-google')).toHaveTextContent(
+      'Uses Vertex AI ADC',
+    );
+    expect(screen.queryByTestId('bifrost-provider-secret-rotate')).not.toBeInTheDocument();
+
+    // Unsaved textarea edit must NOT be sent on mode switch, and mode must revert on error
+    const textarea = screen.getByTestId('bifrost-config-textarea');
+    await user.type(textarea, '\nunsaved_draft: 1');
+    failModePut = true;
+    await user.selectOptions(screen.getByTestId('bifrost-google-mode-pick'), 'google_ai_studio');
+    expect(await screen.findByTestId('bifrost-action-banner')).toHaveTextContent('Mode switch rejected');
+    expect(capturedConfigPuts[0]?.config_text).toBe('persisted: true');
+    expect(screen.getByTestId('bifrost-google-mode-pick')).toHaveValue('google_vertex');
+    expect(textarea).toHaveValue('persisted: true\nunsaved_draft: 1');
+    bfView.unmount();
+
+    // #5: Reachable empty states on Maintenance, OTel, and Bifrost
+    const emptyFetch: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      if (url.includes('/providers')) {
+        return new Response(JSON.stringify({ items: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/maintenance')) {
+        return new Response(JSON.stringify({ version: 0, audit_id: null }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    };
+    for (const emptyPage of [
+      <PlatformMaintenancePage key="e-maint" />,
+      <PlatformOtelPage key="e-otel" />,
+      <PlatformBifrostPage key="e-bifrost" />,
+    ]) {
+      const ev = renderWithAuth({
+        permissions: ALL_PLATFORM_PERMS,
+        customFetch: emptyFetch,
+        children: emptyPage,
+      });
+      await waitFor(() => {
+        expect(document.querySelector('[data-state="empty"]')).toBeInTheDocument();
+      });
+      ev.unmount();
+    }
+  });
 });

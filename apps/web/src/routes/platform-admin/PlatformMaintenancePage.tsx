@@ -37,14 +37,33 @@ function extractError(error: unknown, fallback: string): string {
   return fallback;
 }
 
+function isEmptyMaintenanceState(state: PlatformMaintenanceState | undefined): boolean {
+  if (!state) {
+    return true;
+  }
+  const rec = state as Record<string, unknown>;
+  if (rec.version === 0 || rec.audit_id === null) {
+    return true;
+  }
+  return (
+    state.maintenance_mode === undefined &&
+    !state.drain_state &&
+    !state.cache_state &&
+    !state.fleet_version &&
+    !state.fleet_health &&
+    !state.updated_at
+  );
+}
+
 export function PlatformMaintenancePage() {
   const api = useApiClient();
   const perms = usePermissions();
   const online = useOnlineStatus();
   const queryClient = useQueryClient();
 
-  const canRead = perms.hasPermission('platform_maintenance', 'read');
-  const canWrite = perms.hasPermission('platform_maintenance', 'write');
+  const permissionsLoaded = perms.permissionsLoaded;
+  const canRead = permissionsLoaded && perms.hasPermission('platform_maintenance', 'read');
+  const canWrite = permissionsLoaded && perms.hasPermission('platform_maintenance', 'write');
 
   const [banner, setBanner] = useState<{ tone: StatusTone; text: string } | null>(null);
   const [fleetHealthSummary, setFleetHealthSummary] = useState<string | null>(null);
@@ -53,8 +72,8 @@ export function PlatformMaintenancePage() {
     queryKey: MAINTENANCE_QUERY_KEY,
     enabled: canRead && online,
     queryFn: async (): Promise<PlatformMaintenanceState> => {
-      const { data, error } = await api.GET('/api/v1/platform/maintenance');
-      if (error || !data) {
+      const { data, error, response } = await api.GET('/api/v1/platform/maintenance');
+      if (error || !response.ok || !data) {
         throw new Error(extractError(error, 'Unable to load platform maintenance state.'));
       }
       return data;
@@ -63,8 +82,8 @@ export function PlatformMaintenancePage() {
 
   const updateMutation = useMutation({
     mutationFn: async (body: Record<string, unknown>): Promise<PlatformMaintenanceState> => {
-      const { data, error } = await api.PUT('/api/v1/platform/maintenance', { body });
-      if (error || !data) {
+      const { data, error, response } = await api.PUT('/api/v1/platform/maintenance', { body });
+      if (error || !response.ok || !data) {
         throw new Error(extractError(error, 'Failed to update maintenance state.'));
       }
       return data;
@@ -86,15 +105,31 @@ export function PlatformMaintenancePage() {
 
   const refreshFleetMutation = useMutation({
     mutationFn: async (): Promise<string> => {
-      const [{ data: maint }, { data: health }] = await Promise.all([
+      const [maintRes, healthRes] = await Promise.all([
         api.GET('/api/v1/platform/maintenance'),
         api.GET('/api/v1/healthz', { params: { query: { all: true } } }),
       ]);
-      if (maint) {
-        queryClient.setQueryData(MAINTENANCE_QUERY_KEY, maint);
+      if (maintRes.error || !maintRes.response.ok || !maintRes.data) {
+        throw new Error(
+          extractError(
+            maintRes.error,
+            `Unable to refresh platform maintenance state (HTTP ${maintRes.response.status}).`,
+          ),
+        );
       }
-      const version = maint?.fleet_version ?? health?.services?.[0]?.version ?? 'unknown';
-      const status = maint?.fleet_health ?? (health?.status ?? 'unknown');
+      if (healthRes.error || !healthRes.response.ok || !healthRes.data) {
+        throw new Error(
+          extractError(
+            healthRes.error,
+            `Unable to refresh fleet health (HTTP ${healthRes.response.status}).`,
+          ),
+        );
+      }
+      queryClient.setQueryData(MAINTENANCE_QUERY_KEY, maintRes.data);
+      const headerVersion = healthRes.response.headers.get('X-Hugo-Version')?.trim() || undefined;
+      const version =
+        maintRes.data.fleet_version || healthRes.data.version || headerVersion || 'unknown';
+      const status = healthRes.data.status || maintRes.data.fleet_health || 'unknown';
       return `Fleet health: ${status} · Version: ${version}`;
     },
     onSuccess: (summary) => {
@@ -106,26 +141,50 @@ export function PlatformMaintenancePage() {
     },
   });
 
-  const state = stateQuery.data;
+  const state = canRead ? stateQuery.data : undefined;
 
   const lifecycle: ScreenLifecycleState = useMemo(() => {
-    if (!online) {
-      return 'offline';
+    if (!permissionsLoaded) {
+      return 'loading';
     }
     if (!canRead) {
       return 'error';
     }
-    if (stateQuery.isPending) {
+    if (!online) {
+      return 'offline';
+    }
+    if (stateQuery.isLoading) {
       return 'loading';
     }
     if (stateQuery.isError) {
       return 'error';
     }
-    if (!state) {
+    if (isEmptyMaintenanceState(state)) {
       return 'empty';
     }
     return 'ready';
-  }, [online, canRead, stateQuery.isPending, stateQuery.isError, state]);
+  }, [permissionsLoaded, canRead, online, stateQuery.isLoading, stateQuery.isError, state]);
+
+  if (!permissionsLoaded) {
+    return (
+      <section data-testid="screen-platform-maintenance" className="space-y-4">
+        <ScreenState state="loading" />
+      </section>
+    );
+  }
+
+  if (!canRead) {
+    return (
+      <section data-testid="screen-platform-maintenance" className="space-y-4">
+        <div data-testid="shell-forbidden">
+          <ScreenState
+            state="error"
+            errorMessage="Forbidden: platform_maintenance:read capability is required."
+          />
+        </div>
+      </section>
+    );
+  }
 
   return (
     <section data-testid="screen-platform-maintenance" className="space-y-4">
@@ -151,7 +210,7 @@ export function PlatformMaintenancePage() {
 
       {banner && (
         <div
-          role="status"
+          role={banner.tone === 'error' ? 'alert' : 'status'}
           data-testid="maintenance-action-banner"
           className="flex items-center gap-2 border px-3 py-2 text-sm"
           style={{
@@ -168,16 +227,12 @@ export function PlatformMaintenancePage() {
       <ScreenState
         state={lifecycle}
         emptyTitle="No maintenance state recorded"
-        emptyDescription="Platform maintenance state is unavailable."
-        errorMessage={
-          !canRead
-            ? 'Forbidden: platform_maintenance:read capability is required.'
-            : extractError(stateQuery.error, 'Unable to load platform maintenance state.')
-        }
-        onRetry={canRead ? () => void stateQuery.refetch() : undefined}
+        emptyDescription="Platform maintenance state is currently uninitialized."
+        errorMessage={extractError(stateQuery.error, 'Unable to load platform maintenance state.')}
+        onRetry={() => void stateQuery.refetch()}
         retryTestId="maintenance-retry"
       >
-        {state && (
+        {state && !isEmptyMaintenanceState(state) && (
           <div className="grid gap-4 md:grid-cols-2">
             <Card>
               <CardHeader className="flex flex-row items-center justify-between gap-2">
@@ -198,7 +253,7 @@ export function PlatformMaintenancePage() {
                   <Switch
                     data-testid="maintenance-mode-toggle"
                     checked={Boolean(state.maintenance_mode)}
-                    disabled={!canWrite || updateMutation.isPending}
+                    disabled={!online || !canWrite || updateMutation.isPending}
                     onCheckedChange={(checked) =>
                       updateMutation.mutate({ maintenance_mode: checked })
                     }
@@ -251,7 +306,7 @@ export function PlatformMaintenancePage() {
                       size="sm"
                       variant="outline"
                       data-testid="maintenance-drain-run"
-                      disabled={updateMutation.isPending}
+                      disabled={!online || updateMutation.isPending}
                       onClick={() => updateMutation.mutate({ drain_action: 'start' })}
                     >
                       Run drain / quiesce
@@ -260,7 +315,7 @@ export function PlatformMaintenancePage() {
                       size="sm"
                       variant="outline"
                       data-testid="maintenance-cache-reconcile"
-                      disabled={updateMutation.isPending}
+                      disabled={!online || updateMutation.isPending}
                       onClick={() => updateMutation.mutate({ cache_action: 'reconcile' })}
                     >
                       Reconcile caches

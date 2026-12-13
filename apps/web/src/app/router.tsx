@@ -420,7 +420,10 @@ const CAPABILITY_NAV_ITEMS: readonly NavEntry[] = [
     to: '/portal/browser-backends',
     testId: 'nav-portal-browser-backends',
     section: 'portal',
-    requiredPermissions: [{ obj: 'browser_backend', act: 'admin' }],
+    requiredPermissions: [
+      { obj: 'browser_backend', act: 'admin' },
+      { obj: 'browser_routing', act: 'admin' },
+    ],
   },
   {
     id: 'platform-maintenance',
@@ -872,7 +875,33 @@ export function createAppRouter({
   const portalKnowledgeRoute = createRoute({
     getParentRoute: () => protectedLayoutRoute,
     path: '/portal/knowledge',
-    component: () => <KnowledgePage mode="portal" />,
+    component: function PortalKnowledgeRouteView() {
+      const perms = usePermissions();
+      if (!perms.permissionsLoaded) {
+        return (
+          <section data-testid="screen-portal-knowledge" className="space-y-4">
+            <ScreenState state="loading" />
+          </section>
+        );
+      }
+      return (
+        <PermissionGate
+          require={{ obj: 'knowledge', act: 'admin' }}
+          fallback={
+            <section data-testid="screen-portal-knowledge" className="space-y-4">
+              <div data-testid="shell-forbidden">
+                <ScreenState
+                  state="error"
+                  errorMessage="Forbidden: knowledge:admin capability is required for Knowledge Governance."
+                />
+              </div>
+            </section>
+          }
+        >
+          <KnowledgePage mode="portal" />
+        </PermissionGate>
+      );
+    },
   });
 
   const browserBackendsRoute = createRoute({
@@ -894,8 +923,36 @@ export function createAppRouter({
       bot: typeof search.bot === 'string' && search.bot.trim() ? search.bot.trim() : undefined,
     }),
     component: function PortalBrowserBackendsRouteView() {
+      const perms = usePermissions();
       const search = portalBrowserBackendsRoute.useSearch();
-      return <BrowserBackendsPage mode="portal" initialBotId={search.bot} />;
+      if (!perms.permissionsLoaded) {
+        return (
+          <section data-testid="screen-portal-browser-backends" className="space-y-5">
+            <ScreenState state="loading" />
+          </section>
+        );
+      }
+      return (
+        <PermissionGate
+          require={[
+            { obj: 'browser_backend', act: 'admin' },
+            { obj: 'browser_routing', act: 'admin' },
+          ]}
+          match="any"
+          fallback={
+            <section data-testid="screen-portal-browser-backends" className="space-y-5">
+              <div data-testid="shell-forbidden">
+                <ScreenState
+                  state="error"
+                  errorMessage="Forbidden: browser_backend:admin or browser_routing:admin capability is required."
+                />
+              </div>
+            </section>
+          }
+        >
+          <BrowserBackendsPage mode="portal" initialBotId={search.bot} />
+        </PermissionGate>
+      );
     },
   });
 

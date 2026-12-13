@@ -346,4 +346,118 @@ describe('CAP-KNOWLEDGE-WEB S33 KnowledgePage', () => {
     });
     expect(document.querySelector('[data-state="offline"]')).toBeInTheDocument();
   });
+
+  it('Bugbot R1 #12: syncs draftBaseRev via getKnowledgeEntry on 409 reload, on approve/reject, and detects 409 /status conflicts', async () => {
+    const user = userEvent.setup();
+    const entries: KnowledgeEntry[] = SEEDED_ENTRIES.map((e) => ({ ...e }));
+    const putBaseRevs: number[] = [];
+    let getByIdCalls = 0;
+
+    const stubFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
+      const parsed = new URL(url, 'http://localhost');
+
+      if (parsed.pathname === '/api/v1/knowledge' && method === 'GET') {
+        return new Response(JSON.stringify({ items: entries }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      const getByIdMatch = /^\/api\/v1\/knowledge\/([^/]+)$/.exec(parsed.pathname);
+      if (getByIdMatch && method === 'GET') {
+        getByIdCalls += 1;
+        const found = entries.find((e) => e.id === getByIdMatch[1]);
+        return new Response(JSON.stringify(found), {
+          status: found ? 200 : 404,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (parsed.pathname.endsWith('/revisions') && method === 'GET') {
+        return new Response(JSON.stringify({ items: SEEDED_REVISIONS }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (parsed.pathname === '/api/v1/knowledge' && method === 'PUT') {
+        const raw = input instanceof Request ? await input.text() : String(init?.body ?? '{}');
+        const body = JSON.parse(raw) as { entry_id: string; base_rev: number; content: string };
+        putBaseRevs.push(body.base_rev);
+        const idx = entries.findIndex((e) => e.id === body.entry_id);
+        if (body.base_rev !== entries[idx]!.rev) {
+          return new Response(
+            JSON.stringify({ detail: `Expected rev ${entries[idx]!.rev}` }),
+            { status: 409, headers: { 'Content-Type': 'application/problem+json' } },
+          );
+        }
+        entries[idx] = { ...entries[idx]!, content: body.content, rev: entries[idx]!.rev + 1 };
+        return new Response(JSON.stringify(entries[idx]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      const approveMatch = /^\/api\/v1\/knowledge\/([^/]+)\/approve$/.exec(parsed.pathname);
+      if (approveMatch && method === 'POST') {
+        const idx = entries.findIndex((e) => e.id === approveMatch[1]);
+        if (entries[idx]!.id === '01JKNOWPROP000000000000003') {
+          return new Response(
+            JSON.stringify({
+              detail: 'Entry is no longer proposed',
+              errors: [{ pointer: '/status', message: 'not proposed' }],
+            }),
+            { status: 409, headers: { 'Content-Type': 'application/problem+json' } },
+          );
+        }
+        entries[idx] = { ...entries[idx]!, status: 'active', rev: entries[idx]!.rev + 1 };
+        return new Response(JSON.stringify(entries[idx]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('{}', { status: 404 });
+    };
+
+    renderKnowledge({
+      permissions: [
+        { obj: 'knowledge', act: 'read' },
+        { obj: 'knowledge', act: 'write' },
+        { obj: 'knowledge', act: 'admin' },
+      ],
+      customFetch: stubFetch,
+    });
+
+    // Select entry at rev 2, simulate concurrent server bump to rev 5, trigger 409, click Reload latest
+    await user.click(await screen.findByTestId('knowledge-row-01JKNOWTASK000000000000001'));
+    entries[0] = { ...entries[0]!, rev: 5, content: 'Server updated content at rev 5' };
+    await user.click(screen.getByTestId('knowledge-save'));
+    expect(await screen.findByTestId('knowledge-conflict-banner')).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('knowledge-conflict-reload'));
+    await waitFor(() => {
+      expect(getByIdCalls).toBe(1);
+      expect(screen.getByTestId('knowledge-content-input')).toHaveValue(
+        'Server updated content at rev 5',
+      );
+    });
+
+    // Saving again now sends synced base_rev = 5 and succeeds to rev 6!
+    await user.click(screen.getByTestId('knowledge-save'));
+    expect(await screen.findByTestId('knowledge-action-banner')).toHaveTextContent('rev 6');
+    expect(putBaseRevs).toEqual([2, 5]);
+
+    // Approving proposal rev 1 -> rev 2 syncs draftBaseRev so immediate save sends base_rev = 2!
+    await user.click(screen.getByTestId('knowledge-row-01JKNOWPROP000000000000002'));
+    await user.click(screen.getByTestId('knowledge-proposal-approve'));
+    expect(await screen.findByTestId('knowledge-action-banner')).toHaveTextContent('rev 2');
+    await user.click(screen.getByTestId('knowledge-save'));
+    expect(await screen.findByTestId('knowledge-action-banner')).toHaveTextContent('rev 3');
+    expect(putBaseRevs[2]).toBe(2);
+
+    // 409 with pointer: '/status' surfaces distinct Status conflict banner
+    await user.click(screen.getByTestId('knowledge-row-01JKNOWPROP000000000000003'));
+    await user.click(screen.getByTestId('knowledge-proposal-approve'));
+    expect(await screen.findByTestId('knowledge-conflict-banner')).toHaveTextContent(
+      'Status conflict (409)',
+    );
+  });
 });

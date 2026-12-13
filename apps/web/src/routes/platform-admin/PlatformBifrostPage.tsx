@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { components } from '@hugo/api-client-ts';
 import { useApiClient } from '../../app/api';
@@ -23,6 +23,10 @@ type PlatformBifrostStatus = components['schemas']['PlatformBifrostStatus'];
 type PlatformConfigValidationResult = components['schemas']['PlatformConfigValidationResult'];
 
 type GoogleBackendMode = 'google_vertex' | 'google_ai_studio';
+
+type SaveConfigAction =
+  | { kind: 'mode'; mode: GoogleBackendMode }
+  | { kind: 'config' };
 
 const BIFROST_STATUS_KEY = ['platform', 'bifrost', 'status'] as const;
 const BIFROST_CONFIG_KEY = ['platform', 'bifrost', 'config'] as const;
@@ -55,21 +59,47 @@ function extractError(error: unknown, fallback: string): string {
   return fallback;
 }
 
+function isGoogleProvider(prov: PlatformBifrostProvider): boolean {
+  const token = `${prov.provider_id ?? ''} ${prov.provider ?? ''}`.toLowerCase();
+  return token.includes('google') || token.includes('gemini') || token.includes('vertex');
+}
+
+function isEmptyBifrostState(
+  status: PlatformBifrostStatus | undefined,
+  cfg: PlatformBifrostConfig | undefined,
+  providers: readonly PlatformBifrostProvider[],
+): boolean {
+  const cfgRec = cfg as Record<string, unknown> | undefined;
+  if (cfgRec && (cfgRec.audit_id === null || cfgRec.version === 0) && providers.length === 0) {
+    return true;
+  }
+  const statusEmpty =
+    !status ||
+    (!status.service &&
+      !status.health &&
+      (status.active_provider_pools ?? []).length === 0 &&
+      !status.google_backend_mode &&
+      !status.reload_mode);
+  const configEmpty = !cfg || (!cfg.revision && !(cfg.config_text && cfg.config_text.trim()));
+  return providers.length === 0 && (statusEmpty ? configEmpty : !cfg?.revision && configEmpty);
+}
+
 export function PlatformBifrostPage() {
   const api = useApiClient();
   const perms = usePermissions();
   const online = useOnlineStatus();
   const queryClient = useQueryClient();
 
-  const canRead = perms.hasPermission('platform_bifrost', 'read');
-  const canWrite = perms.hasPermission('platform_bifrost', 'write');
-  const canAdmin = perms.hasPermission('platform_bifrost', 'admin');
+  const permissionsLoaded = perms.permissionsLoaded;
+  const canRead = permissionsLoaded && perms.hasPermission('platform_bifrost', 'read');
+  const canWrite = permissionsLoaded && perms.hasPermission('platform_bifrost', 'write');
+  const canAdmin = permissionsLoaded && perms.hasPermission('platform_bifrost', 'admin');
 
   const [providerFilter, setProviderFilter] = useState('');
   const [draftGoogleMode, setDraftGoogleMode] = useState<GoogleBackendMode | null>(null);
   const [draftConfigText, setDraftConfigText] = useState<string | null>(null);
   const [rotatingProviderId, setRotatingProviderId] = useState<string | null>(null);
-  // Write-only masked provider API key; wiped immediately after submit.
+  // Write-only masked provider API key; wiped immediately on submit/close/filter/offline/unmount.
   const [providerSecretInput, setProviderSecretInput] = useState('');
   const [validationResult, setValidationResult] = useState<PlatformConfigValidationResult | null>(
     null,
@@ -79,12 +109,18 @@ export function PlatformBifrostPage() {
   >({});
   const [banner, setBanner] = useState<{ tone: StatusTone; text: string } | null>(null);
 
+  useEffect(() => {
+    return () => {
+      setProviderSecretInput('');
+    };
+  }, []);
+
   const statusQuery = useQuery({
     queryKey: BIFROST_STATUS_KEY,
     enabled: canRead && online,
     queryFn: async (): Promise<PlatformBifrostStatus> => {
-      const { data, error } = await api.GET('/api/v1/platform/bifrost/status');
-      if (error || !data) {
+      const { data, error, response } = await api.GET('/api/v1/platform/bifrost/status');
+      if (error || !response.ok || !data) {
         throw new Error(extractError(error, 'Unable to load Bifrost status.'));
       }
       return data;
@@ -95,8 +131,8 @@ export function PlatformBifrostPage() {
     queryKey: BIFROST_CONFIG_KEY,
     enabled: canRead && online,
     queryFn: async (): Promise<PlatformBifrostConfig> => {
-      const { data, error } = await api.GET('/api/v1/platform/bifrost/config');
-      if (error || !data) {
+      const { data, error, response } = await api.GET('/api/v1/platform/bifrost/config');
+      if (error || !response.ok || !data) {
         throw new Error(extractError(error, 'Unable to load Bifrost config.'));
       }
       return data;
@@ -107,37 +143,50 @@ export function PlatformBifrostPage() {
     queryKey: BIFROST_PROVIDERS_KEY,
     enabled: canRead && online,
     queryFn: async (): Promise<PlatformBifrostProvider[]> => {
-      const { data, error } = await api.GET('/api/v1/platform/bifrost/providers');
-      if (error || !data) {
+      const { data, error, response } = await api.GET('/api/v1/platform/bifrost/providers');
+      if (error || !response.ok || !data) {
         throw new Error(extractError(error, 'Unable to load Bifrost provider pools.'));
       }
       return data.items ?? [];
     },
   });
 
-  const status = statusQuery.data;
-  const cfg = configQuery.data;
-  const providers = providersQuery.data ?? [];
+  const status = canRead ? statusQuery.data : undefined;
+  const cfg = canRead ? configQuery.data : undefined;
+  const providers = useMemo(() => (canRead ? (providersQuery.data ?? []) : []), [canRead, providersQuery.data]);
 
-  const effectiveGoogleMode: GoogleBackendMode =
-    draftGoogleMode ??
-    (cfg?.google_backend_mode === 'google_ai_studio' ? 'google_ai_studio' : 'google_vertex');
+  const persistedGoogleMode: GoogleBackendMode =
+    cfg?.google_backend_mode === 'google_ai_studio' ? 'google_ai_studio' : 'google_vertex';
+  const effectiveGoogleMode: GoogleBackendMode = draftGoogleMode ?? persistedGoogleMode;
   const effectiveConfigText = draftConfigText ?? cfg?.config_text ?? '';
 
-  const buildConfigBody = (overrideMode?: GoogleBackendMode): PlatformBifrostConfig => ({
-    revision: cfg?.revision,
-    config_text: effectiveConfigText,
-    google_backend_mode: overrideMode ?? effectiveGoogleMode,
-    default_vertex_project_id: cfg?.default_vertex_project_id,
-    default_vertex_region: cfg?.default_vertex_region,
-  });
+  const buildConfigBody = (action: SaveConfigAction): PlatformBifrostConfig => {
+    if (action.kind === 'mode') {
+      // Switching Gemini backend mode preserves the last persisted config_text rather than
+      // accidentally committing unsaved edits from the config textarea.
+      return {
+        revision: cfg?.revision,
+        config_text: cfg?.config_text ?? '',
+        google_backend_mode: action.mode,
+        default_vertex_project_id: cfg?.default_vertex_project_id,
+        default_vertex_region: cfg?.default_vertex_region,
+      };
+    }
+    return {
+      revision: cfg?.revision,
+      config_text: effectiveConfigText,
+      google_backend_mode: effectiveGoogleMode,
+      default_vertex_project_id: cfg?.default_vertex_project_id,
+      default_vertex_region: cfg?.default_vertex_region,
+    };
+  };
 
   const validateMutation = useMutation({
     mutationFn: async (): Promise<PlatformConfigValidationResult> => {
-      const { data, error } = await api.POST('/api/v1/platform/bifrost/validate', {
-        body: buildConfigBody(),
+      const { data, error, response } = await api.POST('/api/v1/platform/bifrost/validate', {
+        body: buildConfigBody({ kind: 'config' }),
       });
-      if (error || !data) {
+      if (error || !response.ok || !data) {
         throw new Error(extractError(error, 'Bifrost config validation failed.'));
       }
       return data;
@@ -157,34 +206,40 @@ export function PlatformBifrostPage() {
   });
 
   const saveConfigMutation = useMutation({
-    mutationFn: async (overrideMode?: GoogleBackendMode): Promise<PlatformBifrostConfig> => {
-      const { data, error } = await api.PUT('/api/v1/platform/bifrost/config', {
-        body: buildConfigBody(overrideMode),
+    mutationFn: async (
+      action: SaveConfigAction,
+    ): Promise<{ action: SaveConfigAction; saved: PlatformBifrostConfig }> => {
+      const { data, error, response } = await api.PUT('/api/v1/platform/bifrost/config', {
+        body: buildConfigBody(action),
       });
-      if (error || !data) {
+      if (error || !response.ok || !data) {
         throw new Error(extractError(error, 'Failed to save Bifrost config.'));
       }
-      return data;
+      return { action, saved: data };
     },
-    onSuccess: (saved) => {
-      setDraftConfigText(null);
+    onSuccess: ({ action, saved }) => {
       setDraftGoogleMode(null);
+      if (action.kind === 'config') {
+        setDraftConfigText(null);
+      }
       queryClient.setQueryData(BIFROST_CONFIG_KEY, saved);
       setBanner({
         tone: 'ok',
-        text: `Saved Bifrost config (${googleModeLabel(saved.google_backend_mode ?? effectiveGoogleMode)}, rev ${saved.revision ?? 'new'}).`,
+        text: `Saved Bifrost config (${googleModeLabel(saved.google_backend_mode ?? persistedGoogleMode)}, rev ${saved.revision ?? 'new'}).`,
       });
       void queryClient.invalidateQueries({ queryKey: BIFROST_STATUS_KEY });
     },
     onError: (err) => {
+      // Revert optimistic mode draft back to persisted server state on failure.
+      setDraftGoogleMode(null);
       setBanner({ tone: 'error', text: extractError(err, 'Failed to save Bifrost config.') });
     },
   });
 
   const reloadMutation = useMutation({
     mutationFn: async (): Promise<PlatformBifrostStatus> => {
-      const { data, error } = await api.POST('/api/v1/platform/bifrost/reload');
-      if (error || !data) {
+      const { data, error, response } = await api.POST('/api/v1/platform/bifrost/reload');
+      if (error || !response.ok || !data) {
         throw new Error(extractError(error, 'Failed to reload Bifrost.'));
       }
       return data;
@@ -203,8 +258,8 @@ export function PlatformBifrostPage() {
 
   const restartMutation = useMutation({
     mutationFn: async (): Promise<PlatformBifrostStatus> => {
-      const { data, error } = await api.POST('/api/v1/platform/bifrost/restart');
-      if (error || !data) {
+      const { data, error, response } = await api.POST('/api/v1/platform/bifrost/restart');
+      if (error || !response.ok || !data) {
         throw new Error(extractError(error, 'Failed to restart Bifrost.'));
       }
       return data;
@@ -226,17 +281,17 @@ export function PlatformBifrostPage() {
       providerId: string;
       secretValue: string;
     }): Promise<PlatformBifrostProvider> => {
-      const { data, error } = await api.PUT(
+      const { data, error, response } = await api.PUT(
         '/api/v1/platform/bifrost/providers/{providerId}/secret',
         {
           params: { path: { providerId: input.providerId } },
           body: {
-            google_backend_mode: effectiveGoogleMode,
+            google_backend_mode: persistedGoogleMode,
             secret_value: input.secretValue,
           },
         },
       );
-      if (error || !data) {
+      if (error || !response.ok || !data) {
         throw new Error(extractError(error, 'Failed to rotate provider key.'));
       }
       return data;
@@ -248,6 +303,8 @@ export function PlatformBifrostPage() {
         tone: 'ok',
         text: `Rotated platform provider key for ${updated.provider ?? updated.provider_id} (${updated.fingerprint ?? 'sealed'}).`,
       });
+      void queryClient.invalidateQueries({ queryKey: BIFROST_CONFIG_KEY });
+      void queryClient.invalidateQueries({ queryKey: BIFROST_STATUS_KEY });
       void queryClient.invalidateQueries({ queryKey: BIFROST_PROVIDERS_KEY });
     },
     onError: (err) => {
@@ -260,13 +317,13 @@ export function PlatformBifrostPage() {
     mutationFn: async (
       providerId: string,
     ): Promise<{ providerId: string; result: PlatformConfigValidationResult }> => {
-      const { data, error } = await api.POST(
+      const { data, error, response } = await api.POST(
         '/api/v1/platform/bifrost/providers/{providerId}/test',
         {
           params: { path: { providerId } },
         },
       );
-      if (error || !data) {
+      if (error || !response.ok || !data) {
         throw new Error(extractError(error, 'Provider health probe failed.'));
       }
       return { providerId, result: data };
@@ -297,35 +354,83 @@ export function PlatformBifrostPage() {
     );
   }, [providers, providerFilter]);
 
+  // Wipe provider secret input whenever rotation form closes, is filtered out, switches to Vertex ADC, or goes offline.
+  useEffect(() => {
+    if (!rotatingProviderId || !canWrite || !online) {
+      setProviderSecretInput('');
+      if (!canWrite || !online) {
+        setRotatingProviderId(null);
+      }
+      return;
+    }
+    const matchingProvider = filteredProviders.find(
+      (p) => (p.provider_id ?? p.provider ?? 'provider') === rotatingProviderId,
+    );
+    const blockedByVertexAdc =
+      matchingProvider !== undefined &&
+      persistedGoogleMode === 'google_vertex' &&
+      isGoogleProvider(matchingProvider);
+    if (!matchingProvider || blockedByVertexAdc) {
+      setProviderSecretInput('');
+      setRotatingProviderId(null);
+    }
+  }, [rotatingProviderId, filteredProviders, persistedGoogleMode, canWrite, online]);
+
   const lifecycle: ScreenLifecycleState = useMemo(() => {
-    if (!online) {
-      return 'offline';
+    if (!permissionsLoaded) {
+      return 'loading';
     }
     if (!canRead) {
       return 'error';
     }
-    if (statusQuery.isPending || configQuery.isPending || providersQuery.isPending) {
+    if (!online) {
+      return 'offline';
+    }
+    if (statusQuery.isLoading || configQuery.isLoading || providersQuery.isLoading) {
       return 'loading';
     }
     if (statusQuery.isError || configQuery.isError || providersQuery.isError) {
       return 'error';
     }
-    if (!status && providers.length === 0) {
+    if (isEmptyBifrostState(status, cfg, providers)) {
       return 'empty';
     }
     return 'ready';
   }, [
-    online,
+    permissionsLoaded,
     canRead,
-    statusQuery.isPending,
-    configQuery.isPending,
-    providersQuery.isPending,
+    online,
+    statusQuery.isLoading,
+    configQuery.isLoading,
+    providersQuery.isLoading,
     statusQuery.isError,
     configQuery.isError,
     providersQuery.isError,
     status,
-    providers.length,
+    cfg,
+    providers,
   ]);
+
+  if (!permissionsLoaded) {
+    return (
+      <section data-testid="screen-platform-bifrost" className="space-y-4">
+        <ScreenState state="loading" />
+      </section>
+    );
+  }
+
+  if (!canRead) {
+    return (
+      <section data-testid="screen-platform-bifrost" className="space-y-4">
+        <div data-testid="shell-forbidden">
+          <ScreenState
+            state="error"
+            errorMessage="Forbidden: platform_bifrost:read capability is required."
+          />
+        </div>
+      </section>
+    );
+  }
 
   return (
     <section data-testid="screen-platform-bifrost" className="space-y-4">
@@ -366,7 +471,7 @@ export function PlatformBifrostPage() {
 
       {banner && (
         <div
-          role="status"
+          role={banner.tone === 'error' ? 'alert' : 'status'}
           data-testid="bifrost-action-banner"
           className="flex items-center gap-2 border px-3 py-2 text-sm"
           style={{
@@ -384,23 +489,15 @@ export function PlatformBifrostPage() {
         state={lifecycle}
         emptyTitle="No Bifrost router status available"
         emptyDescription="Bifrost gateway telemetry and provider pools will appear here once registered."
-        errorMessage={
-          !canRead
-            ? 'Forbidden: platform_bifrost:read capability is required.'
-            : extractError(
-                statusQuery.error ?? configQuery.error ?? providersQuery.error,
-                'Unable to load Bifrost admin.',
-              )
-        }
-        onRetry={
-          canRead
-            ? () => {
-                void statusQuery.refetch();
-                void configQuery.refetch();
-                void providersQuery.refetch();
-              }
-            : undefined
-        }
+        errorMessage={extractError(
+          statusQuery.error ?? configQuery.error ?? providersQuery.error,
+          'Unable to load Bifrost admin.',
+        )}
+        onRetry={() => {
+          void statusQuery.refetch();
+          void configQuery.refetch();
+          void providersQuery.refetch();
+        }}
         retryTestId="bifrost-retry"
       >
         <div className="space-y-4">
@@ -434,11 +531,11 @@ export function PlatformBifrostPage() {
                   aria-label="Platform Gemini backend mode"
                   data-testid="bifrost-google-mode-pick"
                   value={effectiveGoogleMode}
-                  disabled={!canWrite}
+                  disabled={!online || !canWrite || saveConfigMutation.isPending}
                   onChange={(event) => {
                     const nextMode = event.target.value as GoogleBackendMode;
                     setDraftGoogleMode(nextMode);
-                    saveConfigMutation.mutate(nextMode);
+                    saveConfigMutation.mutate({ kind: 'mode', mode: nextMode });
                   }}
                   className="hugo-focus-ring border px-2.5 py-2 text-sm"
                   style={{
@@ -477,6 +574,8 @@ export function PlatformBifrostPage() {
               {filteredProviders.map((prov) => {
                 const pid = prov.provider_id ?? prov.provider ?? 'provider';
                 const probe = probeResults[pid];
+                const usesVertexAdc =
+                  persistedGoogleMode === 'google_vertex' && isGoogleProvider(prov);
                 return (
                   <div
                     key={pid}
@@ -520,27 +619,36 @@ export function PlatformBifrostPage() {
                         size="sm"
                         variant="outline"
                         data-testid="bifrost-provider-test"
-                        disabled={testProviderMutation.isPending}
+                        disabled={!online || testProviderMutation.isPending}
                         onClick={() => testProviderMutation.mutate(pid)}
                       >
                         Test provider
                       </Button>
                       <PermissionGate require={{ obj: 'platform_bifrost', act: 'write' }}>
-                        <Button
-                          size="sm"
-                          variant="primary"
-                          data-testid="bifrost-provider-secret-rotate"
-                          onClick={() => {
-                            setRotatingProviderId(rotatingProviderId === pid ? null : pid);
-                            setProviderSecretInput('');
-                          }}
-                        >
-                          Rotate key
-                        </Button>
+                        {usesVertexAdc ? (
+                          <StatusPill
+                            data-testid={`bifrost-provider-adc-${pid}`}
+                            tone="info"
+                            label="Uses Vertex AI ADC (no API key)"
+                          />
+                        ) : (
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            data-testid="bifrost-provider-secret-rotate"
+                            disabled={!online}
+                            onClick={() => {
+                              setProviderSecretInput('');
+                              setRotatingProviderId(rotatingProviderId === pid ? null : pid);
+                            }}
+                          >
+                            Rotate key
+                          </Button>
+                        )}
                       </PermissionGate>
                     </div>
 
-                    {rotatingProviderId === pid && canWrite && (
+                    {rotatingProviderId === pid && !usesVertexAdc && canWrite && online && (
                       <form
                         data-testid="bifrost-provider-rotate-form"
                         className="flex flex-wrap items-end gap-2 border-t pt-2"
@@ -596,7 +704,7 @@ export function PlatformBifrostPage() {
                 <textarea
                   rows={6}
                   data-testid="bifrost-config-textarea"
-                  disabled={!canWrite}
+                  disabled={!canWrite || !online}
                   value={effectiveConfigText}
                   onChange={(event) => setDraftConfigText(event.target.value)}
                   className="hugo-focus-ring border p-2.5 font-mono text-xs"
@@ -628,7 +736,7 @@ export function PlatformBifrostPage() {
                     size="sm"
                     variant="outline"
                     data-testid="bifrost-config-validate"
-                    disabled={validateMutation.isPending}
+                    disabled={!online || validateMutation.isPending}
                     onClick={() => validateMutation.mutate()}
                   >
                     Validate config
@@ -637,8 +745,8 @@ export function PlatformBifrostPage() {
                     size="sm"
                     variant="primary"
                     data-testid="bifrost-config-save"
-                    disabled={saveConfigMutation.isPending}
-                    onClick={() => saveConfigMutation.mutate(undefined)}
+                    disabled={!online || saveConfigMutation.isPending}
+                    onClick={() => saveConfigMutation.mutate({ kind: 'config' })}
                   >
                     Save config
                   </Button>

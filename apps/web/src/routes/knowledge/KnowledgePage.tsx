@@ -89,11 +89,34 @@ function knowledgeStatusLabel(status: KnowledgeStatus): string {
 
 class ApiStatusError extends Error {
   readonly status: number;
+  readonly pointer?: string;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, pointer?: string) {
     super(message);
     this.status = status;
+    this.pointer = pointer;
   }
+}
+
+function extractProblemPointer(error: unknown): string | undefined {
+  if (!error || typeof error !== 'object') {
+    return undefined;
+  }
+  const rec = error as Record<string, unknown>;
+  if (typeof rec.pointer === 'string' && rec.pointer.trim()) {
+    return rec.pointer.trim();
+  }
+  if (Array.isArray(rec.errors)) {
+    for (const item of rec.errors) {
+      if (item && typeof item === 'object') {
+        const ptr = (item as Record<string, unknown>).pointer;
+        if (typeof ptr === 'string' && ptr.trim()) {
+          return ptr.trim();
+        }
+      }
+    }
+  }
+  return undefined;
 }
 
 function extractProblemMessage(error: unknown, fallback: string): string {
@@ -118,9 +141,10 @@ export function KnowledgePage({ mode = 'workspace' }: KnowledgePageProps) {
   const online = useOnlineStatus();
   const queryClient = useQueryClient();
 
-  const canRead = perms.hasPermission('knowledge', 'read');
-  const canWrite = perms.hasPermission('knowledge', 'write');
-  const canAdmin = perms.hasPermission('knowledge', 'admin');
+  const permissionsLoaded = perms.permissionsLoaded;
+  const canRead = permissionsLoaded && perms.hasPermission('knowledge', 'read');
+  const canWrite = permissionsLoaded && perms.hasPermission('knowledge', 'write');
+  const canAdmin = permissionsLoaded && perms.hasPermission('knowledge', 'admin');
 
   const [layerFilter, setLayerFilter] = useState<LayerFilter>(
     mode === 'portal' ? 'global_knowledge' : 'all',
@@ -252,21 +276,48 @@ export function KnowledgePage({ mode = 'workspace' }: KnowledgePageProps) {
     },
   });
 
+  const reloadActiveEntry = async (entryId: string) => {
+    try {
+      const { data, error, response } = await api.GET('/api/v1/knowledge/{entryId}', {
+        params: { path: { entryId } },
+      });
+      if (!error && response.ok && data) {
+        setSelectedId(data.id);
+        setDraftTitle(data.title);
+        setDraftContent(data.content);
+        setDraftBaseRev(data.rev);
+      }
+    } finally {
+      await listQuery.refetch();
+      void queryClient.invalidateQueries({ queryKey: ['knowledge', 'revisions', entryId] });
+    }
+  };
+
   const approveMutation = useMutation({
     mutationFn: async (entry: KnowledgeEntry): Promise<KnowledgeEntry> => {
-      const { data, error } = await api.POST('/api/v1/knowledge/{entryId}/approve', {
+      const { data, error, response } = await api.POST('/api/v1/knowledge/{entryId}/approve', {
         params: {
           path: { entryId: entry.id },
           header: { 'Idempotency-Key': createIdempotencyKey('knowledge-approve') },
         },
         body: { expected_rev: entry.rev },
       });
-      if (error || !data) {
-        throw new Error(extractProblemMessage(error, 'Failed to approve proposal.'));
+      if (error || !response.ok || !data) {
+        throw new ApiStatusError(
+          response.status,
+          extractProblemMessage(error, 'Failed to approve proposal.'),
+          extractProblemPointer(error),
+        );
       }
       return data;
     },
     onSuccess: (updated) => {
+      if (activeEntry?.id === updated.id) {
+        setDraftTitle(updated.title);
+        setDraftContent(updated.content);
+        setDraftBaseRev(updated.rev);
+      }
+      setConflictBanner(null);
       setBanner({
         tone: 'ok',
         text: `Approved proposal "${updated.title}" (now active at rev ${updated.rev}).`,
@@ -275,6 +326,15 @@ export function KnowledgePage({ mode = 'workspace' }: KnowledgePageProps) {
       void queryClient.invalidateQueries({ queryKey: ['knowledge', 'revisions', updated.id] });
     },
     onError: (err) => {
+      if (err instanceof ApiStatusError && err.status === 409) {
+        const isStatusConflict = err.pointer === '/status';
+        setConflictBanner(
+          isStatusConflict
+            ? `Status conflict (409): ${err.message}. Reload latest entry status.`
+            : `Revision conflict (409): ${err.message}. Reload latest revision before approving again.`,
+        );
+        return;
+      }
       setBanner({
         tone: 'error',
         text: extractProblemMessage(err, 'Failed to approve proposal.'),
@@ -287,7 +347,7 @@ export function KnowledgePage({ mode = 'workspace' }: KnowledgePageProps) {
       entry: KnowledgeEntry;
       reason: string;
     }): Promise<KnowledgeEntry> => {
-      const { data, error } = await api.POST('/api/v1/knowledge/{entryId}/reject', {
+      const { data, error, response } = await api.POST('/api/v1/knowledge/{entryId}/reject', {
         params: {
           path: { entryId: input.entry.id },
           header: { 'Idempotency-Key': createIdempotencyKey('knowledge-reject') },
@@ -297,12 +357,22 @@ export function KnowledgePage({ mode = 'workspace' }: KnowledgePageProps) {
           reason: input.reason.trim() || 'Rejected by knowledge administrator',
         },
       });
-      if (error || !data) {
-        throw new Error(extractProblemMessage(error, 'Failed to reject proposal.'));
+      if (error || !response.ok || !data) {
+        throw new ApiStatusError(
+          response.status,
+          extractProblemMessage(error, 'Failed to reject proposal.'),
+          extractProblemPointer(error),
+        );
       }
       return data;
     },
     onSuccess: (updated) => {
+      if (activeEntry?.id === updated.id) {
+        setDraftTitle(updated.title);
+        setDraftContent(updated.content);
+        setDraftBaseRev(updated.rev);
+      }
+      setConflictBanner(null);
       setRejectReason('');
       setBanner({
         tone: 'ok',
@@ -311,6 +381,15 @@ export function KnowledgePage({ mode = 'workspace' }: KnowledgePageProps) {
       void queryClient.invalidateQueries({ queryKey: KNOWLEDGE_QUERY_KEY });
     },
     onError: (err) => {
+      if (err instanceof ApiStatusError && err.status === 409) {
+        const isStatusConflict = err.pointer === '/status';
+        setConflictBanner(
+          isStatusConflict
+            ? `Status conflict (409): ${err.message}. Reload latest entry status.`
+            : `Revision conflict (409): ${err.message}. Reload latest revision before rejecting again.`,
+        );
+        return;
+      }
       setBanner({
         tone: 'error',
         text: extractProblemMessage(err, 'Failed to reject proposal.'),
@@ -320,19 +399,25 @@ export function KnowledgePage({ mode = 'workspace' }: KnowledgePageProps) {
 
   const promoteMutation = useMutation({
     mutationFn: async (entry: KnowledgeEntry): Promise<KnowledgeEntry> => {
-      const { data, error } = await api.POST('/api/v1/knowledge/{entryId}/promote', {
+      const { data, error, response } = await api.POST('/api/v1/knowledge/{entryId}/promote', {
         params: {
           path: { entryId: entry.id },
           header: { 'Idempotency-Key': createIdempotencyKey('knowledge-promote') },
         },
         body: { target_layer: 'global_knowledge' },
       });
-      if (error || !data) {
+      if (error || !response.ok || !data) {
         throw new Error(extractProblemMessage(error, 'Failed to promote knowledge entry.'));
       }
       return data;
     },
     onSuccess: (promoted) => {
+      if (activeEntry?.id === promoted.id) {
+        setDraftTitle(promoted.title);
+        setDraftContent(promoted.content);
+        setDraftBaseRev(promoted.rev);
+      }
+      setConflictBanner(null);
       setBanner({
         tone: 'ok',
         text: `Promoted "${promoted.title}" into ${layerLabel(promoted.layer)}.`,
@@ -387,13 +472,16 @@ export function KnowledgePage({ mode = 'workspace' }: KnowledgePageProps) {
   });
 
   const lifecycle: ScreenLifecycleState = useMemo(() => {
-    if (!online) {
-      return 'offline';
+    if (!permissionsLoaded) {
+      return 'loading';
     }
     if (!canRead) {
       return 'error';
     }
-    if (listQuery.isPending) {
+    if (!online) {
+      return 'offline';
+    }
+    if (listQuery.isLoading) {
       return 'loading';
     }
     if (listQuery.isError) {
@@ -403,11 +491,36 @@ export function KnowledgePage({ mode = 'workspace' }: KnowledgePageProps) {
       return 'empty';
     }
     return 'ready';
-  }, [online, canRead, listQuery.isPending, listQuery.isError, visibleItems.length]);
+  }, [permissionsLoaded, canRead, online, listQuery.isLoading, listQuery.isError, visibleItems.length]);
 
-  const errorMessage = !canRead
-    ? 'You do not have permission to view knowledge entries.'
-    : extractProblemMessage(listQuery.error, 'Unable to load knowledge entries.');
+  if (!permissionsLoaded) {
+    return (
+      <section
+        data-testid={mode === 'portal' ? 'screen-portal-knowledge' : 'screen-knowledge'}
+        className="space-y-4"
+      >
+        <ScreenState state="loading" />
+      </section>
+    );
+  }
+
+  if (!canRead) {
+    return (
+      <section
+        data-testid={mode === 'portal' ? 'screen-portal-knowledge' : 'screen-knowledge'}
+        className="space-y-4"
+      >
+        <div data-testid="shell-forbidden">
+          <ScreenState
+            state="error"
+            errorMessage="You do not have permission to view knowledge entries."
+          />
+        </div>
+      </section>
+    );
+  }
+
+  const errorMessage = extractProblemMessage(listQuery.error, 'Unable to load knowledge entries.');
 
   const revisions = revisionsQuery.data?.items ?? [];
   const canEditSelected =
@@ -491,9 +604,14 @@ export function KnowledgePage({ mode = 'workspace' }: KnowledgePageProps) {
           <Button
             size="sm"
             variant="outline"
+            data-testid="knowledge-conflict-reload"
             onClick={() => {
               setConflictBanner(null);
-              void listQuery.refetch();
+              if (activeEntry) {
+                void reloadActiveEntry(activeEntry.id);
+              } else {
+                void listQuery.refetch();
+              }
             }}
           >
             Reload latest
