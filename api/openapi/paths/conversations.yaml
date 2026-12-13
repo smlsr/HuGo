@@ -4,6 +4,7 @@
     tags:
     - conversations
     summary: List conversations
+    description: Lists conversations belonging to a bot in the caller's tenant account with cursor pagination and RFC 8288 Link headers.
     x-audience: external
     x-status: implemented
     x-ticket: API-CONVERSATIONS
@@ -17,6 +18,7 @@
     - name: botId
       in: path
       required: true
+      description: Bot ULID owned by the caller's account.
       schema:
         type: string
     - $ref: '../hugo.v1.yaml#/components/parameters/Cursor'
@@ -29,6 +31,8 @@
             $ref: '../hugo.v1.yaml#/components/headers/Version'
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Link:
+            $ref: '../hugo.v1.yaml#/components/headers/Link'
         content:
           application/json:
             schema:
@@ -43,7 +47,12 @@
                 next_cursor:
                   type: string
             example:
-              items: []
+              items:
+              - id: 01J00000000000000000000401
+                bot_id: 01J00000000000000000000101
+                kind: direct
+                title: Q4 Planning
+                created_at: '2026-12-10T12:00:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -67,6 +76,7 @@
     tags:
     - conversations
     summary: Create conversation
+    description: Creates a new conversation for a bot in the caller's tenant account. Supports optional `kind` (`direct`, `channel`, `thread`, `routine`), `title`, `channel_id`, `parent_id`, and CR-010 model selection (`selection` inline override or `selection_id` staged reference). Queues a command and returns `202` when a host-placed bot is offline and command queueing is active.
     x-audience: external
     x-status: implemented
     x-ticket: API-CONVERSATIONS
@@ -80,17 +90,24 @@
     - name: botId
       in: path
       required: true
+      description: Bot ULID owned by the caller's account.
       schema:
         type: string
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
       required: true
+      description: Conversation creation payload (`kind`, `title`, `channel_id`, `parent_id`, optional CR-010 `selection` or `selection_id`).
       content:
         application/json:
           schema:
             type: object
             additionalProperties: true
-          example: {}
+          example:
+            kind: direct
+            title: Q4 Planning
+            selection:
+              mode: cloud
+              reasoning_effort: auto
     responses:
       '200':
         description: OK
@@ -99,11 +116,42 @@
             $ref: '../hugo.v1.yaml#/components/headers/Version'
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          X-Hugo-Selection-Id:
+            $ref: '../hugo.v1.yaml#/components/headers/SelectionId'
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/Conversation'
-            example: {}
+            example:
+              id: 01J00000000000000000000401
+              bot_id: 01J00000000000000000000101
+              kind: direct
+              title: Q4 Planning
+              active_selection:
+                mode: cloud
+                reasoning_effort: auto
+              created_at: '2026-12-10T12:00:00Z'
+      '202':
+        description: Accepted (queued for offline bot delivery)
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          X-Hugo-Command-Id:
+            $ref: '../hugo.v1.yaml#/components/headers/CommandId'
+          X-Hugo-Selection-Id:
+            $ref: '../hugo.v1.yaml#/components/headers/SelectionId'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/Conversation'
+            example:
+              id: 01J00000000000000000000401
+              bot_id: 01J00000000000000000000101
+              kind: direct
+              title: Q4 Planning
+              created_at: '2026-12-10T12:00:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -114,6 +162,8 @@
         $ref: '../hugo.v1.yaml#/components/responses/NotFound'
       '409':
         $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '410':
+        $ref: '../hugo.v1.yaml#/components/responses/Gone'
       '422':
         $ref: '../hugo.v1.yaml#/components/responses/Validation'
       '429':
@@ -128,6 +178,7 @@
     tags:
     - conversations
     summary: Get conversation
+    description: Fetches one conversation by ULID within the caller's tenant account. Cross-tenant IDs return 404 without leaking existence.
     x-audience: external
     x-status: implemented
     x-ticket: API-CONVERSATIONS
@@ -141,6 +192,7 @@
     - name: conversationId
       in: path
       required: true
+      description: Conversation ULID owned by the caller's account.
       schema:
         type: string
     responses:
@@ -155,7 +207,12 @@
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/Conversation'
-            example: {}
+            example:
+              id: 01J00000000000000000000401
+              bot_id: 01J00000000000000000000101
+              kind: direct
+              title: Q4 Planning
+              created_at: '2026-12-10T12:00:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -180,6 +237,7 @@
     tags:
     - conversations
     summary: List messages
+    description: Lists persisted messages in a conversation in chronological order with cursor pagination and RFC 8288 Link headers.
     x-audience: external
     x-status: implemented
     x-ticket: API-CONVERSATIONS
@@ -193,6 +251,7 @@
     - name: conversationId
       in: path
       required: true
+      description: Conversation ULID owned by the caller's account.
       schema:
         type: string
     - $ref: '../hugo.v1.yaml#/components/parameters/Cursor'
@@ -205,6 +264,8 @@
             $ref: '../hugo.v1.yaml#/components/headers/Version'
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Link:
+            $ref: '../hugo.v1.yaml#/components/headers/Link'
         content:
           application/json:
             schema:
@@ -219,7 +280,13 @@
                 next_cursor:
                   type: string
             example:
-              items: []
+              items:
+              - id: 01J00000000000000000000501
+                bot_id: 01J00000000000000000000101
+                kind: user
+                title: Summarize Q4 metrics
+                parent_id: 01J00000000000000000000401
+                created_at: '2026-12-10T12:01:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -243,6 +310,7 @@
     tags:
     - conversations
     summary: Send message
+    description: Persists a user message and queued run on a conversation, forwarding to the active bot or queueing a command (`202`) when offline. Supports either inline message payload (`blocks` or `text`/`content`, optional CR-010 `selection` override) OR CR-010 `{selection_id}` alone to consume a staged encrypted prompt payload with zero re-upload (`410 stage_expired` / `410 stage_already_consumed` on expiry or replay).
     x-audience: external
     x-status: implemented
     x-ticket: API-CONVERSATIONS
@@ -256,17 +324,25 @@
     - name: conversationId
       in: path
       required: true
+      description: Conversation ULID owned by the caller's account.
       schema:
         type: string
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
       required: true
+      description: Message submission payload (`blocks` or `text`/`content`, optional `origin`, `parent_run`, and CR-010 `selection`) OR `{selection_id}` referencing a pre-staged prompt.
       content:
         application/json:
           schema:
             type: object
             additionalProperties: true
-          example: {}
+          example:
+            blocks:
+            - kind: text
+              text: Summarize Q4 metrics
+            selection:
+              mode: cloud
+              reasoning_effort: auto
     responses:
       '200':
         description: OK
@@ -275,11 +351,47 @@
             $ref: '../hugo.v1.yaml#/components/headers/Version'
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          X-Hugo-Run-Id:
+            $ref: '../hugo.v1.yaml#/components/headers/RunId'
+          X-Hugo-Message-Id:
+            $ref: '../hugo.v1.yaml#/components/headers/MessageId'
+          X-Hugo-Selection-Id:
+            $ref: '../hugo.v1.yaml#/components/headers/SelectionId'
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/Conversation'
-            example: {}
+            example:
+              id: 01J00000000000000000000401
+              bot_id: 01J00000000000000000000101
+              kind: direct
+              title: Q4 Planning
+              created_at: '2026-12-10T12:00:00Z'
+      '202':
+        description: Accepted (queued for offline bot delivery)
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          X-Hugo-Command-Id:
+            $ref: '../hugo.v1.yaml#/components/headers/CommandId'
+          X-Hugo-Run-Id:
+            $ref: '../hugo.v1.yaml#/components/headers/RunId'
+          X-Hugo-Message-Id:
+            $ref: '../hugo.v1.yaml#/components/headers/MessageId'
+          X-Hugo-Selection-Id:
+            $ref: '../hugo.v1.yaml#/components/headers/SelectionId'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/Conversation'
+            example:
+              id: 01J00000000000000000000401
+              bot_id: 01J00000000000000000000101
+              kind: direct
+              title: Q4 Planning
+              created_at: '2026-12-10T12:00:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -290,6 +402,8 @@
         $ref: '../hugo.v1.yaml#/components/responses/NotFound'
       '409':
         $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '410':
+        $ref: '../hugo.v1.yaml#/components/responses/Gone'
       '422':
         $ref: '../hugo.v1.yaml#/components/responses/Validation'
       '429':

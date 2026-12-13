@@ -152,6 +152,15 @@ func (f *FakeRedis) Eval(ctx context.Context, script string, keys []string, args
 
 		return []any{int64(consumeStatusExpired), ""}, nil
 
+	case ExistsLuaScript:
+		if len(keys) < 1 {
+			return nil, errors.New("redis: invalid exists script arguments")
+		}
+		if _, ok := f.getLiveLocked(keys[0], now); ok {
+			return int64(1), nil
+		}
+		return int64(0), nil
+
 	default:
 		return nil, errors.New("redis: unknown lua script in FakeRedis")
 	}

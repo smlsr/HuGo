@@ -25,6 +25,36 @@ abstract class _$RoutineCWProxy {
 
   Routine version(int? version);
 
+  Routine workflowMode(RoutineWorkflowModeEnum? workflowMode);
+
+  Routine briefingTemplate(String? briefingTemplate);
+
+  Routine triggers(List<RoutineTrigger>? triggers);
+
+  Routine steps(List<RoutineStep>? steps);
+
+  Routine queued(bool? queued);
+
+  Routine commandSeq(int? commandSeq);
+
+  Routine fireId(String? fireId);
+
+  Routine routineId(String? routineId);
+
+  Routine triggerId(String? triggerId);
+
+  Routine scheduledAt(DateTime? scheduledAt);
+
+  Routine status(String? status);
+
+  Routine runId(String? runId);
+
+  Routine deviceId(String? deviceId);
+
+  Routine createdAt(DateTime? createdAt);
+
+  Routine briefingUrl(String? briefingUrl);
+
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `Routine(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
   ///
   /// Usage
@@ -41,6 +71,21 @@ abstract class _$RoutineCWProxy {
     bool? rememberItems,
     String? retry,
     int? version,
+    RoutineWorkflowModeEnum? workflowMode,
+    String? briefingTemplate,
+    List<RoutineTrigger>? triggers,
+    List<RoutineStep>? steps,
+    bool? queued,
+    int? commandSeq,
+    String? fireId,
+    String? routineId,
+    String? triggerId,
+    DateTime? scheduledAt,
+    String? status,
+    String? runId,
+    String? deviceId,
+    DateTime? createdAt,
+    String? briefingUrl,
   });
 }
 
@@ -79,6 +124,53 @@ class _$RoutineCWProxyImpl implements _$RoutineCWProxy {
   Routine version(int? version) => this(version: version);
 
   @override
+  Routine workflowMode(RoutineWorkflowModeEnum? workflowMode) =>
+      this(workflowMode: workflowMode);
+
+  @override
+  Routine briefingTemplate(String? briefingTemplate) =>
+      this(briefingTemplate: briefingTemplate);
+
+  @override
+  Routine triggers(List<RoutineTrigger>? triggers) => this(triggers: triggers);
+
+  @override
+  Routine steps(List<RoutineStep>? steps) => this(steps: steps);
+
+  @override
+  Routine queued(bool? queued) => this(queued: queued);
+
+  @override
+  Routine commandSeq(int? commandSeq) => this(commandSeq: commandSeq);
+
+  @override
+  Routine fireId(String? fireId) => this(fireId: fireId);
+
+  @override
+  Routine routineId(String? routineId) => this(routineId: routineId);
+
+  @override
+  Routine triggerId(String? triggerId) => this(triggerId: triggerId);
+
+  @override
+  Routine scheduledAt(DateTime? scheduledAt) => this(scheduledAt: scheduledAt);
+
+  @override
+  Routine status(String? status) => this(status: status);
+
+  @override
+  Routine runId(String? runId) => this(runId: runId);
+
+  @override
+  Routine deviceId(String? deviceId) => this(deviceId: deviceId);
+
+  @override
+  Routine createdAt(DateTime? createdAt) => this(createdAt: createdAt);
+
+  @override
+  Routine briefingUrl(String? briefingUrl) => this(briefingUrl: briefingUrl);
+
+  @override
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `Routine(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
   ///
   /// Usage
@@ -95,6 +187,21 @@ class _$RoutineCWProxyImpl implements _$RoutineCWProxy {
     Object? rememberItems = const $CopyWithPlaceholder(),
     Object? retry = const $CopyWithPlaceholder(),
     Object? version = const $CopyWithPlaceholder(),
+    Object? workflowMode = const $CopyWithPlaceholder(),
+    Object? briefingTemplate = const $CopyWithPlaceholder(),
+    Object? triggers = const $CopyWithPlaceholder(),
+    Object? steps = const $CopyWithPlaceholder(),
+    Object? queued = const $CopyWithPlaceholder(),
+    Object? commandSeq = const $CopyWithPlaceholder(),
+    Object? fireId = const $CopyWithPlaceholder(),
+    Object? routineId = const $CopyWithPlaceholder(),
+    Object? triggerId = const $CopyWithPlaceholder(),
+    Object? scheduledAt = const $CopyWithPlaceholder(),
+    Object? status = const $CopyWithPlaceholder(),
+    Object? runId = const $CopyWithPlaceholder(),
+    Object? deviceId = const $CopyWithPlaceholder(),
+    Object? createdAt = const $CopyWithPlaceholder(),
+    Object? briefingUrl = const $CopyWithPlaceholder(),
   }) {
     return Routine(
       id: id == const $CopyWithPlaceholder()
@@ -133,6 +240,66 @@ class _$RoutineCWProxyImpl implements _$RoutineCWProxy {
           ? _value.version
           // ignore: cast_nullable_to_non_nullable
           : version as int?,
+      workflowMode: workflowMode == const $CopyWithPlaceholder()
+          ? _value.workflowMode
+          // ignore: cast_nullable_to_non_nullable
+          : workflowMode as RoutineWorkflowModeEnum?,
+      briefingTemplate: briefingTemplate == const $CopyWithPlaceholder()
+          ? _value.briefingTemplate
+          // ignore: cast_nullable_to_non_nullable
+          : briefingTemplate as String?,
+      triggers: triggers == const $CopyWithPlaceholder()
+          ? _value.triggers
+          // ignore: cast_nullable_to_non_nullable
+          : triggers as List<RoutineTrigger>?,
+      steps: steps == const $CopyWithPlaceholder()
+          ? _value.steps
+          // ignore: cast_nullable_to_non_nullable
+          : steps as List<RoutineStep>?,
+      queued: queued == const $CopyWithPlaceholder()
+          ? _value.queued
+          // ignore: cast_nullable_to_non_nullable
+          : queued as bool?,
+      commandSeq: commandSeq == const $CopyWithPlaceholder()
+          ? _value.commandSeq
+          // ignore: cast_nullable_to_non_nullable
+          : commandSeq as int?,
+      fireId: fireId == const $CopyWithPlaceholder()
+          ? _value.fireId
+          // ignore: cast_nullable_to_non_nullable
+          : fireId as String?,
+      routineId: routineId == const $CopyWithPlaceholder()
+          ? _value.routineId
+          // ignore: cast_nullable_to_non_nullable
+          : routineId as String?,
+      triggerId: triggerId == const $CopyWithPlaceholder()
+          ? _value.triggerId
+          // ignore: cast_nullable_to_non_nullable
+          : triggerId as String?,
+      scheduledAt: scheduledAt == const $CopyWithPlaceholder()
+          ? _value.scheduledAt
+          // ignore: cast_nullable_to_non_nullable
+          : scheduledAt as DateTime?,
+      status: status == const $CopyWithPlaceholder()
+          ? _value.status
+          // ignore: cast_nullable_to_non_nullable
+          : status as String?,
+      runId: runId == const $CopyWithPlaceholder()
+          ? _value.runId
+          // ignore: cast_nullable_to_non_nullable
+          : runId as String?,
+      deviceId: deviceId == const $CopyWithPlaceholder()
+          ? _value.deviceId
+          // ignore: cast_nullable_to_non_nullable
+          : deviceId as String?,
+      createdAt: createdAt == const $CopyWithPlaceholder()
+          ? _value.createdAt
+          // ignore: cast_nullable_to_non_nullable
+          : createdAt as DateTime?,
+      briefingUrl: briefingUrl == const $CopyWithPlaceholder()
+          ? _value.briefingUrl
+          // ignore: cast_nullable_to_non_nullable
+          : briefingUrl as String?,
     );
   }
 }
@@ -161,10 +328,61 @@ Routine _$RoutineFromJson(Map<String, dynamic> json) => $checkedCreate(
       rememberItems: $checkedConvert('remember_items', (v) => v as bool?),
       retry: $checkedConvert('retry', (v) => v as String?),
       version: $checkedConvert('version', (v) => (v as num?)?.toInt()),
+      workflowMode: $checkedConvert(
+        'workflow_mode',
+        (v) => $enumDecodeNullable(_$RoutineWorkflowModeEnumEnumMap, v),
+      ),
+      briefingTemplate: $checkedConvert(
+        'briefing_template',
+        (v) => v as String?,
+      ),
+      triggers: $checkedConvert(
+        'triggers',
+        (v) => (v as List<dynamic>?)
+            ?.map((e) => RoutineTrigger.fromJson(e as Map<String, dynamic>))
+            .toList(),
+      ),
+      steps: $checkedConvert(
+        'steps',
+        (v) => (v as List<dynamic>?)
+            ?.map((e) => RoutineStep.fromJson(e as Map<String, dynamic>))
+            .toList(),
+      ),
+      queued: $checkedConvert('queued', (v) => v as bool?),
+      commandSeq: $checkedConvert('command_seq', (v) => (v as num?)?.toInt()),
+      fireId: $checkedConvert('fire_id', (v) => v as String?),
+      routineId: $checkedConvert('routine_id', (v) => v as String?),
+      triggerId: $checkedConvert('trigger_id', (v) => v as String?),
+      scheduledAt: $checkedConvert(
+        'scheduled_at',
+        (v) => v == null ? null : DateTime.parse(v as String),
+      ),
+      status: $checkedConvert('status', (v) => v as String?),
+      runId: $checkedConvert('run_id', (v) => v as String?),
+      deviceId: $checkedConvert('device_id', (v) => v as String?),
+      createdAt: $checkedConvert(
+        'created_at',
+        (v) => v == null ? null : DateTime.parse(v as String),
+      ),
+      briefingUrl: $checkedConvert('briefing_url', (v) => v as String?),
     );
     return val;
   },
-  fieldKeyMap: const {'botId': 'bot_id', 'rememberItems': 'remember_items'},
+  fieldKeyMap: const {
+    'botId': 'bot_id',
+    'rememberItems': 'remember_items',
+    'workflowMode': 'workflow_mode',
+    'briefingTemplate': 'briefing_template',
+    'commandSeq': 'command_seq',
+    'fireId': 'fire_id',
+    'routineId': 'routine_id',
+    'triggerId': 'trigger_id',
+    'scheduledAt': 'scheduled_at',
+    'runId': 'run_id',
+    'deviceId': 'device_id',
+    'createdAt': 'created_at',
+    'briefingUrl': 'briefing_url',
+  },
 );
 
 Map<String, dynamic> _$RoutineToJson(Routine instance) => <String, dynamic>{
@@ -177,4 +395,24 @@ Map<String, dynamic> _$RoutineToJson(Routine instance) => <String, dynamic>{
   'remember_items': ?instance.rememberItems,
   'retry': ?instance.retry,
   'version': ?instance.version,
+  'workflow_mode': ?_$RoutineWorkflowModeEnumEnumMap[instance.workflowMode],
+  'briefing_template': ?instance.briefingTemplate,
+  'triggers': ?instance.triggers?.map((e) => e.toJson()).toList(),
+  'steps': ?instance.steps?.map((e) => e.toJson()).toList(),
+  'queued': ?instance.queued,
+  'command_seq': ?instance.commandSeq,
+  'fire_id': ?instance.fireId,
+  'routine_id': ?instance.routineId,
+  'trigger_id': ?instance.triggerId,
+  'scheduled_at': ?instance.scheduledAt?.toIso8601String(),
+  'status': ?instance.status,
+  'run_id': ?instance.runId,
+  'device_id': ?instance.deviceId,
+  'created_at': ?instance.createdAt?.toIso8601String(),
+  'briefing_url': ?instance.briefingUrl,
+};
+
+const _$RoutineWorkflowModeEnumEnumMap = {
+  RoutineWorkflowModeEnum.single: 'single',
+  RoutineWorkflowModeEnum.dag: 'dag',
 };

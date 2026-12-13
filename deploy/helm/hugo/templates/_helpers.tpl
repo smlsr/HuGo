@@ -78,6 +78,7 @@ app.kubernetes.io/component: {{ .component }}
 {{- $data := .Values.data | default dict -}}
 {{- $secrets := .Values.secrets | default dict -}}
 {{- $bifrost := .Values.bifrost | default dict -}}
+{{- $pub := .Values.global.public | default dict -}}
 {{- $fleet := dict
   "hugo-cloud-hub" "http://hugo-cloud-hub:8080"
   "hugo-cloud-scheduler" "http://hugo-cloud-scheduler:8080"
@@ -98,6 +99,9 @@ HEALTH_PUBLIC_DETAIL: {{ printf "%t" $healthDetail | quote }}
 HUGO_API_BASE_URL: {{ .Values.global.apiBaseUrl | default "" | quote }}
 HUGO_BASE_URL: {{ .Values.global.baseUrl | default "" | quote }}
 HUGO_ENV: {{ $env | quote }}
+HUGO_PUBLIC_CORS_ORIGINS: {{ $pub.corsOrigins | default "https://hugo.smldev.net" | quote }}
+HUGO_PUBLIC_DOWNLOADS_BASE_URL: {{ $pub.downloadsBaseUrl | default "https://downloads.hugoai.smldev.net" | quote }}
+HUGO_PUBLIC_PORTAL_URL: {{ $pub.portalUrl | default (.Values.global.baseUrl | default "https://hugoai.smldev.net") | quote }}
 HUGO_RELEASE_VERSION: {{ $ver | quote }}
 HUGO_SECRET_IDS_JSON: {{ toJson ($secrets.secretIds | default dict) | quote }}
 HUGO_SECRET_NAMES_JSON: {{ toJson ($secrets.secretNames | default dict) | quote }}

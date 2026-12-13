@@ -498,6 +498,13 @@ cases:
   deny:
   - approver
   cross_tenant: '404'
+- operationId: listRoutineRunSteps
+  method: GET
+  path: /api/v1/routines/{routineId}/runs/{fireId}/steps
+  allow: *id003
+  deny:
+  - approver
+  cross_tenant: '404'
 - operationId: getRoutineWebhook
   method: GET
   path: /api/v1/routines/{routineId}/webhook
@@ -760,9 +767,8 @@ cases:
 - operationId: openComputerScreen
   method: GET
   path: /api/v1/computers/{computerId}/screen
-  allow: *id006
+  allow: *id003
   deny:
-  - viewer
   - approver
   cross_tenant: '404'
 - operationId: openComputerTerminal
@@ -841,6 +847,37 @@ cases:
   path: /api/v1/sign-in-requests/{requestId}/cancel
   allow: *id005
   deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: submitSignInMFACode
+  method: POST
+  path: /api/v1/sign-in-requests/{requestId}/mfa-code
+  allow:
+  - owner
+  - admin
+  - member
+  - approver
+  deny:
+  - viewer
+  cross_tenant: '404'
+- operationId: listMFASitePolicies
+  method: GET
+  path: /api/v1/mfa/site-policies
+  allow:
+  - owner
+  - admin
+  - member
+  - approver
+  deny:
+  - viewer
+  cross_tenant: n/a
+- operationId: putMFASitePolicy
+  method: PUT
+  path: /api/v1/mfa/site-policies
+  allow: *id002
+  deny:
+  - member
   - viewer
   - approver
   cross_tenant: '404'
@@ -928,6 +965,72 @@ cases:
   - anonymous
   deny: []
   cross_tenant: n/a
+- operationId: listTop20Integrations
+  method: GET
+  path: /api/v1/integrations/top20
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: n/a
+- operationId: listKnownDirectory
+  method: GET
+  path: /api/v1/integrations/directory
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: n/a
+- operationId: discoverDomainIntegrations
+  method: POST
+  path: /api/v1/integrations/discover
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: decideDiscoveredIntegration
+  method: POST
+  path: /api/v1/integrations/discover/{id}:decide
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: listDomainPolicies
+  method: GET
+  path: /api/v1/integrations/domain-policies
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: n/a
+- operationId: putDomainRoutingPolicy
+  method: PUT
+  path: /api/v1/integrations/domain-policies
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
 - operationId: mcpGateway
   method: POST
   path: /api/v1/mcp/gateway
@@ -1074,6 +1177,13 @@ cases:
   allow: *id005
   deny:
   - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: listMemoryJournal
+  method: GET
+  path: /api/v1/bots/{botId}/memory/journal
+  allow: *id003
+  deny:
   - approver
   cross_tenant: '404'
 - operationId: getSharedMemory
@@ -1300,6 +1410,335 @@ cases:
   - viewer
   - approver
   cross_tenant: '404'
+- operationId: getPlatformMaintenance
+  method: GET
+  path: /api/v1/platform/maintenance
+  allow: *id011
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: putPlatformMaintenance
+  method: PUT
+  path: /api/v1/platform/maintenance
+  allow: *id012
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: listPlatformAdmins
+  method: GET
+  path: /api/v1/platform/admins
+  allow: *id011
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: createPlatformAdmin
+  method: POST
+  path: /api/v1/platform/admins
+  allow: *id012
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: updatePlatformAdmin
+  method: PATCH
+  path: /api/v1/platform/admins/{adminId}
+  allow: *id012
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: removePlatformAdmin
+  method: DELETE
+  path: /api/v1/platform/admins/{adminId}
+  allow: *id012
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: listPlatformSecrets
+  method: GET
+  path: /api/v1/platform/secrets
+  allow: *id011
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: createPlatformSecret
+  method: POST
+  path: /api/v1/platform/secrets
+  allow: *id012
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: rotatePlatformSecret
+  method: POST
+  path: /api/v1/platform/secrets/{secretId}/rotate
+  allow: *id012
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: revokePlatformSecret
+  method: POST
+  path: /api/v1/platform/secrets/{secretId}/revoke
+  allow: *id012
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: getPlatformOtelStatus
+  method: GET
+  path: /api/v1/platform/otel/status
+  allow: *id011
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: getPlatformOtelConfig
+  method: GET
+  path: /api/v1/platform/otel/config
+  allow: *id011
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: putPlatformOtelConfig
+  method: PUT
+  path: /api/v1/platform/otel/config
+  allow: *id012
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: validatePlatformOtelConfig
+  method: POST
+  path: /api/v1/platform/otel/validate
+  allow: *id012
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: reloadPlatformOtelConfig
+  method: POST
+  path: /api/v1/platform/otel/reload
+  allow: *id012
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: restartPlatformOtel
+  method: POST
+  path: /api/v1/platform/otel/restart
+  allow: *id012
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: getPlatformBifrostStatus
+  method: GET
+  path: /api/v1/platform/bifrost/status
+  allow: *id011
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: getPlatformBifrostConfig
+  method: GET
+  path: /api/v1/platform/bifrost/config
+  allow: *id011
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: putPlatformBifrostConfig
+  method: PUT
+  path: /api/v1/platform/bifrost/config
+  allow: *id012
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: validatePlatformBifrostConfig
+  method: POST
+  path: /api/v1/platform/bifrost/validate
+  allow: *id012
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: reloadPlatformBifrostConfig
+  method: POST
+  path: /api/v1/platform/bifrost/reload
+  allow: *id012
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: restartPlatformBifrost
+  method: POST
+  path: /api/v1/platform/bifrost/restart
+  allow: *id012
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: listPlatformBifrostProviders
+  method: GET
+  path: /api/v1/platform/bifrost/providers
+  allow: *id011
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: putPlatformBifrostProviderSecret
+  method: PUT
+  path: /api/v1/platform/bifrost/providers/{providerId}/secret
+  allow: *id012
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: revokePlatformBifrostProviderSecret
+  method: POST
+  path: /api/v1/platform/bifrost/providers/{providerId}/revoke
+  allow: *id012
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: testPlatformBifrostProvider
+  method: POST
+  path: /api/v1/platform/bifrost/providers/{providerId}/test
+  allow: *id011
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: getClientVersionPolicy
+  method: GET
+  path: /api/v1/client/version-policy
+  allow:
+  - anonymous
+  deny: []
+  cross_tenant: n/a
+- operationId: putClientVersionPolicy
+  method: PUT
+  path: /api/v1/admin/client-version-policies/{platform}
+  allow:
+  - operator
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: putKnownDirectoryEntry
+  method: PUT
+  path: /api/v1/admin/integrations/directory/{entryId}
+  allow:
+  - operator
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: putPriceListEntry
+  method: PUT
+  path: /api/v1/operator/price-list
+  allow:
+  - operator
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
 - operationId: openTunnel
   method: GET
   path: /api/v1/tunnel
@@ -1453,6 +1892,484 @@ cases:
   method: PUT
   path: /api/v1/credentials/{credentialId}/grants
   allow: *id014
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: listAssignments
+  method: GET
+  path: /api/v1/assignments
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: n/a
+- operationId: createAssignment
+  method: POST
+  path: /api/v1/assignments
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: getAssignment
+  method: GET
+  path: /api/v1/assignments/{id}
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: '404'
+- operationId: cancelAssignment
+  method: POST
+  path: /api/v1/assignments/{id}/cancel
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: getPublicPlatformStatus
+  method: GET
+  path: /api/v1/public/platform-status
+  allow:
+  - anonymous
+  deny: []
+  cross_tenant: n/a
+- operationId: getPublicOpenAPIJSON
+  method: GET
+  path: /api/v1/public/openapi.json
+  allow:
+  - anonymous
+  deny: []
+  cross_tenant: n/a
+- operationId: getPublicOpenAPIYAML
+  method: GET
+  path: /api/v1/public/openapi.yaml
+  allow:
+  - anonymous
+  deny: []
+  cross_tenant: n/a
+- operationId: getPrivateOpenAPIJSON
+  method: GET
+  path: /api/v1/openapi.json
+  allow:
+  - operator
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: '403'
+- operationId: getPrivateOpenAPIYAML
+  method: GET
+  path: /api/v1/openapi.yaml
+  allow:
+  - operator
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: '403'
+- operationId: listPublicAuthProviders
+  method: GET
+  path: /api/v1/auth/providers
+  allow:
+  - anonymous
+  deny: []
+  cross_tenant: n/a
+- operationId: startAppAuthHandoff
+  method: POST
+  path: /api/v1/auth/app/handoffs
+  allow:
+  - anonymous
+  deny: []
+  cross_tenant: n/a
+- operationId: completeAppAuthHandoff
+  method: POST
+  path: /api/v1/auth/app/handoffs/{handoffId}/complete
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: '404'
+- operationId: exchangeAppAuthHandoff
+  method: POST
+  path: /api/v1/auth/app/handoffs/exchange
+  allow:
+  - anonymous
+  deny: []
+  cross_tenant: n/a
+- operationId: createReauthRequest
+  method: POST
+  path: /api/v1/auth/reauth/requests
+  allow:
+  - anonymous
+  deny: []
+  cross_tenant: n/a
+- operationId: listReauthRequests
+  method: GET
+  path: /api/v1/auth/reauth/requests
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: n/a
+- operationId: approveReauthRequest
+  method: POST
+  path: /api/v1/auth/reauth/requests/{requestId}/approve
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: '404'
+- operationId: pollReauthRequest
+  method: POST
+  path: /api/v1/auth/reauth/requests/{requestId}/poll
+  allow:
+  - anonymous
+  deny: []
+  cross_tenant: n/a
+- operationId: getMyProfile
+  method: GET
+  path: /api/v1/me/profile
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: n/a
+- operationId: updateMyProfile
+  method: PATCH
+  path: /api/v1/me/profile
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: n/a
+- operationId: listMyAuthMethods
+  method: GET
+  path: /api/v1/me/auth-methods
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: n/a
+- operationId: listMyTokens
+  method: GET
+  path: /api/v1/me/tokens
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: n/a
+- operationId: revokeMyToken
+  method: DELETE
+  path: /api/v1/me/tokens/{tokenId}
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: '404'
+- operationId: listTokenPolicies
+  method: GET
+  path: /api/v1/token-policies
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: n/a
+- operationId: putTokenPolicy
+  method: PUT
+  path: /api/v1/token-policies/{tokenClass}
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: listPlatformTokenPolicies
+  method: GET
+  path: /api/v1/platform/token-policies
+  allow:
+  - operator
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: putPlatformTokenPolicy
+  method: PUT
+  path: /api/v1/platform/token-policies/{tokenClass}
+  allow:
+  - operator
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: sendNotification
+  method: POST
+  path: /api/v1/notifications/send
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: listNotifications
+  method: GET
+  path: /api/v1/notifications
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: n/a
+- operationId: listNotificationEndpoints
+  method: GET
+  path: /api/v1/notifications/endpoints
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: n/a
+- operationId: getNotification
+  method: GET
+  path: /api/v1/notifications/{notificationId}
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: '404'
+- operationId: markNotificationRead
+  method: POST
+  path: /api/v1/notifications/{notificationId}/read
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: '404'
+- operationId: listKnowledgeEntries
+  method: GET
+  path: /api/v1/knowledge
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: n/a
+- operationId: getKnowledgeEntry
+  method: GET
+  path: /api/v1/knowledge/{entryId}
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: putKnowledgeEntry
+  method: PUT
+  path: /api/v1/knowledge
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: deleteKnowledgeEntry
+  method: DELETE
+  path: /api/v1/knowledge/{entryId}
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: listKnowledgeRevisions
+  method: GET
+  path: /api/v1/knowledge/{entryId}/revisions
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: undoKnowledgeEntry
+  method: POST
+  path: /api/v1/knowledge/{entryId}/undo
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: approveKnowledgeProposal
+  method: POST
+  path: /api/v1/knowledge/{entryId}/approve
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: rejectKnowledgeProposal
+  method: POST
+  path: /api/v1/knowledge/{entryId}/reject
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: promoteKnowledgeEntry
+  method: POST
+  path: /api/v1/knowledge/{entryId}/promote
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: getStorageSummary
+  method: GET
+  path: /api/v1/storage/summary
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: '404'
+- operationId: listStorageObjects
+  method: GET
+  path: /api/v1/storage/objects
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: '404'
+- operationId: putStoragePolicy
+  method: PUT
+  path: /api/v1/storage/policy
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: pinStorageObject
+  method: POST
+  path: /api/v1/storage/objects/{sha}/pin
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: unpinStorageObject
+  method: POST
+  path: /api/v1/storage/objects/{sha}/unpin
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: clearLocalCache
+  method: POST
+  path: /api/v1/storage/cache/clear
+  allow:
+  - owner
+  - admin
+  - member
   deny:
   - viewer
   - approver

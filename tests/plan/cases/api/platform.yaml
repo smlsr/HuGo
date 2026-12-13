@@ -1,0 +1,225 @@
+# API-PLATFORM contract cases (getFleetDetail, listPlans, putPlan,
+# plus CR-009 getClientVersionPolicy, putClientVersionPolicy,
+# putKnownDirectoryEntry and CR-012 putPriceListEntry).
+cases:
+  # --- Matrix allow / deny / cross-tenant 404 cases ---
+  - id: platform-get-fleet-detail
+    name: Get fleet detail (operator only, cross-tenant 404)
+    operationId: getFleetDetail
+    area: platform
+    tags: [platform, API-PLATFORM, AC-1, AC-4, AC-5]
+    method: GET
+    path: /api/v1/admin/fleet
+    allow:
+      - operator
+    deny:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    cross_tenant: "404"
+
+  - id: platform-list-plans
+    name: List plans (operator only, cross-tenant 404)
+    operationId: listPlans
+    area: platform
+    tags: [platform, API-PLATFORM, AC-1, AC-4, AC-5]
+    method: GET
+    path: /api/v1/admin/plans
+    allow:
+      - operator
+    deny:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    cross_tenant: "404"
+
+  - id: platform-put-plan
+    name: Put plan (operator only, cross-tenant 404)
+    operationId: putPlan
+    area: platform
+    tags: [platform, API-PLATFORM, AC-1, AC-4, AC-5]
+    method: PUT
+    path: /api/v1/admin/plans/{planId}
+    path_params:
+      planId: pro
+    body:
+      name: Pro
+      entitlements:
+        max_bots: 10
+        max_computers: 2
+        always_on: true
+    allow:
+      - operator
+    deny:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    cross_tenant: "404"
+
+  - id: platform-get-client-version-policy
+    name: Get client version policy (public anonymous, Cache-Control no-store)
+    operationId: getClientVersionPolicy
+    area: platform
+    tags: [platform, API-PLATFORM, CR-009, AC-1]
+    method: GET
+    path: /api/v1/client/version-policy
+    query:
+      platform: web
+    allow:
+      - anonymous
+    deny: []
+    cross_tenant: "n/a"
+
+  - id: platform-put-client-version-policy
+    name: Put client version policy (operator only, cross-tenant 404)
+    operationId: putClientVersionPolicy
+    area: platform
+    tags: [platform, API-PLATFORM, CR-009, AC-1, AC-4, AC-5]
+    method: PUT
+    path: /api/v1/admin/client-version-policies/{platform}
+    path_params:
+      platform: web
+    body:
+      min_supported_version: "0.1.0"
+      recommended_version: "0.1.0"
+      force_update: false
+      update_url: "https://hugo.localtest.me/update/web"
+      release_notes_url: "https://hugo.localtest.me/releases/0.1.0"
+      message: "Current supported release"
+    allow:
+      - operator
+    deny:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    cross_tenant: "404"
+
+  - id: platform-put-known-directory-entry
+    name: Put known connector directory entry (operator only, cross-tenant 404)
+    operationId: putKnownDirectoryEntry
+    area: platform
+    tags: [platform, API-PLATFORM, CR-009, AC-1, AC-4, AC-5]
+    method: PUT
+    path: /api/v1/admin/integrations/directory/{entryId}
+    path_params:
+      entryId: dir-github-mcp
+    body:
+      domain_pattern: github.com
+      vendor_name: GitHub
+      connector_kind: mcp
+      endpoint_url: "https://api.githubcopilot.com/mcp/"
+      transport: streamable_http
+      auth_method: oauth21
+      trust_tier: verified_vendor
+      capabilities:
+        - issues.read
+        - pull_requests.write
+      signature: "ed25519:signed-github-mcp-v1"
+    allow:
+      - operator
+    deny:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    cross_tenant: "404"
+
+  - id: platform-put-price-list-entry
+    name: Put versioned SKU price list entry (operator only, cross-tenant 404)
+    operationId: putPriceListEntry
+    area: platform
+    tags: [platform, API-PLATFORM, CR-012, AC-1, AC-4, AC-5]
+    method: PUT
+    path: /api/v1/operator/price-list
+    body:
+      model: anthropic/claude-sonnet-4-6
+      sku_kind: llm
+      provider: anthropic
+      upstream_model: claude-sonnet-4-6
+      unit_kind: token
+      input_per_mtok_micros: 3000000
+      output_per_mtok_micros: 15000000
+      cache_read_per_mtok_micros: 300000
+      cache_write_per_mtok_micros: 3750000
+      reasoning_per_mtok_micros: 15000000
+      markup_bps: 1000
+      rate_card_version: v1
+      enabled: true
+    allow:
+      - operator
+    deny:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    cross_tenant: "404"
+
+  # --- Explicit validation (422 problem+json with pointer) cases ---
+  - id: platform-put-plan-invalid-422
+    name: Put plan with missing name returns 422 problem+json with pointer
+    operationId: putPlan
+    area: platform
+    tags: [platform, API-PLATFORM, AC-2]
+    method: PUT
+    path: /api/v1/admin/plans/{planId}
+    path_params:
+      planId: pro
+    persona: operator@hugo.test
+    account: acme
+    body:
+      entitlements:
+        max_bots: 5
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      pointer: /name
+    validate_schema: true
+
+  - id: platform-put-version-policy-invalid-422
+    name: Put client version policy with min > recommended returns 422 with pointer
+    operationId: putClientVersionPolicy
+    area: platform
+    tags: [platform, API-PLATFORM, CR-009, AC-2]
+    method: PUT
+    path: /api/v1/admin/client-version-policies/{platform}
+    path_params:
+      platform: web
+    persona: operator@hugo.test
+    account: acme
+    body:
+      min_supported_version: "2.0.0"
+      recommended_version: "1.0.0"
+      update_url: "https://hugo.localtest.me/update/web"
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      pointer: /min_supported_version
+    validate_schema: true
+
+  - id: platform-put-price-list-invalid-422
+    name: Put price list entry with negative rate returns 422 with pointer
+    operationId: putPriceListEntry
+    area: platform
+    tags: [platform, API-PLATFORM, CR-012, AC-2]
+    method: PUT
+    path: /api/v1/operator/price-list
+    persona: operator@hugo.test
+    account: acme
+    body:
+      model: openai/gpt-5
+      input_per_mtok_micros: -1
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      pointer: /input_per_mtok_micros
+    validate_schema: true

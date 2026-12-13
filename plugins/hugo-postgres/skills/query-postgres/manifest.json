@@ -1,0 +1,33 @@
+{
+  "id": "query-postgres",
+  "version": "1.0.0",
+  "triggerTerms": [
+    "query postgres",
+    "inspect postgres schema",
+    "run readonly sql"
+  ],
+  "requiredCapabilities": [
+    "mcp:postgres"
+  ],
+  "actionKinds": [
+    "read"
+  ],
+  "parameters": {
+    "type": "object",
+    "required": [
+      "question"
+    ],
+    "properties": {
+      "question": {
+        "type": "string",
+        "description": "Analytical question or schema lookup."
+      },
+      "max_rows": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 200,
+        "default": 50
+      }
+    }
+  }
+}

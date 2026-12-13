@@ -1,0 +1,62 @@
+{
+  "site": "facebook.com",
+  "start_url": "https://www.facebook.com/pages/",
+  "title": "Pages | Facebook (Fixture)",
+  "initial_state": "pages_index",
+  "states": {
+    "pages_index": {
+      "nodes": [
+        { "ref": "e1", "role": "link", "name": "Acme Official" },
+        { "ref": "e2", "role": "link", "name": "Acme Support" }
+      ]
+    },
+    "acme_official_page": {
+      "nodes": [
+        { "ref": "e10", "role": "button", "name": "Create post" },
+        { "ref": "e11", "role": "main", "name": "Acme Official Page" }
+      ]
+    },
+    "acme_official_composer": {
+      "nodes": [
+        { "ref": "e12", "role": "dialog", "name": "Create post" },
+        { "ref": "e13", "role": "textbox", "name": "Write something to Acme Official..." },
+        { "ref": "e14", "role": "button", "name": "Post" }
+      ]
+    },
+    "acme_official_published": {
+      "nodes": [
+        { "ref": "e10", "role": "button", "name": "Create post" },
+        { "ref": "e11", "role": "main", "name": "Acme Official Page" },
+        { "ref": "e15", "role": "status", "name": "Post published" }
+      ]
+    },
+    "acme_support_page": {
+      "nodes": [
+        { "ref": "e20", "role": "button", "name": "Create post" },
+        { "ref": "e21", "role": "main", "name": "Acme Support Page" }
+      ]
+    },
+    "acme_support_composer": {
+      "nodes": [
+        { "ref": "e22", "role": "dialog", "name": "Create post" },
+        { "ref": "e23", "role": "textbox", "name": "Write something to Acme Support..." },
+        { "ref": "e24", "role": "button", "name": "Post" }
+      ]
+    },
+    "acme_support_published": {
+      "nodes": [
+        { "ref": "e20", "role": "button", "name": "Create post" },
+        { "ref": "e21", "role": "main", "name": "Acme Support Page" },
+        { "ref": "e25", "role": "status", "name": "Post published" }
+      ]
+    }
+  },
+  "transitions": [
+    { "from": "pages_index", "on_action": "click", "target_ref": "e1", "to": "acme_official_page" },
+    { "from": "acme_official_page", "on_action": "click", "target_ref": "e10", "to": "acme_official_composer" },
+    { "from": "acme_official_composer", "on_action": "click", "target_ref": "e14", "to": "acme_official_published" },
+    { "from": "pages_index", "on_action": "click", "target_ref": "e2", "to": "acme_support_page" },
+    { "from": "acme_support_page", "on_action": "click", "target_ref": "e20", "to": "acme_support_composer" },
+    { "from": "acme_support_composer", "on_action": "click", "target_ref": "e24", "to": "acme_support_published" }
+  ]
+}

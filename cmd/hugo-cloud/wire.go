@@ -6,22 +6,47 @@ import (
 
 	"github.com/hugo-ai/hugo/internal/auth/apikeys"
 	authdevices "github.com/hugo-ai/hugo/internal/auth/devices"
+	provideradmin "github.com/hugo-ai/hugo/internal/auth/provideradmin"
 	authproviders "github.com/hugo-ai/hugo/internal/auth/providers"
+	scimgroups "github.com/hugo-ai/hugo/internal/auth/scim/groups"
+	scimusers "github.com/hugo-ai/hugo/internal/auth/scim/users"
+	authweb "github.com/hugo-ai/hugo/internal/auth/web"
 	authzenforcer "github.com/hugo-ai/hugo/internal/authz/enforcer"
 	authzload "github.com/hugo-ai/hugo/internal/authz/load"
 	browserrouter "github.com/hugo-ai/hugo/internal/browser/router"
 	accountsapi "github.com/hugo-ai/hugo/internal/cloud/api/accounts"
 	approvalsapi "github.com/hugo-ai/hugo/internal/cloud/api/approvals"
+	"github.com/hugo-ai/hugo/internal/cloud/api/assignments"
 	cloudaudit "github.com/hugo-ai/hugo/internal/cloud/api/audit"
+	botsapi "github.com/hugo-ai/hugo/internal/cloud/api/bots"
+	cloudchannels "github.com/hugo-ai/hugo/internal/cloud/api/channels"
+	"github.com/hugo-ai/hugo/internal/cloud/api/computerctl"
+	computersapi "github.com/hugo-ai/hugo/internal/cloud/api/computers"
+	conversationsapi "github.com/hugo-ai/hugo/internal/cloud/api/conversations"
 	"github.com/hugo-ai/hugo/internal/cloud/api/credentials"
+	cloudknowledge "github.com/hugo-ai/hugo/internal/cloud/api/knowledge"
+	apimcp "github.com/hugo-ai/hugo/internal/cloud/api/mcp"
+	cloudmemory "github.com/hugo-ai/hugo/internal/cloud/api/memory"
+	platformapi "github.com/hugo-ai/hugo/internal/cloud/api/platform"
 	pluginsapi "github.com/hugo-ai/hugo/internal/cloud/api/plugins"
 	policiesapi "github.com/hugo-ai/hugo/internal/cloud/api/policies"
+	publicapi "github.com/hugo-ai/hugo/internal/cloud/api/public"
 	apipush "github.com/hugo-ai/hugo/internal/cloud/api/push"
+	routinesapi "github.com/hugo-ai/hugo/internal/cloud/api/routines"
 	runsapi "github.com/hugo-ai/hugo/internal/cloud/api/runs"
+	apisignin "github.com/hugo-ai/hugo/internal/cloud/api/signin"
 	skillsapi "github.com/hugo-ai/hugo/internal/cloud/api/skills"
+	storageapi "github.com/hugo-ai/hugo/internal/cloud/api/storage"
+	teachapi "github.com/hugo-ai/hugo/internal/cloud/api/teach"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
+	"github.com/hugo-ai/hugo/internal/cloud/blobs"
 	"github.com/hugo-ai/hugo/internal/cloud/entitlements"
 	"github.com/hugo-ai/hugo/internal/cloud/fleet"
+	inferproxy "github.com/hugo-ai/hugo/internal/cloud/inference/proxy"
+	"github.com/hugo-ai/hugo/internal/cloud/mcpgateway"
+	"github.com/hugo-ai/hugo/internal/cloud/registry"
+	"github.com/hugo-ai/hugo/internal/cloud/versiongate"
+	"github.com/hugo-ai/hugo/internal/inference/selector"
 	"github.com/hugo-ai/hugo/internal/inference/stage"
 	integrationcatalog "github.com/hugo-ai/hugo/internal/integrations/catalog"
 	"github.com/hugo-ai/hugo/internal/mfa"
@@ -31,6 +56,10 @@ import (
 	mcpskills "github.com/hugo-ai/hugo/internal/store/mcp-skills"
 	"github.com/hugo-ai/hugo/internal/store/modelprofiles"
 	prodcapstore "github.com/hugo-ai/hugo/internal/store/prodcap"
+	synccommands "github.com/hugo-ai/hugo/internal/sync/commands"
+	tunnelforward "github.com/hugo-ai/hugo/internal/tunnel/forward"
+	tunnelhub "github.com/hugo-ai/hugo/internal/tunnel/hub"
+	tunnelrouting "github.com/hugo-ai/hugo/internal/tunnel/routing"
 	"github.com/hugo-ai/hugo/internal/vault"
 )
 
@@ -71,6 +100,8 @@ func init() {
 	register(modelprofiles.WireCloud)
 	register(corestore.WireApp)
 	register(authproviders.WireApp)
+	register(provideradmin.WireApp)
+	register(authweb.WireApp)
 	register(authzload.WireApp)
 	register(capabilities.WireCloud)
 	register(vault.WireCloud)
@@ -80,6 +111,7 @@ func init() {
 	register(mfa.WireCloud)
 	register(integrationcatalog.WireCloud)
 	register(stage.WireApp)
+	register(synccommands.WireCloud)
 	register(apipush.WireApp)
 	register(pluginsapi.WireApp)
 	register(apikeys.WireApp)
@@ -91,5 +123,32 @@ func init() {
 	register(credentials.WireApp)
 	register(entitlements.WireApp)
 	register(authdevices.WireApp)
+	register(tunnelhub.WireApp)
+	register(tunnelrouting.WireApp)
+	register(tunnelforward.WireApp)
+	register(synccommands.WireHub)
 	register(skillsapi.WireCloud)
+	register(selector.WireApp)
+	register(conversationsapi.WireApp)
+	register(apisignin.WireApp)
+	register(cloudchannels.WireApp)
+	register(assignments.WireApp)
+	register(computerctl.WireApp)
+	register(platformapi.WireApp)
+	register(mcpgateway.WireApp)
+	register(teachapi.WireApp)
+	register(blobs.WireApp)
+	register(storageapi.WireApp)
+	register(registry.WireApp)
+	register(routinesapi.WireApp)
+	register(cloudmemory.WireApp)
+	register(cloudknowledge.WireApp)
+	register(botsapi.WireApp)
+	register(inferproxy.WireApp)
+	register(scimusers.WireApp)
+	register(scimgroups.WireApp)
+	register(apimcp.WireApp)
+	register(publicapi.WireApp)
+	register(computersapi.WireApp)
+	register(versiongate.WireApp)
 }

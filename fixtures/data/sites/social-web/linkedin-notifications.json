@@ -1,0 +1,34 @@
+{
+  "site": "linkedin.com",
+  "start_url": "https://www.linkedin.com/notifications/",
+  "title": "Notifications | LinkedIn (Fixture)",
+  "initial_state": "loading",
+  "states": {
+    "loading": {
+      "nodes": [
+        { "ref": "e1", "role": "region", "name": "Notifications" },
+        { "ref": "e2", "role": "tab", "name": "All" },
+        { "ref": "e3", "role": "tab", "name": "My posts" },
+        { "ref": "e4", "role": "tab", "name": "Mentions" }
+      ]
+    },
+    "all_selected": {
+      "nodes": [
+        { "ref": "e1", "role": "region", "name": "Notifications" },
+        { "ref": "e2", "role": "tab", "name": "All" },
+        {
+          "ref": "e10",
+          "role": "list",
+          "name": "Notification list",
+          "children": [
+            { "ref": "e11", "role": "listitem", "name": "Ada Lovelace commented on your Q3 engineering update (2h ago)" },
+            { "ref": "e12", "role": "listitem", "name": "Grace Hopper mentioned you in a post about deterministic replay (5h ago)" }
+          ]
+        }
+      ]
+    }
+  },
+  "transitions": [
+    { "from": "loading", "on_action": "click", "target_ref": "e2", "to": "all_selected" }
+  ]
+}

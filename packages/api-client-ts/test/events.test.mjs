@@ -41,8 +41,8 @@ const baseEnvelope = {
   bot_id: '01J000000000000000000000CC',
 };
 
-test('EVENT_TYPES exposes all 47 sorted AsyncAPI event types', () => {
-  assert.equal(EVENT_TYPES.length, 47);
+test('EVENT_TYPES exposes all 53 sorted AsyncAPI event types', () => {
+  assert.equal(EVENT_TYPES.length, 53);
   const sorted = [...EVENT_TYPES].sort();
   assert.deepEqual([...EVENT_TYPES], sorted);
   for (const t of EVENT_TYPES) {
@@ -187,6 +187,20 @@ test('aligned ports enums parse cleanly across approval, message, computer, and 
         health: 'degraded',
         previous_health: 'healthy',
         latency_ms: 480,
+      },
+    },
+    {
+      type: 'assignment.created',
+      data: {
+        assignment_id: '01J00000000000000000000A01',
+        root_id: '01J00000000000000000000R01',
+        parent_id: null,
+        depth: 1,
+        requester_bot_id: '01J00000000000000000000B01',
+        assignee_bot_id: '01J00000000000000000000B02',
+        mode: 'work',
+        status: 'open',
+        artifact_count: 1,
       },
     },
   ];

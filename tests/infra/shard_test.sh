@@ -173,7 +173,8 @@ assert pr_types == ["opened", "synchronize", "reopened", "ready_for_review"], (
 jobs = fast["jobs"]
 assert set(jobs.keys()) == {"plan", "cloud-build", "segment", "fast-required"}, f"unexpected fast.yml jobs: {set(jobs.keys())}"
 assert jobs["plan"]["runs-on"] == "ubuntu-slim"
-assert jobs["cloud-build"]["runs-on"] == "ubuntu-slim"
+# cloud-build waits on up to 45m Cloud Build runs (timeout-minutes: 50); ubuntu-slim hard-caps jobs at 15m.
+assert jobs["cloud-build"]["runs-on"] == "ubuntu-latest"
 assert "plan" in jobs["cloud-build"]["needs"]
 assert "plan" in jobs["segment"]["needs"]
 assert jobs["segment"]["uses"] == "./.github/workflows/_segment.yml"

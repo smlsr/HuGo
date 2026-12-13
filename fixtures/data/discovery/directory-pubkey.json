@@ -1,0 +1,6 @@
+{
+  "algorithm": "Ed25519",
+  "description": "Deterministic offline test verification public key for fixtures/data/discovery/directory.json (no private key stored on disk).",
+  "key_id": "hugo-dir-offline-2026",
+  "public_key_hex": "fe93e1b3609e93bf02aedd2d0aa58658937c7b952fdb0353af2b19192e1e3c44"
+}

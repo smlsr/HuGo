@@ -1,0 +1,196 @@
+# AUTH-SCIM-GROUPS contract cases for RFC 7643/7644 SCIM 2.0 Groups provisioning
+# mapped to grants via grants.Apply (api/openapi/paths/scim.yaml, x-authz: {obj: scim, act: admin}).
+cases:
+  - id: AUTH-SCIM-GROUPS-AC4-list-owner-acme
+    name: AC-4/AC-6 scimListGroups allowed for owner@acme.test
+    operationId: scimListGroups
+    area: scim
+    tags: [AUTH-SCIM-GROUPS, AC-4, AC-6]
+    method: GET
+    path: /scim/v2/Groups
+    persona: owner@acme.test
+    account: acme
+    headers:
+      Accept: application/scim+json
+    expected_status: 200
+    validate_schema: true
+
+  - id: AUTH-SCIM-GROUPS-AC7-list-filter-displayname
+    name: AC-7 scimListGroups supports RFC 7644 eq filter on displayName
+    operationId: scimListGroups
+    area: scim
+    tags: [AUTH-SCIM-GROUPS, AC-7]
+    method: GET
+    path: /scim/v2/Groups
+    persona: owner@acme.test
+    account: acme
+    query:
+      filter: 'displayName eq "hugo-admins"'
+      startIndex: "1"
+      count: "10"
+    headers:
+      Accept: application/scim+json
+    expected_status: 200
+    validate_schema: true
+
+  - id: AUTH-SCIM-GROUPS-AC7-list-invalid-filter
+    name: AC-7 scimListGroups rejects unsupported filter syntax with 400 invalidFilter
+    operationId: scimListGroups
+    area: scim
+    tags: [AUTH-SCIM-GROUPS, AC-7]
+    method: GET
+    path: /scim/v2/Groups
+    persona: owner@acme.test
+    account: acme
+    query:
+      filter: 'displayName sw "hugo"'
+    headers:
+      Accept: application/scim+json
+    expected_status: 400
+    expected_json:
+      scimType: invalidFilter
+      status: "400"
+    validate_schema: true
+
+  - id: AUTH-SCIM-GROUPS-AC5-list-deny-admin-acme
+    name: AC-5 scimListGroups denied with 403 for admin@acme.test
+    operationId: scimListGroups
+    area: scim
+    tags: [AUTH-SCIM-GROUPS, AC-5]
+    method: GET
+    path: /scim/v2/Groups
+    persona: admin@acme.test
+    account: acme
+    expected_status: 403
+    expected_json:
+      code: forbidden
+    validate_schema: true
+
+  - id: AUTH-SCIM-GROUPS-AC5-list-deny-anonymous
+    name: AC-5 scimListGroups rejects unauthenticated caller with 401
+    operationId: scimListGroups
+    area: scim
+    tags: [AUTH-SCIM-GROUPS, AC-5]
+    method: GET
+    path: /scim/v2/Groups
+    persona: anonymous
+    expected_status: 401
+    expected_json:
+      code: invalid_credentials
+    validate_schema: true
+
+  - id: AUTH-SCIM-GROUPS-AC5-list-cross-tenant-404
+    name: AC-5 scimListGroups cross-tenant acme addressed by owner@globex.test returns 404
+    operationId: scimListGroups
+    area: scim
+    tags: [AUTH-SCIM-GROUPS, AC-5]
+    method: GET
+    path: /scim/v2/Groups
+    persona: owner@globex.test
+    account: acme
+    headers:
+      X-Hugo-Account: acme
+    expected_status: 404
+    expected_json:
+      code: not_found
+    validate_schema: true
+
+  - id: AUTH-SCIM-GROUPS-AC1-create-mapped-group
+    name: AC-1 scimCreateGroup creates mapped SCIM group returning 201 Created
+    operationId: scimCreateGroup
+    area: scim
+    tags: [AUTH-SCIM-GROUPS, AC-1]
+    method: POST
+    path: /scim/v2/Groups
+    persona: owner@acme.test
+    account: acme
+    headers:
+      Content-Type: application/scim+json
+      Accept: application/scim+json
+    body:
+      schemas:
+        - urn:ietf:params:scim:schemas:core:2.0:Group
+      displayName: hugo-admins
+    expected_status: 201
+    expected_json:
+      displayName: hugo-admins
+    validate_schema: true
+
+  - id: AUTH-SCIM-GROUPS-AC2-create-unmapped-group
+    name: AC-2 scimCreateGroup creates unmapped group without creating grants
+    operationId: scimCreateGroup
+    area: scim
+    tags: [AUTH-SCIM-GROUPS, AC-2]
+    method: POST
+    path: /scim/v2/Groups
+    persona: owner@acme.test
+    account: acme
+    headers:
+      Content-Type: application/scim+json
+      Accept: application/scim+json
+    body:
+      schemas:
+        - urn:ietf:params:scim:schemas:core:2.0:Group
+      displayName: unmapped-team
+    expected_status: 201
+    expected_json:
+      displayName: unmapped-team
+    validate_schema: true
+
+  - id: AUTH-SCIM-GROUPS-AC1-patch-add-member
+    name: AC-1 scimPatchGroup adds member to hugo-admins granting mapped admin role
+    operationId: scimPatchGroup
+    area: scim
+    tags: [AUTH-SCIM-GROUPS, AC-1]
+    method: PATCH
+    path: /scim/v2/Groups/{id}
+    persona: owner@acme.test
+    account: acme
+    headers:
+      Content-Type: application/scim+json
+      Accept: application/scim+json
+    body:
+      schemas:
+        - urn:ietf:params:scim:api:messages:2.0:PatchOp
+      Operations:
+        - op: add
+          path: members
+          value:
+            - value: "01J00000000000000000000010"
+    expected_status: 200
+    validate_schema: true
+
+  - id: AUTH-SCIM-GROUPS-AC5-patch-cross-tenant-404
+    name: AC-5 scimPatchGroup cross-tenant group returns 404 without leaking existence
+    operationId: scimPatchGroup
+    area: scim
+    tags: [AUTH-SCIM-GROUPS, AC-5]
+    method: PATCH
+    path: /scim/v2/Groups/{id}
+    persona: owner@globex.test
+    account: globex
+    headers:
+      Content-Type: application/scim+json
+      Accept: application/scim+json
+    body:
+      schemas:
+        - urn:ietf:params:scim:api:messages:2.0:PatchOp
+      Operations:
+        - op: add
+          path: members
+          value:
+            - value: "01J00000000000000000000010"
+    expected_status: 404
+    validate_schema: true
+
+  - id: AUTH-SCIM-GROUPS-AC7-delete-group
+    name: AC-7 scimDeleteGroup revokes SSO-owned grants and returns 204
+    operationId: scimDeleteGroup
+    area: scim
+    tags: [AUTH-SCIM-GROUPS, AC-7]
+    method: DELETE
+    path: /scim/v2/Groups/{id}
+    persona: owner@acme.test
+    account: acme
+    expected_status: 204
+    validate_schema: true

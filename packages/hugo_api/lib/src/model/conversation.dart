@@ -32,6 +32,8 @@ class Conversation {
 
      this.parentId,
 
+     this.activeSelection,
+
      this.createdAt,
   });
 
@@ -107,6 +109,19 @@ class Conversation {
 
 
 
+      /// Optional per-conversation model selection override (CR-010).
+  @JsonKey(
+    
+    name: r'active_selection',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final Map<String, Object?>? activeSelection;
+
+
+
   @JsonKey(
     
     name: r'created_at',
@@ -129,6 +144,7 @@ class Conversation {
       other.kind == kind &&
       other.title == title &&
       other.parentId == parentId &&
+      other.activeSelection == activeSelection &&
       other.createdAt == createdAt;
 
     @override
@@ -139,6 +155,7 @@ class Conversation {
         kind.hashCode +
         title.hashCode +
         parentId.hashCode +
+        activeSelection.hashCode +
         createdAt.hashCode;
 
   factory Conversation.fromJson(Map<String, dynamic> json) => _$ConversationFromJson(json);

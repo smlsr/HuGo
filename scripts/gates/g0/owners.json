@@ -138,6 +138,20 @@
         "action": "Verify HTTPRoute hugo-api-route /api/ rule, TLS state, and hugo-cloud-api planned/auth middleware in namespace hugo."
       }
     },
+    "public-platform-status": {
+      "local": {
+        "owner": "INF-CLOUD-SKELETON",
+        "action": "Verify local Caddy /api/ routing and inspect make logs S=hugo-cloud-api for GET /api/v1/public/platform-status (200 JSON with schemaVersion=1 and X-Hugo-Version)."
+      },
+      "dev": {
+        "owner": "INF-TF-EDGE",
+        "action": "Verify HTTPRoute hugo-api-route /api/ rule and hugo-cloud-api public platform-status handler in namespace hugo."
+      }
+    },
+    "portal-public-status": {
+      "owner": "INF-TF-EDGE",
+      "action": "Verify HTTPRoute hugo-portal-api-route (/api/ on portal host) and hugo-cloud-api deployment in namespace hugo."
+    },
     "hub-tunnel": {
       "owner": "INF-CLOUD-SKELETON",
       "action": "Verify /api/v1/tunnel ingress routing and inspect hugo-cloud-hub logs (make logs S=hugo-cloud-hub or kubectl -n hugo logs deploy/hugo-cloud-hub)."
@@ -276,6 +290,10 @@
       "owner": "INF-HUGOD-SKELETON",
       "action": "Run make up and inspect make logs S=hugod; verify socket /run/hugo/hugod.sock, 127.0.0.1:7717, and hugo --socket version parity."
     },
+    "hugo-boxd": {
+      "owner": "BOX-TRANSPORT",
+      "action": "Verify hugo-boxd /healthz version parity and unauthenticated /box 401 enforcement via scripts/ready.d/26-boxd.sh."
+    },
     "otel-healthz": {
       "owner": "INF-COMPOSE-OTEL",
       "action": "Run make up and inspect make logs S=hugo-otel-collector for /_shim/otel/healthz."
@@ -283,6 +301,16 @@
     "collector-file": {
       "owner": "INF-COMPOSE-OTEL",
       "action": "Run make verify-otel and verify .local/otel/*.jsonl receives spans and metrics from local services."
+    },
+    "clean-logs": {
+      "local": {
+        "owner": "CAP-CLEAN-LOG-SWEEP",
+        "action": "Run python3 scripts/stack/clean_logs_check.py --env local and resolve every unexpected WARN / ERROR across docker-compose services and .local/otel/logs.jsonl before re-running make ready."
+      },
+      "dev": {
+        "owner": "CAP-CLEAN-LOG-SWEEP",
+        "action": "Run python3 scripts/stack/clean_logs_check.py --env dev and resolve every unexpected WARN / ERROR in Google Cloud Logging before re-running make ready ENV=dev."
+      }
     },
     "otlp": {
       "local": {

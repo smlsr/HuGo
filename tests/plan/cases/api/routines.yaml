@@ -1,0 +1,166 @@
+# Contract test cases for Cloud API routines operations (API-ROUTINES + CR-009 D-055).
+# Covers all 8 routine operations across allowed roles, denied roles (403), and
+# cross-tenant isolation (404).
+cases:
+- id: api-routines-list
+  name: List routines for a bot (allow/deny/cross-tenant)
+  operationId: listRoutines
+  area: api-routines
+  tags:
+  - API-ROUTINES
+  - routines
+  method: GET
+  path: /api/v1/bots/{botId}/routines
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: '404'
+  validate_schema: true
+
+- id: api-routines-create
+  name: Create routine for a bot (allow/deny/cross-tenant)
+  operationId: createRoutine
+  area: api-routines
+  tags:
+  - API-ROUTINES
+  - routines
+  method: POST
+  path: /api/v1/bots/{botId}/routines
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+  body:
+    name: Contract routine
+    instruction: Summarize daily status.
+    enabled: true
+    retry: safe
+    workflow_mode: single
+  validate_schema: true
+
+- id: api-routines-get
+  name: Get routine by ID (allow/deny/cross-tenant)
+  operationId: getRoutine
+  area: api-routines
+  tags:
+  - API-ROUTINES
+  - routines
+  method: GET
+  path: /api/v1/routines/{routineId}
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: '404'
+  validate_schema: true
+
+- id: api-routines-update
+  name: Update routine by ID (allow/deny/cross-tenant)
+  operationId: updateRoutine
+  area: api-routines
+  tags:
+  - API-ROUTINES
+  - routines
+  method: PATCH
+  path: /api/v1/routines/{routineId}
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+  body:
+    enabled: true
+  validate_schema: true
+
+- id: api-routines-delete
+  name: Delete routine by ID (allow/deny/cross-tenant)
+  operationId: deleteRoutine
+  area: api-routines
+  tags:
+  - API-ROUTINES
+  - routines
+  method: DELETE
+  path: /api/v1/routines/{routineId}
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+  validate_schema: true
+
+- id: api-routines-run-now
+  name: Run routine now (allow/deny/cross-tenant)
+  operationId: runRoutineNow
+  area: api-routines
+  tags:
+  - API-ROUTINES
+  - routines
+  method: POST
+  path: /api/v1/routines/{routineId}/run
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+  body:
+    event_id: contract-run-now
+  validate_schema: true
+
+- id: api-routines-list-runs
+  name: List routine runs (allow/deny/cross-tenant)
+  operationId: listRoutineRuns
+  area: api-routines
+  tags:
+  - API-ROUTINES
+  - routines
+  method: GET
+  path: /api/v1/routines/{routineId}/runs
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: '404'
+  validate_schema: true
+
+- id: api-routines-list-run-steps
+  name: List routine run steps and consolidated briefing link (CR-009)
+  operationId: listRoutineRunSteps
+  area: api-routines
+  tags:
+  - API-ROUTINES
+  - CR-009
+  - routines
+  method: GET
+  path: /api/v1/routines/{routineId}/runs/{fireId}/steps
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: '404'
+  validate_schema: true

@@ -4,14 +4,80 @@
     tags:
     - tunnel
     summary: Open tunnel
+    description: |
+      Upgrades an authenticated paired `hugod` device connection to the
+      `hugo.tunnel.v1` WebSocket subprotocol and multiplexes bidirectional
+      yamux streams (cloud = yamux client, bot = yamux server; 20 s keepalive;
+      256 concurrent streams max; 16 MB request body limit).
+
+      - Plain HTTP requests without WebSocket upgrade headers receive `400 Bad
+        Request` (`application/problem+json`, `code: invalid_request`).
+      - Immediately after `101 Switching Protocols`, the hub sends a 32-byte
+        random nonce challenge and verifies the device's Ed25519 signature over
+        `nonce || device_id || server_name` via `internal/auth/devices`.
+      - Invalid signatures, unknown devices, handshake timeouts, missing
+        subprotocol, or revoked devices are closed with WebSocket close code
+        `4401` without registering a session.
+      - Live revocation (`device.revoked` bus event) immediately evicts the
+        active session with WebSocket close code `4401`.
+      - When client version policy enforcement (`CAP-UPDATE-GATE`) is active,
+        outdated or malformed client versions are rejected fail-closed with
+        HTTP `426 Upgrade Required` (`code: HUGO_FORCE_UPDATE_REQUIRED`) before
+        upgrade or closed with WebSocket close code `4426` during handshake or
+        policy update eviction.
     x-audience: internal
-    x-status: planned
+    x-status: implemented
     x-ticket: TUN-HUB
     security: []
     x-public-reason: authenticated by the Ed25519 device challenge inside the WebSocket handshake
+    parameters:
+    - name: Sec-WebSocket-Protocol
+      in: header
+      required: false
+      description: Requested WebSocket subprotocol (`hugo.tunnel.v1`).
+      schema:
+        type: string
+        example: hugo.tunnel.v1
+    - name: X-Hugo-Client-Version
+      in: header
+      required: false
+      description: Optional 5-part client build version evaluated by the CR-009 update gate before upgrade.
+      schema:
+        type: string
+        example: 0.1.0.0.dev
+    - name: X-Hugo-Platform
+      in: header
+      required: false
+      description: Optional client platform identifier (`hugod`, `macos`, `windows`, `linux`, `ios`, `android`, `web`).
+      schema:
+        type: string
+        example: hugod
     responses:
       '101':
-        description: Switching Protocols (WebSocket); frames are defined in api/asyncapi/events.v1.yaml
+        description: Switching Protocols (WebSocket `hugo.tunnel.v1`); challenge-response handshake followed by yamux frames (events in `api/asyncapi/events.v1.yaml`).
+        headers:
+          Upgrade:
+            description: Negotiated upgrade protocol (`websocket`).
+            schema:
+              type: string
+              example: websocket
+          Connection:
+            description: Connection upgrade indicator (`Upgrade`).
+            schema:
+              type: string
+              example: Upgrade
+          Sec-WebSocket-Protocol:
+            description: Negotiated tunnel subprotocol (`hugo.tunnel.v1`).
+            schema:
+              type: string
+              example: hugo.tunnel.v1
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding hub instance.
+            schema:
+              type: string
+              example: dev
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -22,6 +88,42 @@
         $ref: '../hugo.v1.yaml#/components/responses/Conflict'
       '422':
         $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '426':
+        description: Client build version is below the minimum supported version configured by the platform update gate (`CAP-UPDATE-GATE`).
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding hub instance.
+            schema:
+              type: string
+        content:
+          application/problem+json:
+            schema:
+              allOf:
+              - $ref: '../hugo.v1.yaml#/components/schemas/Problem'
+              - type: object
+                properties:
+                  min_supported_version:
+                    type: string
+                  current_version:
+                    type: string
+                  update_url:
+                    type: string
+                  release_notes_url:
+                    type: string
+                  message:
+                    type: string
+            example:
+              type: about:blank
+              title: Upgrade Required
+              status: 426
+              code: HUGO_FORCE_UPDATE_REQUIRED
+              detail: Client build version is below minimum supported version
+              min_supported_version: 0.2.0.0
+              current_version: 0.1.0.0.dev
+              update_url: https://hugo.localtest.me/downloads
+              message: Please update HuGo to continue.
       '429':
         $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
       '500':

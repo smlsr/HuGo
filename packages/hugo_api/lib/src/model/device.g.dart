@@ -21,6 +21,14 @@ abstract class _$DeviceCWProxy {
 
   Device createdAt(DateTime? createdAt);
 
+  Device endpointKind(NotificationEndpointKind? endpointKind);
+
+  Device tokenClass(TokenClass? tokenClass);
+
+  Device expiresAt(DateTime? expiresAt);
+
+  Device reauthRequired(bool? reauthRequired);
+
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `Device(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
   ///
   /// Usage
@@ -35,6 +43,10 @@ abstract class _$DeviceCWProxy {
     DateTime? lastSeenAt,
     DateTime? revokedAt,
     DateTime? createdAt,
+    NotificationEndpointKind? endpointKind,
+    TokenClass? tokenClass,
+    DateTime? expiresAt,
+    bool? reauthRequired,
   });
 }
 
@@ -66,6 +78,20 @@ class _$DeviceCWProxyImpl implements _$DeviceCWProxy {
   Device createdAt(DateTime? createdAt) => this(createdAt: createdAt);
 
   @override
+  Device endpointKind(NotificationEndpointKind? endpointKind) =>
+      this(endpointKind: endpointKind);
+
+  @override
+  Device tokenClass(TokenClass? tokenClass) => this(tokenClass: tokenClass);
+
+  @override
+  Device expiresAt(DateTime? expiresAt) => this(expiresAt: expiresAt);
+
+  @override
+  Device reauthRequired(bool? reauthRequired) =>
+      this(reauthRequired: reauthRequired);
+
+  @override
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `Device(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
   ///
   /// Usage
@@ -80,6 +106,10 @@ class _$DeviceCWProxyImpl implements _$DeviceCWProxy {
     Object? lastSeenAt = const $CopyWithPlaceholder(),
     Object? revokedAt = const $CopyWithPlaceholder(),
     Object? createdAt = const $CopyWithPlaceholder(),
+    Object? endpointKind = const $CopyWithPlaceholder(),
+    Object? tokenClass = const $CopyWithPlaceholder(),
+    Object? expiresAt = const $CopyWithPlaceholder(),
+    Object? reauthRequired = const $CopyWithPlaceholder(),
   }) {
     return Device(
       id: id == const $CopyWithPlaceholder()
@@ -110,6 +140,22 @@ class _$DeviceCWProxyImpl implements _$DeviceCWProxy {
           ? _value.createdAt
           // ignore: cast_nullable_to_non_nullable
           : createdAt as DateTime?,
+      endpointKind: endpointKind == const $CopyWithPlaceholder()
+          ? _value.endpointKind
+          // ignore: cast_nullable_to_non_nullable
+          : endpointKind as NotificationEndpointKind?,
+      tokenClass: tokenClass == const $CopyWithPlaceholder()
+          ? _value.tokenClass
+          // ignore: cast_nullable_to_non_nullable
+          : tokenClass as TokenClass?,
+      expiresAt: expiresAt == const $CopyWithPlaceholder()
+          ? _value.expiresAt
+          // ignore: cast_nullable_to_non_nullable
+          : expiresAt as DateTime?,
+      reauthRequired: reauthRequired == const $CopyWithPlaceholder()
+          ? _value.reauthRequired
+          // ignore: cast_nullable_to_non_nullable
+          : reauthRequired as bool?,
     );
   }
 }
@@ -145,6 +191,19 @@ Device _$DeviceFromJson(Map<String, dynamic> json) => $checkedCreate(
         'created_at',
         (v) => v == null ? null : DateTime.parse(v as String),
       ),
+      endpointKind: $checkedConvert(
+        'endpoint_kind',
+        (v) => $enumDecodeNullable(_$NotificationEndpointKindEnumMap, v),
+      ),
+      tokenClass: $checkedConvert(
+        'token_class',
+        (v) => $enumDecodeNullable(_$TokenClassEnumMap, v),
+      ),
+      expiresAt: $checkedConvert(
+        'expires_at',
+        (v) => v == null ? null : DateTime.parse(v as String),
+      ),
+      reauthRequired: $checkedConvert('reauth_required', (v) => v as bool?),
     );
     return val;
   },
@@ -152,6 +211,10 @@ Device _$DeviceFromJson(Map<String, dynamic> json) => $checkedCreate(
     'lastSeenAt': 'last_seen_at',
     'revokedAt': 'revoked_at',
     'createdAt': 'created_at',
+    'endpointKind': 'endpoint_kind',
+    'tokenClass': 'token_class',
+    'expiresAt': 'expires_at',
+    'reauthRequired': 'reauth_required',
   },
 );
 
@@ -163,4 +226,25 @@ Map<String, dynamic> _$DeviceToJson(Device instance) => <String, dynamic>{
   'last_seen_at': ?instance.lastSeenAt?.toIso8601String(),
   'revoked_at': ?instance.revokedAt?.toIso8601String(),
   'created_at': ?instance.createdAt?.toIso8601String(),
+  'endpoint_kind': ?_$NotificationEndpointKindEnumMap[instance.endpointKind],
+  'token_class': ?_$TokenClassEnumMap[instance.tokenClass],
+  'expires_at': ?instance.expiresAt?.toIso8601String(),
+  'reauth_required': ?instance.reauthRequired,
+};
+
+const _$NotificationEndpointKindEnumMap = {
+  NotificationEndpointKind.NotificationEndpointKindIos: 'ios',
+  NotificationEndpointKind.NotificationEndpointKindMacos: 'macos',
+  NotificationEndpointKind.NotificationEndpointKindWindows: 'windows',
+  NotificationEndpointKind.NotificationEndpointKindAndroid: 'android',
+  NotificationEndpointKind.NotificationEndpointKindWeb: 'web',
+  NotificationEndpointKind.NotificationEndpointKindCompanion: 'companion',
+};
+
+const _$TokenClassEnumMap = {
+  TokenClass.TokenClassWebSession: 'web_session',
+  TokenClass.TokenClassInteractiveApp: 'interactive_app',
+  TokenClass.TokenClassCompanionDaemon: 'companion_daemon',
+  TokenClass.TokenClassSubagentWorker: 'subagent_worker',
+  TokenClass.TokenClassApiKey: 'api_key',
 };

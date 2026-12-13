@@ -1,0 +1,453 @@
+ticket: API-COMPUTERS
+suite: api-computers
+cases:
+- id: API-COMPUTERS-LIST-OWNER-ALLOW
+  ticket: API-COMPUTERS
+  ac: AC-1
+  operationId: listComputers
+  method: GET
+  path: /api/v1/computers
+  persona: owner@acme.test
+  account: acme
+  authz:
+    obj: computer
+    act: read
+  expected_status: 200
+  description: Owner in acme lists tenant-scoped computers from the cloud copy (works offline) with cursor pagination and optional filters.
+
+- id: API-COMPUTERS-LIST-ADMIN-ALLOW
+  ticket: API-COMPUTERS
+  ac: AC-1
+  operationId: listComputers
+  method: GET
+  path: /api/v1/computers
+  persona: admin@acme.test
+  account: acme
+  authz:
+    obj: computer
+    act: read
+  expected_status: 200
+  description: Admin in acme lists tenant-scoped computers.
+
+- id: API-COMPUTERS-LIST-MEMBER-ALLOW
+  ticket: API-COMPUTERS
+  ac: AC-1
+  operationId: listComputers
+  method: GET
+  path: /api/v1/computers
+  persona: member@acme.test
+  account: acme
+  authz:
+    obj: computer
+    act: read
+  expected_status: 200
+  description: Member in acme has computer:read and lists tenant-scoped computers.
+
+- id: API-COMPUTERS-LIST-VIEWER-ALLOW
+  ticket: API-COMPUTERS
+  ac: AC-1
+  operationId: listComputers
+  method: GET
+  path: /api/v1/computers
+  persona: viewer@acme.test
+  account: acme
+  authz:
+    obj: computer
+    act: read
+  expected_status: 200
+  description: Viewer in acme has computer:read and lists tenant-scoped computers.
+
+- id: API-COMPUTERS-LIST-APPROVER-DENY
+  ticket: API-COMPUTERS
+  ac: AC-5
+  operationId: listComputers
+  method: GET
+  path: /api/v1/computers
+  persona: approver@acme.test
+  account: acme
+  authz:
+    obj: computer
+    act: read
+  expected_status: 403
+  expected_code: forbidden
+  description: Approver in acme lacks computer:read and receives 403 forbidden.
+
+- id: API-COMPUTERS-LIST-CROSS-TENANT-404
+  ticket: API-COMPUTERS
+  ac: AC-5
+  operationId: listComputers
+  method: GET
+  path: /api/v1/computers
+  persona: owner@globex.test
+  account: globex
+  target_account: acme
+  authz:
+    obj: computer
+    act: read
+  expected_status: 404
+  expected_code: not_found
+  description: Globex caller targeting acme computers receives 404 not_found with no existence leak.
+
+- id: API-COMPUTERS-LIST-INVALID-FILTER-422
+  ticket: API-COMPUTERS
+  ac: AC-2
+  operationId: listComputers
+  method: GET
+  path: /api/v1/computers?provider=invalid
+  persona: owner@acme.test
+  account: acme
+  authz:
+    obj: computer
+    act: read
+  expected_status: 422
+  expected_code: validation_error
+  description: Invalid provider filter returns 422 application/problem+json with RFC 6901 pointer /provider.
+
+- id: API-COMPUTERS-CREATE-OWNER-ALLOW
+  ticket: API-COMPUTERS
+  ac: AC-1
+  operationId: createComputer
+  method: POST
+  path: /api/v1/computers
+  persona: owner@acme.test
+  account: acme
+  authz:
+    obj: computer
+    act: write
+  expected_status: 201
+  description: Owner in acme creates a companion computer passing plan entitlements and Idempotency-Key deduplication.
+
+- id: API-COMPUTERS-CREATE-MEMBER-ALLOW
+  ticket: API-COMPUTERS
+  ac: AC-4
+  operationId: createComputer
+  method: POST
+  path: /api/v1/computers
+  persona: member@acme.test
+  account: acme
+  authz:
+    obj: computer
+    act: write
+  expected_status: 201
+  description: Member in acme has computer:write and creates a computer.
+
+- id: API-COMPUTERS-CREATE-VIEWER-DENY
+  ticket: API-COMPUTERS
+  ac: AC-5
+  operationId: createComputer
+  method: POST
+  path: /api/v1/computers
+  persona: viewer@acme.test
+  account: acme
+  authz:
+    obj: computer
+    act: write
+  expected_status: 403
+  expected_code: forbidden
+  description: Viewer lacks computer:write and receives 403 forbidden.
+
+- id: API-COMPUTERS-CREATE-INVALID-422
+  ticket: API-COMPUTERS
+  ac: AC-2
+  operationId: createComputer
+  method: POST
+  path: /api/v1/computers
+  persona: owner@acme.test
+  account: acme
+  authz:
+    obj: computer
+    act: write
+  expected_status: 422
+  expected_code: validation_error
+  description: Missing required name or invalid provider/size/role returns 422 application/problem+json with JSON pointer.
+
+- id: API-COMPUTERS-GET-OWNER-ALLOW
+  ticket: API-COMPUTERS
+  ac: AC-1
+  operationId: getComputer
+  method: GET
+  path: /api/v1/computers/{computerId}
+  persona: owner@acme.test
+  account: acme
+  authz:
+    obj: computer
+    act: read
+  expected_status: 200
+  description: Owner in acme retrieves a computer by ULID from the cloud copy.
+
+- id: API-COMPUTERS-GET-CROSS-TENANT-404
+  ticket: API-COMPUTERS
+  ac: AC-5
+  operationId: getComputer
+  method: GET
+  path: /api/v1/computers/{computerId}
+  persona: owner@globex.test
+  account: globex
+  target_account: acme
+  authz:
+    obj: computer
+    act: read
+  expected_status: 404
+  expected_code: not_found
+  description: Cross-tenant computer lookup returns 404 not_found before 403 or 422.
+
+- id: API-COMPUTERS-UPDATE-OWNER-ALLOW
+  ticket: API-COMPUTERS
+  ac: AC-1
+  operationId: updateComputer
+  method: PATCH
+  path: /api/v1/computers/{computerId}
+  persona: owner@acme.test
+  account: acme
+  authz:
+    obj: computer
+    act: write
+  expected_status: 200
+  description: Owner in acme updates mutable computer attributes (name, size, region, role, always_on, device_id).
+
+- id: API-COMPUTERS-UPDATE-INVALID-422
+  ticket: API-COMPUTERS
+  ac: AC-2
+  operationId: updateComputer
+  method: PATCH
+  path: /api/v1/computers/{computerId}
+  persona: owner@acme.test
+  account: acme
+  authz:
+    obj: computer
+    act: write
+  expected_status: 422
+  expected_code: validation_error
+  description: Attempting to change immutable provider or sending empty patch returns 422 with JSON pointer.
+
+- id: API-COMPUTERS-UPDATE-CROSS-TENANT-404
+  ticket: API-COMPUTERS
+  ac: AC-5
+  operationId: updateComputer
+  method: PATCH
+  path: /api/v1/computers/{computerId}
+  persona: owner@globex.test
+  account: globex
+  target_account: acme
+  authz:
+    obj: computer
+    act: write
+  expected_status: 404
+  expected_code: not_found
+  description: Cross-tenant PATCH returns 404 not_found even with an invalid payload.
+
+- id: API-COMPUTERS-DELETE-OWNER-ALLOW
+  ticket: API-COMPUTERS
+  ac: AC-4
+  operationId: deleteComputer
+  method: DELETE
+  path: /api/v1/computers/{computerId}
+  persona: owner@acme.test
+  account: acme
+  authz:
+    obj: computer
+    act: admin
+  expected_status: 204
+  description: Owner with computer:admin destroys provider VM if present and deletes the computer row.
+
+- id: API-COMPUTERS-DELETE-MEMBER-DENY
+  ticket: API-COMPUTERS
+  ac: AC-5
+  operationId: deleteComputer
+  method: DELETE
+  path: /api/v1/computers/{computerId}
+  persona: member@acme.test
+  account: acme
+  authz:
+    obj: computer
+    act: admin
+  expected_status: 403
+  expected_code: forbidden
+  description: Member in acme lacks computer:admin and receives 403 forbidden.
+
+- id: API-COMPUTERS-DELETE-CROSS-TENANT-404
+  ticket: API-COMPUTERS
+  ac: AC-5
+  operationId: deleteComputer
+  method: DELETE
+  path: /api/v1/computers/{computerId}
+  persona: member@globex.test
+  account: globex
+  target_account: acme
+  authz:
+    obj: computer
+    act: admin
+  expected_status: 404
+  expected_code: not_found
+  description: Cross-tenant caller (even without computer:admin) receives 404 not_found before 403.
+
+- id: API-COMPUTERS-WAKE-OWNER-ALLOW
+  ticket: API-COMPUTERS
+  ac: AC-1
+  operationId: wakeComputer
+  method: POST
+  path: /api/v1/computers/{computerId}/wake
+  persona: owner@acme.test
+  account: acme
+  authz:
+    obj: computer
+    act: write
+  expected_status: 200
+  description: Owner wakes a sleeping computer through lifecycle/provider or live tunnel, or queues computer.wake (202) when offline.
+
+- id: API-COMPUTERS-WAKE-VIEWER-DENY
+  ticket: API-COMPUTERS
+  ac: AC-5
+  operationId: wakeComputer
+  method: POST
+  path: /api/v1/computers/{computerId}/wake
+  persona: viewer@acme.test
+  account: acme
+  authz:
+    obj: computer
+    act: write
+  expected_status: 403
+  expected_code: forbidden
+  description: Viewer lacks computer:write and receives 403 forbidden on wakeComputer.
+
+- id: API-COMPUTERS-SLEEP-OWNER-ALLOW
+  ticket: API-COMPUTERS
+  ac: AC-1
+  operationId: sleepComputer
+  method: POST
+  path: /api/v1/computers/{computerId}/sleep
+  persona: owner@acme.test
+  account: acme
+  authz:
+    obj: computer
+    act: write
+  expected_status: 200
+  description: Owner sleeps a running computer through lifecycle/provider or live tunnel, or queues computer.sleep (202) when offline.
+
+- id: API-COMPUTERS-SLEEP-OFFLINE-QUEUED
+  ticket: API-COMPUTERS
+  ac: AC-6
+  operationId: sleepComputer
+  method: POST
+  path: /api/v1/computers/{computerId}/sleep
+  persona: owner@acme.test
+  account: acme
+  authz:
+    obj: computer
+    act: write
+  expected_status: 202
+  expected_headers:
+    X-Hugo-Queued: 'true'
+    X-Hugo-Command-Id: '<device_id>:<cseq>'
+  description: When the paired host device is offline, sleepComputer enqueues a durable computer.sleep command and returns 202 Accepted with X-Hugo-Queued and X-Hugo-Command-Id.
+
+- id: API-COMPUTERS-WAKE-OFFLINE-QUEUED
+  ticket: API-COMPUTERS
+  ac: AC-6
+  operationId: wakeComputer
+  method: POST
+  path: /api/v1/computers/{computerId}/wake
+  persona: owner@acme.test
+  account: acme
+  authz:
+    obj: computer
+    act: write
+  expected_status: 202
+  expected_headers:
+    X-Hugo-Queued: 'true'
+    X-Hugo-Command-Id: '<device_id>:<cseq>'
+  description: When the paired host device is offline, wakeComputer enqueues a durable computer.wake command and returns 202 Accepted with X-Hugo-Queued and X-Hugo-Command-Id.
+
+- id: API-COMPUTERS-CREATE-UNPAIRED-DEVICE-422
+  ticket: API-COMPUTERS
+  ac: AC-2
+  operationId: createComputer
+  method: POST
+  path: /api/v1/computers
+  persona: owner@acme.test
+  account: acme
+  authz:
+    obj: computer
+    act: write
+  expected_status: 422
+  expected_code: validation_failed
+  expected_pointer: /device_id
+  description: Supplying an unknown, cross-tenant, or revoked device_id returns 422 validation_failed with RFC 6901 pointer /device_id (failing closed when no device lister is configured).
+
+- id: API-COMPUTERS-UPDATE-UNPAIRED-DEVICE-422
+  ticket: API-COMPUTERS
+  ac: AC-2
+  operationId: updateComputer
+  method: PATCH
+  path: /api/v1/computers/{computerId}
+  persona: owner@acme.test
+  account: acme
+  authz:
+    obj: computer
+    act: write
+  expected_status: 422
+  expected_code: validation_failed
+  expected_pointer: /device_id
+  description: Updating device_id to an unknown, cross-tenant, or revoked device returns 422 validation_failed with pointer /device_id.
+
+- id: API-COMPUTERS-CREATE-ROLE-PROVIDER-MISMATCH-422
+  ticket: API-COMPUTERS
+  ac: AC-2
+  operationId: createComputer
+  method: POST
+  path: /api/v1/computers
+  persona: owner@acme.test
+  account: acme
+  authz:
+    obj: computer
+    act: write
+  expected_status: 422
+  expected_code: validation_failed
+  expected_pointer: /role
+  description: Role host is valid only with provider host (and provider host requires role host); mismatches return 422 with pointer /role.
+
+- id: API-COMPUTERS-UPDATE-ROLE-PROVIDER-MISMATCH-422
+  ticket: API-COMPUTERS
+  ac: AC-2
+  operationId: updateComputer
+  method: PATCH
+  path: /api/v1/computers/{computerId}
+  persona: owner@acme.test
+  account: acme
+  authz:
+    obj: computer
+    act: write
+  expected_status: 422
+  expected_code: validation_failed
+  expected_pointer: /role
+  description: Patching role to or from host on an incompatible provider returns 422 with pointer /role.
+
+- id: API-COMPUTERS-LIST-SAME-TENANT-SLUG-ALLOW
+  ticket: API-COMPUTERS
+  ac: AC-5
+  operationId: listComputers
+  method: GET
+  path: /api/v1/computers?account_id=acme
+  persona: owner@acme.test
+  account: acme
+  target_account: acme
+  authz:
+    obj: computer
+    act: read
+  expected_status: 200
+  description: Same-tenant selector via account slug in X-Hugo-Account or account_id query is accepted as same tenant (200 OK).
+
+- id: API-COMPUTERS-GET-SAME-TENANT-ACCT-PREFIX-ALLOW
+  ticket: API-COMPUTERS
+  ac: AC-5
+  operationId: getComputer
+  method: GET
+  path: /api/v1/computers/{computerId}
+  persona: owner@acme.test
+  account: acme
+  target_account: acct:acme
+  authz:
+    obj: computer
+    act: read
+  expected_status: 200
+  description: Same-tenant selector via acct:<id> or acct:<slug> prefix in X-Hugo-Account is accepted as same tenant (200 OK).

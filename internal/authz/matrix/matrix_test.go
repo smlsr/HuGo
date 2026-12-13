@@ -159,8 +159,8 @@ func TestAC3_CleanCheckoutGenerateAndContracts(t *testing.T) {
 		if !bytes.Equal(gotSrc, wantSrc) {
 			t.Fatal("matrix_gen_test.go is out of sync with docs/spec/AUTH-TENANCY.md; run `go generate ./internal/authz/matrix/...`")
 		}
-		if len(m.Roles) != 6 || len(m.Pairs) != 90 || len(m.Cells) != 540 {
-			t.Fatalf("unexpected matrix dimensions: roles=%d pairs=%d cells=%d, want 6/90/540",
+		if len(m.Roles) != 6 || len(m.Pairs) != 108 || len(m.Cells) != 648 {
+			t.Fatalf("unexpected matrix dimensions: roles=%d pairs=%d cells=%d, want 6/108/648",
 				len(m.Roles), len(m.Pairs), len(m.Cells))
 		}
 	})
@@ -192,8 +192,8 @@ func TestAC3_CleanCheckoutGenerateAndContracts(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewEvaluatorFromFiles: %v", err)
 		}
-		if got := len(ev.PolicyRows()); got != 286 {
-			t.Fatalf("PolicyRows len = %d, want 286", got)
+		if got := len(ev.PolicyRows()); got != 314 {
+			t.Fatalf("PolicyRows len = %d, want 314", got)
 		}
 	})
 
@@ -302,7 +302,7 @@ func TestAC3_CleanCheckoutGenerateAndContracts(t *testing.T) {
 	t.Run("structured_logging_auth_matrix_test", func(t *testing.T) {
 		var buf bytes.Buffer
 		logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
-		LogOutcome(context.Background(), logger, slog.LevelInfo, "passed", 540, 90, 6)
+		LogOutcome(context.Background(), logger, slog.LevelInfo, "passed", 648, 108, 6)
 
 		var rec map[string]any
 		if err := json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &rec); err != nil {

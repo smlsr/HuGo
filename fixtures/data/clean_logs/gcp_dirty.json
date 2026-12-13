@@ -1,0 +1,35 @@
+[
+  {
+    "severity": "ERROR",
+    "resource": {
+      "labels": {
+        "namespace_name": "kube-system",
+        "container_name": "coredns"
+      }
+    },
+    "textPayload": "NXDOMAIN looking up hugo.internal"
+  },
+  {
+    "severity": "ERROR",
+    "resource": {
+      "labels": {
+        "namespace_name": "kube-system",
+        "container_name": "otel-collector"
+      }
+    },
+    "textPayload": "gke autopilot managed collector noise"
+  },
+  {
+    "severity": "ERROR",
+    "resource": {
+      "labels": {
+        "namespace_name": "hugo",
+        "container_name": "hugo-cloud-api"
+      }
+    },
+    "jsonPayload": {
+      "service": "hugo-cloud-api",
+      "message": "cloud sql connection refused"
+    }
+  }
+]

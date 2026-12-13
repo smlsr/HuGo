@@ -1,0 +1,94 @@
+# Seeded skills, revisions, and teach recording (`SEED-BOTS`, docs/spec/SEED.md).
+# Creates three skills for `atlas` in `acme`:
+#   - `export-leads` (`taught`, backed by a drafted teach recording; single-file SKILL.md bundle)
+#   - `weekly-report` (`authored`; single-file SKILL.md bundle)
+#   - `linkedin-post` (`plugin`, canonical bundle matching examples/skills/linkedin-post/{SKILL.md,manifest.json,replay.yaml})
+# Each row's `digest` is the canonical bundle digest (`sha256:<hex>` over sorted
+# `(path, sha256, mode)` entries from loader.ComputeDigest / ports.ComputeSkillBundleDigest),
+# distinct from `content_ref` (`blob:<sha256_of_blob>`).
+# Loaded after 020-accounts, 030-users, 110-bots; idempotent natural-key upserts.
+version: 1
+name: 130-skills
+depends_on:
+  - 020-accounts
+  - 030-users
+  - 110-bots
+sections:
+  - entity: skills
+    natural_key: [account_id, name]
+    tenant_scoped: true
+    records:
+      - id: 01J0SEED000000000000SK0001
+        account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T01
+        name: export-leads
+        description: Export this week's qualified leads from the Acme CRM to a workspace CSV file.
+        source: taught
+        revision: 1
+        digest: sha256:5ea5f5b2c17c7a36ef762c2b82711b46c1baedaf3892a96941cbb5b18c73929f
+        content_ref: blob:1ad2a5a0291b19e1047fccd85bd92d8e28a0716cdc1cf076e7a2560f9e2d81d2
+        enabled: true
+
+      - id: 01J0SEED000000000000SK0002
+        account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T01
+        name: weekly-report
+        description: Compile weekly revenue, pipeline, and ops highlights into an executive digest.
+        source: authored
+        revision: 1
+        digest: sha256:6a4a135d0e8b79cb18b71fe5eec75ec8a8cb30f3046c9ab49d1817422cf8710c
+        content_ref: blob:f44de1823c5b004c6670e0c50793cf4a4a97bd47a6fca43244134ee53821bd4c
+        enabled: true
+
+      - id: 01J0SEED000000000000SK0003
+        account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T01
+        name: linkedin-post
+        description: Publish a text post, optionally with one image, to the signed-in LinkedIn account after human approval.
+        source: plugin
+        revision: 1
+        digest: sha256:deee57bb61147d0834798e8e4124374235a4989d602452cc796bdc06d5953e96
+        content_ref: blob:ca15b6d0e0dea93efde0900d2553fa50bb564460d6e491f5677540b1c7ef5aea
+        enabled: true
+
+  - entity: skill_revisions
+    natural_key: [skill_id, revision]
+    tenant_scoped: true
+    records:
+      - skill_id: 01J0SEED000000000000SK0001
+        revision: 1
+        account_id: 01J0000000000000000000ACME
+        digest: sha256:5ea5f5b2c17c7a36ef762c2b82711b46c1baedaf3892a96941cbb5b18c73929f
+        content_ref: blob:1ad2a5a0291b19e1047fccd85bd92d8e28a0716cdc1cf076e7a2560f9e2d81d2
+        author: person:owner@acme.test
+        created_at: "2026-01-02T10:00:00Z"
+
+      - skill_id: 01J0SEED000000000000SK0002
+        revision: 1
+        account_id: 01J0000000000000000000ACME
+        digest: sha256:6a4a135d0e8b79cb18b71fe5eec75ec8a8cb30f3046c9ab49d1817422cf8710c
+        content_ref: blob:f44de1823c5b004c6670e0c50793cf4a4a97bd47a6fca43244134ee53821bd4c
+        author: person:owner@acme.test
+        created_at: "2026-01-02T10:05:00Z"
+
+      - skill_id: 01J0SEED000000000000SK0003
+        revision: 1
+        account_id: 01J0000000000000000000ACME
+        digest: sha256:deee57bb61147d0834798e8e4124374235a4989d602452cc796bdc06d5953e96
+        content_ref: blob:ca15b6d0e0dea93efde0900d2553fa50bb564460d6e491f5677540b1c7ef5aea
+        author: plugin:acme/acme-crm@1.0.0
+        created_at: "2026-01-02T10:10:00Z"
+
+  - entity: teach_recordings
+    natural_key: [account_id, bot_id, goal]
+    tenant_scoped: true
+    records:
+      - id: 01J0SEED000000000000TCH001
+        account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T01
+        goal: Export this week's qualified leads from the Acme CRM to CSV
+        status: drafted
+        events_ref: blob:035699fc23104435231d4126fce2912dceb75850036b2af3fa943fbfa305113c
+        skill_id: 01J0SEED000000000000SK0001
+        started_at: "2026-01-02T09:50:00Z"
+        stopped_at: "2026-01-02T09:54:00Z"

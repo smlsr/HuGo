@@ -649,6 +649,22 @@ func (s *Service) CaptureSnapshot(ctx context.Context, target Target, opts snaps
 	return snap, nil
 }
 
+// ClearPageState clears cached page context (currentURL, title, fieldNames,
+// nativeRefs) and invalidates snapshot refs for browserID and all bound
+// target/session aliases without closing any active browser session.
+func (s *Service) ClearPageState(browserID string) {
+	id := normalizeBrowserID(browserID)
+	s.invalidateAllRefs(id)
+	s.clearCachedPageState(id)
+}
+
+// CachedURL returns the last sanitized page URL cached for browserID (or any
+// bound target/session alias), or "" when no page URL is cached.
+func (s *Service) CachedURL(browserID string) string {
+	u, _ := s.cachedPageContext(normalizeBrowserID(browserID), "")
+	return u
+}
+
 // DeleteBrowser cleans up cached page state, bidirectional target/session
 // aliases, snapshot RefStores, and any router-opened sessions owned by
 // browserID (accepting either the logical target BrowserID or concrete

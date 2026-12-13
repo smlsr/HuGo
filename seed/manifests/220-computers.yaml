@@ -1,0 +1,38 @@
+# SEED-OPS: companions Atlas box (docker, primary) and Research box (fake fly) at pro plan limit minus one (2 of 3).
+depends_on:
+  - 020-accounts
+  - 210-devices
+entity: computers
+name: 220-computers
+natural_key:
+  - account_id
+  - name
+records:
+  - account_id: 01J0000000000000000000ACME
+    always_on: false
+    created_at: "2026-01-01T00:10:00Z"
+    device_id: 01J0SEED000000000000DEV002
+    id: 01J0SEED000000000000CMP001
+    last_active_at: "2026-01-08T11:58:00Z"
+    name: Atlas box
+    provider: docker
+    provider_ref: hugo-docker-atlas-box
+    region: local
+    role: primary
+    size: standard
+    state: running
+  - account_id: 01J0000000000000000000ACME
+    always_on: false
+    created_at: "2026-01-02T09:00:00Z"
+    device_id: null
+    id: 01J0SEED000000000000CMP002
+    last_active_at: "2026-01-08T11:40:00Z"
+    name: Research box
+    provider: fly
+    provider_ref: hugo-fake-acme/mach-research-01
+    region: iad
+    role: companion
+    size: small
+    state: running
+tenant_scoped: true
+version: 1

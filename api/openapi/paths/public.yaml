@@ -1,0 +1,328 @@
+/api/v1/public/platform-status:
+  get:
+    operationId: getPublicPlatformStatus
+    tags:
+    - public
+    summary: Get public platform status, client releases, and changelog
+    description: |
+      Returns sanitized public platform health, build metadata, probed fleet
+      service status, aggregate connected-agent counts, client download
+      catalog (`macos`, `windows`, `linux`, `ios`, `android`, `extension`,
+      `cli`), and release changelog for the public marketing and status site.
+
+      - Always returns HTTP `200 OK` even when one or more downstream
+        services are degraded or down (`cloud.status` becomes `degraded` or
+        `outage`).
+      - `cloud.probedSummary` counts probed services only (never heartbeat
+        agents, per `D-V6`). `cloud.connectedAgentsSummary` reports aggregate
+        online counts only and falls back safely to zeros when unavailable.
+      - Never exposes tenant IDs, user emails, device hostnames, internal IPs,
+        Kubernetes pod names, DSNs, or secrets.
+      - Supports `GET`, `HEAD`, and CORS preflight `OPTIONS` with `Vary: Origin`
+        and configurable allowed origins (`HUGO_PUBLIC_CORS_ORIGINS`,
+        defaulting to `https://hugo.smldev.net`).
+    x-audience: external
+    x-status: implemented
+    x-ticket: CR-016
+    security: []
+    x-public-reason: Public marketing site status, client download versions, and changelog (no tenant data or secrets)
+    responses:
+      '200':
+        description: OK (always returned even when downstream services are degraded or down)
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          Cache-Control:
+            description: Public cache directive (`public, max-age=30, stale-while-revalidate=60`).
+            schema:
+              type: string
+          Vary:
+            description: Always includes `Origin` so caches vary by CORS origin.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PublicPlatformStatus'
+            example:
+              schemaVersion: 1
+              generatedAt: '2026-12-12T18:00:00Z'
+              links:
+                portalUrl: https://hugoai.smldev.net
+                loginUrl: https://hugoai.smldev.net/login
+                signupUrl: https://hugoai.smldev.net/signup
+                statusPageUrl: https://hugoai.smldev.net/health
+              cloud:
+                status: operational
+                allUp: true
+                allVersionMatch: true
+                version: 0.1.0.184.9d6463c87
+                baseVersion: 0.1.0
+                build: '184'
+                shortHash: 9d6463c87
+                builtAt: '2026-12-12T17:00:00Z'
+                probedSummary:
+                  total: 6
+                  up: 6
+                  degraded: 0
+                  down: 0
+                  versionMatched: 6
+                corpus:
+                  computerImageVersion: 0.1.0.184.9d6463c87
+                  pluginsBundleHash: 9d6463c87
+                  schemaVersion: '0008'
+                  builtAt: '2026-12-12T17:00:00Z'
+                services:
+                - id: hugo-cloud-api
+                  displayName: Cloud API
+                  area: Platform
+                  role: gateway
+                  optional: false
+                  status: operational
+                  version: 0.1.0.184.9d6463c87
+                  parity: synced
+                  latencyMs: 0
+                  uptimeSeconds: 3600
+                connectedAgentsSummary:
+                  hostsOnline: 0
+                  companionsOnline: 0
+                  heartbeatWindowSeconds: 60
+              clients:
+                macos:
+                  platform: macos
+                  channel: stable
+                  version: 0.1.0.184.9d6463c87
+                  baseVersion: 0.1.0
+                  releasedAt: '2026-12-12T17:00:00Z'
+                  buildNumber: '184'
+                  minSupportedVersion: 0.1.0
+                  requirements: macOS 14.0+ (Apple Silicon & Intel)
+                  signing: Apple Developer ID + Notarized
+                  appcastUrl: https://downloads.hugoai.smldev.net/macos/appcast.xml
+                  downloads:
+                  - label: macOS Universal (DMG)
+                    kind: dmg
+                    arch: universal
+                    url: https://downloads.hugoai.smldev.net/releases/0.1.0/HuGo-0.1.0-universal.dmg
+                    sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
+                    sizeBytes: 94371840
+                windows:
+                  platform: windows
+                  channel: stable
+                  version: 0.1.0.184.9d6463c87
+                  baseVersion: 0.1.0
+                  releasedAt: '2026-12-12T17:00:00Z'
+                  buildNumber: '184'
+                  minSupportedVersion: 0.1.0
+                  requirements: Windows 11 / 10 (64-bit)
+                  signing: Authenticode EV
+                  downloads:
+                  - label: Windows x64 (MSIX)
+                    kind: msix
+                    arch: x64
+                    url: https://downloads.hugoai.smldev.net/releases/0.1.0/HuGo-0.1.0-x64.msix
+                    sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
+                    sizeBytes: 88080384
+                linux:
+                  platform: linux
+                  channel: stable
+                  version: 0.1.0.184.9d6463c87
+                  baseVersion: 0.1.0
+                  releasedAt: '2026-12-12T17:00:00Z'
+                  buildNumber: '184'
+                  minSupportedVersion: 0.1.0
+                  requirements: Linux x86_64 or arm64 (glibc 2.31+)
+                  downloads:
+                  - label: Linux x64 (AppImage)
+                    kind: appimage
+                    arch: x64
+                    url: https://downloads.hugoai.smldev.net/releases/0.1.0/HuGo-0.1.0-x86_64.AppImage
+                    sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
+                    sizeBytes: 91226112
+                ios:
+                  platform: ios
+                  channel: testflight
+                  version: 0.1.0.184.9d6463c87
+                  baseVersion: 0.1.0
+                  releasedAt: '2026-12-12T17:00:00Z'
+                  buildNumber: '184'
+                  minSupportedVersion: 0.1.0
+                  requirements: iOS 17.0+
+                  downloads:
+                  - label: iOS TestFlight
+                    kind: testflight
+                    arch: arm64
+                    url: https://downloads.hugoai.smldev.net/ios/testflight
+                    sha256: ''
+                    sizeBytes: 0
+                android:
+                  platform: android
+                  channel: beta
+                  version: 0.1.0.184.9d6463c87
+                  baseVersion: 0.1.0
+                  releasedAt: '2026-12-12T17:00:00Z'
+                  buildNumber: '184'
+                  minSupportedVersion: 0.1.0
+                  requirements: Android 13+ (API 33+)
+                  downloads:
+                  - label: Android arm64 (APK)
+                    kind: apk
+                    arch: arm64
+                    url: https://downloads.hugoai.smldev.net/releases/0.1.0/HuGo-0.1.0-arm64.apk
+                    sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
+                    sizeBytes: 62914560
+                extension:
+                  platform: extension
+                  channel: early_access
+                  version: 0.1.0.184.9d6463c87
+                  baseVersion: 0.1.0
+                  releasedAt: '2026-12-12T17:00:00Z'
+                  minSupportedVersion: 0.1.0
+                  requirements: Chrome / Chromium / Edge 124+
+                  downloads:
+                  - label: Browser Companion Extension (ZIP)
+                    kind: zip
+                    arch: any
+                    url: https://downloads.hugoai.smldev.net/releases/0.1.0/HuGo-Extension-0.1.0.zip
+                    sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
+                    sizeBytes: 4194304
+                cli:
+                  platform: cli
+                  channel: stable
+                  version: 0.1.0.184.9d6463c87
+                  baseVersion: 0.1.0
+                  releasedAt: '2026-12-12T17:00:00Z'
+                  minSupportedVersion: 0.1.0
+                  requirements: macOS / Linux / Windows
+                  installCommand: curl -fsSL https://downloads.hugoai.smldev.net/install.sh | sh
+                  downloads:
+                  - label: CLI macOS arm64 (tar.gz)
+                    kind: tarball
+                    arch: arm64
+                    url: https://downloads.hugoai.smldev.net/releases/0.1.0/hugo-cli-0.1.0-darwin-arm64.tar.gz
+                    sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
+                    sizeBytes: 18874368
+              changelog:
+              - version: 0.1.0
+                date: '2026-12-12'
+                channel: stable
+                title: Initial Public Platform Release
+                highlights:
+                - Public platform status, client releases, and bundled OpenAPI 3.1 contracts
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/public/openapi.json:
+  get:
+    operationId: getPublicOpenAPIJSON
+    tags:
+    - public
+    summary: Get bundled external OpenAPI 3.1 specification (JSON)
+    description: |
+      Returns the standalone bundled OpenAPI 3.1 JSON document covering all
+      public and external customer REST & SCIM endpoints, excluding internal
+      platform-admin and daemon plumbing operations. Supports `GET`, `HEAD`,
+      and CORS preflight `OPTIONS`.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CR-016
+    security: []
+    x-public-reason: Public external OpenAPI 3.1 specification for developer docs and SDKs
+    responses:
+      '200':
+        description: Bundled external OpenAPI 3.1 JSON document
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          Cache-Control:
+            description: Public cache directive (`public, max-age=60`).
+            schema:
+              type: string
+          Vary:
+            description: Always includes `Origin` so caches vary by CORS origin.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+            example:
+              openapi: 3.1.0
+              info:
+                title: HUGO External API
+                version: v1
+              paths: {}
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/public/openapi.yaml:
+  get:
+    operationId: getPublicOpenAPIYAML
+    tags:
+    - public
+    summary: Get bundled external OpenAPI 3.1 specification (YAML)
+    description: |
+      Returns the standalone bundled OpenAPI 3.1 YAML document covering all
+      public and external customer REST & SCIM endpoints, excluding internal
+      platform-admin and daemon plumbing operations. Supports `GET`, `HEAD`,
+      and CORS preflight `OPTIONS`.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CR-016
+    security: []
+    x-public-reason: Public external OpenAPI 3.1 specification for developer docs and SDKs
+    responses:
+      '200':
+        description: Bundled external OpenAPI 3.1 YAML document
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          Cache-Control:
+            description: Public cache directive (`public, max-age=60`).
+            schema:
+              type: string
+          Vary:
+            description: Always includes `Origin` so caches vary by CORS origin.
+            schema:
+              type: string
+        content:
+          application/yaml:
+            schema:
+              type: string
+            example: |
+              openapi: 3.1.0
+              info:
+                title: HUGO External API
+                version: v1
+              paths: {}
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'

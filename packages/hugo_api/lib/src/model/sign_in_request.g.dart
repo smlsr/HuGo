@@ -19,6 +19,20 @@ abstract class _$SignInRequestCWProxy {
 
   SignInRequest status(String? status);
 
+  SignInRequest handoffMode(SignInRequestHandoffModeEnum? handoffMode);
+
+  SignInRequest backendKind(SignInRequestBackendKindEnum? backendKind);
+
+  SignInRequest liveViewExpiresAt(DateTime? liveViewExpiresAt);
+
+  SignInRequest liveViewUrl(String? liveViewUrl);
+
+  SignInRequest takeoverHolder(String? takeoverHolder);
+
+  SignInRequest queued(bool? queued);
+
+  SignInRequest commandCseq(int? commandCseq);
+
   SignInRequest createdAt(DateTime? createdAt);
 
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `SignInRequest(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
@@ -34,6 +48,13 @@ abstract class _$SignInRequestCWProxy {
     String? site,
     String? reason,
     String? status,
+    SignInRequestHandoffModeEnum? handoffMode,
+    SignInRequestBackendKindEnum? backendKind,
+    DateTime? liveViewExpiresAt,
+    String? liveViewUrl,
+    String? takeoverHolder,
+    bool? queued,
+    int? commandCseq,
     DateTime? createdAt,
   });
 }
@@ -63,6 +84,32 @@ class _$SignInRequestCWProxyImpl implements _$SignInRequestCWProxy {
   SignInRequest status(String? status) => this(status: status);
 
   @override
+  SignInRequest handoffMode(SignInRequestHandoffModeEnum? handoffMode) =>
+      this(handoffMode: handoffMode);
+
+  @override
+  SignInRequest backendKind(SignInRequestBackendKindEnum? backendKind) =>
+      this(backendKind: backendKind);
+
+  @override
+  SignInRequest liveViewExpiresAt(DateTime? liveViewExpiresAt) =>
+      this(liveViewExpiresAt: liveViewExpiresAt);
+
+  @override
+  SignInRequest liveViewUrl(String? liveViewUrl) =>
+      this(liveViewUrl: liveViewUrl);
+
+  @override
+  SignInRequest takeoverHolder(String? takeoverHolder) =>
+      this(takeoverHolder: takeoverHolder);
+
+  @override
+  SignInRequest queued(bool? queued) => this(queued: queued);
+
+  @override
+  SignInRequest commandCseq(int? commandCseq) => this(commandCseq: commandCseq);
+
+  @override
   SignInRequest createdAt(DateTime? createdAt) => this(createdAt: createdAt);
 
   @override
@@ -79,6 +126,13 @@ class _$SignInRequestCWProxyImpl implements _$SignInRequestCWProxy {
     Object? site = const $CopyWithPlaceholder(),
     Object? reason = const $CopyWithPlaceholder(),
     Object? status = const $CopyWithPlaceholder(),
+    Object? handoffMode = const $CopyWithPlaceholder(),
+    Object? backendKind = const $CopyWithPlaceholder(),
+    Object? liveViewExpiresAt = const $CopyWithPlaceholder(),
+    Object? liveViewUrl = const $CopyWithPlaceholder(),
+    Object? takeoverHolder = const $CopyWithPlaceholder(),
+    Object? queued = const $CopyWithPlaceholder(),
+    Object? commandCseq = const $CopyWithPlaceholder(),
     Object? createdAt = const $CopyWithPlaceholder(),
   }) {
     return SignInRequest(
@@ -106,6 +160,34 @@ class _$SignInRequestCWProxyImpl implements _$SignInRequestCWProxy {
           ? _value.status
           // ignore: cast_nullable_to_non_nullable
           : status as String?,
+      handoffMode: handoffMode == const $CopyWithPlaceholder()
+          ? _value.handoffMode
+          // ignore: cast_nullable_to_non_nullable
+          : handoffMode as SignInRequestHandoffModeEnum?,
+      backendKind: backendKind == const $CopyWithPlaceholder()
+          ? _value.backendKind
+          // ignore: cast_nullable_to_non_nullable
+          : backendKind as SignInRequestBackendKindEnum?,
+      liveViewExpiresAt: liveViewExpiresAt == const $CopyWithPlaceholder()
+          ? _value.liveViewExpiresAt
+          // ignore: cast_nullable_to_non_nullable
+          : liveViewExpiresAt as DateTime?,
+      liveViewUrl: liveViewUrl == const $CopyWithPlaceholder()
+          ? _value.liveViewUrl
+          // ignore: cast_nullable_to_non_nullable
+          : liveViewUrl as String?,
+      takeoverHolder: takeoverHolder == const $CopyWithPlaceholder()
+          ? _value.takeoverHolder
+          // ignore: cast_nullable_to_non_nullable
+          : takeoverHolder as String?,
+      queued: queued == const $CopyWithPlaceholder()
+          ? _value.queued
+          // ignore: cast_nullable_to_non_nullable
+          : queued as bool?,
+      commandCseq: commandCseq == const $CopyWithPlaceholder()
+          ? _value.commandCseq
+          // ignore: cast_nullable_to_non_nullable
+          : commandCseq as int?,
       createdAt: createdAt == const $CopyWithPlaceholder()
           ? _value.createdAt
           // ignore: cast_nullable_to_non_nullable
@@ -124,39 +206,87 @@ extension $SignInRequestCopyWith on SignInRequest {
 // JsonSerializableGenerator
 // **************************************************************************
 
-SignInRequest _$SignInRequestFromJson(Map<String, dynamic> json) =>
-    $checkedCreate(
-      'SignInRequest',
-      json,
-      ($checkedConvert) {
-        final val = SignInRequest(
-          id: $checkedConvert('id', (v) => v as String?),
-          botId: $checkedConvert('bot_id', (v) => v as String?),
-          computerId: $checkedConvert('computer_id', (v) => v as String?),
-          site: $checkedConvert('site', (v) => v as String?),
-          reason: $checkedConvert('reason', (v) => v as String?),
-          status: $checkedConvert('status', (v) => v as String?),
-          createdAt: $checkedConvert(
-            'created_at',
-            (v) => v == null ? null : DateTime.parse(v as String),
-          ),
-        );
-        return val;
-      },
-      fieldKeyMap: const {
-        'botId': 'bot_id',
-        'computerId': 'computer_id',
-        'createdAt': 'created_at',
-      },
+SignInRequest _$SignInRequestFromJson(
+  Map<String, dynamic> json,
+) => $checkedCreate(
+  'SignInRequest',
+  json,
+  ($checkedConvert) {
+    final val = SignInRequest(
+      id: $checkedConvert('id', (v) => v as String?),
+      botId: $checkedConvert('bot_id', (v) => v as String?),
+      computerId: $checkedConvert('computer_id', (v) => v as String?),
+      site: $checkedConvert('site', (v) => v as String?),
+      reason: $checkedConvert('reason', (v) => v as String?),
+      status: $checkedConvert('status', (v) => v as String?),
+      handoffMode: $checkedConvert(
+        'handoff_mode',
+        (v) => $enumDecodeNullable(_$SignInRequestHandoffModeEnumEnumMap, v),
+      ),
+      backendKind: $checkedConvert(
+        'backend_kind',
+        (v) => $enumDecodeNullable(_$SignInRequestBackendKindEnumEnumMap, v),
+      ),
+      liveViewExpiresAt: $checkedConvert(
+        'live_view_expires_at',
+        (v) => v == null ? null : DateTime.parse(v as String),
+      ),
+      liveViewUrl: $checkedConvert('live_view_url', (v) => v as String?),
+      takeoverHolder: $checkedConvert('takeover_holder', (v) => v as String?),
+      queued: $checkedConvert('queued', (v) => v as bool?),
+      commandCseq: $checkedConvert('command_cseq', (v) => (v as num?)?.toInt()),
+      createdAt: $checkedConvert(
+        'created_at',
+        (v) => v == null ? null : DateTime.parse(v as String),
+      ),
     );
+    return val;
+  },
+  fieldKeyMap: const {
+    'botId': 'bot_id',
+    'computerId': 'computer_id',
+    'handoffMode': 'handoff_mode',
+    'backendKind': 'backend_kind',
+    'liveViewExpiresAt': 'live_view_expires_at',
+    'liveViewUrl': 'live_view_url',
+    'takeoverHolder': 'takeover_holder',
+    'commandCseq': 'command_cseq',
+    'createdAt': 'created_at',
+  },
+);
 
-Map<String, dynamic> _$SignInRequestToJson(SignInRequest instance) =>
-    <String, dynamic>{
-      'id': ?instance.id,
-      'bot_id': ?instance.botId,
-      'computer_id': ?instance.computerId,
-      'site': ?instance.site,
-      'reason': ?instance.reason,
-      'status': ?instance.status,
-      'created_at': ?instance.createdAt?.toIso8601String(),
-    };
+Map<String, dynamic> _$SignInRequestToJson(
+  SignInRequest instance,
+) => <String, dynamic>{
+  'id': ?instance.id,
+  'bot_id': ?instance.botId,
+  'computer_id': ?instance.computerId,
+  'site': ?instance.site,
+  'reason': ?instance.reason,
+  'status': ?instance.status,
+  'handoff_mode': ?_$SignInRequestHandoffModeEnumEnumMap[instance.handoffMode],
+  'backend_kind': ?_$SignInRequestBackendKindEnumEnumMap[instance.backendKind],
+  'live_view_expires_at': ?instance.liveViewExpiresAt?.toIso8601String(),
+  'live_view_url': ?instance.liveViewUrl,
+  'takeover_holder': ?instance.takeoverHolder,
+  'queued': ?instance.queued,
+  'command_cseq': ?instance.commandCseq,
+  'created_at': ?instance.createdAt?.toIso8601String(),
+};
+
+const _$SignInRequestHandoffModeEnumEnumMap = {
+  SignInRequestHandoffModeEnum.boxScreencast: 'box_screencast',
+  SignInRequestHandoffModeEnum.providerLiveView: 'provider_live_view',
+  SignInRequestHandoffModeEnum.localHostWindow: 'local_host_window',
+};
+
+const _$SignInRequestBackendKindEnumEnumMap = {
+  SignInRequestBackendKindEnum.boxChromedp: 'box-chromedp',
+  SignInRequestBackendKindEnum.playwrightMcp: 'playwright-mcp',
+  SignInRequestBackendKindEnum.playwrightPersistentMcp:
+      'playwright-persistent-mcp',
+  SignInRequestBackendKindEnum.chromeDevtoolsMcp: 'chrome-devtools-mcp',
+  SignInRequestBackendKindEnum.browserbaseMcp: 'browserbase-mcp',
+  SignInRequestBackendKindEnum.kernelMcp: 'kernel-mcp',
+  SignInRequestBackendKindEnum.customMcpBrowser: 'custom-mcp-browser',
+};

@@ -647,15 +647,26 @@ g0_md = pathlib.Path(sys.argv[3]).read_text(encoding="utf-8")
 pack = json.loads((repo_root / "HUGO/tickets/HUGO_TICKETS.json").read_text(encoding="utf-8"))
 tickets = pack if isinstance(pack, list) else pack.get("tickets", [])
 valid_ids = {t["tempId"] for t in tickets if isinstance(t, dict) and t.get("tempId")}
+infra_md = (repo_root / "docs/spec/INFRA.md").read_text(encoding="utf-8")
+overlay_ids = set(re.findall(r"\bCAP-[A-Z0-9]+(?:-[A-Z0-9]+)*\b", infra_md))
 
-# 1. Every owner ticket in owners.json must exist in HUGO_TICKETS.json and be documented in docs/gates/G0.md.
+# 1. Every owner ticket in owners.json must exist in HUGO_TICKETS.json (or be a documented CAP-* overlay
+# ticket in docs/spec/INFRA.md) and every check/step must be documented in docs/gates/G0.md.
 def check_entry(name, entry):
     owner = entry.get("owner", "")
     action = entry.get("action", "")
-    assert owner in valid_ids, f"unknown owner ticket {owner!r} for {name!r}"
+    assert owner in valid_ids or owner in overlay_ids, f"unknown owner ticket {owner!r} for {name!r}"
     assert action.strip(), f"empty if-red action for {name!r}"
     assert f"`{name}`" in g0_md, f"docs/gates/G0.md missing check/step `{name}`"
-    assert owner in g0_md, f"docs/gates/G0.md missing owner ticket {owner}"
+    if owner in valid_ids:
+        assert owner in g0_md, f"docs/gates/G0.md missing owner ticket {owner}"
+    else:
+        assert owner in infra_md, f"docs/spec/INFRA.md missing overlay owner ticket {owner}"
+
+# clean-logs ownership must point directly at the CAP-CLEAN-LOG-SWEEP sweep ticket.
+clean_logs_entry = owners_doc["checks"].get("clean-logs", {})
+assert clean_logs_entry.get("local", {}).get("owner") == "CAP-CLEAN-LOG-SWEEP", clean_logs_entry
+assert clean_logs_entry.get("dev", {}).get("owner") == "CAP-CLEAN-LOG-SWEEP", clean_logs_entry
 
 for env_key in ("local", "dev"):
     for step_name, entry in owners_doc["steps"][env_key].items():

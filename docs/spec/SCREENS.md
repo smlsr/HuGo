@@ -4,7 +4,7 @@ Every screen of the Flutter app (F) and the React web app and portal (W). Design
 
 UX rules: five states on every screen (loading, empty, error, ready, offline); every clickable below has the `data-testid` (web) or widget `Key` (Flutter) shown and a user-event test asserting the stated result; actions the caller lacks in `getMyPermissions` are hidden or disabled; status is never shown by colour alone; the version footer `ui-version` is on every screen.
 
-Shell navigation: Roster · Approvals · Assignments · Routines · Skills · Knowledge · Credentials · Plugins · MCP · Browser · Companions · Devices · Models · Audit · Settings; portal adds Billing · Plan · Members · SSO · Policies · Knowledge Admin · Browser Backends · Publisher; operators add Operator.
+Shell navigation: Roster · Approvals · Assignments · Routines · Skills · Knowledge · Credentials · Plugins · MCP · Browser · Companions · Devices · Models · Audit · Settings; portal adds Billing · Plan · Members · SSO · Policies · Knowledge Admin · Browser Backends · Publisher; platform operators add Operator and Platform.
 
 ## Brand assets (`CR-006`, updated `CR-011`)
 
@@ -23,16 +23,19 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 
 ## S01 Sign in
 
-- Route: `/login` · Clients: FW · Tickets: FL-LOGIN, WEB-LOGIN
-- Job: Pick an identity provider and sign in with SSO; test-token login in non-prod.
-- Binds to: `ssoStart`, `ssoCallback`, `login`, `chooseAccount`, `getMe`
+- Route: `/login` · Clients: FW · Tickets: FL-LOGIN, WEB-LOGIN, CAP-AUTH-GMAIL-JIT, CAP-AUTH-WEB-LOOPBACK
+- Job: Pick an identity provider (enterprise SSO or Google/Gmail via `ssokit` OIDC) and sign in; complete web-login handoff for desktop/CLI/mobile apps on `/auth/app-complete`; test-token login in non-prod.
+- Binds to: `listPublicAuthProviders`, `ssoStart`, `ssoCallback`, `login`, `chooseAccount`, `getMe`, `completeAppAuthHandoff`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
 | --- | --- |
-| `login-sso` | redirects to the IdP |
+| `login-sso` | redirects to the configured enterprise OIDC IdP |
+| `login-google` | redirects through `ssokit` Google/Gmail OIDC (`idp=google`), signing into an existing verified-email account or JIT-creating a personal account (`CR-017`) |
 | `login-account-pick` | selects an account and opens the roster |
 | `login-error-retry` | returns to the provider list |
+| `app-complete-manual-copy` | copies the one-time manual fallback code on `/auth/app-complete` when `127.0.0.1` loopback POST is unreachable (`CR-017`) |
+| `app-complete-retry-loopback` | retries the `POST http://127.0.0.1:<port>/auth/callback` handoff from `/auth/app-complete` (`CR-017`) |
 
 ## S02 Roster
 
@@ -270,13 +273,14 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 ## S17 Models and inference
 
 - Route: `/models` · Clients: FW · Tickets: FL-MODELS, WEB-MODELS
-- Job: Set engines and keys (including first-class xAI / Grok with `XAI_API_KEY` BYOK, provider badge `xAI`, capability pills for Vision/Tools/Reasoning/Structured Output, context windows, and pricing), model roles, view unified `cloud:`/`local:` selectable catalog with active account policy banner, and see the HUGO Inference catalog and balance.
+- Job: Set engines and keys (including first-class xAI / Grok with `XAI_API_KEY` BYOK, provider badge `xAI`, capability pills for Vision/Tools/Reasoning/Structured Output, context windows, and pricing), choose Google Gemini backend mode for local `hugod` / bot-managed keys (`google_vertex` via ADC / linked Vertex credentials vs `google_ai_studio` via API key), model roles, view unified `cloud:`/`local:` selectable catalog with active account policy banner, and see the HUGO Inference catalog and balance.
 - Binds to: `listInferenceModels`, `listSelectableModels`, `getEffectiveModelPolicy`, `getBalance`, `listPriceList`, `listApiKeys`, `createApiKey`, `revokeApiKey`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
 | --- | --- |
 | `engine-add-key` | engine shows connected (supports Anthropic, OpenAI, Google Gemini, xAI / Grok, and OpenAI-compatible providers) |
+| `engine-google-mode-pick` | switches local/provider-backed Gemini between `google_vertex` (ADC / linked Vertex credentials) and `google_ai_studio` (API key) with a visible status label |
 | `apikey-create` | key shown once |
 | `apikey-revoke` | key listed revoked |
 | `models-profiles-tab` | opens `S38` (`/models/profiles`) |
@@ -336,16 +340,18 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 
 ## S22 Account and settings
 
-- Route: `/settings` · Clients: FW · Tickets: FL-ACCOUNT-SETTINGS, WEB-ACCOUNT-SETTINGS
-- Job: Profile, notifications, theme, sign out, push registration.
-- Binds to: `getMe`, `getMyPermissions`, `logout`, `registerPushToken`, `deletePushToken`, `getAccount`
+- Route: `/settings` · Clients: FW · Tickets: FL-ACCOUNT-SETTINGS, WEB-ACCOUNT-SETTINGS, CAP-USER-PROFILE, CAP-UI-VERSION-FOOTER
+- Job: Entry point to User Profile (`/settings/profile`), human notification endpoint registration (`ios`/`macos`/`windows`/`android`/`web`), theme, About HuGo build version dialog, and sign out.
+- Binds to: `getMe`, `getMyPermissions`, `getMyProfile`, `logout`, `registerPushToken`, `deletePushToken`, `listNotificationEndpoints`, `getAccount`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
 | --- | --- |
+| `settings-open-profile` | opens `S44` User Profile & Linked Auth (`/settings/profile`) (`CR-017`) |
 | `settings-theme` | theme changes |
 | `settings-logout` | returns to sign in |
-| `settings-push-toggle` | push registered or removed |
+| `settings-push-toggle` | push registered or removed for this human endpoint |
+| `about-dialog-open` | opens the About HuGo dialog showing stamped 5-part `VERSION`, build number, commit hash, build date, and fleet parity (`CR-017`) |
 
 ## S23 Billing and usage
 
@@ -585,9 +591,145 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `policy-allow-custom-toggle` | toggles `allow_custom_profile_text` |
 | `policy-save` | saves `account_model_policies` via `putAccountModelPolicy` and updates effective status banner |
 
+## S39 Platform maintenance (`CR-014`, `D-075`, `D-076`)
+
+- Route: `/admin/platform/maintenance` · Clients: W · Tickets: CAP-PLAT-ADMIN-WEB
+- Job: Toggle maintenance mode, run drain / reconciliation / cache controls, and inspect fleet version + health from the Platform Admin control plane.
+- Binds to: `getPlatformMaintenance`, `putPlatformMaintenance`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `maintenance-mode-toggle` | enables or disables maintenance mode with a visible status label |
+| `maintenance-drain-run` | starts a drain / quiesce action and shows the queued operation |
+| `maintenance-cache-reconcile` | triggers background reconciliation and cache refresh |
+| `maintenance-fleet-refresh` | refetches fleet health / version state |
+
+## S40 Platform Admins (`CR-014`, `D-075`)
+
+- Route: `/admin/platform/admins` · Clients: W · Tickets: CAP-PLAT-ADMIN-WEB
+- Job: List, add, promote, and revoke Platform Admins while preventing removal of the last active Platform Admin.
+- Binds to: `listPlatformAdmins`, `createPlatformAdmin`, `updatePlatformAdmin`, `removePlatformAdmin`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `platform-admin-add` | opens the add / promote Platform Admin flow |
+| `platform-admin-promote` | grants Platform Admin access to the selected user |
+| `platform-admin-revoke` | revokes Platform Admin access unless it would remove the last active admin |
+| `platform-admin-audit-open` | opens immutable audit detail for the selected admin change |
+
+## S41 Platform secrets (`CR-014`, `D-076`)
+
+- Route: `/admin/platform/secrets` · Clients: W · Tickets: CAP-PLAT-ADMIN-WEB
+- Job: Manage platform-owned secrets for Bifrost, OTel, and maintenance automation without ever returning plaintext secret material, and keep them distinct from tenant BYOK vault entries.
+- Binds to: `listPlatformSecrets`, `createPlatformSecret`, `rotatePlatformSecret`, `revokePlatformSecret`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `platform-secret-create` | opens a write-only create form and stores only a secret ref / fingerprint |
+| `platform-secret-rotate` | rotates the selected platform secret and updates rotation metadata |
+| `platform-secret-revoke` | revokes the selected platform secret version |
+| `platform-secret-filter` | filters secret metadata by service or provider |
+
+## S42 Platform OTel (`CR-014`)
+
+- Route: `/admin/platform/otel` · Clients: W · Tickets: CAP-PLAT-ADMIN-WEB
+- Job: Inspect live OTel Collector health, edit + validate pipeline/exporter config, and reload or supervised-restart the collector with post-action `/healthz` verification and GCP exporter status.
+- Binds to: `getPlatformOtelStatus`, `getPlatformOtelConfig`, `putPlatformOtelConfig`, `validatePlatformOtelConfig`, `reloadPlatformOtelConfig`, `restartPlatformOtel`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `otel-config-validate` | validates the edited collector config and shows inline errors or success |
+| `otel-config-save` | atomically writes collector config and shows the new revision metadata |
+| `otel-reload` | requests hot reload / `SIGHUP` and reports post-reload health |
+| `otel-restart` | performs supervised restart when hot reload is unavailable and reports post-restart health |
+
+## S43 Platform Bifrost (`CR-014`, `D-076`)
+
+- Route: `/admin/platform/bifrost` · Clients: W · Tickets: CAP-PLAT-ADMIN-WEB
+- Job: Inspect live Bifrost router health, provider pools, routing / fallback / circuit-breaker state, manage platform-owned upstream provider keys, and choose the platform Gemini backend mode (`google_vertex` vs `google_ai_studio`).
+- Binds to: `getPlatformBifrostStatus`, `getPlatformBifrostConfig`, `putPlatformBifrostConfig`, `validatePlatformBifrostConfig`, `reloadPlatformBifrostConfig`, `restartPlatformBifrost`, `listPlatformBifrostProviders`, `putPlatformBifrostProviderSecret`, `revokePlatformBifrostProviderSecret`, `testPlatformBifrostProvider`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `bifrost-provider-filter` | filters provider pool rows by provider, mode, or health |
+| `bifrost-google-mode-pick` | switches platform Gemini backend mode between `google_vertex` and `google_ai_studio` with a visible status label |
+| `bifrost-provider-secret-rotate` | rotates a platform-owned upstream provider secret without revealing plaintext |
+| `bifrost-provider-test` | runs a provider health / test-connection probe and shows the result |
+| `bifrost-config-validate` | validates Bifrost routing / fallback config before save |
+| `bifrost-reload` | requests Bifrost hot reload and shows post-reload health |
+| `bifrost-restart` | performs supervised restart when reload is unavailable and shows post-restart health |
+
 ## Additive Clickables on Existing Screens (planned — `CR-009`)
 
 - **Global Shell / `ForceUpdateScreen` (`D-051`):** `force-update-screen`, `force-update-action-btn`, `force-update-release-notes-link`.
 - **S02 Chat (`D-054`):** `chat-mode-research-toggle` (switches prompt execution to `mode: "research"`).
 - **S07 Routines (`D-055`):** `routine-dag-mode-toggle`, `routine-dag-add-step-btn`, `routine-dag-step-node-<key>`, `routine-dag-run-timeline`.
 - **S08 Browser / S32 Vault / Attention Drawer (`D-056`):** `mfa-quick-entry-input`, `mfa-quick-entry-submit`, `mfa-takeover-browser-btn`, `mfa-policy-local-profile-toggle`, `mfa-policy-totp-select`, `mfa-policy-otp-optin-toggle`.
+
+## S44 User Profile, Linked Auth & Active Tokens (`CR-017`)
+
+- Route: `/settings/profile` · Clients: FW · Tickets: CAP-USER-PROFILE
+- Job: View canonical verified login email (read-only), edit profile information (`display_name`, `avatar_url`, `locale`, `timezone`, `bio`, `job_title`, notification preferences), inspect linked OIDC/Google auth methods, review pending companion/subagent re-auth requests, and revoke active sessions, tokens, or devices.
+- Binds to: `getMyProfile`, `updateMyProfile`, `listMyAuthMethods`, `listMyTokens`, `revokeMyToken`, `listReauthRequests`, `approveReauthRequest`, `listNotificationEndpoints`, `revokeDevice`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `profile-display-name` | edits user display name |
+| `profile-avatar-url` | edits HTTPS avatar image URL with preview and validation |
+| `profile-locale` | selects BCP-47 locale |
+| `profile-timezone` | selects IANA timezone |
+| `profile-bio` | edits short user bio |
+| `profile-job-title` | edits job title / role description |
+| `profile-save` | persists changes via `updateMyProfile` and displays visible confirmation with updated timestamp |
+| `profile-token-revoke` | revokes the selected active session/app/companion token via `revokeMyToken` and removes it from the active list |
+| `profile-device-revoke` | revokes the selected linked device via `revokeDevice` after confirmation (hidden without `device:admin`) |
+| `profile-reauth-approve` | approves a pending headless companion or subagent re-auth request via `approveReauthRequest` and shows status `Approved` |
+
+## S45 Token Lifetime Policies & Re-Auth Governance (`CR-017`)
+
+- Route: `/portal/token-policies` · Clients: W · Tickets: CAP-AUTH-TOKEN-TTL
+- Job: View and manage per-token-class expiry policies (`web_session`, `interactive_app`, `companion_daemon`, `subagent_worker`, `api_key`: access TTL, max lifetime, idle expiry, re-auth grace window) clamped within platform bounds.
+- Binds to: `listTokenPolicies`, `putTokenPolicy`, `listPlatformTokenPolicies`, `putPlatformTokenPolicy`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `token-policy-class-select` | selects one of the five canonical `token_class` rows |
+| `token-policy-access-ttl` | edits access token TTL within platform bounds |
+| `token-policy-max-lifetime` | edits absolute max lifetime before mandatory re-auth |
+| `token-policy-idle-expiry` | edits inactivity expiry duration |
+| `token-policy-save` | saves the class policy via `putTokenPolicy` (hidden/disabled without `token_policy:admin`) and shows confirmation |
+
+## Global Version Footer & About Surface (`CR-017`, `CAP-UI-VERSION-FOOTER`)
+
+Present across every Web screen, Flutter Desktop/Mobile app, Browser Extension popup/options, and CLI:
+
+| Surface | Clickable / element (test id / Key) | Result |
+| --- | --- | --- |
+| Web persistent small footer (every route) | `app-version-footer`, `ui-version`, `about-dialog-open`, `ui-version-update` | displays stamped `v<Major.Minor.Rel.Build.Hash>`; clicking `about-dialog-open` opens `about-dialog`; clicking `ui-version` opens `/health`; `ui-version-update` reloads when drifted |
+| Web & Flutter About dialog (`S22` / shell menu / footer) | `about-dialog`, `about-version-copy`, `about-open-health` | shows 5-part stamped version, build number, commit hash, build date, OS/client platform, and fleet parity (`MATCH`/`DRIFT`); copies version string or navigates to `/health` |
+| Browser Extension popup & options (`apps/extension/`) | `ext-version-footer`, `ext-about-version`, `ext-version-copy` | renders build-stamped `tooling/buildinfo.mjs` 5-part version in popup footer and options About panel |
+## Extension Popup (`apps/extension`, `EXT-SHELL`)
+
+- Entrypoint: `popup.html` · Client: Browser extension (MV3 Chrome/Edge) · Ticket: `EXT-SHELL`
+- Job: Connect to local `hugod` via native messaging (`ai.hugo.native_host`) or fall back to paired HuGo Cloud via `/link` one-time code, and list the account's bots.
+- Binds to: `listBots`, `startDeviceLink`, `pollDeviceLink`, `healthz`
+- States: loading (`ext-state-loading`), empty (`ext-state-empty`), error (`ext-state-error`), ready (`ext-state-ready`), offline (`ext-state-offline`), unpaired (`ext-pairing-flow`)
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `roster-row` | selects the bot and shows active transport status (`ext-selected-bot`) |
+| `ext-refresh` | re-probes native messaging / cloud fallback and reloads bots |
+| `ext-pair-start` | requests origin host permission for `ext-cloud-url`, starts one-time code pairing via `startDeviceLink`, persists session in `chrome.storage.session`, and displays `ext-pair-code` |
+| `ext-pair-open-link` | opens `<cloudBaseUrl>/link?code=<user_code>` in a browser tab (session survives popup close) |
+| `ext-pair-poll` | signs `hugo-device-link-v1:<device_code>`, polls `pollDeviceLink`, persists device credential, wipes session key material, and lists bots |
+| `ext-pair-cancel` | cancels the active pending pairing session and wipes session key material |
+| `ext-grant-permission` | requests revoked host permission for the paired cloud origin and reloads bots |
+| `ext-unpair` | clears the paired cloud credential (available in `ready`, `empty`, `offline`, and `error` cloud states) and returns to `ext-pairing-flow` with zero bot rows |
+| `ui-version` | opens `/health` |

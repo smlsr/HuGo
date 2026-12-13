@@ -78,14 +78,26 @@ Class | Method | HTTP request | Description
 [*ApprovalsApi*](doc/ApprovalsApi.md) | [**answerApproval**](doc/ApprovalsApi.md#answerapproval) | **POST** /api/v1/approvals/{approvalId}/answer | Answer approval
 [*ApprovalsApi*](doc/ApprovalsApi.md) | [**getApproval**](doc/ApprovalsApi.md#getapproval) | **GET** /api/v1/approvals/{approvalId} | Get approval
 [*ApprovalsApi*](doc/ApprovalsApi.md) | [**listApprovals**](doc/ApprovalsApi.md#listapprovals) | **GET** /api/v1/approvals | List approvals
+[*AssignmentsApi*](doc/AssignmentsApi.md) | [**cancelAssignment**](doc/AssignmentsApi.md#cancelassignment) | **POST** /api/v1/assignments/{id}/cancel | Cancel assignment
+[*AssignmentsApi*](doc/AssignmentsApi.md) | [**createAssignment**](doc/AssignmentsApi.md#createassignment) | **POST** /api/v1/assignments | Create assignment
+[*AssignmentsApi*](doc/AssignmentsApi.md) | [**getAssignment**](doc/AssignmentsApi.md#getassignment) | **GET** /api/v1/assignments/{id} | Get assignment
+[*AssignmentsApi*](doc/AssignmentsApi.md) | [**listAssignments**](doc/AssignmentsApi.md#listassignments) | **GET** /api/v1/assignments | List assignments
 [*AuditApi*](doc/AuditApi.md) | [**exportAuditEvents**](doc/AuditApi.md#exportauditevents) | **GET** /api/v1/audit/export | Export audit events
 [*AuditApi*](doc/AuditApi.md) | [**listAuditEvents**](doc/AuditApi.md#listauditevents) | **GET** /api/v1/audit/events | List audit events
+[*AuthApi*](doc/AuthApi.md) | [**approveReauthRequest**](doc/AuthApi.md#approvereauthrequest) | **POST** /api/v1/auth/reauth/requests/{requestId}/approve | Approve or deny companion/subagent re-auth request
 [*AuthApi*](doc/AuthApi.md) | [**chooseAccount**](doc/AuthApi.md#chooseaccount) | **POST** /api/v1/auth/choose-account | Choose account
+[*AuthApi*](doc/AuthApi.md) | [**completeAppAuthHandoff**](doc/AuthApi.md#completeappauthhandoff) | **POST** /api/v1/auth/app/handoffs/{handoffId}/complete | Complete web-login app auth handoff
+[*AuthApi*](doc/AuthApi.md) | [**createReauthRequest**](doc/AuthApi.md#createreauthrequest) | **POST** /api/v1/auth/reauth/requests | Request companion or subagent re-authorization
+[*AuthApi*](doc/AuthApi.md) | [**exchangeAppAuthHandoff**](doc/AuthApi.md#exchangeappauthhandoff) | **POST** /api/v1/auth/app/handoffs/exchange | Exchange app auth handoff code for session
+[*AuthApi*](doc/AuthApi.md) | [**listPublicAuthProviders**](doc/AuthApi.md#listpublicauthproviders) | **GET** /api/v1/auth/providers | List enabled public auth providers
+[*AuthApi*](doc/AuthApi.md) | [**listReauthRequests**](doc/AuthApi.md#listreauthrequests) | **GET** /api/v1/auth/reauth/requests | List pending companion and subagent re-auth requests
 [*AuthApi*](doc/AuthApi.md) | [**login**](doc/AuthApi.md#login) | **POST** /api/v1/auth/login | Login
 [*AuthApi*](doc/AuthApi.md) | [**logout**](doc/AuthApi.md#logout) | **POST** /api/v1/auth/logout | Logout
+[*AuthApi*](doc/AuthApi.md) | [**pollReauthRequest**](doc/AuthApi.md#pollreauthrequest) | **POST** /api/v1/auth/reauth/requests/{requestId}/poll | Poll companion or subagent re-auth request
 [*AuthApi*](doc/AuthApi.md) | [**refreshSession**](doc/AuthApi.md#refreshsession) | **POST** /api/v1/auth/refresh | Refresh session
 [*AuthApi*](doc/AuthApi.md) | [**ssoCallback**](doc/AuthApi.md#ssocallback) | **GET** /api/v1/auth/sso/callback | Sso callback
 [*AuthApi*](doc/AuthApi.md) | [**ssoStart**](doc/AuthApi.md#ssostart) | **GET** /api/v1/auth/sso/start | Sso start
+[*AuthApi*](doc/AuthApi.md) | [**startAppAuthHandoff**](doc/AuthApi.md#startappauthhandoff) | **POST** /api/v1/auth/app/handoffs | Start web-login app auth handoff
 [*BillingApi*](doc/BillingApi.md) | [**createCheckout**](doc/BillingApi.md#createcheckout) | **POST** /api/v1/billing/checkout | Create checkout
 [*BillingApi*](doc/BillingApi.md) | [**getBalance**](doc/BillingApi.md#getbalance) | **GET** /api/v1/billing/balance | Get balance
 [*BillingApi*](doc/BillingApi.md) | [**listInvoices**](doc/BillingApi.md#listinvoices) | **GET** /api/v1/billing/invoices | List invoices
@@ -155,13 +167,28 @@ Class | Method | HTTP request | Description
 [*InferenceApi*](doc/InferenceApi.md) | [**createEmbedding**](doc/InferenceApi.md#createembedding) | **POST** /api/v1/inference/embeddings | Create embedding
 [*InferenceApi*](doc/InferenceApi.md) | [**createResponse**](doc/InferenceApi.md#createresponse) | **POST** /api/v1/inference/responses | Create response
 [*InferenceApi*](doc/InferenceApi.md) | [**listInferenceModels**](doc/InferenceApi.md#listinferencemodels) | **GET** /api/v1/inference/models | List inference models
+[*KnowledgeApi*](doc/KnowledgeApi.md) | [**approveKnowledgeProposal**](doc/KnowledgeApi.md#approveknowledgeproposal) | **POST** /api/v1/knowledge/{entryId}/approve | Approve a proposed knowledge entry
+[*KnowledgeApi*](doc/KnowledgeApi.md) | [**deleteKnowledgeEntry**](doc/KnowledgeApi.md#deleteknowledgeentry) | **DELETE** /api/v1/knowledge/{entryId} | Delete a knowledge entry
+[*KnowledgeApi*](doc/KnowledgeApi.md) | [**getKnowledgeEntry**](doc/KnowledgeApi.md#getknowledgeentry) | **GET** /api/v1/knowledge/{entryId} | Get a knowledge entry
+[*KnowledgeApi*](doc/KnowledgeApi.md) | [**listKnowledgeEntries**](doc/KnowledgeApi.md#listknowledgeentries) | **GET** /api/v1/knowledge | List layered knowledge entries
+[*KnowledgeApi*](doc/KnowledgeApi.md) | [**listKnowledgeRevisions**](doc/KnowledgeApi.md#listknowledgerevisions) | **GET** /api/v1/knowledge/{entryId}/revisions | List revision history for a knowledge entry
+[*KnowledgeApi*](doc/KnowledgeApi.md) | [**promoteKnowledgeEntry**](doc/KnowledgeApi.md#promoteknowledgeentry) | **POST** /api/v1/knowledge/{entryId}/promote | Promote a knowledge entry to a higher layer
+[*KnowledgeApi*](doc/KnowledgeApi.md) | [**putKnowledgeEntry**](doc/KnowledgeApi.md#putknowledgeentry) | **PUT** /api/v1/knowledge | Create or update a layered knowledge entry
+[*KnowledgeApi*](doc/KnowledgeApi.md) | [**rejectKnowledgeProposal**](doc/KnowledgeApi.md#rejectknowledgeproposal) | **POST** /api/v1/knowledge/{entryId}/reject | Reject a proposed knowledge entry
+[*KnowledgeApi*](doc/KnowledgeApi.md) | [**undoKnowledgeEntry**](doc/KnowledgeApi.md#undoknowledgeentry) | **POST** /api/v1/knowledge/{entryId}/undo | Roll back a knowledge entry to a prior revision
 [*McpApi*](doc/McpApi.md) | [**createMcpServer**](doc/McpApi.md#createmcpserver) | **POST** /api/v1/mcp/servers | Create mcp server
+[*McpApi*](doc/McpApi.md) | [**decideDiscoveredIntegration**](doc/McpApi.md#decidediscoveredintegration) | **POST** /api/v1/integrations/discover/{id}:decide | Record explicit decision for a discovered integration
 [*McpApi*](doc/McpApi.md) | [**deleteMcpServer**](doc/McpApi.md#deletemcpserver) | **DELETE** /api/v1/mcp/servers/{serverId} | Delete mcp server
+[*McpApi*](doc/McpApi.md) | [**discoverDomainIntegrations**](doc/McpApi.md#discoverdomainintegrations) | **POST** /api/v1/integrations/discover | Discover integration candidates for a domain
 [*McpApi*](doc/McpApi.md) | [**getMcpServer**](doc/McpApi.md#getmcpserver) | **GET** /api/v1/mcp/servers/{serverId} | Get mcp server
+[*McpApi*](doc/McpApi.md) | [**listDomainPolicies**](doc/McpApi.md#listdomainpolicies) | **GET** /api/v1/integrations/domain-policies | List domain integration routing policies
+[*McpApi*](doc/McpApi.md) | [**listKnownDirectory**](doc/McpApi.md#listknowndirectory) | **GET** /api/v1/integrations/directory | List known connector directory entries
 [*McpApi*](doc/McpApi.md) | [**listMcpServers**](doc/McpApi.md#listmcpservers) | **GET** /api/v1/mcp/servers | List mcp servers
 [*McpApi*](doc/McpApi.md) | [**listMcpTools**](doc/McpApi.md#listmcptools) | **GET** /api/v1/mcp/servers/{serverId}/tools | List mcp tools
+[*McpApi*](doc/McpApi.md) | [**listTop20Integrations**](doc/McpApi.md#listtop20integrations) | **GET** /api/v1/integrations/top20 | List top-20 integration templates
 [*McpApi*](doc/McpApi.md) | [**mcpOAuthCallback**](doc/McpApi.md#mcpoauthcallback) | **GET** /api/v1/mcp/oauth/callback | Mcp oauth callback
 [*McpApi*](doc/McpApi.md) | [**parseMcpPaste**](doc/McpApi.md#parsemcppaste) | **POST** /api/v1/mcp/parse | Parse mcp paste
+[*McpApi*](doc/McpApi.md) | [**putDomainRoutingPolicy**](doc/McpApi.md#putdomainroutingpolicy) | **PUT** /api/v1/integrations/domain-policies | Put domain integration routing policy
 [*McpApi*](doc/McpApi.md) | [**putMcpToolPolicy**](doc/McpApi.md#putmcptoolpolicy) | **PUT** /api/v1/mcp/servers/{serverId}/tools/{tool}/policy | Put mcp tool policy
 [*McpApi*](doc/McpApi.md) | [**startMcpOAuth**](doc/McpApi.md#startmcpoauth) | **POST** /api/v1/mcp/servers/{serverId}/oauth/start | Start mcp oauth
 [*McpApi*](doc/McpApi.md) | [**testMcpServer**](doc/McpApi.md#testmcpserver) | **POST** /api/v1/mcp/servers/{serverId}/test | Test mcp server
@@ -169,19 +196,64 @@ Class | Method | HTTP request | Description
 [*McpgatewayApi*](doc/McpgatewayApi.md) | [**mcpGateway**](doc/McpgatewayApi.md#mcpgateway) | **POST** /api/v1/mcp/gateway | Mcp gateway
 [*MeApi*](doc/MeApi.md) | [**getMe**](doc/MeApi.md#getme) | **GET** /api/v1/me | Get me
 [*MeApi*](doc/MeApi.md) | [**getMyPermissions**](doc/MeApi.md#getmypermissions) | **GET** /api/v1/me/permissions | Get my permissions
+[*MeApi*](doc/MeApi.md) | [**getMyProfile**](doc/MeApi.md#getmyprofile) | **GET** /api/v1/me/profile | Get my profile
+[*MeApi*](doc/MeApi.md) | [**listMyAuthMethods**](doc/MeApi.md#listmyauthmethods) | **GET** /api/v1/me/auth-methods | List my linked auth methods
+[*MeApi*](doc/MeApi.md) | [**listMyTokens**](doc/MeApi.md#listmytokens) | **GET** /api/v1/me/tokens | List my active sessions and tokens
+[*MeApi*](doc/MeApi.md) | [**revokeMyToken**](doc/MeApi.md#revokemytoken) | **DELETE** /api/v1/me/tokens/{tokenId} | Revoke one of my sessions or tokens
+[*MeApi*](doc/MeApi.md) | [**updateMyProfile**](doc/MeApi.md#updatemyprofile) | **PATCH** /api/v1/me/profile | Update my profile
 [*MemoryApi*](doc/MemoryApi.md) | [**getSharedMemory**](doc/MemoryApi.md#getsharedmemory) | **GET** /api/v1/memory/shared | Get shared memory
 [*MemoryApi*](doc/MemoryApi.md) | [**listMemoryFiles**](doc/MemoryApi.md#listmemoryfiles) | **GET** /api/v1/bots/{botId}/memory | List memory files
+[*MemoryApi*](doc/MemoryApi.md) | [**listMemoryJournal**](doc/MemoryApi.md#listmemoryjournal) | **GET** /api/v1/bots/{botId}/memory/journal | List memory revision journal
 [*MemoryApi*](doc/MemoryApi.md) | [**putSharedMemory**](doc/MemoryApi.md#putsharedmemory) | **PUT** /api/v1/memory/shared | Put shared memory
 [*MemoryApi*](doc/MemoryApi.md) | [**readMemoryFile**](doc/MemoryApi.md#readmemoryfile) | **GET** /api/v1/bots/{botId}/memory/file | Read memory file
 [*MemoryApi*](doc/MemoryApi.md) | [**undoMemoryChange**](doc/MemoryApi.md#undomemorychange) | **POST** /api/v1/bots/{botId}/memory/undo | Undo memory change
 [*MemoryApi*](doc/MemoryApi.md) | [**writeMemoryFile**](doc/MemoryApi.md#writememoryfile) | **PUT** /api/v1/bots/{botId}/memory/file | Write memory file
+[*NotificationsApi*](doc/NotificationsApi.md) | [**getNotification**](doc/NotificationsApi.md#getnotification) | **GET** /api/v1/notifications/{notificationId} | Get notification and per-endpoint delivery status
+[*NotificationsApi*](doc/NotificationsApi.md) | [**listNotificationEndpoints**](doc/NotificationsApi.md#listnotificationendpoints) | **GET** /api/v1/notifications/endpoints | List notification-eligible human endpoints
+[*NotificationsApi*](doc/NotificationsApi.md) | [**listNotifications**](doc/NotificationsApi.md#listnotifications) | **GET** /api/v1/notifications | List notifications for caller in active account
+[*NotificationsApi*](doc/NotificationsApi.md) | [**markNotificationRead**](doc/NotificationsApi.md#marknotificationread) | **POST** /api/v1/notifications/{notificationId}/read | Mark notification read
+[*NotificationsApi*](doc/NotificationsApi.md) | [**sendNotification**](doc/NotificationsApi.md#sendnotification) | **POST** /api/v1/notifications/send | Send universal notification (account-wide or device-specific)
 [*OidcApi*](doc/OidcApi.md) | [**createOidcProvider**](doc/OidcApi.md#createoidcprovider) | **POST** /api/v1/oidc-providers | Create oidc provider
 [*OidcApi*](doc/OidcApi.md) | [**listOidcProviders**](doc/OidcApi.md#listoidcproviders) | **GET** /api/v1/oidc-providers | List oidc providers
 [*OidcApi*](doc/OidcApi.md) | [**testOidcProvider**](doc/OidcApi.md#testoidcprovider) | **POST** /api/v1/oidc-providers/{providerId}:test | Test oidc provider
 [*OidcApi*](doc/OidcApi.md) | [**updateOidcProvider**](doc/OidcApi.md#updateoidcprovider) | **PATCH** /api/v1/oidc-providers/{providerId} | Update oidc provider
+[*PlatformApi*](doc/PlatformApi.md) | [**createPlatformAdmin**](doc/PlatformApi.md#createplatformadmin) | **POST** /api/v1/platform/admins | Create or promote a Platform Admin
+[*PlatformApi*](doc/PlatformApi.md) | [**createPlatformSecret**](doc/PlatformApi.md#createplatformsecret) | **POST** /api/v1/platform/secrets | Create or replace a Platform secret ref
+[*PlatformApi*](doc/PlatformApi.md) | [**getClientVersionPolicy**](doc/PlatformApi.md#getclientversionpolicy) | **GET** /api/v1/client/version-policy | Get client version policy
 [*PlatformApi*](doc/PlatformApi.md) | [**getFleetDetail**](doc/PlatformApi.md#getfleetdetail) | **GET** /api/v1/admin/fleet | Get fleet detail
+[*PlatformApi*](doc/PlatformApi.md) | [**getPlatformBifrostConfig**](doc/PlatformApi.md#getplatformbifrostconfig) | **GET** /api/v1/platform/bifrost/config | Get Platform Bifrost config
+[*PlatformApi*](doc/PlatformApi.md) | [**getPlatformBifrostStatus**](doc/PlatformApi.md#getplatformbifroststatus) | **GET** /api/v1/platform/bifrost/status | Get Platform Bifrost router status
+[*PlatformApi*](doc/PlatformApi.md) | [**getPlatformMaintenance**](doc/PlatformApi.md#getplatformmaintenance) | **GET** /api/v1/platform/maintenance | Get Platform maintenance state
+[*PlatformApi*](doc/PlatformApi.md) | [**getPlatformOtelConfig**](doc/PlatformApi.md#getplatformotelconfig) | **GET** /api/v1/platform/otel/config | Get Platform OTel Collector config
+[*PlatformApi*](doc/PlatformApi.md) | [**getPlatformOtelStatus**](doc/PlatformApi.md#getplatformotelstatus) | **GET** /api/v1/platform/otel/status | Get Platform OTel Collector status
+[*PlatformApi*](doc/PlatformApi.md) | [**getPrivateOpenAPIJSON**](doc/PlatformApi.md#getprivateopenapijson) | **GET** /api/v1/openapi.json | Get full private and external OpenAPI 3.1 specification (JSON)
+[*PlatformApi*](doc/PlatformApi.md) | [**getPrivateOpenAPIYAML**](doc/PlatformApi.md#getprivateopenapiyaml) | **GET** /api/v1/openapi.yaml | Get full private and external OpenAPI 3.1 specification (YAML)
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlans**](doc/PlatformApi.md#listplans) | **GET** /api/v1/admin/plans | List plans
+[*PlatformApi*](doc/PlatformApi.md) | [**listPlatformAdmins**](doc/PlatformApi.md#listplatformadmins) | **GET** /api/v1/platform/admins | List Platform Admins
+[*PlatformApi*](doc/PlatformApi.md) | [**listPlatformBifrostProviders**](doc/PlatformApi.md#listplatformbifrostproviders) | **GET** /api/v1/platform/bifrost/providers | List Platform Bifrost provider pools
+[*PlatformApi*](doc/PlatformApi.md) | [**listPlatformSecrets**](doc/PlatformApi.md#listplatformsecrets) | **GET** /api/v1/platform/secrets | List Platform secret metadata
+[*PlatformApi*](doc/PlatformApi.md) | [**listPlatformTokenPolicies**](doc/PlatformApi.md#listplatformtokenpolicies) | **GET** /api/v1/platform/token-policies | List platform token TTL defaults and hard bounds
+[*PlatformApi*](doc/PlatformApi.md) | [**putClientVersionPolicy**](doc/PlatformApi.md#putclientversionpolicy) | **PUT** /api/v1/admin/client-version-policies/{platform} | Put client version policy
+[*PlatformApi*](doc/PlatformApi.md) | [**putKnownDirectoryEntry**](doc/PlatformApi.md#putknowndirectoryentry) | **PUT** /api/v1/admin/integrations/directory/{entryId} | Put known connector directory entry
 [*PlatformApi*](doc/PlatformApi.md) | [**putPlan**](doc/PlatformApi.md#putplan) | **PUT** /api/v1/admin/plans/{planId} | Put plan
+[*PlatformApi*](doc/PlatformApi.md) | [**putPlatformBifrostConfig**](doc/PlatformApi.md#putplatformbifrostconfig) | **PUT** /api/v1/platform/bifrost/config | Put Platform Bifrost config
+[*PlatformApi*](doc/PlatformApi.md) | [**putPlatformBifrostProviderSecret**](doc/PlatformApi.md#putplatformbifrostprovidersecret) | **PUT** /api/v1/platform/bifrost/providers/{providerId}/secret | Put Platform Bifrost provider secret ref
+[*PlatformApi*](doc/PlatformApi.md) | [**putPlatformMaintenance**](doc/PlatformApi.md#putplatformmaintenance) | **PUT** /api/v1/platform/maintenance | Update Platform maintenance state
+[*PlatformApi*](doc/PlatformApi.md) | [**putPlatformOtelConfig**](doc/PlatformApi.md#putplatformotelconfig) | **PUT** /api/v1/platform/otel/config | Put Platform OTel Collector config
+[*PlatformApi*](doc/PlatformApi.md) | [**putPlatformTokenPolicy**](doc/PlatformApi.md#putplatformtokenpolicy) | **PUT** /api/v1/platform/token-policies/{tokenClass} | Update platform token TTL defaults and hard bounds
+[*PlatformApi*](doc/PlatformApi.md) | [**putPriceListEntry**](doc/PlatformApi.md#putpricelistentry) | **PUT** /api/v1/operator/price-list | Put versioned SKU price list entry
+[*PlatformApi*](doc/PlatformApi.md) | [**reloadPlatformBifrostConfig**](doc/PlatformApi.md#reloadplatformbifrostconfig) | **POST** /api/v1/platform/bifrost/reload | Reload Platform Bifrost config
+[*PlatformApi*](doc/PlatformApi.md) | [**reloadPlatformOtelConfig**](doc/PlatformApi.md#reloadplatformotelconfig) | **POST** /api/v1/platform/otel/reload | Reload Platform OTel Collector config
+[*PlatformApi*](doc/PlatformApi.md) | [**removePlatformAdmin**](doc/PlatformApi.md#removeplatformadmin) | **DELETE** /api/v1/platform/admins/{adminId} | Remove a Platform Admin
+[*PlatformApi*](doc/PlatformApi.md) | [**restartPlatformBifrost**](doc/PlatformApi.md#restartplatformbifrost) | **POST** /api/v1/platform/bifrost/restart | Restart Platform Bifrost
+[*PlatformApi*](doc/PlatformApi.md) | [**restartPlatformOtel**](doc/PlatformApi.md#restartplatformotel) | **POST** /api/v1/platform/otel/restart | Restart Platform OTel Collector
+[*PlatformApi*](doc/PlatformApi.md) | [**revokePlatformBifrostProviderSecret**](doc/PlatformApi.md#revokeplatformbifrostprovidersecret) | **POST** /api/v1/platform/bifrost/providers/{providerId}/revoke | Revoke Platform Bifrost provider secret ref
+[*PlatformApi*](doc/PlatformApi.md) | [**revokePlatformSecret**](doc/PlatformApi.md#revokeplatformsecret) | **POST** /api/v1/platform/secrets/{secretId}/revoke | Revoke a Platform secret
+[*PlatformApi*](doc/PlatformApi.md) | [**rotatePlatformSecret**](doc/PlatformApi.md#rotateplatformsecret) | **POST** /api/v1/platform/secrets/{secretId}/rotate | Rotate a Platform secret
+[*PlatformApi*](doc/PlatformApi.md) | [**testPlatformBifrostProvider**](doc/PlatformApi.md#testplatformbifrostprovider) | **POST** /api/v1/platform/bifrost/providers/{providerId}/test | Test Platform Bifrost provider connectivity
+[*PlatformApi*](doc/PlatformApi.md) | [**updatePlatformAdmin**](doc/PlatformApi.md#updateplatformadmin) | **PATCH** /api/v1/platform/admins/{adminId} | Update Platform Admin metadata
+[*PlatformApi*](doc/PlatformApi.md) | [**validatePlatformBifrostConfig**](doc/PlatformApi.md#validateplatformbifrostconfig) | **POST** /api/v1/platform/bifrost/validate | Validate Platform Bifrost config
+[*PlatformApi*](doc/PlatformApi.md) | [**validatePlatformOtelConfig**](doc/PlatformApi.md#validateplatformotelconfig) | **POST** /api/v1/platform/otel/validate | Validate Platform OTel Collector config
 [*PluginsApi*](doc/PluginsApi.md) | [**getInstalledPlugin**](doc/PluginsApi.md#getinstalledplugin) | **GET** /api/v1/plugins/{name} | Get installed plugin
 [*PluginsApi*](doc/PluginsApi.md) | [**installPlugin**](doc/PluginsApi.md#installplugin) | **POST** /api/v1/plugins/install | Install plugin
 [*PluginsApi*](doc/PluginsApi.md) | [**listInstalledPlugins**](doc/PluginsApi.md#listinstalledplugins) | **GET** /api/v1/plugins | List installed plugins
@@ -190,6 +262,9 @@ Class | Method | HTTP request | Description
 [*PoliciesApi*](doc/PoliciesApi.md) | [**listPolicyRules**](doc/PoliciesApi.md#listpolicyrules) | **GET** /api/v1/policies | List policy rules
 [*PoliciesApi*](doc/PoliciesApi.md) | [**putPolicyRules**](doc/PoliciesApi.md#putpolicyrules) | **PUT** /api/v1/policies | Put policy rules
 [*PoliciesApi*](doc/PoliciesApi.md) | [**testPolicyRules**](doc/PoliciesApi.md#testpolicyrules) | **POST** /api/v1/policies/test | Test policy rules
+[*PublicApi*](doc/PublicApi.md) | [**getPublicOpenAPIJSON**](doc/PublicApi.md#getpublicopenapijson) | **GET** /api/v1/public/openapi.json | Get bundled external OpenAPI 3.1 specification (JSON)
+[*PublicApi*](doc/PublicApi.md) | [**getPublicOpenAPIYAML**](doc/PublicApi.md#getpublicopenapiyaml) | **GET** /api/v1/public/openapi.yaml | Get bundled external OpenAPI 3.1 specification (YAML)
+[*PublicApi*](doc/PublicApi.md) | [**getPublicPlatformStatus**](doc/PublicApi.md#getpublicplatformstatus) | **GET** /api/v1/public/platform-status | Get public platform status, client releases, and changelog
 [*PushApi*](doc/PushApi.md) | [**deletePushToken**](doc/PushApi.md#deletepushtoken) | **DELETE** /api/v1/push/tokens/{tokenId} | Delete push token
 [*PushApi*](doc/PushApi.md) | [**registerPushToken**](doc/PushApi.md#registerpushtoken) | **POST** /api/v1/push/tokens | Register push token
 [*RegistryApi*](doc/RegistryApi.md) | [**addPublisherKey**](doc/RegistryApi.md#addpublisherkey) | **POST** /api/v1/registry/publishers/{publisherId}/keys | Add publisher key
@@ -203,6 +278,7 @@ Class | Method | HTTP request | Description
 [*RoutinesApi*](doc/RoutinesApi.md) | [**createRoutine**](doc/RoutinesApi.md#createroutine) | **POST** /api/v1/bots/{botId}/routines | Create routine
 [*RoutinesApi*](doc/RoutinesApi.md) | [**deleteRoutine**](doc/RoutinesApi.md#deleteroutine) | **DELETE** /api/v1/routines/{routineId} | Delete routine
 [*RoutinesApi*](doc/RoutinesApi.md) | [**getRoutine**](doc/RoutinesApi.md#getroutine) | **GET** /api/v1/routines/{routineId} | Get routine
+[*RoutinesApi*](doc/RoutinesApi.md) | [**listRoutineRunSteps**](doc/RoutinesApi.md#listroutinerunsteps) | **GET** /api/v1/routines/{routineId}/runs/{fireId}/steps | List routine run steps
 [*RoutinesApi*](doc/RoutinesApi.md) | [**listRoutineRuns**](doc/RoutinesApi.md#listroutineruns) | **GET** /api/v1/routines/{routineId}/runs | List routine runs
 [*RoutinesApi*](doc/RoutinesApi.md) | [**listRoutines**](doc/RoutinesApi.md#listroutines) | **GET** /api/v1/bots/{botId}/routines | List routines
 [*RoutinesApi*](doc/RoutinesApi.md) | [**runRoutineNow**](doc/RoutinesApi.md#runroutinenow) | **POST** /api/v1/routines/{routineId}/run | Run routine now
@@ -222,7 +298,10 @@ Class | Method | HTTP request | Description
 [*ScimApi*](doc/ScimApi.md) | [**scimPatchUser**](doc/ScimApi.md#scimpatchuser) | **PATCH** /scim/v2/Users/{id} | Scim patch user
 [*SigninApi*](doc/SigninApi.md) | [**cancelSignIn**](doc/SigninApi.md#cancelsignin) | **POST** /api/v1/sign-in-requests/{requestId}/cancel | Cancel sign in
 [*SigninApi*](doc/SigninApi.md) | [**finishSignIn**](doc/SigninApi.md#finishsignin) | **POST** /api/v1/sign-in-requests/{requestId}/finish | Finish sign in
+[*SigninApi*](doc/SigninApi.md) | [**listMFASitePolicies**](doc/SigninApi.md#listmfasitepolicies) | **GET** /api/v1/mfa/site-policies | List per-site MFA policies
 [*SigninApi*](doc/SigninApi.md) | [**listSignInRequests**](doc/SigninApi.md#listsigninrequests) | **GET** /api/v1/sign-in-requests | List sign in requests
+[*SigninApi*](doc/SigninApi.md) | [**putMFASitePolicy**](doc/SigninApi.md#putmfasitepolicy) | **PUT** /api/v1/mfa/site-policies | Upsert per-site MFA policy
+[*SigninApi*](doc/SigninApi.md) | [**submitSignInMFACode**](doc/SigninApi.md#submitsigninmfacode) | **POST** /api/v1/sign-in-requests/{requestId}/mfa-code | Submit ephemeral MFA code for sign-in request
 [*SigninApi*](doc/SigninApi.md) | [**takeOverSignIn**](doc/SigninApi.md#takeoversignin) | **POST** /api/v1/sign-in-requests/{requestId}/take-over | Take over sign in
 [*SkillsApi*](doc/SkillsApi.md) | [**approveSkillScript**](doc/SkillsApi.md#approveskillscript) | **POST** /api/v1/skills/{skillId}/scripts/approvals | Approve skill script digest
 [*SkillsApi*](doc/SkillsApi.md) | [**attachBotSkill**](doc/SkillsApi.md#attachbotskill) | **PUT** /api/v1/bots/{botId}/skills/{skillId} | Attach skill to bot
@@ -241,10 +320,20 @@ Class | Method | HTTP request | Description
 [*SkillsApi*](doc/SkillsApi.md) | [**revokeSkillScriptApproval**](doc/SkillsApi.md#revokeskillscriptapproval) | **DELETE** /api/v1/skills/{skillId}/scripts/approvals/{approvalId} | Revoke skill script approval
 [*SkillsApi*](doc/SkillsApi.md) | [**rollbackSkill**](doc/SkillsApi.md#rollbackskill) | **POST** /api/v1/skills/{skillId}/rollback | Rollback skill
 [*SkillsApi*](doc/SkillsApi.md) | [**testSkill**](doc/SkillsApi.md#testskill) | **POST** /api/v1/skills/{skillId}/test | Test skill
+[*StorageApi*](doc/StorageApi.md) | [**clearLocalCache**](doc/StorageApi.md#clearlocalcache) | **POST** /api/v1/storage/cache/clear | Clear local cache
+[*StorageApi*](doc/StorageApi.md) | [**getStorageSummary**](doc/StorageApi.md#getstoragesummary) | **GET** /api/v1/storage/summary | Get storage summary
+[*StorageApi*](doc/StorageApi.md) | [**listStorageObjects**](doc/StorageApi.md#liststorageobjects) | **GET** /api/v1/storage/objects | List storage objects
+[*StorageApi*](doc/StorageApi.md) | [**pinStorageObject**](doc/StorageApi.md#pinstorageobject) | **POST** /api/v1/storage/objects/{sha}/pin | Pin storage object
+[*StorageApi*](doc/StorageApi.md) | [**putStoragePolicy**](doc/StorageApi.md#putstoragepolicy) | **PUT** /api/v1/storage/policy | Update storage policy
+[*StorageApi*](doc/StorageApi.md) | [**unpinStorageObject**](doc/StorageApi.md#unpinstorageobject) | **POST** /api/v1/storage/objects/{sha}/unpin | Unpin storage object
 [*TeachApi*](doc/TeachApi.md) | [**getTeachDraft**](doc/TeachApi.md#getteachdraft) | **GET** /api/v1/teach/sessions/{sessionId}/draft | Get teach draft
 [*TeachApi*](doc/TeachApi.md) | [**saveTeachDraft**](doc/TeachApi.md#saveteachdraft) | **POST** /api/v1/teach/sessions/{sessionId}/save | Save teach draft
 [*TeachApi*](doc/TeachApi.md) | [**startTeachSession**](doc/TeachApi.md#startteachsession) | **POST** /api/v1/bots/{botId}/teach/sessions | Start teach session
 [*TeachApi*](doc/TeachApi.md) | [**stopTeachSession**](doc/TeachApi.md#stopteachsession) | **POST** /api/v1/teach/sessions/{sessionId}/stop | Stop teach session
+[*TokensApi*](doc/TokensApi.md) | [**listPlatformTokenPolicies**](doc/TokensApi.md#listplatformtokenpolicies) | **GET** /api/v1/platform/token-policies | List platform token TTL defaults and hard bounds
+[*TokensApi*](doc/TokensApi.md) | [**listTokenPolicies**](doc/TokensApi.md#listtokenpolicies) | **GET** /api/v1/token-policies | List tenant token TTL policies
+[*TokensApi*](doc/TokensApi.md) | [**putPlatformTokenPolicy**](doc/TokensApi.md#putplatformtokenpolicy) | **PUT** /api/v1/platform/token-policies/{tokenClass} | Update platform token TTL defaults and hard bounds
+[*TokensApi*](doc/TokensApi.md) | [**putTokenPolicy**](doc/TokensApi.md#puttokenpolicy) | **PUT** /api/v1/token-policies/{tokenClass} | Update tenant token TTL policy for a token class
 [*TunnelApi*](doc/TunnelApi.md) | [**openTunnel**](doc/TunnelApi.md#opentunnel) | **GET** /api/v1/tunnel | Open tunnel
 
 
@@ -254,16 +343,46 @@ Class | Method | HTTP request | Description
  - [ApiKey](doc/ApiKey.md)
  - [ApiKeyCreated](doc/ApiKeyCreated.md)
  - [ApiKeyList](doc/ApiKeyList.md)
+ - [AppAuthCallbackMode](doc/AppAuthCallbackMode.md)
+ - [AppAuthClientKind](doc/AppAuthClientKind.md)
+ - [AppAuthHandoffCompleteRequest](doc/AppAuthHandoffCompleteRequest.md)
+ - [AppAuthHandoffCompleteResponse](doc/AppAuthHandoffCompleteResponse.md)
+ - [AppAuthHandoffExchangeRequest](doc/AppAuthHandoffExchangeRequest.md)
+ - [AppAuthHandoffStartRequest](doc/AppAuthHandoffStartRequest.md)
+ - [AppAuthHandoffStartResponse](doc/AppAuthHandoffStartResponse.md)
  - [Approval](doc/Approval.md)
+ - [ApproveKnowledgeProposalRequest](doc/ApproveKnowledgeProposalRequest.md)
+ - [ArtifactRef](doc/ArtifactRef.md)
+ - [Assignment](doc/Assignment.md)
+ - [AssignmentBoardColumns](doc/AssignmentBoardColumns.md)
+ - [AssignmentListResponse](doc/AssignmentListResponse.md)
+ - [AssignmentParty](doc/AssignmentParty.md)
  - [AuditEvent](doc/AuditEvent.md)
  - [AuditEventExport](doc/AuditEventExport.md)
  - [Blob](doc/Blob.md)
  - [Bot](doc/Bot.md)
+ - [BotGrant](doc/BotGrant.md)
  - [BotSkillAttachment](doc/BotSkillAttachment.md)
+ - [CancelAssignmentRequest](doc/CancelAssignmentRequest.md)
  - [Channel](doc/Channel.md)
+ - [ChannelMember](doc/ChannelMember.md)
+ - [ChooserAccount](doc/ChooserAccount.md)
+ - [ChooserChallenge](doc/ChooserChallenge.md)
+ - [ClearLocalCacheRequest](doc/ClearLocalCacheRequest.md)
+ - [ClearLocalCacheResult](doc/ClearLocalCacheResult.md)
+ - [ClientPlatform](doc/ClientPlatform.md)
+ - [ClientVersionPolicy](doc/ClientVersionPolicy.md)
  - [Computer](doc/Computer.md)
+ - [ComputerBrowserRestartResponse](doc/ComputerBrowserRestartResponse.md)
+ - [ComputerControl](doc/ComputerControl.md)
+ - [ComputerFileContent](doc/ComputerFileContent.md)
+ - [ComputerFileEntry](doc/ComputerFileEntry.md)
+ - [ComputerFileWriteResponse](doc/ComputerFileWriteResponse.md)
+ - [ComputerProcess](doc/ComputerProcess.md)
+ - [ComputerProcessKillResponse](doc/ComputerProcessKillResponse.md)
  - [Conversation](doc/Conversation.md)
  - [CreateApiKeyRequest](doc/CreateApiKeyRequest.md)
+ - [CreateAssignmentRequest](doc/CreateAssignmentRequest.md)
  - [CreateCredentialRequest](doc/CreateCredentialRequest.md)
  - [Credential](doc/Credential.md)
  - [CredentialKind](doc/CredentialKind.md)
@@ -274,6 +393,7 @@ Class | Method | HTTP request | Description
  - [DeviceLinkApproveResponse](doc/DeviceLinkApproveResponse.md)
  - [DeviceLinkPollResponse](doc/DeviceLinkPollResponse.md)
  - [DeviceLinkStartResponse](doc/DeviceLinkStartResponse.md)
+ - [DiscoveredIntegration](doc/DiscoveredIntegration.md)
  - [EntitlementLimits](doc/EntitlementLimits.md)
  - [EntitlementOverrideEntry](doc/EntitlementOverrideEntry.md)
  - [EntitlementUsage](doc/EntitlementUsage.md)
@@ -281,36 +401,105 @@ Class | Method | HTTP request | Description
  - [FleetReport](doc/FleetReport.md)
  - [FleetServiceRow](doc/FleetServiceRow.md)
  - [HealthInfo](doc/HealthInfo.md)
+ - [InferenceModel](doc/InferenceModel.md)
+ - [IntegrationDecisionRequest](doc/IntegrationDecisionRequest.md)
+ - [IntegrationDecisionResponse](doc/IntegrationDecisionResponse.md)
+ - [IntegrationDiscoverRequest](doc/IntegrationDiscoverRequest.md)
+ - [IntegrationDiscoverResponse](doc/IntegrationDiscoverResponse.md)
+ - [IntegrationDomainPolicy](doc/IntegrationDomainPolicy.md)
+ - [IntegrationTemplate](doc/IntegrationTemplate.md)
+ - [KillComputerProcessRequest](doc/KillComputerProcessRequest.md)
+ - [KnowledgeEntry](doc/KnowledgeEntry.md)
+ - [KnowledgeEntryList](doc/KnowledgeEntryList.md)
+ - [KnowledgeLayer](doc/KnowledgeLayer.md)
+ - [KnowledgeRevision](doc/KnowledgeRevision.md)
+ - [KnowledgeRevisionList](doc/KnowledgeRevisionList.md)
+ - [KnowledgeStatus](doc/KnowledgeStatus.md)
+ - [KnownConnectorDirectoryEntry](doc/KnownConnectorDirectoryEntry.md)
+ - [KnownDirectoryEntry](doc/KnownDirectoryEntry.md)
+ - [LinkedAuthMethod](doc/LinkedAuthMethod.md)
+ - [LinkedAuthMethodList](doc/LinkedAuthMethodList.md)
  - [ListApprovals200Response](doc/ListApprovals200Response.md)
  - [ListAuditEvents200Response](doc/ListAuditEvents200Response.md)
  - [ListBots200Response](doc/ListBots200Response.md)
  - [ListChannels200Response](doc/ListChannels200Response.md)
  - [ListComputerFiles200Response](doc/ListComputerFiles200Response.md)
+ - [ListComputerProcesses200Response](doc/ListComputerProcesses200Response.md)
  - [ListComputers200Response](doc/ListComputers200Response.md)
  - [ListConversations200Response](doc/ListConversations200Response.md)
  - [ListDevices200Response](doc/ListDevices200Response.md)
+ - [ListDomainPolicies200Response](doc/ListDomainPolicies200Response.md)
  - [ListInferenceModels200Response](doc/ListInferenceModels200Response.md)
  - [ListInstalledPlugins200Response](doc/ListInstalledPlugins200Response.md)
+ - [ListKnownDirectory200Response](doc/ListKnownDirectory200Response.md)
+ - [ListMFASitePolicies200Response](doc/ListMFASitePolicies200Response.md)
  - [ListMcpServers200Response](doc/ListMcpServers200Response.md)
+ - [ListMcpTools200Response](doc/ListMcpTools200Response.md)
  - [ListMembers200Response](doc/ListMembers200Response.md)
  - [ListMemoryFiles200Response](doc/ListMemoryFiles200Response.md)
- - [ListOidcProviders200Response](doc/ListOidcProviders200Response.md)
+ - [ListMemoryJournal200Response](doc/ListMemoryJournal200Response.md)
  - [ListPlans200Response](doc/ListPlans200Response.md)
+ - [ListPlatformAdmins200Response](doc/ListPlatformAdmins200Response.md)
+ - [ListPlatformBifrostProviders200Response](doc/ListPlatformBifrostProviders200Response.md)
+ - [ListPlatformSecrets200Response](doc/ListPlatformSecrets200Response.md)
  - [ListPolicyRules200Response](doc/ListPolicyRules200Response.md)
  - [ListRoutines200Response](doc/ListRoutines200Response.md)
  - [ListSignInRequests200Response](doc/ListSignInRequests200Response.md)
  - [ListSkillFiles200Response](doc/ListSkillFiles200Response.md)
  - [ListSkillRevisions200Response](doc/ListSkillRevisions200Response.md)
  - [ListSkills200Response](doc/ListSkills200Response.md)
+ - [ListTop20Integrations200Response](doc/ListTop20Integrations200Response.md)
  - [ListUsage200Response](doc/ListUsage200Response.md)
+ - [MFASitePolicy](doc/MFASitePolicy.md)
+ - [MFASitePolicyInput](doc/MFASitePolicyInput.md)
+ - [McpGateway](doc/McpGateway.md)
+ - [McpGatewayError](doc/McpGatewayError.md)
+ - [McpGatewayRequest](doc/McpGatewayRequest.md)
+ - [McpOAuthCallbackResult](doc/McpOAuthCallbackResult.md)
+ - [McpOAuthStartResponse](doc/McpOAuthStartResponse.md)
+ - [McpParseDraft](doc/McpParseDraft.md)
+ - [McpParseResponse](doc/McpParseResponse.md)
  - [McpServer](doc/McpServer.md)
+ - [McpTestResult](doc/McpTestResult.md)
+ - [McpTool](doc/McpTool.md)
  - [Me](doc/Me.md)
  - [MemberAllocation](doc/MemberAllocation.md)
  - [MemoryFile](doc/MemoryFile.md)
+ - [MemoryJournalEntry](doc/MemoryJournalEntry.md)
+ - [ModelSelection](doc/ModelSelection.md)
  - [MyPermissions](doc/MyPermissions.md)
+ - [NotificationDelivery](doc/NotificationDelivery.md)
+ - [NotificationDeliveryStatus](doc/NotificationDeliveryStatus.md)
+ - [NotificationEndpoint](doc/NotificationEndpoint.md)
+ - [NotificationEndpointKind](doc/NotificationEndpointKind.md)
+ - [NotificationEndpointList](doc/NotificationEndpointList.md)
+ - [NotificationMessage](doc/NotificationMessage.md)
+ - [NotificationMessageList](doc/NotificationMessageList.md)
+ - [NotificationPreferences](doc/NotificationPreferences.md)
+ - [NotificationPriority](doc/NotificationPriority.md)
+ - [NotificationScope](doc/NotificationScope.md)
  - [OidcProvider](doc/OidcProvider.md)
+ - [OidcProviderCreateRequest](doc/OidcProviderCreateRequest.md)
+ - [OidcProviderList](doc/OidcProviderList.md)
+ - [OidcProviderPreset](doc/OidcProviderPreset.md)
+ - [OidcProviderTestResult](doc/OidcProviderTestResult.md)
+ - [OidcProviderUpdateRequest](doc/OidcProviderUpdateRequest.md)
+ - [OpenTunnel426Response](doc/OpenTunnel426Response.md)
  - [PermissionPair](doc/PermissionPair.md)
+ - [PinStorageObjectRequest](doc/PinStorageObjectRequest.md)
  - [Plan](doc/Plan.md)
+ - [PlatformAdminRecord](doc/PlatformAdminRecord.md)
+ - [PlatformBifrostConfig](doc/PlatformBifrostConfig.md)
+ - [PlatformBifrostProvider](doc/PlatformBifrostProvider.md)
+ - [PlatformBifrostStatus](doc/PlatformBifrostStatus.md)
+ - [PlatformConfigValidationResult](doc/PlatformConfigValidationResult.md)
+ - [PlatformMaintenanceState](doc/PlatformMaintenanceState.md)
+ - [PlatformOtelConfig](doc/PlatformOtelConfig.md)
+ - [PlatformOtelStatus](doc/PlatformOtelStatus.md)
+ - [PlatformSecretMetadata](doc/PlatformSecretMetadata.md)
+ - [PlatformTokenPolicy](doc/PlatformTokenPolicy.md)
+ - [PlatformTokenPolicyList](doc/PlatformTokenPolicyList.md)
+ - [PlatformTokenPolicyPutRequest](doc/PlatformTokenPolicyPutRequest.md)
  - [PluginInstall](doc/PluginInstall.md)
  - [PolicyRule](doc/PolicyRule.md)
  - [PolicyRuleInput](doc/PolicyRuleInput.md)
@@ -319,20 +508,86 @@ Class | Method | HTTP request | Description
  - [PolicyTestAction](doc/PolicyTestAction.md)
  - [PolicyTestInput](doc/PolicyTestInput.md)
  - [PolicyTestResult](doc/PolicyTestResult.md)
+ - [PriceListEntry](doc/PriceListEntry.md)
  - [Problem](doc/Problem.md)
+ - [PromoteKnowledgeEntryRequest](doc/PromoteKnowledgeEntryRequest.md)
+ - [PublicAuthProvider](doc/PublicAuthProvider.md)
+ - [PublicAuthProviderList](doc/PublicAuthProviderList.md)
+ - [PublicChangelogEntry](doc/PublicChangelogEntry.md)
+ - [PublicClientChannel](doc/PublicClientChannel.md)
+ - [PublicClientDownload](doc/PublicClientDownload.md)
+ - [PublicClientRelease](doc/PublicClientRelease.md)
+ - [PublicClientsCatalog](doc/PublicClientsCatalog.md)
+ - [PublicCloudOverallStatus](doc/PublicCloudOverallStatus.md)
+ - [PublicCloudStatus](doc/PublicCloudStatus.md)
+ - [PublicConnectedAgentsSummary](doc/PublicConnectedAgentsSummary.md)
+ - [PublicCorpusInfo](doc/PublicCorpusInfo.md)
+ - [PublicPlatformLinks](doc/PublicPlatformLinks.md)
+ - [PublicPlatformStatus](doc/PublicPlatformStatus.md)
+ - [PublicProbedSummary](doc/PublicProbedSummary.md)
+ - [PublicServiceHealthStatus](doc/PublicServiceHealthStatus.md)
+ - [PublicServiceParity](doc/PublicServiceParity.md)
+ - [PublicServiceStatus](doc/PublicServiceStatus.md)
+ - [PublisherKeyInfo](doc/PublisherKeyInfo.md)
  - [PushToken](doc/PushToken.md)
+ - [PutClientVersionPolicyRequest](doc/PutClientVersionPolicyRequest.md)
  - [PutCredentialGrantsRequest](doc/PutCredentialGrantsRequest.md)
  - [PutEntitlementOverridesRequest](doc/PutEntitlementOverridesRequest.md)
+ - [PutIntegrationDomainPolicyRequest](doc/PutIntegrationDomainPolicyRequest.md)
+ - [PutKnowledgeEntryRequest](doc/PutKnowledgeEntryRequest.md)
+ - [PutKnownDirectoryEntryRequest](doc/PutKnownDirectoryEntryRequest.md)
+ - [PutPlanRequest](doc/PutPlanRequest.md)
+ - [PutPriceListEntryRequest](doc/PutPriceListEntryRequest.md)
+ - [PutStoragePolicyRequest](doc/PutStoragePolicyRequest.md)
+ - [ReauthDecision](doc/ReauthDecision.md)
+ - [ReauthRequest](doc/ReauthRequest.md)
+ - [ReauthRequestApproveRequest](doc/ReauthRequestApproveRequest.md)
+ - [ReauthRequestApproveResponse](doc/ReauthRequestApproveResponse.md)
+ - [ReauthRequestCreateRequest](doc/ReauthRequestCreateRequest.md)
+ - [ReauthRequestCreateResponse](doc/ReauthRequestCreateResponse.md)
+ - [ReauthRequestList](doc/ReauthRequestList.md)
+ - [ReauthRequestPollRequest](doc/ReauthRequestPollRequest.md)
+ - [ReauthRequestPollResponse](doc/ReauthRequestPollResponse.md)
+ - [ReauthStatus](doc/ReauthStatus.md)
+ - [RefreshSessionRequest](doc/RefreshSessionRequest.md)
  - [RegisterPushTokenRequest](doc/RegisterPushTokenRequest.md)
+ - [RegistryListing](doc/RegistryListing.md)
  - [RegistryPlugin](doc/RegistryPlugin.md)
+ - [RegistryVersionSummary](doc/RegistryVersionSummary.md)
+ - [RejectKnowledgeProposalRequest](doc/RejectKnowledgeProposalRequest.md)
+ - [RestartComputerBrowserRequest](doc/RestartComputerBrowserRequest.md)
  - [RotateCredentialRequest](doc/RotateCredentialRequest.md)
  - [Routine](doc/Routine.md)
+ - [RoutineRunStepsPage](doc/RoutineRunStepsPage.md)
+ - [RoutineStep](doc/RoutineStep.md)
+ - [RoutineStepRun](doc/RoutineStepRun.md)
+ - [RoutineTrigger](doc/RoutineTrigger.md)
  - [Run](doc/Run.md)
  - [RunUsageBucket](doc/RunUsageBucket.md)
  - [RunUsageItem](doc/RunUsageItem.md)
  - [RunUsageReceipt](doc/RunUsageReceipt.md)
+ - [ScimEmail](doc/ScimEmail.md)
+ - [ScimError](doc/ScimError.md)
+ - [ScimGroup](doc/ScimGroup.md)
+ - [ScimGroupCreateRequest](doc/ScimGroupCreateRequest.md)
+ - [ScimGroupListResponse](doc/ScimGroupListResponse.md)
+ - [ScimGroupMember](doc/ScimGroupMember.md)
+ - [ScimMeta](doc/ScimMeta.md)
+ - [ScimName](doc/ScimName.md)
+ - [ScimPatchOp](doc/ScimPatchOp.md)
+ - [ScimPatchOperation](doc/ScimPatchOperation.md)
+ - [ScimUser](doc/ScimUser.md)
+ - [ScimUserCreateRequest](doc/ScimUserCreateRequest.md)
+ - [ScimUserListResponse](doc/ScimUserListResponse.md)
  - [SearchRegistry200Response](doc/SearchRegistry200Response.md)
+ - [SendNotificationRequest](doc/SendNotificationRequest.md)
+ - [Session](doc/Session.md)
+ - [SignInCancelInput](doc/SignInCancelInput.md)
+ - [SignInFinishInput](doc/SignInFinishInput.md)
+ - [SignInMFACodeInput](doc/SignInMFACodeInput.md)
+ - [SignInMFACodeResult](doc/SignInMFACodeResult.md)
  - [SignInRequest](doc/SignInRequest.md)
+ - [SignInTakeOverInput](doc/SignInTakeOverInput.md)
  - [Skill](doc/Skill.md)
  - [SkillCreateRequest](doc/SkillCreateRequest.md)
  - [SkillFile](doc/SkillFile.md)
@@ -352,10 +607,29 @@ Class | Method | HTTP request | Description
  - [SkillTestRequest](doc/SkillTestRequest.md)
  - [SkillTestResponse](doc/SkillTestResponse.md)
  - [SkillTestScriptStatus](doc/SkillTestScriptStatus.md)
+ - [StorageCategory](doc/StorageCategory.md)
+ - [StorageCategoryUsage](doc/StorageCategoryUsage.md)
+ - [StorageObject](doc/StorageObject.md)
+ - [StorageObjectList](doc/StorageObjectList.md)
+ - [StoragePolicy](doc/StoragePolicy.md)
+ - [StorageSummary](doc/StorageSummary.md)
+ - [StorageTier](doc/StorageTier.md)
+ - [TeachDraft](doc/TeachDraft.md)
  - [TeachSession](doc/TeachSession.md)
+ - [TokenClass](doc/TokenClass.md)
+ - [TokenPolicy](doc/TokenPolicy.md)
+ - [TokenPolicyList](doc/TokenPolicyList.md)
+ - [TokenPolicyPutRequest](doc/TokenPolicyPutRequest.md)
+ - [Tunnel](doc/Tunnel.md)
+ - [UndoKnowledgeEntryRequest](doc/UndoKnowledgeEntryRequest.md)
  - [UpdateCredentialRequest](doc/UpdateCredentialRequest.md)
  - [UsageTokenCounts](doc/UsageTokenCounts.md)
+ - [UserProfile](doc/UserProfile.md)
+ - [UserProfileUpdateRequest](doc/UserProfileUpdateRequest.md)
+ - [UserTokenList](doc/UserTokenList.md)
+ - [UserTokenSummary](doc/UserTokenSummary.md)
  - [WebhookEndpoint](doc/WebhookEndpoint.md)
+ - [WriteComputerFileRequest](doc/WriteComputerFileRequest.md)
 
 
 ## Documentation For Authorization

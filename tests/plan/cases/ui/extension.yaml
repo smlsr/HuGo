@@ -1,0 +1,67 @@
+extension_cases:
+- id: EXT-SHELL-AC1
+  ticket: EXT-SHELL
+  ac: AC-1
+  title: Connect to local hugod over native messaging and list seeded bots
+  transport: native
+  host: ai.hugo.native_host
+  expect_bots:
+  - atlas
+  - scout
+  - ledger
+  - relay
+  clickables:
+  - testid: roster-row
+    expect: selects bot and displays active local native messaging status
+  - testid: ext-refresh
+    expect: re-probes connection and reloads bot roster
+  - testid: ui-version
+    expect: opens /health
+- id: EXT-SHELL-AC2
+  ticket: EXT-SHELL
+  ac: AC-2
+  title: Show one-time pairing flow through /link and zero bot data when unpaired
+  transport: unpaired
+  expect_bots: []
+  clickables:
+  - testid: ext-pair-start
+    expect: calls startDeviceLink and displays one-time user_code
+  - testid: ext-pair-open-link
+    expect: opens /link?code=<user_code>
+  - testid: ext-pair-poll
+    expect: signs hugo-device-link-v1:<device_code>, polls pollDeviceLink, stores device credential, and lists bots via cloud fallback
+  - testid: ext-unpair
+    expect: clears paired device credential and returns to pairing flow
+- id: EXT-SHELL-AC3
+  ticket: EXT-SHELL
+  ac: AC-3
+  title: Built MV3 extension popup lists seeded bots in Chromium across all five UI states
+  states:
+  - loading
+  - empty
+  - error
+  - ready
+  - offline
+  expect_bots:
+  - atlas
+  - scout
+  - ledger
+  - relay
+- id: EXT-SHELL-AC4
+  ticket: EXT-SHELL
+  ac: AC-4
+  title: MV3 manifest permissions, optional permissions, and buildinfo version match contract
+  permissions:
+  - activeTab
+  - sidePanel
+  - contextMenus
+  - scripting
+  - nativeMessaging
+  - identity
+  - storage
+  optional_permissions:
+  - cookies
+  - debugger
+  optional_host_permissions:
+  - https://*/*
+  - http://*/*

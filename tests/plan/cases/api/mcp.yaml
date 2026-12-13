@@ -1,0 +1,367 @@
+# API-MCP contract test cases (11 base MCP server operations + 6 CR-009 integration operations).
+# Covers AC-1..AC-7 and AC-CR009-1: allow/deny personas, cross-tenant 404 isolation,
+# 422 problem+json validation pointers, and secret-hygiene/routing-policy behavior.
+cases:
+  # --- 11 base MCP server operations ---
+  - id: api-mcp-listMcpServers-matrix
+    name: "API-MCP AC-1/AC-4/AC-5: listMcpServers persona matrix"
+    operationId: listMcpServers
+    area: mcp
+    method: GET
+    path: /api/v1/mcp/servers
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+    deny:
+      - approver
+    cross_tenant: n/a
+
+  - id: api-mcp-createMcpServer-matrix
+    name: "API-MCP AC-1/AC-4/AC-5: createMcpServer persona matrix"
+    operationId: createMcpServer
+    area: mcp
+    method: POST
+    path: /api/v1/mcp/servers
+    body:
+      name: contract-mcp
+      transport: streamable-http
+      runs_on: gateway
+      url: https://mcp.acme.test/v1
+      scope: account
+      enabled: true
+    allow:
+      - owner
+      - admin
+      - member
+    deny:
+      - viewer
+      - approver
+    cross_tenant: n/a
+
+  - id: api-mcp-createMcpServer-validation-422
+    name: "API-MCP AC-2: createMcpServer rejects plaintext env secret with 422 JSON pointer"
+    operationId: createMcpServer
+    area: mcp
+    method: POST
+    path: /api/v1/mcp/servers
+    persona: owner@acme.test
+    account: acme
+    body:
+      name: bad-secret-mcp
+      transport: stdio
+      runs_on: host
+      command: npx
+      env:
+        API_KEY: sk-plaintext-secret
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      pointer: /env/API_KEY
+
+  - id: api-mcp-parseMcpPaste-matrix
+    name: "API-MCP AC-1/AC-5: parseMcpPaste persona matrix"
+    operationId: parseMcpPaste
+    area: mcp
+    method: POST
+    path: /api/v1/mcp/parse
+    body:
+      input: '{"mcpServers":{"docs":{"command":"npx","args":["-y","@modelcontextprotocol/server-docs"]}}}'
+    allow:
+      - owner
+      - admin
+      - member
+    deny:
+      - viewer
+      - approver
+    cross_tenant: n/a
+
+  - id: api-mcp-parseMcpPaste-validation-422
+    name: "API-MCP AC-2: parseMcpPaste rejects empty input with 422 JSON pointer"
+    operationId: parseMcpPaste
+    area: mcp
+    method: POST
+    path: /api/v1/mcp/parse
+    persona: owner@acme.test
+    account: acme
+    body:
+      input: "   "
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      pointer: /input
+
+  - id: api-mcp-getMcpServer-matrix
+    name: "API-MCP AC-1/AC-4/AC-5: getMcpServer persona and cross-tenant 404 matrix"
+    operationId: getMcpServer
+    area: mcp
+    method: GET
+    path: /api/v1/mcp/servers/{serverId}
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+    deny:
+      - approver
+    cross_tenant: "404"
+
+  - id: api-mcp-updateMcpServer-matrix
+    name: "API-MCP AC-1/AC-5: updateMcpServer persona and cross-tenant 404 matrix"
+    operationId: updateMcpServer
+    area: mcp
+    method: PATCH
+    path: /api/v1/mcp/servers/{serverId}
+    body:
+      enabled: true
+    allow:
+      - owner
+      - admin
+      - member
+    deny:
+      - viewer
+      - approver
+    cross_tenant: "404"
+
+  - id: api-mcp-deleteMcpServer-matrix
+    name: "API-MCP AC-1/AC-5: deleteMcpServer persona and cross-tenant 404 matrix"
+    operationId: deleteMcpServer
+    area: mcp
+    method: DELETE
+    path: /api/v1/mcp/servers/{serverId}
+    allow:
+      - owner
+      - admin
+      - member
+    deny:
+      - viewer
+      - approver
+    cross_tenant: "404"
+
+  - id: api-mcp-testMcpServer-matrix
+    name: "API-MCP AC-1/AC-5/AC-7: testMcpServer persona and cross-tenant 404 matrix"
+    operationId: testMcpServer
+    area: mcp
+    method: POST
+    path: /api/v1/mcp/servers/{serverId}/test
+    body:
+      timeout_ms: 5000
+    allow:
+      - owner
+      - admin
+      - member
+    deny:
+      - viewer
+      - approver
+    cross_tenant: "404"
+
+  - id: api-mcp-listMcpTools-matrix
+    name: "API-MCP AC-1/AC-4/AC-5: listMcpTools persona and cross-tenant 404 matrix"
+    operationId: listMcpTools
+    area: mcp
+    method: GET
+    path: /api/v1/mcp/servers/{serverId}/tools
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+    deny:
+      - approver
+    cross_tenant: "404"
+
+  - id: api-mcp-putMcpToolPolicy-matrix
+    name: "API-MCP AC-1/AC-5: putMcpToolPolicy persona and cross-tenant 404 matrix"
+    operationId: putMcpToolPolicy
+    area: mcp
+    method: PUT
+    path: /api/v1/mcp/servers/{serverId}/tools/{tool}/policy
+    body:
+      policy: ask
+    allow:
+      - owner
+      - admin
+      - member
+    deny:
+      - viewer
+      - approver
+    cross_tenant: "404"
+
+  - id: api-mcp-putMcpToolPolicy-validation-422
+    name: "API-MCP AC-2: putMcpToolPolicy rejects invalid policy enum with 422 JSON pointer"
+    operationId: putMcpToolPolicy
+    area: mcp
+    method: PUT
+    path: /api/v1/mcp/servers/{serverId}/tools/{tool}/policy
+    persona: owner@acme.test
+    account: acme
+    body:
+      policy: invalid_policy
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      pointer: /policy
+
+  - id: api-mcp-startMcpOAuth-matrix
+    name: "API-MCP AC-1/AC-5/AC-7: startMcpOAuth persona and cross-tenant 404 matrix"
+    operationId: startMcpOAuth
+    area: mcp
+    method: POST
+    path: /api/v1/mcp/servers/{serverId}/oauth/start
+    body: {}
+    allow:
+      - owner
+      - admin
+      - member
+    deny:
+      - viewer
+      - approver
+    cross_tenant: "404"
+
+  - id: api-mcp-mcpOAuthCallback-unknown-state
+    name: "API-MCP AC-1/AC-7: public mcpOAuthCallback rejects unknown state with 401 invalid_state"
+    operationId: mcpOAuthCallback
+    area: mcp
+    method: GET
+    path: /api/v1/mcp/oauth/callback
+    persona: anonymous
+    query:
+      state: unknown-state-token
+      code: dummy-code
+    expected_status: 401
+    expected_json:
+      code: invalid_state
+
+  # --- 6 CR-009 integration catalog, discovery & routing policy operations ---
+  - id: api-mcp-listTop20Integrations-matrix
+    name: "API-MCP AC-1/AC-CR009-1: listTop20Integrations persona matrix"
+    operationId: listTop20Integrations
+    area: mcp
+    method: GET
+    path: /api/v1/integrations/top20
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    deny: []
+    cross_tenant: n/a
+
+  - id: api-mcp-listKnownDirectory-matrix
+    name: "API-MCP AC-1/AC-CR009-1: listKnownDirectory persona matrix"
+    operationId: listKnownDirectory
+    area: mcp
+    method: GET
+    path: /api/v1/integrations/directory
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    deny: []
+    cross_tenant: n/a
+
+  - id: api-mcp-discoverDomainIntegrations-matrix
+    name: "API-MCP AC-1/AC-CR009-1: discoverDomainIntegrations persona matrix (no auto-install)"
+    operationId: discoverDomainIntegrations
+    area: mcp
+    method: POST
+    path: /api/v1/integrations/discover
+    body:
+      domain: linear.app
+    allow:
+      - owner
+      - admin
+    deny:
+      - member
+      - viewer
+      - approver
+    cross_tenant: n/a
+
+  - id: api-mcp-discoverDomainIntegrations-validation-422
+    name: "API-MCP AC-2: discoverDomainIntegrations rejects invalid domain with 422 JSON pointer"
+    operationId: discoverDomainIntegrations
+    area: mcp
+    method: POST
+    path: /api/v1/integrations/discover
+    persona: owner@acme.test
+    account: acme
+    body:
+      domain: "not a domain!"
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      pointer: /domain
+
+  - id: api-mcp-decideDiscoveredIntegration-matrix
+    name: "API-MCP AC-1/AC-5/AC-CR009-1: decideDiscoveredIntegration persona and cross-tenant 404 matrix"
+    operationId: decideDiscoveredIntegration
+    area: mcp
+    method: POST
+    path: /api/v1/integrations/discover/{id}:decide
+    body:
+      decision: deny_and_force_browser
+      reason: Prefer Browser MCP for this domain
+    allow:
+      - owner
+      - admin
+    deny:
+      - member
+      - viewer
+      - approver
+    cross_tenant: "404"
+
+  - id: api-mcp-listDomainPolicies-matrix
+    name: "API-MCP AC-1/AC-CR009-1: listDomainPolicies persona matrix"
+    operationId: listDomainPolicies
+    area: mcp
+    method: GET
+    path: /api/v1/integrations/domain-policies
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    deny: []
+    cross_tenant: n/a
+
+  - id: api-mcp-putDomainRoutingPolicy-matrix
+    name: "API-MCP AC-1/AC-5/AC-CR009-1: putDomainRoutingPolicy persona matrix (force_browser)"
+    operationId: putDomainRoutingPolicy
+    area: mcp
+    method: PUT
+    path: /api/v1/integrations/domain-policies
+    body:
+      domain: zendesk.com
+      routing_mode: force_browser
+      denied_connectors:
+        - zendesk
+      reason: Vendor MCP lacks macro actions
+    allow:
+      - owner
+      - admin
+    deny:
+      - member
+      - viewer
+      - approver
+    cross_tenant: n/a
+
+  - id: api-mcp-putDomainRoutingPolicy-validation-422
+    name: "API-MCP AC-2/AC-CR009-1: putDomainRoutingPolicy rejects invalid routing_mode with 422 JSON pointer"
+    operationId: putDomainRoutingPolicy
+    area: mcp
+    method: PUT
+    path: /api/v1/integrations/domain-policies
+    persona: owner@acme.test
+    account: acme
+    body:
+      domain: example.com
+      routing_mode: invalid_mode
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      pointer: /routing_mode

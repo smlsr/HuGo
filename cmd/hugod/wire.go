@@ -4,12 +4,22 @@ import (
 	localapi "github.com/hugo-ai/hugo/internal/bot/api"
 	"github.com/hugo-ai/hugo/internal/bot/app"
 	"github.com/hugo-ai/hugo/internal/bot/eventlog"
+	"github.com/hugo-ai/hugo/internal/bot/selfupdate"
 	"github.com/hugo-ai/hugo/internal/bot/service"
 	browserrouter "github.com/hugo-ai/hugo/internal/browser/router"
+	browsersignin "github.com/hugo-ai/hugo/internal/browser/signin"
+	cachemanager "github.com/hugo-ai/hugo/internal/cache/manager"
 	cloudaudit "github.com/hugo-ai/hugo/internal/cloud/api/audit"
+	computersapi "github.com/hugo-ai/hugo/internal/cloud/api/computers"
+	storageapi "github.com/hugo-ai/hugo/internal/cloud/api/storage"
+	"github.com/hugo-ai/hugo/internal/engine/selection"
 	"github.com/hugo-ai/hugo/internal/engine/xai"
 	integrationcatalog "github.com/hugo-ai/hugo/internal/integrations/catalog"
+	localroutines "github.com/hugo-ai/hugo/internal/routines/local"
 	"github.com/hugo-ai/hugo/internal/store/modelprofiles"
+	synccommands "github.com/hugo-ai/hugo/internal/sync/commands"
+	syncoutbox "github.com/hugo-ai/hugo/internal/sync/outbox"
+	tunnelclient "github.com/hugo-ai/hugo/internal/tunnel/client"
 )
 
 // Registrar wires one feature module onto hugod's App during startup.
@@ -43,7 +53,17 @@ func init() {
 	})
 	register(localapi.Wire)
 	register(browserrouter.Wire)
+	register(browsersignin.Wire)
 	register(xai.Wire)
+	register(selection.Wire)
 	register(integrationcatalog.WireHugod)
+	register(cachemanager.WireApp)
 	register(cloudaudit.WireHugod)
+	register(computersapi.WireHugod)
+	register(storageapi.WireHugod)
+	register(tunnelclient.Wire)
+	register(syncoutbox.Wire)
+	register(synccommands.WireBot)
+	register(localroutines.Wire)
+	register(selfupdate.Wire)
 }

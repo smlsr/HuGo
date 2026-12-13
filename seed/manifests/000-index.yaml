@@ -13,11 +13,70 @@
 #   010-050  SEED-CORE  (010-plans, 020-accounts, 030-users, 040-grants, 050-oidc)
 #   110-160  SEED-BOTS  (110-bots, 120-conversations, 130-skills, 140-routines, 150-mcp, 160-memory)
 #   210-260  SEED-OPS   (210-devices, 220-computers, 230-approvals, 240-audit, 250-billing, 260-registry)
+#   270-279  CR-014     (reserved for platform-admin, platform-secrets, platform-observability)
+#   280-289  CR-017     (reserved for auth-token-policies, google-oidc-preset, user-profiles, notification-endpoints)
 version: 1
 manifests:
   - file: 010-plans.yaml
     owner: API-ENTITLEMENTS
     description: Subscription plans (free, pro, team) with canonical entitlement defaults.
+  - file: 020-accounts.yaml
+    owner: SEED-CORE
+    description: Seeded accounts acme (Acme Robotics, pro), globex (Globex, free), and platform (HuGo Platform, team).
+  - file: 030-users.yaml
+    owner: SEED-CORE
+    description: Eleven active SSO personas and memberships across acme, globex, and platform.
+  - file: 040-grants.yaml
+    owner: SEED-CORE
+    description: Role grants for all eleven personas and fake IdP group mappings (hugo-owners..hugo-approvers).
+  - file: 050-oidc.yaml
+    owner: SEED-CORE
+    description: Public PKCE fake OIDC provider pointing at hugo-fakes /fake/idp.
+  - file: 110-bots.yaml
+    owner: SEED-BOTS
+    description: Seeded bots atlas, scout, ledger, relay in acme and nova in globex with model roles on fake-smart.
+  - file: 120-conversations.yaml
+    owner: SEED-BOTS
+    description: Three atlas conversations with runs, messages, and tool activity plus ops channel with three bots.
+  - file: 130-skills.yaml
+    owner: SEED-BOTS
+    description: Three atlas skills (export-leads taught, weekly-report authored, linkedin-post plugin), revisions, and teach recording.
+  - file: 140-routines.yaml
+    owner: SEED-BOTS
+    description: Routines morning-brief (schedule) and build-watch (webhook) with triggers, webhook endpoint, run history, and remembered items.
+  - file: 150-mcp.yaml
+    owner: SEED-BOTS
+    description: MCP servers fixture (fake MCP, granted to atlas) and fixture-oauth (gateway connection).
+  - file: 160-memory.yaml
+    owner: SEED-BOTS
+    description: Atlas MEMORY.md, two topic files, three journal entries, and account shared/MEMORY.md.
+  - file: 165-knowledge.yaml
+    owner: CAP-KNOWLEDGE-API
+    description: Seeded layered knowledge entries (global/agent/task + pending proposal) and revision history for acme and globex
+  - file: 210-devices.yaml
+    owner: SEED-OPS
+    description: One host device (acme-host-01) and one companion device (acme-companion-01) for acme.
+  - file: 220-computers.yaml
+    owner: SEED-OPS
+    description: Companions Atlas box (docker, primary) and Research box (fake fly) at pro plan limit minus one.
+  - file: 230-approvals.yaml
+    owner: SEED-OPS
+    description: Two open approval cards (send, pay) and five answered cards across action kinds for acme.
+  - file: 235-storage-cache.yaml
+    owner: CAP-STORAGE-CORE
+    description: Default Cloud-first companion (2 GiB) and Desktop host (10 GiB) storage policies plus 12 Acme sample tiered objects across all 6 categories (browser_auth_profiles protected) and 1 Globex tenant-isolation sample.
+  - file: 240-audit.yaml
+    owner: SEED-OPS
+    description: Fifty hash-chained audit events across all ten policy kinds for acme.
+  - file: 250-billing.yaml
+    owner: SEED-OPS
+    description: Versioned price_list across all SKU kinds, funded acme balance + $500 monthly budget, zero globex balance, and 30 days of tagged usage_ledger rows.
   - file: 255-xai-models.yaml
     owner: CAP-ENG-GROK
     description: Curated xAI Grok model pricing catalog in price_list (D-050).
+  - file: 260-registry.yaml
+    owner: SEED-OPS
+    description: Publisher acme, active Ed25519 publisher key, and plugin acme/acme-crm (1.3.0 revoked, 1.4.0 active).
+  - file: 265-client-version-policy.yaml
+    owner: CAP-UPDATE-GATE
+    description: Default client_version_policies rows for all 7 platforms aligned to root VERSION (D-051).

@@ -22,6 +22,7 @@ tags:
 - name: approvals
 - name: events
 - name: channels
+- name: assignments
 - name: routines
 - name: skills
 - name: teach
@@ -33,7 +34,9 @@ tags:
 - name: plugins
 - name: registry
 - name: memory
+- name: knowledge
 - name: blobs
+- name: storage
 - name: inference
 - name: billing
 - name: entitlements
@@ -41,7 +44,10 @@ tags:
 - name: policies
 - name: hooks
 - name: push
+- name: notifications
+- name: tokens
 - name: health
+- name: public
 - name: platform
 - name: tunnel
 paths:
@@ -57,10 +63,40 @@ paths:
     $ref: paths/auth.yaml#/~1api~1v1~1auth~1refresh
   /api/v1/auth/logout:
     $ref: paths/auth.yaml#/~1api~1v1~1auth~1logout
+  /api/v1/auth/providers:
+    $ref: paths/auth.yaml#/~1api~1v1~1auth~1providers
+  /api/v1/auth/app/handoffs:
+    $ref: paths/auth.yaml#/~1api~1v1~1auth~1app~1handoffs
+  /api/v1/auth/app/handoffs/{handoffId}/complete:
+    $ref: paths/auth.yaml#/~1api~1v1~1auth~1app~1handoffs~1{handoffId}~1complete
+  /api/v1/auth/app/handoffs/exchange:
+    $ref: paths/auth.yaml#/~1api~1v1~1auth~1app~1handoffs~1exchange
+  /api/v1/auth/reauth/requests:
+    $ref: paths/auth.yaml#/~1api~1v1~1auth~1reauth~1requests
+  /api/v1/auth/reauth/requests/{requestId}/approve:
+    $ref: paths/auth.yaml#/~1api~1v1~1auth~1reauth~1requests~1{requestId}~1approve
+  /api/v1/auth/reauth/requests/{requestId}/poll:
+    $ref: paths/auth.yaml#/~1api~1v1~1auth~1reauth~1requests~1{requestId}~1poll
   /api/v1/me:
     $ref: paths/me.yaml#/~1api~1v1~1me
   /api/v1/me/permissions:
     $ref: paths/me.yaml#/~1api~1v1~1me~1permissions
+  /api/v1/me/profile:
+    $ref: paths/me.yaml#/~1api~1v1~1me~1profile
+  /api/v1/me/auth-methods:
+    $ref: paths/me.yaml#/~1api~1v1~1me~1auth-methods
+  /api/v1/me/tokens:
+    $ref: paths/me.yaml#/~1api~1v1~1me~1tokens
+  /api/v1/me/tokens/{tokenId}:
+    $ref: paths/me.yaml#/~1api~1v1~1me~1tokens~1{tokenId}
+  /api/v1/token-policies:
+    $ref: paths/tokens.yaml#/~1api~1v1~1token-policies
+  /api/v1/token-policies/{tokenClass}:
+    $ref: paths/tokens.yaml#/~1api~1v1~1token-policies~1{tokenClass}
+  /api/v1/platform/token-policies:
+    $ref: paths/tokens.yaml#/~1api~1v1~1platform~1token-policies
+  /api/v1/platform/token-policies/{tokenClass}:
+    $ref: paths/tokens.yaml#/~1api~1v1~1platform~1token-policies~1{tokenClass}
   /api/v1/oidc-providers:
     $ref: paths/oidc.yaml#/~1api~1v1~1oidc-providers
   /api/v1/oidc-providers/{providerId}:
@@ -141,6 +177,12 @@ paths:
     $ref: paths/channels.yaml#/~1api~1v1~1channels~1{channelId}~1members
   /api/v1/channels/{channelId}/messages:
     $ref: paths/channels.yaml#/~1api~1v1~1channels~1{channelId}~1messages
+  /api/v1/assignments:
+    $ref: paths/assignments.yaml#/~1api~1v1~1assignments
+  /api/v1/assignments/{id}:
+    $ref: paths/assignments.yaml#/~1api~1v1~1assignments~1{id}
+  /api/v1/assignments/{id}/cancel:
+    $ref: paths/assignments.yaml#/~1api~1v1~1assignments~1{id}~1cancel
   /api/v1/bots/{botId}/routines:
     $ref: paths/routines.yaml#/~1api~1v1~1bots~1{botId}~1routines
   /api/v1/routines/{routineId}:
@@ -149,6 +191,8 @@ paths:
     $ref: paths/routines.yaml#/~1api~1v1~1routines~1{routineId}~1run
   /api/v1/routines/{routineId}/runs:
     $ref: paths/routines.yaml#/~1api~1v1~1routines~1{routineId}~1runs
+  /api/v1/routines/{routineId}/runs/{fireId}/steps:
+    $ref: paths/routines.yaml#/~1api~1v1~1routines~1{routineId}~1runs~1{fireId}~1steps
   /api/v1/routines/{routineId}/webhook:
     $ref: paths/hooks.yaml#/~1api~1v1~1routines~1{routineId}~1webhook
   /api/v1/routines/{routineId}/webhook:rotate:
@@ -217,6 +261,10 @@ paths:
     $ref: paths/signin.yaml#/~1api~1v1~1sign-in-requests~1{requestId}~1finish
   /api/v1/sign-in-requests/{requestId}/cancel:
     $ref: paths/signin.yaml#/~1api~1v1~1sign-in-requests~1{requestId}~1cancel
+  /api/v1/sign-in-requests/{requestId}/mfa-code:
+    $ref: paths/signin.yaml#/~1api~1v1~1sign-in-requests~1{requestId}~1mfa-code
+  /api/v1/mfa/site-policies:
+    $ref: paths/signin.yaml#/~1api~1v1~1mfa~1site-policies
   /api/v1/mcp/servers:
     $ref: paths/mcp.yaml#/~1api~1v1~1mcp~1servers
   /api/v1/mcp/parse:
@@ -233,6 +281,16 @@ paths:
     $ref: paths/mcp.yaml#/~1api~1v1~1mcp~1servers~1{serverId}~1oauth~1start
   /api/v1/mcp/oauth/callback:
     $ref: paths/mcp.yaml#/~1api~1v1~1mcp~1oauth~1callback
+  /api/v1/integrations/top20:
+    $ref: paths/mcp.yaml#/~1api~1v1~1integrations~1top20
+  /api/v1/integrations/directory:
+    $ref: paths/mcp.yaml#/~1api~1v1~1integrations~1directory
+  /api/v1/integrations/discover:
+    $ref: paths/mcp.yaml#/~1api~1v1~1integrations~1discover
+  /api/v1/integrations/discover/{id}:decide:
+    $ref: paths/mcp.yaml#/~1api~1v1~1integrations~1discover~1{id}:decide
+  /api/v1/integrations/domain-policies:
+    $ref: paths/mcp.yaml#/~1api~1v1~1integrations~1domain-policies
   /api/v1/mcp/gateway:
     $ref: paths/mcpgateway.yaml#/~1api~1v1~1mcp~1gateway
   /api/v1/plugins:
@@ -265,12 +323,40 @@ paths:
     $ref: paths/memory.yaml#/~1api~1v1~1bots~1{botId}~1memory~1file
   /api/v1/bots/{botId}/memory/undo:
     $ref: paths/memory.yaml#/~1api~1v1~1bots~1{botId}~1memory~1undo
+  /api/v1/bots/{botId}/memory/journal:
+    $ref: paths/memory.yaml#/~1api~1v1~1bots~1{botId}~1memory~1journal
   /api/v1/memory/shared:
     $ref: paths/memory.yaml#/~1api~1v1~1memory~1shared
+  /api/v1/knowledge:
+    $ref: paths/knowledge.yaml#/~1api~1v1~1knowledge
+  /api/v1/knowledge/{entryId}:
+    $ref: paths/knowledge.yaml#/~1api~1v1~1knowledge~1{entryId}
+  /api/v1/knowledge/{entryId}/revisions:
+    $ref: paths/knowledge.yaml#/~1api~1v1~1knowledge~1{entryId}~1revisions
+  /api/v1/knowledge/{entryId}/undo:
+    $ref: paths/knowledge.yaml#/~1api~1v1~1knowledge~1{entryId}~1undo
+  /api/v1/knowledge/{entryId}/approve:
+    $ref: paths/knowledge.yaml#/~1api~1v1~1knowledge~1{entryId}~1approve
+  /api/v1/knowledge/{entryId}/reject:
+    $ref: paths/knowledge.yaml#/~1api~1v1~1knowledge~1{entryId}~1reject
+  /api/v1/knowledge/{entryId}/promote:
+    $ref: paths/knowledge.yaml#/~1api~1v1~1knowledge~1{entryId}~1promote
   /api/v1/blobs/uploads:
     $ref: paths/blobs.yaml#/~1api~1v1~1blobs~1uploads
   /api/v1/blobs/{sha}:
     $ref: paths/blobs.yaml#/~1api~1v1~1blobs~1{sha}
+  /api/v1/storage/summary:
+    $ref: paths/storage.yaml#/~1api~1v1~1storage~1summary
+  /api/v1/storage/objects:
+    $ref: paths/storage.yaml#/~1api~1v1~1storage~1objects
+  /api/v1/storage/policy:
+    $ref: paths/storage.yaml#/~1api~1v1~1storage~1policy
+  /api/v1/storage/objects/{sha}/pin:
+    $ref: paths/storage.yaml#/~1api~1v1~1storage~1objects~1{sha}~1pin
+  /api/v1/storage/objects/{sha}/unpin:
+    $ref: paths/storage.yaml#/~1api~1v1~1storage~1objects~1{sha}~1unpin
+  /api/v1/storage/cache/clear:
+    $ref: paths/storage.yaml#/~1api~1v1~1storage~1cache~1clear
   /api/v1/inference/models:
     $ref: paths/inference.yaml#/~1api~1v1~1inference~1models
   /api/v1/inference/chat/completions:
@@ -305,14 +391,82 @@ paths:
     $ref: paths/push.yaml#/~1api~1v1~1push~1tokens
   /api/v1/push/tokens/{tokenId}:
     $ref: paths/push.yaml#/~1api~1v1~1push~1tokens~1{tokenId}
+  /api/v1/notifications/send:
+    $ref: paths/notifications.yaml#/~1api~1v1~1notifications~1send
+  /api/v1/notifications:
+    $ref: paths/notifications.yaml#/~1api~1v1~1notifications
+  /api/v1/notifications/endpoints:
+    $ref: paths/notifications.yaml#/~1api~1v1~1notifications~1endpoints
+  /api/v1/notifications/{notificationId}:
+    $ref: paths/notifications.yaml#/~1api~1v1~1notifications~1{notificationId}
+  /api/v1/notifications/{notificationId}/read:
+    $ref: paths/notifications.yaml#/~1api~1v1~1notifications~1{notificationId}~1read
   /api/v1/healthz:
     $ref: paths/health.yaml#/~1api~1v1~1healthz
+  /api/v1/public/platform-status:
+    $ref: paths/public.yaml#/~1api~1v1~1public~1platform-status
+  /api/v1/public/openapi.json:
+    $ref: paths/public.yaml#/~1api~1v1~1public~1openapi.json
+  /api/v1/public/openapi.yaml:
+    $ref: paths/public.yaml#/~1api~1v1~1public~1openapi.yaml
+  /api/v1/openapi.json:
+    $ref: paths/platform.yaml#/~1api~1v1~1openapi.json
+  /api/v1/openapi.yaml:
+    $ref: paths/platform.yaml#/~1api~1v1~1openapi.yaml
   /api/v1/admin/fleet:
     $ref: paths/platform.yaml#/~1api~1v1~1admin~1fleet
   /api/v1/admin/plans:
     $ref: paths/platform.yaml#/~1api~1v1~1admin~1plans
   /api/v1/admin/plans/{planId}:
     $ref: paths/platform.yaml#/~1api~1v1~1admin~1plans~1{planId}
+  /api/v1/platform/maintenance:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1maintenance
+  /api/v1/platform/admins:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1admins
+  /api/v1/platform/admins/{adminId}:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1admins~1{adminId}
+  /api/v1/platform/secrets:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1secrets
+  /api/v1/platform/secrets/{secretId}/rotate:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1secrets~1{secretId}~1rotate
+  /api/v1/platform/secrets/{secretId}/revoke:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1secrets~1{secretId}~1revoke
+  /api/v1/platform/otel/status:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1otel~1status
+  /api/v1/platform/otel/config:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1otel~1config
+  /api/v1/platform/otel/validate:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1otel~1validate
+  /api/v1/platform/otel/reload:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1otel~1reload
+  /api/v1/platform/otel/restart:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1otel~1restart
+  /api/v1/platform/bifrost/status:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1bifrost~1status
+  /api/v1/platform/bifrost/config:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1bifrost~1config
+  /api/v1/platform/bifrost/validate:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1bifrost~1validate
+  /api/v1/platform/bifrost/reload:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1bifrost~1reload
+  /api/v1/platform/bifrost/restart:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1bifrost~1restart
+  /api/v1/platform/bifrost/providers:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1bifrost~1providers
+  /api/v1/platform/bifrost/providers/{providerId}/secret:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1bifrost~1providers~1{providerId}~1secret
+  /api/v1/platform/bifrost/providers/{providerId}/revoke:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1bifrost~1providers~1{providerId}~1revoke
+  /api/v1/platform/bifrost/providers/{providerId}/test:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1bifrost~1providers~1{providerId}~1test
+  /api/v1/client/version-policy:
+    $ref: paths/platform.yaml#/~1api~1v1~1client~1version-policy
+  /api/v1/admin/client-version-policies/{platform}:
+    $ref: paths/platform.yaml#/~1api~1v1~1admin~1client-version-policies~1{platform}
+  /api/v1/admin/integrations/directory/{entryId}:
+    $ref: paths/platform.yaml#/~1api~1v1~1admin~1integrations~1directory~1{entryId}
+  /api/v1/operator/price-list:
+    $ref: paths/platform.yaml#/~1api~1v1~1operator~1price-list
   /api/v1/tunnel:
     $ref: paths/tunnel.yaml#/~1api~1v1~1tunnel
   /scim/v2/Users:
@@ -364,6 +518,26 @@ components:
     RateRemaining:
       schema:
         type: integer
+    Link:
+      schema:
+        type: string
+      description: RFC 8288 pagination Link header (rel="next") when more items follow
+    CommandId:
+      schema:
+        type: string
+      description: Command ULID queued for offline bot delivery (HTTP 202)
+    RunId:
+      schema:
+        type: string
+      description: Run ULID created by sendMessage
+    MessageId:
+      schema:
+        type: string
+      description: Message ULID persisted by sendMessage
+    SelectionId:
+      schema:
+        type: string
+      description: Model selection receipt ULID pinned on the run or conversation (CR-010)
   responses:
     BadRequest:
       description: Bad request
@@ -421,7 +595,7 @@ components:
             status: 0
             code: conflict
     Gone:
-      description: Resource expired or permanently gone
+      description: Resource or staged prompt expired or permanently gone
       content:
         application/problem+json:
           schema:
@@ -431,6 +605,65 @@ components:
             title: Gone
             status: 410
             code: link_expired
+    ScimBadRequest:
+      description: Bad request (RFC 7644 SCIM error or RFC 9457 Problem)
+      content:
+        application/scim+json:
+          schema:
+            $ref: '#/components/schemas/ScimError'
+          example:
+            schemas:
+              - urn:ietf:params:scim:api:messages:2.0:Error
+            status: '400'
+            scimType: invalidFilter
+            detail: 'unsupported filter expression'
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Bad request
+            status: 400
+            code: invalid_request
+    ScimNotFound:
+      description: Resource not found (RFC 7644 SCIM error or RFC 9457 Problem; identical for missing and cross-tenant resources)
+      content:
+        application/scim+json:
+          schema:
+            $ref: '#/components/schemas/ScimError'
+          example:
+            schemas:
+              - urn:ietf:params:scim:api:messages:2.0:Error
+            status: '404'
+            detail: resource not found
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Not found
+            status: 404
+            code: not_found
+    ScimConflict:
+      description: Conflict (RFC 7644 SCIM uniqueness error or RFC 9457 Problem)
+      content:
+        application/scim+json:
+          schema:
+            $ref: '#/components/schemas/ScimError'
+          example:
+            schemas:
+              - urn:ietf:params:scim:api:messages:2.0:Error
+            status: '409'
+            scimType: uniqueness
+            detail: a user with that userName already exists
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Conflict
+            status: 409
+            code: conflict
     Validation:
       description: Validation failed
       content:
@@ -475,6 +708,30 @@ components:
             title: Bot offline or upstream unavailable
             status: 0
             code: bot_offline
+    PaymentRequired:
+      description: Insufficient prepaid credit balance or monthly budget exceeded
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Payment Required
+            status: 402
+            code: insufficient_credit
+            detail: insufficient credit balance
+    BadGateway:
+      description: Upstream inference gateway unavailable
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Bad Gateway
+            status: 502
+            code: upstream_unavailable
+            detail: inference upstream unavailable
   schemas:
     Problem:
       type: object
@@ -655,8 +912,123 @@ components:
             $ref: '#/components/schemas/FleetServiceRow'
     Session:
       type: object
-      description: 'Session: fields are completed by the owning ticket before code (rule 18).'
+      description: Issued user session carrying a 15-minute EdDSA access JWT and a rotating refresh token.
       additionalProperties: true
+      properties:
+        session_id:
+          type: string
+          description: Canonical session ULID (`sid` claim in the access JWT).
+        access_token:
+          type: string
+          description: Signed 15-minute EdDSA access JWT (`Bearer` credential).
+        refresh_token:
+          type: string
+          description: Rotating opaque refresh token stored SHA-256 hashed in `sessions`.
+        token_type:
+          type: string
+          description: HTTP Authorization scheme (`Bearer`).
+        expires_in:
+          type: integer
+          format: int64
+          description: Access token lifetime in seconds (`900`).
+        expires_at:
+          type: string
+          format: date-time
+          description: UTC RFC 3339 timestamp when `access_token` expires.
+        account_id:
+          type: string
+          description: Canonical active tenant account ULID (`acct` claim in the access JWT).
+        account_slug:
+          type: string
+          description: Active tenant account slug (e.g. `acme`).
+        user_id:
+          type: string
+          description: Canonical user ULID.
+        email:
+          type: string
+          format: email
+          description: Authenticated user e-mail address.
+        display_name:
+          type: string
+          description: Optional human-readable display name.
+        token_class:
+          $ref: '#/components/schemas/TokenClass'
+        max_expires_at:
+          type: string
+          format: date-time
+          description: Absolute ceiling timestamp after which refresh rotation stops and re-authorization is required.
+        idle_expires_at:
+          type: string
+          format: date-time
+          description: Sliding inactivity expiration timestamp.
+        reauth_required:
+          type: boolean
+          description: True when the caller must trigger owner re-authorization (F31) before continuing privileged operations.
+        reauth_reason:
+          type: string
+          description: Machine-readable reason why re-authorization is required (e.g. `token_expired`, `max_lifetime_reached`, `idle_expired`, `revoked`).
+        provisioned:
+          type: boolean
+          description: True when a verified Google / Gmail OIDC login JIT-provisioned a net-new user and default workspace (F32).
+        device_id:
+          type: string
+          description: Optional bound device ULID for app, CLI, companion, or subagent sessions.
+    ChooserAccount:
+      type: object
+      description: Candidate tenant account returned when an SSO identity matches multiple active accounts.
+      required:
+        - account_id
+        - user_id
+      properties:
+        account_id:
+          type: string
+          description: Canonical tenant account ULID.
+        account_slug:
+          type: string
+          description: Tenant account slug (e.g. `acme`).
+        user_id:
+          type: string
+          description: Canonical user ULID.
+        email:
+          type: string
+          format: email
+          description: Authenticated user e-mail address.
+        display_name:
+          type: string
+          description: Optional human-readable display name.
+    ChooserChallenge:
+      type: object
+      description: Signed short-lived chooser ticket issued when an SSO sign-in matches multiple active tenant accounts.
+      required:
+        - chooser_ticket
+        - expires_in
+        - expires_at
+        - accounts
+      properties:
+        chooser_ticket:
+          type: string
+          description: Signed 5-minute EdDSA chooser ticket consumed by `POST /api/v1/auth/choose-account`.
+        expires_in:
+          type: integer
+          format: int64
+          description: Chooser ticket lifetime in seconds (`300`).
+        expires_at:
+          type: string
+          format: date-time
+          description: UTC RFC 3339 timestamp when `chooser_ticket` expires.
+        accounts:
+          type: array
+          description: Active tenant accounts the signed-in user may choose from.
+          items:
+            $ref: '#/components/schemas/ChooserAccount'
+    RefreshSessionRequest:
+      type: object
+      description: Request payload for `POST /api/v1/auth/refresh`. When `refresh_token` is omitted, the server falls back to the `hugo_refresh` HttpOnly cookie.
+      additionalProperties: true
+      properties:
+        refresh_token:
+          type: string
+          description: Opaque rotating refresh token issued by a prior login or refresh response.
     OidcProvider:
       type: object
       description: Projection of table `oidc_providers` (secret and tenant columns never returned).
@@ -664,19 +1036,444 @@ components:
         id:
           type: string
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Canonical OIDC provider ULID.
         idp:
           type: string
+          description: Short lowercase provider slug (`^[a-z][a-z0-9-]{0,31}$`, e.g. `okta`, `entra`, `fake`).
         issuer:
           type: string
+          description: OIDC issuer URL.
         client_id:
           type: string
+          description: OIDC relying-party client identifier.
         redirect_uris: {}
         enabled:
           type: boolean
+          description: Whether this provider is enabled for sign-in (at most one enabled provider per `idp` per account).
+        provider_preset:
+          $ref: '#/components/schemas/OidcProviderPreset'
+        jit_provision:
+          type: boolean
+          description: When true (explicitly opt-in, e.g. Google / Gmail), verified-email logins with no existing user JIT-provision a user and personal default workspace.
+        jit_default_plan_id:
+          type: string
+          description: Default plan slug assigned to JIT-provisioned personal accounts (defaults to `free`).
+        allowed_domains:
+          type: array
+          description: Optional allowlist of verified email domains eligible for sign-in or JIT provisioning.
+          items:
+            type: string
+    OidcProviderList:
+      type: object
+      description: Paginated list of OIDC identity providers for the authenticated caller's tenant (`secret_ref` and tenant columns never returned).
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/OidcProvider'
+        next_cursor:
+          type: string
+          description: Opaque cursor token for fetching the next page; omitted on the final page.
+    OidcProviderCreateRequest:
+      type: object
+      description: Request payload to create a tenant-scoped OIDC identity provider. `secret_ref` is write-only (`env:`, `gsm:`, or `keychain:` only) and is never returned or logged; raw client secrets are rejected with 422.
+      additionalProperties: true
+      properties:
+        idp:
+          type: string
+          description: Short lowercase provider slug (`^[a-z][a-z0-9-]{0,31}$`).
+        issuer:
+          type: string
+          description: Absolute http(s) OIDC issuer URL.
+        client_id:
+          type: string
+          description: OIDC relying-party client identifier.
+        redirect_uris:
+          type: array
+          description: Allowed OAuth/OIDC callback redirect URIs.
+          items:
+            type: string
+        secret_ref:
+          type: string
+          writeOnly: true
+          description: Optional secret reference (`env:`, `gsm:`, or `keychain:` scheme only; empty for public PKCE clients). Never returned or logged.
+        enabled:
+          type: boolean
+          description: Whether the provider is enabled for sign-in (at most one enabled record per `idp` per account).
+        provider_preset:
+          $ref: '#/components/schemas/OidcProviderPreset'
+        jit_provision:
+          type: boolean
+          description: Explicitly opt in to verified-email JIT account creation (default false).
+        jit_default_plan_id:
+          type: string
+          description: Default plan slug assigned to JIT-provisioned accounts (defaults to `free`).
+        allowed_domains:
+          type: array
+          description: Optional allowlist of verified email domains.
+          items:
+            type: string
+    OidcProviderUpdateRequest:
+      type: object
+      description: Partial update payload for an existing tenant-scoped OIDC identity provider. Omitted fields retain their stored values; `secret_ref` is write-only and never returned.
+      additionalProperties: true
+      properties:
+        idp:
+          type: string
+          description: Short lowercase provider slug (`^[a-z][a-z0-9-]{0,31}$`).
+        issuer:
+          type: string
+          description: Absolute http(s) OIDC issuer URL.
+        client_id:
+          type: string
+          description: OIDC relying-party client identifier.
+        redirect_uris:
+          type: array
+          description: Allowed OAuth/OIDC callback redirect URIs.
+          items:
+            type: string
+        secret_ref:
+          type: string
+          writeOnly: true
+          description: Optional secret reference (`env:`, `gsm:`, or `keychain:`; empty string clears the reference for public PKCE). Never returned or logged.
+        enabled:
+          type: boolean
+          description: Whether the provider is enabled for sign-in.
+        provider_preset:
+          $ref: '#/components/schemas/OidcProviderPreset'
+        jit_provision:
+          type: boolean
+          description: Explicitly opt in to verified-email JIT account creation.
+        jit_default_plan_id:
+          type: string
+          description: Default plan slug assigned to JIT-provisioned accounts.
+        allowed_domains:
+          type: array
+          description: Optional allowlist of verified email domains.
+          items:
+            type: string
+    OidcProviderTestRequest:
+      type: object
+      description: Optional probe options payload for `POST /api/v1/oidc-providers/{providerId}:test` (may be empty `{}`).
+      additionalProperties: true
+    OidcProviderTestResult:
+      type: object
+      description: OIDC issuer discovery and JWKS reachability probe result (`secret_ref` and tenant columns never returned).
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Canonical OIDC provider ULID.
+        idp:
+          type: string
+          description: Short lowercase provider slug.
+        issuer:
+          type: string
+          description: Probed OIDC issuer URL.
+        client_id:
+          type: string
+          description: Configured OIDC relying-party client identifier.
+        redirect_uris: {}
+        enabled:
+          type: boolean
+          description: Whether this provider is currently enabled for sign-in.
+        reachable:
+          type: boolean
+          description: True when both OIDC discovery and JWKS endpoints answered cleanly within the 5s probe timeout.
+        discovery_reachable:
+          type: boolean
+          description: True when `/.well-known/openid-configuration` returned a valid discovery document matching the issuer.
+        jwks_reachable:
+          type: boolean
+          description: True when the discovered `jwks_uri` returned a valid JSON Web Key Set.
+        checked_at:
+          type: string
+          format: date-time
+          description: UTC RFC 3339 timestamp when the issuer probe completed.
+        latency_ms:
+          type: integer
+          format: int64
+          description: End-to-end issuer discovery and JWKS probe duration in milliseconds.
     ScimResource:
       type: object
       description: 'ScimResource: fields are completed by the owning ticket before code (rule 18).'
       additionalProperties: true
+    ScimMeta:
+      type: object
+      description: RFC 7643 §3.1 SCIM 2.0 resource metadata.
+      required:
+        - resourceType
+      properties:
+        resourceType:
+          type: string
+          description: SCIM resource type name (e.g. `User`).
+        created:
+          type: string
+          format: date-time
+          description: UTC creation timestamp.
+        lastModified:
+          type: string
+          format: date-time
+          description: UTC last-modified timestamp.
+        location:
+          type: string
+          description: Canonical SCIM resource location path.
+    ScimName:
+      type: object
+      description: RFC 7643 §4.1.1 structured user name components.
+      properties:
+        formatted:
+          type: string
+        givenName:
+          type: string
+        familyName:
+          type: string
+    ScimEmail:
+      type: object
+      description: RFC 7643 §4.1.2 multi-valued SCIM email address entry.
+      required:
+        - value
+      properties:
+        value:
+          type: string
+        type:
+          type: string
+        primary:
+          type: boolean
+    ScimUser:
+      type: object
+      description: RFC 7643 §4.1 SCIM 2.0 User resource backed by `users` and `memberships` (AUTH-SCIM-USERS).
+      required:
+        - schemas
+        - id
+        - userName
+        - active
+      properties:
+        schemas:
+          type: array
+          items:
+            type: string
+          description: SCIM schema URIs (`urn:ietf:params:scim:schemas:core:2.0:User`).
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Canonical user ULID.
+        externalId:
+          type: string
+          description: Optional bound IdP subject identifier when set.
+        userName:
+          type: string
+          description: Normalized lowercase user email identifier.
+        displayName:
+          type: string
+          description: Human-readable display name.
+        name:
+          $ref: '#/components/schemas/ScimName'
+        emails:
+          type: array
+          items:
+            $ref: '#/components/schemas/ScimEmail'
+        active:
+          type: boolean
+          description: Whether the user account is active (`status == "active"`).
+        meta:
+          $ref: '#/components/schemas/ScimMeta'
+      additionalProperties: true
+    ScimUserListResponse:
+      type: object
+      description: RFC 7644 §3.4.2 SCIM 2.0 ListResponse envelope for Users.
+      required:
+        - schemas
+        - totalResults
+        - startIndex
+        - itemsPerPage
+        - Resources
+      properties:
+        schemas:
+          type: array
+          items:
+            type: string
+          description: SCIM list response schema URI (`urn:ietf:params:scim:api:messages:2.0:ListResponse`).
+        totalResults:
+          type: integer
+          minimum: 0
+        startIndex:
+          type: integer
+          minimum: 1
+        itemsPerPage:
+          type: integer
+          minimum: 0
+        Resources:
+          type: array
+          items:
+            $ref: '#/components/schemas/ScimUser'
+      additionalProperties: true
+    ScimUserCreateRequest:
+      type: object
+      description: RFC 7643 §4.1 SCIM 2.0 User creation payload accepted by `POST /scim/v2/Users` (parsed via `ssokit/scim.Flatten`).
+      properties:
+        schemas:
+          type: array
+          items:
+            type: string
+        externalId:
+          type: string
+        userName:
+          type: string
+        displayName:
+          type: string
+        name:
+          $ref: '#/components/schemas/ScimName'
+        emails:
+          type: array
+          items:
+            $ref: '#/components/schemas/ScimEmail'
+        active:
+          type: boolean
+      additionalProperties: true
+    ScimGroupMember:
+      type: object
+      description: RFC 7643 §4.2 SCIM 2.0 Group member reference entry.
+      required:
+        - value
+      properties:
+        value:
+          type: string
+          description: Canonical user ULID of the group member.
+        $ref:
+          type: string
+          description: Canonical SCIM User resource URI (`/scim/v2/Users/{id}`).
+        display:
+          type: string
+          description: Optional human-readable display name of the member.
+        type:
+          type: string
+          description: Optional SCIM member resource type (`User`).
+      additionalProperties: true
+    ScimGroup:
+      type: object
+      description: RFC 7643 §4.2 SCIM 2.0 Group resource whose membership changes sync to `grants` via `grants.Apply` (AUTH-SCIM-GROUPS).
+      required:
+        - schemas
+        - id
+        - displayName
+      properties:
+        schemas:
+          type: array
+          items:
+            type: string
+          description: SCIM schema URIs (`urn:ietf:params:scim:schemas:core:2.0:Group`).
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Canonical group ULID.
+        externalId:
+          type: string
+          description: Optional external IdP group identifier.
+        displayName:
+          type: string
+          description: Human-readable SCIM group name matched against `sso_group_mappings.idp_group`.
+        members:
+          type: array
+          items:
+            $ref: '#/components/schemas/ScimGroupMember'
+        meta:
+          $ref: '#/components/schemas/ScimMeta'
+      additionalProperties: true
+    ScimGroupListResponse:
+      type: object
+      description: RFC 7644 §3.4.2 SCIM 2.0 ListResponse envelope for Groups.
+      required:
+        - schemas
+        - totalResults
+        - startIndex
+        - itemsPerPage
+        - Resources
+      properties:
+        schemas:
+          type: array
+          items:
+            type: string
+          description: SCIM list response schema URI (`urn:ietf:params:scim:api:messages:2.0:ListResponse`).
+        totalResults:
+          type: integer
+          minimum: 0
+        startIndex:
+          type: integer
+          minimum: 1
+        itemsPerPage:
+          type: integer
+          minimum: 0
+        Resources:
+          type: array
+          items:
+            $ref: '#/components/schemas/ScimGroup'
+      additionalProperties: true
+    ScimGroupCreateRequest:
+      type: object
+      description: RFC 7643 §4.2 SCIM 2.0 Group creation payload accepted by `POST /scim/v2/Groups`.
+      properties:
+        schemas:
+          type: array
+          items:
+            type: string
+        externalId:
+          type: string
+        displayName:
+          type: string
+        members:
+          type: array
+          items:
+            $ref: '#/components/schemas/ScimGroupMember'
+      additionalProperties: true
+    ScimPatchOperation:
+      type: object
+      description: Single RFC 7644 §3.5.2 SCIM PatchOp operation (`add`, `replace`, or `remove`, case-insensitive).
+      properties:
+        op:
+          type: string
+          description: Operation verb (`add`, `replace`, or `remove`, case-insensitive).
+        path:
+          type: string
+          description: Optional SCIM attribute path expression.
+        value:
+          description: Operation value (boolean, string, object, or array depending on `op` and `path`).
+      additionalProperties: true
+    ScimPatchOp:
+      type: object
+      description: RFC 7644 §3.5.2 SCIM 2.0 PatchOp request envelope applied via `ssokit/scim.ApplyPatch`.
+      properties:
+        schemas:
+          type: array
+          items:
+            type: string
+        Operations:
+          type: array
+          items:
+            $ref: '#/components/schemas/ScimPatchOperation'
+      additionalProperties: true
+    ScimError:
+      type: object
+      description: RFC 7644 §3.12 SCIM 2.0 error response (`application/scim+json`).
+      required:
+        - schemas
+        - status
+      properties:
+        schemas:
+          type: array
+          items:
+            type: string
+        status:
+          type: string
+          description: HTTP status code serialized as a string per RFC 7644 §3.12.
+        scimType:
+          type: string
+          description: Optional SCIM error keyword (`invalidFilter`, `invalidSyntax`, `invalidValue`, `uniqueness`, `noTarget`).
+        detail:
+          type: string
+          description: Human-readable error detail without secrets or leaked tenant existence.
     Me:
       type: object
       description: Authenticated caller identity and active tenant account context returned by `GET /api/v1/me`.
@@ -940,6 +1737,17 @@ components:
           type: string
           format: date-time
           description: Link completion timestamp (UTC RFC 3339).
+        endpoint_kind:
+          $ref: '#/components/schemas/NotificationEndpointKind'
+        token_class:
+          $ref: '#/components/schemas/TokenClass'
+        expires_at:
+          type: string
+          format: date-time
+          description: Current device credential expiry timestamp (UTC RFC 3339).
+        reauth_required:
+          type: boolean
+          description: True when the device credential requires owner re-authorization (F31).
     DeviceLinkStartResponse:
       type: object
       description: Pending device link handle returned by `POST /api/v1/devices/link/start`.
@@ -1058,6 +1866,59 @@ components:
           description: Link expiration (when `pending`) or credential expiration (when `linked`), UTC RFC 3339.
         device:
           $ref: '#/components/schemas/Device'
+    BotGrant:
+      type: object
+      description: Non-secret capability grant attached to a bot (`bot_grants`).
+      required:
+        - kind
+        - ref
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Unique grant ULID.
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Owning bot ULID.
+        kind:
+          type: string
+          description: Grant category (`mcp`, `skill`, `builtin`, `delegate`, `browser`, `credential`, `connector`, `plugin`, `routine`, `tool`).
+        ref:
+          type: string
+          description: Non-secret grant target reference within `kind`.
+    ModelSelection:
+      type: object
+      description: Dynamic model selection mode (`cloud`, `profile`, or `manual`) carried on `bots.default_selection`, conversations, and chat prompts (`CR-010`, `D-065`).
+      required:
+        - mode
+      properties:
+        mode:
+          type: string
+          enum:
+            - cloud
+            - profile
+            - manual
+          description: Routing mode (`cloud`, `profile`, or `manual`).
+        profile_id:
+          type: string
+          description: Stored natural-language model profile ULID (valid only when `mode=profile`, mutually exclusive with `profile_text`).
+        profile_text:
+          type: string
+          description: Inline natural-language routing instructions (valid only when `mode=profile`, mutually exclusive with `profile_id`).
+        model_ref:
+          type: string
+          description: Canonical namespaced model reference (`cloud:<provider>/<model>` or `local:<engine>/<model>`, required when `mode=manual`).
+        reasoning_effort:
+          type: string
+          enum:
+            - auto
+            - none
+            - low
+            - medium
+            - high
+            - max
+          description: Adaptive or explicit reasoning effort depth ceiling.
     Bot:
       type: object
       description: Projection of table `bots` (secret and tenant columns never returned).
@@ -1072,6 +1933,8 @@ components:
         instructions:
           type: string
         models: {}
+        default_selection:
+          $ref: '#/components/schemas/ModelSelection'
         computer_id:
           type: string
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
@@ -1081,6 +1944,19 @@ components:
           type: string
         memory_on:
           type: boolean
+        grants:
+          type: array
+          description: Attached non-secret capability grants returned by grants and export operations.
+          items:
+            $ref: '#/components/schemas/BotGrant'
+        command_cseq:
+          type: integer
+          format: int64
+          description: Per-device monotonic cloud-to-bot command sequence number when a mutation queued a sync command.
+        exported_at:
+          type: string
+          format: date-time
+          description: UTC export timestamp populated on `exportBot` responses.
         version:
           type: integer
           format: int64
@@ -1110,6 +1986,10 @@ components:
         parent_id:
           type: string
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        active_selection:
+          type: object
+          additionalProperties: true
+          description: Optional per-conversation model selection override (CR-010).
         created_at:
           type: string
           format: date-time
@@ -1410,6 +2290,23 @@ components:
       type: object
       description: 'Event: fields are completed by the owning ticket before code (rule 18).'
       additionalProperties: true
+    ChannelMember:
+      type: object
+      description: One member belonging to a channel (`bot` or `user`; tenant columns never returned).
+      required:
+        - member_kind
+        - member_id
+      properties:
+        member_kind:
+          type: string
+          enum:
+            - bot
+            - user
+          description: Member discriminator (`bot` or `user`).
+        member_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: ULID of the member bot or user.
     Channel:
       type: object
       description: Projection of table `channels` (secret and tenant columns never returned).
@@ -1417,21 +2314,51 @@ components:
         id:
           type: string
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Channel ULID.
         name:
           type: string
+          description: Human-readable channel name.
         instructions:
           type: string
+          description: Optional channel-wide instructions shared by member bots.
         lead_bot_id:
           type: string
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Lead bot ULID used when `routing` is `lead`.
         routing:
           type: string
+          description: Message routing mode (`lead` or `auto`).
         version:
           type: integer
           format: int64
+          description: Monotonic optimistic-concurrency config version starting at 1.
+        conversation_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: ULID of the channel's backing conversation, when created.
+        members:
+          type: array
+          description: Current channel members (`bot` and `user`), when included.
+          items:
+            $ref: '#/components/schemas/ChannelMember'
+        queued:
+          type: boolean
+          description: True when a mutation or channel message was durably queued as a cloud-to-bot command while the target bot device was offline.
+        command_cseq:
+          type: integer
+          format: int64
+          description: Monotonic per-device command sequence number assigned when a command was enqueued.
+        message_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: ULID of the persisted channel message returned by sendChannelMessage.
+        run_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: ULID of the triggered bot run when a channel message was forwarded live.
     Routine:
       type: object
-      description: Projection of table `routines` (secret and tenant columns never returned).
+      description: Projection of table `routines` with additive CR-009 workflow/DAG fields, triggers, steps, sync metadata, and optional run-fire summary fields (secret and tenant columns never returned).
       properties:
         id:
           type: string
@@ -1453,6 +2380,213 @@ components:
         version:
           type: integer
           format: int64
+        workflow_mode:
+          type: string
+          enum:
+          - single
+          - dag
+          description: Execution mode ('single' prompt by default, or multi-step 'dag' workflow; CR-009 D-055).
+        briefing_template:
+          type: string
+          description: Optional consolidated briefing template used when workflow_mode is 'dag'.
+        triggers:
+          type: array
+          description: Triggers configured on this routine.
+          items:
+            $ref: '#/components/schemas/RoutineTrigger'
+        steps:
+          type: array
+          description: Ordered DAG step definitions when workflow_mode is 'dag'.
+          items:
+            $ref: '#/components/schemas/RoutineStep'
+        queued:
+          type: boolean
+          description: True when the mutation or fire was durably queued as a cloud-to-bot command because the bot is offline.
+        command_seq:
+          type: integer
+          format: int64
+          description: Monotonic per-device cloud-to-bot command sequence number assigned when enqueued.
+        fire_id:
+          type: string
+          description: Deterministic routine fire identifier (populated on manual fire and run-history items).
+        routine_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Parent routine ULID (populated on manual fire and run-history items).
+        trigger_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Trigger ULID associated with a routine fire.
+        scheduled_at:
+          type: string
+          format: date-time
+          description: Scheduled UTC execution timestamp for a routine fire.
+        status:
+          type: string
+          description: Lifecycle status of a routine run fire (`pending`, `dispatched`, `fired`, `queued`, `running`, `done`, `failed`, `cancelled`, `skipped`, `skipped_late`, `no_changes`, `coalesced`).
+        run_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Underlying agent run ULID when started.
+        device_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Target or executing device ULID.
+        created_at:
+          type: string
+          format: date-time
+          description: UTC timestamp when the routine run record was created.
+        briefing_url:
+          type: string
+          description: Consolidated briefing link for a DAG routine run, when produced.
+    RoutineTrigger:
+      type: object
+      description: Projection of table `routine_triggers` (tenant column never returned).
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        routine_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        kind:
+          type: string
+          enum:
+          - schedule
+          - once
+          - webhook
+          - email
+          - app_event
+          - watch
+          - page
+          - manual
+        spec:
+          type: object
+          additionalProperties: true
+    RoutineStep:
+      type: object
+      description: Projection of table `routine_steps` for CR-009 DAG workflows (tenant column never returned).
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        routine_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        step_key:
+          type: string
+        title:
+          type: string
+        step_order:
+          type: integer
+        depends_on:
+          type: array
+          items:
+            type: string
+        condition_cel:
+          type: string
+        tool_or_prompt:
+          type: object
+          additionalProperties: true
+        timeout_sec:
+          type: integer
+          minimum: 1
+        retry_policy:
+          type: object
+          additionalProperties: true
+        on_failure:
+          type: string
+          enum:
+          - continue
+          - abort
+          - fallback
+        created_at:
+          type: string
+          format: date-time
+    RoutineStepRun:
+      type: object
+      description: Projection of table `routine_step_runs` for one DAG step execution (tenant column never returned).
+      required:
+      - id
+      - fire_id
+      - routine_id
+      - step_id
+      - status
+      - attempt
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        fire_id:
+          type: string
+        routine_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        step_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        step_key:
+          type: string
+        title:
+          type: string
+        step_order:
+          type: integer
+        status:
+          type: string
+          enum:
+          - pending
+          - running
+          - waiting_approval
+          - done
+          - failed
+          - skipped
+        attempt:
+          type: integer
+          minimum: 1
+        output_blob_sha:
+          type: string
+        output_summary:
+          type: string
+        error_code:
+          type: string
+        started_at:
+          type: string
+          format: date-time
+        finished_at:
+          type: string
+          format: date-time
+    RoutineRunStepsPage:
+      type: object
+      description: Per-step execution statuses and consolidated briefing link for one routine run fire (CR-009 D-055).
+      required:
+      - fire_id
+      - routine_id
+      - workflow_mode
+      - items
+      properties:
+        fire_id:
+          type: string
+        routine_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        workflow_mode:
+          type: string
+          enum:
+          - single
+          - dag
+        status:
+          type: string
+        briefing_url:
+          type: string
+          description: Consolidated briefing link for this DAG routine run, when produced.
+        briefing_template:
+          type: string
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/RoutineStepRun'
+        next_cursor:
+          type: string
     Skill:
       type: object
       description: Projection of table `skills` (secret and tenant columns never returned).
@@ -1921,6 +3055,30 @@ components:
         inputs:
           type: object
           additionalProperties: true
+    TeachDraft:
+      type: object
+      description: Compiled deterministic `replay.yaml` and seven-section `SKILL.md` draft produced from a stopped teach session (`DOMAIN-FLOWS.md` F6).
+      properties:
+        name:
+          type: string
+          description: Suggested or saved skill name (lowercase slug or printable label without path separators).
+        description:
+          type: string
+          description: Human-readable summary of what the taught skill accomplishes.
+        skill_md:
+          type: string
+          description: Generated seven-section `SKILL.md` instructions (never contains secrets).
+        replay_yaml:
+          type: string
+          description: Deterministic fast-replay step plan (`replay.yaml`) with Target descriptors.
+        steps_count:
+          type: integer
+          minimum: 0
+          description: Number of recorded interaction steps compiled into the draft.
+        compiled_at:
+          type: string
+          format: date-time
+          description: UTC timestamp when the draft was compiled.
     TeachSession:
       type: object
       description: Projection of table `teach_recordings` (secret and tenant columns never returned).
@@ -1928,24 +3086,55 @@ components:
         id:
           type: string
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Canonical ULID of the teach session (`teach_recordings.id`).
         bot_id:
           type: string
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Canonical ULID of the bot being taught.
         goal:
           type: string
+          description: Operator-provided goal statement describing the task being taught.
         status:
           type: string
+          description: Lifecycle state of the teach session (`recording`, `compiling`, `drafted`, `saved`, or `expired`).
         events_ref:
           type: string
+          description: Content-addressed blob reference to the scrubbed recorded teach events, when stopped.
         skill_id:
           type: string
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Canonical ULID of the saved skill once `saveTeachDraft` completes.
         started_at:
           type: string
           format: date-time
+          description: UTC timestamp when recording started.
         stopped_at:
           type: string
           format: date-time
+          description: UTC timestamp when recording stopped or expired.
+        max_duration_seconds:
+          type: integer
+          minimum: 1
+          maximum: 600
+          description: Recording time cap in seconds (default and hard maximum 600s / 10 minutes per F6).
+        target_mode:
+          type: string
+          description: Recording capture target (`bot_browser` or `extension`).
+        start_url:
+          type: string
+          description: Optional initial HTTP/HTTPS URL for the recording session (credentials never permitted).
+        device_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Target device ULID executing or receiving the teach session command, when resolved.
+        command_id:
+          type: string
+          description: Durable cloud-to-bot command key (`<device_id>:<cseq>`) enqueued for asynchronous bot synchronization (for example `saveTeachDraft`).
+        queued:
+          type: boolean
+          description: True when the cloud persisted the change and queued a bot-side command for delivery.
+        draft:
+          $ref: '#/components/schemas/TeachDraft'
     Computer:
       type: object
       description: Projection of table `computers` (secret and tenant columns never returned).
@@ -1980,11 +3169,262 @@ components:
           format: date-time
     ComputerControl:
       type: object
-      description: 'ComputerControl: fields are completed by the owning ticket before code (rule 18).'
+      description: Base envelope for companion computer control operations (`API-COMPUTER-CTRL`).
+      properties:
+        computer_id:
+          type: string
+          description: Target companion computer identifier.
+        outcome:
+          type: string
+          description: Machine-readable outcome label for the control action.
       additionalProperties: true
+    RestartComputerBrowserRequest:
+      type: object
+      description: Optional parameters for restarting a companion computer's managed Chrome browser while keeping its persistent user profile intact.
+      properties:
+        bot_id:
+          type: string
+          description: Optional bot identifier owning the Chrome profile when multiple bots share a computer.
+        reason:
+          type: string
+          description: Optional human-supplied reason recorded alongside the browser restart event (never secret values).
+        force:
+          type: boolean
+          description: Reserved flag for explicit manual restart requests; server-side restart throttling still applies.
+    ComputerBrowserRestartResponse:
+      type: object
+      description: Result of restarting a companion computer's managed browser (`POST /api/v1/computers/{computerId}/restart-browser`).
+      required:
+        - computer_id
+        - restarted
+        - throttled
+      properties:
+        computer_id:
+          type: string
+          description: Target companion computer identifier.
+        bot_id:
+          type: string
+          description: Associated bot identifier when bound.
+        restarted:
+          type: boolean
+          description: True when Chrome was restarted; false when skipped due to restart throttling.
+        throttled:
+          type: boolean
+          description: True when the 10-minute restart throttle prevented an immediate restart.
+        reason:
+          type: string
+          description: Outcome reason (e.g. `restarted`, `throttled`).
+        cdp_endpoint:
+          type: string
+          description: Loopback CDP endpoint exposed inside the companion box after restart.
+        restarted_at:
+          type: string
+          format: date-time
+          description: Timestamp when Chrome restarted.
+        next_allowed_at:
+          type: string
+          format: date-time
+          description: Earliest timestamp another browser restart is allowed when throttled.
+        audit_event_id:
+          type: string
+          description: Identifier of the hash-chained audit event recorded for this control action.
+    ComputerFileEntry:
+      type: object
+      description: One directory or file entry inside a companion computer's home directory (`/home/hugo`).
+      required:
+        - path
+        - name
+        - is_dir
+        - size
+        - mode
+        - mod_time
+      properties:
+        path:
+          type: string
+          description: Path relative to `/home/hugo` (POSIX forward-slash form).
+        name:
+          type: string
+          description: Base entry name.
+        is_dir:
+          type: boolean
+          description: True when the entry is a directory.
+        size:
+          type: integer
+          format: int64
+          description: File size in bytes.
+        mode:
+          type: string
+          description: POSIX permission bits formatted in octal (e.g. `0644`, `0755`).
+        mod_time:
+          type: string
+          format: date-time
+          description: Last modification timestamp in RFC 3339 UTC format.
+    ComputerFileContent:
+      type: object
+      description: File contents read from a companion computer's confined home directory (`GET /api/v1/computers/{computerId}/files/content`).
+      required:
+        - computer_id
+        - path
+        - encoding
+        - content
+        - size
+        - eof
+      properties:
+        computer_id:
+          type: string
+          description: Target companion computer identifier.
+        path:
+          type: string
+          description: Normalized file path relative to `/home/hugo`.
+        encoding:
+          type: string
+          enum:
+            - utf8
+            - base64
+          description: Content wire encoding (`utf8` for text files, `base64` for binary or requested base64 reads).
+        content:
+          type: string
+          description: File payload encoded per `encoding`.
+        size:
+          type: integer
+          format: int64
+          description: Total file size in bytes.
+        offset:
+          type: integer
+          format: int64
+          description: Byte offset where reading began.
+        truncated:
+          type: boolean
+          description: True when the read stopped at `limit` before reaching EOF.
+        eof:
+          type: boolean
+          description: True when the returned slice reaches the end of the file.
+    WriteComputerFileRequest:
+      type: object
+      description: Request payload for writing a file under a companion computer's confined home directory (`PUT /api/v1/computers/{computerId}/files/content`).
+      properties:
+        path:
+          type: string
+          description: Destination path relative to `/home/hugo` (path traversal and symlink escapes are rejected).
+        content:
+          type: string
+          description: File contents encoded according to `encoding`.
+        encoding:
+          type: string
+          enum:
+            - utf8
+            - base64
+          description: Encoding of `content` (`utf8` by default, or `base64`).
+        mode:
+          type: string
+          description: Optional POSIX permission mode in octal (e.g. `0644`); defaults to `0644`.
+        create_parents:
+          type: boolean
+          description: When true, creates missing parent directories under `/home/hugo`.
+    ComputerFileWriteResponse:
+      type: object
+      description: Result of writing a file into a companion computer's confined home directory (`PUT /api/v1/computers/{computerId}/files/content`).
+      required:
+        - computer_id
+        - path
+        - bytes_written
+      properties:
+        computer_id:
+          type: string
+          description: Target companion computer identifier.
+        path:
+          type: string
+          description: Normalized written path relative to `/home/hugo`.
+        bytes_written:
+          type: integer
+          format: int64
+          description: Number of raw bytes persisted to disk.
+        mode:
+          type: string
+          description: Resulting POSIX permission mode in octal.
+        audit_event_id:
+          type: string
+          description: Identifier of the hash-chained audit event recorded for this file write.
+    ComputerProcess:
+      type: object
+      description: One running process inside a companion computer (`GET /api/v1/computers/{computerId}/processes`).
+      required:
+        - pid
+        - user
+        - command
+      properties:
+        pid:
+          type: integer
+          format: int32
+          description: OS process identifier inside the companion container.
+        ppid:
+          type: integer
+          format: int32
+          description: Parent OS process identifier.
+        user:
+          type: string
+          description: OS username running the process (e.g. `hugo`).
+        state:
+          type: string
+          description: Short process state code (e.g. `R`, `S`, `Z`).
+        cpu_percent:
+          type: number
+          format: double
+          description: Instantaneous CPU utilization percentage.
+        rss_bytes:
+          type: integer
+          format: int64
+          description: Resident set size in bytes.
+        command:
+          type: string
+          description: Process command line with secret values scrubbed.
+        started_at:
+          type: string
+          format: date-time
+          description: Process start timestamp when available.
+    KillComputerProcessRequest:
+      type: object
+      description: Optional signal specification for terminating a process inside a companion computer (`POST /api/v1/computers/{computerId}/processes/{pid}/kill`).
+      properties:
+        signal:
+          type: string
+          enum:
+            - TERM
+            - KILL
+            - INT
+            - HUP
+          description: POSIX signal to send (`TERM` by default).
+        reason:
+          type: string
+          description: Optional reason recorded in the audit log.
+    ComputerProcessKillResponse:
+      type: object
+      description: Result of signaling a process inside a companion computer (`POST /api/v1/computers/{computerId}/processes/{pid}/kill`).
+      required:
+        - computer_id
+        - pid
+        - signal
+        - killed
+      properties:
+        computer_id:
+          type: string
+          description: Target companion computer identifier.
+        pid:
+          type: integer
+          format: int32
+          description: Signaled OS process identifier.
+        signal:
+          type: string
+          description: Delivered POSIX signal name (e.g. `TERM`, `KILL`).
+        killed:
+          type: boolean
+          description: True when the signal was delivered to the target process.
+        audit_event_id:
+          type: string
+          description: Identifier of the hash-chained audit event recorded for this process kill.
     SignInRequest:
       type: object
-      description: Projection of table `sign_in_requests` (secret and tenant columns never returned).
+      description: Projection of table `sign_in_requests` (secret and tenant columns never returned). Short-lived `live_view_url` is decrypted from KMS envelope storage ONLY in authenticated `takeOverSignIn` responses and omitted from list, finish, cancel, events, and logs.
       properties:
         id:
           type: string
@@ -2001,9 +3441,224 @@ components:
           type: string
         status:
           type: string
+        handoff_mode:
+          type: string
+          enum:
+          - box_screencast
+          - provider_live_view
+          - local_host_window
+          description: CR-007 interactive takeover handoff mode.
+        backend_kind:
+          type: string
+          enum:
+          - box-chromedp
+          - playwright-mcp
+          - playwright-persistent-mcp
+          - chrome-devtools-mcp
+          - browserbase-mcp
+          - kernel-mcp
+          - custom-mcp-browser
+          description: CR-007 browser backend kind backing the sign-in session.
+        live_view_expires_at:
+          type: string
+          format: date-time
+          description: UTC expiry timestamp for the short-lived Live View handoff.
+        live_view_url:
+          type: string
+          format: uri
+          description: Short-lived signed Live View URL populated ONLY in authenticated `takeOverSignIn` responses; never returned by `listSignInRequests`, `finishSignIn`, `cancelSignIn`, events, or logs.
+        takeover_holder:
+          type: string
+          description: Authenticated actor holding the active takeover lease, if any.
+        queued:
+          type: boolean
+          description: True when the target bot was offline and the command was durably enqueued.
+        command_cseq:
+          type: integer
+          format: int64
+          description: Monotonic per-device command sequence number assigned when enqueued.
         created_at:
           type: string
           format: date-time
+    SignInTakeOverInput:
+      type: object
+      description: Request payload to take over a pending sign-in request.
+      additionalProperties: true
+      properties:
+        holder_id:
+          type: string
+          maxLength: 128
+          description: Optional viewer or actor identifier requesting the takeover lease (defaults to caller subject).
+        handoff_mode:
+          type: string
+          enum:
+          - box_screencast
+          - provider_live_view
+          - local_host_window
+          description: Optional explicit CR-007 handoff mode override.
+        refresh_live_view:
+          type: boolean
+          description: Request a refreshed provider Live View handoff when near expiry.
+        note:
+          type: string
+          maxLength: 500
+          description: Optional non-secret operator note.
+    SignInFinishInput:
+      type: object
+      description: Request payload to mark an interactive sign-in request finished and resume the parked run.
+      additionalProperties: true
+      properties:
+        note:
+          type: string
+          maxLength: 500
+          description: Optional non-secret completion note.
+    SignInCancelInput:
+      type: object
+      description: Request payload to cancel an interactive sign-in request.
+      additionalProperties: true
+      properties:
+        reason:
+          type: string
+          maxLength: 500
+          description: Optional non-secret cancellation reason.
+    SignInMFACodeInput:
+      type: object
+      description: Ephemeral human-entered MFA/OTP code streamed directly to MFABroker and immediately zeroized (CR-009, D-056). Never persisted or logged.
+      additionalProperties: false
+      required:
+      - code
+      properties:
+        code:
+          type: string
+          minLength: 4
+          maxLength: 12
+          format: password
+          writeOnly: true
+          description: One-time verification code (typically 6 digits). Never persisted, logged, or echoed.
+        challenge_id:
+          type: string
+          maxLength: 128
+          description: Optional MFA challenge identifier (defaults to `requestId`).
+        domain:
+          type: string
+          maxLength: 253
+          description: Optional site hostname override (defaults to the sign-in request `site`).
+    SignInMFACodeResult:
+      type: object
+      description: Non-secret acknowledgement from MFABroker after streaming an ephemeral HITL MFA code. Never echoes the code.
+      required:
+      - request_id
+      - strategy
+      - accepted
+      - attempt
+      - attempts_remaining
+      - expires_at
+      properties:
+        request_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        strategy:
+          type: string
+          description: MFA resolution strategy applied (`hitl_quick_entry`).
+        accepted:
+          type: boolean
+        attempt:
+          type: integer
+          minimum: 1
+        attempts_remaining:
+          type: integer
+          minimum: 0
+        expires_at:
+          type: string
+          format: date-time
+    MFASitePolicy:
+      type: object
+      description: Projection of table `mfa_site_policies` (CR-009, D-056). Never returns plaintext TOTP secrets or tenant columns.
+      required:
+      - id
+      - domain
+      - prefer_local_host_profile
+      - has_vault_totp
+      - allow_mail_otp_match
+      - allow_sms_otp_match
+      - otp_sender_allowlist
+      - otp_window_sec
+      - max_attempts
+      - updated_at
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        domain:
+          type: string
+        prefer_local_host_profile:
+          type: boolean
+        vault_totp_secret_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Opaque Login Vault credential reference ID for TOTP generation (never a plaintext seed).
+        has_vault_totp:
+          type: boolean
+        allow_mail_otp_match:
+          type: boolean
+        allow_sms_otp_match:
+          type: boolean
+        otp_sender_allowlist:
+          type: array
+          items:
+            type: string
+        otp_window_sec:
+          type: integer
+          minimum: 1
+          maximum: 600
+        max_attempts:
+          type: integer
+          minimum: 1
+          maximum: 10
+        updated_at:
+          type: string
+          format: date-time
+    MFASitePolicyInput:
+      type: object
+      description: Upsert payload for a tenant or per-bot per-site MFA strategy policy (CR-009, D-056). Plaintext TOTP secrets are rejected; supply only an opaque `vault_totp_secret_id`.
+      additionalProperties: false
+      required:
+      - domain
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        domain:
+          type: string
+          minLength: 1
+          maxLength: 253
+        prefer_local_host_profile:
+          type: boolean
+        vault_totp_secret_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        allow_mail_otp_match:
+          type: boolean
+        allow_sms_otp_match:
+          type: boolean
+        otp_sender_allowlist:
+          type: array
+          items:
+            type: string
+        otp_window_sec:
+          type: integer
+          minimum: 1
+          maximum: 600
+        max_attempts:
+          type: integer
+          minimum: 1
+          maximum: 10
     McpServer:
       type: object
       description: Projection of table `mcp_servers` (secret and tenant columns never returned).
@@ -2036,10 +3691,515 @@ components:
         version:
           type: integer
           format: int64
+        env_keys:
+          type: array
+          items:
+            type: string
+          description: Environment variable names referenced by the server (values are never returned).
+        header_keys:
+          type: array
+          items:
+            type: string
+          description: Header names referenced by the server (values are never returned).
+        oauth_connected:
+          type: boolean
+          description: True when an OAuth token bundle is linked for this server (tokens are never returned).
+        queued:
+          type: boolean
+          description: True when a bot-side sync command was queued for this mutation.
+    McpParseDraft:
+      type: object
+      description: Single parsed MCP server draft from pasted text (secret values are stripped and listed under missing_fields).
+      required:
+      - name
+      - transport
+      properties:
+        name:
+          type: string
+        transport:
+          type: string
+        command:
+          type: string
+        args:
+          type: array
+          items:
+            type: string
+        url:
+          type: string
+        runs_on:
+          type: string
+        scope:
+          type: string
+        env_keys:
+          type: array
+          items:
+            type: string
+        header_keys:
+          type: array
+          items:
+            type: string
+        missing_fields:
+          type: array
+          items:
+            type: string
+        warnings:
+          type: array
+          items:
+            type: string
+    McpParseResponse:
+      type: object
+      description: Parsed MCP server drafts produced from pasted configuration or CLI commands.
+      required:
+      - kind
+      - drafts
+      properties:
+        kind:
+          type: string
+        drafts:
+          type: array
+          items:
+            $ref: '#/components/schemas/McpParseDraft'
+    McpTool:
+      type: object
+      description: Discovered or configured MCP tool and its effective execution policy.
+      required:
+      - name
+      - policy
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+        policy:
+          type: string
+          enum:
+          - allow
+          - ask
+          - block
+        default_policy:
+          type: string
+          enum:
+          - allow
+          - ask
+          - block
+        read_only:
+          type: boolean
+        destructive:
+          type: boolean
+        open_world:
+          type: boolean
+    McpTestResult:
+      type: object
+      description: Result of testing connectivity and tool discovery for an MCP server.
+      required:
+      - server_id
+      - ok
+      - health
+      properties:
+        server_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        ok:
+          type: boolean
+        health:
+          type: string
+        latency_ms:
+          type: integer
+          format: int64
+        tool_count:
+          type: integer
+        tools:
+          type: array
+          items:
+            $ref: '#/components/schemas/McpTool'
+        routing_mode:
+          type: string
+        policy_reason:
+          type: string
+        detail:
+          type: string
+        checked_at:
+          type: string
+          format: date-time
+    McpOAuthStartResponse:
+      type: object
+      description: Authorization URL and state metadata to initiate OAuth 2.1 PKCE for an MCP server.
+      required:
+      - server_id
+      - authorization_url
+      - state
+      - redirect_uri
+      - callback_mode
+      - expires_at
+      properties:
+        server_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        authorization_url:
+          type: string
+        state:
+          type: string
+        redirect_uri:
+          type: string
+        callback_mode:
+          type: string
+          enum:
+          - cloud
+          - local_loopback
+        client_id:
+          type: string
+        dynamic_client:
+          type: boolean
+        scopes:
+          type: array
+          items:
+            type: string
+        expires_at:
+          type: string
+          format: date-time
+    McpOAuthCallbackResult:
+      type: object
+      description: Non-secret confirmation returned after completing an MCP OAuth 2.1 callback.
+      required:
+      - status
+      - server_id
+      properties:
+        status:
+          type: string
+        server_id:
+          type: string
+        client_id:
+          type: string
+        scopes:
+          type: array
+          items:
+            type: string
+        expires_at:
+          type: string
+          format: date-time
+        has_refresh:
+          type: boolean
+    IntegrationTemplate:
+      type: object
+      description: Canonical Top-20 connector template (secret values never included).
+      required:
+      - id
+      - vendor_name
+      - category
+      - connector_kind
+      - domains
+      - auth_method
+      - trust_tier
+      properties:
+        id:
+          type: string
+        vendor_name:
+          type: string
+        category:
+          type: string
+        connector_kind:
+          type: string
+        domains:
+          type: array
+          items:
+            type: string
+        default_transport:
+          type: string
+        default_url:
+          type: string
+        default_command:
+          type: string
+        default_args:
+          type: array
+          items:
+            type: string
+        default_runs_on:
+          type: string
+        auth_method:
+          type: string
+        required_env_keys:
+          type: array
+          items:
+            type: string
+        required_header_keys:
+          type: array
+          items:
+            type: string
+        oauth_scopes:
+          type: array
+          items:
+            type: string
+        trust_tier:
+          type: string
+        docs_url:
+          type: string
+        summary:
+          type: string
+    KnownConnectorDirectoryEntry:
+      type: object
+      description: Global signed known-connector directory record (`known_connector_directory`).
+      required:
+      - id
+      - domain
+      - vendor_name
+      - connector_kind
+      - trust_tier
+      properties:
+        id:
+          type: string
+        domain:
+          type: string
+        vendor_name:
+          type: string
+        connector_kind:
+          type: string
+        endpoint_url:
+          type: string
+        trust_tier:
+          type: string
+        auth_methods:
+          type: array
+          items:
+            type: string
+        capabilities:
+          type: array
+          items:
+            type: string
+        docs_url:
+          type: string
+        template_id:
+          type: string
+        verified_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    DiscoveredIntegration:
+      type: object
+      description: Tenant-scoped discovered digital integration candidate (`discovered_integrations`).
+      required:
+      - id
+      - domain
+      - connector_kind
+      - trust_tier
+      - status
+      properties:
+        id:
+          type: string
+        bot_id:
+          type: string
+        domain:
+          type: string
+        connector_kind:
+          type: string
+        endpoint_url:
+          type: string
+        trust_tier:
+          type: string
+        discovery_source:
+          type: string
+        status:
+          type: string
+          enum:
+          - discovered
+          - approved
+          - denied
+          - installed
+        metadata:
+          type: object
+          additionalProperties: true
+        discovered_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+    IntegrationDiscoverRequest:
+      type: object
+      description: Request payload to discover digital integration candidates for a domain.
+      required:
+      - domain
+      properties:
+        domain:
+          type: string
+        bot_id:
+          type: string
+        url:
+          type: string
+    IntegrationDiscoverResponse:
+      type: object
+      description: Discovered integration candidates and effective domain routing mode (discovery never auto-installs).
+      required:
+      - domain
+      - routing_mode
+      - auto_install
+      - items
+      properties:
+        domain:
+          type: string
+        routing_mode:
+          type: string
+          enum:
+          - digital_preferred
+          - ask_on_discover
+          - force_browser
+          - digital_only
+        auto_install:
+          type: boolean
+        policy_reason:
+          type: string
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/DiscoveredIntegration'
+    IntegrationDomainPolicy:
+      type: object
+      description: Tenant-scoped per-domain integration routing policy (`integration_domain_policies`).
+      required:
+      - id
+      - domain
+      - routing_mode
+      properties:
+        id:
+          type: string
+        bot_id:
+          type: string
+        domain:
+          type: string
+        routing_mode:
+          type: string
+          enum:
+          - digital_preferred
+          - ask_on_discover
+          - force_browser
+          - digital_only
+        denied_connectors:
+          type: array
+          items:
+            type: string
+        approved_connectors:
+          type: array
+          items:
+            type: string
+        reason:
+          type: string
+        updated_by:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
+    IntegrationDecisionRequest:
+      type: object
+      description: Explicit admin decision on a discovered integration candidate.
+      required:
+      - decision
+      properties:
+        decision:
+          type: string
+          enum:
+          - approve
+          - deny
+          - deny_and_force_browser
+        reason:
+          type: string
+        bot_id:
+          type: string
+    IntegrationDecisionResponse:
+      type: object
+      description: Recorded decision outcome for a discovered integration and any updated domain routing policy.
+      required:
+      - integration
+      properties:
+        integration:
+          $ref: '#/components/schemas/DiscoveredIntegration'
+        policy:
+          $ref: '#/components/schemas/IntegrationDomainPolicy'
+    PutIntegrationDomainPolicyRequest:
+      type: object
+      description: Upsert request for a per-org or per-bot domain integration routing policy.
+      required:
+      - domain
+      - routing_mode
+      properties:
+        id:
+          type: string
+        bot_id:
+          type: string
+        domain:
+          type: string
+        routing_mode:
+          type: string
+          enum:
+          - digital_preferred
+          - ask_on_discover
+          - force_browser
+          - digital_only
+        denied_connectors:
+          type: array
+          items:
+            type: string
+        approved_connectors:
+          type: array
+          items:
+            type: string
+        reason:
+          type: string
+    McpGatewayError:
+      type: object
+      description: JSON-RPC 2.0 error object returned inside a Streamable HTTP MCP Gateway response.
+      required:
+        - code
+        - message
+      properties:
+        code:
+          type: integer
+          description: JSON-RPC 2.0 error code (for example -32600, -32601, -32602, -32603, -32001, -32003).
+        message:
+          type: string
+          description: Sanitized, secret-scrubbed human-readable error message.
+        data:
+          description: Optional non-secret structured error detail (for example `{"code":"ssrf_blocked"}`).
+    McpGatewayRequest:
+      type: object
+      description: Streamable HTTP MCP JSON-RPC 2.0 request envelope accepted by `POST /api/v1/mcp/gateway`.
+      additionalProperties: true
+      default:
+        jsonrpc: '2.0'
+        id: 1
+        method: tools/list
+        params: {}
+      properties:
+        jsonrpc:
+          type: string
+          description: JSON-RPC protocol version (`"2.0"`).
+        id:
+          description: Caller-chosen JSON-RPC correlation identifier (string or integer; omitted for notifications).
+        method:
+          type: string
+          description: MCP JSON-RPC method (`initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/read`, `prompts/list`).
+        params:
+          type: object
+          additionalProperties: true
+          description: Optional method-specific JSON-RPC parameters.
     McpGateway:
       type: object
-      description: 'McpGateway: fields are completed by the owning ticket before code (rule 18).'
+      description: Streamable HTTP MCP JSON-RPC 2.0 response envelope returned by `POST /api/v1/mcp/gateway`. Never exposes OAuth tokens, KMS-encrypted BYOK keys, or provider auth headers.
+      required:
+        - jsonrpc
       additionalProperties: true
+      properties:
+        jsonrpc:
+          type: string
+          description: JSON-RPC protocol version (`"2.0"`).
+        id:
+          description: Matching JSON-RPC correlation identifier from the request.
+        result:
+          type: object
+          additionalProperties: true
+          description: Method result payload on success (multiplexed `<server>__<tool>` lists, tool call content blocks, resources, prompts, or capabilities).
+        error:
+          $ref: '#/components/schemas/McpGatewayError'
     PluginInstall:
       type: object
       description: Projection of table `plugins_installed` (secret and tenant columns never returned).
@@ -2065,55 +4225,942 @@ components:
           type: string
           format: date-time
           description: UTC timestamp when this plugin version was installed or updated.
-    RegistryPlugin:
+    RegistryListing:
+      type: string
+      enum:
+        - first_party
+        - featured
+        - community
+        - private
+      description: Plugin registry listing visibility and review tier (`first_party`, `featured`, `community`, or tenant-private `private`).
+    PublisherKeyInfo:
       type: object
-      description: Projection of table `registry_plugins` (secret and tenant columns never returned).
+      description: Projection of table `publisher_keys` describing one Ed25519 signing key belonging to a publisher.
+      required:
+        - id
+        - publisher_id
+        - public_key
+        - fingerprint
+        - revoked
       properties:
-        name:
+        id:
           type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Publisher key ULID.
         publisher_id:
           type: string
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Owning publisher ULID.
+        public_key:
+          type: string
+          description: Standard base64-encoded 32-byte Ed25519 public key.
+        public_key_pem:
+          type: string
+          description: PKIX PEM-encoded Ed25519 public key.
+        fingerprint:
+          type: string
+          description: Canonical lowercase `sha256:<hex>` fingerprint of the 32-byte Ed25519 public key.
+        revoked:
+          type: boolean
+          description: True when this signing key has been revoked and can no longer sign new releases.
+        revoked_at:
+          type: string
+          format: date-time
+          description: UTC timestamp when the key was revoked.
+    RegistryVersionSummary:
+      type: object
+      description: Summary projection of one `registry_versions` row attached to a plugin metadata response.
+      required:
+        - version
+        - digest
+        - blob_sha
+        - price_micros
+        - revoked
+        - published_at
+      properties:
+        version:
+          type: string
+          description: SemVer 2.0.0 release version string.
+        digest:
+          type: string
+          description: Canonical `sha256:<hex>` bundle digest computed over sorted bundle files.
+        signature:
+          type: string
+          description: Standard base64-encoded 64-byte Ed25519 signature over the canonical digest.
+        blob_sha:
+          type: string
+          description: Lowercase 64-character hex SHA-256 of the packed `.hugoplugin` tar.zst archive in object storage.
+        permissions: {}
+        price_micros:
+          type: integer
+          format: int64
+          description: Optional monetization price in micro-USD (`0` for free plugins).
+        revoked:
+          type: boolean
+          description: True when this version digest has been revoked.
+        revoked_at:
+          type: string
+          format: date-time
+          description: UTC timestamp when this version was revoked.
+        published_at:
+          type: string
+          format: date-time
+          description: UTC timestamp when this version was published.
+        download_url:
+          type: string
+          format: uri
+          description: Optional short-lived pre-signed GET URL for downloading a non-revoked bundle archive.
+        download_expires_at:
+          type: string
+          format: date-time
+          description: UTC expiry timestamp of `download_url`.
+    RegistryPlugin:
+      type: object
+      description: Projection of `registry_plugins`, `registry_versions`, `publishers`, and `publisher_keys` (secret and tenant columns never returned).
+      properties:
+        name:
+          type: string
+          description: Canonical registry plugin name (`<namespace>/<plugin>`).
+        publisher_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Owning publisher ULID.
         description:
           type: string
+          description: Short human-readable plugin description.
         keywords: {}
         listing:
           type: string
+          description: Listing visibility and review tier (`first_party`, `featured`, `community`, or `private`).
+        namespace:
+          type: string
+          description: Unique lowercase publisher namespace (`acme`, `hugo`, etc.).
+        verified:
+          type: boolean
+          description: True when the publisher has verified domain ownership via DNS TXT (`_hugo-publisher.<domain>`).
+        verified_domain:
+          type: string
+          description: Verified DNS domain conferring the publisher verified badge.
+        verification_domain:
+          type: string
+          description: Domain requested for DNS TXT verification when verification is pending.
+        verification_txt_host:
+          type: string
+          description: DNS TXT hostname (`_hugo-publisher.<domain>`) where the verification token must be published.
+        verification_txt_value:
+          type: string
+          description: Expected DNS TXT record value (`hugo-publisher-verify=<token>`) proving domain ownership.
+        created_at:
+          type: string
+          format: date-time
+          description: UTC timestamp when the publisher namespace was claimed.
+        latest_version:
+          type: string
+          description: Highest non-revoked SemVer version currently published for this plugin.
+        version:
+          type: string
+          description: SemVer 2.0.0 version of the release returned by version, publish, or revoke operations.
+        digest:
+          type: string
+          description: Canonical `sha256:<hex>` digest of the plugin bundle contents.
+        signature:
+          type: string
+          description: Standard base64-encoded 64-byte Ed25519 signature over the canonical bundle digest.
+        blob_sha:
+          type: string
+          description: Lowercase 64-character hex SHA-256 of the packed `.hugoplugin` tar.zst archive stored in object storage.
+        permissions: {}
+        price_micros:
+          type: integer
+          format: int64
+          description: Monetization price hook in micro-USD (`0` for free plugins).
+        published_at:
+          type: string
+          format: date-time
+          description: UTC timestamp when the plugin version was published.
+        revoked:
+          type: boolean
+          description: True when this plugin version has been revoked and must be refused on install/sync.
+        revoked_at:
+          type: string
+          format: date-time
+          description: UTC timestamp when the plugin version was revoked.
+        reason:
+          type: string
+          description: Optional human-readable revocation reason recorded on revoke.
+        key_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Publisher key ULID that verified a published signature or was modified.
+        key:
+          $ref: '#/components/schemas/PublisherKeyInfo'
+        keys:
+          type: array
+          items:
+            $ref: '#/components/schemas/PublisherKeyInfo'
+          description: Ed25519 signing keys registered to this publisher.
+        versions:
+          type: array
+          items:
+            $ref: '#/components/schemas/RegistryVersionSummary'
+          description: Published versions associated with this plugin.
+        download_url:
+          type: string
+          format: uri
+          description: Optional short-lived pre-signed GET URL for downloading a non-revoked `.hugoplugin` archive.
+        download_expires_at:
+          type: string
+          format: date-time
+          description: UTC expiry timestamp of `download_url`.
     MemoryFile:
       type: object
       description: Projection of table `memory_files` (secret and tenant columns never returned).
+      required:
+        - bot_id
+        - path
+        - content
+        - rev
+        - updated_at
       properties:
         bot_id:
           type: string
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Bot ULID owning this memory file (or account ULID for account-wide shared memory).
         path:
           type: string
+          description: Canonical slash-separated relative Markdown memory path (`MEMORY.md`, `SOUL.md`, `memory/*.md`, or `shared/MEMORY.md`).
         content:
+          type: string
+          description: Secret-scrubbed Markdown content of the memory file.
+        rev:
+          type: integer
+          format: int64
+          description: Monotonic optimistic-concurrency revision counter (0 when the file does not yet exist or was removed by undo).
+        updated_at:
+          type: string
+          format: date-time
+          description: UTC RFC 3339 timestamp of the last recorded revision.
+    MemoryJournalEntry:
+      type: object
+      description: Projection of table `memory_journal` (secret and tenant columns never returned).
+      required:
+        - id
+        - bot_id
+        - path
+        - actor
+        - created_at
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Monotonic ULID identifying this memory revision journal entry.
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Bot ULID owning this memory revision (or account ULID for shared memory).
+        path:
+          type: string
+          description: Canonical slash-separated relative Markdown memory path modified by this revision.
+        before:
+          type: string
+          description: Secret-scrubbed content before the change (omitted when the change created the file).
+        after:
+          type: string
+          description: Secret-scrubbed content after the change (omitted when an undo removed a newly created file).
+        run_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Optional run ULID associated with this memory revision.
+        actor:
+          type: string
+          description: Canonical initiator label recorded for the revision (e.g. `person:<user_id>`, `bot:<bot_id>`, `undo:<journal_id>`).
+        created_at:
+          type: string
+          format: date-time
+          description: UTC RFC 3339 timestamp when this revision was recorded.
+    StorageTier:
+      type: string
+      enum:
+        - cloud
+        - host
+        - local_cache
+      description: CR-009 storage tier (`cloud` default for companion writes, `host`, or `local_cache`).
+    KnowledgeLayer:
+      type: string
+      description: Explicit knowledge partition layer (`agent_knowledge`, `task_knowledge`, or `global_knowledge`).
+      enum:
+        - agent_knowledge
+        - task_knowledge
+        - global_knowledge
+    KnowledgeStatus:
+      type: string
+      description: Lifecycle and proposal approval status of a knowledge entry.
+      enum:
+        - active
+        - proposed
+        - rejected
+        - archived
+    KnowledgeEntry:
+      type: object
+      description: Projection of table `knowledge_entries` (secret and tenant columns never returned).
+      required:
+        - id
+        - layer
+        - scope_id
+        - key
+        - title
+        - content
+        - status
+        - rev
+        - updated_by
+        - updated_at
+        - created_at
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Canonical ULID identifying this knowledge entry.
+        layer:
+          $ref: '#/components/schemas/KnowledgeLayer'
+        scope_id:
+          type: string
+          description: Layer scope identifier (bot ULID, task/routine/skill key, or account ULID).
+        key:
+          type: string
+          description: Logical slash-separated knowledge entry key unique within `(account, layer, scope_id)`.
+        title:
+          type: string
+          description: Human-readable secret-scrubbed title.
+        content:
+          type: string
+          description: Secret-scrubbed Markdown or text body of the knowledge entry.
+        status:
+          $ref: '#/components/schemas/KnowledgeStatus'
+        rev:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Monotonic optimistic-concurrency revision counter.
+        source_run_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Optional originating run ULID.
+        source_bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Optional originating bot ULID.
+        updated_by:
+          type: string
+          description: Canonical actor label that produced the latest revision.
+        approved_by:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Optional ULID of the org admin/owner who approved the entry.
+        updated_at:
+          type: string
+          format: date-time
+          description: UTC RFC 3339 timestamp of the latest revision.
+        created_at:
+          type: string
+          format: date-time
+          description: UTC RFC 3339 timestamp when the entry was created.
+    KnowledgeEntryList:
+      type: object
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/KnowledgeEntry'
+        next_cursor:
+          type: string
+    KnowledgeRevision:
+      type: object
+      description: Projection of table `knowledge_revisions` (secret and tenant columns never returned).
+      required:
+        - id
+        - entry_id
+        - layer
+        - scope_id
+        - key
+        - rev
+        - after
+        - summary
+        - actor
+        - created_at
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Canonical ULID identifying this append-only revision row.
+        entry_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Parent knowledge entry ULID.
+        layer:
+          $ref: '#/components/schemas/KnowledgeLayer'
+        scope_id:
+          type: string
+        key:
           type: string
         rev:
           type: integer
           format: int64
-        updated_at:
+          minimum: 1
+        before:
           type: string
-          format: date-time
-    Blob:
-      type: object
-      description: Projection of table `blobs` (secret and tenant columns never returned).
-      properties:
-        sha256:
+          description: Secret-scrubbed content before the revision (omitted on initial creation).
+        after:
           type: string
-        size:
-          type: integer
-          format: int64
-        content_type:
+          description: Secret-scrubbed content after the revision.
+        summary:
+          type: string
+          description: Secret-scrubbed change summary or rationale.
+        run_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        actor:
           type: string
         created_at:
           type: string
           format: date-time
+    KnowledgeRevisionList:
+      type: object
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/KnowledgeRevision'
+        next_cursor:
+          type: string
+    PutKnowledgeEntryRequest:
+      type: object
+      description: "Request body to create (`base_rev: 0`) or update (`base_rev: N`) a layered knowledge entry."
+      required:
+        - layer
+        - key
+        - content
+        - base_rev
+      properties:
+        entry_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Optional existing entry ULID to update (or explicit ULID on creation).
+        layer:
+          $ref: '#/components/schemas/KnowledgeLayer'
+        scope_id:
+          type: string
+          maxLength: 128
+          description: Layer scope identifier (optional for `global_knowledge`, which defaults to the caller's account ULID).
+        key:
+          type: string
+          minLength: 1
+          maxLength: 256
+        title:
+          type: string
+          maxLength: 256
+        content:
+          type: string
+          maxLength: 1048576
+        summary:
+          type: string
+          maxLength: 1024
+        base_rev:
+          type: integer
+          format: int64
+          minimum: 0
+        status:
+          $ref: '#/components/schemas/KnowledgeStatus'
+        run_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+    UndoKnowledgeEntryRequest:
+      type: object
+      description: Request body to roll back a knowledge entry to `target_rev` or undo a specific `revision_id`.
+      properties:
+        target_rev:
+          type: integer
+          format: int64
+          minimum: 0
+        revision_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        expected_rev:
+          type: integer
+          format: int64
+          minimum: 1
+        archive_on_rev1:
+          type: boolean
+    ApproveKnowledgeProposalRequest:
+      type: object
+      description: Request body to approve a proposed knowledge entry under optimistic concurrency.
+      required:
+        - expected_rev
+      properties:
+        expected_rev:
+          type: integer
+          format: int64
+          minimum: 1
+    RejectKnowledgeProposalRequest:
+      type: object
+      description: Request body to reject a proposed knowledge entry under optimistic concurrency.
+      required:
+        - expected_rev
+      properties:
+        expected_rev:
+          type: integer
+          format: int64
+          minimum: 1
+        reason:
+          type: string
+          maxLength: 1024
+    PromoteKnowledgeEntryRequest:
+      type: object
+      description: Request body to promote a knowledge entry into a higher layer (defaults to `global_knowledge`).
+      properties:
+        target_layer:
+          $ref: '#/components/schemas/KnowledgeLayer'
+        target_scope_id:
+          type: string
+          maxLength: 128
+    StorageCategory:
+      type: string
+      enum:
+        - artifacts
+        - recordings
+        - browser_cache
+        - skill_venvs
+        - offline_db
+        - logs_temp
+      description: CR-009 storage object category used for quota accounting and local cache LRU eviction.
+    StorageCategoryUsage:
+      type: object
+      description: Aggregated storage and cache usage for one managed cache category.
+      required:
+        - category
+        - object_count
+        - total_bytes
+        - pinned_bytes
+        - evictable_bytes
+      properties:
+        category:
+          $ref: '#/components/schemas/StorageCategory'
+        object_count:
+          type: integer
+          format: int64
+          minimum: 0
+        total_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        pinned_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        evictable_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+    StoragePolicy:
+      type: object
+      description: Per-device storage tiering and local cache quota policy (tenant columns never returned).
+      required:
+        - id
+        - device_id
+        - default_tier
+        - cache_cap_bytes
+        - eviction_policy
+        - protect_auth_profiles
+        - updated_at
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        device_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        default_tier:
+          $ref: '#/components/schemas/StorageTier'
+        cache_cap_bytes:
+          type: integer
+          format: int64
+          minimum: 1
+        eviction_policy:
+          type: string
+          enum:
+            - lru_unpinned
+        protect_auth_profiles:
+          type: boolean
+        updated_at:
+          type: string
+          format: date-time
+    StorageSummary:
+      type: object
+      description: Tenant-scoped storage quota summary and per-category breakdown for a device.
+      required:
+        - device_id
+        - default_tier
+        - cache_cap_bytes
+        - total_bytes
+        - local_cache_bytes
+        - pinned_bytes
+        - evictable_bytes
+        - protect_auth_profiles
+        - categories
+        - updated_at
+      properties:
+        device_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        default_tier:
+          $ref: '#/components/schemas/StorageTier'
+        cache_cap_bytes:
+          type: integer
+          format: int64
+          minimum: 1
+        total_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        local_cache_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        pinned_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        evictable_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        protect_auth_profiles:
+          type: boolean
+        categories:
+          type: array
+          items:
+            $ref: '#/components/schemas/StorageCategoryUsage'
+        updated_at:
+          type: string
+          format: date-time
+    StorageObject:
+      type: object
+      description: Tiered storage object tracked in `storage_object_tiers` (tenant columns never returned).
+      required:
+        - id
+        - device_id
+        - blob_sha
+        - category
+        - tier
+        - size_bytes
+        - pinned
+        - cloud_synced
+        - last_accessed_at
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        device_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        blob_sha:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+        category:
+          $ref: '#/components/schemas/StorageCategory'
+        tier:
+          $ref: '#/components/schemas/StorageTier'
+        size_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        pinned:
+          type: boolean
+        cloud_synced:
+          type: boolean
+        last_accessed_at:
+          type: string
+          format: date-time
+    StorageObjectList:
+      type: object
+      description: Paginated list of tenant-scoped storage objects.
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/StorageObject'
+        next_cursor:
+          type: string
+    PutStoragePolicyRequest:
+      type: object
+      description: Request payload to create or update a device's storage tiering and local cache quota policy.
+      required:
+        - device_id
+        - cache_cap_bytes
+      properties:
+        device_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        default_tier:
+          $ref: '#/components/schemas/StorageTier'
+        cache_cap_bytes:
+          type: integer
+          format: int64
+          minimum: 1
+        eviction_policy:
+          type: string
+          enum:
+            - lru_unpinned
+        protect_auth_profiles:
+          type: boolean
+          description: Must remain true (`browser_auth_profiles` is strictly protected from cache eviction and Clear Cache).
+    PinStorageObjectRequest:
+      type: object
+      description: Optional device selector when pinning or unpinning a storage object by digest.
+      properties:
+        device_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+    ClearLocalCacheRequest:
+      type: object
+      description: Optional device and managed cache category subset to clear; `browser_auth_profiles` is always rejected with 422.
+      properties:
+        device_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        categories:
+          type: array
+          description: Subset of managed cache categories (`artifacts`, `recordings`, `browser_cache`, `skill_venvs`, `offline_db`, `logs_temp`). Omit to clear all six safe categories. Passing `browser_auth_profiles` returns `422 validation_failed`.
+          items:
+            type: string
+    ClearLocalCacheResult:
+      type: object
+      description: Summary of local cache eviction or clear operation.
+      required:
+        - device_id
+        - evicted_count
+        - freed_bytes
+        - remaining_bytes
+        - skipped_pinned
+        - skipped_unsynced
+        - protected_auth_profiles_kept
+      properties:
+        device_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        evicted_count:
+          type: integer
+          format: int64
+          minimum: 0
+        freed_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        remaining_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        skipped_pinned:
+          type: integer
+          format: int64
+          minimum: 0
+        skipped_unsynced:
+          type: integer
+          format: int64
+          minimum: 0
+        protected_auth_profiles_kept:
+          type: boolean
+    Blob:
+      type: object
+      description: Projection of table `blobs` with pre-signed upload/download URLs and CR-009 storage tier metadata (secret and tenant columns never returned).
+      required:
+        - sha256
+        - size
+        - content_type
+        - created_at
+        - exists
+      properties:
+        sha256:
+          type: string
+          description: Lowercase 64-character hex SHA-256 content digest.
+        size:
+          type: integer
+          format: int64
+          description: Exact blob size in bytes.
+        content_type:
+          type: string
+          description: MIME media type of the blob.
+        created_at:
+          type: string
+          format: date-time
+          description: UTC timestamp when the blob was stored or upload session was initialized.
+        exists:
+          type: boolean
+          description: True when the blob already exists for the caller's tenant and no upload URL is issued.
+        upload_url:
+          type: string
+          format: uri
+          description: Short-lived pre-signed HTTP PUT URL issued when `exists` is false; omitted when `exists` is true or finalized.
+        upload_method:
+          type: string
+          description: HTTP method required for `upload_url` (`PUT` when issued).
+        upload_headers:
+          type: object
+          additionalProperties:
+            type: string
+          description: Signed HTTP headers that must accompany the upload PUT request.
+        upload_expires_at:
+          type: string
+          format: date-time
+          description: UTC expiry timestamp of `upload_url`.
+        download_url:
+          type: string
+          format: uri
+          description: Short-lived pre-signed HTTP GET URL for streaming directly from object storage.
+        download_expires_at:
+          type: string
+          format: date-time
+          description: UTC expiry timestamp of `download_url`.
+        storage_tier:
+          $ref: '#/components/schemas/StorageTier'
+        category:
+          $ref: '#/components/schemas/StorageCategory'
+        pinned:
+          type: boolean
+          description: CR-009 pin flag protecting local cache copies from LRU eviction.
+        cloud_synced:
+          type: boolean
+          description: CR-009 flag set to `true` once the blob is verified and finalized in cloud object storage.
+        last_accessed_at:
+          type: string
+          format: date-time
+          description: CR-009 UTC timestamp when the blob was last uploaded or read.
+        device_id:
+          type: string
+          description: Optional companion device ULID owning the `storage_object_tiers` row.
     InferenceModel:
       type: object
-      description: 'InferenceModel: fields are completed by the owning ticket before code (rule 18).'
-      additionalProperties: true
+      description: Platform-managed HUGO Inference catalog entry backed by `price_list` (CR-008, CR-010, CR-012).
+      required:
+      - id
+      - display_name
+      - provider
+      properties:
+        id:
+          type: string
+          description: Logical HUGO model ID (`hugo/fast`, `hugo/smart`) or pinned `<provider>/<model>` ID.
+        display_name:
+          type: string
+          description: Human-readable display name shown in clients and pickers.
+        provider:
+          type: string
+          enum:
+          - hugo
+          - openai
+          - anthropic
+          - google
+          - vertex
+          - xai
+          - compat
+          description: Logical namespace (`hugo`) or upstream inference provider (including `xai` per CR-008).
+        upstream_model:
+          type: string
+          description: Canonical upstream `<provider>/<model>` routed via Bifrost.
+        context_window:
+          type: integer
+          minimum: 1
+          description: Maximum context window size in tokens.
+        vision:
+          type: boolean
+          description: Whether the model supports image inputs.
+        tool_calls:
+          type: boolean
+          description: Whether the model supports function/tool calls.
+        structured_outputs:
+          type: boolean
+          description: Whether the model supports JSON schema structured outputs.
+        reasoning_effort:
+          type: boolean
+          description: Whether the model accepts the `reasoning_effort` parameter (CR-008).
+        supports_reasoning_effort:
+          type: boolean
+          description: CR-010 mirror of `reasoning_effort` from `price_list.supports_reasoning_effort`.
+        input_per_mtok_micros:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Input token price in micro-dollars per 1M tokens (`1,000,000 = $1.00 USD`).
+        output_per_mtok_micros:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Output token price in micro-dollars per 1M tokens (`1,000,000 = $1.00 USD`).
+        cache_read_per_mtok_micros:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Cache-read input price in micro-dollars per 1M tokens (CR-012).
+        cache_write_per_mtok_micros:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Cache-write input price in micro-dollars per 1M tokens (CR-012).
+        reasoning_per_mtok_micros:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Reasoning output token price in micro-dollars per 1M tokens (CR-012).
+        embedding_per_mtok_micros:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Embedding token price in micro-dollars per 1M tokens (CR-012).
+        input_per_mtok:
+          type: number
+          minimum: 0
+          description: Input token price in USD per 1M tokens (`input_per_mtok_micros / 1_000_000`).
+        output_per_mtok:
+          type: number
+          minimum: 0
+          description: Output token price in USD per 1M tokens (`output_per_mtok_micros / 1_000_000`).
+        aliases:
+          type: array
+          items:
+            type: string
+          description: CR-010 logical aliases resolving to this model.
+        cost_tier:
+          type: string
+          enum:
+          - economy
+          - standard
+          - flagship
+          - unlimited
+          description: CR-010 catalog cost tier for routing and policy evaluation.
+        router_eligible:
+          type: boolean
+          description: CR-010 flag indicating whether the model router may select this model.
+        sku_kind:
+          type: string
+          enum:
+          - llm
+          - router
+          - embedding
+          - multimodal
+          description: CR-012 rate-card SKU kind.
+        rate_card_version:
+          type: string
+          description: CR-012 rate-card version identifier.
+        enabled:
+          type: boolean
+          description: Whether this catalog entry is currently enabled.
     Balance:
       type: object
       description: 'Balance: fields are completed by the owning ticket before code (rule 18).'
@@ -2698,6 +5745,20 @@ components:
           type: string
           format: date-time
           description: UTC timestamp when the push token was registered.
+        endpoint_kind:
+          $ref: '#/components/schemas/NotificationEndpointKind'
+        device_id:
+          type: string
+          description: Optional bound device ULID.
+        device_name:
+          type: string
+          description: Optional human-readable device label.
+        notifications_enabled:
+          type: boolean
+          description: Whether this endpoint accepts universal notifications (`false` for `companion` endpoints).
+        app_version:
+          type: string
+          description: Last reported 5-part client build version.
     RegisterPushTokenRequest:
       type: object
       description: Request payload for `POST /api/v1/push/tokens` registering a device push notification token for the authenticated caller.
@@ -2711,20 +5772,384 @@ components:
         device_id:
           type: string
           description: Optional paired bot device ULID to notify via the durable command log (`push.token.register`).
+        endpoint_kind:
+          $ref: '#/components/schemas/NotificationEndpointKind'
+        device_name:
+          type: string
+          description: Optional human-readable endpoint label (e.g. `Shawn iPhone`, `Shawn MacBook Pro`).
+        app_version:
+          type: string
+          description: Optional 5-part client build version reported at registration time.
       additionalProperties: true
     Plan:
       type: object
       description: Projection of table `plans` (secret and tenant columns never returned).
+      required:
+      - id
+      - name
+      - entitlements
       properties:
         id:
           type: string
         name:
           type: string
-        entitlements: {}
+        entitlements:
+          type: object
+          additionalProperties: true
+    PutPlanRequest:
+      type: object
+      description: Request payload for creating or updating a subscription plan (`PUT /api/v1/admin/plans/{planId}`).
+      additionalProperties: true
+      properties:
+        name:
+          type: string
+        entitlements:
+          type: object
+          additionalProperties: true
+    ClientPlatform:
+      type: string
+      description: HuGo client or runtime platform governed by `client_version_policies` (`D-051`).
+      enum:
+      - macos
+      - windows
+      - linux
+      - ios
+      - android
+      - web
+      - hugod
+    ClientVersionPolicy:
+      type: object
+      description: Runtime per-platform client version policy returned by `GET /api/v1/client/version-policy` and `PUT /api/v1/admin/client-version-policies/{platform}`.
+      required:
+      - platform
+      - min_supported_version
+      - recommended_version
+      - force_update
+      - update_url
+      - updated_at
+      properties:
+        platform:
+          $ref: '#/components/schemas/ClientPlatform'
+        min_supported_version:
+          type: string
+        recommended_version:
+          type: string
+        force_update:
+          type: boolean
+        update_url:
+          type: string
+        release_notes_url:
+          type: string
+        message:
+          type: string
+        updated_by:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
+    PutClientVersionPolicyRequest:
+      type: object
+      description: Request payload for updating a client version policy (`PUT /api/v1/admin/client-version-policies/{platform}`).
+      properties:
+        min_supported_version:
+          type: string
+        recommended_version:
+          type: string
+        force_update:
+          type: boolean
+        update_url:
+          type: string
+        release_notes_url:
+          type: string
+        message:
+          type: string
+    KnownDirectoryEntry:
+      type: object
+      description: Curated entry in the global signed Known Connectors Directory (`known_connector_directory`).
+      required:
+      - id
+      - domain_pattern
+      - vendor_name
+      - connector_kind
+      - endpoint_url
+      - transport
+      - auth_method
+      - trust_tier
+      - capabilities
+      - signature
+      - updated_at
+      properties:
+        id:
+          type: string
+        domain_pattern:
+          type: string
+        vendor_name:
+          type: string
+        connector_kind:
+          type: string
+          enum:
+          - mcp
+          - openapi
+          - a2a
+          - top20
+        endpoint_url:
+          type: string
+        transport:
+          type: string
+          enum:
+          - streamable_http
+          - sse
+          - stdio
+        auth_method:
+          type: string
+          enum:
+          - oauth21
+          - api_key
+          - oidc
+          - none
+        trust_tier:
+          type: string
+          enum:
+          - verified_first_party
+          - verified_vendor
+          - community
+        capabilities:
+          type: array
+          items:
+            type: string
+        signature:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
+    PutKnownDirectoryEntryRequest:
+      type: object
+      description: Request payload for creating or updating a signed Known Connectors Directory entry (`PUT /api/v1/admin/integrations/directory/{entryId}`).
+      properties:
+        domain_pattern:
+          type: string
+        vendor_name:
+          type: string
+        connector_kind:
+          type: string
+        endpoint_url:
+          type: string
+        transport:
+          type: string
+        auth_method:
+          type: string
+        trust_tier:
+          type: string
+        capabilities:
+          type: array
+          items:
+            type: string
+        signature:
+          type: string
+    PriceListEntry:
+      type: object
+      description: Versioned global SKU rate-card entry in `price_list` (`0008_billing` + `0017_usage_metering_tags`, `CR-012`).
+      required:
+      - model
+      - sku_kind
+      - provider
+      - upstream_model
+      - unit_kind
+      - unit_price_micros
+      - input_per_mtok_micros
+      - output_per_mtok_micros
+      - cache_read_per_mtok_micros
+      - cache_write_per_mtok_micros
+      - reasoning_per_mtok_micros
+      - embedding_per_mtok_micros
+      - audio_in_per_min_micros
+      - audio_out_per_min_micros
+      - image_per_unit_micros
+      - markup_bps
+      - rate_card_version
+      - effective_from
+      - enabled
+      properties:
+        model:
+          type: string
+        sku_kind:
+          type: string
+          enum:
+          - llm
+          - router
+          - embedding
+          - multimodal
+          - computer
+          - browser
+          - mcp
+          - routine
+          - storage
+        provider:
+          type: string
+        upstream_model:
+          type: string
+        unit_kind:
+          type: string
+          enum:
+          - token
+          - second
+          - minute
+          - execution
+          - gb_month
+          - gb_egress
+          - image
+        unit_price_micros:
+          type: integer
+          format: int64
+        input_per_mtok_micros:
+          type: integer
+          format: int64
+        output_per_mtok_micros:
+          type: integer
+          format: int64
+        cache_read_per_mtok_micros:
+          type: integer
+          format: int64
+        cache_write_per_mtok_micros:
+          type: integer
+          format: int64
+        reasoning_per_mtok_micros:
+          type: integer
+          format: int64
+        embedding_per_mtok_micros:
+          type: integer
+          format: int64
+        audio_in_per_min_micros:
+          type: integer
+          format: int64
+        audio_out_per_min_micros:
+          type: integer
+          format: int64
+        image_per_unit_micros:
+          type: integer
+          format: int64
+        markup_bps:
+          type: integer
+        rate_card_version:
+          type: string
+        effective_from:
+          type: string
+          format: date-time
+        effective_to:
+          type: string
+          format: date-time
+        enabled:
+          type: boolean
+        previous_rate_card_version:
+          type: string
+        previous_effective_to:
+          type: string
+          format: date-time
+        archived_model_key:
+          type: string
+    PutPriceListEntryRequest:
+      type: object
+      description: Request payload for publishing a new versioned SKU rate-card window (`PUT /api/v1/operator/price-list`).
+      properties:
+        model:
+          type: string
+        sku_kind:
+          type: string
+        provider:
+          type: string
+        upstream_model:
+          type: string
+        unit_kind:
+          type: string
+        unit_price_micros:
+          type: integer
+          format: int64
+        input_per_mtok_micros:
+          type: integer
+          format: int64
+        output_per_mtok_micros:
+          type: integer
+          format: int64
+        cache_read_per_mtok_micros:
+          type: integer
+          format: int64
+        cache_write_per_mtok_micros:
+          type: integer
+          format: int64
+        reasoning_per_mtok_micros:
+          type: integer
+          format: int64
+        embedding_per_mtok_micros:
+          type: integer
+          format: int64
+        audio_in_per_min_micros:
+          type: integer
+          format: int64
+        audio_out_per_min_micros:
+          type: integer
+          format: int64
+        image_per_unit_micros:
+          type: integer
+          format: int64
+        markup_bps:
+          type: integer
+        rate_card_version:
+          type: string
+        effective_from:
+          type: string
+          format: date-time
+        effective_to:
+          type: string
+          format: date-time
+        enabled:
+          type: boolean
     Tunnel:
       type: object
-      description: 'Tunnel: fields are completed by the owning ticket before code (rule 18).'
+      description: Active device tunnel session metadata negotiated over `GET /api/v1/tunnel` (secret and tenant columns never returned).
       additionalProperties: true
+      properties:
+        session_id:
+          type: string
+          description: Unique hub-assigned identifier for the active tunnel session.
+        device_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Canonical ULID of the authenticated device holding the session.
+        protocol:
+          type: string
+          description: Negotiated WebSocket subprotocol (`hugo.tunnel.v1`).
+        version:
+          type: string
+          description: 5-part build version reported by the device during handshake.
+        platform:
+          type: string
+          description: Optional client platform reported during handshake (`hugod`, `macos`, `windows`, `linux`, `ios`, `android`, `web`).
+        bot_ids:
+          type: array
+          description: Bot ULIDs announced as online on this device session.
+          items:
+            type: string
+            pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        replica:
+          type: string
+          description: Hub replica identifier hosting the live yamux session.
+        max_streams:
+          type: integer
+          minimum: 1
+          description: Maximum concurrent yamux streams permitted per device (`256`).
+        max_body_bytes:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Maximum forwarded HTTP request body size in bytes (`16777216`).
+        keepalive_seconds:
+          type: integer
+          minimum: 1
+          description: Yamux keepalive ping interval in seconds (`20`).
+        connected_at:
+          type: string
+          format: date-time
+          description: UTC timestamp when the tunnel session completed Ed25519 authentication.
     CredentialScope:
       type: string
       enum:
@@ -2918,3 +6343,1787 @@ components:
           items:
             type: string
             pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+    ArtifactRef:
+      type: object
+      description: Content-addressed blob reference attached to an A2A assignment handoff or result.
+      required:
+      - blob_id
+      - sha256
+      properties:
+        blob_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        sha256:
+          type: string
+          minLength: 64
+          maxLength: 64
+          description: 64-character lowercase hexadecimal SHA-256 digest.
+        mime_type:
+          type: string
+          maxLength: 128
+        filename:
+          type: string
+          maxLength: 255
+        size_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+    AssignmentParty:
+      type: object
+      description: Requester or assignee participant on an A2A assignment.
+      required:
+      - kind
+      - id
+      properties:
+        kind:
+          type: string
+          enum:
+          - bot
+          - person
+          - routine
+        id:
+          type: string
+        bot_id:
+          type: string
+        conversation_id:
+          type: string
+        run_id:
+          type: string
+        wait_id:
+          type: string
+        delegated_by_user:
+          type: string
+        approval_mode:
+          type: string
+          enum:
+          - ask
+          - auto
+          - full
+    Assignment:
+      type: object
+      description: Projection of table `assignments` enriched with structured payload and artifact handoff metadata (CR-003, D-042).
+      required:
+      - id
+      - root_id
+      - depth
+      - origin
+      - requester
+      - assignee
+      - brief
+      - mode
+      - status
+      properties:
+        id:
+          type: string
+        root_id:
+          type: string
+        parent_id:
+          type: string
+        root_run_id:
+          type: string
+        depth:
+          type: integer
+          minimum: 1
+          maximum: 3
+        origin:
+          type: string
+          enum:
+          - person
+          - routine
+          - outside
+        policy_mode:
+          type: string
+          enum:
+          - ask
+          - auto
+          - full
+        tainted:
+          type: boolean
+        requester:
+          $ref: '#/components/schemas/AssignmentParty'
+        assignee:
+          $ref: '#/components/schemas/AssignmentParty'
+        brief:
+          type: string
+        mode:
+          type: string
+          enum:
+          - work
+          - consult
+          - notify
+        status:
+          type: string
+          enum:
+          - open
+          - working
+          - waiting
+          - done
+          - failed
+          - cancelled
+        payload:
+          type: object
+          additionalProperties: true
+        artifact_refs:
+          type: array
+          items:
+            $ref: '#/components/schemas/ArtifactRef'
+        result:
+          type: string
+        result_data:
+          type: object
+          additionalProperties: true
+        result_artifacts:
+          type: array
+          items:
+            $ref: '#/components/schemas/ArtifactRef'
+        delegated_by_user_id:
+          type: string
+        routed_device_id:
+          type: string
+        routed_command_id:
+          type: string
+        deadline:
+          type: string
+          format: date-time
+    AssignmentBoardColumns:
+      type: object
+      description: Delegation board assignments grouped by lifecycle status.
+      required:
+      - open
+      - working
+      - waiting
+      - done
+      - failed
+      - cancelled
+      properties:
+        open:
+          type: array
+          items:
+            $ref: '#/components/schemas/Assignment'
+        working:
+          type: array
+          items:
+            $ref: '#/components/schemas/Assignment'
+        waiting:
+          type: array
+          items:
+            $ref: '#/components/schemas/Assignment'
+        done:
+          type: array
+          items:
+            $ref: '#/components/schemas/Assignment'
+        failed:
+          type: array
+          items:
+            $ref: '#/components/schemas/Assignment'
+        cancelled:
+          type: array
+          items:
+            $ref: '#/components/schemas/Assignment'
+    AssignmentListResponse:
+      type: object
+      description: Paginated list and delegation board response for GET /api/v1/assignments.
+      required:
+      - items
+      - columns
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Assignment'
+        columns:
+          $ref: '#/components/schemas/AssignmentBoardColumns'
+        next_cursor:
+          type: string
+    CreateAssignmentRequest:
+      type: object
+      description: Request payload for creating a tenant-scoped A2A assignment.
+      required:
+      - requester_bot_id
+      - assignee_bot_id
+      - brief
+      - mode
+      properties:
+        requester_bot_id:
+          type: string
+          minLength: 1
+        assignee_bot_id:
+          type: string
+          minLength: 1
+        brief:
+          type: string
+          minLength: 1
+        mode:
+          type: string
+          enum:
+          - work
+          - consult
+          - notify
+        origin:
+          type: string
+          enum:
+          - person
+          - routine
+          - outside
+        parent_assignment_id:
+          type: string
+        root_id:
+          type: string
+        root_run_id:
+          type: string
+        conversation_id:
+          type: string
+        requester_run_id:
+          type: string
+        starting_approval_mode:
+          type: string
+          enum:
+          - ask
+          - auto
+          - full
+        payload:
+          type: object
+          additionalProperties: true
+        artifact_refs:
+          type: array
+          items:
+            $ref: '#/components/schemas/ArtifactRef'
+        deadline:
+          type: string
+          format: date-time
+    CancelAssignmentRequest:
+      type: object
+      description: Optional cancellation reason for POST /api/v1/assignments/{id}/cancel.
+      properties:
+        reason:
+          type: string
+          maxLength: 500
+    PlatformMaintenanceState:
+      type: object
+      properties:
+        maintenance_mode:
+          type: boolean
+        drain_state:
+          type: string
+        cache_state:
+          type: string
+        fleet_version:
+          type: string
+        fleet_health:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
+    PlatformAdminRecord:
+      type: object
+      properties:
+        id:
+          type: string
+        email:
+          type: string
+          format: email
+        role_label:
+          type: string
+        last_active_at:
+          type: string
+          format: date-time
+        is_last_active_admin:
+          type: boolean
+    PlatformSecretMetadata:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        plane:
+          type: string
+        provider:
+          type: string
+        fingerprint:
+          type: string
+        version:
+          type: string
+        rotated_at:
+          type: string
+          format: date-time
+        health:
+          type: string
+    PlatformConfigValidationResult:
+      type: object
+      properties:
+        ok:
+          type: boolean
+        messages:
+          type: array
+          items:
+            type: string
+    PlatformOtelStatus:
+      type: object
+      properties:
+        service:
+          type: string
+        health:
+          type: string
+        exporter_mode:
+          type: string
+        project_id:
+          type: string
+        reload_mode:
+          type: string
+    PlatformOtelConfig:
+      type: object
+      properties:
+        revision:
+          type: string
+        config_text:
+          type: string
+        exporter_mode:
+          type: string
+        project_id:
+          type: string
+    PlatformBifrostStatus:
+      type: object
+      properties:
+        service:
+          type: string
+        health:
+          type: string
+        active_provider_pools:
+          type: array
+          items:
+            type: string
+        google_backend_mode:
+          type: string
+        reload_mode:
+          type: string
+    PlatformBifrostConfig:
+      type: object
+      properties:
+        revision:
+          type: string
+        config_text:
+          type: string
+        google_backend_mode:
+          type: string
+        default_vertex_project_id:
+          type: string
+        default_vertex_region:
+          type: string
+    PlatformBifrostProvider:
+      type: object
+      properties:
+        provider_id:
+          type: string
+        provider:
+          type: string
+        credential_source:
+          type: string
+        health:
+          type: string
+        fingerprint:
+          type: string
+        rotated_at:
+          type: string
+          format: date-time
+    PublicCloudOverallStatus:
+      type: string
+      description: Aggregate public health status of the HUGO cloud fleet.
+      enum:
+      - operational
+      - degraded
+      - outage
+    PublicServiceHealthStatus:
+      type: string
+      description: Public health status of one probed cloud service.
+      enum:
+      - operational
+      - degraded
+      - down
+    PublicServiceParity:
+      type: string
+      description: Version parity of a probed service relative to the responding API gateway build.
+      enum:
+      - synced
+      - drift
+    PublicClientChannel:
+      type: string
+      description: Distribution channel for a client release or changelog entry.
+      enum:
+      - stable
+      - testflight
+      - beta
+      - early_access
+    PublicPlatformLinks:
+      type: object
+      description: Public portal and status entrypoints derived from configured base URLs.
+      required:
+      - portalUrl
+      - loginUrl
+      - signupUrl
+      - statusPageUrl
+      properties:
+        portalUrl:
+          type: string
+        loginUrl:
+          type: string
+        signupUrl:
+          type: string
+        statusPageUrl:
+          type: string
+    PublicProbedSummary:
+      type: object
+      description: Aggregate counts strictly across probed cloud services (excluding heartbeat agents per D-V6).
+      required:
+      - total
+      - up
+      - degraded
+      - down
+      - versionMatched
+      properties:
+        total:
+          type: integer
+          minimum: 0
+        up:
+          type: integer
+          minimum: 0
+        degraded:
+          type: integer
+          minimum: 0
+        down:
+          type: integer
+          minimum: 0
+        versionMatched:
+          type: integer
+          minimum: 0
+    PublicCorpusInfo:
+      type: object
+      description: Published runtime image, plugin bundle, and database schema corpus metadata.
+      required:
+      - computerImageVersion
+      - pluginsBundleHash
+      - schemaVersion
+      - builtAt
+      properties:
+        computerImageVersion:
+          type: string
+        pluginsBundleHash:
+          type: string
+        schemaVersion:
+          type: string
+        builtAt:
+          type: string
+    PublicServiceStatus:
+      type: object
+      description: Sanitized public status row for one probed fleet service (no internal hostnames or messages).
+      required:
+      - id
+      - displayName
+      - area
+      - role
+      - optional
+      - status
+      - version
+      - parity
+      - latencyMs
+      - uptimeSeconds
+      properties:
+        id:
+          type: string
+        displayName:
+          type: string
+        area:
+          type: string
+        role:
+          type: string
+        optional:
+          type: boolean
+        status:
+          $ref: '#/components/schemas/PublicServiceHealthStatus'
+        version:
+          type: string
+        parity:
+          $ref: '#/components/schemas/PublicServiceParity'
+        latencyMs:
+          type: integer
+          minimum: 0
+        uptimeSeconds:
+          type: integer
+          format: int64
+          minimum: 0
+    PublicConnectedAgentsSummary:
+      type: object
+      description: Aggregate counts of recently seen connected host daemons and companions (zero PII or identifiers).
+      required:
+      - hostsOnline
+      - companionsOnline
+      - heartbeatWindowSeconds
+      properties:
+        hostsOnline:
+          type: integer
+          minimum: 0
+        companionsOnline:
+          type: integer
+          minimum: 0
+        heartbeatWindowSeconds:
+          type: integer
+          minimum: 0
+    PublicCloudStatus:
+      type: object
+      description: Public build identity, fleet parity summary, service breakdown, and connected-agent totals.
+      required:
+      - status
+      - allUp
+      - allVersionMatch
+      - version
+      - baseVersion
+      - build
+      - shortHash
+      - builtAt
+      - probedSummary
+      - corpus
+      - services
+      - connectedAgentsSummary
+      properties:
+        status:
+          $ref: '#/components/schemas/PublicCloudOverallStatus'
+        allUp:
+          type: boolean
+        allVersionMatch:
+          type: boolean
+        version:
+          type: string
+        baseVersion:
+          type: string
+        build:
+          type: string
+        shortHash:
+          type: string
+        builtAt:
+          type: string
+        probedSummary:
+          $ref: '#/components/schemas/PublicProbedSummary'
+        corpus:
+          $ref: '#/components/schemas/PublicCorpusInfo'
+        services:
+          type: array
+          items:
+            $ref: '#/components/schemas/PublicServiceStatus'
+        connectedAgentsSummary:
+          $ref: '#/components/schemas/PublicConnectedAgentsSummary'
+    PublicClientDownload:
+      type: object
+      description: One downloadable artifact entry for a client platform release.
+      required:
+      - label
+      - kind
+      - arch
+      - url
+      - sha256
+      - sizeBytes
+      properties:
+        label:
+          type: string
+        kind:
+          type: string
+        arch:
+          type: string
+        url:
+          type: string
+        sha256:
+          type: string
+        sizeBytes:
+          type: integer
+          format: int64
+          minimum: 0
+    PublicClientRelease:
+      type: object
+      description: Published release metadata and download artifacts for one client platform.
+      required:
+      - platform
+      - channel
+      - version
+      - baseVersion
+      - releasedAt
+      - downloads
+      properties:
+        platform:
+          type: string
+        channel:
+          $ref: '#/components/schemas/PublicClientChannel'
+        version:
+          type: string
+        baseVersion:
+          type: string
+        releasedAt:
+          type: string
+        buildNumber:
+          type: string
+        minSupportedVersion:
+          type: string
+        forceUpdateBelow:
+          type: string
+        requirements:
+          type: string
+        signing:
+          type: string
+        appcastUrl:
+          type: string
+        installCommand:
+          type: string
+        downloads:
+          type: array
+          items:
+            $ref: '#/components/schemas/PublicClientDownload'
+    PublicClientsCatalog:
+      type: object
+      description: Current download metadata across all seven HUGO client platforms.
+      required:
+      - macos
+      - windows
+      - linux
+      - ios
+      - android
+      - extension
+      - cli
+      properties:
+        macos:
+          $ref: '#/components/schemas/PublicClientRelease'
+        windows:
+          $ref: '#/components/schemas/PublicClientRelease'
+        linux:
+          $ref: '#/components/schemas/PublicClientRelease'
+        ios:
+          $ref: '#/components/schemas/PublicClientRelease'
+        android:
+          $ref: '#/components/schemas/PublicClientRelease'
+        extension:
+          $ref: '#/components/schemas/PublicClientRelease'
+        cli:
+          $ref: '#/components/schemas/PublicClientRelease'
+    PublicChangelogEntry:
+      type: object
+      description: One public release note entry surfaced on the marketing and status site.
+      required:
+      - version
+      - date
+      - channel
+      - title
+      - highlights
+      properties:
+        version:
+          type: string
+        date:
+          type: string
+        channel:
+          $ref: '#/components/schemas/PublicClientChannel'
+        title:
+          type: string
+        highlights:
+          type: array
+          items:
+            type: string
+    PublicPlatformStatus:
+      type: object
+      description: Public platform status, client downloads, and changelog payload served by `GET /api/v1/public/platform-status`.
+      required:
+      - schemaVersion
+      - generatedAt
+      - links
+      - cloud
+      - clients
+      - changelog
+      properties:
+        schemaVersion:
+          type: integer
+          minimum: 1
+          maximum: 1
+        generatedAt:
+          type: string
+          format: date-time
+        links:
+          $ref: '#/components/schemas/PublicPlatformLinks'
+        cloud:
+          $ref: '#/components/schemas/PublicCloudStatus'
+        clients:
+          $ref: '#/components/schemas/PublicClientsCatalog'
+        changelog:
+          type: array
+          items:
+            $ref: '#/components/schemas/PublicChangelogEntry'
+    TokenClass:
+      type: string
+      description: Manageable credential class governing access TTL, max lifetime, idle expiry, and re-authorization behavior (CR-017, F31).
+      enum:
+        - web_session
+        - interactive_app
+        - companion_daemon
+        - subagent_worker
+        - api_key
+      x-enum-varnames:
+        - TokenClassWebSession
+        - TokenClassInteractiveApp
+        - TokenClassCompanionDaemon
+        - TokenClassSubagentWorker
+        - TokenClassApiKey
+    AppAuthClientKind:
+      type: string
+      description: Native or CLI client surface initiating a web-login app auth handoff (CR-017, F30).
+      enum:
+        - desktop
+        - cli
+        - ios
+        - android
+        - extension
+      x-enum-varnames:
+        - AppAuthClientKindDesktop
+        - AppAuthClientKindCli
+        - AppAuthClientKindIos
+        - AppAuthClientKindAndroid
+        - AppAuthClientKindExtension
+    AppAuthCallbackMode:
+      type: string
+      description: Mechanism used by the web completion page to deliver a single-use exchange code to the client (CR-017, F30).
+      enum:
+        - loopback_post
+        - deep_link
+        - manual_code
+      x-enum-varnames:
+        - AppAuthCallbackModeLoopbackPost
+        - AppAuthCallbackModeDeepLink
+        - AppAuthCallbackModeManualCode
+    OidcProviderPreset:
+      type: string
+      description: Provider preset for ssokit OIDC sign-in configuration (CR-017, F32).
+      enum:
+        - custom
+        - google
+        - okta
+        - entra
+        - fake
+      x-enum-varnames:
+        - OidcProviderPresetCustom
+        - OidcProviderPresetGoogle
+        - OidcProviderPresetOkta
+        - OidcProviderPresetEntra
+        - OidcProviderPresetFake
+    ReauthStatus:
+      type: string
+      description: Lifecycle status of a headless companion or subagent re-authorization request (CR-017, F31).
+      enum:
+        - pending
+        - approved
+        - denied
+        - expired
+        - consumed
+      x-enum-varnames:
+        - ReauthStatusPending
+        - ReauthStatusApproved
+        - ReauthStatusDenied
+        - ReauthStatusExpired
+        - ReauthStatusConsumed
+    ReauthDecision:
+      type: string
+      description: Human owner decision on a pending companion or subagent re-authorization request.
+      enum:
+        - approve
+        - deny
+      x-enum-varnames:
+        - ReauthDecisionApprove
+        - ReauthDecisionDeny
+    NotificationScope:
+      type: string
+      description: Delivery scope for a universal notification (CR-017, F33).
+      enum:
+        - account
+        - device
+      x-enum-varnames:
+        - NotificationScopeAccount
+        - NotificationScopeDevice
+    NotificationEndpointKind:
+      type: string
+      description: Target endpoint OS or role classification. Human-attended endpoints (`ios`, `macos`, `windows`, `android`, `web`) receive notifications; `companion` endpoints never do (CR-017, F33).
+      enum:
+        - ios
+        - macos
+        - windows
+        - android
+        - web
+        - companion
+      x-enum-varnames:
+        - NotificationEndpointKindIos
+        - NotificationEndpointKindMacos
+        - NotificationEndpointKindWindows
+        - NotificationEndpointKindAndroid
+        - NotificationEndpointKindWeb
+        - NotificationEndpointKindCompanion
+    NotificationPriority:
+      type: string
+      description: Universal notification urgency tier.
+      enum:
+        - low
+        - normal
+        - high
+        - urgent
+      x-enum-varnames:
+        - NotificationPriorityLow
+        - NotificationPriorityNormal
+        - NotificationPriorityHigh
+        - NotificationPriorityUrgent
+    NotificationDeliveryStatus:
+      type: string
+      description: Per-endpoint delivery outcome for a universal notification (matches `notification_deliveries.status` CHECK constraint 1-to-1).
+      enum:
+        - queued
+        - sent
+        - delivered
+        - failed
+        - skipped_companion
+        - read
+      x-enum-varnames:
+        - NotificationDeliveryStatusQueued
+        - NotificationDeliveryStatusSent
+        - NotificationDeliveryStatusDelivered
+        - NotificationDeliveryStatusFailed
+        - NotificationDeliveryStatusSkippedCompanion
+        - NotificationDeliveryStatusRead
+    PublicAuthProvider:
+      type: object
+      description: Sanitized public login provider metadata returned before authentication (never includes secrets or secret_ref).
+      required:
+        - idp
+        - display_name
+        - provider_preset
+        - jit_provision
+        - start_url
+      properties:
+        idp:
+          type: string
+          description: Configured provider slug (e.g. `google`, `fake`, `okta`).
+        display_name:
+          type: string
+          description: Button label shown on the login screen.
+        provider_preset:
+          $ref: '#/components/schemas/OidcProviderPreset'
+        jit_provision:
+          type: boolean
+          description: Whether verified-email sign-in creates a personal account when none exists.
+        start_url:
+          type: string
+          description: Relative browser start path (e.g. `/api/v1/auth/sso/start?idp=google`).
+    PublicAuthProviderList:
+      type: object
+      description: Enabled public authentication providers for the login page.
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PublicAuthProvider'
+    AppAuthHandoffStartRequest:
+      type: object
+      description: Request payload from a desktop, CLI, mobile, or extension client starting a web-login PKCE handoff (F30).
+      required:
+        - client_kind
+        - callback_mode
+        - code_challenge
+        - code_challenge_method
+        - state
+        - handoff_key_hash
+      properties:
+        client_kind:
+          $ref: '#/components/schemas/AppAuthClientKind'
+        callback_mode:
+          $ref: '#/components/schemas/AppAuthCallbackMode'
+        loopback_port:
+          type: integer
+          format: int32
+          minimum: 1024
+          maximum: 65535
+          description: Ephemeral local loopback TCP port bound on `127.0.0.1` when `callback_mode` is `loopback_post`.
+        callback_url:
+          type: string
+          description: Strictly validated loopback callback URL (`http://127.0.0.1:<port>/auth/callback` or `http://[::1]:<port>/auth/callback`) or mobile deep link (`hugo://auth/callback`).
+        code_challenge:
+          type: string
+          minLength: 43
+          maxLength: 128
+          description: Base64url PKCE S256 code challenge generated by the client.
+        code_challenge_method:
+          type: string
+          enum:
+            - S256
+          description: PKCE challenge method (only `S256` is accepted).
+        state:
+          type: string
+          minLength: 16
+          maxLength: 128
+          description: Non-secret client correlation/CSRF nonce stored on `auth_handoffs.state` and echoed on completion for loopback/deep-link correlation.
+        handoff_key_hash:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          description: Lowercase hex SHA-256 digest of the client's 256-bit `handoff_key` secret. Plaintext `handoff_key` is never sent on start or persisted in DB; the app passes it only via client-side URL fragment `#handoff_key=<key>` into browser `sessionStorage` and proves it on exchange.
+        token_class:
+          $ref: '#/components/schemas/TokenClass'
+        device_name:
+          type: string
+          maxLength: 128
+          description: Human-readable client device name displayed in Profile sessions and endpoints.
+        endpoint_kind:
+          $ref: '#/components/schemas/NotificationEndpointKind'
+        app_version:
+          type: string
+          maxLength: 64
+          description: Stamped 5-part client build version.
+    AppAuthHandoffStartResponse:
+      type: object
+      description: Pending web-login app auth handoff returned to the calling client.
+      required:
+        - handoff_id
+        - authorize_url
+        - callback_mode
+        - expires_in
+        - expires_at
+      properties:
+        handoff_id:
+          type: string
+          description: Canonical handoff ULID.
+        authorize_url:
+          type: string
+          format: uri
+          description: Cloud web login URL the client opens in the system browser (client appends `#handoff_key=<key>` locally as a URL fragment that is never sent to the server).
+        callback_mode:
+          $ref: '#/components/schemas/AppAuthCallbackMode'
+        expires_in:
+          type: integer
+          format: int64
+          description: Handoff lifetime in seconds (`600`).
+        expires_at:
+          type: string
+          format: date-time
+          description: UTC RFC 3339 expiration timestamp of the pending handoff.
+    AppAuthHandoffCompleteRequest:
+      type: object
+      description: Optional completion parameters sent by the signed-in browser completion page (`/auth/app-complete`).
+      properties:
+        account_id:
+          type: string
+          description: Optional explicit tenant account ULID when completing for a chosen workspace.
+    AppAuthHandoffCompleteResponse:
+      type: object
+      description: Single-use exchange payload posted by the web completion page to `127.0.0.1` loopback (paired with client-side `handoff_key` from `sessionStorage` in `X-Hugo-Handoff-Key`) or shown as a manual fallback code. Never contains raw bearer access or refresh tokens or plaintext `handoff_key`.
+      required:
+        - handoff_id
+        - callback_mode
+        - exchange_code
+        - manual_code
+        - state
+        - expires_at
+      properties:
+        handoff_id:
+          type: string
+        callback_mode:
+          $ref: '#/components/schemas/AppAuthCallbackMode'
+        loopback_port:
+          type: integer
+          format: int32
+          minimum: 1024
+          maximum: 65535
+          description: Validated ephemeral loopback port on `127.0.0.1` when `callback_mode` is `loopback_post`.
+        callback_url:
+          type: string
+          description: Validated client loopback POST or deep-link callback URL.
+        exchange_code:
+          type: string
+          description: Single-use opaque exchange code (120s TTL, stored SHA-256 hashed in `auth_handoffs.exchange_code_hash`) delivered to the client for PKCE exchange.
+        manual_code:
+          type: string
+          description: Human-copyable single-use fallback code (stored SHA-256 hashed in `auth_handoffs.manual_code_hash`) when loopback POST is blocked.
+        state:
+          type: string
+          description: Non-secret client-supplied correlation `state` echoed from `auth_handoffs.state` for local validation.
+        expires_at:
+          type: string
+          format: date-time
+    AppAuthHandoffExchangeRequest:
+      type: object
+      description: Client payload exchanging a single-use handoff code plus PKCE S256 verifier, `state`, and `handoff_key` for a class-scoped Session.
+      required:
+        - handoff_id
+        - exchange_code
+        - code_verifier
+        - state
+        - handoff_key
+      properties:
+        handoff_id:
+          type: string
+        exchange_code:
+          type: string
+          description: Single-use `exchange_code` from loopback POST/deep-link or `manual_code` from fallback UI.
+        code_verifier:
+          type: string
+          minLength: 43
+          maxLength: 128
+          description: Original PKCE S256 verifier matching the handoff's stored `code_challenge`.
+        state:
+          type: string
+          minLength: 16
+          maxLength: 128
+          description: Original client-generated correlation `state` verified in constant time against `auth_handoffs.state`.
+        handoff_key:
+          type: string
+          minLength: 32
+          maxLength: 128
+          description: Original 256-bit client `handoff_key` verified in constant time via `sha256(handoff_key) == auth_handoffs.handoff_key_hash`.
+    TokenPolicy:
+      type: object
+      description: Effective tenant token lifetime policy for one `TokenClass`, including inherited platform min/max bounds and re-auth grace window (F31).
+      required:
+        - token_class
+        - access_ttl_seconds
+        - max_lifetime_seconds
+        - idle_expiry_seconds
+        - reauth_notify_before_seconds
+        - reauth_grace_sec
+        - updated_at
+      properties:
+        token_class:
+          $ref: '#/components/schemas/TokenClass'
+        access_ttl_seconds:
+          type: integer
+          format: int64
+          minimum: 60
+        max_lifetime_seconds:
+          type: integer
+          format: int64
+          minimum: 300
+        idle_expiry_seconds:
+          type: integer
+          format: int64
+          minimum: 60
+        reauth_notify_before_seconds:
+          type: integer
+          format: int64
+          minimum: 0
+        reauth_grace_sec:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Re-auth grace window in seconds allowing parked companion/subagent sessions to request owner re-auth before hard cutoff.
+        platform_min_access_ttl_seconds:
+          type: integer
+          format: int64
+        platform_max_access_ttl_seconds:
+          type: integer
+          format: int64
+        min_max_lifetime_sec:
+          type: integer
+          format: int64
+          minimum: 300
+          description: Inherited platform lower bound for `max_lifetime_seconds`.
+        platform_max_lifetime_seconds:
+          type: integer
+          format: int64
+          description: Inherited platform upper bound for `max_lifetime_seconds`.
+        min_idle_expiry_sec:
+          type: integer
+          format: int64
+          minimum: 60
+          description: Inherited platform lower bound for `idle_expiry_seconds`.
+        max_idle_expiry_sec:
+          type: integer
+          format: int64
+          minimum: 60
+          description: Inherited platform upper bound for `idle_expiry_seconds`.
+        updated_at:
+          type: string
+          format: date-time
+    TokenPolicyList:
+      type: object
+      description: Effective token lifetime policies for all 5 token classes in a tenant account.
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/TokenPolicy'
+    TokenPolicyPutRequest:
+      type: object
+      description: Tenant admin payload updating TTL, max lifetime, idle expiry, and re-auth lead-time/grace for one `TokenClass`.
+      required:
+        - access_ttl_seconds
+        - max_lifetime_seconds
+        - idle_expiry_seconds
+      properties:
+        access_ttl_seconds:
+          type: integer
+          format: int64
+          minimum: 60
+        max_lifetime_seconds:
+          type: integer
+          format: int64
+          minimum: 300
+        idle_expiry_seconds:
+          type: integer
+          format: int64
+          minimum: 60
+        reauth_notify_before_seconds:
+          type: integer
+          format: int64
+          minimum: 0
+        reauth_grace_sec:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Optional tenant re-auth grace window in seconds (clamped to platform bounds).
+    PlatformTokenPolicy:
+      type: object
+      description: Platform-wide default token lifetimes and hard min/max bounds for one `TokenClass`.
+      required:
+        - token_class
+        - default_access_ttl_seconds
+        - default_max_lifetime_seconds
+        - default_idle_expiry_seconds
+        - min_access_ttl_seconds
+        - max_access_ttl_seconds
+        - min_max_lifetime_sec
+        - max_lifetime_ceiling_seconds
+        - min_idle_expiry_sec
+        - max_idle_expiry_sec
+        - reauth_grace_sec
+        - updated_at
+      properties:
+        token_class:
+          $ref: '#/components/schemas/TokenClass'
+        default_access_ttl_seconds:
+          type: integer
+          format: int64
+          minimum: 60
+        default_max_lifetime_seconds:
+          type: integer
+          format: int64
+          minimum: 300
+        default_idle_expiry_seconds:
+          type: integer
+          format: int64
+          minimum: 60
+        min_access_ttl_seconds:
+          type: integer
+          format: int64
+          minimum: 60
+        max_access_ttl_seconds:
+          type: integer
+          format: int64
+          minimum: 60
+        min_max_lifetime_sec:
+          type: integer
+          format: int64
+          minimum: 300
+          description: Hard platform lower bound on tenant `max_lifetime_seconds`.
+        max_lifetime_ceiling_seconds:
+          type: integer
+          format: int64
+          minimum: 300
+        min_idle_expiry_sec:
+          type: integer
+          format: int64
+          minimum: 60
+          description: Hard platform lower bound on tenant `idle_expiry_seconds`.
+        max_idle_expiry_sec:
+          type: integer
+          format: int64
+          minimum: 60
+          description: Hard platform upper bound on tenant `idle_expiry_seconds`.
+        reauth_grace_sec:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Default platform re-auth grace window in seconds.
+        updated_at:
+          type: string
+          format: date-time
+    PlatformTokenPolicyList:
+      type: object
+      description: Platform token policy defaults and hard bounds for all 5 token classes.
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlatformTokenPolicy'
+    PlatformTokenPolicyPutRequest:
+      type: object
+      description: Platform admin payload updating default lifetimes and hard bounds for one `TokenClass`.
+      required:
+        - default_access_ttl_seconds
+        - default_max_lifetime_seconds
+        - default_idle_expiry_seconds
+        - min_access_ttl_seconds
+        - max_access_ttl_seconds
+        - min_max_lifetime_sec
+        - max_lifetime_ceiling_seconds
+        - min_idle_expiry_sec
+        - max_idle_expiry_sec
+        - reauth_grace_sec
+      properties:
+        default_access_ttl_seconds:
+          type: integer
+          format: int64
+          minimum: 60
+        default_max_lifetime_seconds:
+          type: integer
+          format: int64
+          minimum: 300
+        default_idle_expiry_seconds:
+          type: integer
+          format: int64
+          minimum: 60
+        min_access_ttl_seconds:
+          type: integer
+          format: int64
+          minimum: 60
+        max_access_ttl_seconds:
+          type: integer
+          format: int64
+          minimum: 60
+        min_max_lifetime_sec:
+          type: integer
+          format: int64
+          minimum: 300
+          description: Hard platform lower bound on tenant `max_lifetime_seconds`.
+        max_lifetime_ceiling_seconds:
+          type: integer
+          format: int64
+          minimum: 300
+        min_idle_expiry_sec:
+          type: integer
+          format: int64
+          minimum: 60
+          description: Hard platform lower bound on tenant `idle_expiry_seconds`.
+        max_idle_expiry_sec:
+          type: integer
+          format: int64
+          minimum: 60
+          description: Hard platform upper bound on tenant `idle_expiry_seconds`.
+        reauth_grace_sec:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Default platform re-auth grace window in seconds.
+    ReauthRequestCreateRequest:
+      type: object
+      description: Headless companion or subagent payload requesting owner re-authorization when a credential expires or is revoked (F31).
+      required:
+        - token_class
+        - reason
+      properties:
+        token_class:
+          $ref: '#/components/schemas/TokenClass'
+        device_id:
+          type: string
+          description: Linked companion device ULID (required for `companion_daemon`).
+        session_id:
+          type: string
+          description: Prior expired or expiring session ULID (optional).
+        parked_run_id:
+          type: string
+          description: Optional parked run or subagent task ULID to resume automatically after approval.
+        reason:
+          type: string
+          maxLength: 256
+          description: Machine-readable re-auth trigger (e.g. `token_expired`, `max_lifetime_reached`, `revoked`).
+        proof:
+          type: string
+          writeOnly: true
+          description: Ed25519 signature or expired token handle proving companion/subagent continuity.
+    ReauthRequestCreateResponse:
+      type: object
+      description: Pending companion or subagent re-auth request handle returned with a single-use `poll_secret`.
+      required:
+        - request_id
+        - status
+        - token_class
+        - poll_secret
+        - approve_url
+        - interval_seconds
+        - expires_at
+      properties:
+        request_id:
+          type: string
+        status:
+          $ref: '#/components/schemas/ReauthStatus'
+        token_class:
+          $ref: '#/components/schemas/TokenClass'
+        poll_secret:
+          type: string
+          description: Secret handle returned once for polling `/api/v1/auth/reauth/requests/{requestId}/poll`.
+        approve_url:
+          type: string
+          format: uri
+          description: Web Profile deep link where the owner can approve or deny the re-auth request.
+        interval_seconds:
+          type: integer
+          format: int64
+        expires_at:
+          type: string
+          format: date-time
+    ReauthRequest:
+      type: object
+      description: Projection of a companion or subagent re-auth request visible to the owner (`poll_secret_hash` never returned).
+      required:
+        - id
+        - token_class
+        - status
+        - reason
+        - expires_at
+        - created_at
+      properties:
+        id:
+          type: string
+        token_class:
+          $ref: '#/components/schemas/TokenClass'
+        device_id:
+          type: string
+        device_name:
+          type: string
+        parked_run_id:
+          type: string
+        status:
+          $ref: '#/components/schemas/ReauthStatus'
+        reason:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+        approved_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+    ReauthRequestList:
+      type: object
+      description: Paginated list of re-auth requests for the caller.
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReauthRequest'
+        next_cursor:
+          type: string
+    ReauthRequestApproveRequest:
+      type: object
+      description: Owner decision payload approving or denying a companion or subagent re-auth request.
+      required:
+        - decision
+      properties:
+        decision:
+          $ref: '#/components/schemas/ReauthDecision'
+        reason:
+          type: string
+          maxLength: 256
+    ReauthRequestApproveResponse:
+      type: object
+      description: Result of approving or denying a companion or subagent re-auth request.
+      required:
+        - id
+        - status
+        - token_class
+        - expires_at
+      properties:
+        id:
+          type: string
+        status:
+          $ref: '#/components/schemas/ReauthStatus'
+        token_class:
+          $ref: '#/components/schemas/TokenClass'
+        approved_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+    ReauthRequestPollRequest:
+      type: object
+      description: Companion or subagent poll payload carrying its single-use `poll_secret`.
+      required:
+        - poll_secret
+      properties:
+        poll_secret:
+          type: string
+          writeOnly: true
+    ReauthRequestPollResponse:
+      type: object
+      description: Poll result returning `pending`/`denied`/`expired` or an approved `session` issued once on consumption.
+      required:
+        - request_id
+        - status
+        - expires_at
+      properties:
+        request_id:
+          type: string
+        status:
+          $ref: '#/components/schemas/ReauthStatus'
+        interval_seconds:
+          type: integer
+          format: int64
+        expires_at:
+          type: string
+          format: date-time
+        session:
+          $ref: '#/components/schemas/Session'
+    NotificationPreferences:
+      type: object
+      description: Per-user notification delivery preferences stored on the user profile (`S44`).
+      properties:
+        reauth_alerts:
+          type: boolean
+        approval_alerts:
+          type: boolean
+        system_alerts:
+          type: boolean
+        quiet_hours_start:
+          type: string
+          description: Optional HH:MM local quiet-hours start.
+        quiet_hours_end:
+          type: string
+          description: Optional HH:MM local quiet-hours end.
+    UserProfile:
+      type: object
+      description: Authenticated user profile projection (`S44`); `email` is the canonical verified login identifier and is read-only.
+      required:
+        - user_id
+        - email
+        - updated_at
+      properties:
+        user_id:
+          type: string
+        email:
+          type: string
+          format: email
+          readOnly: true
+          description: Canonical verified account login e-mail (immutable via profile PATCH).
+        display_name:
+          type: string
+        avatar_url:
+          type: string
+          format: uri
+        locale:
+          type: string
+        timezone:
+          type: string
+        bio:
+          type: string
+        job_title:
+          type: string
+        notification_preferences:
+          $ref: '#/components/schemas/NotificationPreferences'
+        updated_at:
+          type: string
+          format: date-time
+    UserProfileUpdateRequest:
+      type: object
+      description: Partial update payload for `PATCH /api/v1/me/profile` (`email` cannot be modified).
+      properties:
+        display_name:
+          type: string
+          maxLength: 120
+        avatar_url:
+          type: string
+          maxLength: 2048
+        locale:
+          type: string
+          maxLength: 32
+        timezone:
+          type: string
+          maxLength: 64
+        bio:
+          type: string
+          maxLength: 500
+        job_title:
+          type: string
+          maxLength: 120
+        notification_preferences:
+          $ref: '#/components/schemas/NotificationPreferences'
+    LinkedAuthMethod:
+      type: object
+      description: Sanitized linked OIDC/SSO identity bound to the user account (`S44`).
+      required:
+        - id
+        - idp
+        - provider_preset
+        - email
+        - verified
+        - linked_at
+      properties:
+        id:
+          type: string
+        idp:
+          type: string
+        provider_preset:
+          $ref: '#/components/schemas/OidcProviderPreset'
+        email:
+          type: string
+          format: email
+        verified:
+          type: boolean
+        linked_at:
+          type: string
+          format: date-time
+        last_used_at:
+          type: string
+          format: date-time
+    LinkedAuthMethodList:
+      type: object
+      description: List of OIDC/SSO auth methods linked to the authenticated user.
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/LinkedAuthMethod'
+    UserTokenSummary:
+      type: object
+      description: Projection of an active user session or class-scoped token (`S44`; raw secrets and hashes never returned).
+      required:
+        - id
+        - token_class
+        - label
+        - current
+        - reauth_required
+        - expires_at
+        - created_at
+      properties:
+        id:
+          type: string
+        token_class:
+          $ref: '#/components/schemas/TokenClass'
+        label:
+          type: string
+        device_id:
+          type: string
+        endpoint_kind:
+          $ref: '#/components/schemas/NotificationEndpointKind'
+        current:
+          type: boolean
+        reauth_required:
+          type: boolean
+        reauth_reason:
+          type: string
+          description: Machine-readable reason why re-authorization is required when `reauth_required` is true.
+        expires_at:
+          type: string
+          format: date-time
+        max_expires_at:
+          type: string
+          format: date-time
+        idle_expires_at:
+          type: string
+          format: date-time
+        last_used_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+    UserTokenList:
+      type: object
+      description: Paginated list of active sessions and class-scoped tokens for the authenticated user.
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/UserTokenSummary'
+        next_cursor:
+          type: string
+    SendNotificationRequest:
+      type: object
+      description: Universal notification send request supporting account-wide fanout (skipping companions) and device-specific targeting (rejecting companions with 422 companion_target_unsupported) (F33).
+      required:
+        - scope
+        - title
+        - body
+      properties:
+        scope:
+          $ref: '#/components/schemas/NotificationScope'
+        user_id:
+          type: string
+          description: 'Optional target user ULID within the caller active account (for `scope: account`; defaults to all account members or caller depending on role).'
+        device_id:
+          type: string
+          description: 'Required when `scope: device`; must identify a human-attended endpoint (`ios`, `macos`, `windows`, `android`, `web`), never `companion`.'
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+        body:
+          type: string
+          minLength: 1
+          maxLength: 4000
+        icon_url:
+          type: string
+          format: uri
+          maxLength: 2048
+          description: Optional HTTPS icon URL rendered with the notification.
+        image_url:
+          type: string
+          format: uri
+          maxLength: 2048
+          description: Optional HTTPS rich preview image URL rendered in mobile/desktop/web notifications.
+        action_url:
+          type: string
+          format: uri
+          maxLength: 2048
+          description: Optional deep-link or HTTPS URL opened when the user taps the notification.
+        priority:
+          $ref: '#/components/schemas/NotificationPriority'
+        category:
+          type: string
+          maxLength: 64
+          description: Optional notification grouping tag (e.g. `reauth`, `approval`, `system`, `bot_alert`).
+        metadata:
+          type: object
+          additionalProperties: true
+          description: Optional arbitrary non-secret key-value metadata passed through to recipient clients.
+    NotificationDelivery:
+      type: object
+      description: Per-endpoint delivery receipt for a universal notification.
+      required:
+        - id
+        - endpoint_kind
+        - status
+      properties:
+        id:
+          type: string
+        device_id:
+          type: string
+        push_token_id:
+          type: string
+        endpoint_kind:
+          $ref: '#/components/schemas/NotificationEndpointKind'
+        status:
+          $ref: '#/components/schemas/NotificationDeliveryStatus'
+        error_code:
+          type: string
+        delivered_at:
+          type: string
+          format: date-time
+        read_at:
+          type: string
+          format: date-time
+    NotificationMessage:
+      type: object
+      description: Universal notification record persisted in `notifications` with fanout summary and optional per-endpoint receipts (F33).
+      required:
+        - id
+        - scope
+        - title
+        - body
+        - priority
+        - delivered_count
+        - failed_count
+        - skipped_companion_count
+        - created_at
+      properties:
+        id:
+          type: string
+        scope:
+          $ref: '#/components/schemas/NotificationScope'
+        user_id:
+          type: string
+        device_id:
+          type: string
+        title:
+          type: string
+        body:
+          type: string
+        icon_url:
+          type: string
+        image_url:
+          type: string
+        action_url:
+          type: string
+        priority:
+          $ref: '#/components/schemas/NotificationPriority'
+        category:
+          type: string
+        metadata:
+          type: object
+          additionalProperties: true
+        delivered_count:
+          type: integer
+          format: int64
+        failed_count:
+          type: integer
+          format: int64
+          description: Number of eligible human-endpoint delivery attempts that failed.
+        skipped_companion_count:
+          type: integer
+          format: int64
+          description: Number of headless `companion` devices intentionally skipped during account-wide fanout.
+        deliveries:
+          type: array
+          items:
+            $ref: '#/components/schemas/NotificationDelivery'
+        read_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+    NotificationMessageList:
+      type: object
+      description: Paginated list of universal notifications visible to the caller.
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/NotificationMessage'
+        next_cursor:
+          type: string
+    NotificationEndpoint:
+      type: object
+      description: 'Registered device or push endpoint with human-endpoint notification eligibility (`companion` endpoints always report `eligible_for_notifications: false`).'
+      required:
+        - endpoint_kind
+        - eligible_for_notifications
+        - push_registered
+      properties:
+        device_id:
+          type: string
+        push_token_id:
+          type: string
+        device_name:
+          type: string
+        endpoint_kind:
+          $ref: '#/components/schemas/NotificationEndpointKind'
+        eligible_for_notifications:
+          type: boolean
+        push_registered:
+          type: boolean
+        app_version:
+          type: string
+        last_seen_at:
+          type: string
+          format: date-time
+    NotificationEndpointList:
+      type: object
+      description: Registered endpoints and notification eligibility for the authenticated caller.
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/NotificationEndpoint'

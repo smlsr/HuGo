@@ -1,0 +1,5 @@
+rules:
+  - id: ask-slack-send
+    when: 'action.tool.startsWith("slack__") && action.kind == "send"'
+    then: ask
+    reason: "Posting summaries or direct messages to Slack requires explicit human approval."

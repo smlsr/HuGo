@@ -1,0 +1,138 @@
+# CR-016 contract cases for GET /api/v1/public/platform-status and external/private OpenAPI 3.1 endpoints
+# (api/openapi/paths/public.yaml, api/openapi/paths/platform.yaml).
+cases:
+  - id: public-platform-status-anonymous-cors
+    name: Public platform status returns 200 unauthenticated with CORS and version headers (CR-016 AC-1, AC-2)
+    operationId: getPublicPlatformStatus
+    area: public
+    tags: [public, CR-016]
+    method: GET
+    path: /api/v1/public/platform-status
+    persona: anonymous
+    headers:
+      Origin: https://hugo.smldev.net
+    expected_status: 200
+    expected_headers:
+      Access-Control-Allow-Origin: https://hugo.smldev.net
+      Access-Control-Expose-Headers: X-Hugo-Version, X-Hugo-Commit
+      Cache-Control: public, max-age=30, stale-while-revalidate=60
+    expected_json:
+      schemaVersion: 1
+    validate_schema: true
+
+  - id: public-platform-status-preflight-allowed
+    name: Public platform status OPTIONS preflight allows marketing origin (CR-016 AC-1)
+    operationId: getPublicPlatformStatus
+    area: public
+    tags: [public, CR-016]
+    method: OPTIONS
+    path: /api/v1/public/platform-status
+    persona: anonymous
+    headers:
+      Origin: https://hugo.smldev.net
+    expected_status: 204
+    expected_headers:
+      Access-Control-Allow-Origin: https://hugo.smldev.net
+      Access-Control-Allow-Methods: GET, HEAD, OPTIONS
+
+  - id: public-platform-status-preflight-denied
+    name: Public platform status OPTIONS preflight refuses disallowed origin (CR-016 AC-1)
+    operationId: getPublicPlatformStatus
+    area: public
+    tags: [public, CR-016]
+    method: OPTIONS
+    path: /api/v1/public/platform-status
+    persona: anonymous
+    headers:
+      Origin: https://evil.example.com
+    expected_status: 403
+
+  - id: public-openapi-json-anonymous
+    name: Public external OpenAPI 3.1 JSON returns 200 unauthenticated with CORS (CR-016 AC-5)
+    operationId: getPublicOpenAPIJSON
+    area: public
+    tags: [public, openapi, CR-016]
+    method: GET
+    path: /api/v1/public/openapi.json
+    persona: anonymous
+    headers:
+      Origin: https://hugo.smldev.net
+    expected_status: 200
+    expected_headers:
+      Access-Control-Allow-Origin: https://hugo.smldev.net
+      Cache-Control: public, max-age=60
+    expected_json:
+      openapi: "3.1.0"
+
+  - id: public-openapi-yaml-anonymous
+    name: Public external OpenAPI 3.1 YAML returns 200 unauthenticated with CORS (CR-016 AC-5)
+    operationId: getPublicOpenAPIYAML
+    area: public
+    tags: [public, openapi, CR-016]
+    method: GET
+    path: /api/v1/public/openapi.yaml
+    persona: anonymous
+    headers:
+      Origin: https://hugo.smldev.net
+    expected_status: 200
+    expected_headers:
+      Access-Control-Allow-Origin: https://hugo.smldev.net
+      Cache-Control: public, max-age=60
+
+  - id: private-openapi-json-unauthenticated-401
+    name: Private OpenAPI 3.1 JSON refuses unauthenticated caller with 401 (CR-016 AC-5)
+    operationId: getPrivateOpenAPIJSON
+    area: platform
+    tags: [platform, openapi, authz, CR-016]
+    method: GET
+    path: /api/v1/openapi.json
+    persona: anonymous
+    expected_status: 401
+
+  - id: private-openapi-json-deny-tenant-owner
+    name: Private OpenAPI 3.1 JSON denies tenant owner without platform:read with 403 (CR-016 AC-5)
+    operationId: getPrivateOpenAPIJSON
+    area: platform
+    tags: [platform, openapi, authz, CR-016]
+    method: GET
+    path: /api/v1/openapi.json
+    persona: owner@acme.test
+    account: acme
+    expected_status: 403
+
+  - id: private-openapi-json-allow-operator
+    name: Private OpenAPI 3.1 JSON allows platform operator with platform:read (CR-016 AC-5)
+    operationId: getPrivateOpenAPIJSON
+    area: platform
+    tags: [platform, openapi, authz, CR-016]
+    method: GET
+    path: /api/v1/openapi.json
+    persona: operator@hugo.test
+    expected_status: 200
+    expected_headers:
+      Cache-Control: private, no-store
+    expected_json:
+      openapi: "3.1.0"
+
+  - id: private-openapi-yaml-deny-tenant-owner
+    name: Private OpenAPI 3.1 YAML denies tenant owner without platform:read with 403 (CR-016 AC-5)
+    operationId: getPrivateOpenAPIYAML
+    area: platform
+    tags: [platform, openapi, authz, CR-016]
+    method: GET
+    path: /api/v1/openapi.yaml
+    persona: owner@acme.test
+    account: acme
+    expected_status: 403
+
+  - id: private-openapi-yaml-allow-operator
+    name: Private OpenAPI 3.1 YAML allows platform operator with platform:read (CR-016 AC-5)
+    operationId: getPrivateOpenAPIYAML
+    area: platform
+    tags: [platform, openapi, authz, CR-016]
+    method: GET
+    path: /api/v1/openapi.yaml
+    persona: operator@hugo.test
+    expected_status: 200
+    expected_headers:
+      Cache-Control: private, no-store

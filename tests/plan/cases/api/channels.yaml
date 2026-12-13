@@ -1,0 +1,216 @@
+# Contract test cases for Cloud API: channels (API-CHANNELS, 6 operations).
+# Executed by tests/harness/api/runner.go against https://hugo.localtest.me or an in-process test server.
+cases:
+  - id: channels-list-allow
+    name: listChannels allows owner, admin, member, and viewer
+    operationId: listChannels
+    area: channels
+    method: GET
+    path: /api/v1/channels
+    query:
+      limit: "20"
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+    deny:
+      - approver
+    cross_tenant: n/a
+    validate_schema: true
+
+  - id: channels-create-allow
+    name: createChannel allows owner, admin, and member and denies viewer and approver
+    operationId: createChannel
+    area: channels
+    method: POST
+    path: /api/v1/channels
+    body:
+      name: release-ops
+      routing: auto
+    allow:
+      - owner
+      - admin
+      - member
+    deny:
+      - viewer
+      - approver
+    cross_tenant: n/a
+    expected_status: 200
+    validate_schema: true
+
+  - id: channels-create-validation-empty-name
+    name: createChannel rejects empty name with 422 problem+json and JSON pointer
+    operationId: createChannel
+    area: channels
+    method: POST
+    path: /api/v1/channels
+    persona: owner
+    body:
+      name: ""
+      routing: auto
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      pointer: /name
+    validate_schema: true
+
+  - id: channels-create-rejects-plaintext-secret
+    name: createChannel rejects plaintext webhook/channel secret fields with 422
+    operationId: createChannel
+    area: channels
+    method: POST
+    path: /api/v1/channels
+    persona: owner
+    body:
+      name: secure-ops
+      routing: auto
+      webhook_secret: whsec_live_never_allowed
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      pointer: /webhook_secret
+    validate_schema: true
+
+  - id: channels-get-matrix
+    name: getChannel allows tenant readers, denies approver, and returns 404 cross-tenant
+    operationId: getChannel
+    area: channels
+    method: GET
+    path: /api/v1/channels/{channelId}
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+    deny:
+      - approver
+    cross_tenant: "404"
+    expected_status: 200
+    validate_schema: true
+
+  - id: channels-update-matrix
+    name: updateChannel allows tenant writers, denies viewer/approver, and returns 404 cross-tenant
+    operationId: updateChannel
+    area: channels
+    method: PATCH
+    path: /api/v1/channels/{channelId}
+    body:
+      name: ops-updated
+    allow:
+      - owner
+      - admin
+      - member
+    deny:
+      - viewer
+      - approver
+    cross_tenant: "404"
+    expected_status: 200
+    validate_schema: true
+
+  - id: channels-update-validation-routing
+    name: updateChannel rejects invalid routing enum with 422 and JSON pointer
+    operationId: updateChannel
+    area: channels
+    method: PATCH
+    path: /api/v1/channels/{channelId}
+    persona: owner
+    body:
+      routing: round_robin
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      pointer: /routing
+    validate_schema: true
+
+  - id: channels-members-put-matrix
+    name: putChannelMembers allows tenant writers, denies viewer/approver, and returns 404 cross-tenant
+    operationId: putChannelMembers
+    area: channels
+    method: PUT
+    path: /api/v1/channels/{channelId}/members
+    body:
+      members:
+        - member_kind: bot
+          member_id: 01J00000000000000000000011
+        - member_kind: bot
+          member_id: 01J00000000000000000000012
+    allow:
+      - owner
+      - admin
+      - member
+    deny:
+      - viewer
+      - approver
+    cross_tenant: "404"
+    expected_status: 200
+    validate_schema: true
+
+  - id: channels-members-put-validation-too-few-bots
+    name: putChannelMembers rejects fewer than 2 bots with 422 and JSON pointer
+    operationId: putChannelMembers
+    area: channels
+    method: PUT
+    path: /api/v1/channels/{channelId}/members
+    persona: owner
+    body:
+      members:
+        - member_kind: bot
+          member_id: 01J00000000000000000000011
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      pointer: /members
+    validate_schema: true
+
+  - id: channels-message-send-matrix
+    name: sendChannelMessage allows tenant writers (200 live or 202 queued), denies viewer/approver, and returns 404 cross-tenant
+    operationId: sendChannelMessage
+    area: channels
+    method: POST
+    path: /api/v1/channels/{channelId}/messages
+    body:
+      text: "@atlas status check"
+    allow:
+      - owner
+      - admin
+      - member
+    deny:
+      - viewer
+      - approver
+    cross_tenant: "404"
+    expected_statuses:
+      - 200
+      - 202
+    validate_schema: true
+
+  - id: channels-message-send-validation-empty
+    name: sendChannelMessage rejects empty message with 422 and JSON pointer
+    operationId: sendChannelMessage
+    area: channels
+    method: POST
+    path: /api/v1/channels/{channelId}/messages
+    persona: owner
+    body:
+      text: "   "
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      pointer: /text
+    validate_schema: true
+
+  - id: channels-message-send-rejects-plaintext-secret
+    name: sendChannelMessage rejects plaintext channel_secret fields with 422
+    operationId: sendChannelMessage
+    area: channels
+    method: POST
+    path: /api/v1/channels/{channelId}/messages
+    persona: owner
+    body:
+      text: "ping"
+      channel_secret: sec_never_expose
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      pointer: /channel_secret
+    validate_schema: true

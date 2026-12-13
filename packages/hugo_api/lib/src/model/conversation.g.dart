@@ -19,6 +19,8 @@ abstract class _$ConversationCWProxy {
 
   Conversation parentId(String? parentId);
 
+  Conversation activeSelection(Map<String, Object?>? activeSelection);
+
   Conversation createdAt(DateTime? createdAt);
 
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `Conversation(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
@@ -34,6 +36,7 @@ abstract class _$ConversationCWProxy {
     String? kind,
     String? title,
     String? parentId,
+    Map<String, Object?>? activeSelection,
     DateTime? createdAt,
   });
 }
@@ -63,6 +66,10 @@ class _$ConversationCWProxyImpl implements _$ConversationCWProxy {
   Conversation parentId(String? parentId) => this(parentId: parentId);
 
   @override
+  Conversation activeSelection(Map<String, Object?>? activeSelection) =>
+      this(activeSelection: activeSelection);
+
+  @override
   Conversation createdAt(DateTime? createdAt) => this(createdAt: createdAt);
 
   @override
@@ -79,6 +86,7 @@ class _$ConversationCWProxyImpl implements _$ConversationCWProxy {
     Object? kind = const $CopyWithPlaceholder(),
     Object? title = const $CopyWithPlaceholder(),
     Object? parentId = const $CopyWithPlaceholder(),
+    Object? activeSelection = const $CopyWithPlaceholder(),
     Object? createdAt = const $CopyWithPlaceholder(),
   }) {
     return Conversation(
@@ -106,6 +114,10 @@ class _$ConversationCWProxyImpl implements _$ConversationCWProxy {
           ? _value.parentId
           // ignore: cast_nullable_to_non_nullable
           : parentId as String?,
+      activeSelection: activeSelection == const $CopyWithPlaceholder()
+          ? _value.activeSelection
+          // ignore: cast_nullable_to_non_nullable
+          : activeSelection as Map<String, Object?>?,
       createdAt: createdAt == const $CopyWithPlaceholder()
           ? _value.createdAt
           // ignore: cast_nullable_to_non_nullable
@@ -136,6 +148,10 @@ Conversation _$ConversationFromJson(Map<String, dynamic> json) =>
           kind: $checkedConvert('kind', (v) => v as String?),
           title: $checkedConvert('title', (v) => v as String?),
           parentId: $checkedConvert('parent_id', (v) => v as String?),
+          activeSelection: $checkedConvert(
+            'active_selection',
+            (v) => v as Map<String, dynamic>?,
+          ),
           createdAt: $checkedConvert(
             'created_at',
             (v) => v == null ? null : DateTime.parse(v as String),
@@ -147,6 +163,7 @@ Conversation _$ConversationFromJson(Map<String, dynamic> json) =>
         'botId': 'bot_id',
         'channelId': 'channel_id',
         'parentId': 'parent_id',
+        'activeSelection': 'active_selection',
         'createdAt': 'created_at',
       },
     );
@@ -159,5 +176,6 @@ Map<String, dynamic> _$ConversationToJson(Conversation instance) =>
       'kind': ?instance.kind,
       'title': ?instance.title,
       'parent_id': ?instance.parentId,
+      'active_selection': ?instance.activeSelection,
       'created_at': ?instance.createdAt?.toIso8601String(),
     };

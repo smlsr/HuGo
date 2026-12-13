@@ -4,8 +4,12 @@
     tags:
     - routines
     summary: List routines
+    description: |
+      Returns cursor-paginated routines configured for `botId` in the caller's
+      tenant account (`workflow_mode`, optional `briefing_template`, `triggers`,
+      and `steps` included). Cross-tenant or unknown `botId` returns `404 not_found`.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-ROUTINES
     security:
     - session: []
@@ -17,6 +21,7 @@
     - name: botId
       in: path
       required: true
+      description: Target bot ULID.
       schema:
         type: string
     - $ref: '../hugo.v1.yaml#/components/parameters/Cursor'
@@ -29,6 +34,10 @@
             $ref: '../hugo.v1.yaml#/components/headers/Version'
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Link:
+            description: RFC 8288 pagination link (`rel="next"`) when more items follow.
+            schema:
+              type: string
         content:
           application/json:
             schema:
@@ -43,7 +52,25 @@
                 next_cursor:
                   type: string
             example:
-              items: []
+              items:
+              - id: 01J00000000000000000000101
+                bot_id: 01J00000000000000000000020
+                name: Morning brief
+                instruction: Summarize calendar, inbox, and overnight alerts.
+                enabled: true
+                remember_items: true
+                retry: safe
+                version: 1
+                workflow_mode: single
+                triggers:
+                - id: 01J00000000000000000000201
+                  routine_id: 01J00000000000000000000101
+                  kind: schedule
+                  spec:
+                    preset: weekdays
+                    hour: 8
+                    minute: 0
+                    tz: America/New_York
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -67,8 +94,20 @@
     tags:
     - routines
     summary: Create routine
+    description: |
+      Creates a routine on `botId` in the cloud store and enqueues a
+      `routine.create` sync command for the bot's lease holder (queued when the
+      bot is offline per DOMAIN-FLOWS F4).
+
+      Accepted JSON fields: `name` (required), `instruction` (required for
+      `single` mode; optional for `dag` mode), `model`, `enabled` (default
+      `true`), `remember_items` (default `false`), `retry` (`none`|`safe`,
+      default `none`), `workflow_mode` (`single`|`dag`, default `single`),
+      `briefing_template`, `triggers[]`, and `steps[]` (DAG validated for
+      acyclicity; cyclic graphs return `422 validation_failed` with JSON
+      `pointer`). Enforces the 50-routines-per-bot cap.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-ROUTINES
     security:
     - session: []
@@ -80,6 +119,7 @@
     - name: botId
       in: path
       required: true
+      description: Target bot ULID.
       schema:
         type: string
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
@@ -90,7 +130,49 @@
           schema:
             type: object
             additionalProperties: true
-          example: {}
+          examples:
+            singleRoutine:
+              summary: Single-prompt scheduled routine
+              value:
+                name: Morning brief
+                instruction: Summarize calendar, inbox, and overnight alerts.
+                enabled: true
+                remember_items: true
+                retry: safe
+                workflow_mode: single
+                triggers:
+                - kind: schedule
+                  spec:
+                    preset: weekdays
+                    hour: 8
+                    minute: 0
+                    tz: America/New_York
+            dagRoutine:
+              summary: Multi-step DAG routine (CR-009)
+              value:
+                name: My Morning Routine
+                instruction: Compile morning executive briefing.
+                enabled: true
+                workflow_mode: dag
+                briefing_template: morning-executive-v1
+                steps:
+                - step_key: calendar
+                  title: Check calendar
+                  step_order: 1
+                  depends_on: []
+                  tool_or_prompt:
+                    prompt: Fetch today's meetings.
+                  timeout_sec: 60
+                  on_failure: continue
+                - step_key: compile
+                  title: Compile briefing
+                  step_order: 2
+                  depends_on:
+                  - calendar
+                  tool_or_prompt:
+                    prompt: Synthesize morning briefing.
+                  timeout_sec: 120
+                  on_failure: abort
     responses:
       '200':
         description: OK
@@ -103,7 +185,39 @@
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/Routine'
-            example: {}
+            example:
+              id: 01J00000000000000000000101
+              bot_id: 01J00000000000000000000020
+              name: Morning brief
+              instruction: Summarize calendar, inbox, and overnight alerts.
+              enabled: true
+              remember_items: true
+              retry: safe
+              version: 1
+              workflow_mode: single
+              queued: false
+      '202':
+        description: Accepted (stored in cloud; sync command queued while bot is offline)
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/Routine'
+            example:
+              id: 01J00000000000000000000101
+              bot_id: 01J00000000000000000000020
+              name: Morning brief
+              instruction: Summarize calendar, inbox, and overnight alerts.
+              enabled: true
+              remember_items: true
+              retry: safe
+              version: 1
+              workflow_mode: single
+              queued: true
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -128,8 +242,12 @@
     tags:
     - routines
     summary: Get routine
+    description: |
+      Returns one routine by `routineId` in the caller's tenant account,
+      including `workflow_mode`, `briefing_template`, `triggers`, and `steps`.
+      Cross-tenant or unknown `routineId` returns `404 not_found`.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-ROUTINES
     security:
     - session: []
@@ -141,6 +259,7 @@
     - name: routineId
       in: path
       required: true
+      description: Routine ULID.
       schema:
         type: string
     responses:
@@ -155,7 +274,16 @@
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/Routine'
-            example: {}
+            example:
+              id: 01J00000000000000000000101
+              bot_id: 01J00000000000000000000020
+              name: Morning brief
+              instruction: Summarize calendar, inbox, and overnight alerts.
+              enabled: true
+              remember_items: true
+              retry: safe
+              version: 1
+              workflow_mode: single
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -179,8 +307,16 @@
     tags:
     - routines
     summary: Update routine
+    description: |
+      Updates a routine in the cloud store (supporting optimistic concurrency
+      via `base_version` / `version`, returning `409 conflict` on mismatch) and
+      enqueues a `routine.update` sync command for the bot's lease holder.
+      Supports updating `name`, `instruction`, `model`, `enabled`,
+      `remember_items`, `retry`, `workflow_mode`, `briefing_template`,
+      `triggers`, and DAG `steps` (validated for acyclicity; cycles return
+      `422 validation_failed` with JSON `pointer`).
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-ROUTINES
     security:
     - session: []
@@ -192,6 +328,7 @@
     - name: routineId
       in: path
       required: true
+      description: Routine ULID.
       schema:
         type: string
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
@@ -202,7 +339,10 @@
           schema:
             type: object
             additionalProperties: true
-          example: {}
+          example:
+            name: Morning brief (updated)
+            enabled: false
+            base_version: 1
     responses:
       '200':
         description: OK
@@ -215,7 +355,39 @@
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/Routine'
-            example: {}
+            example:
+              id: 01J00000000000000000000101
+              bot_id: 01J00000000000000000000020
+              name: Morning brief (updated)
+              instruction: Summarize calendar, inbox, and overnight alerts.
+              enabled: false
+              remember_items: true
+              retry: safe
+              version: 2
+              workflow_mode: single
+              queued: false
+      '202':
+        description: Accepted (stored in cloud; sync command queued while bot is offline)
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/Routine'
+            example:
+              id: 01J00000000000000000000101
+              bot_id: 01J00000000000000000000020
+              name: Morning brief (updated)
+              instruction: Summarize calendar, inbox, and overnight alerts.
+              enabled: false
+              remember_items: true
+              retry: safe
+              version: 2
+              workflow_mode: single
+              queued: true
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -239,8 +411,12 @@
     tags:
     - routines
     summary: Delete routine
+    description: |
+      Deletes a routine and its child triggers, runs, steps, and step runs from
+      the cloud store and enqueues a `routine.delete` sync command for the
+      bot's lease holder. Cross-tenant or unknown `routineId` returns `404 not_found`.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-ROUTINES
     security:
     - session: []
@@ -252,6 +428,7 @@
     - name: routineId
       in: path
       required: true
+      description: Routine ULID.
       schema:
         type: string
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
@@ -282,8 +459,15 @@
     tags:
     - routines
     summary: Run routine now
+    description: |
+      Claims a deterministic manual `fire_id` for `routineId` and dispatches
+      execution to the bot's lease holder via `ports.Forwarder` / `ports.Commands`
+      (`routine.fire`). When the bot is offline, either queues the fire and
+      returns `202` (`queued: true`, `status: pending`) or returns
+      `503 bot_offline` when immediate live forwarding is required without a
+      command queue.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-ROUTINES
     security:
     - session: []
@@ -295,6 +479,7 @@
     - name: routineId
       in: path
       required: true
+      description: Routine ULID.
       schema:
         type: string
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
@@ -305,10 +490,13 @@
           schema:
             type: object
             additionalProperties: true
-          example: {}
+          example:
+            event_id: manual-2026-12-12T08:00:00Z
+            payload:
+              reason: operator_test
     responses:
       '200':
-        description: OK
+        description: OK (dispatched)
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
@@ -318,7 +506,43 @@
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/Routine'
-            example: {}
+            example:
+              id: 01J00000000000000000000101
+              bot_id: 01J00000000000000000000020
+              name: Morning brief
+              version: 1
+              workflow_mode: single
+              fire_id: 3f7e1c2b9a4d8e0f1a2b3c4d5e6f7a8b
+              routine_id: 01J00000000000000000000101
+              trigger_id: 01J00000000000000000000201
+              scheduled_at: '2026-12-12T08:00:00Z'
+              status: dispatched
+              created_at: '2026-12-12T08:00:00Z'
+              queued: false
+      '202':
+        description: Accepted (fire claimed and queued while bot is offline)
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/Routine'
+            example:
+              id: 01J00000000000000000000101
+              bot_id: 01J00000000000000000000020
+              name: Morning brief
+              version: 1
+              workflow_mode: single
+              fire_id: 3f7e1c2b9a4d8e0f1a2b3c4d5e6f7a8b
+              routine_id: 01J00000000000000000000101
+              trigger_id: 01J00000000000000000000201
+              scheduled_at: '2026-12-12T08:00:00Z'
+              status: pending
+              created_at: '2026-12-12T08:00:00Z'
+              queued: true
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -343,8 +567,12 @@
     tags:
     - routines
     summary: List routine runs
+    description: |
+      Returns cursor-paginated run history (`routine_runs`) for `routineId` in
+      the caller's tenant account. Cross-tenant or unknown `routineId` returns
+      `404 not_found`.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-ROUTINES
     security:
     - session: []
@@ -356,6 +584,7 @@
     - name: routineId
       in: path
       required: true
+      description: Routine ULID.
       schema:
         type: string
     - $ref: '../hugo.v1.yaml#/components/parameters/Cursor'
@@ -368,6 +597,10 @@
             $ref: '../hugo.v1.yaml#/components/headers/Version'
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Link:
+            description: RFC 8288 pagination link (`rel="next"`) when more items follow.
+            schema:
+              type: string
         content:
           application/json:
             schema:
@@ -382,7 +615,106 @@
                 next_cursor:
                   type: string
             example:
-              items: []
+              items:
+              - id: 01J00000000000000000000101
+                bot_id: 01J00000000000000000000020
+                name: Morning brief
+                workflow_mode: single
+                fire_id: 3f7e1c2b9a4d8e0f1a2b3c4d5e6f7a8b
+                routine_id: 01J00000000000000000000101
+                trigger_id: 01J00000000000000000000201
+                scheduled_at: '2026-12-12T08:00:00Z'
+                status: done
+                created_at: '2026-12-12T08:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/routines/{routineId}/runs/{fireId}/steps:
+  get:
+    operationId: listRoutineRunSteps
+    tags:
+    - routines
+    summary: List routine run steps
+    description: |
+      Returns cursor-paginated per-step execution statuses (`routine_step_runs`)
+      and the consolidated briefing link for one routine run fire (`fireId`) in
+      the caller's tenant account (CR-009, D-055). Cross-tenant or unknown
+      `routineId` or `fireId` returns `404 not_found`.
+    x-audience: external
+    x-status: implemented
+    x-ticket: API-ROUTINES
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: routine
+      act: read
+    parameters:
+    - name: routineId
+      in: path
+      required: true
+      description: Routine ULID.
+      schema:
+        type: string
+    - name: fireId
+      in: path
+      required: true
+      description: Routine fire identifier.
+      schema:
+        type: string
+    - $ref: '../hugo.v1.yaml#/components/parameters/Cursor'
+    - $ref: '../hugo.v1.yaml#/components/parameters/Limit'
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Link:
+            description: RFC 8288 pagination link (`rel="next"`) when more items follow.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/RoutineRunStepsPage'
+            example:
+              fire_id: 3f7e1c2b9a4d8e0f1a2b3c4d5e6f7a8b
+              routine_id: 01J00000000000000000000101
+              workflow_mode: dag
+              status: done
+              briefing_url: /api/v1/blobs/e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+              briefing_template: morning-executive-v1
+              items:
+              - id: 01J00000000000000000000301
+                fire_id: 3f7e1c2b9a4d8e0f1a2b3c4d5e6f7a8b
+                routine_id: 01J00000000000000000000101
+                step_id: 01J00000000000000000000401
+                step_key: calendar
+                title: Check calendar
+                step_order: 1
+                status: done
+                attempt: 1
+                output_summary: 3 meetings scheduled today.
+                started_at: '2026-12-12T08:00:01Z'
+                finished_at: '2026-12-12T08:00:04Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':

@@ -1,0 +1,747 @@
+# Contract test cases for API-BOTS (11 operations: listBots, createBot, importBot,
+# getBot, updateBot, deleteBot, putBotInstructions, getBotGrants, putBotGrants,
+# setBotPlacement, exportBot). Covers allow, Casbin 403 deny, cross-tenant 404,
+# 422 JSON-pointer validation, and CR-010 default_selection.
+cases:
+  # --- listBots (GET /api/v1/bots) ---
+  - id: bots-list-owner
+    name: List bots as acme owner
+    operationId: listBots
+    area: bots
+    method: GET
+    path: /api/v1/bots
+    persona: owner@acme.test
+    account: acme
+    expected_status: 200
+    validate_schema: true
+
+  - id: bots-list-admin
+    name: List bots as acme admin
+    operationId: listBots
+    area: bots
+    method: GET
+    path: /api/v1/bots
+    persona: admin@acme.test
+    account: acme
+    expected_status: 200
+    validate_schema: true
+
+  - id: bots-list-member
+    name: List bots as acme member
+    operationId: listBots
+    area: bots
+    method: GET
+    path: /api/v1/bots
+    persona: member@acme.test
+    account: acme
+    expected_status: 200
+    validate_schema: true
+
+  - id: bots-list-viewer
+    name: List bots as acme viewer
+    operationId: listBots
+    area: bots
+    method: GET
+    path: /api/v1/bots
+    persona: viewer@acme.test
+    account: acme
+    expected_status: 200
+    validate_schema: true
+
+  - id: bots-list-approver
+    name: List bots as acme approver
+    operationId: listBots
+    area: bots
+    method: GET
+    path: /api/v1/bots
+    persona: approver@acme.test
+    account: acme
+    expected_status: 200
+    validate_schema: true
+
+  # --- createBot (POST /api/v1/bots) ---
+  - id: bots-create-owner
+    name: Create bot as acme owner
+    operationId: createBot
+    area: bots
+    method: POST
+    path: /api/v1/bots
+    persona: owner@acme.test
+    account: acme
+    headers:
+      Idempotency-Key: api-bots-create-owner-1
+    body:
+      id: 01JB0TC0NTRACT000000000001
+      name: Contract Bot One
+      instructions: Assist the Acme ops team.
+      placement: host
+      approval_mode: ask
+      memory_on: true
+      default_selection:
+        mode: cloud
+        reasoning_effort: medium
+    expected_status: 200
+    expected_json:
+      id: 01JB0TC0NTRACT000000000001
+      name: Contract Bot One
+      placement: host
+      approval_mode: ask
+    validate_schema: true
+
+  - id: bots-create-member
+    name: Create bot as acme member
+    operationId: createBot
+    area: bots
+    method: POST
+    path: /api/v1/bots
+    persona: member@acme.test
+    account: acme
+    body:
+      id: 01JB0TC0NTRACT000000000002
+      name: Contract Bot Member
+      placement: host
+      approval_mode: ask
+    expected_status: 200
+    expected_json:
+      id: 01JB0TC0NTRACT000000000002
+      name: Contract Bot Member
+    validate_schema: true
+
+  - id: bots-create-viewer-deny
+    name: Deny create bot as acme viewer (403)
+    operationId: createBot
+    area: bots
+    method: POST
+    path: /api/v1/bots
+    persona: viewer@acme.test
+    account: acme
+    body:
+      name: Denied Viewer Bot
+    expected_status: 403
+    expected_json:
+      code: forbidden
+    validate_schema: true
+
+  - id: bots-create-approver-deny
+    name: Deny create bot as acme approver (403)
+    operationId: createBot
+    area: bots
+    method: POST
+    path: /api/v1/bots
+    persona: approver@acme.test
+    account: acme
+    body:
+      name: Denied Approver Bot
+    expected_status: 403
+    expected_json:
+      code: forbidden
+    validate_schema: true
+
+  - id: bots-create-invalid-body
+    name: Reject create bot missing name (422 with JSON pointer)
+    operationId: createBot
+    area: bots
+    method: POST
+    path: /api/v1/bots
+    persona: owner@acme.test
+    account: acme
+    body:
+      placement: host
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      pointer: /name
+    validate_schema: true
+
+  - id: bots-create-invalid-default-selection
+    name: Reject create bot with invalid default_selection (422 with JSON pointer)
+    operationId: createBot
+    area: bots
+    method: POST
+    path: /api/v1/bots
+    persona: owner@acme.test
+    account: acme
+    body:
+      name: Bad Selection Bot
+      default_selection:
+        mode: manual
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      pointer: /default_selection/model_ref
+    validate_schema: true
+
+  # --- importBot (POST /api/v1/bots/import) ---
+  - id: bots-import-owner
+    name: Import secret-free bot bundle as acme owner
+    operationId: importBot
+    area: bots
+    method: POST
+    path: /api/v1/bots/import
+    persona: owner@acme.test
+    account: acme
+    body:
+      bot:
+        id: 01JB0TC0NTRACT000000000003
+        name: Contract Imported Bot
+        instructions: Handle support triage.
+        placement: host_with_failover
+      grants:
+        - kind: mcp
+          ref: github
+        - kind: skill
+          ref: triage
+    expected_status: 200
+    expected_json:
+      id: 01JB0TC0NTRACT000000000003
+      name: Contract Imported Bot
+      placement: host_with_failover
+    validate_schema: true
+
+  - id: bots-import-viewer-deny
+    name: Deny import bot as acme viewer (403)
+    operationId: importBot
+    area: bots
+    method: POST
+    path: /api/v1/bots/import
+    persona: viewer@acme.test
+    account: acme
+    body:
+      name: Viewer Import Denied
+    expected_status: 403
+    expected_json:
+      code: forbidden
+    validate_schema: true
+
+  # --- getBot (GET /api/v1/bots/{botId}) ---
+  - id: bots-get-owner
+    name: Get bot as acme owner
+    operationId: getBot
+    area: bots
+    method: GET
+    path: /api/v1/bots/{botId}
+    persona: owner@acme.test
+    account: acme
+    path_params:
+      botId: 01JB0TC0NTRACT000000000001
+    expected_status: 200
+    expected_json:
+      id: 01JB0TC0NTRACT000000000001
+      name: Contract Bot One
+    validate_schema: true
+
+  - id: bots-get-viewer
+    name: Get bot as acme viewer
+    operationId: getBot
+    area: bots
+    method: GET
+    path: /api/v1/bots/{botId}
+    persona: viewer@acme.test
+    account: acme
+    path_params:
+      botId: 01JB0TC0NTRACT000000000001
+    expected_status: 200
+    expected_json:
+      id: 01JB0TC0NTRACT000000000001
+    validate_schema: true
+
+  - id: bots-get-cross-tenant-404
+    name: Cross-tenant getBot from globex returns 404 without existence leak
+    operationId: getBot
+    area: bots
+    method: GET
+    path: /api/v1/bots/{botId}
+    persona: owner@globex.test
+    account: globex
+    path_params:
+      botId: 01JB0TC0NTRACT000000000001
+    expected_status: 404
+    expected_json:
+      code: not_found
+    validate_schema: true
+
+  # --- updateBot (PATCH /api/v1/bots/{botId}) ---
+  - id: bots-update-owner
+    name: Update bot as acme owner
+    operationId: updateBot
+    area: bots
+    method: PATCH
+    path: /api/v1/bots/{botId}
+    persona: owner@acme.test
+    account: acme
+    path_params:
+      botId: 01JB0TC0NTRACT000000000001
+    body:
+      name: Contract Bot One Updated
+      approval_mode: auto
+      default_selection:
+        mode: cloud
+        reasoning_effort: high
+    expected_status: 200
+    expected_json:
+      id: 01JB0TC0NTRACT000000000001
+      name: Contract Bot One Updated
+      approval_mode: auto
+    validate_schema: true
+
+  - id: bots-update-viewer-deny
+    name: Deny update bot as acme viewer (403)
+    operationId: updateBot
+    area: bots
+    method: PATCH
+    path: /api/v1/bots/{botId}
+    persona: viewer@acme.test
+    account: acme
+    path_params:
+      botId: 01JB0TC0NTRACT000000000001
+    body:
+      name: Viewer Cannot Update
+    expected_status: 403
+    expected_json:
+      code: forbidden
+    validate_schema: true
+
+  - id: bots-update-cross-tenant-404
+    name: Cross-tenant updateBot from globex returns 404
+    operationId: updateBot
+    area: bots
+    method: PATCH
+    path: /api/v1/bots/{botId}
+    persona: owner@globex.test
+    account: globex
+    path_params:
+      botId: 01JB0TC0NTRACT000000000001
+    body:
+      name: Globex Tamper
+    expected_status: 404
+    expected_json:
+      code: not_found
+    validate_schema: true
+
+  - id: bots-update-invalid-placement
+    name: Reject updateBot invalid placement (422 with JSON pointer)
+    operationId: updateBot
+    area: bots
+    method: PATCH
+    path: /api/v1/bots/{botId}
+    persona: owner@acme.test
+    account: acme
+    path_params:
+      botId: 01JB0TC0NTRACT000000000001
+    body:
+      placement: invalid_mode
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      pointer: /placement
+    validate_schema: true
+
+  # --- putBotInstructions (PUT /api/v1/bots/{botId}/instructions) ---
+  - id: bots-instructions-put-owner
+    name: Replace bot instructions as acme owner
+    operationId: putBotInstructions
+    area: bots
+    method: PUT
+    path: /api/v1/bots/{botId}/instructions
+    persona: owner@acme.test
+    account: acme
+    path_params:
+      botId: 01JB0TC0NTRACT000000000001
+    body:
+      instructions: Always summarize action items with dates.
+    expected_status: 200
+    expected_json:
+      id: 01JB0TC0NTRACT000000000001
+      instructions: Always summarize action items with dates.
+    validate_schema: true
+
+  - id: bots-instructions-put-viewer-deny
+    name: Deny putBotInstructions as acme viewer (403)
+    operationId: putBotInstructions
+    area: bots
+    method: PUT
+    path: /api/v1/bots/{botId}/instructions
+    persona: viewer@acme.test
+    account: acme
+    path_params:
+      botId: 01JB0TC0NTRACT000000000001
+    body:
+      instructions: Denied
+    expected_status: 403
+    expected_json:
+      code: forbidden
+    validate_schema: true
+
+  - id: bots-instructions-put-cross-tenant-404
+    name: Cross-tenant putBotInstructions from globex returns 404
+    operationId: putBotInstructions
+    area: bots
+    method: PUT
+    path: /api/v1/bots/{botId}/instructions
+    persona: owner@globex.test
+    account: globex
+    path_params:
+      botId: 01JB0TC0NTRACT000000000001
+    body:
+      instructions: Cross tenant
+    expected_status: 404
+    expected_json:
+      code: not_found
+    validate_schema: true
+
+  - id: bots-instructions-put-invalid
+    name: Reject putBotInstructions missing instructions (422)
+    operationId: putBotInstructions
+    area: bots
+    method: PUT
+    path: /api/v1/bots/{botId}/instructions
+    persona: owner@acme.test
+    account: acme
+    path_params:
+      botId: 01JB0TC0NTRACT000000000001
+    body: {}
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      pointer: /instructions
+    validate_schema: true
+
+  # --- putBotGrants & getBotGrants ---
+  - id: bots-grants-put-owner
+    name: Replace bot grants as acme owner
+    operationId: putBotGrants
+    area: bots
+    method: PUT
+    path: /api/v1/bots/{botId}/grants
+    persona: owner@acme.test
+    account: acme
+    path_params:
+      botId: 01JB0TC0NTRACT000000000001
+    body:
+      grants:
+        - kind: mcp
+          ref: linear
+        - kind: skill
+          ref: morning-brief
+    expected_status: 200
+    expected_json:
+      id: 01JB0TC0NTRACT000000000001
+    validate_schema: true
+
+  - id: bots-grants-put-viewer-deny
+    name: Deny putBotGrants as acme viewer (403)
+    operationId: putBotGrants
+    area: bots
+    method: PUT
+    path: /api/v1/bots/{botId}/grants
+    persona: viewer@acme.test
+    account: acme
+    path_params:
+      botId: 01JB0TC0NTRACT000000000001
+    body:
+      grants: []
+    expected_status: 403
+    expected_json:
+      code: forbidden
+    validate_schema: true
+
+  - id: bots-grants-put-cross-tenant-404
+    name: Cross-tenant putBotGrants from globex returns 404
+    operationId: putBotGrants
+    area: bots
+    method: PUT
+    path: /api/v1/bots/{botId}/grants
+    persona: owner@globex.test
+    account: globex
+    path_params:
+      botId: 01JB0TC0NTRACT000000000001
+    body:
+      grants: []
+    expected_status: 404
+    expected_json:
+      code: not_found
+    validate_schema: true
+
+  - id: bots-grants-put-invalid
+    name: Reject putBotGrants with empty grant ref (422)
+    operationId: putBotGrants
+    area: bots
+    method: PUT
+    path: /api/v1/bots/{botId}/grants
+    persona: owner@acme.test
+    account: acme
+    path_params:
+      botId: 01JB0TC0NTRACT000000000001
+    body:
+      grants:
+        - kind: mcp
+          ref: ""
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      pointer: /grants/0/ref
+    validate_schema: true
+
+  - id: bots-grants-get-owner
+    name: Get bot grants as acme owner
+    operationId: getBotGrants
+    area: bots
+    method: GET
+    path: /api/v1/bots/{botId}/grants
+    persona: owner@acme.test
+    account: acme
+    path_params:
+      botId: 01JB0TC0NTRACT000000000001
+    expected_status: 200
+    expected_json:
+      id: 01JB0TC0NTRACT000000000001
+    validate_schema: true
+
+  - id: bots-grants-get-viewer
+    name: Get bot grants as acme viewer
+    operationId: getBotGrants
+    area: bots
+    method: GET
+    path: /api/v1/bots/{botId}/grants
+    persona: viewer@acme.test
+    account: acme
+    path_params:
+      botId: 01JB0TC0NTRACT000000000001
+    expected_status: 200
+    expected_json:
+      id: 01JB0TC0NTRACT000000000001
+    validate_schema: true
+
+  - id: bots-grants-get-cross-tenant-404
+    name: Cross-tenant getBotGrants from globex returns 404
+    operationId: getBotGrants
+    area: bots
+    method: GET
+    path: /api/v1/bots/{botId}/grants
+    persona: owner@globex.test
+    account: globex
+    path_params:
+      botId: 01JB0TC0NTRACT000000000001
+    expected_status: 404
+    expected_json:
+      code: not_found
+    validate_schema: true
+
+  # --- setBotPlacement (PUT /api/v1/bots/{botId}/placement) ---
+  - id: bots-placement-set-owner
+    name: Set bot placement as acme owner
+    operationId: setBotPlacement
+    area: bots
+    method: PUT
+    path: /api/v1/bots/{botId}/placement
+    persona: owner@acme.test
+    account: acme
+    path_params:
+      botId: 01JB0TC0NTRACT000000000001
+    body:
+      placement: host_with_failover
+      computer_id: 01JC0MP0000000000000000001
+    expected_status: 200
+    expected_json:
+      id: 01JB0TC0NTRACT000000000001
+      placement: host_with_failover
+      computer_id: 01JC0MP0000000000000000001
+    validate_schema: true
+
+  - id: bots-placement-set-viewer-deny
+    name: Deny setBotPlacement as acme viewer (403)
+    operationId: setBotPlacement
+    area: bots
+    method: PUT
+    path: /api/v1/bots/{botId}/placement
+    persona: viewer@acme.test
+    account: acme
+    path_params:
+      botId: 01JB0TC0NTRACT000000000001
+    body:
+      placement: companion
+    expected_status: 403
+    expected_json:
+      code: forbidden
+    validate_schema: true
+
+  - id: bots-placement-set-cross-tenant-404
+    name: Cross-tenant setBotPlacement from globex returns 404
+    operationId: setBotPlacement
+    area: bots
+    method: PUT
+    path: /api/v1/bots/{botId}/placement
+    persona: owner@globex.test
+    account: globex
+    path_params:
+      botId: 01JB0TC0NTRACT000000000001
+    body:
+      placement: companion
+    expected_status: 404
+    expected_json:
+      code: not_found
+    validate_schema: true
+
+  - id: bots-placement-set-invalid
+    name: Reject setBotPlacement with invalid placement (422)
+    operationId: setBotPlacement
+    area: bots
+    method: PUT
+    path: /api/v1/bots/{botId}/placement
+    persona: owner@acme.test
+    account: acme
+    path_params:
+      botId: 01JB0TC0NTRACT000000000001
+    body:
+      placement: nowhere
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      pointer: /placement
+    validate_schema: true
+
+  # --- exportBot (POST /api/v1/bots/{botId}/export) ---
+  - id: bots-export-owner
+    name: Export bot bundle as acme owner
+    operationId: exportBot
+    area: bots
+    method: POST
+    path: /api/v1/bots/{botId}/export
+    persona: owner@acme.test
+    account: acme
+    path_params:
+      botId: 01JB0TC0NTRACT000000000001
+    expected_status: 200
+    expected_json:
+      id: 01JB0TC0NTRACT000000000001
+    validate_schema: true
+
+  - id: bots-export-viewer
+    name: Export bot bundle as acme viewer
+    operationId: exportBot
+    area: bots
+    method: POST
+    path: /api/v1/bots/{botId}/export
+    persona: viewer@acme.test
+    account: acme
+    path_params:
+      botId: 01JB0TC0NTRACT000000000001
+    expected_status: 200
+    expected_json:
+      id: 01JB0TC0NTRACT000000000001
+    validate_schema: true
+
+  - id: bots-export-cross-tenant-404
+    name: Cross-tenant exportBot from globex returns 404
+    operationId: exportBot
+    area: bots
+    method: POST
+    path: /api/v1/bots/{botId}/export
+    persona: owner@globex.test
+    account: globex
+    path_params:
+      botId: 01JB0TC0NTRACT000000000001
+    expected_status: 404
+    expected_json:
+      code: not_found
+    validate_schema: true
+
+  # --- deleteBot (DELETE /api/v1/bots/{botId}) ---
+  - id: bots-delete-member-deny
+    name: Deny deleteBot as acme member without bot:admin (403)
+    operationId: deleteBot
+    area: bots
+    method: DELETE
+    path: /api/v1/bots/{botId}
+    persona: member@acme.test
+    account: acme
+    path_params:
+      botId: 01JB0TC0NTRACT000000000001
+    expected_status: 403
+    expected_json:
+      code: forbidden
+    validate_schema: true
+
+  - id: bots-delete-viewer-deny
+    name: Deny deleteBot as acme viewer (403)
+    operationId: deleteBot
+    area: bots
+    method: DELETE
+    path: /api/v1/bots/{botId}
+    persona: viewer@acme.test
+    account: acme
+    path_params:
+      botId: 01JB0TC0NTRACT000000000001
+    expected_status: 403
+    expected_json:
+      code: forbidden
+    validate_schema: true
+
+  - id: bots-delete-approver-deny
+    name: Deny deleteBot as acme approver (403)
+    operationId: deleteBot
+    area: bots
+    method: DELETE
+    path: /api/v1/bots/{botId}
+    persona: approver@acme.test
+    account: acme
+    path_params:
+      botId: 01JB0TC0NTRACT000000000001
+    expected_status: 403
+    expected_json:
+      code: forbidden
+    validate_schema: true
+
+  - id: bots-delete-cross-tenant-404
+    name: Cross-tenant deleteBot from globex returns 404
+    operationId: deleteBot
+    area: bots
+    method: DELETE
+    path: /api/v1/bots/{botId}
+    persona: owner@globex.test
+    account: globex
+    path_params:
+      botId: 01JB0TC0NTRACT000000000001
+    expected_status: 404
+    expected_json:
+      code: not_found
+    validate_schema: true
+
+  - id: bots-delete-owner
+    name: Delete bot as acme owner (204)
+    operationId: deleteBot
+    area: bots
+    method: DELETE
+    path: /api/v1/bots/{botId}
+    persona: owner@acme.test
+    account: acme
+    path_params:
+      botId: 01JB0TC0NTRACT000000000001
+    expected_status: 204
+    validate_schema: true
+
+  - id: bots-delete-admin
+    name: Delete member-created bot as acme admin (204)
+    operationId: deleteBot
+    area: bots
+    method: DELETE
+    path: /api/v1/bots/{botId}
+    persona: admin@acme.test
+    account: acme
+    path_params:
+      botId: 01JB0TC0NTRACT000000000002
+    expected_status: 204
+    validate_schema: true
+
+  - id: bots-delete-imported-owner
+    name: Delete imported bot as acme owner (204)
+    operationId: deleteBot
+    area: bots
+    method: DELETE
+    path: /api/v1/bots/{botId}
+    persona: owner@acme.test
+    account: acme
+    path_params:
+      botId: 01JB0TC0NTRACT000000000003
+    expected_status: 204
+    validate_schema: true

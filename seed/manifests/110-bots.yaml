@@ -1,0 +1,158 @@
+# Seeded bots (`SEED-BOTS`, docs/spec/SEED.md).
+# Creates four bots in `acme` (`atlas`, `scout`, `ledger`, `relay`) and one bot
+# in `globex` (`nova`, within `free` plan's 1-bot limit for cross-tenant checks),
+# all with model roles configured on `fake` / `fake-smart`.
+# Loaded after 020-accounts; idempotent natural-key upsert on [account_id, name].
+version: 1
+name: 110-bots
+depends_on:
+  - 020-accounts
+entity: bots
+natural_key: [account_id, name]
+tenant_scoped: true
+records:
+  # --- Account: acme (Acme Robotics, pro) ---
+  - id: 01J0SEED0000000000000B0T01
+    account_id: 01J0000000000000000000ACME
+    name: atlas
+    avatar: atlas
+    instructions: |
+      You are Atlas, Acme Robotics' primary operations assistant. Coordinate CRM
+      lead exports, weekly reports, ops channel routing, and morning briefings.
+      Always ask for human approval before external send or publish actions.
+    models:
+      main:
+        engine: fake
+        model: fake-smart
+      computer:
+        engine: fake
+        model: fake-smart
+      approval:
+        engine: fake
+        model: fake-smart
+      upkeep:
+        engine: fake
+        model: fake-smart
+    computer_id: null
+    placement: local
+    approval_mode: ask
+    memory_on: true
+    version: 1
+    deleted_at: null
+    created_at: "2026-01-01T00:00:00Z"
+
+  - id: 01J0SEED0000000000000B0T02
+    account_id: 01J0000000000000000000ACME
+    name: scout
+    avatar: scout
+    instructions: |
+      You are Scout, Acme Robotics' research and lead-qualification specialist.
+      Investigate customer leads, summarize findings with sources, and hand
+      structured briefs back to Atlas in the ops channel.
+    models:
+      main:
+        engine: fake
+        model: fake-smart
+      computer:
+        engine: fake
+        model: fake-smart
+      approval:
+        engine: fake
+        model: fake-smart
+      upkeep:
+        engine: fake
+        model: fake-smart
+    computer_id: null
+    placement: local
+    approval_mode: ask
+    memory_on: true
+    version: 1
+    deleted_at: null
+    created_at: "2026-01-01T00:00:00Z"
+
+  - id: 01J0SEED0000000000000B0T03
+    account_id: 01J0000000000000000000ACME
+    name: ledger
+    avatar: ledger
+    instructions: |
+      You are Ledger, Acme Robotics' finance and weekly reporting analyst.
+      Reconcile pipeline metrics, compile revenue digests, and never approve
+      payments or financial mutations without explicit human sign-off.
+    models:
+      main:
+        engine: fake
+        model: fake-smart
+      computer:
+        engine: fake
+        model: fake-smart
+      approval:
+        engine: fake
+        model: fake-smart
+      upkeep:
+        engine: fake
+        model: fake-smart
+    computer_id: null
+    placement: local
+    approval_mode: ask
+    memory_on: true
+    version: 1
+    deleted_at: null
+    created_at: "2026-01-01T00:00:00Z"
+
+  - id: 01J0SEED0000000000000B0T04
+    account_id: 01J0000000000000000000ACME
+    name: relay
+    avatar: relay
+    instructions: |
+      You are Relay, Acme Robotics' build-watch and incident triage coordinator.
+      Monitor webhook build alerts, deduplicate repeat failures, and notify the
+      team concisely when regressions appear.
+    models:
+      main:
+        engine: fake
+        model: fake-smart
+      computer:
+        engine: fake
+        model: fake-smart
+      approval:
+        engine: fake
+        model: fake-smart
+      upkeep:
+        engine: fake
+        model: fake-smart
+    computer_id: null
+    placement: cloud
+    approval_mode: ask
+    memory_on: true
+    version: 1
+    deleted_at: null
+    created_at: "2026-01-01T00:00:00Z"
+
+  # --- Account: globex (Globex, free; 1-bot plan limit, cross-tenant isolation) ---
+  - id: 01J0SEED0000000000000B0T11
+    account_id: 01J0000000000000000000GLOB
+    name: nova
+    avatar: nova
+    instructions: |
+      You are Nova, Globex's workspace assistant. Answer tenant-scoped queries
+      and keep all workspace notes isolated to Globex.
+    models:
+      main:
+        engine: fake
+        model: fake-smart
+      computer:
+        engine: fake
+        model: fake-smart
+      approval:
+        engine: fake
+        model: fake-smart
+      upkeep:
+        engine: fake
+        model: fake-smart
+    computer_id: null
+    placement: local
+    approval_mode: ask
+    memory_on: true
+    version: 1
+    deleted_at: null
+    created_at: "2026-01-01T00:00:00Z"
