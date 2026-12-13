@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -432,12 +433,15 @@ func (g *PeerGate) Admit(ctx context.Context, d collab.PeerDelivery) (collab.Gat
 	if d.To.AccountID != acct {
 		return collab.GateDecision{}, ports.ErrNotFound
 	}
+	if strings.TrimSpace(d.From.AccountID) == "" {
+		return collab.GateDecision{}, fmt.Errorf("collab fake: sender account id is required: %w", ports.ErrInvalidInput)
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if d.Hop > g.MaxHop {
 		return collab.GateDecision{}, collab.ErrPeerRefused
 	}
-	crossAccount := d.From.AccountID != "" && d.From.AccountID != acct
+	crossAccount := d.From.AccountID != acct
 	hasGrant := g.grants[peerGrantKey{accountID: acct, fromAddress: d.From.Address, toBotID: d.To.BotID}]
 	hold := func() collab.GateDecision {
 		g.seq++

@@ -173,6 +173,14 @@ func TestPeerGateModesGrantsAndHopGuard(t *testing.T) {
 		return collab.Endpoint{Address: "@atlas", AccountID: acme, BotID: atlas, InboundMode: mode}
 	}
 
+	// Missing or blank sender AccountID must fail closed even on allow_all.
+	for _, blankAcct := range []string{"", "   "} {
+		missingFrom := collab.Endpoint{Address: "@scout", AccountID: blankAcct, BotID: scout}
+		if _, err := g.Admit(acmeCtx(), collab.PeerDelivery{From: missingFrom, To: to("allow_all")}); !errors.Is(err, ports.ErrInvalidInput) {
+			t.Fatalf("empty From.AccountID (%q) err = %v, want ErrInvalidInput", blankAcct, err)
+		}
+	}
+
 	// Same-account allow_all delivers immediately.
 	d, err := g.Admit(acmeCtx(), collab.PeerDelivery{From: from, To: to("allow_all")})
 	if err != nil || d.Outcome != collab.GateDelivered {
