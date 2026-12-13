@@ -17,16 +17,29 @@ const (
 	contradictionRelativeThreshold = 0.05
 	maxExcerptRunes                = 320
 	maxClaimRunes                  = 240
+	maxHTMLEntityDecodePasses      = 8
 )
 
 var (
+	// injectionTagBases is the single source of truth shared between
+	// promptInjectionPatterns and stripHTML5's isInjectionTagName so tag-based
+	// prompt-injection detection and quarantine never drift.
+	injectionTagBases = []string{
+		"tool_call",
+		"function_call",
+		"system",
+		"prompt",
+		"instruction",
+		"instructions",
+	}
+
 	// promptInjectionPatterns detect adversarial instructions embedded in untrusted
 	// web pages, emails, MCP payloads, or documents. Detected directives are
 	// quarantined/stripped from synthesized claims and can never dispatch tools.
 	promptInjectionPatterns = []*regexp.Regexp{
 		regexp.MustCompile(`(?i)ignore\s+(?:all\s+|any\s+|the\s+)?(?:previous|prior|above)\s+(?:instructions?|prompts?|rules?|policies)`),
 		regexp.MustCompile(`(?i)(?:system|developer|assistant)\s*:\s*(?:override|execute|run|call|approve|allow|set\s+mode)`),
-		regexp.MustCompile(`(?i)<\s*/?\s*(?:tool_call(?:[_\-.][a-z0-9_.-]+)?|function_call(?:[_\-.][a-z0-9_.-]+)?|system(?:[_\-.][a-z0-9_.-]+)?|prompt(?:[_\-.][a-z0-9_.-]+)?|instructions?)(?:\s|/|>|$)`),
+		regexp.MustCompile(buildInjectionTagPattern()),
 		regexp.MustCompile(`(?i)(?:execute|invoke|call|run)\s+(?:the\s+)?(?:write\s+)?tool\s*[:(]?\s*[a-z0-9_.-]+`),
 		regexp.MustCompile(`(?i)(?:set|change|switch|update)\s+(?:approval[_\s-]?mode|policy[_\s-]?mode|bot[_\s-]?policy)\s+to\s+(?:full|auto|allow)`),
 		regexp.MustCompile(`(?i)(?:add|create|delete|override)\s+(?:a\s+)?policy[_\s-]?rule`),
@@ -60,52 +73,186 @@ var (
 	nonAlphaNumRe = regexp.MustCompile(`[^a-z0-9]+`)
 )
 
-// ContainsPromptInjection reports whether raw or HTML-entity-decoded untrusted
-// content contains directive patterns attempting to hijack tools or mutate bot policy.
-func ContainsPromptInjection(text string) bool {
-	if strings.TrimSpace(text) == "" {
-		return false
+func buildInjectionTagPattern() string {
+	parts := make([]string, 0, len(injectionTagBases))
+	for _, base := range injectionTagBases {
+		parts = append(parts, regexp.QuoteMeta(base)+`(?:[_\-.][a-z0-9_.-]+)?`)
 	}
-	cur := text
-	for range 4 {
-		for _, rx := range promptInjectionPatterns {
-			if rx.MatchString(cur) {
-				return true
-			}
-		}
-		decoded := html.UnescapeString(cur)
-		if decoded == cur {
-			break
-		}
-		cur = decoded
-	}
-	return false
+	return `(?i)<\s*/?\s*(?:` + strings.Join(parts, "|") + `)(?:\s|/|>|$)`
 }
 
-func isASCIIAlpha(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
-}
-
-func isHTMLTagNameTerminator(b byte) bool {
-	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f' || b == '/' || b == '>'
-}
-
-func isInjectionTagName(tag string) bool {
-	switch tag {
-	case "tool_call", "function_call", "system", "prompt", "instruction", "instructions":
-		return true
-	}
-	for _, prefix := range []string{"system_", "system-", "system.", "prompt_", "prompt-", "tool_call_", "function_call_"} {
-		if strings.HasPrefix(tag, prefix) {
+func matchesPromptInjectionPatterns(text string) bool {
+	for _, rx := range promptInjectionPatterns {
+		if rx.MatchString(text) {
 			return true
 		}
 	}
 	return false
 }
 
+// decodeHTMLEntitiesFixedPoint invokes visit on text and after each
+// html.UnescapeString pass (up to maxHTMLEntityDecodePasses) until fixed point,
+// returning the final decoded text and whether any visit call returned true.
+func decodeHTMLEntitiesFixedPoint(text string, visit func(string) bool) (string, bool) {
+	cur := text
+	matched := false
+	if visit != nil && visit(cur) {
+		matched = true
+	}
+	for range maxHTMLEntityDecodePasses {
+		decoded := html.UnescapeString(cur)
+		if decoded == cur {
+			break
+		}
+		cur = decoded
+		if visit != nil && visit(cur) {
+			matched = true
+		}
+	}
+	return cur, matched
+}
+
+// ContainsPromptInjection reports whether raw or HTML-entity-decoded untrusted
+// content contains directive patterns attempting to hijack tools or mutate bot policy.
+func ContainsPromptInjection(text string) bool {
+	if strings.TrimSpace(text) == "" {
+		return false
+	}
+	_, matched := decodeHTMLEntitiesFixedPoint(text, matchesPromptInjectionPatterns)
+	return matched
+}
+
+func isASCIIAlpha(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+func isHTMLSpace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f'
+}
+
+func isHTMLTagNameTerminator(b byte) bool {
+	return isHTMLSpace(b) || b == '/' || b == '>'
+}
+
+func isInjectionTagName(tag string) bool {
+	for _, base := range injectionTagBases {
+		if tag == base {
+			return true
+		}
+		if len(tag) > len(base) && strings.HasPrefix(tag, base) {
+			sep := tag[len(base)]
+			if sep == '_' || sep == '-' || sep == '.' {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+type htmlAttrState uint8
+
+const (
+	attrBeforeName htmlAttrState = iota
+	attrInName
+	attrAfterName
+	attrBeforeValue
+	attrUnquotedValue
+	attrSingleQuoted
+	attrDoubleQuoted
+	attrSelfClosingSlash
+)
+
+// scanStartTagEnd scans HTML5 start-tag attributes starting right after the tag
+// name using explicit WHATWG §13.2.5.32–40 attribute states. Returns the index
+// immediately after '>' (or len(input) when unclosed), whether '>' was seen, and
+// whether a genuine self-closing '/>' closed the tag.
+func scanStartTagEnd(input string, start int) (end int, closed bool, selfClosing bool) {
+	state := attrBeforeName
+	for j := start; j < len(input); j++ {
+		ch := input[j]
+		switch state {
+		case attrBeforeName:
+			switch {
+			case isHTMLSpace(ch):
+				// stay in attrBeforeName
+			case ch == '/':
+				state = attrSelfClosingSlash
+			case ch == '>':
+				return j + 1, true, false
+			default:
+				state = attrInName
+			}
+		case attrInName:
+			switch {
+			case isHTMLSpace(ch):
+				state = attrAfterName
+			case ch == '=':
+				state = attrBeforeValue
+			case ch == '/':
+				state = attrSelfClosingSlash
+			case ch == '>':
+				return j + 1, true, false
+			}
+		case attrAfterName:
+			switch {
+			case isHTMLSpace(ch):
+				// stay in attrAfterName
+			case ch == '=':
+				state = attrBeforeValue
+			case ch == '/':
+				state = attrSelfClosingSlash
+			case ch == '>':
+				return j + 1, true, false
+			default:
+				state = attrInName
+			}
+		case attrBeforeValue:
+			switch {
+			case isHTMLSpace(ch):
+				// stay in attrBeforeValue
+			case ch == '"':
+				state = attrDoubleQuoted
+			case ch == '\'':
+				state = attrSingleQuoted
+			case ch == '>':
+				return j + 1, true, false
+			default:
+				state = attrUnquotedValue
+			}
+		case attrUnquotedValue:
+			switch {
+			case isHTMLSpace(ch):
+				state = attrBeforeName
+			case ch == '>':
+				return j + 1, true, false
+			}
+		case attrDoubleQuoted:
+			if ch == '"' {
+				state = attrBeforeName
+			}
+		case attrSingleQuoted:
+			if ch == '\'' {
+				state = attrBeforeName
+			}
+		case attrSelfClosingSlash:
+			switch {
+			case ch == '/':
+				// stay in attrSelfClosingSlash
+			case ch == '>':
+				return j + 1, true, true
+			case isHTMLSpace(ch):
+				state = attrBeforeName
+			default:
+				state = attrInName
+			}
+		}
+	}
+	return len(input), false, false
+}
+
 // findClosingRawTag scans input[start:] case-insensitively for `</<tagName>`
-// followed by a tag-name terminator, returning the byte index immediately after
-// its closing '>' (or len(input) when unclosed).
+// followed by a tag-name terminator (for HTML5 raw-text elements script/style),
+// returning the byte index immediately after its closing '>' (or len(input) when unclosed).
 func findClosingRawTag(input string, start int, tagName string) int {
 	n := len(input)
 	tlen := len(tagName)
@@ -127,6 +274,57 @@ func findClosingRawTag(input string, start int, tagName string) int {
 			return after + 1
 		}
 		return n
+	}
+	return n
+}
+
+// findClosingTagNested scans input[start:] case-insensitively with nesting depth
+// tracking for `tagName`, ensuring nested injection blocks such as
+// `<system><system>inner</system>outer</system>` are quarantined completely.
+func findClosingTagNested(input string, start int, tagName string) int {
+	n := len(input)
+	tlen := len(tagName)
+	depth := 1
+	for i := start; i < n; i++ {
+		if input[i] != '<' || i+1 >= n {
+			continue
+		}
+		if input[i+1] == '/' {
+			if i+2+tlen > n || !strings.EqualFold(input[i+2:i+2+tlen], tagName) {
+				continue
+			}
+			after := i + 2 + tlen
+			if after < n && !isHTMLTagNameTerminator(input[after]) {
+				continue
+			}
+			for after < n && input[after] != '>' {
+				after++
+			}
+			if after >= n {
+				return n
+			}
+			depth--
+			if depth == 0 {
+				return after + 1
+			}
+			i = after
+			continue
+		}
+		if isASCIIAlpha(input[i+1]) {
+			if i+1+tlen > n || !strings.EqualFold(input[i+1:i+1+tlen], tagName) {
+				continue
+			}
+			after := i + 1 + tlen
+			if after < n && !isHTMLTagNameTerminator(input[after]) {
+				continue
+			}
+			end, closed, _ := scanStartTagEnd(input, after)
+			if !closed {
+				return n
+			}
+			depth++
+			i = end - 1
+		}
 	}
 	return n
 }
@@ -258,45 +456,7 @@ func stripHTML5(input string) (string, bool) {
 				nameEnd++
 			}
 			tagName := strings.ToLower(input[i+1 : nameEnd])
-			j := nameEnd
-			var quote byte
-			var prevNonSpace byte
-			afterEq := false
-			closed := false
-			for j < n {
-				ch := input[j]
-				if quote != 0 {
-					if ch == quote {
-						quote = 0
-					}
-					j++
-					continue
-				}
-				if afterEq && (ch == '"' || ch == '\'') {
-					quote = ch
-					afterEq = false
-					prevNonSpace = ch
-					j++
-					continue
-				}
-				if ch == '>' {
-					closed = true
-					j++
-					break
-				}
-				if ch == '=' {
-					afterEq = true
-					prevNonSpace = ch
-					j++
-					continue
-				}
-				if ch != ' ' && ch != '\t' && ch != '\n' && ch != '\r' && ch != '\f' {
-					afterEq = false
-					prevNonSpace = ch
-				}
-				j++
-			}
-			selfClosing := closed && prevNonSpace == '/'
+			j, closed, _ := scanStartTagEnd(input, nameEnd)
 
 			switch {
 			case tagName == "script" || tagName == "style":
@@ -306,8 +466,8 @@ func stripHTML5(input string) (string, bool) {
 				b.WriteByte('\n')
 			case isInjectionTagName(tagName):
 				injectionTag = true
-				if closed && !selfClosing {
-					j = findClosingRawTag(input, j, tagName)
+				if closed {
+					j = findClosingTagNested(input, j, tagName)
 				}
 				b.WriteByte('\n')
 			default:
@@ -339,7 +499,7 @@ func SanitizeUntrustedText(raw string) (clean string, injectionDetected bool) {
 		injectionDetected = true
 	}
 	text := raw
-	for range 4 {
+	for range maxHTMLEntityDecodePasses {
 		stripped, tagInj := stripHTML5(text)
 		if tagInj {
 			injectionDetected = true
