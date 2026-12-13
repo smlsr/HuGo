@@ -18,6 +18,14 @@ export type DiscoveredIntegrationRecord = components['schemas']['DiscoveredInteg
 export type IntegrationDecisionRequest = components['schemas']['IntegrationDecisionRequest'];
 export type IntegrationDecisionResponse = components['schemas']['IntegrationDecisionResponse'];
 
+export interface ExtractedQuestionItem {
+  approvalId: string;
+  status: string;
+  answer?: string;
+  answeredBy?: string;
+  question: QuestionAskedData;
+}
+
 export class ApiQueryError extends Error {
   readonly status: number;
   readonly code?: string;
@@ -132,16 +140,22 @@ export function extractDiscoveredIntegrations(
   return out;
 }
 
+export function isQuestionApproval(approval: ApprovalRecord): boolean {
+  const detail = extractApprovalDetail(approval);
+  return asRecord(detail?.question) !== null;
+}
+
 export function extractQuestionsFromApprovals(
   approvals: readonly ApprovalRecord[],
-): QuestionAskedData[] {
-  const out: QuestionAskedData[] = [];
+): ExtractedQuestionItem[] {
+  const out: ExtractedQuestionItem[] = [];
   for (const item of approvals) {
     const detail = extractApprovalDetail(item);
     const raw = asRecord(detail?.question);
     if (!raw) continue;
-    const id = readString(raw, 'id') ?? item.id ?? '';
-    if (!id) continue;
+    const approvalId = item.id ?? '';
+    const questionId = readString(raw, 'id') ?? approvalId;
+    if (!approvalId || !questionId) continue;
     const kindRaw = readString(raw, 'kind');
     const kind: QuestionAskedData['kind'] =
       kindRaw === 'request_secret' || kindRaw === 'signin' ? kindRaw : 'ask_user';
@@ -150,10 +164,16 @@ export function extractQuestionsFromApprovals(
       ? choicesRaw.filter((c): c is string => typeof c === 'string')
       : undefined;
     out.push({
-      id,
-      kind,
-      prompt: readString(raw, 'prompt') ?? item.summary,
-      choices,
+      approvalId,
+      status: item.status ?? 'open',
+      answer: item.answer,
+      answeredBy: item.answered_by,
+      question: {
+        id: questionId,
+        kind,
+        prompt: readString(raw, 'prompt') ?? item.summary,
+        choices,
+      },
     });
   }
   return out;
@@ -227,17 +247,9 @@ export async function fetchConversationApprovals(
   }
 
   const items = data.items ?? [];
-  const exactConversation = items.filter(
+  return items.filter(
     (item) => approvalConversationId(item) === params.conversationId,
   );
-  if (exactConversation.length > 0) {
-    return exactConversation;
-  }
-  const byBot = items.filter((item) => approvalBotId(item) === params.botId);
-  if (byBot.length > 0) {
-    return byBot;
-  }
-  return items.filter((item) => (item.status ?? 'open') === 'open');
 }
 
 export async function fetchBotSignInRequests(
@@ -271,13 +283,31 @@ export interface ApprovalAnswerOutcome {
   queued: boolean;
 }
 
+function truncateUtf8Bytes(input: string, maxBytes: number): string {
+  const trimmed = input.trim();
+  const encoder = new TextEncoder();
+  if (encoder.encode(trimmed).length <= maxBytes) {
+    return trimmed;
+  }
+  let out = '';
+  let used = 0;
+  for (const ch of trimmed) {
+    const chLen = encoder.encode(ch).length;
+    if (used + chLen > maxBytes) break;
+    out += ch;
+    used += chLen;
+  }
+  return out.trim();
+}
+
 export async function answerApprovalRequest(
   api: ApiClient,
   approvalId: string,
   answer: ApprovalAnswer,
   note?: string,
 ): Promise<ApprovalAnswerOutcome> {
-  const body: Record<string, unknown> = note ? { answer, note } : { answer };
+  const safeNote = note ? truncateUtf8Bytes(note, 1000) : '';
+  const body: Record<string, unknown> = safeNote ? { answer, note: safeNote } : { answer };
   const result = await api.POST('/api/v1/approvals/{approvalId}/answer', {
     params: {
       path: { approvalId },

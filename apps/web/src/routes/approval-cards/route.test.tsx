@@ -31,6 +31,7 @@ const VIEWER_USER: AuthUser = {
 const OWNER_PERMS: readonly PermissionCheck[] = [
   { obj: 'approval', act: 'read' },
   { obj: 'approval', act: 'answer' },
+  { obj: 'computer', act: 'read' },
   { obj: 'policy', act: 'admin' },
   { obj: 'signin', act: 'write' },
   { obj: 'sign_in', act: 'read' },
@@ -671,5 +672,154 @@ describe('WEB-APPROVAL-CARDS (S04) approval, question, MFA, routine batch, and d
     await waitFor(() => {
       expect(container.querySelector('[data-state="empty"]')).toBeInTheDocument();
     });
+  });
+
+  it('R1(#9, #10, #11, #12, #14, Opus §3): enforces read-only request_secret, strict conversation filtering, single question card using approval.id, split MFA/takeover permissions, and domain-less MFA submit', async () => {
+    const user = userEvent.setup();
+    const postCalls: Array<{ path: string; body: unknown }> = [];
+    const getPaths: string[] = [];
+
+    // #10: Conversation with zero matching approvals stays empty (no cross-conversation/bot bleed)
+    const otherConvFetch = vi.fn(async (req: Request) => {
+      const url = new URL(req.url, 'http://localhost');
+      if (url.pathname === '/api/v1/approvals') {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                id: 'apr_other_conv',
+                kind: 'send',
+                summary: 'Belongs to another conversation',
+                status: 'open',
+                detail: {
+                  bot_id: '01J0SEED0000000000000B0T01',
+                  conversation_id: '01J0SEED000000000000C0NV99',
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ items: [] }), { status: 200 });
+    });
+    const { unmount: unmountOther } = renderApprovalCards({ fetchImpl: otherConvFetch });
+    await waitFor(() => {
+      expect(document.querySelector('[data-state="empty"]')).toBeInTheDocument();
+    });
+    expect(screen.queryByText('Belongs to another conversation')).not.toBeInTheDocument();
+    unmountOther();
+
+    // #9 + #11: Question approvals render ONCE (never duplicated as ApprovalCard), request_secret is read-only,
+    // ask_user answers with approval.id (NOT detail.question.id)
+    const questionFetch = vi.fn(async (req: Request) => {
+      const url = new URL(req.url, 'http://localhost');
+      getPaths.push(url.pathname);
+      if (url.pathname === '/api/v1/approvals') {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                id: 'apr_secret_1',
+                kind: 'change',
+                summary: 'Provide API key',
+                status: 'open',
+                detail: {
+                  conversation_id: '01J0SEED000000000000C0NV01',
+                  question: {
+                    id: 'q_secret_nested',
+                    kind: 'request_secret',
+                    prompt: 'Enter Stripe production key',
+                  },
+                },
+              },
+              {
+                id: 'apr_ask_real_id',
+                kind: 'change',
+                summary: 'Pick environment',
+                status: 'open',
+                detail: {
+                  conversation_id: '01J0SEED000000000000C0NV01',
+                  question: {
+                    id: 'q_nested_different_id',
+                    kind: 'ask_user',
+                    prompt: 'Deploy to staging or prod?',
+                    choices: ['Staging', 'Prod'],
+                  },
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (req.method === 'POST') {
+        postCalls.push({ path: url.pathname, body: await req.json() });
+        if (url.pathname.endsWith('/mfa-code')) {
+          return new Response(
+            JSON.stringify({
+              request_id: 'sir_approver_1',
+              strategy: 'hitl_quick_entry',
+              accepted: true,
+              attempt: 1,
+              attempts_remaining: 2,
+              expires_at: '2026-12-13T04:00:00Z',
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ id: 'apr_ask_real_id', status: 'answered' }), {
+          status: 200,
+        });
+      }
+      return new Response(JSON.stringify({ items: [] }), { status: 200 });
+    });
+
+    // #12: Approver role has approval:read/answer + signin:write, NO sign_in:read/write, NO computer:read
+    renderApprovalCards({
+      fetchImpl: questionFetch,
+      permissions: [
+        { obj: 'approval', act: 'read' },
+        { obj: 'approval', act: 'answer' },
+        { obj: 'signin', act: 'write' },
+      ],
+      initialSignInRequests: [
+        {
+          id: 'sir_approver_1',
+          site: 'https://id.acme.test:8443/login?next=/home',
+          computer_id: '01J0SEED000000000000CMP001',
+          status: 'pending',
+        },
+      ],
+    });
+
+    // #11: Zero duplicate ApprovalCards rendered for question-bearing approvals
+    expect(await screen.findByTestId('question-secret-readonly')).toHaveTextContent(
+      'Enter this secret in the HUGO desktop app.',
+    );
+    expect(screen.queryByTestId('approval-card')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('question-input')).not.toBeInTheDocument();
+
+    // #11 + Opus §3: Answering ask_user POSTs to approval.id ('apr_ask_real_id'), NOT detail.question.id
+    await user.click(screen.getByTestId('question-choice-0'));
+    await waitFor(() => {
+      expect(screen.getByTestId('question-card-answered')).toBeInTheDocument();
+    });
+    expect(postCalls).toContainEqual({
+      path: '/api/v1/approvals/apr_ask_real_id/answer',
+      body: { answer: 'allow_once', note: 'Staging' },
+    });
+
+    // #12 + #14: Approver can submit MFA code (omitting domain & challenge_id), takeover fallback is disabled,
+    // and GET /api/v1/sign-in-requests was never called without sign_in:read
+    expect(screen.getByTestId('mfa-takeover-fallback')).toBeDisabled();
+    await user.type(screen.getByTestId('mfa-code-input'), '123456');
+    await user.click(screen.getByTestId('mfa-code-submit'));
+    expect(await screen.findByTestId('mfa-code-result')).toBeInTheDocument();
+    expect(postCalls).toContainEqual({
+      path: '/api/v1/sign-in-requests/sir_approver_1/mfa-code',
+      body: { code: '123456' },
+    });
+    expect(getPaths).not.toContain('/api/v1/sign-in-requests');
   });
 });

@@ -33,6 +33,7 @@ import {
   extractRoutineBatchName,
   fetchBotSignInRequests,
   fetchConversationApprovals,
+  isQuestionApproval,
   isRoutineBatchApproval,
   submitMfaCodeRequest,
   takeOverSignInRequest,
@@ -106,11 +107,17 @@ function parseApprovalIdFromLocation(hash: string, searchStr: string): string | 
 
 interface MfaQuickEntryCardProps {
   request: SignInRequestRecord;
-  canSubmit: boolean;
+  canSubmitMfa: boolean;
+  canTakeOver: boolean;
   onNavigate?: (to: string) => void;
 }
 
-function MfaQuickEntryCard({ request, canSubmit, onNavigate }: MfaQuickEntryCardProps) {
+function MfaQuickEntryCard({
+  request,
+  canSubmitMfa,
+  canTakeOver,
+  onNavigate,
+}: MfaQuickEntryCardProps) {
   const api = useApiClient();
   const [code, setCode] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -123,7 +130,7 @@ function MfaQuickEntryCard({ request, canSubmit, onNavigate }: MfaQuickEntryCard
   const sanitizedDigits = code.replace(/\s+/g, '');
 
   const handleSubmit = async () => {
-    if (!canSubmit || submitting || requestId === '' || sanitizedDigits === '') {
+    if (!canSubmitMfa || submitting || requestId === '' || sanitizedDigits === '') {
       return;
     }
     const payloadCode = sanitizedDigits;
@@ -134,8 +141,6 @@ function MfaQuickEntryCard({ request, canSubmit, onNavigate }: MfaQuickEntryCard
     try {
       const res = await submitMfaCodeRequest(api, requestId, {
         code: payloadCode,
-        challenge_id: requestId,
-        domain: request.site,
       });
       if (res.status >= 400 || !res.data) {
         const errInfo = extractActionErrorFromResult({
@@ -154,7 +159,7 @@ function MfaQuickEntryCard({ request, canSubmit, onNavigate }: MfaQuickEntryCard
   };
 
   const handleTakeoverFallback = async () => {
-    if (!canSubmit || escalating || requestId === '') {
+    if (!canTakeOver || escalating || requestId === '') {
       return;
     }
     setEscalating(true);
@@ -213,7 +218,7 @@ function MfaQuickEntryCard({ request, canSubmit, onNavigate }: MfaQuickEntryCard
             placeholder="Enter 6-digit code"
             maxLength={8}
             value={code}
-            disabled={!canSubmit || submitting || Boolean(result?.accepted)}
+            disabled={!canSubmitMfa || submitting || Boolean(result?.accepted)}
             onChange={(e) => setCode(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
@@ -278,7 +283,7 @@ function MfaQuickEntryCard({ request, canSubmit, onNavigate }: MfaQuickEntryCard
         <Button
           data-testid="mfa-code-submit"
           variant="primary"
-          disabled={!canSubmit || submitting || sanitizedDigits.length === 0 || Boolean(result?.accepted)}
+          disabled={!canSubmitMfa || submitting || sanitizedDigits.length === 0 || Boolean(result?.accepted)}
           onClick={() => void handleSubmit()}
         >
           {submitting ? 'Submitting…' : 'Submit code'}
@@ -286,7 +291,7 @@ function MfaQuickEntryCard({ request, canSubmit, onNavigate }: MfaQuickEntryCard
         <Button
           data-testid="mfa-takeover-fallback"
           variant="outline"
-          disabled={!canSubmit || escalating}
+          disabled={!canTakeOver || escalating}
           onClick={() => void handleTakeoverFallback()}
         >
           {escalating ? 'Opening browser…' : 'Take over browser'}
@@ -454,11 +459,17 @@ export function ApprovalCardsScreen({
 
   const canRead = hasPermission('approval', 'read');
   const canAnswer = hasPermission('approval', 'answer');
-  const canSubmitMfa = hasPermission('signin', 'write') || hasPermission('sign_in', 'write');
+  const canReadSignIn = hasPermission('sign_in', 'read');
+  const canSubmitMfa = hasPermission('signin', 'write');
+  const canTakeOverSignIn =
+    hasPermission('sign_in', 'write') && hasPermission('computer', 'read');
   const canDecideDiscovery = hasPermission('integration_policy', 'write');
 
   const [outcomesById, setOutcomesById] = useState<
     Record<string, { answer: ApprovalAnswer; queued: boolean }>
+  >({});
+  const [answeredQuestionsById, setAnsweredQuestionsById] = useState<
+    Record<string, { questionId: string; kind: QuestionAnswerPayload['kind']; answer: string }>
   >({});
   const [batchSubmitting, setBatchSubmitting] = useState(false);
   const [batchResult, setBatchResult] = useState<string | null>(null);
@@ -476,20 +487,28 @@ export function ApprovalCardsScreen({
   const signInQuery = useQuery({
     queryKey: approvalCardsQueryKeys.signInRequests(botId),
     queryFn: ({ signal }) => fetchBotSignInRequests(api, botId, signal),
-    enabled: permissionsLoaded && canRead && initialSignInRequests === undefined,
+    enabled:
+      permissionsLoaded && canRead && canReadSignIn && initialSignInRequests === undefined,
     retry: false,
   });
 
   const approvals = approvalsQuery.data ?? [];
   const signInRequests = initialSignInRequests ?? signInQuery.data ?? [];
 
+  const nonQuestionApprovals = useMemo(
+    () => approvals.filter((item) => !isQuestionApproval(item)),
+    [approvals],
+  );
   const openApprovals = useMemo(
     () => approvals.filter((item) => (item.status ?? 'open') === 'open'),
     [approvals],
   );
   const routineBatchApprovals = useMemo(
-    () => openApprovals.filter((item) => isRoutineBatchApproval(item)),
-    [openApprovals],
+    () =>
+      nonQuestionApprovals.filter(
+        (item) => (item.status ?? 'open') === 'open' && isRoutineBatchApproval(item),
+      ),
+    [nonQuestionApprovals],
   );
   const integrations = useMemo(() => {
     const fromApprovals = extractDiscoveredIntegrations(approvals);
@@ -559,10 +578,31 @@ export function ApprovalCardsScreen({
     setBatchSubmitting(false);
   };
 
-  const handleQuestionAnswer = async (payload: QuestionAnswerPayload) => {
-    const res = await answerApprovalRequest(api, payload.id, 'allow_once', payload.selected);
+  const handleQuestionAnswer = async (
+    targetApprovalId: string,
+    payload: QuestionAnswerPayload,
+  ) => {
+    if (payload.kind === 'request_secret') {
+      return {
+        response: { status: 400 },
+        error: {
+          detail: 'Protected secrets must be entered in the HUGO desktop app.',
+        },
+      };
+    }
+
+    const res = await answerApprovalRequest(api, targetApprovalId, 'allow_once', payload.selected);
     if (res.response.status < 400) {
+      setAnsweredQuestionsById((prev) => ({
+        ...prev,
+        [targetApprovalId]: {
+          questionId: payload.id,
+          kind: payload.kind,
+          answer: 'allow_once',
+        },
+      }));
       setQuestionNote(`Answer recorded for question ${payload.id}.`);
+      void queryClient.invalidateQueries({ queryKey: ['approvals-inbox'] });
     }
     return res;
   };
@@ -738,7 +778,7 @@ export function ApprovalCardsScreen({
             </Card>
           )}
 
-          {approvals.map((approval) => {
+          {nonQuestionApprovals.map((approval) => {
             const cardId = approval.id ?? '';
             const recordedOutcome = outcomesById[cardId];
             const alreadyAnswered =
@@ -797,14 +837,76 @@ export function ApprovalCardsScreen({
             );
           })}
 
-          {questions.map((question) => (
-            <QuestionCard
-              key={question.id}
-              question={question}
-              canAnswer={canAnswer}
-              onAnswer={handleQuestionAnswer}
-            />
-          ))}
+          {questions.map((item) => {
+            const answeredRecord = answeredQuestionsById[item.approvalId];
+            const isAnswered = item.status !== 'open' || answeredRecord !== undefined;
+
+            if (isAnswered) {
+              const displayAnswer = answeredRecord?.answer ?? item.answer ?? item.status;
+              return (
+                <Card
+                  key={item.approvalId}
+                  data-testid="question-card-answered"
+                  data-approval-id={item.approvalId}
+                  data-question-id={item.question.id}
+                >
+                  <CardHeader>
+                    <div>
+                      <CardTitle>
+                        {item.question.kind === 'request_secret'
+                          ? 'Protected secret required'
+                          : item.question.prompt ?? 'Question answered'}
+                      </CardTitle>
+                      <CardDescription>
+                        Answered: {displayAnswer}
+                        {item.answeredBy ? ` · by ${item.answeredBy}` : ''}
+                      </CardDescription>
+                    </div>
+                    <StatusPill tone="ok" label="Answered" />
+                  </CardHeader>
+                </Card>
+              );
+            }
+
+            if (item.question.kind === 'request_secret') {
+              return (
+                <Card
+                  key={item.approvalId}
+                  data-testid="question-secret-readonly"
+                  data-approval-id={item.approvalId}
+                  data-question-id={item.question.id}
+                >
+                  <CardHeader>
+                    <div>
+                      <CardTitle>Protected secret required</CardTitle>
+                      {item.question.prompt && (
+                        <CardDescription>{item.question.prompt}</CardDescription>
+                      )}
+                    </div>
+                    <StatusPill tone="warn" label="Desktop app required" />
+                  </CardHeader>
+                  <CardContent>
+                    <p
+                      className="m-0 text-xs"
+                      style={{ color: 'var(--hugo-ink-secondary)' }}
+                    >
+                      Enter this secret in the HUGO desktop app. Secrets are written directly to
+                      the bot-local keychain and are never sent over the web approval API.
+                    </p>
+                  </CardContent>
+                </Card>
+              );
+            }
+
+            return (
+              <QuestionCard
+                key={item.approvalId}
+                question={item.question}
+                canAnswer={canAnswer}
+                onAnswer={(payload) => handleQuestionAnswer(item.approvalId, payload)}
+              />
+            );
+          })}
 
           {questionNote && (
             <div data-testid="question-outcome-banner" role="status" className="text-xs">
@@ -816,7 +918,8 @@ export function ApprovalCardsScreen({
             <MfaQuickEntryCard
               key={req.id ?? req.site}
               request={req}
-              canSubmit={canSubmitMfa}
+              canSubmitMfa={canSubmitMfa}
+              canTakeOver={canTakeOverSignIn}
               onNavigate={onNavigate}
             />
           ))}
@@ -854,6 +957,7 @@ export function ApprovalCardsRoute() {
 
   return (
     <ApprovalCardsScreen
+      key={`${botId}:${conversationId}:${approvalId ?? ''}`}
       botId={botId}
       conversationId={conversationId}
       approvalId={approvalId}

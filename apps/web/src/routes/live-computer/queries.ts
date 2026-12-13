@@ -81,15 +81,35 @@ export function backendKindLabel(kind: SignInRequestRecord['backend_kind']): str
   }
 }
 
+function currentWindowOrigin(): string {
+  return typeof window !== 'undefined' && window.location?.origin
+    ? window.location.origin
+    : 'http://localhost';
+}
+
 export function isSafeLiveViewUrl(raw: string | undefined): boolean {
   if (!raw) return false;
   const trimmed = raw.trim();
   if (trimmed === '') return false;
+  if (trimmed.startsWith('//')) {
+    return false;
+  }
+  const baseOrigin = currentWindowOrigin();
   if (trimmed.startsWith('/')) {
-    return !trimmed.startsWith('//');
+    try {
+      const parsed = new URL(trimmed, baseOrigin);
+      if (parsed.origin !== baseOrigin) return false;
+      if (parsed.username !== '' || parsed.password !== '') return false;
+      return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+    } catch {
+      return false;
+    }
   }
   try {
     const parsed = new URL(trimmed);
+    if (parsed.username !== '' || parsed.password !== '') {
+      return false;
+    }
     if (parsed.protocol === 'https:') {
       return true;
     }
@@ -105,14 +125,102 @@ export function isSafeLiveViewUrl(raw: string | undefined): boolean {
   }
 }
 
-export function buildComputerScreenWsUrl(computerId: string, canControl: boolean): string {
+/**
+ * Returns the iframe `sandbox` attribute for a validated Live View URL.
+ * Same-origin URLs (such as local `/fake/...` or matching `window.location.origin`)
+ * MUST omit `allow-same-origin` so the framed page cannot escape its sandbox via
+ * `window.parent`; cross-origin managed browser providers keep `allow-same-origin`.
+ */
+export function resolveLiveViewSandbox(raw: string): string {
+  const baseOrigin = currentWindowOrigin();
+  try {
+    const parsed = new URL(raw.trim(), baseOrigin);
+    if (parsed.origin === baseOrigin) {
+      return 'allow-scripts allow-forms';
+    }
+  } catch {
+    return 'allow-scripts allow-forms';
+  }
+  return 'allow-scripts allow-forms allow-same-origin';
+}
+
+export function isComputerControllableState(state: string | undefined): boolean {
+  return !state || state.trim() === '' || state === 'running';
+}
+
+export function buildComputerScreenWsUrl(computerId: string): string {
   const origin =
     typeof window !== 'undefined' && window.location?.origin
       ? window.location.origin
       : 'http://localhost';
   const wsOrigin = origin.replace(/^http:/i, 'ws:').replace(/^https:/i, 'wss:');
-  const capability = canControl ? 'control' : 'view';
-  return `${wsOrigin}/api/v1/computers/${encodeURIComponent(computerId)}/screen?capability=${capability}`;
+  // Always open in view capability so viewing never preempts the bot lease;
+  // human takeover is explicitly upgraded via `{"type":"takeover","force":false}`.
+  return `${wsOrigin}/api/v1/computers/${encodeURIComponent(computerId)}/screen?capability=view`;
+}
+
+export function mouseButtonName(button: number): 'left' | 'middle' | 'right' {
+  switch (button) {
+    case 1:
+      return 'middle';
+    case 2:
+      return 'right';
+    default:
+      return 'left';
+  }
+}
+
+export function normalizeWheelNotches(delta: number): number {
+  if (!Number.isFinite(delta) || delta === 0) return 0;
+  return Math.sign(delta) * Math.min(20, Math.max(1, Math.round(Math.abs(delta) / 100)));
+}
+
+const DOM_KEY_TO_X_KEYSYM: Readonly<Record<string, string>> = {
+  Enter: 'Return',
+  Backspace: 'BackSpace',
+  ArrowLeft: 'Left',
+  ArrowRight: 'Right',
+  ArrowUp: 'Up',
+  ArrowDown: 'Down',
+  PageUp: 'Prior',
+  PageDown: 'Next',
+  Escape: 'Escape',
+  Tab: 'Tab',
+  Delete: 'Delete',
+  Home: 'Home',
+  End: 'End',
+  Insert: 'Insert',
+  Shift: 'Shift_L',
+  Control: 'Control_L',
+  Alt: 'Alt_L',
+  Meta: 'Super_L',
+  CapsLock: 'Caps_Lock',
+  ' ': 'space',
+};
+
+const VALID_KEYSYM_RE = /^[A-Za-z0-9_+]{1,64}$/;
+
+export function isPrintableSingleChar(key: string): boolean {
+  return key.length === 1 && key.charCodeAt(0) >= 0x20 && key.charCodeAt(0) !== 0x7f;
+}
+
+export function mapDomKeyToXKeysym(key: string): string | null {
+  const mapped = DOM_KEY_TO_X_KEYSYM[key] ?? key;
+  return VALID_KEYSYM_RE.test(mapped) ? mapped : null;
+}
+
+export function buildScreenModifiers(event: {
+  ctrlKey: boolean;
+  shiftKey: boolean;
+  altKey: boolean;
+  metaKey: boolean;
+}): string[] {
+  const mods: string[] = [];
+  if (event.ctrlKey) mods.push('ctrl');
+  if (event.shiftKey) mods.push('shift');
+  if (event.altKey) mods.push('alt');
+  if (event.metaKey) mods.push('meta');
+  return mods;
 }
 
 export async function fetchComputer(

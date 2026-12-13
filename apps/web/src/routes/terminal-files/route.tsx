@@ -27,11 +27,13 @@ import {
 import {
   TerminalFilesApiError,
   buildComputerTerminalWsUrl,
+  decodeFilePreviewContent,
   decodeTerminalChunk,
   fetchComputerFileContent,
   fetchComputerFiles,
   fetchComputerProcesses,
   fetchToolsComputer,
+  isComputerControllableState,
   joinPosixPath,
   killComputerProcessAction,
   parentPosixPath,
@@ -57,14 +59,21 @@ interface TerminalServerMessage {
   message?: string;
 }
 
-function isComputerOfflineState(state: string | undefined): boolean {
-  return state === 'stopped' || state === 'paused' || state === 'gone';
-}
-
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const chunk = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
+    binary += String.fromCharCode(...chunk);
+  }
+  return globalThis.btoa(binary);
 }
 
 export function TerminalFilesScreen({
@@ -80,8 +89,16 @@ export function TerminalFilesScreen({
 
   const termRef = useRef<LiveTerminalHandle | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const computerIdRef = useRef<string>(computerId);
+  const openRequestSeqRef = useRef<number>(0);
+
+  useEffect(() => {
+    computerIdRef.current = computerId;
+  }, [computerId]);
 
   const [termState, setTermState] = useState<TerminalConnectionState>('connecting');
+  const [termUnreachable, setTermUnreachable] = useState<boolean>(false);
+  const [termReconnectNonce, setTermReconnectNonce] = useState<number>(0);
   const [termError, setTermError] = useState<string | null>(null);
   const [currentDir, setCurrentDir] = useState<string>('.');
   const [openedFile, setOpenedFile] = useState<ComputerFileContent | null>(null);
@@ -90,6 +107,7 @@ export function TerminalFilesScreen({
 
   const [uploadName, setUploadName] = useState<string>('');
   const [uploadContent, setUploadContent] = useState<string>('');
+  const [uploadEncoding, setUploadEncoding] = useState<'utf8' | 'base64'>('utf8');
   const [uploadPending, setUploadPending] = useState<boolean>(false);
   const [uploadStatus, setUploadStatus] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -107,25 +125,33 @@ export function TerminalFilesScreen({
   });
 
   const computer = computerQuery.data;
-  const computerOffline = isComputerOfflineState(computer?.state);
+  const loadedComputerId = computer?.id ?? '';
+  const loadedComputerState = computer?.state ?? '';
+  const computerOffline = !isComputerControllableState(loadedComputerState);
 
   const filesQuery = useQuery({
     queryKey: terminalFilesQueryKeys.files(computerId, currentDir),
     queryFn: ({ signal }) => fetchComputerFiles(api, computerId, currentDir, signal),
-    enabled: permissionsLoaded && canControl && Boolean(computer) && !computerOffline,
+    enabled: permissionsLoaded && canControl && online && Boolean(loadedComputerId) && !computerOffline,
     retry: false,
   });
 
   const processesQuery = useQuery({
     queryKey: terminalFilesQueryKeys.processes(computerId),
     queryFn: ({ signal }) => fetchComputerProcesses(api, computerId, signal),
-    enabled: permissionsLoaded && canControl && Boolean(computer) && !computerOffline,
+    enabled: permissionsLoaded && canControl && online && Boolean(loadedComputerId) && !computerOffline,
     retry: false,
   });
 
-  // Connect PTY WebSocket stream when computer is online and user has control permission.
   useEffect(() => {
-    if (!permissionsLoaded || !canControl || !online || !computer || computerOffline) {
+    if (processesQuery.dataUpdatedAt > 0) {
+      setKilledPids(new Set());
+    }
+  }, [processesQuery.dataUpdatedAt]);
+
+  // Connect PTY WebSocket stream when computer is running and user has control permission.
+  useEffect(() => {
+    if (!permissionsLoaded || !canControl || !online || !loadedComputerId || computerOffline) {
       if (wsRef.current) {
         wsRef.current.close();
         wsRef.current = null;
@@ -143,7 +169,10 @@ export function TerminalFilesScreen({
     }
 
     let disposed = false;
+    let receivedStarted = false;
+    const utf8Decoder = new TextDecoder('utf-8');
     setTermState('connecting');
+    setTermUnreachable(false);
     setTermError(null);
 
     let socket: WebSocket;
@@ -151,6 +180,7 @@ export function TerminalFilesScreen({
       socket = factory(buildComputerTerminalWsUrl(computerId));
     } catch {
       setTermState('disconnected');
+      setTermUnreachable(true);
       return;
     }
     wsRef.current = socket;
@@ -166,24 +196,31 @@ export function TerminalFilesScreen({
       try {
         msg = JSON.parse(event.data) as TerminalServerMessage;
       } catch {
-        termRef.current?.write(event.data);
         return;
       }
       switch (msg.type) {
         case 'started':
+          receivedStarted = true;
+          setTermUnreachable(false);
           setTermState('connected');
           break;
         case 'output':
+          receivedStarted = true;
           if (msg.data) {
-            termRef.current?.write(decodeTerminalChunk(msg.data, msg.encoding));
+            termRef.current?.write(decodeTerminalChunk(msg.data, msg.encoding, utf8Decoder));
           }
           break;
-        case 'exit':
+        case 'exit': {
+          const tail = utf8Decoder.decode();
+          if (tail) {
+            termRef.current?.write(tail);
+          }
           termRef.current?.write(
             `\r\n[session exited: code ${msg.exit_code ?? 0}${msg.reason ? ` (${msg.reason})` : ''}]\r\n`,
           );
           setTermState('disconnected');
           break;
+        }
         case 'error':
           setTermError(msg.message ?? `Terminal error (${msg.code ?? 'error'}).`);
           break;
@@ -200,7 +237,14 @@ export function TerminalFilesScreen({
 
     socket.onclose = () => {
       if (disposed) return;
+      const tail = utf8Decoder.decode();
+      if (tail) {
+        termRef.current?.write(tail);
+      }
       setTermState('disconnected');
+      if (!receivedStarted) {
+        setTermUnreachable(true);
+      }
     };
 
     return () => {
@@ -212,7 +256,17 @@ export function TerminalFilesScreen({
         // Ignore teardown errors.
       }
     };
-  }, [permissionsLoaded, canControl, online, computer, computerOffline, computerId, webSocketFactory]);
+  }, [
+    permissionsLoaded,
+    canControl,
+    online,
+    loadedComputerId,
+    loadedComputerState,
+    computerOffline,
+    computerId,
+    webSocketFactory,
+    termReconnectNonce,
+  ]);
 
   const handleTermInput = useCallback((data: string) => {
     const socket = wsRef.current;
@@ -236,21 +290,55 @@ export function TerminalFilesScreen({
     socket.send(JSON.stringify({ type: 'resize', cols, rows }));
   }, []);
 
+  const primaryError = computerQuery.error ?? filesQuery.error ?? processesQuery.error;
+  const isApiOffline = primaryError instanceof TerminalFilesApiError && primaryError.offline;
+
+  const files = filesQuery.data?.items ?? [];
+  const visibleProcesses = (processesQuery.data ?? []).filter((p) => !killedPids.has(p.pid));
+
+  let lifecycle: ScreenLifecycleState = 'ready';
+  if (!permissionsLoaded || (canControl && computerQuery.isPending)) {
+    lifecycle = 'loading';
+  } else if (!canControl) {
+    lifecycle = 'error';
+  } else if ((!online || isApiOffline) && !computer) {
+    lifecycle = 'offline';
+  } else if (computerQuery.error && !computer) {
+    lifecycle = 'error';
+  } else if (!computer) {
+    lifecycle = 'empty';
+  } else if (!online || computerOffline || isApiOffline || termUnreachable) {
+    lifecycle = 'offline';
+  }
+
+  const isOffline = lifecycle === 'offline';
+
   const handleOpenEntry = async (entry: ComputerFileEntry) => {
+    if (isOffline) return;
     setFileError(null);
     if (entry.is_dir) {
       setCurrentDir(entry.path || '.');
       setOpenedFile(null);
       return;
     }
+    const targetComputerId = computerId;
+    const reqSeq = ++openRequestSeqRef.current;
     setFileLoadingPath(entry.path);
     try {
-      const content = await fetchComputerFileContent(api, computerId, entry.path);
+      const content = await fetchComputerFileContent(api, targetComputerId, entry.path);
+      if (computerIdRef.current !== targetComputerId || openRequestSeqRef.current !== reqSeq) {
+        return;
+      }
       setOpenedFile(content);
     } catch (err: unknown) {
+      if (computerIdRef.current !== targetComputerId || openRequestSeqRef.current !== reqSeq) {
+        return;
+      }
       setFileError(extractActionErrorFromThrown(err).message);
     } finally {
-      setFileLoadingPath(null);
+      if (computerIdRef.current === targetComputerId && openRequestSeqRef.current === reqSeq) {
+        setFileLoadingPath(null);
+      }
     }
   };
 
@@ -261,15 +349,16 @@ export function TerminalFilesScreen({
     setUploadError(null);
     setUploadStatus(null);
     try {
-      const text = await file.text();
-      setUploadContent(text);
+      const buffer = await file.arrayBuffer();
+      setUploadContent(arrayBufferToBase64(buffer));
+      setUploadEncoding('base64');
     } catch {
       setUploadError('Unable to read selected file.');
     }
   };
 
   const handleUploadFile = async () => {
-    if (!canControl || uploadPending) return;
+    if (!canControl || isOffline || uploadPending) return;
     const trimmedName = uploadName.trim();
     if (!trimmedName) {
       setUploadError('Choose a file or enter a filename before uploading.');
@@ -283,7 +372,7 @@ export function TerminalFilesScreen({
       const res = await writeComputerFileContent(api, computerId, {
         path: targetPath,
         content: uploadContent,
-        encoding: 'utf8',
+        encoding: uploadEncoding,
         create_parents: true,
       });
       if (res.status >= 400 || !res.data) {
@@ -296,6 +385,7 @@ export function TerminalFilesScreen({
         setUploadStatus(`Uploaded ${res.data.path} (${formatBytes(res.data.bytes_written)}).`);
         setUploadName('');
         setUploadContent('');
+        setUploadEncoding('utf8');
         await queryClient.invalidateQueries({
           queryKey: terminalFilesQueryKeys.files(computerId, currentDir),
         });
@@ -308,7 +398,7 @@ export function TerminalFilesScreen({
   };
 
   const handleKillProcess = async (pid: number) => {
-    if (!canControl || killingPid !== null || pid === 1) return;
+    if (!canControl || isOffline || killingPid !== null || pid === 1) return;
     setKillingPid(pid);
     setProcError(null);
     setProcStatus(null);
@@ -337,26 +427,15 @@ export function TerminalFilesScreen({
     }
   };
 
-  const primaryError = computerQuery.error ?? filesQuery.error ?? processesQuery.error;
-  const isApiOffline = primaryError instanceof TerminalFilesApiError && primaryError.offline;
-
-  const files = filesQuery.data?.items ?? [];
-  const visibleProcesses = (processesQuery.data ?? []).filter((p) => !killedPids.has(p.pid));
-
-  let lifecycle: ScreenLifecycleState = 'ready';
-  if (!permissionsLoaded || (canControl && computerQuery.isPending)) {
-    lifecycle = 'loading';
-  } else if (!canControl) {
-    lifecycle = 'error';
-  } else if ((!online || isApiOffline) && !computer) {
-    lifecycle = 'offline';
-  } else if (computerQuery.error && !computer) {
-    lifecycle = 'error';
-  } else if (!computer) {
-    lifecycle = 'empty';
-  } else if (computerOffline) {
-    lifecycle = 'offline';
-  }
+  const handleRetryAll = () => {
+    setTermUnreachable(false);
+    setTermReconnectNonce((n) => n + 1);
+    void computerQuery.refetch();
+    if (online && Boolean(loadedComputerId) && !computerOffline) {
+      void filesQuery.refetch();
+      void processesQuery.refetch();
+    }
+  };
 
   const errorMessage = !canControl
     ? 'Control permission (computer:control) is required to access terminal, files, and processes.'
@@ -403,10 +482,26 @@ export function TerminalFilesScreen({
         emptyTitle="Computer not found"
         emptyDescription="This computer is not registered or has been removed."
         errorMessage={errorMessage}
-        onRetry={canControl ? () => void computerQuery.refetch() : undefined}
+        onRetry={canControl ? handleRetryAll : undefined}
         retryTestId="terminal-files-retry"
       >
         <div className="space-y-4">
+          {isOffline && canControl && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs" style={{ color: 'var(--hugo-ink-secondary)' }}>
+                Companion is offline. Reconnect or wake the companion, then retry.
+              </span>
+              <Button
+                data-testid="terminal-files-retry"
+                size="sm"
+                variant="outline"
+                onClick={handleRetryAll}
+              >
+                Retry
+              </Button>
+            </div>
+          )}
+
           <div className="space-y-2">
             {termError && (
               <div
@@ -429,7 +524,7 @@ export function TerminalFilesScreen({
               connectionState={termState}
               onInput={handleTermInput}
               onResize={handleTermResize}
-              readOnly={!canControl}
+              readOnly={!canControl || isOffline}
             />
           </div>
 
@@ -448,6 +543,7 @@ export function TerminalFilesScreen({
                       data-testid="file-parent-dir"
                       size="sm"
                       variant="ghost"
+                      disabled={isOffline}
                       onClick={() => setCurrentDir(parentPosixPath(currentDir))}
                     >
                       Up
@@ -457,6 +553,7 @@ export function TerminalFilesScreen({
                     data-testid="files-refresh"
                     size="sm"
                     variant="outline"
+                    disabled={isOffline}
                     onClick={() => void filesQuery.refetch()}
                   >
                     Refresh
@@ -475,42 +572,62 @@ export function TerminalFilesScreen({
                         borderRadius: 'var(--hugo-radius-sm)',
                       }}
                     >
-                      <div className="flex flex-wrap items-center gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <input
                           type="file"
                           data-testid="file-upload-input"
                           aria-label="Choose file to upload"
-                          disabled={!canControl || uploadPending}
+                          disabled={!canControl || isOffline || uploadPending}
                           onChange={(e) => void handleFilePickerChange(e)}
                           className="text-xs"
                         />
+                        {uploadEncoding === 'base64' && (
+                          <StatusPill
+                            data-testid="file-upload-encoding-pill"
+                            tone="info"
+                            label="Binary (base64)"
+                          />
+                        )}
                       </div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Input
-                          data-testid="file-upload-path"
-                          aria-label="Upload filename"
-                          placeholder="notes.txt"
-                          value={uploadName}
-                          disabled={!canControl || uploadPending}
-                          onChange={(e) => setUploadName(e.target.value)}
-                        />
-                        <Input
+                      <div className="space-y-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Input
+                            data-testid="file-upload-path"
+                            aria-label="Upload filename"
+                            placeholder="notes.txt"
+                            value={uploadName}
+                            disabled={!canControl || isOffline || uploadPending}
+                            onChange={(e) => setUploadName(e.target.value)}
+                          />
+                          <Button
+                            data-testid="file-upload"
+                            variant="primary"
+                            size="sm"
+                            disabled={!canControl || isOffline || uploadPending}
+                            onClick={() => void handleUploadFile()}
+                          >
+                            {uploadPending ? 'Uploading…' : 'Upload file'}
+                          </Button>
+                        </div>
+                        <textarea
                           data-testid="file-upload-content"
                           aria-label="Upload file content"
                           placeholder="File content…"
+                          rows={3}
                           value={uploadContent}
-                          disabled={!canControl || uploadPending}
-                          onChange={(e) => setUploadContent(e.target.value)}
+                          disabled={!canControl || isOffline || uploadPending}
+                          onChange={(e) => {
+                            setUploadContent(e.target.value);
+                            setUploadEncoding('utf8');
+                          }}
+                          className="hugo-focus-ring w-full border px-3 py-2 text-xs font-mono"
+                          style={{
+                            backgroundColor: 'var(--hugo-fill-control)',
+                            borderColor: 'var(--hugo-fill-border)',
+                            color: 'var(--hugo-ink-primary)',
+                            borderRadius: 'var(--hugo-radius-sm)',
+                          }}
                         />
-                        <Button
-                          data-testid="file-upload"
-                          variant="primary"
-                          size="sm"
-                          disabled={!canControl || uploadPending}
-                          onClick={() => void handleUploadFile()}
-                        >
-                          {uploadPending ? 'Uploading…' : 'Upload file'}
-                        </Button>
                       </div>
                     </div>
                   </PermissionGate>
@@ -547,7 +664,15 @@ export function TerminalFilesScreen({
                     </div>
                   )}
 
-                  {filesQuery.isPending ? (
+                  {isOffline ? (
+                    <p
+                      data-testid="files-offline-notice"
+                      className="m-0 text-xs"
+                      style={{ color: 'var(--hugo-ink-secondary)' }}
+                    >
+                      File listing unavailable while computer is offline.
+                    </p>
+                  ) : filesQuery.isPending && filesQuery.fetchStatus === 'fetching' ? (
                     <ScreenState state="loading" />
                   ) : filesQuery.error ? (
                     <ScreenState
@@ -575,7 +700,7 @@ export function TerminalFilesScreen({
                             type="button"
                             data-testid="file-open"
                             data-file-path={entry.path}
-                            disabled={fileLoadingPath === entry.path}
+                            disabled={isOffline || fileLoadingPath === entry.path}
                             onClick={() => void handleOpenEntry(entry)}
                             className="hugo-focus-ring hugo-transition flex w-full cursor-pointer items-center justify-between border px-3 py-2 text-left text-sm"
                             style={{
@@ -603,35 +728,67 @@ export function TerminalFilesScreen({
                     </ul>
                   )}
 
-                  {openedFile && (
-                    <div
-                      data-testid="file-viewer"
-                      className="space-y-2 border p-3"
-                      style={{
-                        backgroundColor: 'var(--hugo-surface-canvas)',
-                        borderColor: 'var(--hugo-fill-border)',
-                        borderRadius: 'var(--hugo-radius-sm)',
-                      }}
-                    >
-                      <div className="flex items-center justify-between gap-2 text-xs">
-                        <span className="font-mono font-medium">{openedFile.path}</span>
-                        <StatusPill
-                          tone="info"
-                          label={`${openedFile.encoding} · ${formatBytes(openedFile.size)}`}
-                        />
-                      </div>
-                      <pre
-                        data-testid="file-content"
-                        className="m-0 max-h-60 overflow-auto whitespace-pre-wrap text-xs"
+                  {openedFile && (() => {
+                    const preview = decodeFilePreviewContent(
+                      openedFile.content,
+                      openedFile.encoding,
+                    );
+                    return (
+                      <div
+                        data-testid="file-viewer"
+                        className="space-y-2 border p-3"
                         style={{
-                          fontFamily: 'var(--hugo-type-font-mono)',
-                          color: 'var(--hugo-ink-code)',
+                          backgroundColor: 'var(--hugo-surface-canvas)',
+                          borderColor: 'var(--hugo-fill-border)',
+                          borderRadius: 'var(--hugo-radius-sm)',
                         }}
                       >
-                        {openedFile.content}
-                      </pre>
-                    </div>
-                  )}
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <span className="font-mono font-medium">{openedFile.path}</span>
+                          <StatusPill
+                            tone="info"
+                            label={`${openedFile.encoding} · ${formatBytes(openedFile.size)}`}
+                          />
+                        </div>
+                        {openedFile.eof === false && (
+                          <div
+                            data-testid="file-truncated-notice"
+                            role="status"
+                            className="border px-2 py-1 text-xs"
+                            style={{
+                              backgroundColor: 'var(--hugo-status-warn-surface)',
+                              borderColor: 'var(--hugo-status-warn)',
+                              color: 'var(--hugo-status-warn)',
+                              borderRadius: 'var(--hugo-radius-sm)',
+                            }}
+                          >
+                            Preview truncated at 256.0 KB of {formatBytes(openedFile.size)}.
+                          </div>
+                        )}
+                        {preview.isBinary ? (
+                          <div
+                            data-testid="file-binary-notice"
+                            role="status"
+                            className="text-xs"
+                            style={{ color: 'var(--hugo-ink-secondary)' }}
+                          >
+                            Binary file preview unavailable ({formatBytes(openedFile.size)}).
+                          </div>
+                        ) : (
+                          <pre
+                            data-testid="file-content"
+                            className="m-0 max-h-60 overflow-auto whitespace-pre-wrap text-xs"
+                            style={{
+                              fontFamily: 'var(--hugo-type-font-mono)',
+                              color: 'var(--hugo-ink-code)',
+                            }}
+                          >
+                            {preview.text}
+                          </pre>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
               </CardContent>
             </Card>
@@ -648,6 +805,7 @@ export function TerminalFilesScreen({
                   data-testid="processes-refresh"
                   size="sm"
                   variant="outline"
+                  disabled={isOffline}
                   onClick={() => void processesQuery.refetch()}
                 >
                   Refresh
@@ -688,7 +846,15 @@ export function TerminalFilesScreen({
                     </div>
                   )}
 
-                  {processesQuery.isPending ? (
+                  {isOffline ? (
+                    <p
+                      data-testid="processes-offline-notice"
+                      className="m-0 text-xs"
+                      style={{ color: 'var(--hugo-ink-secondary)' }}
+                    >
+                      Process list unavailable while computer is offline.
+                    </p>
+                  ) : processesQuery.isPending && processesQuery.fetchStatus === 'fetching' ? (
                     <ScreenState state="loading" />
                   ) : processesQuery.error ? (
                     <ScreenState
@@ -748,7 +914,7 @@ export function TerminalFilesScreen({
                                 data-pid={proc.pid}
                                 variant="danger"
                                 size="sm"
-                                disabled={!canControl || killingPid === proc.pid}
+                                disabled={!canControl || isOffline || killingPid === proc.pid}
                                 onClick={() => void handleKillProcess(proc.pid)}
                               >
                                 {killingPid === proc.pid ? 'Stopping…' : 'Kill'}
@@ -772,5 +938,5 @@ export function TerminalFilesScreen({
 export function TerminalFilesRoute() {
   const params = useParams({ strict: false }) as { computerId?: string };
   const computerId = params.computerId ?? '01J0SEED000000000000CMP001';
-  return <TerminalFilesScreen computerId={computerId} />;
+  return <TerminalFilesScreen key={computerId} computerId={computerId} />;
 }

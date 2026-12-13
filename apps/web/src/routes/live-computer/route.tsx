@@ -28,11 +28,17 @@ import { ProviderLiveViewFrame } from './ProviderLiveViewFrame';
 import {
   LiveComputerApiError,
   buildComputerScreenWsUrl,
+  buildScreenModifiers,
   cancelSignInAction,
   fetchComputer,
   fetchComputerSignInRequests,
   finishSignInAction,
+  isComputerControllableState,
+  isPrintableSingleChar,
   liveComputerQueryKeys,
+  mapDomKeyToXKeysym,
+  mouseButtonName,
+  normalizeWheelNotches,
   restartComputerBrowserAction,
   takeOverSignInAction,
   type SignInRequestRecord,
@@ -49,19 +55,15 @@ interface ScreenServerMessage {
   capability?: string;
   holder?: string;
   fence?: number;
-  accepted?: boolean;
   code?: string;
   message?: string;
   frame?: {
     data?: string;
+    format?: string;
     mime_type?: string;
     width?: number;
     height?: number;
   };
-}
-
-function isComputerOfflineState(state: string | undefined): boolean {
-  return state === 'stopped' || state === 'paused' || state === 'gone';
 }
 
 function computerStateTone(state: string | undefined): 'ok' | 'warn' | 'error' | 'info' {
@@ -91,13 +93,20 @@ export function LiveComputerScreen({
 
   const canRead = hasPermission('computer', 'read');
   const canControl = hasPermission('computer', 'control');
-  const canWriteSignIn = hasPermission('sign_in', 'write') || hasPermission('signin', 'write');
+  const canReadSignIn = hasPermission('sign_in', 'read');
+  const canWriteSignIn = hasPermission('sign_in', 'write');
 
   const [streamState, setStreamState] = useState<ComputerStreamState>('connecting');
+  const [streamUnreachable, setStreamUnreachable] = useState(false);
   const [takenOver, setTakenOver] = useState(false);
   const [frameSrc, setFrameSrc] = useState<string | undefined>(undefined);
+  const [frameSize, setFrameSize] = useState<{ width: number; height: number }>({
+    width: 1280,
+    height: 720,
+  });
   const [leaseFence, setLeaseFence] = useState<number | null>(null);
   const [liveViewUrl, setLiveViewUrl] = useState<string | null>(null);
+  const [liveViewExpiresAt, setLiveViewExpiresAt] = useState<string | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
@@ -105,6 +114,8 @@ export function LiveComputerScreen({
   const [wsReconnectNonce, setWsReconnectNonce] = useState(0);
 
   const wsRef = useRef<WebSocket | null>(null);
+  const lastPointerPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const pressedKeysymsRef = useRef<Set<string>>(new Set());
 
   const computerQuery = useQuery({
     queryKey: liveComputerQueryKeys.computer(computerId),
@@ -116,11 +127,13 @@ export function LiveComputerScreen({
   const signInQuery = useQuery({
     queryKey: liveComputerQueryKeys.signInRequests(computerId),
     queryFn: ({ signal }) => fetchComputerSignInRequests(api, computerId, signal),
-    enabled: permissionsLoaded && canRead,
+    enabled: permissionsLoaded && canRead && canReadSignIn,
     retry: false,
   });
 
   const computer = computerQuery.data;
+  const loadedComputerId = computer?.id ?? '';
+  const loadedComputerState = computer?.state ?? '';
   const signInRequests = signInQuery.data ?? [];
   const activeSignIn: SignInRequestRecord | null = useMemo(
     () =>
@@ -130,24 +143,43 @@ export function LiveComputerScreen({
     [signInRequests],
   );
 
+  const effectiveActiveSignIn: SignInRequestRecord | null = useMemo(() => {
+    if (!activeSignIn) return null;
+    if (!liveViewExpiresAt) return activeSignIn;
+    return {
+      ...activeSignIn,
+      live_view_expires_at: liveViewExpiresAt,
+    };
+  }, [activeSignIn, liveViewExpiresAt]);
+
   const isProviderLiveView = activeSignIn?.handoff_mode === 'provider_live_view';
-  const computerOffline = isComputerOfflineState(computer?.state);
+  const computerOffline = !isComputerControllableState(loadedComputerState);
 
   // Clear sensitive in-memory live_view_url on unmount or when sign-in request changes.
   useEffect(() => {
     return () => {
       setLiveViewUrl(null);
+      setLiveViewExpiresAt(null);
     };
   }, [activeSignIn?.id]);
 
-  // Connect to the live computer screen WebSocket when using box screencast.
+  // Connect to the live computer screen WebSocket in view mode when using box screencast.
   useEffect(() => {
-    if (!permissionsLoaded || !canRead || !online || !computer || computerOffline || isProviderLiveView) {
+    if (
+      !permissionsLoaded ||
+      !canRead ||
+      !online ||
+      !loadedComputerId ||
+      computerOffline ||
+      isProviderLiveView
+    ) {
       if (wsRef.current) {
         wsRef.current.close();
         wsRef.current = null;
       }
       setStreamState('disconnected');
+      setTakenOver(false);
+      pressedKeysymsRef.current.clear();
       return;
     }
 
@@ -160,13 +192,16 @@ export function LiveComputerScreen({
     }
 
     let disposed = false;
+    let receivedReady = false;
     setStreamState('connecting');
+    setStreamUnreachable(false);
 
     let socket: WebSocket;
     try {
-      socket = factory(buildComputerScreenWsUrl(computerId, canControl));
+      socket = factory(buildComputerScreenWsUrl(computerId));
     } catch {
       setStreamState('disconnected');
+      setStreamUnreachable(true);
       return;
     }
     wsRef.current = socket;
@@ -186,34 +221,50 @@ export function LiveComputerScreen({
       }
       switch (msg.type) {
         case 'ready':
+          receivedReady = true;
+          setStreamUnreachable(false);
           setStreamState('live');
+          if (msg.capability === 'control') {
+            setTakenOver(true);
+          }
           if (typeof msg.fence === 'number') {
             setLeaseFence(msg.fence);
           }
           break;
         case 'frame':
+          receivedReady = true;
+          setStreamUnreachable(false);
           setStreamState('live');
+          if (msg.frame?.width && msg.frame.width > 0 && msg.frame.height && msg.frame.height > 0) {
+            setFrameSize({ width: msg.frame.width, height: msg.frame.height });
+          }
           if (msg.frame?.data) {
-            const mime = msg.frame.mime_type ?? 'image/png';
+            const mime = msg.frame.format
+              ? `image/${msg.frame.format}`
+              : (msg.frame.mime_type ?? 'image/png');
             setFrameSrc(`data:${mime};base64,${msg.frame.data}`);
           }
           break;
         case 'takeover_ack':
-          if (msg.accepted !== false) {
-            setTakenOver(true);
-            if (typeof msg.fence === 'number') {
-              setLeaseFence(msg.fence);
-            }
-            setStatusNotice('Human takeover active — pointer and keyboard input are forwarded.');
-            setActionError(null);
+          receivedReady = true;
+          setTakenOver(true);
+          if (typeof msg.fence === 'number') {
+            setLeaseFence(msg.fence);
           }
+          setStatusNotice('Human takeover active — pointer and keyboard input are forwarded.');
+          setActionError(null);
           break;
         case 'handback_ack':
           setTakenOver(false);
+          pressedKeysymsRef.current.clear();
           setStatusNotice('Control handed back — bot resumed.');
           break;
         case 'error':
           setActionError(msg.message ?? `Screen control error (${msg.code ?? 'error'}).`);
+          if (msg.code === 'lease_lost' || msg.code === 'forbidden') {
+            setTakenOver(false);
+            pressedKeysymsRef.current.clear();
+          }
           break;
         default:
           break;
@@ -229,11 +280,16 @@ export function LiveComputerScreen({
       if (disposed) return;
       setStreamState('disconnected');
       setTakenOver(false);
+      pressedKeysymsRef.current.clear();
+      if (!receivedReady) {
+        setStreamUnreachable(true);
+      }
     };
 
     return () => {
       disposed = true;
       wsRef.current = null;
+      pressedKeysymsRef.current.clear();
       try {
         socket.close();
       } catch {
@@ -243,9 +299,9 @@ export function LiveComputerScreen({
   }, [
     permissionsLoaded,
     canRead,
-    canControl,
     online,
-    computer,
+    loadedComputerId,
+    loadedComputerState,
     computerOffline,
     isProviderLiveView,
     computerId,
@@ -270,45 +326,94 @@ export function LiveComputerScreen({
     (event: ComputerInputEvent) => {
       if (!takenOver || !canControl) return;
       switch (event.kind) {
-        case 'pointermove':
-        case 'pointerdown':
-        case 'pointerup':
+        case 'pointermove': {
+          const x = Math.max(0, Math.round(event.x));
+          const y = Math.max(0, Math.round(event.y));
+          lastPointerPosRef.current = { x, y };
           sendWsPayload({
             type: 'input',
-            kind: event.kind,
-            x: event.x,
-            y: event.y,
-            button: 'button' in event ? event.button : undefined,
+            kind: 'mouse_move',
+            x,
+            y,
           });
           break;
-        case 'wheel':
+        }
+        case 'pointerdown': {
+          const x = Math.max(0, Math.round(event.x));
+          const y = Math.max(0, Math.round(event.y));
+          lastPointerPosRef.current = { x, y };
+          sendWsPayload({
+            type: 'input',
+            kind: 'mouse_down',
+            x,
+            y,
+            button: mouseButtonName(event.button),
+          });
+          break;
+        }
+        case 'pointerup': {
+          const x = Math.max(0, Math.round(event.x));
+          const y = Math.max(0, Math.round(event.y));
+          lastPointerPosRef.current = { x, y };
+          sendWsPayload({
+            type: 'input',
+            kind: 'mouse_up',
+            x,
+            y,
+            button: mouseButtonName(event.button),
+          });
+          break;
+        }
+        case 'wheel': {
+          const delta_x = normalizeWheelNotches(event.deltaX);
+          const delta_y = normalizeWheelNotches(event.deltaY);
+          if (delta_x === 0 && delta_y === 0) break;
           sendWsPayload({
             type: 'input',
             kind: 'wheel',
-            delta_x: event.deltaX,
-            delta_y: event.deltaY,
+            x: lastPointerPosRef.current.x,
+            y: lastPointerPosRef.current.y,
+            delta_x,
+            delta_y,
           });
           break;
-        case 'keydown':
+        }
+        case 'keydown': {
+          if (
+            isPrintableSingleChar(event.key) &&
+            !event.ctrlKey &&
+            !event.metaKey &&
+            !event.altKey
+          ) {
+            sendWsPayload({
+              type: 'input',
+              kind: 'type',
+              text: event.key,
+            });
+            break;
+          }
+          const keysym = mapDomKeyToXKeysym(event.key);
+          if (!keysym) break;
+          pressedKeysymsRef.current.add(keysym);
           sendWsPayload({
             type: 'input',
-            kind: 'keydown',
-            key: event.key,
-            code: event.code,
-            ctrl: event.ctrlKey,
-            meta: event.metaKey,
-            shift: event.shiftKey,
-            alt: event.altKey,
+            kind: 'key_down',
+            key: keysym,
+            modifiers: buildScreenModifiers(event),
           });
           break;
-        case 'keyup':
+        }
+        case 'keyup': {
+          const keysym = mapDomKeyToXKeysym(event.key);
+          if (!keysym || !pressedKeysymsRef.current.has(keysym)) break;
+          pressedKeysymsRef.current.delete(keysym);
           sendWsPayload({
             type: 'input',
-            kind: 'keyup',
-            key: event.key,
-            code: event.code,
+            kind: 'key_up',
+            key: keysym,
           });
           break;
+        }
         default: {
           const _exhaustive: never = event;
           return _exhaustive;
@@ -333,12 +438,20 @@ export function LiveComputerScreen({
       if (res.response.status >= 400) {
         return res;
       }
+      void queryClient.invalidateQueries({
+        queryKey: liveComputerQueryKeys.signInRequests(computerId),
+      });
     }
-    sendWsPayload({ type: 'takeover' });
-    setTakenOver(true);
-    setStatusNotice('Human takeover active — pointer and keyboard input are forwarded.');
+    const sent = sendWsPayload({ type: 'takeover', force: false });
+    if (!sent) {
+      return {
+        response: { status: 503 },
+        error: { detail: 'Live screen stream is not connected.' },
+      };
+    }
+    // Wait for server `takeover_ack` before flipping `takenOver` to true.
     return { response: { status: 200 } };
-  }, [api, activeSignIn, canControl, canWriteSignIn, sendWsPayload]);
+  }, [api, activeSignIn, canControl, canWriteSignIn, computerId, queryClient, sendWsPayload]);
 
   const handleHandBackBox = useCallback(async () => {
     if (!canControl) {
@@ -347,16 +460,20 @@ export function LiveComputerScreen({
         error: { detail: 'Control permission required.' },
       };
     }
-    sendWsPayload({ type: 'handback' });
-    setTakenOver(false);
+    const sent = sendWsPayload({ type: 'handback' });
     setLiveViewUrl(null);
-    setStatusNotice('Control handed back — bot resumed.');
+    setLiveViewExpiresAt(null);
+    if (!sent) {
+      setTakenOver(false);
+      pressedKeysymsRef.current.clear();
+      setStatusNotice('Control handed back — bot resumed.');
+    }
     return { response: { status: 200 } };
   }, [canControl, sendWsPayload]);
 
   const handleTakeOverProvider = useCallback(async () => {
-    if (!activeSignIn?.id || (!canControl && !canWriteSignIn)) {
-      setActionError('You do not have permission to take over this sign-in session.');
+    if (!activeSignIn?.id || !canWriteSignIn) {
+      setActionError('Sign-in write permission (sign_in:write) is required to take over this sign-in session.');
       return;
     }
     setActionBusy(true);
@@ -371,25 +488,35 @@ export function LiveComputerScreen({
         setActionError(errInfo?.message ?? `Takeover failed (HTTP ${res.response.status}).`);
       } else {
         setLiveViewUrl(res.data.live_view_url ?? null);
+        setLiveViewExpiresAt(res.data.live_view_expires_at ?? null);
         setTakenOver(true);
         setStatusNotice('Managed browser Live View connected.');
+        void queryClient.invalidateQueries({
+          queryKey: liveComputerQueryKeys.signInRequests(computerId),
+        });
       }
     } catch (err: unknown) {
       setActionError(extractActionErrorFromThrown(err).message);
     } finally {
       setActionBusy(false);
     }
-  }, [api, activeSignIn, canControl, canWriteSignIn]);
+  }, [api, activeSignIn, canWriteSignIn, computerId, queryClient]);
 
   const handleHandBackProvider = useCallback(async () => {
     setLiveViewUrl(null);
+    setLiveViewExpiresAt(null);
     setTakenOver(false);
     setStatusNotice('Control handed back — Live View disconnected.');
   }, []);
 
   const handleFinishSignIn = useCallback(async () => {
-    if (!canControl && !canWriteSignIn) {
-      setActionError('You do not have permission to finish sign-in.');
+    if (activeSignIn?.id) {
+      if (!canWriteSignIn) {
+        setActionError('Sign-in write permission (sign_in:write) is required to finish sign-in.');
+        return;
+      }
+    } else if (!canControl) {
+      setActionError('Control permission (computer:control) is required to hand back control.');
       return;
     }
     setActionBusy(true);
@@ -405,6 +532,7 @@ export function LiveComputerScreen({
           return;
         }
         setLiveViewUrl(null);
+        setLiveViewExpiresAt(null);
         setTakenOver(false);
         sendWsPayload({ type: 'handback' });
         setStatusNotice(
@@ -428,7 +556,8 @@ export function LiveComputerScreen({
   }, [api, activeSignIn, canControl, canWriteSignIn, computerId, queryClient, sendWsPayload]);
 
   const handleCancelSignIn = useCallback(async () => {
-    if (!activeSignIn?.id || (!canControl && !canWriteSignIn)) {
+    if (!activeSignIn?.id || !canWriteSignIn) {
+      setActionError('Sign-in write permission (sign_in:write) is required to cancel sign-in.');
       return;
     }
     setActionBusy(true);
@@ -443,6 +572,7 @@ export function LiveComputerScreen({
         return;
       }
       setLiveViewUrl(null);
+      setLiveViewExpiresAt(null);
       setTakenOver(false);
       sendWsPayload({ type: 'handback' });
       setStatusNotice('Sign-in cancelled — bot notified.');
@@ -454,27 +584,47 @@ export function LiveComputerScreen({
     } finally {
       setActionBusy(false);
     }
-  }, [api, activeSignIn, canControl, canWriteSignIn, computerId, queryClient, sendWsPayload]);
+  }, [api, activeSignIn, canWriteSignIn, computerId, queryClient, sendWsPayload]);
 
   const handleRestartBrowser = useCallback(async () => {
     if (!canControl) {
+      const msg = 'Control permission required to restart the browser.';
+      setActionError(msg);
       return {
         response: { status: 403 },
-        error: { detail: 'Control permission required to restart the browser.' },
+        error: { detail: msg },
       };
     }
+    setActionBusy(true);
     setRestartNotice(null);
-    const res = await restartComputerBrowserAction(api, computerId, {
-      reason: 'Manual restart from Live computer screen',
-    });
-    if (res.response.status < 400 && res.data) {
-      setRestartNotice(
-        res.data.throttled
-          ? `Browser restart throttled${res.data.next_allowed_at ? ` until ${res.data.next_allowed_at}` : ''}.`
-          : 'Chrome restarted on the same persistent profile.',
-      );
+    setActionError(null);
+    try {
+      const res = await restartComputerBrowserAction(api, computerId, {
+        reason: 'Manual restart from Live computer screen',
+      });
+      if (res.response.status >= 400) {
+        const errInfo = extractActionErrorFromResult(res);
+        setActionError(
+          errInfo?.message ?? `Failed to restart browser (HTTP ${res.response.status}).`,
+        );
+      } else if (res.data) {
+        setRestartNotice(
+          res.data.throttled
+            ? `Browser restart throttled${res.data.next_allowed_at ? ` until ${res.data.next_allowed_at}` : ''}.`
+            : 'Chrome restarted on the same persistent profile.',
+        );
+      }
+      return res;
+    } catch (err: unknown) {
+      const errInfo = extractActionErrorFromThrown(err);
+      setActionError(errInfo.message);
+      return {
+        response: { status: 500 },
+        error: { detail: errInfo.message },
+      };
+    } finally {
+      setActionBusy(false);
     }
-    return res;
   }, [api, canControl, computerId]);
 
   const queryError = computerQuery.error;
@@ -491,7 +641,7 @@ export function LiveComputerScreen({
     lifecycle = 'error';
   } else if (!computer) {
     lifecycle = 'empty';
-  } else if (computerOffline && !isProviderLiveView) {
+  } else if ((computerOffline || streamUnreachable) && !isProviderLiveView) {
     lifecycle = 'offline';
   }
 
@@ -573,13 +723,34 @@ export function LiveComputerScreen({
         retryTestId="live-computer-retry"
       >
         <div className="space-y-4">
-          {isProviderLiveView && activeSignIn ? (
+          {lifecycle === 'offline' && canRead && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs" style={{ color: 'var(--hugo-ink-secondary)' }}>
+                {streamUnreachable
+                  ? 'Companion screen stream is unreachable.'
+                  : 'Computer is not running. Start or wake the companion, then retry.'}
+              </span>
+              <Button
+                data-testid="live-computer-retry"
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setStreamUnreachable(false);
+                  setWsReconnectNonce((n) => n + 1);
+                  void computerQuery.refetch();
+                }}
+              >
+                Retry
+              </Button>
+            </div>
+          )}
+          {isProviderLiveView && effectiveActiveSignIn ? (
             <ProviderLiveViewFrame
-              request={activeSignIn}
+              request={effectiveActiveSignIn}
               liveViewUrl={liveViewUrl}
               takenOver={takenOver}
               busy={actionBusy}
-              canControl={canControl || canWriteSignIn}
+              canControl={canWriteSignIn}
               errorMessage={actionError}
               statusNotice={statusNotice}
               onTakeOver={handleTakeOverProvider}
@@ -630,7 +801,9 @@ export function LiveComputerScreen({
                       data-testid="signin-finish"
                       variant="primary"
                       size="sm"
-                      disabled={(!canControl && !canWriteSignIn) || actionBusy}
+                      disabled={
+                        (activeSignIn?.id ? !canWriteSignIn : !canControl) || actionBusy
+                      }
                       onClick={() => void handleFinishSignIn()}
                     >
                       {actionBusy ? 'Finishing…' : 'Finish sign-in'}
@@ -640,7 +813,7 @@ export function LiveComputerScreen({
                         data-testid="signin-cancel"
                         variant="ghost"
                         size="sm"
-                        disabled={(!canControl && !canWriteSignIn) || actionBusy}
+                        disabled={!canWriteSignIn || actionBusy}
                         onClick={() => void handleCancelSignIn()}
                       >
                         Cancel sign-in
@@ -670,6 +843,8 @@ export function LiveComputerScreen({
                 computerName={computer?.name ?? computerId}
                 streamState={streamState}
                 takenOver={takenOver}
+                width={frameSize.width}
+                height={frameSize.height}
                 frameSrc={frameSrc}
                 canControl={canControl}
                 onInput={handleCanvasInput}
@@ -681,7 +856,9 @@ export function LiveComputerScreen({
               {streamState === 'disconnected' && online && !computerOffline && (
                 <div className="flex items-center justify-between gap-2 text-xs">
                   <span style={{ color: 'var(--hugo-ink-secondary)' }}>
-                    Live screen stream disconnected.
+                    {streamUnreachable
+                      ? 'Companion live screen is currently unreachable.'
+                      : 'Live screen stream disconnected.'}
                   </span>
                   <Button
                     data-testid="screen-reconnect"
@@ -704,5 +881,5 @@ export function LiveComputerScreen({
 export function LiveComputerRoute() {
   const params = useParams({ strict: false }) as { computerId?: string };
   const computerId = params.computerId ?? '01J0SEED000000000000CMP001';
-  return <LiveComputerScreen computerId={computerId} />;
+  return <LiveComputerScreen key={computerId} computerId={computerId} />;
 }

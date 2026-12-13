@@ -12,6 +12,10 @@ import {
   type PermissionCheck,
 } from '../../app';
 import { LiveComputerScreen } from './route';
+import {
+  isSafeLiveViewUrl,
+  resolveLiveViewSandbox,
+} from './queries';
 
 const OWNER_USER: AuthUser = {
   id: '01J0SEED00000000000000U001',
@@ -53,11 +57,30 @@ class MockWebSocket {
     this.url = url;
     queueMicrotask(() => {
       this.onopen?.(new Event('open'));
+      this.emitMessage({ type: 'ready', capability: 'view', computer_id: '01J0SEED000000000000CMP001' });
     });
   }
 
   send(data: string) {
     this.sent.push(data);
+    try {
+      const parsed = JSON.parse(data) as { type?: string };
+      if (parsed.type === 'takeover') {
+        this.emitMessage({
+          type: 'takeover_ack',
+          capability: 'control',
+          holder: 'user:owner',
+          fence: 7,
+        });
+      } else if (parsed.type === 'handback') {
+        this.emitMessage({
+          type: 'handback_ack',
+          capability: 'view',
+        });
+      }
+    } catch {
+      // ignore non-json test messages
+    }
   }
 
   close() {
@@ -286,18 +309,65 @@ describe('WEB-LIVE-COMPUTER (S07) live computer & managed provider Live View', (
       expect(takeOverBtn).not.toBeDisabled();
     });
 
-    // 1. Click `screen-takeover` -> sends takeover + forwards pointer/key events
+    // 1. Always opens in view capability (never preempts bot on load); click `screen-takeover` -> sends takeover + waits for takeover_ack
+    expect(sockets[0]?.url).toContain('capability=view');
+    expect(sockets[0]?.url).not.toContain('capability=control');
     await user.click(takeOverBtn);
     const handBackBtn = await screen.findByTestId('screen-handback');
     expect(sockets[0]?.sent.some((msg) => msg.includes('"type":"takeover"'))).toBe(true);
 
     const canvas = screen.getByTestId('computer-screen-canvas');
     fireEvent.pointerDown(canvas, { clientX: 50, clientY: 60, button: 0 });
+    fireEvent.pointerUp(canvas, { clientX: 50, clientY: 60, button: 2 });
+    fireEvent.wheel(canvas, { deltaX: 0, deltaY: 250 });
     fireEvent.keyDown(canvas, { key: 'a', code: 'KeyA' });
-    expect(sockets[0]?.sent.some((msg) => msg.includes('"kind":"pointerdown"'))).toBe(true);
-    expect(sockets[0]?.sent.some((msg) => msg.includes('"kind":"keydown"'))).toBe(true);
+    fireEvent.keyUp(canvas, { key: 'a', code: 'KeyA' });
+    fireEvent.keyDown(canvas, { key: 'Enter', code: 'Enter', ctrlKey: true });
+    fireEvent.keyUp(canvas, { key: 'Enter', code: 'Enter' });
 
-    // 2. Click `screen-handback` -> sends handback & restores Bot driving
+    const parsedSent = sockets[0]!.sent.map((m) => JSON.parse(m) as Record<string, unknown>);
+    expect(parsedSent).toContainEqual({
+      type: 'input',
+      kind: 'mouse_down',
+      x: 50,
+      y: 60,
+      button: 'left',
+    });
+    expect(parsedSent).toContainEqual({
+      type: 'input',
+      kind: 'mouse_up',
+      x: 50,
+      y: 60,
+      button: 'right',
+    });
+    expect(parsedSent).toContainEqual({
+      type: 'input',
+      kind: 'wheel',
+      x: 50,
+      y: 60,
+      delta_x: 0,
+      delta_y: 3,
+    });
+    expect(parsedSent).toContainEqual({
+      type: 'input',
+      kind: 'type',
+      text: 'a',
+    });
+    // Printable char sent via `type` must NOT emit a stray `key_up`
+    expect(parsedSent.some((m) => m.kind === 'key_up' && m.key === 'a')).toBe(false);
+    expect(parsedSent).toContainEqual({
+      type: 'input',
+      kind: 'key_down',
+      key: 'Return',
+      modifiers: ['ctrl'],
+    });
+    expect(parsedSent).toContainEqual({
+      type: 'input',
+      kind: 'key_up',
+      key: 'Return',
+    });
+
+    // 2. Click `screen-handback` -> sends handback & restores Bot driving on handback_ack
     await user.click(handBackBtn);
     expect(await screen.findByTestId('screen-takeover')).toBeInTheDocument();
     expect(sockets[0]?.sent.some((msg) => msg.includes('"type":"handback"'))).toBe(true);
@@ -553,5 +623,121 @@ describe('WEB-LIVE-COMPUTER (S07) live computer & managed provider Live View', (
     await waitFor(() => {
       expect(container.querySelector('[data-state="empty"]')).toBeInTheDocument();
     });
+  });
+
+  it('R1(#7, #8, #13, #15, #16, Opus §0/§1): enforces URL/sandbox safety, strict sign_in permissions, refreshed live_view_expires_at, provider restart-browser error surfacing, lease_lost reset, and non-running state offline', async () => {
+    const user = userEvent.setup();
+
+    // #8: URL validation rejects schemes/protocol-relative/userinfo; sandbox omits allow-same-origin for same-origin URLs
+    expect(isSafeLiveViewUrl('javascript:alert(1)')).toBe(false);
+    expect(isSafeLiveViewUrl('//evil.example/x')).toBe(false);
+    expect(isSafeLiveViewUrl('https://user:pass@browserbase.com/live')).toBe(false);
+    expect(isSafeLiveViewUrl('/fake/browser-mcp/live-view/tok')).toBe(true);
+    expect(resolveLiveViewSandbox('/fake/browser-mcp/live-view/tok')).toBe(
+      'allow-scripts allow-forms',
+    );
+    expect(resolveLiveViewSandbox('https://live.browserbase.com/session/123')).toBe(
+      'allow-scripts allow-forms allow-same-origin',
+    );
+
+    // #13: User with computer:read + computer:control ONLY (no sign_in:read or sign_in:write) never fetches sign-in requests
+    const fetchedPaths: string[] = [];
+    const noSignInFetch = vi.fn(async (req: Request) => {
+      const url = new URL(req.url, 'http://localhost');
+      fetchedPaths.push(url.pathname);
+      if (url.pathname === '/api/v1/computers/01J0SEED000000000000CMP001') {
+        return new Response(
+          JSON.stringify({ id: '01J0SEED000000000000CMP001', name: 'Atlas box', state: 'creating' }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ items: [] }), { status: 200 });
+    });
+    const { unmount: unmountNoSignIn } = renderLiveComputer({
+      fetchImpl: noSignInFetch,
+      permissions: [
+        { obj: 'computer', act: 'read' },
+        { obj: 'computer', act: 'control' },
+      ],
+    });
+    await waitFor(() => {
+      expect(document.querySelector('[data-state="offline"]')).toBeInTheDocument();
+    });
+    expect(fetchedPaths).not.toContain('/api/v1/sign-in-requests');
+    expect(screen.getByTestId('live-computer-retry')).toBeInTheDocument();
+    unmountNoSignIn();
+
+    // #15 + #16: Provider Live View stores updated live_view_expires_at and surfaces restart-browser errors in live-error
+    const renewedExpiry = new Date(Date.now() + 9 * 60_000).toISOString();
+    let signInListCalls = 0;
+    const providerFetch = vi.fn(async (req: Request) => {
+      const url = new URL(req.url, 'http://localhost');
+      if (url.pathname === '/api/v1/computers/01J0SEED000000000000CMP002') {
+        return new Response(
+          JSON.stringify({ id: '01J0SEED000000000000CMP002', name: 'Cloud box', state: 'running' }),
+          { status: 200 },
+        );
+      }
+      if (url.pathname === '/api/v1/sign-in-requests') {
+        signInListCalls += 1;
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                id: 'sir_p_1',
+                computer_id: '01J0SEED000000000000CMP002',
+                site: 'crm.acme.test',
+                status: 'pending',
+                handoff_mode: 'provider_live_view',
+                backend_kind: 'browserbase-mcp',
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.pathname === '/api/v1/sign-in-requests/sir_p_1/take-over') {
+        return new Response(
+          JSON.stringify({
+            id: 'sir_p_1',
+            site: 'crm.acme.test',
+            status: 'taken_over',
+            handoff_mode: 'provider_live_view',
+            backend_kind: 'browserbase-mcp',
+            live_view_url: '/fake/browser-mcp/live-view/tok_same_origin',
+            live_view_expires_at: renewedExpiry,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.pathname.endsWith('/restart-browser')) {
+        return new Response(
+          JSON.stringify({ code: 'bot_offline', detail: 'Companion offline for browser restart.' }),
+          { status: 503 },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    renderLiveComputer({
+      computerId: '01J0SEED000000000000CMP002',
+      fetchImpl: providerFetch,
+    });
+
+    await user.click(await screen.findByTestId('screen-takeover'));
+    const iframe = await screen.findByTestId('provider-live-view-iframe');
+    // Same-origin /fake/... URL omits allow-same-origin
+    expect(iframe).toHaveAttribute('sandbox', 'allow-scripts allow-forms');
+    // #15: expiry countdown populated from takeover response + sign-in list invalidated
+    expect(screen.getByTestId('provider-live-view-expiry')).toHaveTextContent(/Expires in \d+:\d+/);
+    await waitFor(() => {
+      expect(signInListCalls).toBeGreaterThanOrEqual(2);
+    });
+
+    // #16: restart-browser error in provider_live_view mode surfaces in live-error
+    await user.click(screen.getByTestId('browser-restart'));
+    expect(await screen.findByTestId('live-error')).toHaveTextContent(
+      'Companion offline for browser restart.',
+    );
   });
 });

@@ -226,7 +226,7 @@ describe('WEB-TEACH (S09) teach a task recording, protected input, draft review,
     await user.click(protectedBtn);
     expect(protectedBtn).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByTestId('teach-protected-status')).toHaveTextContent(
-      'Protected input active — keystrokes not recorded',
+      'Protected input active',
     );
     const secretField = screen.getByTestId('teach-protected-field');
     expect(secretField).toHaveAttribute('type', 'password');
@@ -337,5 +337,173 @@ describe('WEB-TEACH (S09) teach a task recording, protected input, draft review,
     await waitFor(() => {
       expect(container.querySelector('[data-state="empty"]')).toBeInTheDocument();
     });
+  });
+
+  it('R1(#18, #19, #21, #22, #23, #24): enforces draft-test permissions, preserves protectedInput on stop failure, exposes offline teach-retry, validates cleared draft name, fetches missing draft on resume, and gates narration notes', async () => {
+    const user = userEvent.setup();
+
+    // #21: Offline state renders teach-retry and refetches bot
+    let offlineAttempt = 0;
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+    const offlineRecoverFetch = vi.fn(async () => {
+      offlineAttempt += 1;
+      if (offlineAttempt === 1) {
+        return new Response(JSON.stringify({ code: 'bot_offline', detail: 'Bot offline' }), {
+          status: 503,
+        });
+      }
+      return new Response(
+        JSON.stringify({ id: '01J0SEED0000000000000B0T01', name: 'atlas' }),
+        { status: 200 },
+      );
+    });
+    const { unmount: unmountOffline } = renderTeach({ fetchImpl: offlineRecoverFetch });
+    const offlineRetry = await screen.findByTestId('teach-retry');
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+    await user.click(offlineRetry);
+    expect(await screen.findByTestId('teach-start')).toBeInTheDocument();
+    unmountOffline();
+
+    // #19: Failed stop keeps protectedInput active
+    const failStopFetch = vi.fn(async (req: Request) => {
+      const url = new URL(req.url, 'http://localhost');
+      if (url.pathname === '/api/v1/bots/01J0SEED0000000000000B0T01') {
+        return new Response(JSON.stringify({ id: '01J0SEED0000000000000B0T01', name: 'atlas' }), {
+          status: 200,
+        });
+      }
+      if (url.pathname.endsWith('/teach/sessions')) {
+        return new Response(
+          JSON.stringify({
+            id: '01J0TEACH00000000000000002',
+            bot_id: '01J0SEED0000000000000B0T01',
+            status: 'recording',
+            goal: 'Login flow',
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.pathname.endsWith('/stop')) {
+        return new Response(JSON.stringify({ detail: 'Transient compile error' }), { status: 500 });
+      }
+      return new Response('{}', { status: 404 });
+    });
+    const { unmount: unmountStopFail } = renderTeach({ fetchImpl: failStopFetch });
+    await user.click(await screen.findByTestId('teach-start'));
+    const protBtn = await screen.findByTestId('teach-protected-input');
+    await user.click(protBtn);
+    expect(protBtn).toHaveAttribute('aria-pressed', 'true');
+    await user.click(screen.getByTestId('teach-stop'));
+    expect(await screen.findByTestId('teach-error')).toHaveTextContent('Transient compile error');
+    expect(screen.getByTestId('teach-protected-input')).toHaveAttribute('aria-pressed', 'true');
+    unmountStopFail();
+
+    // #18 + #22 + #23: Resumed drafted session without inline draft fetches GET /draft,
+    // clearing draft-name fails validation, and draft-test requires skill:write + teach:write when unsaved
+    const draftFetch = vi.fn(async (req: Request) => {
+      const url = new URL(req.url, 'http://localhost');
+      if (url.pathname === '/api/v1/bots/01J0SEED0000000000000B0T01') {
+        return new Response(JSON.stringify({ id: '01J0SEED0000000000000B0T01', name: 'atlas' }), {
+          status: 200,
+        });
+      }
+      if (url.pathname === '/api/v1/teach/sessions/01J0TEACH00000000000000003/draft') {
+        return new Response(
+          JSON.stringify({
+            id: '01J0TEACH00000000000000003',
+            bot_id: '01J0SEED0000000000000B0T01',
+            status: 'drafted',
+            draft: {
+              name: 'resumed-skill',
+              description: 'Resumed from server',
+              skill_md: '# Skill',
+              replay_yaml: 'steps: []',
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    const bundle = createHugoApiClient({ fetch: draftFetch, allowCookieRefresh: false });
+    const authTeachOnly = createAuthController({
+      apiClient: bundle.client,
+      tokenStore: createMemoryTokenStore(),
+      initialState: {
+        status: 'authenticated',
+        user: OWNER_USER,
+        // Has teach:write ONLY (no skill:write) -> draft-test MUST be disabled!
+        permissions: new Set(['teach:read', 'teach:write', 'bot:read']),
+        permissionsLoaded: true,
+      },
+    });
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { unmount: unmountDraft } = render(
+      <QueryClientProvider client={qc}>
+        <ApiClientProvider bundle={bundle}>
+          <AuthProvider controller={authTeachOnly} autoLoad={false}>
+            <TeachScreen
+              botId="01J0SEED0000000000000B0T01"
+              initialSession={{
+                id: '01J0TEACH00000000000000003',
+                bot_id: '01J0SEED0000000000000B0T01',
+                status: 'drafted',
+              }}
+            />
+          </AuthProvider>
+        </ApiClientProvider>
+      </QueryClientProvider>,
+    );
+
+    // #23: Draft fetched and hydrated automatically
+    const nameInput = await screen.findByTestId('draft-name-input');
+    await waitFor(() => {
+      expect(nameInput).toHaveValue('resumed-skill');
+    });
+    // #18: Without skill:write, draft-test is disabled
+    expect(screen.getByTestId('draft-test')).toBeDisabled();
+
+    // #22: Clearing draft name triggers validation error instead of falling back
+    await user.clear(nameInput);
+    await user.click(screen.getByTestId('draft-save'));
+    expect(await screen.findByTestId('teach-error')).toHaveTextContent(
+      'Provide a skill name before saving.',
+    );
+    unmountDraft();
+
+    // #24: Viewer lacking teach:write has teach-note-input and teach-note-add disabled when recording
+    const viewerRecBundle = createHugoApiClient({ fetch: failStopFetch, allowCookieRefresh: false });
+    const authViewer = createAuthController({
+      apiClient: viewerRecBundle.client,
+      tokenStore: createMemoryTokenStore(),
+      initialState: {
+        status: 'authenticated',
+        user: VIEWER_USER,
+        permissions: new Set(['teach:read', 'bot:read']),
+        permissionsLoaded: true,
+      },
+    });
+    const qcViewer = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qcViewer}>
+        <ApiClientProvider bundle={viewerRecBundle}>
+          <AuthProvider controller={authViewer} autoLoad={false}>
+            <TeachScreen
+              botId="01J0SEED0000000000000B0T01"
+              initialSession={{
+                id: '01J0TEACH00000000000000004',
+                bot_id: '01J0SEED0000000000000B0T01',
+                status: 'recording',
+                goal: 'Viewer check',
+              }}
+            />
+          </AuthProvider>
+        </ApiClientProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByTestId('teach-note-input')).toBeDisabled();
+    expect(screen.getByTestId('teach-note-add')).toBeDisabled();
   });
 });

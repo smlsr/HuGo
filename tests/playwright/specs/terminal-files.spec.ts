@@ -177,9 +177,7 @@ test.describe('S08 Terminal and files (WEB-TERMINAL-FILES)', () => {
 
       await page.goto(`/computers/${ATLAS_BOX_ID}/tools`, { waitUntil: 'domcontentloaded' });
       await expect(page.getByTestId('screen-terminal-files')).toBeVisible();
-      await expect(page.getByTestId('terminal-files-readonly-pill')).toContainText(
-        'Control required',
-      );
+      await expect(page.getByTestId('shell-forbidden')).toBeVisible();
       await expect(page.getByTestId('proc-kill')).toHaveCount(0);
       expect(pageErrors).toEqual([]);
     });

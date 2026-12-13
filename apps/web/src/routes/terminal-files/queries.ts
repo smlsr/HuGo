@@ -56,6 +56,10 @@ function parseProblem(error: unknown, fallback: string): { message: string; code
   };
 }
 
+export function isComputerControllableState(state: string | undefined): boolean {
+  return !state || state.trim() === '' || state === 'running';
+}
+
 export function buildComputerTerminalWsUrl(computerId: string): string {
   const origin =
     typeof window !== 'undefined' && window.location?.origin
@@ -65,17 +69,65 @@ export function buildComputerTerminalWsUrl(computerId: string): string {
   return `${wsOrigin}/api/v1/computers/${encodeURIComponent(computerId)}/terminal`;
 }
 
-export function decodeTerminalChunk(data: string, encoding?: string): string {
+export function decodeBase64ToBytes(data: string): Uint8Array | null {
+  try {
+    const binary = globalThis.atob(data);
+    return Uint8Array.from(binary, (c) => c.charCodeAt(0));
+  } catch {
+    return null;
+  }
+}
+
+export function decodeTerminalChunk(
+  data: string,
+  encoding?: string,
+  decoder?: TextDecoder,
+): string {
   if (encoding !== 'base64') {
     return data;
   }
+  const bytes = decodeBase64ToBytes(data);
+  if (!bytes) {
+    return data;
+  }
   try {
-    const binary = globalThis.atob(data);
-    const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
-    return new TextDecoder().decode(bytes);
+    if (decoder) {
+      return decoder.decode(bytes, { stream: true });
+    }
+    return new TextDecoder('utf-8').decode(bytes);
   } catch {
     return data;
   }
+}
+
+export function decodeFilePreviewContent(
+  content: string,
+  encoding: string | undefined,
+): { text: string; isBinary: boolean } {
+  if (encoding !== 'base64') {
+    return { text: content, isBinary: false };
+  }
+  const bytes = decodeBase64ToBytes(content);
+  if (!bytes) {
+    return { text: content, isBinary: true };
+  }
+  let controlCount = 0;
+  for (let i = 0; i < bytes.length; i += 1) {
+    const b = bytes[i]!;
+    if (b === 0) {
+      return { text: '', isBinary: true };
+    }
+    if (b < 0x20 && b !== 0x09 && b !== 0x0a && b !== 0x0d) {
+      controlCount += 1;
+    }
+  }
+  if (bytes.length > 0 && controlCount / bytes.length > 0.1) {
+    return { text: '', isBinary: true };
+  }
+  return {
+    text: new TextDecoder('utf-8', { fatal: false }).decode(bytes),
+    isBinary: false,
+  };
 }
 
 export function joinPosixPath(baseDir: string, fileName: string): string {
@@ -136,16 +188,19 @@ export async function fetchComputerFiles(
   };
 }
 
+export const DEFAULT_FILE_READ_LIMIT_BYTES = 262_144;
+
 export async function fetchComputerFileContent(
   api: ApiClient,
   computerId: string,
   filePath: string,
   signal?: AbortSignal,
+  limit: number = DEFAULT_FILE_READ_LIMIT_BYTES,
 ): Promise<ComputerFileContent> {
   const { data, error, response } = await api.GET('/api/v1/computers/{computerId}/files/content', {
     params: {
       path: { computerId },
-      query: { path: filePath, encoding: 'utf8' },
+      query: { path: filePath, limit },
     },
     signal,
   });

@@ -59,7 +59,7 @@ export function TeachScreen({ botId, initialSession = null }: TeachScreenProps) 
 
   const canRead = hasPermission('teach', 'read');
   const canWriteTeach = hasPermission('teach', 'write');
-  const canTestSkill = hasPermission('skill', 'write') || hasPermission('teach', 'write');
+  const canWriteSkill = hasPermission('skill', 'write');
 
   const [goal, setGoal] = useState('Export weekly leads CSV');
   const [startUrl, setStartUrl] = useState('');
@@ -74,6 +74,7 @@ export function TeachScreen({ botId, initialSession = null }: TeachScreenProps) 
   const [recordedNotes, setRecordedNotes] = useState<RecordedNarrationEvent[]>([]);
 
   const [draftName, setDraftName] = useState(initialSession?.draft?.name ?? '');
+  const [draftNameEdited, setDraftNameEdited] = useState(false);
   const [draftDescription, setDraftDescription] = useState(initialSession?.draft?.description ?? '');
   const [draftSkillMd, setDraftSkillMd] = useState(initialSession?.draft?.skill_md ?? '');
   const [draftReplayYaml, setDraftReplayYaml] = useState(initialSession?.draft?.replay_yaml ?? '');
@@ -88,6 +89,8 @@ export function TeachScreen({ botId, initialSession = null }: TeachScreenProps) 
   const [testResult, setTestResult] = useState<SkillTestResponse | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [offlineNotice, setOfflineNotice] = useState<string | null>(null);
+
+  const canTestSkill = savedSkillId !== null ? canWriteSkill : canWriteSkill && canWriteTeach;
 
   const botQuery = useQuery({
     queryKey: teachQueryKeys.bot(botId),
@@ -118,11 +121,39 @@ export function TeachScreen({ botId, initialSession = null }: TeachScreenProps) 
     if (nextDraft) {
       setDraft(nextDraft);
       setDraftName(nextDraft.name ?? 'taught-skill');
+      setDraftNameEdited(false);
       setDraftDescription(nextDraft.description ?? nextSession.goal ?? '');
       setDraftSkillMd(nextDraft.skill_md ?? '');
       setDraftReplayYaml(nextDraft.replay_yaml ?? '');
     }
   };
+
+  const shouldResumeDraft =
+    permissionsLoaded &&
+    canRead &&
+    Boolean(session?.id) &&
+    (session?.status === 'drafted' || session?.status === 'saved') &&
+    draft === null;
+
+  const draftResumeQuery = useQuery({
+    queryKey: teachQueryKeys.draft(session?.id ?? ''),
+    queryFn: async ({ signal }) => {
+      if (!session?.id) return null;
+      const res = await fetchTeachDraftAction(api, session.id, signal);
+      if (res.status >= 400 || !res.data) {
+        return null;
+      }
+      return res.data;
+    },
+    enabled: shouldResumeDraft,
+    retry: false,
+  });
+
+  useEffect(() => {
+    if (draftResumeQuery.data && draft === null) {
+      hydrateDraft(draftResumeQuery.data);
+    }
+  }, [draftResumeQuery.data, draft]);
 
   const handleStart = async () => {
     if (!canWriteTeach || starting || isRecording) return;
@@ -138,6 +169,11 @@ export function TeachScreen({ botId, initialSession = null }: TeachScreenProps) 
     setTestResult(null);
     setSavedSkillId(null);
     setDraft(null);
+    setDraftName('');
+    setDraftNameEdited(false);
+    setDraftDescription('');
+    setDraftSkillMd('');
+    setDraftReplayYaml('');
     setRecordedNotes([]);
     setProtectedInput(false);
     setProtectedFieldValue('');
@@ -175,7 +211,7 @@ export function TeachScreen({ botId, initialSession = null }: TeachScreenProps) 
   };
 
   const handleToggleProtectedInput = () => {
-    if (!canWriteTeach || !isRecording) return;
+    if (!canWriteTeach || stopping || !isRecording) return;
     setProtectedInput((prev) => {
       const next = !prev;
       // Clear any ephemeral text entered in protected mode whenever toggling.
@@ -185,7 +221,7 @@ export function TeachScreen({ botId, initialSession = null }: TeachScreenProps) 
   };
 
   const handleAddNote = () => {
-    if (!isRecording || protectedInput) return;
+    if (!canWriteTeach || stopping || !isRecording || protectedInput) return;
     const trimmed = noteInput.trim();
     if (!trimmed) return;
     setRecordedNotes((prev) => [...prev, { kind: 'note', text_hint: trimmed }]);
@@ -197,8 +233,6 @@ export function TeachScreen({ botId, initialSession = null }: TeachScreenProps) 
     setStopping(true);
     setActionError(null);
     setOfflineNotice(null);
-    setProtectedInput(false);
-    setProtectedFieldValue('');
 
     try {
       const res = await stopTeachSessionAction(api, session.id, {
@@ -218,14 +252,19 @@ export function TeachScreen({ botId, initialSession = null }: TeachScreenProps) 
           error: res.error,
         });
         setActionError(errInfo?.message ?? `Failed to stop teach session (HTTP ${res.status}).`);
-      } else if (res.data.draft) {
-        hydrateDraft(res.data);
       } else {
-        const draftRes = await fetchTeachDraftAction(api, session.id);
-        if (draftRes.status < 400 && draftRes.data) {
-          hydrateDraft(draftRes.data);
-        } else {
+        // Only leave Protected Input mode once stop actually succeeded so failures keep keystrokes suppressed.
+        setProtectedInput(false);
+        setProtectedFieldValue('');
+        if (res.data.draft) {
           hydrateDraft(res.data);
+        } else {
+          const draftRes = await fetchTeachDraftAction(api, session.id);
+          if (draftRes.status < 400 && draftRes.data) {
+            hydrateDraft(draftRes.data);
+          } else {
+            hydrateDraft(res.data);
+          }
         }
       }
     } catch (err: unknown) {
@@ -237,7 +276,8 @@ export function TeachScreen({ botId, initialSession = null }: TeachScreenProps) 
 
   const handleSaveDraft = async (): Promise<string | null> => {
     if (!canWriteTeach || saving || !session?.id) return null;
-    const name = (draftName || draft?.name || 'taught-skill').trim();
+    const rawName = draftNameEdited ? draftName : draftName || draft?.name || 'taught-skill';
+    const name = rawName.trim();
     if (!name) {
       setActionError('Provide a skill name before saving.');
       return null;
@@ -282,12 +322,13 @@ export function TeachScreen({ botId, initialSession = null }: TeachScreenProps) 
   };
 
   const handleTestDraft = async () => {
-    if (!canTestSkill || testing) return;
+    if (!canWriteSkill || testing || saving) return;
     setActionError(null);
     setTestResult(null);
 
     let skillId = savedSkillId;
     if (!skillId) {
+      if (!canWriteTeach) return;
       skillId = await handleSaveDraft();
     }
     if (!skillId) {
@@ -432,6 +473,23 @@ export function TeachScreen({ botId, initialSession = null }: TeachScreenProps) 
         onRetry={canRead ? () => void botQuery.refetch() : undefined}
         retryTestId="teach-retry"
       >
+        {lifecycle === 'offline' ? (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs" style={{ color: 'var(--hugo-ink-secondary)' }}>
+              Bot is offline or unreachable. Reconnect and retry to load teach controls.
+            </span>
+            {canRead && (
+              <Button
+                data-testid="teach-retry"
+                size="sm"
+                variant="outline"
+                onClick={() => void botQuery.refetch()}
+              >
+                Retry
+              </Button>
+            )}
+          </div>
+        ) : (
         <div className="space-y-4">
           <Card data-testid="teach-setup-card">
             <CardHeader>
@@ -551,7 +609,7 @@ export function TeachScreen({ botId, initialSession = null }: TeachScreenProps) 
                       tone={protectedInput ? 'warn' : 'ok'}
                       label={
                         protectedInput
-                          ? 'Protected input active — keystrokes not recorded'
+                          ? 'Protected input active — web narration paused (local-only; desktop recorder suppresses browser keystrokes)'
                           : 'Capture active — non-sensitive steps recorded'
                       }
                     />
@@ -567,16 +625,19 @@ export function TeachScreen({ botId, initialSession = null }: TeachScreenProps) 
                       }}
                     >
                       <p className="m-0 text-xs font-medium" style={{ color: 'var(--hugo-status-warn)' }}>
-                        Protected Input mode is ON. Anything typed below is suppressed from the
-                        recording and never stored in events.jsonl or SKILL.md.
+                        Web narration capture is paused locally while Protected Input is active.
+                        Full browser keystroke suppression requires toggling Protected Input in the
+                        HUGO desktop recorder; entries below stay strictly local and are never
+                        submitted to the server.
                       </p>
                       <Input
                         data-testid="teach-protected-field"
                         type="password"
                         autoComplete="off"
                         aria-label="Protected input entry"
-                        placeholder="Type sensitive input without recording…"
+                        placeholder="Local scratchpad (never sent to server or browser)…"
                         value={protectedFieldValue}
+                        disabled={!canWriteTeach || stopping}
                         onChange={(e) => setProtectedFieldValue(e.target.value)}
                       />
                     </div>
@@ -587,6 +648,7 @@ export function TeachScreen({ botId, initialSession = null }: TeachScreenProps) 
                         aria-label="Add narration note"
                         placeholder="Add a narration note for the skill compiler…"
                         value={noteInput}
+                        disabled={!canWriteTeach || stopping}
                         onChange={(e) => setNoteInput(e.target.value)}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') {
@@ -595,15 +657,17 @@ export function TeachScreen({ botId, initialSession = null }: TeachScreenProps) 
                           }
                         }}
                       />
-                      <Button
-                        data-testid="teach-note-add"
-                        size="sm"
-                        variant="outline"
-                        disabled={noteInput.trim() === ''}
-                        onClick={handleAddNote}
-                      >
-                        Add note
-                      </Button>
+                      <PermissionGate require={{ obj: 'teach', act: 'write' }} mode="disable">
+                        <Button
+                          data-testid="teach-note-add"
+                          size="sm"
+                          variant="outline"
+                          disabled={!canWriteTeach || stopping || noteInput.trim() === ''}
+                          onClick={handleAddNote}
+                        >
+                          Add note
+                        </Button>
+                      </PermissionGate>
                     </div>
                   )}
 
@@ -665,7 +729,10 @@ export function TeachScreen({ botId, initialSession = null }: TeachScreenProps) 
                         aria-label="Skill name"
                         value={draftName}
                         disabled={!canWriteTeach || saving}
-                        onChange={(e) => setDraftName(e.target.value)}
+                        onChange={(e) => {
+                          setDraftNameEdited(true);
+                          setDraftName(e.target.value);
+                        }}
                       />
                     </label>
                     <label className="space-y-1 text-xs font-medium">
@@ -778,10 +845,15 @@ export function TeachScreen({ botId, initialSession = null }: TeachScreenProps) 
                   </Button>
                 </PermissionGate>
                 <PermissionGate
-                  require={[
-                    { obj: 'skill', act: 'write' },
-                    { obj: 'teach', act: 'write' },
-                  ]}
+                  require={
+                    savedSkillId !== null
+                      ? { obj: 'skill', act: 'write' }
+                      : [
+                          { obj: 'skill', act: 'write' },
+                          { obj: 'teach', act: 'write' },
+                        ]
+                  }
+                  match="all"
                   mode="disable"
                 >
                   <Button
@@ -797,6 +869,7 @@ export function TeachScreen({ botId, initialSession = null }: TeachScreenProps) 
             </Card>
           )}
         </div>
+        )}
       </ScreenState>
     </section>
   );
@@ -805,5 +878,5 @@ export function TeachScreen({ botId, initialSession = null }: TeachScreenProps) 
 export function TeachRoute() {
   const params = useParams({ strict: false }) as { botId?: string };
   const botId = params.botId ?? '01J0SEED0000000000000B0T01';
-  return <TeachScreen botId={botId} />;
+  return <TeachScreen key={botId} botId={botId} />;
 }

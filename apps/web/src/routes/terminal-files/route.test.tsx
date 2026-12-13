@@ -11,7 +11,10 @@ import {
   type AuthUser,
   type PermissionCheck,
 } from '../../app';
-import { TerminalFilesScreen } from './route';
+import {
+  TerminalFilesScreen,
+} from './route';
+import { decodeTerminalChunk } from './queries';
 
 const OWNER_USER: AuthUser = {
   id: '01J0SEED00000000000000U001',
@@ -443,5 +446,197 @@ describe('WEB-TERMINAL-FILES (S08) terminal, files, and processes', () => {
     await waitFor(() => {
       expect(container.querySelector('[data-state="empty"]')).toBeInTheDocument();
     });
+  });
+
+  it('R1(#1-#6, Opus §0/§2): handles offline retry, binary base64 upload + multiline textarea, auto-detect read limit + truncation/binary preview, stable PTY WS, stale computerId guard, PID reuse, and streaming UTF-8 decode', async () => {
+    const user = userEvent.setup();
+
+    // Opus §2: streaming TextDecoder preserves multibyte UTF-8 emoji split across base64 chunks
+    // 🚀 = [0xF0, 0x9F, 0x9A, 0x80] -> split [0xF0, 0x9F] ("8J8=") and [0x9A, 0x80] ("moA=")
+    const streamDecoder = new TextDecoder('utf-8');
+    const part1 = decodeTerminalChunk('8J8=', 'base64', streamDecoder);
+    const part2 = decodeTerminalChunk('moA=', 'base64', streamDecoder);
+    expect(part1 + part2).toBe('🚀');
+    expect(part1 + part2).not.toContain('\uFFFD');
+
+    // #1 + §0.2: non-running ('creating') computer shows offline state with terminal-files-retry, disabled controls, and no infinite skeletons
+    let computerState: 'creating' | 'running' = 'creating';
+    const sockets: MockTerminalWebSocket[] = [];
+    const readUrls: string[] = [];
+    const writeBodies: Array<Record<string, unknown>> = [];
+    let processPollCount = 0;
+
+    const stubFetch = vi.fn(async (req: Request) => {
+      const url = new URL(req.url, 'http://localhost');
+      if (url.pathname === '/api/v1/computers/01J0SEED000000000000CMP001') {
+        return new Response(
+          JSON.stringify({
+            id: '01J0SEED000000000000CMP001',
+            name: 'Atlas box',
+            state: computerState,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.pathname.endsWith('/files')) {
+        return new Response(
+          JSON.stringify({
+            path: '.',
+            items: [
+              {
+                path: 'big.log',
+                name: 'big.log',
+                is_dir: false,
+                size: 524288,
+                mode: '0644',
+                mod_time: '2026-12-12T10:00:00Z',
+              },
+              {
+                path: 'image.bin',
+                name: 'image.bin',
+                is_dir: false,
+                size: 16,
+                mode: '0644',
+                mod_time: '2026-12-12T10:00:00Z',
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.pathname.endsWith('/files/content') && req.method === 'GET') {
+        readUrls.push(url.search);
+        const filePath = url.searchParams.get('path');
+        if (filePath === 'image.bin') {
+          return new Response(
+            JSON.stringify({
+              computer_id: '01J0SEED000000000000CMP001',
+              path: 'image.bin',
+              encoding: 'base64',
+              content: 'iVBORw0KGgoAAAANSUhEUg==', // contains NUL bytes (PNG header)
+              size: 16,
+              eof: true,
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            computer_id: '01J0SEED000000000000CMP001',
+            path: 'big.log',
+            encoding: 'utf8',
+            content: 'line 1\nline 2\n',
+            size: 524288,
+            eof: false,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.pathname.endsWith('/files/content') && req.method === 'PUT') {
+        const body = (await req.json()) as Record<string, unknown>;
+        writeBodies.push(body);
+        return new Response(
+          JSON.stringify({
+            computer_id: '01J0SEED000000000000CMP001',
+            path: String(body.path ?? ''),
+            bytes_written: 12,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.pathname.endsWith('/processes')) {
+        processPollCount += 1;
+        // #6: PID 412 is reused by a new process on refetch
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                pid: 412,
+                user: 'hugo',
+                state: 'R',
+                command: processPollCount === 1 ? 'old-worker' : 'reused-pid-worker',
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.pathname.endsWith('/processes/412/kill')) {
+        return new Response(
+          JSON.stringify({
+            computer_id: '01J0SEED000000000000CMP001',
+            pid: 412,
+            signal: 'TERM',
+            killed: true,
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    renderTerminalFiles({
+      fetchImpl: stubFetch,
+      webSocketFactory: (url) => {
+        const ws = new MockTerminalWebSocket(url);
+        sockets.push(ws);
+        return ws as unknown as WebSocket;
+      },
+    });
+
+    // Offline while state === 'creating': WS not opened, controls disabled, retry button visible
+    expect(await screen.findByTestId('files-offline-notice')).toBeInTheDocument();
+    expect(screen.getByTestId('processes-offline-notice')).toBeInTheDocument();
+    expect(screen.getByTestId('file-upload')).toBeDisabled();
+    expect(sockets).toHaveLength(0);
+
+    // Wake computer and click Retry -> transitions cleanly to ready and opens single WS
+    computerState = 'running';
+    await user.click(screen.getByTestId('terminal-files-retry'));
+    expect(await screen.findByTestId('file-list')).toBeInTheDocument();
+    expect(sockets).toHaveLength(1);
+
+    // #3: Read big.log omits encoding=utf8, passes limit=262144, shows truncation notice
+    const openBtns = screen.getAllByTestId('file-open');
+    await user.click(openBtns[0]!);
+    expect(await screen.findByTestId('file-truncated-notice')).toBeInTheDocument();
+    expect(readUrls[0]).toContain('limit=262144');
+    expect(readUrls[0]).not.toContain('encoding=utf8');
+
+    // #3 binary preview: PNG base64 shows binary notice instead of garbled text
+    await user.click(openBtns[1]!);
+    expect(await screen.findByTestId('file-binary-notice')).toBeInTheDocument();
+
+    // #2: Multiline textarea preserves newlines in utf8 upload
+    await user.type(screen.getByTestId('file-upload-path'), 'multi.txt');
+    await user.type(screen.getByTestId('file-upload-content'), 'line1{Enter}line2');
+    await user.click(screen.getByTestId('file-upload'));
+    await waitFor(() => {
+      expect(writeBodies).toHaveLength(1);
+    });
+    expect(writeBodies[0]?.encoding).toBe('utf8');
+    expect(writeBodies[0]?.content).toBe('line1\nline2');
+
+    // #2: File picker encodes binary file via base64
+    const binaryFile = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x00])], 'pic.png', {
+      type: 'image/png',
+    });
+    await user.upload(screen.getByTestId('file-upload-input'), binaryFile);
+    expect(await screen.findByTestId('file-upload-encoding-pill')).toBeInTheDocument();
+    await user.click(screen.getByTestId('file-upload'));
+    await waitFor(() => {
+      expect(writeBodies).toHaveLength(2);
+    });
+    expect(writeBodies[1]?.encoding).toBe('base64');
+    expect(writeBodies[1]?.content).toBe('iVBORwA=');
+
+    // #6: Kill PID 412 -> after processes refetch returns reused PID 412, row reappears
+    await user.click(await screen.findByTestId('proc-kill'));
+    await waitFor(() => {
+      expect(screen.getByText('reused-pid-worker')).toBeInTheDocument();
+    });
+
+    // #4: WebSocket was never needlessly reopened across file/process refetches
+    expect(sockets).toHaveLength(1);
   });
 });

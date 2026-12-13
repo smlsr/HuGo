@@ -629,14 +629,45 @@ function DefaultProtectedScreen({
   const hash = useRouterState({
     select: (s) => s.location.hash ?? '',
   });
+  const { permissionsLoaded, hasAnyPermission, hasPermission } = usePermissions();
   const Custom = screens?.[definition.id];
   if (Custom) {
     return <Custom />;
   }
 
+  const normalizedHash = hash.replace(/^#/, '');
+  const isCardFragment =
+    definition.id === 'S03' &&
+    (normalizedHash === 'card' || normalizedHash.startsWith('card='));
+
+  const permitted = isCardFragment
+    ? hasPermission('approval', 'read')
+    : definition.requiredPermissions.length === 0 ||
+      hasAnyPermission(definition.requiredPermissions);
+
+  if (!permissionsLoaded && !definition.public) {
+    return (
+      <section data-testid={definition.testId} className="space-y-4">
+        <ScreenState state="loading" />
+      </section>
+    );
+  }
+
+  if (permissionsLoaded && !permitted) {
+    return (
+      <section data-testid={definition.testId} className="space-y-4">
+        <div data-testid="shell-forbidden">
+          <ScreenState
+            state="error"
+            errorMessage="You do not have permission to view this screen."
+          />
+        </div>
+      </section>
+    );
+  }
+
   if (definition.id === 'S03') {
-    const normalizedHash = hash.replace(/^#/, '');
-    if (normalizedHash === 'card' || normalizedHash.startsWith('card=')) {
+    if (isCardFragment) {
       return (
         <section data-testid="screen-chat" className="space-y-4">
           <ApprovalCardsRoute />

@@ -12,6 +12,7 @@ import {
 import {
   backendKindLabel,
   isSafeLiveViewUrl,
+  resolveLiveViewSandbox,
   type SignInRequestRecord,
 } from './queries';
 
@@ -157,8 +158,10 @@ export function ProviderLiveViewFrame({
                 data-testid="provider-live-view-iframe"
                 title={`Managed ${backendLabel} live view for ${request.site ?? 'sign-in'}`}
                 src={safeUrl}
-                sandbox="allow-scripts allow-forms allow-same-origin"
+                sandbox={resolveLiveViewSandbox(safeUrl)}
                 referrerPolicy="no-referrer"
+                tabIndex={takenOver ? 0 : -1}
+                style={{ pointerEvents: takenOver ? 'auto' : 'none' }}
                 className="block h-[480px] w-full border-0"
               />
             </div>
