@@ -873,7 +873,14 @@ perform_rollback() {
 
   local rb_err="$work_dir/helm-rollback.err"
   : > "$rb_err"
-  if "$HELM_BIN" rollback "$RELEASE_NAME" "$target_rev" -n "$NAMESPACE" --wait --timeout "$HELM_TIMEOUT" 2>"$rb_err"; then
+  local rb_args=(rollback "$RELEASE_NAME" "$target_rev" -n "$NAMESPACE" --wait --timeout "$HELM_TIMEOUT")
+  # Helm 4 enables Server-Side Apply by default; GKE Gateway Controller claims
+  # `.metadata.annotations.networking.gke.io/addresses` on Gateway/hugo-edge, so pass
+  # `--force-conflicts` on Helm 4 to avoid SSA 409 conflicts on rollback.
+  if "$HELM_BIN" version --short 2>/dev/null | grep -qE '^v4\.'; then
+    rb_args+=(--force-conflicts)
+  fi
+  if "$HELM_BIN" "${rb_args[@]}" 2>"$rb_err"; then
     printf 'rollback complete: failed version %s -> previous version %s (helm revision %s)\n' \
       "$failed_ver" "$display_prev" "$target_rev" >&2
   else
@@ -1248,7 +1255,11 @@ if [ "$MODE" = "rollback" ]; then
     "$NAMESPACE" "$RELEASE_NAME" "$display_cur" "$from_rev" "$display_target" "$target_rev"
   rb_err="$work_dir/helm-rollback-standalone.err"
   : > "$rb_err"
-  if ! "$HELM_BIN" rollback "$RELEASE_NAME" "$target_rev" -n "$NAMESPACE" --wait --timeout "$HELM_TIMEOUT" 2>"$rb_err"; then
+  rb_standalone_args=(rollback "$RELEASE_NAME" "$target_rev" -n "$NAMESPACE" --wait --timeout "$HELM_TIMEOUT")
+  if "$HELM_BIN" version --short 2>/dev/null | grep -qE '^v4\.'; then
+    rb_standalone_args+=(--force-conflicts)
+  fi
+  if ! "$HELM_BIN" "${rb_standalone_args[@]}" 2>"$rb_err"; then
     printf 'error: helm rollback failed:\n' >&2
     redact_cloud_stderr < "$rb_err" >&2
     exit 1
@@ -1711,6 +1722,12 @@ helm_upgrade_args=(
   -f "$values_file"
   --description "version=${TARGET_VERSION}"
 )
+# Helm 4 enables Server-Side Apply by default; GKE Gateway Controller claims
+# `.metadata.annotations.networking.gke.io/addresses` on Gateway/hugo-edge, so pass
+# `--force-conflicts` on Helm 4 to avoid SSA 409 conflicts on upgrade.
+if "$HELM_BIN" version --short 2>/dev/null | grep -qE '^v4\.'; then
+  helm_upgrade_args+=(--force-conflicts)
+fi
 if [ -n "$bifrost_config_resolved" ]; then
   helm_upgrade_args+=(--set-file "workloads.bifrost.configJson=${bifrost_config_resolved}")
 fi
