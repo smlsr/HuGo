@@ -52,3 +52,6 @@ manifests:
   - file: 160-memory.yaml
     owner: SEED-BOTS
     description: Atlas MEMORY.md, two topic files, three journal entries, and account shared/MEMORY.md.
+  - file: 185-model-profiles.yaml
+    owner: CAP-MDL-SEED
+    description: CR-010 natural-language model profiles and curated policy for acme, cloud_auto_only Auto Lockdown policy for globex, and atlas default_selection.
