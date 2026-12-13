@@ -547,18 +547,20 @@ func TestBugbotR4_3_LifecycleBoundariesDurableAcrossRolesAndRestart(t *testing.T
 			t.Fatalf("Ingestor A loop exit err: %v", err)
 		}
 
-		// Verify SQL durability on usage_ledger.tags before creating Ingestor B.
+		// Verify SQL durability on usage_ledger.tags before creating Ingestor B:
+		// wake transitions the row into transition="wake", clears stop_at, and
+		// records wake_at (never leaving transition="stop" alongside wake_at).
 		var latestRow meter.UsageLedgerRow
 		if err := h.db.Where("account_id = ? AND computer_id = ?", testAcctAcme, testCompFly).
 			Order("at DESC, id DESC").Limit(1).Take(&latestRow).Error; err != nil {
 			t.Fatalf("load stop row: %v", err)
 		}
 		tags := parseLedgerTags(t, latestRow.Tags)
-		if tags["transition"] != "stop" ||
-			tags["stop_at"] != stopAt.Format(time.RFC3339Nano) ||
+		if tags["transition"] != "wake" ||
+			tags["stop_at"] != "" ||
 			tags["wake_at"] != wakeAt.Format(time.RFC3339Nano) {
-			t.Fatalf("stop row tags = %v, want transition=stop stop_at=%s wake_at=%s",
-				tags, stopAt.Format(time.RFC3339Nano), wakeAt.Format(time.RFC3339Nano))
+			t.Fatalf("woken row tags = %v, want transition=wake stop_at=\"\" wake_at=%s",
+				tags, wakeAt.Format(time.RFC3339Nano))
 		}
 
 		// Construct fresh Ingestor B (no loop, no bus, zero in-memory history).
