@@ -18,7 +18,34 @@ export interface SavedModelProfile {
   name: string;
   description: string;
   scope?: string;
+  owner_user_id?: string;
+  bot_id?: string;
+  deleted_at?: string;
   instructions?: string;
+}
+
+export function isChatModelProfileSelectable(
+  profile: Pick<SavedModelProfile, 'scope' | 'owner_user_id' | 'bot_id' | 'deleted_at'>,
+  ctx: { currentUserId?: string; botId?: string },
+): boolean {
+  if (profile.deleted_at) {
+    return false;
+  }
+  const scope = profile.scope?.trim();
+  if (!scope || scope === 'account') {
+    return true;
+  }
+  if (scope === 'user') {
+    const owner = profile.owner_user_id?.trim() ?? '';
+    const actor = ctx.currentUserId?.trim() ?? '';
+    return owner !== '' && actor !== '' && owner === actor;
+  }
+  if (scope === 'bot') {
+    const boundBot = profile.bot_id?.trim() ?? '';
+    const currentBot = ctx.botId?.trim() ?? '';
+    return boundBot !== '' && currentBot !== '' && boundBot === currentBot;
+  }
+  return false;
 }
 
 export const chatBotQueryKey = (botId: string) => ['chat', 'bot', botId] as const;
@@ -55,14 +82,37 @@ function parseModelProfileItem(raw: unknown): SavedModelProfile | null {
   const id = typeof rec.id === 'string' ? rec.id.trim() : '';
   const name = typeof rec.name === 'string' ? rec.name.trim() : '';
   if (!id || !name) return null;
+  const deletedAt =
+    typeof rec.deleted_at === 'string' && rec.deleted_at.trim() !== ''
+      ? rec.deleted_at.trim()
+      : undefined;
+  if (deletedAt) return null;
   const instructions =
     typeof rec.instructions === 'string' ? rec.instructions.trim() : undefined;
   const description =
     (typeof rec.description === 'string' && rec.description.trim() !== ''
       ? rec.description.trim()
       : instructions) ?? '';
-  const scope = typeof rec.scope === 'string' ? rec.scope : undefined;
-  return { id, name, description, scope, instructions };
+  const scope =
+    typeof rec.scope === 'string' && rec.scope.trim() !== '' ? rec.scope.trim() : undefined;
+  const ownerUserId =
+    typeof rec.owner_user_id === 'string' && rec.owner_user_id.trim() !== ''
+      ? rec.owner_user_id.trim()
+      : undefined;
+  const profileBotId =
+    typeof rec.bot_id === 'string' && rec.bot_id.trim() !== ''
+      ? rec.bot_id.trim()
+      : undefined;
+  return {
+    id,
+    name,
+    description,
+    scope,
+    owner_user_id: ownerUserId,
+    bot_id: profileBotId,
+    deleted_at: deletedAt,
+    instructions,
+  };
 }
 
 function slugifyProfileName(name: string): string {
@@ -121,7 +171,7 @@ export interface CreateModelProfileInput {
   defaultReasoningEffort?: NonNullable<ModelSelection['reasoning_effort']>;
 }
 
-export function useCreateModelProfileMutation(botId: string) {
+export function useCreateModelProfileMutation(botId: string, currentUserId?: string) {
   const api = useApiClient();
   const queryClient = useQueryClient();
   return useMutation({
@@ -149,6 +199,9 @@ export function useCreateModelProfileMutation(botId: string) {
       const saved = parseModelProfileItem(data);
       if (!saved) {
         throw new Error('Server returned an invalid model profile payload.');
+      }
+      if (saved.scope === 'user' && !saved.owner_user_id && currentUserId) {
+        return { ...saved, owner_user_id: currentUserId };
       }
       return saved;
     },

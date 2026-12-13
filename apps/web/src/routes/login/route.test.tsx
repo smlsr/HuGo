@@ -567,4 +567,119 @@ describe('WEB-LOGIN (S01 Sign in)', () => {
     expect(history2.location.pathname).toBe('/bots/bot_atlas/panel');
     expect(window.sessionStorage.getItem(LOGIN_RETURN_PATH_STORAGE_KEY)).toBeNull();
   });
+
+  it('AC-R3c: Does not latch navigation or consume return path when refreshAuth stays unauthenticated/error, and preserves URL hash fragments on post-login navigation', async () => {
+    const user = userEvent.setup();
+    let meMode: '401' | '500' | '200' = '401';
+
+    const stubFetch = vi.fn(async (input: Request): Promise<Response> => {
+      const url = new URL(input.url, 'http://localhost');
+      if (url.pathname === '/api/v1/healthz') {
+        return jsonResponse({ status: 'ok', version: STUB_BUILD_INFO.version, allUp: true });
+      }
+      if (url.pathname === '/api/v1/me') {
+        if (meMode === '200') {
+          return jsonResponse({ id: 'usr_owner', email: 'owner@acme.test', name: 'Owner' });
+        }
+        if (meMode === '500') {
+          return jsonResponse({ status: 500, detail: 'session backend unavailable' }, 500);
+        }
+        return jsonResponse({ status: 401, code: 'invalid_credentials' }, 401);
+      }
+      if (url.pathname === '/api/v1/me/permissions') {
+        return jsonResponse({ permissions: [{ obj: 'bot', act: 'read' }] });
+      }
+      if (url.pathname === '/api/v1/auth/providers') {
+        return jsonResponse({ items: [] });
+      }
+      if (url.pathname === '/api/v1/auth/choose-account') {
+        // Choose-account returns 200, but /api/v1/me transiently fails with 500
+        meMode = '500';
+        return jsonResponse({
+          access_token: 'tok_r3',
+          token_type: 'Bearer',
+          expires_in: 3600,
+        });
+      }
+      if (url.pathname === '/api/v1/sso/callback') {
+        // Callback returns 200, but /api/v1/me stays 401 (unauthenticated)
+        meMode = '401';
+        return jsonResponse({
+          access_token: 'tok_cb_r3',
+          token_type: 'Bearer',
+          expires_in: 3600,
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    // Case 1: Account chooser + refreshAuth returning error preserves return path & hash, then retry recovers and navigates with hash intact
+    window.sessionStorage.setItem(
+      LOGIN_RETURN_PATH_STORAGE_KEY,
+      '/bots/bot_atlas/c/conv_1?tab=tools#card-42',
+    );
+    const history1 = createMemoryHistory({ initialEntries: ['/login?choose_account=1'] });
+
+    const { unmount } = render(
+      <WebAppShell
+        buildInfo={STUB_BUILD_INFO}
+        history={history1}
+        queryClient={makeQueryClient()}
+        apiOptions={{ fetch: stubFetch, allowCookieRefresh: false }}
+        screens={{
+          S01: () => <LoginRoute />,
+          S03: () => <div data-testid="deep-link-chat-hash">Chat With Hash</div>,
+        }}
+      />,
+    );
+
+    await user.type(await screen.findByTestId('login-account-id-input'), 'acct_acme');
+    await user.click(screen.getByTestId('login-account-submit'));
+
+    // Error state shown; return path NOT consumed; stays on /login
+    expect(await screen.findByTestId('login-error-retry')).toBeInTheDocument();
+    expect(history1.location.pathname).toBe('/login');
+    expect(window.sessionStorage.getItem(LOGIN_RETURN_PATH_STORAGE_KEY)).toBe(
+      '/bots/bot_atlas/c/conv_1?tab=tools#card-42',
+    );
+
+    // Backend recovers -> retry re-checks session and navigates cleanly WITH hash preserved
+    meMode = '200';
+    await user.click(screen.getByTestId('login-error-retry'));
+    expect(await screen.findByTestId('deep-link-chat-hash')).toBeInTheDocument();
+    expect(history1.location.pathname).toBe('/bots/bot_atlas/c/conv_1');
+    expect(history1.location.search).toContain('tab=tools');
+    expect(history1.location.hash.replace(/^#/, '')).toBe('card-42');
+    expect(window.sessionStorage.getItem(LOGIN_RETURN_PATH_STORAGE_KEY)).toBeNull();
+    unmount();
+
+    // Case 2: OIDC callback where refreshAuth returns unauthenticated shows error and does NOT consume return path
+    meMode = '401';
+    window.sessionStorage.setItem(
+      LOGIN_RETURN_PATH_STORAGE_KEY,
+      '/bots/bot_atlas/panel#models',
+    );
+    const history2 = createMemoryHistory({
+      initialEntries: ['/login?code=oidc_r3&state=state_r3'],
+    });
+
+    render(
+      <WebAppShell
+        buildInfo={STUB_BUILD_INFO}
+        history={history2}
+        queryClient={makeQueryClient()}
+        apiOptions={{ fetch: stubFetch, allowCookieRefresh: false }}
+        screens={{
+          S01: () => <LoginRoute />,
+          S05: () => <div data-testid="deep-link-panel-hash">Panel With Hash</div>,
+        }}
+      />,
+    );
+
+    expect(await screen.findByTestId('login-error-retry')).toBeInTheDocument();
+    expect(history2.location.pathname).toBe('/login');
+    expect(window.sessionStorage.getItem(LOGIN_RETURN_PATH_STORAGE_KEY)).toBe(
+      '/bots/bot_atlas/panel#models',
+    );
+  });
 });

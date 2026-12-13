@@ -201,9 +201,11 @@ export function LoginRoute({
     try {
       const parsed = new URL(targetPath, 'http://localhost');
       const searchEntries = Object.fromEntries(parsed.searchParams.entries());
+      const hashFragment = parsed.hash ? parsed.hash.slice(1) : undefined;
       void navigate({
         to: parsed.pathname,
         ...(Object.keys(searchEntries).length > 0 ? { search: searchEntries } : {}),
+        ...(hashFragment ? { hash: hashFragment } : {}),
         replace: true,
       });
     } catch {
@@ -218,6 +220,8 @@ export function LoginRoute({
     }
     completePostLoginNavigation();
   }, [auth.status, completePostLoginNavigation]);
+
+  const { refreshAuth } = auth;
 
   // Complete OIDC callback when redirected back with `code` + `state`.
   useEffect(() => {
@@ -245,9 +249,15 @@ export function LoginRoute({
         if (tokens) {
           tokenStore.setTokens(tokens);
         }
-        await auth.refreshAuth();
+        const nextAuth = await refreshAuth();
         if (cancelled) return;
         setCallbackPending(false);
+        if (nextAuth.status !== 'authenticated') {
+          setAuthError(
+            nextAuth.errorMessage ?? formatUnifiedAuthError(undefined),
+          );
+          return;
+        }
         completePostLoginNavigation();
       })
       .catch((err: unknown) => {
@@ -265,7 +275,7 @@ export function LoginRoute({
     };
   }, [
     api,
-    auth,
+    refreshAuth,
     callbackCode,
     callbackState,
     completePostLoginNavigation,
@@ -352,7 +362,14 @@ export function LoginRoute({
         if (tokens) {
           tokenStore.setTokens(tokens);
         }
-        await auth.refreshAuth();
+        const nextAuth = await auth.refreshAuth();
+        if (nextAuth.status !== 'authenticated') {
+          setAuthError(
+            nextAuth.errorMessage ??
+              'Account selection could not establish a session. Please try again.',
+          );
+          return;
+        }
         completePostLoginNavigation();
       } catch (err: unknown) {
         setAuthError(
@@ -375,12 +392,13 @@ export function LoginRoute({
 
   const handleRetry = useCallback(() => {
     setAuthError(null);
+    setCallbackPending(false);
     setChooser(null);
     setCookieChooserDismissed(true);
-    callbackProcessedRef.current = null;
     clearTransientLoginQueryParams(safeRedirect, safeHandoff);
+    void refreshAuth();
     void providersQuery.refetch();
-  }, [providersQuery, safeRedirect, safeHandoff]);
+  }, [refreshAuth, providersQuery, safeRedirect, safeHandoff]);
 
   const providersEmpty =
     providersQuery.isSuccess &&

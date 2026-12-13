@@ -35,6 +35,7 @@ import {
 } from '../../components/ui';
 import {
   PermissionGate,
+  useAuth,
   useOnlineStatus,
   usePermissions,
 } from '../../app/auth';
@@ -43,6 +44,7 @@ import {
   consumeRunEventStream,
   formatCanonicalModelRef,
   formatMicrosUsd,
+  isChatModelProfileSelectable,
   useCancelRunMutation,
   useChatBotQuery,
   useChatConversationsQuery,
@@ -71,6 +73,9 @@ export interface SavedModelProfileOption {
   id: string;
   name: string;
   description: string;
+  scope?: string;
+  owner_user_id?: string;
+  bot_id?: string;
 }
 
 export interface ChatModelPolicyView {
@@ -221,6 +226,7 @@ export function ChatRoute({
   const api = useApiClient();
   const online = useOnlineStatus();
   const navigate = useNavigate();
+  const { user } = useAuth();
   const { hasPermission } = usePermissions();
 
   const routeParams = useParams({ strict: false }) as {
@@ -252,7 +258,7 @@ export function ChatRoute({
   const createConversationMutation = useCreateConversationMutation();
   const cancelRunMutation = useCancelRunMutation();
   const uploadAttachmentMutation = useUploadAttachmentMutation();
-  const createModelProfileMutation = useCreateModelProfileMutation(botId);
+  const createModelProfileMutation = useCreateModelProfileMutation(botId, user?.id);
 
   const [optimisticMessages, setOptimisticMessages] = useState<
     Array<{ id: string; message: MessageCreatedData; resolvedModel?: string }>
@@ -289,8 +295,14 @@ export function ChatRoute({
 
   const [extraProfiles, setExtraProfiles] = useState<SavedModelProfileOption[]>([]);
   const profiles = useMemo<SavedModelProfileOption[]>(() => {
-    const base: readonly SavedModelProfile[] =
+    const rawBase: readonly SavedModelProfile[] =
       initialSavedProfiles ?? modelProfilesQuery.data ?? [];
+    const base = rawBase.filter((profile) =>
+      isChatModelProfileSelectable(profile, {
+        currentUserId: user?.id,
+        botId,
+      }),
+    );
     if (extraProfiles.length === 0) {
       return [...base];
     }
@@ -301,7 +313,7 @@ export function ChatRoute({
       }
     }
     return merged;
-  }, [initialSavedProfiles, modelProfilesQuery.data, extraProfiles]);
+  }, [initialSavedProfiles, modelProfilesQuery.data, extraProfiles, user?.id, botId]);
   const [selection, setSelection] = useState<ModelSelection>({ mode: 'cloud' });
   const [selectorOpen, setSelectorOpen] = useState(false);
   const [manualSearch, setManualSearch] = useState('');
@@ -650,6 +662,11 @@ export function ChatRoute({
             files.map((file) => ensureFileUploaded(file)),
           );
         } catch (err: unknown) {
+          uploadGenerationRef.current += 1;
+          setPendingAttachments([]);
+          for (const file of files) {
+            attachmentUploadsRef.current.delete(file);
+          }
           setActionError(
             err instanceof Error ? err.message : 'Unable to upload attachment.',
           );
@@ -1504,7 +1521,7 @@ export function ChatRoute({
                           className="m-0 text-xs"
                           style={{ color: 'var(--hugo-ink-secondary)' }}
                         >
-                          {modelProfilesQuery.isPending
+                          {modelProfilesQuery.isLoading
                             ? 'Loading saved model profiles…'
                             : 'No saved model profiles yet. Enter routing instructions below or open Manage profiles.'}
                         </p>

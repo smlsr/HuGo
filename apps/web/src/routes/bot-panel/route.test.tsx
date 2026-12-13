@@ -751,4 +751,141 @@ describe('WEB-BOT-PANEL (S05 Bot panel + CR-010 default_selection + CR-007 brows
       profile_id: '01J0PROF000000000000000011',
     });
   });
+
+  it('AC-R3a: Filters out other users/bots profiles and renders a disabled fallback option when saved profile_id is absent so picking the first option fires onChange', async () => {
+    const user = userEvent.setup();
+    const patchBodies: Array<Record<string, unknown>> = [];
+    let currentDefaultSelection: Record<string, unknown> = {
+      mode: 'profile',
+      profile_id: '01J0MISSING000000000000099',
+    };
+
+    const stubFetch = vi.fn(async (input: Request): Promise<Response> => {
+      const url = new URL(input.url, 'http://localhost');
+      if (url.pathname === '/api/v1/healthz') {
+        return jsonResponse({ status: 'ok', version: STUB_BUILD_INFO.version, allUp: true });
+      }
+      if (url.pathname === '/api/v1/me') {
+        return jsonResponse({ id: 'usr_owner', email: 'owner@acme.test', name: 'Owner' });
+      }
+      if (url.pathname === '/api/v1/me/permissions') {
+        return jsonResponse({
+          permissions: [
+            ...OWNER_PERMS,
+            { obj: 'model_profile', act: 'read' },
+          ],
+        });
+      }
+      if (url.pathname === '/api/v1/bots/bot_atlas' && input.method === 'GET') {
+        return jsonResponse({
+          id: 'bot_atlas',
+          name: 'atlas',
+          instructions: 'Initial.',
+          approval_mode: 'ask',
+          default_selection: currentDefaultSelection,
+          placement: 'local',
+          version: patchBodies.length + 1,
+        });
+      }
+      if (url.pathname === '/api/v1/bots/bot_atlas' && input.method === 'PATCH') {
+        const body = (await input.json()) as Record<string, unknown>;
+        patchBodies.push(body);
+        currentDefaultSelection =
+          (body.default_selection as Record<string, unknown>) ?? currentDefaultSelection;
+        return jsonResponse({
+          id: 'bot_atlas',
+          name: 'atlas',
+          instructions: 'Initial.',
+          approval_mode: 'ask',
+          default_selection: currentDefaultSelection,
+          placement: 'local',
+          version: patchBodies.length + 1,
+        });
+      }
+      if (url.pathname === '/api/v1/bots/bot_atlas/grants') {
+        return jsonResponse({ grants: [] });
+      }
+      if (url.pathname === '/api/v1/inference/models') {
+        return jsonResponse({ items: [] });
+      }
+      if (url.pathname === '/api/v1/model-profiles') {
+        return jsonResponse({
+          items: [
+            {
+              id: '01J0PROF000000000000000020',
+              name: 'Org Standard',
+              scope: 'account',
+              owner_user_id: 'usr_other',
+            },
+            {
+              id: '01J0PROF000000000000000021',
+              name: 'My Personal Profile',
+              scope: 'user',
+              owner_user_id: 'usr_owner',
+            },
+            {
+              id: '01J0PROF000000000000000022',
+              name: 'Other User Private',
+              scope: 'user',
+              owner_user_id: 'usr_other',
+            },
+            {
+              id: '01J0PROF000000000000000023',
+              name: 'Atlas Dedicated',
+              scope: 'bot',
+              owner_user_id: 'usr_other',
+              bot_id: 'bot_atlas',
+            },
+            {
+              id: '01J0PROF000000000000000024',
+              name: 'Other Bot Dedicated',
+              scope: 'bot',
+              owner_user_id: 'usr_owner',
+              bot_id: 'bot_other',
+            },
+          ],
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    render(
+      <WebAppShell
+        buildInfo={STUB_BUILD_INFO}
+        history={createMemoryHistory({ initialEntries: ['/bots/bot_atlas/panel'] })}
+        queryClient={makeQueryClient()}
+        apiOptions={{ fetch: stubFetch }}
+      />,
+    );
+
+    const tabs = await screen.findAllByTestId('panel-tab');
+    await user.click(tabs.find((t) => t.getAttribute('data-tab') === 'models')!);
+
+    const profilePick = (await screen.findByTestId(
+      'bot-selection-profile-pick',
+    )) as HTMLSelectElement;
+
+    await waitFor(() => {
+      const optionValues = Array.from(profilePick.options).map((o) => o.value);
+      expect(optionValues).toEqual([
+        '01J0MISSING000000000000099',
+        '01J0PROF000000000000000020',
+        '01J0PROF000000000000000021',
+        '01J0PROF000000000000000023',
+      ]);
+    });
+
+    // Disabled fallback option holds the missing saved profile_id so selecting availableProfiles[0] fires onChange
+    expect(profilePick.value).toBe('01J0MISSING000000000000099');
+    expect(profilePick.options[0]?.disabled).toBe(true);
+    expect(profilePick.textContent).not.toContain('Other User Private');
+    expect(profilePick.textContent).not.toContain('Other Bot Dedicated');
+
+    await user.selectOptions(profilePick, '01J0PROF000000000000000020');
+    await waitFor(() => expect(patchBodies).toHaveLength(1));
+    expect(patchBodies[0]?.default_selection).toEqual({
+      mode: 'profile',
+      profile_id: '01J0PROF000000000000000020',
+    });
+  });
 });

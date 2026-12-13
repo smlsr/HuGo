@@ -703,6 +703,12 @@ describe('WEB-ROSTER (S02 Roster + CR-009 Attention Rim)', () => {
               run_id: 'run_forbidden_1',
               detail: {},
             },
+            {
+              id: 'apr_with_bot_id_2',
+              status: 'open',
+              run_id: 'run_ok_2',
+              detail: { bot_id: 'bot_atlas' },
+            },
           ],
         });
       }
@@ -726,12 +732,15 @@ describe('WEB-ROSTER (S02 Roster + CR-009 Attention Rim)', () => {
     );
 
     expect(await screen.findByTestId('screen-roster')).toBeInTheDocument();
+    // Wait until fetchPendingApprovals finishes its post-fetch loop and renders the resolved approval state on screen
     await waitFor(() => {
-      expect(
-        approverFetch.mock.calls.some((call) =>
-          new URL(call[0].url, 'http://localhost').pathname === '/api/v1/approvals',
-        ),
-      ).toBe(true);
+      expect(screen.getByTestId('attention-rim-bot_atlas')).toHaveAttribute(
+        'data-attention-state',
+        'attention_needed',
+      );
+      expect(screen.getByTestId('attention-rim-bot_atlas')).toHaveTextContent(
+        'Needs your input (1)',
+      );
     });
     expect(runGetCalls).toHaveLength(0);
   });

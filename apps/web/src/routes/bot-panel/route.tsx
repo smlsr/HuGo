@@ -16,9 +16,10 @@ import {
   TabsTab,
   type ScreenLifecycleState,
 } from '../../components/ui';
-import { useOnlineStatus, usePermissions } from '../../app/auth';
+import { useAuth, useOnlineStatus, usePermissions } from '../../app/auth';
 import {
   formatCanonicalModelRef,
+  isBotPanelModelProfileSelectable,
   isNotFoundError,
   resolveRoleModelEntry,
   useBotDetailQuery,
@@ -240,6 +241,7 @@ export function BotPanelRoute({
 }: BotPanelRouteProps = {}) {
   const online = useOnlineStatus();
   const navigate = useNavigate();
+  const { user } = useAuth();
   const { hasPermission } = usePermissions();
 
   const routeParams = useParams({ strict: false }) as { botId?: string };
@@ -384,12 +386,21 @@ export function BotPanelRoute({
   );
 
   const availableProfiles = useMemo(
-    () => modelProfilesQuery.data ?? [],
-    [modelProfilesQuery.data],
+    () =>
+      (modelProfilesQuery.data ?? []).filter((profile) =>
+        isBotPanelModelProfileSelectable(profile, {
+          currentUserId: user?.id,
+          botId,
+        }),
+      ),
+    [modelProfilesQuery.data, user?.id, botId],
   );
-  const hasSelectableProfile = Boolean(
-    defaultSelection.profile_id || availableProfiles.length > 0,
+  const savedProfileMissing = Boolean(
+    defaultSelection.profile_id &&
+      !availableProfiles.some((profile) => profile.id === defaultSelection.profile_id),
   );
+  const hasSelectableProfile =
+    availableProfiles.length > 0 || defaultSelection.mode === 'profile';
 
   const handleDefaultSelectionChange = useCallback(
     async (nextMode: ModelSelection['mode']) => {
@@ -406,8 +417,12 @@ export function BotPanelRoute({
               : 'local:fake/fake-smart'),
         };
       } else if (nextMode === 'profile') {
-        const resolvedProfileId =
-          defaultSelection.profile_id ?? availableProfiles[0]?.id;
+        const currentSavedVisible =
+          defaultSelection.profile_id &&
+          availableProfiles.some((profile) => profile.id === defaultSelection.profile_id)
+            ? defaultSelection.profile_id
+            : undefined;
+        const resolvedProfileId = currentSavedVisible ?? availableProfiles[0]?.id;
         if (!resolvedProfileId) {
           setFeedback({
             tone: 'error',
@@ -833,38 +848,46 @@ export function BotPanelRoute({
                       <option value="manual">MANUAL (cloud:* / local:*)</option>
                     </select>
                   </label>
-                  {defaultSelection.mode === 'profile' && availableProfiles.length > 0 && (
-                    <label className="inline-flex items-center gap-3 text-sm">
-                      <span style={{ color: 'var(--hugo-ink-secondary)' }}>
-                        Model profile
-                      </span>
-                      <select
-                        data-testid="bot-selection-profile-pick"
-                        aria-label="Default model profile"
-                        value={defaultSelection.profile_id ?? availableProfiles[0]?.id ?? ''}
-                        disabled={
-                          !canWriteBot ||
-                          !online ||
-                          selectionLocked ||
-                          updateBot.isPending
-                        }
-                        onChange={(e) => void handleDefaultProfilePick(e.target.value)}
-                        className="hugo-focus-ring border px-3 py-1.5 text-sm disabled:opacity-50"
-                        style={{
-                          backgroundColor: 'var(--hugo-fill-control)',
-                          borderColor: 'var(--hugo-fill-border-strong)',
-                          color: 'var(--hugo-ink-primary)',
-                          borderRadius: 'var(--hugo-radius-md)',
-                        }}
-                      >
-                        {availableProfiles.map((profile) => (
-                          <option key={profile.id} value={profile.id}>
-                            {profile.name}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  )}
+                  {defaultSelection.mode === 'profile' &&
+                    (availableProfiles.length > 0 || Boolean(defaultSelection.profile_id)) && (
+                      <label className="inline-flex items-center gap-3 text-sm">
+                        <span style={{ color: 'var(--hugo-ink-secondary)' }}>
+                          Model profile
+                        </span>
+                        <select
+                          data-testid="bot-selection-profile-pick"
+                          aria-label="Default model profile"
+                          value={defaultSelection.profile_id ?? ''}
+                          disabled={
+                            !canWriteBot ||
+                            !online ||
+                            selectionLocked ||
+                            updateBot.isPending
+                          }
+                          onChange={(e) => void handleDefaultProfilePick(e.target.value)}
+                          className="hugo-focus-ring border px-3 py-1.5 text-sm disabled:opacity-50"
+                          style={{
+                            backgroundColor: 'var(--hugo-fill-control)',
+                            borderColor: 'var(--hugo-fill-border-strong)',
+                            color: 'var(--hugo-ink-primary)',
+                            borderRadius: 'var(--hugo-radius-md)',
+                          }}
+                        >
+                          {(!defaultSelection.profile_id || savedProfileMissing) && (
+                            <option value={defaultSelection.profile_id ?? ''} disabled>
+                              {defaultSelection.profile_id
+                                ? `Saved profile (${defaultSelection.profile_id} — unavailable)`
+                                : 'Select a model profile…'}
+                            </option>
+                          )}
+                          {availableProfiles.map((profile) => (
+                            <option key={profile.id} value={profile.id}>
+                              {profile.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
                 </CardContent>
               </Card>
 

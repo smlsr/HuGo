@@ -489,9 +489,11 @@ function ProtectedShellLayout({ initialTheme = 'dark' }: { initialTheme?: ShellT
         try {
           const parsed = new URL(pendingReturn, 'http://localhost');
           const searchEntries = Object.fromEntries(parsed.searchParams.entries());
+          const hashFragment = parsed.hash ? parsed.hash.slice(1) : undefined;
           void navigate({
             to: parsed.pathname,
             ...(Object.keys(searchEntries).length > 0 ? { search: searchEntries } : {}),
+            ...(hashFragment ? { hash: hashFragment } : {}),
             replace: true,
           });
         } catch {

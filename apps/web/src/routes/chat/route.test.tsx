@@ -1193,4 +1193,206 @@ describe('WEB-CHAT (S03 Chat + CR-009 Research + CR-010 Model Selector)', () => 
     expect(await screen.findByTestId('chat-action-error')).toBeInTheDocument();
     expect(screen.queryByText('This turn fails')).not.toBeInTheDocument();
   });
+
+  it('AC-R3b: Filters model profiles by user/bot scope, cleans up failed upload state so attachments never leak to plain-text turns, and uses isLoading instead of isPending when disabled', async () => {
+    const user = userEvent.setup();
+    const sentPayloads: Array<{ blocks?: Array<Record<string, unknown>> }> = [];
+    let uploadCallCount = 0;
+
+    const stubFetch = vi.fn(async (input: Request): Promise<Response> => {
+      const url = new URL(input.url, 'http://localhost');
+      if (url.pathname === '/api/v1/healthz') {
+        return jsonResponse({ status: 'ok', version: STUB_BUILD_INFO.version, allUp: true });
+      }
+      if (url.pathname === '/api/v1/me') {
+        return jsonResponse({ id: 'usr_owner', email: 'owner@acme.test', name: 'Owner' });
+      }
+      if (url.pathname === '/api/v1/me/permissions') {
+        return jsonResponse({ permissions: OWNER_PERMS });
+      }
+      if (url.pathname === '/api/v1/bots/bot_atlas') {
+        return jsonResponse({ id: 'bot_atlas', name: 'atlas', version: 1 });
+      }
+      if (url.pathname === '/api/v1/bots/bot_atlas/conversations') {
+        return jsonResponse({ items: [{ id: 'conv_r3', title: 'R3 Chat' }] });
+      }
+      if (url.pathname === '/api/v1/inference/models') {
+        return jsonResponse({ items: SEEDED_MODELS });
+      }
+      if (url.pathname === '/api/v1/model-profiles') {
+        return jsonResponse({
+          items: [
+            {
+              id: '01J0PROF000000000000000030',
+              name: 'Org Default',
+              description: 'Account-wide routing',
+              scope: 'account',
+              owner_user_id: 'usr_other',
+            },
+            {
+              id: '01J0PROF000000000000000031',
+              name: 'Owner Personal',
+              description: 'Owned by current user',
+              scope: 'user',
+              owner_user_id: 'usr_owner',
+            },
+            {
+              id: '01J0PROF000000000000000032',
+              name: 'Stranger Personal',
+              description: 'Belongs to another user',
+              scope: 'user',
+              owner_user_id: 'usr_other',
+            },
+            {
+              id: '01J0PROF000000000000000033',
+              name: 'Atlas Scoped',
+              description: 'Scoped to bot_atlas',
+              scope: 'bot',
+              owner_user_id: 'usr_other',
+              bot_id: 'bot_atlas',
+            },
+            {
+              id: '01J0PROF000000000000000034',
+              name: 'Other Bot Scoped',
+              description: 'Scoped to bot_other',
+              scope: 'bot',
+              owner_user_id: 'usr_owner',
+              bot_id: 'bot_other',
+            },
+          ],
+        });
+      }
+      if (url.pathname === '/api/v1/blobs/uploads' && input.method === 'POST') {
+        uploadCallCount += 1;
+        const body = (await input.json()) as { sha256: string; content_type: string };
+        // First file succeeds, second file fails both on attach and on send retry
+        if (uploadCallCount === 1) {
+          return jsonResponse({
+            sha256: body.sha256,
+            content_type: body.content_type,
+            exists: true,
+          });
+        }
+        return jsonResponse({ status: 500, detail: 'blob storage down' }, 500);
+      }
+      if (url.pathname === '/api/v1/conversations/conv_r3/messages') {
+        if (input.method === 'POST') {
+          const body = (await input.json()) as { blocks?: Array<Record<string, unknown>> };
+          sentPayloads.push(body);
+          return jsonResponse({ run_id: `run_r3_${sentPayloads.length}` }, 200);
+        }
+        return jsonResponse({ items: [] });
+      }
+      if (url.pathname.startsWith('/api/v1/runs/') && url.pathname.endsWith('/events')) {
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.close();
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+        );
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const { unmount } = render(
+      <WebAppShell
+        buildInfo={STUB_BUILD_INFO}
+        history={createMemoryHistory({ initialEntries: ['/bots/bot_atlas/c/conv_r3'] })}
+        queryClient={makeQueryClient()}
+        apiOptions={{ fetch: stubFetch }}
+      />,
+    );
+
+    expect(await screen.findByTestId('screen-chat')).toBeInTheDocument();
+
+    // 1. Scope filtering: only account, own user, and matching bot profiles appear
+    await user.click(await screen.findByTestId('model-selector-pill'));
+    await user.click(screen.getByTestId('model-mode-profile'));
+    await waitFor(() => {
+      expect(screen.getAllByTestId('model-profile-pick')).toHaveLength(3);
+    });
+    const renderedIds = screen
+      .getAllByTestId('model-profile-pick')
+      .map((el) => el.getAttribute('data-profile-id'));
+    expect(renderedIds).toEqual([
+      '01J0PROF000000000000000030',
+      '01J0PROF000000000000000031',
+      '01J0PROF000000000000000033',
+    ]);
+    await user.click(screen.getByTestId('model-selector-pill'));
+
+    // 2. Partial upload failure: File A succeeds into pendingAttachments, File B fails -> Send fails -> next plain-text send leaks ZERO attachments
+    const fileOk = new File(['ok-bytes'], 'ok.txt', { type: 'text/plain' });
+    const fileFail = new File(['bad-bytes'], 'fail.txt', { type: 'text/plain' });
+    const fileInput = await screen.findByTestId('attach-file-input');
+
+    await user.upload(fileInput, fileOk);
+    await waitFor(() => expect(uploadCallCount).toBe(1));
+
+    await user.upload(fileInput, fileFail);
+    expect(await screen.findByTestId('chat-action-error')).toBeInTheDocument();
+
+    await user.type(screen.getByTestId('composer-input'), 'Attempt with broken second file');
+    await user.click(screen.getByTestId('composer-send'));
+    expect(await screen.findByTestId('chat-action-error')).toBeInTheDocument();
+    expect(sentPayloads).toHaveLength(0);
+
+    // Subsequent plain-text message MUST NOT inherit `fileOk` from the failed turn
+    await user.type(screen.getByTestId('composer-input'), 'Unrelated plain-text message');
+    await user.click(screen.getByTestId('composer-send'));
+    await waitFor(() => expect(sentPayloads).toHaveLength(1));
+    expect((sentPayloads[0]?.blocks ?? []).filter((b) => b.kind === 'image')).toHaveLength(0);
+    unmount();
+
+    // 3. Disabled modelProfilesQuery (missing model_profile read/write permission) shows empty message, never stuck on "Loading..."
+    const noProfilePermFetch = vi.fn(async (input: Request): Promise<Response> => {
+      const url = new URL(input.url, 'http://localhost');
+      if (url.pathname === '/api/v1/healthz') {
+        return jsonResponse({ status: 'ok', version: STUB_BUILD_INFO.version, allUp: true });
+      }
+      if (url.pathname === '/api/v1/me') {
+        return jsonResponse({ id: 'usr_viewer', email: 'viewer@acme.test', name: 'Viewer' });
+      }
+      if (url.pathname === '/api/v1/me/permissions') {
+        return jsonResponse({
+          permissions: [
+            { obj: 'bot', act: 'read' },
+            { obj: 'conversation', act: 'read' },
+            { obj: 'conversation', act: 'write' },
+            { obj: 'self', act: 'read' },
+          ],
+        });
+      }
+      if (url.pathname === '/api/v1/bots/bot_atlas') {
+        return jsonResponse({ id: 'bot_atlas', name: 'atlas', version: 1 });
+      }
+      if (url.pathname === '/api/v1/bots/bot_atlas/conversations') {
+        return jsonResponse({ items: [{ id: 'conv_r3', title: 'R3 Chat' }] });
+      }
+      if (url.pathname === '/api/v1/conversations/conv_r3/messages') {
+        return jsonResponse({ items: [] });
+      }
+      if (url.pathname === '/api/v1/inference/models') {
+        return jsonResponse({ items: SEEDED_MODELS });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    render(
+      <WebAppShell
+        buildInfo={STUB_BUILD_INFO}
+        history={createMemoryHistory({ initialEntries: ['/bots/bot_atlas/c/conv_r3'] })}
+        queryClient={makeQueryClient()}
+        apiOptions={{ fetch: noProfilePermFetch }}
+      />,
+    );
+
+    await user.click(await screen.findByTestId('model-selector-pill'));
+    await user.click(screen.getByTestId('model-mode-profile'));
+    const emptyMsg = await screen.findByTestId('model-profiles-empty');
+    expect(emptyMsg).toHaveTextContent('No saved model profiles yet.');
+    expect(emptyMsg).not.toHaveTextContent('Loading saved model profiles');
+  });
 });

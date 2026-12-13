@@ -22,6 +22,33 @@ export interface BotPanelModelProfile {
   name: string;
   description?: string;
   scope?: string;
+  owner_user_id?: string;
+  bot_id?: string;
+  deleted_at?: string;
+}
+
+export function isBotPanelModelProfileSelectable(
+  profile: Pick<BotPanelModelProfile, 'scope' | 'owner_user_id' | 'bot_id' | 'deleted_at'>,
+  ctx: { currentUserId?: string; botId?: string },
+): boolean {
+  if (profile.deleted_at) {
+    return false;
+  }
+  const scope = profile.scope?.trim();
+  if (!scope || scope === 'account') {
+    return true;
+  }
+  if (scope === 'user') {
+    const owner = profile.owner_user_id?.trim() ?? '';
+    const actor = ctx.currentUserId?.trim() ?? '';
+    return owner !== '' && actor !== '' && owner === actor;
+  }
+  if (scope === 'bot') {
+    const boundBot = profile.bot_id?.trim() ?? '';
+    const currentBot = ctx.botId?.trim() ?? '';
+    return boundBot !== '' && currentBot !== '' && boundBot === currentBot;
+  }
+  return false;
 }
 
 type UntypedApiClient = {
@@ -68,11 +95,27 @@ export async function fetchBotPanelModelProfiles(
         : typeof rec.instructions === 'string'
           ? rec.instructions.trim()
           : undefined;
+    const deletedAt =
+      typeof rec.deleted_at === 'string' && rec.deleted_at.trim() !== ''
+        ? rec.deleted_at.trim()
+        : undefined;
+    if (deletedAt) continue;
+    const ownerUserId =
+      typeof rec.owner_user_id === 'string' && rec.owner_user_id.trim() !== ''
+        ? rec.owner_user_id.trim()
+        : undefined;
+    const profileBotId =
+      typeof rec.bot_id === 'string' && rec.bot_id.trim() !== ''
+        ? rec.bot_id.trim()
+        : undefined;
     parsed.push({
       id,
       name,
       description,
-      scope: typeof rec.scope === 'string' ? rec.scope : undefined,
+      scope: typeof rec.scope === 'string' ? rec.scope.trim() : undefined,
+      owner_user_id: ownerUserId,
+      bot_id: profileBotId,
+      deleted_at: deletedAt,
     });
   }
   return parsed;
