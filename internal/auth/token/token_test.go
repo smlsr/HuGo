@@ -2261,7 +2261,7 @@ func TestBoundedIdempotencyFallbackEvictsExpiredAndCapsEntries(t *testing.T) {
 		}
 	}
 	if _, err := sqlRepo.Get(acctCtx, "sql-k1"); !errors.Is(err, ports.ErrNotFound) {
-		t.Fatalf("expected earliest-expiring sql-k1 evicted, got err=%v", err)
+		t.Fatalf("expected oldest-inserted sql-k1 evicted, got err=%v", err)
 	}
 
 	// Advance past expiry -> expired rows return ErrNotFound and next Put sweeps them.
@@ -2661,5 +2661,483 @@ func TestLogoutIdempotencyScopedBySessionIDAndRefreshCookie(t *testing.T) {
 	}
 	if row3.RevokedAt == nil || row4.RevokedAt == nil {
 		t.Fatalf("expected both cookie-backed sessions revoked (sess3=%v, sess4=%v)", row3.RevokedAt, row4.RevokedAt)
+	}
+}
+
+type faultyKeyWrapper struct {
+	mu       sync.Mutex
+	inner    vault.KeyWrapper
+	wrapErr  error
+	unwrapFn func(ctx context.Context, keyVersion string, wrapped, aad []byte) ([]byte, error)
+}
+
+func (f *faultyKeyWrapper) PrimaryKeyVersion() string {
+	return f.inner.PrimaryKeyVersion()
+}
+
+func (f *faultyKeyWrapper) WrapDEK(ctx context.Context, dek, aad []byte) ([]byte, string, error) {
+	f.mu.Lock()
+	err := f.wrapErr
+	inner := f.inner
+	f.mu.Unlock()
+	if err != nil {
+		return nil, "", err
+	}
+	return inner.WrapDEK(ctx, dek, aad)
+}
+
+func (f *faultyKeyWrapper) UnwrapDEK(ctx context.Context, keyVersion string, wrapped, aad []byte) ([]byte, error) {
+	f.mu.Lock()
+	fn := f.unwrapFn
+	inner := f.inner
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, keyVersion, wrapped, aad)
+	}
+	return inner.UnwrapDEK(ctx, keyVersion, wrapped, aad)
+}
+
+// TestBugbotR3_1_ShortTTLNotEvictedByLongerTTLCapacity verifies Round 3 Finding 1:
+//   - When SQLIdempotencyRepo or BoundedMemoryIdempotencyRepo is at maxEntries
+//     capacity with longer-TTL records (e.g. 24h Logout entries), inserting a
+//     newly written short-TTL record (e.g. 5m ChooseAccount) evicts the oldest-
+//     inserted record and NEVER self-evicts the newly written entry (even under
+//     backwards clock skew or maxEntries=1).
+//   - End-to-end ChooseAccount retry replays 200 OK instead of failing with 401
+//     when SQLIdempotencyRepo is already filled with 24h Logout records.
+func TestBugbotR3_1_ShortTTLNotEvictedByLongerTTLCapacity(t *testing.T) {
+	st := newTestStack(t, "local")
+	acctCtx := ports.WithAccount(context.Background(), testAcmeAccountID)
+
+	ringKey := bytes.Repeat([]byte{0x7a}, 32)
+	keyRing, err := vault.NewLocalKeyRing("v1", map[string][]byte{"v1": ringKey})
+	if err != nil {
+		t.Fatalf("NewLocalKeyRing: %v", err)
+	}
+	defer keyRing.Close()
+
+	// 1. SQLIdempotencyRepo (maxEntries=3) filled with three 24h Logout rows.
+	sqlRepo, err := authtoken.NewSQLIdempotencyRepo(st.store.DB(), keyRing, st.clock, 3)
+	if err != nil {
+		t.Fatalf("NewSQLIdempotencyRepo: %v", err)
+	}
+	for i := 1; i <= 3; i++ {
+		now := st.clock.Now().UTC()
+		id := fmt.Sprintf("logout-24h-%d", i)
+		if err := sqlRepo.Put(acctCtx, httpx.IdempotencyRecord{
+			ID:         id,
+			AccountID:  testAcmeAccountID,
+			Key:        id,
+			StatusCode: http.StatusOK,
+			Body:       []byte(`{"session_id":"s"}`),
+			CreatedAt:  now,
+			ExpiresAt:  now.Add(httpx.DefaultIdempotencyTTL),
+		}); err != nil {
+			t.Fatalf("sqlRepo.Put(%s): %v", id, err)
+		}
+		st.clock.Advance(5 * time.Second)
+	}
+
+	// Insert a 5-minute ChooseAccount record -> must survive while oldest logout-24h-1 evicts.
+	chooseNow := st.clock.Now().UTC()
+	if err := sqlRepo.Put(acctCtx, httpx.IdempotencyRecord{
+		ID:         "choose-5m-new",
+		AccountID:  testAcmeAccountID,
+		Key:        "choose-5m-new",
+		StatusCode: http.StatusOK,
+		Body:       []byte(`{"access_token":"tok"}`),
+		CreatedAt:  chooseNow,
+		ExpiresAt:  chooseNow.Add(authweb.DefaultChooserTTL),
+	}); err != nil {
+		t.Fatalf("sqlRepo.Put(choose-5m-new): %v", err)
+	}
+
+	got, err := sqlRepo.Get(acctCtx, "choose-5m-new")
+	if err != nil {
+		t.Fatalf("expected newly inserted 5m record to survive capacity pruning, got err=%v", err)
+	}
+	if got.ID != "choose-5m-new" {
+		t.Fatalf("unexpected record ID %q", got.ID)
+	}
+	if _, err := sqlRepo.Get(acctCtx, "logout-24h-1"); !errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("expected oldest-inserted logout-24h-1 evicted, got err=%v", err)
+	}
+	if _, err := sqlRepo.Get(acctCtx, "logout-24h-2"); err != nil {
+		t.Fatalf("expected newer logout-24h-2 retained, got err=%v", err)
+	}
+	if _, err := sqlRepo.Get(acctCtx, "logout-24h-3"); err != nil {
+		t.Fatalf("expected newest logout-24h-3 retained, got err=%v", err)
+	}
+
+	// Backwards clock skew: newly written short-TTL entry still must not be self-evicted.
+	st.clock.Advance(-1 * time.Minute)
+	skewNow := st.clock.Now().UTC()
+	if err := sqlRepo.Put(acctCtx, httpx.IdempotencyRecord{
+		ID:         "choose-5m-skew",
+		AccountID:  testAcmeAccountID,
+		Key:        "choose-5m-skew",
+		StatusCode: http.StatusOK,
+		Body:       []byte(`{"access_token":"tok2"}`),
+		CreatedAt:  skewNow,
+		ExpiresAt:  skewNow.Add(authweb.DefaultChooserTTL),
+	}); err != nil {
+		t.Fatalf("sqlRepo.Put(choose-5m-skew): %v", err)
+	}
+	if _, err := sqlRepo.Get(acctCtx, "choose-5m-skew"); err != nil {
+		t.Fatalf("expected newly inserted record under backwards clock skew to survive, got err=%v", err)
+	}
+	st.clock.Advance(2 * time.Minute)
+
+	var totalRows int64
+	if err := st.store.DB().Model(&corestore.SSOState{}).Where("state LIKE ?", "auth:idem:%").Count(&totalRows).Error; err != nil {
+		t.Fatalf("count auth:idem rows: %v", err)
+	}
+	if totalRows != 3 {
+		t.Fatalf("expected cap=3 enforced, got %d rows", totalRows)
+	}
+
+	// 2. BoundedMemoryIdempotencyRepo (maxEntries=3): same check (FIFO/LRU, never by ExpiresAt).
+	memRepo := authtoken.NewBoundedMemoryIdempotencyRepo(st.clock, 3)
+	for i := 1; i <= 3; i++ {
+		now := st.clock.Now().UTC()
+		id := fmt.Sprintf("mem-logout-24h-%d", i)
+		if err := memRepo.Put(acctCtx, httpx.IdempotencyRecord{
+			ID:        id,
+			AccountID: testAcmeAccountID,
+			Key:       id,
+			CreatedAt: now,
+			ExpiresAt: now.Add(httpx.DefaultIdempotencyTTL),
+		}); err != nil {
+			t.Fatalf("memRepo.Put(%s): %v", id, err)
+		}
+		st.clock.Advance(time.Second)
+	}
+	memChooseNow := st.clock.Now().UTC()
+	if err := memRepo.Put(acctCtx, httpx.IdempotencyRecord{
+		ID:        "mem-choose-5m",
+		AccountID: testAcmeAccountID,
+		Key:       "mem-choose-5m",
+		CreatedAt: memChooseNow,
+		ExpiresAt: memChooseNow.Add(authweb.DefaultChooserTTL),
+	}); err != nil {
+		t.Fatalf("memRepo.Put(mem-choose-5m): %v", err)
+	}
+	if _, err := memRepo.Get(acctCtx, "mem-choose-5m"); err != nil {
+		t.Fatalf("expected newly inserted 5m record retained in BoundedMemoryIdempotencyRepo, got err=%v", err)
+	}
+	if _, err := memRepo.Get(acctCtx, "mem-logout-24h-1"); !errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("expected oldest mem-logout-24h-1 evicted, got err=%v", err)
+	}
+
+	// 3. End-to-end ChooseAccount retry through Handler backed by full cap=3 SQLIdempotencyRepo.
+	handler, err := authtoken.NewHandler(authtoken.HandlerConfig{
+		DB:              st.store.DB(),
+		Kit:             st.kit,
+		Sessions:        st.sessions,
+		Enforcer:        st.enforcer,
+		Auditor:         st.auditor,
+		Bus:             st.bus,
+		IdempotencyRepo: sqlRepo,
+		Env:             "local",
+		Clock:           st.clock,
+	})
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+
+	multiToken := readFixtureToken(t, st.root, "multi_account.jwt")
+	loginRaw, _ := json.Marshal(map[string]any{
+		"auth_type": "sso",
+		"idp":       "fake",
+		"id_token":  multiToken,
+		"nonce":     fixtureNonce,
+	})
+	lrec := httptest.NewRecorder()
+	handler.Login(lrec, httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewReader(loginRaw)), gen.LoginParams{})
+	if lrec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 Login, got %d: %s", lrec.Code, lrec.Body.String())
+	}
+	var ch gen.ChooserChallenge
+	if err := json.Unmarshal(lrec.Body.Bytes(), &ch); err != nil {
+		t.Fatalf("unmarshal challenge: %v", err)
+	}
+
+	chooseBody, _ := json.Marshal(map[string]any{
+		"chooser_ticket": ch.ChooserTicket,
+		"account_id":     "acme",
+	})
+	idemKey := gen.IdempotencyKey("idem-r3-choose-survives-cap")
+	c1 := httptest.NewRecorder()
+	req1 := httptest.NewRequest(http.MethodPost, "/api/v1/auth/choose-account", bytes.NewReader(chooseBody))
+	req1.Header.Set("Idempotency-Key", string(idemKey))
+	handler.ChooseAccount(c1, req1, gen.ChooseAccountParams{IdempotencyKey: &idemKey})
+	if c1.Code != http.StatusOK {
+		t.Fatalf("expected 200 on first ChooseAccount, got %d: %s", c1.Code, c1.Body.String())
+	}
+
+	c2 := httptest.NewRecorder()
+	req2 := httptest.NewRequest(http.MethodPost, "/api/v1/auth/choose-account", bytes.NewReader(chooseBody))
+	req2.Header.Set("Idempotency-Key", string(idemKey))
+	handler.ChooseAccount(c2, req2, gen.ChooseAccountParams{IdempotencyKey: &idemKey})
+	if c2.Code != http.StatusOK || c2.Body.String() != c1.Body.String() {
+		t.Fatalf("expected 200 idempotent replay on ChooseAccount retry at capacity, got status=%d body=%s", c2.Code, c2.Body.String())
+	}
+}
+
+// TestBugbotR3_2_KMSUnwrapFailureFailsClosedNotCacheMiss verifies Round 3 Finding 2:
+//   - SQLIdempotencyRepo.Get propagates KMS unwrap failures (vault.ErrKMSUnavailable),
+//     context errors (DeadlineExceeded / Canceled), and corrupt envelopes directly
+//     instead of converting them to ports.ErrNotFound.
+//   - executePublicIdempotentLeader (ChooseAccount & Login) and
+//     httpx.IdempotencyMiddleware (Logout) fail closed (503/500/504) WITHOUT
+//     invoking the underlying handler, preventing 401s on consumed chooser tickets,
+//     duplicate session minting on Login, and duplicate revocations on Logout.
+func TestBugbotR3_2_KMSUnwrapFailureFailsClosedNotCacheMiss(t *testing.T) {
+	st := newTestStack(t, "local")
+	acctCtx := ports.WithAccount(context.Background(), testAcmeAccountID)
+
+	ringKey := bytes.Repeat([]byte{0x55}, 32)
+	keyRing, err := vault.NewLocalKeyRing("v1", map[string][]byte{"v1": ringKey})
+	if err != nil {
+		t.Fatalf("NewLocalKeyRing: %v", err)
+	}
+	defer keyRing.Close()
+
+	wrapper := &faultyKeyWrapper{inner: keyRing}
+	sqlRepo, err := authtoken.NewSQLIdempotencyRepo(st.store.DB(), wrapper, st.clock, 64)
+	if err != nil {
+		t.Fatalf("NewSQLIdempotencyRepo: %v", err)
+	}
+
+	// 1. Direct SQLIdempotencyRepo.Get propagation checks.
+	now := st.clock.Now().UTC()
+	if err := sqlRepo.Put(acctCtx, httpx.IdempotencyRecord{
+		ID:         "direct-kms-key",
+		AccountID:  testAcmeAccountID,
+		Key:        "direct-kms-key",
+		StatusCode: http.StatusOK,
+		Body:       []byte(`{"ok":true}`),
+		CreatedAt:  now,
+		ExpiresAt:  now.Add(10 * time.Minute),
+	}); err != nil {
+		t.Fatalf("sqlRepo.Put: %v", err)
+	}
+
+	wrapper.mu.Lock()
+	wrapper.unwrapFn = func(context.Context, string, []byte, []byte) ([]byte, error) {
+		return nil, fmt.Errorf("%w: simulated kms outage", vault.ErrKMSUnavailable)
+	}
+	wrapper.mu.Unlock()
+
+	if _, err := sqlRepo.Get(acctCtx, "direct-kms-key"); err == nil || errors.Is(err, ports.ErrNotFound) || !errors.Is(err, vault.ErrKMSUnavailable) {
+		t.Fatalf("expected vault.ErrKMSUnavailable (not ErrNotFound), got err=%v", err)
+	}
+
+	wrapper.mu.Lock()
+	wrapper.unwrapFn = func(context.Context, string, []byte, []byte) ([]byte, error) {
+		return nil, context.DeadlineExceeded
+	}
+	wrapper.mu.Unlock()
+	if _, err := sqlRepo.Get(acctCtx, "direct-kms-key"); err == nil || errors.Is(err, ports.ErrNotFound) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded (not ErrNotFound), got err=%v", err)
+	}
+
+	wrapper.mu.Lock()
+	wrapper.unwrapFn = func(context.Context, string, []byte, []byte) ([]byte, error) {
+		return nil, context.Canceled
+	}
+	wrapper.mu.Unlock()
+	if _, err := sqlRepo.Get(acctCtx, "direct-kms-key"); err == nil || errors.Is(err, ports.ErrNotFound) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled (not ErrNotFound), got err=%v", err)
+	}
+
+	// Corrupt envelope bytes in DB -> must NOT map to ports.ErrNotFound.
+	wrapper.mu.Lock()
+	wrapper.unwrapFn = nil
+	wrapper.mu.Unlock()
+	if err := st.store.DB().Model(&corestore.SSOState{}).
+		Where("state = ?", "auth:idem:"+testAcmeAccountID+":direct-kms-key").
+		Update("pending", []byte("corrupted-ciphertext")).Error; err != nil {
+		t.Fatalf("corrupt pending: %v", err)
+	}
+	if _, err := sqlRepo.Get(acctCtx, "direct-kms-key"); err == nil || errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("expected non-ErrNotFound error on corrupt envelope, got err=%v", err)
+	}
+
+	// 2. End-to-end Handler backed by SQLIdempotencyRepo with faultyKeyWrapper.
+	handler, err := authtoken.NewHandler(authtoken.HandlerConfig{
+		DB:              st.store.DB(),
+		Kit:             st.kit,
+		Sessions:        st.sessions,
+		Enforcer:        st.enforcer,
+		Auditor:         st.auditor,
+		Bus:             st.bus,
+		IdempotencyRepo: sqlRepo,
+		Env:             "local",
+		Clock:           st.clock,
+	})
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+
+	// 2a. ChooseAccount retry during KMS outage fails closed with 503 (NOT 401).
+	multiToken := readFixtureToken(t, st.root, "multi_account.jwt")
+	multiLoginRaw, _ := json.Marshal(map[string]any{
+		"auth_type": "sso",
+		"idp":       "fake",
+		"id_token":  multiToken,
+		"nonce":     fixtureNonce,
+	})
+	lrec := httptest.NewRecorder()
+	handler.Login(lrec, httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewReader(multiLoginRaw)), gen.LoginParams{})
+	if lrec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 Login, got %d: %s", lrec.Code, lrec.Body.String())
+	}
+	var ch gen.ChooserChallenge
+	if err := json.Unmarshal(lrec.Body.Bytes(), &ch); err != nil {
+		t.Fatalf("unmarshal challenge: %v", err)
+	}
+
+	chooseBody, _ := json.Marshal(map[string]any{
+		"chooser_ticket": ch.ChooserTicket,
+		"account_id":     "acme",
+	})
+	chooseKey := gen.IdempotencyKey("idem-r3-kms-choose")
+	c1 := httptest.NewRecorder()
+	cReq1 := httptest.NewRequest(http.MethodPost, "/api/v1/auth/choose-account", bytes.NewReader(chooseBody))
+	cReq1.Header.Set("Idempotency-Key", string(chooseKey))
+	handler.ChooseAccount(c1, cReq1, gen.ChooseAccountParams{IdempotencyKey: &chooseKey})
+	if c1.Code != http.StatusOK {
+		t.Fatalf("expected 200 on initial ChooseAccount, got %d: %s", c1.Code, c1.Body.String())
+	}
+
+	// Trigger KMS outage on unwrap.
+	wrapper.mu.Lock()
+	wrapper.unwrapFn = func(context.Context, string, []byte, []byte) ([]byte, error) {
+		return nil, fmt.Errorf("%w: kms rpc down", vault.ErrKMSUnavailable)
+	}
+	wrapper.mu.Unlock()
+
+	c2 := httptest.NewRecorder()
+	cReq2 := httptest.NewRequest(http.MethodPost, "/api/v1/auth/choose-account", bytes.NewReader(chooseBody))
+	cReq2.Header.Set("Idempotency-Key", string(chooseKey))
+	handler.ChooseAccount(c2, cReq2, gen.ChooseAccountParams{IdempotencyKey: &chooseKey})
+	if c2.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 fail-closed on ChooseAccount KMS unwrap failure (never 401), got %d: %s", c2.Code, c2.Body.String())
+	}
+
+	// Recover KMS -> retry replays the cached 200 OK session!
+	wrapper.mu.Lock()
+	wrapper.unwrapFn = nil
+	wrapper.mu.Unlock()
+	c3 := httptest.NewRecorder()
+	cReq3 := httptest.NewRequest(http.MethodPost, "/api/v1/auth/choose-account", bytes.NewReader(chooseBody))
+	cReq3.Header.Set("Idempotency-Key", string(chooseKey))
+	handler.ChooseAccount(c3, cReq3, gen.ChooseAccountParams{IdempotencyKey: &chooseKey})
+	if c3.Code != http.StatusOK || c3.Body.String() != c1.Body.String() {
+		t.Fatalf("expected 200 replay after KMS recovery, got %d: %s", c3.Code, c3.Body.String())
+	}
+
+	// 2b. Login retry during KMS outage fails closed with 503 and does NOT mint a duplicate session.
+	goodToken := readFixtureToken(t, st.root, "good.jwt")
+	goodLoginRaw, _ := json.Marshal(map[string]any{
+		"auth_type": "sso",
+		"idp":       "fake",
+		"id_token":  goodToken,
+		"nonce":     fixtureNonce,
+	})
+	loginKey := gen.IdempotencyKey("idem-r3-kms-login")
+	l1 := httptest.NewRecorder()
+	lReq1 := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewReader(goodLoginRaw))
+	lReq1.Header.Set("Idempotency-Key", string(loginKey))
+	handler.Login(l1, lReq1, gen.LoginParams{IdempotencyKey: &loginKey})
+	if l1.Code != http.StatusOK {
+		t.Fatalf("expected 200 on initial Login, got %d: %s", l1.Code, l1.Body.String())
+	}
+	var sessionsBefore int64
+	if err := st.store.DB().Table("sessions").Count(&sessionsBefore).Error; err != nil {
+		t.Fatalf("count sessions before: %v", err)
+	}
+
+	wrapper.mu.Lock()
+	wrapper.unwrapFn = func(context.Context, string, []byte, []byte) ([]byte, error) {
+		return nil, fmt.Errorf("%w: kms rpc down", vault.ErrKMSUnavailable)
+	}
+	wrapper.mu.Unlock()
+
+	l2 := httptest.NewRecorder()
+	lReq2 := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewReader(goodLoginRaw))
+	lReq2.Header.Set("Idempotency-Key", string(loginKey))
+	handler.Login(l2, lReq2, gen.LoginParams{IdempotencyKey: &loginKey})
+	if l2.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 fail-closed on Login KMS unwrap failure, got %d: %s", l2.Code, l2.Body.String())
+	}
+	var sessionsAfter int64
+	if err := st.store.DB().Table("sessions").Count(&sessionsAfter).Error; err != nil {
+		t.Fatalf("count sessions after: %v", err)
+	}
+	if sessionsAfter != sessionsBefore {
+		t.Fatalf("expected no duplicate session minted during KMS outage (before=%d after=%d)", sessionsBefore, sessionsAfter)
+	}
+
+	// 2c. Logout retry via httpx.IdempotencyMiddleware fails closed with 503 (and 500 on unknown key version)
+	// WITHOUT invoking logoutOnce or publishing a duplicate session.revoked event.
+	wrapper.mu.Lock()
+	wrapper.unwrapFn = nil
+	wrapper.mu.Unlock()
+
+	var loginSess gen.Session
+	if err := json.Unmarshal(l1.Body.Bytes(), &loginSess); err != nil {
+		t.Fatalf("unmarshal login session: %v", err)
+	}
+	logoutKey := gen.IdempotencyKey("idem-r3-kms-logout")
+	callLogout := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/logout", strings.NewReader(`{}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", string(logoutKey))
+		reqCtx := authzenforcer.WithPrincipal(req.Context(), authzenforcer.Principal{
+			Subject:     "user:" + testOwnerAcmeID,
+			AccountID:   testAcmeAccountID,
+			AccountSlug: "acme",
+			UserID:      testOwnerAcmeID,
+			SessionID:   *loginSess.SessionId,
+		})
+		reqCtx = ports.WithAccount(reqCtx, testAcmeAccountID)
+		req = req.WithContext(reqCtx)
+		rec := httptest.NewRecorder()
+		handler.Logout(rec, req, gen.LogoutParams{IdempotencyKey: &logoutKey})
+		return rec
+	}
+
+	lo1 := callLogout()
+	if lo1.Code != http.StatusOK {
+		t.Fatalf("expected 200 on initial Logout, got %d: %s", lo1.Code, lo1.Body.String())
+	}
+	eventsBefore := len(st.bus.Published(string(gen.EventTypeSessionRevoked)))
+
+	wrapper.mu.Lock()
+	wrapper.unwrapFn = func(context.Context, string, []byte, []byte) ([]byte, error) {
+		return nil, fmt.Errorf("%w: kms rpc down", vault.ErrKMSUnavailable)
+	}
+	wrapper.mu.Unlock()
+
+	lo2 := callLogout()
+	if lo2.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 fail-closed on Logout KMS unwrap failure, got %d: %s", lo2.Code, lo2.Body.String())
+	}
+
+	wrapper.mu.Lock()
+	wrapper.unwrapFn = func(context.Context, string, []byte, []byte) ([]byte, error) {
+		return nil, errors.New("vault: unknown key version v99")
+	}
+	wrapper.mu.Unlock()
+
+	lo3 := callLogout()
+	if lo3.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 fail-closed on Logout unknown key version, got %d: %s", lo3.Code, lo3.Body.String())
+	}
+
+	if eventsAfter := len(st.bus.Published(string(gen.EventTypeSessionRevoked))); eventsAfter != eventsBefore {
+		t.Fatalf("expected no duplicate session.revoked events during Logout unwrap failures (before=%d after=%d)", eventsBefore, eventsAfter)
 	}
 }

@@ -18,8 +18,10 @@ import (
 	"net/url"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gorm.io/gorm"
@@ -78,6 +80,39 @@ type SQLIdempotencyRepo struct {
 	wrapper    vault.KeyWrapper
 	clock      ports.Clock
 	maxEntries int
+	insertSeq  atomic.Uint64
+}
+
+type kmsUnavailableProblemError struct {
+	err error
+}
+
+func (e *kmsUnavailableProblemError) Error() string { return e.err.Error() }
+func (e *kmsUnavailableProblemError) Unwrap() error { return e.err }
+
+func (e *kmsUnavailableProblemError) As(target any) bool {
+	if p, ok := target.(*httpx.Problem); ok {
+		*p = httpx.Problem{
+			Status: http.StatusServiceUnavailable,
+			Code:   httpx.CodeUpstreamUnavailable,
+			Detail: "idempotency key storage temporarily unavailable",
+		}
+		return true
+	}
+	return false
+}
+
+func wrapIdemOpenError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	if errors.Is(err, vault.ErrKMSUnavailable) {
+		return &kmsUnavailableProblemError{err: err}
+	}
+	return err
 }
 
 // NewSQLIdempotencyRepo constructs a SQLIdempotencyRepo backed by `sso_states`
@@ -133,10 +168,10 @@ func (r *SQLIdempotencyRepo) Get(ctx context.Context, id string) (httpx.Idempote
 
 	rec, err := r.openRecord(ctx, key, row.Pending)
 	if err != nil {
-		return httpx.IdempotencyRecord{}, ports.ErrNotFound
+		return httpx.IdempotencyRecord{}, wrapIdemOpenError(err)
 	}
 	if rec.AccountID != acct {
-		return httpx.IdempotencyRecord{}, ports.ErrNotFound
+		return httpx.IdempotencyRecord{}, errors.New("auth/token: idempotency record account mismatch")
 	}
 	if !rec.ExpiresAt.IsZero() && !rec.ExpiresAt.UTC().After(now) {
 		_ = r.db.WithContext(context.WithoutCancel(ctx)).Where("state = ?", key).Delete(&corestore.SSOState{}).Error
@@ -159,6 +194,12 @@ func (r *SQLIdempotencyRepo) Put(ctx context.Context, item httpx.IdempotencyReco
 	item.AccountID = acct
 
 	now := r.clock.Now().UTC().Truncate(time.Microsecond)
+	createdAt := item.CreatedAt.UTC().Truncate(time.Microsecond)
+	if createdAt.IsZero() {
+		createdAt = now
+	}
+	item.CreatedAt = createdAt
+
 	exp := item.ExpiresAt.UTC().Truncate(time.Microsecond)
 	if exp.IsZero() {
 		exp = now.Add(httpx.DefaultIdempotencyTTL)
@@ -169,7 +210,7 @@ func (r *SQLIdempotencyRepo) Put(ctx context.Context, item httpx.IdempotencyReco
 	}
 
 	key := r.rowKey(acct, item.ID)
-	envelope, err := r.sealRecord(ctx, key, item)
+	envelope, err := r.sealRecord(ctx, key, item, now)
 	if err != nil {
 		return err
 	}
@@ -188,13 +229,14 @@ func (r *SQLIdempotencyRepo) Put(ctx context.Context, item httpx.IdempotencyReco
 		return err
 	}
 
-	// Best-effort sweep of expired idempotency rows and cap enforcement so
-	// `sso_states` stays bounded under sustained traffic.
-	r.pruneBestEffort(ctx, now)
+	// Best-effort sweep of expired idempotency rows and oldest-inserted cap
+	// enforcement, excluding the newly written key so short-TTL entries are
+	// never self-evicted by longer-TTL rows already in the table.
+	r.pruneBestEffort(ctx, now, key)
 	return nil
 }
 
-func (r *SQLIdempotencyRepo) sealRecord(ctx context.Context, rowKey string, rec httpx.IdempotencyRecord) ([]byte, error) {
+func (r *SQLIdempotencyRepo) sealRecord(ctx context.Context, rowKey string, rec httpx.IdempotencyRecord, insertedAt time.Time) ([]byte, error) {
 	plain, err := json.Marshal(rec)
 	if err != nil {
 		return nil, err
@@ -215,6 +257,12 @@ func (r *SQLIdempotencyRepo) sealRecord(ctx context.Context, rowKey string, rec 
 		return nil, errors.New("auth/token: invalid idempotency envelope metadata")
 	}
 
+	var createdNano uint64
+	if ns := insertedAt.UTC().UnixNano(); ns > 0 {
+		createdNano = uint64(ns)
+	}
+	seq := r.insertSeq.Add(1)
+
 	block, err := aes.NewCipher(dek)
 	if err != nil {
 		return nil, err
@@ -227,11 +275,18 @@ func (r *SQLIdempotencyRepo) sealRecord(ctx context.Context, rowKey string, rec 
 	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
 		return nil, err
 	}
-	sealed := gcm.Seal(nil, nonce, plain, buildIdemPayloadAAD(rowKey, keyVersion))
+	sealed := gcm.Seal(nil, nonce, plain, buildIdemPayloadAAD(rowKey, keyVersion, createdNano, seq))
 
-	totalLen := 1 + 2 + len(keyVersion) + 2 + len(wrappedDEK) + len(nonce) + len(sealed)
+	// Binary envelope layout (v1):
+	// [1B version][8B insertedUnixNano BE][8B insertSeq BE][2B keyVersionLen][keyVersion][2B wrappedDEKLen][wrappedDEK][12B nonce][sealed]
+	// The big-endian (insertedUnixNano, insertSeq) prefix ensures `ORDER BY
+	// pending ASC, state ASC` evicts oldest-inserted rows first across both
+	// PostgreSQL (bytea) and SQLite (BLOB) without altering `sso_states` schema.
+	totalLen := 1 + 8 + 8 + 2 + len(keyVersion) + 2 + len(wrappedDEK) + len(nonce) + len(sealed)
 	out := make([]byte, 0, totalLen)
 	out = append(out, idemEnvelopeVersion)
+	out = binary.BigEndian.AppendUint64(out, createdNano)
+	out = binary.BigEndian.AppendUint64(out, seq)
 	out = binary.BigEndian.AppendUint16(out, uint16(len(keyVersion)))
 	out = append(out, keyVersion...)
 	out = binary.BigEndian.AppendUint16(out, uint16(len(wrappedDEK)))
@@ -242,10 +297,12 @@ func (r *SQLIdempotencyRepo) sealRecord(ctx context.Context, rowKey string, rec 
 }
 
 func (r *SQLIdempotencyRepo) openRecord(ctx context.Context, rowKey string, blob []byte) (httpx.IdempotencyRecord, error) {
-	if len(blob) < 1+2+2 || blob[0] != idemEnvelopeVersion {
+	if len(blob) < 1+8+8+2+2 || blob[0] != idemEnvelopeVersion {
 		return httpx.IdempotencyRecord{}, errors.New("auth/token: invalid idempotency envelope")
 	}
-	pos := 1
+	createdNano := binary.BigEndian.Uint64(blob[1:9])
+	seq := binary.BigEndian.Uint64(blob[9:17])
+	pos := 17
 	kvLen := int(binary.BigEndian.Uint16(blob[pos : pos+2]))
 	pos += 2
 	if kvLen == 0 || pos+kvLen+2 > len(blob) {
@@ -285,7 +342,7 @@ func (r *SQLIdempotencyRepo) openRecord(ctx context.Context, rowKey string, blob
 	nonce := blob[pos : pos+gcm.NonceSize()]
 	sealed := blob[pos+gcm.NonceSize():]
 
-	plain, err := gcm.Open(nil, nonce, sealed, buildIdemPayloadAAD(rowKey, keyVersion))
+	plain, err := gcm.Open(nil, nonce, sealed, buildIdemPayloadAAD(rowKey, keyVersion, createdNano, seq))
 	if err != nil {
 		return httpx.IdempotencyRecord{}, err
 	}
@@ -302,8 +359,8 @@ func buildIdemDEKAAD(rowKey string) []byte {
 	return []byte("hugo:auth-idem:v1:dek:" + rowKey)
 }
 
-func buildIdemPayloadAAD(rowKey, keyVersion string) []byte {
-	return []byte("hugo:auth-idem:v1:payload:" + keyVersion + ":" + rowKey)
+func buildIdemPayloadAAD(rowKey, keyVersion string, createdNano, seq uint64) []byte {
+	return []byte("hugo:auth-idem:v1:payload:" + keyVersion + ":" + strconv.FormatUint(createdNano, 10) + ":" + strconv.FormatUint(seq, 10) + ":" + rowKey)
 }
 
 func zeroIdemBytes(b []byte) {
@@ -312,7 +369,7 @@ func zeroIdemBytes(b []byte) {
 	}
 }
 
-func (r *SQLIdempotencyRepo) pruneBestEffort(ctx context.Context, now time.Time) {
+func (r *SQLIdempotencyRepo) pruneBestEffort(ctx context.Context, now time.Time, keepKey string) {
 	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
 
@@ -333,11 +390,15 @@ func (r *SQLIdempotencyRepo) pruneBestEffort(ctx context.Context, now time.Time)
 	}
 	excess := int(total) - r.maxEntries
 	var victimStates []string
-	if err := r.db.WithContext(pctx).
+	q := r.db.WithContext(pctx).
 		Model(&corestore.SSOState{}).
 		Select("state").
-		Where("state LIKE ?", likePattern).
-		Order("expires_at ASC, state ASC").
+		Where("state LIKE ?", likePattern)
+	if keepKey != "" {
+		q = q.Where("state <> ?", keepKey)
+	}
+	if err := q.
+		Order("pending ASC, state ASC").
 		Limit(excess).
 		Pluck("state", &victimStates).Error; err == nil && len(victimStates) > 0 {
 		_ = r.db.WithContext(pctx).Where("state IN ?", victimStates).Delete(&corestore.SSOState{}).Error
@@ -386,7 +447,10 @@ func (r *SQLIdempotencyRepo) List(ctx context.Context, opts ports.ListOpts) (por
 	items := make([]httpx.IdempotencyRecord, 0, len(rows))
 	for _, row := range rows {
 		rec, decErr := r.openRecord(ctx, row.State, row.Pending)
-		if decErr == nil && rec.AccountID == acct && (rec.ExpiresAt.IsZero() || rec.ExpiresAt.UTC().After(now)) {
+		if decErr != nil {
+			return ports.Page[httpx.IdempotencyRecord]{}, wrapIdemOpenError(decErr)
+		}
+		if rec.AccountID == acct && (rec.ExpiresAt.IsZero() || rec.ExpiresAt.UTC().After(now)) {
 			items = append(items, httpx.CloneIdempotencyRecord(rec))
 		}
 	}
