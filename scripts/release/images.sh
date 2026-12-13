@@ -26,6 +26,12 @@ images_csv="${IMAGES:-}"
 docker_bin="${DOCKER_BIN:-docker}"
 cosign_bin="${COSIGN_BIN:-cosign}"
 cosign_key="${COSIGN_KEY:-}"
+concurrency="${IMAGE_BUILD_CONCURRENCY:-1}"
+
+if [[ ! "$concurrency" =~ ^[1-9][0-9]*$ ]]; then
+  echo "error: IMAGE_BUILD_CONCURRENCY must be a positive integer (got '$concurrency')" >&2
+  exit 2
+fi
 
 usage() {
   cat >&2 <<'EOF'
@@ -259,11 +265,10 @@ normalize_sha256_digest() {
   printf '%s\n' "$raw"
 }
 
-image_records=()
-
-for name in "${selected_images[@]}"; do
-  dockerfile=""
-  extra_build_args=()
+build_one_image() {
+  local name="$1"
+  local dockerfile=""
+  local extra_build_args=()
   if [ "$name" = "web" ]; then
     dockerfile="$REPO_ROOT/deploy/docker/web.Dockerfile"
   elif [ "$name" = "hugo-otel-collector" ]; then
@@ -275,14 +280,15 @@ for name in "${selected_images[@]}"; do
 
   if [ ! -f "$dockerfile" ]; then
     echo "error: Dockerfile not found for image '$name': $dockerfile" >&2
-    exit 1
+    return 1
   fi
 
-  tag_ref="${image_repo}/${name}:${version}"
-  digest=""
+  local tag_ref="${image_repo}/${name}:${version}"
+  local digest=""
+  local digest_ref=""
 
   if [ "$push_mode" = "1" ]; then
-    meta_file="$work_dir/${name}.metadata.json"
+    local meta_file="$work_dir/${name}.metadata.json"
     "$docker_bin" buildx build \
       --platform "$platforms" \
       --file "$dockerfile" \
@@ -299,18 +305,12 @@ for name in "${selected_images[@]}"; do
 
     if [ ! -s "$meta_file" ]; then
       echo "error: buildx did not write metadata file for image '$name': $meta_file" >&2
-      exit 1
+      return 1
     fi
     digest="$(extract_metadata_digest "$meta_file")"
     digest_ref="${image_repo}/${name}@${digest}"
-
-    if [ -n "$cosign_key" ]; then
-      "$cosign_bin" sign --yes --key "$cosign_key" "$digest_ref"
-    else
-      "$cosign_bin" sign --yes "$digest_ref"
-    fi
   else
-    iid_file="$work_dir/${name}.iid"
+    local iid_file="$work_dir/${name}.iid"
     "$docker_bin" build \
       --file "$dockerfile" \
       "${extra_build_args[@]+"${extra_build_args[@]}"}" \
@@ -323,6 +323,7 @@ for name in "${selected_images[@]}"; do
       --iidfile "$iid_file" \
       "$REPO_ROOT"
 
+    local raw_id=""
     if [ -s "$iid_file" ]; then
       raw_id="$(cat "$iid_file")"
     else
@@ -332,8 +333,90 @@ for name in "${selected_images[@]}"; do
     digest_ref="${image_repo}/${name}@${digest}"
   fi
 
-  image_records+=("${name}=${digest_ref}")
-done
+  printf '%s=%s\n' "$name" "$digest_ref" >"$work_dir/${name}.record"
+}
+
+image_records=()
+
+if [ "$concurrency" -le 1 ] || [ "${#selected_images[@]}" -le 1 ]; then
+  for name in "${selected_images[@]}"; do
+    build_one_image "$name"
+    rec="$(cat "$work_dir/${name}.record")"
+    if [ "$push_mode" = "1" ]; then
+      digest_ref="${rec#*=}"
+      if [ -n "$cosign_key" ]; then
+        "$cosign_bin" sign --yes --key "$cosign_key" "$digest_ref"
+      else
+        "$cosign_bin" sign --yes "$digest_ref"
+      fi
+    fi
+    image_records+=("$rec")
+  done
+else
+  printf 'building %d images with concurrency=%d\n' "${#selected_images[@]}" "$concurrency"
+  active_pids=()
+  active_names=()
+  failed_images=()
+
+  reap_finished() {
+    local still_pids=() still_names=() i pid iname rc
+    for i in "${!active_pids[@]}"; do
+      pid="${active_pids[$i]}"
+      iname="${active_names[$i]}"
+      if kill -0 "$pid" 2>/dev/null; then
+        still_pids+=("$pid")
+        still_names+=("$iname")
+      else
+        rc=0
+        wait "$pid" || rc=$?
+        if [ "$rc" -ne 0 ]; then
+          echo "error: image build failed for '${iname}' (exit ${rc}):" >&2
+          cat "$work_dir/${iname}.log" >&2 || true
+          failed_images+=("$iname")
+        else
+          printf '[images] built %s\n' "$iname"
+        fi
+      fi
+    done
+    active_pids=("${still_pids[@]+"${still_pids[@]}"}")
+    active_names=("${still_names[@]+"${still_names[@]}"}")
+  }
+
+  for name in "${selected_images[@]}"; do
+    while [ "${#active_pids[@]}" -ge "$concurrency" ]; do
+      sleep 1
+      reap_finished
+    done
+    printf '[images] starting %s\n' "$name"
+    build_one_image "$name" >"$work_dir/${name}.log" 2>&1 &
+    active_pids+=("$!")
+    active_names+=("$name")
+  done
+
+  while [ "${#active_pids[@]}" -gt 0 ]; do
+    sleep 1
+    reap_finished
+  done
+
+  if [ "${#failed_images[@]}" -gt 0 ]; then
+    echo "error: image builds failed: ${failed_images[*]}" >&2
+    exit 1
+  fi
+
+  for name in "${selected_images[@]}"; do
+    rec="$(cat "$work_dir/${name}.record")"
+    if [ "$push_mode" = "1" ]; then
+      digest_ref="${rec#*=}"
+      printf '[images] signing %s\n' "$name"
+      if [ -n "$cosign_key" ]; then
+        "$cosign_bin" sign --yes --key "$cosign_key" "$digest_ref"
+      else
+        "$cosign_bin" sign --yes "$digest_ref"
+      fi
+    fi
+    image_records+=("$rec")
+  done
+fi
 
 out_parent="$(dirname "$out_file")"
 mkdir -p "$out_parent"

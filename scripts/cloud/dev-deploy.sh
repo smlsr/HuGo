@@ -455,9 +455,11 @@ PY
   log "Phase (c): Configuring Docker auth for ${REGION}-docker.pkg.dev"
   "$GCLOUD_BIN" auth configure-docker "${REGION}-docker.pkg.dev" --quiet
 
-  log "Phase (c): Building, pushing (${PLATFORMS}), and signing all 7 images"
+  local image_concurrency="${IMAGE_BUILD_CONCURRENCY:-4}"
+  log "Phase (c): Building, pushing (${PLATFORMS}), and signing all 7 images (concurrency=${image_concurrency})"
   DOCKER_BIN="$DOCKER_BIN" \
   COSIGN_BIN="$COSIGN_BIN" \
+  IMAGE_BUILD_CONCURRENCY="$image_concurrency" \
     bash "${REPO_ROOT}/scripts/release/images.sh" \
       --push \
       --project "$PROJECT_ID" \
