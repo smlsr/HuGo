@@ -9,8 +9,19 @@ import 'dart:convert';
 import 'package:hugo_api/src/deserialize.dart';
 import 'package:dio/dio.dart';
 
+import 'package:hugo_api/src/model/balance.dart';
+import 'package:hugo_api/src/model/billing_budget_response.dart';
+import 'package:hugo_api/src/model/billing_webhook_result.dart';
+import 'package:hugo_api/src/model/checkout_request.dart';
+import 'package:hugo_api/src/model/checkout_session.dart';
+import 'package:hugo_api/src/model/list_invoices200_response.dart';
+import 'package:hugo_api/src/model/list_price_list200_response.dart';
 import 'package:hugo_api/src/model/list_usage200_response.dart';
 import 'package:hugo_api/src/model/problem.dart';
+import 'package:hugo_api/src/model/put_billing_budget_request.dart';
+import 'package:hugo_api/src/model/usage_budget.dart';
+import 'package:hugo_api/src/model/usage_export.dart';
+import 'package:hugo_api/src/model/usage_summary.dart';
 
 class BillingApi {
 
@@ -19,10 +30,10 @@ class BillingApi {
   const BillingApi(this._dio);
 
   /// Create checkout
-  /// 
+  /// Creates a prepaid HUGO Cloud credit top-up checkout session via &#x60;ports.Billing&#x60;. Supports idempotent replay via &#x60;Idempotency-Key&#x60;.
   ///
   /// Parameters:
-  /// * [requestBody] 
+  /// * [checkoutRequest] 
   /// * [idempotencyKey] 
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
@@ -31,10 +42,10 @@ class BillingApi {
   /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
   /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
   ///
-  /// Returns a [Future] containing a [Response] with a [Map<String, Object?>] as data
+  /// Returns a [Future] containing a [Response] with a [CheckoutSession] as data
   /// Throws [DioException] if API call or serialization fails
-  Future<Response<Map<String, Object?>>> createCheckout({ 
-    required Map<String, Object?> requestBody,
+  Future<Response<CheckoutSession>> createCheckout({ 
+    required CheckoutRequest checkoutRequest,
     String? idempotencyKey,
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
@@ -71,7 +82,7 @@ class BillingApi {
     dynamic _bodyData;
 
     try {
-      _bodyData = jsonEncode(requestBody);
+      _bodyData = jsonEncode(checkoutRequest);
 
     } catch(error, stackTrace) {
       throw DioException(
@@ -94,11 +105,11 @@ class BillingApi {
       onReceiveProgress: onReceiveProgress,
     );
 
-    Map<String, Object?>? _responseData;
+    CheckoutSession? _responseData;
 
     try {
 final rawData = _response.data;
-_responseData = rawData == null ? null : deserialize<Map<String, Object?>, Object?>(rawData, 'Map<String, Object?>', growable: true);
+_responseData = rawData == null ? null : deserialize<CheckoutSession, CheckoutSession>(rawData, 'CheckoutSession', growable: true);
 
     } catch (error, stackTrace) {
       throw DioException(
@@ -110,7 +121,136 @@ _responseData = rawData == null ? null : deserialize<Map<String, Object?>, Objec
       );
     }
 
-    return Response<Map<String, Object?>>(
+    return Response<CheckoutSession>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// Export usage ledger (CSV or JSON)
+  /// Exports tenant-scoped usage ledger rows as CSV (&#x60;format&#x3D;csv&#x60;, default) or structured JSON (&#x60;format&#x3D;json&#x60;) with full CR-012 billing columns.
+  ///
+  /// Parameters:
+  /// * [format] - Export format (`csv` or `json`, defaults to `csv`).
+  /// * [cursor] 
+  /// * [limit] 
+  /// * [hostedBy] 
+  /// * [billingMode] 
+  /// * [kind] 
+  /// * [callKind] 
+  /// * [provider] 
+  /// * [model] 
+  /// * [sku] 
+  /// * [botId] 
+  /// * [runId] 
+  /// * [rootRunId] 
+  /// * [from] 
+  /// * [to] 
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [String] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<String>> exportUsage({ 
+    String? format,
+    String? cursor,
+    int? limit = 50,
+    String? hostedBy,
+    String? billingMode,
+    String? kind,
+    String? callKind,
+    String? provider,
+    String? model,
+    String? sku,
+    String? botId,
+    String? runId,
+    String? rootRunId,
+    DateTime? from,
+    DateTime? to,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/billing/usage/export';
+    final _options = Options(
+      method: r'GET',
+      headers: <String, dynamic>{
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      validateStatus: validateStatus,
+    );
+
+    final _queryParameters = <String, dynamic>{
+      if (format != null) r'format': format,
+      if (cursor != null) r'cursor': cursor,
+      if (limit != null) r'limit': limit,
+      if (hostedBy != null) r'hosted_by': hostedBy,
+      if (billingMode != null) r'billing_mode': billingMode,
+      if (kind != null) r'kind': kind,
+      if (callKind != null) r'call_kind': callKind,
+      if (provider != null) r'provider': provider,
+      if (model != null) r'model': model,
+      if (sku != null) r'sku': sku,
+      if (botId != null) r'bot_id': botId,
+      if (runId != null) r'run_id': runId,
+      if (rootRunId != null) r'root_run_id': rootRunId,
+      if (from != null) r'from': from,
+      if (to != null) r'to': to,
+    };
+
+    final _response = await _dio.request<Object>(
+      _path,
+      options: _options,
+      queryParameters: _queryParameters,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    String? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<String, String>(rawData, 'String', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<String>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,
@@ -123,7 +263,7 @@ _responseData = rawData == null ? null : deserialize<Map<String, Object?>, Objec
   }
 
   /// Get balance
-  /// 
+  /// Returns the authenticated tenant&#39;s prepaid HUGO Cloud credit balance, reserved holds, spendable credit, and current-month HUGO Cloud spend against the active account-default budget.
   ///
   /// Parameters:
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
@@ -133,9 +273,9 @@ _responseData = rawData == null ? null : deserialize<Map<String, Object?>, Objec
   /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
   /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
   ///
-  /// Returns a [Future] containing a [Response] with a [Map<String, Object?>] as data
+  /// Returns a [Future] containing a [Response] with a [Balance] as data
   /// Throws [DioException] if API call or serialization fails
-  Future<Response<Map<String, Object?>>> getBalance({ 
+  Future<Response<Balance>> getBalance({ 
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
     Map<String, dynamic>? extra,
@@ -174,11 +314,11 @@ _responseData = rawData == null ? null : deserialize<Map<String, Object?>, Objec
       onReceiveProgress: onReceiveProgress,
     );
 
-    Map<String, Object?>? _responseData;
+    Balance? _responseData;
 
     try {
 final rawData = _response.data;
-_responseData = rawData == null ? null : deserialize<Map<String, Object?>, Object?>(rawData, 'Map<String, Object?>', growable: true);
+_responseData = rawData == null ? null : deserialize<Balance, Balance>(rawData, 'Balance', growable: true);
 
     } catch (error, stackTrace) {
       throw DioException(
@@ -190,7 +330,217 @@ _responseData = rawData == null ? null : deserialize<Map<String, Object?>, Objec
       );
     }
 
-    return Response<Map<String, Object?>>(
+    return Response<Balance>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// Get monthly HUGO Cloud spend budget
+  /// Returns the tenant&#39;s monthly HUGO Cloud spend budget (account default and optional per-bot overrides) alongside current calendar-month &#x60;hugo_cloud&#x60; spend. BYOK and local usage are excluded from budget limits.
+  ///
+  /// Parameters:
+  /// * [botId] - Optional bot ULID to inspect a per-bot override budget.
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [BillingBudgetResponse] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<BillingBudgetResponse>> getBillingBudget({ 
+    String? botId,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/billing/budget';
+    final _options = Options(
+      method: r'GET',
+      headers: <String, dynamic>{
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      validateStatus: validateStatus,
+    );
+
+    final _queryParameters = <String, dynamic>{
+      if (botId != null) r'bot_id': botId,
+    };
+
+    final _response = await _dio.request<Object>(
+      _path,
+      options: _options,
+      queryParameters: _queryParameters,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    BillingBudgetResponse? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<BillingBudgetResponse, BillingBudgetResponse>(rawData, 'BillingBudgetResponse', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<BillingBudgetResponse>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// Grouped usage and cost summary
+  /// Aggregates tenant usage and cost by model, SKU, call kind, usage kind, provider, hosted_by/billing_mode, bot, run, or UTC day, keeping HUGO Cloud billed charges strictly separated from BYOK estimated reference costs and local telemetry.
+  ///
+  /// Parameters:
+  /// * [groupBy] - Aggregation dimension (defaults to `hosted_by`).
+  /// * [hostedBy] 
+  /// * [billingMode] 
+  /// * [kind] 
+  /// * [callKind] 
+  /// * [provider] 
+  /// * [model] 
+  /// * [sku] 
+  /// * [botId] 
+  /// * [runId] 
+  /// * [rootRunId] 
+  /// * [from] 
+  /// * [to] 
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [UsageSummary] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<UsageSummary>> getUsageSummary({ 
+    String? groupBy,
+    String? hostedBy,
+    String? billingMode,
+    String? kind,
+    String? callKind,
+    String? provider,
+    String? model,
+    String? sku,
+    String? botId,
+    String? runId,
+    String? rootRunId,
+    DateTime? from,
+    DateTime? to,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/billing/usage/summary';
+    final _options = Options(
+      method: r'GET',
+      headers: <String, dynamic>{
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      validateStatus: validateStatus,
+    );
+
+    final _queryParameters = <String, dynamic>{
+      if (groupBy != null) r'group_by': groupBy,
+      if (hostedBy != null) r'hosted_by': hostedBy,
+      if (billingMode != null) r'billing_mode': billingMode,
+      if (kind != null) r'kind': kind,
+      if (callKind != null) r'call_kind': callKind,
+      if (provider != null) r'provider': provider,
+      if (model != null) r'model': model,
+      if (sku != null) r'sku': sku,
+      if (botId != null) r'bot_id': botId,
+      if (runId != null) r'run_id': runId,
+      if (rootRunId != null) r'root_run_id': rootRunId,
+      if (from != null) r'from': from,
+      if (to != null) r'to': to,
+    };
+
+    final _response = await _dio.request<Object>(
+      _path,
+      options: _options,
+      queryParameters: _queryParameters,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    UsageSummary? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<UsageSummary, UsageSummary>(rawData, 'UsageSummary', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<UsageSummary>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,
@@ -203,7 +553,7 @@ _responseData = rawData == null ? null : deserialize<Map<String, Object?>, Objec
   }
 
   /// List invoices
-  /// 
+  /// Lists tenant-scoped invoices ordered newest first with keyset cursor pagination.
   ///
   /// Parameters:
   /// * [cursor] 
@@ -215,9 +565,9 @@ _responseData = rawData == null ? null : deserialize<Map<String, Object?>, Objec
   /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
   /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
   ///
-  /// Returns a [Future] containing a [Response] with a [ListUsage200Response] as data
+  /// Returns a [Future] containing a [Response] with a [ListInvoices200Response] as data
   /// Throws [DioException] if API call or serialization fails
-  Future<Response<ListUsage200Response>> listInvoices({ 
+  Future<Response<ListInvoices200Response>> listInvoices({ 
     String? cursor,
     int? limit = 50,
     CancelToken? cancelToken,
@@ -264,11 +614,11 @@ _responseData = rawData == null ? null : deserialize<Map<String, Object?>, Objec
       onReceiveProgress: onReceiveProgress,
     );
 
-    ListUsage200Response? _responseData;
+    ListInvoices200Response? _responseData;
 
     try {
 final rawData = _response.data;
-_responseData = rawData == null ? null : deserialize<ListUsage200Response, ListUsage200Response>(rawData, 'ListUsage200Response', growable: true);
+_responseData = rawData == null ? null : deserialize<ListInvoices200Response, ListInvoices200Response>(rawData, 'ListInvoices200Response', growable: true);
 
     } catch (error, stackTrace) {
       throw DioException(
@@ -280,7 +630,100 @@ _responseData = rawData == null ? null : deserialize<ListUsage200Response, ListU
       );
     }
 
-    return Response<ListUsage200Response>(
+    return Response<ListInvoices200Response>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// List effective HUGO Cloud rate card
+  /// Lists effective HUGO Cloud price-list SKU entries covering LLM, router, embedding, multimodal, compute, browser, routine, storage, and MCP metering.
+  ///
+  /// Parameters:
+  /// * [skuKind] - Filter by SKU kind (`llm`, `router`, `embedding`, `multimodal`, `computer`, `browser`, `routine`, `storage`, `mcp`).
+  /// * [provider] - Filter by normalized upstream provider slug.
+  /// * [includeDisabled] - Include disabled SKUs when set to `true`.
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [ListPriceList200Response] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<ListPriceList200Response>> listPriceList({ 
+    String? skuKind,
+    String? provider,
+    bool? includeDisabled,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/billing/price-list';
+    final _options = Options(
+      method: r'GET',
+      headers: <String, dynamic>{
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      validateStatus: validateStatus,
+    );
+
+    final _queryParameters = <String, dynamic>{
+      if (skuKind != null) r'sku_kind': skuKind,
+      if (provider != null) r'provider': provider,
+      if (includeDisabled != null) r'include_disabled': includeDisabled,
+    };
+
+    final _response = await _dio.request<Object>(
+      _path,
+      options: _options,
+      queryParameters: _queryParameters,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    ListPriceList200Response? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<ListPriceList200Response, ListPriceList200Response>(rawData, 'ListPriceList200Response', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<ListPriceList200Response>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,
@@ -293,11 +736,23 @@ _responseData = rawData == null ? null : deserialize<ListUsage200Response, ListU
   }
 
   /// List usage
-  /// 
+  /// Lists tenant-scoped usage ledger entries with full CR-012 token breakdown, provider/markup/billed cost separation, and HUGO Cloud vs BYOK/local attribution filters.
   ///
   /// Parameters:
   /// * [cursor] 
   /// * [limit] 
+  /// * [hostedBy] - Filter by execution/billing source (`hugo_cloud`, `byok`, `local`, or `platform_included`).
+  /// * [billingMode] - Canonical alias for `hosted_by` (`hugo_cloud`, `byok`, `local`, `platform_included`; also accepts `platform_managed` and `tenant_byok`).
+  /// * [kind] - Filter by usage kind (`llm`, `router`, `embedding`, `multimodal`, `computer`, `browser`, `routine`, `storage`, `mcp`).
+  /// * [callKind] - Filter by call kind (`turn`, `router`, `autoreview`, `computer_mode`, `upkeep`, `compaction`, `subagent`, `resource`).
+  /// * [provider] - Filter by normalized upstream provider slug (e.g. `openai`, `anthropic`, `hugo_cloud`).
+  /// * [model] - Filter by model identifier.
+  /// * [sku] - Filter by canonical SKU identifier.
+  /// * [botId] - Filter by bot ULID.
+  /// * [runId] - Filter by run ULID.
+  /// * [rootRunId] - Filter by root run ULID across subagent trees.
+  /// * [from] - Inclusive RFC3339 lower bound on `created_at`.
+  /// * [to] - Exclusive RFC3339 upper bound on `created_at`.
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
   /// * [extras] - Can be used to add flags to the request
@@ -310,6 +765,18 @@ _responseData = rawData == null ? null : deserialize<ListUsage200Response, ListU
   Future<Response<ListUsage200Response>> listUsage({ 
     String? cursor,
     int? limit = 50,
+    String? hostedBy,
+    String? billingMode,
+    String? kind,
+    String? callKind,
+    String? provider,
+    String? model,
+    String? sku,
+    String? botId,
+    String? runId,
+    String? rootRunId,
+    DateTime? from,
+    DateTime? to,
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
     Map<String, dynamic>? extra,
@@ -343,6 +810,18 @@ _responseData = rawData == null ? null : deserialize<ListUsage200Response, ListU
     final _queryParameters = <String, dynamic>{
       if (cursor != null) r'cursor': cursor,
       if (limit != null) r'limit': limit,
+      if (hostedBy != null) r'hosted_by': hostedBy,
+      if (billingMode != null) r'billing_mode': billingMode,
+      if (kind != null) r'kind': kind,
+      if (callKind != null) r'call_kind': callKind,
+      if (provider != null) r'provider': provider,
+      if (model != null) r'model': model,
+      if (sku != null) r'sku': sku,
+      if (botId != null) r'bot_id': botId,
+      if (runId != null) r'run_id': runId,
+      if (rootRunId != null) r'root_run_id': rootRunId,
+      if (from != null) r'from': from,
+      if (to != null) r'to': to,
     };
 
     final _response = await _dio.request<Object>(
@@ -382,8 +861,112 @@ _responseData = rawData == null ? null : deserialize<ListUsage200Response, ListU
     );
   }
 
+  /// Create or update monthly HUGO Cloud spend budget
+  /// Creates or atomically updates an account-default or per-bot monthly HUGO Cloud spend budget with optimistic concurrency (&#x60;base_version&#x60;).
+  ///
+  /// Parameters:
+  /// * [putBillingBudgetRequest] 
+  /// * [idempotencyKey] 
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [UsageBudget] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<UsageBudget>> putBillingBudget({ 
+    required PutBillingBudgetRequest putBillingBudgetRequest,
+    String? idempotencyKey,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/billing/budget';
+    final _options = Options(
+      method: r'PUT',
+      headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      contentType: 'application/json',
+      validateStatus: validateStatus,
+    );
+
+    dynamic _bodyData;
+
+    try {
+      _bodyData = jsonEncode(putBillingBudgetRequest);
+
+    } catch(error, stackTrace) {
+      throw DioException(
+         requestOptions: _options.compose(
+          _dio.options,
+          _path,
+        ),
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    final _response = await _dio.request<Object>(
+      _path,
+      data: _bodyData,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    UsageBudget? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<UsageBudget, UsageBudget>(rawData, 'UsageBudget', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<UsageBudget>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
   /// Receive billing webhook
-  /// 
+  /// Receives a signed billing provider webhook (&#x60;X-Hugo-Signature&#x60; or &#x60;Stripe-Signature&#x60;), verifies the HMAC signature against the configured secret, and atomically deduplicates credit top-ups and paid invoice rows by webhook event ID.
   ///
   /// Parameters:
   /// * [requestBody] 
@@ -395,9 +978,9 @@ _responseData = rawData == null ? null : deserialize<ListUsage200Response, ListU
   /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
   /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
   ///
-  /// Returns a [Future] containing a [Response] with a [Map<String, Object?>] as data
+  /// Returns a [Future] containing a [Response] with a [BillingWebhookResult] as data
   /// Throws [DioException] if API call or serialization fails
-  Future<Response<Map<String, Object?>>> receiveBillingWebhook({ 
+  Future<Response<BillingWebhookResult>> receiveBillingWebhook({ 
     required Map<String, Object?> requestBody,
     String? idempotencyKey,
     CancelToken? cancelToken,
@@ -448,11 +1031,11 @@ _responseData = rawData == null ? null : deserialize<ListUsage200Response, ListU
       onReceiveProgress: onReceiveProgress,
     );
 
-    Map<String, Object?>? _responseData;
+    BillingWebhookResult? _responseData;
 
     try {
 final rawData = _response.data;
-_responseData = rawData == null ? null : deserialize<Map<String, Object?>, Object?>(rawData, 'Map<String, Object?>', growable: true);
+_responseData = rawData == null ? null : deserialize<BillingWebhookResult, BillingWebhookResult>(rawData, 'BillingWebhookResult', growable: true);
 
     } catch (error, stackTrace) {
       throw DioException(
@@ -464,7 +1047,7 @@ _responseData = rawData == null ? null : deserialize<Map<String, Object?>, Objec
       );
     }
 
-    return Response<Map<String, Object?>>(
+    return Response<BillingWebhookResult>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,

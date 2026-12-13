@@ -178,7 +178,7 @@ func (s *Service) SelectAndStage(ctx context.Context, req modelselect.SelectRequ
 	// Always resolve and evaluate current effective policy BEFORE consulting
 	// idempotency cache so lockdown switches (e.g. cloud_auto_only) can never
 	// be bypassed by replaying an earlier IdempotencyKey and always emit audit_events.
-	policy, err := s.policies.ResolveEffectivePolicy(ctx, botID, req.ActorRole)
+	policy, err := s.resolveEffectivePolicy(ctx, acct, botID, req.ActorRole)
 	if err != nil {
 		s.observe(ctx, sel.Mode, inferRequestedScope(sel), modelselect.DecisionSourceDirect, "error", 0, time.Since(start))
 		return modelselect.SelectDecision{}, err
@@ -387,7 +387,7 @@ func (s *Service) TestProfile(ctx context.Context, req modelselect.TestProfileRe
 
 	start := time.Now()
 	botID := strings.TrimSpace(req.BotID)
-	policy, err := s.policies.ResolveEffectivePolicy(ctx, botID, req.ActorRole)
+	policy, err := s.resolveEffectivePolicy(ctx, acct, botID, req.ActorRole)
 	if err != nil {
 		s.observe(ctx, sel.Mode, modelselect.ProviderScopeCloud, modelselect.DecisionSourceDirect, "error", 0, time.Since(start))
 		return modelselect.SelectDecision{}, err
@@ -743,6 +743,19 @@ func (s *Service) observe(
 			slog.String("outcome", outcome),
 		)
 	}
+}
+
+func (s *Service) resolveEffectivePolicy(ctx context.Context, acct, botID, actorRole string) (modelselect.EffectiveModelPolicy, error) {
+	if override, ok := EffectivePolicyOverrideFromContext(ctx); ok {
+		overrideAcct := strings.TrimSpace(override.AccountID)
+		overrideBot := strings.TrimSpace(override.BotID)
+		acctMatches := overrideAcct != "" && overrideAcct == acct
+		botMatches := overrideBot == botID || (overrideBot == "" && (botID == "" || botID == "_inference"))
+		if acctMatches && botMatches {
+			return NormalizePolicy(override), nil
+		}
+	}
+	return s.policies.ResolveEffectivePolicy(ctx, botID, actorRole)
 }
 
 func (s *Service) deleteIdempotencyEntry(key idempotencyKey, target *idempotencyEntry) {

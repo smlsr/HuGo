@@ -1,0 +1,1258 @@
+/api/v1/model-profiles:
+  get:
+    operationId: listModelProfiles
+    tags:
+      - models
+    summary: List visible model profiles
+    description: |
+      Returns natural-language `model_profiles` visible to the signed-in caller
+      within the active tenant account (account-scoped, bot-scoped, and the
+      caller's own user-scoped profiles; admins holding `model_profile:admin`
+      may inspect all user-scoped profiles in the tenant). Supports optional
+      filtering by `scope` and `bot_id`, plus opaque cursor pagination.
+      Enforced by Casbin (`x-authz: {obj: model_profile, act: read}`).
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-MDL-API
+    security:
+      - session: []
+      - apiKey: []
+    x-authz:
+      obj: model_profile
+      act: read
+    parameters:
+      - name: scope
+        in: query
+        required: false
+        description: Optional scope filter (`user`, `bot`, or `account`).
+        schema:
+          $ref: '../hugo.v1.yaml#/components/schemas/ModelProfileScope'
+        example: account
+      - name: bot_id
+        in: query
+        required: false
+        description: Optional bot ULID filter (cross-tenant bot returns 404).
+        schema:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        example: 01J00000000000000000000010
+      - $ref: '../hugo.v1.yaml#/components/parameters/Cursor'
+      - $ref: '../hugo.v1.yaml#/components/parameters/Limit'
+    responses:
+      '200':
+        description: Page of visible model profiles
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Link:
+            $ref: '../hugo.v1.yaml#/components/headers/Link'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/ModelProfileList'
+            example:
+              items:
+                - id: 01J00000000000000000000M01
+                  scope: account
+                  owner_user_id: 01J00000000000000000000001
+                  slug: adaptive-neon
+                  name: Adaptive NEON
+                  description: Balanced cloud routing profile for everyday Acme workflows.
+                  instructions: Use Haiku for easy lookups, Sonnet for standard reasoning, and Opus for complex architecture tasks.
+                  fallback_model_ref: cloud:anthropic/claude-sonnet-4-5
+                  default_reasoning_effort: auto
+                  is_default: true
+                  locked_by_org: false
+                  version: 1
+                  created_at: "2026-12-10T15:00:00Z"
+                  updated_at: "2026-12-10T15:00:00Z"
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+  post:
+    operationId: createModelProfile
+    tags:
+      - models
+    summary: Create a model profile
+    description: |
+      Creates a natural-language `model_profiles` record (`scope`: `user`,
+      `bot`, or `account`). Creating an `account`-scoped profile or setting
+      `locked_by_org: true` requires `model_profile:admin` in addition to
+      `model_profile:write`. Blocked unconditionally when the calling run is
+      tainted (`403 taint_hard_block`, `POL-TAINT`). Emits `model.profile.changed`.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-MDL-API
+    security:
+      - session: []
+      - apiKey: []
+    x-authz:
+      obj: model_profile
+      act: write
+    parameters:
+      - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/CreateModelProfileRequest'
+          example:
+            scope: account
+            slug: tiered-haiku-sonnet-opus
+            name: Tiered Haiku / Sonnet / Opus
+            description: Cost-tiered routing across Anthropic cloud models.
+            instructions: Route easy tasks to Haiku, normal coding and writing to Sonnet, and deep analysis to Opus.
+            fallback_model_ref: cloud:anthropic/claude-sonnet-4-5
+            default_reasoning_effort: auto
+            is_default: false
+            locked_by_org: false
+    responses:
+      '201':
+        description: Model profile created
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/ModelProfile'
+            example:
+              id: 01J00000000000000000000M02
+              scope: account
+              owner_user_id: 01J00000000000000000000001
+              slug: tiered-haiku-sonnet-opus
+              name: Tiered Haiku / Sonnet / Opus
+              description: Cost-tiered routing across Anthropic cloud models.
+              instructions: Route easy tasks to Haiku, normal coding and writing to Sonnet, and deep analysis to Opus.
+              fallback_model_ref: cloud:anthropic/claude-sonnet-4-5
+              default_reasoning_effort: auto
+              is_default: false
+              locked_by_org: false
+              version: 1
+              created_at: "2026-12-10T15:00:00Z"
+              updated_at: "2026-12-10T15:00:00Z"
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+
+/api/v1/model-profiles/{profileId}:
+  get:
+    operationId: getModelProfile
+    tags:
+      - models
+    summary: Get a model profile
+    description: |
+      Returns a single `model_profiles` record by ULID within the caller's
+      tenant. Cross-tenant or invisible user-scoped profiles return `404 not_found`
+      with an email-free refusal audit row.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-MDL-API
+    security:
+      - session: []
+      - apiKey: []
+    x-authz:
+      obj: model_profile
+      act: read
+    parameters:
+      - name: profileId
+        in: path
+        required: true
+        description: Model profile ULID.
+        schema:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        example: 01J00000000000000000000M01
+    responses:
+      '200':
+        description: Model profile details
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/ModelProfile'
+            example:
+              id: 01J00000000000000000000M01
+              scope: account
+              owner_user_id: 01J00000000000000000000001
+              slug: adaptive-neon
+              name: Adaptive NEON
+              description: Balanced cloud routing profile for everyday Acme workflows.
+              instructions: Use Haiku for easy lookups, Sonnet for standard reasoning, and Opus for complex architecture tasks.
+              fallback_model_ref: cloud:anthropic/claude-sonnet-4-5
+              default_reasoning_effort: auto
+              is_default: true
+              locked_by_org: false
+              version: 1
+              created_at: "2026-12-10T15:00:00Z"
+              updated_at: "2026-12-10T15:00:00Z"
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+  patch:
+    operationId: updateModelProfile
+    tags:
+      - models
+    summary: Update a model profile
+    description: |
+      Applies an optimistic-concurrency update (`version` must match the stored
+      row or `409 conflict` is returned). Modifying an `account`-scoped profile,
+      a `locked_by_org` profile, toggling `locked_by_org`, or modifying another
+      user's `user`-scoped profile requires `model_profile:admin`. Blocked when
+      the calling run is tainted (`403 taint_hard_block`). Emits
+      `model.profile.changed`.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-MDL-API
+    security:
+      - session: []
+      - apiKey: []
+    x-authz:
+      obj: model_profile
+      act: write
+    parameters:
+      - name: profileId
+        in: path
+        required: true
+        description: Model profile ULID.
+        schema:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        example: 01J00000000000000000000M01
+      - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/UpdateModelProfileRequest'
+          example:
+            version: 1
+            name: Adaptive NEON v2
+            instructions: Use Haiku for quick summaries, Sonnet for engineering tasks, and Opus for high-stakes reviews.
+            default_reasoning_effort: high
+    responses:
+      '200':
+        description: Updated model profile
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/ModelProfile'
+            example:
+              id: 01J00000000000000000000M01
+              scope: account
+              owner_user_id: 01J00000000000000000000001
+              slug: adaptive-neon
+              name: Adaptive NEON v2
+              description: Balanced cloud routing profile for everyday Acme workflows.
+              instructions: Use Haiku for quick summaries, Sonnet for engineering tasks, and Opus for high-stakes reviews.
+              fallback_model_ref: cloud:anthropic/claude-sonnet-4-5
+              default_reasoning_effort: high
+              is_default: true
+              locked_by_org: false
+              version: 2
+              created_at: "2026-12-10T15:00:00Z"
+              updated_at: "2026-12-10T15:05:00Z"
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+  delete:
+    operationId: deleteModelProfile
+    tags:
+      - models
+    summary: Delete a model profile
+    description: |
+      Soft-deletes a `model_profiles` record. Deleting an `account`-scoped or
+      `locked_by_org` profile (or another user's `user`-scoped profile) requires
+      `model_profile:admin`. Returns `409 profile_in_use` when referenced by an
+      active `account_model_policies.locked_profile_id`. Blocked when tainted
+      (`403 taint_hard_block`). Emits `model.profile.changed`.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-MDL-API
+    security:
+      - session: []
+      - apiKey: []
+    x-authz:
+      obj: model_profile
+      act: write
+    parameters:
+      - name: profileId
+        in: path
+        required: true
+        description: Model profile ULID.
+        schema:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        example: 01J00000000000000000000M01
+    responses:
+      '204':
+        description: Model profile deleted
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+
+/api/v1/model-profiles:test:
+  post:
+    operationId: testModelProfile
+    tags:
+      - models
+    summary: Dry-run a model profile against a sample prompt
+    description: |
+      Evaluates a stored (`profile_id`) or inline (`profile_text`) natural-language
+      model profile against a sample prompt using `ModelSelector.TestProfile`.
+      Does not stage the prompt or persist a selection receipt. Cross-tenant
+      `profile_id` or `bot_id` returns `404 not_found`.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-MDL-API
+    security:
+      - session: []
+      - apiKey: []
+    x-authz:
+      obj: model_profile
+      act: read
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/TestModelProfileRequest'
+          example:
+            profile_text: Use Haiku for quick summaries and Opus for deep distributed-systems architecture design.
+            fallback_model_ref: cloud:anthropic/claude-sonnet-4-5
+            sample_prompt: Design a multi-region Raft consensus protocol with snapshotting and membership changes.
+            hints:
+              approx_tokens: 450
+              requires_tools: true
+    responses:
+      '200':
+        description: Dry-run model selection decision
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/SelectDecision'
+            example:
+              selection_id: 01J00000000000000000000S01
+              mode_requested: profile
+              resolved_target: cloud:anthropic/claude-opus-4-6
+              provider_scope: cloud
+              provider: anthropic
+              model_id: claude-opus-4-6
+              reasoning_effort: high
+              complexity: expert
+              rationale_short: Complex distributed-systems architecture prompt matched Opus tier.
+              decision_source: router_fast
+              router_latency_ms: 42
+              staged: false
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+
+/api/v1/model-policy:
+  get:
+    operationId: getAccountModelPolicy
+    tags:
+      - models
+    summary: Get account model governance policy and overrides
+    description: |
+      Returns the active account's default `account_model_policies` row (if
+      configured) and all per-bot / per-role governance overrides within the
+      caller's tenant. Enforced by Casbin (`x-authz: {obj: model_policy, act: read}`).
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-MDL-API
+    security:
+      - session: []
+      - apiKey: []
+    x-authz:
+      obj: model_policy
+      act: read
+    responses:
+      '200':
+        description: Account model governance policy bundle
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/AccountModelPolicyBundle'
+            example:
+              default_policy:
+                id: 01J00000000000000000000P01
+                lock_mode: curated
+                allowed_modes:
+                  - cloud
+                  - profile
+                  - manual
+                default_cloud_model: cloud:anthropic/claude-sonnet-4-5
+                allowed_cloud_models:
+                  - cloud:anthropic/*
+                  - cloud:google/*
+                allowed_local_providers:
+                  - ollama
+                allow_local_byok: true
+                allow_custom_profile_text: true
+                max_reasoning_effort: high
+                max_cost_tier: flagship
+                updated_by: 01J00000000000000000000001
+                version: 1
+                updated_at: "2026-12-10T15:00:00Z"
+              items:
+                - id: 01J00000000000000000000P01
+                  lock_mode: curated
+                  allowed_modes:
+                    - cloud
+                    - profile
+                    - manual
+                  default_cloud_model: cloud:anthropic/claude-sonnet-4-5
+                  allowed_cloud_models:
+                    - cloud:anthropic/*
+                    - cloud:google/*
+                  allowed_local_providers:
+                    - ollama
+                  allow_local_byok: true
+                  allow_custom_profile_text: true
+                  max_reasoning_effort: high
+                  max_cost_tier: flagship
+                  updated_by: 01J00000000000000000000001
+                  version: 1
+                  updated_at: "2026-12-10T15:00:00Z"
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+  put:
+    operationId: putAccountModelPolicy
+    tags:
+      - models
+    summary: Upsert account model governance policy or override
+    description: |
+      Creates or updates the account-default `account_model_policies` row
+      (`bot_id` and `role_name` omitted) or a scoped per-bot / per-role
+      override. Enforces optimistic concurrency (`version` mismatch returns
+      `409 conflict`), validates tenant ownership of `bot_id` and
+      `locked_profile_id` (`404 not_found` cross-tenant), blocks tainted runs
+      unconditionally (`403 taint_hard_block`), and emits `model.policy.changed`.
+      Enforced by Casbin (`x-authz: {obj: model_policy, act: admin}`).
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-MDL-API
+    security:
+      - session: []
+      - apiKey: []
+    x-authz:
+      obj: model_policy
+      act: admin
+    parameters:
+      - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/PutAccountModelPolicyRequest'
+          example:
+            lock_mode: cloud_auto_only
+            allowed_modes:
+              - cloud
+            allow_local_byok: false
+            allow_custom_profile_text: false
+            max_reasoning_effort: high
+            max_cost_tier: flagship
+    responses:
+      '200':
+        description: Upserted account model policy
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/AccountModelPolicy'
+            example:
+              id: 01J00000000000000000000P01
+              lock_mode: cloud_auto_only
+              allowed_modes:
+                - cloud
+              allowed_cloud_models: []
+              allowed_local_providers: []
+              allow_local_byok: false
+              allow_custom_profile_text: false
+              max_reasoning_effort: high
+              max_cost_tier: flagship
+              updated_by: 01J00000000000000000000001
+              version: 2
+              updated_at: "2026-12-10T15:10:00Z"
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+
+/api/v1/model-policy/overrides/{overrideId}:
+  delete:
+    operationId: deleteAccountModelPolicyOverride
+    tags:
+      - models
+    summary: Delete a scoped model policy override
+    description: |
+      Deletes a non-default per-bot or per-role `account_model_policies`
+      override by ULID. Refuses deletion of the account default policy with
+      `422 validation_failed`. Cross-tenant overrides return `404 not_found`.
+      Blocked when tainted (`403 taint_hard_block`). Emits `model.policy.changed`.
+      Enforced by Casbin (`x-authz: {obj: model_policy, act: admin}`).
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-MDL-API
+    security:
+      - session: []
+      - apiKey: []
+    x-authz:
+      obj: model_policy
+      act: admin
+    parameters:
+      - name: overrideId
+        in: path
+        required: true
+        description: Account model policy override ULID.
+        schema:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        example: 01J00000000000000000000P02
+    responses:
+      '204':
+        description: Model policy override deleted
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+
+/api/v1/model-policy/effective:
+  get:
+    operationId: getEffectiveModelPolicy
+    tags:
+      - models
+    summary: Resolve effective model governance policy
+    description: |
+      Computes the strictest-wins `EffectiveModelPolicy` intersection across the
+      account default policy, optional `bot_id` override, and the caller's
+      assigned Casbin domain roles (or an explicit `role_name` query parameter
+      when the caller holds `model_policy:admin`). Cross-tenant `bot_id` returns
+      `404 not_found`.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-MDL-API
+    security:
+      - session: []
+      - apiKey: []
+    x-authz:
+      obj: model_policy
+      act: read
+    parameters:
+      - name: bot_id
+        in: query
+        required: false
+        description: Optional bot ULID to include bot-scoped overrides.
+        schema:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        example: 01J00000000000000000000010
+      - name: role_name
+        in: query
+        required: false
+        description: Optional role name preview (requires `model_policy:admin` when inspecting a role other than the caller's own).
+        schema:
+          type: string
+          maxLength: 64
+        example: member
+    responses:
+      '200':
+        description: Resolved effective model governance policy
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/EffectiveModelPolicy'
+            example:
+              bot_id: 01J00000000000000000000010
+              role_name: member
+              lock_mode: curated
+              allowed_modes:
+                - cloud
+                - profile
+                - manual
+              default_cloud_model: cloud:anthropic/claude-sonnet-4-5
+              allowed_cloud_models:
+                - cloud:anthropic/*
+                - cloud:google/*
+              allowed_local_providers:
+                - ollama
+              allow_local_byok: true
+              allow_custom_profile_text: true
+              max_reasoning_effort: high
+              max_cost_tier: flagship
+              applied_policy_ids:
+                - 01J00000000000000000000P01
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+
+/api/v1/models/catalog:
+  get:
+    operationId: listSelectableModels
+    tags:
+      - models
+    summary: List permitted cloud and local selectable models
+    description: |
+      Returns the unified selectable model catalog (`cloud:<provider>/<model>`
+      plus any eligible `local:` candidates) filtered by the caller's resolved
+      `EffectiveModelPolicy`, alongside that `effective_policy` object so Web,
+      Mobile, Desktop, and CLI pickers render the active governance banner and
+      permitted models in one request. Under `cloud_auto_only`, returns the
+      managed policy banner and managed auto targets without exposing
+      disallowed manual picks.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-MDL-API
+    security:
+      - session: []
+      - apiKey: []
+    x-authz:
+      obj: model_profile
+      act: read
+    parameters:
+      - name: bot_id
+        in: query
+        required: false
+        description: Optional bot ULID used to resolve bot-scoped model policy overrides.
+        schema:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        example: 01J00000000000000000000010
+      - name: scope
+        in: query
+        required: false
+        description: Optional provider scope filter (`cloud` or `local`).
+        schema:
+          $ref: '../hugo.v1.yaml#/components/schemas/ModelProviderScope'
+        example: cloud
+      - name: requires_tools
+        in: query
+        required: false
+        description: When true, return only models supporting tool calling.
+        schema:
+          type: boolean
+        example: true
+      - name: requires_vision
+        in: query
+        required: false
+        description: When true, return only models supporting vision inputs.
+        schema:
+          type: boolean
+        example: false
+    responses:
+      '200':
+        description: Permitted selectable models and active effective policy
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/SelectableModelCatalog'
+            example:
+              items:
+                - model_ref: cloud:anthropic/claude-sonnet-4-5
+                  provider_scope: cloud
+                  provider: anthropic
+                  model_id: claude-sonnet-4-5
+                  display_name: Claude Sonnet 4.5
+                  aliases:
+                    - sonnet
+                    - sonnet-4.5
+                  cost_tier: standard
+                  supports_reasoning_effort: true
+                  supports_tools: true
+                  supports_vision: true
+                  context_window: 200000
+                  router_eligible: true
+              effective_policy:
+                lock_mode: curated
+                allowed_modes:
+                  - cloud
+                  - profile
+                  - manual
+                allowed_cloud_models: []
+                allowed_local_providers: []
+                allow_local_byok: true
+                allow_custom_profile_text: true
+                max_reasoning_effort: high
+                max_cost_tier: flagship
+                applied_policy_ids:
+                  - 01J00000000000000000000P01
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+
+/api/v1/bots/{botId}/runs/select:
+  post:
+    operationId: selectRunModel
+    tags:
+      - models
+    summary: Pre-flight model selection and prompt staging for a bot run (F22 Step 1)
+    description: |
+      Implements F22 Step 1 (`POST /api/v1/bots/{botId}/runs/select`). Evaluates
+      the requested `ModelSelection` (`cloud`, `profile`, or `manual`) against
+      the caller's `EffectiveModelPolicy`, optionally mints a new persisted
+      `conversation_id` when omitted, stages the encrypted `prompt_payload` into
+      the tenant-isolated short-lived Redis store (`60s` default TTL) so Step 2
+      avoids prompt re-upload, writes a `model_selection_receipts` row, and
+      emits `model.selection.resolved` (never carrying prompt content). Rejects
+      disallowed modes/models (including `cloud_auto_only` Auto Lockdown) with
+      `403 model_policy_violation` and an `audit_events` row. Rejects payloads
+      exceeding the staging byte cap with `413 stage_payload_too_large`.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-MDL-API
+    security:
+      - session: []
+      - apiKey: []
+    x-authz:
+      obj: conversation
+      act: write
+    parameters:
+      - name: botId
+        in: path
+        required: true
+        description: Bot ULID.
+        schema:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        example: 01J00000000000000000000010
+      - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/SelectRunModelRequest'
+          example:
+            selection:
+              mode: cloud
+              reasoning_effort: auto
+            prompt_payload:
+              blocks:
+                - kind: text
+                  text: Summarize Q4 engineering delivery metrics.
+            hints:
+              approx_tokens: 120
+              requires_tools: true
+            stage_prompt: true
+    responses:
+      '200':
+        description: Pre-flight model selection decision
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          X-Hugo-Selection-Id:
+            $ref: '../hugo.v1.yaml#/components/headers/SelectionId'
+          X-Hugo-Conversation-Id:
+            $ref: '../hugo.v1.yaml#/components/headers/ConversationId'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/SelectDecision'
+            example:
+              selection_id: 01J00000000000000000000S10
+              conversation_id: 01J00000000000000000000C10
+              mode_requested: cloud
+              resolved_target: cloud:anthropic/claude-sonnet-4-5
+              provider_scope: cloud
+              provider: anthropic
+              model_id: claude-sonnet-4-5
+              reasoning_effort: medium
+              complexity: medium
+              rationale_short: Balanced model selected for standard synthesis with tools.
+              decision_source: router_fast
+              router_latency_ms: 28
+              staged: true
+              stage_expires_at: "2026-12-10T15:01:00Z"
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '413':
+        $ref: '../hugo.v1.yaml#/components/responses/PayloadTooLarge'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+
+/api/v1/inference/select:
+  post:
+    operationId: selectInferenceModel
+    tags:
+      - inference
+    summary: Pre-flight model selection and staging for inference clients (F22 Step 1)
+    description: |
+      Standalone F22 Step 1 endpoint for `hugo-cli`, `hugod`, and SDK inference
+      clients holding `inference:use`. Resolves `cloud:*` or `local:*` target
+      under the caller's `EffectiveModelPolicy`, optionally stages an encrypted
+      `prompt_payload` in Redis, records a `model_selection_receipts` row, and
+      emits `model.selection.resolved` (never carrying prompt content).
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-MDL-API
+    security:
+      - session: []
+      - apiKey: []
+    x-authz:
+      obj: inference
+      act: use
+    parameters:
+      - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/SelectInferenceModelRequest'
+          example:
+            bot_id: 01J00000000000000000000010
+            selection:
+              mode: cloud
+              reasoning_effort: auto
+            prompt_payload:
+              messages:
+                - role: user
+                  content: Explain Raft leader election concisely.
+            stage_prompt: true
+    responses:
+      '200':
+        description: Pre-flight model selection decision
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          X-Hugo-Selection-Id:
+            $ref: '../hugo.v1.yaml#/components/headers/SelectionId'
+          X-Hugo-Conversation-Id:
+            $ref: '../hugo.v1.yaml#/components/headers/ConversationId'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/SelectDecision'
+            example:
+              selection_id: 01J00000000000000000000S11
+              conversation_id: 01J00000000000000000000C11
+              mode_requested: cloud
+              resolved_target: cloud:anthropic/claude-sonnet-4-5
+              provider_scope: cloud
+              provider: anthropic
+              model_id: claude-sonnet-4-5
+              reasoning_effort: low
+              complexity: easy
+              rationale_short: Fast cloud model selected for concise explanation.
+              decision_source: router_fast
+              router_latency_ms: 21
+              staged: true
+              stage_expires_at: "2026-12-10T15:01:00Z"
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '413':
+        $ref: '../hugo.v1.yaml#/components/responses/PayloadTooLarge'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+
+/api/v1/inference/selections/{selectionId}:
+  delete:
+    operationId: evictStagedSelection
+    tags:
+      - inference
+    summary: Immediately evict a staged prompt for a selection receipt
+    description: |
+      Immediately deletes the encrypted staged prompt stored under
+      `selectionId` (for example after local execution dispatch or user
+      cancellation). Enforces tenant and caller ownership isolation (`404 not_found`
+      for cross-tenant receipts). Enforced by Casbin (`x-authz: {obj: inference, act: use}`).
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-MDL-API
+    security:
+      - session: []
+      - apiKey: []
+    x-authz:
+      obj: inference
+      act: use
+    parameters:
+      - name: selectionId
+        in: path
+        required: true
+        description: Selection receipt ULID whose staged prompt should be evicted.
+        schema:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        example: 01J00000000000000000000S10
+    responses:
+      '204':
+        description: Staged prompt evicted
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+
+/api/v1/bots/{botId}/conversations/{conversationId}/runs:
+  post:
+    operationId: createConversationRun
+    tags:
+      - models
+    summary: Create a conversation run from a staged selection or inline prompt (F22 Step 2A)
+    description: |
+      Implements F22 Step 2A (`POST /api/v1/bots/{botId}/conversations/{conversationId}/runs`).
+      Accepts `{selection_id}` alone (atomically consuming the encrypted staged
+      prompt via Redis `GETDEL`, zero prompt re-upload; returns `410 stage_expired`
+      or `410 stage_already_consumed` on expiry/replay) or an inline
+      `prompt_payload` / `blocks` / `text` with optional `selection` for 1-RTT
+      execution. Persists the user message and run with pinned CR-010 selection
+      metadata (`selection_id`, `selection_mode`, `profile_id`, `resolved_model`,
+      `reasoning_effort`), forwards to an online bot (`200 OK`) or enqueues a
+      durable offline command (`202 Accepted` with `X-Hugo-Command-Id`).
+      Cross-tenant `botId` or `conversationId` returns `404 not_found`.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-MDL-API
+    security:
+      - session: []
+      - apiKey: []
+    x-authz:
+      obj: conversation
+      act: write
+    parameters:
+      - name: botId
+        in: path
+        required: true
+        description: Bot ULID.
+        schema:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        example: 01J00000000000000000000010
+      - name: conversationId
+        in: path
+        required: true
+        description: Conversation ULID belonging to `botId`.
+        schema:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        example: 01J00000000000000000000C10
+      - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/CreateConversationRunRequest'
+          example:
+            selection_id: 01J00000000000000000000S10
+    responses:
+      '200':
+        description: Conversation run created and dispatched
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          X-Hugo-Run-Id:
+            $ref: '../hugo.v1.yaml#/components/headers/RunId'
+          X-Hugo-Message-Id:
+            $ref: '../hugo.v1.yaml#/components/headers/MessageId'
+          X-Hugo-Selection-Id:
+            $ref: '../hugo.v1.yaml#/components/headers/SelectionId'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/Run'
+            example:
+              id: 01J00000000000000000000R10
+              bot_id: 01J00000000000000000000010
+              conversation_id: 01J00000000000000000000C10
+              origin: person
+              status: queued
+              fence: 1
+              started_at: "2026-12-10T15:00:05Z"
+              selection_id: 01J00000000000000000000S10
+              selection_mode: cloud
+              resolved_model: cloud:anthropic/claude-sonnet-4-5
+              reasoning_effort: medium
+      '202':
+        description: Conversation run persisted and queued for offline bot delivery
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          X-Hugo-Run-Id:
+            $ref: '../hugo.v1.yaml#/components/headers/RunId'
+          X-Hugo-Message-Id:
+            $ref: '../hugo.v1.yaml#/components/headers/MessageId'
+          X-Hugo-Selection-Id:
+            $ref: '../hugo.v1.yaml#/components/headers/SelectionId'
+          X-Hugo-Command-Id:
+            $ref: '../hugo.v1.yaml#/components/headers/CommandId'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/Run'
+            example:
+              id: 01J00000000000000000000R11
+              bot_id: 01J00000000000000000000010
+              conversation_id: 01J00000000000000000000C10
+              origin: person
+              status: queued
+              fence: 1
+              started_at: "2026-12-10T15:00:05Z"
+              selection_id: 01J00000000000000000000S10
+              selection_mode: cloud
+              resolved_model: cloud:anthropic/claude-sonnet-4-5
+              reasoning_effort: medium
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '410':
+        $ref: '../hugo.v1.yaml#/components/responses/Gone'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'

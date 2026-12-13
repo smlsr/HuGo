@@ -1,0 +1,992 @@
+/api/v1/browser/backends:
+  get:
+    operationId: listBrowserBackends
+    tags:
+    - browser
+    summary: List browser backends
+    description: |
+      Returns a cursor-paginated list of tenant-scoped Browser MCP backends
+      configured for the caller's active account (`CR-007`, `D-045`..`D-047`).
+      Never returns encrypted or plaintext BYOK credentials (`has_secret` only).
+
+      - Enforced by Casbin (`x-authz: {obj: browser_backend, act: read}`).
+      - Supports optional exact-match filters (`kind`, `runs_on`, `health`, `enabled`, `name`).
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-BRW-API
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: browser_backend
+      act: read
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/Cursor'
+    - $ref: '../hugo.v1.yaml#/components/parameters/Limit'
+    - name: kind
+      in: query
+      required: false
+      description: Optional filter on browser backend kind.
+      schema:
+        $ref: '../hugo.v1.yaml#/components/schemas/BrowserBackendKind'
+    - name: runs_on
+      in: query
+      required: false
+      description: Optional filter on execution placement.
+      schema:
+        $ref: '../hugo.v1.yaml#/components/schemas/BrowserRunsOn'
+    - name: health
+      in: query
+      required: false
+      description: Optional filter on last probed health state.
+      schema:
+        $ref: '../hugo.v1.yaml#/components/schemas/BrowserBackendHealthState'
+    - name: enabled
+      in: query
+      required: false
+      description: Optional filter on enabled flag.
+      schema:
+        type: boolean
+    - name: name
+      in: query
+      required: false
+      description: Optional exact-match filter on backend display name.
+      schema:
+        type: string
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Link:
+            description: Optional RFC 8288 pagination link (`<...>; rel="next"`).
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - items
+              properties:
+                items:
+                  type: array
+                  items:
+                    $ref: '../hugo.v1.yaml#/components/schemas/BrowserBackend'
+                next_cursor:
+                  type: string
+            example:
+              items:
+              - id: 01J00000000000000000000501
+                name: acme-browserbase
+                kind: browserbase-mcp
+                tier: tier3_cloud_stealth
+                runs_on: gateway
+                enabled: true
+                endpoint_url: https://hugo.localtest.me/fake/browser-mcp/browserbase
+                config:
+                  sticky_proxy: true
+                  proxy_country: US
+                credential_source: byok
+                has_secret: true
+                health: healthy
+                version: 1
+                created_at: '2026-12-12T00:00:00Z'
+                updated_at: '2026-12-12T00:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+  post:
+    operationId: createBrowserBackend
+    tags:
+    - browser
+    summary: Create browser backend
+    description: |
+      Creates a tenant-scoped Browser MCP backend configuration (`browser_backends`),
+      envelope-encrypting optional write-only BYOK `secret` material via KMS (`KMS_KEY_TOKENS`)
+      without ever returning plaintext secrets. Appends an `audit_events` row on write.
+
+      - Enforced by Casbin (`x-authz: {obj: browser_backend, act: admin}`).
+      - Rejects non-loopback `chrome-devtools-mcp` endpoints or non-`host` placement with `422 validation_failed`.
+      - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-BRW-API
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: browser_backend
+      act: admin
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/CreateBrowserBackendRequest'
+          example:
+            name: acme-browserbase
+            kind: browserbase-mcp
+            runs_on: gateway
+            enabled: true
+            endpoint_url: https://hugo.localtest.me/fake/browser-mcp/browserbase
+            config:
+              sticky_proxy: true
+              proxy_country: US
+            credential_source: byok
+            secret: bb_live_example_write_only
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/BrowserBackend'
+            example:
+              id: 01J00000000000000000000501
+              name: acme-browserbase
+              kind: browserbase-mcp
+              tier: tier3_cloud_stealth
+              runs_on: gateway
+              enabled: true
+              endpoint_url: https://hugo.localtest.me/fake/browser-mcp/browserbase
+              config:
+                sticky_proxy: true
+                proxy_country: US
+              credential_source: byok
+              has_secret: true
+              health: unknown
+              version: 1
+              created_at: '2026-12-12T00:00:00Z'
+              updated_at: '2026-12-12T00:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+
+/api/v1/browser/backends/{backendId}:
+  get:
+    operationId: getBrowserBackend
+    tags:
+    - browser
+    summary: Get browser backend
+    description: |
+      Returns non-secret metadata for a single browser backend owned by the caller's
+      tenant account. Cross-tenant IDs return `404 not_found` without existence leaks.
+
+      - Enforced by Casbin (`x-authz: {obj: browser_backend, act: read}`).
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-BRW-API
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: browser_backend
+      act: read
+    parameters:
+    - name: backendId
+      in: path
+      required: true
+      description: Browser backend ULID.
+      schema:
+        type: string
+        example: 01J00000000000000000000501
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/BrowserBackend'
+            example:
+              id: 01J00000000000000000000501
+              name: acme-browserbase
+              kind: browserbase-mcp
+              tier: tier3_cloud_stealth
+              runs_on: gateway
+              enabled: true
+              endpoint_url: https://hugo.localtest.me/fake/browser-mcp/browserbase
+              config:
+                sticky_proxy: true
+                proxy_country: US
+              credential_source: byok
+              has_secret: true
+              health: healthy
+              version: 1
+              created_at: '2026-12-12T00:00:00Z'
+              updated_at: '2026-12-12T00:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+  patch:
+    operationId: updateBrowserBackend
+    tags:
+    - browser
+    summary: Update browser backend
+    description: |
+      Updates a tenant-scoped Browser MCP backend with optimistic concurrency checking
+      on `version` (`409 conflict` on mismatch). Optional write-only `secret` updates
+      the KMS-encrypted BYOK ciphertext without ever returning plaintext. Appends an
+      `audit_events` row on write.
+
+      - Enforced by Casbin (`x-authz: {obj: browser_backend, act: admin}`).
+      - Cross-tenant `backendId` returns `404 not_found`.
+      - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-BRW-API
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: browser_backend
+      act: admin
+    parameters:
+    - name: backendId
+      in: path
+      required: true
+      description: Browser backend ULID.
+      schema:
+        type: string
+        example: 01J00000000000000000000501
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/UpdateBrowserBackendRequest'
+          example:
+            version: 1
+            enabled: true
+            config:
+              sticky_proxy: true
+              proxy_country: GB
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/BrowserBackend'
+            example:
+              id: 01J00000000000000000000501
+              name: acme-browserbase
+              kind: browserbase-mcp
+              tier: tier3_cloud_stealth
+              runs_on: gateway
+              enabled: true
+              endpoint_url: https://hugo.localtest.me/fake/browser-mcp/browserbase
+              config:
+                sticky_proxy: true
+                proxy_country: GB
+              credential_source: byok
+              has_secret: true
+              health: healthy
+              version: 2
+              created_at: '2026-12-12T00:00:00Z'
+              updated_at: '2026-12-12T00:01:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+  delete:
+    operationId: deleteBrowserBackend
+    tags:
+    - browser
+    summary: Delete browser backend
+    description: |
+      Deletes a tenant-scoped Browser MCP backend configuration and appends an
+      `audit_events` row. Cross-tenant `backendId` returns `404 not_found`.
+
+      - Enforced by Casbin (`x-authz: {obj: browser_backend, act: admin}`).
+      - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-BRW-API
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: browser_backend
+      act: admin
+    parameters:
+    - name: backendId
+      in: path
+      required: true
+      description: Browser backend ULID.
+      schema:
+        type: string
+        example: 01J00000000000000000000501
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    responses:
+      '204':
+        description: Deleted
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+
+/api/v1/browser/backends/{backendId}/test:
+  post:
+    operationId: testBrowserBackend
+    tags:
+    - browser
+    summary: Test browser backend health
+    description: |
+      Probes the health of a configured Browser MCP backend, updates `health` and
+      `last_probed_at` on the persisted record, appends an `audit_events` row, and
+      returns non-secret probe diagnostics (never returning API keys or credentials).
+
+      - Enforced by Casbin (`x-authz: {obj: browser_backend, act: write}`).
+      - Cross-tenant `backendId` returns `404 not_found`.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-BRW-API
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: browser_backend
+      act: write
+    parameters:
+    - name: backendId
+      in: path
+      required: true
+      description: Browser backend ULID.
+      schema:
+        type: string
+        example: 01J00000000000000000000501
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/BrowserBackendTestResult'
+            example:
+              backend_id: 01J00000000000000000000501
+              kind: browserbase-mcp
+              ok: true
+              health: healthy
+              latency_ms: 18
+              message: probe succeeded
+              checked_at: '2026-12-12T00:02:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+
+/api/v1/browser/routing:
+  get:
+    operationId: getOrgBrowserRouting
+    tags:
+    - browser
+    summary: Get organization default browser routing policy
+    description: |
+      Returns the tenant account's organization-default browser routing policy and
+      ordered domain-pattern rules (`CR-007`, `D-046`). Returns default `auto` policy
+      with `version: 0` when no policy has been persisted yet.
+
+      - Enforced by Casbin (`x-authz: {obj: browser_routing, act: read}`).
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-BRW-API
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: browser_routing
+      act: read
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/BrowserRoutingPolicy'
+            example:
+              id: 01J00000000000000000000601
+              scope: org
+              mode: auto
+              backend_order:
+              - playwright-mcp
+              - playwright-persistent-mcp
+              - browserbase-mcp
+              - kernel-mcp
+              offline_fallback: queue_and_notify
+              snapshot_first: true
+              screenshot_mode: on_demand
+              rules:
+              - id: 01J00000000000000000000611
+                priority: 10
+                domain_pattern: '*.corp.acme.test'
+                mode: local_only
+                backend_order:
+                - playwright-persistent-mcp
+                offline_fallback: queue_and_notify
+                sticky_proxy: false
+                persistent_context: true
+                locked: true
+              version: 1
+              updated_at: '2026-12-12T00:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+  put:
+    operationId: putOrgBrowserRouting
+    tags:
+    - browser
+    summary: Upsert organization default browser routing policy
+    description: |
+      Replaces the organization-default browser routing policy and its ordered domain
+      routing rules using optimistic concurrency checking on `version` (`0` for initial
+      write; current `version` for subsequent updates, returning `409 conflict` on
+      mismatch). Rejects `local_only` or private/VPN patterns combined with
+      `fallback_cloud_stealth` (`422 validation_failed`). Appends an `audit_events` row.
+
+      - Enforced by Casbin (`x-authz: {obj: browser_routing, act: admin}`).
+      - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-BRW-API
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: browser_routing
+      act: admin
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/PutBrowserRoutingRequest'
+          example:
+            mode: auto
+            backend_order:
+            - playwright-mcp
+            - playwright-persistent-mcp
+            - browserbase-mcp
+            - kernel-mcp
+            offline_fallback: queue_and_notify
+            snapshot_first: true
+            screenshot_mode: on_demand
+            version: 0
+            rules:
+            - priority: 10
+              domain_pattern: '*.corp.acme.test'
+              mode: local_only
+              backend_order:
+              - playwright-persistent-mcp
+              offline_fallback: queue_and_notify
+              sticky_proxy: false
+              persistent_context: true
+              locked: true
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/BrowserRoutingPolicy'
+            example:
+              id: 01J00000000000000000000601
+              scope: org
+              mode: auto
+              backend_order:
+              - playwright-mcp
+              - playwright-persistent-mcp
+              - browserbase-mcp
+              - kernel-mcp
+              offline_fallback: queue_and_notify
+              snapshot_first: true
+              screenshot_mode: on_demand
+              rules:
+              - id: 01J00000000000000000000611
+                priority: 10
+                domain_pattern: '*.corp.acme.test'
+                mode: local_only
+                backend_order:
+                - playwright-persistent-mcp
+                offline_fallback: queue_and_notify
+                sticky_proxy: false
+                persistent_context: true
+                locked: true
+              version: 1
+              updated_at: '2026-12-12T00:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+
+/api/v1/browser/routing/preview:
+  post:
+    operationId: previewBrowserRouting
+    tags:
+    - browser
+    summary: Preview browser routing decision for a URL
+    description: |
+      Evaluates hierarchical org/bot/domain browser routing rules and host online/offline
+      state without mutating state or opening a browser session (`CR-007`, `D-046`).
+
+      - Enforced by Casbin (`x-authz: {obj: browser_routing, act: read}`).
+      - Cross-tenant `bot_id` returns `404 not_found`.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-BRW-API
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: browser_routing
+      act: read
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/BrowserRoutingPreviewRequest'
+          example:
+            url: https://intranet.corp.acme.test
+            host_online: false
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/BrowserRoutingPreviewResponse'
+            example:
+              tier: tier2_local_portal
+              mode: local_only
+              backend_kind: playwright-persistent-mcp
+              fallback_order:
+              - playwright-persistent-mcp
+              runs_on: host
+              offline_action: queue_and_notify
+              matched_rule_id: 01J00000000000000000000611
+              matched_scope: org_locked_rule
+              locked: true
+              snapshot_first: true
+              screenshot_mode: on_demand
+              reason: host_offline_local_only
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+
+/api/v1/bots/{botId}/browser-routing:
+  get:
+    operationId: getBotBrowserRouting
+    tags:
+    - browser
+    summary: Get per-bot browser routing override
+    description: |
+      Returns the per-bot browser routing override policy and rules for `botId`, or
+      the effective org default marked with `inherits_org_default: true` and `version: 0`
+      when no bot override exists. Cross-tenant `botId` returns `404 not_found`.
+
+      - Enforced by Casbin (`x-authz: {obj: browser_routing, act: read}`).
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-BRW-API
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: browser_routing
+      act: read
+    parameters:
+    - name: botId
+      in: path
+      required: true
+      description: Bot ULID.
+      schema:
+        type: string
+        example: 01J00000000000000000000101
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/BrowserRoutingPolicy'
+            example:
+              id: 01J00000000000000000000602
+              scope: bot
+              bot_id: 01J00000000000000000000101
+              mode: cloud_stealth
+              backend_order:
+              - browserbase-mcp
+              - kernel-mcp
+              offline_fallback: queue_and_notify
+              snapshot_first: true
+              screenshot_mode: on_demand
+              rules: []
+              inherits_org_default: false
+              version: 1
+              updated_at: '2026-12-12T00:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+  put:
+    operationId: putBotBrowserRouting
+    tags:
+    - browser
+    summary: Upsert per-bot browser routing override
+    description: |
+      Replaces the per-bot browser routing override policy and rules for `botId` with
+      optimistic `version` checking (`409 conflict` on mismatch). Rejects `local_only`
+      combined with `fallback_cloud_stealth`, private/VPN patterns with
+      `fallback_cloud_stealth`, and any rule attempting to weaken an org `locked: true`
+      rule (`422 validation_failed`). Appends an `audit_events` row.
+
+      - Enforced by Casbin (`x-authz: {obj: browser_routing, act: write}`).
+      - Cross-tenant `botId` returns `404 not_found`.
+      - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-BRW-API
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: browser_routing
+      act: write
+    parameters:
+    - name: botId
+      in: path
+      required: true
+      description: Bot ULID.
+      schema:
+        type: string
+        example: 01J00000000000000000000101
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/PutBrowserRoutingRequest'
+          example:
+            mode: cloud_stealth
+            backend_order:
+            - browserbase-mcp
+            - kernel-mcp
+            offline_fallback: queue_and_notify
+            snapshot_first: true
+            screenshot_mode: on_demand
+            version: 0
+            rules:
+            - priority: 20
+              domain_pattern: '*.strict-partner.test'
+              mode: cloud_stealth
+              backend_order:
+              - browserbase-mcp
+              - kernel-mcp
+              offline_fallback: queue_and_notify
+              sticky_proxy: true
+              proxy_country: US
+              persistent_context: true
+              locked: false
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/BrowserRoutingPolicy'
+            example:
+              id: 01J00000000000000000000602
+              scope: bot
+              bot_id: 01J00000000000000000000101
+              mode: cloud_stealth
+              backend_order:
+              - browserbase-mcp
+              - kernel-mcp
+              offline_fallback: queue_and_notify
+              snapshot_first: true
+              screenshot_mode: on_demand
+              rules:
+              - id: 01J00000000000000000000621
+                priority: 20
+                domain_pattern: '*.strict-partner.test'
+                mode: cloud_stealth
+                backend_order:
+                - browserbase-mcp
+                - kernel-mcp
+                offline_fallback: queue_and_notify
+                sticky_proxy: true
+                proxy_country: US
+                persistent_context: true
+                locked: false
+              inherits_org_default: false
+              version: 1
+              updated_at: '2026-12-12T00:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+  delete:
+    operationId: deleteBotBrowserRouting
+    tags:
+    - browser
+    summary: Delete per-bot browser routing override
+    description: |
+      Removes the per-bot browser routing override so `botId` falls back to the org
+      default policy. Appends an `audit_events` row. Cross-tenant `botId` returns
+      `404 not_found`.
+
+      - Enforced by Casbin (`x-authz: {obj: browser_routing, act: write}`).
+      - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-BRW-API
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: browser_routing
+      act: write
+    parameters:
+    - name: botId
+      in: path
+      required: true
+      description: Bot ULID.
+      schema:
+        type: string
+        example: 01J00000000000000000000101
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    responses:
+      '204':
+        description: Deleted
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'

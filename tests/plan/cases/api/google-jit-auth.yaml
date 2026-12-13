@@ -1,0 +1,35 @@
+# Contract cases for CAP-AUTH-GMAIL-JIT (Google/Gmail OIDC login via ssokit
+# with verified-email JIT account creation and public provider discovery).
+cases:
+  - id: CAP-AUTH-GMAIL-JIT-AC4-list-public-providers-anonymous
+    name: listPublicAuthProviders returns sanitized enabled Google preset without auth
+    operationId: listPublicAuthProviders
+    area: auth
+    tags: [auth, google-jit, CAP-AUTH-GMAIL-JIT, AC4]
+    method: GET
+    path: /api/v1/auth/providers
+    persona: anonymous
+    expected_status: 200
+
+  - id: CAP-AUTH-GMAIL-JIT-AC4-list-public-providers-scoped-acme
+    name: listPublicAuthProviders filters enabled providers by account_slug=acme
+    operationId: listPublicAuthProviders
+    area: auth
+    tags: [auth, google-jit, CAP-AUTH-GMAIL-JIT, AC4]
+    method: GET
+    path: /api/v1/auth/providers?account_slug=acme
+    persona: anonymous
+    expected_status: 200
+
+  - id: CAP-AUTH-GMAIL-JIT-AC4-list-public-providers-invalid-slug-400
+    name: listPublicAuthProviders rejects malformed account_slug with 400 invalid_request
+    operationId: listPublicAuthProviders
+    area: auth
+    tags: [auth, google-jit, CAP-AUTH-GMAIL-JIT, AC4]
+    method: GET
+    path: /api/v1/auth/providers?account_slug=INVALID!!SLUG
+    persona: anonymous
+    expected_status: 400
+    expected_json:
+      code: invalid_request
+      status: 400

@@ -117,6 +117,44 @@ func NewPolicyEvaluator(recorder AuditRecorder) *PolicyEvaluator {
 	return &PolicyEvaluator{audit: recorder}
 }
 
+type effectivePolicyOverrideKey struct{}
+
+// WithEffectivePolicyOverride attaches a pre-intersected EffectiveModelPolicy
+// (for example, the strictest-wins intersection across every Casbin role held
+// by a multi-role caller) to ctx so Service.SelectAndStage and
+// Service.TestProfile evaluate candidate filtering, reasoning-effort clamping,
+// cloud staging, and receipt persistence directly against that policy.
+func WithEffectivePolicyOverride(ctx context.Context, policy modelselect.EffectiveModelPolicy) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, effectivePolicyOverrideKey{}, cloneEffectivePolicy(policy))
+}
+
+// EffectivePolicyOverrideFromContext returns the request-scoped
+// EffectiveModelPolicy override attached via WithEffectivePolicyOverride, if any.
+func EffectivePolicyOverrideFromContext(ctx context.Context) (modelselect.EffectiveModelPolicy, bool) {
+	if ctx == nil {
+		return modelselect.EffectiveModelPolicy{}, false
+	}
+	pol, ok := ctx.Value(effectivePolicyOverrideKey{}).(modelselect.EffectiveModelPolicy)
+	if !ok {
+		return modelselect.EffectiveModelPolicy{}, false
+	}
+	return cloneEffectivePolicy(pol), true
+}
+
+func cloneEffectivePolicy(p modelselect.EffectiveModelPolicy) modelselect.EffectiveModelPolicy {
+	// Value copy preserves unexported allowlist-layer slices used for exact
+	// multi-layer glob intersection in modelselect.EffectiveModelPolicy.
+	cp := p
+	cp.AllowedModes = slices.Clone(p.AllowedModes)
+	cp.AllowedCloudModels = slices.Clone(p.AllowedCloudModels)
+	cp.AllowedLocalProviders = slices.Clone(p.AllowedLocalProviders)
+	cp.AppliedPolicyIDs = slices.Clone(p.AppliedPolicyIDs)
+	return cp
+}
+
 // NormalizePolicy ensures an EffectiveModelPolicy constructed either via
 // modelselect.IntersectPolicies or directly as a struct literal has canonical
 // defaults and restriction flags.

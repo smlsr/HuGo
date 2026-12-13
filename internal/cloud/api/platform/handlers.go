@@ -45,12 +45,15 @@ import (
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/cloud/fleet"
 	"github.com/hugo-ai/hugo/internal/httpx"
+	platformsvc "github.com/hugo-ai/hugo/internal/platform"
 	"github.com/hugo-ai/hugo/internal/store/approvals"
 	storebilling "github.com/hugo-ai/hugo/internal/store/billing"
 	"github.com/hugo-ai/hugo/internal/store/computers"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	"github.com/hugo-ai/hugo/internal/store/migrate"
+	"github.com/hugo-ai/hugo/internal/store/platformadmin"
 	prodcapstore "github.com/hugo-ai/hugo/internal/store/prodcap"
+	"github.com/hugo-ai/hugo/internal/vault"
 	"github.com/hugo-ai/hugo/pkg/ports"
 	"github.com/hugo-ai/hugo/pkg/ports/core/fakes"
 	portprodcap "github.com/hugo-ai/hugo/pkg/ports/prodcap"
@@ -66,10 +69,11 @@ const (
 	HeaderTargetDevice = "X-Hugo-Device"
 
 	// Repo registry keys checked by WireApp before falling back to shared stores.
-	RepoKeyFleetProber  = "fleet.prober"
-	RepoKeyPlans        = "computers.plans"
-	RepoKeyPriceCatalog = "billing.price_catalog"
-	RepoKeyAuditChain   = "approvals.audit_chain"
+	RepoKeyFleetProber          = "fleet.prober"
+	RepoKeyPlans                = "computers.plans"
+	RepoKeyPriceCatalog         = "billing.price_catalog"
+	RepoKeyAuditChain           = "approvals.audit_chain"
+	RepoKeyPlatformAdminService = "platform.admin_service"
 
 	maxPlanIDLen        = 64
 	maxPlanNameLen      = 128
@@ -162,6 +166,7 @@ type Config struct {
 	VersionPolicies     portprodcap.VersionPolicyStore
 	Directory           ports.Repo[prodcapstore.KnownConnectorEntry]
 	Prices              ports.PriceCatalog
+	PlatformAdmin       *platformsvc.Service
 	Auditor             AuditAppender
 	Tx                  ports.Tx
 	Commands            ports.Commands
@@ -174,7 +179,8 @@ type Config struct {
 	Logger              *slog.Logger
 }
 
-// Handler implements the seven Cloud API platform operations on gen.ServerInterface.
+// Handler implements the Cloud API platform & Platform Admin control-plane
+// operations on gen.ServerInterface.
 type Handler struct {
 	enforcer            app.Enforcer
 	prober              FleetProber
@@ -182,6 +188,7 @@ type Handler struct {
 	versionPolicies     portprodcap.VersionPolicyStore
 	directory           ports.Repo[prodcapstore.KnownConnectorEntry]
 	prices              ports.PriceCatalog
+	platformAdmin       *platformsvc.Service
 	auditor             AuditAppender
 	commands            ports.Commands
 	forwarder           ports.Forwarder
@@ -217,6 +224,7 @@ func NewHandler(cfg Config) *Handler {
 		versionPolicies:     cfg.VersionPolicies,
 		directory:           cfg.Directory,
 		prices:              cfg.Prices,
+		platformAdmin:       cfg.PlatformAdmin,
 		auditor:             cfg.Auditor,
 		commands:            cfg.Commands,
 		forwarder:           cfg.Forwarder,
@@ -1337,6 +1345,7 @@ func (h *Handler) authorizeProtected(w http.ResponseWriter, r *http.Request, obj
 			return authzenforcer.Principal{}, false
 		}
 		if !platformAllowed {
+			h.recordPlatformAuthzRefusal(ctx, principal, obj, act, "cross_tenant")
 			h.logOutcome(ctx, "cross_tenant_not_found")
 			httpx.ErrorContext(w, ctx, http.StatusNotFound, httpx.CodeNotFound, errors.New("resource not found"))
 			return authzenforcer.Principal{}, false
@@ -1365,6 +1374,7 @@ func (h *Handler) authorizeProtected(w http.ResponseWriter, r *http.Request, obj
 		}
 	}
 	if !allowed {
+		h.recordPlatformAuthzRefusal(ctx, principal, obj, act, "forbidden")
 		h.logOutcome(ctx, "forbidden")
 		httpx.ErrorContext(w, ctx, http.StatusForbidden, httpx.CodeForbidden, errors.New("forbidden"))
 		return authzenforcer.Principal{}, false
@@ -2467,6 +2477,43 @@ func escapeSQLLike(s string) string {
 
 // --- DB-backed atomic plan, price catalog & transactional audit helpers ---
 
+// NewAuditMirrorFunc mirrors metadata-only PlatformAdminAudit rows into the
+// cloud `audit_events` hash chain using the active SQL transaction when inside
+// platformadmin.Store.InSerializedTx so SQLite single-connection pools never
+// deadlock and audit writes stay atomic.
+func NewAuditMirrorFunc(paStore *platformadmin.Store, auditor AuditAppender, clk ports.Clock) platformsvc.MirrorAuditFunc {
+	if paStore == nil || auditor == nil {
+		return nil
+	}
+	auditDialect := approvals.DialectPostgres
+	if paStore.Dialect() == platformadmin.DialectSQLite {
+		auditDialect = approvals.DialectSQLite
+	}
+	return func(ctx context.Context, ev platformadmin.PlatformAdminAudit) error {
+		kind := string(ports.ActionKindAccountSetting)
+		tgt := ev.ResourceType + ":" + ev.ResourceID
+		ae := approvals.AuditEvent{
+			AccountID: platformAuditAccountID,
+			At:        ev.At,
+			Actor:     ev.Actor,
+			Action:    ev.Action,
+			Kind:      &kind,
+			Target:    &tgt,
+			Outcome:   ev.Outcome,
+		}
+		if paStore.InActiveTx(ctx) {
+			if !paStore.HasTable(ctx, "audit_events") {
+				return nil
+			}
+			txAud := &txAuditAppender{txDB: paStore.TxDB(ctx), dialect: auditDialect, clock: clk}
+			_, err := txAud.Append(ports.WithAccount(ctx, platformAuditAccountID), ae)
+			return err
+		}
+		_, err := auditor.Append(ports.WithAccount(ctx, platformAuditAccountID), ae)
+		return err
+	}
+}
+
 type txAuditAppender struct {
 	txDB    *gorm.DB
 	dialect approvals.Dialect
@@ -2957,6 +3004,46 @@ func (s *platformServer) PutPriceListEntry(w http.ResponseWriter, r *http.Reques
 	s.handler.PutPriceListEntry(w, r, params)
 }
 
+func (s *platformServer) GetPlatformMaintenance(w http.ResponseWriter, r *http.Request) {
+	s.handler.GetPlatformMaintenance(w, r)
+}
+
+func (s *platformServer) PutPlatformMaintenance(w http.ResponseWriter, r *http.Request, params gen.PutPlatformMaintenanceParams) {
+	s.handler.PutPlatformMaintenance(w, r, params)
+}
+
+func (s *platformServer) ListPlatformAdmins(w http.ResponseWriter, r *http.Request, params gen.ListPlatformAdminsParams) {
+	s.handler.ListPlatformAdmins(w, r, params)
+}
+
+func (s *platformServer) CreatePlatformAdmin(w http.ResponseWriter, r *http.Request, params gen.CreatePlatformAdminParams) {
+	s.handler.CreatePlatformAdmin(w, r, params)
+}
+
+func (s *platformServer) UpdatePlatformAdmin(w http.ResponseWriter, r *http.Request, adminId string, params gen.UpdatePlatformAdminParams) {
+	s.handler.UpdatePlatformAdmin(w, r, adminId, params)
+}
+
+func (s *platformServer) RemovePlatformAdmin(w http.ResponseWriter, r *http.Request, adminId string, params gen.RemovePlatformAdminParams) {
+	s.handler.RemovePlatformAdmin(w, r, adminId, params)
+}
+
+func (s *platformServer) ListPlatformSecrets(w http.ResponseWriter, r *http.Request, params gen.ListPlatformSecretsParams) {
+	s.handler.ListPlatformSecrets(w, r, params)
+}
+
+func (s *platformServer) CreatePlatformSecret(w http.ResponseWriter, r *http.Request, params gen.CreatePlatformSecretParams) {
+	s.handler.CreatePlatformSecret(w, r, params)
+}
+
+func (s *platformServer) RotatePlatformSecret(w http.ResponseWriter, r *http.Request, secretId string, params gen.RotatePlatformSecretParams) {
+	s.handler.RotatePlatformSecret(w, r, secretId, params)
+}
+
+func (s *platformServer) RevokePlatformSecret(w http.ResponseWriter, r *http.Request, secretId string, params gen.RevokePlatformSecretParams) {
+	s.handler.RevokePlatformSecret(w, r, secretId, params)
+}
+
 // WireApp registers the seven platform API handlers onto a hugo-cloud API App
 // from cmd/hugo-cloud/wire.go. Non-API roles are left untouched.
 func WireApp(a *app.App) {
@@ -3170,6 +3257,62 @@ func WireApp(a *app.App) {
 						}
 					}
 				}
+			}
+		}
+	}
+
+	if cfg.PlatformAdmin == nil && a.Repos != nil {
+		var paStore *platformadmin.Store
+		if raw, ok := a.Repos.Lookup(platformadmin.RepoNameStore); ok {
+			if st, ok := raw.(*platformadmin.Store); ok && st != nil {
+				paStore = st
+			}
+		}
+		if paStore == nil {
+			if rawCore, ok := a.Repos.Lookup("core.store"); ok {
+				if cs, ok := rawCore.(*corestore.Store); ok && cs != nil && cs.DB() != nil {
+					paDialect := platformadmin.DialectPostgres
+					if cs.Dialect() == corestore.DialectSQLite {
+						paDialect = platformadmin.DialectSQLite
+					}
+					if st, err := platformadmin.NewFromGORM(cs.DB(), paDialect, platformadmin.WithLogger(a.Logger), platformadmin.WithClock(a.Clock)); err == nil {
+						paStore = st
+					}
+				}
+			}
+		}
+		if paStore != nil {
+			var cipher *vault.EnvelopeCipher
+			if a.Secrets != nil {
+				kmsCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				wrapper, wErr := vault.NewKeyWrapperFromSecrets(kmsCtx, a.Secrets, vault.DefaultKMSKeySecretRef)
+				cancel()
+				if wErr == nil {
+					if c, cErr := vault.NewEnvelopeCipher(wrapper); cErr == nil {
+						cipher = c
+					}
+				}
+			}
+			var notifier platformsvc.PolicyNotifier
+			if pn, ok := cfg.Enforcer.(platformsvc.PolicyNotifier); ok {
+				notifier = pn
+			} else if raw, ok := a.Repos.Lookup("authz.enforcer"); ok {
+				if pn, ok := raw.(platformsvc.PolicyNotifier); ok {
+					notifier = pn
+				}
+			}
+			syncer := platformsvc.NewStoreGrantSyncer(paStore, notifier, a.Clock)
+			mirrorFn := NewAuditMirrorFunc(paStore, cfg.Auditor, a.Clock)
+			if svc, err := platformsvc.NewService(platformsvc.Config{
+				Store:       paStore,
+				Cipher:      cipher,
+				GrantSyncer: syncer,
+				MirrorAudit: mirrorFn,
+				Clock:       a.Clock,
+				Logger:      a.Logger,
+			}); err == nil {
+				cfg.PlatformAdmin = svc
+				a.Repos.Register(RepoKeyPlatformAdminService, svc)
 			}
 		}
 	}

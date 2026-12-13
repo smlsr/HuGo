@@ -3,6 +3,7 @@ package main
 import (
 	localapi "github.com/hugo-ai/hugo/internal/bot/api"
 	"github.com/hugo-ai/hugo/internal/bot/app"
+	"github.com/hugo-ai/hugo/internal/bot/companion"
 	"github.com/hugo-ai/hugo/internal/bot/eventlog"
 	"github.com/hugo-ai/hugo/internal/bot/selfupdate"
 	"github.com/hugo-ai/hugo/internal/bot/service"
@@ -10,15 +11,22 @@ import (
 	browsersignin "github.com/hugo-ai/hugo/internal/browser/signin"
 	cachemanager "github.com/hugo-ai/hugo/internal/cache/manager"
 	cloudaudit "github.com/hugo-ai/hugo/internal/cloud/api/audit"
+	browserbackendsapi "github.com/hugo-ai/hugo/internal/cloud/api/browserbackends"
 	computersapi "github.com/hugo-ai/hugo/internal/cloud/api/computers"
+	notificationsapi "github.com/hugo-ai/hugo/internal/cloud/api/notifications"
+	profileapi "github.com/hugo-ai/hugo/internal/cloud/api/profile"
 	storageapi "github.com/hugo-ai/hugo/internal/cloud/api/storage"
+	tokenpolicyapi "github.com/hugo-ai/hugo/internal/cloud/api/tokenpolicy"
 	"github.com/hugo-ai/hugo/internal/engine/selection"
 	"github.com/hugo-ai/hugo/internal/engine/xai"
 	integrationcatalog "github.com/hugo-ai/hugo/internal/integrations/catalog"
+	"github.com/hugo-ai/hugo/internal/research/gatherer"
 	localroutines "github.com/hugo-ai/hugo/internal/routines/local"
 	"github.com/hugo-ai/hugo/internal/store/modelprofiles"
 	synccommands "github.com/hugo-ai/hugo/internal/sync/commands"
+	syncconflict "github.com/hugo-ai/hugo/internal/sync/conflict"
 	syncoutbox "github.com/hugo-ai/hugo/internal/sync/outbox"
+	teachsession "github.com/hugo-ai/hugo/internal/teach/session"
 	tunnelclient "github.com/hugo-ai/hugo/internal/tunnel/client"
 )
 
@@ -66,4 +74,12 @@ func init() {
 	register(synccommands.WireBot)
 	register(localroutines.Wire)
 	register(selfupdate.Wire)
+	register(teachsession.WireHugod)
+	register(companion.Wire)
+	register(gatherer.Wire)
+	register(profileapi.WireHugod)
+	register(tokenpolicyapi.WireHugod)
+	register(notificationsapi.WireHugod)
+	register(browserbackendsapi.WireHugod)
+	register(syncconflict.WireBot)
 }

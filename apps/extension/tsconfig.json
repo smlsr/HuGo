@@ -20,6 +20,7 @@
     "src",
     "entrypoints",
     "wxt.config.ts",
+    "vite.config.ts",
     "vitest.config.ts",
     ".wxt/wxt.d.ts"
   ]

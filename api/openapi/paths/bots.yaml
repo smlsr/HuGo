@@ -39,6 +39,13 @@
         - local
         - cloud
         - hybrid
+        x-enumNames:
+        - ListBotsParamsPlacementHost
+        - ListBotsParamsPlacementCompanion
+        - ListBotsParamsPlacementHostWithFailover
+        - ListBotsParamsPlacementLocal
+        - ListBotsParamsPlacementCloud
+        - ListBotsParamsPlacementHybrid
     - name: approval_mode
       in: query
       required: false

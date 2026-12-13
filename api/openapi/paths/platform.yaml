@@ -652,9 +652,15 @@
     tags:
     - platform
     summary: Get Platform maintenance state
+    description: |
+      Returns the current platform maintenance, drain, and cache control-plane
+      state (`platform_maintenance`) along with live fleet build version.
+
+      - Enforced strictly by Casbin (`x-authz: {obj: platform_maintenance, act: read}`).
+      - Cross-tenant target selectors return `404`; tenant callers receive `403`.
     x-audience: internal
-    x-status: planned
-    x-ticket: CR-014
+    x-status: implemented
+    x-ticket: CAP-PLAT-ADMIN-STORE-API
     security:
     - session: []
     - apiKey: []
@@ -664,6 +670,19 @@
     responses:
       '200':
         description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
         content:
           application/json:
             schema:
@@ -674,40 +693,72 @@
               cache_state: warm
               fleet_version: 0.1.0.0.dev
               fleet_health: ok
+              version: 1
+              updated_at: '2026-12-12T16:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
         $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
       '403':
         $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
       '500':
         $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
   put:
     operationId: putPlatformMaintenance
     tags:
     - platform
     summary: Update Platform maintenance state
+    description: |
+      Updates platform maintenance mode, drain workflow state, and cache state
+      inside a single transaction, recording an immutable platform admin audit
+      row BEFORE the mutation and appending a `maintenance` config revision.
+
+      - Enforced strictly by Casbin (`x-authz: {obj: platform_maintenance, act: write}`).
+      - Supports optional `Idempotency-Key` header deduplication and optimistic `expected_version` CAS (`409`).
     x-audience: internal
-    x-status: planned
-    x-ticket: CR-014
+    x-status: implemented
+    x-ticket: CAP-PLAT-ADMIN-STORE-API
     security:
     - session: []
     - apiKey: []
     x-authz:
       obj: platform_maintenance
       act: write
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
       required: true
       content:
         application/json:
           schema:
-            type: object
-            additionalProperties: true
+            $ref: '../hugo.v1.yaml#/components/schemas/PutPlatformMaintenanceRequest'
           example:
             maintenance_mode: true
             drain_action: start
             cache_action: reconcile
+            reason: Scheduled database upgrade
     responses:
       '200':
         description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
         content:
           application/json:
             schema:
@@ -718,81 +769,148 @@
               cache_state: reconciling
               fleet_version: 0.1.0.0.dev
               fleet_health: maintenance
+              version: 2
+              updated_at: '2026-12-12T16:05:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
         $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
       '403':
         $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
       '409':
         $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
       '500':
         $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
 /api/v1/platform/admins:
   get:
     operationId: listPlatformAdmins
     tags:
     - platform
     summary: List Platform Admins
+    description: |
+      Lists Platform Admin records backed by canonical `operator` grants in the
+      wildcard Casbin domain `*`, computing `is_last_active_admin` dynamically.
+
+      - Enforced strictly by Casbin (`x-authz: {obj: platform_admin, act: read}`).
     x-audience: internal
-    x-status: planned
-    x-ticket: CR-014
+    x-status: implemented
+    x-ticket: CAP-PLAT-ADMIN-STORE-API
     security:
     - session: []
     - apiKey: []
     x-authz:
       obj: platform_admin
       act: read
+    parameters:
+    - name: include_revoked
+      in: query
+      required: false
+      description: When true, include revoked Platform Admin records alongside active admins.
+      schema:
+        type: boolean
+    - $ref: '../hugo.v1.yaml#/components/parameters/Limit'
+    - $ref: '../hugo.v1.yaml#/components/parameters/Cursor'
     responses:
       '200':
         description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
         content:
           application/json:
             schema:
-              type: object
-              properties:
-                items:
-                  type: array
-                  items:
-                    $ref: '../hugo.v1.yaml#/components/schemas/PlatformAdminRecord'
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformAdminListResponse'
             example:
               items:
               - id: plat-admin-1
                 email: operator@hugo.test
+                canonical_role: operator
                 role_label: Platform Admin
+                status: active
                 last_active_at: '2026-12-12T16:00:00Z'
                 is_last_active_admin: true
+              active_count: 1
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
         $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
       '403':
         $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
       '500':
         $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
   post:
     operationId: createPlatformAdmin
     tags:
     - platform
     summary: Create or promote a Platform Admin
+    description: |
+      Creates or promotes a Platform Admin backed by the canonical `operator`
+      grant in Casbin domain `*`, recording an immutable platform admin audit
+      row BEFORE applying the grant and reloading Casbin policy post-commit.
+
+      - Enforced strictly by Casbin (`x-authz: {obj: platform_admin, act: write}`).
+      - Supports optional `Idempotency-Key` header deduplication.
     x-audience: internal
-    x-status: planned
-    x-ticket: CR-014
+    x-status: implemented
+    x-ticket: CAP-PLAT-ADMIN-STORE-API
     security:
     - session: []
     - apiKey: []
     x-authz:
       obj: platform_admin
       act: write
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
       required: true
       content:
         application/json:
           schema:
-            type: object
-            additionalProperties: true
+            $ref: '../hugo.v1.yaml#/components/schemas/CreatePlatformAdminRequest'
           example:
             email: platform-admin@hugo.test
             mode: promote
+            note: Primary platform admin
     responses:
       '200':
         description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
         content:
           application/json:
             schema:
@@ -800,25 +918,44 @@
             example:
               id: plat-admin-2
               email: platform-admin@hugo.test
+              canonical_role: operator
               role_label: Platform Admin
+              status: active
               is_last_active_admin: false
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
         $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
       '403':
         $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
       '409':
         $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
       '500':
         $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
 /api/v1/platform/admins/{adminId}:
   patch:
     operationId: updatePlatformAdmin
     tags:
     - platform
     summary: Update Platform Admin metadata
+    description: |
+      Updates metadata (`note`, `role_label`, optional status transition) for a
+      Platform Admin record, recording an immutable platform admin audit row
+      BEFORE the mutation. Enforces last-active-Platform-Admin protection (`409`)
+      if a status transition would disable the last active admin.
+
+      - Enforced strictly by Casbin (`x-authz: {obj: platform_admin, act: write}`).
     x-audience: internal
-    x-status: planned
-    x-ticket: CR-014
+    x-status: implemented
+    x-ticket: CAP-PLAT-ADMIN-STORE-API
     security:
     - session: []
     - apiKey: []
@@ -829,20 +966,34 @@
     - name: adminId
       in: path
       required: true
+      description: Platform Admin record identifier.
       schema:
         type: string
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
       required: true
       content:
         application/json:
           schema:
-            type: object
-            additionalProperties: true
+            $ref: '../hugo.v1.yaml#/components/schemas/UpdatePlatformAdminRequest'
           example:
             note: Primary on-call
     responses:
       '200':
         description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
         content:
           application/json:
             schema:
@@ -850,22 +1001,44 @@
             example:
               id: plat-admin-2
               email: platform-admin@hugo.test
+              canonical_role: operator
               role_label: Platform Admin
+              status: active
               is_last_active_admin: false
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
         $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
       '403':
         $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
       '500':
         $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
   delete:
     operationId: removePlatformAdmin
     tags:
     - platform
     summary: Remove a Platform Admin
+    description: |
+      Revokes a Platform Admin grant and its canonical Casbin `role:operator`
+      binding in domain `*`, writing an immutable audit row BEFORE revoking.
+
+      - Enforced strictly by Casbin (`x-authz: {obj: platform_admin, act: admin}`).
+      - Last-active-Platform-Admin protection: refuses with `409 Conflict` and
+        persists an immutable audit refusal row if removing `adminId` would leave
+        zero active Platform Admins.
     x-audience: internal
-    x-status: planned
-    x-ticket: CR-014
+    x-status: implemented
+    x-ticket: CAP-PLAT-ADMIN-STORE-API
     security:
     - session: []
     - apiKey: []
@@ -876,11 +1049,26 @@
     - name: adminId
       in: path
       required: true
+      description: Platform Admin record identifier.
       schema:
         type: string
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     responses:
       '200':
         description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
         content:
           application/json:
             schema:
@@ -888,87 +1076,164 @@
             example:
               id: plat-admin-2
               email: platform-admin@hugo.test
+              canonical_role: operator
               role_label: revoked
+              status: revoked
               is_last_active_admin: false
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
         $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
       '403':
         $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
       '409':
         $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
       '500':
         $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
 /api/v1/platform/secrets:
   get:
     operationId: listPlatformSecrets
     tags:
     - platform
     summary: List Platform secret metadata
+    description: |
+      Lists metadata-only records for `platform_managed` secrets (`platform_secrets`).
+      Never returns plaintext secret values, ciphertext, wrapped DEKs, or tenant BYOK credentials.
+
+      - Enforced strictly by Casbin (`x-authz: {obj: platform_secret, act: read}`).
     x-audience: internal
-    x-status: planned
-    x-ticket: CR-014
+    x-status: implemented
+    x-ticket: CAP-PLAT-ADMIN-STORE-API
     security:
     - session: []
     - apiKey: []
     x-authz:
       obj: platform_secret
       act: read
+    parameters:
+    - name: provider
+      in: query
+      required: false
+      description: Optional provider filter (e.g. `google_ai_studio`, `vertex_ai`, `openai`, `otel`).
+      schema:
+        type: string
+    - name: service
+      in: query
+      required: false
+      description: Optional service filter (e.g. `bifrost`, `otel-collector`).
+      schema:
+        type: string
+    - name: include_revoked
+      in: query
+      required: false
+      description: When true, include revoked platform secrets.
+      schema:
+        type: boolean
+    - $ref: '../hugo.v1.yaml#/components/parameters/Limit'
+    - $ref: '../hugo.v1.yaml#/components/parameters/Cursor'
     responses:
       '200':
         description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
         content:
           application/json:
             schema:
-              type: object
-              properties:
-                items:
-                  type: array
-                  items:
-                    $ref: '../hugo.v1.yaml#/components/schemas/PlatformSecretMetadata'
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformSecretListResponse'
             example:
               items:
               - id: ps_gemini_platform
                 name: GEMINI_API_KEY
                 plane: platform_managed
                 provider: google_ai_studio
-                fingerprint: sha256:3f3a
+                service: bifrost
+                fingerprint: sha256:3f3a9c12e4b0
                 version: '5'
                 health: ok
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
         $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
       '403':
         $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
       '500':
         $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
   post:
     operationId: createPlatformSecret
     tags:
     - platform
     summary: Create or replace a Platform secret ref
+    description: |
+      Creates or replaces a `platform_managed` secret in `platform_secrets` and
+      appends a `platform_secret_versions` row, sealing write-only `secret_value`
+      with a fresh per-version AES-256-GCM DEK wrapped by KMS (`KMS_KEY_DATA`)
+      under platform-only AAD. Records an immutable platform admin audit row
+      BEFORE persistence and returns metadata/fingerprint/version/timestamps only.
+
+      - Enforced strictly by Casbin (`x-authz: {obj: platform_secret, act: write}`).
+      - Rejects tenant/user BYOK plane values (`tenant_byok`, tenant credential references) with `422`.
     x-audience: internal
-    x-status: planned
-    x-ticket: CR-014
+    x-status: implemented
+    x-ticket: CAP-PLAT-ADMIN-STORE-API
     security:
     - session: []
     - apiKey: []
     x-authz:
       obj: platform_secret
       act: write
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
       required: true
       content:
         application/json:
           schema:
-            type: object
-            additionalProperties: true
+            $ref: '../hugo.v1.yaml#/components/schemas/CreatePlatformSecretRequest'
           example:
             name: GEMINI_API_KEY
             plane: platform_managed
             provider: google_ai_studio
+            service: bifrost
             secret_value: '***write-only***'
     responses:
       '200':
         description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
         content:
           application/json:
             schema:
@@ -978,23 +1243,45 @@
               name: GEMINI_API_KEY
               plane: platform_managed
               provider: google_ai_studio
-              fingerprint: sha256:7a90
+              service: bifrost
+              fingerprint: sha256:7a90b12c34de
               version: '6'
+              health: ok
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
         $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
       '403':
         $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
       '500':
         $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
 /api/v1/platform/secrets/{secretId}/rotate:
   post:
     operationId: rotatePlatformSecret
     tags:
     - platform
     summary: Rotate a Platform secret
+    description: |
+      Rotates a `platform_managed` secret with a fresh per-version KMS-wrapped
+      DEK, appending a new `platform_secret_versions` row and writing an
+      immutable audit row BEFORE mutation. Returns metadata/fingerprint/version/
+      timestamps only and never echoes plaintext secret material.
+
+      - Enforced strictly by Casbin (`x-authz: {obj: platform_secret, act: write}`).
+      - Unknown or non-platform secret IDs return `404`; revoked secrets return `409`.
     x-audience: internal
-    x-status: planned
-    x-ticket: CR-014
+    x-status: implemented
+    x-ticket: CAP-PLAT-ADMIN-STORE-API
     security:
     - session: []
     - apiKey: []
@@ -1005,20 +1292,34 @@
     - name: secretId
       in: path
       required: true
+      description: Platform secret identifier.
       schema:
         type: string
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
       required: true
       content:
         application/json:
           schema:
-            type: object
-            additionalProperties: true
+            $ref: '../hugo.v1.yaml#/components/schemas/RotatePlatformSecretRequest'
           example:
             secret_value: '***write-only***'
     responses:
       '200':
         description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
         content:
           application/json:
             schema:
@@ -1028,23 +1329,43 @@
               name: GEMINI_API_KEY
               plane: platform_managed
               provider: google_ai_studio
-              fingerprint: sha256:a381
+              service: bifrost
+              fingerprint: sha256:a381d5f90123
               version: '7'
+              health: ok
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
         $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
       '403':
         $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
       '500':
         $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
 /api/v1/platform/secrets/{secretId}/revoke:
   post:
     operationId: revokePlatformSecret
     tags:
     - platform
     summary: Revoke a Platform secret
+    description: |
+      Revokes a `platform_managed` secret, scrubbing encrypted ciphertext and
+      wrapped DEK blobs at rest after recording an immutable platform admin
+      audit row BEFORE the side effect.
+
+      - Enforced strictly by Casbin (`x-authz: {obj: platform_secret, act: admin}`).
     x-audience: internal
-    x-status: planned
-    x-ticket: CR-014
+    x-status: implemented
+    x-ticket: CAP-PLAT-ADMIN-STORE-API
     security:
     - session: []
     - apiKey: []
@@ -1055,11 +1376,47 @@
     - name: secretId
       in: path
       required: true
+      description: Platform secret identifier.
       schema:
         type: string
+    - name: reason
+      in: query
+      required: false
+      description: Optional audit reason for revoking the secret.
+      schema:
+        type: string
+        maxLength: 500
+    - name: plane
+      in: query
+      required: false
+      description: Optional plane isolation guard; if provided must be `platform_managed`.
+      schema:
+        type: string
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: false
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/RevokePlatformSecretRequest'
+          example:
+            reason: decommissioned provider key
     responses:
       '200':
         description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
         content:
           application/json:
             schema:
@@ -1069,14 +1426,28 @@
               name: GEMINI_API_KEY
               plane: platform_managed
               provider: google_ai_studio
-              fingerprint: sha256:a381
+              service: bifrost
+              fingerprint: sha256:a381d5f90123
               version: revoked
+              health: revoked
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
         $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
       '403':
         $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
       '500':
         $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
 /api/v1/platform/otel/status:
   get:
     operationId: getPlatformOtelStatus
