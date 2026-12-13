@@ -315,7 +315,7 @@ func TestTerminalReadsAndCancelRetainPinsAndSkipTerminalCancelDispatch(t *testin
 	if !seenPinnedDuringForward || createdIDDuringForward != created201.Body.Id {
 		t.Fatalf("expected pin recorded BEFORE Forward ran (seen=%v id=%q want=%q)", seenPinnedDuringForward, createdIDDuringForward, created201.Body.Id)
 	}
-	if created201.Body.DispatchMode == nil || *created201.Body.DispatchMode != gen.Local {
+	if created201.Body.DispatchMode == nil || *created201.Body.DispatchMode != gen.ResearchBundleDetailDispatchModeLocal {
 		t.Fatalf("expected fallback dispatch_mode=local when Forward fails & Commands==nil, got %v", created201.Body.DispatchMode)
 	}
 	if got, ok := hPrePin.lookupBundleDevice(acctID, created201.Body.Id); !ok || got != pinnedDevID {

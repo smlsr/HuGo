@@ -228,6 +228,17 @@ func TestRouterMatchesOpenAPISpecAndStrictHandler(t *testing.T) {
 	if err != nil {
 		t.Fatalf("gen.GetSpec: %v", err)
 	}
+	plannedSpec, err := gen.GetSpec()
+	if err != nil {
+		t.Fatalf("gen.GetSpec (planned): %v", err)
+	}
+	if pi := plannedSpec.Paths.Find("/api/v1/platform/otel/status"); pi != nil && pi.Get != nil {
+		if pi.Get.Extensions == nil {
+			pi.Get.Extensions = map[string]any{}
+		}
+		pi.Get.Extensions["x-status"] = gen.StatusPlanned
+		pi.Get.Extensions["x-ticket"] = "CR-014"
+	}
 
 	var middlewareCalled atomic.Bool
 	application, err := New(
@@ -240,6 +251,7 @@ func TestRouterMatchesOpenAPISpecAndStrictHandler(t *testing.T) {
 		},
 		WithTelemetry(testTelemetry(t, "hugo-cloud-api", nil)),
 		WithRegistrations(func(a *App) {
+			a.PlannedSpec = plannedSpec
 			a.Repos.Register("bots", "fake-bots-repo")
 			a.APIMiddlewares = append(a.APIMiddlewares, func(next http.Handler) http.Handler {
 				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

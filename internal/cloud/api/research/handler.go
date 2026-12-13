@@ -792,7 +792,7 @@ func (h *Handler) CreateResearchBundle(
 		}
 		detail = h.buildDetailFromGathererView(acctCtx, view)
 		h.rememberBundleDevice(principal.AccountID, detail.Id, localDevicePinSentinel)
-		mode := gen.Local
+		mode := gen.ResearchBundleDetailDispatchModeLocal
 		detail.DispatchMode = &mode
 	} else {
 		subQuestions, dErr := h.decomposer.Decompose(acctCtx, normalized.Query, normalized.SubQuestions)
@@ -1405,7 +1405,7 @@ func (h *Handler) dispatchStartToCompanion(
 	subQuestions []string,
 ) gen.ResearchBundleDetailDispatchMode {
 	if deviceID == "" {
-		return gen.Local
+		return gen.ResearchBundleDetailDispatchModeLocal
 	}
 	payload, _ := json.Marshal(map[string]any{
 		"bundle_id":       row.ID,
@@ -1426,21 +1426,21 @@ func (h *Handler) dispatchStartToCompanion(
 			rec := httptest.NewRecorder()
 			fwdErr := h.forwarder.Forward(rec, fwdReq, deviceID)
 			if fwdErr == nil && rec.Code >= 200 && rec.Code < 300 {
-				return gen.Forwarded
+				return gen.ResearchBundleDetailDispatchModeForwarded
 			}
 			if errors.Is(fwdErr, ports.ErrBotOffline) && h.commands != nil {
 				if _, qErr := h.commands.Enqueue(acctCtx, deviceID, "research.bundle.start", payload); qErr == nil {
-					return gen.Queued
+					return gen.ResearchBundleDetailDispatchModeQueued
 				}
 			}
 		}
 	}
 	if h.commands != nil {
 		if _, qErr := h.commands.Enqueue(acctCtx, deviceID, "research.bundle.start", payload); qErr == nil {
-			return gen.Queued
+			return gen.ResearchBundleDetailDispatchModeQueued
 		}
 	}
-	return gen.Local
+	return gen.ResearchBundleDetailDispatchModeLocal
 }
 
 func (h *Handler) validateCreateTargets(

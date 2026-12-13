@@ -2538,6 +2538,24 @@ func TestRound2_Issue1_PlannedRoutesAndCloudServerHandlersNeverHijacked(t *testi
 	})
 
 	botServer := &customBotsServer{ServerInterface: gen.Unimplemented{}}
+	plannedSpec, err := gen.GetSpec()
+	if err != nil {
+		t.Fatalf("gen.GetSpec: %v", err)
+	}
+	for _, op := range []struct{ path, method string }{
+		{"/api/v1/platform/otel/status", http.MethodGet},
+		{"/api/v1/platform/bifrost/reload", http.MethodPost},
+	} {
+		if pi := plannedSpec.Paths.Find(op.path); pi != nil {
+			if specOp := pi.GetOperation(op.method); specOp != nil {
+				if specOp.Extensions == nil {
+					specOp.Extensions = map[string]any{}
+				}
+				specOp.Extensions["x-status"] = gen.StatusPlanned
+				specOp.Extensions["x-ticket"] = "CR-014"
+			}
+		}
+	}
 
 	cloudApp, err := app.New(
 		context.Background(),
@@ -2546,6 +2564,7 @@ func TestRound2_Issue1_PlannedRoutesAndCloudServerHandlersNeverHijacked(t *testi
 		app.WithClock(clk),
 		app.WithRegistrations(
 			func(a *app.App) {
+				a.PlannedSpec = plannedSpec
 				a.Bus = bus
 				a.Server = botServer
 				a.Repos.Register(tunnelhub.RepoNameHub, hub)

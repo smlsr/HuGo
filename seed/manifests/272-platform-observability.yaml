@@ -12,7 +12,7 @@ sections:
   - entity: platform_config_revisions
     natural_key: [component, revision]
     records:
-      - id: 01JPLATCFGREV0000000000002
+      - id: 01JPLATCFGREV0000000000003
         component: otel
         revision: 1
         digest: sha256:e7dca58593e39ba4046258740447be8cb9633261d8dd8956e6fae63d4aa6714e

@@ -321,9 +321,27 @@ func TestAC1_OpenAPISyncSeededDocAndPlannedRouter(t *testing.T) {
 		}
 	}
 
-	// Exercise the planned router across diverse OpenAPI path shapes (list, path param,
-	// colon-action, SCIM, query params) and verify 501 problem+json + x-ticket contract parity.
-	plannedRouter := gen.NewPlannedRouter(gen.WithPlannedSpec(h.Doc))
+	// Exercise the planned router with synthetic x-status: planned entries (now that
+	// 100% of hugo.v1.yaml operations are implemented) and verify 501 problem+json + x-ticket parity.
+	plannedDoc, err := gen.GetSpec()
+	if err != nil {
+		t.Fatalf("gen.GetSpec: %v", err)
+	}
+	for _, specMark := range []struct{ path, method, ticket string }{
+		{"/api/v1/platform/otel/status", http.MethodGet, "CAP-PLAT-OTEL-SUPERVISOR"},
+		{"/api/v1/platform/bifrost/status", http.MethodGet, "CAP-PLAT-BIFROST-VERTEX"},
+	} {
+		if pi := plannedDoc.Paths.Find(specMark.path); pi != nil {
+			if op := pi.GetOperation(specMark.method); op != nil {
+				if op.Extensions == nil {
+					op.Extensions = map[string]any{}
+				}
+				op.Extensions["x-status"] = gen.StatusPlanned
+				op.Extensions["x-ticket"] = specMark.ticket
+			}
+		}
+	}
+	plannedRouter := gen.NewPlannedRouter(gen.WithPlannedSpec(plannedDoc))
 	probes := []struct {
 		method string
 		target string
@@ -421,9 +439,14 @@ func TestAC2_UndocumentedRouteFailsNamingMethodAndPath(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read copied platform.yaml: %v", err)
 		}
-		mutated := strings.Replace(string(raw), "    x-ticket: CR-014\n", "", 1)
+		mutated := strings.Replace(
+			string(raw),
+			"    x-status: implemented\n    x-ticket: CAP-PLAT-OTEL-SUPERVISOR\n",
+			"    x-status: planned\n",
+			1,
+		)
 		if mutated == string(raw) {
-			t.Fatalf("expected to remove one x-ticket line from platform.yaml")
+			t.Fatalf("expected to convert getPlatformOtelStatus to planned without x-ticket in platform.yaml")
 		}
 		if err := os.WriteFile(platformPath, []byte(mutated), 0o644); err != nil {
 			t.Fatalf("write mutated platform.yaml: %v", err)

@@ -1650,6 +1650,8 @@ func TestBugbotR3_PlatformAdminHTTPUserIDEmailMismatchReturns409AndZeroGrants(t 
 	}
 	if _, err := env.paStore.Audit().VerifyChain(ctx); err != nil {
 		t.Fatalf("VerifyChain: %v", err)
+	}
+}
 
 func TestR1_13_RevokeFixturesSingleOwner(t *testing.T) {
 	_, file, _, ok := runtime.Caller(0)
@@ -1795,13 +1797,13 @@ func TestBugbotR2_PlatformSeedManifestColumnsMatchSQLSchema(t *testing.T) {
 		return cols
 	}
 
-	// Verify 0018_platform_admin.sql Postgres DDL also uses version_num (not version).
-	pgDDL, err := os.ReadFile(filepath.Join(root, "db", "migrations", "0018_platform_admin.sql"))
+	// Verify 0023_platform_admin.sql Postgres DDL also uses version_num (not version).
+	pgDDL, err := os.ReadFile(filepath.Join(root, "db", "migrations", "0023_platform_admin.sql"))
 	if err != nil {
-		t.Fatalf("ReadFile(0018_platform_admin.sql): %v", err)
+		t.Fatalf("ReadFile(0023_platform_admin.sql): %v", err)
 	}
 	if !strings.Contains(string(pgDDL), "UNIQUE (secret_id, version_num)") {
-		t.Fatalf("expected 0018_platform_admin.sql to declare UNIQUE (secret_id, version_num)")
+		t.Fatalf("expected 0023_platform_admin.sql to declare UNIQUE (secret_id, version_num)")
 	}
 
 	checkedSections := 0

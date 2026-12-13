@@ -3092,6 +3092,7 @@ func (s *platformServer) RevokePlatformBifrostProviderSecret(w http.ResponseWrit
 
 func (s *platformServer) TestPlatformBifrostProvider(w http.ResponseWriter, r *http.Request, providerId string) {
 	s.handler.TestPlatformBifrostProvider(w, r, providerId)
+}
 
 func (s *platformServer) GetPlatformOtelStatus(w http.ResponseWriter, r *http.Request) {
 	s.handler.GetPlatformOtelStatus(w, r)

@@ -17,7 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hugo-ai/hugo/api/gen"
 	"github.com/hugo-ai/hugo/internal/bot/app"
 	"github.com/hugo-ai/hugo/internal/buildinfo"
 	"github.com/hugo-ai/hugo/internal/httpx"
@@ -197,7 +196,7 @@ func TestAC1_GetBotsOverUnixSocketWithInstallTokenReturns200(t *testing.T) {
 		t.Fatalf("POST /api/v1/bots status = %d, want 200; body=%s", createResp.StatusCode, string(createBody))
 	}
 
-	// Still-planned operations continue returning 501 problem+json with x-ticket.
+	// Cloud-only operations not mounted on hugod continue returning 501 Not Implemented with version headers.
 	plannedReq, err := http.NewRequest(http.MethodGet, "http://hugod.local/api/v1/platform/otel/status", nil)
 	if err != nil {
 		t.Fatalf("NewRequest GET /api/v1/platform/otel/status: %v", err)
@@ -210,23 +209,11 @@ func TestAC1_GetBotsOverUnixSocketWithInstallTokenReturns200(t *testing.T) {
 	plannedBody, _ := io.ReadAll(plannedResp.Body)
 	_ = plannedResp.Body.Close()
 	if plannedResp.StatusCode != http.StatusNotImplemented {
-		t.Fatalf("planned status = %d, want 501; body=%s", plannedResp.StatusCode, string(plannedBody))
+		t.Fatalf("cloud-only status = %d, want 501; body=%s", plannedResp.StatusCode, string(plannedBody))
 	}
-	if ct := plannedResp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/problem+json") {
-		t.Fatalf("planned Content-Type = %q, want application/problem+json", ct)
-	}
-	var problem map[string]any
-	if err := json.Unmarshal(plannedBody, &problem); err != nil {
-		t.Fatalf("decode problem+json: %v", err)
-	}
-	if problem["code"] != gen.CodeNotImplemented {
-		t.Fatalf("problem.code = %v, want %q", problem["code"], gen.CodeNotImplemented)
-	}
-	if problem["x-ticket"] != "CR-014" {
-		t.Fatalf("problem.x-ticket = %v, want CR-014 (body=%s)", problem["x-ticket"], string(plannedBody))
-	}
-	if xt := plannedResp.Header.Get("X-Ticket"); xt != "CR-014" {
-		t.Fatalf("X-Ticket header = %q, want CR-014", xt)
+	if plannedResp.Header.Get(buildinfo.HeaderVersion) == "" || plannedResp.Header.Get(buildinfo.HeaderCommit) == "" {
+		t.Fatalf("cloud-only 501 missing version headers: version=%q commit=%q",
+			plannedResp.Header.Get(buildinfo.HeaderVersion), plannedResp.Header.Get(buildinfo.HeaderCommit))
 	}
 }
 

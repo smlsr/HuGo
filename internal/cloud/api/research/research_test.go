@@ -643,7 +643,7 @@ func TestAC1_CreateInspectListCancelExportHappyPath(t *testing.T) {
 	if err := json.Unmarshal(delRec.Body.Bytes(), &canceled); err != nil {
 		t.Fatalf("decode canceled bundle: %v", err)
 	}
-	if canceled.Status != gen.Failed {
+	if canceled.Status != gen.ResearchStatusFailed {
 		t.Fatalf("expected canceled status=failed, got %q", canceled.Status)
 	}
 }
@@ -770,7 +770,7 @@ func TestAC2_CasbinAllowDenyAndCrossTenant404Isolation(t *testing.T) {
 	acmeVerify := fx.doJSON(t, http.MethodGet, "/api/v1/research/bundles/"+acmeBundle.Id, ownerAcme, nil, nil)
 	var after gen.ResearchBundleDetail
 	_ = json.Unmarshal(acmeVerify.Body.Bytes(), &after)
-	if after.Status == gen.Failed {
+	if after.Status == gen.ResearchStatusFailed {
 		t.Fatal("Acme bundle should not have been canceled by cross-tenant DELETE")
 	}
 }
@@ -1063,7 +1063,7 @@ func TestCompanionForwardAndOfflineCommandQueueFallback(t *testing.T) {
 	}
 	var bOnline gen.ResearchBundleDetail
 	_ = json.Unmarshal(rOnline.Body.Bytes(), &bOnline)
-	if bOnline.DispatchMode == nil || *bOnline.DispatchMode != gen.Forwarded {
+	if bOnline.DispatchMode == nil || *bOnline.DispatchMode != gen.ResearchBundleDetailDispatchModeForwarded {
 		t.Fatalf("expected dispatch_mode=forwarded, got %v", bOnline.DispatchMode)
 	}
 
@@ -1079,7 +1079,7 @@ func TestCompanionForwardAndOfflineCommandQueueFallback(t *testing.T) {
 	}
 	var bOffline gen.ResearchBundleDetail
 	_ = json.Unmarshal(rOffline.Body.Bytes(), &bOffline)
-	if bOffline.DispatchMode == nil || *bOffline.DispatchMode != gen.Queued {
+	if bOffline.DispatchMode == nil || *bOffline.DispatchMode != gen.ResearchBundleDetailDispatchModeQueued {
 		t.Fatalf("expected dispatch_mode=queued, got %v", bOffline.DispatchMode)
 	}
 	if len(cmds.enqueued) != 1 || cmds.enqueued[0].Type != "research.bundle.start" {
@@ -1467,7 +1467,7 @@ func TestWireAppDefaultDeviceResolverAndCancelDispatch(t *testing.T) {
 	}
 	var b1 gen.ResearchBundleDetail
 	_ = json.Unmarshal(r1.Body.Bytes(), &b1)
-	if b1.DispatchMode == nil || *b1.DispatchMode != gen.Forwarded {
+	if b1.DispatchMode == nil || *b1.DispatchMode != gen.ResearchBundleDetailDispatchModeForwarded {
 		t.Fatalf("expected dispatch_mode=forwarded via default resolver, got %v", b1.DispatchMode)
 	}
 	if len(fwd.requests) != 1 || !strings.HasSuffix(fwd.requests[0], "@"+acmeDeviceID) {
@@ -1511,7 +1511,7 @@ func TestWireAppDefaultDeviceResolverAndCancelDispatch(t *testing.T) {
 	}
 	var b3 gen.ResearchBundleDetail
 	_ = json.Unmarshal(r3.Body.Bytes(), &b3)
-	if b3.DispatchMode == nil || *b3.DispatchMode != gen.Queued {
+	if b3.DispatchMode == nil || *b3.DispatchMode != gen.ResearchBundleDetailDispatchModeQueued {
 		t.Fatalf("expected dispatch_mode=queued via default devices.CommandRepo, got %v", b3.DispatchMode)
 	}
 
@@ -2308,7 +2308,7 @@ func TestStoreDeviceResolverStrictBotScopingAndExpiredLease(t *testing.T) {
 	}
 	var bCloud gen.ResearchBundleDetail
 	_ = json.Unmarshal(rCloud.Body.Bytes(), &bCloud)
-	if bCloud.DispatchMode == nil || *bCloud.DispatchMode != gen.Local || bCloud.Status != gen.Done {
+	if bCloud.DispatchMode == nil || *bCloud.DispatchMode != gen.ResearchBundleDetailDispatchModeLocal || bCloud.Status != gen.ResearchStatusDone {
 		t.Fatalf("cloud bot expected dispatch_mode=local status=done, got mode=%v status=%s", bCloud.DispatchMode, bCloud.Status)
 	}
 	if len(fwd.requests) != 0 || len(cmds.enqueued) != 0 {
@@ -2322,7 +2322,7 @@ func TestStoreDeviceResolverStrictBotScopingAndExpiredLease(t *testing.T) {
 	}
 	var bHost gen.ResearchBundleDetail
 	_ = json.Unmarshal(rHost.Body.Bytes(), &bHost)
-	if bHost.DispatchMode == nil || *bHost.DispatchMode != gen.Local || bHost.Status != gen.Done {
+	if bHost.DispatchMode == nil || *bHost.DispatchMode != gen.ResearchBundleDetailDispatchModeLocal || bHost.Status != gen.ResearchStatusDone {
 		t.Fatalf("unleased host bot expected dispatch_mode=local status=done, got mode=%v status=%s", bHost.DispatchMode, bHost.Status)
 	}
 	if len(fwd.requests) != 0 || len(cmds.enqueued) != 0 {
@@ -2336,7 +2336,7 @@ func TestStoreDeviceResolverStrictBotScopingAndExpiredLease(t *testing.T) {
 	}
 	var bExp gen.ResearchBundleDetail
 	_ = json.Unmarshal(rExp.Body.Bytes(), &bExp)
-	if bExp.DispatchMode == nil || *bExp.DispatchMode != gen.Queued {
+	if bExp.DispatchMode == nil || *bExp.DispatchMode != gen.ResearchBundleDetailDispatchModeQueued {
 		t.Fatalf("expired-lease bot expected dispatch_mode=queued, got %v", bExp.DispatchMode)
 	}
 	if len(cmds.enqueued) != 1 || cmds.enqueued[0].DeviceID != botSpecificCompanion || cmds.enqueued[0].Type != "research.bundle.start" {
@@ -2410,7 +2410,7 @@ func TestCancelPinnedRevokedDeviceDoesNotFallbackToOtherDevice(t *testing.T) {
 	}
 	var cancelled gen.ResearchBundle
 	_ = json.Unmarshal(rCancel.Body.Bytes(), &cancelled)
-	if cancelled.Status != gen.Failed {
+	if cancelled.Status != gen.ResearchStatusFailed {
 		t.Fatalf("cancelled status = %s, want failed", cancelled.Status)
 	}
 

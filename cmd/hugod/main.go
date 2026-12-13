@@ -601,21 +601,28 @@ func checkPlanned(ctx context.Context, client *http.Client, url, bearer string) 
 	if resp.StatusCode != http.StatusNotImplemented {
 		return fmt.Errorf("status=%d want 501", resp.StatusCode)
 	}
-	if !strings.HasPrefix(resp.Header.Get("Content-Type"), gen.ProblemContentType) {
-		return fmt.Errorf("Content-Type=%q want %s", resp.Header.Get("Content-Type"), gen.ProblemContentType)
+	if strings.TrimSpace(resp.Header.Get(buildinfo.HeaderVersion)) == "" {
+		return fmt.Errorf("missing %s header", buildinfo.HeaderVersion)
 	}
-	var prob struct {
-		Code   string `json:"code"`
-		Ticket string `json:"x-ticket"`
+	if strings.TrimSpace(resp.Header.Get(buildinfo.HeaderCommit)) == "" {
+		return fmt.Errorf("missing %s header", buildinfo.HeaderCommit)
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&prob); err != nil {
-		return fmt.Errorf("decode planned problem: %w", err)
-	}
-	if prob.Code != gen.CodeNotImplemented {
-		return fmt.Errorf("problem.code=%q want %q", prob.Code, gen.CodeNotImplemented)
-	}
-	if prob.Ticket == "" {
-		return errors.New("planned problem missing x-ticket")
+	// If the operation is marked x-status: planned it returns RFC 9457 problem+json;
+	// cloud-only operations implemented in hugo-cloud return bare 501 from gen.Unimplemented on hugod.
+	if ct := resp.Header.Get("Content-Type"); strings.HasPrefix(ct, gen.ProblemContentType) {
+		var prob struct {
+			Code   string `json:"code"`
+			Ticket string `json:"x-ticket"`
+		}
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&prob); err != nil {
+			return fmt.Errorf("decode planned problem: %w", err)
+		}
+		if prob.Code != gen.CodeNotImplemented {
+			return fmt.Errorf("problem.code=%q want %q", prob.Code, gen.CodeNotImplemented)
+		}
+		if prob.Ticket == "" {
+			return errors.New("planned problem missing x-ticket")
+		}
 	}
 	return nil
 }
