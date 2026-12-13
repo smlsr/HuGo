@@ -929,7 +929,7 @@ run_desktop_target() {
           }
 
           live_shot="${shot_path}.live.png"
-          rm -f "$live_shot"
+          rm -f "$live_shot" "${live_shot}".tmp.*
 
           # Launch flutter test in background so we can capture the active Xvfb window
           # while it is mapped (rather than a blank root window after flutter exits).
@@ -939,21 +939,22 @@ run_desktop_target() {
           watcher_pid=""
           if [ -n "$capture_bin" ] || [ -n "${DISPLAY:-}" ]; then
             (
+              stop=0
               sleep_pid=""
               on_term() {
+                stop=1
                 if [ -n "$sleep_pid" ]; then
                   kill "$sleep_pid" >/dev/null 2>&1 || true
                 fi
-                exit 0
               }
               trap on_term TERM INT
-              while kill -0 "$flutter_pid" >/dev/null 2>&1; do
+              while [ "$stop" -eq 0 ] && kill -0 "$flutter_pid" >/dev/null 2>&1; do
                 if [ -s "$shot_path" ]; then
                   break
                 fi
-                # Prefer capturing once a child X11 window is mapped when xwininfo is available.
+                # Prefer capturing once a child X11 window is mapped when using X11 tools directly.
                 mapped=1
-                if command -v xwininfo >/dev/null 2>&1 && [ -n "${DISPLAY:-}" ]; then
+                if [ -z "$capture_bin" ] && command -v xwininfo >/dev/null 2>&1 && [ -n "${DISPLAY:-}" ]; then
                   if xwininfo -root -tree 2>/dev/null | grep -q "0 children"; then
                     mapped=0
                   fi
@@ -961,6 +962,7 @@ run_desktop_target() {
                 if [ "$mapped" -eq 1 ]; then
                   capture_x11 "$live_shot" || true
                 fi
+                [ "$stop" -eq 0 ] || break
                 sleep "$poll_sec" &
                 sleep_pid=$!
                 wait "$sleep_pid" >/dev/null 2>&1 || true
@@ -987,7 +989,7 @@ run_desktop_target() {
               fi
             fi
           fi
-          rm -f "$live_shot"
+          rm -f "$live_shot" "${live_shot}".tmp.*
           exit "$rc"
         ' _ "$FLUTTER_BIN" "$shot_path" "$DESKTOP_SCREENSHOT_BIN" "$DESKTOP_CAPTURE_PY" "$DESKTOP_SHOT_POLL_SEC" "$STRICT_X11_CAPTURE" \
         test -d linux "${DART_DEFINES[@]}" "integration_test/${test_name}"
