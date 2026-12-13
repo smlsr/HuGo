@@ -579,6 +579,8 @@ final loginNonProdTokenEnabledProvider = Provider<bool>(
 class LoginController extends Notifier<LoginState> {
   LoopbackAuthServer? _loopbackServer;
   int _handoffGeneration = 0;
+  bool _exchangeInFlight = false;
+  bool _retryingLoopback = false;
 
   @override
   LoginState build() {
@@ -601,6 +603,12 @@ class LoginController extends Notifier<LoginState> {
 
   bool _isCurrent(int generation) =>
       ref.mounted && generation == _handoffGeneration;
+
+  int _invalidateActiveHandoff() {
+    final nextGen = ++_handoffGeneration;
+    unawaited(_closeLoopbackServer());
+    return nextGen;
+  }
 
   Future<void> _releaseServer(LoopbackAuthServer? server) async {
     if (server == null) return;
@@ -700,6 +708,7 @@ class LoginController extends Notifier<LoginState> {
       return startLoopbackHandoff(idp: idp);
     }
 
+    _invalidateActiveHandoff();
     final gateway = ref.read(loginAuthGatewayProvider);
     final launcher = ref.read(loginBrowserLauncherProvider);
     final endpoint = ref.read(hugoEndpointProvider);
@@ -945,14 +954,15 @@ class LoginController extends Notifier<LoginState> {
   /// (`app-complete-retry-loopback`).
   Future<bool> retryLoopbackDelivery() async {
     final handoff = state.handoff;
-    if (handoff == null || state.busy) return false;
-    state = state.copyWith(busy: true, clearError: true, clearNotice: true);
+    if (handoff == null || state.busy || _retryingLoopback) return false;
+    final generation = _handoffGeneration;
+    _retryingLoopback = true;
+    state = state.copyWith(clearError: true, clearNotice: true);
     final retryFn = ref.read(loginLoopbackRetryProvider);
     try {
       final delivered = await retryFn(handoff);
-      if (!ref.mounted) return false;
+      if (!_isCurrent(generation)) return delivered;
       state = state.copyWith(
-        busy: false,
         handoff: handoff.copyWith(loopbackFailed: !delivered),
         noticeMessage: delivered
             ? 'Loopback sign-in handoff delivered to desktop app.'
@@ -960,14 +970,15 @@ class LoginController extends Notifier<LoginState> {
       );
       return delivered;
     } catch (_) {
-      if (!ref.mounted) return false;
+      if (!_isCurrent(generation)) return false;
       state = state.copyWith(
-        busy: false,
         handoff: handoff.copyWith(loopbackFailed: true),
         noticeMessage:
             'Loopback delivery failed. Copy the one-time fallback code instead.',
       );
       return false;
+    } finally {
+      _retryingLoopback = false;
     }
   }
 
@@ -978,18 +989,34 @@ class LoginController extends Notifier<LoginState> {
     );
   }
 
+  /// Cancels any active browser loopback handoff and tears down its listener.
+  Future<void> cancelLoopbackHandoff() async {
+    _handoffGeneration++;
+    await _closeLoopbackServer();
+    if (!ref.mounted) return;
+    state = state.copyWith(
+      busy: false,
+      clearHandoff: true,
+      clearNotice: true,
+    );
+  }
+
   /// Exchanges a one-time manual code or loopback `exchange_code` for a
   /// [Session] (`exchangeAppAuthHandoff`).
   Future<bool> exchangeHandoffCode(String code) async {
-    if (state.busy) return false;
-    return _exchange(code, generation: _handoffGeneration);
+    final trimmed = code.trim();
+    if (trimmed.isEmpty || state.handoff == null || state.busy) return false;
+    final generation = _invalidateActiveHandoff();
+    return _exchange(trimmed, generation: generation);
   }
 
   Future<bool> _exchange(
     String code, {
     required int generation,
   }) async {
-    if (!_isCurrent(generation)) return false;
+    if (!_isCurrent(generation) || _exchangeInFlight || state.busy) {
+      return false;
+    }
     final trimmed = code.trim();
     final handoff = state.handoff;
     if (trimmed.isEmpty || handoff == null) return false;
@@ -1002,7 +1029,9 @@ class LoginController extends Notifier<LoginState> {
       );
       return false;
     }
+    _exchangeInFlight = true;
     state = state.copyWith(busy: true, clearError: true, clearNotice: true);
+    unawaited(_closeLoopbackServer());
 
     final gateway = ref.read(loginAuthGatewayProvider);
     try {
@@ -1029,6 +1058,8 @@ class LoginController extends Notifier<LoginState> {
         errorMessage: 'Sign-in exchange failed. Start sign-in again.',
       );
       return false;
+    } finally {
+      _exchangeInFlight = false;
     }
   }
 
@@ -1040,6 +1071,7 @@ class LoginController extends Notifier<LoginState> {
     String? errorDescription,
   }) async {
     if (state.busy) return false;
+    _invalidateActiveHandoff();
     state = state.copyWith(busy: true, clearError: true, clearNotice: true);
     final gateway = ref.read(loginAuthGatewayProvider);
     try {
@@ -1062,6 +1094,7 @@ class LoginController extends Notifier<LoginState> {
   Future<bool> loginWithTestToken(String token, {String? accountSlug}) async {
     final trimmed = token.trim();
     if (trimmed.isEmpty || state.busy) return false;
+    _invalidateActiveHandoff();
     state = state.copyWith(busy: true, clearError: true, clearNotice: true);
     final gateway = ref.read(loginAuthGatewayProvider);
     try {
@@ -1085,6 +1118,7 @@ class LoginController extends Notifier<LoginState> {
   Future<bool> pickAccount(ChooserAccount account) async {
     final challenge = state.chooserChallenge;
     if (challenge == null || state.busy) return false;
+    _invalidateActiveHandoff();
     state = state.copyWith(busy: true, clearError: true, clearNotice: true);
     final gateway = ref.read(loginAuthGatewayProvider);
     try {
@@ -1103,8 +1137,7 @@ class LoginController extends Notifier<LoginState> {
 
   /// Resets an error state back to the provider list (`login-error-retry`).
   void retryFromError() {
-    _handoffGeneration++;
-    unawaited(_closeLoopbackServer());
+    _invalidateActiveHandoff();
     state = state.copyWith(
       status: state.providers.isEmpty
           ? HugoScreenStatus.empty
@@ -1178,6 +1211,7 @@ class LoginController extends Notifier<LoginState> {
     if (expectedGeneration != null && !_isCurrent(expectedGeneration)) {
       return false;
     }
+    _invalidateActiveHandoff();
     final accountId = me?.accountId ?? session.accountId ?? '';
     final userId = me?.userId ?? session.userId;
     final displayName =

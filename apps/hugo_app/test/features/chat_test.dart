@@ -1310,6 +1310,166 @@ void main() {
         );
       },
     );
+
+    test(
+      'FL-CHAT AC1 overlapping duplicate sends retain second optimistic bubble after first echo across subsequent stream updates until second echo arrives',
+      () async {
+        final cacheDb = HugoCacheDb.inMemory();
+        addTearDown(cacheDb.close);
+
+        final adapter = _FakeHttpAdapter((RequestOptions req) {
+          if (req.method == 'GET' &&
+              req.path == '/api/v1/conversations/conv_1/messages') {
+            return _jsonResponse(<String, Object?>{
+              'items': <Map<String, Object?>>[
+                <String, Object?>{
+                  'id': 'm1',
+                  'conversation_id': 'conv_1',
+                  'role': 'user',
+                  'blocks': <Map<String, Object?>>[
+                    <String, Object?>{'kind': 'text', 'text': 'ok'},
+                  ],
+                  'created_at': '2026-12-12T12:00:00Z',
+                },
+              ],
+            });
+          }
+          if (req.method == 'POST' &&
+              req.path == '/api/v1/conversations/conv_1/messages') {
+            return _jsonResponse(<String, Object?>{'id': 'conv_1'});
+          }
+          if (req.path == '/api/v1/bots/bot_atlas') {
+            return _jsonResponse(<String, Object?>{
+              'id': 'bot_atlas',
+              'name': 'Atlas',
+              'approval_mode': 'ask',
+            });
+          }
+          return _jsonResponse(const <String, Object?>{'items': <Object?>[]});
+        });
+
+        final container = ProviderContainer(
+          overrides: [
+            hugoApiProvider.overrideWithValue(_fakeHugoApi(adapter)),
+            hugoCacheDbProvider.overrideWithValue(cacheDb),
+            chatAutoLoadProvider.overrideWithValue(true),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        const routeKey = ChatRouteKey(
+          botId: 'bot_atlas',
+          conversationId: 'conv_1',
+        );
+        final ctrl = container.read(chatControllerProvider(routeKey).notifier);
+        for (var i = 0;
+            i < 40 &&
+                container
+                    .read(chatControllerProvider(routeKey))
+                    .stream
+                    .messages
+                    .isEmpty;
+            i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        expect(
+          container
+              .read(chatControllerProvider(routeKey))
+              .stream
+              .messages
+              .map((ChatMessageItem m) => m.id),
+          equals(<String>['m1']),
+        );
+
+        // Two identical "ok" sends overlap before any server echo arrives
+        // (both capture the exact same baselineIds = {'m1'}).
+        expect(await ctrl.sendMessage('ok', const <HugoAttachment>[]), isTrue);
+        expect(await ctrl.sendMessage('ok', const <HugoAttachment>[]), isTrue);
+
+        final afterTwoSends =
+            container.read(chatControllerProvider(routeKey)).stream.messages;
+        expect(afterTwoSends, hasLength(3));
+        expect(afterTwoSends[0].id, equals('m1'));
+        expect(afterTwoSends[1].id, startsWith('local_'));
+        expect(afterTwoSends[2].id, startsWith('local_'));
+        final secondLocalId = afterTwoSends[2].id;
+
+        // First server echo m2 ("ok") evicts ONLY the first optimistic bubble.
+        ctrl.applyEvent(
+          MessageCreatedEvent(
+            accountId: 'acct_acme',
+            deviceId: 'dev_1',
+            seq: 1,
+            fence: 1,
+            at: DateTime.utc(2026, 12, 12, 12, 1),
+            botId: 'bot_atlas',
+            conversationId: 'conv_1',
+            data: const MessageCreatedData(
+              id: 'm2',
+              conversationId: 'conv_1',
+              role: 'user',
+              blocks: <EventMessageBlock>[
+                EventMessageBlock(kind: 'text', text: 'ok'),
+              ],
+            ),
+          ),
+        );
+        final afterFirstEcho =
+            container.read(chatControllerProvider(routeKey)).stream.messages;
+        expect(
+          afterFirstEcho.map((ChatMessageItem m) => m.id),
+          equals(<String>['m1', 'm2', secondLocalId]),
+        );
+
+        // Subsequent stream update MUST NOT reuse m2 to evict secondLocalId.
+        ctrl.applyEvent(
+          RunStartedEvent(
+            accountId: 'acct_acme',
+            deviceId: 'dev_1',
+            seq: 2,
+            fence: 1,
+            at: DateTime.utc(2026, 12, 12, 12, 1, 1),
+            botId: 'bot_atlas',
+            runId: 'run_overlap_1',
+            conversationId: 'conv_1',
+            data: const RunStartedData(runId: 'run_overlap_1', status: 'running'),
+          ),
+        );
+        final afterIntermediateEvent =
+            container.read(chatControllerProvider(routeKey)).stream.messages;
+        expect(
+          afterIntermediateEvent.map((ChatMessageItem m) => m.id),
+          equals(<String>['m1', 'm2', secondLocalId]),
+        );
+
+        // Second server echo m3 ("ok") finally evicts secondLocalId.
+        ctrl.applyEvent(
+          MessageCreatedEvent(
+            accountId: 'acct_acme',
+            deviceId: 'dev_1',
+            seq: 3,
+            fence: 1,
+            at: DateTime.utc(2026, 12, 12, 12, 1, 2),
+            botId: 'bot_atlas',
+            conversationId: 'conv_1',
+            data: const MessageCreatedData(
+              id: 'm3',
+              conversationId: 'conv_1',
+              role: 'user',
+              blocks: <EventMessageBlock>[
+                EventMessageBlock(kind: 'text', text: 'ok'),
+              ],
+            ),
+          ),
+        );
+        final afterSecondEcho =
+            container.read(chatControllerProvider(routeKey)).stream.messages;
+        expect(
+          afterSecondEcho.map((ChatMessageItem m) => m.id),
+          equals(<String>['m1', 'm2', 'm3']),
+        );
+      },
+    );
   });
 }
 

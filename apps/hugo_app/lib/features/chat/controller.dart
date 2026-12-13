@@ -375,6 +375,7 @@ class ChatController extends Notifier<ChatScreenState> {
   StreamSubscription<CachedSnapshot<List<Conversation>>>? _convSub;
   StreamSubscription<CachedSnapshot<List<ChatMessageItem>>>? _msgSub;
   final Map<String, _PendingSend> _pendingSends = <String, _PendingSend>{};
+  final Set<String> _claimedPersistedEchoIds = <String>{};
   int _optimisticSeq = 0;
 
   @override
@@ -387,6 +388,7 @@ class ChatController extends Notifier<ChatScreenState> {
       _convSub = null;
       _msgSub = null;
       _pendingSends.clear();
+      _claimedPersistedEchoIds.clear();
     });
 
     final lockMode = ref.watch(chatModelLockModeProvider);
@@ -586,16 +588,20 @@ class ChatController extends Notifier<ChatScreenState> {
       return incoming;
     }
 
-    final claimedPersistedIds = <String>{};
+    if (incoming.conversationId != state.stream.conversationId) {
+      _pendingSends.clear();
+      _claimedPersistedEchoIds.clear();
+    }
+
     final droppedOptimisticIds = <String>{};
     for (final opt in optimisticInOrder) {
       final pending = _pendingSends[opt.id];
       if (pending == null) continue;
       for (final persisted in persistedUserMessages) {
-        if (claimedPersistedIds.contains(persisted.id)) continue;
+        if (_claimedPersistedEchoIds.contains(persisted.id)) continue;
         if (pending.baselineIds.contains(persisted.id)) continue;
         if (_messageMatchSignature(persisted) == pending.signature) {
-          claimedPersistedIds.add(persisted.id);
+          _claimedPersistedEchoIds.add(persisted.id);
           droppedOptimisticIds.add(opt.id);
           _pendingSends.remove(opt.id);
           break;

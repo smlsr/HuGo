@@ -120,6 +120,9 @@ class _FakeLoginAuthGateway implements LoginAuthGateway {
   Future<AppAuthHandoffStartResponse> Function(
     AppAuthHandoffStartRequest request,
   )? onStartAppAuthHandoff;
+  Future<Session> Function(
+    AppAuthHandoffExchangeRequest request,
+  )? onExchangeAppAuthHandoff;
 
   Future<void> _persistSession(Session s) async {
     if (s.accessToken != null && s.accessToken!.isNotEmpty) {
@@ -274,13 +277,16 @@ class _FakeLoginAuthGateway implements LoginAuthGateway {
     AppAuthHandoffExchangeRequest request,
   ) async {
     handoffExchangeRequests.add(request);
-    final session = nextExchangeSession ??
-        Session(
-          sessionId: 'sess_handoff',
-          accessToken: 'tok_handoff',
-          refreshToken: 'ref_handoff',
-          accountId: 'acct_acme',
-        );
+    final custom = onExchangeAppAuthHandoff;
+    final session = custom != null
+        ? await custom(request)
+        : (nextExchangeSession ??
+            Session(
+              sessionId: 'sess_handoff',
+              accessToken: 'tok_handoff',
+              refreshToken: 'ref_handoff',
+              accountId: 'acct_acme',
+            ));
     await _persistSession(session);
     return session;
   }
@@ -1075,6 +1081,166 @@ void main() {
         expect(
           freshContainer.read(loginControllerProvider).errorMessage,
           contains('Start sign-in again'),
+        );
+      },
+    );
+
+    test(
+      'FL-LOGIN AC3 manual exchangeHandoffCode closes loopback server, prevents concurrent loopback callback double-exchange, and preserves signed-in session',
+      () async {
+        final tokenStore = InMemoryAuthTokenStore();
+        addTearDown(tokenStore.dispose);
+        final gateway = _FakeLoginAuthGateway(tokenStore);
+        final launchedUris = <Uri>[];
+
+        final container = ProviderContainer(
+          overrides: [
+            loginAuthGatewayProvider.overrideWithValue(gateway),
+            authTokenStoreProvider.overrideWithValue(tokenStore),
+            loginAutoLoadProvidersProvider.overrideWithValue(false),
+            loginLoopbackHandoffEnabledProvider.overrideWithValue(true),
+            loginBrowserLauncherProvider.overrideWithValue((Uri uri) async {
+              launchedUris.add(uri);
+              return true;
+            }),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        final ctrl = container.read(loginControllerProvider.notifier);
+
+        // 1. Manual exchangeHandoffCode in flight: closes loopback server and
+        // advances generation so no late loopback callback can double-exchange.
+        expect(await ctrl.startLoopbackHandoff(idp: 'okta'), isTrue);
+        final port1 = gateway.handoffStartRequests.last.loopbackPort!;
+        final manualGate = Completer<Session>();
+        var exchangeCalls = 0;
+        gateway.onExchangeAppAuthHandoff = (AppAuthHandoffExchangeRequest req) {
+          exchangeCalls++;
+          if (exchangeCalls == 1) {
+            return manualGate.future;
+          }
+          throw const HugoApiException(
+            statusCode: 409,
+            message: 'handoff already consumed',
+          );
+        };
+
+        final manualFuture = ctrl.exchangeHandoffCode('EXCH-MANUAL-1');
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+
+        // Loopback listener must already be closed while manual exchange is in flight.
+        await expectLater(
+          Socket.connect(InternetAddress.loopbackIPv4, port1),
+          throwsA(isA<SocketException>()),
+        );
+
+        manualGate.complete(
+          Session(
+            sessionId: 'sess_manual_1',
+            accessToken: 'tok_manual_1',
+            refreshToken: 'ref_manual_1',
+            accountId: 'acct_acme',
+          ),
+        );
+        expect(await manualFuture, isTrue);
+        expect(gateway.handoffExchangeRequests, hasLength(1));
+        expect(
+          container.read(loginControllerProvider).status,
+          equals(HugoScreenStatus.ready),
+        );
+        expect(container.read(loginControllerProvider).errorMessage, isNull);
+        expect(container.read(loginControllerProvider).signedInMe, isNotNull);
+        expect(container.read(loginControllerProvider).handoff, isNull);
+
+        // 2. Loopback callback already in flight: concurrent manual
+        // exchangeHandoffCode returns false and cannot trigger a 2nd exchange
+        // or overwrite the signed-in session.
+        expect(await ctrl.startLoopbackHandoff(idp: 'google'), isTrue);
+        final req2 = gateway.handoffStartRequests.last;
+        final key2 = Uri.splitQueryString(
+          launchedUris.last.fragment,
+        )['handoff_key']!;
+        final loopbackGate = Completer<Session>();
+        gateway.onExchangeAppAuthHandoff = (AppAuthHandoffExchangeRequest req) {
+          if (req.exchangeCode == 'EXCH-LOOPBACK-2') {
+            return loopbackGate.future;
+          }
+          throw const HugoApiException(
+            statusCode: 409,
+            message: 'unexpected concurrent exchange',
+          );
+        };
+
+        final okResp = await _rawLoopbackHttp(
+          port: req2.loopbackPort!,
+          method: 'POST',
+          path: kLoopbackCallbackPath,
+          headers: <String, String>{
+            'Origin': 'https://hugo.localtest.me',
+            'Content-Type': 'application/json',
+            kHandoffKeyHeader: key2,
+          },
+          body: jsonEncode(<String, Object?>{
+            'handoff_id': 'hoff_1',
+            'exchange_code': 'EXCH-LOOPBACK-2',
+            'state': req2.state,
+          }),
+        );
+        expect(okResp, startsWith('HTTP/1.1 200'));
+
+        for (var i = 0; i < 40 && gateway.handoffExchangeRequests.length < 2; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        expect(gateway.handoffExchangeRequests, hasLength(2));
+
+        // Concurrent manual call while loopback exchange is in flight is rejected.
+        expect(await ctrl.exchangeHandoffCode('EXCH-MANUAL-RACED'), isFalse);
+        expect(gateway.handoffExchangeRequests, hasLength(2));
+
+        loopbackGate.complete(
+          Session(
+            sessionId: 'sess_loopback_2',
+            accessToken: 'tok_loopback_2',
+            refreshToken: 'ref_loopback_2',
+            accountId: 'acct_acme',
+          ),
+        );
+        for (var i = 0;
+            i < 40 && container.read(loginControllerProvider).busy;
+            i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        expect(gateway.handoffExchangeRequests, hasLength(2));
+        expect(
+          container.read(loginControllerProvider).status,
+          equals(HugoScreenStatus.ready),
+        );
+        expect(container.read(loginControllerProvider).errorMessage, isNull);
+        expect(container.read(loginControllerProvider).signedInMe, isNotNull);
+
+        // 3. cancelLoopbackHandoff and loginWithTestToken tear down any open
+        // loopback listener immediately.
+        gateway.onExchangeAppAuthHandoff = null;
+        expect(await ctrl.startLoopbackHandoff(idp: 'okta'), isTrue);
+        final port3 = gateway.handoffStartRequests.last.loopbackPort!;
+        await ctrl.cancelLoopbackHandoff();
+        expect(container.read(loginControllerProvider).handoff, isNull);
+        await expectLater(
+          Socket.connect(InternetAddress.loopbackIPv4, port3),
+          throwsA(isA<SocketException>()),
+        );
+
+        expect(await ctrl.startLoopbackHandoff(idp: 'okta'), isTrue);
+        final port4 = gateway.handoffStartRequests.last.loopbackPort!;
+        expect(await ctrl.loginWithTestToken('dev-owner-tok'), isTrue);
+        await expectLater(
+          Socket.connect(InternetAddress.loopbackIPv4, port4),
+          throwsA(isA<SocketException>()),
+        );
+        expect(
+          container.read(loginControllerProvider).status,
+          equals(HugoScreenStatus.ready),
         );
       },
     );
