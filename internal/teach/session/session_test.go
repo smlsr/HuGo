@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -2318,9 +2320,9 @@ func TestBugbotR4_1_SensitiveKeystrokeCoalescingModifiersBackspaceAndPassive(t *
 
 	t.Run("real_boundaries_flush_without_cross_field_concatenation", func(t *testing.T) {
 		// Typing the first half of a secret into field A, then crossing a real
-		// boundary (different Target, different Frame, click, navigate, submit,
-		// Enter, Tab, Escape) and typing the second half into field B must NOT
-		// concatenate across fields into a false-positive secret.
+		// boundary (different Target, click, navigate, submit, Enter, Tab, Escape)
+		// and typing the second half into field B must NOT concatenate across
+		// fields into a false-positive secret.
 		prefix := "sk-a"
 		suffix := "bbbbccccddddeeee"
 		probe := recorder.NewRedactor(nil)
@@ -2345,13 +2347,6 @@ func TestBugbotR4_1_SensitiveKeystrokeCoalescingModifiersBackspaceAndPassive(t *
 				events: append(
 					makeKeyEvents(splitRunes(prefix), targetA, ""),
 					makeKeyEvents(splitRunes(suffix), targetB, "")...,
-				),
-			},
-			{
-				name: "different_frame",
-				events: append(
-					makeKeyEvents(splitRunes(prefix), targetA, "frame-1"),
-					makeKeyEvents(splitRunes(suffix), targetA, "frame-2")...,
 				),
 			},
 			{
@@ -2455,4 +2450,452 @@ func splitRunes(s string) []string {
 		out = append(out, string(r))
 	}
 	return out
+}
+
+// TestBugbotR5_FrameDigestsUnlabeledTargetsAndPreNormalizeScrubbing verifies
+// all three Round 5 findings:
+//  1. Changing pre-action screenshot digests in ev.Frame (captureFrames) never
+//     splits coalesced keystrokes.
+//  2. Consecutive unlabeled empty-locator Target{} keystrokes with matching
+//     Role coalesce until an explicit click/focus/blur/URL/action boundary.
+//  3. eventsHaveSensitiveInput runs BEFORE compile.Normalize and comp.Compile
+//     so coalesced and Backspace-edited secrets are registered in opts.Redactor
+//     prior to norm.ReplayYAML, norm.Notes, and Pass-2 drafting, and
+//     sensitiveDetected is preserved on both normal and fallback compile paths.
+func TestBugbotR5_FrameDigestsUnlabeledTargetsAndPreNormalizeScrubbing(t *testing.T) {
+	ctx := ports.WithAccount(context.Background(), testAccountAcme)
+	base := time.Date(2026, 12, 12, 20, 0, 0, 0, time.UTC)
+
+	t.Run("capture_frames_changing_digest_per_keystroke", func(t *testing.T) {
+		const secret = "sk-LIVE1234567890abcdef1234567890"
+		target := &recorder.Target{Role: "textbox", Name: "Search", CSS: "#q"}
+		events := make([]recorder.Event, 0, len(secret)+1)
+		seq := append([]string{"s", "k", "-", "Shift"}, splitRunes("LIVE1234567890abcdef1234567890")...)
+		for i, k := range seq {
+			events = append(events, recorder.Event{
+				At:     base.Add(time.Duration(i) * 10 * time.Millisecond),
+				Kind:   recorder.KindKey,
+				URL:    "https://app.acme.test/settings",
+				Target: target,
+				Key:    k,
+				Frame:  fmt.Sprintf("frames/%064x.png", i+1),
+			})
+		}
+
+		if _, normErr := compile.Normalize(events, compile.NormalizeOptions{}); !errors.Is(normErr, compile.ErrEmptyRecording) {
+			t.Fatalf("expected compile.ErrEmptyRecording for credential-only events, got %v", normErr)
+		}
+
+		compiler := newHugodDraftCompiler(nil, nil, ports.RealClock{})
+		res, err := compiler.Compile(ctx, compile.CompileRequest{
+			SessionID: "01J000000000000000R5FRM001",
+			BotID:     testBotAtlas,
+			Goal:      "Set token " + secret + " in Acme",
+			Events:    events,
+		})
+		if err != nil {
+			t.Fatalf("Compile: %v", err)
+		}
+		if strings.Contains(res.SkillMD, secret) || strings.Contains(res.Playbook.Title, secret) {
+			t.Fatalf("secret leaked into draft:\n%s", res.SkillMD)
+		}
+		if !strings.Contains(res.Playbook.ApprovalBoundaries, compile.SensitiveSignInApprovalNotice) ||
+			!strings.Contains(res.SkillMD, compile.SensitiveSignInApprovalNotice) {
+			t.Fatalf("expected SensitiveSignInApprovalNotice with changing ev.Frame digests, got:\n%s", res.SkillMD)
+		}
+	})
+
+	t.Run("unlabeled_empty_target_coalesces_until_explicit_boundary", func(t *testing.T) {
+		const secret = "sk-LIVE9988776655abcdef9988776655"
+		compiler := newHugodDraftCompiler(nil, nil, ports.RealClock{})
+
+		for _, tc := range []struct {
+			name   string
+			target func() *recorder.Target
+		}{
+			{
+				name:   "empty_target_struct",
+				target: func() *recorder.Target { return &recorder.Target{} },
+			},
+			{
+				name:   "role_only_empty_locator_target",
+				target: func() *recorder.Target { return &recorder.Target{Role: "textbox"} },
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				events := make([]recorder.Event, 0, len(secret))
+				for i, k := range splitRunes(secret) {
+					events = append(events, recorder.Event{
+						At:     base.Add(time.Duration(i) * 10 * time.Millisecond),
+						Kind:   recorder.KindKey,
+						URL:    "https://app.acme.test/auth",
+						Target: tc.target(),
+						Key:    k,
+						Frame:  fmt.Sprintf("sha256:%064x", i+100),
+					})
+				}
+				if _, normErr := compile.Normalize(events, compile.NormalizeOptions{}); !errors.Is(normErr, compile.ErrEmptyRecording) {
+					t.Fatalf("expected compile.ErrEmptyRecording for unlabeled credential-only events, got %v", normErr)
+				}
+				res, err := compiler.Compile(ctx, compile.CompileRequest{
+					SessionID: "01J000000000000000R5UNL001",
+					BotID:     testBotAtlas,
+					Goal:      "Enter key " + secret,
+					Events:    events,
+				})
+				if err != nil {
+					t.Fatalf("Compile: %v", err)
+				}
+				if strings.Contains(res.SkillMD, secret) || strings.Contains(res.Playbook.Title, secret) {
+					t.Fatalf("secret leaked into draft:\n%s", res.SkillMD)
+				}
+				if !strings.Contains(res.Playbook.ApprovalBoundaries, compile.SensitiveSignInApprovalNotice) {
+					t.Fatalf("expected SensitiveSignInApprovalNotice for %s, got %q", tc.name, res.Playbook.ApprovalBoundaries)
+				}
+			})
+		}
+
+		// Explicit click or blur between two unlabeled Target{} halves must still flush.
+		prefix := "sk-a"
+		suffix := "bbbbccccddddeeee"
+		for _, boundary := range []recorder.Event{
+			{At: base.Add(time.Second), Kind: recorder.KindClick, URL: "https://app.acme.test/auth", Target: &recorder.Target{}},
+			{At: base.Add(time.Second), Kind: "blur", URL: "https://app.acme.test/auth", Target: &recorder.Target{}},
+		} {
+			var events []recorder.Event
+			for i, k := range splitRunes(prefix) {
+				events = append(events, recorder.Event{
+					At:     base.Add(time.Duration(i) * 10 * time.Millisecond),
+					Kind:   recorder.KindKey,
+					URL:    "https://app.acme.test/auth",
+					Target: &recorder.Target{},
+					Key:    k,
+				})
+			}
+			events = append(events, boundary)
+			for i, k := range splitRunes(suffix) {
+				events = append(events, recorder.Event{
+					At:     base.Add(2*time.Second + time.Duration(i)*10*time.Millisecond),
+					Kind:   recorder.KindKey,
+					URL:    "https://app.acme.test/auth",
+					Target: &recorder.Target{},
+					Key:    k,
+				})
+			}
+			if eventsHaveSensitiveInput(events, recorder.NewRedactor(nil), nil) {
+				t.Fatalf("boundary %q on unlabeled Target{} must flush without cross-field false positive", boundary.Kind)
+			}
+		}
+	})
+
+	t.Run("backspace_edited_and_erased_secrets_scrubbed_before_comp_compile", func(t *testing.T) {
+		const (
+			typedPassword = "VelvetHammerCobalt99"
+			erasedToken   = "sk-LIVE9876543210fedcba9876543210"
+		)
+
+		validPlaybookJSON, err := json.Marshal(compile.Playbook{
+			Name:               "export-crm-leads-safely",
+			Title:              "Export CRM Leads Safely",
+			Description:        "Navigates to the Acme CRM portal and exports leads.",
+			WhenToUse:          "Use when the user asks to export CRM leads.",
+			Inputs:             []compile.DraftInput{},
+			Steps:              []string{"Open the CRM portal.", "Click Export CSV."},
+			HowToCheck:         "Verify the CSV export starts.",
+			WhatToReturn:       "Confirm the CSV export was triggered.",
+			ApprovalBoundaries: compile.DefaultApprovalBoundaries,
+			FailureHandling:    compile.DefaultFailureHandling,
+			Sites:              []string{"crm.acme.test"},
+			ActionKinds:        []string{"navigate", "click"},
+		})
+		if err != nil {
+			t.Fatalf("marshal playbook: %v", err)
+		}
+
+		var (
+			chatCalls    atomic.Int32
+			promptBodies sync.Map
+			promptIdx    atomic.Int32
+		)
+		fakeModels := fakexai.NewHandler()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/chat/completions") {
+				chatCalls.Add(1)
+				rawBody, _ := io.ReadAll(r.Body)
+				promptBodies.Store(promptIdx.Add(1), string(rawBody))
+				var reqBody struct {
+					Stream bool   `json:"stream"`
+					Model  string `json:"model"`
+				}
+				_ = json.Unmarshal(rawBody, &reqBody)
+				if reqBody.Stream {
+					w.Header().Set("Content-Type", "text/event-stream")
+					chunk := map[string]any{
+						"id":     "chatcmpl-teach-r5",
+						"object": "chat.completion.chunk",
+						"model":  reqBody.Model,
+						"choices": []map[string]any{
+							{
+								"index": 0,
+								"delta": map[string]any{
+									"role":    "assistant",
+									"content": string(validPlaybookJSON),
+								},
+								"finish_reason": "stop",
+							},
+						},
+					}
+					rawChunk, _ := json.Marshal(chunk)
+					_, _ = w.Write([]byte("data: " + string(rawChunk) + "\n\ndata: [DONE]\n\n"))
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				resp := map[string]any{
+					"id":     "chatcmpl-teach-r5",
+					"object": "chat.completion",
+					"model":  reqBody.Model,
+					"choices": []map[string]any{
+						{
+							"index": 0,
+							"message": map[string]any{
+								"role":    "assistant",
+								"content": string(validPlaybookJSON),
+							},
+							"finish_reason": "stop",
+						},
+					},
+				}
+				_ = json.NewEncoder(w).Encode(resp)
+				return
+			}
+			fakeModels.ServeHTTP(w, r)
+		}))
+		defer srv.Close()
+
+		t.Setenv("XAI_API_KEY", "test-xai-r5-key-123456")
+		t.Setenv("XAI_BASE_URL", srv.URL+"/fake/xai/v1")
+
+		dir := t.TempDir()
+		blobs := fakes.NewMemoryBlobs(ports.RealClock{})
+		app, err := botapp.New(ctx, botapp.Config{
+			DataDir:          dir,
+			SQLiteDSN:        filepath.Join(dir, "hugod.db"),
+			Blobs:            blobs,
+			DisableTelemetry: true,
+			InstallToken:     "test-install-token",
+			Registrars: []func(*botapp.App) error{
+				xai.Wire,
+				eventlog.Wire,
+				WireHugod,
+			},
+		})
+		if err != nil {
+			t.Fatalf("botapp.New: %v", err)
+		}
+		defer func() { _ = app.Close(context.Background()) }()
+
+		compiler := newHugodDraftCompiler(app, blobs, ports.RealClock{})
+
+		// Case A: Backspace-edited password + Backspace-erased token must be
+		// registered in opts.Redactor BEFORE compile.Normalize produces
+		// norm.ReplayYAML and norm.Notes, and BEFORE comp.Compile drafts SKILL.md.
+		t.Run("scrubs_replay_yaml_notes_and_model_prompt", func(t *testing.T) {
+			pwTarget := &recorder.Target{Role: "textbox", Name: "Password", CSS: "#password"}
+			at := base
+			nextAt := func() time.Time {
+				at = at.Add(15 * time.Millisecond)
+				return at
+			}
+
+			events := []recorder.Event{
+				{At: nextAt(), Kind: recorder.KindNavigate, URL: "https://crm.acme.test/login"},
+			}
+			// Type password with a typo "X" corrected via Backspace and changing ev.Frame digests.
+			for i, k := range append(splitRunes(typedPassword), "X", "Backspace") {
+				events = append(events, recorder.Event{
+					At:     nextAt(),
+					Kind:   recorder.KindKey,
+					URL:    "https://crm.acme.test/login",
+					Target: pwTarget,
+					Key:    k,
+					Frame:  fmt.Sprintf("frames/pw-%03d.png", i),
+				})
+			}
+			// Focus unlabeled input, type token, then erase it completely with Backspace.
+			events = append(events, recorder.Event{
+				At:   nextAt(),
+				Kind: "focus",
+				URL:  "https://crm.acme.test/login",
+			})
+			for i, k := range splitRunes(erasedToken) {
+				events = append(events, recorder.Event{
+					At:     nextAt(),
+					Kind:   recorder.KindKey,
+					URL:    "https://crm.acme.test/login",
+					Target: &recorder.Target{},
+					Key:    k,
+					Frame:  fmt.Sprintf("frames/tok-%03d.png", i),
+				})
+			}
+			for i := range len(erasedToken) {
+				events = append(events, recorder.Event{
+					At:     nextAt(),
+					Kind:   recorder.KindKey,
+					URL:    "https://crm.acme.test/login",
+					Target: &recorder.Target{},
+					Key:    "Backspace",
+					Frame:  fmt.Sprintf("frames/del-%03d.png", i),
+				})
+			}
+			// Subsequent non-sensitive events that reference the secrets in a Note and Input.
+			events = append(events,
+				recorder.Event{
+					At:     nextAt(),
+					Kind:   recorder.KindClick,
+					URL:    "https://crm.acme.test/leads",
+					Target: &recorder.Target{Role: "button", Name: "Export CSV", CSS: "#export"},
+				},
+				recorder.Event{
+					At:   nextAt(),
+					Kind: recorder.KindNote,
+					URL:  "https://crm.acme.test/leads",
+					Note: "Used " + typedPassword + " and erased " + erasedToken,
+				},
+				recorder.Event{
+					At:     nextAt(),
+					Kind:   recorder.KindInput,
+					URL:    "https://crm.acme.test/leads",
+					Target: &recorder.Target{Role: "textbox", Name: "Export Tag", CSS: "#tag"},
+					Value:  "tag-" + typedPassword,
+				},
+			)
+
+			res, err := compiler.Compile(ctx, compile.CompileRequest{
+				SessionID: "01J000000000000000R5COMP01",
+				BotID:     testBotAtlas,
+				Goal:      "Export leads with " + typedPassword,
+				Events:    events,
+			})
+			if err != nil {
+				t.Fatalf("Compile via comp.Compile: %v", err)
+			}
+			if chatCalls.Load() == 0 {
+				t.Fatalf("expected live upkeep model comp.Compile to succeed")
+			}
+			if res.Playbook == nil || res.Playbook.Name != "export-crm-leads-safely" {
+				t.Fatalf("expected model-compiled playbook, got %+v", res.Playbook)
+			}
+			if res.Normalized == nil || !res.Normalized.HadSensitiveInput {
+				t.Fatalf("expected res.Normalized.HadSensitiveInput = true, got %+v", res.Normalized)
+			}
+			for _, sec := range []string{typedPassword, erasedToken} {
+				if strings.Contains(res.ReplayYAML, sec) {
+					t.Fatalf("norm.ReplayYAML leaked %q:\n%s", sec, res.ReplayYAML)
+				}
+				for _, n := range res.Normalized.Notes {
+					if strings.Contains(n.Text, sec) {
+						t.Fatalf("norm.Notes leaked %q: %+v", sec, n)
+					}
+				}
+				if strings.Contains(res.SkillMD, sec) {
+					t.Fatalf("SKILL.md leaked %q:\n%s", sec, res.SkillMD)
+				}
+				promptBodies.Range(func(_, v any) bool {
+					if body, ok := v.(string); ok && strings.Contains(body, sec) {
+						t.Fatalf("upkeep model prompt leaked %q", sec)
+					}
+					return true
+				})
+			}
+			if !strings.Contains(res.Playbook.ApprovalBoundaries, compile.SensitiveSignInApprovalNotice) ||
+				!strings.Contains(res.SkillMD, compile.SensitiveSignInApprovalNotice) {
+				t.Fatalf("expected SensitiveSignInApprovalNotice on comp.Compile success path:\n%s", res.SkillMD)
+			}
+		})
+
+		// Case B: Recording with ONLY an erased secret in an unlabeled Target{}
+		// plus a normal click. compile.Normalize itself sees HadSensitiveInput == false
+		// because the unlabeled erased keystrokes are dropped, so hugodDraftCompiler
+		// MUST preserve sensitiveDetected and enforce SensitiveSignInApprovalNotice
+		// on the normal comp.Compile success path.
+		t.Run("preserves_sensitive_notice_on_comp_compile_when_normalize_misses_erased_secret", func(t *testing.T) {
+			at := base.Add(time.Minute)
+			nextAt := func() time.Time {
+				at = at.Add(15 * time.Millisecond)
+				return at
+			}
+			events := []recorder.Event{
+				{At: nextAt(), Kind: recorder.KindNavigate, URL: "https://crm.acme.test/leads"},
+			}
+			for i, k := range splitRunes(erasedToken) {
+				events = append(events, recorder.Event{
+					At:     nextAt(),
+					Kind:   recorder.KindKey,
+					URL:    "https://crm.acme.test/leads",
+					Target: &recorder.Target{},
+					Key:    k,
+					Frame:  fmt.Sprintf("frames/b-%03d.png", i),
+				})
+			}
+			for i := range len(erasedToken) {
+				events = append(events, recorder.Event{
+					At:     nextAt(),
+					Kind:   recorder.KindKey,
+					URL:    "https://crm.acme.test/leads",
+					Target: &recorder.Target{},
+					Key:    "Backspace",
+					Frame:  fmt.Sprintf("frames/bd-%03d.png", i),
+				})
+			}
+			events = append(events,
+				recorder.Event{
+					At:     nextAt(),
+					Kind:   recorder.KindClick,
+					URL:    "https://crm.acme.test/leads",
+					Target: &recorder.Target{Role: "button", Name: "Export CSV", CSS: "#export"},
+				},
+				recorder.Event{
+					At:   nextAt(),
+					Kind: recorder.KindNote,
+					URL:  "https://crm.acme.test/leads",
+					Note: "Almost pasted " + erasedToken,
+				},
+			)
+
+			// Confirm raw compile.Normalize without pre-registration misses HadSensitiveInput.
+			rawNorm, nErr := compile.Normalize(events, compile.NormalizeOptions{})
+			if nErr != nil {
+				t.Fatalf("raw compile.Normalize: %v", nErr)
+			}
+			if rawNorm.HadSensitiveInput {
+				t.Fatalf("expected raw compile.Normalize to miss erased unlabeled keystrokes")
+			}
+
+			res, err := compiler.Compile(ctx, compile.CompileRequest{
+				SessionID: "01J000000000000000R5COMP02",
+				BotID:     testBotAtlas,
+				Goal:      "Export leads after clearing token",
+				Events:    events,
+			})
+			if err != nil {
+				t.Fatalf("Compile: %v", err)
+			}
+			if res.Normalized == nil || !res.Normalized.HadSensitiveInput {
+				t.Fatalf("expected preserved HadSensitiveInput = true on normal comp.Compile path, got %+v", res.Normalized)
+			}
+			for _, n := range res.Normalized.Notes {
+				if strings.Contains(n.Text, erasedToken) {
+					t.Fatalf("norm.Notes leaked erased token %q: %+v", erasedToken, n)
+				}
+			}
+			if !strings.Contains(res.Playbook.ApprovalBoundaries, compile.SensitiveSignInApprovalNotice) ||
+				!strings.Contains(res.SkillMD, compile.SensitiveSignInApprovalNotice) ||
+				!strings.Contains(res.SkillMD, "request_sign_in") {
+				t.Fatalf("expected SensitiveSignInApprovalNotice enforced on normal comp.Compile path:\n%s", res.SkillMD)
+			}
+			if res.Skill == nil || res.Digest == "" || res.Digest != res.Skill.Digest {
+				t.Fatalf("expected loader-validated res.Skill and synced res.Digest, got skill=%v digest=%q", res.Skill, res.Digest)
+			}
+		})
+	})
 }

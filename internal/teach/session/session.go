@@ -2631,6 +2631,12 @@ func (c *hugodDraftCompiler) Compile(ctx context.Context, req compile.CompileReq
 	}
 	req.EventsRef = normEventsRef
 
+	if reqAcct := strings.TrimSpace(req.AccountID); reqAcct != "" {
+		if acct, aErr := ports.RequireAccount(ctx); aErr == nil && reqAcct != acct {
+			return nil, ports.ErrNotFound
+		}
+	}
+
 	opts := compile.NormalizeOptions{StartURL: req.StartURL}
 	if req.NormalizeOptions != nil {
 		opts = *req.NormalizeOptions
@@ -2653,48 +2659,6 @@ func (c *hugodDraftCompiler) Compile(ctx context.Context, req compile.CompileReq
 		strings.TrimSpace(req.EventsPath) != "" ||
 		req.EventsRef != ""
 
-	// Only invoke the live upkeep model compiler when recorded events exist.
-	// If the upkeep model returns empty_recording or non-playbook output (such
-	// as /fake/xai in local/CI stacks), fall back cleanly to deterministic
-	// Pass-1 normalization + goal synthesis. Fail closed on secret leaks,
-	// missing blobs, and other non-fallback errors.
-	if hasEventSource {
-		if reg := xai.RegistryFromApp(c.app); reg != nil {
-			if catalogs, err := reg.ListCatalogs(ctx); err == nil {
-				for _, cat := range catalogs {
-					if cat.Status == registry.StatusAvailable && len(cat.Models) > 0 {
-						ref := registry.ModelRef{Engine: cat.EngineID, Model: cat.Models[0].ID}
-						roles := registry.ModelRoles{
-							Main:   ref,
-							Upkeep: &ref,
-						}
-						if drv, resolved, dErr := reg.DriverForRole(ctx, roles, registry.RoleUpkeep); dErr == nil && drv != nil {
-							comp, cErr := compile.NewCompiler(compile.CompilerConfig{
-								Driver:    drv,
-								Model:     resolved.Ref.Model,
-								Blobs:     c.blobs,
-								Clock:     c.clock,
-								Telemetry: c.app.Telemetry,
-								Logger:    c.app.Logger,
-							})
-							if cErr == nil {
-								res, compErr := comp.Compile(ctx, req)
-								if compErr == nil {
-									return res, nil
-								}
-								if !errors.Is(compErr, compile.ErrEmptyRecording) && !errors.Is(compErr, compile.ErrInvalidDraft) {
-									return nil, compErr
-								}
-							}
-						}
-						break
-					}
-				}
-			}
-		}
-	}
-
-	// Deterministic local fallback using Pass-1 compile.Normalize.
 	var rawEvents []recorder.Event
 	switch {
 	case len(req.Events) > 0:
@@ -2721,14 +2685,69 @@ func (c *hugodDraftCompiler) Compile(ctx context.Context, req compile.CompileReq
 		rawEvents = loadedEv
 	}
 
+	// Scan raw events BEFORE compile.Normalize or comp.Compile mutates/drops
+	// sensitive keystrokes so coalesced and Backspace-edited secrets are
+	// registered in opts.Redactor prior to replay/note scrubbing and drafting.
+	sensitiveDetected := eventsHaveSensitiveInput(rawEvents, opts.Redactor, opts.KnownSecrets)
+
+	// Only invoke the live upkeep model compiler when recorded events exist.
+	// If the upkeep model returns empty_recording or non-playbook output (such
+	// as /fake/xai in local/CI stacks), fall back cleanly to deterministic
+	// Pass-1 normalization + goal synthesis. Fail closed on secret leaks,
+	// missing blobs, and other non-fallback errors.
+	if hasEventSource {
+		if reg := xai.RegistryFromApp(c.app); reg != nil {
+			if catalogs, err := reg.ListCatalogs(ctx); err == nil {
+				for _, cat := range catalogs {
+					if cat.Status == registry.StatusAvailable && len(cat.Models) > 0 {
+						ref := registry.ModelRef{Engine: cat.EngineID, Model: cat.Models[0].ID}
+						roles := registry.ModelRoles{
+							Main:   ref,
+							Upkeep: &ref,
+						}
+						if drv, resolved, dErr := reg.DriverForRole(ctx, roles, registry.RoleUpkeep); dErr == nil && drv != nil {
+							comp, cErr := compile.NewCompiler(compile.CompilerConfig{
+								Driver:    drv,
+								Model:     resolved.Ref.Model,
+								Blobs:     c.blobs,
+								Clock:     c.clock,
+								Telemetry: c.app.Telemetry,
+								Logger:    c.app.Logger,
+							})
+							if cErr == nil {
+								compReq := req
+								if len(compReq.Events) == 0 && len(rawEvents) > 0 {
+									compReq.Events = rawEvents
+								}
+								res, compErr := comp.Compile(ctx, compReq)
+								if compErr == nil {
+									if sensitiveDetected {
+										if nErr := ensureSensitiveSignInNotice(ctx, res); nErr != nil {
+											return nil, nErr
+										}
+									}
+									return res, nil
+								}
+								if !errors.Is(compErr, compile.ErrEmptyRecording) && !errors.Is(compErr, compile.ErrInvalidDraft) {
+									return nil, compErr
+								}
+							}
+						}
+						break
+					}
+				}
+			}
+		}
+	}
+
+	// Deterministic local fallback using Pass-1 compile.Normalize.
 	var norm *compile.NormalizeResult
 	var normErr error
 	if len(rawEvents) > 0 {
 		norm, normErr = compile.Normalize(rawEvents, opts)
 	}
 
-	eventsSensitive := eventsHaveSensitiveInput(rawEvents, opts.Redactor, opts.KnownSecrets)
-	hadSensitiveInput := (norm != nil && norm.HadSensitiveInput) || eventsSensitive
+	hadSensitiveInput := (norm != nil && norm.HadSensitiveInput) || sensitiveDetected
 
 	safeGoal := sanitizeFallbackGoal(req.Goal, opts.Redactor, opts.KnownSecrets)
 	if normErr != nil {
@@ -2890,6 +2909,94 @@ func sameEventTarget(a, b *recorder.Target) bool {
 	return true
 }
 
+func targetHasLocator(t *recorder.Target) bool {
+	if t == nil {
+		return false
+	}
+	return strings.TrimSpace(t.TestID) != "" ||
+		strings.TrimSpace(t.CSS) != "" ||
+		firstNonEmpty(strings.TrimSpace(t.Name), strings.TrimSpace(t.Label), strings.TrimSpace(t.Text)) != ""
+}
+
+func sameKeystrokeTarget(a, b *recorder.Target) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	if (a.TestID != "" && b.TestID != "") || (a.CSS != "" && b.CSS != "") {
+		return sameEventTarget(a, b)
+	}
+	if sameEventTarget(a, b) {
+		return true
+	}
+	if a.TestID != "" || b.TestID != "" || a.CSS != "" || b.CSS != "" {
+		return false
+	}
+	roleA := strings.ToLower(strings.TrimSpace(a.Role))
+	roleB := strings.ToLower(strings.TrimSpace(b.Role))
+	if roleA != roleB {
+		return false
+	}
+	nameA := firstNonEmpty(strings.TrimSpace(a.Name), strings.TrimSpace(a.Label), strings.TrimSpace(a.Text))
+	nameB := firstNonEmpty(strings.TrimSpace(b.Name), strings.TrimSpace(b.Label), strings.TrimSpace(b.Text))
+	// Treat consecutive empty-locator targets (or same-label roleless targets)
+	// with matching role and ancestors as the same input until an explicit
+	// click, focus, blur, URL, or action boundary occurs.
+	if (!targetHasLocator(a) && !targetHasLocator(b)) || (nameA != "" && strings.EqualFold(nameA, nameB)) {
+		if len(a.Ancestors) > 0 && len(b.Ancestors) > 0 {
+			return slices.Equal(a.Ancestors, b.Ancestors)
+		}
+		return true
+	}
+	return false
+}
+
+func ensureSensitiveSignInNotice(ctx context.Context, res *compile.CompileResult) error {
+	if res == nil {
+		return nil
+	}
+	if res.Normalized != nil {
+		res.Normalized.HadSensitiveInput = true
+	}
+	if res.Playbook == nil {
+		return nil
+	}
+	if strings.Contains(res.Playbook.ApprovalBoundaries, compile.SensitiveSignInApprovalNotice) &&
+		strings.Contains(res.SkillMD, compile.SensitiveSignInApprovalNotice) {
+		return nil
+	}
+	if !strings.Contains(res.Playbook.ApprovalBoundaries, compile.SensitiveSignInApprovalNotice) {
+		ab := strings.TrimSpace(res.Playbook.ApprovalBoundaries)
+		if ab == "" {
+			ab = compile.DefaultApprovalBoundaries
+		}
+		res.Playbook.ApprovalBoundaries = ab + "\n\n" + compile.SensitiveSignInApprovalNotice
+	}
+	skillMD, err := compile.RenderSkillMD(*res.Playbook)
+	if err != nil {
+		return err
+	}
+	files := []loader.InputFile{
+		{Path: "SKILL.md", Content: []byte(skillMD), Mode: 0o644},
+	}
+	if strings.TrimSpace(res.ReplayYAML) != "" {
+		files = append(files, loader.InputFile{Path: "replay.yaml", Content: []byte(res.ReplayYAML), Mode: 0o644})
+	}
+	folderName := firstNonEmpty(strings.TrimSpace(res.Playbook.Name), "teach-draft")
+	loaded, err := loader.LoadFiles(folderName, files,
+		loader.WithContext(ctx),
+		loader.WithSource(loader.SourceTaught),
+		loader.WithScope(loader.ScopeBot),
+		loader.WithRevision(1),
+	)
+	if err != nil {
+		return fmt.Errorf("%w: loader rejected skill after sign-in notice enforcement: %v", compile.ErrInvalidDraft, err)
+	}
+	res.SkillMD = skillMD
+	res.Skill = loaded
+	res.Digest = loaded.Digest
+	return nil
+}
+
 func registerSecretIfRaw(redactor *recorder.Redactor, raw string) {
 	if redactor == nil || raw == "" {
 		return
@@ -2910,22 +3017,22 @@ func eventsHaveSensitiveInput(events []recorder.Event, redactor *recorder.Redact
 	}
 
 	var (
-		found        bool
-		keyRunes     []rune
-		keyTarget    *recorder.Target
-		keyURL       string
-		keyFrame     string
-		keySensitive bool
+		found            bool
+		keyRunes         []rune
+		keyTarget        *recorder.Target
+		keyURL           string
+		keySensitive     bool
+		lastWasBackspace bool
 	)
 
-	checkAssembled := func(assembled string) bool {
+	checkAssembled := func(assembled string, allowKeySensitive bool) bool {
 		if assembled == "" {
 			return false
 		}
-		if keySensitive ||
-			redactor.LooksLikeSecretValue(assembled) ||
+		patternMatch := redactor.LooksLikeSecretValue(assembled) ||
 			redactor.ScrubText(assembled) != assembled ||
-			containsSecret(assembled, redactor, knownSecrets) {
+			containsSecret(assembled, redactor, knownSecrets)
+		if patternMatch || (allowKeySensitive && keySensitive) {
 			registerSecretIfRaw(redactor, assembled)
 			return true
 		}
@@ -2934,15 +3041,15 @@ func eventsHaveSensitiveInput(events []recorder.Event, redactor *recorder.Redact
 
 	flushKeyBuf := func() {
 		if len(keyRunes) > 0 {
-			if checkAssembled(string(keyRunes)) {
+			if checkAssembled(string(keyRunes), true) {
 				found = true
 			}
 			keyRunes = keyRunes[:0]
 		}
 		keyTarget = nil
 		keyURL = ""
-		keyFrame = ""
 		keySensitive = false
+		lastWasBackspace = false
 	}
 
 	for _, ev := range events {
@@ -2976,31 +3083,36 @@ func eventsHaveSensitiveInput(events []recorder.Event, redactor *recorder.Redact
 				continue
 			}
 			if len(keyRunes) > 0 {
-				targetChanged := ev.Target != nil && keyTarget != nil && !sameEventTarget(keyTarget, ev.Target)
+				// Note: ev.Frame is a pre-action screenshot blob digest/path (not a DOM
+				// iframe ID) and legitimately changes on every keystroke when
+				// captureFrames is enabled, so it must never split keyRunes.
+				targetChanged := ev.Target != nil && keyTarget != nil && !sameKeystrokeTarget(keyTarget, ev.Target)
 				urlChanged := keyURL != "" && ev.URL != "" && keyURL != ev.URL
-				frameChanged := keyFrame != "" && ev.Frame != "" && keyFrame != ev.Frame
-				if targetChanged || urlChanged || frameChanged {
+				if targetChanged || urlChanged {
 					flushKeyBuf()
 				}
 			}
 			if lowerKey == "backspace" {
 				if len(keyRunes) > 0 {
 					// Check before popping so a secret typed and then erased still triggers notice and scrubbing.
-					if checkAssembled(string(keyRunes)) {
+					// Only apply keySensitive registration at the start of a backspace streak so erasing a
+					// password down to 4 chars cannot register short ordinary words.
+					if checkAssembled(string(keyRunes), !lastWasBackspace) {
 						found = true
 					}
 					keyRunes = keyRunes[:len(keyRunes)-1]
 				}
+				lastWasBackspace = true
 				continue
 			}
 			ch, printable := sessionPrintableKeyRune(ev.Key)
 			if !printable {
 				continue
 			}
+			lastWasBackspace = false
 			if len(keyRunes) == 0 {
 				keyTarget = ev.Target
 				keyURL = ev.URL
-				keyFrame = ev.Frame
 				keySensitive = evSensitive
 			} else {
 				if keyTarget == nil && ev.Target != nil {
@@ -3009,9 +3121,6 @@ func eventsHaveSensitiveInput(events []recorder.Event, redactor *recorder.Redact
 				if keyURL == "" && ev.URL != "" {
 					keyURL = ev.URL
 				}
-				if keyFrame == "" && ev.Frame != "" {
-					keyFrame = ev.Frame
-				}
 				if evSensitive {
 					keySensitive = true
 				}
@@ -3019,7 +3128,7 @@ func eventsHaveSensitiveInput(events []recorder.Event, redactor *recorder.Redact
 			keyRunes = append(keyRunes, ch)
 
 		case recorder.KindClick:
-			// Ignore a focus click on the same target while mid-typing keystrokes.
+			// Ignore a focus click on the same located target while mid-typing keystrokes.
 			if len(keyRunes) > 0 && ev.Target != nil && keyTarget != nil && sameEventTarget(keyTarget, ev.Target) && !ev.Sensitive {
 				continue
 			}
