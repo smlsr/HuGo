@@ -385,11 +385,11 @@ func (r *Resolver) Resolve(ctx context.Context, req ResolveRequest) (ResolveResu
 	case ChoiceMine:
 		resolvedText = card.LocalText
 		resolvedSnapshot = cloneRawMessage(card.LocalSnapshot)
-		resolvedClearText = card.LocalClearText || inferTextClearIntent(card.LocalText, normReq.ClearText, card.Field, card.LocalSnapshot)
+		resolvedClearText = resolvedText == "" && (card.LocalClearText || inferTextClearIntent(card.LocalText, normReq.ClearText, card.Field, card.LocalSnapshot))
 	case ChoiceTheirs:
 		resolvedText = card.CloudText
 		resolvedSnapshot = cloneRawMessage(card.CloudSnapshot)
-		resolvedClearText = card.CloudClearText || inferTextClearIntent(card.CloudText, normReq.ClearText, card.Field, card.CloudSnapshot)
+		resolvedClearText = resolvedText == "" && (card.CloudClearText || inferTextClearIntent(card.CloudText, normReq.ClearText, card.Field, card.CloudSnapshot))
 	case ChoiceMerged:
 		resolvedText = normReq.MergedText
 		resolvedSnapshot = cloneRawMessage(normReq.MergedSnapshot)
@@ -925,6 +925,46 @@ func NewSQLiteBotConflictStore(ctx context.Context, db *sql.DB, clock ports.Cloc
 	return s, nil
 }
 
+func ensureSQLiteTableColumns(ctx context.Context, db *sql.DB, table string, defs []schemaColumnDef) error {
+	rows, err := db.QueryContext(ctx, "PRAGMA table_info("+table+")")
+	if err != nil {
+		return fmt.Errorf("sync/conflict: inspect sqlite table %s: %w", table, err)
+	}
+	cols := make(map[string]bool)
+	for rows.Next() {
+		var (
+			cid     int
+			name    string
+			colType string
+			notNull int
+			dflt    sql.NullString
+			pk      int
+		)
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("sync/conflict: scan sqlite table_info %s: %w", table, err)
+		}
+		cols[strings.ToLower(strings.TrimSpace(name))] = true
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, col := range defs {
+		if col.table != table || cols[strings.ToLower(col.column)] {
+			continue
+		}
+		stmt := fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", col.table, col.column, col.ddl)
+		if _, err := db.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("sync/conflict: add sqlite column %s.%s: %w", col.table, col.column, err)
+		}
+		cols[strings.ToLower(col.column)] = true
+	}
+	return nil
+}
+
 // EnsureSchema idempotently creates hugod's local sync conflict and config tables.
 func (s *SQLiteBotConflictStore) EnsureSchema(ctx context.Context) error {
 	if ctx == nil {
@@ -936,6 +976,13 @@ func (s *SQLiteBotConflictStore) EnsureSchema(ctx context.Context) error {
 		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("sync/conflict: ensure bot sqlite schema: %w", err)
 		}
+	}
+	defs := additiveSchemaColumns()
+	if err := ensureSQLiteTableColumns(ctx, s.db, "sync_conflict_cards", defs); err != nil {
+		return err
+	}
+	if err := ensureSQLiteTableColumns(ctx, s.db, "sync_config_objects", defs); err != nil {
+		return err
 	}
 	return nil
 }
@@ -954,7 +1001,7 @@ func (s *SQLiteBotConflictStore) GetCard(ctx context.Context, cardID string) (Co
 		SELECT id, account_id, device_id, bot_id, object_type, object_id, field,
 		       base_version, local_version, cloud_version, local_text, cloud_text,
 		       local_clear_text, cloud_clear_text,
-		       local_snapshot, cloud_snapshot, source_seq, command_cseq, summary,
+		       local_snapshot, cloud_snapshot, source_seq, command_cseq, command_claimed_at_ns, summary,
 		       status, resolution_json, created_at, resolved_at
 		FROM sync_conflict_cards
 		WHERE account_id = ? AND id = ?
@@ -962,7 +1009,7 @@ func (s *SQLiteBotConflictStore) GetCard(ctx context.Context, cardID string) (Co
 		&row.ID, &row.AccountID, &row.DeviceID, &row.BotID, &row.ObjectType, &row.ObjectID, &row.Field,
 		&row.BaseVersion, &row.LocalVersion, &row.CloudVersion, &row.LocalText, &row.CloudText,
 		&row.LocalClearText, &row.CloudClearText,
-		&row.LocalSnapshot, &row.CloudSnapshot, &row.SourceSeq, &row.CommandCSeq, &row.Summary,
+		&row.LocalSnapshot, &row.CloudSnapshot, &row.SourceSeq, &row.CommandCSeq, &row.CommandClaimedAtNS, &row.Summary,
 		&row.Status, &row.ResolutionJSON, &row.CreatedAt, &row.ResolvedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -987,7 +1034,7 @@ func (s *SQLiteBotConflictStore) FindBySource(ctx context.Context, deviceID stri
 		SELECT id, account_id, device_id, bot_id, object_type, object_id, field,
 		       base_version, local_version, cloud_version, local_text, cloud_text,
 		       local_clear_text, cloud_clear_text,
-		       local_snapshot, cloud_snapshot, source_seq, command_cseq, summary,
+		       local_snapshot, cloud_snapshot, source_seq, command_cseq, command_claimed_at_ns, summary,
 		       status, resolution_json, created_at, resolved_at
 		FROM sync_conflict_cards
 		WHERE account_id = ? AND device_id = ? AND source_seq = ? AND object_type = ? AND object_id = ?
@@ -997,7 +1044,7 @@ func (s *SQLiteBotConflictStore) FindBySource(ctx context.Context, deviceID stri
 		&row.ID, &row.AccountID, &row.DeviceID, &row.BotID, &row.ObjectType, &row.ObjectID, &row.Field,
 		&row.BaseVersion, &row.LocalVersion, &row.CloudVersion, &row.LocalText, &row.CloudText,
 		&row.LocalClearText, &row.CloudClearText,
-		&row.LocalSnapshot, &row.CloudSnapshot, &row.SourceSeq, &row.CommandCSeq, &row.Summary,
+		&row.LocalSnapshot, &row.CloudSnapshot, &row.SourceSeq, &row.CommandCSeq, &row.CommandClaimedAtNS, &row.Summary,
 		&row.Status, &row.ResolutionJSON, &row.CreatedAt, &row.ResolvedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1042,7 +1089,7 @@ func (s *SQLiteBotConflictStore) ListCards(ctx context.Context, filter CardFilte
 		SELECT id, account_id, device_id, bot_id, object_type, object_id, field,
 		       base_version, local_version, cloud_version, local_text, cloud_text,
 		       local_clear_text, cloud_clear_text,
-		       local_snapshot, cloud_snapshot, source_seq, command_cseq, summary,
+		       local_snapshot, cloud_snapshot, source_seq, command_cseq, command_claimed_at_ns, summary,
 		       status, resolution_json, created_at, resolved_at
 		FROM sync_conflict_cards
 		WHERE ` + strings.Join(clauses, " AND ") + `
@@ -1060,7 +1107,7 @@ func (s *SQLiteBotConflictStore) ListCards(ctx context.Context, filter CardFilte
 			&row.ID, &row.AccountID, &row.DeviceID, &row.BotID, &row.ObjectType, &row.ObjectID, &row.Field,
 			&row.BaseVersion, &row.LocalVersion, &row.CloudVersion, &row.LocalText, &row.CloudText,
 			&row.LocalClearText, &row.CloudClearText,
-			&row.LocalSnapshot, &row.CloudSnapshot, &row.SourceSeq, &row.CommandCSeq, &row.Summary,
+			&row.LocalSnapshot, &row.CloudSnapshot, &row.SourceSeq, &row.CommandCSeq, &row.CommandClaimedAtNS, &row.Summary,
 			&row.Status, &row.ResolutionJSON, &row.CreatedAt, &row.ResolvedAt,
 		); err != nil {
 			return nil, fmt.Errorf("sync/conflict: bot sqlite scan card: %w", err)
@@ -1102,14 +1149,14 @@ func (s *SQLiteBotConflictStore) PutCardIfAbsent(ctx context.Context, card Confl
 			id, account_id, device_id, bot_id, object_type, object_id, field,
 			base_version, local_version, cloud_version, local_text, cloud_text,
 			local_clear_text, cloud_clear_text,
-			local_snapshot, cloud_snapshot, source_seq, command_cseq, summary,
+			local_snapshot, cloud_snapshot, source_seq, command_cseq, command_claimed_at_ns, summary,
 			status, resolution_json, created_at, resolved_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
 		row.ID, row.AccountID, row.DeviceID, row.BotID, row.ObjectType, row.ObjectID, row.Field,
 		row.BaseVersion, row.LocalVersion, row.CloudVersion, row.LocalText, row.CloudText,
 		row.LocalClearText, row.CloudClearText,
-		row.LocalSnapshot, row.CloudSnapshot, row.SourceSeq, row.CommandCSeq, row.Summary,
+		row.LocalSnapshot, row.CloudSnapshot, row.SourceSeq, row.CommandCSeq, row.CommandClaimedAtNS, row.Summary,
 		row.Status, row.ResolutionJSON, row.CreatedAt, row.ResolvedAt,
 	)
 	s.writeMu.Unlock()
@@ -1136,11 +1183,15 @@ func (s *SQLiteBotConflictStore) UpdateCardCommandCSeq(ctx context.Context, card
 	if err != nil {
 		return err
 	}
+	var claimedAtNS int64
+	if cseq == commandCSeqInFlight {
+		claimedAtNS = s.clock.Now().UTC().UnixNano()
+	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	res, err := s.db.ExecContext(ctx, `
-		UPDATE sync_conflict_cards SET command_cseq = ? WHERE account_id = ? AND id = ?
-	`, cseq, acct, strings.TrimSpace(cardID))
+		UPDATE sync_conflict_cards SET command_cseq = ?, command_claimed_at_ns = ? WHERE account_id = ? AND id = ?
+	`, cseq, claimedAtNS, acct, strings.TrimSpace(cardID))
 	if err != nil {
 		return err
 	}
@@ -1150,22 +1201,58 @@ func (s *SQLiteBotConflictStore) UpdateCardCommandCSeq(ctx context.Context, card
 	return nil
 }
 
-func (s *SQLiteBotConflictStore) ClaimCardEnqueue(ctx context.Context, cardID string) (bool, error) {
+func (s *SQLiteBotConflictStore) ClaimCardEnqueue(ctx context.Context, cardID string, now, staleBefore time.Time) (bool, error) {
 	acct, err := ports.RequireAccount(ctx)
 	if err != nil {
 		return false, err
 	}
+	if now.IsZero() {
+		now = s.clock.Now().UTC()
+	} else {
+		now = now.UTC()
+	}
+	if staleBefore.IsZero() {
+		staleBefore = now.Add(-commandCSeqLeaseTTL)
+	} else {
+		staleBefore = staleBefore.UTC()
+	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	res, err := s.db.ExecContext(ctx, `
-		UPDATE sync_conflict_cards SET command_cseq = ?
-		WHERE account_id = ? AND id = ? AND status = ? AND command_cseq = 0
-	`, commandCSeqInFlight, acct, strings.TrimSpace(cardID), string(CardStatusOpen))
+		UPDATE sync_conflict_cards
+		SET command_cseq = ?, command_claimed_at_ns = ?
+		WHERE account_id = ? AND id = ? AND status = ?
+		  AND (command_cseq = 0 OR (command_cseq = ? AND command_claimed_at_ns <= ?))
+	`, commandCSeqInFlight, now.UnixNano(), acct, strings.TrimSpace(cardID), string(CardStatusOpen), commandCSeqInFlight, staleBefore.UnixNano())
 	if err != nil {
 		return false, err
 	}
 	n, _ := res.RowsAffected()
 	return n > 0, nil
+}
+
+func (s *SQLiteBotConflictStore) ReleaseCardEnqueue(ctx context.Context, cardID string, claimedAt time.Time) error {
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return err
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if claimedAt.IsZero() {
+		_, err = s.db.ExecContext(ctx, `
+			UPDATE sync_conflict_cards
+			SET command_cseq = 0, command_claimed_at_ns = 0
+			WHERE account_id = ? AND id = ? AND command_cseq = ?
+		`, acct, strings.TrimSpace(cardID), commandCSeqInFlight)
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `
+		UPDATE sync_conflict_cards
+		SET command_cseq = 0, command_claimed_at_ns = 0
+		WHERE account_id = ? AND id = ? AND command_cseq = ?
+		  AND (command_claimed_at_ns = ? OR command_claimed_at_ns = 0)
+	`, acct, strings.TrimSpace(cardID), commandCSeqInFlight, claimedAt.UTC().UnixNano())
+	return err
 }
 
 func (s *SQLiteBotConflictStore) ResolveCardIfOpen(ctx context.Context, cardID string, res Resolution) (ConflictCard, error) {
@@ -1307,6 +1394,7 @@ func (s *SQLiteBotConfigStore) ensureGenericTable(ctx context.Context) error {
 			field       TEXT NOT NULL DEFAULT '',
 			version     BIGINT NOT NULL,
 			text        TEXT NOT NULL DEFAULT '',
+			clear_text  INTEGER NOT NULL DEFAULT 0,
 			snapshot    TEXT NOT NULL DEFAULT '',
 			updated_by  TEXT NOT NULL DEFAULT '',
 			updated_at  TEXT NOT NULL,
@@ -1314,6 +1402,9 @@ func (s *SQLiteBotConfigStore) ensureGenericTable(ctx context.Context) error {
 		)`)
 	if err != nil {
 		return fmt.Errorf("sync/conflict: ensure bot config table: %w", err)
+	}
+	if err := ensureSQLiteTableColumns(ctx, s.db, "sync_config_objects", additiveSchemaColumns()); err != nil {
+		return err
 	}
 	s.schemaInit = true
 	return nil
@@ -1350,12 +1441,12 @@ func (s *SQLiteBotConfigStore) getGenericLocked(ctx context.Context, acct string
 	}
 	var row sqlConfigObjectRow
 	qErr := s.db.QueryRowContext(ctx, `
-		SELECT account_id, object_type, id, field, version, text, snapshot, updated_by, updated_at
+		SELECT account_id, object_type, id, field, version, text, clear_text, snapshot, updated_by, updated_at
 		FROM sync_config_objects
 		WHERE account_id = ? AND object_type = ? AND id = ?
 	`, acct, string(objectType), id).Scan(
 		&row.AccountID, &row.ObjectType, &row.ID, &row.Field, &row.Version,
-		&row.Text, &row.Snapshot, &row.UpdatedBy, &row.UpdatedAt,
+		&row.Text, &row.ClearText, &row.Snapshot, &row.UpdatedBy, &row.UpdatedAt,
 	)
 	if errors.Is(qErr, sql.ErrNoRows) {
 		return ConfigObject{}, ports.ErrNotFound
@@ -1476,11 +1567,12 @@ func (s *SQLiteBotConfigStore) PutConfigIfVersion(ctx context.Context, obj Confi
 	}
 	if baseVersion == 0 {
 		ver := max(obj.Version, 1)
+		textVal, clearText := resolveGenericConfigText("", false, false, obj)
 		res, execErr := s.db.ExecContext(ctx, `
 			INSERT OR IGNORE INTO sync_config_objects (
-				account_id, object_type, id, field, version, text, snapshot, updated_by, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-		`, acct, string(obj.ObjectType), obj.ID, obj.Field, ver, obj.Text, string(obj.Snapshot), obj.UpdatedBy, now.Format(time.RFC3339Nano))
+				account_id, object_type, id, field, version, text, clear_text, snapshot, updated_by, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`, acct, string(obj.ObjectType), obj.ID, obj.Field, ver, textVal, boolToInt(clearText), string(obj.Snapshot), obj.UpdatedBy, now.Format(time.RFC3339Nano))
 		if execErr != nil {
 			return execErr
 		}
@@ -1501,15 +1593,12 @@ func (s *SQLiteBotConfigStore) PutConfigIfVersion(ctx context.Context, obj Confi
 	if nextVersion <= baseVersion {
 		nextVersion = baseVersion + 1
 	}
-	textVal := obj.Text
-	if textVal == "" && !obj.ClearText && len(obj.Snapshot) > 0 {
-		textVal = cur.Text
-	}
+	textVal, clearText := resolveGenericConfigText(cur.Text, cur.ClearText, true, obj)
 	res, execErr := s.db.ExecContext(ctx, `
 		UPDATE sync_config_objects
-		SET field = ?, version = ?, text = ?, snapshot = ?, updated_by = ?, updated_at = ?
+		SET field = ?, version = ?, text = ?, clear_text = ?, snapshot = ?, updated_by = ?, updated_at = ?
 		WHERE account_id = ? AND object_type = ? AND id = ? AND version = ?
-	`, firstNonEmpty(obj.Field, cur.Field), nextVersion, textVal, string(obj.Snapshot), obj.UpdatedBy, now.Format(time.RFC3339Nano),
+	`, firstNonEmpty(obj.Field, cur.Field), nextVersion, textVal, boolToInt(clearText), string(obj.Snapshot), obj.UpdatedBy, now.Format(time.RFC3339Nano),
 		acct, string(obj.ObjectType), obj.ID, baseVersion)
 	if execErr != nil {
 		return execErr
@@ -1609,11 +1698,12 @@ func (s *SQLiteBotConfigStore) ApplyResolvedConfig(ctx context.Context, obj Conf
 		now = s.clock.Now().UTC()
 	}
 	if errors.Is(gErr, ports.ErrNotFound) {
+		textVal, clearText := resolveGenericConfigText("", false, false, obj)
 		_, err := s.db.ExecContext(ctx, `
 			INSERT INTO sync_config_objects (
-				account_id, object_type, id, field, version, text, snapshot, updated_by, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-		`, acct, string(obj.ObjectType), obj.ID, obj.Field, obj.Version, obj.Text, string(obj.Snapshot), obj.UpdatedBy, now.Format(time.RFC3339Nano))
+				account_id, object_type, id, field, version, text, clear_text, snapshot, updated_by, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`, acct, string(obj.ObjectType), obj.ID, obj.Field, obj.Version, textVal, boolToInt(clearText), string(obj.Snapshot), obj.UpdatedBy, now.Format(time.RFC3339Nano))
 		if err != nil {
 			return false, err
 		}
@@ -1625,15 +1715,12 @@ func (s *SQLiteBotConfigStore) ApplyResolvedConfig(ctx context.Context, obj Conf
 	if cur.Version >= obj.Version {
 		return false, nil
 	}
-	textVal := obj.Text
-	if textVal == "" && !obj.ClearText && len(obj.Snapshot) > 0 {
-		textVal = cur.Text
-	}
+	textVal, clearText := resolveGenericConfigText(cur.Text, cur.ClearText, true, obj)
 	_, err = s.db.ExecContext(ctx, `
 		UPDATE sync_config_objects
-		SET field = ?, version = ?, text = ?, snapshot = ?, updated_by = ?, updated_at = ?
+		SET field = ?, version = ?, text = ?, clear_text = ?, snapshot = ?, updated_by = ?, updated_at = ?
 		WHERE account_id = ? AND object_type = ? AND id = ? AND version < ?
-	`, firstNonEmpty(obj.Field, cur.Field), obj.Version, textVal, string(obj.Snapshot), obj.UpdatedBy, now.Format(time.RFC3339Nano),
+	`, firstNonEmpty(obj.Field, cur.Field), obj.Version, textVal, boolToInt(clearText), string(obj.Snapshot), obj.UpdatedBy, now.Format(time.RFC3339Nano),
 		acct, string(obj.ObjectType), obj.ID, obj.Version)
 	if err != nil {
 		return false, err
@@ -2065,11 +2152,18 @@ func (l *lazyCloudStore) UpdateCardCommandCSeq(ctx context.Context, cardID strin
 	return l.memCards.UpdateCardCommandCSeq(ctx, cardID, cseq)
 }
 
-func (l *lazyCloudStore) ClaimCardEnqueue(ctx context.Context, cardID string) (bool, error) {
+func (l *lazyCloudStore) ClaimCardEnqueue(ctx context.Context, cardID string, now, staleBefore time.Time) (bool, error) {
 	if s := l.sql(); s != nil {
-		return s.ClaimCardEnqueue(ctx, cardID)
+		return s.ClaimCardEnqueue(ctx, cardID, now, staleBefore)
 	}
-	return l.memCards.ClaimCardEnqueue(ctx, cardID)
+	return l.memCards.ClaimCardEnqueue(ctx, cardID, now, staleBefore)
+}
+
+func (l *lazyCloudStore) ReleaseCardEnqueue(ctx context.Context, cardID string, claimedAt time.Time) error {
+	if s := l.sql(); s != nil {
+		return s.ReleaseCardEnqueue(ctx, cardID, claimedAt)
+	}
+	return l.memCards.ReleaseCardEnqueue(ctx, cardID, claimedAt)
 }
 
 func (l *lazyCloudStore) ResolveCardIfOpen(ctx context.Context, cardID string, res Resolution) (ConflictCard, error) {
