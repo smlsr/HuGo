@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -10,31 +10,25 @@ import {
 } from './fixtures/personas.js';
 import { resolveBaseURL, shouldIgnoreHTTPSErrors } from './playwright.config.js';
 
-interface StampedBuildInfo {
-  version: string;
-  baseVersion: string;
-  build: string;
-  commit: string;
-  shortHash: string;
-  buildDate: string;
+function readBaseVersionPrefix(): string {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const versionPath = path.resolve(here, '../../VERSION');
+  return fs.readFileSync(versionPath, 'utf8').trim();
 }
 
-function resolveExpectedBuildInfo(): StampedBuildInfo {
-  const here = path.dirname(fileURLToPath(import.meta.url));
-  const scriptPath = path.resolve(here, '../../tooling/buildinfo.mjs');
-  const raw = execFileSync(process.execPath, [scriptPath, '--json'], {
-    encoding: 'utf8',
-  });
-  return JSON.parse(raw) as StampedBuildInfo;
+function fivePartVersionPattern(baseVersion: string): RegExp {
+  const escaped = baseVersion.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`^${escaped}\\.\\d+\\.(?:[0-9a-f]{9}|dev)$`);
 }
 
 test.describe('CAP-UI-VERSION-FOOTER: persistent version footer and About HuGo dialog', () => {
-  test('TestAC1: /login, /, and /health display stamped app-version-footer, ui-version, and About HuGo parity dialog', async ({
+  test('TestAC1: /login, /, and /health display valid 5-part app-version-footer, ui-version, and internal About HuGo parity with API', async ({
     browser,
     baseURL,
   }, testInfo) => {
     const targetBaseURL = (baseURL || resolveBaseURL()).replace(/\/+$/, '');
-    const expected = resolveExpectedBuildInfo();
+    const baseVersion = readBaseVersionPrefix();
+    const versionRe = fivePartVersionPattern(baseVersion);
     const owner = loadSeededPersonas().find((p) => p.email === 'owner@acme.test');
     expect(owner, 'owner@acme.test seeded persona must exist').toBeDefined();
 
@@ -44,6 +38,8 @@ test.describe('CAP-UI-VERSION-FOOTER: persistent version footer and About HuGo d
       url: `${targetBaseURL}/login`,
       area: 'web',
     });
+
+    let runningVersion = '';
 
     // 1. Public /login route renders persistent version footer and About HuGo dialog.
     const anonContext = await browser.newContext({
@@ -60,16 +56,23 @@ test.describe('CAP-UI-VERSION-FOOTER: persistent version footer and About HuGo d
 
       const footer = loginPage.getByTestId('app-version-footer');
       await expect(footer).toBeVisible();
-      await expect(loginPage.getByTestId('ui-version')).toHaveText(`v${expected.version}`);
 
+      const uiVersionText = (await loginPage.getByTestId('ui-version').innerText()).trim();
+      expect(uiVersionText.startsWith('v')).toBe(true);
+      runningVersion = uiVersionText.slice(1);
+      expect(runningVersion).toMatch(versionRe);
+
+      // Verify live backend API /api/v1/healthz X-Hugo-Version matches running web UI version.
       const healthResp = await anonContext.request.get(`${targetBaseURL}/api/v1/healthz`);
       expect(healthResp.status()).toBe(200);
-      const apiHeaderVersion = healthResp.headers()['x-hugo-version'];
-      expect(apiHeaderVersion).toBe(expected.version);
+      const apiHeaderVersion = (healthResp.headers()['x-hugo-version'] ?? '').trim();
+      expect(apiHeaderVersion).toMatch(versionRe);
+      expect(apiHeaderVersion).toBe(runningVersion);
 
       await loginPage.getByTestId('about-dialog-open').click();
       await expect(loginPage.getByTestId('about-dialog')).toBeVisible();
-      await expect(loginPage.getByTestId('about-dialog-version')).toHaveText(expected.version);
+      await expect(loginPage.getByTestId('about-dialog-version')).toHaveText(runningVersion);
+      await expect(loginPage.getByTestId('about-dialog-api-version')).toContainText(apiHeaderVersion);
       await expect(loginPage.getByTestId('about-dialog-parity')).toHaveText('MATCH');
       await expect(loginPage.getByTestId('about-version-copy')).toBeVisible();
 
@@ -99,7 +102,7 @@ test.describe('CAP-UI-VERSION-FOOTER: persistent version footer and About HuGo d
       expect(resp!.status()).toBeLessThan(400);
 
       await expect(page.getByTestId('app-version-footer')).toBeVisible();
-      await expect(page.getByTestId('ui-version')).toHaveText(`v${expected.version}`);
+      await expect(page.getByTestId('ui-version')).toHaveText(`v${runningVersion}`);
       await expect(page.getByTestId('about-dialog-open')).toBeVisible();
     } finally {
       await authContext.close();

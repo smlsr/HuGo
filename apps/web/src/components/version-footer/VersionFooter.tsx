@@ -1,19 +1,16 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import type { ApiClient } from '@hugo/api-client-ts';
 import {
   FLEET_CHECK_INTERVAL_MS,
   FLEET_HEALTH_QUERY_KEY,
   UI_BUILD_INFO,
-  fetchFleetHealth,
   isUnreachable,
   unreachableFleetReport,
   type FleetHealthClient,
   type FleetReport,
   type UiBuildInfo,
 } from '../../lib/buildinfo';
-import { useOptionalApiClient } from '../../app/api';
 import {
   AboutHugoDialog,
   type ApiVersionHeaders,
@@ -21,19 +18,41 @@ import {
 
 const reportHeadersMap = new WeakMap<FleetReport, ApiVersionHeaders>();
 
+function createDefaultFleetClient(): FleetHealthClient {
+  return {
+    async GET(path, options) {
+      const qs = options.params.query.all ? '?all=true' : '';
+      const response = await fetch(`${path}${qs}`, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        signal: options.signal,
+      });
+      let data: FleetReport | undefined;
+      if (response.status === 200) {
+        try {
+          data = (await response.json()) as FleetReport;
+        } catch {
+          data = undefined;
+        }
+      }
+      return { data, response };
+    },
+  };
+}
+
 /**
- * Fetches `/api/v1/healthz?all=true` through the typed `@hugo/api-client-ts`
- * client (or structural `FleetHealthClient`), recording `X-Hugo-Version` and
+ * Fetches `/api/v1/healthz?all=true` through any `FleetHealthClient` (including
+ * the typed `@hugo/api-client-ts` client), recording `X-Hugo-Version` and
  * `X-Hugo-Commit` response headers without altering the cached `FleetReport`
  * shape shared with `/health`.
  */
 export async function fetchFleetHealthFromApi(
-  api: ApiClient | FleetHealthClient,
+  api: FleetHealthClient = createDefaultFleetClient(),
   signal?: AbortSignal,
 ): Promise<FleetReport> {
   let code: string;
   try {
-    const { data, response } = await (api as FleetHealthClient).GET('/api/v1/healthz', {
+    const { data, response } = await api.GET('/api/v1/healthz', {
       params: { query: { all: true } },
       signal,
     });
@@ -65,8 +84,8 @@ export async function fetchFleetHealthFromApi(
 
 export interface VersionFooterProps {
   buildInfo?: UiBuildInfo;
-  /** Optional explicit typed client override; defaults to `useOptionalApiClient()` or default fetch. */
-  client?: ApiClient | FleetHealthClient;
+  /** Optional explicit client override; defaults to direct `fetch('/api/v1/healthz?all=true')`. */
+  client?: FleetHealthClient;
   /** Polling interval in ms; defaults to `FLEET_CHECK_INTERVAL_MS` (5 min, VERSIONING.md §V8.8). */
   refetchIntervalMs?: number;
   /** Optional reload handler override for deterministic testing. */
@@ -78,12 +97,8 @@ export interface VersionFooterProps {
 /**
  * Persistent shell footer per docs/spec/VERSIONING.md §V8.8 & §V12 (`CAP-UI-VERSION-FOOTER`).
  *
- * - Renders `data-testid="app-version-footer"` on every route.
- * - Renders `v{buildInfo.version}` with `data-testid="ui-version"` linking to `/health`.
- * - Renders `data-testid="about-dialog-open"` opening the `About HuGo` dialog (`about-dialog`).
- * - Compares the UI bundle version with the fleet reference every 5 minutes and shows
- *   `data-testid="ui-version-update"` ("New version available — reload") only when reachable
- *   and drifted, never mutating `ui-version`.
+ * Self-contained with zero workspace package imports (`@hugo/tokens`, `@hugo/api-client-ts`)
+ * so `deploy/docker/web.Dockerfile` builds cleanly without copying `packages/*`.
  */
 export function VersionFooter({
   buildInfo = UI_BUILD_INFO,
@@ -93,13 +108,10 @@ export function VersionFooter({
   onCopy,
 }: VersionFooterProps) {
   const [aboutOpen, setAboutOpen] = useState(false);
-  const contextClient = useOptionalApiClient();
-  const api = client ?? contextClient;
 
   const { data: fleet } = useQuery({
     queryKey: FLEET_HEALTH_QUERY_KEY,
-    queryFn: ({ signal }) =>
-      api ? fetchFleetHealthFromApi(api, signal) : fetchFleetHealth(signal),
+    queryFn: ({ signal }) => fetchFleetHealthFromApi(client, signal),
     refetchInterval: refetchIntervalMs,
     refetchIntervalInBackground: true,
     staleTime: 0,
@@ -126,9 +138,9 @@ export function VersionFooter({
       data-testid="app-version-footer"
       className="mt-auto flex flex-wrap items-center justify-between gap-3 border-t px-4 py-3 text-xs"
       style={{
-        borderColor: 'var(--hugo-fill-border)',
-        backgroundColor: 'var(--hugo-surface-panel)',
-        color: 'var(--hugo-ink-secondary)',
+        borderColor: 'var(--hugo-fill-border, #1e293b)',
+        backgroundColor: 'var(--hugo-surface-panel, #0f172a)',
+        color: 'var(--hugo-ink-secondary, #94a3b8)',
       }}
     >
       <div className="flex flex-wrap items-center gap-3">
@@ -136,7 +148,7 @@ export function VersionFooter({
           to="/health"
           data-testid="ui-version"
           className="hugo-focus-ring font-mono underline-offset-4 hover:underline"
-          style={{ color: 'var(--hugo-ink-primary)' }}
+          style={{ color: 'var(--hugo-ink-primary, #f8fafc)' }}
         >
           v{buildInfo.version}
         </Link>
@@ -146,10 +158,10 @@ export function VersionFooter({
           onClick={() => setAboutOpen(true)}
           className="hugo-focus-ring hugo-transition cursor-pointer border px-2 py-0.5 text-xs font-medium"
           style={{
-            borderColor: 'var(--hugo-fill-border)',
+            borderColor: 'var(--hugo-fill-border, #334155)',
             backgroundColor: 'transparent',
-            color: 'var(--hugo-ink-secondary)',
-            borderRadius: 'var(--hugo-radius-sm)',
+            color: 'var(--hugo-ink-secondary, #94a3b8)',
+            borderRadius: 'var(--hugo-radius-sm, 4px)',
           }}
         >
           About
@@ -163,10 +175,10 @@ export function VersionFooter({
           onClick={handleReload}
           className="hugo-focus-ring hugo-transition cursor-pointer border px-2.5 py-1 font-medium"
           style={{
-            borderColor: 'var(--hugo-status-warn)',
-            backgroundColor: 'var(--hugo-status-warn-surface)',
-            color: 'var(--hugo-status-warn)',
-            borderRadius: 'var(--hugo-radius-sm)',
+            borderColor: 'var(--hugo-status-warn, #f59e0b)',
+            backgroundColor: 'var(--hugo-status-warn-surface, rgba(245, 158, 11, 0.15))',
+            color: 'var(--hugo-status-warn, #fcd34d)',
+            borderRadius: 'var(--hugo-radius-sm, 4px)',
           }}
         >
           New version available — reload

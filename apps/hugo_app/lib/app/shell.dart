@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -286,6 +288,15 @@ class HugoAppShell extends ConsumerWidget {
     GoRouter.maybeOf(context)?.go(route);
   }
 
+  Future<void> _openAboutFromPalette(BuildContext context) async {
+    await Navigator.of(context, rootNavigator: true).maybePop();
+    if (!context.mounted) return;
+    await showAboutHugoDialog(
+      context,
+      onOpenHealth: () => _navigate(context, HugoRoutes.health),
+    );
+  }
+
   void _openCommandPalette(
     BuildContext context,
     WidgetRef ref,
@@ -302,16 +313,7 @@ class HugoAppShell extends ConsumerWidget {
         Navigator.of(context, rootNavigator: true).maybePop();
         _navigate(context, route);
       },
-      onOpenAbout: () {
-        Navigator.of(context, rootNavigator: true).maybePop();
-        final fleet = ref.read(fleetVersionStateProvider);
-        showAboutHugoDialog(
-          context,
-          fleetVersion: fleet.fleetVersion,
-          isUnreachable: fleet.isUnreachable,
-          onOpenHealth: () => _navigate(context, HugoRoutes.health),
-        );
-      },
+      onOpenAbout: () => unawaited(_openAboutFromPalette(context)),
     );
     showHugoCommandPalette<void>(
       context: context,

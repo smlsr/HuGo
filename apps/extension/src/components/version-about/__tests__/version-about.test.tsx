@@ -7,6 +7,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveBuildInfo } from '../../../../../../tooling/buildinfo.mjs';
 import {
+  EXTENSION_BUILD_INFO,
   formatExtensionDiagnostics,
   resolveExtensionBuildInfo,
 } from '../buildinfo';
@@ -24,6 +25,9 @@ describe('CAP-UI-VERSION-FOOTER Browser Extension version surfaces', () => {
     const stamped = resolveBuildInfo();
     const resolved = resolveExtensionBuildInfo(stamped);
 
+    // Build-time define injection via tooling/buildinfo.mjs stamps EXTENSION_BUILD_INFO directly.
+    expect(EXTENSION_BUILD_INFO.version).toBe(stamped.version);
+    expect(EXTENSION_BUILD_INFO.shortHash).toBe(stamped.shortHash);
     expect(resolved.version).toBe(stamped.version);
     expect(resolved.shortHash).toBe(stamped.shortHash);
     expect(resolved.version.split('.')).toHaveLength(5);

@@ -3,6 +3,8 @@ package version_test
 import (
 	"bytes"
 	"encoding/json"
+	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,7 +13,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hugo-ai/hugo/cmd/hugo/core"
 	hugoversion "github.com/hugo-ai/hugo/cmd/hugo/version"
+	"github.com/hugo-ai/hugo/internal/bot/app/ipc"
+	"github.com/hugo-ai/hugo/internal/buildinfo"
 )
 
 type scriptBuildInfo struct {
@@ -150,5 +155,80 @@ func TestAC3_ZeroHardcodedVersionLiterals(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), runtime.GOOS+"/"+runtime.GOARCH) {
 		t.Fatalf("Write verbose = %q, missing platform", buf.String())
+	}
+}
+
+func TestAC3_VerboseRespectsEnvTargetAndNilStdout(t *testing.T) {
+	// 1. Write(nil, ...) and NewCommand with nil Stdout default to os.Stdout without panicking.
+	origStdout := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	os.Stdout = w
+	writeErr := hugoversion.Write(nil, false, true)
+	cmd := hugoversion.NewCommand(&core.Deps{
+		Stdout:  nil,
+		Stderr:  io.Discard,
+		Env:     map[string]string{},
+		Options: &core.Options{},
+	})
+	cmd.SetArgs([]string{"--verbose"})
+	cmdErr := cmd.Execute()
+	_ = w.Close()
+	os.Stdout = origStdout
+	captured, readErr := io.ReadAll(r)
+	_ = r.Close()
+
+	if writeErr != nil {
+		t.Fatalf("Write(nil) error: %v", writeErr)
+	}
+	if cmdErr != nil {
+		t.Fatalf("NewCommand(Stdout: nil) --verbose error: %v", cmdErr)
+	}
+	if readErr != nil {
+		t.Fatalf("ReadAll pipe: %v", readErr)
+	}
+	if !strings.Contains(string(captured), runtime.GOOS+"/"+runtime.GOARCH) {
+		t.Fatalf("captured os.Stdout = %q, missing platform", string(captured))
+	}
+
+	// 2. `--verbose` with HUGOD_SOCKET env target delegates to socket parity probe instead of bypassing it.
+	if runtime.GOOS == "windows" {
+		return
+	}
+	sockDir, err := os.MkdirTemp("", "hugo-ver-env-")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	defer func() { _ = os.RemoveAll(sockDir) }()
+	sockPath := filepath.Join(sockDir, "hugod.sock")
+
+	ln, cleanup, err := ipc.Listen(sockPath)
+	if err != nil {
+		t.Fatalf("ipc.Listen: %v", err)
+	}
+	defer cleanup()
+
+	mux := http.NewServeMux()
+	mux.Handle("/healthz", buildinfo.Handler("hugod"))
+	srv := &http.Server{Handler: mux}
+	go func() { _ = srv.Serve(ln) }()
+	defer func() { _ = srv.Close() }()
+
+	var out bytes.Buffer
+	envCmd := hugoversion.NewCommand(&core.Deps{
+		Stdout:  &out,
+		Stderr:  io.Discard,
+		Env:     map[string]string{"HUGOD_SOCKET": sockPath},
+		Options: &core.Options{},
+	})
+	envCmd.SetArgs([]string{"--verbose"})
+	if err := envCmd.Execute(); err != nil {
+		t.Fatalf("hugo version --verbose with HUGOD_SOCKET: %v", err)
+	}
+	got := strings.TrimSpace(out.String())
+	if !strings.Contains(got, "MATCH") || !strings.Contains(got, buildinfo.FullVersion()) {
+		t.Fatalf("hugo version --verbose with HUGOD_SOCKET = %q, want server parity MATCH and %q", got, buildinfo.FullVersion())
 	}
 }

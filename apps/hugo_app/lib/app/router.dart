@@ -665,7 +665,6 @@ class _SettingsPlaceholderView extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final fleetState = ref.watch(fleetVersionStateProvider);
     return HugoShellPlaceholderScreen(
       screenKey: const Key('settings-page'),
       screenId: 'S22',
@@ -676,11 +675,7 @@ class _SettingsPlaceholderView extends ConsumerWidget {
           key: const Key('settings-about-open'),
           label: 'About HuGo',
           variant: HugoButtonVariant.secondary,
-          onPressed: () => showAboutHugoDialog(
-            context,
-            fleetVersion: fleetState.fleetVersion,
-            isUnreachable: fleetState.isUnreachable,
-          ),
+          onPressed: () => showAboutHugoDialog(context),
         ),
       ],
     );

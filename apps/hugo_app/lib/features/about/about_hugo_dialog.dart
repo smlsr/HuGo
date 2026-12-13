@@ -5,7 +5,9 @@ import 'package:go_router/go_router.dart';
 import 'package:hugo_ui/hugo_ui.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../app/version_footer.dart';
 import '../../platform/build_info.dart';
+import '../../platform/sidecar/supervisor.dart';
 
 /// Fleet parity classification rendered in [AboutHugoDialog].
 enum FleetParityStatus {
@@ -19,8 +21,19 @@ enum FleetParityStatus {
   final HugoStatusKind pillKind;
 }
 
-/// Optional connected local `hugod` daemon version surfaced in [AboutHugoDialog].
-final connectedHugodVersionProvider = Provider<String?>((ref) => null);
+/// Live local `hugod` daemon version derived from [sidecarStateProvider]
+/// whenever the desktop sidecar is running or attached (still overridable in tests).
+final connectedHugodVersionProvider = Provider<String?>((ref) {
+  final sidecarState = ref.watch(sidecarStateProvider).asData?.value;
+  if (sidecarState == null) return null;
+  if (sidecarState.status != SidecarStatus.running &&
+      sidecarState.status != SidecarStatus.attached) {
+    return null;
+  }
+  final version = sidecarState.daemonVersion?.trim();
+  if (version == null || version.isEmpty) return null;
+  return version;
+});
 
 /// Resolves the canonical platform slug (`macos`, `windows`, `linux`, `ios`,
 /// `android`, `web`) without relying on `dart:io` so it works on every target.
@@ -99,13 +112,14 @@ String formatFlutterDiagnostics({
 }
 
 /// Native `About HuGo` dialog showing compile-time stamped [UiBuildInfo],
-/// OS platform, connected `hugod` version, and live fleet parity (`MATCH`/`DRIFT`).
+/// OS platform, connected `hugod` version, and live reactive fleet parity
+/// (`MATCH`/`DRIFT`/`UNREACHABLE`) watched from [fleetVersionStateProvider].
 class AboutHugoDialog extends ConsumerStatefulWidget {
   const AboutHugoDialog({
     super.key,
     this.buildInfo,
     this.fleetVersion,
-    this.isUnreachable = false,
+    this.isUnreachable,
     this.hugodVersion,
     this.platformLabel,
     this.onOpenHealth,
@@ -114,7 +128,7 @@ class AboutHugoDialog extends ConsumerStatefulWidget {
 
   final UiBuildInfo? buildInfo;
   final String? fleetVersion;
-  final bool isUnreachable;
+  final bool? isUnreachable;
   final String? hugodVersion;
   final String? platformLabel;
   final VoidCallback? onOpenHealth;
@@ -144,20 +158,26 @@ class _AboutHugoDialogState extends ConsumerState<AboutHugoDialog> {
   @override
   Widget build(BuildContext context) {
     final UiBuildInfo info = widget.buildInfo ?? ref.watch(buildInfoProvider);
+    final FleetVersionState liveFleet = ref.watch(fleetVersionStateProvider);
+    final String? effectiveFleetVersion =
+        widget.fleetVersion ?? liveFleet.fleetVersion;
+    final bool effectiveIsUnreachable = widget.isUnreachable ??
+        (widget.fleetVersion != null ? false : liveFleet.isUnreachable);
+
     final hugodVersion =
         widget.hugodVersion ?? ref.watch(connectedHugodVersionProvider);
     final platform = widget.platformLabel ?? resolveClientPlatformLabel();
     final parity = resolveFleetParity(
       info,
-      fleetVersion: widget.fleetVersion,
-      isUnreachable: widget.isUnreachable,
+      fleetVersion: effectiveFleetVersion,
+      isUnreachable: effectiveIsUnreachable,
     );
     final apiVersionDisplay =
-        (widget.isUnreachable ||
-                widget.fleetVersion == null ||
-                widget.fleetVersion!.trim().isEmpty)
+        (effectiveIsUnreachable ||
+                effectiveFleetVersion == null ||
+                effectiveFleetVersion.trim().isEmpty)
             ? 'unreachable'
-            : widget.fleetVersion!.trim();
+            : effectiveFleetVersion.trim();
     final diagnostics = formatFlutterDiagnostics(
       buildInfo: info,
       platformLabel: platform,
@@ -236,11 +256,13 @@ class _AboutHugoDialogState extends ConsumerState<AboutHugoDialog> {
                 label: 'Local hugod',
                 value: hugodVersion ?? 'Not connected',
                 monoFamily: monoFamily,
+                valueKey: const Key('about-dialog-hugod-version'),
               ),
               _MetadataRow(
                 label: 'Connected API',
                 value: apiVersionDisplay,
                 monoFamily: monoFamily,
+                valueKey: const Key('about-dialog-api-version'),
               ),
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 6),
@@ -365,7 +387,7 @@ Future<void> showAboutHugoDialog(
   BuildContext context, {
   UiBuildInfo? buildInfo,
   String? fleetVersion,
-  bool isUnreachable = false,
+  bool? isUnreachable,
   String? hugodVersion,
   String? platformLabel,
   VoidCallback? onOpenHealth,

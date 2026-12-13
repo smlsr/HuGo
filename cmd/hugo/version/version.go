@@ -5,6 +5,7 @@ package version
 import (
 	"fmt"
 	"io"
+	"os"
 	"runtime"
 
 	"github.com/spf13/cobra"
@@ -70,8 +71,12 @@ func (i Info) Map() map[string]any {
 	}
 }
 
-// Write emits the current CLI build metadata to w as JSON or plain text.
+// Write emits the current CLI build metadata to w (defaulting to os.Stdout if nil)
+// as JSON or plain text.
 func Write(w io.Writer, asJSON, verbose bool) error {
+	if w == nil {
+		w = os.Stdout
+	}
 	info := Current()
 	if asJSON {
 		return core.WriteJSON(w, info.Map())
@@ -86,15 +91,25 @@ func Write(w io.Writer, asJSON, verbose bool) error {
 
 // NewCommand wraps core.NewVersionCommand with `--verbose` support so local
 // invocations can print full build-time commit, build date, and platform details
-// while keeping `--socket` and `--cloud` parity output identical.
+// while honoring `--socket`, `--cloud`, `HUGOD_SOCKET`, and `HUGO_CLOUD_URL`.
 func NewCommand(deps *core.Deps) *cobra.Command {
 	var verbose bool
 	cmd := core.NewVersionCommand(deps)
 	baseRunE := cmd.RunE
 	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "Print version with commit, build date, and platform")
 	cmd.RunE = func(c *cobra.Command, args []string) error {
-		if verbose && deps != nil && deps.Options != nil && deps.Options.Socket == "" && deps.Options.Cloud == "" {
-			return Write(deps.Stdout, deps.Options.JSON, true)
+		if verbose {
+			if deps == nil {
+				return Write(os.Stdout, false, true)
+			}
+			target, err := deps.ResolveTarget(false, false)
+			if err != nil {
+				return err
+			}
+			if target.Kind == core.TargetNone {
+				asJSON := deps.Options != nil && deps.Options.JSON
+				return Write(deps.Stdout, asJSON, true)
+			}
 		}
 		return baseRunE(c, args)
 	}

@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createMemoryHistory } from '@tanstack/react-router';
 import { QueryClient } from '@tanstack/react-query';
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
@@ -226,5 +229,21 @@ describe('CAP-UI-VERSION-FOOTER Web VersionFooter and About HuGo dialog', () => 
     await user.click(await screen.findByTestId('about-dialog-open'));
     expect(await screen.findByTestId('about-dialog-parity')).toHaveTextContent('UNREACHABLE');
     expect(screen.queryByTestId('ui-version-update')).not.toBeInTheDocument();
+  });
+
+  it('TestAC1_DockerEntryGraphIsolation: components/version-footer avoids @hugo/* workspace imports excluded by web.Dockerfile', () => {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const versionFooterDir = path.resolve(here, '..');
+    const filesToCheck = [
+      path.join(versionFooterDir, 'AboutHugoDialog.tsx'),
+      path.join(versionFooterDir, 'VersionFooter.tsx'),
+      path.join(versionFooterDir, 'index.ts'),
+      path.resolve(versionFooterDir, '../VersionFooter.tsx'),
+    ];
+    const forbidden = /from\s+['"](?:@hugo\/|\.\.\/ui\b|\.\.\/\.\.\/app\/)/;
+    for (const file of filesToCheck) {
+      const content = fs.readFileSync(file, 'utf8');
+      expect(forbidden.test(content), `${file} must not import workspace-only packages`).toBe(false);
+    }
   });
 });

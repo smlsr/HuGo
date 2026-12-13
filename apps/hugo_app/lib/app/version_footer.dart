@@ -322,9 +322,7 @@ class VersionFooter extends ConsumerWidget {
                 key: const Key('about-dialog-open'),
                 onTap: () => showAboutHugoDialog(
                   context,
-                  buildInfo: info,
-                  fleetVersion: fleetState.fleetVersion,
-                  isUnreachable: fleetState.isUnreachable,
+                  buildInfo: buildInfo,
                   onOpenHealth: onOpenHealth,
                 ),
                 borderRadius: BorderRadius.circular(tokens.radiusXs),

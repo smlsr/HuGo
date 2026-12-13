@@ -1,12 +1,6 @@
 import { useEffect, useState } from 'react';
+import { Dialog as BaseDialog } from '@base-ui/react/dialog';
 import { Link } from '@tanstack/react-router';
-import {
-  Button,
-  DialogClose,
-  DialogContent,
-  DialogRoot,
-  StatusPill,
-} from '../ui';
 import {
   isUnreachable,
   isVersionMatch,
@@ -86,14 +80,26 @@ export function formatWebDiagnostics(
   ].join(' | ');
 }
 
-function parityPillTone(parity: FleetParityStatus): 'ok' | 'warn' | 'error' {
+function parityPillStyle(parity: FleetParityStatus): React.CSSProperties {
   switch (parity) {
     case 'MATCH':
-      return 'ok';
+      return {
+        borderColor: 'var(--hugo-status-ok, #10b981)',
+        backgroundColor: 'var(--hugo-status-ok-surface, rgba(16, 185, 129, 0.15))',
+        color: 'var(--hugo-status-ok, #6ee7b7)',
+      };
     case 'DRIFT':
-      return 'warn';
+      return {
+        borderColor: 'var(--hugo-status-warn, #f59e0b)',
+        backgroundColor: 'var(--hugo-status-warn-surface, rgba(245, 158, 11, 0.15))',
+        color: 'var(--hugo-status-warn, #fcd34d)',
+      };
     case 'UNREACHABLE':
-      return 'error';
+      return {
+        borderColor: 'var(--hugo-status-error, #f43f5e)',
+        backgroundColor: 'var(--hugo-status-error-surface, rgba(244, 63, 94, 0.15))',
+        color: 'var(--hugo-status-error, #fda4af)',
+      };
     default: {
       const _exhaustive: never = parity;
       return _exhaustive;
@@ -137,104 +143,146 @@ export function AboutHugoDialog({
     }
   };
 
-  return (
-    <DialogRoot open={open} onOpenChange={onOpenChange}>
-      <DialogContent
-        title="About HuGo"
-        description="Build-time version metadata and live backend fleet parity."
-        data-testid="about-dialog"
-      >
-        <dl className="m-0 space-y-2 text-sm">
-          <div className="flex items-center justify-between gap-4 border-b pb-2" style={{ borderColor: 'var(--hugo-fill-border)' }}>
-            <dt style={{ color: 'var(--hugo-ink-secondary)' }}>Version</dt>
-            <dd className="m-0 font-mono font-semibold" data-testid="about-dialog-version">
-              {buildInfo.version}
-            </dd>
-          </div>
-          <div className="flex items-center justify-between gap-4 border-b pb-2" style={{ borderColor: 'var(--hugo-fill-border)' }}>
-            <dt style={{ color: 'var(--hugo-ink-secondary)' }}>Build</dt>
-            <dd className="m-0 font-mono">#{buildInfo.build}</dd>
-          </div>
-          <div className="flex items-center justify-between gap-4 border-b pb-2" style={{ borderColor: 'var(--hugo-fill-border)' }}>
-            <dt style={{ color: 'var(--hugo-ink-secondary)' }}>Commit</dt>
-            <dd className="m-0 font-mono" title={buildInfo.commit}>
-              {buildInfo.shortHash}
-            </dd>
-          </div>
-          <div className="flex items-center justify-between gap-4 border-b pb-2" style={{ borderColor: 'var(--hugo-fill-border)' }}>
-            <dt style={{ color: 'var(--hugo-ink-secondary)' }}>Build Date</dt>
-            <dd className="m-0 font-mono">{buildInfo.buildDate}</dd>
-          </div>
-          <div className="flex items-center justify-between gap-4 border-b pb-2" style={{ borderColor: 'var(--hugo-fill-border)' }}>
-            <dt style={{ color: 'var(--hugo-ink-secondary)' }}>Connected API</dt>
-            <dd className="m-0 text-right font-mono" data-testid="about-dialog-api-version">
-              <span>{api.version}</span>
-              {api.commit !== '—' && (
-                <span className="ml-1.5 text-xs" style={{ color: 'var(--hugo-ink-secondary)' }}>
-                  ({api.commit})
-                </span>
-              )}
-            </dd>
-          </div>
-          <div className="flex items-center justify-between gap-4 pb-1">
-            <dt style={{ color: 'var(--hugo-ink-secondary)' }}>Fleet Parity</dt>
-            <dd className="m-0">
-              <StatusPill
-                data-testid="about-dialog-parity"
-                tone={parityPillTone(parity)}
-                label={parity}
-              />
-            </dd>
-          </div>
-        </dl>
+  const rowBorderStyle = { borderColor: 'var(--hugo-fill-border, #1e293b)' };
+  const labelStyle = { color: 'var(--hugo-ink-secondary, #94a3b8)' };
 
-        <div className="mt-5 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              data-testid="about-version-copy"
-              onClick={() => void handleCopy()}
-            >
-              {copyState === 'copied'
-                ? 'Copied'
-                : copyState === 'failed'
-                  ? 'Copy failed'
-                  : 'Copy version info'}
-            </Button>
-            <Link
-              to="/health"
-              data-testid="about-open-health"
-              onClick={() => {
-                onOpenChange(false);
-                onOpenHealth?.();
-              }}
-              className="hugo-focus-ring hugo-transition inline-flex items-center border px-3 py-1.5 text-xs font-medium"
-              style={{
-                borderColor: 'var(--hugo-fill-border-strong)',
-                backgroundColor: 'var(--hugo-fill-control)',
-                color: 'var(--hugo-ink-primary)',
-                borderRadius: 'var(--hugo-radius-md)',
-              }}
-            >
-              System Health
-            </Link>
-          </div>
-          <DialogClose
-            data-testid="about-dialog-close"
-            className="hugo-focus-ring hugo-transition cursor-pointer border px-3 py-1.5 text-xs font-medium"
+  return (
+    <BaseDialog.Root open={open} onOpenChange={onOpenChange}>
+      <BaseDialog.Portal>
+        <BaseDialog.Backdrop
+          className="fixed inset-0 z-40"
+          style={{ backgroundColor: 'var(--hugo-surface-overlay, rgba(2, 6, 23, 0.72))' }}
+        />
+        <BaseDialog.Popup
+          data-testid="about-dialog"
+          className="fixed left-1/2 top-1/2 z-50 w-full max-w-lg -translate-x-1/2 -translate-y-1/2 border p-6 shadow-xl"
+          style={{
+            backgroundColor: 'var(--hugo-surface-elevated, #0f172a)',
+            borderColor: 'var(--hugo-fill-border-strong, #334155)',
+            borderRadius: 'var(--hugo-radius-xl, 12px)',
+            color: 'var(--hugo-ink-primary, #f8fafc)',
+          }}
+        >
+          <BaseDialog.Title
+            className="m-0 mb-2 text-lg font-semibold"
             style={{
-              borderColor: 'var(--hugo-fill-border)',
-              backgroundColor: 'transparent',
-              color: 'var(--hugo-ink-secondary)',
-              borderRadius: 'var(--hugo-radius-md)',
+              fontSize: 'var(--hugo-type-heading-size, 1.125rem)',
+              lineHeight: 'var(--hugo-type-heading-line-height, 1.4)',
+              fontWeight: 'var(--hugo-type-heading-weight, 600)',
             }}
           >
-            Close
-          </DialogClose>
-        </div>
-      </DialogContent>
-    </DialogRoot>
+            About HuGo
+          </BaseDialog.Title>
+          <BaseDialog.Description
+            className="m-0 mb-4 text-sm"
+            style={{
+              fontSize: 'var(--hugo-type-body-size, 0.875rem)',
+              color: 'var(--hugo-ink-secondary, #94a3b8)',
+            }}
+          >
+            Build-time version metadata and live backend fleet parity.
+          </BaseDialog.Description>
+
+          <dl className="m-0 space-y-2 text-sm">
+            <div className="flex items-center justify-between gap-4 border-b pb-2" style={rowBorderStyle}>
+              <dt style={labelStyle}>Version</dt>
+              <dd className="m-0 font-mono font-semibold" data-testid="about-dialog-version">
+                {buildInfo.version}
+              </dd>
+            </div>
+            <div className="flex items-center justify-between gap-4 border-b pb-2" style={rowBorderStyle}>
+              <dt style={labelStyle}>Build</dt>
+              <dd className="m-0 font-mono">#{buildInfo.build}</dd>
+            </div>
+            <div className="flex items-center justify-between gap-4 border-b pb-2" style={rowBorderStyle}>
+              <dt style={labelStyle}>Commit</dt>
+              <dd className="m-0 font-mono" title={buildInfo.commit}>
+                {buildInfo.shortHash}
+              </dd>
+            </div>
+            <div className="flex items-center justify-between gap-4 border-b pb-2" style={rowBorderStyle}>
+              <dt style={labelStyle}>Build Date</dt>
+              <dd className="m-0 font-mono">{buildInfo.buildDate}</dd>
+            </div>
+            <div className="flex items-center justify-between gap-4 border-b pb-2" style={rowBorderStyle}>
+              <dt style={labelStyle}>Connected API</dt>
+              <dd className="m-0 text-right font-mono" data-testid="about-dialog-api-version">
+                <span>{api.version}</span>
+                {api.commit !== '—' && (
+                  <span className="ml-1.5 text-xs" style={labelStyle}>
+                    ({api.commit})
+                  </span>
+                )}
+              </dd>
+            </div>
+            <div className="flex items-center justify-between gap-4 pb-1">
+              <dt style={labelStyle}>Fleet Parity</dt>
+              <dd className="m-0">
+                <span
+                  data-testid="about-dialog-parity"
+                  role="status"
+                  className="inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-semibold"
+                  style={parityPillStyle(parity)}
+                >
+                  {parity}
+                </span>
+              </dd>
+            </div>
+          </dl>
+
+          <div className="mt-5 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                data-testid="about-version-copy"
+                onClick={() => void handleCopy()}
+                className="hugo-focus-ring hugo-transition cursor-pointer border px-3 py-1.5 text-xs font-medium"
+                style={{
+                  borderColor: 'var(--hugo-fill-border-strong, #334155)',
+                  backgroundColor: 'var(--hugo-fill-control, #1e293b)',
+                  color: 'var(--hugo-ink-primary, #f8fafc)',
+                  borderRadius: 'var(--hugo-radius-md, 6px)',
+                }}
+              >
+                {copyState === 'copied'
+                  ? 'Copied'
+                  : copyState === 'failed'
+                    ? 'Copy failed'
+                    : 'Copy version info'}
+              </button>
+              <Link
+                to="/health"
+                data-testid="about-open-health"
+                onClick={() => {
+                  onOpenChange(false);
+                  onOpenHealth?.();
+                }}
+                className="hugo-focus-ring hugo-transition inline-flex items-center border px-3 py-1.5 text-xs font-medium"
+                style={{
+                  borderColor: 'var(--hugo-fill-border-strong, #334155)',
+                  backgroundColor: 'var(--hugo-fill-control, #1e293b)',
+                  color: 'var(--hugo-ink-primary, #f8fafc)',
+                  borderRadius: 'var(--hugo-radius-md, 6px)',
+                }}
+              >
+                System Health
+              </Link>
+            </div>
+            <BaseDialog.Close
+              data-testid="about-dialog-close"
+              className="hugo-focus-ring hugo-transition cursor-pointer border px-3 py-1.5 text-xs font-medium"
+              style={{
+                borderColor: 'var(--hugo-fill-border, #1e293b)',
+                backgroundColor: 'transparent',
+                color: 'var(--hugo-ink-secondary, #94a3b8)',
+                borderRadius: 'var(--hugo-radius-md, 6px)',
+              }}
+            >
+              Close
+            </BaseDialog.Close>
+          </div>
+        </BaseDialog.Popup>
+      </BaseDialog.Portal>
+    </BaseDialog.Root>
   );
 }

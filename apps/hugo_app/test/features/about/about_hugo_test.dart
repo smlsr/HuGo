@@ -1,4 +1,5 @@
 // Ticket: CAP-UI-VERSION-FOOTER
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -12,6 +13,7 @@ import 'package:hugo_app/app/router.dart';
 import 'package:hugo_app/app/version_footer.dart';
 import 'package:hugo_app/features/about/about.dart';
 import 'package:hugo_app/platform/build_info.dart';
+import 'package:hugo_app/platform/sidecar/supervisor.dart';
 
 UiBuildInfo _stampedBuildInfoFromDefines() => UiBuildInfo.resolve(
       baseVersion: '0.1.0',
@@ -179,6 +181,183 @@ void main() {
         expect(find.byKey(const Key('about-dialog')), findsOneWidget);
         expect(find.text('DRIFT'), findsOneWidget);
         expect(find.text(driftedVersion), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'TestAC2_CommandPaletteDismissedBeforeAboutDialog: selecting About HuGo from command palette dismisses palette cleanly before opening About dialog',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final stamped = _stampedBuildInfoFromDefines();
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              buildInfoProvider.overrideWithValue(stamped),
+              initialRouteLocationProvider.overrideWithValue(HugoRoutes.roster),
+              authStateProvider.overrideWith(() => _SignedInAuthNotifier()),
+              shellPermissionsProvider.overrideWith(
+                (ref) async => ShellPermissions.fromPairs(
+                  const <PermissionRequirement>[
+                    PermissionRequirement('self', 'read'),
+                    PermissionRequirement('bot', 'read'),
+                  ],
+                ),
+              ),
+              fleetVersionFetcherProvider.overrideWithValue(
+                () async => _fleetReportAt(stamped.version),
+              ),
+            ],
+            child: const HugoApp(),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Open command palette, then pick About HuGo.
+        await tester.tap(find.byKey(const Key('cmdk-open')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('cmdk-input')), findsOneWidget);
+        expect(find.byKey(const Key('cmdk-item-about-hugo')), findsOneWidget);
+
+        await tester.tap(find.byKey(const Key('cmdk-item-about-hugo')));
+        await tester.pumpAndSettle();
+
+        // About dialog is open and command palette is completely dismissed.
+        expect(find.byKey(const Key('about-dialog')), findsOneWidget);
+        expect(find.byKey(const Key('cmdk-input')), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'TestAC2_ConnectedHugodVersionFromSidecarState: About dialog derives local hugod version from sidecarStateProvider',
+      (WidgetTester tester) async {
+        final stamped = _stampedBuildInfoFromDefines();
+        final daemonVersion = '${stamped.baseVersion}.77.deadbeef1';
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              buildInfoProvider.overrideWithValue(stamped),
+              sidecarStateProvider.overrideWith(
+                (ref) => Stream<SidecarState>.value(
+                  SidecarState(
+                    status: SidecarStatus.running,
+                    ownership: SidecarOwnership.managed,
+                    daemonVersion: daemonVersion,
+                  ),
+                ),
+              ),
+              initialRouteLocationProvider
+                  .overrideWithValue(HugoRoutes.settings),
+              authStateProvider.overrideWith(() => _SignedInAuthNotifier()),
+              shellPermissionsProvider.overrideWith(
+                (ref) async => ShellPermissions.fromPairs(
+                  const <PermissionRequirement>[
+                    PermissionRequirement('self', 'read'),
+                  ],
+                ),
+              ),
+              fleetVersionFetcherProvider.overrideWithValue(
+                () async => _fleetReportAt(stamped.version),
+              ),
+            ],
+            child: const HugoApp(),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('about-dialog-open')));
+        await tester.pumpAndSettle();
+
+        expect(
+          tester
+              .widget<Text>(find.byKey(const Key('about-dialog-hugod-version')))
+              .data,
+          equals(daemonVersion),
+        );
+      },
+    );
+
+    testWidgets(
+      'TestAC2_AboutDialogReactivelyUpdatesFleetParity: open About dialog updates live as fleetVersionStateProvider resolves and changes',
+      (WidgetTester tester) async {
+        final stamped = _stampedBuildInfoFromDefines();
+        final driftedVersion = '${stamped.baseVersion}.100.feedface9';
+        final initialProbe = Completer<FleetReport>();
+        var probeCall = 0;
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              buildInfoProvider.overrideWithValue(stamped),
+              fleetVersionCheckIntervalProvider.overrideWithValue(
+                const Duration(minutes: 5),
+              ),
+              initialRouteLocationProvider
+                  .overrideWithValue(HugoRoutes.settings),
+              authStateProvider.overrideWith(() => _SignedInAuthNotifier()),
+              shellPermissionsProvider.overrideWith(
+                (ref) async => ShellPermissions.fromPairs(
+                  const <PermissionRequirement>[
+                    PermissionRequirement('self', 'read'),
+                  ],
+                ),
+              ),
+              fleetVersionFetcherProvider.overrideWithValue(() {
+                probeCall += 1;
+                if (probeCall == 1) {
+                  return initialProbe.future;
+                }
+                return Future<FleetReport>.value(
+                  _fleetReportAt(driftedVersion),
+                );
+              }),
+            ],
+            child: const HugoApp(),
+          ),
+        );
+        await tester.pump();
+
+        // Open About dialog BEFORE initial fleet probe finishes.
+        await tester.tap(find.byKey(const Key('about-dialog-open')));
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('about-dialog')), findsOneWidget);
+        expect(find.text('UNREACHABLE'), findsOneWidget);
+        expect(
+          tester
+              .widget<Text>(find.byKey(const Key('about-dialog-api-version')))
+              .data,
+          equals('unreachable'),
+        );
+
+        // Complete the initial probe while the dialog remains open -> updates to MATCH.
+        initialProbe.complete(_fleetReportAt(stamped.version));
+        await tester.pumpAndSettle();
+
+        expect(find.text('MATCH'), findsOneWidget);
+        expect(
+          tester
+              .widget<Text>(find.byKey(const Key('about-dialog-api-version')))
+              .data,
+          equals(stamped.version),
+        );
+
+        // Next 5-minute probe sees drift while dialog is STILL open -> updates to DRIFT.
+        await tester.pump(const Duration(minutes: 5));
+        await tester.pumpAndSettle();
+
+        expect(find.text('DRIFT'), findsOneWidget);
+        expect(
+          tester
+              .widget<Text>(find.byKey(const Key('about-dialog-api-version')))
+              .data,
+          equals(driftedVersion),
+        );
       },
     );
 
