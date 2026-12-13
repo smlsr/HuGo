@@ -199,56 +199,84 @@ class AssignmentsScreen extends ConsumerWidget {
     WidgetRef ref,
     Assignment assignment,
   ) async {
-    final reasonController = TextEditingController();
-    final confirmed = await showHugoDialog<bool>(
+    final reason = await showHugoDialog<String>(
       context: context,
-      builder: (BuildContext dialogContext) {
-        return HugoDialog(
-          key: const Key('assignment-cancel-dialog'),
-          title: 'Cancel assignment?',
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Text(
-                'Cancelling "${assignment.brief}" cascades to active child delegations and notifies the assignee device.',
-              ),
-              const SizedBox(height: 12),
-              HugoTextField(
-                key: const Key('assignment-cancel-reason'),
-                controller: reasonController,
-                label: 'Cancellation reason (optional)',
-                hintText: 'e.g. superseded by operator',
-              ),
-            ],
-          ),
-          actions: <Widget>[
-            HugoButton(
-              key: const Key('assignment-cancel-dismiss'),
-              label: 'Keep active',
-              variant: HugoButtonVariant.ghost,
-              size: HugoButtonSize.sm,
-              onPressed: () => Navigator.of(dialogContext).pop(false),
-            ),
-            HugoButton(
-              key: const Key('assignment-cancel-confirm'),
-              label: 'Confirm cancel',
-              variant: HugoButtonVariant.danger,
-              size: HugoButtonSize.sm,
-              onPressed: () => Navigator.of(dialogContext).pop(true),
-            ),
-          ],
-        );
-      },
+      builder: (BuildContext dialogContext) =>
+          _CancelAssignmentDialog(brief: assignment.brief),
     );
-    final reason = reasonController.text.trim();
-    reasonController.dispose();
 
-    if (confirmed == true) {
+    if (reason != null) {
       await ref
           .read(assignmentsControllerProvider.notifier)
           .cancelAssignment(assignment.id, reason: reason);
     }
+  }
+}
+
+class _CancelAssignmentDialog extends StatefulWidget {
+  const _CancelAssignmentDialog({required this.brief});
+
+  final String brief;
+
+  @override
+  State<_CancelAssignmentDialog> createState() =>
+      _CancelAssignmentDialogState();
+}
+
+class _CancelAssignmentDialogState extends State<_CancelAssignmentDialog> {
+  late final TextEditingController _reasonController;
+
+  @override
+  void initState() {
+    super.initState();
+    _reasonController = TextEditingController();
+  }
+
+  @override
+  void dispose() {
+    _reasonController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return HugoDialog(
+      key: const Key('assignment-cancel-dialog'),
+      title: 'Cancel assignment?',
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            'Cancelling "${widget.brief}" cascades to active child delegations and notifies the assignee device.',
+          ),
+          const SizedBox(height: 12),
+          HugoTextField(
+            key: const Key('assignment-cancel-reason'),
+            controller: _reasonController,
+            label: 'Cancellation reason (optional)',
+            hintText: 'e.g. superseded by operator',
+          ),
+        ],
+      ),
+      actions: <Widget>[
+        HugoButton(
+          key: const Key('assignment-cancel-dismiss'),
+          label: 'Keep active',
+          variant: HugoButtonVariant.ghost,
+          size: HugoButtonSize.sm,
+          onPressed: () => Navigator.of(context).pop(),
+        ),
+        HugoButton(
+          key: const Key('assignment-cancel-confirm'),
+          label: 'Confirm cancel',
+          variant: HugoButtonVariant.danger,
+          size: HugoButtonSize.sm,
+          onPressed: () =>
+              Navigator.of(context).pop(_reasonController.text.trim()),
+        ),
+      ],
+    );
   }
 }
 

@@ -37,6 +37,7 @@ class _FakeAccountSettingsDataSource implements AccountSettingsDataSource {
   Object? endpointsError;
   Completer<PushToken>? registerCompleter;
   List<NotificationEndpoint>? customEndpoints;
+  VoidCallback? onLogout;
 
   int registerCalls = 0;
   int deleteCalls = 0;
@@ -158,6 +159,7 @@ class _FakeAccountSettingsDataSource implements AccountSettingsDataSource {
   @override
   Future<void> logout() async {
     logoutCalls++;
+    onLogout?.call();
   }
 }
 
@@ -566,6 +568,74 @@ void main() {
         container.read(accountSettingsControllerProvider).activePushTokenId,
         isNull,
       );
+    },
+  );
+
+  testWidgets(
+    'AC7: stableDevicePushTokenProvider is unique per container, concurrent load() never sticks isUpdatingPush, and logout clears localPushTokenIdStore even when signOut fires inside logout()',
+    (WidgetTester tester) async {
+      final containerA = ProviderContainer();
+      final containerB = ProviderContainer();
+      addTearDown(containerA.dispose);
+      addTearDown(containerB.dispose);
+      final tokenA = containerA.read(stableDevicePushTokenProvider);
+      final tokenB = containerB.read(stableDevicePushTokenProvider);
+      expect(tokenA, startsWith('hugo-device-token-'));
+      expect(tokenA, isNot(equals(tokenB)));
+
+      final registerCompleter = Completer<PushToken>();
+      final dataSource = _FakeAccountSettingsDataSource(
+        registerCompleter: registerCompleter,
+      )..endpointsError =
+          const HugoApiException(statusCode: 501, message: 'planned');
+
+      await _pumpSettingsApp(tester, dataSource: dataSource);
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(HugoApp)),
+      );
+
+      final toggleFuture = container
+          .read(accountSettingsControllerProvider.notifier)
+          .togglePushNotifications();
+      await tester.pump();
+      expect(
+        container.read(accountSettingsControllerProvider).isUpdatingPush,
+        isTrue,
+      );
+
+      // Concurrent load() advances _generation while togglePushNotifications()
+      // is awaiting registerPushToken.
+      await container.read(accountSettingsControllerProvider.notifier).load();
+      await tester.pump();
+
+      registerCompleter.complete(
+        PushToken(
+          id: 'ptok_concurrent_1',
+          userId: 'usr_owner',
+          platform: PushTokenPlatformEnum.web,
+          createdAt: DateTime.utc(2026, 12, 12, 12, 0),
+          notificationsEnabled: true,
+        ),
+      );
+      await toggleFuture;
+      await tester.pumpAndSettle();
+
+      final settled = container.read(accountSettingsControllerProvider);
+      expect(settled.isUpdatingPush, isFalse);
+      expect(settled.activePushTokenId, 'ptok_concurrent_1');
+      expect(container.read(localPushTokenIdStoreProvider), isNotEmpty);
+
+      // Simulate AuthRepository.logout() signing out authStateProvider BEFORE
+      // dataSource.logout() returns.
+      dataSource.onLogout = () {
+        container.read(authStateProvider.notifier).signOut();
+      };
+      final signedOut = await container
+          .read(accountSettingsControllerProvider.notifier)
+          .logout();
+      await tester.pumpAndSettle();
+      expect(signedOut, isTrue);
+      expect(container.read(localPushTokenIdStoreProvider), isEmpty);
     },
   );
 }

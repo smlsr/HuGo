@@ -313,6 +313,7 @@ class CredentialsController extends Notifier<CredentialsState> {
   }
 
   Future<void> load({CredentialScope? scope}) async {
+    if (!ref.mounted) return;
     final gen = ++_generation;
     state = state.copyWith(
       status: HugoScreenStatus.loading,
@@ -336,6 +337,7 @@ class CredentialsController extends Notifier<CredentialsState> {
   }
 
   Future<void> refresh({bool silent = false}) async {
+    if (!ref.mounted) return;
     final gen = ++_generation;
     if (!silent) {
       state = state.copyWith(clearErrorMessage: true, clearActionError: true);
@@ -397,10 +399,14 @@ class CredentialsController extends Notifier<CredentialsState> {
           );
       if (!ref.mounted) return false;
 
-      final nextItems = List<Credential>.unmodifiable(<Credential>[
-        created,
-        ...state.items.where((item) => item.id != created.id),
-      ]);
+      final visible =
+          state.scopeFilter == null || state.scopeFilter == created.scope;
+      final nextItems = visible
+          ? List<Credential>.unmodifiable(<Credential>[
+              created,
+              ...state.items.where((item) => item.id != created.id),
+            ])
+          : state.items;
 
       ref.read(hugoDataEventEmitterProvider).info(
             msg: 'vault credential created',
@@ -408,13 +414,16 @@ class CredentialsController extends Notifier<CredentialsState> {
             accountId: ref.read(activeAccountIdProvider),
           );
 
+      _generation++;
       state = state.copyWith(
-        status: HugoScreenStatus.ready,
+        status:
+            nextItems.isEmpty ? HugoScreenStatus.empty : HugoScreenStatus.ready,
         items: nextItems,
-        selectedId: created.id,
+        selectedId: visible ? created.id : state.selectedId,
         isSaving: false,
-        feedbackMessage:
-            'Credential "${created.name}" sealed (metadata only; plaintext never shown).',
+        feedbackMessage: visible
+            ? 'Credential "${created.name}" sealed (metadata only; plaintext never shown).'
+            : 'Credential "${created.name}" sealed in ${created.scope.value} scope (hidden by current filter).',
       );
       return true;
     } catch (err) {
@@ -474,6 +483,7 @@ class CredentialsController extends Notifier<CredentialsState> {
             accountId: ref.read(activeAccountIdProvider),
           );
 
+      _generation++;
       state = state.copyWith(
         items: nextItems,
         selectedId: updated.id,
@@ -536,6 +546,7 @@ class CredentialsController extends Notifier<CredentialsState> {
             accountId: ref.read(activeAccountIdProvider),
           );
 
+      _generation++;
       state = state.copyWith(
         items: nextItems,
         selectedId: updated.id,
@@ -589,6 +600,7 @@ class CredentialsController extends Notifier<CredentialsState> {
             accountId: ref.read(activeAccountIdProvider),
           );
 
+      _generation++;
       state = state.copyWith(
         items: nextItems,
         selectedId: credential.id,

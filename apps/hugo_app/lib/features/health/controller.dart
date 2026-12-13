@@ -235,6 +235,7 @@ class HealthController extends Notifier<HealthScreenState> {
   }
 
   Future<void> refresh({bool background = false}) async {
+    if (!ref.mounted) return;
     final gen = ++_generation;
     if (!background) {
       state = state.copyWith(

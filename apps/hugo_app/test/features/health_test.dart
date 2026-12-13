@@ -464,4 +464,37 @@ void main() {
       expect(find.byKey(const Key('system-health-unreachable')), findsOneWidget);
     },
   );
+
+  testWidgets(
+    'AC8: disposing HealthScreen before initial microtask refresh completes throws zero exceptions',
+    (WidgetTester tester) async {
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            buildInfoProvider.overrideWithValue(_localBuild),
+            healthAutoRefreshIntervalProvider.overrideWithValue(Duration.zero),
+            fleetVersionCheckIntervalProvider.overrideWithValue(Duration.zero),
+            fleetVersionFetcherProvider.overrideWithValue(
+              () async => _fleetReport(),
+            ),
+            shellPermissionsProvider.overrideWith(
+              (ref) async => ShellPermissions.fromPairs(
+                const <PermissionRequirement>[
+                  PermissionRequirement('platform', 'read'),
+                ],
+              ),
+            ),
+          ],
+          child: MaterialApp(
+            theme: HugoTheme.build(mode: HugoThemeMode.dark),
+            home: const Scaffold(body: HealthScreen()),
+          ),
+        ),
+      );
+      // Immediately unmount before the scheduled microtask refresh executes.
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    },
+  );
 }

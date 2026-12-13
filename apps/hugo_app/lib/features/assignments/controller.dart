@@ -305,6 +305,7 @@ AssignmentBoardColumns _replaceInColumns(
 class AssignmentsController extends Notifier<AssignmentsState> {
   int _generation = 0;
   int _detailGeneration = 0;
+  int _session = 0;
 
   @override
   AssignmentsState build() {
@@ -315,6 +316,7 @@ class AssignmentsController extends Notifier<AssignmentsState> {
     final permissionsAsync = ref.watch(shellPermissionsProvider);
     _generation++;
     _detailGeneration++;
+    _session++;
 
     if (!authState.isSignedIn) {
       return const AssignmentsState(status: HugoScreenStatus.empty);
@@ -349,6 +351,7 @@ class AssignmentsController extends Notifier<AssignmentsState> {
   }
 
   Future<void> load({String? statusFilter}) async {
+    if (!ref.mounted) return;
     final activeFilter = statusFilter ?? state.statusFilter;
     final gen = ++_generation;
 
@@ -382,6 +385,7 @@ class AssignmentsController extends Notifier<AssignmentsState> {
   }
 
   Future<void> refresh({bool silent = false}) async {
+    if (!ref.mounted) return;
     final gen = ++_generation;
     if (!silent) {
       state = state.copyWith(clearErrorMessage: true, clearActionError: true);
@@ -455,8 +459,8 @@ class AssignmentsController extends Notifier<AssignmentsState> {
   }
 
   Future<bool> cancelAssignment(String id, {String? reason}) async {
-    if (state.isCancelling) return false;
-    final opGen = _generation;
+    if (!ref.mounted || state.isCancelling) return false;
+    final session = _session;
     state = state.copyWith(
       isCancelling: true,
       clearActionError: true,
@@ -473,7 +477,7 @@ class AssignmentsController extends Notifier<AssignmentsState> {
             ),
             idempotencyKey: resolveIdempotencyKey(null),
           );
-      if (!ref.mounted || opGen != _generation) return false;
+      if (!ref.mounted || session != _session) return false;
 
       final nextItems = state.items
           .map((item) => item.id == updated.id ? updated : item)
@@ -495,6 +499,7 @@ class AssignmentsController extends Notifier<AssignmentsState> {
             runId: updated.rootRunId ?? '',
           );
 
+      _generation++;
       state = state.copyWith(
         status: filteredItems.isEmpty
             ? HugoScreenStatus.empty
@@ -512,7 +517,7 @@ class AssignmentsController extends Notifier<AssignmentsState> {
       );
       return true;
     } catch (err) {
-      if (!ref.mounted || opGen != _generation) return false;
+      if (!ref.mounted || session != _session) return false;
       final offline = isNetworkOfflineError(err);
       ref.read(hugoDataEventEmitterProvider).warn(
             msg: 'assignment cancel failed',
@@ -525,6 +530,10 @@ class AssignmentsController extends Notifier<AssignmentsState> {
         actionError: _describeError(err, offline: offline),
       );
       return false;
+    } finally {
+      if (ref.mounted && session == _session && state.isCancelling) {
+        state = state.copyWith(isCancelling: false);
+      }
     }
   }
 

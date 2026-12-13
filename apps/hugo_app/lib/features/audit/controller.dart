@@ -300,6 +300,7 @@ class AuditController extends Notifier<AuditState> {
   }
 
   Future<void> load({AuditFilter? filter}) async {
+    if (!ref.mounted) return;
     final activeFilter = filter ?? state.filter;
     final gen = ++_requestGeneration;
 
@@ -326,6 +327,7 @@ class AuditController extends Notifier<AuditState> {
   Future<void> clearFilters() => applyFilter(const AuditFilter());
 
   Future<void> refresh({bool silent = false}) async {
+    if (!ref.mounted) return;
     final gen = ++_requestGeneration;
     if (!silent) {
       state = state.copyWith(isFiltering: true, clearErrorMessage: true);

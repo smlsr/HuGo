@@ -1,7 +1,6 @@
 // Ticket: FL-AUDIT
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
@@ -19,6 +18,8 @@ import 'package:hugo_app/platform/build_info.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'live_env.dart';
+
 const UiBuildInfo _buildInfo = UiBuildInfo(
   version: '0.1.0.80.123456789',
   baseVersion: '0.1.0',
@@ -27,19 +28,6 @@ const UiBuildInfo _buildInfo = UiBuildInfo(
   shortHash: '123456789',
   buildDate: '2026-12-12T12:00:00Z',
 );
-
-Uri? _resolveLiveBaseUrl(Uri? override) {
-  if (override != null) return override;
-  const fromDefine = String.fromEnvironment('HUGO_BASE_URL');
-  if (fromDefine.trim().isNotEmpty) return Uri.parse(fromDefine.trim());
-  final fromEnv = Platform.environment['HUGO_BASE_URL']?.trim() ?? '';
-  if (fromEnv.isNotEmpty) return Uri.parse(fromEnv);
-  final liveFlag = Platform.environment['INTEGRATION_LIVE']?.trim() ?? '';
-  if (liveFlag == '1' || liveFlag.toLowerCase() == 'true') {
-    return Uri.parse('https://hugo.localtest.me');
-  }
-  return null;
-}
 
 class _AuditWireAdapter implements HttpClientAdapter {
   _AuditWireAdapter(this.events);
@@ -105,28 +93,26 @@ void registerAuditIntegrationTests({Uri? liveBaseUrl}) {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
 
-      final resolvedLive = _resolveLiveBaseUrl(liveBaseUrl);
-      if (resolvedLive != null) {
-        final accessToken = Platform.environment['HUGO_ACCESS_TOKEN'] ?? '';
-        final refreshToken = Platform.environment['HUGO_REFRESH_TOKEN'] ?? '';
-        final accountId = Platform.environment['HUGO_ACCOUNT_ID'] ?? 'acct_acme';
+      final env = LiveEnv.resolve(liveBaseUrl);
+      if (env != null) {
+        expect(
+          env.accessToken,
+          isNotEmpty,
+          reason:
+              'Live integration tests require HUGO_ACCESS_TOKEN via --dart-define or env.',
+        );
         final tokenStore = InMemoryAuthTokenStore(
-          accessToken.isNotEmpty
-              ? AuthSessionTokens(
-                  accessToken: accessToken,
-                  refreshToken: refreshToken,
-                  accountId: accountId,
-                )
-              : null,
+          AuthSessionTokens(
+            accessToken: env.accessToken,
+            refreshToken: env.refreshToken,
+            accountId: env.accountId,
+          ),
         );
         addTearDown(tokenStore.dispose);
         final dio = Dio(
           BaseOptions(
-            baseUrl: resolvedLive.toString(),
-            headers: <String, Object?>{
-              if (accessToken.isNotEmpty) 'Authorization': 'Bearer $accessToken',
-              if (accountId.isNotEmpty) 'X-Hugo-Account': accountId,
-            },
+            baseUrl: env.baseUrl.toString(),
+            headers: env.headers,
           ),
         );
         final api = HugoApi(dio: dio);
@@ -136,6 +122,8 @@ void registerAuditIntegrationTests({Uri? liveBaseUrl}) {
             overrides: [
               authTokenStoreProvider.overrideWithValue(tokenStore),
               hugoApiProvider.overrideWithValue(api),
+              fleetVersionCheckIntervalProvider
+                  .overrideWithValue(Duration.zero),
               initialRouteLocationProvider.overrideWithValue(HugoRoutes.audit),
             ],
             child: const HugoApp(),
@@ -177,7 +165,7 @@ void registerAuditIntegrationTests({Uri? liveBaseUrl}) {
         const AuthSessionTokens(
           accessToken: 'tok_int_audit',
           refreshToken: 'ref_int_audit',
-          accountId: 'acct_acme',
+          accountId: kSeedAcmeAccountId,
         ),
       );
       addTearDown(tokenStore.dispose);
@@ -278,7 +266,7 @@ void registerAuditIntegrationTests({Uri? liveBaseUrl}) {
           seq: 1,
           fence: 1,
           at: DateTime.utc(2026, 12, 12, 12, 5),
-          accountId: 'acct_acme',
+          accountId: kSeedAcmeAccountId,
           deviceId: 'dev_host_01',
           data: const AuditAppendedData(
             id: 'aud_03_live',

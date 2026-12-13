@@ -403,9 +403,35 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('owner@acme.test'), findsWidgets);
+      final actorField = tester.widget<HugoTextField>(
+        find.byKey(const Key('audit-filter-actor')),
+      );
+      expect(actorField.controller?.text, 'owner@acme.test');
+      final allowChip = tester.widget<HugoChip>(
+        find.byKey(const Key('audit-outcome-allow')),
+      );
+      expect(allowChip.selected, isTrue);
+
+      // Switching activeAccountIdProvider wipes cached events/export
+      // synchronously and triggers a reload for the new tenant.
+      final callsBeforeSwitch = dataSource.recordedListFilters.length;
+      container
+          .read(activeAccountIdProvider.notifier)
+          .setAccountId('01J0000000000000000000GLOB');
+      final afterSwitch = container.read(auditControllerProvider);
+      expect(afterSwitch.events, isEmpty);
+      expect(afterSwitch.lastExport, isNull);
+      expect(afterSwitch.status, HugoScreenStatus.loading);
+      await tester.pumpAndSettle();
+      expect(
+        dataSource.recordedListFilters.length,
+        greaterThan(callsBeforeSwitch),
+      );
 
       // Sign-out wipes cached events and lastExport immediately.
+      await container.read(auditControllerProvider.notifier).exportCsv();
+      await tester.pumpAndSettle();
+      expect(container.read(auditControllerProvider).lastExport, isNotNull);
       container.read(authStateProvider.notifier).signOut();
       await tester.pumpAndSettle();
       expect(container.read(auditControllerProvider).events, isEmpty);

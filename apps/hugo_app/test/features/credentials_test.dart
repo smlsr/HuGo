@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -19,6 +20,7 @@ class _FakeCredentialsDataSource implements CredentialsDataSource {
 
   final List<Credential> _items;
   Object? listError;
+  Completer<CredentialList>? listCompleter;
 
   final List<CreateCredentialRequest> createdRequests =
       <CreateCredentialRequest>[];
@@ -67,6 +69,11 @@ class _FakeCredentialsDataSource implements CredentialsDataSource {
     int limit = 50,
   }) async {
     if (listError != null) throw listError!;
+    if (listCompleter != null) {
+      final pending = listCompleter!;
+      listCompleter = null;
+      return pending.future;
+    }
     final filtered = _items.where((Credential c) {
       if (scope != null && c.scope != scope) return false;
       if (kind != null && c.kind != kind) return false;
@@ -482,6 +489,119 @@ void main() {
       container.read(authStateProvider.notifier).signOut();
       await tester.pumpAndSettle();
       expect(container.read(credentialsControllerProvider).items, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'AC4_NarrowCreateForm: opening create credential form at 390x844 scrolls cleanly without overflow and saves',
+    (WidgetTester tester) async {
+      final dataSource = _FakeCredentialsDataSource();
+      await _pumpVault(
+        tester,
+        dataSource: dataSource,
+        size: const Size(390, 844),
+      );
+
+      await tester.tap(find.byKey(const Key('credential-new')));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      await tester.ensureVisible(
+        find.byKey(const Key('credential-name-input')),
+      );
+      await tester.enterText(
+        find.byKey(const Key('credential-name-input')),
+        'Mobile Vault Key',
+      );
+      await tester.ensureVisible(
+        find.byKey(const Key('credential-secret-input')),
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('credential-secret-input')),
+        'MobileSecret-DoNotLeak-999',
+      );
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.byKey(const Key('credential-save')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('credential-save')));
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(dataSource.createdRequests.length, 1);
+      expect(find.textContaining('MobileSecret-DoNotLeak-999'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'AC7: scope filter hides non-matching newly created credential and mutations invalidate stale list fetches',
+    (WidgetTester tester) async {
+      final dataSource = _FakeCredentialsDataSource();
+      await _pumpVault(tester, dataSource: dataSource);
+
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(CredentialsScreen)),
+      );
+
+      // Filter strictly to bot-scoped credentials, then create a user-scoped
+      // credential — it must NOT be prepended into the bot-filtered list.
+      await container
+          .read(credentialsControllerProvider.notifier)
+          .setScopeFilter(CredentialScope.bot);
+      await tester.pumpAndSettle();
+      expect(container.read(credentialsControllerProvider).items, isEmpty);
+
+      final createdHidden = await container
+          .read(credentialsControllerProvider.notifier)
+          .createCredential(
+            name: 'User Only Token',
+            kind: CredentialKind.apiToken,
+            scope: CredentialScope.user,
+            sitePatterns: const <String>['https://user.acme.test/*'],
+            secretValue: 'tok_hidden_from_bot_filter',
+          );
+      await tester.pumpAndSettle();
+      expect(createdHidden, isTrue);
+      final hiddenState = container.read(credentialsControllerProvider);
+      expect(hiddenState.items, isEmpty);
+      expect(hiddenState.feedbackMessage, contains('hidden by current filter'));
+
+      // Switch back to all scopes, start an in-flight refresh, commit a
+      // mutation while refresh is pending, then resolve the stale refresh.
+      await container
+          .read(credentialsControllerProvider.notifier)
+          .setScopeFilter(null);
+      await tester.pumpAndSettle();
+
+      final staleRefresh = Completer<CredentialList>();
+      dataSource.listCompleter = staleRefresh;
+      final refreshFuture = container
+          .read(credentialsControllerProvider.notifier)
+          .refresh(silent: true);
+
+      final createdVisible = await container
+          .read(credentialsControllerProvider.notifier)
+          .createCredential(
+            name: 'Fresh Post-Mutation Entry',
+            kind: CredentialKind.apiToken,
+            scope: CredentialScope.user,
+            sitePatterns: const <String>['https://fresh.acme.test/*'],
+            secretValue: 'tok_fresh_visible',
+          );
+      expect(createdVisible, isTrue);
+
+      // Resolve the older list fetch with an empty list — must be discarded.
+      staleRefresh.complete(CredentialList(items: const <Credential>[]));
+      await refreshFuture;
+      await tester.pumpAndSettle();
+
+      expect(
+        container
+            .read(credentialsControllerProvider)
+            .items
+            .any((Credential c) => c.name == 'Fresh Post-Mutation Entry'),
+        isTrue,
+      );
     },
   );
 }

@@ -1,6 +1,5 @@
 // Ticket: FL-ACCOUNT-SETTINGS
 import 'dart:convert';
-import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
@@ -18,6 +17,8 @@ import 'package:hugo_ui/hugo_ui.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'live_env.dart';
+
 const UiBuildInfo _buildInfo = UiBuildInfo(
   version: '0.1.0.80.123456789',
   baseVersion: '0.1.0',
@@ -26,19 +27,6 @@ const UiBuildInfo _buildInfo = UiBuildInfo(
   shortHash: '123456789',
   buildDate: '2026-12-12T12:00:00Z',
 );
-
-Uri? _resolveLiveBaseUrl(Uri? override) {
-  if (override != null) return override;
-  const fromDefine = String.fromEnvironment('HUGO_BASE_URL');
-  if (fromDefine.trim().isNotEmpty) return Uri.parse(fromDefine.trim());
-  final fromEnv = Platform.environment['HUGO_BASE_URL']?.trim() ?? '';
-  if (fromEnv.isNotEmpty) return Uri.parse(fromEnv);
-  final liveFlag = Platform.environment['INTEGRATION_LIVE']?.trim() ?? '';
-  if (liveFlag == '1' || liveFlag.toLowerCase() == 'true') {
-    return Uri.parse('https://hugo.localtest.me');
-  }
-  return null;
-}
 
 class _SettingsWireAdapter implements HttpClientAdapter {
   _SettingsWireAdapter({this.endpointsReturn501 = false});
@@ -64,17 +52,17 @@ class _SettingsWireAdapter implements HttpClientAdapter {
         sub: 'user:usr_owner',
         email: 'owner@acme.test',
         displayName: 'Acme Owner',
-        accountId: 'acct_acme',
+        accountId: kSeedAcmeAccountId,
         accountSlug: 'acme',
-        acct: 'acct_acme',
-        domain: 'acct:acct_acme',
+        acct: kSeedAcmeAccountId,
+        domain: 'acct:$kSeedAcmeAccountId',
       );
       return _json(200, me.toJson());
     }
 
-    if (method == 'GET' && path == '/api/v1/accounts/acct_acme') {
+    if (method == 'GET' && path == '/api/v1/accounts/$kSeedAcmeAccountId') {
       final acct = Account(
-        id: 'acct_acme',
+        id: kSeedAcmeAccountId,
         name: 'Acme Corp',
         slug: 'acme',
         planId: 'plan_team',
@@ -174,28 +162,26 @@ void registerAccountSettingsIntegrationTests({Uri? liveBaseUrl}) {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
 
-      final resolvedLive = _resolveLiveBaseUrl(liveBaseUrl);
-      if (resolvedLive != null) {
-        final accessToken = Platform.environment['HUGO_ACCESS_TOKEN'] ?? '';
-        final refreshToken = Platform.environment['HUGO_REFRESH_TOKEN'] ?? '';
-        final accountId = Platform.environment['HUGO_ACCOUNT_ID'] ?? 'acct_acme';
+      final env = LiveEnv.resolve(liveBaseUrl);
+      if (env != null) {
+        expect(
+          env.accessToken,
+          isNotEmpty,
+          reason:
+              'Live integration tests require HUGO_ACCESS_TOKEN via --dart-define or env.',
+        );
         final tokenStore = InMemoryAuthTokenStore(
-          accessToken.isNotEmpty
-              ? AuthSessionTokens(
-                  accessToken: accessToken,
-                  refreshToken: refreshToken,
-                  accountId: accountId,
-                )
-              : null,
+          AuthSessionTokens(
+            accessToken: env.accessToken,
+            refreshToken: env.refreshToken,
+            accountId: env.accountId,
+          ),
         );
         addTearDown(tokenStore.dispose);
         final dio = Dio(
           BaseOptions(
-            baseUrl: resolvedLive.toString(),
-            headers: <String, Object?>{
-              if (accessToken.isNotEmpty) 'Authorization': 'Bearer $accessToken',
-              if (accountId.isNotEmpty) 'X-Hugo-Account': accountId,
-            },
+            baseUrl: env.baseUrl.toString(),
+            headers: env.headers,
           ),
         );
         final api = HugoApi(dio: dio);
@@ -205,6 +191,8 @@ void registerAccountSettingsIntegrationTests({Uri? liveBaseUrl}) {
             overrides: [
               authTokenStoreProvider.overrideWithValue(tokenStore),
               hugoApiProvider.overrideWithValue(api),
+              fleetVersionCheckIntervalProvider
+                  .overrideWithValue(Duration.zero),
               initialRouteLocationProvider
                   .overrideWithValue(HugoRoutes.settings),
             ],
@@ -225,7 +213,7 @@ void registerAccountSettingsIntegrationTests({Uri? liveBaseUrl}) {
         const AuthSessionTokens(
           accessToken: 'tok_int_settings',
           refreshToken: 'ref_int_settings',
-          accountId: 'acct_acme',
+          accountId: kSeedAcmeAccountId,
         ),
       );
       addTearDown(tokenStore.dispose);

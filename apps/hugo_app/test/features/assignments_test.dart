@@ -22,6 +22,7 @@ class _FakeAssignmentsDataSource implements AssignmentsDataSource {
   Object? listError;
   final Map<String, Completer<Assignment>> detailCompleters =
       <String, Completer<Assignment>>{};
+  Completer<Assignment>? cancelCompleter;
   final List<String?> recordedStatusFilters = <String?>[];
   final List<String?> recordedRootIds = <String?>[];
   final List<String> cancelledIds = <String>[];
@@ -144,6 +145,14 @@ class _FakeAssignmentsDataSource implements AssignmentsDataSource {
     String? idempotencyKey,
   }) async {
     cancelledIds.add(id);
+    if (cancelCompleter != null) {
+      final resolved = await cancelCompleter!.future;
+      final idx = _items.indexWhere((Assignment a) => a.id == resolved.id);
+      if (idx >= 0) {
+        _items[idx] = resolved;
+      }
+      return resolved;
+    }
     final idx = _items.indexWhere((Assignment a) => a.id == id);
     final updated = _items[idx].copyWith(status: AssignmentStatusEnum.cancelled);
     _items[idx] = updated;
@@ -170,6 +179,7 @@ Future<void> _pumpAssignments(
   required _FakeAssignmentsDataSource dataSource,
   ShellPermissions? permissions,
   HugoScreenStatus? forcedStatus,
+  Stream<HugoEvent>? events,
   Size size = const Size(1280, 800),
   Key? scopeKey,
 }) async {
@@ -194,7 +204,7 @@ Future<void> _pumpAssignments(
         authTokenStoreProvider.overrideWithValue(tokenStore),
         assignmentsDataSourceProvider.overrideWithValue(dataSource),
         allEventsProvider.overrideWith(
-          (ref) => const Stream<HugoEvent>.empty(),
+          (ref) => events ?? const Stream<HugoEvent>.empty(),
         ),
         shellPermissionsProvider.overrideWith(
           (ref) async => permissions ?? _ownerAssignmentPermissions(),
@@ -418,6 +428,81 @@ void main() {
       expect(find.byKey(const Key('assignments-forbidden')), findsOneWidget);
       expect(find.byKey(const Key('assignment-filter-status')), findsNothing);
       expect(deniedSource.recordedStatusFilters, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'AC7: concurrent AssignmentUpdatedEvent during cancelAssignment never deadlocks isCancelling',
+    (WidgetTester tester) async {
+      final events = StreamController<HugoEvent>.broadcast();
+      addTearDown(events.close);
+
+      final cancelCompleter = Completer<Assignment>();
+      final dataSource = _FakeAssignmentsDataSource()
+        ..cancelCompleter = cancelCompleter;
+      await _pumpAssignments(
+        tester,
+        dataSource: dataSource,
+        events: events.stream,
+      );
+
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(AssignmentsScreen)),
+      );
+      final cancelFuture = container
+          .read(assignmentsControllerProvider.notifier)
+          .cancelAssignment('asg_root_01', reason: 'operator override');
+      await tester.pump();
+      expect(container.read(assignmentsControllerProvider).isCancelling, isTrue);
+
+      // Emit a live AssignmentUpdatedEvent while cancel is still in flight;
+      // this triggers refresh(silent: true) and advances _generation.
+      events.add(
+        AssignmentUpdatedEvent(
+          seq: 1,
+          fence: 1,
+          at: DateTime.utc(2026, 12, 12, 12, 1),
+          accountId: '01J0000000000000000000ACME',
+          deviceId: 'dev_host_01',
+          data: const AssignmentUpdatedData(
+            assignmentId: 'asg_root_01',
+            rootId: 'asg_root_01',
+            requesterBotId: 'bot_atlas',
+            assigneeBotId: 'bot_scout',
+            mode: 'work',
+            status: 'working',
+            depth: 1,
+            artifactCount: 1,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      cancelCompleter.complete(
+        _FakeAssignmentsDataSource._defaultAssignments()
+            .first
+            .copyWith(status: AssignmentStatusEnum.cancelled),
+      );
+      final firstCancelled = await cancelFuture;
+      await tester.pumpAndSettle();
+
+      expect(firstCancelled, isTrue);
+      expect(
+        container.read(assignmentsControllerProvider).isCancelling,
+        isFalse,
+      );
+
+      // A subsequent cancel call must proceed cleanly instead of deadlocking.
+      dataSource.cancelCompleter = null;
+      final secondCancelled = await container
+          .read(assignmentsControllerProvider.notifier)
+          .cancelAssignment('asg_child_02');
+      expect(secondCancelled, isTrue);
+      expect(
+        container.read(assignmentsControllerProvider).isCancelling,
+        isFalse,
+      );
+      expect(dataSource.cancelledIds, <String>['asg_root_01', 'asg_child_02']);
     },
   );
 }

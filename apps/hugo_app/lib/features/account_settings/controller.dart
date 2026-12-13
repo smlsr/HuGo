@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:hugo_api/hugo_api.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../app/auth_state.dart';
 import '../../app/screen_state.dart';
@@ -252,11 +253,12 @@ final accountSettingsDataSourceProvider = Provider<AccountSettingsDataSource>(
   ),
 );
 
-/// Stable per-install/session device push token string so repeated toggle-on
-/// calls reuse the backend's `(user, token)` deduplication key instead of
-/// inserting orphan push token rows (`internal/cloud/api/push/handlers.go`).
+/// Unique per-process device push token string so repeated toggle-on calls
+/// within a session reuse `(user, token)` deduplication without colliding
+/// across separate installs/devices (`internal/cloud/api/push/handlers.go`).
 final stableDevicePushTokenProvider = Provider<String>(
-  (ref) => 'hugo-device-token-${resolveClientPlatformLabel()}',
+  (ref) =>
+      'hugo-device-token-${resolveClientPlatformLabel()}-${const Uuid().v4()}',
 );
 
 /// Supplies a device push token for `registerPushToken` (never logged or
@@ -274,7 +276,12 @@ final pushTokenSupplierProvider = Provider<Future<String> Function()>(
 /// instead of HTTP 501.
 class LocalPushTokenIdStore extends Notifier<Map<String, String>> {
   @override
-  Map<String, String> build() => const <String, String>{};
+  Map<String, String> build() {
+    ref.watch(
+      authStateProvider.select((AuthState a) => (a.status, a.userId)),
+    );
+    return const <String, String>{};
+  }
 
   static String _key(String accountId) =>
       '${accountId.trim()}|${resolveClientPlatformLabel()}';
@@ -379,6 +386,7 @@ class AccountSettingsState {
 /// Riverpod controller for S22 Account and settings (`FL-ACCOUNT-SETTINGS`).
 class AccountSettingsController extends Notifier<AccountSettingsState> {
   int _generation = 0;
+  int _session = 0;
 
   @override
   AccountSettingsState build() {
@@ -387,6 +395,7 @@ class AccountSettingsController extends Notifier<AccountSettingsState> {
     final authState = ref.watch(authStateProvider);
     ref.watch(activeAccountIdProvider);
     _generation++;
+    _session++;
 
     if (!authState.isSignedIn) {
       return const AccountSettingsState(status: HugoScreenStatus.empty);
@@ -407,6 +416,7 @@ class AccountSettingsController extends Notifier<AccountSettingsState> {
   }
 
   Future<void> load() async {
+    if (!ref.mounted) return;
     final gen = ++_generation;
     state = state.copyWith(
       status: HugoScreenStatus.loading,
@@ -494,8 +504,8 @@ class AccountSettingsController extends Notifier<AccountSettingsState> {
   }
 
   Future<void> togglePushNotifications() async {
-    if (state.isUpdatingPush) return;
-    final toggleGen = _generation;
+    if (!ref.mounted || state.isUpdatingPush) return;
+    final session = _session;
 
     state = state.copyWith(
       isUpdatingPush: true,
@@ -515,7 +525,7 @@ class AccountSettingsController extends Notifier<AccountSettingsState> {
           tokenId: existingId,
           idempotencyKey: resolveIdempotencyKey(null),
         );
-        if (!ref.mounted || toggleGen != _generation) return;
+        if (!ref.mounted || session != _session) return;
 
         ref
             .read(localPushTokenIdStoreProvider.notifier)
@@ -527,7 +537,7 @@ class AccountSettingsController extends Notifier<AccountSettingsState> {
         } catch (_) {
           // 501/404 expected prior to CAP-NOTIFY-UNIVERSAL; keep local state.
         }
-        if (!ref.mounted || toggleGen != _generation) return;
+        if (!ref.mounted || session != _session) return;
 
         final remainingTokenId = nextEndpoints.isNotEmpty
             ? selectActivePushTokenId(nextEndpoints)
@@ -541,6 +551,7 @@ class AccountSettingsController extends Notifier<AccountSettingsState> {
               accountId: accountKey,
             );
 
+        _generation++;
         state = state.copyWith(
           isUpdatingPush: false,
           endpoints: nextEndpoints,
@@ -560,7 +571,7 @@ class AccountSettingsController extends Notifier<AccountSettingsState> {
           ),
           idempotencyKey: resolveIdempotencyKey(null),
         );
-        if (!ref.mounted || toggleGen != _generation) return;
+        if (!ref.mounted || session != _session) return;
 
         ref
             .read(localPushTokenIdStoreProvider.notifier)
@@ -572,7 +583,7 @@ class AccountSettingsController extends Notifier<AccountSettingsState> {
         } catch (_) {
           // 501/404 expected prior to CAP-NOTIFY-UNIVERSAL; keep local state.
         }
-        if (!ref.mounted || toggleGen != _generation) return;
+        if (!ref.mounted || session != _session) return;
 
         ref.read(hugoDataEventEmitterProvider).info(
               msg: 'push token registered',
@@ -580,6 +591,7 @@ class AccountSettingsController extends Notifier<AccountSettingsState> {
               accountId: accountKey,
             );
 
+        _generation++;
         state = state.copyWith(
           isUpdatingPush: false,
           endpoints: nextEndpoints,
@@ -588,7 +600,7 @@ class AccountSettingsController extends Notifier<AccountSettingsState> {
         );
       }
     } catch (err) {
-      if (!ref.mounted || toggleGen != _generation) return;
+      if (!ref.mounted || session != _session) return;
       final offline = isNetworkOfflineError(err);
       ref.read(hugoDataEventEmitterProvider).warn(
             msg: 'push notification toggle failed',
@@ -602,16 +614,24 @@ class AccountSettingsController extends Notifier<AccountSettingsState> {
         status: offline ? HugoScreenStatus.offline : state.status,
         actionError: _describeError(err, offline: offline),
       );
+    } finally {
+      if (ref.mounted && session == _session && state.isUpdatingPush) {
+        state = state.copyWith(isUpdatingPush: false);
+      }
     }
   }
 
   Future<bool> logout() async {
-    if (state.isLoggingOut) return false;
+    if (!ref.mounted || state.isLoggingOut) return false;
     state = state.copyWith(
       isLoggingOut: true,
       clearActionError: true,
       clearFeedbackMessage: true,
     );
+
+    _session++;
+    _generation++;
+    ref.read(localPushTokenIdStoreProvider.notifier).clearAll();
 
     try {
       await ref.read(accountSettingsDataSourceProvider).logout();
@@ -619,14 +639,12 @@ class AccountSettingsController extends Notifier<AccountSettingsState> {
       // Always revoke local auth session even if server logout failed.
     }
 
-    if (!ref.mounted) return false;
+    if (!ref.mounted) return true;
     ref.read(hugoDataEventEmitterProvider).info(
           msg: 'user signed out',
           outcome: 'fl_account_settings_logout',
           accountId: state.me?.accountId ?? ref.read(activeAccountIdProvider),
         );
-    _generation++;
-    ref.read(localPushTokenIdStoreProvider.notifier).clearAll();
     state = const AccountSettingsState(status: HugoScreenStatus.empty);
     ref.read(authStateProvider.notifier).signOut();
     return true;

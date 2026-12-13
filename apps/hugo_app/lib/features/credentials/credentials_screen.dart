@@ -93,6 +93,7 @@ class _CredentialsScreenState extends ConsumerState<CredentialsScreen> {
   String? _syncedGrantsForId;
   int? _syncedGrantsVersion;
   String? _syncedGrantsValue;
+  ProviderSubscription<Credential?>? _selectedCredentialSub;
 
   @override
   void initState() {
@@ -103,10 +104,16 @@ class _CredentialsScreenState extends ConsumerState<CredentialsScreen> {
     _secretController = TextEditingController();
     _rotateSecretController = TextEditingController();
     _grantsController = TextEditingController();
+    _selectedCredentialSub = ref.listenManual<Credential?>(
+      credentialsControllerProvider.select((s) => s.selectedCredential),
+      (_, Credential? next) => _syncGrantsController(next),
+      fireImmediately: true,
+    );
   }
 
   @override
   void dispose() {
+    _selectedCredentialSub?.close();
     _secretController.clear();
     _rotateSecretController.clear();
     _nameController.dispose();
@@ -235,8 +242,6 @@ class _CredentialsScreenState extends ConsumerState<CredentialsScreen> {
     final canAdmin = permissions.can('credential', 'admin');
     final effectiveStatus = widget.forcedStatus ?? vaultState.status;
 
-    _syncGrantsController(vaultState.selectedCredential);
-
     return KeyedSubtree(
       key: const Key('credentials-page'),
       child: LayoutBuilder(
@@ -288,33 +293,42 @@ class _CredentialsScreenState extends ConsumerState<CredentialsScreen> {
                   ),
                 ),
               if (_showCreateForm && canWrite)
-                _CreateCredentialForm(
-                  isWide: isWide,
-                  canAdmin: canAdmin,
-                  isSaving: vaultState.isSaving,
-                  nameController: _nameController,
-                  sitesController: _sitesController,
-                  usernameController: _usernameController,
-                  secretController: _secretController,
-                  selectedKind: _createKind,
-                  selectedScope: _createScope,
-                  onKindChanged: (CredentialKind kind) {
-                    setState(() {
-                      _createKind = kind;
-                    });
-                  },
-                  onScopeChanged: (CredentialScope scope) {
-                    setState(() {
-                      _createScope = scope;
-                    });
-                  },
-                  onSave: _submitCreate,
-                  onCancel: () {
-                    _secretController.clear();
-                    setState(() {
-                      _showCreateForm = false;
-                    });
-                  },
+                ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxHeight: constraints.hasBoundedHeight
+                        ? constraints.maxHeight * 0.55
+                        : double.infinity,
+                  ),
+                  child: SingleChildScrollView(
+                    child: _CreateCredentialForm(
+                      isWide: isWide,
+                      canAdmin: canAdmin,
+                      isSaving: vaultState.isSaving,
+                      nameController: _nameController,
+                      sitesController: _sitesController,
+                      usernameController: _usernameController,
+                      secretController: _secretController,
+                      selectedKind: _createKind,
+                      selectedScope: _createScope,
+                      onKindChanged: (CredentialKind kind) {
+                        setState(() {
+                          _createKind = kind;
+                        });
+                      },
+                      onScopeChanged: (CredentialScope scope) {
+                        setState(() {
+                          _createScope = scope;
+                        });
+                      },
+                      onSave: _submitCreate,
+                      onCancel: () {
+                        _secretController.clear();
+                        setState(() {
+                          _showCreateForm = false;
+                        });
+                      },
+                    ),
+                  ),
                 ),
               Expanded(
                 child: !canRead &&
