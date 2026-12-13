@@ -21,7 +21,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -92,7 +91,6 @@ type BotRepo interface {
 // DeviceRepo verifies tenant-scoped device existence, ownership, and revocation.
 type DeviceRepo interface {
 	Get(ctx context.Context, id string) (devices.Device, error)
-	List(ctx context.Context, opts ports.ListOpts) (ports.Page[devices.Device], error)
 }
 
 // BotLeaseRepo looks up the active writer lease for a bot within a tenant.
@@ -122,9 +120,9 @@ type DeviceResolver interface {
 	ResolveDevice(ctx context.Context, accountID, botID string) (string, error)
 }
 
-// StoreDeviceResolver resolves an active, non-revoked companion or host device
-// for a bot using tenant-scoped bot_leases, bots + computers placement, and
-// active devices rows.
+// StoreDeviceResolver resolves the bound, non-revoked companion or host device
+// for a specific bot using tenant-scoped bots, bot_leases, computers, and
+// devices repositories. It never scans or falls back to unrelated tenant devices.
 type StoreDeviceResolver struct {
 	bots      BotRepo
 	devices   DeviceRepo
@@ -154,9 +152,13 @@ func NewStoreDeviceResolver(
 	}
 }
 
-// ResolveDevice returns the active, non-revoked device ULID for (accountID, botID).
-// Precedence: active unexpired bot_lease -> bot.ComputerID -> computer.DeviceID
-// -> active non-revoked tenant device ranked by bot.Placement and recency.
+// ResolveDevice returns the non-revoked device ULID bound to (accountID, botID).
+// Cloud-placed bots and bots with neither a bot_leases row nor a companion
+// computer binding return "", nil so CreateResearchBundle executes locally in
+// cloud via h.gatherer.StartBundle. Disconnected bots with an expired
+// bot_leases row still resolve to that bot's own non-revoked device so
+// Forwarder -> ErrBotOffline -> Commands.Enqueue queues to the right device
+// rather than jumping to another bot's device.
 func (r *StoreDeviceResolver) ResolveDevice(ctx context.Context, accountID, botID string) (string, error) {
 	if r == nil || r.devices == nil {
 		return "", nil
@@ -167,34 +169,45 @@ func (r *StoreDeviceResolver) ResolveDevice(ctx context.Context, accountID, botI
 		return "", nil
 	}
 	acctCtx := ports.WithAccount(ctx, acct)
-	now := r.clock.Now().UTC()
 
-	// 1. Active unexpired writer lease for this bot.
+	var (
+		bot       storebots.Bot
+		hasBot    bool
+		placement string
+	)
+	if r.bots != nil {
+		b, err := r.bots.Get(acctCtx, botID)
+		if err != nil || (b.AccountID != "" && b.AccountID != acct) || b.DeletedAt != nil {
+			return "", nil
+		}
+		bot = b
+		hasBot = true
+		placement = strings.ToLower(strings.TrimSpace(bot.Placement))
+		if placement == "cloud" {
+			return "", nil
+		}
+	}
+
+	// 1. Bot's own lease row (active OR expired, provided the bound device is
+	//    still owned by this tenant and non-revoked). An expired lease keeps
+	//    routing offline companion/host bots to Forwarder -> ErrBotOffline ->
+	//    offline command queue on THAT bot's device.
 	if r.leases != nil {
 		if leaseRow, err := r.leases.Get(acctCtx, botID); err == nil &&
 			strings.TrimSpace(leaseRow.DeviceID) != "" &&
-			(leaseRow.AccountID == "" || leaseRow.AccountID == acct) &&
-			!leaseRow.ExpiresAt.IsZero() && leaseRow.ExpiresAt.After(now) {
+			(leaseRow.AccountID == "" || leaseRow.AccountID == acct) {
 			if devID, ok := r.activeDevice(acctCtx, acct, leaseRow.DeviceID); ok {
 				return devID, nil
 			}
+			// Leased device was revoked or missing: only permit this bot's own
+			// explicitly bound companion computer (never another bot's device).
 		}
 	}
 
-	// 2. Bot's bound Computer -> DeviceID.
-	var (
-		bot    storebots.Bot
-		hasBot bool
-	)
-	if r.bots != nil {
-		if b, err := r.bots.Get(acctCtx, botID); err == nil &&
-			(b.AccountID == "" || b.AccountID == acct) &&
-			b.DeletedAt == nil {
-			bot = b
-			hasBot = true
-		}
-	}
-	if hasBot && bot.ComputerID != nil && strings.TrimSpace(*bot.ComputerID) != "" && r.computers != nil {
+	// 2. Companion-placed bot's own bound Computer -> DeviceID.
+	if hasBot && isCompanionPlacement(placement) &&
+		bot.ComputerID != nil && strings.TrimSpace(*bot.ComputerID) != "" &&
+		r.computers != nil {
 		if comp, err := r.computers.Get(acctCtx, strings.TrimSpace(*bot.ComputerID)); err == nil &&
 			(comp.AccountID == "" || comp.AccountID == acct) &&
 			comp.DeviceID != nil && strings.TrimSpace(*comp.DeviceID) != "" {
@@ -204,58 +217,7 @@ func (r *StoreDeviceResolver) ResolveDevice(ctx context.Context, accountID, botI
 		}
 	}
 
-	// 3. Tenant's active non-revoked device matching bot placement & recency.
-	page, err := r.devices.List(acctCtx, ports.ListOpts{
-		Limit:  defaultPageLimit,
-		Filter: map[string]string{"revoked": "false"},
-	})
-	if errors.Is(err, ports.ErrInvalidInput) {
-		page, err = r.devices.List(acctCtx, ports.ListOpts{Limit: defaultPageLimit})
-	}
-	if err != nil || len(page.Items) == 0 {
-		return "", nil
-	}
-
-	candidates := make([]devices.Device, 0, len(page.Items))
-	for _, d := range page.Items {
-		if d.RevokedAt != nil {
-			continue
-		}
-		if d.AccountID != "" && d.AccountID != acct {
-			continue
-		}
-		if strings.TrimSpace(d.ID) == "" {
-			continue
-		}
-		candidates = append(candidates, d)
-	}
-	if len(candidates) == 0 {
-		return "", nil
-	}
-
-	placement := ""
-	if hasBot {
-		placement = strings.ToLower(strings.TrimSpace(bot.Placement))
-	}
-	sort.Slice(candidates, func(i, j int) bool {
-		ri := deviceKindRank(placement, candidates[i].Kind)
-		rj := deviceKindRank(placement, candidates[j].Kind)
-		if ri != rj {
-			return ri < rj
-		}
-		ti := candidates[i].LastSeenAt
-		tj := candidates[j].LastSeenAt
-		switch {
-		case ti != nil && tj != nil && !ti.Equal(*tj):
-			return ti.After(*tj)
-		case ti != nil && tj == nil:
-			return true
-		case ti == nil && tj != nil:
-			return false
-		}
-		return candidates[i].ID < candidates[j].ID
-	})
-	return candidates[0].ID, nil
+	return "", nil
 }
 
 func (r *StoreDeviceResolver) activeDevice(acctCtx context.Context, acct, rawDeviceID string) (string, bool) {
@@ -276,31 +238,12 @@ func (r *StoreDeviceResolver) activeDevice(acctCtx context.Context, acct, rawDev
 	return dev.ID, true
 }
 
-func deviceKindRank(placement, kind string) int {
-	k := strings.ToLower(strings.TrimSpace(kind))
-	switch placement {
-	case "companion", "cloud", "computer":
-		switch k {
-		case devices.DeviceKindCompanion:
-			return 0
-		case devices.DeviceKindServer:
-			return 1
-		case devices.DeviceKindDesktop:
-			return 2
-		default:
-			return 3
-		}
+func isCompanionPlacement(placement string) bool {
+	switch strings.ToLower(strings.TrimSpace(placement)) {
+	case "companion", "host_with_failover", "computer":
+		return true
 	default:
-		switch k {
-		case devices.DeviceKindDesktop:
-			return 0
-		case devices.DeviceKindServer:
-			return 1
-		case devices.DeviceKindCompanion:
-			return 2
-		default:
-			return 3
-		}
+		return false
 	}
 }
 
@@ -564,6 +507,12 @@ func (h *Handler) ListResearchBundles(
 		}, nil
 	}
 
+	for _, row := range page.Items {
+		if isTerminalResearchStatus(row.Status) {
+			h.forgetBundleDevice(row.AccountID, row.ID)
+		}
+	}
+
 	body := gen.ResearchBundleList{
 		Items: items,
 	}
@@ -810,10 +759,10 @@ func (h *Handler) CreateResearchBundle(
 			}, nil
 		}
 
-		if deviceID != "" {
+		dispatchMode := h.dispatchStartToCompanion(acctCtx, deviceID, row, subQuestions)
+		if deviceID != "" && dispatchMode != gen.Local {
 			h.rememberBundleDevice(principal.AccountID, row.ID, deviceID)
 		}
-		dispatchMode := h.dispatchStartToCompanion(acctCtx, deviceID, row, subQuestions)
 		h.publishBundleEvent(acctCtx, row, deviceID, 0, 0)
 		detail = h.buildDetailFromRow(acctCtx, row, nil, nil)
 		detail.DispatchMode = &dispatchMode
@@ -911,6 +860,10 @@ func (h *Handler) GetResearchBundle(
 				problemBody(ctx, http.StatusInternalServerError, httpx.CodeInternal, "Internal error", "failed to load research bundle"),
 			),
 		}, nil
+	}
+
+	if isTerminalResearchStatus(row.Status) {
+		h.forgetBundleDevice(row.AccountID, row.ID)
 	}
 
 	detail := h.buildDetailFromRow(acctCtx, row, sources, notes)
@@ -1176,6 +1129,9 @@ func (h *Handler) ExportResearchArtifact(
 				problemBody(ctx, http.StatusNotFound, httpx.CodeNotFound, "Not found", "research bundle not found"),
 			),
 		}, nil
+	}
+	if isTerminalResearchStatus(row.Status) {
+		h.forgetBundleDevice(row.AccountID, row.ID)
 	}
 
 	version := buildinfo.FullVersion()
@@ -1496,6 +1452,15 @@ func (h *Handler) isActiveTenantDevice(acctCtx context.Context, accountID, devic
 	return dev.RevokedAt == nil
 }
 
+func isTerminalResearchStatus(status string) bool {
+	switch portprodcap.ResearchStatus(strings.ToLower(strings.TrimSpace(status))) {
+	case portprodcap.ResearchStatusDone, portprodcap.ResearchStatusFailed:
+		return true
+	default:
+		return false
+	}
+}
+
 func (h *Handler) rememberBundleDevice(accountID, bundleID, deviceID string) {
 	acct := strings.TrimSpace(accountID)
 	bid := strings.TrimSpace(bundleID)
@@ -1508,37 +1473,61 @@ func (h *Handler) rememberBundleDevice(accountID, bundleID, deviceID string) {
 	if h.bundleDevices == nil {
 		h.bundleDevices = make(map[string]map[string]string)
 	}
-	if h.bundleDevices[acct] == nil {
-		h.bundleDevices[acct] = make(map[string]string)
+	if m := h.bundleDevices[acct]; m != nil {
+		if _, exists := m[bid]; exists {
+			m[bid] = did
+			return
+		}
 	}
-	if _, exists := h.bundleDevices[acct][bid]; !exists {
-		if h.bundleDeviceTotal >= maxTrackedBundleDevs {
-			for evictAcct, m := range h.bundleDevices {
-				for evictBid := range m {
-					delete(m, evictBid)
-					h.bundleDeviceTotal--
-					if len(m) == 0 {
-						delete(h.bundleDevices, evictAcct)
-					}
-					break
+	for h.bundleDeviceTotal >= maxTrackedBundleDevs {
+		evicted := false
+		for evictAcct, m := range h.bundleDevices {
+			if len(m) == 0 {
+				delete(h.bundleDevices, evictAcct)
+				continue
+			}
+			for evictBid := range m {
+				delete(m, evictBid)
+				h.bundleDeviceTotal--
+				if len(m) == 0 {
+					delete(h.bundleDevices, evictAcct)
 				}
+				evicted = true
+				break
+			}
+			if evicted {
 				break
 			}
 		}
-		h.bundleDeviceTotal++
+		if !evicted {
+			h.bundleDeviceTotal = 0
+			break
+		}
+	}
+	if h.bundleDevices[acct] == nil {
+		h.bundleDevices[acct] = make(map[string]string)
 	}
 	h.bundleDevices[acct][bid] = did
+	h.bundleDeviceTotal++
 }
 
-func (h *Handler) lookupBundleDevice(accountID, bundleID string) string {
+func (h *Handler) lookupBundleDevice(accountID, bundleID string) (string, bool) {
 	acct := strings.TrimSpace(accountID)
 	bid := strings.TrimSpace(bundleID)
 	if acct == "" || bid == "" {
-		return ""
+		return "", false
 	}
 	h.bundleDeviceMu.RLock()
 	defer h.bundleDeviceMu.RUnlock()
-	return h.bundleDevices[acct][bid]
+	m := h.bundleDevices[acct]
+	if m == nil {
+		return "", false
+	}
+	devID, ok := m[bid]
+	if !ok || strings.TrimSpace(devID) == "" {
+		return "", false
+	}
+	return devID, true
 }
 
 func (h *Handler) forgetBundleDevice(accountID, bundleID string) {
@@ -1561,11 +1550,13 @@ func (h *Handler) forgetBundleDevice(accountID, bundleID string) {
 }
 
 func (h *Handler) dispatchCancelToCompanion(acctCtx context.Context, row storeprodcap.ResearchBundle) string {
-	deviceID := h.lookupBundleDevice(row.AccountID, row.ID)
-	if deviceID != "" && !h.isActiveTenantDevice(acctCtx, row.AccountID, deviceID) {
-		deviceID = ""
-	}
-	if deviceID == "" && h.deviceResolver != nil {
+	var deviceID string
+	if pinnedDeviceID, wasPinned := h.lookupBundleDevice(row.AccountID, row.ID); wasPinned {
+		if !h.isActiveTenantDevice(acctCtx, row.AccountID, pinnedDeviceID) {
+			return ""
+		}
+		deviceID = pinnedDeviceID
+	} else if h.deviceResolver != nil {
 		if resolved, err := h.deviceResolver.ResolveDevice(acctCtx, row.AccountID, row.BotID); err == nil {
 			candidate := strings.TrimSpace(resolved)
 			if candidate != "" && h.isActiveTenantDevice(acctCtx, row.AccountID, candidate) {
@@ -1780,6 +1771,9 @@ func (h *Handler) refreshSignedExportFields(acctCtx context.Context, accountID s
 		}); err == nil && (row.AccountID == "" || row.AccountID == accountID) {
 			storageTier = row.StorageTier
 			artifactSHA = derefStr(row.ArtifactBlobSHA)
+			if isTerminalResearchStatus(row.Status) {
+				h.forgetBundleDevice(row.AccountID, row.ID)
+			}
 		}
 	}
 	if strings.TrimSpace(artifactSHA) == "" {

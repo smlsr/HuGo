@@ -33,6 +33,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/research/gatherer"
 	"github.com/hugo-ai/hugo/internal/store/approvals"
 	storebots "github.com/hugo-ai/hugo/internal/store/bots"
+	"github.com/hugo-ai/hugo/internal/store/computers"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	"github.com/hugo-ai/hugo/internal/store/devices"
 	"github.com/hugo-ai/hugo/internal/store/migrate"
@@ -2002,5 +2003,274 @@ func TestBusEventsUseCanonicalEventEnvelope(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			t.Fatalf("timed out waiting for event[%d] (%s)", i, wantStatus)
 		}
+	}
+}
+
+type stubComputerRepo struct {
+	items map[string]computers.Computer
+}
+
+func (s *stubComputerRepo) Get(_ context.Context, id string) (computers.Computer, error) {
+	if c, ok := s.items[id]; ok {
+		return c, nil
+	}
+	return computers.Computer{}, ports.ErrNotFound
+}
+
+// TestStoreDeviceResolverStrictBotScopingAndExpiredLease verifies Bugbot Round 2
+// Finding 1: StoreDeviceResolver never scans or falls back to unrelated tenant
+// devices; cloud-placed and unleased host bots return "" so CreateResearchBundle
+// executes locally in cloud via h.gatherer.StartBundle; expired bot_leases rows
+// still route disconnected companion/host bots to Forwarder -> ErrBotOffline ->
+// offline command queue for THAT bot's own device; and revoked leased devices
+// never jump to another bot's device.
+func TestStoreDeviceResolverStrictBotScopingAndExpiredLease(t *testing.T) {
+	const (
+		cloudBotID            = "01J0CLDB000000000000000001"
+		unleasedHostBotID     = "01J0HSTB000000000000000002"
+		expiredLeaseBotID     = "01J0EXPB000000000000000003"
+		revokedLeaseBotID     = "01J0REVB000000000000000004"
+		unleasedCompBotID     = "01J0CMPB000000000000000005"
+		boundCompBotID        = "01J0BCMB000000000000000006"
+		boundComputerID       = "01J0COMP000000000000000001"
+		unrelatedTenantDevID  = acmeDeviceID
+		botSpecificCompanion  = acmeSecondDeviceID
+	)
+
+	ownerAcme := mintToken(t, acmeOwnerID, "owner@acme.test", acmeAccountID, "acme")
+	fixedNow := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	fwd := &stubForwarder{offline: true}
+	cmds := &stubCommands{}
+	compDev := botSpecificCompanion
+	compID := boundComputerID
+	compRepo := &stubComputerRepo{
+		items: map[string]computers.Computer{
+			boundComputerID: {
+				ID:        boundComputerID,
+				AccountID: acmeAccountID,
+				Name:      "atlas-box",
+				Provider:  "fly",
+				Size:      "standard",
+				State:     "running",
+				Role:      "companion",
+				DeviceID:  &compDev,
+				CreatedAt: fixedNow,
+			},
+		},
+	}
+
+	var devStoreRef *devices.Store
+	var botStoreRef *storebots.Store
+	fx := newTestFixture(t, func(cfg *research.Config) {
+		cfg.Forwarder = fwd
+		cfg.Commands = cmds
+	})
+	devStoreRef = fx.devStore
+	botStoreRef = fx.botStore
+
+	acmeCtx := ports.WithAccount(context.Background(), acmeAccountID)
+	for _, b := range []storebots.Bot{
+		{ID: cloudBotID, AccountID: acmeAccountID, Name: "CloudBot", Instructions: "Cloud", Models: storebots.JSON(`{}`), Placement: "cloud", ApprovalMode: "auto", MemoryOn: true, Version: 1, CreatedAt: fixedNow},
+		{ID: unleasedHostBotID, AccountID: acmeAccountID, Name: "HostUnleased", Instructions: "Host", Models: storebots.JSON(`{}`), Placement: "host", ApprovalMode: "auto", MemoryOn: true, Version: 1, CreatedAt: fixedNow},
+		{ID: expiredLeaseBotID, AccountID: acmeAccountID, Name: "OfflineBot", Instructions: "Offline", Models: storebots.JSON(`{}`), Placement: "companion", ApprovalMode: "auto", MemoryOn: true, Version: 1, CreatedAt: fixedNow},
+		{ID: revokedLeaseBotID, AccountID: acmeAccountID, Name: "RevokedLeaseBot", Instructions: "Revoked", Models: storebots.JSON(`{}`), Placement: "companion", ApprovalMode: "auto", MemoryOn: true, Version: 1, CreatedAt: fixedNow},
+		{ID: unleasedCompBotID, AccountID: acmeAccountID, Name: "UnleasedCompBot", Instructions: "Comp", Models: storebots.JSON(`{}`), Placement: "companion", ApprovalMode: "auto", MemoryOn: true, Version: 1, CreatedAt: fixedNow},
+		{ID: boundCompBotID, AccountID: acmeAccountID, Name: "BoundCompBot", Instructions: "BoundComp", Models: storebots.JSON(`{}`), Placement: "companion", ComputerID: &compID, ApprovalMode: "auto", MemoryOn: true, Version: 1, CreatedAt: fixedNow},
+	} {
+		if err := botStoreRef.Bots().Put(acmeCtx, b); err != nil {
+			t.Fatalf("seed bot %s: %v", b.ID, err)
+		}
+	}
+
+	// Seed leases:
+	// - cloudBotID has a stale lease to unrelatedTenantDevID (must still resolve "" because placement == "cloud").
+	// - expiredLeaseBotID has an EXPIRED lease to botSpecificCompanion (must STILL resolve to botSpecificCompanion).
+	// - revokedLeaseBotID has a lease to acmeRevokedDeviceID (must resolve "", NEVER falling back to unrelatedTenantDevID).
+	for _, l := range []devices.BotLease{
+		{BotID: cloudBotID, AccountID: acmeAccountID, DeviceID: unrelatedTenantDevID, Fence: 1, ExpiresAt: fixedNow.Add(time.Hour)},
+		{BotID: expiredLeaseBotID, AccountID: acmeAccountID, DeviceID: botSpecificCompanion, Fence: 3, ExpiresAt: fixedNow.Add(-10 * time.Minute)},
+		{BotID: revokedLeaseBotID, AccountID: acmeAccountID, DeviceID: acmeRevokedDeviceID, Fence: 2, ExpiresAt: fixedNow.Add(time.Hour)},
+	} {
+		if err := devStoreRef.BotLeases.Put(acmeCtx, l); err != nil {
+			t.Fatalf("seed lease %s: %v", l.BotID, err)
+		}
+	}
+
+	resolver := research.NewStoreDeviceResolver(botStoreRef.Bots(), devStoreRef.Devices, devStoreRef.BotLeases, compRepo, fx.clock)
+
+	cases := []struct {
+		name   string
+		botID  string
+		wantID string
+	}{
+		{name: "cloud_placed_returns_empty_even_with_stale_lease", botID: cloudBotID, wantID: ""},
+		{name: "unleased_host_bot_never_jumps_to_unrelated_tenant_device", botID: unleasedHostBotID, wantID: ""},
+		{name: "expired_lease_keeps_routing_to_bots_own_non_revoked_device", botID: expiredLeaseBotID, wantID: botSpecificCompanion},
+		{name: "revoked_leased_device_never_falls_back_to_other_device", botID: revokedLeaseBotID, wantID: ""},
+		{name: "companion_without_lease_or_computer_returns_empty", botID: unleasedCompBotID, wantID: ""},
+		{name: "companion_with_bound_computer_resolves_its_own_device", botID: boundCompBotID, wantID: botSpecificCompanion},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := resolver.ResolveDevice(context.Background(), acmeAccountID, tc.botID)
+			if err != nil {
+				t.Fatalf("ResolveDevice(%s): %v", tc.botID, err)
+			}
+			if got != tc.wantID {
+				t.Fatalf("ResolveDevice(%s) = %q, want %q", tc.botID, got, tc.wantID)
+			}
+		})
+	}
+
+	// End-to-end handler check with StoreDeviceResolver + local Gatherer + offline Forwarder + Commands:
+	// 1. Cloud-placed bot runs h.gatherer.StartBundle directly in cloud (dispatch_mode=local, status=done, zero forwards/queues).
+	// 2. Unleased host bot also runs h.gatherer.StartBundle directly in cloud (dispatch_mode=local, zero forwards/queues).
+	// 3. Disconnected companion bot with EXPIRED lease routes to Forwarder -> ErrBotOffline -> Commands.Enqueue on botSpecificCompanion!
+	var e2eResolver research.DeviceResolver
+	e2e := newTestFixture(t, func(cfg *research.Config) {
+		cfg.Forwarder = fwd
+		cfg.Commands = cmds
+		cfg.DeviceResolver = funcDeviceResolver(func(ctx context.Context, acctID, bID string) (string, error) {
+			return e2eResolver.ResolveDevice(ctx, acctID, bID)
+		})
+	})
+	e2eResolver = research.NewStoreDeviceResolver(e2e.botStore.Bots(), e2e.devStore.Devices, e2e.devStore.BotLeases, compRepo, e2e.clock)
+	e2eAcmeCtx := ports.WithAccount(context.Background(), acmeAccountID)
+	for _, b := range []storebots.Bot{
+		{ID: cloudBotID, AccountID: acmeAccountID, Name: "CloudBot", Instructions: "Cloud", Models: storebots.JSON(`{}`), Placement: "cloud", ApprovalMode: "auto", MemoryOn: true, Version: 1, CreatedAt: fixedNow},
+		{ID: unleasedHostBotID, AccountID: acmeAccountID, Name: "HostUnleased", Instructions: "Host", Models: storebots.JSON(`{}`), Placement: "host", ApprovalMode: "auto", MemoryOn: true, Version: 1, CreatedAt: fixedNow},
+		{ID: expiredLeaseBotID, AccountID: acmeAccountID, Name: "OfflineBot", Instructions: "Offline", Models: storebots.JSON(`{}`), Placement: "companion", ApprovalMode: "auto", MemoryOn: true, Version: 1, CreatedAt: fixedNow},
+	} {
+		if err := e2e.botStore.Bots().Put(e2eAcmeCtx, b); err != nil {
+			t.Fatalf("seed e2e bot %s: %v", b.ID, err)
+		}
+	}
+	if err := e2e.devStore.BotLeases.Put(e2eAcmeCtx, devices.BotLease{
+		BotID:     expiredLeaseBotID,
+		AccountID: acmeAccountID,
+		DeviceID:  botSpecificCompanion,
+		Fence:     4,
+		ExpiresAt: fixedNow.Add(-5 * time.Minute),
+	}); err != nil {
+		t.Fatalf("seed expired lease: %v", err)
+	}
+
+	// Cloud-placed bot -> runs local gatherer in cloud!
+	rCloud := e2e.doJSON(t, http.MethodPost, "/api/v1/research/bundles", ownerAcme, nil, map[string]any{"bot_id": cloudBotID, "title": "Cloud Bot Run", "query": "Run locally in cloud."})
+	if rCloud.Code != http.StatusCreated {
+		t.Fatalf("cloud bot create expected 201, got %d: %s", rCloud.Code, rCloud.Body.String())
+	}
+	var bCloud gen.ResearchBundleDetail
+	_ = json.Unmarshal(rCloud.Body.Bytes(), &bCloud)
+	if bCloud.DispatchMode == nil || *bCloud.DispatchMode != gen.Local || bCloud.Status != gen.Done {
+		t.Fatalf("cloud bot expected dispatch_mode=local status=done, got mode=%v status=%s", bCloud.DispatchMode, bCloud.Status)
+	}
+	if len(fwd.requests) != 0 || len(cmds.enqueued) != 0 {
+		t.Fatalf("cloud bot must not forward or queue to any device, got fwd=%v cmds=%v", fwd.requests, cmds.enqueued)
+	}
+
+	// Unleased host bot -> also runs local gatherer in cloud, never misroutes to unrelatedTenantDevID!
+	rHost := e2e.doJSON(t, http.MethodPost, "/api/v1/research/bundles", ownerAcme, nil, map[string]any{"bot_id": unleasedHostBotID, "title": "Unleased Host Run", "query": "Must not jump to another bot device."})
+	if rHost.Code != http.StatusCreated {
+		t.Fatalf("unleased host bot create expected 201, got %d: %s", rHost.Code, rHost.Body.String())
+	}
+	var bHost gen.ResearchBundleDetail
+	_ = json.Unmarshal(rHost.Body.Bytes(), &bHost)
+	if bHost.DispatchMode == nil || *bHost.DispatchMode != gen.Local || bHost.Status != gen.Done {
+		t.Fatalf("unleased host bot expected dispatch_mode=local status=done, got mode=%v status=%s", bHost.DispatchMode, bHost.Status)
+	}
+	if len(fwd.requests) != 0 || len(cmds.enqueued) != 0 {
+		t.Fatalf("unleased host bot must not forward or queue to any device, got fwd=%v cmds=%v", fwd.requests, cmds.enqueued)
+	}
+
+	// Expired-lease companion bot -> forwards to botSpecificCompanion -> ErrBotOffline -> enqueues research.bundle.start on botSpecificCompanion!
+	rExp := e2e.doJSON(t, http.MethodPost, "/api/v1/research/bundles", ownerAcme, nil, map[string]any{"bot_id": expiredLeaseBotID, "title": "Offline Companion Run", "query": "Queue to bot own device despite expired lease."})
+	if rExp.Code != http.StatusCreated {
+		t.Fatalf("expired-lease bot create expected 201, got %d: %s", rExp.Code, rExp.Body.String())
+	}
+	var bExp gen.ResearchBundleDetail
+	_ = json.Unmarshal(rExp.Body.Bytes(), &bExp)
+	if bExp.DispatchMode == nil || *bExp.DispatchMode != gen.Queued {
+		t.Fatalf("expired-lease bot expected dispatch_mode=queued, got %v", bExp.DispatchMode)
+	}
+	if len(cmds.enqueued) != 1 || cmds.enqueued[0].DeviceID != botSpecificCompanion || cmds.enqueued[0].Type != "research.bundle.start" {
+		t.Fatalf("expected queued start on %s, got %+v", botSpecificCompanion, cmds.enqueued)
+	}
+}
+
+type funcDeviceResolver func(ctx context.Context, accountID, botID string) (string, error)
+
+func (f funcDeviceResolver) ResolveDevice(ctx context.Context, accountID, botID string) (string, error) {
+	return f(ctx, accountID, botID)
+}
+
+// TestCancelPinnedRevokedDeviceDoesNotFallbackToOtherDevice verifies Bugbot Round 2
+// Finding 3: when a bundle was pinned to a specific device at create time and that
+// device is subsequently revoked, CancelResearchBundle marks the bundle failed and
+// returns immediately without falling back to DeviceResolver or sending a cancel to
+// an unrelated device that never hosted the bundle.
+func TestCancelPinnedRevokedDeviceDoesNotFallbackToOtherDevice(t *testing.T) {
+	ownerAcme := mintToken(t, acmeOwnerID, "owner@acme.test", acmeAccountID, "acme")
+	fwd := &stubForwarder{offline: false}
+	cmds := &stubCommands{}
+
+	var fx *testFixture
+	fx = newTestFixture(t, func(cfg *research.Config) {
+		cfg.Gatherer = nil
+		cfg.Forwarder = fwd
+		cfg.Commands = cmds
+		// DeviceResolver resolves acmeBotID to active acmeDeviceID (different from explicit target acmeSecondDeviceID).
+		cfg.DeviceResolver = funcDeviceResolver(func(context.Context, string, string) (string, error) {
+			return acmeDeviceID, nil
+		})
+	})
+
+	// 1. Create bundle explicitly pinned to acmeSecondDeviceID -> forwarded to acmeSecondDeviceID.
+	rCreate := fx.doJSON(t, http.MethodPost, "/api/v1/research/bundles", ownerAcme, nil, map[string]any{
+		"bot_id":    acmeBotID,
+		"device_id": acmeSecondDeviceID,
+		"title":     "Pinned Target Bundle",
+		"query":     "Verify cancel does not fallback after pinned device revocation.",
+	})
+	if rCreate.Code != http.StatusCreated {
+		t.Fatalf("create expected 201, got %d: %s", rCreate.Code, rCreate.Body.String())
+	}
+	var created gen.ResearchBundleDetail
+	_ = json.Unmarshal(rCreate.Body.Bytes(), &created)
+	if len(fwd.requests) != 1 || !strings.HasSuffix(fwd.requests[0], "@"+acmeSecondDeviceID) {
+		t.Fatalf("expected initial start forward to %s, got %v", acmeSecondDeviceID, fwd.requests)
+	}
+
+	// 2. Revoke acmeSecondDeviceID while acmeDeviceID (DeviceResolver target) stays active!
+	acmeCtx := ports.WithAccount(context.Background(), acmeAccountID)
+	now := fx.clock.Now().UTC()
+	revokedAt := now.Add(time.Minute)
+	if err := fx.devStore.Devices.Put(acmeCtx, devices.Device{
+		ID:        acmeSecondDeviceID,
+		AccountID: acmeAccountID,
+		Name:      "acme-second-revoked",
+		Kind:      devices.DeviceKindDesktop,
+		PublicKey: []byte("pk-acme-2"),
+		CreatedAt: now,
+		RevokedAt: &revokedAt,
+	}); err != nil {
+		t.Fatalf("revoke acmeSecondDeviceID: %v", err)
+	}
+
+	// 3. Cancel bundle -> must succeed with status=failed and MUST NOT forward or enqueue cancel to acmeDeviceID!
+	rCancel := fx.doJSON(t, http.MethodDelete, "/api/v1/research/bundles/"+created.Id, ownerAcme, nil, nil)
+	if rCancel.Code != http.StatusOK {
+		t.Fatalf("cancel expected 200, got %d: %s", rCancel.Code, rCancel.Body.String())
+	}
+	var cancelled gen.ResearchBundle
+	_ = json.Unmarshal(rCancel.Body.Bytes(), &cancelled)
+	if cancelled.Status != gen.Failed {
+		t.Fatalf("cancelled status = %s, want failed", cancelled.Status)
+	}
+	if len(fwd.requests) != 1 {
+		t.Fatalf("cancel after pinned device revocation MUST NOT forward to fallback device; got forwards=%v", fwd.requests)
+	}
+	if len(cmds.enqueued) != 0 {
+		t.Fatalf("cancel after pinned device revocation MUST NOT enqueue to fallback device; got enqueued=%+v", cmds.enqueued)
 	}
 }
