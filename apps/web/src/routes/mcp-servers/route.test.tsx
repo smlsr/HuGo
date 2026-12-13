@@ -5,7 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ApiClientProvider, createHugoApiClient } from '../../app/api';
 import { AuthProvider, createAuthController, toPermissionSet } from '../../app/auth';
-import { McpServersRoute } from './route';
+import { McpServersRoute, sanitizeHttpUrl } from './route';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -279,5 +279,97 @@ describe('WEB-MCP-SERVERS S14 MCP Servers', () => {
     await waitFor(() => {
       expect(offlineView.container.querySelector('[data-state="offline"]')).not.toBeNull();
     });
+  });
+
+  it('Bugbot R1 #11-#14: uses SPA navigation for hub link, reads domain policies with integration_policy:read, avoids fake domain fallback for stdio, and rejects non-HTTP OAuth URLs', async () => {
+    const user = userEvent.setup();
+    const openedUrls: string[] = [];
+    let domainPolicyGetCalled = false;
+
+    expect(sanitizeHttpUrl('https://auth.acme.test/oauth?a=1')).toBe(
+      'https://auth.acme.test/oauth?a=1',
+    );
+    expect(sanitizeHttpUrl('javascript:alert(1)')).toBeNull();
+    expect(sanitizeHttpUrl('data:text/html,<script>alert(1)</script>')).toBeNull();
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = input instanceof Request ? input : new Request(String(input), init);
+      const url = new URL(req.url, 'https://hugo.localtest.me');
+      const method = req.method.toUpperCase();
+
+      if (url.pathname === '/api/v1/mcp/servers' && method === 'GET') {
+        return jsonResponse({
+          items: [
+            {
+              id: 'mcp_http',
+              name: 'crm-http',
+              transport: 'streamable-http',
+              url: 'https://custom.acme.test/mcp',
+              runs_on: 'cloud',
+              enabled: true,
+              health: 'healthy',
+            },
+            {
+              id: 'mcp_stdio',
+              name: 'local-stdio',
+              transport: 'stdio',
+              command: 'npx mcp-local',
+              runs_on: 'companion',
+              enabled: true,
+              health: 'healthy',
+            },
+          ],
+        });
+      }
+      if (url.pathname.match(/^\/api\/v1\/mcp\/servers\/(mcp_http|mcp_stdio)\/tools$/) && method === 'GET') {
+        return jsonResponse({ items: [] });
+      }
+      if (url.pathname.endsWith('/oauth/start') && method === 'POST') {
+        return jsonResponse({
+          server_id: 'mcp_http',
+          authorization_url: 'javascript:alert(document.domain)',
+          state: 'bad',
+        });
+      }
+      if (url.pathname === '/api/v1/integrations/domain-policies' && method === 'GET') {
+        domainPolicyGetCalled = true;
+        return jsonResponse({
+          items: [{ id: 'pol_1', domain: 'custom.acme.test', routing_mode: 'force_browser' }],
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    // #12: Read-only integration_policy:read user fetches policies, sees Force Browser badge, and has domain input disabled
+    const readOnlyPerms = [
+      { obj: 'mcp_server', act: 'read' },
+      { obj: 'integration_policy', act: 'read' },
+    ];
+    renderMcp(fetchMock as unknown as typeof fetch, readOnlyPerms);
+    expect(await screen.findByText('crm-http')).toBeInTheDocument();
+    await waitFor(() => expect(domainPolicyGetCalled).toBe(true));
+    expect(screen.getByTestId('mcp-domain-routing-card')).toHaveTextContent('Force Browser');
+    expect(screen.getByTestId('mcp-domain-input')).toBeDisabled();
+    cleanup();
+
+    // #11, #13, #14 with owner permissions
+    const pushStateSpy = vi.spyOn(window.history, 'pushState');
+    renderMcp(fetchMock as unknown as typeof fetch, OWNER_PERMS, (u) => openedUrls.push(u));
+    expect(await screen.findByText('crm-http')).toBeInTheDocument();
+
+    // #11: Clicking Integrations Hub uses SPA navigation (pushState fallback outside RouterProvider)
+    await user.click(screen.getByTestId('mcp-open-integrations-hub'));
+    expect(pushStateSpy).toHaveBeenCalledWith(null, '', '/integrations');
+
+    // #13: Selecting stdio server (no URL) hides domain routing override card instead of falling back to portal.acme.test
+    expect(screen.getByTestId('mcp-domain-routing-card')).toBeInTheDocument();
+    await user.click(screen.getByText('local-stdio'));
+    expect(screen.queryByTestId('mcp-domain-routing-card')).not.toBeInTheDocument();
+
+    // #14: Malicious javascript: OAuth URL is blocked
+    await user.click(screen.getByTestId('mcp-signin'));
+    expect(await screen.findByTestId('mcp-action-error')).toHaveTextContent(/unsupported scheme/i);
+    expect(openedUrls).toHaveLength(0);
+    expect(screen.queryByTestId('mcp-oauth-link')).not.toBeInTheDocument();
   });
 });

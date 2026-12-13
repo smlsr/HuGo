@@ -67,6 +67,8 @@ export function isSkillOfflineError(error: unknown): boolean {
 export const skillQueryKeys = {
   bots: ['skills', 'bots'] as const,
   list: (source?: string) => ['skills', 'list', source ?? 'all'] as const,
+  botSkills: (botId: string, skillName?: string) =>
+    ['skills', 'by-bot', botId, skillName ?? '*'] as const,
   detail: (skillId: string) => ['skills', 'detail', skillId] as const,
   revisions: (skillId: string) => ['skills', 'revisions', skillId] as const,
   files: (skillId: string, revision?: number) =>
@@ -74,6 +76,33 @@ export const skillQueryKeys = {
   fileContent: (skillId: string, path: string, revision?: number) =>
     ['skills', 'file-content', skillId, path, revision ?? 'latest'] as const,
 };
+
+export function useBotSkillsQuery(botId: string | undefined, skillName?: string) {
+  const api = useApiClient();
+  return useQuery({
+    queryKey: skillQueryKeys.botSkills(botId ?? '', skillName),
+    enabled: Boolean(botId),
+    queryFn: async ({ signal }) => {
+      const { data, error, response } = await api.GET('/api/v1/skills', {
+        params: {
+          query: {
+            bot_id: botId!,
+            ...(skillName ? { name: skillName } : {}),
+          },
+        },
+        signal,
+      });
+      if (!response.ok || !data) {
+        throw createSkillApiError(
+          error,
+          response.status,
+          `Unable to load skills attached to bot (HTTP ${response.status}).`,
+        );
+      }
+      return data.items;
+    },
+  });
+}
 
 export function useSkillBotsQuery() {
   const api = useApiClient();
@@ -531,8 +560,11 @@ export function useAttachBotSkillMutation() {
       }
       return data;
     },
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ['skills', 'list'] });
+    onSuccess: async (_data, vars) => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['skills', 'list'] }),
+        queryClient.invalidateQueries({ queryKey: ['skills', 'by-bot', vars.botId] }),
+      ]);
     },
   });
 }
@@ -557,8 +589,11 @@ export function useDetachBotSkillMutation() {
       }
       return { botId, skillId };
     },
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ['skills', 'list'] });
+    onSuccess: async (_data, vars) => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['skills', 'list'] }),
+        queryClient.invalidateQueries({ queryKey: ['skills', 'by-bot', vars.botId] }),
+      ]);
     },
   });
 }

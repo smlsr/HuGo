@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { useParams } from '@tanstack/react-router';
+import { useParams, useRouter } from '@tanstack/react-router';
 import {
   Button,
   Card,
@@ -43,6 +43,7 @@ interface LocalTimelineEntry {
   text: string;
   queued?: boolean;
   runId?: string;
+  isFallbackId?: boolean;
 }
 
 function readMessageText(msg: Conversation): string {
@@ -71,6 +72,7 @@ function normalizeRouting(raw: string | undefined): RoutingMode {
 }
 
 export function ChannelRoute({ channelId: propChannelId }: ChannelRouteProps = {}) {
+  const router = useRouter({ warn: false });
   const online = useOnlineStatus();
   const { hasPermission } = usePermissions();
   const canWrite = hasPermission('channel', 'write');
@@ -82,6 +84,10 @@ export function ChannelRoute({ channelId: propChannelId }: ChannelRouteProps = {
   const bots = botsQuery.data ?? [];
 
   const [manualChannelId, setManualChannelId] = useState<string>('');
+  useEffect(() => {
+    setManualChannelId('');
+  }, [propChannelId]);
+
   const effectiveChannelId = useMemo(() => {
     if (manualChannelId) return manualChannelId;
     if (propChannelId) return propChannelId;
@@ -156,7 +162,33 @@ export function ChannelRoute({ channelId: propChannelId }: ChannelRouteProps = {
         text: readMessageText(msg),
       };
     });
-    return [...fromServer, ...localEntries];
+    const seen = new Set<string>();
+    const serverUserTextCounts = new Map<string, number>();
+    const merged: LocalTimelineEntry[] = [];
+    for (const entry of fromServer) {
+      if (!seen.has(entry.id)) {
+        seen.add(entry.id);
+        merged.push(entry);
+        if (entry.role === 'user') {
+          const key = entry.text.trim();
+          serverUserTextCounts.set(key, (serverUserTextCounts.get(key) ?? 0) + 1);
+        }
+      }
+    }
+    for (const entry of localEntries) {
+      if (seen.has(entry.id)) continue;
+      if (entry.role === 'user' && entry.isFallbackId) {
+        const key = entry.text.trim();
+        const remaining = serverUserTextCounts.get(key) ?? 0;
+        if (remaining > 0) {
+          serverUserTextCounts.set(key, remaining - 1);
+          continue;
+        }
+      }
+      seen.add(entry.id);
+      merged.push(entry);
+    }
+    return merged;
   }, [serverMessages, localEntries, botNameById]);
 
   const primaryError = channelDetailQuery.error ?? channelsQuery.error;
@@ -194,8 +226,10 @@ export function ChannelRoute({ channelId: propChannelId }: ChannelRouteProps = {
         botNameById.get(activeChannel?.lead_bot_id ?? selectedLeadBotId) ?? 'lead bot';
       const routedName = mentioned?.name ?? (selectedRouting === 'lead' ? leadBotName : 'auto-routed bot');
 
+      const hasServerMessageId = Boolean(res.channel.message_id);
       const userMsgId = res.channel.message_id ?? `local-user-${Date.now()}`;
-      const replyId = res.channel.run_id ?? `local-reply-${Date.now()}`;
+      const rawReplyId = res.channel.run_id ?? `local-reply-${Date.now()}`;
+      const replyId = rawReplyId === userMsgId ? `${rawReplyId}-reply` : rawReplyId;
 
       setLocalEntries((prev) => [
         ...prev,
@@ -204,6 +238,7 @@ export function ChannelRoute({ channelId: propChannelId }: ChannelRouteProps = {
           authorLabel: 'You',
           role: 'user',
           text: trimmed,
+          isFallbackId: !hasServerMessageId,
         },
         {
           id: replyId,
@@ -228,9 +263,15 @@ export function ChannelRoute({ channelId: propChannelId }: ChannelRouteProps = {
   };
 
   const handleToggleBotMember = (botId: string) => {
-    setSelectedBotIds((prev) =>
-      prev.includes(botId) ? prev.filter((id) => id !== botId) : [...prev, botId],
-    );
+    const next = selectedBotIds.includes(botId)
+      ? selectedBotIds.filter((id) => id !== botId)
+      : [...selectedBotIds, botId];
+    setSelectedBotIds(next);
+    if (selectedLeadBotId && !next.includes(selectedLeadBotId)) {
+      setSelectedLeadBotId(next[0] ?? '');
+    } else if (!selectedLeadBotId && next.length > 0) {
+      setSelectedLeadBotId(next[0] ?? '');
+    }
   };
 
   const handleSaveMembers = async () => {
@@ -249,8 +290,19 @@ export function ChannelRoute({ channelId: propChannelId }: ChannelRouteProps = {
       member_id: id,
     }));
 
+    const effectiveLeadBotId =
+      selectedRouting === 'lead'
+        ? selectedBotIds.includes(selectedLeadBotId)
+          ? selectedLeadBotId
+          : (selectedBotIds[0] ?? '')
+        : undefined;
+
     try {
-      await putMembersMutation.mutateAsync([...botMembers, ...preservedUsers]);
+      await putMembersMutation.mutateAsync({
+        members: [...botMembers, ...preservedUsers],
+        ...(effectiveLeadBotId ? { lead_bot_id: effectiveLeadBotId } : {}),
+        ...(activeChannel?.version !== undefined ? { version: activeChannel.version } : {}),
+      });
       setActionNotice(`Members updated (${selectedBotIds.length} bots).`);
     } catch (err: unknown) {
       setActionError(err instanceof Error ? err.message : 'Unable to save channel members.');
@@ -328,7 +380,18 @@ export function ChannelRoute({ channelId: propChannelId }: ChannelRouteProps = {
                 aria-label="Switch channel"
                 data-testid="channel-switcher"
                 value={effectiveChannelId}
-                onChange={(e) => setManualChannelId(e.target.value)}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  if (router) {
+                    setManualChannelId('');
+                    void router.navigate({
+                      to: '/channels/$channelId',
+                      params: { channelId: nextId },
+                    });
+                  } else {
+                    setManualChannelId(nextId);
+                  }
+                }}
                 className="hugo-focus-ring border px-2.5 py-1.5 text-sm"
                 style={{
                   backgroundColor: 'var(--hugo-fill-subtle)',

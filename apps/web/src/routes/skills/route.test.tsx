@@ -244,6 +244,7 @@ describe('WEB-SKILLS S12 Skills', () => {
     const contents: Record<string, string> = {
       'SKILL.md': '# Export Leads',
     };
+    const attachedBots = new Set<string>();
 
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const req = input instanceof Request ? input : new Request(String(input), init);
@@ -259,20 +260,22 @@ describe('WEB-SKILLS S12 Skills', () => {
         });
       }
       if (url.pathname === '/api/v1/skills' && method === 'GET') {
-        return jsonResponse({
-          items: [
-            {
-              id: 'skl_bundle',
-              bot_id: 'bot_atlas',
-              name: 'crm-bundle',
-              description: 'Multi-file CRM skill.',
-              source: 'authored',
-              revision,
-              digest: 'c'.repeat(64),
-              enabled: true,
-            },
-          ],
-        });
+        const botFilter = url.searchParams.get('bot_id');
+        const skillRecord = {
+          id: 'skl_bundle',
+          bot_id: 'bot_atlas',
+          name: 'crm-bundle',
+          description: 'Multi-file CRM skill.',
+          source: 'authored',
+          revision,
+          digest: 'c'.repeat(64),
+          enabled: true,
+        };
+        if (botFilter) {
+          const visible = botFilter === 'bot_atlas' || attachedBots.has(botFilter);
+          return jsonResponse({ items: visible ? [skillRecord] : [] });
+        }
+        return jsonResponse({ items: [skillRecord] });
       }
       if (url.pathname === '/api/v1/skills/skl_bundle' && method === 'GET') {
         return jsonResponse({
@@ -342,7 +345,12 @@ describe('WEB-SKILLS S12 Skills', () => {
         });
       }
       if (url.pathname === '/api/v1/bots/bot_scout/skills/skl_bundle' && method === 'PUT') {
+        attachedBots.add('bot_scout');
         return jsonResponse({ bot_id: 'bot_scout', skill_id: 'skl_bundle', attached: true });
+      }
+      if (url.pathname === '/api/v1/bots/bot_scout/skills/skl_bundle' && method === 'DELETE') {
+        attachedBots.delete('bot_scout');
+        return new Response(null, { status: 204 });
       }
       return jsonResponse({}, 404);
     });
@@ -469,5 +477,169 @@ describe('WEB-SKILLS S12 Skills', () => {
     await waitFor(() => {
       expect(offlineView.container.querySelector('[data-state="offline"]')).not.toBeNull();
     });
+  });
+
+  it('Bugbot R1 #1-#4: preserves bundle via PutSkillFile, hydrates bot attachments & protects owner bot, guards binary/error files, and clears stale import preview', async () => {
+    const user = userEvent.setup();
+    let putWholeSkillCalled = false;
+    const putFilePayloads: Array<Record<string, unknown>> = [];
+    const attachedBots = new Set<string>(['bot_scout']);
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = input instanceof Request ? input : new Request(String(input), init);
+      const url = new URL(req.url, 'https://hugo.localtest.me');
+      const method = req.method.toUpperCase();
+
+      if (url.pathname === '/api/v1/bots' && method === 'GET') {
+        return jsonResponse({
+          items: [
+            { id: 'bot_atlas', name: 'atlas' },
+            { id: 'bot_scout', name: 'scout' },
+          ],
+        });
+      }
+      if (url.pathname === '/api/v1/skills' && method === 'GET') {
+        const botId = url.searchParams.get('bot_id');
+        const skill = {
+          id: 'skl_multi',
+          bot_id: 'bot_atlas',
+          name: 'multi-bundle',
+          description: 'Bundle with scripts and binary asset.',
+          source: 'authored',
+          revision: 2,
+          digest: 'a'.repeat(64),
+          enabled: true,
+        };
+        if (botId) {
+          const attached = botId === 'bot_atlas' || attachedBots.has(botId);
+          return jsonResponse({ items: attached ? [skill] : [] });
+        }
+        return jsonResponse({ items: [skill] });
+      }
+      if (url.pathname === '/api/v1/skills/skl_multi' && method === 'GET') {
+        return jsonResponse({
+          id: 'skl_multi',
+          bot_id: 'bot_atlas',
+          name: 'multi-bundle',
+          description: 'Bundle with scripts and binary asset.',
+          source: 'authored',
+          revision: 2,
+          digest: 'a'.repeat(64),
+          enabled: true,
+        });
+      }
+      if (url.pathname === '/api/v1/skills/skl_multi' && method === 'PUT') {
+        putWholeSkillCalled = true;
+        return jsonResponse({}, 500);
+      }
+      if (url.pathname === '/api/v1/skills/skl_multi/revisions' && method === 'GET') {
+        return jsonResponse({ items: [{ id: 'rev_2', revision: 2 }] });
+      }
+      if (url.pathname === '/api/v1/skills/skl_multi/files' && method === 'GET') {
+        return jsonResponse({
+          items: [
+            { path: 'SKILL.md', size_bytes: 60, sha256: 'b'.repeat(64) },
+            { path: 'scripts/run.py', size_bytes: 30, sha256: SCRIPT_SHA },
+            { path: 'assets/logo.png', size_bytes: 120, sha256: 'c'.repeat(64) },
+            { path: 'references/broken.md', size_bytes: 10, sha256: 'd'.repeat(64) },
+          ],
+        });
+      }
+      if (url.pathname === '/api/v1/skills/skl_multi/files/content' && method === 'GET') {
+        const p = url.searchParams.get('path') ?? 'SKILL.md';
+        if (p === 'SKILL.md') {
+          return jsonResponse({ path: 'SKILL.md', encoding: 'utf8', content: '# Real SKILL.md body' });
+        }
+        if (p === 'scripts/run.py') {
+          return jsonResponse({ path: 'scripts/run.py', encoding: 'utf8', content: 'print("hi")' });
+        }
+        if (p === 'assets/logo.png') {
+          return jsonResponse({ path: 'assets/logo.png', encoding: 'base64', content: 'iVBORw0KGgo=' });
+        }
+        return jsonResponse({ detail: 'Disk read failure' }, 500);
+      }
+      if (url.pathname === '/api/v1/skills/skl_multi/files/content' && method === 'PUT') {
+        const body = (await req.json()) as Record<string, unknown>;
+        putFilePayloads.push(body);
+        return jsonResponse({
+          skill: { id: 'skl_multi', name: 'multi-bundle', revision: 3 },
+          file: { path: body.path, sha256: 'e'.repeat(64) },
+          revision: 3,
+          bundle_digest: 'f'.repeat(64),
+        });
+      }
+      if (url.pathname === '/api/v1/bots/bot_scout/skills/skl_multi' && method === 'DELETE') {
+        attachedBots.delete('bot_scout');
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/api/v1/skills/import' && method === 'POST') {
+        return jsonResponse({
+          preview: true,
+          owner: 'acme',
+          repo: 'hugo-skills',
+          commit_sha: 'abc123',
+          scripts_unapproved: false,
+          imported: [{ name: 'triage' }],
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    renderSkills(fetchMock as unknown as typeof fetch, OWNER_PERMS);
+    expect(await screen.findByTestId('skill-file-tree')).toBeInTheDocument();
+
+    // #1: Select scripts/run.py first, then click Edit SKILL.md -> fetches SKILL.md and saves via PutSkillFile
+    await user.click(screen.getByText('scripts/run.py'));
+    await waitFor(() => {
+      expect(screen.getByTestId('skill-file-content-textarea')).toHaveValue('print("hi")');
+    });
+    await user.click(screen.getByTestId('skill-edit-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('skill-md-input')).toHaveValue('# Real SKILL.md body');
+    });
+    await user.click(screen.getByTestId('skill-save'));
+    await waitFor(() => {
+      expect(putFilePayloads).toHaveLength(1);
+    });
+    expect(putWholeSkillCalled).toBe(false);
+    expect(putFilePayloads[0]).toMatchObject({
+      path: 'SKILL.md',
+      content: '# Real SKILL.md body',
+      encoding: 'utf8',
+      base_revision: 2,
+    });
+
+    // #2: Non-owner attached bot (scout) starts as Attached -> Detach works; owner bot (atlas) shows Owner bot & disables button
+    expect(await screen.findByTestId('skill-bot-attach')).toHaveTextContent('Detach from bot');
+    await user.click(screen.getByTestId('skill-bot-attach'));
+    expect(await screen.findByText(/Detached "multi-bundle" from bot scout/)).toBeInTheDocument();
+
+    await user.selectOptions(screen.getByTestId('skill-bot-select'), 'bot_atlas');
+    expect(screen.getByTestId('skill-bot-attach')).toBeDisabled();
+    expect(screen.getByTestId('skill-bot-attach')).toHaveTextContent('Owner bot');
+
+    // #3: Binary base64 file disables inline save; error file shows error state and disables inline save
+    await user.click(screen.getByText('assets/logo.png'));
+    expect(await screen.findByTestId('skill-file-binary-notice')).toBeInTheDocument();
+    expect(screen.getByTestId('skill-file-save-inline')).toBeDisabled();
+
+    await user.click(screen.getByText('references/broken.md'));
+    expect(await screen.findByText(/Disk read failure/)).toBeInTheDocument();
+    expect(screen.getByTestId('skill-file-save-inline')).toBeDisabled();
+
+    // #4: Changing import URL or subpath invalidates stale import preview
+    await user.click(screen.getByTestId('skill-import'));
+    await user.click(screen.getByTestId('skill-import-preview-btn'));
+    expect(await screen.findByTestId('skill-import-preview')).toBeInTheDocument();
+    expect(screen.getByTestId('skill-import-confirm')).toBeInTheDocument();
+
+    await user.type(screen.getByTestId('skill-import-url'), '/other');
+    expect(screen.queryByTestId('skill-import-preview')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('skill-import-confirm')).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId('skill-import-preview-btn'));
+    expect(await screen.findByTestId('skill-import-preview')).toBeInTheDocument();
+    await user.type(screen.getByTestId('skill-import-subpath'), '/nested');
+    expect(screen.queryByTestId('skill-import-preview')).not.toBeInTheDocument();
   });
 });

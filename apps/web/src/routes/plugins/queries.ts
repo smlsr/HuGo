@@ -106,11 +106,36 @@ export function useSearchRegistryQuery(q: string, listing?: RegistryListing) {
   });
 }
 
-export function useRegistryVersionsQuery(name: string | undefined) {
+export function useRegistryPluginDetailQuery(name: string | undefined) {
+  const api = useApiClient();
+  return useQuery({
+    queryKey: pluginQueryKeys.registryDetail(name ?? ''),
+    enabled: Boolean(name),
+    queryFn: async ({ signal }) => {
+      const { data, error, response } = await api.GET('/api/v1/registry/plugins/{name}', {
+        params: { path: { name: name! } },
+        signal,
+      });
+      if (response.status === 404) {
+        return null;
+      }
+      if (!response.ok || !data) {
+        throw createPluginApiError(
+          error,
+          response.status,
+          `Unable to load registry plugin details (HTTP ${response.status}).`,
+        );
+      }
+      return data as RegistryPlugin;
+    },
+  });
+}
+
+export function useRegistryVersionsQuery(name: string | undefined, enabled = true) {
   const api = useApiClient();
   return useQuery({
     queryKey: pluginQueryKeys.registryVersions(name ?? ''),
-    enabled: Boolean(name),
+    enabled: enabled && Boolean(name),
     queryFn: async ({ signal }) => {
       const { data, error, response } = await api.GET('/api/v1/registry/plugins/{name}/versions', {
         params: { path: { name: name! } },

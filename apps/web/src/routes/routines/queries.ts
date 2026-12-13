@@ -27,12 +27,19 @@ export function createRoutineApiError(
       ? (error as Record<string, unknown>)
       : null;
 
-  const detail =
+  const baseDetail =
     typeof errRecord?.detail === 'string' && errRecord.detail.trim() !== ''
       ? errRecord.detail.trim()
       : typeof errRecord?.title === 'string' && errRecord.title.trim() !== ''
         ? errRecord.title.trim()
         : fallbackMessage;
+
+  const pointer =
+    typeof errRecord?.pointer === 'string' && errRecord.pointer.trim() !== ''
+      ? errRecord.pointer.trim()
+      : undefined;
+
+  const detail = pointer ? `${baseDetail} (${pointer})` : baseDetail;
 
   const code =
     typeof errRecord?.code === 'string' && errRecord.code.trim() !== ''
@@ -71,10 +78,11 @@ export const routineQueryKeys = {
   webhook: (routineId: string) => ['routines', 'webhook', routineId] as const,
 };
 
-export function useRoutineBotsQuery() {
+export function useRoutineBotsQuery(enabled = true) {
   const api = useApiClient();
   return useQuery({
     queryKey: routineQueryKeys.bots,
+    enabled,
     queryFn: async ({ signal }) => {
       const { data, error, response } = await api.GET('/api/v1/bots', { signal });
       if (!response.ok || !data) {
@@ -85,11 +93,11 @@ export function useRoutineBotsQuery() {
   });
 }
 
-export function useRoutinesQuery(botId: string | undefined) {
+export function useRoutinesQuery(botId: string | undefined, enabled = true) {
   const api = useApiClient();
   return useQuery({
     queryKey: routineQueryKeys.list(botId ?? ''),
-    enabled: Boolean(botId),
+    enabled: enabled && Boolean(botId),
     queryFn: async ({ signal }) => {
       const { data, error, response } = await api.GET('/api/v1/bots/{botId}/routines', {
         params: { path: { botId: botId! } },
@@ -107,11 +115,11 @@ export function useRoutinesQuery(botId: string | undefined) {
   });
 }
 
-export function useRoutineQuery(routineId: string | undefined) {
+export function useRoutineQuery(routineId: string | undefined, enabled = true) {
   const api = useApiClient();
   return useQuery({
     queryKey: routineQueryKeys.detail(routineId ?? ''),
-    enabled: Boolean(routineId),
+    enabled: enabled && Boolean(routineId),
     queryFn: async ({ signal }) => {
       const { data, error, response } = await api.GET('/api/v1/routines/{routineId}', {
         params: { path: { routineId: routineId! } },
@@ -262,11 +270,11 @@ export function useRunRoutineNowMutation() {
   });
 }
 
-export function useRoutineRunsQuery(routineId: string | undefined) {
+export function useRoutineRunsQuery(routineId: string | undefined, enabled = true) {
   const api = useApiClient();
   return useQuery({
     queryKey: routineQueryKeys.runs(routineId ?? ''),
-    enabled: Boolean(routineId),
+    enabled: enabled && Boolean(routineId),
     queryFn: async ({ signal }) => {
       const { data, error, response } = await api.GET('/api/v1/routines/{routineId}/runs', {
         params: { path: { routineId: routineId! } },
@@ -287,11 +295,12 @@ export function useRoutineRunsQuery(routineId: string | undefined) {
 export function useRoutineRunStepsQuery(
   routineId: string | undefined,
   fireId: string | undefined,
+  enabled = true,
 ) {
   const api = useApiClient();
   return useQuery({
     queryKey: routineQueryKeys.runSteps(routineId ?? '', fireId ?? ''),
-    enabled: Boolean(routineId && fireId),
+    enabled: enabled && Boolean(routineId && fireId),
     queryFn: async ({ signal }) => {
       const { data, error, response } = await api.GET(
         '/api/v1/routines/{routineId}/runs/{fireId}/steps',
@@ -312,18 +321,26 @@ export function useRoutineRunStepsQuery(
   });
 }
 
-export function useRoutineWebhookQuery(routineId: string | undefined) {
+export type RoutineWebhookQueryResult =
+  | { status: 'ok'; endpoint: WebhookEndpoint }
+  | { status: 'not_found'; endpoint: null }
+  | { status: 'unimplemented'; endpoint: null };
+
+export function useRoutineWebhookQuery(routineId: string | undefined, enabled = true) {
   const api = useApiClient();
-  return useQuery({
+  return useQuery<RoutineWebhookQueryResult>({
     queryKey: routineQueryKeys.webhook(routineId ?? ''),
-    enabled: Boolean(routineId),
+    enabled: enabled && Boolean(routineId),
     queryFn: async ({ signal }) => {
       const { data, error, response } = await api.GET('/api/v1/routines/{routineId}/webhook', {
         params: { path: { routineId: routineId! } },
         signal,
       });
+      if (response.status === 501) {
+        return { status: 'unimplemented', endpoint: null };
+      }
       if (response.status === 404) {
-        return null;
+        return { status: 'not_found', endpoint: null };
       }
       if (!response.ok || !data) {
         throw createRoutineApiError(
@@ -332,7 +349,7 @@ export function useRoutineWebhookQuery(routineId: string | undefined) {
           `Unable to load webhook endpoint (HTTP ${response.status}).`,
         );
       }
-      return data;
+      return { status: 'ok', endpoint: data };
     },
   });
 }
@@ -352,6 +369,9 @@ export function useRotateRoutineWebhookMutation() {
           body: {},
         },
       );
+      if (response.status === 501) {
+        throw createRoutineApiError(error, 501, 'Webhook rotation not available yet.');
+      }
       if (!response.ok || !data) {
         throw createRoutineApiError(
           error,

@@ -5,7 +5,11 @@ import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ApiClientProvider, createHugoApiClient } from '../../app/api';
 import { AuthProvider, createAuthController, toPermissionSet } from '../../app/auth';
-import { RoutinesRoute } from './route';
+import {
+  RoutinesRoute,
+  computeNextThreeFireTimes,
+  serializeDraftTriggers,
+} from './route';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -480,5 +484,237 @@ describe('WEB-ROUTINES S11 Routines', () => {
     await user.type(screen.getByTestId('routine-name-input'), 'Ops DAG');
     await user.click(screen.getByTestId('routine-save'));
     expect(await within(screen.getByTestId('routines-list')).findByText('Ops DAG')).toBeInTheDocument();
+  });
+
+  it('Bugbot R1 #15-#22: custom cron serialization, strict webhook secret, accurate next fires, DAG step rename/delete & empty validation, read gate, offline retry, and Run now selection', async () => {
+    const user = userEvent.setup();
+
+    // #15: serializeDraftTriggers omits preset for custom cron and omits cron for named presets
+    expect(
+      serializeDraftTriggers([
+        {
+          localId: '1',
+          kind: 'schedule',
+          preset: 'custom',
+          cron: '30 14 * * 1-5',
+          hour: 9,
+          minute: 0,
+          tz: 'America/New_York',
+          header: '',
+          source: '',
+        },
+        {
+          localId: '2',
+          kind: 'schedule',
+          preset: 'weekdays',
+          cron: '0 9 * * 1-5',
+          hour: 9,
+          minute: 0,
+          tz: 'America/New_York',
+          header: '',
+          source: '',
+        },
+      ]),
+    ).toEqual([
+      { kind: 'schedule', spec: { cron: '30 14 * * 1-5', tz: 'America/New_York' } },
+      { kind: 'schedule', spec: { preset: 'weekdays', hour: 9, minute: 0, tz: 'America/New_York' } },
+    ]);
+
+    // #17: computeNextThreeFireTimes covers non-schedule, once, hourly cron, and DST transitions
+    expect(
+      computeNextThreeFireTimes({ triggers: [{ kind: 'webhook', spec: {} }] }),
+    ).toEqual([]);
+    expect(
+      computeNextThreeFireTimes(
+        { triggers: [{ kind: 'once', spec: { at: '2026-12-20T15:00:00Z', tz: 'UTC' } }] },
+        new Date('2026-12-14T00:00:00Z'),
+      ),
+    ).toEqual(['2026-12-20T15:00:00Z (UTC)']);
+    expect(
+      computeNextThreeFireTimes(
+        { triggers: [{ kind: 'once', spec: { at: '2026-12-10T15:00:00Z', tz: 'UTC' } }] },
+        new Date('2026-12-14T00:00:00Z'),
+      ),
+    ).toEqual([]);
+    expect(
+      computeNextThreeFireTimes(
+        { triggers: [{ kind: 'schedule', spec: { cron: '0 * * * *', tz: 'UTC' } }] },
+        new Date('2026-12-14T07:00:00Z'),
+      ),
+    ).toEqual([
+      '2026-12-14T08:00:00Z (UTC)',
+      '2026-12-14T09:00:00Z (UTC)',
+      '2026-12-14T10:00:00Z (UTC)',
+    ]);
+    // DST spring-forward in America/New_York (2026-03-08): Fri Mar 6 is EST (UTC-5 -> 14:00Z), Mon Mar 9 is EDT (UTC-4 -> 13:00Z)
+    expect(
+      computeNextThreeFireTimes(
+        { triggers: [{ kind: 'schedule', spec: { cron: '0 9 * * 1-5', tz: 'America/New_York' } }] },
+        new Date('2026-03-06T12:00:00Z'),
+      ),
+    ).toEqual([
+      '2026-03-06T14:00:00Z (America/New_York)',
+      '2026-03-09T13:00:00Z (America/New_York)',
+      '2026-03-10T13:00:00Z (America/New_York)',
+    ]);
+    // Opus parity: weekly runs on Sunday (hour/minute default to 0), invalid tz returns [], @daily works
+    expect(
+      computeNextThreeFireTimes(
+        { triggers: [{ kind: 'schedule', spec: { preset: 'weekly', tz: 'UTC' } }] },
+        new Date('2026-12-12T10:00:00Z'), // Saturday
+      ),
+    ).toEqual([
+      '2026-12-13T00:00:00Z (UTC)',
+      '2026-12-20T00:00:00Z (UTC)',
+      '2026-12-27T00:00:00Z (UTC)',
+    ]);
+    expect(
+      computeNextThreeFireTimes(
+        { triggers: [{ kind: 'schedule', spec: { cron: '0 9 * * *', tz: 'Invalid/Zone' } }] },
+        new Date('2026-12-12T10:00:00Z'),
+      ),
+    ).toEqual([]);
+
+    // #20: Missing routine:read renders shell-forbidden and makes zero API calls
+    const forbiddenFetch = vi.fn(async () => jsonResponse({}, 500));
+    renderRoutines(forbiddenFetch as unknown as typeof fetch, [{ obj: 'bot', act: 'read' }]);
+    expect(await screen.findByTestId('shell-forbidden')).toBeInTheDocument();
+    expect(forbiddenFetch).not.toHaveBeenCalled();
+    cleanup();
+
+    // #21: Offline state renders explicit Retry button that refetches
+    let offlineAttempts = 0;
+    const offlineFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = input instanceof Request ? input : new Request(String(input), init);
+      const url = new URL(req.url, 'https://hugo.localtest.me');
+      if (url.pathname === '/api/v1/bots') {
+        return jsonResponse({ items: [{ id: 'bot_atlas', name: 'atlas' }] });
+      }
+      if (url.pathname === '/api/v1/bots/bot_atlas/routines') {
+        offlineAttempts += 1;
+        return jsonResponse({ code: 'bot_offline', detail: 'Bot device is offline.' }, 503);
+      }
+      return jsonResponse({}, 404);
+    });
+    renderRoutines(offlineFetch as unknown as typeof fetch);
+    const offlineRetry = await screen.findByTestId('routines-offline-retry');
+    await user.click(offlineRetry);
+    await waitFor(() => expect(offlineAttempts).toBeGreaterThanOrEqual(2));
+    cleanup();
+
+    // #15, #16, #18, #19, #22 interactive checks
+    const createdPayloads: Array<Record<string, unknown>> = [];
+    const runsByRoutine: Record<string, Array<Record<string, unknown>>> = {
+      rtn_1: [],
+      rtn_2: [],
+    };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = input instanceof Request ? input : new Request(String(input), init);
+      const url = new URL(req.url, 'https://hugo.localtest.me');
+      const method = req.method.toUpperCase();
+
+      if (url.pathname === '/api/v1/bots') {
+        return jsonResponse({ items: [{ id: 'bot_atlas', name: 'atlas' }] });
+      }
+      if (url.pathname === '/api/v1/bots/bot_atlas/routines' && method === 'GET') {
+        return jsonResponse({
+          items: [
+            { id: 'rtn_1', bot_id: 'bot_atlas', name: 'first-routine', enabled: true, triggers: [{ kind: 'webhook', spec: {} }] },
+            { id: 'rtn_2', bot_id: 'bot_atlas', name: 'second-routine', enabled: true, triggers: [{ kind: 'schedule', spec: { cron: '0 * * * *', tz: 'UTC' } }] },
+          ],
+        });
+      }
+      if (url.pathname === '/api/v1/bots/bot_atlas/routines' && method === 'POST') {
+        const body = (await req.json()) as Record<string, unknown>;
+        createdPayloads.push(body);
+        return jsonResponse({ id: 'rtn_created', bot_id: 'bot_atlas', ...body });
+      }
+      if (url.pathname === '/api/v1/routines/rtn_1') {
+        return jsonResponse({ id: 'rtn_1', bot_id: 'bot_atlas', name: 'first-routine', enabled: true, triggers: [{ kind: 'webhook', spec: {} }] });
+      }
+      if (url.pathname === '/api/v1/routines/rtn_2') {
+        return jsonResponse({ id: 'rtn_2', bot_id: 'bot_atlas', name: 'second-routine', enabled: true, triggers: [{ kind: 'schedule', spec: { cron: '0 * * * *', tz: 'UTC' } }] });
+      }
+      if (url.pathname.match(/^\/api\/v1\/routines\/(rtn_1|rtn_2)\/runs$/) && method === 'GET') {
+        const id = url.pathname.split('/')[4]!;
+        return jsonResponse({ items: runsByRoutine[id] ?? [] });
+      }
+      if (url.pathname === '/api/v1/routines/rtn_2/run' && method === 'POST') {
+        const run = { id: 'run_second', routine_id: 'rtn_2', fire_id: 'fire_second_001', status: 'dispatched' };
+        runsByRoutine.rtn_2 = [run];
+        return jsonResponse(run);
+      }
+      if (url.pathname === '/api/v1/routines/rtn_1/webhook' && method === 'GET') {
+        return jsonResponse({ id: 'whk_1', url: '/api/v1/hooks/whk_1' });
+      }
+      if (url.pathname === '/api/v1/routines/rtn_2/webhook' && method === 'GET') {
+        // #16: Backend RTN-WEBHOOK planned route returns 501
+        return new Response(null, { status: 501 });
+      }
+      if (url.pathname.endsWith('/webhook:rotate') && method === 'POST') {
+        // #16: omit secret from server response
+        return jsonResponse({ id: 'whk_1', url: '/api/v1/hooks/whk_1' });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    renderRoutines(fetchMock as unknown as typeof fetch);
+    expect(
+      await within(await screen.findByTestId('routines-list')).findByText('first-routine'),
+    ).toBeInTheDocument();
+    // Webhook-only routine shows fallback text instead of fabricated fires
+    expect(screen.getByText(/No scheduled fires/)).toBeInTheDocument();
+
+    // #16: Missing server secret shows explicit error and does NOT render fabricated whsec_
+    await user.click(screen.getByTestId('webhook-rotate'));
+    expect(await screen.findByTestId('routines-action-error')).toHaveTextContent(
+      /Webhook rotation not available yet/i,
+    );
+    expect(screen.queryByTestId('webhook-secret-once')).not.toBeInTheDocument();
+
+    // #22 & #16 (501): Clicking Run now on non-selected second routine switches detail & runs card to rtn_2,
+    // and 501 on GET /webhook displays "Webhook rotation not available yet." and hides rotate button.
+    await user.click(screen.getByTestId('routine-run-now-rtn_2'));
+    expect(
+      await within(await screen.findByTestId('routine-runs-list')).findByText(/fire_second_001/),
+    ).toBeInTheDocument();
+    expect(await screen.findByTestId('routine-webhook-panel')).toHaveTextContent(
+      'Webhook rotation not available yet.',
+    );
+    expect(screen.queryByTestId('webhook-rotate')).not.toBeInTheDocument();
+
+    // #15, #18, #19: Custom cron + DAG step rename/remove & empty-DAG save block
+    await user.click(screen.getByTestId('routine-new'));
+    const cronInput = screen.getByLabelText('Trigger 1 cron');
+    await user.clear(cronInput);
+    await user.type(cronInput, '15 6 * * *');
+    expect(screen.getByLabelText('Trigger 1 preset')).toHaveValue('custom');
+
+    await user.click(screen.getByTestId('routine-workflow-mode-dag'));
+    // Rename "calendar" to "cal_fetch" and verify compile step dependency updates cleanly (no unknown-step error)
+    const step1Key = screen.getByLabelText('Step 1 key');
+    await user.clear(step1Key);
+    await user.type(step1Key, 'cal_fetch');
+    expect(screen.queryByTestId('routine-dag-cycle-error')).not.toBeInTheDocument();
+
+    // Remove all 3 steps -> empty DAG error & disabled routine-save
+    const removeButtons = () => screen.getAllByText('Remove step');
+    await user.click(removeButtons()[0]!);
+    expect(screen.queryByTestId('routine-dag-cycle-error')).not.toBeInTheDocument();
+    await user.click(removeButtons()[0]!);
+    await user.click(removeButtons()[0]!);
+    expect(screen.getByTestId('routine-dag-cycle-error')).toHaveTextContent(
+      /Add at least one DAG step/,
+    );
+    expect(screen.getByTestId('routine-save')).toBeDisabled();
+
+    // Re-add one step and save -> custom cron serialized without preset
+    await user.click(screen.getByTestId('routine-step-add'));
+    await user.type(screen.getByTestId('routine-name-input'), 'Custom Cron DAG');
+    await user.click(screen.getByTestId('routine-save'));
+    await waitFor(() => expect(createdPayloads).toHaveLength(1));
+    expect(createdPayloads[0]!.triggers).toEqual([
+      { kind: 'schedule', spec: { cron: '15 6 * * *', tz: 'America/New_York' } },
+    ]);
   });
 });

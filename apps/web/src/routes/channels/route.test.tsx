@@ -258,4 +258,145 @@ describe('WEB-CHANNELS S19 Channel', () => {
       expect(offlineView.container.querySelector('[data-state="offline"]')).not.toBeNull();
     });
   });
+
+  it('Bugbot R1 #8-#10: sends updated lead_bot_id & version on member save, deduplicates server+local messages, and resets switcher when channelId prop changes', async () => {
+    const user = userEvent.setup();
+    const putMembersBodies: Array<Record<string, unknown>> = [];
+    const serverMessages: Array<Record<string, unknown>> = [
+      { id: 'msg_seed_1', bot_id: 'bot_atlas', kind: 'assistant', text: 'Initial message' },
+    ];
+
+    const bots = [
+      { id: 'bot_atlas', name: 'atlas' },
+      { id: 'bot_scout', name: 'scout' },
+      { id: 'bot_ledger', name: 'ledger' },
+    ];
+
+    const chOps: Record<string, unknown> = {
+      id: 'ch_ops',
+      name: 'ops',
+      routing: 'lead',
+      lead_bot_id: 'bot_atlas',
+      version: 3,
+      conversation_id: 'conv_ops',
+      members: [
+        { member_kind: 'bot', member_id: 'bot_atlas' },
+        { member_kind: 'bot', member_id: 'bot_scout' },
+        { member_kind: 'bot', member_id: 'bot_ledger' },
+      ],
+    };
+    const chSales: Record<string, unknown> = {
+      id: 'ch_sales',
+      name: 'sales',
+      routing: 'auto',
+      version: 1,
+      conversation_id: 'conv_sales',
+      members: [
+        { member_kind: 'bot', member_id: 'bot_scout' },
+        { member_kind: 'bot', member_id: 'bot_ledger' },
+      ],
+    };
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = input instanceof Request ? input : new Request(String(input), init);
+      const url = new URL(req.url, 'https://hugo.localtest.me');
+      const method = req.method.toUpperCase();
+
+      if (url.pathname === '/api/v1/bots') return jsonResponse({ items: bots });
+      if (url.pathname === '/api/v1/channels') return jsonResponse({ items: [chOps, chSales] });
+      if (url.pathname === '/api/v1/channels/ch_ops' && method === 'GET') return jsonResponse(chOps);
+      if (url.pathname === '/api/v1/channels/ch_sales' && method === 'GET') return jsonResponse(chSales);
+      if (url.pathname === '/api/v1/conversations/conv_ops/messages') {
+        return jsonResponse({ items: serverMessages });
+      }
+      if (url.pathname === '/api/v1/conversations/conv_sales/messages') {
+        return jsonResponse({ items: [] });
+      }
+      if (url.pathname === '/api/v1/channels/ch_ops/messages' && method === 'POST') {
+        const body = (await req.json()) as { text: string };
+        // Server persists the exact same message_id returned in POST response
+        serverMessages.push({ id: 'msg_dedup_99', kind: 'user', text: body.text });
+        return jsonResponse({ ...chOps, message_id: 'msg_dedup_99', run_id: 'run_dedup_99' });
+      }
+      if (url.pathname === '/api/v1/channels/ch_ops/members' && method === 'PUT') {
+        const body = (await req.json()) as Record<string, unknown>;
+        putMembersBodies.push(body);
+        chOps.members = body.members;
+        chOps.lead_bot_id = body.lead_bot_id;
+        chOps.version = Number(chOps.version) + 1;
+        return jsonResponse(chOps);
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    const { client, tokenStore } = createHugoApiClient({
+      baseUrl: 'https://hugo.localtest.me',
+      fetch: fetchMock as unknown as typeof fetch,
+      allowCookieRefresh: false,
+    });
+    const authController = createAuthController({
+      apiClient: client,
+      tokenStore,
+      initialState: {
+        status: 'authenticated',
+        user: { id: 'usr_owner', email: 'owner@acme.test', accountId: 'acc_acme' },
+        permissions: toPermissionSet(OWNER_PERMS),
+        permissionsLoaded: true,
+      },
+    });
+
+    const { rerender } = render(
+      <QueryClientProvider client={queryClient}>
+        <ApiClientProvider client={client}>
+          <AuthProvider controller={authController}>
+            <ChannelRoute channelId="ch_ops" />
+          </AuthProvider>
+        </ApiClientProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByRole('heading', { level: 1, name: '#ops' })).toBeInTheDocument();
+
+    // #9: Send message and verify server-refetched message with same id is NOT duplicated
+    await user.type(screen.getByTestId('channel-message-input'), 'Check deduplication');
+    await user.click(screen.getByTestId('channel-send'));
+    await waitFor(() => {
+      expect(screen.getAllByText('Check deduplication')).toHaveLength(1);
+    });
+
+    // #8: Uncheck current lead bot (bot_atlas) -> auto-reassigns lead_bot_id to bot_scout and sends version + lead_bot_id
+    await user.click(screen.getByTestId('channel-member-toggle-bot_atlas'));
+    await user.click(screen.getByTestId('channel-members-save'));
+    await waitFor(() => expect(putMembersBodies).toHaveLength(1));
+    expect(putMembersBodies[0]).toMatchObject({
+      lead_bot_id: 'bot_scout',
+      version: 3,
+    });
+
+    // #10: Switching via switcher and then changing propChannelId honors updated prop
+    await user.selectOptions(screen.getByTestId('channel-switcher'), 'ch_sales');
+    expect(await screen.findByRole('heading', { level: 1, name: '#sales' })).toBeInTheDocument();
+    rerender(
+      <QueryClientProvider client={queryClient}>
+        <ApiClientProvider client={client}>
+          <AuthProvider controller={authController}>
+            <ChannelRoute channelId="ch_sales" />
+          </AuthProvider>
+        </ApiClientProvider>
+      </QueryClientProvider>,
+    );
+    rerender(
+      <QueryClientProvider client={queryClient}>
+        <ApiClientProvider client={client}>
+          <AuthProvider controller={authController}>
+            <ChannelRoute channelId="ch_ops" />
+          </AuthProvider>
+        </ApiClientProvider>
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByRole('heading', { level: 1, name: '#ops' })).toBeInTheDocument();
+  });
 });

@@ -205,11 +205,17 @@ export function useUpdateChannelMutation(channelId: string | undefined) {
   });
 }
 
+export interface PutChannelMembersInput {
+  members: ChannelMember[];
+  lead_bot_id?: string | null;
+  version?: number;
+}
+
 export function usePutChannelMembersMutation(channelId: string | undefined) {
   const api = useApiClient();
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async (members: ChannelMember[]) => {
+    mutationFn: async (input: PutChannelMembersInput) => {
       if (!channelId) {
         throw createChannelApiError(null, 400, 'No channel selected.');
       }
@@ -218,7 +224,11 @@ export function usePutChannelMembersMutation(channelId: string | undefined) {
           path: { channelId },
           header: { 'Idempotency-Key': createIdempotencyKey('channel-members') },
         },
-        body: { members },
+        body: {
+          members: input.members,
+          ...(input.lead_bot_id !== undefined ? { lead_bot_id: input.lead_bot_id } : {}),
+          ...(input.version !== undefined ? { version: input.version } : {}),
+        },
       });
       if (!response.ok || !data) {
         throw createChannelApiError(

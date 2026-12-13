@@ -17,13 +17,13 @@ import {
   isSkillOfflineError,
   useApproveSkillScriptMutation,
   useAttachBotSkillMutation,
+  useBotSkillsQuery,
   useCreateSkillMutation,
   useDeleteSkillFileMutation,
   useDeleteSkillMutation,
   useDetachBotSkillMutation,
   useImportSkillMutation,
   usePutSkillFileMutation,
-  usePutSkillMutation,
   useRevokeSkillScriptApprovalMutation,
   useRollbackSkillMutation,
   useSkillBotsQuery,
@@ -104,6 +104,7 @@ export function SkillsRoute() {
   const [editorMode, setEditorMode] = useState<'none' | 'create' | 'edit'>('none');
   const [editorBotId, setEditorBotId] = useState<string>('');
   const [editorSkillMd, setEditorSkillMd] = useState<string>(DEFAULT_SKILL_MD);
+  const [editorSeededKey, setEditorSeededKey] = useState<string>('');
 
   // Import panel state
   const [importOpen, setImportOpen] = useState<boolean>(false);
@@ -119,9 +120,8 @@ export function SkillsRoute() {
   const [newFileEncoding, setNewFileEncoding] = useState<'utf8' | 'base64'>('utf8');
   const [inlineFileDraft, setInlineFileDraft] = useState<string>('');
 
-  // Per-bot attachment tracking (CR-003)
+  // Per-bot attachment selection (CR-003)
   const [attachBotId, setAttachBotId] = useState<string>('');
-  const [attachedBySkill, setAttachedBySkill] = useState<Record<string, Set<string>>>({});
 
   // Rollback target selection
   const [rollbackRevision, setRollbackRevision] = useState<number | ''>('');
@@ -169,31 +169,68 @@ export function SkillsRoute() {
     files.length > 0 ? effectiveFilePath : undefined,
   );
 
+  // Explicit SKILL.md fetch when editing SKILL.md while another bundle file is selected.
+  const editSkillMdQuery = useSkillFileContentQuery(
+    editorMode === 'edit' && effectiveSkillId ? effectiveSkillId : undefined,
+    editorMode === 'edit' ? 'SKILL.md' : undefined,
+  );
+
+  const isBinaryInlineFile = fileContentQuery.data?.encoding === 'base64';
+  const isInlineFileReady =
+    !fileContentQuery.isPending &&
+    !fileContentQuery.isLoading &&
+    !fileContentQuery.isError &&
+    fileContentQuery.data?.path === effectiveFilePath;
+
   useEffect(() => {
-    if (fileContentQuery.data?.content !== undefined) {
+    if (fileContentQuery.data?.path === effectiveFilePath && fileContentQuery.data.content !== undefined) {
       setInlineFileDraft(fileContentQuery.data.content);
+    } else {
+      setInlineFileDraft('');
     }
-  }, [fileContentQuery.data?.content, fileContentQuery.data?.path]);
+  }, [fileContentQuery.data?.content, fileContentQuery.data?.path, effectiveFilePath]);
 
-  // Seed initial attachment map from activeSkill.bot_id when first viewed.
   useEffect(() => {
-    if (activeSkill?.id && activeSkill.bot_id) {
-      const skillId = activeSkill.id;
-      const ownerBotId = activeSkill.bot_id;
-      setAttachedBySkill((prev) => {
-        if (prev[skillId]) return prev;
-        return { ...prev, [skillId]: new Set([ownerBotId]) };
-      });
+    if (editorMode !== 'edit' || !effectiveSkillId) return;
+    const seedKey = `${effectiveSkillId}:${activeSkill?.revision ?? ''}`;
+    if (
+      editorSeededKey !== seedKey &&
+      editSkillMdQuery.data?.path === 'SKILL.md' &&
+      editSkillMdQuery.data.content !== undefined
+    ) {
+      setEditorSkillMd(editSkillMdQuery.data.content);
+      setEditorSeededKey(seedKey);
     }
-  }, [activeSkill?.id, activeSkill?.bot_id]);
+  }, [
+    editorMode,
+    effectiveSkillId,
+    activeSkill?.revision,
+    editorSeededKey,
+    editSkillMdQuery.data?.path,
+    editSkillMdQuery.data?.content,
+  ]);
 
-  const effectiveAttachBotId = attachBotId || defaultBotId;
+  const defaultAttachBotId = useMemo(() => {
+    if (activeSkill?.bot_id) {
+      const nonOwner = bots.find((b) => b.id && b.id !== activeSkill.bot_id);
+      if (nonOwner?.id) return nonOwner.id;
+    }
+    return defaultBotId;
+  }, [activeSkill?.bot_id, bots, defaultBotId]);
+
+  const effectiveAttachBotId = attachBotId || defaultAttachBotId;
+  const botSkillsQuery = useBotSkillsQuery(
+    effectiveAttachBotId || undefined,
+    activeSkill?.name || undefined,
+  );
+  const isOwnerBot = Boolean(
+    activeSkill?.bot_id && effectiveAttachBotId && activeSkill.bot_id === effectiveAttachBotId,
+  );
   const isAttachedToSelectedBot = useMemo(() => {
     if (!effectiveSkillId || !effectiveAttachBotId) return false;
-    const set = attachedBySkill[effectiveSkillId];
-    if (set) return set.has(effectiveAttachBotId);
-    return activeSkill?.bot_id === effectiveAttachBotId;
-  }, [attachedBySkill, effectiveSkillId, effectiveAttachBotId, activeSkill?.bot_id]);
+    if (isOwnerBot) return true;
+    return (botSkillsQuery.data ?? []).some((s) => s.id === effectiveSkillId);
+  }, [isOwnerBot, botSkillsQuery.data, effectiveSkillId, effectiveAttachBotId]);
 
   const groupedFiles = useMemo(() => {
     const groups: Record<BundleSection, SkillFile[]> = {
@@ -232,7 +269,6 @@ export function SkillsRoute() {
   }, [rollbackRevision, priorRevisions]);
 
   const createMutation = useCreateSkillMutation();
-  const putSkillMutation = usePutSkillMutation();
   const deleteSkillMutation = useDeleteSkillMutation();
   const rollbackMutation = useRollbackSkillMutation();
   const importMutation = useImportSkillMutation();
@@ -259,6 +295,7 @@ export function SkillsRoute() {
     setActionError(null);
     setActionNotice(null);
     setEditorMode('create');
+    setEditorSeededKey('');
     setEditorBotId(defaultBotId);
     setEditorSkillMd(DEFAULT_SKILL_MD);
   };
@@ -269,16 +306,29 @@ export function SkillsRoute() {
     setActionNotice(null);
     setEditorMode('edit');
     setEditorBotId(activeSkill.bot_id ?? defaultBotId);
-    setEditorSkillMd(
-      fileContentQuery.data?.path === 'SKILL.md' && fileContentQuery.data.content
-        ? fileContentQuery.data.content
-        : `---\nname: ${activeSkill.name ?? 'skill'}\ndescription: ${activeSkill.description ?? ''}\n---\n\n# ${activeSkill.name ?? 'Skill'}\n`,
-    );
+    if (fileContentQuery.data?.path === 'SKILL.md' && fileContentQuery.data.content !== undefined) {
+      setEditorSkillMd(fileContentQuery.data.content);
+      setEditorSeededKey(`${activeSkill.id ?? ''}:${activeSkill.revision ?? ''}`);
+    } else {
+      setEditorSkillMd('');
+      setEditorSeededKey('');
+    }
   };
+
+  const isEditSkillMdReady =
+    editorMode !== 'edit' ||
+    (!editSkillMdQuery.isPending &&
+      !editSkillMdQuery.isLoading &&
+      !editSkillMdQuery.isError &&
+      editSkillMdQuery.data?.path === 'SKILL.md');
 
   const handleSaveSkill = async () => {
     setActionError(null);
     setActionNotice(null);
+    if (!isEditSkillMdReady) {
+      setActionError('Wait for SKILL.md to finish loading before saving.');
+      return;
+    }
     if (!editorSkillMd.trim()) {
       setActionError('SKILL.md content cannot be empty.');
       return;
@@ -296,21 +346,25 @@ export function SkillsRoute() {
           setSelectedSkillId(created.id);
         }
         setEditorMode('none');
+        setEditorSeededKey('');
         setActionNotice(
           `Created skill "${created.name ?? created.id}" at revision ${created.revision ?? 1}.`,
         );
       } else if (editorMode === 'edit' && activeSkill?.id) {
-        const updated = await putSkillMutation.mutateAsync({
+        const res = await putFileMutation.mutateAsync({
           skillId: activeSkill.id,
           body: {
+            path: 'SKILL.md',
+            content: editorSkillMd,
+            encoding: 'utf8',
+            executable: false,
             base_revision: activeSkill.revision,
-            enabled: activeSkill.enabled ?? true,
-            skill_md: editorSkillMd,
           },
         });
         setEditorMode('none');
+        setEditorSeededKey('');
         setActionNotice(
-          `Saved "${updated.name ?? activeSkill.name}" at revision ${updated.revision ?? (activeSkill.revision ?? 1) + 1}.`,
+          `Saved "${res.skill?.name ?? activeSkill.name}" at revision ${res.revision ?? res.skill?.revision ?? (activeSkill.revision ?? 1) + 1}.`,
         );
       }
     } catch (err: unknown) {
@@ -441,17 +495,19 @@ export function SkillsRoute() {
   };
 
   const handleSaveInlineFile = async () => {
-    if (!activeSkill?.id || !effectiveFilePath) return;
+    if (!activeSkill?.id || !effectiveFilePath || !isInlineFileReady || isBinaryInlineFile) return;
     setActionError(null);
     setActionNotice(null);
+    const encoding = fileContentQuery.data?.encoding === 'base64' ? 'base64' : 'utf8';
+    const existingEntry = files.find((f) => f.path === effectiveFilePath);
     try {
       const res = await putFileMutation.mutateAsync({
         skillId: activeSkill.id,
         body: {
           path: effectiveFilePath,
           content: inlineFileDraft,
-          encoding: 'utf8',
-          executable: isExecutableScriptPath(effectiveFilePath),
+          encoding,
+          executable: existingEntry?.executable ?? isExecutableScriptPath(effectiveFilePath),
           base_revision: activeSkill.revision,
         },
       });
@@ -524,7 +580,7 @@ export function SkillsRoute() {
   };
 
   const handleToggleBotAttachment = async () => {
-    if (!activeSkill?.id || !effectiveAttachBotId) return;
+    if (!activeSkill?.id || !effectiveAttachBotId || isOwnerBot) return;
     setActionError(null);
     setActionNotice(null);
     const skillId = activeSkill.id;
@@ -533,19 +589,9 @@ export function SkillsRoute() {
     try {
       if (isAttachedToSelectedBot) {
         await detachBotMutation.mutateAsync({ botId, skillId });
-        setAttachedBySkill((prev) => {
-          const next = new Set(prev[skillId] ?? []);
-          next.delete(botId);
-          return { ...prev, [skillId]: next };
-        });
         setActionNotice(`Detached "${activeSkill.name}" from bot ${botLabel}.`);
       } else {
         await attachBotMutation.mutateAsync({ botId, skillId });
-        setAttachedBySkill((prev) => {
-          const next = new Set(prev[skillId] ?? []);
-          next.add(botId);
-          return { ...prev, [skillId]: next };
-        });
         setActionNotice(`Attached "${activeSkill.name}" to bot ${botLabel}.`);
       }
     } catch (err: unknown) {
@@ -569,6 +615,9 @@ export function SkillsRoute() {
     setActionError(null);
     void skillsQuery.refetch();
     void botsQuery.refetch();
+    if (effectiveAttachBotId) {
+      void botSkillsQuery.refetch();
+    }
     if (effectiveSkillId) {
       void skillDetailQuery.refetch();
       void revisionsQuery.refetch();
@@ -576,7 +625,7 @@ export function SkillsRoute() {
     }
   };
 
-  const savingSkill = createMutation.isPending || putSkillMutation.isPending;
+  const savingSkill = createMutation.isPending || putFileMutation.isPending;
 
   return (
     <section data-testid="screen-skills" className="space-y-4">
@@ -688,7 +737,10 @@ export function SkillsRoute() {
                 <Input
                   data-testid="skill-import-url"
                   value={importUrl}
-                  onChange={(e) => setImportUrl(e.target.value)}
+                  onChange={(e) => {
+                    setImportUrl(e.target.value);
+                    setImportPreview(null);
+                  }}
                 />
               </label>
               <label className="space-y-1 text-sm">
@@ -696,7 +748,10 @@ export function SkillsRoute() {
                 <Input
                   data-testid="skill-import-subpath"
                   value={importSubpath}
-                  onChange={(e) => setImportSubpath(e.target.value)}
+                  onChange={(e) => {
+                    setImportSubpath(e.target.value);
+                    setImportPreview(null);
+                  }}
                 />
               </label>
             </div>
@@ -812,31 +867,52 @@ export function SkillsRoute() {
             )}
             <label className="block space-y-1 text-sm">
               <span className="font-medium">SKILL.md</span>
-              <textarea
-                data-testid="skill-md-input"
-                rows={8}
-                value={editorSkillMd}
-                onChange={(e) => setEditorSkillMd(e.target.value)}
-                className="hugo-focus-ring w-full border p-2.5 font-mono text-xs"
-                style={{
-                  backgroundColor: 'var(--hugo-fill-subtle)',
-                  borderColor: 'var(--hugo-fill-border-strong)',
-                  color: 'var(--hugo-ink-primary)',
-                  borderRadius: 'var(--hugo-radius-md)',
-                }}
-              />
+              {editorMode === 'edit' && (editSkillMdQuery.isPending || editSkillMdQuery.isLoading) ? (
+                <ScreenState state="loading" />
+              ) : editorMode === 'edit' && editSkillMdQuery.isError ? (
+                <ScreenState
+                  state="error"
+                  errorMessage={
+                    editSkillMdQuery.error instanceof Error
+                      ? editSkillMdQuery.error.message
+                      : 'Unable to load SKILL.md for editing.'
+                  }
+                  onRetry={() => void editSkillMdQuery.refetch()}
+                />
+              ) : (
+                <textarea
+                  data-testid="skill-md-input"
+                  rows={8}
+                  value={editorSkillMd}
+                  onChange={(e) => setEditorSkillMd(e.target.value)}
+                  className="hugo-focus-ring w-full border p-2.5 font-mono text-xs"
+                  style={{
+                    backgroundColor: 'var(--hugo-fill-subtle)',
+                    borderColor: 'var(--hugo-fill-border-strong)',
+                    color: 'var(--hugo-ink-primary)',
+                    borderRadius: 'var(--hugo-radius-md)',
+                  }}
+                />
+              )}
             </label>
           </CardContent>
           <CardFooter>
             <Button
               variant="primary"
               data-testid="skill-save"
-              disabled={savingSkill}
+              disabled={savingSkill || !isEditSkillMdReady}
               onClick={() => void handleSaveSkill()}
             >
               {savingSkill ? 'Saving…' : 'Save skill'}
             </Button>
-            <Button variant="ghost" disabled={savingSkill} onClick={() => setEditorMode('none')}>
+            <Button
+              variant="ghost"
+              disabled={savingSkill}
+              onClick={() => {
+                setEditorMode('none');
+                setEditorSeededKey('');
+              }}
+            >
               Cancel
             </Button>
           </CardFooter>
@@ -967,8 +1043,14 @@ export function SkillsRoute() {
                           </select>
                         )}
                         <StatusPill
-                          tone={isAttachedToSelectedBot ? 'ok' : 'idle'}
-                          label={isAttachedToSelectedBot ? 'Attached' : 'Not attached'}
+                          tone={isOwnerBot ? 'info' : isAttachedToSelectedBot ? 'ok' : 'idle'}
+                          label={
+                            isOwnerBot
+                              ? 'Owner bot'
+                              : isAttachedToSelectedBot
+                                ? 'Attached'
+                                : 'Not attached'
+                          }
                         />
                       </div>
 
@@ -978,13 +1060,19 @@ export function SkillsRoute() {
                           variant="outline"
                           data-testid="skill-bot-attach"
                           disabled={
+                            isOwnerBot ||
                             !effectiveAttachBotId ||
+                            botSkillsQuery.isLoading ||
                             attachBotMutation.isPending ||
                             detachBotMutation.isPending
                           }
                           onClick={() => void handleToggleBotAttachment()}
                         >
-                          {isAttachedToSelectedBot ? 'Detach from bot' : 'Attach to bot'}
+                          {isOwnerBot
+                            ? 'Owner bot'
+                            : isAttachedToSelectedBot
+                              ? 'Detach from bot'
+                              : 'Attach to bot'}
                         </Button>
                       </PermissionGate>
                     </div>
@@ -1146,14 +1234,42 @@ export function SkillsRoute() {
                             )}
                           </div>
 
-                          {fileContentQuery.isPending ? (
+                          {fileContentQuery.isPending || fileContentQuery.isLoading ? (
                             <ScreenState state="loading" />
+                          ) : fileContentQuery.isError ? (
+                            <ScreenState
+                              state="error"
+                              errorMessage={
+                                fileContentQuery.error instanceof Error
+                                  ? fileContentQuery.error.message
+                                  : `Unable to load "${effectiveFilePath}".`
+                              }
+                              onRetry={() => void fileContentQuery.refetch()}
+                            />
+                          ) : isBinaryInlineFile ? (
+                            <div
+                              data-testid="skill-file-binary-notice"
+                              className="space-y-1 border p-2.5 text-xs"
+                              style={{
+                                backgroundColor: 'var(--hugo-fill-subtle)',
+                                borderColor: 'var(--hugo-fill-border-strong)',
+                                color: 'var(--hugo-ink-secondary)',
+                                borderRadius: 'var(--hugo-radius-sm)',
+                              }}
+                            >
+                              <div className="font-medium">
+                                Binary file (base64 encoded) — inline text editing is disabled.
+                              </div>
+                              <div>
+                                Upload a replacement file below to update this binary asset safely.
+                              </div>
+                            </div>
                           ) : (
                             <textarea
                               aria-label={`Content of ${effectiveFilePath}`}
                               data-testid="skill-file-content-textarea"
                               rows={6}
-                              readOnly={!canWrite}
+                              readOnly={!canWrite || !isInlineFileReady}
                               value={inlineFileDraft}
                               onChange={(e) => setInlineFileDraft(e.target.value)}
                               className="hugo-focus-ring w-full border p-2 font-mono text-xs"
@@ -1171,7 +1287,11 @@ export function SkillsRoute() {
                               size="sm"
                               variant="outline"
                               data-testid="skill-file-save-inline"
-                              disabled={putFileMutation.isPending}
+                              disabled={
+                                putFileMutation.isPending ||
+                                !isInlineFileReady ||
+                                isBinaryInlineFile
+                              }
                               onClick={() => void handleSaveInlineFile()}
                             >
                               {putFileMutation.isPending ? 'Saving…' : 'Save file changes'}

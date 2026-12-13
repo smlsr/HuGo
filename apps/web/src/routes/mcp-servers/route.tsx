@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { useRouter } from '@tanstack/react-router';
 import {
   Button,
   Card,
@@ -75,10 +76,25 @@ function extractDomainFromServer(server: McpServer | null): string {
   }
 }
 
+export function sanitizeHttpUrl(raw: string | undefined): string | null {
+  if (!raw || !raw.trim()) return null;
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export function McpServersRoute({ onOpenAuthUrl }: McpServersRouteProps = {}) {
+  const router = useRouter({ warn: false });
   const online = useOnlineStatus();
   const { hasPermission } = usePermissions();
   const canWrite = hasPermission('mcp_server', 'write');
+  const canDomainPolicyRead = hasPermission('integration_policy', 'read');
   const canDomainPolicyAdmin = hasPermission('integration_policy', 'admin');
 
   const [selectedServerId, setSelectedServerId] = useState<string>('');
@@ -113,7 +129,7 @@ export function McpServersRoute({ onOpenAuthUrl }: McpServersRouteProps = {}) {
   );
 
   const toolsQuery = useMcpToolsQuery(effectiveServerId || undefined);
-  const domainPoliciesQuery = useDomainPoliciesQuery(canDomainPolicyAdmin);
+  const domainPoliciesQuery = useDomainPoliciesQuery(canDomainPolicyRead);
 
   const parseMutation = useParseMcpPasteMutation();
   const createMutation = useCreateMcpServerMutation();
@@ -127,13 +143,17 @@ export function McpServersRoute({ onOpenAuthUrl }: McpServersRouteProps = {}) {
   const tools = toolsQuery.data ?? [];
   const domainPolicies = domainPoliciesQuery.data ?? [];
 
+  const serverDomain = useMemo(() => extractDomainFromServer(activeServer), [activeServer]);
   const derivedDomain = useMemo(
-    () => customDomain.trim() || extractDomainFromServer(activeServer) || 'portal.acme.test',
-    [customDomain, activeServer],
+    () => customDomain.trim() || serverDomain,
+    [customDomain, serverDomain],
   );
 
   const activeDomainPolicy = useMemo(
-    () => domainPolicies.find((p) => p.domain.toLowerCase() === derivedDomain.toLowerCase()) ?? null,
+    () =>
+      derivedDomain
+        ? domainPolicies.find((p) => p.domain.toLowerCase() === derivedDomain.toLowerCase()) ?? null
+        : null,
     [domainPolicies, derivedDomain],
   );
 
@@ -239,12 +259,22 @@ export function McpServersRoute({ onOpenAuthUrl }: McpServersRouteProps = {}) {
     setActionNotice(null);
     try {
       const res = await oauthMutation.mutateAsync(server.id);
-      setOauthBanner(res);
+      const safeUrl = sanitizeHttpUrl(res.authorization_url);
+      if (!safeUrl) {
+        setOauthBanner(null);
+        setActionError('Refused to open OAuth authorization URL with unsupported scheme.');
+        return;
+      }
+      const sanitizedRes: McpOAuthStartResponse = {
+        ...res,
+        authorization_url: safeUrl,
+      };
+      setOauthBanner(sanitizedRes);
       if (onOpenAuthUrl) {
-        onOpenAuthUrl(res.authorization_url);
+        onOpenAuthUrl(safeUrl);
       } else if (typeof window !== 'undefined' && typeof window.open === 'function') {
         try {
-          window.open(res.authorization_url, '_blank', 'noopener,noreferrer');
+          window.open(safeUrl, '_blank', 'noopener,noreferrer');
         } catch {
           // Popup blocked; link remains visible in banner.
         }
@@ -297,6 +327,10 @@ export function McpServersRoute({ onOpenAuthUrl }: McpServersRouteProps = {}) {
   const handleDenyForceBrowser = async () => {
     setActionError(null);
     setActionNotice(null);
+    if (!derivedDomain) {
+      setActionError('Enter a target domain before setting a force-browser override.');
+      return;
+    }
     try {
       const policy = await domainPolicyMutation.mutateAsync({
         domain: derivedDomain,
@@ -348,6 +382,28 @@ export function McpServersRoute({ onOpenAuthUrl }: McpServersRouteProps = {}) {
             <a
               href="/integrations"
               data-testid="mcp-open-integrations-hub"
+              onClick={(event) => {
+                if (
+                  event.defaultPrevented ||
+                  event.button !== 0 ||
+                  event.metaKey ||
+                  event.ctrlKey ||
+                  event.shiftKey ||
+                  event.altKey
+                ) {
+                  return;
+                }
+                event.preventDefault();
+                if (router) {
+                  void router.navigate({ to: '/integrations' });
+                } else if (
+                  typeof window !== 'undefined' &&
+                  typeof window.history?.pushState === 'function'
+                ) {
+                  window.history.pushState(null, '', '/integrations');
+                  window.dispatchEvent(new PopStateEvent('popstate'));
+                }
+              }}
               className="hugo-focus-ring inline-flex items-center border px-3 py-1.5 text-sm font-medium no-underline"
               style={{
                 backgroundColor: 'var(--hugo-fill-subtle)',
@@ -519,7 +575,7 @@ export function McpServersRoute({ onOpenAuthUrl }: McpServersRouteProps = {}) {
           </div>
         )}
 
-        {oauthBanner && (
+        {oauthBanner && sanitizeHttpUrl(oauthBanner.authorization_url) && (
           <div
             data-testid="mcp-signin-banner"
             role="status"
@@ -533,12 +589,12 @@ export function McpServersRoute({ onOpenAuthUrl }: McpServersRouteProps = {}) {
             <div>
               <strong>OAuth authorization URL ready:</strong>{' '}
               <a
-                href={oauthBanner.authorization_url}
+                href={sanitizeHttpUrl(oauthBanner.authorization_url)!}
                 target="_blank"
                 rel="noopener noreferrer"
                 data-testid="mcp-oauth-link"
               >
-                {oauthBanner.authorization_url}
+                {sanitizeHttpUrl(oauthBanner.authorization_url)}
               </a>
             </div>
             <Button size="sm" variant="ghost" onClick={() => setOauthBanner(null)}>
@@ -788,7 +844,8 @@ export function McpServersRoute({ onOpenAuthUrl }: McpServersRouteProps = {}) {
                     </CardContent>
                   </Card>
 
-                  {/* CR-009 D-058: Deny digital MCP connector & Force Browser MCP */}
+                  {/* CR-009 D-058: Deny digital MCP connector & Force Browser MCP (HTTP/SSE servers only) */}
+                  {serverDomain && (
                   <Card data-testid="mcp-domain-routing-card">
                     <CardHeader>
                       <div>
@@ -810,8 +867,9 @@ export function McpServersRoute({ onOpenAuthUrl }: McpServersRouteProps = {}) {
                       <Input
                         aria-label="Target domain for force-browser override"
                         data-testid="mcp-domain-input"
+                        disabled={!canDomainPolicyAdmin}
                         value={customDomain}
-                        placeholder={derivedDomain}
+                        placeholder={derivedDomain || 'Enter domain (e.g. portal.acme.test)'}
                         onChange={(e) => setCustomDomain(e.target.value)}
                         className="flex-1 min-w-[200px]"
                       />
@@ -820,7 +878,7 @@ export function McpServersRoute({ onOpenAuthUrl }: McpServersRouteProps = {}) {
                           size="sm"
                           variant="outline"
                           data-testid="mcp-deny-force-browser"
-                          disabled={domainPolicyMutation.isPending}
+                          disabled={!derivedDomain || domainPolicyMutation.isPending}
                           onClick={() => void handleDenyForceBrowser()}
                         >
                           {domainPolicyMutation.isPending
@@ -830,6 +888,7 @@ export function McpServersRoute({ onOpenAuthUrl }: McpServersRouteProps = {}) {
                       </PermissionGate>
                     </CardContent>
                   </Card>
+                  )}
                 </>
               )}
             </div>

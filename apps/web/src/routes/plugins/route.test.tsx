@@ -5,7 +5,13 @@ import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ApiClientProvider, createHugoApiClient } from '../../app/api';
 import { AuthProvider, createAuthController, toPermissionSet } from '../../app/auth';
-import { PluginsRoute } from './route';
+import {
+  PluginsRoute,
+  buildPermissionSnapshot,
+  compareSemver,
+  diffPermissions,
+  extractPermissionList,
+} from './route';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -297,6 +303,174 @@ describe('WEB-PLUGINS S13 Plugins and Registry', () => {
     const offlineView = renderPlugins(offlineFetch as unknown as typeof fetch);
     await waitFor(() => {
       expect(offlineView.container.querySelector('[data-state="offline"]')).not.toBeNull();
+    });
+  });
+
+  it('Bugbot R1 #5-#7: parses SecretSpec/StdioServerSpec/skill_scripts, sends structured consent & permissions, and enforces SemVer upgrade-only', async () => {
+    const user = userEvent.setup();
+    const shaV1 = '1'.repeat(64);
+    const shaV2 = '2'.repeat(64);
+
+    // #5: Unit verify extractPermissionList + buildPermissionSnapshot + diffPermissions on script digest change
+    const v1Perms = {
+      sites: ['crm.acme.test'],
+      actionKinds: ['read'],
+      stdioServers: [{ name: 'crm-stdio', command: 'npx', args: ['crm'], runsOn: 'companion' }],
+      secrets: [{ name: 'CRM_TOKEN', label: 'CRM API Token', help: 'Create in CRM' }],
+      skillScripts: [{ skill: 'sync', script: 'scripts/pull.py', runtime: 'python', sha256: shaV1 }],
+    };
+    const v2Perms = {
+      sites: ['crm.acme.test'],
+      action_kinds: ['read', 'change'],
+      stdio_servers: ['crm-stdio'],
+      secrets: ['CRM_TOKEN'],
+      skill_scripts: [{ skill: 'sync', script: 'scripts/pull.py', runtime: 'python', sha256: shaV2 }],
+    };
+
+    const listV1 = extractPermissionList(v1Perms);
+    expect(listV1).toContain('secret:CRM_TOKEN');
+    expect(listV1).toContain('stdio:crm-stdio');
+    expect(listV1).toContain(`script:sync/scripts/pull.py@${shaV1.slice(0, 12)}`);
+
+    const snapV1 = buildPermissionSnapshot(v1Perms);
+    expect(snapV1).toEqual({
+      sites: ['crm.acme.test'],
+      action_kinds: ['read'],
+      stdio_servers: ['crm-stdio'],
+      secrets: ['CRM_TOKEN'],
+      skill_scripts: [{ skill: 'sync', script: 'scripts/pull.py', sha256: shaV1 }],
+    });
+
+    const diff = diffPermissions(listV1, extractPermissionList(v2Perms));
+    expect(diff.added).toContain('action:change');
+    expect(diff.added).toContain(`script:sync/scripts/pull.py@${shaV2.slice(0, 12)}`);
+    expect(diff.removed).toContain(`script:sync/scripts/pull.py@${shaV1.slice(0, 12)}`);
+
+    // #7: SemVer 2.0 comparison
+    expect(compareSemver('1.10.0', '1.9.0')).toBeGreaterThan(0);
+    expect(compareSemver('1.0.0', '1.0.0-rc.1')).toBeGreaterThan(0);
+    expect(compareSemver('1.4.0', '1.4.0')).toBe(0);
+    expect(compareSemver('1.3.9', '1.4.0')).toBeLessThan(0);
+
+    // #6 & #7 integration: install sends structured snake_case consent; update sends structured permissions + consent;
+    // up-to-date plugin never proposes downgrade to 1.2.0 and disables confirm.
+    const installBodies: Array<Record<string, unknown>> = [];
+    const updateBodies: Array<Record<string, unknown>> = [];
+    let installed: Array<Record<string, unknown>> = [
+      {
+        name: 'already-latest',
+        version: '2.0.0',
+        digest: 'sha256:200',
+        publisher: 'acme.test',
+        signature_ok: true,
+        consent: { granted: true, digest: 'sha256:200', sites: [], action_kinds: ['read'], stdio_servers: [], secrets: [] },
+      },
+    ];
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = input instanceof Request ? input : new Request(String(input), init);
+      const url = new URL(req.url, 'https://hugo.localtest.me');
+      const method = req.method.toUpperCase();
+
+      if (url.pathname === '/api/v1/plugins' && method === 'GET') {
+        return jsonResponse({ items: installed });
+      }
+      if (url.pathname === '/api/v1/registry/plugins' && method === 'GET') {
+        return jsonResponse({
+          items: [
+            {
+              name: 'acme/crm-sync',
+              latest_version: '1.0.0',
+              digest: 'sha256:100',
+              verified: true,
+              verified_domain: 'acme.test',
+              permissions: v1Perms,
+              revoked: false,
+            },
+          ],
+        });
+      }
+      if (url.pathname === '/api/v1/plugins/install' && method === 'POST') {
+        const body = (await req.json()) as Record<string, unknown>;
+        installBodies.push(body);
+        const rec = { ...body, signature_ok: true };
+        installed = [...installed, rec];
+        return jsonResponse(rec);
+      }
+      if (url.pathname.includes('already-latest/versions') && method === 'GET') {
+        return jsonResponse({
+          items: [
+            { version: '1.9.0', digest: 'sha256:190', blob_sha: 'a'.repeat(64), revoked: false },
+            { version: '2.0.0', digest: 'sha256:200', blob_sha: 'b'.repeat(64), revoked: false },
+            { version: '2.1.0', digest: 'sha256:210', blob_sha: 'c'.repeat(64), revoked: true },
+          ],
+        });
+      }
+      if (url.pathname === '/api/v1/registry/plugins/acme%2Fcrm-sync' && method === 'GET') {
+        return jsonResponse({
+          name: 'acme/crm-sync',
+          latest_version: '1.10.0',
+          digest: 'sha256:110',
+          versions: [
+            { version: '1.10.0', digest: 'sha256:110', blob_sha: 'c'.repeat(64), permissions: v2Perms, revoked: false },
+            { version: '1.2.0', digest: 'sha256:120', blob_sha: 'b'.repeat(64), permissions: v2Perms, revoked: false },
+            { version: '0.9.0', digest: 'sha256:090', blob_sha: 'a'.repeat(64), revoked: false },
+          ],
+        });
+      }
+      if (url.pathname === '/api/v1/plugins/crm-sync/update' && method === 'POST') {
+        const body = (await req.json()) as Record<string, unknown>;
+        updateBodies.push(body);
+        return jsonResponse({ name: 'crm-sync', version: body.version, digest: body.digest, consent: body.consent });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    renderPlugins(fetchMock as unknown as typeof fetch);
+
+    // Check up-to-date plugin does not propose downgrade (1.9.0) or revoked (2.1.0)
+    const installedList = await screen.findByTestId('plugins-installed-list');
+    await user.click(within(installedList).getByTestId('plugin-update'));
+    const diffCard = await screen.findByTestId('plugin-permission-diff');
+    expect(diffCard).toHaveTextContent('Up to date');
+    expect(screen.getByTestId('plugin-update-confirm')).toBeDisabled();
+
+    // Install crm-sync and verify structured consent payload
+    await user.click(screen.getByTestId('plugin-install'));
+    expect(await screen.findByTestId('install-card')).toHaveTextContent('stdio:crm-stdio');
+    await user.click(screen.getByTestId('install-consent'));
+    await waitFor(() => expect(installBodies).toHaveLength(1));
+    expect(installBodies[0]!.consent).toMatchObject({
+      granted: true,
+      digest: 'sha256:100',
+      sites: ['crm.acme.test'],
+      action_kinds: ['read'],
+      stdio_servers: ['crm-stdio'],
+      secrets: ['CRM_TOKEN'],
+      skill_scripts: [{ skill: 'sync', script: 'scripts/pull.py', sha256: shaV1 }],
+    });
+
+    // Update crm-sync -> picks SemVer highest 1.10.0 from GET /registry/plugins/{name} and sends permissions + consent
+    const updateButtons = within(screen.getByTestId('plugins-installed-list')).getAllByTestId('plugin-update');
+    await user.click(updateButtons[1]!);
+    expect(await screen.findByTestId('plugin-permission-diff')).toHaveTextContent('1.0.0 → 1.10.0');
+    await user.click(screen.getByTestId('plugin-update-confirm'));
+    await waitFor(() => expect(updateBodies).toHaveLength(1));
+    expect(updateBodies[0]).toMatchObject({
+      version: '1.10.0',
+      permissions: {
+        sites: ['crm.acme.test'],
+        action_kinds: ['change', 'read'],
+        stdio_servers: ['crm-stdio'],
+        secrets: ['CRM_TOKEN'],
+        skill_scripts: [{ skill: 'sync', script: 'scripts/pull.py', sha256: shaV2 }],
+      },
+      consent: {
+        granted: true,
+        digest: 'sha256:110',
+        action_kinds: ['change', 'read'],
+        skill_scripts: [{ skill: 'sync', script: 'scripts/pull.py', sha256: shaV2 }],
+      },
     });
   });
 });

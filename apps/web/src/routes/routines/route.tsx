@@ -40,10 +40,12 @@ type TriggerKind = NonNullable<RoutineTrigger['kind']>;
 type WorkflowMode = NonNullable<Routine['workflow_mode']>;
 type StepFailureMode = NonNullable<RoutineStep['on_failure']>;
 
-interface DraftTrigger {
+export type SchedulePreset = 'weekdays' | 'daily' | 'hourly' | 'custom';
+
+export interface DraftTrigger {
   localId: string;
   kind: TriggerKind;
-  preset: 'weekdays' | 'daily' | 'hourly';
+  preset: SchedulePreset;
   cron: string;
   hour: number;
   minute: number;
@@ -52,7 +54,7 @@ interface DraftTrigger {
   source: string;
 }
 
-interface DraftStep {
+export interface DraftStep {
   localId: string;
   step_key: string;
   title: string;
@@ -87,86 +89,399 @@ function readNumberProp(obj: unknown, key: string): number | undefined {
   return typeof val === 'number' && Number.isFinite(val) ? val : undefined;
 }
 
-function parseCronSchedule(cron: string): { hour: number; minute: number; weekdaysOnly: boolean } {
-  const parts = cron.trim().split(/\s+/);
-  if (parts.length < 5) {
-    return { hour: 9, minute: 0, weekdaysOnly: true };
+function cronForPreset(
+  preset: Exclude<SchedulePreset, 'custom'>,
+  hour: number,
+  minute: number,
+): string {
+  switch (preset) {
+    case 'weekdays':
+      return `${minute} ${hour} * * 1-5`;
+    case 'daily':
+      return `${minute} ${hour} * * *`;
+    case 'hourly':
+      return `${minute} * * * *`;
   }
-  const minute = Number.parseInt(parts[0] ?? '0', 10);
-  const hour = Number.parseInt(parts[1] ?? '9', 10);
-  const dow = parts[4] ?? '*';
+}
+
+interface ParsedCron {
+  minutes: Set<number>;
+  hours: Set<number>;
+  doms: Set<number>;
+  months: Set<number>;
+  dows: Set<number>;
+  domWildcard: boolean;
+  dowWildcard: boolean;
+  lastDayOfMonth?: boolean;
+}
+
+const MONTH_NAME_MAP: Record<string, number> = {
+  JAN: 1,
+  FEB: 2,
+  MAR: 3,
+  APR: 4,
+  MAY: 5,
+  JUN: 6,
+  JUL: 7,
+  AUG: 8,
+  SEP: 9,
+  OCT: 10,
+  NOV: 11,
+  DEC: 12,
+};
+
+const DOW_NAME_MAP: Record<string, number> = {
+  SUN: 0,
+  MON: 1,
+  TUE: 2,
+  WED: 3,
+  THU: 4,
+  FRI: 5,
+  SAT: 6,
+};
+
+function parseCronToken(
+  token: string,
+  min: number,
+  max: number,
+  kind: 'num' | 'month' | 'dow',
+): number | null {
+  const upper = token.trim().toUpperCase();
+  if (!upper) return null;
+  if (kind === 'month' && MONTH_NAME_MAP[upper] !== undefined) {
+    return MONTH_NAME_MAP[upper]!;
+  }
+  if (kind === 'dow' && DOW_NAME_MAP[upper] !== undefined) {
+    return DOW_NAME_MAP[upper]!;
+  }
+  if (!/^\d+$/.test(upper)) return null;
+  let val = Number.parseInt(upper, 10);
+  if (kind === 'dow' && val === 7) val = 0;
+  if (val < min || val > max) return null;
+  return val;
+}
+
+function parseCronField(
+  expr: string,
+  min: number,
+  max: number,
+  kind: 'num' | 'month' | 'dow' = 'num',
+): Set<number> | null {
+  const out = new Set<number>();
+  const segments = expr.split(',');
+  for (const segRaw of segments) {
+    const seg = segRaw.trim();
+    if (!seg) return null;
+    const slashParts = seg.split('/');
+    if (slashParts.length > 2) return null;
+    const base = slashParts[0]!;
+    let step = 1;
+    if (slashParts.length === 2) {
+      if (!/^\d+$/.test(slashParts[1]!)) return null;
+      step = Number.parseInt(slashParts[1]!, 10);
+      if (step <= 0) return null;
+    }
+
+    let start = min;
+    let end = max;
+    if (base === '*') {
+      start = min;
+      end = max;
+    } else if (base.includes('-')) {
+      const bounds = base.split('-');
+      if (bounds.length !== 2) return null;
+      const parsedStart = parseCronToken(bounds[0]!, min, max, kind);
+      const parsedEnd =
+        kind === 'dow' && bounds[1]!.trim() === '7'
+          ? 6
+          : parseCronToken(bounds[1]!, min, max, kind);
+      if (parsedStart === null || parsedEnd === null || parsedStart > parsedEnd) return null;
+      start = parsedStart;
+      end = parsedEnd;
+    } else {
+      const val = parseCronToken(base, min, max, kind);
+      if (val === null) return null;
+      start = val;
+      end = slashParts.length === 2 ? max : val;
+    }
+
+    for (let n = start; n <= end; n += step) {
+      out.add(kind === 'dow' && n === 7 ? 0 : n);
+    }
+  }
+  return out.size > 0 ? out : null;
+}
+
+function parseFullCron(cron: string): ParsedCron | null {
+  const parts = cron.trim().split(/\s+/);
+  if (parts.length !== 5) return null;
+  const minutes = parseCronField(parts[0]!, 0, 59, 'num');
+  const hours = parseCronField(parts[1]!, 0, 23, 'num');
+  const doms = parseCronField(parts[2]!, 1, 31, 'num');
+  const months = parseCronField(parts[3]!, 1, 12, 'month');
+  const dows = parseCronField(parts[4]!, 0, 6, 'dow');
+  if (!minutes || !hours || !doms || !months || !dows) return null;
   return {
-    hour: Number.isFinite(hour) && hour >= 0 && hour <= 23 ? hour : 9,
-    minute: Number.isFinite(minute) && minute >= 0 && minute <= 59 ? minute : 0,
-    weekdaysOnly: dow === '1-5',
+    minutes,
+    hours,
+    doms,
+    months,
+    dows,
+    domWildcard: parts[2]!.trim() === '*',
+    dowWildcard: parts[4]!.trim() === '*',
   };
 }
 
+function buildPresetParsedCron(
+  rawPreset: string,
+  hour: number,
+  minute: number,
+): ParsedCron | null {
+  const normalized = rawPreset.trim().toLowerCase();
+  if (!Number.isInteger(hour) || hour < 0 || hour > 23) return null;
+  if (!Number.isInteger(minute) || minute < 0 || minute > 59) return null;
+
+  if (normalized === 'hourly') {
+    return parseFullCron(`${minute} * * * *`);
+  }
+  if (normalized === 'daily') {
+    return parseFullCron(`${minute} ${hour} * * *`);
+  }
+  if (normalized === 'weekdays') {
+    return parseFullCron(`${minute} ${hour} * * 1-5`);
+  }
+  if (normalized === 'weekly') {
+    // Matches Go buildPresetSchedule: weekly runs on Sunday (dow=0).
+    return parseFullCron(`${minute} ${hour} * * 0`);
+  }
+  if (normalized === 'monthly') {
+    return parseFullCron(`${minute} ${hour} 1 * *`);
+  }
+  if (normalized === 'last_day' || normalized === 'last day' || normalized === 'last-day') {
+    const base = parseFullCron(`${minute} ${hour} * * *`);
+    return base ? { ...base, lastDayOfMonth: true } : null;
+  }
+  return null;
+}
+
+const WEEKDAY_SHORT_TO_INDEX: Record<string, number> = {
+  Sun: 0,
+  Mon: 1,
+  Tue: 2,
+  Wed: 3,
+  Thu: 4,
+  Fri: 5,
+  Sat: 6,
+};
+
+function createStrictZonedFormatter(
+  tz: string,
+): { formatter: Intl.DateTimeFormat; resolvedTz: string } | null {
+  const candidate = tz.trim() || 'UTC';
+  try {
+    const formatter = new Intl.DateTimeFormat('en-US', {
+      timeZone: candidate,
+      year: 'numeric',
+      month: 'numeric',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: 'numeric',
+      weekday: 'short',
+      hourCycle: 'h23',
+    });
+    return { formatter, resolvedTz: candidate };
+  } catch {
+    return null;
+  }
+}
+
+function getZonedDateParts(
+  date: Date,
+  formatter: Intl.DateTimeFormat,
+): { year: number; month: number; day: number; hour: number; minute: number; dow: number } {
+  let year = 1970;
+  let month = 1;
+  let day = 1;
+  let hour = 0;
+  let minute = 0;
+  let dow = 0;
+  for (const part of formatter.formatToParts(date)) {
+    if (part.type === 'year') year = Number.parseInt(part.value, 10);
+    else if (part.type === 'month') month = Number.parseInt(part.value, 10);
+    else if (part.type === 'day') day = Number.parseInt(part.value, 10);
+    else if (part.type === 'hour') {
+      const parsed = Number.parseInt(part.value, 10);
+      hour = parsed === 24 ? 0 : parsed;
+    } else if (part.type === 'minute') minute = Number.parseInt(part.value, 10);
+    else if (part.type === 'weekday') dow = WEEKDAY_SHORT_TO_INDEX[part.value] ?? 0;
+  }
+  return { year, month, day, hour, minute, dow };
+}
+
+function daysInMonth(year: number, month: number): number {
+  return new Date(Date.UTC(year, month, 0)).getUTCDate();
+}
+
+function matchesCronDay(
+  parsed: ParsedCron,
+  year: number,
+  month: number,
+  day: number,
+  dow: number,
+): boolean {
+  if (parsed.lastDayOfMonth) {
+    return day === daysInMonth(year, month);
+  }
+  const domMatch = parsed.doms.has(day);
+  const dowMatch = parsed.dows.has(dow);
+  if (parsed.domWildcard && parsed.dowWildcard) return true;
+  if (parsed.domWildcard) return dowMatch;
+  if (parsed.dowWildcard) return domMatch;
+  return domMatch || dowMatch;
+}
+
+function extractCronTzPrefix(cron: string): { tzFromCron?: string; expr: string } {
+  const match = cron.trim().match(/^(?:CRON_TZ|TZ)=([^\s]+)\s+(.+)$/);
+  if (!match) return { expr: cron.trim() };
+  return { tzFromCron: match[1]!.trim(), expr: match[2]!.trim() };
+}
+
 /**
- * Computes the next three upcoming fire times for a routine from its schedule
- * trigger (supports `cron` or `{ preset, hour, minute, tz }`).
+ * Validates a schedule draft trigger against `ParseScheduleSpec` semantics so
+ * invalid cron expressions, presets, or IANA time zones are caught before saving.
+ */
+export function validateScheduleTrigger(trigger: DraftTrigger): string | null {
+  if (trigger.kind !== 'schedule') return null;
+  const { tzFromCron, expr } = extractCronTzPrefix(trigger.cron);
+  const tzCandidate = trigger.tz.trim() || tzFromCron || 'UTC';
+  if (!createStrictZonedFormatter(tzCandidate)) {
+    return `Invalid IANA timezone "${tzCandidate}".`;
+  }
+  if (trigger.preset !== 'custom') {
+    const parsed = buildPresetParsedCron(trigger.preset, trigger.hour, trigger.minute);
+    if (!parsed) {
+      return `Invalid schedule preset "${trigger.preset}".`;
+    }
+    return null;
+  }
+  if (!expr) {
+    return 'Cron expression is required when using Custom cron.';
+  }
+  if (expr.startsWith('@')) {
+    const parsed = buildPresetParsedCron(expr.slice(1), 0, 0);
+    if (!parsed) {
+      return `Unsupported schedule macro "${expr}". Use a 5-field cron expression or @hourly/@daily/@weekdays/@weekly/@monthly/@last_day.`;
+    }
+    return null;
+  }
+  if (!parseFullCron(expr)) {
+    return `Invalid 5-field cron expression "${expr}".`;
+  }
+  return null;
+}
+
+/**
+ * Computes the next three upcoming fire times for a routine from its `schedule`
+ * or `once` trigger, mirroring backend `ParseScheduleSpec` semantics and evaluating
+ * in the trigger's IANA timezone (DST-aware).
+ * Returns `[]` for non-scheduled triggers (e.g. webhook-only / manual), invalid
+ * schedules/timezones, or past `once` schedules.
  */
 export function computeNextThreeFireTimes(
   routine: Routine,
-  now: Date = new Date('2026-12-14T07:00:00Z'),
+  now: Date = new Date(),
 ): string[] {
   const triggers = routine.triggers ?? [];
   const sched = triggers.find((t) => t.kind === 'schedule' || t.kind === 'once');
-  const spec = sched?.spec;
+  if (!sched) {
+    return [];
+  }
+  const spec = sched.spec;
+  const rawCronFull = readStringProp(spec, 'cron') ?? '';
+  const { tzFromCron, expr: cronExpr } = extractCronTzPrefix(rawCronFull);
+  const explicitTz = readStringProp(spec, 'tz') ?? readStringProp(spec, 'timezone');
+  const requestedTz = explicitTz ?? tzFromCron ?? 'UTC';
+  const zoned = createStrictZonedFormatter(requestedTz);
+  if (!zoned) {
+    return [];
+  }
+  const { formatter, resolvedTz } = zoned;
 
-  let hour = 9;
-  let minute = 0;
-  let weekdaysOnly = true;
-  let hourly = false;
-  const tz = readStringProp(spec, 'tz') ?? 'UTC';
-
-  const cron = readStringProp(spec, 'cron');
-  if (cron) {
-    const parsed = parseCronSchedule(cron);
-    hour = parsed.hour;
-    minute = parsed.minute;
-    weekdaysOnly = parsed.weekdaysOnly;
-  } else {
-    const preset = readStringProp(spec, 'preset');
-    hour = readNumberProp(spec, 'hour') ?? 9;
-    minute = readNumberProp(spec, 'minute') ?? 0;
-    if (preset === 'hourly') {
-      hourly = true;
-      weekdaysOnly = false;
-    } else if (preset === 'daily') {
-      weekdaysOnly = false;
+  if (sched.kind === 'once') {
+    const rawAt = readStringProp(spec, 'at') ?? readStringProp(spec, 'run_at');
+    if (!rawAt) return [];
+    const atDate = new Date(rawAt);
+    if (Number.isNaN(atDate.getTime()) || atDate.getTime() <= now.getTime()) {
+      return [];
     }
+    return [`${atDate.toISOString().replace('.000Z', 'Z')} (${resolvedTz})`];
   }
 
+  // Mirror backend ParseScheduleSpec precedence:
+  // 1. Non-empty preset overrides cron (hour & minute default to 0).
+  // 2. Empty preset + `@...` cron delegates to preset expansion.
+  // 3. Otherwise parse 5-field cron.
+  const preset = readStringProp(spec, 'preset');
+  const hour = readNumberProp(spec, 'hour') ?? 0;
+  const minute = readNumberProp(spec, 'minute') ?? 0;
+
+  let parsed: ParsedCron | null = null;
+  if (preset) {
+    parsed = buildPresetParsedCron(preset, hour, minute);
+  } else if (cronExpr.startsWith('@')) {
+    parsed = buildPresetParsedCron(cronExpr.slice(1), hour, minute);
+  } else if (cronExpr) {
+    parsed = parseFullCron(cronExpr);
+  }
+
+  if (!parsed) {
+    return [];
+  }
+
+  const sortedMinutes = Array.from(parsed.minutes).sort((a, b) => a - b);
   const results: string[] = [];
-  const cursor = new Date(now.getTime());
+  let ts = Math.floor(now.getTime() / 60_000) * 60_000 + 60_000;
+  const maxTs = ts + 366 * 24 * 60 * 60_000;
+  let iterations = 0;
 
-  if (hourly) {
-    cursor.setUTCMinutes(minute, 0, 0);
-    if (cursor.getTime() <= now.getTime()) {
-      cursor.setUTCHours(cursor.getUTCHours() + 1);
+  while (results.length < 3 && ts <= maxTs && iterations < 50_000) {
+    iterations += 1;
+    const d = new Date(ts);
+    const parts = getZonedDateParts(d, formatter);
+
+    if (
+      !parsed.months.has(parts.month) ||
+      !matchesCronDay(parsed, parts.year, parts.month, parts.day, parts.dow)
+    ) {
+      if (parts.hour < 22) {
+        ts += (22 - parts.hour) * 60 * 60_000;
+      } else {
+        const stepMins = Math.max(1, Math.min(30, 60 - parts.minute));
+        ts += stepMins * 60_000;
+      }
+      continue;
     }
-    while (results.length < 3) {
-      results.push(`${cursor.toISOString().replace('.000Z', 'Z')} (${tz})`);
-      cursor.setUTCHours(cursor.getUTCHours() + 1);
+
+    if (!parsed.hours.has(parts.hour)) {
+      const stepMins = parts.minute < 30 ? 30 - parts.minute : 60 - parts.minute;
+      ts += Math.max(1, stepMins) * 60_000;
+      continue;
     }
-    return results;
+
+    if (parsed.minutes.has(parts.minute)) {
+      results.push(`${d.toISOString().replace('.000Z', 'Z')} (${resolvedTz})`);
+      ts += 60_000;
+      continue;
+    }
+
+    const nextMin = sortedMinutes.find((m) => m > parts.minute);
+    if (nextMin !== undefined) {
+      ts += (nextMin - parts.minute) * 60_000;
+    } else {
+      ts += Math.max(1, 60 - parts.minute) * 60_000;
+    }
   }
 
-  cursor.setUTCHours(hour, minute, 0, 0);
-  if (cursor.getTime() <= now.getTime()) {
-    cursor.setUTCDate(cursor.getUTCDate() + 1);
-  }
-
-  let guard = 0;
-  while (results.length < 3 && guard < 30) {
-    guard += 1;
-    const day = cursor.getUTCDay();
-    if (!weekdaysOnly || (day >= 1 && day <= 5)) {
-      results.push(`${cursor.toISOString().replace('.000Z', 'Z')} (${tz})`);
-    }
-    cursor.setUTCDate(cursor.getUTCDate() + 1);
-  }
   return results;
 }
 
@@ -204,7 +519,11 @@ export function computeDagWaves(steps: readonly DraftStep[]): DagWavePlan {
   }
 
   for (const [key, step] of byKey.entries()) {
-    for (const dep of step.depends_on) {
+    const seenDeps = new Set<string>();
+    for (const rawDep of step.depends_on) {
+      const dep = rawDep.trim();
+      if (!dep || seenDeps.has(dep)) continue;
+      seenDeps.add(dep);
       if (!byKey.has(dep)) {
         return { waves: [], cycleError: `Step "${key}" depends on unknown step "${dep}".` };
       }
@@ -330,17 +649,30 @@ function buildDefaultStep(index: number): DraftStep {
   };
 }
 
-function serializeDraftTriggers(triggers: readonly DraftTrigger[]) {
+export function serializeDraftTriggers(triggers: readonly DraftTrigger[]) {
   return triggers.map((t) => {
     if (t.kind === 'schedule') {
+      const tz = t.tz.trim() || 'UTC';
+      const trimmedCron = t.cron.trim();
+      if (
+        t.preset === 'custom' ||
+        trimmedCron !== cronForPreset(t.preset, t.hour, t.minute)
+      ) {
+        return {
+          kind: t.kind,
+          spec: {
+            cron: trimmedCron,
+            tz,
+          },
+        };
+      }
       return {
         kind: t.kind,
         spec: {
           preset: t.preset,
-          cron: t.cron,
           hour: t.hour,
           minute: t.minute,
-          tz: t.tz,
+          tz,
         },
       };
     }
@@ -360,12 +692,12 @@ function serializeDraftTriggers(triggers: readonly DraftTrigger[]) {
   });
 }
 
-function serializeDraftSteps(steps: readonly DraftStep[]) {
+export function serializeDraftSteps(steps: readonly DraftStep[]) {
   return steps.map((s, idx) => ({
     step_key: s.step_key.trim(),
     title: s.title.trim() || s.step_key.trim(),
     step_order: idx + 1,
-    depends_on: s.depends_on,
+    depends_on: Array.from(new Set(s.depends_on.map((k) => k.trim()).filter(Boolean))),
     tool_or_prompt: { prompt: s.prompt.trim() },
     timeout_sec: s.timeout_sec,
     on_failure: s.on_failure,
@@ -390,10 +722,12 @@ function formatWebhookInfo(endpoint: WebhookEndpoint | null | undefined) {
 
 export function RoutinesRoute() {
   const online = useOnlineStatus();
-  const { hasPermission } = usePermissions();
-  const canWrite = hasPermission('routine', 'write');
+  const { hasPermission, permissionsLoaded } = usePermissions();
+  const canReadRoutines = permissionsLoaded && hasPermission('routine', 'read');
+  const canReadBots = permissionsLoaded && hasPermission('bot', 'read');
+  const canWrite = permissionsLoaded && hasPermission('routine', 'write');
 
-  const botsQuery = useRoutineBotsQuery();
+  const botsQuery = useRoutineBotsQuery(canReadRoutines && canReadBots);
   const [selectedBotId, setSelectedBotId] = useState<string>('');
   const [selectedRoutineId, setSelectedRoutineId] = useState<string>('');
   const [selectedFireId, setSelectedFireId] = useState<string>('');
@@ -433,7 +767,10 @@ export function RoutinesRoute() {
     return atlas?.id ?? bots[0]?.id ?? '';
   }, [selectedBotId, bots]);
 
-  const routinesQuery = useRoutinesQuery(effectiveBotId || undefined);
+  const routinesQuery = useRoutinesQuery(
+    canReadRoutines ? effectiveBotId || undefined : undefined,
+    canReadRoutines,
+  );
   const routines = routinesQuery.data ?? [];
 
   const effectiveRoutineId = useMemo(() => {
@@ -443,9 +780,18 @@ export function RoutinesRoute() {
     return routines[0]?.id ?? '';
   }, [selectedRoutineId, routines]);
 
-  const routineDetailQuery = useRoutineQuery(effectiveRoutineId || undefined);
-  const runsQuery = useRoutineRunsQuery(effectiveRoutineId || undefined);
-  const webhookQuery = useRoutineWebhookQuery(effectiveRoutineId || undefined);
+  const routineDetailQuery = useRoutineQuery(
+    canReadRoutines ? effectiveRoutineId || undefined : undefined,
+    canReadRoutines,
+  );
+  const runsQuery = useRoutineRunsQuery(
+    canReadRoutines ? effectiveRoutineId || undefined : undefined,
+    canReadRoutines,
+  );
+  const webhookQuery = useRoutineWebhookQuery(
+    canReadRoutines ? effectiveRoutineId || undefined : undefined,
+    canReadRoutines,
+  );
 
   const runs = runsQuery.data ?? [];
   const effectiveFireId = useMemo(() => {
@@ -462,8 +808,9 @@ export function RoutinesRoute() {
     activeRoutine?.workflow_mode === 'dag' || (activeRoutine?.steps?.length ?? 0) > 0;
 
   const runStepsQuery = useRoutineRunStepsQuery(
-    isDagRoutine ? effectiveRoutineId || undefined : undefined,
-    isDagRoutine ? effectiveFireId || undefined : undefined,
+    canReadRoutines && isDagRoutine ? effectiveRoutineId || undefined : undefined,
+    canReadRoutines && isDagRoutine ? effectiveFireId || undefined : undefined,
+    canReadRoutines && isDagRoutine,
   );
 
   const createMutation = useCreateRoutineMutation(effectiveBotId || undefined);
@@ -480,12 +827,29 @@ export function RoutinesRoute() {
   }, [effectiveRoutineId, rotatedSecret]);
 
   const dagPlan = useMemo(() => computeDagWaves(draftSteps), [draftSteps]);
+  const dagValidationError =
+    workflowMode === 'dag' && draftSteps.length === 0
+      ? 'Add at least one DAG step before saving.'
+      : dagPlan.cycleError;
+
+  const scheduleValidationError = useMemo(() => {
+    for (const trg of draftTriggers) {
+      const err = validateScheduleTrigger(trg);
+      if (err) return err;
+    }
+    return null;
+  }, [draftTriggers]);
 
   const primaryError = botsQuery.error ?? routinesQuery.error;
   let screenState: ScreenLifecycleState = 'ready';
-  if (!online && routines.length === 0 && !botsQuery.data) {
+  if (!permissionsLoaded) {
+    screenState = 'loading';
+  } else if (!online && routines.length === 0 && !botsQuery.data) {
     screenState = 'offline';
-  } else if (botsQuery.isPending || (Boolean(effectiveBotId) && routinesQuery.isPending)) {
+  } else if (
+    (canReadBots && botsQuery.isLoading) ||
+    (Boolean(effectiveBotId) && routinesQuery.isLoading)
+  ) {
     screenState = 'loading';
   } else if (primaryError) {
     screenState = isOfflineApiError(primaryError) || !online ? 'offline' : 'error';
@@ -554,18 +918,64 @@ export function RoutinesRoute() {
   };
 
   const handleToggleStepDependency = (stepLocalId: string, depKey: string) => {
+    const normalizedDep = depKey.trim();
+    if (!normalizedDep) return;
     setDraftSteps((prev) =>
       prev.map((step) => {
         if (step.localId !== stepLocalId) return step;
-        const exists = step.depends_on.includes(depKey);
+        const normalizedExisting = step.depends_on.map((k) => k.trim()).filter(Boolean);
+        const exists = normalizedExisting.includes(normalizedDep);
         return {
           ...step,
           depends_on: exists
-            ? step.depends_on.filter((k) => k !== depKey)
-            : [...step.depends_on, depKey],
+            ? normalizedExisting.filter((k) => k !== normalizedDep)
+            : [...normalizedExisting, normalizedDep],
         };
       }),
     );
+  };
+
+  const handleRenameStepKey = (stepLocalId: string, nextRawKey: string) => {
+    const nextTrimmed = nextRawKey.trim();
+    setDraftSteps((prev) => {
+      const target = prev.find((s) => s.localId === stepLocalId);
+      const oldKeys = new Set(
+        target ? [target.step_key, target.step_key.trim()].filter(Boolean) : [],
+      );
+      return prev.map((s) => {
+        if (s.localId === stepLocalId) {
+          return { ...s, step_key: nextRawKey };
+        }
+        if (oldKeys.size === 0) return s;
+        const updatedDeps = s.depends_on
+          .map((dep) => {
+            const trimmedDep = dep.trim();
+            if (oldKeys.has(dep) || oldKeys.has(trimmedDep)) {
+              return nextTrimmed;
+            }
+            return trimmedDep;
+          })
+          .filter(Boolean);
+        return { ...s, depends_on: Array.from(new Set(updatedDeps)) };
+      });
+    });
+  };
+
+  const handleRemoveStep = (stepLocalId: string) => {
+    setDraftSteps((prev) => {
+      const target = prev.find((s) => s.localId === stepLocalId);
+      const removedKeys = new Set(
+        target ? [target.step_key, target.step_key.trim()].filter(Boolean) : [],
+      );
+      return prev
+        .filter((s) => s.localId !== stepLocalId)
+        .map((s) => ({
+          ...s,
+          depends_on: s.depends_on
+            .map((dep) => dep.trim())
+            .filter((dep) => dep !== '' && !removedKeys.has(dep)),
+        }));
+    });
   };
 
   const handleSaveRoutine = async () => {
@@ -581,8 +991,12 @@ export function RoutinesRoute() {
       setActionError('Instruction is required for single-prompt routines.');
       return;
     }
-    if (workflowMode === 'dag' && dagPlan.cycleError) {
-      setActionError(dagPlan.cycleError);
+    if (scheduleValidationError) {
+      setActionError(scheduleValidationError);
+      return;
+    }
+    if (workflowMode === 'dag' && dagValidationError) {
+      setActionError(dagValidationError);
       return;
     }
 
@@ -661,6 +1075,7 @@ export function RoutinesRoute() {
     if (!routine.id) return;
     setActionError(null);
     setActionNotice(null);
+    setSelectedRoutineId(routine.id);
     try {
       const res = await runNowMutation.mutateAsync({
         routineId: routine.id,
@@ -689,15 +1104,19 @@ export function RoutinesRoute() {
     try {
       const endpoint = await rotateWebhookMutation.mutateAsync(routine.id);
       const info = formatWebhookInfo(endpoint);
-      const secretValue =
-        info?.secret ?? `whsec_${endpoint.id ?? routine.id}_${Date.now().toString(36)}`;
+      if (!info?.secret) {
+        setRotatedSecret(null);
+        setActionError('Webhook rotation not available yet — the server did not return a secret.');
+        return;
+      }
       setRotatedSecret({
         routineId: routine.id,
-        secret: secretValue,
-        url: info?.url,
+        secret: info.secret,
+        url: info.url,
       });
       setActionNotice('Webhook secret rotated. Copy it now — it will only be shown once.');
     } catch (err: unknown) {
+      setRotatedSecret(null);
       setActionError(err instanceof Error ? err.message : 'Unable to rotate webhook secret.');
     }
   };
@@ -727,7 +1146,8 @@ export function RoutinesRoute() {
     }
   };
 
-  const webhookInfo = formatWebhookInfo(webhookQuery.data);
+  const webhookUnavailable = webhookQuery.data?.status === 'unimplemented';
+  const webhookInfo = formatWebhookInfo(webhookQuery.data?.endpoint);
   const stepRunsPage = runStepsQuery.data;
   const stepRuns = stepRunsPage?.items ?? [];
   const stepSummaryCounts = useMemo(() => {
@@ -743,6 +1163,19 @@ export function RoutinesRoute() {
   }, [stepRuns]);
 
   const saving = createMutation.isPending || updateMutation.isPending;
+
+  if (permissionsLoaded && !hasPermission('routine', 'read')) {
+    return (
+      <section data-testid="screen-routines" className="space-y-4">
+        <div data-testid="shell-forbidden">
+          <ScreenState
+            state="error"
+            errorMessage="You do not have permission to view routines."
+          />
+        </div>
+      </section>
+    );
+  }
 
   return (
     <section data-testid="screen-routines" className="space-y-4">
@@ -984,7 +1417,7 @@ export function RoutinesRoute() {
                             aria-label={`Trigger ${idx + 1} preset`}
                             value={trg.preset}
                             onChange={(e) => {
-                              const nextPreset = e.target.value as 'weekdays' | 'daily' | 'hourly';
+                              const nextPreset = e.target.value as SchedulePreset;
                               setDraftTriggers((prev) =>
                                 prev.map((item) =>
                                   item.localId === trg.localId
@@ -992,11 +1425,9 @@ export function RoutinesRoute() {
                                         ...item,
                                         preset: nextPreset,
                                         cron:
-                                          nextPreset === 'weekdays'
-                                            ? `${item.minute} ${item.hour} * * 1-5`
-                                            : nextPreset === 'daily'
-                                              ? `${item.minute} ${item.hour} * * *`
-                                              : `${item.minute} * * * *`,
+                                          nextPreset === 'custom'
+                                            ? item.cron
+                                            : cronForPreset(nextPreset, item.hour, item.minute),
                                       }
                                     : item,
                                 ),
@@ -1013,6 +1444,7 @@ export function RoutinesRoute() {
                             <option value="weekdays">Weekdays</option>
                             <option value="daily">Daily</option>
                             <option value="hourly">Hourly</option>
+                            <option value="custom">Custom cron</option>
                           </select>
                         </label>
 
@@ -1025,7 +1457,9 @@ export function RoutinesRoute() {
                               const val = e.target.value;
                               setDraftTriggers((prev) =>
                                 prev.map((item) =>
-                                  item.localId === trg.localId ? { ...item, cron: val } : item,
+                                  item.localId === trg.localId
+                                    ? { ...item, cron: val, preset: 'custom' }
+                                    : item,
                                 ),
                               );
                             }}
@@ -1071,6 +1505,21 @@ export function RoutinesRoute() {
                   </div>
                 ))}
               </div>
+              {scheduleValidationError !== null && (
+                <div
+                  role="alert"
+                  data-testid="routine-schedule-error"
+                  className="border px-3 py-2 text-xs"
+                  style={{
+                    backgroundColor: 'var(--hugo-status-error-surface)',
+                    borderColor: 'var(--hugo-status-error)',
+                    color: 'var(--hugo-status-error)',
+                    borderRadius: 'var(--hugo-radius-sm)',
+                  }}
+                >
+                  {scheduleValidationError}
+                </div>
+              )}
             </div>
 
             {/* CR-009 Multi-step DAG Builder */}
@@ -1136,14 +1585,7 @@ export function RoutinesRoute() {
                             <Input
                               aria-label={`Step ${idx + 1} key`}
                               value={step.step_key}
-                              onChange={(e) => {
-                                const val = e.target.value;
-                                setDraftSteps((prev) =>
-                                  prev.map((s) =>
-                                    s.localId === step.localId ? { ...s, step_key: val } : s,
-                                  ),
-                                );
-                              }}
+                              onChange={(e) => handleRenameStepKey(step.localId, e.target.value)}
                             />
                           </label>
                           <label className="space-y-1 text-xs">
@@ -1214,7 +1656,8 @@ export function RoutinesRoute() {
                               <span style={{ color: 'var(--hugo-ink-muted)' }}>None (root wave)</span>
                             ) : (
                               otherSteps.map((dep) => {
-                                const checked = step.depends_on.includes(dep.step_key);
+                                const depKey = dep.step_key.trim();
+                                const checked = step.depends_on.some((k) => k.trim() === depKey && depKey !== '');
                                 return (
                                   <label
                                     key={dep.localId}
@@ -1227,14 +1670,15 @@ export function RoutinesRoute() {
                                     <input
                                       type="checkbox"
                                       data-testid="routine-step-depends"
-                                      data-step-key={step.step_key}
-                                      data-dep-key={dep.step_key}
+                                      data-step-key={step.step_key.trim()}
+                                      data-dep-key={depKey}
                                       checked={checked}
+                                      disabled={!depKey}
                                       onChange={() =>
-                                        handleToggleStepDependency(step.localId, dep.step_key)
+                                        handleToggleStepDependency(step.localId, depKey)
                                       }
                                     />
-                                    <code>{dep.step_key}</code>
+                                    <code>{depKey || '(unnamed)'}</code>
                                   </label>
                                 );
                               })
@@ -1244,11 +1688,7 @@ export function RoutinesRoute() {
                           <Button
                             size="sm"
                             variant="ghost"
-                            onClick={() =>
-                              setDraftSteps((prev) =>
-                                prev.filter((s) => s.localId !== step.localId),
-                              )
-                            }
+                            onClick={() => handleRemoveStep(step.localId)}
                           >
                             Remove step
                           </Button>
@@ -1258,7 +1698,7 @@ export function RoutinesRoute() {
                   })}
                 </div>
 
-                {dagPlan.cycleError !== null && (
+                {dagValidationError !== null && (
                   <div
                     role="alert"
                     data-testid="routine-dag-cycle-error"
@@ -1270,11 +1710,11 @@ export function RoutinesRoute() {
                       borderRadius: 'var(--hugo-radius-sm)',
                     }}
                   >
-                    {dagPlan.cycleError}
+                    {dagValidationError}
                   </div>
                 )}
 
-                {dagPreviewVisible && dagPlan.cycleError === null && (
+                {dagPreviewVisible && dagValidationError === null && (
                   <div
                     data-testid="routine-dag-waves"
                     className="space-y-2 border p-3"
@@ -1314,7 +1754,11 @@ export function RoutinesRoute() {
             <Button
               data-testid="routine-save"
               variant="primary"
-              disabled={saving || (workflowMode === 'dag' && dagPlan.cycleError !== null)}
+              disabled={
+                saving ||
+                scheduleValidationError !== null ||
+                (workflowMode === 'dag' && dagValidationError !== null)
+              }
               onClick={() => void handleSaveRoutine()}
             >
               {saving ? 'Saving…' : 'Save routine'}
@@ -1338,6 +1782,31 @@ export function RoutinesRoute() {
         onRetry={handleRetryAll}
         retryTestId="routines-retry"
       >
+        {screenState === 'offline' ? (
+          <div
+            data-testid="routines-offline-panel"
+            className="flex flex-wrap items-center justify-between gap-3 border p-4 text-sm"
+            style={{
+              backgroundColor: 'var(--hugo-surface-card)',
+              borderColor: 'var(--hugo-fill-border)',
+              borderRadius: 'var(--hugo-radius-md)',
+            }}
+          >
+            <span>
+              {primaryError instanceof Error
+                ? primaryError.message
+                : 'Routines are temporarily unavailable while offline.'}
+            </span>
+            <Button
+              size="sm"
+              variant="outline"
+              data-testid="routines-offline-retry"
+              onClick={handleRetryAll}
+            >
+              Retry
+            </Button>
+          </div>
+        ) : (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
           {/* Routines list */}
           <div className="space-y-3 lg:col-span-5" data-testid="routines-list">
@@ -1389,11 +1858,17 @@ export function RoutinesRoute() {
                       <div className="font-medium" style={{ color: 'var(--hugo-ink-secondary)' }}>
                         Next 3 fire times
                       </div>
-                      <ul className="m-0 list-disc pl-4 font-mono">
-                        {nextFires.map((fireTime) => (
-                          <li key={fireTime}>{fireTime}</li>
-                        ))}
-                      </ul>
+                      {nextFires.length === 0 ? (
+                        <div style={{ color: 'var(--hugo-ink-muted)' }}>
+                          No scheduled fires (event-triggered or past schedule)
+                        </div>
+                      ) : (
+                        <ul className="m-0 list-disc pl-4 font-mono">
+                          {nextFires.map((fireTime) => (
+                            <li key={fireTime}>{fireTime}</li>
+                          ))}
+                        </ul>
+                      )}
                     </div>
                   </CardContent>
 
@@ -1471,22 +1946,26 @@ export function RoutinesRoute() {
                         <div>
                           <div className="text-sm font-semibold">Webhook ingress</div>
                           <div className="text-xs" style={{ color: 'var(--hugo-ink-secondary)' }}>
-                            {webhookInfo
-                              ? `Endpoint: ${webhookInfo.url} (${webhookInfo.signatureHeader})`
-                              : 'Rotate to provision or refresh the HMAC-SHA256 webhook secret.'}
+                            {webhookUnavailable
+                              ? 'Webhook rotation not available yet.'
+                              : webhookInfo
+                                ? `Endpoint: ${webhookInfo.url} (${webhookInfo.signatureHeader})`
+                                : 'Rotate to provision or refresh the HMAC-SHA256 webhook secret.'}
                           </div>
                         </div>
-                        <PermissionGate require={{ obj: 'routine', act: 'write' }}>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            data-testid="webhook-rotate"
-                            disabled={rotateWebhookMutation.isPending}
-                            onClick={() => void handleRotateWebhook(activeRoutine)}
-                          >
-                            {rotateWebhookMutation.isPending ? 'Rotating…' : 'Rotate webhook secret'}
-                          </Button>
-                        </PermissionGate>
+                        {!webhookUnavailable && (
+                          <PermissionGate require={{ obj: 'routine', act: 'write' }}>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              data-testid="webhook-rotate"
+                              disabled={rotateWebhookMutation.isPending}
+                              onClick={() => void handleRotateWebhook(activeRoutine)}
+                            >
+                              {rotateWebhookMutation.isPending ? 'Rotating…' : 'Rotate webhook secret'}
+                            </Button>
+                          </PermissionGate>
+                        )}
                       </div>
 
                       {rotatedSecret && rotatedSecret.routineId === activeRoutine.id && (
@@ -1684,6 +2163,7 @@ export function RoutinesRoute() {
             )}
           </div>
         </div>
+        )}
       </ScreenState>
 
       {/* Consolidated Morning Briefing Drawer (CR-009 D-055) */}

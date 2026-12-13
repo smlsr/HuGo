@@ -18,6 +18,7 @@ import {
   isPluginOfflineError,
   useInstalledPluginsQuery,
   useInstallPluginMutation,
+  useRegistryPluginDetailQuery,
   useRegistryVersionsQuery,
   useSearchRegistryQuery,
   useUninstallPluginMutation,
@@ -51,6 +52,180 @@ function readStringArray(rec: Record<string, unknown>, key: string): string[] {
   return val.filter((v): v is string => typeof v === 'string' && v.trim() !== '').map((v) => v.trim());
 }
 
+export interface PluginSkillScriptConsent {
+  skill: string;
+  script: string;
+  sha256: string;
+}
+
+export interface PluginPermissionSnapshot {
+  sites: string[];
+  action_kinds: string[];
+  stdio_servers: string[];
+  secrets: string[];
+  skill_scripts: PluginSkillScriptConsent[];
+}
+
+function normalizeScriptSha256(raw: string): string {
+  return raw.trim().replace(/^sha256:/i, '').toLowerCase();
+}
+
+function readNamedSpecList(rawVal: unknown, fallbackKey?: string): string[] {
+  if (!Array.isArray(rawVal)) return [];
+  const out: string[] = [];
+  for (const item of rawVal) {
+    if (typeof item === 'string' && item.trim() !== '') {
+      out.push(item.trim());
+    } else if (item && typeof item === 'object') {
+      const obj = item as Record<string, unknown>;
+      const name = typeof obj.name === 'string' && obj.name.trim() !== '' ? obj.name.trim() : '';
+      const fallback =
+        !name && fallbackKey && typeof obj[fallbackKey] === 'string'
+          ? (obj[fallbackKey] as string).trim()
+          : '';
+      if (name || fallback) {
+        out.push(name || fallback);
+      }
+    }
+  }
+  return out;
+}
+
+function readSkillScripts(rawVal: unknown): PluginSkillScriptConsent[] {
+  if (!Array.isArray(rawVal)) return [];
+  const out: PluginSkillScriptConsent[] = [];
+  for (const item of rawVal) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const skill = typeof obj.skill === 'string' ? obj.skill.trim() : '';
+    const script = typeof obj.script === 'string' ? obj.script.trim() : '';
+    const sha256 = typeof obj.sha256 === 'string' ? normalizeScriptSha256(obj.sha256) : '';
+    if (!script && !skill) continue;
+    out.push({
+      skill,
+      script: script || 'script',
+      sha256,
+    });
+  }
+  return out;
+}
+
+/**
+ * Extracts a structured snake_case permission snapshot matching the cloud
+ * plugin API (`parsePermissionSnapshot` / `validateConsentSkillScripts`).
+ */
+export function buildPermissionSnapshot(raw: unknown): PluginPermissionSnapshot {
+  const sites = new Set<string>();
+  const actionKinds = new Set<string>();
+  const stdioServers = new Set<string>();
+  const secrets = new Set<string>();
+  const scriptsByKey = new Map<string, PluginSkillScriptConsent>();
+
+  const collect = (node: unknown) => {
+    if (!node || typeof node !== 'object' || Array.isArray(node)) return;
+    const rec = node as Record<string, unknown>;
+
+    for (const site of readStringArray(rec, 'sites')) sites.add(site);
+    for (const kind of [
+      ...readStringArray(rec, 'actionKinds'),
+      ...readStringArray(rec, 'action_kinds'),
+    ]) {
+      actionKinds.add(kind);
+    }
+    for (const srv of [
+      ...readNamedSpecList(rec.stdioServers, 'command'),
+      ...readNamedSpecList(rec.stdio_servers, 'command'),
+    ]) {
+      stdioServers.add(srv);
+    }
+    for (const secret of readNamedSpecList(rec.secrets)) {
+      secrets.add(secret);
+    }
+    for (const sc of [
+      ...readSkillScripts(rec.skillScripts),
+      ...readSkillScripts(rec.skill_scripts),
+    ]) {
+      if (sc.skill && sc.script && sc.sha256) {
+        scriptsByKey.set(`${sc.skill}::${sc.script}::${sc.sha256}`, sc);
+      }
+    }
+
+    if (rec.permissions && typeof rec.permissions === 'object' && !Array.isArray(rec.permissions)) {
+      collect(rec.permissions);
+    }
+  };
+
+  collect(raw);
+
+  const skill_scripts = Array.from(scriptsByKey.values()).sort((a, b) =>
+    `${a.skill}/${a.script}:${a.sha256}`.localeCompare(`${b.skill}/${b.script}:${b.sha256}`),
+  );
+
+  return {
+    sites: Array.from(sites).sort(),
+    action_kinds: Array.from(actionKinds).sort(),
+    stdio_servers: Array.from(stdioServers).sort(),
+    secrets: Array.from(secrets).sort(),
+    skill_scripts,
+  };
+}
+
+/**
+ * Compares two SemVer 2.0 version strings (returning >0 if a > b, <0 if a < b, 0 if equal).
+ */
+export function compareSemver(aRaw: string | undefined, bRaw: string | undefined): number {
+  const parse = (raw: string | undefined) => {
+    const cleaned = (raw ?? '').trim().replace(/^[vV]/, '').split('+')[0] ?? '';
+    const dashIdx = cleaned.indexOf('-');
+    const coreStr = dashIdx >= 0 ? cleaned.slice(0, dashIdx) : cleaned;
+    const preStr = dashIdx >= 0 ? cleaned.slice(dashIdx + 1) : '';
+    const coreParts = coreStr.split('.');
+    if (coreParts.length === 0 || coreParts.length > 3) return null;
+    const nums = coreParts.map((part) => (/^\d+$/.test(part) ? Number.parseInt(part, 10) : Number.NaN));
+    if (nums.some((n) => Number.isNaN(n))) return null;
+    return {
+      major: nums[0] ?? 0,
+      minor: nums[1] ?? 0,
+      patch: nums[2] ?? 0,
+      pre: preStr ? preStr.split('.') : [],
+    };
+  };
+
+  const a = parse(aRaw);
+  const b = parse(bRaw);
+  if (!a || !b) {
+    return (aRaw ?? '').localeCompare(bRaw ?? '');
+  }
+  if (a.major !== b.major) return a.major - b.major;
+  if (a.minor !== b.minor) return a.minor - b.minor;
+  if (a.patch !== b.patch) return a.patch - b.patch;
+
+  if (a.pre.length === 0 && b.pre.length === 0) return 0;
+  if (a.pre.length === 0) return 1;
+  if (b.pre.length === 0) return -1;
+
+  const len = Math.max(a.pre.length, b.pre.length);
+  for (let i = 0; i < len; i += 1) {
+    const ap = a.pre[i];
+    const bp = b.pre[i];
+    if (ap === undefined) return -1;
+    if (bp === undefined) return 1;
+    const aNum = /^\d+$/.test(ap);
+    const bNum = /^\d+$/.test(bp);
+    if (aNum && bNum) {
+      const diff = Number.parseInt(ap, 10) - Number.parseInt(bp, 10);
+      if (diff !== 0) return diff;
+    } else if (aNum) {
+      return -1;
+    } else if (bNum) {
+      return 1;
+    } else if (ap !== bp) {
+      return ap < bp ? -1 : 1;
+    }
+  }
+  return 0;
+}
+
 /**
  * Normalizes a plugin's declared or consented permissions object into deterministic
  * human-readable permission labels for consent cards and permission diffs.
@@ -70,22 +245,25 @@ export function extractPermissionList(raw: unknown): string[] {
   for (const site of readStringArray(rec, 'sites')) {
     out.add(`site:${site}`);
   }
-  for (const secret of readStringArray(rec, 'secrets')) {
+  for (const secret of readNamedSpecList(rec.secrets)) {
     out.add(`secret:${secret}`);
+  }
+  for (const srv of [
+    ...readNamedSpecList(rec.stdioServers, 'command'),
+    ...readNamedSpecList(rec.stdio_servers, 'command'),
+  ]) {
+    out.add(`stdio:${srv}`);
   }
   for (const perm of readStringArray(rec, 'permissions')) {
     out.add(perm);
   }
-  const scripts = rec.skillScripts;
-  if (Array.isArray(scripts)) {
-    for (const s of scripts) {
-      if (s && typeof s === 'object') {
-        const sr = s as Record<string, unknown>;
-        const script = typeof sr.script === 'string' ? sr.script : 'script';
-        const runtime = typeof sr.runtime === 'string' ? sr.runtime : 'exec';
-        out.add(`script:${script} (${runtime})`);
-      }
-    }
+  for (const sc of [
+    ...readSkillScripts(rec.skillScripts),
+    ...readSkillScripts(rec.skill_scripts),
+  ]) {
+    const labelPath = sc.skill ? `${sc.skill}/${sc.script}` : sc.script;
+    const digestSuffix = sc.sha256 ? `@${sc.sha256.slice(0, 12)}` : '';
+    out.add(`script:${labelPath}${digestSuffix}`);
   }
   if (rec.permissions && typeof rec.permissions === 'object' && !Array.isArray(rec.permissions)) {
     for (const nested of extractPermissionList(rec.permissions)) {
@@ -153,7 +331,12 @@ export function PluginsRoute() {
     appliedQuery,
     listingFilter === 'all' ? undefined : listingFilter,
   );
-  const versionsQuery = useRegistryVersionsQuery(updateTarget?.registryName);
+  const registryDetailQuery = useRegistryPluginDetailQuery(updateTarget?.registryName);
+  const needVersionsFallback =
+    Boolean(updateTarget?.registryName) &&
+    !registryDetailQuery.isPending &&
+    (!registryDetailQuery.data || !(registryDetailQuery.data.versions?.length));
+  const versionsQuery = useRegistryVersionsQuery(updateTarget?.registryName, needVersionsFallback);
 
   const installMutation = useInstallPluginMutation();
   const updateMutation = useUpdatePluginMutation();
@@ -202,15 +385,18 @@ export function PluginsRoute() {
 
   const installCardPlugin = useMemo<InstallCardPlugin | null>(() => {
     if (!installCandidate) return null;
-    const version =
-      installCandidate.latest_version ?? installCandidate.version ?? '1.0.0';
-    const digest =
-      installCandidate.digest ??
-      installCandidate.versions?.find((v) => !v.revoked)?.digest ??
-      'sha256:pending';
+    const activeVersionEntry = installCandidate.versions?.find(
+      (v) => !v.revoked && (!installCandidate.latest_version || v.version === installCandidate.latest_version),
+    );
+    const version = (
+      installCandidate.latest_version ??
+      installCandidate.version ??
+      activeVersionEntry?.version ??
+      ''
+    ).trim();
+    const digest = (installCandidate.digest ?? activeVersionEntry?.digest ?? '').trim();
     const permissions = extractPermissionList(
-      installCandidate.permissions ??
-        installCandidate.versions?.find((v) => v.version === version && !v.revoked)?.permissions,
+      installCandidate.permissions ?? activeVersionEntry?.permissions,
     );
     return {
       name: canonicalInstalledName(installCandidate.name),
@@ -227,6 +413,19 @@ export function PluginsRoute() {
     setActionError(null);
     setActionNotice(null);
     if (!installCandidate || !installCardPlugin) return;
+    const rawPerms =
+      installCandidate.permissions ??
+      installCandidate.versions?.find((v) => v.version === answer.version && !v.revoked)?.permissions;
+    const snapshot = buildPermissionSnapshot(rawPerms);
+    const consentPayload: Record<string, unknown> = {
+      granted: true,
+      digest: answer.digest,
+      sites: snapshot.sites,
+      action_kinds: snapshot.action_kinds,
+      stdio_servers: snapshot.stdio_servers,
+      secrets: snapshot.secrets,
+      ...(snapshot.skill_scripts.length > 0 ? { skill_scripts: snapshot.skill_scripts } : {}),
+    };
     try {
       const installedPlugin = await installMutation.mutateAsync({
         name: answer.name,
@@ -234,11 +433,7 @@ export function PluginsRoute() {
         digest: answer.digest,
         publisher: installCardPlugin.publisher,
         signature_ok: installCardPlugin.signature_ok,
-        consent: {
-          granted: true,
-          digest: answer.digest,
-          permissions: installCardPlugin.permissions,
-        },
+        consent: consentPayload,
       });
       setInstallCandidate(null);
       setActionNotice(
@@ -264,14 +459,51 @@ export function PluginsRoute() {
 
   const latestUpdateVersion = useMemo<RegistryVersionSummary | null>(() => {
     if (!updateTarget) return null;
-    const versions = (versionsQuery.data ?? []).filter((v) => !v.revoked);
-    const newer = versions.find((v) => v.version !== updateTarget.installed.version);
-    if (newer) return newer;
-    const reg = registryBySlug.get(canonicalInstalledName(updateTarget.installed.name));
-    if (reg && (reg.latest_version || reg.version) && !reg.revoked) {
+    const installedVer = updateTarget.installed.version ?? '0.0.0';
+    const detail = registryDetailQuery.data;
+    const candidateList: RegistryVersionSummary[] =
+      detail?.versions && detail.versions.length > 0
+        ? (detail.versions as RegistryVersionSummary[])
+        : (versionsQuery.data ?? []);
+
+    const newerVersions = candidateList.filter(
+      (v) =>
+        !v.revoked &&
+        Boolean(v.version?.trim()) &&
+        Boolean(v.digest?.trim()) &&
+        compareSemver(v.version, installedVer) > 0,
+    );
+    if (newerVersions.length > 0) {
+      return newerVersions.reduce((best, cur) =>
+        compareSemver(cur.version, best.version) > 0 ? cur : best,
+      );
+    }
+
+    if (
+      detail &&
+      !detail.revoked &&
+      detail.latest_version?.trim() &&
+      detail.digest?.trim() &&
+      compareSemver(detail.latest_version, installedVer) > 0
+    ) {
       return {
-        version: reg.latest_version ?? reg.version ?? updateTarget.installed.version ?? '1.0.0',
-        digest: reg.digest ?? updateTarget.installed.digest ?? 'sha256:latest',
+        version: detail.latest_version.trim(),
+        digest: detail.digest.trim(),
+        blob_sha: detail.blob_sha ?? '',
+        permissions: detail.permissions,
+        price_micros: detail.price_micros ?? 0,
+        revoked: false,
+        published_at: detail.published_at ?? '',
+      };
+    }
+
+    const reg = registryBySlug.get(canonicalInstalledName(updateTarget.installed.name));
+    const regVer = reg && !reg.revoked ? (reg.latest_version ?? reg.version)?.trim() : undefined;
+    const regDigest = reg && !reg.revoked ? reg.digest?.trim() : undefined;
+    if (reg && regVer && regDigest && compareSemver(regVer, installedVer) > 0) {
+      return {
+        version: regVer,
+        digest: regDigest,
         blob_sha: reg.blob_sha ?? '',
         permissions: reg.permissions,
         price_micros: reg.price_micros ?? 0,
@@ -279,8 +511,11 @@ export function PluginsRoute() {
         published_at: reg.published_at ?? '',
       };
     }
-    return versions[0] ?? null;
-  }, [updateTarget, versionsQuery.data, registryBySlug]);
+    return null;
+  }, [updateTarget, registryDetailQuery.data, versionsQuery.data, registryBySlug]);
+
+  const updateVersionsLoading =
+    registryDetailQuery.isPending || (needVersionsFallback && versionsQuery.isLoading);
 
   const updatePermissionDiff = useMemo<PermissionDiff | null>(() => {
     if (!updateTarget || !latestUpdateVersion) return null;
@@ -294,7 +529,14 @@ export function PluginsRoute() {
     setActionError(null);
     setActionNotice(null);
     const pluginName = canonicalInstalledName(updateTarget.installed.name);
-    const nextPerms = extractPermissionList(latestUpdateVersion.permissions);
+    const snapshot = buildPermissionSnapshot(latestUpdateVersion.permissions);
+    const structuredPerms: Record<string, unknown> = {
+      sites: snapshot.sites,
+      action_kinds: snapshot.action_kinds,
+      stdio_servers: snapshot.stdio_servers,
+      secrets: snapshot.secrets,
+      ...(snapshot.skill_scripts.length > 0 ? { skill_scripts: snapshot.skill_scripts } : {}),
+    };
     try {
       const updated = await updateMutation.mutateAsync({
         name: pluginName,
@@ -302,10 +544,11 @@ export function PluginsRoute() {
           version: latestUpdateVersion.version,
           digest: latestUpdateVersion.digest,
           signature_ok: true,
+          permissions: structuredPerms,
           consent: {
             granted: true,
             digest: latestUpdateVersion.digest,
-            permissions: nextPerms,
+            ...structuredPerms,
           },
         },
       });
@@ -440,7 +683,12 @@ export function PluginsRoute() {
         <div data-testid="plugin-install-consent-drawer">
           <InstallCard
             plugin={installCardPlugin}
-            canInstall={online && canAdmin}
+            canInstall={
+              online &&
+              canAdmin &&
+              Boolean(installCardPlugin.version) &&
+              Boolean(installCardPlugin.digest)
+            }
             onConsent={handleInstallConsent}
             onDecline={() => {
               setInstallCandidate(null);
@@ -456,11 +704,14 @@ export function PluginsRoute() {
           <CardHeader>
             <div>
               <CardTitle>
-                Update {updateTarget.installed.name}: {updateTarget.installed.version} →{' '}
-                {latestUpdateVersion?.version ?? 'latest'}
+                {latestUpdateVersion
+                  ? `Update ${updateTarget.installed.name}: ${updateTarget.installed.version} → ${latestUpdateVersion.version}`
+                  : `${updateTarget.installed.name} (${updateTarget.installed.version}) is up to date`}
               </CardTitle>
               <CardDescription>
-                Review permission changes before approving the new signed digest.
+                {latestUpdateVersion
+                  ? 'Review permission changes before approving the new signed digest.'
+                  : 'No newer non-revoked version is available in the registry.'}
               </CardDescription>
             </div>
             <StatusPill
@@ -468,19 +719,21 @@ export function PluginsRoute() {
                 updatePermissionDiff && updatePermissionDiff.added.length > 0 ? 'warn' : 'ok'
               }
               label={
-                updatePermissionDiff && updatePermissionDiff.added.length > 0
-                  ? `${updatePermissionDiff.added.length} new permissions`
-                  : 'No permission escalation'
+                !latestUpdateVersion
+                  ? 'Up to date'
+                  : updatePermissionDiff && updatePermissionDiff.added.length > 0
+                    ? `${updatePermissionDiff.added.length} new permissions`
+                    : 'No permission escalation'
               }
             />
           </CardHeader>
 
           <CardContent className="space-y-3 text-xs">
-            {versionsQuery.isPending ? (
+            {updateVersionsLoading ? (
               <ScreenState state="loading" />
             ) : !latestUpdateVersion ? (
               <p className="m-0" style={{ color: 'var(--hugo-ink-secondary)' }}>
-                No newer non-revoked version found in registry.
+                Already running the latest non-revoked version ({updateTarget.installed.version}). No update available.
               </p>
             ) : (
               <>
