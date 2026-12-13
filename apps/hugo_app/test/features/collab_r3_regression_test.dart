@@ -653,7 +653,312 @@ void main() {
         );
       },
     );
+
+    testWidgets(
+      'R5-1a: Push-triggered background _load while _selectDm(DM 2) is in flight preserves DM 2 selection and renders DM 2 messages',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1000, 1400);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        const dm1Id = CollabIds.dm1;
+        const dm2Id = '01J0SEED000000000000DMC002';
+        final dm2FirstFetch = Completer<List<DirectMessageEntry>>();
+        var dm2Calls = 0;
+        final pushCtrl = StreamController<CollabPushEvent>.broadcast();
+        addTearDown(pushCtrl.close);
+
+        final repo = _InterleavingDmsRepo(
+          dms: <DirectMessage>[
+            DirectMessage(
+              id: dm1Id,
+              initiator: AgentEndpoint(botId: CollabIds.botAtlas, address: '@atlas'),
+              recipient: AgentEndpoint(botId: CollabIds.botScout, address: '@scout'),
+              status: DirectMessageStatus.open,
+              hop: 0,
+            ),
+            DirectMessage(
+              id: dm2Id,
+              initiator: AgentEndpoint(botId: CollabIds.botAtlas, address: '@atlas'),
+              recipient: AgentEndpoint(
+                botId: '01J0SEED0000000000000B0T03',
+                address: '@relay',
+              ),
+              status: DirectMessageStatus.open,
+              hop: 0,
+            ),
+          ],
+          messagesHandler: (dmId) {
+            if (dmId == dm1Id) {
+              return Future<List<DirectMessageEntry>>.value(<DirectMessageEntry>[
+                DirectMessageEntry(
+                  id: '01J0SEED000000000000MSG001',
+                  dmId: dm1Id,
+                  fromAddress: '@scout',
+                  intent: DirectMessageIntent.question,
+                  text: 'DM 1 message',
+                  delivery: PeerDelivery.delivered,
+                ),
+              ]);
+            }
+            dm2Calls += 1;
+            if (dm2Calls == 1) return dm2FirstFetch.future;
+            return Future<List<DirectMessageEntry>>.value(<DirectMessageEntry>[
+              DirectMessageEntry(
+                id: '01J0SEED000000000000MSG002',
+                dmId: dm2Id,
+                fromAddress: '@relay',
+                intent: DirectMessageIntent.result,
+                text: 'DM 2 fresh message',
+                delivery: PeerDelivery.delivered,
+              ),
+            ]);
+          },
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              dmsRepositoryProvider.overrideWithValue(repo),
+              botSnapshotProvider(CollabIds.botAtlas).overrideWith(
+                (ref) => Stream<CachedSnapshot<Bot?>>.value(
+                  CachedSnapshot<Bot?>(
+                    data: Bot(
+                      id: CollabIds.botAtlas,
+                      name: 'Atlas',
+                      handle: 'atlas',
+                      address: '@atlas',
+                    ),
+                    source: DataSource.network,
+                  ),
+                ),
+              ),
+              shellPermissionsProvider.overrideWith(
+                (ref) async => _perms(const <String>['dm:read', 'bot:read']),
+              ),
+              collabOnlineProvider.overrideWithValue(true),
+              collabPushRefreshProvider.overrideWith((ref) => pushCtrl.stream),
+            ],
+            child: MaterialApp(
+              theme: HugoTheme.build(mode: HugoThemeMode.light),
+              home: const Scaffold(
+                body: AgentDmsScreen(botId: CollabIds.botAtlas),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('DM 1 message'), findsOneWidget);
+
+        // User taps DM 2 while its message fetch stays pending on dm2FirstFetch.
+        await tester.tap(find.text('Messaged @relay'));
+        await tester.pump();
+        expect(find.text('DM 1 message'), findsNothing);
+
+        // Background push fires _load(background: true) BEFORE dm2FirstFetch resolves.
+        pushCtrl.add(const CollabPushEvent(1, 'dm.message.created'));
+        await tester.pumpAndSettle();
+
+        // Complete the stale first fetch afterwards; DM 2 stays selected with its fresh messages.
+        dm2FirstFetch.complete(<DirectMessageEntry>[
+          DirectMessageEntry(
+            id: '01J0SEED000000000000MSG000',
+            dmId: dm2Id,
+            fromAddress: '@relay',
+            intent: DirectMessageIntent.result,
+            text: 'DM 2 stale message',
+            delivery: PeerDelivery.delivered,
+          ),
+        ]);
+        await tester.pumpAndSettle();
+
+        final dm2Row = tester.widget<HugoListRow>(
+          find.descendant(
+            of: find.byKey(const ValueKey<String>('dm-$dm2Id')),
+            matching: find.byKey(const Key('dm-row')),
+          ),
+        );
+        expect(dm2Row.selected, isTrue);
+        expect(find.text('DM 2 fresh message'), findsOneWidget);
+        expect(find.text('DM 1 message'), findsNothing);
+        expect(find.text('DM 2 stale message'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'R5-1b: Mid-flight background _load for DM 1 does not revert _selectedDmId or messages after user taps DM 2',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1000, 1400);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        const dm1Id = CollabIds.dm1;
+        const dm2Id = '01J0SEED000000000000DMC002';
+        final slowBgDm1Fetch = Completer<List<DirectMessageEntry>>();
+        var dm1Calls = 0;
+        final pushCtrl = StreamController<CollabPushEvent>.broadcast();
+        addTearDown(pushCtrl.close);
+
+        final repo = _InterleavingDmsRepo(
+          dms: <DirectMessage>[
+            DirectMessage(
+              id: dm1Id,
+              initiator: AgentEndpoint(botId: CollabIds.botAtlas, address: '@atlas'),
+              recipient: AgentEndpoint(botId: CollabIds.botScout, address: '@scout'),
+              status: DirectMessageStatus.open,
+              hop: 0,
+            ),
+            DirectMessage(
+              id: dm2Id,
+              initiator: AgentEndpoint(botId: CollabIds.botAtlas, address: '@atlas'),
+              recipient: AgentEndpoint(
+                botId: '01J0SEED0000000000000B0T03',
+                address: '@relay',
+              ),
+              status: DirectMessageStatus.open,
+              hop: 0,
+            ),
+          ],
+          messagesHandler: (dmId) {
+            if (dmId == dm1Id) {
+              dm1Calls += 1;
+              if (dm1Calls == 2) return slowBgDm1Fetch.future;
+              return Future<List<DirectMessageEntry>>.value(<DirectMessageEntry>[
+                DirectMessageEntry(
+                  id: '01J0SEED000000000000MSG001',
+                  dmId: dm1Id,
+                  fromAddress: '@scout',
+                  intent: DirectMessageIntent.question,
+                  text: 'DM 1 initial message',
+                  delivery: PeerDelivery.delivered,
+                ),
+              ]);
+            }
+            return Future<List<DirectMessageEntry>>.value(<DirectMessageEntry>[
+              DirectMessageEntry(
+                id: '01J0SEED000000000000MSG002',
+                dmId: dm2Id,
+                fromAddress: '@relay',
+                intent: DirectMessageIntent.result,
+                text: 'DM 2 selected message',
+                delivery: PeerDelivery.delivered,
+              ),
+            ]);
+          },
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              dmsRepositoryProvider.overrideWithValue(repo),
+              botSnapshotProvider(CollabIds.botAtlas).overrideWith(
+                (ref) => Stream<CachedSnapshot<Bot?>>.value(
+                  CachedSnapshot<Bot?>(
+                    data: Bot(
+                      id: CollabIds.botAtlas,
+                      name: 'Atlas',
+                      handle: 'atlas',
+                      address: '@atlas',
+                    ),
+                    source: DataSource.network,
+                  ),
+                ),
+              ),
+              shellPermissionsProvider.overrideWith(
+                (ref) async => _perms(const <String>['dm:read', 'bot:read']),
+              ),
+              collabOnlineProvider.overrideWithValue(true),
+              collabPushRefreshProvider.overrideWith((ref) => pushCtrl.stream),
+            ],
+            child: MaterialApp(
+              theme: HugoTheme.build(mode: HugoThemeMode.light),
+              home: const Scaffold(
+                body: AgentDmsScreen(botId: CollabIds.botAtlas),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('DM 1 initial message'), findsOneWidget);
+
+        // Start a background _load that chooses DM 1 and pauses awaiting slowBgDm1Fetch.
+        pushCtrl.add(const CollabPushEvent(1, 'dm.message.created'));
+        await tester.pump();
+        await tester.pump();
+        expect(dm1Calls, equals(2));
+
+        // User taps DM 2 while background _load for DM 1 is still awaiting messages.
+        await tester.tap(find.text('Messaged @relay'));
+        await tester.pumpAndSettle();
+        expect(find.text('DM 2 selected message'), findsOneWidget);
+
+        // Complete background _load's late DM 1 messages; selection & messages MUST stay on DM 2.
+        slowBgDm1Fetch.complete(<DirectMessageEntry>[
+          DirectMessageEntry(
+            id: '01J0SEED000000000000MSG099',
+            dmId: dm1Id,
+            fromAddress: '@scout',
+            intent: DirectMessageIntent.question,
+            text: 'DM 1 late background message',
+            delivery: PeerDelivery.delivered,
+          ),
+        ]);
+        await tester.pumpAndSettle();
+
+        final dm2Row = tester.widget<HugoListRow>(
+          find.descendant(
+            of: find.byKey(const ValueKey<String>('dm-$dm2Id')),
+            matching: find.byKey(const Key('dm-row')),
+          ),
+        );
+        expect(dm2Row.selected, isTrue);
+        expect(find.text('DM 2 selected message'), findsOneWidget);
+        expect(find.text('DM 1 late background message'), findsNothing);
+      },
+    );
   });
+}
+
+class _InterleavingDmsRepo implements DmsRepository {
+  _InterleavingDmsRepo({
+    required this.dms,
+    required this.messagesHandler,
+  });
+
+  final List<DirectMessage> dms;
+  final Future<List<DirectMessageEntry>> Function(String dmId) messagesHandler;
+
+  @override
+  Future<List<DirectMessage>> listBotDirectMessages(String botId) async =>
+      List<DirectMessage>.from(dms);
+
+  @override
+  Future<List<DirectMessageEntry>> listDirectMessageMessages(String dmId) =>
+      messagesHandler(dmId);
+
+  @override
+  Future<BotPeerPolicy> getBotPeerPolicy(String botId) async => BotPeerPolicy(
+        botId: botId,
+        inboundMode: PeerInboundMode.approveRequests,
+        maxInboundPerHour: 20,
+        version: 1,
+      );
+
+  @override
+  Future<List<PeerRequest>> listPeerRequests(
+    String botId, {
+    PeerRequestStatus? status,
+  }) async =>
+      const <PeerRequest>[];
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 class _BotScopedAsyncDmsRepo implements DmsRepository {

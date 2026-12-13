@@ -60,6 +60,8 @@ class _AgentDmsScreenState extends ConsumerState<AgentDmsScreen> {
   bool _showNewDm = false;
   bool _maxInboundDirty = false;
   int _loadGen = 0;
+  int _selectionEpoch = 0;
+  int _messagesGen = 0;
   final TextEditingController _toAddressCtrl = TextEditingController();
   final TextEditingController _newDmTextCtrl = TextEditingController();
   final TextEditingController _replyCtrl = TextEditingController();
@@ -77,6 +79,8 @@ class _AgentDmsScreenState extends ConsumerState<AgentDmsScreen> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.botId != widget.botId) {
       ++_loadGen;
+      ++_selectionEpoch;
+      ++_messagesGen;
       _maxInboundDirty = false;
       _maxInboundCtrl.clear();
       _toAddressCtrl.clear();
@@ -144,15 +148,31 @@ class _AgentDmsScreenState extends ConsumerState<AgentDmsScreen> {
           : const <PeerRequest>[];
       if (!mounted || gen != _loadGen || widget.botId != botId) return;
 
-      String? dmId = _selectedDmId;
-      if (dms.isNotEmpty && (dmId == null || !dms.any((d) => d.id == dmId))) {
-        dmId = dms.first.id;
+      final selEpochAtChoose = _selectionEpoch;
+      String? chosenId = _selectedDmId;
+      if (dms.isNotEmpty &&
+          (chosenId == null || !dms.any((d) => d.id == chosenId))) {
+        chosenId = dms.first.id;
       } else if (dms.isEmpty) {
-        dmId = null;
+        chosenId = null;
       }
+      int? msgGen;
       List<DirectMessageEntry> messages = const <DirectMessageEntry>[];
-      if (dmId != null && canReadDm) {
-        messages = await repo.listDirectMessageMessages(dmId);
+      if (chosenId != null &&
+          canReadDm &&
+          selEpochAtChoose == _selectionEpoch) {
+        msgGen = ++_messagesGen;
+        try {
+          messages = await repo.listDirectMessageMessages(chosenId);
+        } catch (_) {
+          if (mounted &&
+              gen == _loadGen &&
+              widget.botId == botId &&
+              selEpochAtChoose == _selectionEpoch &&
+              msgGen == _messagesGen) {
+            rethrow;
+          }
+        }
       }
 
       if (!mounted || gen != _loadGen || widget.botId != botId) return;
@@ -163,10 +183,14 @@ class _AgentDmsScreenState extends ConsumerState<AgentDmsScreen> {
           _maxInboundCtrl.clear();
         }
       }
+      final applySelection = selEpochAtChoose == _selectionEpoch &&
+          (chosenId == null || !canReadDm || msgGen == _messagesGen);
       setState(() {
         _dms = dms;
-        _selectedDmId = dmId;
-        _messages = messages;
+        if (applySelection) {
+          _selectedDmId = chosenId;
+          _messages = messages;
+        }
         _policy = policy;
         _requests = requests
             .where((r) => r.status == PeerRequestStatus.pending)
@@ -184,17 +208,35 @@ class _AgentDmsScreenState extends ConsumerState<AgentDmsScreen> {
 
   Future<void> _selectDm(String dmId) async {
     final botId = widget.botId;
-    final gen = _loadGen;
+    final selEpoch = ++_selectionEpoch;
+    final msgGen = ++_messagesGen;
+    setState(() {
+      if (_selectedDmId != dmId) {
+        _messages = const <DirectMessageEntry>[];
+      }
+      _selectedDmId = dmId;
+      _error = null;
+    });
     try {
       final msgs =
           await ref.read(dmsRepositoryProvider).listDirectMessageMessages(dmId);
-      if (!mounted || gen != _loadGen || widget.botId != botId) return;
+      if (!mounted ||
+          widget.botId != botId ||
+          selEpoch != _selectionEpoch ||
+          msgGen != _messagesGen) {
+        return;
+      }
       setState(() {
         _selectedDmId = dmId;
         _messages = msgs;
       });
     } catch (e) {
-      if (!mounted || gen != _loadGen || widget.botId != botId) return;
+      if (!mounted ||
+          widget.botId != botId ||
+          selEpoch != _selectionEpoch ||
+          msgGen != _messagesGen) {
+        return;
+      }
       setState(() => _error = e.toString());
     }
   }
@@ -220,8 +262,13 @@ class _AgentDmsScreenState extends ConsumerState<AgentDmsScreen> {
       if (!mounted || widget.botId != botId) return;
       _toAddressCtrl.clear();
       _newDmTextCtrl.clear();
+      ++_selectionEpoch;
+      ++_messagesGen;
       setState(() {
         _showNewDm = false;
+        if (_selectedDmId != resp.dm.id) {
+          _messages = const <DirectMessageEntry>[];
+        }
         _selectedDmId = resp.dm.id;
         _error = null;
         _deliveryBanner = peerDeliveryStatusLabel(resp.delivery);
@@ -314,9 +361,17 @@ class _AgentDmsScreenState extends ConsumerState<AgentDmsScreen> {
           .read(dmsRepositoryProvider)
           .decidePeerRequest(req.id, decision);
       if (!mounted || widget.botId != botId) return;
+      final nextDmId = decided.dmId;
+      if (nextDmId != null) {
+        ++_selectionEpoch;
+        ++_messagesGen;
+      }
       setState(() {
-        if (decided.dmId != null) {
-          _selectedDmId = decided.dmId;
+        if (nextDmId != null) {
+          if (_selectedDmId != nextDmId) {
+            _messages = const <DirectMessageEntry>[];
+          }
+          _selectedDmId = nextDmId;
         }
         _error = null;
         _deliveryBanner = 'Peer request decided: ${decision.value}';
