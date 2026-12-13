@@ -1474,6 +1474,19 @@ run_ready_and_public_smoke() {
     # - compute heartbeat metering failed: seeded dev accounts without live billing meter provider
     deploy_clean_logs_allowlist=$'tun\\.tun_hub\n\\[Bifrost MCP\\] the Bifrost MCP spec is unavailable\ngit binary not found .*marketplace routes disabled\ndoes not include a "\\$schema" location\nmaxprocs: Updating GOMAXPROCS=\ngcp:bifrost WARN request completed$\nthe "user" directive makes sense only if the master process runs with super-user privileges\nExporting failed\\. Dropping data\\.\ntelemetry export dropped; collector unreachable\ncompute heartbeat metering failed for account\n(?:Liveness|Readiness|Startup) probe failed:\n0/[0-9]+ nodes are available:'
   fi
+  local deploy_clean_logs_since="${CLEAN_LOGS_SINCE_SECONDS:-}"
+  if [ -z "$deploy_clean_logs_since" ] && [ -n "${DEPLOY_COMPLETED_EPOCH:-}" ]; then
+    local now_epoch elapsed_since_deploy
+    now_epoch="$(date +%s)"
+    elapsed_since_deploy=$(( now_epoch - DEPLOY_COMPLETED_EPOCH ))
+    if [ "$elapsed_since_deploy" -lt 30 ]; then
+      elapsed_since_deploy=30
+    elif [ "$elapsed_since_deploy" -gt 900 ]; then
+      elapsed_since_deploy=900
+    fi
+    deploy_clean_logs_since="$elapsed_since_deploy"
+    log "Phase (f): Scoping clean-logs window to ${deploy_clean_logs_since}s (post-Phase (d) rollout)"
+  fi
   HUGO_BASE_URL="$PUBLIC_BASE_URL" \
   HUGO_API_URL="$PUBLIC_BASE_URL" \
   HUGO_OTLP_URL="${PUBLIC_BASE_URL}/otlp" \
@@ -1485,6 +1498,7 @@ run_ready_and_public_smoke() {
   INFERENCE_BIFROST_URL="${DEV_BIFROST_URL}" \
   BIFROST_VK="${DEV_BIFROST_VK}" \
   CLEAN_LOGS_ALLOWLIST="$deploy_clean_logs_allowlist" \
+  CLEAN_LOGS_SINCE_SECONDS="${deploy_clean_logs_since:-900}" \
     bash "${REPO_ROOT}/scripts/deploy/cloud_ready.sh" "${ready_args[@]}" || ready_rc=$?
   close_bifrost_ready_tunnel
   if [ "$ready_rc" -ne 0 ]; then
@@ -1608,6 +1622,7 @@ main() {
 
   if [ "$SKIP_DEPLOY" != "1" ]; then
     run_deploy
+    DEPLOY_COMPLETED_EPOCH="$(date +%s)"
   else
     log "Phase (d): Skipped (SKIP_DEPLOY=1)"
   fi
