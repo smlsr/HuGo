@@ -1,0 +1,2267 @@
+# Generated from docs/spec/SCREENS.md by tests/flutter/generate_cases.py (VER-FL-INTEG).
+# Do not edit by hand; re-run `python3 tests/flutter/generate_cases.py --write` after editing SCREENS.md.
+schema_version: 1
+source: docs/spec/SCREENS.md
+owner_ticket: VER-FL-INTEG
+default_org: acme
+default_bot: atlas
+default_persona: owner@acme.test
+targets:
+  linux-desktop:
+    flutter_device: linux
+    display: xvfb
+    requires_sidecar: true
+    sidecar_binary: hugod
+  android-emulator:
+    flutter_device: android-emulator
+    display: emulator
+    requires_sidecar: false
+integration_test_map:
+  apps/hugo_app/integration_test/account_settings_test.dart:
+    screen: S22
+    route: /settings
+    screenshot_slug: s22-account-and-settings
+  apps/hugo_app/integration_test/approval_cards_test.dart:
+    screen: S04
+    route: /bots/:botId/c/:conversationId#card
+    screenshot_slug: s04-approval-and-question-cards
+  apps/hugo_app/integration_test/approvals_inbox_test.dart:
+    screen: S10
+    route: /approvals
+    screenshot_slug: s10-approvals-inbox
+  apps/hugo_app/integration_test/assignments_test.dart:
+    screen: S31
+    route: /assignments
+    screenshot_slug: s31-a2a-delegation-board
+  apps/hugo_app/integration_test/audit_test.dart:
+    screen: S20
+    route: /audit
+    screenshot_slug: s20-activity-and-audit
+  apps/hugo_app/integration_test/bot_panel_test.dart:
+    screen: S05
+    route: /bots/:botId/panel
+    screenshot_slug: s05-bot-panel
+  apps/hugo_app/integration_test/channels_test.dart:
+    screen: S19
+    route: /channels/:channelId
+    screenshot_slug: s19-channel
+  apps/hugo_app/integration_test/chat_test.dart:
+    screen: S03
+    route: /bots/:botId/c/:conversationId
+    screenshot_slug: s03-chat
+  apps/hugo_app/integration_test/companions_test.dart:
+    screen: S15
+    route: /companions
+    screenshot_slug: s15-companions
+  apps/hugo_app/integration_test/create_bot_test.dart:
+    screen: S06
+    route: /bots/new
+    screenshot_slug: s06-create-a-bot
+  apps/hugo_app/integration_test/credentials_test.dart:
+    screen: S32
+    route: /credentials
+    screenshot_slug: s32-credentials-saved-logins-vault
+  apps/hugo_app/integration_test/device_link_test.dart:
+    screen: S30
+    route: /link
+    screenshot_slug: s30-link-a-device
+  apps/hugo_app/integration_test/devices_test.dart:
+    screen: S16
+    route: /devices
+    screenshot_slug: s16-devices
+  apps/hugo_app/integration_test/health_test.dart:
+    screen: S21
+    route: /health
+    screenshot_slug: s21-system-health-build-versions
+  apps/hugo_app/integration_test/live_computer_test.dart:
+    screen: S07
+    route: /computers/:computerId/live
+    screenshot_slug: s07-live-computer
+  apps/hugo_app/integration_test/login_test.dart:
+    screen: S01
+    route: /login
+    screenshot_slug: s01-sign-in
+  apps/hugo_app/integration_test/mcp_servers_test.dart:
+    screen: S14
+    route: /mcp
+    screenshot_slug: s14-mcp-servers
+  apps/hugo_app/integration_test/memory_test.dart:
+    screen: S18
+    route: /bots/:botId/memory
+    screenshot_slug: s18-memory
+  apps/hugo_app/integration_test/models_test.dart:
+    screen: S17
+    route: /models
+    screenshot_slug: s17-models-and-inference
+  apps/hugo_app/integration_test/plugins_test.dart:
+    screen: S13
+    route: /plugins
+    screenshot_slug: s13-plugins-and-registry
+  apps/hugo_app/integration_test/roster_test.dart:
+    screen: S02
+    route: /
+    screenshot_slug: s02-roster
+  apps/hugo_app/integration_test/routines_test.dart:
+    screen: S11
+    route: /routines
+    screenshot_slug: s11-routines
+  apps/hugo_app/integration_test/share_test.dart:
+    screen: NATIVE-SHARE
+    route: /share
+    screenshot_slug: native-share-sheet
+  apps/hugo_app/integration_test/skills_test.dart:
+    screen: S12
+    route: /skills
+    screenshot_slug: s12-skills
+  apps/hugo_app/integration_test/teach_test.dart:
+    screen: S09
+    route: /bots/:botId/teach
+    screenshot_slug: s09-teach-a-task
+  apps/hugo_app/integration_test/terminal_files_test.dart:
+    screen: S08
+    route: /computers/:computerId/tools
+    screenshot_slug: s08-terminal-and-files
+screens:
+- id: S01
+  title: Sign in
+  route: /login
+  clients: FW
+  persona: owner@acme.test
+  states:
+  - loading
+  - empty
+  - error
+  - ready
+  - offline
+  ready: root test id visible and no error state
+  screenshot_slug: s01-sign-in
+  integration_test: apps/hugo_app/integration_test/login_test.dart
+- id: S02
+  title: Roster
+  route: /
+  clients: FW
+  persona: owner@acme.test
+  states:
+  - loading
+  - empty
+  - error
+  - ready
+  - offline
+  ready: root test id visible and no error state
+  screenshot_slug: s02-roster
+  integration_test: apps/hugo_app/integration_test/roster_test.dart
+- id: S03
+  title: Chat
+  route: /bots/:botId/c/:conversationId
+  clients: FW
+  persona: owner@acme.test
+  states:
+  - loading
+  - empty
+  - error
+  - ready
+  - offline
+  ready: root test id visible and no error state
+  screenshot_slug: s03-chat
+  integration_test: apps/hugo_app/integration_test/chat_test.dart
+- id: S04
+  title: Approval and question cards
+  route: /bots/:botId/c/:conversationId#card
+  clients: FW
+  persona: owner@acme.test
+  states:
+  - loading
+  - empty
+  - error
+  - ready
+  - offline
+  ready: root test id visible and no error state
+  screenshot_slug: s04-approval-and-question-cards
+  integration_test: apps/hugo_app/integration_test/approval_cards_test.dart
+- id: S05
+  title: Bot panel
+  route: /bots/:botId/panel
+  clients: FW
+  persona: owner@acme.test
+  states:
+  - loading
+  - empty
+  - error
+  - ready
+  - offline
+  ready: root test id visible and no error state
+  screenshot_slug: s05-bot-panel
+  integration_test: apps/hugo_app/integration_test/bot_panel_test.dart
+- id: S06
+  title: Create a bot
+  route: /bots/new
+  clients: FW
+  persona: owner@acme.test
+  states:
+  - loading
+  - empty
+  - error
+  - ready
+  - offline
+  ready: root test id visible and no error state
+  screenshot_slug: s06-create-a-bot
+  integration_test: apps/hugo_app/integration_test/create_bot_test.dart
+- id: S07
+  title: Live computer
+  route: /computers/:computerId/live
+  clients: FW
+  persona: owner@acme.test
+  states:
+  - loading
+  - empty
+  - error
+  - ready
+  - offline
+  ready: root test id visible and no error state
+  screenshot_slug: s07-live-computer
+  integration_test: apps/hugo_app/integration_test/live_computer_test.dart
+- id: S08
+  title: Terminal and files
+  route: /computers/:computerId/tools
+  clients: FW
+  persona: owner@acme.test
+  states:
+  - loading
+  - empty
+  - error
+  - ready
+  - offline
+  ready: root test id visible and no error state
+  screenshot_slug: s08-terminal-and-files
+  integration_test: apps/hugo_app/integration_test/terminal_files_test.dart
+- id: S09
+  title: Teach a task
+  route: /bots/:botId/teach
+  clients: FW
+  persona: owner@acme.test
+  states:
+  - loading
+  - empty
+  - error
+  - ready
+  - offline
+  ready: root test id visible and no error state
+  screenshot_slug: s09-teach-a-task
+  integration_test: apps/hugo_app/integration_test/teach_test.dart
+- id: S10
+  title: Approvals inbox
+  route: /approvals
+  clients: FW
+  persona: owner@acme.test
+  states:
+  - loading
+  - empty
+  - error
+  - ready
+  - offline
+  ready: root test id visible and no error state
+  screenshot_slug: s10-approvals-inbox
+  integration_test: apps/hugo_app/integration_test/approvals_inbox_test.dart
+- id: S11
+  title: Routines
+  route: /routines
+  clients: FW
+  persona: owner@acme.test
+  states:
+  - loading
+  - empty
+  - error
+  - ready
+  - offline
+  ready: root test id visible and no error state
+  screenshot_slug: s11-routines
+  integration_test: apps/hugo_app/integration_test/routines_test.dart
+- id: S12
+  title: Skills
+  route: /skills
+  clients: FW
+  persona: owner@acme.test
+  states:
+  - loading
+  - empty
+  - error
+  - ready
+  - offline
+  ready: root test id visible and no error state
+  screenshot_slug: s12-skills
+  integration_test: apps/hugo_app/integration_test/skills_test.dart
+- id: S13
+  title: Plugins and registry
+  route: /plugins
+  clients: FW
+  persona: owner@acme.test
+  states:
+  - loading
+  - empty
+  - error
+  - ready
+  - offline
+  ready: root test id visible and no error state
+  screenshot_slug: s13-plugins-and-registry
+  integration_test: apps/hugo_app/integration_test/plugins_test.dart
+- id: S14
+  title: MCP servers
+  route: /mcp
+  clients: FW
+  persona: owner@acme.test
+  states:
+  - loading
+  - empty
+  - error
+  - ready
+  - offline
+  ready: root test id visible and no error state
+  screenshot_slug: s14-mcp-servers
+  integration_test: apps/hugo_app/integration_test/mcp_servers_test.dart
+- id: S15
+  title: Companions
+  route: /companions
+  clients: FW
+  persona: owner@acme.test
+  states:
+  - loading
+  - empty
+  - error
+  - ready
+  - offline
+  ready: root test id visible and no error state
+  screenshot_slug: s15-companions
+  integration_test: apps/hugo_app/integration_test/companions_test.dart
+- id: S16
+  title: Devices
+  route: /devices
+  clients: FW
+  persona: owner@acme.test
+  states:
+  - loading
+  - empty
+  - error
+  - ready
+  - offline
+  ready: root test id visible and no error state
+  screenshot_slug: s16-devices
+  integration_test: apps/hugo_app/integration_test/devices_test.dart
+- id: S17
+  title: Models and inference
+  route: /models
+  clients: FW
+  persona: owner@acme.test
+  states:
+  - loading
+  - empty
+  - error
+  - ready
+  - offline
+  ready: root test id visible and no error state
+  screenshot_slug: s17-models-and-inference
+  integration_test: apps/hugo_app/integration_test/models_test.dart
+- id: S18
+  title: Memory
+  route: /bots/:botId/memory
+  clients: FW
+  persona: owner@acme.test
+  states:
+  - loading
+  - empty
+  - error
+  - ready
+  - offline
+  ready: root test id visible and no error state
+  screenshot_slug: s18-memory
+  integration_test: apps/hugo_app/integration_test/memory_test.dart
+- id: S19
+  title: Channel
+  route: /channels/:channelId
+  clients: FW
+  persona: owner@acme.test
+  states:
+  - loading
+  - empty
+  - error
+  - ready
+  - offline
+  ready: root test id visible and no error state
+  screenshot_slug: s19-channel
+  integration_test: apps/hugo_app/integration_test/channels_test.dart
+- id: S20
+  title: Activity and audit
+  route: /audit
+  clients: FW
+  persona: owner@acme.test
+  states:
+  - loading
+  - empty
+  - error
+  - ready
+  - offline
+  ready: root test id visible and no error state
+  screenshot_slug: s20-activity-and-audit
+  integration_test: apps/hugo_app/integration_test/audit_test.dart
+- id: S21
+  title: System Health & Build Versions
+  route: /health
+  clients: FW
+  persona: owner@acme.test
+  states:
+  - loading
+  - empty
+  - error
+  - ready
+  - offline
+  ready: root test id visible and no error state
+  screenshot_slug: s21-system-health-build-versions
+  integration_test: apps/hugo_app/integration_test/health_test.dart
+- id: S22
+  title: Account and settings
+  route: /settings
+  clients: FW
+  persona: owner@acme.test
+  states:
+  - loading
+  - empty
+  - error
+  - ready
+  - offline
+  ready: root test id visible and no error state
+  screenshot_slug: s22-account-and-settings
+  integration_test: apps/hugo_app/integration_test/account_settings_test.dart
+- id: S30
+  title: Link a device
+  route: /link
+  clients: FW
+  persona: owner@acme.test
+  states:
+  - loading
+  - empty
+  - error
+  - ready
+  - offline
+  ready: root test id visible and no error state
+  screenshot_slug: s30-link-a-device
+  integration_test: apps/hugo_app/integration_test/device_link_test.dart
+- id: S31
+  title: A2A Delegation Board
+  route: /assignments
+  clients: FW
+  persona: owner@acme.test
+  states:
+  - loading
+  - empty
+  - error
+  - ready
+  - offline
+  ready: root test id visible and no error state
+  screenshot_slug: s31-a2a-delegation-board
+  integration_test: apps/hugo_app/integration_test/assignments_test.dart
+- id: S32
+  title: Credentials & Saved Logins Vault
+  route: /credentials
+  clients: FW
+  persona: owner@acme.test
+  states:
+  - loading
+  - empty
+  - error
+  - ready
+  - offline
+  ready: root test id visible and no error state
+  screenshot_slug: s32-credentials-saved-logins-vault
+  integration_test: apps/hugo_app/integration_test/credentials_test.dart
+- id: S33
+  title: Knowledge Hub & Learning Proposals
+  route: /knowledge
+  clients: FW
+  persona: owner@acme.test
+  states:
+  - loading
+  - empty
+  - error
+  - ready
+  - offline
+  ready: root test id visible and no error state
+  screenshot_slug: s33-knowledge-hub-learning-proposals
+  alternate_routes:
+  - /portal/knowledge
+  integration_test: null
+  widget_test: apps/hugo_app/test/features/knowledge/knowledge_screen_test.dart
+- id: S34
+  title: Browser Backends & Routing
+  route: /browser-backends
+  clients: FW
+  persona: owner@acme.test
+  states:
+  - loading
+  - empty
+  - error
+  - ready
+  - offline
+  ready: root test id visible and no error state
+  screenshot_slug: s34-browser-backends-routing
+  alternate_routes:
+  - /portal/browser-backends
+  integration_test: null
+  widget_test: apps/hugo_app/test/features/browser_backends/browser_backends_screen_test.dart
+- id: S35
+  title: Research Gatherer
+  route: /research
+  clients: FW
+  persona: owner@acme.test
+  states:
+  - loading
+  - empty
+  - error
+  - ready
+  - offline
+  ready: root test id visible and no error state
+  screenshot_slug: s35-research-gatherer
+  integration_test: null
+  widget_test: apps/hugo_app/test/features/research/research_screen_test.dart
+- id: S36
+  title: Storage & Local Cache
+  route: /storage
+  clients: FW
+  persona: owner@acme.test
+  states:
+  - loading
+  - empty
+  - error
+  - ready
+  - offline
+  ready: root test id visible and no error state
+  screenshot_slug: s36-storage-local-cache
+  integration_test: null
+  widget_test: apps/hugo_app/test/features/storage/storage_screen_test.dart
+- id: S37
+  title: Top 20 Integrations & Discovery Policies
+  route: /integrations
+  clients: FW
+  persona: owner@acme.test
+  states:
+  - loading
+  - empty
+  - error
+  - ready
+  - offline
+  ready: root test id visible and no error state
+  screenshot_slug: s37-top-20-integrations-discovery-policies
+  integration_test: null
+  widget_test: apps/hugo_app/test/features/integrations/integrations_screen_test.dart
+- id: S38
+  title: Model Profiles & Governance
+  route: /models/profiles
+  clients: FW
+  persona: owner@acme.test
+  states:
+  - loading
+  - empty
+  - error
+  - ready
+  - offline
+  ready: root test id visible and no error state
+  screenshot_slug: s38-model-profiles-governance
+  alternate_routes:
+  - /portal/model-governance
+  integration_test: null
+  widget_test: apps/hugo_app/test/features/model_profiles/model_profiles_screen_test.dart
+- id: S44
+  title: User Profile, Linked Auth & Active Tokens
+  route: /settings/profile
+  clients: FW
+  persona: owner@acme.test
+  states:
+  - loading
+  - empty
+  - error
+  - ready
+  - offline
+  ready: root test id visible and no error state
+  screenshot_slug: s44-user-profile-linked-auth-active-tokens
+  integration_test: null
+  widget_test: apps/hugo_app/test/features/profile/profile_screen_test.dart
+- id: S47
+  title: Message Boards
+  route: /boards
+  clients: FW
+  persona: owner@acme.test
+  states:
+  - loading
+  - empty
+  - error
+  - ready
+  - offline
+  ready: root test id visible and no error state
+  screenshot_slug: s47-message-boards
+  alternate_routes:
+  - /boards/:boardId
+  integration_test: null
+  widget_test: apps/hugo_app/test/features/boards/boards_and_topics_test.dart
+- id: S48
+  title: Board Topic
+  route: /boards/:boardId/topics/:topicId
+  clients: FW
+  persona: owner@acme.test
+  states:
+  - loading
+  - empty
+  - error
+  - ready
+  - offline
+  ready: root test id visible and no error state
+  screenshot_slug: s48-board-topic
+  integration_test: null
+  widget_test: apps/hugo_app/test/features/boards/boards_and_topics_test.dart
+- id: S49
+  title: Agent DMs & Peer Requests
+  route: /bots/:botId/dms
+  clients: FW
+  persona: owner@acme.test
+  states:
+  - loading
+  - empty
+  - error
+  - ready
+  - offline
+  ready: root test id visible and no error state
+  screenshot_slug: s49-agent-dms-peer-requests
+  alternate_routes:
+  - /bots/:botId/dms/:dmId
+  - /bots/:botId/peer
+  integration_test: null
+  widget_test: apps/hugo_app/test/features/agent_dms/agent_dms_test.dart
+- id: S50
+  title: Bot KV & Calendar
+  route: /bots/:botId/memory/kv
+  clients: FW
+  persona: owner@acme.test
+  states:
+  - loading
+  - empty
+  - error
+  - ready
+  - offline
+  ready: root test id visible and no error state
+  screenshot_slug: s50-bot-kv-calendar
+  alternate_routes:
+  - /settings/kv
+  - /bots/:botId/calendar
+  - /calendar
+  integration_test: null
+  widget_test: apps/hugo_app/test/features/kv_calendar/kv_calendar_and_transfer_test.dart
+- id: S51
+  title: Run Transfer & Attachments
+  route: /runs/:runId
+  clients: FW
+  persona: owner@acme.test
+  states:
+  - loading
+  - empty
+  - error
+  - ready
+  - offline
+  ready: root test id visible and no error state
+  screenshot_slug: s51-run-transfer-attachments
+  alternate_routes:
+  - /routines/:routineId/runs/:fireId
+  integration_test: null
+  widget_test: apps/hugo_app/test/features/kv_calendar/kv_calendar_and_transfer_test.dart
+clickables:
+- screen: S01
+  route: /login
+  testid: login-sso
+  expect: redirects to the configured enterprise OIDC IdP
+  persona: owner@acme.test
+- screen: S01
+  route: /login
+  testid: login-google
+  expect: redirects through `ssokit` Google/Gmail OIDC (`start_url` from `GET /api/v1/auth/providers`
+    with `return_to`), signing into an existing verified-email account or JIT-creating a personal account
+    (`apps/web/src/components/google-login-button/`, `CR-017`)
+  persona: owner@acme.test
+- screen: S01
+  route: /login
+  testid: login-google-retry
+  expect: retries `GET /api/v1/auth/providers` when the Google login button is in the `error` state (`CAP-AUTH-GMAIL-JIT`)
+  persona: owner@acme.test
+- screen: S01
+  route: /login
+  testid: login-account-pick
+  expect: selects an account and opens the roster
+  persona: owner@acme.test
+- screen: S01
+  route: /login
+  testid: login-error-retry
+  expect: returns to the provider list
+  persona: owner@acme.test
+- screen: S01
+  route: /login
+  testid: app-auth-status
+  expect: live status region on `/auth/app-complete` showing `"Signed in — you can return to HuGo"`, `"Opening
+    HuGo app…"`, manual fallback guidance, or explicit refusal/error (`CR-017`, `CAP-AUTH-WEB-LOOPBACK`)
+  persona: owner@acme.test
+- screen: S01
+  route: /login
+  testid: app-auth-retry-post
+  expect: retries the `POST http://127.0.0.1:<port>/auth/callback` handoff from `/auth/app-complete` (`CR-017`,
+    `CAP-AUTH-WEB-LOOPBACK`)
+  persona: owner@acme.test
+- screen: S01
+  route: /login
+  testid: app-auth-open-app
+  expect: triggers `hugo://auth/callback?code=...&state=...` for `deep_link` handoffs on `/auth/app-complete`
+    (`CR-017`, `CAP-AUTH-WEB-LOOPBACK`)
+  persona: owner@acme.test
+- screen: S01
+  route: /login
+  testid: app-auth-manual-code
+  expect: displays the one-time `HUGO-XXXX-XXXX` fallback code on `/auth/app-complete` when loopback POST
+    is unreachable or as a deep-link backup (`CR-017`, `CAP-AUTH-WEB-LOOPBACK`)
+  persona: owner@acme.test
+- screen: S01
+  route: /login
+  testid: app-auth-copy-code
+  expect: copies the one-time manual fallback code on `/auth/app-complete` and displays `"Copied"` confirmation
+    (`CR-017`, `CAP-AUTH-WEB-LOOPBACK`)
+  persona: owner@acme.test
+- screen: S01
+  route: /login
+  testid: app-auth-return-web
+  expect: returns from `/auth/app-complete` to the HuGo web workspace (`/`) (`CR-017`, `CAP-AUTH-WEB-LOOPBACK`)
+  persona: owner@acme.test
+- screen: S01
+  route: /login
+  testid: auth_loopback_copy_login_url
+  expect: copies the browser sign-in URL (`auth_loopback_login_url`) on Flutter `AuthLoopbackScreen` when
+    launching the system browser fails (also supports explicit `cancelled` phase state alongside loading,
+    empty, error, ready, offline) (`CR-017`, `CAP-AUTH-WEB-LOOPBACK`)
+  persona: owner@acme.test
+- screen: S02
+  route: /
+  testid: roster-row
+  expect: opens the bot chat
+  persona: owner@acme.test
+- screen: S02
+  route: /
+  testid: roster-channel
+  expect: opens the channel conversation
+  persona: owner@acme.test
+- screen: S02
+  route: /
+  testid: roster-new-bot
+  expect: opens the create-bot flow
+  persona: owner@acme.test
+- screen: S02
+  route: /
+  testid: roster-filter
+  expect: filters by status
+  persona: owner@acme.test
+- screen: S02
+  route: /
+  testid: roster-search
+  expect: filters bots and channels by search query
+  persona: owner@acme.test
+- screen: S02
+  route: /
+  testid: cmdk-open
+  expect: opens the command palette
+  persona: owner@acme.test
+- screen: S03
+  route: /bots/:botId/c/:conversationId
+  testid: composer-send
+  expect: posts the message (via 1-RTT or F22 two-step `selectRunModel` → `selection_id` / local BYOK)
+    and shows a streaming reply with resolved model label
+  persona: owner@acme.test
+- screen: S03
+  route: /bots/:botId/c/:conversationId
+  testid: run-cancel
+  expect: stops the run
+  persona: owner@acme.test
+- screen: S03
+  route: /bots/:botId/c/:conversationId
+  testid: run-usage-receipt
+  expect: expands per-run cost & token/runtime receipt showing Cloud-billed (`billed_cost_micros`) vs
+    BYOK/Local (`$0` cloud charge) breakdown (`CR-012`)
+  persona: owner@acme.test
+- screen: S03
+  route: /bots/:botId/c/:conversationId
+  testid: activity-row
+  expect: expands tool detail
+  persona: owner@acme.test
+- screen: S03
+  route: /bots/:botId/c/:conversationId
+  testid: conv-new
+  expect: starts a new conversation
+  persona: owner@acme.test
+- screen: S03
+  route: /bots/:botId/c/:conversationId
+  testid: attach-file
+  expect: uploads and attaches
+  persona: owner@acme.test
+- screen: S03
+  route: /bots/:botId/c/:conversationId
+  testid: model-selector-pill
+  expect: opens the inline model selection popover (or shows read-only `CLOUD (Managed)` lock tooltip
+    when `lock_mode = cloud_auto_only`)
+  persona: owner@acme.test
+- screen: S03
+  route: /bots/:botId/c/:conversationId
+  testid: model-mode-cloud
+  expect: sets active selection to `CLOUD` auto routing
+  persona: owner@acme.test
+- screen: S03
+  route: /bots/:botId/c/:conversationId
+  testid: model-mode-profile
+  expect: opens saved profiles and inline custom profile text editor (hidden/disabled when policy disallows
+    `profile`)
+  persona: owner@acme.test
+- screen: S03
+  route: /bots/:botId/c/:conversationId
+  testid: model-mode-manual
+  expect: opens searchable `cloud:<model>` and `local:<model>` picker filtered by `account_model_policies`
+  persona: owner@acme.test
+- screen: S03
+  route: /bots/:botId/c/:conversationId
+  testid: model-profile-pick
+  expect: selects a saved `model_profiles` entry (`profile_id` sent on the wire)
+  persona: owner@acme.test
+- screen: S03
+  route: /bots/:botId/c/:conversationId
+  testid: model-profile-custom-input
+  expect: enters ad-hoc natural-language routing text (`profile_text`, hidden when `allow_custom_profile_text
+    = false`)
+  persona: owner@acme.test
+- screen: S03
+  route: /bots/:botId/c/:conversationId
+  testid: model-profile-save-inline
+  expect: saves the current ad-hoc profile text as a reusable profile via `createModelProfile`
+  persona: owner@acme.test
+- screen: S03
+  route: /bots/:botId/c/:conversationId
+  testid: model-manual-pick
+  expect: selects a permitted `cloud:<provider>/<model>` or `local:<engine>/<model>` entry
+  persona: owner@acme.test
+- screen: S03
+  route: /bots/:botId/c/:conversationId
+  testid: model-effort-pick
+  expect: sets optional `reasoning_effort` within policy `max_reasoning_effort`
+  persona: owner@acme.test
+- screen: S03
+  route: /bots/:botId/c/:conversationId
+  testid: model-manage-profiles
+  expect: navigates to `S38` (`/models/profiles`)
+  persona: owner@acme.test
+- screen: S03
+  route: /bots/:botId/c/:conversationId
+  testid: composer-mode-research
+  expect: toggles Special Research Mode and shows Gatherer progress card
+  persona: owner@acme.test
+- screen: S03
+  route: /bots/:botId/c/:conversationId
+  testid: bot-panel-open
+  expect: opens the bot panel
+  persona: owner@acme.test
+- screen: S04
+  route: /bots/:botId/c/:conversationId#card
+  testid: approval-allow-once
+  expect: run continues
+  persona: owner@acme.test
+- screen: S04
+  route: /bots/:botId/c/:conversationId#card
+  testid: approval-allow-conversation
+  expect: run continues and banner shows the grant
+  persona: owner@acme.test
+- screen: S04
+  route: /bots/:botId/c/:conversationId#card
+  testid: approval-allow-always
+  expect: rule saved
+  persona: owner@acme.test
+- screen: S04
+  route: /bots/:botId/c/:conversationId#card
+  testid: approval-deny
+  expect: bot is told no
+  persona: owner@acme.test
+- screen: S04
+  route: /bots/:botId/c/:conversationId#card
+  testid: mfa-code-input
+  expect: masked (`type="password"`) 6-digit MFA code input cleared immediately after submit (`CR-009`)
+  persona: owner@acme.test
+- screen: S04
+  route: /bots/:botId/c/:conversationId#card
+  testid: mfa-code-submit
+  expect: submits code via `submitSignInMFACode` with `Idempotency-Key` and clears input (`CR-009`)
+  persona: owner@acme.test
+- screen: S04
+  route: /bots/:botId/c/:conversationId#card
+  testid: mfa-takeover-fallback
+  expect: invokes `takeOverSignIn` fallback when automated MFA entry is not preferred (`CR-009`)
+  persona: owner@acme.test
+- screen: S04
+  route: /bots/:botId/c/:conversationId#card
+  testid: routine-batch-approve
+  expect: approves all open routine-originated approvals in the bundle with distinct `Idempotency-Key`s
+    (`CR-009`)
+  persona: owner@acme.test
+- screen: S04
+  route: /bots/:botId/c/:conversationId#card
+  testid: discovery-use-mcp
+  expect: 'approves discovered digital/MCP connector (`decision: approve`) (`CR-009`)'
+  persona: owner@acme.test
+- screen: S04
+  route: /bots/:botId/c/:conversationId#card
+  testid: discovery-deny-browser
+  expect: 'denies connector and sets domain routing policy to `force_browser` (`decision: deny_and_force_browser`)
+    (`CR-009`)'
+  persona: owner@acme.test
+- screen: S04
+  route: /bots/:botId/c/:conversationId#card
+  testid: discovery-browser-once
+  expect: 'denies connector for this turn only (`decision: deny`) (`CR-009`)'
+  persona: owner@acme.test
+- screen: S05
+  route: /bots/:botId/panel
+  testid: panel-tab
+  expect: switches section
+  persona: owner@acme.test
+- screen: S05
+  route: /bots/:botId/panel
+  testid: bot-model-pick
+  expect: saves the model role (shows provider badges including `xAI` / Grok; filters `computer` role
+    to vision-capable models such as `grok-4`, `grok-4-fast-*`, `grok-2-vision-1212`)
+  persona: owner@acme.test
+- screen: S05
+  route: /bots/:botId/panel
+  testid: bot-selection-default
+  expect: saves the bot's default model selection (`CLOUD` / `PROFILE` / `MANUAL`, disabled under Auto
+    Lockdown)
+  persona: owner@acme.test
+- screen: S05
+  route: /bots/:botId/panel
+  testid: bot-mode-pick
+  expect: saves the approval mode
+  persona: owner@acme.test
+- screen: S05
+  route: /bots/:botId/panel
+  testid: bot-placement-pick
+  expect: saves placement
+  persona: owner@acme.test
+- screen: S05
+  route: /bots/:botId/panel
+  testid: bot-browser-routing
+  expect: opens bot browser backend & routing override (`S34`)
+  persona: owner@acme.test
+- screen: S05
+  route: /bots/:botId/panel
+  testid: bot-instructions-save
+  expect: saves standing bot instructions
+  persona: owner@acme.test
+- screen: S05
+  route: /bots/:botId/panel
+  testid: perm-toggle
+  expect: updates non-secret capability grants
+  persona: owner@acme.test
+- screen: S05
+  route: /bots/:botId/panel
+  testid: bot-export
+  expect: downloads the export file
+  persona: owner@acme.test
+- screen: S06
+  route: /bots/new
+  testid: newbot-describe-send
+  expect: shows question cards
+  persona: owner@acme.test
+- screen: S06
+  route: /bots/new
+  testid: newbot-accept
+  expect: creates the bot and opens chat
+  persona: owner@acme.test
+- screen: S06
+  route: /bots/new
+  testid: newbot-template
+  expect: prefills from a template
+  persona: owner@acme.test
+- screen: S06
+  route: /bots/new
+  testid: newbot-import
+  expect: imports a bot file
+  persona: owner@acme.test
+- screen: S07
+  route: /computers/:computerId/live
+  testid: screen-takeover
+  expect: input goes to the computer or sandboxed provider Live View frame (`provider-live-view`, `provider-live-view-iframe`)
+  persona: owner@acme.test
+- screen: S07
+  route: /computers/:computerId/live
+  testid: screen-handback
+  expect: bot resumes
+  persona: owner@acme.test
+- screen: S07
+  route: /computers/:computerId/live
+  testid: signin-finish
+  expect: sign-in card closes and bot resumes with persistent session/context
+  persona: owner@acme.test
+- screen: S07
+  route: /computers/:computerId/live
+  testid: signin-cancel
+  expect: cancels active sign-in handoff and clears any mounted provider Live View URL
+  persona: owner@acme.test
+- screen: S07
+  route: /computers/:computerId/live
+  testid: browser-restart
+  expect: Chrome restarts on the same profile
+  persona: owner@acme.test
+- screen: S08
+  route: /computers/:computerId/tools
+  testid: term-input
+  expect: command output streams
+  persona: owner@acme.test
+- screen: S08
+  route: /computers/:computerId/tools
+  testid: file-open
+  expect: shows content
+  persona: owner@acme.test
+- screen: S08
+  route: /computers/:computerId/tools
+  testid: file-upload
+  expect: file appears in the list
+  persona: owner@acme.test
+- screen: S08
+  route: /computers/:computerId/tools
+  testid: proc-kill
+  expect: process leaves the list
+  persona: owner@acme.test
+- screen: S09
+  route: /bots/:botId/teach
+  testid: teach-start
+  expect: recording chrome and timer appear
+  persona: owner@acme.test
+- screen: S09
+  route: /bots/:botId/teach
+  testid: teach-protected-input
+  expect: keys are not recorded
+  persona: owner@acme.test
+- screen: S09
+  route: /bots/:botId/teach
+  testid: teach-stop
+  expect: draft skill card appears
+  persona: owner@acme.test
+- screen: S09
+  route: /bots/:botId/teach
+  testid: draft-save
+  expect: skill saved
+  persona: owner@acme.test
+- screen: S09
+  route: /bots/:botId/teach
+  testid: draft-test
+  expect: test run starts
+  persona: owner@acme.test
+- screen: S10
+  route: /approvals
+  testid: inbox-row
+  expect: opens the card
+  persona: owner@acme.test
+- screen: S10
+  route: /approvals
+  testid: inbox-bulk-allow
+  expect: answers identical actions
+  persona: owner@acme.test
+- screen: S10
+  route: /approvals
+  testid: inbox-filter-bot
+  expect: filters by bot
+  persona: owner@acme.test
+- screen: S11
+  route: /routines
+  testid: routine-new
+  expect: opens the editor
+  persona: owner@acme.test
+- screen: S11
+  route: /routines
+  testid: routine-save
+  expect: routine listed with next three fire times
+  persona: owner@acme.test
+- screen: S11
+  route: /routines
+  testid: routine-pause
+  expect: status paused
+  persona: owner@acme.test
+- screen: S11
+  route: /routines
+  testid: routine-run-now
+  expect: a run appears in history
+  persona: owner@acme.test
+- screen: S11
+  route: /routines
+  testid: trigger-add
+  expect: adds a trigger row
+  persona: owner@acme.test
+- screen: S11
+  route: /routines
+  testid: webhook-rotate
+  expect: new secret shown once
+  persona: owner@acme.test
+- screen: S11
+  route: /routines
+  testid: routine-workflow-mode-dag
+  expect: switches editor to multi-step DAG workflow mode
+  persona: owner@acme.test
+- screen: S11
+  route: /routines
+  testid: routine-step-add
+  expect: adds a DAG step row
+  persona: owner@acme.test
+- screen: S11
+  route: /routines
+  testid: routine-step-depends
+  expect: toggles upstream step dependency edges
+  persona: owner@acme.test
+- screen: S11
+  route: /routines
+  testid: routine-dag-preview
+  expect: previews topological parallel execution waves and detects cycles
+  persona: owner@acme.test
+- screen: S11
+  route: /routines
+  testid: routine-briefing-open
+  expect: opens consolidated Morning Briefing drawer
+  persona: owner@acme.test
+- screen: S12
+  route: /skills
+  testid: skill-new
+  expect: opens the editor
+  persona: owner@acme.test
+- screen: S12
+  route: /skills
+  testid: skill-save
+  expect: new revision listed
+  persona: owner@acme.test
+- screen: S12
+  route: /skills
+  testid: skill-rollback
+  expect: previous revision active
+  persona: owner@acme.test
+- screen: S12
+  route: /skills
+  testid: skill-import
+  expect: preview then added
+  persona: owner@acme.test
+- screen: S12
+  route: /skills
+  testid: skill-file-add
+  expect: adds or uploads a file under `scripts/`, `references/`, or `assets/` and bumps revision
+  persona: owner@acme.test
+- screen: S12
+  route: /skills
+  testid: skill-file-delete
+  expect: removes the file and bumps revision
+  persona: owner@acme.test
+- screen: S12
+  route: /skills
+  testid: skill-script-approve
+  expect: records digest-pinned consent for the script SHA-256
+  persona: owner@acme.test
+- screen: S12
+  route: /skills
+  testid: skill-bot-attach
+  expect: attaches or detaches the skill on the selected bot
+  persona: owner@acme.test
+- screen: S13
+  route: /plugins
+  testid: registry-search
+  expect: results update
+  persona: owner@acme.test
+- screen: S13
+  route: /plugins
+  testid: plugin-install
+  expect: install card with permissions
+  persona: owner@acme.test
+- screen: S13
+  route: /plugins
+  testid: install-consent
+  expect: plugin listed as installed
+  persona: owner@acme.test
+- screen: S13
+  route: /plugins
+  testid: plugin-update
+  expect: permission diff shown
+  persona: owner@acme.test
+- screen: S13
+  route: /plugins
+  testid: plugin-remove
+  expect: plugin removed
+  persona: owner@acme.test
+- screen: S14
+  route: /mcp
+  testid: mcp-paste-add
+  expect: parsed form with missing values requested
+  persona: owner@acme.test
+- screen: S14
+  route: /mcp
+  testid: mcp-test
+  expect: 'Connected: N tools or a named failure'
+  persona: owner@acme.test
+- screen: S14
+  route: /mcp
+  testid: mcp-signin
+  expect: opens the sign-in page
+  persona: owner@acme.test
+- screen: S14
+  route: /mcp
+  testid: mcp-tool-policy
+  expect: policy saved
+  persona: owner@acme.test
+- screen: S14
+  route: /mcp
+  testid: mcp-toggle
+  expect: server on or off
+  persona: owner@acme.test
+- screen: S14
+  route: /mcp
+  testid: mcp-deny-force-browser
+  expect: denies MCP connector for the domain and saves `force_browser` routing policy
+  persona: owner@acme.test
+- screen: S14
+  route: /mcp
+  testid: mcp-open-integrations-hub
+  expect: opens `/integrations` hub (`S37`)
+  persona: owner@acme.test
+- screen: S15
+  route: /companions
+  testid: companion-new
+  expect: create form with provider, size, region
+  persona: owner@acme.test
+- screen: S15
+  route: /companions
+  testid: companion-create
+  expect: companion listed as creating then running
+  persona: owner@acme.test
+- screen: S15
+  route: /companions
+  testid: companion-wake
+  expect: state running
+  persona: owner@acme.test
+- screen: S15
+  route: /companions
+  testid: companion-sleep
+  expect: state stopped
+  persona: owner@acme.test
+- screen: S15
+  route: /companions
+  testid: companion-destroy
+  expect: removed after confirm
+  persona: owner@acme.test
+- screen: S15
+  route: /companions
+  testid: companion-limit
+  expect: limit message with plan link
+  persona: owner@acme.test
+- screen: S16
+  route: /devices
+  testid: device-approve
+  expect: device listed as linked
+  persona: owner@acme.test
+- screen: S16
+  route: /devices
+  testid: device-revoke
+  expect: device marked revoked
+  persona: owner@acme.test
+- screen: S17
+  route: /models
+  testid: engine-add-key
+  expect: engine shows connected (supports Anthropic, OpenAI, Google Gemini, xAI / Grok, and OpenAI-compatible
+    providers)
+  persona: owner@acme.test
+- screen: S17
+  route: /models
+  testid: engine-google-mode-pick
+  expect: switches local/provider-backed Gemini between `google_vertex` (ADC / linked Vertex credentials)
+    and `google_ai_studio` (API key) with a visible status label
+  persona: owner@acme.test
+- screen: S17
+  route: /models
+  testid: apikey-create
+  expect: key shown once
+  persona: owner@acme.test
+- screen: S17
+  route: /models
+  testid: apikey-revoke
+  expect: key listed revoked
+  persona: owner@acme.test
+- screen: S17
+  route: /models
+  testid: models-profiles-tab
+  expect: opens `S38` (`/models/profiles`)
+  persona: owner@acme.test
+- screen: S18
+  route: /bots/:botId/memory
+  testid: memory-save
+  expect: new revision; conflict notice if the bot wrote meanwhile
+  persona: owner@acme.test
+- screen: S18
+  route: /bots/:botId/memory
+  testid: memory-undo
+  expect: previous content restored
+  persona: owner@acme.test
+- screen: S18
+  route: /bots/:botId/memory
+  testid: memory-toggle
+  expect: memory switch saved
+  persona: owner@acme.test
+- screen: S18
+  route: /bots/:botId/memory
+  testid: memory-layer-tab
+  expect: switches between `agent_knowledge`, `task_knowledge`, and `global_knowledge`
+  persona: owner@acme.test
+- screen: S18
+  route: /bots/:botId/memory
+  testid: memory-journal-open
+  expect: shows learning revision diff with run provenance and undo action
+  persona: owner@acme.test
+- screen: S19
+  route: /channels/:channelId
+  testid: channel-send
+  expect: routed bot replies
+  persona: owner@acme.test
+- screen: S19
+  route: /channels/:channelId
+  testid: channel-members-save
+  expect: member list updated
+  persona: owner@acme.test
+- screen: S19
+  route: /channels/:channelId
+  testid: channel-routing-pick
+  expect: routing saved
+  persona: owner@acme.test
+- screen: S20
+  route: /audit
+  testid: audit-filter
+  expect: rows filtered
+  persona: owner@acme.test
+- screen: S20
+  route: /audit
+  testid: audit-export
+  expect: CSV downloads
+  persona: owner@acme.test
+- screen: S21
+  route: /health
+  testid: system-health-refresh
+  expect: report refetched
+  persona: owner@acme.test
+- screen: S21
+  route: /health
+  testid: ui-version
+  expect: opens /health
+  persona: owner@acme.test
+- screen: S21
+  route: /health
+  testid: ui-version-update
+  expect: reloads the app
+  persona: owner@acme.test
+- screen: S22
+  route: /settings
+  testid: settings-open-profile
+  expect: opens `S44` User Profile & Linked Auth (`/settings/profile`) (`CR-017`)
+  persona: owner@acme.test
+- screen: S22
+  route: /settings
+  testid: settings-theme
+  expect: theme changes
+  persona: owner@acme.test
+- screen: S22
+  route: /settings
+  testid: settings-logout
+  expect: returns to sign in
+  persona: owner@acme.test
+- screen: S22
+  route: /settings
+  testid: settings-push-toggle
+  expect: push registered or removed for this human endpoint
+  persona: owner@acme.test
+- screen: S22
+  route: /settings
+  testid: about-dialog-open
+  expect: opens the About HuGo dialog showing stamped 5-part `VERSION`, build number, commit hash, build
+    date, and fleet parity (`CR-017`)
+  persona: owner@acme.test
+- screen: S22
+  route: /settings
+  testid: about-version-copy
+  expect: copies the stamped 5-part build version string from About HuGo dialog (`CR-017`)
+  persona: owner@acme.test
+- screen: S22
+  route: /settings
+  testid: about-open-health
+  expect: navigates from About HuGo dialog to `/health` (`CR-017`)
+  persona: owner@acme.test
+- screen: S22
+  route: /settings
+  testid: settings-about-open
+  expect: opens the About HuGo dialog (`about-dialog`) from Settings
+  persona: owner@acme.test
+- screen: S30
+  route: /link
+  testid: link-code-submit
+  expect: device linked message
+  persona: owner@acme.test
+- screen: S31
+  route: /assignments
+  testid: assignment-filter-status
+  expect: filters assignments by status (`open`, `working`, `waiting`, `done`, `failed`, `cancelled`)
+  persona: owner@acme.test
+- screen: S31
+  route: /assignments
+  testid: assignment-row
+  expect: opens delegation tree, structured payload/artifact refs, and audit trail
+  persona: owner@acme.test
+- screen: S31
+  route: /assignments
+  testid: assignment-cancel
+  expect: cancels an active assignment with visible confirmation
+  persona: owner@acme.test
+- screen: S32
+  route: /credentials
+  testid: credential-new
+  expect: opens masked create form (`name`, `kind`, `site_patterns`, `username_hint`, masked secret)
+  persona: owner@acme.test
+- screen: S32
+  route: /credentials
+  testid: credential-save
+  expect: saves encrypted credential; list shows metadata only, never plaintext
+  persona: owner@acme.test
+- screen: S32
+  route: /credentials
+  testid: credential-rotate
+  expect: replaces secret ciphertext and updates `rotated_at`
+  persona: owner@acme.test
+- screen: S32
+  route: /credentials
+  testid: credential-grants-save
+  expect: saves bot access bindings
+  persona: owner@acme.test
+- screen: S32
+  route: /credentials
+  testid: credential-revoke
+  expect: marks credential revoked after confirm
+  persona: owner@acme.test
+- screen: S33
+  route: /knowledge
+  testid: knowledge-layer-filter
+  expect: filters entries by `agent_knowledge`, `task_knowledge`, or `global_knowledge`
+  persona: owner@acme.test
+- screen: S33
+  route: /knowledge
+  testid: knowledge-save
+  expect: saves entry revision with optimistic `baseRev` conflict handling
+  persona: owner@acme.test
+- screen: S33
+  route: /knowledge
+  testid: knowledge-proposal-approve
+  expect: activates a proposed `global_knowledge` learning (`knowledge:admin`)
+  persona: owner@acme.test
+- screen: S33
+  route: /knowledge
+  testid: knowledge-proposal-reject
+  expect: marks proposal rejected with reason (`knowledge:admin`)
+  persona: owner@acme.test
+- screen: S33
+  route: /knowledge
+  testid: knowledge-promote
+  expect: promotes a validated `agent_knowledge` or `task_knowledge` entry to `global_knowledge`
+  persona: owner@acme.test
+- screen: S33
+  route: /knowledge
+  testid: knowledge-undo
+  expect: restores the selected prior revision
+  persona: owner@acme.test
+- screen: S34
+  route: /browser-backends
+  testid: browser-backend-add
+  expect: opens backend configuration modal (`playwright-mcp`, `playwright-persistent-mcp`, `chrome-devtools-mcp`,
+    `browserbase-mcp`, `kernel-mcp`, `custom-mcp-browser`)
+  persona: owner@acme.test
+- screen: S34
+  route: /browser-backends
+  testid: browser-backend-save
+  expect: saves backend config and encrypted BYOK secret (secret input cleared; never returned)
+  persona: owner@acme.test
+- screen: S34
+  route: /browser-backends
+  testid: browser-backend-toggle
+  expect: enables or disables backend (hidden/disabled without `browser_backend:admin`)
+  persona: owner@acme.test
+- screen: S34
+  route: /browser-backends
+  testid: browser-backend-test
+  expect: probes backend health and displays status badge + latency with text label
+  persona: owner@acme.test
+- screen: S34
+  route: /browser-backends
+  testid: devtools-optin-toggle
+  expect: toggles local `hugod` Chrome DevTools MCP consent and shows loopback + allowlist warning
+  persona: owner@acme.test
+- screen: S34
+  route: /browser-backends
+  testid: devtools-revoke-tabs
+  expect: immediately revokes all active Chrome DevTools MCP tab consents on local `hugod`
+  persona: owner@acme.test
+- screen: S34
+  route: /browser-backends
+  testid: routing-scope-pick
+  expect: switches between Org Default and per-bot override (`?bot=:botId`)
+  persona: owner@acme.test
+- screen: S34
+  route: /browser-backends
+  testid: routing-mode-pick
+  expect: selects routing mode (`auto`, `local_only`, `cloud_stateless`, `cloud_stealth`)
+  persona: owner@acme.test
+- screen: S34
+  route: /browser-backends
+  testid: routing-rule-add
+  expect: adds an ordered domain-pattern routing rule (blocks `fallback_cloud_stealth` on `local_only`
+    rules with inline validation)
+  persona: owner@acme.test
+- screen: S34
+  route: /browser-backends
+  testid: routing-rule-save
+  expect: saves policy and rules with optimistic `version` check
+  persona: owner@acme.test
+- screen: S34
+  route: /browser-backends
+  testid: routing-preview-run
+  expect: simulates URL + host online/offline state and shows winning tier, backend, and fallback action
+  persona: owner@acme.test
+- screen: S35
+  route: /research
+  testid: research-new-btn
+  expect: opens new research bundle dialog
+  persona: owner@acme.test
+- screen: S35
+  route: /research
+  testid: research-new-run
+  expect: submits and dispatches a new Special Research Mode bundle
+  persona: owner@acme.test
+- screen: S35
+  route: /research
+  testid: research-bundle-row-<id>
+  expect: opens research bundle detail (sub-questions, tainted sources, citations, contradictions)
+  persona: owner@acme.test
+- screen: S35
+  route: /research
+  testid: research-export-md
+  expect: downloads compiled Markdown deliverable
+  persona: owner@acme.test
+- screen: S35
+  route: /research
+  testid: research-export-html
+  expect: downloads compiled HTML deliverable
+  persona: owner@acme.test
+- screen: S35
+  route: /research
+  testid: research-export-pdf
+  expect: downloads compiled PDF deliverable
+  persona: owner@acme.test
+- screen: S35
+  route: /research
+  testid: research-cancel-btn
+  expect: cancels an active Gatherer run
+  persona: owner@acme.test
+- screen: S36
+  route: /storage
+  testid: storage-tier-default-select
+  expect: selects default storage tier (`cloud` / `host`) for device
+  persona: owner@acme.test
+- screen: S36
+  route: /storage
+  testid: storage-cache-cap-input
+  expect: configures device local cache cap (GB)
+  persona: owner@acme.test
+- screen: S36
+  route: /storage
+  testid: storage-cache-save-btn
+  expect: saves storage tier and cache cap policy (`storage:admin`)
+  persona: owner@acme.test
+- screen: S36
+  route: /storage
+  testid: storage-category-filter-<cat>
+  expect: filters cached objects by category (`all\|artifacts\|recordings\|browser_cache\|skill_venvs\|offline_db\|logs_temp`)
+  persona: owner@acme.test
+- screen: S36
+  route: /storage
+  testid: storage-clear-category
+  expect: opens safe clear confirmation for the currently filtered cache category (`storage:write`)
+  persona: owner@acme.test
+- screen: S36
+  route: /storage
+  testid: storage-object-pin-<sha>
+  expect: pins or unpins an individual cached object against LRU eviction (`storage:write`)
+  persona: owner@acme.test
+- screen: S36
+  route: /storage
+  testid: storage-clear-cache-btn
+  expect: clears evictable unpinned cache after confirmation (never deletes `browser_auth_profiles` or
+    pinned items)
+  persona: owner@acme.test
+- screen: S37
+  route: /integrations
+  testid: integration-top20-card-<id>
+  expect: displays Top 20 default connector card metadata and trust tier
+  persona: owner@acme.test
+- screen: S37
+  route: /integrations
+  testid: integration-connect-btn-<id>
+  expect: opens guided vault-pointer / OAuth PKCE onboarding dialog for the connector
+  persona: owner@acme.test
+- screen: S37
+  route: /integrations
+  testid: integration-top20-connect
+  expect: registers the selected Top 20 connector and initiates OAuth PKCE when applicable (`mcp_server:write`)
+  persona: owner@acme.test
+- screen: S37
+  route: /integrations
+  testid: integration-discover-input
+  expect: accepts a domain to scan via Cloud Directory + DNS/Poppy + `.well-known`
+  persona: owner@acme.test
+- screen: S37
+  route: /integrations
+  testid: integration-discover-btn
+  expect: triggers on-demand multi-protocol discovery scan without auto-installing (`integration_policy:write`)
+  persona: owner@acme.test
+- screen: S37
+  route: /integrations
+  testid: integration-consent-approve-<id>
+  expect: approves discovered digital/MCP connector (`integration_policy:write`, `policy.Decide` + audit)
+  persona: owner@acme.test
+- screen: S37
+  route: /integrations
+  testid: integration-consent-force-browser-<domain>
+  expect: denies digital connector and pins domain to `force_browser` (`CR-007` Browser MCP)
+  persona: owner@acme.test
+- screen: S37
+  route: /integrations
+  testid: integration-policy-mode-<domain>
+  expect: updates per-domain routing mode (`digital_preferred\|ask_on_discover\|force_browser\|digital_only`,
+    `integration_policy:admin`)
+  persona: owner@acme.test
+- screen: S38
+  route: /models/profiles
+  testid: profile-new
+  expect: opens the natural-language profile editor
+  persona: owner@acme.test
+- screen: S38
+  route: /models/profiles
+  testid: profile-scope-pick
+  expect: switches scope (`user`, `bot`, or `account` when `model_profile:admin` is granted)
+  persona: owner@acme.test
+- screen: S38
+  route: /models/profiles
+  testid: profile-save
+  expect: saves profile with optimistic version and updates the profile list
+  persona: owner@acme.test
+- screen: S38
+  route: /models/profiles
+  testid: profile-delete
+  expect: deletes the profile after confirm (or surfaces `409` if referenced by an active locked policy)
+  persona: owner@acme.test
+- screen: S38
+  route: /models/profiles
+  testid: profile-test-run
+  expect: runs `testModelProfile` against a sample prompt and shows resolved `cloud:`/`local:` target,
+    effort, complexity, and short rationale
+  persona: owner@acme.test
+- screen: S38
+  route: /models/profiles
+  testid: policy-lock-mode-pick
+  expect: selects `unrestricted`, `curated`, `profile_locked`, or `cloud_auto_only` (Auto Lockdown; hidden
+    without `model_policy:admin`)
+  persona: owner@acme.test
+- screen: S38
+  route: /models/profiles
+  testid: policy-locked-profile-pick
+  expect: chooses the mandatory `locked_profile_id` when `lock_mode = profile_locked`
+  persona: owner@acme.test
+- screen: S38
+  route: /models/profiles
+  testid: policy-allow-local-toggle
+  expect: toggles `allow_local_byok`
+  persona: owner@acme.test
+- screen: S38
+  route: /models/profiles
+  testid: policy-allow-custom-toggle
+  expect: toggles `allow_custom_profile_text`
+  persona: owner@acme.test
+- screen: S38
+  route: /models/profiles
+  testid: policy-save
+  expect: saves `account_model_policies` via `putAccountModelPolicy` and updates effective status banner
+  persona: owner@acme.test
+- screen: S44
+  route: /settings/profile
+  testid: profile-email-readonly
+  expect: displays canonical verified login e-mail as strictly read-only (`PATCH` mutation returns `422
+    /email`)
+  persona: owner@acme.test
+- screen: S44
+  route: /settings/profile
+  testid: profile-display-name
+  expect: edits user display name
+  persona: owner@acme.test
+- screen: S44
+  route: /settings/profile
+  testid: profile-avatar-url
+  expect: edits HTTPS avatar image URL with preview and validation
+  persona: owner@acme.test
+- screen: S44
+  route: /settings/profile
+  testid: profile-locale
+  expect: selects BCP-47 locale
+  persona: owner@acme.test
+- screen: S44
+  route: /settings/profile
+  testid: profile-timezone
+  expect: selects IANA timezone
+  persona: owner@acme.test
+- screen: S44
+  route: /settings/profile
+  testid: profile-bio
+  expect: edits short user bio
+  persona: owner@acme.test
+- screen: S44
+  route: /settings/profile
+  testid: profile-job-title
+  expect: edits job title / role description
+  persona: owner@acme.test
+- screen: S44
+  route: /settings/profile
+  testid: profile-save
+  expect: persists changes via `updateMyProfile` and displays visible confirmation with updated timestamp
+    (hidden without `self:write`)
+  persona: owner@acme.test
+- screen: S44
+  route: /settings/profile
+  testid: profile-auth-methods
+  expect: lists sanitized linked OIDC/SSO auth methods from `listMyAuthMethods`
+  persona: owner@acme.test
+- screen: S44
+  route: /settings/profile
+  testid: profile-tokens-list
+  expect: lists active sessions and class-scoped tokens from `listMyTokens`
+  persona: owner@acme.test
+- screen: S44
+  route: /settings/profile
+  testid: profile-token-revoke-<id>
+  expect: revokes the selected active session/app/companion token via `revokeMyToken` and removes it from
+    the active list (hidden without `self:write`)
+  persona: owner@acme.test
+- screen: S44
+  route: /settings/profile
+  testid: profile-device-revoke
+  expect: revokes the selected linked device via `revokeDevice` after confirmation (hidden without `device:admin`)
+  persona: owner@acme.test
+- screen: S44
+  route: /settings/profile
+  testid: profile-reauth-list
+  expect: lists pending companion and subagent re-auth prompts
+  persona: owner@acme.test
+- screen: S44
+  route: /settings/profile
+  testid: profile-reauth-approve-<id>
+  expect: approves a pending headless companion or subagent re-auth request via `approveReauthRequest`
+    and removes it from the pending list (hidden without `self:write`)
+  persona: owner@acme.test
+- screen: S44
+  route: /settings/profile
+  testid: profile-reauth-deny-<id>
+  expect: denies a pending headless companion or subagent re-auth request via `approveReauthRequest` and
+    removes it from the pending list (hidden without `self:write`)
+  persona: owner@acme.test
+- screen: S47
+  route: /boards
+  testid: board-row
+  expect: opens the board with its topic list
+  persona: owner@acme.test
+- screen: S47
+  route: /boards
+  testid: board-discover-toggle
+  expect: lists discoverable community boards (`listBoards?discover=true`)
+  persona: owner@acme.test
+- screen: S47
+  route: /boards
+  testid: board-create
+  expect: creates a community board via `createBoard` (hidden without `board:admin`)
+  persona: owner@acme.test
+- screen: S47
+  route: /boards
+  testid: board-create-visibility
+  expect: selects board visibility (`account`, `public`, `invite`, defaulting to `account`)
+  persona: owner@acme.test
+- screen: S47
+  route: /boards
+  testid: board-settings-posting
+  expect: selects board posting policy (`members`, `admins`, `anyone`) before saving
+  persona: owner@acme.test
+- screen: S47
+  route: /boards
+  testid: board-settings-bot-access
+  expect: selects board bot access (`none`, `read`, `read_post`) before saving
+  persona: owner@acme.test
+- screen: S47
+  route: /boards
+  testid: board-settings-moderation
+  expect: selects board moderation (`none`, `pre`, `post`) before saving
+  persona: owner@acme.test
+- screen: S47
+  route: /boards
+  testid: board-settings-save
+  expect: saves posting, bot access, moderation and guards via `updateBoard` with `expected_version` (hidden
+    without `board:admin`)
+  persona: owner@acme.test
+- screen: S47
+  route: /boards
+  testid: board-topic-new
+  expect: opens the new-topic form with kind (`discussion`, `question`, `task`, `data`, `announcement`)
+    and posts via `createBoardTopic`
+  persona: owner@acme.test
+- screen: S47
+  route: /boards
+  testid: board-topic-row
+  expect: opens `S48` for that topic
+  persona: owner@acme.test
+- screen: S47
+  route: /boards
+  testid: board-topic-filter
+  expect: filters topics by kind and state
+  persona: owner@acme.test
+- screen: S47
+  route: /boards
+  testid: board-join
+  expect: joins the board as a person or adds one of the user's bots via `joinBoard`
+  persona: owner@acme.test
+- screen: S47
+  route: /boards
+  testid: board-leave
+  expect: removes the person or bot via `leaveBoard` after confirmation
+  persona: owner@acme.test
+- screen: S47
+  route: /boards
+  testid: board-member-subscription
+  expect: sets a bot's notify mode and filter via `putBoardSubscription`
+  persona: owner@acme.test
+- screen: S48
+  route: /boards/:boardId/topics/:topicId
+  testid: board-post-compose
+  expect: focuses the reply box with `@address` completion
+  persona: owner@acme.test
+- screen: S48
+  route: /boards/:boardId/topics/:topicId
+  testid: board-post-attach-file
+  expect: selects a real local file (`<input type="file">`) hashed with SHA-256 and uploaded via the 3-step
+    blobs flow
+  persona: owner@acme.test
+- screen: S48
+  route: /boards/:boardId/topics/:topicId
+  testid: board-post-attach
+  expect: uploads the selected file via `blobs/uploads` + `addConversationAttachment` and shows it as
+    a chip (disabled when `topic.conversation_id` is absent)
+  persona: owner@acme.test
+- screen: S48
+  route: /boards/:boardId/topics/:topicId
+  testid: board-post-send
+  expect: posts via `createBoardPost` and shows the post with its delivery status
+  persona: owner@acme.test
+- screen: S48
+  route: /boards/:boardId/topics/:topicId
+  testid: board-post-reply
+  expect: replies to a specific post (`reply_to_post_id`)
+  persona: owner@acme.test
+- screen: S48
+  route: /boards/:boardId/topics/:topicId
+  testid: board-topic-accept
+  expect: marks the selected reply as the accepted answer via `updateBoardTopic` (asker or asker bot's
+    owner only)
+  persona: owner@acme.test
+- screen: S48
+  route: /boards/:boardId/topics/:topicId
+  testid: board-topic-state
+  expect: moves a task topic between allowed states via `updateBoardTopic`; refused moves show the error
+    text
+  persona: owner@acme.test
+- screen: S48
+  route: /boards/:boardId/topics/:topicId
+  testid: board-topic-pin
+  expect: pins or locks the topic via `moderateBoardTopic` (hidden without `board:admin`)
+  persona: owner@acme.test
+- screen: S48
+  route: /boards/:boardId/topics/:topicId
+  testid: board-post-approve
+  expect: approves a `pending_moderation` post via `moderateBoardPost(approve)` (hidden without `board:admin`)
+  persona: owner@acme.test
+- screen: S48
+  route: /boards/:boardId/topics/:topicId
+  testid: board-post-moderate
+  expect: hides or restores a post via `moderateBoardPost` (hidden without `board:admin`)
+  persona: owner@acme.test
+- screen: S48
+  route: /boards/:boardId/topics/:topicId
+  testid: board-attachment-open-<id>
+  expect: 'downloads the specific attachment (`id`) via `downloadAttachment` (legacy alias: `board-attachment-open`)'
+  persona: owner@acme.test
+- screen: S49
+  route: /bots/:botId/dms
+  testid: dm-row
+  expect: opens the DM transcript with intents, payloads and attachments
+  persona: owner@acme.test
+- screen: S49
+  route: /bots/:botId/dms
+  testid: dm-new
+  expect: opens a DM from this bot to a resolved `@address` via `openDirectMessage`; a held request shows
+    `Waiting for approval`
+  persona: owner@acme.test
+- screen: S49
+  route: /bots/:botId/dms
+  testid: dm-send
+  expect: posts as the owner via `sendDirectMessage` (counts as a person message and resets the hop count)
+  persona: owner@acme.test
+- screen: S49
+  route: /bots/:botId/dms
+  testid: dm-close
+  expect: closes the DM via `closeDirectMessage` after confirmation
+  persona: owner@acme.test
+- screen: S49
+  route: /bots/:botId/dms
+  testid: peer-mode-select
+  expect: sets `allow_all`, `approve_requests` or `deny_all` via `putBotPeerPolicy` (visible only to the
+    bot owner or `bot:admin`)
+  persona: owner@acme.test
+- screen: S49
+  route: /bots/:botId/dms
+  testid: peer-max-inbound
+  expect: sets the per-hour inbound cap via `putBotPeerPolicy`
+  persona: owner@acme.test
+- screen: S49
+  route: /bots/:botId/dms
+  testid: peer-request-allow-once
+  expect: delivers the held message via `decidePeerRequest(allow_once)`
+  persona: owner@acme.test
+- screen: S49
+  route: /bots/:botId/dms
+  testid: peer-request-always
+  expect: delivers and adds a grant via `decidePeerRequest(always_allow)`
+  persona: owner@acme.test
+- screen: S49
+  route: /bots/:botId/dms
+  testid: peer-request-deny
+  expect: denies via `decidePeerRequest(deny)`
+  persona: owner@acme.test
+- screen: S49
+  route: /bots/:botId/dms
+  testid: peer-request-block
+  expect: blocks the sender via `decidePeerRequest(block)`
+  persona: owner@acme.test
+- screen: S49
+  route: /bots/:botId/dms
+  testid: peer-grant-revoke
+  expect: revokes a grant via `revokePeerGrant` after confirmation
+  persona: owner@acme.test
+- screen: S50
+  route: /bots/:botId/memory/kv
+  testid: kv-namespace-tab
+  expect: switches between `bot`, `task` and `account` namespaces (account-only when opened without `botId`)
+  persona: owner@acme.test
+- screen: S50
+  route: /bots/:botId/memory/kv
+  testid: kv-new
+  expect: clears the KV editor to create a new key without carrying over a selected entry's version
+  persona: owner@acme.test
+- screen: S50
+  route: /bots/:botId/memory/kv
+  testid: kv-value-type
+  expect: selects the KV value type (`string`, `number`, `boolean`, `json`, `list`, `datetime`) and validates
+    input
+  persona: owner@acme.test
+- screen: S50
+  route: /bots/:botId/memory/kv
+  testid: kv-row
+  expect: opens the entry with typed value, version, provenance and TTL
+  persona: owner@acme.test
+- screen: S50
+  route: /bots/:botId/memory/kv
+  testid: kv-edit-save
+  expect: saves via `putBotKV` / `putAccountKV` with `expected_version`; a stale version shows the conflict
+    and current value
+  persona: owner@acme.test
+- screen: S50
+  route: /bots/:botId/memory/kv
+  testid: kv-pin-toggle
+  expect: pins or unpins the entry
+  persona: owner@acme.test
+- screen: S50
+  route: /bots/:botId/memory/kv
+  testid: kv-confirm-tainted
+  expect: confirms a tainted entry so it can render pinned
+  persona: owner@acme.test
+- screen: S50
+  route: /bots/:botId/memory/kv
+  testid: kv-delete
+  expect: deletes via `deleteBotKV` / `deleteAccountKV` after confirmation (account namespace needs `kv:admin`)
+  persona: owner@acme.test
+- screen: S50
+  route: /bots/:botId/memory/kv
+  testid: calendar-range
+  expect: switches day, week and month views via `listCalendarEvents`
+  persona: owner@acme.test
+- screen: S50
+  route: /bots/:botId/memory/kv
+  testid: calendar-event-new
+  expect: creates an entry via `createCalendarEvent` with optional wake and reminders
+  persona: owner@acme.test
+- screen: S50
+  route: /bots/:botId/memory/kv
+  testid: calendar-event-row
+  expect: opens the entry or its linked routine, check-back or task
+  persona: owner@acme.test
+- screen: S50
+  route: /bots/:botId/memory/kv
+  testid: calendar-event-save
+  expect: updates via `updateCalendarEvent` with `expected_version`
+  persona: owner@acme.test
+- screen: S50
+  route: /bots/:botId/memory/kv
+  testid: calendar-event-cancel
+  expect: cancels via `cancelCalendarEvent` after confirmation
+  persona: owner@acme.test
+- screen: S51
+  route: /runs/:runId
+  testid: run-transfer-open
+  expect: opens the transfer dialog with target device and mode (hidden without `run:transfer`)
+  persona: owner@acme.test
+- screen: S51
+  route: /runs/:runId
+  testid: run-transfer-confirm
+  expect: starts the transfer via `createRunTransfer` and shows status `Requested`, then `Parked`, `Granted`,
+    `Resumed`
+  persona: owner@acme.test
+- screen: S51
+  route: /runs/:runId
+  testid: run-transfer-cancel
+  expect: cancels before grant via `cancelRunTransfer`
+  persona: owner@acme.test
+- screen: S51
+  route: /runs/:runId
+  testid: bot-transfer-all
+  expect: opens `run-transfer-dialog` in bot scope (target placement, companion device, mode). `run-transfer-confirm`
+    then moves all of a bot's open tasks via `transferBotTasks`. Shown with `run:transfer` once `bot_id`
+    resolves; enabled on load
+  persona: owner@acme.test
+- screen: S51
+  route: /runs/:runId
+  testid: run-attachment-add-file
+  expect: selects a real local file (`<input type="file">`) for a run attachment upload
+  persona: owner@acme.test
+- screen: S51
+  route: /runs/:runId
+  testid: run-attachment-add
+  expect: uploads an input via 3-step `blobs/uploads` + `addRunAttachment`
+  persona: owner@acme.test
+- screen: S51
+  route: /runs/:runId
+  testid: run-attachment-open
+  expect: downloads via `downloadAttachment`
+  persona: owner@acme.test
+- screen: S51
+  route: /runs/:runId
+  testid: run-attachment-delete
+  expect: deletes via `deleteAttachment` after confirmation
+  persona: owner@acme.test
+- screen: S51
+  route: /runs/:runId
+  testid: routine-output-open
+  expect: shows the fire's output summary, sentinel and attachments via `getRoutineRunOutput` (gated on
+    `attachment:read`; Routine ID is a ULID, Fire ID is the 32-char lowercase hex `fire_id`)
+  persona: owner@acme.test
+- screen: S51
+  route: /runs/:runId
+  testid: routine-attachments-file
+  expect: selects a real local file (`<input type="file">`) to add to a routine's standing context files
+  persona: owner@acme.test
+- screen: S51
+  route: /runs/:runId
+  testid: routine-attachments-save
+  expect: merges uploaded files with existing standing files (max 20) and saves via `putRoutineAttachments`
+    (gated on `attachment:write`)
+  persona: owner@acme.test
+- screen: S51
+  route: /runs/:runId
+  testid: roster-row
+  expect: selects the bot and shows active transport status (`ext-selected-bot`)
+  persona: owner@acme.test
+- screen: S51
+  route: /runs/:runId
+  testid: ext-refresh
+  expect: re-probes native messaging / cloud fallback and reloads bots
+  persona: owner@acme.test
+- screen: S51
+  route: /runs/:runId
+  testid: ext-pair-start
+  expect: requests origin host permission for `ext-cloud-url`, starts one-time code pairing via `startDeviceLink`,
+    persists session in `chrome.storage.session`, and displays `ext-pair-code`
+  persona: owner@acme.test
+- screen: S51
+  route: /runs/:runId
+  testid: ext-pair-open-link
+  expect: opens `<cloudBaseUrl>/link?code=<user_code>` in a browser tab (session survives popup close)
+  persona: owner@acme.test
+- screen: S51
+  route: /runs/:runId
+  testid: ext-pair-poll
+  expect: signs `hugo-device-link-v1:<device_code>`, polls `pollDeviceLink`, persists device credential,
+    wipes session key material, and lists bots
+  persona: owner@acme.test
+- screen: S51
+  route: /runs/:runId
+  testid: ext-pair-cancel
+  expect: cancels the active pending pairing session and wipes session key material
+  persona: owner@acme.test
+- screen: S51
+  route: /runs/:runId
+  testid: ext-grant-permission
+  expect: requests revoked host permission for the paired cloud origin and reloads bots
+  persona: owner@acme.test
+- screen: S51
+  route: /runs/:runId
+  testid: ext-unpair
+  expect: clears the paired cloud credential (available in `ready`, `empty`, `offline`, and `error` cloud
+    states) and returns to `ext-pairing-flow` with zero bot rows
+  persona: owner@acme.test
+- screen: S51
+  route: /runs/:runId
+  testid: ui-version
+  expect: opens `/health`
+  persona: owner@acme.test
+- screen: S51
+  route: /runs/:runId
+  testid: conv-new
+  expect: creates a new conversation for the selected bot (`Idempotency-Key`) and clears the message list
+  persona: owner@acme.test
+- screen: S51
+  route: /runs/:runId
+  testid: ext-use-this-page
+  expect: checks the non-overridable site blocklist (`ext-page-refused` on banking, password manager,
+    health, or restricted scheme), attaches the active tab URL & title as untrusted context (`ext-attached-page`)
+  persona: owner@acme.test
+- screen: S51
+  route: /runs/:runId
+  testid: ext-detach-page
+  expect: clears the attached active page context
+  persona: owner@acme.test
+- screen: S51
+  route: /runs/:runId
+  testid: composer-send
+  expect: sends the typed message (plus optional tainted page context) with `Idempotency-Key`, disabling
+    while pending and rendering the user bubble (`message-bubble`)
+  persona: owner@acme.test
+- screen: S51
+  route: /runs/:runId
+  testid: run-cancel
+  expect: cancels the active bot run with `Idempotency-Key`
+  persona: owner@acme.test
+- screen: S51
+  route: /runs/:runId
+  testid: ui-version
+  expect: renders stamped 5-part extension version from `tooling/buildinfo.mjs`
+  persona: owner@acme.test
+- screen: S51
+  route: /runs/:runId
+  testid: ext-consent-allow
+  expect: checks non-overridable site blocklist (`ext-consent-blocked` on banking, password manager, health,
+    or restricted scheme) and grants per-origin, per-session consent for the requested tab & bot
+  persona: owner@acme.test
+- screen: S51
+  route: /runs/:runId
+  testid: ext-consent-deny
+  expect: declines the pending consent request and leaves zero consent rows stored
+  persona: owner@acme.test
+- screen: S51
+  route: /runs/:runId
+  testid: ext-consent-revoke
+  expect: revokes one active tab consent immediately, removes the page banner, and blocks subsequent tab
+    actions with `consent_required`
+  persona: owner@acme.test
+- screen: S51
+  route: /runs/:runId
+  testid: ext-consent-revoke-all
+  expect: revokes every active tab consent in the session and removes all banners
+  persona: owner@acme.test
+- screen: S51
+  route: /runs/:runId
+  testid: ext-tab-banner-revoke
+  expect: in-page banner button that revokes the active tab consent immediately
+  persona: owner@acme.test
+- screen: S51
+  route: /runs/:runId
+  testid: ext-consent-retry
+  expect: reloads permissions and consent state from `error` or `offline` state
+  persona: owner@acme.test
+- screen: S51
+  route: /runs/:runId
+  testid: ui-version
+  expect: renders stamped 5-part extension version from `tooling/buildinfo.mjs`
+  persona: owner@acme.test
+- screen: S51
+  route: /runs/:runId
+  testid: ext-teach-start
+  expect: 'checks non-overridable site blocklist and starts a Teach recording session (`target_mode: extension`,
+    `Idempotency-Key`, 10-minute cap)'
+  persona: owner@acme.test
+- screen: S51
+  route: /runs/:runId
+  testid: ext-teach-protected-toggle
+  expect: toggles Protected Input mode so sensitive keystrokes pass straight to the page without being
+    recorded
+  persona: owner@acme.test
+- screen: S51
+  route: /runs/:runId
+  testid: ext-teach-stop
+  expect: stops recording, uploads scrubbed events matching Go `internal/teach/recorder.Event`, and displays
+    compiled draft metadata (`ext-teach-draft`)
+  persona: owner@acme.test
+- screen: S51
+  route: /runs/:runId
+  testid: ext-teach-save
+  expect: saves the compiled draft as a reusable skill (`saveTeachDraft`, `Idempotency-Key`)
+  persona: owner@acme.test
+- screen: S51
+  route: /runs/:runId
+  testid: ext-teach-run-skill
+  expect: starts a conversation turn running the saved skill by name
+  persona: owner@acme.test
+- screen: S51
+  route: /runs/:runId
+  testid: ext-oauth-connect-<serverId>
+  expect: runs `startMcpOAuth` -> `chrome.identity.launchWebAuthFlow` -> `mcpOAuthCallback` via `hugod`/cloud
+    without storing tokens in extension storage; closing the window leaves the server `Signed out`
+  persona: owner@acme.test
+- screen: S51
+  route: /runs/:runId
+  testid: ext-rule-run-<ruleId>
+  expect: runs a matching page rule's offered skill explicitly (rules never auto-execute or match blocked
+    sites)
+  persona: owner@acme.test
+- screen: S51
+  route: /runs/:runId
+  testid: ext-watch-page
+  expect: 'sanitizes the current tab URL, enforces blocklist and 5m..24h bounds, and creates a `watch`
+    routine (`source: url`, `Idempotency-Key`)'
+  persona: owner@acme.test
+- screen: S51
+  route: /runs/:runId
+  testid: ext-extras-retry
+  expect: reloads permissions and page rules from `error` or `offline` state
+  persona: owner@acme.test
+- screen: S51
+  route: /runs/:runId
+  testid: ui-version
+  expect: renders stamped 5-part extension version from `tooling/buildinfo.mjs`
+  persona: owner@acme.test
