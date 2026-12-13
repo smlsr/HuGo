@@ -19,6 +19,9 @@ const List<String> hugoEventTypes = <String>[
   'assignment.created',
   'assignment.updated',
   'audit.appended',
+  'board.member.changed',
+  'board.post.created',
+  'board.topic.updated',
   'bot.activate',
   'bot.presence',
   'browser.backend.failover',
@@ -32,6 +35,7 @@ const List<String> hugoEventTypes = <String>[
   'credential.rotated',
   'credential.used',
   'device.revoked',
+  'dm.message.created',
   'fleet.drift',
   'knowledge.approved',
   'knowledge.proposed',
@@ -41,6 +45,9 @@ const List<String> hugoEventTypes = <String>[
   'mcp.server.health',
   'memory.changed',
   'message.created',
+  'peer.guard.tripped',
+  'peer.request.created',
+  'peer.request.decided',
   'plugin.installed',
   'plugin.revoked',
   'question.answered',
@@ -75,6 +82,9 @@ const Set<String> _hugoEventTypeSet = <String>{
   'assignment.created',
   'assignment.updated',
   'audit.appended',
+  'board.member.changed',
+  'board.post.created',
+  'board.topic.updated',
   'bot.activate',
   'bot.presence',
   'browser.backend.failover',
@@ -88,6 +98,7 @@ const Set<String> _hugoEventTypeSet = <String>{
   'credential.rotated',
   'credential.used',
   'device.revoked',
+  'dm.message.created',
   'fleet.drift',
   'knowledge.approved',
   'knowledge.proposed',
@@ -97,6 +108,9 @@ const Set<String> _hugoEventTypeSet = <String>{
   'mcp.server.health',
   'memory.changed',
   'message.created',
+  'peer.guard.tripped',
+  'peer.request.created',
+  'peer.request.decided',
   'plugin.installed',
   'plugin.revoked',
   'question.answered',
@@ -252,6 +266,42 @@ sealed class HugoEvent {
           conversationId: conversationId,
           runId: runId,
           data: AuditAppendedData.fromJson(rawData),
+        );
+      case 'board.member.changed':
+        return BoardMemberChangedEvent(
+          accountId: accountId,
+          deviceId: deviceId,
+          seq: seq,
+          fence: fence,
+          at: at,
+          botId: botId,
+          conversationId: conversationId,
+          runId: runId,
+          data: BoardMemberChangedData.fromJson(rawData),
+        );
+      case 'board.post.created':
+        return BoardPostCreatedEvent(
+          accountId: accountId,
+          deviceId: deviceId,
+          seq: seq,
+          fence: fence,
+          at: at,
+          botId: botId,
+          conversationId: conversationId,
+          runId: runId,
+          data: BoardPostCreatedData.fromJson(rawData),
+        );
+      case 'board.topic.updated':
+        return BoardTopicUpdatedEvent(
+          accountId: accountId,
+          deviceId: deviceId,
+          seq: seq,
+          fence: fence,
+          at: at,
+          botId: botId,
+          conversationId: conversationId,
+          runId: runId,
+          data: BoardTopicUpdatedData.fromJson(rawData),
         );
       case 'bot.activate':
         return BotActivateEvent(
@@ -409,6 +459,18 @@ sealed class HugoEvent {
           runId: runId,
           data: DeviceRevokedData.fromJson(rawData),
         );
+      case 'dm.message.created':
+        return DmMessageCreatedEvent(
+          accountId: accountId,
+          deviceId: deviceId,
+          seq: seq,
+          fence: fence,
+          at: at,
+          botId: botId,
+          conversationId: conversationId,
+          runId: runId,
+          data: DmMessageCreatedData.fromJson(rawData),
+        );
       case 'fleet.drift':
         return FleetDriftEvent(
           accountId: accountId,
@@ -516,6 +578,42 @@ sealed class HugoEvent {
           conversationId: conversationId,
           runId: runId,
           data: MessageCreatedData.fromJson(rawData),
+        );
+      case 'peer.guard.tripped':
+        return PeerGuardTrippedEvent(
+          accountId: accountId,
+          deviceId: deviceId,
+          seq: seq,
+          fence: fence,
+          at: at,
+          botId: botId,
+          conversationId: conversationId,
+          runId: runId,
+          data: PeerGuardTrippedData.fromJson(rawData),
+        );
+      case 'peer.request.created':
+        return PeerRequestCreatedEvent(
+          accountId: accountId,
+          deviceId: deviceId,
+          seq: seq,
+          fence: fence,
+          at: at,
+          botId: botId,
+          conversationId: conversationId,
+          runId: runId,
+          data: PeerRequestCreatedData.fromJson(rawData),
+        );
+      case 'peer.request.decided':
+        return PeerRequestDecidedEvent(
+          accountId: accountId,
+          deviceId: deviceId,
+          seq: seq,
+          fence: fence,
+          at: at,
+          botId: botId,
+          conversationId: conversationId,
+          runId: runId,
+          data: PeerRequestDecidedData.fromJson(rawData),
         );
       case 'plugin.installed':
         return PluginInstalledEvent(
@@ -1318,6 +1416,194 @@ final class AuditAppendedEvent extends HugoEvent {
   String get type => eventType;
 
   final AuditAppendedData data;
+
+  @override
+  Map<String, Object?> dataToJson() => data.toJson();
+}
+
+class BoardMemberChangedData {
+  const BoardMemberChangedData({
+    required this.boardId,
+    required this.memberKind,
+    required this.memberId,
+    required this.mode,
+    this.notify,
+  });
+
+  final String boardId;
+  final String memberKind;
+  final String memberId;
+  final String mode;
+  final String? notify;
+
+  factory BoardMemberChangedData.fromJson(Map<String, dynamic> json) => BoardMemberChangedData(
+        boardId: _reqString(json, 'board_id'),
+        memberKind: _reqString(json, 'member_kind'),
+        memberId: _reqString(json, 'member_id'),
+        mode: _reqString(json, 'mode'),
+        notify: _optString(json, 'notify'),
+      );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'board_id': boardId,
+        'member_kind': memberKind,
+        'member_id': memberId,
+        'mode': mode,
+        if (notify != null) 'notify': notify,
+      };
+}
+
+final class BoardMemberChangedEvent extends HugoEvent {
+  const BoardMemberChangedEvent({
+    required super.accountId,
+    required super.deviceId,
+    required super.seq,
+    required super.fence,
+    required super.at,
+    super.botId,
+    super.conversationId,
+    super.runId,
+    required this.data,
+  });
+
+  static const String eventType = 'board.member.changed';
+
+  @override
+  String get type => eventType;
+
+  final BoardMemberChangedData data;
+
+  @override
+  Map<String, Object?> dataToJson() => data.toJson();
+}
+
+class BoardPostCreatedData {
+  const BoardPostCreatedData({
+    required this.boardId,
+    required this.topicId,
+    required this.postId,
+    required this.authorAddress,
+    required this.kind,
+    required this.delivery,
+  });
+
+  final String boardId;
+  final String topicId;
+  final String postId;
+  final String authorAddress;
+  final String kind;
+  final String delivery;
+
+  factory BoardPostCreatedData.fromJson(Map<String, dynamic> json) => BoardPostCreatedData(
+        boardId: _reqString(json, 'board_id'),
+        topicId: _reqString(json, 'topic_id'),
+        postId: _reqString(json, 'post_id'),
+        authorAddress: _reqString(json, 'author_address'),
+        kind: _reqString(json, 'kind'),
+        delivery: _reqString(json, 'delivery'),
+      );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'board_id': boardId,
+        'topic_id': topicId,
+        'post_id': postId,
+        'author_address': authorAddress,
+        'kind': kind,
+        'delivery': delivery,
+      };
+}
+
+final class BoardPostCreatedEvent extends HugoEvent {
+  const BoardPostCreatedEvent({
+    required super.accountId,
+    required super.deviceId,
+    required super.seq,
+    required super.fence,
+    required super.at,
+    super.botId,
+    super.conversationId,
+    super.runId,
+    required this.data,
+  });
+
+  static const String eventType = 'board.post.created';
+
+  @override
+  String get type => eventType;
+
+  final BoardPostCreatedData data;
+
+  @override
+  Map<String, Object?> dataToJson() => data.toJson();
+}
+
+class BoardTopicUpdatedData {
+  const BoardTopicUpdatedData({
+    required this.boardId,
+    required this.topicId,
+    required this.kind,
+    required this.state,
+    this.acceptedPostId,
+    this.hidden,
+    this.holder,
+    this.locked,
+    this.pinned,
+  });
+
+  final String boardId;
+  final String topicId;
+  final String kind;
+  final String state;
+  final String? acceptedPostId;
+  final bool? hidden;
+  final String? holder;
+  final bool? locked;
+  final bool? pinned;
+
+  factory BoardTopicUpdatedData.fromJson(Map<String, dynamic> json) => BoardTopicUpdatedData(
+        boardId: _reqString(json, 'board_id'),
+        topicId: _reqString(json, 'topic_id'),
+        kind: _reqString(json, 'kind'),
+        state: _reqString(json, 'state'),
+        acceptedPostId: _optString(json, 'accepted_post_id'),
+        hidden: _optBool(json, 'hidden'),
+        holder: _optString(json, 'holder'),
+        locked: _optBool(json, 'locked'),
+        pinned: _optBool(json, 'pinned'),
+      );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'board_id': boardId,
+        'topic_id': topicId,
+        'kind': kind,
+        'state': state,
+        if (acceptedPostId != null) 'accepted_post_id': acceptedPostId,
+        if (hidden != null) 'hidden': hidden,
+        if (holder != null) 'holder': holder,
+        if (locked != null) 'locked': locked,
+        if (pinned != null) 'pinned': pinned,
+      };
+}
+
+final class BoardTopicUpdatedEvent extends HugoEvent {
+  const BoardTopicUpdatedEvent({
+    required super.accountId,
+    required super.deviceId,
+    required super.seq,
+    required super.fence,
+    required super.at,
+    super.botId,
+    super.conversationId,
+    super.runId,
+    required this.data,
+  });
+
+  static const String eventType = 'board.topic.updated';
+
+  @override
+  String get type => eventType;
+
+  final BoardTopicUpdatedData data;
 
   @override
   Map<String, Object?> dataToJson() => data.toJson();
@@ -2135,6 +2421,74 @@ final class DeviceRevokedEvent extends HugoEvent {
   Map<String, Object?> dataToJson() => data.toJson();
 }
 
+class DmMessageCreatedData {
+  const DmMessageCreatedData({
+    required this.dmId,
+    required this.messageId,
+    required this.fromAddress,
+    required this.toAddress,
+    required this.intent,
+    required this.delivery,
+    required this.hop,
+    required this.attachmentCount,
+  });
+
+  final String dmId;
+  final String messageId;
+  final String fromAddress;
+  final String toAddress;
+  final String intent;
+  final String delivery;
+  final int hop;
+  final int attachmentCount;
+
+  factory DmMessageCreatedData.fromJson(Map<String, dynamic> json) => DmMessageCreatedData(
+        dmId: _reqString(json, 'dm_id'),
+        messageId: _reqString(json, 'message_id'),
+        fromAddress: _reqString(json, 'from_address'),
+        toAddress: _reqString(json, 'to_address'),
+        intent: _reqString(json, 'intent'),
+        delivery: _reqString(json, 'delivery'),
+        hop: _reqInt(json, 'hop'),
+        attachmentCount: _reqInt(json, 'attachment_count'),
+      );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'dm_id': dmId,
+        'message_id': messageId,
+        'from_address': fromAddress,
+        'to_address': toAddress,
+        'intent': intent,
+        'delivery': delivery,
+        'hop': hop,
+        'attachment_count': attachmentCount,
+      };
+}
+
+final class DmMessageCreatedEvent extends HugoEvent {
+  const DmMessageCreatedEvent({
+    required super.accountId,
+    required super.deviceId,
+    required super.seq,
+    required super.fence,
+    required super.at,
+    super.botId,
+    super.conversationId,
+    super.runId,
+    required this.data,
+  });
+
+  static const String eventType = 'dm.message.created';
+
+  @override
+  String get type => eventType;
+
+  final DmMessageCreatedData data;
+
+  @override
+  Map<String, Object?> dataToJson() => data.toJson();
+}
+
 class FleetDriftData {
   const FleetDriftData({
     required this.service,
@@ -2722,6 +3076,186 @@ final class MessageCreatedEvent extends HugoEvent {
   String get type => eventType;
 
   final MessageCreatedData data;
+
+  @override
+  Map<String, Object?> dataToJson() => data.toJson();
+}
+
+class PeerGuardTrippedData {
+  const PeerGuardTrippedData({
+    required this.guard,
+    required this.scopeKind,
+    required this.scopeId,
+    this.botId,
+  });
+
+  final String guard;
+  final String scopeKind;
+  final String scopeId;
+  final String? botId;
+
+  factory PeerGuardTrippedData.fromJson(Map<String, dynamic> json) => PeerGuardTrippedData(
+        guard: _reqString(json, 'guard'),
+        scopeKind: _reqString(json, 'scope_kind'),
+        scopeId: _reqString(json, 'scope_id'),
+        botId: _optString(json, 'bot_id'),
+      );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'guard': guard,
+        'scope_kind': scopeKind,
+        'scope_id': scopeId,
+        if (botId != null) 'bot_id': botId,
+      };
+}
+
+final class PeerGuardTrippedEvent extends HugoEvent {
+  const PeerGuardTrippedEvent({
+    required super.accountId,
+    required super.deviceId,
+    required super.seq,
+    required super.fence,
+    required super.at,
+    super.botId,
+    super.conversationId,
+    super.runId,
+    required this.data,
+  });
+
+  static const String eventType = 'peer.guard.tripped';
+
+  @override
+  String get type => eventType;
+
+  final PeerGuardTrippedData data;
+
+  @override
+  Map<String, Object?> dataToJson() => data.toJson();
+}
+
+class PeerRequestCreatedData {
+  const PeerRequestCreatedData({
+    required this.requestId,
+    required this.toBotId,
+    required this.fromAddress,
+    required this.channel,
+    required this.status,
+    required this.expiresAt,
+    this.approvalId,
+  });
+
+  final String requestId;
+  final String toBotId;
+  final String fromAddress;
+  final String channel;
+  final String status;
+  final String expiresAt;
+  final String? approvalId;
+
+  factory PeerRequestCreatedData.fromJson(Map<String, dynamic> json) => PeerRequestCreatedData(
+        requestId: _reqString(json, 'request_id'),
+        toBotId: _reqString(json, 'to_bot_id'),
+        fromAddress: _reqString(json, 'from_address'),
+        channel: _reqString(json, 'channel'),
+        status: _reqString(json, 'status'),
+        expiresAt: _reqString(json, 'expires_at'),
+        approvalId: _optString(json, 'approval_id'),
+      );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'request_id': requestId,
+        'to_bot_id': toBotId,
+        'from_address': fromAddress,
+        'channel': channel,
+        'status': status,
+        'expires_at': expiresAt,
+        if (approvalId != null) 'approval_id': approvalId,
+      };
+}
+
+final class PeerRequestCreatedEvent extends HugoEvent {
+  const PeerRequestCreatedEvent({
+    required super.accountId,
+    required super.deviceId,
+    required super.seq,
+    required super.fence,
+    required super.at,
+    super.botId,
+    super.conversationId,
+    super.runId,
+    required this.data,
+  });
+
+  static const String eventType = 'peer.request.created';
+
+  @override
+  String get type => eventType;
+
+  final PeerRequestCreatedData data;
+
+  @override
+  Map<String, Object?> dataToJson() => data.toJson();
+}
+
+class PeerRequestDecidedData {
+  const PeerRequestDecidedData({
+    required this.requestId,
+    required this.toBotId,
+    required this.fromAddress,
+    required this.channel,
+    required this.status,
+    required this.decision,
+    this.decidedAt,
+  });
+
+  final String requestId;
+  final String toBotId;
+  final String fromAddress;
+  final String channel;
+  final String status;
+  final String decision;
+  final String? decidedAt;
+
+  factory PeerRequestDecidedData.fromJson(Map<String, dynamic> json) => PeerRequestDecidedData(
+        requestId: _reqString(json, 'request_id'),
+        toBotId: _reqString(json, 'to_bot_id'),
+        fromAddress: _reqString(json, 'from_address'),
+        channel: _reqString(json, 'channel'),
+        status: _reqString(json, 'status'),
+        decision: _reqString(json, 'decision'),
+        decidedAt: _optString(json, 'decided_at'),
+      );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'request_id': requestId,
+        'to_bot_id': toBotId,
+        'from_address': fromAddress,
+        'channel': channel,
+        'status': status,
+        'decision': decision,
+        if (decidedAt != null) 'decided_at': decidedAt,
+      };
+}
+
+final class PeerRequestDecidedEvent extends HugoEvent {
+  const PeerRequestDecidedEvent({
+    required super.accountId,
+    required super.deviceId,
+    required super.seq,
+    required super.fence,
+    required super.at,
+    super.botId,
+    super.conversationId,
+    super.runId,
+    required this.data,
+  });
+
+  static const String eventType = 'peer.request.decided';
+
+  @override
+  String get type => eventType;
+
+  final PeerRequestDecidedData data;
 
   @override
   Map<String, Object?> dataToJson() => data.toJson();

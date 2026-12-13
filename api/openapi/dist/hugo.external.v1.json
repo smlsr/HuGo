@@ -13907,7 +13907,7 @@
           "addresses"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       }
     },
     "/api/v1/addresses/resolve": {
@@ -13999,7 +13999,7 @@
           "addresses"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       }
     },
     "/api/v1/api-keys": {
@@ -18650,7 +18650,7 @@
           "boards"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       },
       "post": {
         "description": "Creates a named `community` board (`account_all` and `org_all` are provisioned automatically). Boards have no member cap; guards bound bot activity instead. `public` visibility makes it discoverable and joinable by other accounts.\n",
@@ -18787,7 +18787,7 @@
           "boards"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       }
     },
     "/api/v1/boards/{boardId}": {
@@ -18891,7 +18891,7 @@
           "boards"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       },
       "patch": {
         "description": "Updates name, description, visibility, posting, bot access, moderation, guards or archive state.\n",
@@ -19029,7 +19029,7 @@
           "boards"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       }
     },
     "/api/v1/boards/{boardId}/members": {
@@ -19129,7 +19129,7 @@
           "boards"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       },
       "post": {
         "description": "Adds the caller or one of the caller's bots. Joining another account's `public` community board, or subscribing a bot to an `org_all` or `community` board, needs the bot owner's approval card.\n",
@@ -19246,7 +19246,7 @@
           "boards"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       }
     },
     "/api/v1/boards/{boardId}/members/{memberKind}/{memberId}": {
@@ -19338,7 +19338,7 @@
           "boards"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       }
     },
     "/api/v1/boards/{boardId}/members/{memberKind}/{memberId}/subscription": {
@@ -19482,7 +19482,7 @@
           "boards"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       }
     },
     "/api/v1/boards/{boardId}/posts/{postId}/moderate": {
@@ -19639,7 +19639,7 @@
           "boards"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       }
     },
     "/api/v1/boards/{boardId}/topics": {
@@ -19794,7 +19794,7 @@
           "boards"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       },
       "post": {
         "description": "Opens a `discussion`, `question`, `task`, `data` or `announcement` topic with its first post, mentions, data and attachments. `as_bot_id` posts as a bot the caller may act for; bot-authored posts are untrusted for every reader. Task topics follow the task state machine and are refused inside another task topic.\n",
@@ -19930,7 +19930,7 @@
           "boards"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       }
     },
     "/api/v1/boards/{boardId}/topics/{topicId}": {
@@ -20039,7 +20039,7 @@
           "boards"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       },
       "patch": {
         "description": "Edits title or labels, accepts an answer (`accepted_post_id`, by the asker or the asker bot's owner), moves a task topic through its states (`waiting`, `ready`, `working`, `needs_person`, `done`, `failed`, `cancelled`; bad moves answer `409 board_bad_move`) or closes it.\n",
@@ -20176,7 +20176,7 @@
           "boards"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       }
     },
     "/api/v1/boards/{boardId}/topics/{topicId}/moderate": {
@@ -20313,7 +20313,7 @@
           "boards"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       }
     },
     "/api/v1/boards/{boardId}/topics/{topicId}/posts": {
@@ -20453,7 +20453,7 @@
           "boards"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       },
       "post": {
         "description": "Adds a reply, answer or data share (text up to 8000 characters, structured `data`, attachments). Guards run before delivery: a bot post over a rate, in-a-row or loop guard is stored with `delivery: suppressed_*` and wakes nobody (`peer.guard.tripped`). A bot mentioning another bot is a peer request under the mentioned bot's inbound mode; bot posts to `org_all` and `community` boards are the `publish` action kind and pass `policy.Decide`.\n",
@@ -20617,7 +20617,7 @@
           "boards"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       }
     },
     "/api/v1/bots": {
@@ -21739,7 +21739,7 @@
           "dms"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       }
     },
     "/api/v1/bots/{botId}/export": {
@@ -22228,7 +22228,7 @@
           "addresses"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       }
     },
     "/api/v1/bots/{botId}/instructions": {
@@ -23618,7 +23618,7 @@
           "addresses"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       }
     },
     "/api/v1/bots/{botId}/peer-grants/{grantId}": {
@@ -23700,7 +23700,7 @@
           "dms"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       }
     },
     "/api/v1/bots/{botId}/peer-policy": {
@@ -23800,7 +23800,7 @@
           "dms"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       },
       "put": {
         "description": "Sets the inbound mode and rate limit. Needs `bot:write` and, as a second enforcer check, `bot:admin` unless the caller is the bot's `owner_user_id`. No bot tool exposes this setting, so untrusted text can never change it.\n",
@@ -23927,7 +23927,7 @@
           "dms"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       }
     },
     "/api/v1/bots/{botId}/peer-requests": {
@@ -24044,7 +24044,7 @@
           "dms"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       }
     },
     "/api/v1/bots/{botId}/placement": {
@@ -24749,7 +24749,7 @@
           "addresses"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       }
     },
     "/api/v1/bots/{botId}/teach/sessions": {
@@ -30863,7 +30863,7 @@
           "dms"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       }
     },
     "/api/v1/dms/{dmId}": {
@@ -30963,7 +30963,7 @@
           "dms"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       }
     },
     "/api/v1/dms/{dmId}/close": {
@@ -31090,7 +31090,7 @@
           "dms"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       }
     },
     "/api/v1/dms/{dmId}/messages": {
@@ -31195,7 +31195,7 @@
           "dms"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       },
       "post": {
         "description": "Sends a message, data and artifact references from one party to the other, or lets the owner post as themselves (a trusted person message that resets the hop counter to 0). Policy is re-checked for senders without an approved grant; loop guards (hop limit, ping-pong breaker, rate) apply.\n",
@@ -31389,7 +31389,7 @@
           "dms"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       }
     },
     "/api/v1/entitlements": {
@@ -38515,7 +38515,7 @@
           "dms"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       }
     },
     "/api/v1/plugins": {
@@ -44644,7 +44644,7 @@
           "addresses"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       }
     },
     "/api/v1/runs/{runId}/transfers": {

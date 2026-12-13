@@ -548,7 +548,7 @@ paths:
       tags:
         - addresses
       x-audience: external
-      x-status: planned
+      x-status: implemented
   /api/v1/addresses/resolve:
     get:
       description: |
@@ -612,7 +612,7 @@ paths:
       tags:
         - addresses
       x-audience: external
-      x-status: planned
+      x-status: implemented
   /api/v1/api-keys:
     get:
       operationId: listApiKeys
@@ -3940,7 +3940,7 @@ paths:
       tags:
         - boards
       x-audience: external
-      x-status: planned
+      x-status: implemented
     post:
       description: |
         Creates a named `community` board (`account_all` and `org_all` are provisioned automatically). Boards have no member cap; guards bound bot activity instead. `public` visibility makes it discoverable and joinable by other accounts.
@@ -4038,7 +4038,7 @@ paths:
       tags:
         - boards
       x-audience: external
-      x-status: planned
+      x-status: implemented
   /api/v1/boards/{boardId}:
     get:
       description: |
@@ -4112,7 +4112,7 @@ paths:
       tags:
         - boards
       x-audience: external
-      x-status: planned
+      x-status: implemented
     patch:
       description: |
         Updates name, description, visibility, posting, bot access, moderation, guards or archive state.
@@ -4209,7 +4209,7 @@ paths:
       tags:
         - boards
       x-audience: external
-      x-status: planned
+      x-status: implemented
   /api/v1/boards/{boardId}/members:
     get:
       description: |
@@ -4273,7 +4273,7 @@ paths:
       tags:
         - boards
       x-audience: external
-      x-status: planned
+      x-status: implemented
     post:
       description: |
         Adds the caller or one of the caller's bots. Joining another account's `public` community board, or subscribing a bot to an `org_all` or `community` board, needs the bot owner's approval card.
@@ -4351,7 +4351,7 @@ paths:
       tags:
         - boards
       x-audience: external
-      x-status: planned
+      x-status: implemented
   /api/v1/boards/{boardId}/members/{memberKind}/{memberId}:
     delete:
       description: |
@@ -4411,7 +4411,7 @@ paths:
       tags:
         - boards
       x-audience: external
-      x-status: planned
+      x-status: implemented
   /api/v1/boards/{boardId}/members/{memberKind}/{memberId}/subscription:
     put:
       description: |
@@ -4507,7 +4507,7 @@ paths:
       tags:
         - boards
       x-audience: external
-      x-status: planned
+      x-status: implemented
   /api/v1/boards/{boardId}/posts/{postId}/moderate:
     post:
       description: |
@@ -4616,7 +4616,7 @@ paths:
       tags:
         - boards
       x-audience: external
-      x-status: planned
+      x-status: implemented
   /api/v1/boards/{boardId}/topics:
     get:
       description: |
@@ -4725,7 +4725,7 @@ paths:
       tags:
         - boards
       x-audience: external
-      x-status: planned
+      x-status: implemented
     post:
       description: |
         Opens a `discussion`, `question`, `task`, `data` or `announcement` topic with its first post, mentions, data and attachments. `as_bot_id` posts as a bot the caller may act for; bot-authored posts are untrusted for every reader. Task topics follow the task state machine and are refused inside another task topic.
@@ -4818,7 +4818,7 @@ paths:
       tags:
         - boards
       x-audience: external
-      x-status: planned
+      x-status: implemented
   /api/v1/boards/{boardId}/topics/{topicId}:
     get:
       description: |
@@ -4894,7 +4894,7 @@ paths:
       tags:
         - boards
       x-audience: external
-      x-status: planned
+      x-status: implemented
     patch:
       description: |
         Edits title or labels, accepts an answer (`accepted_post_id`, by the asker or the asker bot's owner), moves a task topic through its states (`waiting`, `ready`, `working`, `needs_person`, `done`, `failed`, `cancelled`; bad moves answer `409 board_bad_move`) or closes it.
@@ -4988,7 +4988,7 @@ paths:
       tags:
         - boards
       x-audience: external
-      x-status: planned
+      x-status: implemented
   /api/v1/boards/{boardId}/topics/{topicId}/moderate:
     post:
       description: |
@@ -5081,7 +5081,7 @@ paths:
       tags:
         - boards
       x-audience: external
-      x-status: planned
+      x-status: implemented
   /api/v1/boards/{boardId}/topics/{topicId}/posts:
     get:
       description: |
@@ -5177,7 +5177,7 @@ paths:
       tags:
         - boards
       x-audience: external
-      x-status: planned
+      x-status: implemented
     post:
       description: |
         Adds a reply, answer or data share (text up to 8000 characters, structured `data`, attachments). Guards run before delivery: a bot post over a rate, in-a-row or loop guard is stored with `delivery: suppressed_*` and wakes nobody (`peer.guard.tripped`). A bot mentioning another bot is a peer request under the mentioned bot's inbound mode; bot posts to `org_all` and `community` boards are the `publish` action kind and pass `policy.Decide`.
@@ -5291,7 +5291,7 @@ paths:
       tags:
         - boards
       x-audience: external
-      x-status: planned
+      x-status: implemented
   /api/v1/bots:
     get:
       description: |
@@ -6111,7 +6111,7 @@ paths:
       tags:
         - dms
       x-audience: external
-      x-status: planned
+      x-status: implemented
   /api/v1/bots/{botId}/export:
     post:
       description: |
@@ -6455,7 +6455,7 @@ paths:
       tags:
         - addresses
       x-audience: external
-      x-status: planned
+      x-status: implemented
   /api/v1/bots/{botId}/instructions:
     put:
       description: |
@@ -7447,7 +7447,7 @@ paths:
       tags:
         - addresses
       x-audience: external
-      x-status: planned
+      x-status: implemented
   /api/v1/bots/{botId}/peer-grants/{grantId}:
     delete:
       description: |
@@ -7500,7 +7500,7 @@ paths:
       tags:
         - dms
       x-audience: external
-      x-status: planned
+      x-status: implemented
   /api/v1/bots/{botId}/peer-policy:
     get:
       description: |
@@ -7568,7 +7568,7 @@ paths:
       tags:
         - dms
       x-audience: external
-      x-status: planned
+      x-status: implemented
     put:
       description: |
         Sets the inbound mode and rate limit. Needs `bot:write` and, as a second enforcer check, `bot:admin` unless the caller is the bot's `owner_user_id`. No bot tool exposes this setting, so untrusted text can never change it.
@@ -7653,7 +7653,7 @@ paths:
       tags:
         - dms
       x-audience: external
-      x-status: planned
+      x-status: implemented
   /api/v1/bots/{botId}/peer-requests:
     get:
       description: |
@@ -7731,7 +7731,7 @@ paths:
       tags:
         - dms
       x-audience: external
-      x-status: planned
+      x-status: implemented
   /api/v1/bots/{botId}/placement:
     put:
       description: |
@@ -8217,7 +8217,7 @@ paths:
       tags:
         - addresses
       x-audience: external
-      x-status: planned
+      x-status: implemented
   /api/v1/bots/{botId}/teach/sessions:
     post:
       description: |
@@ -12611,7 +12611,7 @@ paths:
       tags:
         - dms
       x-audience: external
-      x-status: planned
+      x-status: implemented
   /api/v1/dms/{dmId}:
     get:
       description: |
@@ -12680,7 +12680,7 @@ paths:
       tags:
         - dms
       x-audience: external
-      x-status: planned
+      x-status: implemented
   /api/v1/dms/{dmId}/close:
     post:
       description: |
@@ -12765,7 +12765,7 @@ paths:
       tags:
         - dms
       x-audience: external
-      x-status: planned
+      x-status: implemented
   /api/v1/dms/{dmId}/messages:
     get:
       description: |
@@ -12833,7 +12833,7 @@ paths:
       tags:
         - dms
       x-audience: external
-      x-status: planned
+      x-status: implemented
     post:
       description: |
         Sends a message, data and artifact references from one party to the other, or lets the owner post as themselves (a trusted person message that resets the hop counter to 0). Policy is re-checked for senders without an approved grant; loop guards (hop limit, ping-pong breaker, rate) apply.
@@ -12970,7 +12970,7 @@ paths:
       tags:
         - dms
       x-audience: external
-      x-status: planned
+      x-status: implemented
   /api/v1/entitlements:
     get:
       description: |
@@ -17984,7 +17984,7 @@ paths:
       tags:
         - dms
       x-audience: external
-      x-status: planned
+      x-status: implemented
   /api/v1/plugins:
     get:
       description: |
@@ -22425,7 +22425,7 @@ paths:
       tags:
         - addresses
       x-audience: external
-      x-status: planned
+      x-status: implemented
   /api/v1/runs/{runId}/transfers:
     get:
       description: |

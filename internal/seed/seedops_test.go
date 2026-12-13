@@ -35,13 +35,17 @@ import (
 	policycards "github.com/hugo-ai/hugo/internal/policy/cards"
 	policykinds "github.com/hugo-ai/hugo/internal/policy/kinds"
 	"github.com/hugo-ai/hugo/internal/seed"
+	addrstore "github.com/hugo-ai/hugo/internal/store/addressing"
 	approvalsstore "github.com/hugo-ai/hugo/internal/store/approvals"
 	billingstore "github.com/hugo-ai/hugo/internal/store/billing"
+	boardsstore "github.com/hugo-ai/hugo/internal/store/boards"
 	computersstore "github.com/hugo-ai/hugo/internal/store/computers"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	devicesstore "github.com/hugo-ai/hugo/internal/store/devices"
+	dmsstore "github.com/hugo-ai/hugo/internal/store/dms"
 	mcpskillsstore "github.com/hugo-ai/hugo/internal/store/mcp-skills"
 	"github.com/hugo-ai/hugo/internal/store/migrate"
+	peerstore "github.com/hugo-ai/hugo/internal/store/peer"
 	"github.com/hugo-ai/hugo/pkg/ports"
 	"github.com/hugo-ai/hugo/pkg/ports/core/fakes"
 )
@@ -67,12 +71,15 @@ const (
 	// + (1 publishers + 1 publisher_keys + 1 registry_plugins + 2 registry_versions) = 124 records.
 	seedOpsExpectedRecords = 124
 	// 255-xai-models.yaml (7), 165-knowledge.yaml (11), 235-storage-cache.yaml (16),
-	// and 265-client-version-policy.yaml (7) also load via seed/manifests/000-index.yaml.
+	// 265-client-version-policy.yaml (7), 291-message-boards.yaml (52), and
+	// 292-agent-dms-peer.yaml (16) also load via seed/manifests/000-index.yaml.
 	seedOpsXAIRecords           = 7
 	seedOpsKnowledgeRecords     = 11
 	seedOpsStorageRecords       = 16
 	seedOpsVersionPolicyRecords = 7
-	seedOpsFullTotal            = seedCoreExpectedTotalRecords + seedOpsXAIRecords + seedBotsExpectedRecords + seedOpsExpectedRecords + seedOpsKnowledgeRecords + seedOpsStorageRecords + seedOpsVersionPolicyRecords
+	seedOpsBoardsRecords        = 52
+	seedOpsDmsPeerRecords       = 16
+	seedOpsFullTotal            = seedCoreExpectedTotalRecords + seedOpsXAIRecords + seedBotsExpectedRecords + seedOpsExpectedRecords + seedOpsKnowledgeRecords + seedOpsStorageRecords + seedOpsVersionPolicyRecords + seedOpsBoardsRecords + seedOpsDmsPeerRecords
 )
 
 var seedOpsManifestFiles = []string{
@@ -628,6 +635,18 @@ func openSeedOpsSQLite(t *testing.T) (*corestore.Store, *seedOpsSQLiteStore, *fa
 		if _, err := store.SQLDB().ExecContext(ctx, stmt); err != nil {
 			t.Fatalf("exec cloud DDL: %v\n%s", err, stmt)
 		}
+	}
+	if _, err := addrstore.New(store.DB(), addrstore.DialectSQLite); err != nil {
+		t.Fatalf("addrstore.New: %v", err)
+	}
+	if _, err := peerstore.New(store.DB(), peerstore.DialectSQLite); err != nil {
+		t.Fatalf("peerstore.New: %v", err)
+	}
+	if _, err := dmsstore.New(store.DB(), dmsstore.DialectSQLite); err != nil {
+		t.Fatalf("dmsstore.New: %v", err)
+	}
+	if _, err := boardsstore.New(store.DB(), boardsstore.DialectSQLite); err != nil {
+		t.Fatalf("boardsstore.New: %v", err)
 	}
 
 	return store, newSeedOpsSQLiteStore(store.SQLDB()), clk, logger

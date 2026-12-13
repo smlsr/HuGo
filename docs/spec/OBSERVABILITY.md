@@ -59,6 +59,10 @@ Devices export through the tunnel to the cloud collector; a user switch turns de
 | `hugo.inference.stage.ops` | counter | 1 | op (put/consume/evict/expired/miss) | inference dashboard |
 | `hugo.inference.selections` | counter | 1 | mode (cloud/profile/manual), provider_scope (cloud/local), decision_source (direct/router_fast/fallback_heuristic), outcome (ok/policy_denied/error) | inference dashboard |
 | `hugo.inference.selector.duration` | histogram | ms | mode, decision_source | inference dashboard |
+| `hugo.peer.deliveries` | counter | 1 | channel (direct_message/board/assignment), outcome (delivered/held/refused) | collaboration |
+| `hugo.peer.requests.decided` | counter | 1 | decision (allow_once/always_allow/deny/block/expired) | collaboration |
+| `hugo.peer.guard.tripped` | counter | 1 | guard | collaboration |
+| `hugo.board.posts` | counter | 1 | tier (account_all/org_all/community), kind (discussion/question/task/data/announcement), delivery | collaboration |
 
 Cardinality budget: no attribute may carry an id (account, bot, run, user). Ids go in spans and logs only.
 
@@ -82,9 +86,7 @@ Each owning ticket moves its rows into the instrument catalog above when it emit
 - `hugo.attachments.bytes` (counter, By; `direction`, `source`) — `XFER-01`.
 - `hugo.kv.ops` (counter; `op` = `get`, `set`, `delete`, `list`, `expire`, `outcome` = `ok`, `conflict`, `too_large`, `denied`) — `KVC-01`.
 - `hugo.calendar.wakes` (counter; `kind`, `late` = true or false) — `KVC-02`.
-- `hugo.peer.deliveries` (counter; `channel` = `direct_message`, `board`, `assignment`, `outcome` = `delivered`, `held`, `refused`) and `hugo.peer.requests.decided` (counter; `decision`) — `ROOMS-02`.
-- `hugo.peer.guard.tripped` (counter; `guard`) — `ROOMS-02`.
-- `hugo.board.posts` (counter; `tier`, `kind`, `delivery`) — `ROOMS-04`.
+- `hugo.peer.deliveries`, `hugo.peer.requests.decided`, `hugo.peer.guard.tripped`, and `hugo.board.posts` (`CAP-BOT-ROOMS-02`, `CAP-BOT-ROOMS-04`) are now promoted into `## Instrument catalog` above and wired in `internal/telemetry/instruments.go` (strictly zero entity IDs, handles, addresses, or message content in attributes).
 
 Spans: `pipeline.<stage>`, `prompt.render`, `transfer.<phase>`, `peer.admit`, `board.post`. Log events: `pipeline.stage`, `prompt.override.activated`, `transfer.state`, `peer.decision`, `peer.guard` (ids allowed in logs, never content or secrets).
 

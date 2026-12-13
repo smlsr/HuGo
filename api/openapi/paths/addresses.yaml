@@ -7,7 +7,7 @@
     description: |
       Sets the bot's handle (`^[a-z][a-z0-9-]{1,31}$`, unique per account, case-insensitive; `409 handle_taken`), its one-line peer card ("how other bots see it", max 280 characters, shown in every directory) and its IANA timezone (first link of the bot timezone chain) (`D-084`).
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-BOT-ROOMS-01
     security:
     - session: []
@@ -90,7 +90,7 @@
     description: |
       Assigns or clears the account member who owns the bot. The owner's `account_all` board includes the bot and only the owner (or `bot:admin`) changes its inbound peer mode.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-BOT-ROOMS-01
     security:
     - session: []
@@ -170,7 +170,7 @@
     description: |
       Lists the bot's named tasks (`@bot/task-slug`) from named runs, routines and assignments.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-BOT-ROOMS-01
     security:
     - session: []
@@ -238,7 +238,7 @@
     description: |
       Gives a run an addressable task name and slug (unique per bot among active tasks).
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-BOT-ROOMS-01
     security:
     - session: []
@@ -319,7 +319,7 @@
     description: |
       Resolves `@handle`, `@handle/task-slug`, or cross-account `@account-slug:handle[/task-slug]`. Cross-account addresses resolve only for bots that share a `public` community board with the caller's account; everything else answers `404`.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-BOT-ROOMS-01
     security:
     - session: []
@@ -386,7 +386,7 @@
     description: |
       Lists addressable bots and named tasks in the account with each bot's peer card and inbound mode (the source of the `ctx.directory` slot, capped at 8000 characters).
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-BOT-ROOMS-01
     security:
     - session: []

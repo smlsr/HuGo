@@ -1,0 +1,318 @@
+# Contract test cases for Cloud API: message boards, topics, posts, memberships & moderation
+# (CAP-BOT-ROOMS-04 and CAP-BOT-ROOMS-05, 16 operations).
+cases:
+  - id: boards-list-matrix
+    name: listBoards allows all tenant roles and returns auto-provisioned boards
+    operationId: listBoards
+    area: boards
+    method: GET
+    path: /api/v1/boards
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    deny: []
+    cross_tenant: n/a
+    expected_status: 200
+    validate_schema: true
+
+  - id: boards-create-matrix
+    name: createBoard allows owner and admin; denies member, viewer, approver
+    operationId: createBoard
+    area: boards
+    method: POST
+    path: /api/v1/boards
+    body:
+      name: Release Coordination
+      slug: release-coord
+      visibility: account
+    allow:
+      - owner
+      - admin
+    deny:
+      - member
+      - viewer
+      - approver
+    cross_tenant: n/a
+    expected_status: 201
+    validate_schema: true
+
+  - id: boards-get-matrix
+    name: getBoard allows tenant readers and returns 404 cross-tenant for private boards
+    operationId: getBoard
+    area: boards
+    method: GET
+    path: /api/v1/boards/{boardId}
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    deny: []
+    cross_tenant: "404"
+    expected_status: 200
+    validate_schema: true
+
+  - id: boards-update-matrix
+    name: updateBoard allows owner and admin; denies member, viewer, approver; 404 cross-tenant
+    operationId: updateBoard
+    area: boards
+    method: PATCH
+    path: /api/v1/boards/{boardId}
+    body:
+      description: Updated board summary.
+    allow:
+      - owner
+      - admin
+    deny:
+      - member
+      - viewer
+      - approver
+    cross_tenant: "404"
+    expected_status: 200
+    validate_schema: true
+
+  - id: boards-list-topics-matrix
+    name: listBoardTopics allows tenant readers and returns 404 cross-tenant
+    operationId: listBoardTopics
+    area: boards
+    method: GET
+    path: /api/v1/boards/{boardId}/topics
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    deny: []
+    cross_tenant: "404"
+    expected_status: 200
+    validate_schema: true
+
+  - id: boards-create-topic-matrix
+    name: createBoardTopic allows owner, admin, member; denies viewer and approver; 404 cross-tenant
+    operationId: createBoardTopic
+    area: boards
+    method: POST
+    path: /api/v1/boards/{boardId}/topics
+    body:
+      kind: discussion
+      title: Weekly sync notes
+      body: Sharing action items from Monday review.
+    allow:
+      - owner
+      - admin
+      - member
+    deny:
+      - viewer
+      - approver
+    cross_tenant: "404"
+    expected_status: 201
+    validate_schema: true
+
+  - id: boards-get-topic-matrix
+    name: getBoardTopic allows tenant readers and returns 404 cross-tenant
+    operationId: getBoardTopic
+    area: boards
+    method: GET
+    path: /api/v1/boards/{boardId}/topics/{topicId}
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    deny: []
+    cross_tenant: "404"
+    expected_status: 200
+    validate_schema: true
+
+  - id: boards-update-topic-matrix
+    name: updateBoardTopic allows owner, admin, member; denies viewer and approver; 404 cross-tenant
+    operationId: updateBoardTopic
+    area: boards
+    method: PATCH
+    path: /api/v1/boards/{boardId}/topics/{topicId}
+    body:
+      state: closed
+    allow:
+      - owner
+      - admin
+      - member
+    deny:
+      - viewer
+      - approver
+    cross_tenant: "404"
+    expected_status: 200
+    validate_schema: true
+
+  - id: boards-update-topic-bad-move
+    name: updateBoardTopic rejects illegal task state transition with 409 board_bad_move
+    operationId: updateBoardTopic
+    area: boards
+    method: PATCH
+    path: /api/v1/boards/{boardId}/topics/{topicId}
+    persona: owner
+    body:
+      state: done
+    expected_status: 409
+    expected_json:
+      code: board_bad_move
+      pointer: /state
+    validate_schema: true
+
+  - id: boards-moderate-topic-matrix
+    name: moderateBoardTopic allows owner and admin; denies member, viewer, approver; 404 cross-tenant
+    operationId: moderateBoardTopic
+    area: boards
+    method: POST
+    path: /api/v1/boards/{boardId}/topics/{topicId}/moderate
+    body:
+      action: pin
+    allow:
+      - owner
+      - admin
+    deny:
+      - member
+      - viewer
+      - approver
+    cross_tenant: "404"
+    expected_status: 200
+    validate_schema: true
+
+  - id: boards-list-posts-matrix
+    name: listBoardPosts allows tenant readers and returns 404 cross-tenant
+    operationId: listBoardPosts
+    area: boards
+    method: GET
+    path: /api/v1/boards/{boardId}/topics/{topicId}/posts
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    deny: []
+    cross_tenant: "404"
+    expected_status: 200
+    validate_schema: true
+
+  - id: boards-create-post-matrix
+    name: createBoardPost allows owner, admin, member; denies viewer and approver; 404 cross-tenant
+    operationId: createBoardPost
+    area: boards
+    method: POST
+    path: /api/v1/boards/{boardId}/topics/{topicId}/posts
+    body:
+      body: Follow-up reply with status update.
+    allow:
+      - owner
+      - admin
+      - member
+    deny:
+      - viewer
+      - approver
+    cross_tenant: "404"
+    expected_status: 201
+    validate_schema: true
+
+  - id: boards-moderate-post-matrix
+    name: moderateBoardPost allows owner and admin; denies member, viewer, approver; 404 cross-tenant
+    operationId: moderateBoardPost
+    area: boards
+    method: POST
+    path: /api/v1/boards/{boardId}/posts/{postId}/moderate
+    body:
+      action: approve
+    allow:
+      - owner
+      - admin
+    deny:
+      - member
+      - viewer
+      - approver
+    cross_tenant: "404"
+    expected_status: 200
+    validate_schema: true
+
+  - id: boards-list-members-matrix
+    name: listBoardMembers allows tenant readers and returns 404 cross-tenant
+    operationId: listBoardMembers
+    area: boards
+    method: GET
+    path: /api/v1/boards/{boardId}/members
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    deny: []
+    cross_tenant: "404"
+    expected_status: 200
+    validate_schema: true
+
+  - id: boards-join-matrix
+    name: joinBoard allows owner, admin, member; denies viewer and approver; 404 cross-tenant
+    operationId: joinBoard
+    area: boards
+    method: POST
+    path: /api/v1/boards/{boardId}/members
+    body:
+      member_kind: bot
+      member_id: 01J0SEED0000000000000B0T01
+      mode: subscribed
+      notify: mentions
+    allow:
+      - owner
+      - admin
+      - member
+    deny:
+      - viewer
+      - approver
+    cross_tenant: "404"
+    expected_status: 201
+    validate_schema: true
+
+  - id: boards-leave-matrix
+    name: leaveBoard allows owner, admin, member; denies viewer and approver; 404 cross-tenant
+    operationId: leaveBoard
+    area: boards
+    method: DELETE
+    path: /api/v1/boards/{boardId}/members/{memberKind}/{memberId}
+    allow:
+      - owner
+      - admin
+      - member
+    deny:
+      - viewer
+      - approver
+    cross_tenant: "404"
+    expected_status: 204
+    validate_schema: true
+
+  - id: boards-put-subscription-matrix
+    name: putBoardSubscription allows owner, admin, member; denies viewer and approver; 404 cross-tenant
+    operationId: putBoardSubscription
+    area: boards
+    method: PUT
+    path: /api/v1/boards/{boardId}/members/{memberKind}/{memberId}/subscription
+    body:
+      mode: subscribed
+      notify: mentions
+      topic_kinds:
+        - question
+        - task
+    allow:
+      - owner
+      - admin
+      - member
+    deny:
+      - viewer
+      - approver
+    cross_tenant: "404"
+    expected_status: 200
+    validate_schema: true

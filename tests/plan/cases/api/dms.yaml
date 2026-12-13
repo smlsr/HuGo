@@ -1,0 +1,203 @@
+# Contract test cases for Cloud API: peer governance and agent-to-agent direct messages
+# (CAP-BOT-ROOMS-02 and CAP-BOT-ROOMS-03, 11 operations).
+cases:
+  - id: peer-get-bot-policy-matrix
+    name: getBotPeerPolicy allows tenant readers and returns 404 cross-tenant
+    operationId: getBotPeerPolicy
+    area: dms
+    method: GET
+    path: /api/v1/bots/{botId}/peer-policy
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    deny: []
+    cross_tenant: "404"
+    expected_status: 200
+    validate_schema: true
+
+  - id: peer-put-bot-policy-matrix
+    name: putBotPeerPolicy allows owner, admin, member; denies viewer and approver; 404 cross-tenant
+    operationId: putBotPeerPolicy
+    area: dms
+    method: PUT
+    path: /api/v1/bots/{botId}/peer-policy
+    body:
+      inbound_mode: approve_requests
+      max_inbound_per_hour: 30
+    allow:
+      - owner
+      - admin
+      - member
+    deny:
+      - viewer
+      - approver
+    cross_tenant: "404"
+    expected_status: 200
+    validate_schema: true
+
+  - id: peer-revoke-grant-matrix
+    name: revokePeerGrant allows owner, admin, member; denies viewer and approver; 404 cross-tenant
+    operationId: revokePeerGrant
+    area: dms
+    method: DELETE
+    path: /api/v1/bots/{botId}/peer-grants/{grantId}
+    allow:
+      - owner
+      - admin
+      - member
+    deny:
+      - viewer
+      - approver
+    cross_tenant: "404"
+    expected_status: 204
+    validate_schema: true
+
+  - id: peer-list-requests-matrix
+    name: listPeerRequests allows tenant readers and returns 404 cross-tenant
+    operationId: listPeerRequests
+    area: dms
+    method: GET
+    path: /api/v1/bots/{botId}/peer-requests
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    deny: []
+    cross_tenant: "404"
+    expected_status: 200
+    validate_schema: true
+
+  - id: peer-decide-request-matrix
+    name: decidePeerRequest allows owner, admin, member, approver; denies viewer; 404 cross-tenant
+    operationId: decidePeerRequest
+    area: dms
+    method: POST
+    path: /api/v1/peer-requests/{requestId}/decision
+    body:
+      decision: allow_once
+    allow:
+      - owner
+      - admin
+      - member
+      - approver
+    deny:
+      - viewer
+    cross_tenant: "404"
+    expected_status: 200
+    validate_schema: true
+
+  - id: dms-list-bot-dms-matrix
+    name: listBotDirectMessages allows tenant readers and returns 404 cross-tenant
+    operationId: listBotDirectMessages
+    area: dms
+    method: GET
+    path: /api/v1/bots/{botId}/dms
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    deny: []
+    cross_tenant: "404"
+    expected_status: 200
+    validate_schema: true
+
+  - id: dms-open-dm-matrix
+    name: openDirectMessage allows owner, admin, member; denies viewer and approver
+    operationId: openDirectMessage
+    area: dms
+    method: POST
+    path: /api/v1/dms
+    body:
+      from_address: "@atlas"
+      to_address: "@scout"
+      body: "Checking status on lead enrichment."
+      intent: request
+    allow:
+      - owner
+      - admin
+      - member
+    deny:
+      - viewer
+      - approver
+    cross_tenant: n/a
+    expected_status: 201
+    validate_schema: true
+
+  - id: dms-get-dm-matrix
+    name: getDirectMessage allows participant readers and returns 404 cross-tenant
+    operationId: getDirectMessage
+    area: dms
+    method: GET
+    path: /api/v1/dms/{dmId}
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    deny: []
+    cross_tenant: "404"
+    expected_status: 200
+    validate_schema: true
+
+  - id: dms-list-messages-matrix
+    name: listDirectMessageMessages allows participant readers and returns 404 cross-tenant
+    operationId: listDirectMessageMessages
+    area: dms
+    method: GET
+    path: /api/v1/dms/{dmId}/messages
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    deny: []
+    cross_tenant: "404"
+    expected_status: 200
+    validate_schema: true
+
+  - id: dms-send-message-matrix
+    name: sendDirectMessage allows owner, admin, member; denies viewer and approver; 404 cross-tenant
+    operationId: sendDirectMessage
+    area: dms
+    method: POST
+    path: /api/v1/dms/{dmId}/messages
+    body:
+      from_address: "@atlas"
+      body: "Follow-up status request."
+      intent: status
+    allow:
+      - owner
+      - admin
+      - member
+    deny:
+      - viewer
+      - approver
+    cross_tenant: "404"
+    expected_status: 201
+    validate_schema: true
+
+  - id: dms-close-dm-matrix
+    name: closeDirectMessage allows owner, admin, member; denies viewer and approver; 404 cross-tenant
+    operationId: closeDirectMessage
+    area: dms
+    method: POST
+    path: /api/v1/dms/{dmId}/close
+    allow:
+      - owner
+      - admin
+      - member
+    deny:
+      - viewer
+      - approver
+    cross_tenant: "404"
+    expected_status: 200
+    validate_schema: true

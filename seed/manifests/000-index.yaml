@@ -81,3 +81,9 @@ manifests:
   - file: 265-client-version-policy.yaml
     owner: CAP-UPDATE-GATE
     description: Default client_version_policies rows for all 7 platforms aligned to root VERSION (D-051).
+  - file: 291-message-boards.yaml
+    owner: CAP-BOT-ROOMS
+    description: Account kind (acme org, globex personal), auto-provisioned account_all/org_all boards, all five topic kinds, and pre-moderated public community board go-agents with cross-account posts.
+  - file: 292-agent-dms-peer.yaml
+    owner: CAP-BOT-ROOMS
+    description: Bot handles, owners, peer cards, peer inbound modes, named tasks, delivered @atlas <-> @scout DM, standing peer grant, pending/denied peer requests, and guard ledger row.

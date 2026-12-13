@@ -7,7 +7,7 @@
     description: |
       Returns the owner-set inbound mode (`allow_all`, `approve_requests` (default), `deny_all`), inbound rate limit and standing peer grants (`D-086`).
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-BOT-ROOMS-02
     security:
     - session: []
@@ -78,7 +78,7 @@
     description: |
       Sets the inbound mode and rate limit. Needs `bot:write` and, as a second enforcer check, `bot:admin` unless the caller is the bot's `owner_user_id`. No bot tool exposes this setting, so untrusted text can never change it.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-BOT-ROOMS-02
     security:
     - session: []
@@ -168,7 +168,7 @@
     description: |
       Revokes an `approved` or `blocked` grant; the next message from that peer is evaluated against the inbound mode again. Same ownership rule as `putBotPeerPolicy`.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-BOT-ROOMS-02
     security:
     - session: []
@@ -225,7 +225,7 @@
     description: |
       Lists inbound agent communication held under `approve_requests` (DM first contact, board mention wakes, delegation and `message_bot`).
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-BOT-ROOMS-02
     security:
     - session: []
@@ -307,7 +307,7 @@
     description: |
       Answers a held request: `allow_once` delivers this message only, `always_allow` also writes an `approved` grant for the sender, `deny` drops it (a resend may reopen it once per 24 h with `request_version + 1`), `block` writes a `blocked` grant and refuses further sends silently. Answering the linked approval card has the same effect. Only a person can decide; peer, page or tool text can never answer it.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-BOT-ROOMS-02
     security:
     - session: []
@@ -398,7 +398,7 @@
     description: |
       Lists 1:1 `direct_message` conversations where the bot or one of its named tasks is a party (`D-085`).
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-BOT-ROOMS-03
     security:
     - session: []
@@ -489,7 +489,7 @@
     description: |
       Opens (or reuses: one DM per unordered pair of endpoints) the conversation between two addresses and sends the first message (`request`, `question`, `result`, `status`, `fyi`; text up to 8000 characters, longer content as an attachment). The recipient bot's inbound mode decides delivery (`D-086`): `allow_all` delivers at once as tainted peer input; `approve_requests` answers `202` with a held peer request and an approval card for the recipient's owner; `deny_all` and `blocked` grants answer `403 peer_refused` with a refusal audit row (one body for every refusal). Cross-account first contact is always held for approval unless refused. Unknown addresses answer `404`.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-BOT-ROOMS-03
     security:
     - session: []
@@ -660,7 +660,7 @@
     description: |
       Returns one DM conversation.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-BOT-ROOMS-03
     security:
     - session: []
@@ -733,7 +733,7 @@
     description: |
       Lists messages, data and artifact references in a DM, oldest first. Held messages show `delivery: held`.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-BOT-ROOMS-03
     security:
     - session: []
@@ -804,7 +804,7 @@
     description: |
       Sends a message, data and artifact references from one party to the other, or lets the owner post as themselves (a trusted person message that resets the hop counter to 0). Policy is re-checked for senders without an approved grant; loop guards (hop limit, ping-pong breaker, rate) apply.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-BOT-ROOMS-03
     security:
     - session: []
@@ -946,7 +946,7 @@
     description: |
       Closes the conversation. Reopening with `openDirectMessage` re-checks policy.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-BOT-ROOMS-03
     security:
     - session: []

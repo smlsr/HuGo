@@ -1,0 +1,131 @@
+# Contract test cases for Cloud API: bot addressing, identity, owners, named tasks & directory
+# (CAP-BOT-ROOMS-01, 6 operations).
+cases:
+  - id: addresses-put-bot-identity-matrix
+    name: putBotIdentity allows owner, admin, member; denies viewer and approver; 404 cross-tenant
+    operationId: putBotIdentity
+    area: addresses
+    method: PUT
+    path: /api/v1/bots/{botId}/identity
+    body:
+      handle: atlas
+      peer_card: "Operations lead for Acme Robotics."
+    allow:
+      - owner
+      - admin
+      - member
+    deny:
+      - viewer
+      - approver
+    cross_tenant: "404"
+    expected_status: 200
+    validate_schema: true
+
+  - id: addresses-put-bot-identity-reserved-handle
+    name: putBotIdentity rejects reserved handle with 422 validation_failed
+    operationId: putBotIdentity
+    area: addresses
+    method: PUT
+    path: /api/v1/bots/{botId}/identity
+    persona: owner
+    body:
+      handle: all
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      pointer: /handle
+    validate_schema: true
+
+  - id: addresses-set-bot-owner-matrix
+    name: setBotOwner allows owner and admin; denies member, viewer, approver; 404 cross-tenant
+    operationId: setBotOwner
+    area: addresses
+    method: PUT
+    path: /api/v1/bots/{botId}/owner
+    body:
+      owner_user_id: 01J00000000000000000ACME01
+    allow:
+      - owner
+      - admin
+    deny:
+      - member
+      - viewer
+      - approver
+    cross_tenant: "404"
+    expected_status: 200
+    validate_schema: true
+
+  - id: addresses-list-bot-tasks-matrix
+    name: listBotTasks allows owner, admin, member, viewer; denies approver; 404 cross-tenant
+    operationId: listBotTasks
+    area: addresses
+    method: GET
+    path: /api/v1/bots/{botId}/tasks
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+    deny:
+      - approver
+    cross_tenant: "404"
+    expected_status: 200
+    validate_schema: true
+
+  - id: addresses-set-run-task-name-matrix
+    name: setRunTaskName allows owner, admin, member; denies viewer, approver; 404 cross-tenant
+    operationId: setRunTaskName
+    area: addresses
+    method: PUT
+    path: /api/v1/runs/{runId}/task-name
+    body:
+      task_name: Q3 Executive Report
+      task_slug: q3-report
+    allow:
+      - owner
+      - admin
+      - member
+    deny:
+      - viewer
+      - approver
+    cross_tenant: "404"
+    expected_status: 200
+    validate_schema: true
+
+  - id: addresses-resolve-bot-and-task
+    name: resolveAddress resolves @atlas and @atlas/q3-report for all tenant personas
+    operationId: resolveAddress
+    area: addresses
+    method: GET
+    path: /api/v1/addresses/resolve
+    query:
+      address: "@atlas/q3-report"
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    deny: []
+    cross_tenant: n/a
+    expected_status: 200
+    validate_schema: true
+
+  - id: addresses-list-directory
+    name: listAddressDirectory returns peer directory entries within byte cap
+    operationId: listAddressDirectory
+    area: addresses
+    method: GET
+    path: /api/v1/addresses
+    query:
+      limit: "20"
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    deny: []
+    cross_tenant: n/a
+    expected_status: 200
+    validate_schema: true

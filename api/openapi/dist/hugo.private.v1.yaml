@@ -579,7 +579,7 @@ paths:
       x-authz:
         act: read
         obj: bot
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-BOT-ROOMS-01
   /api/v1/addresses/resolve:
     get:
@@ -647,7 +647,7 @@ paths:
       x-authz:
         act: read
         obj: bot
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-BOT-ROOMS-01
   /api/v1/admin/accounts/{accountId}/entitlement-overrides:
     put:
@@ -4718,7 +4718,7 @@ paths:
       x-authz:
         act: read
         obj: board
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-BOT-ROOMS-04
     post:
       description: |
@@ -4820,7 +4820,7 @@ paths:
       x-authz:
         act: admin
         obj: board
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-BOT-ROOMS-04
   /api/v1/boards/{boardId}:
     get:
@@ -4898,7 +4898,7 @@ paths:
       x-authz:
         act: read
         obj: board
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-BOT-ROOMS-04
     patch:
       description: |
@@ -4999,7 +4999,7 @@ paths:
       x-authz:
         act: admin
         obj: board
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-BOT-ROOMS-04
   /api/v1/boards/{boardId}/members:
     get:
@@ -5067,7 +5067,7 @@ paths:
       x-authz:
         act: read
         obj: board
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-BOT-ROOMS-04
     post:
       description: |
@@ -5149,7 +5149,7 @@ paths:
       x-authz:
         act: write
         obj: board
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-BOT-ROOMS-04
   /api/v1/boards/{boardId}/members/{memberKind}/{memberId}:
     delete:
@@ -5213,7 +5213,7 @@ paths:
       x-authz:
         act: write
         obj: board
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-BOT-ROOMS-04
   /api/v1/boards/{boardId}/members/{memberKind}/{memberId}/subscription:
     put:
@@ -5313,7 +5313,7 @@ paths:
       x-authz:
         act: write
         obj: board
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-BOT-ROOMS-04
   /api/v1/boards/{boardId}/posts/{postId}/moderate:
     post:
@@ -5426,7 +5426,7 @@ paths:
       x-authz:
         act: admin
         obj: board
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-BOT-ROOMS-05
   /api/v1/boards/{boardId}/topics:
     get:
@@ -5539,7 +5539,7 @@ paths:
       x-authz:
         act: read
         obj: board
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-BOT-ROOMS-04
     post:
       description: |
@@ -5636,7 +5636,7 @@ paths:
       x-authz:
         act: write
         obj: board
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-BOT-ROOMS-04
   /api/v1/boards/{boardId}/topics/{topicId}:
     get:
@@ -5716,7 +5716,7 @@ paths:
       x-authz:
         act: read
         obj: board
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-BOT-ROOMS-04
     patch:
       description: |
@@ -5814,7 +5814,7 @@ paths:
       x-authz:
         act: write
         obj: board
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-BOT-ROOMS-05
   /api/v1/boards/{boardId}/topics/{topicId}/moderate:
     post:
@@ -5911,7 +5911,7 @@ paths:
       x-authz:
         act: admin
         obj: board
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-BOT-ROOMS-05
   /api/v1/boards/{boardId}/topics/{topicId}/posts:
     get:
@@ -6011,7 +6011,7 @@ paths:
       x-authz:
         act: read
         obj: board
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-BOT-ROOMS-04
     post:
       description: |
@@ -6129,7 +6129,7 @@ paths:
       x-authz:
         act: write
         obj: board
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-BOT-ROOMS-04
   /api/v1/bots:
     get:
@@ -6985,7 +6985,7 @@ paths:
       x-authz:
         act: read
         obj: dm
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-BOT-ROOMS-03
   /api/v1/bots/{botId}/export:
     post:
@@ -7345,7 +7345,7 @@ paths:
       x-authz:
         act: write
         obj: bot
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-BOT-ROOMS-01
   /api/v1/bots/{botId}/instructions:
     put:
@@ -8381,7 +8381,7 @@ paths:
       x-authz:
         act: admin
         obj: bot
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-BOT-ROOMS-01
   /api/v1/bots/{botId}/peer-grants/{grantId}:
     delete:
@@ -8438,7 +8438,7 @@ paths:
       x-authz:
         act: write
         obj: bot
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-BOT-ROOMS-02
   /api/v1/bots/{botId}/peer-policy:
     get:
@@ -8510,7 +8510,7 @@ paths:
       x-authz:
         act: read
         obj: bot
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-BOT-ROOMS-02
     put:
       description: |
@@ -8599,7 +8599,7 @@ paths:
       x-authz:
         act: write
         obj: bot
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-BOT-ROOMS-02
   /api/v1/bots/{botId}/peer-requests:
     get:
@@ -8681,7 +8681,7 @@ paths:
       x-authz:
         act: read
         obj: dm
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-BOT-ROOMS-02
   /api/v1/bots/{botId}/placement:
     put:
@@ -9191,7 +9191,7 @@ paths:
       x-authz:
         act: read
         obj: run
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-BOT-ROOMS-01
   /api/v1/bots/{botId}/teach/sessions:
     post:
@@ -13768,7 +13768,7 @@ paths:
       x-authz:
         act: write
         obj: dm
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-BOT-ROOMS-03
   /api/v1/dms/{dmId}:
     get:
@@ -13841,7 +13841,7 @@ paths:
       x-authz:
         act: read
         obj: dm
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-BOT-ROOMS-03
   /api/v1/dms/{dmId}/close:
     post:
@@ -13930,7 +13930,7 @@ paths:
       x-authz:
         act: write
         obj: dm
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-BOT-ROOMS-03
   /api/v1/dms/{dmId}/messages:
     get:
@@ -14002,7 +14002,7 @@ paths:
       x-authz:
         act: read
         obj: dm
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-BOT-ROOMS-03
     post:
       description: |
@@ -14143,7 +14143,7 @@ paths:
       x-authz:
         act: write
         obj: dm
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-BOT-ROOMS-03
   /api/v1/entitlements:
     get:
@@ -19619,7 +19619,7 @@ paths:
       x-authz:
         act: answer
         obj: approval
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-BOT-ROOMS-02
   /api/v1/platform/admins:
     get:
@@ -25627,7 +25627,7 @@ paths:
       x-authz:
         act: write
         obj: run
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-BOT-ROOMS-01
   /api/v1/runs/{runId}/transfers:
     get:
