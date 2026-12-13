@@ -1,6 +1,7 @@
 package forward
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -74,9 +75,11 @@ var ErrMissingActor = errors.New("tunnel forward: verified actor identity requir
 // ErrUpstreamClosed indicates the bot's yamux stream closed or dropped after
 // the stream was opened and handed to the HTTP transport (so request bytes may
 // already have been sent and r.Body may be partially or fully consumed).
-// ForwardHTTP maps this to HTTP 502 Bad Gateway without falling back to a peer
+// It wraps ports.ErrUpstreamUnavailable so both direct ForwardHTTP calls and
+// cross-replica routing.Hopper.ServeHTTP (via httpx.FromError) map it to HTTP
+// 502 Bad Gateway (upstream_unavailable) without falling back to a peer
 // replica or invoking QueueHook.
-var ErrUpstreamClosed = errors.New("tunnel forward: upstream stream closed after send")
+var ErrUpstreamClosed = fmt.Errorf("%w: tunnel forward: upstream stream closed after send", ports.ErrUpstreamUnavailable)
 
 // Identity holds the cloud-verified caller identity stamped onto forwarded
 // bot tunnel requests.
@@ -927,8 +930,14 @@ func (l *localHopForwarder) Forward(w http.ResponseWriter, r *http.Request, devi
 type responseTracker struct {
 	http.ResponseWriter
 	committed bool
+	hijacked  bool
 	status    int
 }
+
+var (
+	_ http.Flusher  = (*responseTracker)(nil)
+	_ http.Hijacker = (*responseTracker)(nil)
+)
 
 func (s *responseTracker) WriteHeader(code int) {
 	if !s.committed && (code >= 200 || code == http.StatusSwitchingProtocols) {
@@ -947,9 +956,29 @@ func (s *responseTracker) Write(p []byte) (int, error) {
 }
 
 func (s *responseTracker) Flush() {
-	if fl, ok := s.ResponseWriter.(http.Flusher); ok {
-		fl.Flush()
+	_ = s.FlushError()
+}
+
+func (s *responseTracker) FlushError() error {
+	err := http.NewResponseController(s.ResponseWriter).Flush()
+	if !errors.Is(err, http.ErrNotSupported) {
+		if !s.committed {
+			s.committed = true
+			if s.status == 0 {
+				s.status = http.StatusOK
+			}
+		}
 	}
+	return err
+}
+
+func (s *responseTracker) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, rw, err := http.NewResponseController(s.ResponseWriter).Hijack()
+	if err == nil {
+		s.committed = true
+		s.hijacked = true
+	}
+	return conn, rw, err
 }
 
 func (s *responseTracker) Unwrap() http.ResponseWriter {
@@ -957,7 +986,7 @@ func (s *responseTracker) Unwrap() http.ResponseWriter {
 }
 
 func (s *responseTracker) isCommitted() bool {
-	return s.committed
+	return s.committed || s.hijacked
 }
 
 func (s *responseTracker) statusCode() int {

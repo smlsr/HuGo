@@ -330,6 +330,41 @@ func (fn forwardFunc) Forward(w http.ResponseWriter, r *http.Request, deviceID s
 	return fn(w, r, deviceID)
 }
 
+type unwrapOnlyResponseWriter struct {
+	http.ResponseWriter
+}
+
+func (u *unwrapOnlyResponseWriter) Unwrap() http.ResponseWriter {
+	return u.ResponseWriter
+}
+
+type hijackTrackingResponseWriter struct {
+	header         http.Header
+	writeHeaderCnt int
+	writeCnt       int
+	hijacked       bool
+	conn           net.Conn
+}
+
+func newHijackTrackingResponseWriter() (*hijackTrackingResponseWriter, net.Conn) {
+	c1, c2 := net.Pipe()
+	return &hijackTrackingResponseWriter{
+		header: make(http.Header),
+		conn:   c1,
+	}, c2
+}
+
+func (h *hijackTrackingResponseWriter) Header() http.Header { return h.header }
+func (h *hijackTrackingResponseWriter) WriteHeader(int)     { h.writeHeaderCnt++ }
+func (h *hijackTrackingResponseWriter) Write(p []byte) (int, error) {
+	h.writeCnt++
+	return len(p), nil
+}
+func (h *hijackTrackingResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	h.hijacked = true
+	return h.conn, bufio.NewReadWriter(bufio.NewReader(h.conn), bufio.NewWriter(h.conn)), nil
+}
+
 // --- AC-1: Streaming response first chunk arrives < 100ms ---
 
 func TestAC1_StreamingFirstChunkUnder100ms(t *testing.T) {
@@ -1735,6 +1770,310 @@ func TestAC4_TargetResolutionOfflineMappingQueueHookAndWireApp(t *testing.T) {
 		if queueCalls.Load() != 0 {
 			t.Fatalf("QueueHook called %d times on committed stream (want 0)", queueCalls.Load())
 		}
+	})
+
+	// Round 2 Finding 1 regression: ErrUpstreamClosed wraps ports.ErrUpstreamUnavailable
+	// so httpx.FromError and cross-replica routing.Hopper.ServeHTTP map post-send
+	// stream drops to HTTP 502 Bad Gateway (upstream_unavailable), NOT 500 internal.
+	t.Run("err_upstream_closed_wraps_upstream_unavailable_and_hops_as_502", func(t *testing.T) {
+		if !errors.Is(forward.ErrUpstreamClosed, ports.ErrUpstreamUnavailable) {
+			t.Fatalf("expected ErrUpstreamClosed to wrap ports.ErrUpstreamUnavailable")
+		}
+
+		probRec := httptest.NewRecorder()
+		httpx.FromError(probRec, httptest.NewRequest(http.MethodPost, "/api/v1/bots/bot_atlas/messages", nil), forward.ErrUpstreamClosed)
+		if probRec.Code != http.StatusBadGateway {
+			t.Fatalf("httpx.FromError(ErrUpstreamClosed) status = %d, want 502 (body=%s)", probRec.Code, probRec.Body.String())
+		}
+		var mapped httpx.Problem
+		if err := json.Unmarshal(probRec.Body.Bytes(), &mapped); err != nil {
+			t.Fatalf("unmarshal Problem JSON: %v", err)
+		}
+		if mapped.Code != httpx.CodeUpstreamUnavailable || mapped.Status != http.StatusBadGateway {
+			t.Fatalf("unexpected httpx.FromError Problem: %+v", mapped)
+		}
+
+		// End-to-end multi-replica hop: Replica B -> Hopper B -> Replica A
+		// Hopper.ServeHTTP -> LocalForwarder -> yamux -> bot drops after reading body.
+		clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 19, 0, 0, 0, time.UTC))
+		sharedStore := routing.NewMemoryStore(clk)
+		hopSecret := []byte("hop-502-regression-secret-for-test")
+
+		lookup := newMemDeviceLookup()
+		hubA, hubASrv := startTestHub(t, "replica-502-a", lookup)
+
+		dropBot := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			if hj, ok := w.(http.Hijacker); ok {
+				if conn, _, err := hj.Hijack(); err == nil {
+					_ = conn.Close()
+				}
+			}
+		})
+
+		fwdA, err := forward.New(forward.Config{Sessions: hubA.Sessions()})
+		if err != nil {
+			t.Fatalf("forward.New(A): %v", err)
+		}
+
+		var hopperA *routing.Hopper
+		hopMuxA := http.NewServeMux()
+		hopMuxA.HandleFunc(routing.InternalHopPath, func(w http.ResponseWriter, r *http.Request) {
+			hopperA.ServeHTTP(w, r)
+		})
+		hopSrvA := httptest.NewServer(hopMuxA)
+		defer hopSrvA.Close()
+
+		regA, err := routing.NewRegistry(routing.RegistryConfig{
+			Store:       sharedStore,
+			ReplicaID:   "replica-502-a",
+			ReplicaAddr: hopSrvA.URL,
+			Clock:       clk,
+		})
+		if err != nil {
+			t.Fatalf("NewRegistry(A): %v", err)
+		}
+		regA.AttachHub(hubA)
+
+		hopperA, err = routing.NewHopper(routing.HopConfig{
+			Registry:       regA,
+			SharedSecret:   hopSecret,
+			LocalForwarder: fwdA.LocalForwarder(),
+			Clock:          clk,
+		})
+		if err != nil {
+			t.Fatalf("NewHopper(A): %v", err)
+		}
+
+		regB, err := routing.NewRegistry(routing.RegistryConfig{
+			Store:       sharedStore,
+			ReplicaID:   "replica-502-b",
+			ReplicaAddr: "http://127.0.0.1:19997",
+			Clock:       clk,
+		})
+		if err != nil {
+			t.Fatalf("NewRegistry(B): %v", err)
+		}
+		hopperB, err := routing.NewHopper(routing.HopConfig{
+			Registry:     regB,
+			SharedSecret: hopSecret,
+			Clock:        clk,
+		})
+		if err != nil {
+			t.Fatalf("NewHopper(B): %v", err)
+		}
+
+		fwdB, err := forward.New(forward.Config{RemoteForwarder: hopperB})
+		if err != nil {
+			t.Fatalf("forward.New(B): %v", err)
+		}
+
+		connectBotToHub(t, hubASrv.URL, lookup, "acc_acme", "dev_hop_eof", []string{"bot_atlas"}, dropBot)
+		waitForSession(t, hubA.Sessions(), "acc_acme", "dev_hop_eof")
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, err := regB.LookupForAccount(context.Background(), "acc_acme", "dev_hop_eof"); err == nil {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+
+		var queueCalls atomic.Int32
+		ctxAcme := ports.WithAccount(context.Background(), "acc_acme")
+		ctxAcme = forward.WithIdentity(ctxAcme, forward.Identity{
+			Actor:     "user:01JOWNER",
+			Scopes:    []string{"bot:write"},
+			AccountID: "acc_acme",
+		})
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/bots/bot_atlas/messages", strings.NewReader(`{"text":"hop-drop"}`)).WithContext(ctxAcme)
+		rec := httptest.NewRecorder()
+		fwdB.ForwardHTTP(rec, req, "dev_hop_eof", forward.RouteOptions{
+			OpClass:   forward.OpClassMessage,
+			Queueable: true,
+			QueueHook: func(w http.ResponseWriter, _ *http.Request, _ forward.OfflineContext) error {
+				queueCalls.Add(1)
+				w.WriteHeader(http.StatusAccepted)
+				return nil
+			},
+		})
+
+		if rec.Code != http.StatusBadGateway {
+			t.Fatalf("hopped post-send EOF status = %d, want 502 (body=%s)", rec.Code, rec.Body.String())
+		}
+		var hopProb httpx.Problem
+		if err := json.Unmarshal(rec.Body.Bytes(), &hopProb); err != nil {
+			t.Fatalf("unmarshal hopped 502 Problem JSON: %v", err)
+		}
+		if hopProb.Code != httpx.CodeUpstreamUnavailable || hopProb.Status != http.StatusBadGateway {
+			t.Fatalf("unexpected hopped 502 Problem JSON: %+v", hopProb)
+		}
+		if queueCalls.Load() != 0 {
+			t.Fatalf("QueueHook called %d times on hopped 502 (want 0)", queueCalls.Load())
+		}
+	})
+
+	// Round 2 Finding 2 regression: responseTracker implements http.Hijacker
+	// (preventing post-hijack Problem JSON writes) and delegates Flush through
+	// http.ResponseController across Unwrap-only middlewares while marking
+	// the response committed.
+	t.Run("response_tracker_hijack_and_unwrap_flush", func(t *testing.T) {
+		// 1. Hijack via http.ResponseController (and direct http.Hijacker) behind
+		// an Unwrap-only middleware marks response committed so post-hijack errors
+		// never call WriteHeader/Write or QueueHook.
+		for _, mode := range []string{"response_controller", "direct_interface"} {
+			t.Run("hijack_"+mode, func(t *testing.T) {
+				hw, peerConn := newHijackTrackingResponseWriter()
+				defer peerConn.Close()
+				wrapped := &unwrapOnlyResponseWriter{ResponseWriter: hw}
+
+				var queueCalls atomic.Int32
+				hijackRemote := forwardFunc(func(w http.ResponseWriter, _ *http.Request, _ string) error {
+					var (
+						conn net.Conn
+						err  error
+					)
+					if mode == "response_controller" {
+						conn, _, err = http.NewResponseController(w).Hijack()
+					} else {
+						hj, ok := w.(http.Hijacker)
+						if !ok {
+							t.Errorf("responseTracker does not implement http.Hijacker")
+							return errors.New("missing hijacker")
+						}
+						conn, _, err = hj.Hijack()
+					}
+					if err != nil {
+						return err
+					}
+					_ = conn.Close()
+					return ports.ErrBotOffline
+				})
+
+				fwd, err := forward.New(forward.Config{RemoteForwarder: hijackRemote})
+				if err != nil {
+					t.Fatalf("forward.New: %v", err)
+				}
+				req := httptest.NewRequest(http.MethodGet, "/api/v1/terminal", nil)
+				fwd.ForwardHTTP(wrapped, req, "dev_hijack", forward.RouteOptions{
+					Queueable: true,
+					QueueHook: func(w http.ResponseWriter, _ *http.Request, _ forward.OfflineContext) error {
+						queueCalls.Add(1)
+						w.WriteHeader(http.StatusAccepted)
+						return nil
+					},
+				})
+
+				if !hw.hijacked {
+					t.Fatalf("expected underlying ResponseWriter to be hijacked")
+				}
+				if hw.writeHeaderCnt != 0 || hw.writeCnt != 0 {
+					t.Fatalf("post-hijack error wrote to hijacked writer: WriteHeader=%d Write=%d", hw.writeHeaderCnt, hw.writeCnt)
+				}
+				if queueCalls.Load() != 0 {
+					t.Fatalf("QueueHook called %d times after hijack (want 0)", queueCalls.Load())
+				}
+			})
+		}
+
+		// 2. Flush across an Unwrap-only middleware delegates via ResponseController
+		// and marks committed=true so a subsequent error does not write Problem JSON.
+		t.Run("unwrap_only_flush_delegates_and_marks_committed", func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			wrapped := &unwrapOnlyResponseWriter{ResponseWriter: rec}
+
+			var queueCalls atomic.Int32
+			flushRemote := forwardFunc(func(w http.ResponseWriter, _ *http.Request, _ string) error {
+				// Both direct http.Flusher and ResponseController.Flush must work across unwrapOnlyResponseWriter.
+				if err := http.NewResponseController(w).Flush(); err != nil {
+					t.Errorf("ResponseController.Flush through unwrap-only middleware failed: %v", err)
+				}
+				return ports.ErrBotOffline
+			})
+
+			fwd, err := forward.New(forward.Config{RemoteForwarder: flushRemote})
+			if err != nil {
+				t.Fatalf("forward.New: %v", err)
+			}
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/bots/bot_atlas/events", nil)
+			fwd.ForwardHTTP(wrapped, req, "dev_flush", forward.RouteOptions{
+				OpClass:   forward.OpClassStream,
+				Queueable: true,
+				QueueHook: func(w http.ResponseWriter, _ *http.Request, _ forward.OfflineContext) error {
+					queueCalls.Add(1)
+					w.WriteHeader(http.StatusAccepted)
+					return nil
+				},
+			})
+
+			if !rec.Flushed {
+				t.Fatalf("expected Flush to traverse Unwrap-only middleware to underlying ResponseRecorder")
+			}
+			if rec.Body.Len() != 0 {
+				t.Fatalf("expected no Problem JSON after Flush committed response, got %q", rec.Body.String())
+			}
+			if queueCalls.Load() != 0 {
+				t.Fatalf("QueueHook called %d times after Flush committed response (want 0)", queueCalls.Load())
+			}
+		})
+
+		// 3. End-to-end local SSE stream wrapped in an Unwrap-only middleware still
+		// delivers chunk 1 immediately (unbuffered) before chunk 2 is written.
+		t.Run("local_sse_through_unwrap_only_middleware_flushes_immediately", func(t *testing.T) {
+			lookup := newMemDeviceLookup()
+			hub, hubSrv := startTestHub(t, "replica-unwrap-sse", lookup)
+
+			releaseChunk2 := make(chan struct{})
+			botSSE := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.WriteHeader(http.StatusOK)
+				fl := w.(http.Flusher)
+				_, _ = io.WriteString(w, "data: unwrapped-first\n\n")
+				fl.Flush()
+				select {
+				case <-releaseChunk2:
+				case <-r.Context().Done():
+					return
+				}
+				_, _ = io.WriteString(w, "data: unwrapped-second\n\n")
+				fl.Flush()
+			})
+			connectBotToHub(t, hubSrv.URL, lookup, "acc_acme", "dev_unwrap_sse", []string{"bot_atlas"}, botSSE)
+			waitForSession(t, hub.Sessions(), "acc_acme", "dev_unwrap_sse")
+
+			fwd, err := forward.New(forward.Config{Sessions: hub.Sessions()})
+			if err != nil {
+				t.Fatalf("forward.New: %v", err)
+			}
+
+			edgeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				ctx := ports.WithAccount(r.Context(), "acc_acme")
+				wrappedW := &unwrapOnlyResponseWriter{ResponseWriter: w}
+				fwd.ForwardHTTP(wrappedW, r.WithContext(ctx), "dev_unwrap_sse", forward.RouteOptions{
+					OpClass: forward.OpClassStream,
+				})
+			}))
+			defer edgeSrv.Close()
+
+			resp, err := http.Get(edgeSrv.URL + "/api/v1/bots/bot_atlas/events")
+			if err != nil {
+				t.Fatalf("GET events: %v", err)
+			}
+			defer resp.Body.Close()
+
+			reader := bufio.NewReader(resp.Body)
+			line, err := reader.ReadString('\n')
+			if err != nil {
+				t.Fatalf("read chunk 1 through unwrap-only middleware: %v", err)
+			}
+			if strings.TrimSpace(line) != "data: unwrapped-first" {
+				t.Fatalf("chunk 1 = %q, want data: unwrapped-first", line)
+			}
+			close(releaseChunk2)
+			rest, _ := io.ReadAll(reader)
+			if !strings.Contains(string(rest), "data: unwrapped-second") {
+				t.Fatalf("chunk 2 missing: %q", string(rest))
+			}
+		})
 	})
 
 	t.Run("ports_forwarder_conformance_suite", func(t *testing.T) {
