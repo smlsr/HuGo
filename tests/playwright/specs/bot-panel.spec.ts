@@ -4,6 +4,8 @@ import {
   ensurePersonaStorageState,
   expect,
   getPersona,
+  installPersonaBearerAuth,
+  readStorageStateAccessToken,
   test,
 } from '../fixtures/personas.js';
 import { resolveBaseURL, shouldIgnoreHTTPSErrors } from '../playwright.config.js';
@@ -69,6 +71,12 @@ test.describe('WEB-BOT-PANEL (S05 Bot panel)', () => {
       ignoreHTTPSErrors: shouldIgnoreHTTPSErrors(),
       storageState: signIn.storageStatePath,
     });
+    await installPersonaBearerAuth(
+      context,
+      signIn.accessToken ??
+        readStorageStateAccessToken(signIn.storageStatePath, new URL(targetBaseURL).origin),
+      targetBaseURL,
+    );
     const page = await context.newPage();
 
     try {

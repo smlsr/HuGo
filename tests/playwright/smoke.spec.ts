@@ -2,9 +2,12 @@ import fs from 'node:fs';
 import {
   annotateCase,
   ensurePersonaStorageState,
+  exchangeRefreshForAccessToken,
   expect,
+  installPersonaBearerAuth,
   loadEdgeCaseUsers,
   loadSeededPersonas,
+  readStorageStateAccessToken,
   test,
 } from './fixtures/personas.js';
 import { resolveBaseURL, shouldIgnoreHTTPSErrors } from './playwright.config.js';
@@ -47,63 +50,112 @@ test.describe('smoke: seeded persona login through fake IdP', () => {
         storageState: signIn.storageStatePath,
       });
       const pageErrors: string[] = [];
-      const page = await context.newPage();
-      page.on('pageerror', (err) => pageErrors.push(err.message));
 
       try {
-        const response = await page.goto(`${targetBaseURL}/`, {
-          waitUntil: 'domcontentloaded',
-        });
-        expect(response, 'root page response should exist').not.toBeNull();
-        expect(response!.status()).toBeLessThan(400);
-
-        annotateCase(testInfo, {
-          caseId,
-          persona: persona.email,
-          url: page.url(),
-          area: 'web',
-        });
-
-        const storedRaw = await page.evaluate(() =>
-          window.localStorage.getItem('hugo.auth.persona'),
-        );
-        expect(
-          storedRaw,
-          'persisted persona metadata should exist in storageState',
-        ).toBeTruthy();
-        const stored = JSON.parse(storedRaw!) as {
-          email: string;
-          sub: string;
-          account: string;
-          role: string;
-          mode?: string;
-        };
-        expect(stored.email).toBe(persona.email);
-        expect(stored.sub).toBe(persona.sub);
-        expect(stored.account).toBe(persona.account);
-        expect(stored.role).toBe(persona.role);
+        let accessToken =
+          signIn.accessToken ||
+          readStorageStateAccessToken(
+            signIn.storageStatePath,
+            new URL(targetBaseURL).origin,
+          );
 
         if (signIn.authMode === 'oidc-sso') {
-          const meResp = await context.request.get(`${targetBaseURL}/api/v1/me`);
+          const cookies = await context.cookies([
+            targetBaseURL,
+            `${targetBaseURL}/api/v1/auth`,
+          ]);
+          const refreshCookie = cookies.find(
+            (c) => c.name === 'hugo_refresh' && c.value.length > 0,
+          );
+          expect(
+            refreshCookie,
+            'oidc-sso login must set HttpOnly hugo_refresh cookie',
+          ).toBeTruthy();
+
+          const exchanged = await exchangeRefreshForAccessToken(
+            context.request,
+            targetBaseURL,
+          );
+          expect(
+            exchanged.status,
+            'POST /api/v1/auth/refresh must exchange hugo_refresh cookie for Bearer JWT',
+          ).toBe(200);
+          expect(exchanged.accessToken.split('.').length).toBe(3);
+          accessToken = exchanged.accessToken;
+
+          const meResp = await context.request.get(`${targetBaseURL}/api/v1/me`, {
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+            },
+          });
           expect(meResp.status()).toBe(200);
           const me = (await meResp.json()) as { email?: string };
           expect(me.email?.toLowerCase()).toBe(persona.email);
         }
 
-        expect(pageErrors).toEqual([]);
-      } finally {
-        if (!page.isClosed()) {
-          try {
-            const screenshotPath = testInfo.outputPath(`${caseId}.png`);
-            await page.screenshot({ path: screenshotPath, fullPage: true });
-            await testInfo.attach('screenshot', {
-              path: screenshotPath,
-              contentType: 'image/png',
-            });
-          } catch {
-            // Ignore screenshot capture failures if the page closed unexpectedly.
+        await installPersonaBearerAuth(context, accessToken, targetBaseURL);
+        const page = await context.newPage();
+        page.on('pageerror', (err) => pageErrors.push(err.message));
+
+        try {
+          const response = await page.goto(`${targetBaseURL}/`, {
+            waitUntil: 'domcontentloaded',
+          });
+          expect(response, 'root page response should exist').not.toBeNull();
+          expect(response!.status()).toBeLessThan(400);
+
+          annotateCase(testInfo, {
+            caseId,
+            persona: persona.email,
+            url: page.url(),
+            area: 'web',
+          });
+
+          if (signIn.authMode === 'oidc-sso' && accessToken) {
+            await page.evaluate((tok) => {
+              window.localStorage.setItem('hugo.auth.session', tok);
+            }, accessToken);
+            const rotatedState = await context.storageState();
+            const tmpPath = `${signIn.storageStatePath}.tmp.${process.pid}.${Date.now()}`;
+            fs.writeFileSync(tmpPath, JSON.stringify(rotatedState, null, 2), { mode: 0o600 });
+            fs.renameSync(tmpPath, signIn.storageStatePath);
+          }
+
+          const storedRaw = await page.evaluate(() =>
+            window.localStorage.getItem('hugo.auth.persona'),
+          );
+          expect(
+            storedRaw,
+            'persisted persona metadata should exist in storageState',
+          ).toBeTruthy();
+          const stored = JSON.parse(storedRaw!) as {
+            email: string;
+            sub: string;
+            account: string;
+            role: string;
+            mode?: string;
+          };
+          expect(stored.email).toBe(persona.email);
+          expect(stored.sub).toBe(persona.sub);
+          expect(stored.account).toBe(persona.account);
+          expect(stored.role).toBe(persona.role);
+
+          expect(pageErrors).toEqual([]);
+        } finally {
+          if (!page.isClosed()) {
+            try {
+              const screenshotPath = testInfo.outputPath(`${caseId}.png`);
+              await page.screenshot({ path: screenshotPath, fullPage: true });
+              await testInfo.attach('screenshot', {
+                path: screenshotPath,
+                contentType: 'image/png',
+              });
+            } catch {
+              // Ignore screenshot capture failures if the page closed unexpectedly.
+            }
           }
         }
+      } finally {
         await context.close();
       }
     });

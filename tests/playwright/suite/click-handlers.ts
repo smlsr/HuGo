@@ -209,7 +209,7 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
   'S03:composer-send': async ({ page }) => {
     await fillAndVerify(page, 'composer-input', 'Ping from suite');
     await clickVisible(page, 'composer-send');
-    await expect(page.getByText('Ping from suite')).toBeVisible();
+    await expect(page.getByTestId('message-list').getByText('Ping from suite').first()).toBeVisible();
   },
   'S03:run-cancel': async ({ page }) => {
     await fillAndVerify(page, 'composer-input', 'Long running task');

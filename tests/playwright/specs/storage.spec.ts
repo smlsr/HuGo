@@ -24,7 +24,7 @@ test.describe('S36 Storage & Local Cache Manager (/storage)', () => {
 
     const protectedBanner = personaPage.getByTestId('storage-auth-profiles-protected');
     const emptyState = screenStorage.locator('[data-state="empty"]');
-    await expect(protectedBanner.or(emptyState)).toBeVisible();
+    await expect(protectedBanner.or(emptyState).first()).toBeVisible();
     await expect(personaPage.getByTestId('storage-clear-cache-btn')).toBeVisible();
 
     if (await protectedBanner.isVisible()) {
@@ -57,7 +57,7 @@ test.describe('S36 Storage & Local Cache Manager (/storage)', () => {
 
       const protectedBanner = personaPage.getByTestId('storage-auth-profiles-protected');
       const emptyState = screenStorage.locator('[data-state="empty"]');
-      await expect(protectedBanner.or(emptyState)).toBeVisible();
+      await expect(protectedBanner.or(emptyState).first()).toBeVisible();
 
       await expect(personaPage.getByTestId('storage-cache-save-btn')).toHaveCount(0);
       await expect(personaPage.getByTestId('storage-clear-cache-btn')).toHaveCount(0);

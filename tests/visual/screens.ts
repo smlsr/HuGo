@@ -849,6 +849,65 @@ export async function navigateToVisualScreen(
   await page.getByTestId(screen.testId).waitFor({ state: 'visible' });
 }
 
+const VISUAL_BEARER_BYPASS_PATHS = new Set<string>([
+  '/api/v1/auth/refresh',
+  '/api/v1/auth/login',
+  '/api/v1/auth/sso/start',
+  '/api/v1/auth/sso/callback',
+  '/api/v1/auth/choose-account',
+  '/api/v1/auth/logout',
+  '/api/v1/auth/providers',
+  '/api/v1/healthz',
+]);
+
+function readVisualCachedAccessToken(statePath: string, origin: string): string | undefined {
+  if (!fs.existsSync(statePath)) {
+    return undefined;
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(statePath, 'utf8')) as {
+      origins?: Array<{ origin: string; localStorage?: Array<{ name: string; value: string }> }>;
+    };
+    const originEntry = parsed.origins?.find((o) => o.origin === origin);
+    const token = originEntry?.localStorage?.find((i) => i.name === 'hugo.auth.session')?.value;
+    return typeof token === 'string' && token.split('.').length === 3 ? token : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function installVisualBearerAuth(
+  ctx: BrowserContext,
+  accessToken: string | undefined,
+  baseURL: string,
+): Promise<void> {
+  if (!accessToken) {
+    return;
+  }
+  const targetOrigin = new URL(baseURL).origin;
+  await ctx.route('**/api/v1/**', async (route) => {
+    const req = route.request();
+    let parsed: URL;
+    try {
+      parsed = new URL(req.url());
+    } catch {
+      await route.continue();
+      return;
+    }
+    if (parsed.origin !== targetOrigin || VISUAL_BEARER_BYPASS_PATHS.has(parsed.pathname)) {
+      await route.continue();
+      return;
+    }
+    const headers = { ...req.headers() };
+    if (Object.keys(headers).some((k) => k.toLowerCase() === 'authorization')) {
+      await route.continue();
+      return;
+    }
+    headers.authorization = `Bearer ${accessToken}`;
+    await route.continue({ headers });
+  });
+}
+
 export async function openVisualPersonaContext(
   browser: Browser,
   persona: VisualPersona,
@@ -867,14 +926,20 @@ export async function openVisualPersonaContext(
 
   const authDir = path.join(REPO_ROOT, 'tests', 'playwright', '.auth');
   const statePath = path.join(authDir, `${visualPersonaSlug(persona)}.json`);
+  const targetOrigin = new URL(baseURL.replace(/\/+$/, '')).origin;
   if (isValidCachedStorageState(statePath, baseURL, persona)) {
-    return browser.newContext({
-      baseURL,
-      viewport,
-      reducedMotion: 'reduce',
-      ignoreHTTPSErrors: shouldIgnoreHTTPSErrors(),
-      storageState: statePath,
-    });
+    const cachedToken = readVisualCachedAccessToken(statePath, targetOrigin);
+    if (cachedToken) {
+      const cachedCtx = await browser.newContext({
+        baseURL,
+        viewport,
+        reducedMotion: 'reduce',
+        ignoreHTTPSErrors: shouldIgnoreHTTPSErrors(),
+        storageState: statePath,
+      });
+      await installVisualBearerAuth(cachedCtx, cachedToken, baseURL);
+      return cachedCtx;
+    }
   }
 
   const ctx = await browser.newContext({
@@ -942,13 +1007,26 @@ export async function openVisualPersonaContext(
         );
       }
     }
+    let accessToken = '';
+    if (primaryCookie.name === 'hugo_refresh') {
+      const refreshResp = await ctx.request.post(`${cleanBase}/api/v1/auth/refresh`, {
+        headers: {
+          'Idempotency-Key': `visual-refresh-${crypto.randomUUID()}`,
+        },
+        data: {},
+      });
+      if (refreshResp.status() === 200) {
+        const body = (await refreshResp.json()) as { access_token?: string; token?: string };
+        accessToken = (body.access_token || body.token || '').trim();
+      }
+    }
     const nowSec = Math.floor(Date.now() / 1000);
     const expiresSec =
       primaryCookie.expires > nowSec + 60
         ? Math.floor(primaryCookie.expires)
         : nowSec + 15 * 60;
     await loginPage.evaluate(
-      ({ email, exp }) => {
+      ({ email, exp, token }) => {
         if (!window.localStorage.getItem('hugo.auth.persona')) {
           window.localStorage.setItem(
             'hugo.auth.persona',
@@ -956,9 +1034,13 @@ export async function openVisualPersonaContext(
           );
           window.localStorage.setItem('hugo.auth.mode', 'oidc-sso');
         }
+        if (token) {
+          window.localStorage.setItem('hugo.auth.session', token);
+        }
       },
-      { email: persona, exp: expiresSec },
+      { email: persona, exp: expiresSec, token: accessToken },
     );
+    await installVisualBearerAuth(ctx, accessToken || undefined, cleanBase);
     fs.mkdirSync(authDir, { recursive: true });
     const tmpPath = `${statePath}.${process.pid}.${Date.now()}.tmp`;
     try {
