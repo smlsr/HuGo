@@ -19,6 +19,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/cloud/api/assignments"
 	cloudaudit "github.com/hugo-ai/hugo/internal/cloud/api/audit"
 	botsapi "github.com/hugo-ai/hugo/internal/cloud/api/bots"
+	browserbackendsapi "github.com/hugo-ai/hugo/internal/cloud/api/browserbackends"
 	cloudchannels "github.com/hugo-ai/hugo/internal/cloud/api/channels"
 	"github.com/hugo-ai/hugo/internal/cloud/api/computerctl"
 	computersapi "github.com/hugo-ai/hugo/internal/cloud/api/computers"
@@ -151,4 +152,5 @@ func init() {
 	register(publicapi.WireApp)
 	register(computersapi.WireApp)
 	register(versiongate.WireApp)
+	register(browserbackendsapi.WireApp)
 }
