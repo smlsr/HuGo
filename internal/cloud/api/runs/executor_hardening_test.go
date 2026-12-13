@@ -1883,6 +1883,25 @@ func TestCR024_R6_FinishEarlyErrorPersistsEventBeforeTerminalStatus(t *testing.T
 	}
 }
 
+type r7CaptureRunCtxMessagesRepo struct {
+	ports.MessageRepo[bots.Message]
+	mu     sync.Mutex
+	runCtx context.Context
+}
+
+func (r *r7CaptureRunCtxMessagesRepo) List(ctx context.Context, opts ports.ListOpts) (ports.Page[bots.Message], error) {
+	r.mu.Lock()
+	r.runCtx = ctx
+	r.mu.Unlock()
+	return r.MessageRepo.List(ctx, opts)
+}
+
+func (r *r7CaptureRunCtxMessagesRepo) captured() context.Context {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.runCtx
+}
+
 // TestCR024_R6_ShutdownAfterRunnerFailedKeepsRunFailedAndConsistent verifies Bugbot R6 #1:
 // when loop.Runner.Execute has already emitted run.failed and CloudExecutor.Close
 // cancels ctx before executeRun persists the final run status, runs.status MUST
@@ -1920,16 +1939,10 @@ func TestCR024_R6_ShutdownAfterRunnerFailedKeepsRunFailedAndConsistent(t *testin
 	}
 	_ = bStore.Runs().Put(acctCtx, runRec)
 
-	var (
-		capturedCtxMu sync.Mutex
-		capturedCtx   context.Context
-	)
+	msgRepo := &r7CaptureRunCtxMessagesRepo{MessageRepo: bStore.Messages()}
 	drv := &r2FuncDriver{
 		Driver: fake.New(),
-		fn: func(ctx context.Context, _ ports.TurnRequest, _ chan<- ports.Delta) (*ports.Message, error) {
-			capturedCtxMu.Lock()
-			capturedCtx = ctx
-			capturedCtxMu.Unlock()
+		fn: func(_ context.Context, _ ports.TurnRequest, _ chan<- ports.Delta) (*ports.Message, error) {
 			return nil, errors.New("upstream provider failure")
 		},
 	}
@@ -1937,9 +1950,11 @@ func TestCR024_R6_ShutdownAfterRunnerFailedKeepsRunFailedAndConsistent(t *testin
 	_ = reg.RegisterDriver("fake", drv)
 
 	var (
-		exec       *runs.CloudExecutor
-		closeOnce  sync.Once
-		closeErrCh = make(chan error, 1)
+		exec               *runs.CloudExecutor
+		closeOnce          sync.Once
+		closeErrCh         = make(chan error, 1)
+		runCtxActiveBefore atomic.Bool
+		runCtxCanceledByUs atomic.Bool
 	)
 	bus := &r6HookBus{
 		testBus: newTestBus(),
@@ -1948,14 +1963,18 @@ func TestCR024_R6_ShutdownAfterRunnerFailedKeepsRunFailedAndConsistent(t *testin
 				return
 			}
 			closeOnce.Do(func() {
+				rCtx := msgRepo.captured()
+				if rCtx != nil && rCtx.Err() == nil {
+					runCtxActiveBefore.Store(true)
+				}
 				go func() {
 					closeErrCh <- exec.Close(context.Background())
 				}()
-				capturedCtxMu.Lock()
-				rCtx := capturedCtx
-				capturedCtxMu.Unlock()
 				if rCtx != nil {
 					<-rCtx.Done()
+					if errors.Is(rCtx.Err(), context.Canceled) {
+						runCtxCanceledByUs.Store(true)
+					}
 				}
 			})
 		},
@@ -1969,7 +1988,7 @@ func TestCR024_R6_ShutdownAfterRunnerFailedKeepsRunFailedAndConsistent(t *testin
 	exec, err = runs.NewCloudExecutor(runs.CloudExecutorConfig{
 		Env:            "test",
 		Dialect:        corestore.DialectSQLite,
-		Messages:       bStore.Messages(),
+		Messages:       msgRepo,
 		Runs:           bStore.Runs(),
 		Bus:            bus,
 		DriverResolver: reg.DriverForRole,
@@ -1990,6 +2009,11 @@ func TestCR024_R6_ShutdownAfterRunnerFailedKeepsRunFailedAndConsistent(t *testin
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("timed out waiting for exec.Close after run.failed")
+	}
+
+	if !runCtxActiveBefore.Load() || !runCtxCanceledByUs.Load() {
+		t.Fatalf("expected active runCtx canceled by exec.Close before deriveCloudRunStatus (activeBefore=%v canceled=%v)",
+			runCtxActiveBefore.Load(), runCtxCanceledByUs.Load())
 	}
 
 	gotRun, err := bStore.Runs().Get(acctCtx, runRec.ID)
