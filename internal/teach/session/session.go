@@ -2624,9 +2624,33 @@ func newHugodDraftCompiler(a *botapp.App, blobs ports.Blobs, clk ports.Clock) Dr
 }
 
 func (c *hugodDraftCompiler) Compile(ctx context.Context, req compile.CompileRequest) (*compile.CompileResult, error) {
+	normEventsRef, refErr := normalizeEventsRef(req.EventsRef)
+	if refErr != nil {
+		return nil, refErr
+	}
+	req.EventsRef = normEventsRef
+
+	opts := compile.NormalizeOptions{StartURL: req.StartURL}
+	if req.NormalizeOptions != nil {
+		opts = *req.NormalizeOptions
+		if opts.StartURL == "" {
+			opts.StartURL = req.StartURL
+		}
+	}
+	if opts.Redactor == nil {
+		opts.Redactor = recorder.NewRedactor(opts.Scrubber)
+	}
+	for _, sec := range opts.KnownSecrets {
+		if sec != "" {
+			opts.Redactor.RegisterSecret(sec)
+		}
+	}
+	sharedOpts := opts
+	req.NormalizeOptions = &sharedOpts
+
 	hasEventSource := len(req.Events) > 0 ||
 		strings.TrimSpace(req.EventsPath) != "" ||
-		strings.TrimSpace(req.EventsRef) != ""
+		req.EventsRef != ""
 
 	// Only invoke the live upkeep model compiler when recorded events exist.
 	// If the upkeep model returns empty_recording or non-playbook output (such
@@ -2670,32 +2694,40 @@ func (c *hugodDraftCompiler) Compile(ctx context.Context, req compile.CompileReq
 	}
 
 	// Deterministic local fallback using Pass-1 compile.Normalize.
-	var norm *compile.NormalizeResult
-	var normErr error
-	opts := compile.NormalizeOptions{StartURL: req.StartURL}
-	if req.NormalizeOptions != nil {
-		opts = *req.NormalizeOptions
-		if opts.StartURL == "" {
-			opts.StartURL = req.StartURL
-		}
-	}
+	var rawEvents []recorder.Event
 	switch {
 	case len(req.Events) > 0:
-		norm, normErr = compile.Normalize(req.Events, opts)
+		rawEvents = req.Events
 	case strings.TrimSpace(req.EventsPath) != "":
-		norm, normErr = compile.NormalizeFile(req.EventsPath, opts)
-	case strings.TrimSpace(req.EventsRef) != "":
+		loadedEv, lErr := recorder.ReadEventsFile(req.EventsPath)
+		if lErr != nil {
+			return nil, lErr
+		}
+		rawEvents = loadedEv
+	case req.EventsRef != "":
 		if c.blobs == nil {
 			return nil, fmt.Errorf("%w: blob store is not configured for events_ref", ports.ErrInvalidInput)
 		}
-		sha := strings.TrimPrefix(strings.TrimSpace(req.EventsRef), "blob:")
-		rc, _, bErr := c.blobs.Get(ctx, sha)
+		rc, _, bErr := c.blobs.Get(ctx, req.EventsRef)
 		if bErr != nil {
 			return nil, fmt.Errorf("teach session: load events blob %q: %w", req.EventsRef, bErr)
 		}
-		norm, normErr = compile.NormalizeJSONL(io.LimitReader(rc, maxEventsBlobBytes), opts)
+		loadedEv, lErr := recorder.ReadEventsJSONL(io.LimitReader(rc, maxEventsBlobBytes))
 		_ = rc.Close()
+		if lErr != nil {
+			return nil, lErr
+		}
+		rawEvents = loadedEv
 	}
+
+	var norm *compile.NormalizeResult
+	var normErr error
+	if len(rawEvents) > 0 {
+		norm, normErr = compile.Normalize(rawEvents, opts)
+	}
+
+	hadSensitiveInput := (norm != nil && norm.HadSensitiveInput) ||
+		eventsHaveSensitiveInput(rawEvents, opts.Redactor, opts.KnownSecrets)
 
 	safeGoal := sanitizeFallbackGoal(req.Goal, opts.Redactor, opts.KnownSecrets)
 	if normErr != nil {
@@ -2734,7 +2766,7 @@ func (c *hugodDraftCompiler) Compile(ctx context.Context, req compile.CompileReq
 	}
 
 	approvalBoundaries := compile.DefaultApprovalBoundaries
-	if norm != nil && norm.HadSensitiveInput {
+	if hadSensitiveInput {
 		approvalBoundaries += "\n\n" + compile.SensitiveSignInApprovalNotice
 	}
 
@@ -2785,6 +2817,60 @@ func (c *hugodDraftCompiler) Compile(ctx context.Context, req compile.CompileReq
 		Normalized:  norm,
 		GeneratedAt: c.clock.Now().UTC(),
 	}, nil
+}
+
+func normalizeEventsRef(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	if strings.HasPrefix(trimmed, "blob:") {
+		sha := strings.TrimSpace(strings.TrimPrefix(trimmed, "blob:"))
+		if sha == "" {
+			return "", fmt.Errorf("%w: invalid events_ref blob digest", ports.ErrInvalidInput)
+		}
+		return sha, nil
+	}
+	return trimmed, nil
+}
+
+func eventsHaveSensitiveInput(events []recorder.Event, redactor *recorder.Redactor, knownSecrets []string) bool {
+	if len(events) == 0 {
+		return false
+	}
+	if redactor == nil {
+		redactor = recorder.NewRedactor(nil)
+	}
+	var keyBuf strings.Builder
+	flushKeyBuf := func() bool {
+		if keyBuf.Len() == 0 {
+			return false
+		}
+		assembled := keyBuf.String()
+		keyBuf.Reset()
+		return redactor.LooksLikeSecretValue(assembled) ||
+			redactor.ScrubText(assembled) != assembled ||
+			containsSecret(assembled, redactor, knownSecrets)
+	}
+	for _, ev := range events {
+		if ev.Sensitive {
+			return true
+		}
+		if redactor.RedactEvent(ev, nil).Sensitive {
+			return true
+		}
+		if ev.Value != "" && (redactor.ScrubText(ev.Value) != ev.Value || containsSecret(ev.Value, redactor, knownSecrets)) {
+			return true
+		}
+		if strings.EqualFold(strings.TrimSpace(ev.Kind), recorder.KindKey) && utf8.RuneCountInString(ev.Key) == 1 {
+			keyBuf.WriteString(ev.Key)
+			continue
+		}
+		if flushKeyBuf() {
+			return true
+		}
+	}
+	return flushKeyBuf()
 }
 
 func sanitizeFallbackGoal(raw string, redactor *recorder.Redactor, knownSecrets []string) string {

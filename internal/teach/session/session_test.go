@@ -1797,3 +1797,347 @@ func TestBugbotR2_6_SessionIDPathTraversalRejected(t *testing.T) {
 		t.Fatalf("recordings dir should not have been created for invalid IDs, err=%v", err)
 	}
 }
+
+type staticTestScrubber struct {
+	mu      sync.Mutex
+	secrets []string
+}
+
+func (s *staticTestScrubber) Register(secret string) {
+	if secret == "" {
+		return
+	}
+	s.mu.Lock()
+	s.secrets = append(s.secrets, secret)
+	s.mu.Unlock()
+}
+
+func (s *staticTestScrubber) ScrubString(in string) string {
+	s.mu.Lock()
+	list := append([]string(nil), s.secrets...)
+	s.mu.Unlock()
+	out := in
+	for _, sec := range list {
+		if sec != "" {
+			out = strings.ReplaceAll(out, sec, "[REDACTED]")
+		}
+	}
+	return out
+}
+
+func (s *staticTestScrubber) ScrubBytes(in []byte) []byte {
+	return []byte(s.ScrubString(string(in)))
+}
+
+// TestBugbotR3_1_BlobPrefixedEventsRefWithXAIUpkeepModel verifies Round 3
+// Finding 1: hugodDraftCompiler strips the `blob:` prefix from req.EventsRef
+// before invoking compile.Compiler.Compile so both live xAI upkeep compilation
+// and /fake/xai fallback succeed with `blob:<sha256>` references.
+func TestBugbotR3_1_BlobPrefixedEventsRefWithXAIUpkeepModel(t *testing.T) {
+	ctx, cancel := context.WithTimeout(ports.WithAccount(context.Background(), testAccountAcme), 10*time.Second)
+	defer cancel()
+
+	// Seed a real JSONL recording into memory blobs.
+	blobs := fakes.NewMemoryBlobs(ports.RealClock{})
+	var buf bytes.Buffer
+	if err := recorder.WriteEventsJSONL(&buf, []recorder.Event{
+		{Kind: recorder.KindNavigate, URL: "https://crm.acme.test/leads"},
+		{Kind: recorder.KindClick, URL: "https://crm.acme.test/leads", Target: &recorder.Target{Role: "button", Name: "Export CSV"}},
+	}); err != nil {
+		t.Fatalf("WriteEventsJSONL: %v", err)
+	}
+	blobInfo, err := blobs.Put(ctx, bytes.NewReader(buf.Bytes()), "application/x-ndjson")
+	if err != nil {
+		t.Fatalf("blobs.Put: %v", err)
+	}
+	prefixedRef := "blob:" + blobInfo.SHA256
+
+	t.Run("xai_live_playbook_succeeds_with_blob_prefix", func(t *testing.T) {
+		var chatCalls atomic.Int32
+		validPlaybookJSON, _ := json.Marshal(compile.Playbook{
+			Name:               "blob-exported-crm-leads",
+			Title:              "Blob Exported CRM Leads",
+			Description:        "Compiled by xAI upkeep model from blob: EventsRef.",
+			WhenToUse:          "Use when exporting Acme CRM leads.",
+			Steps:              []string{"Open Acme CRM leads.", "Click Export CSV."},
+			HowToCheck:         "Confirm the CSV download starts.",
+			WhatToReturn:       "Return the downloaded CSV filename.",
+			ApprovalBoundaries: compile.DefaultApprovalBoundaries,
+			FailureHandling:    compile.DefaultFailureHandling,
+		})
+		fakeModels := fakexai.NewHandler()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/chat/completions") {
+				chatCalls.Add(1)
+				var reqBody struct {
+					Stream bool   `json:"stream"`
+					Model  string `json:"model"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&reqBody)
+				if reqBody.Stream {
+					w.Header().Set("Content-Type", "text/event-stream")
+					chunk := map[string]any{
+						"id":     "chatcmpl-teach-blob",
+						"object": "chat.completion.chunk",
+						"model":  reqBody.Model,
+						"choices": []map[string]any{
+							{
+								"index": 0,
+								"delta": map[string]any{
+									"role":    "assistant",
+									"content": string(validPlaybookJSON),
+								},
+								"finish_reason": "stop",
+							},
+						},
+					}
+					rawChunk, _ := json.Marshal(chunk)
+					_, _ = w.Write([]byte("data: " + string(rawChunk) + "\n\ndata: [DONE]\n\n"))
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				resp := map[string]any{
+					"id":     "chatcmpl-teach-blob",
+					"object": "chat.completion",
+					"model":  reqBody.Model,
+					"choices": []map[string]any{
+						{
+							"index": 0,
+							"message": map[string]any{
+								"role":    "assistant",
+								"content": string(validPlaybookJSON),
+							},
+							"finish_reason": "stop",
+						},
+					},
+				}
+				_ = json.NewEncoder(w).Encode(resp)
+				return
+			}
+			fakeModels.ServeHTTP(w, r)
+		}))
+		defer srv.Close()
+
+		t.Setenv("XAI_API_KEY", "test-xai-blob-key-123456")
+		t.Setenv("XAI_BASE_URL", srv.URL+"/fake/xai/v1")
+
+		dir := t.TempDir()
+		app, err := botapp.New(ctx, botapp.Config{
+			DataDir:          dir,
+			SQLiteDSN:        filepath.Join(dir, "hugod.db"),
+			Blobs:            blobs,
+			DisableTelemetry: true,
+			InstallToken:     "test-install-token",
+			Registrars: []func(*botapp.App) error{
+				xai.Wire,
+				eventlog.Wire,
+				WireHugod,
+			},
+		})
+		if err != nil {
+			t.Fatalf("botapp.New: %v", err)
+		}
+		defer func() { _ = app.Close(context.Background()) }()
+
+		mgr := FromApp(app)
+		started, err := mgr.Start(ctx, StartRequest{
+			BotID: testBotAtlas,
+			Goal:  "Export CRM leads from blob",
+		})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		stopped, err := mgr.Stop(ctx, StopRequest{
+			SessionID: started.Recording.ID,
+			EventsRef: prefixedRef,
+		})
+		if err != nil {
+			t.Fatalf("Stop with blob: EventsRef failed under xAI upkeep model: %v", err)
+		}
+		if stopped.Recording.Status != StatusDrafted {
+			t.Fatalf("status = %q, want %q", stopped.Recording.Status, StatusDrafted)
+		}
+		if chatCalls.Load() == 0 {
+			t.Fatalf("expected xAI upkeep model to be invoked for blob: EventsRef")
+		}
+		if stopped.Card.Fields.Name != "blob-exported-crm-leads" {
+			t.Fatalf("expected model-compiled skill name %q, got %q", "blob-exported-crm-leads", stopped.Card.Fields.Name)
+		}
+		if !stopped.Card.HasReplay || stopped.Card.StepCount == 0 {
+			t.Fatalf("expected replay steps from blob: EventsRef, got %+v", stopped.Card)
+		}
+	})
+
+	t.Run("fake_xai_fallback_succeeds_with_blob_prefix", func(t *testing.T) {
+		var calls atomic.Int32
+		fakeHandler := fakexai.NewHandler()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			fakeHandler.ServeHTTP(w, r)
+		}))
+		defer srv.Close()
+
+		t.Setenv("XAI_API_KEY", "test-fake-xai-blob-key")
+		t.Setenv("XAI_BASE_URL", srv.URL+"/fake/xai/v1")
+
+		dir := t.TempDir()
+		app, err := botapp.New(ctx, botapp.Config{
+			DataDir:          dir,
+			SQLiteDSN:        filepath.Join(dir, "hugod.db"),
+			Blobs:            blobs,
+			DisableTelemetry: true,
+			InstallToken:     "test-install-token",
+			Registrars: []func(*botapp.App) error{
+				xai.Wire,
+				eventlog.Wire,
+				WireHugod,
+			},
+		})
+		if err != nil {
+			t.Fatalf("botapp.New: %v", err)
+		}
+		defer func() { _ = app.Close(context.Background()) }()
+
+		mgr := FromApp(app)
+		started, err := mgr.Start(ctx, StartRequest{
+			BotID: testBotScout,
+			Goal:  "Export leads via fake xAI fallback",
+		})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		stopped, err := mgr.Stop(ctx, StopRequest{
+			SessionID: started.Recording.ID,
+			EventsRef: prefixedRef,
+		})
+		if err != nil {
+			t.Fatalf("Stop with blob: EventsRef failed on /fake/xai fallback: %v", err)
+		}
+		if stopped.Recording.Status != StatusDrafted || !stopped.Card.HasReplay || stopped.Card.StepCount == 0 {
+			t.Fatalf("unexpected fallback draft card: status=%q card=%+v", stopped.Recording.Status, stopped.Card)
+		}
+		if calls.Load() == 0 {
+			t.Fatalf("expected /fake/xai to be attempted before fallback")
+		}
+	})
+
+	t.Run("empty_blob_prefix_rejected", func(t *testing.T) {
+		compiler := newHugodDraftCompiler(nil, blobs, ports.RealClock{})
+		if _, err := compiler.Compile(ctx, compile.CompileRequest{
+			SessionID: "01J000000000000000EMPTYBLB",
+			BotID:     testBotAtlas,
+			Goal:      "Export leads",
+			EventsRef: "blob:",
+		}); !errors.Is(err, ports.ErrInvalidInput) {
+			t.Fatalf("EventsRef='blob:' err = %v, want ErrInvalidInput", err)
+		}
+	})
+}
+
+// TestBugbotR3_2_FallbackSharesRedactorAndPreservesCredentialOnlySignInNotice
+// verifies Round 3 Finding 2:
+//  1. Fallback shares a single recorder.Redactor (with opts.Scrubber) across
+//     compile.Normalize and sanitizeFallbackGoal so secrets captured during
+//     normalization or known to opts.Scrubber never survive in Goal / SKILL.md.
+//  2. Credential-only recordings that normalize to compile.ErrEmptyRecording
+//     preserve sensitive-input state so compile.SensitiveSignInApprovalNotice
+//     is still enforced in ApprovalBoundaries and SKILL.md.
+func TestBugbotR3_2_FallbackSharesRedactorAndPreservesCredentialOnlySignInNotice(t *testing.T) {
+	ctx := ports.WithAccount(context.Background(), testAccountAcme)
+	compiler := newHugodDraftCompiler(nil, nil, ports.RealClock{})
+	base := time.Date(2026, 12, 12, 18, 0, 0, 0, time.UTC)
+
+	t.Run("captured_event_secret_scrubbed_from_goal", func(t *testing.T) {
+		const recordedPassword = "VelvetHammerCobalt99"
+		res, err := compiler.Compile(ctx, compile.CompileRequest{
+			SessionID: "01J000000000000000R3SEC001",
+			BotID:     testBotAtlas,
+			Goal:      "Export CRM leads after typing " + recordedPassword,
+			Events: []recorder.Event{
+				{At: base, Kind: recorder.KindNavigate, URL: "https://crm.acme.test/login"},
+				{
+					At:     base.Add(time.Second),
+					Kind:   recorder.KindInput,
+					URL:    "https://crm.acme.test/login",
+					Target: &recorder.Target{Role: "textbox", Name: "Password", CSS: "#password"},
+					Value:  recordedPassword,
+				},
+				{
+					At:     base.Add(2 * time.Second),
+					Kind:   recorder.KindClick,
+					URL:    "https://crm.acme.test/leads",
+					Target: &recorder.Target{Role: "button", Name: "Export CSV"},
+				},
+			},
+		})
+		if err != nil {
+			t.Fatalf("Compile: %v", err)
+		}
+		for label, text := range map[string]string{
+			"Title":       res.Playbook.Title,
+			"Description": res.Playbook.Description,
+			"WhenToUse":   res.Playbook.WhenToUse,
+			"SkillMD":     res.SkillMD,
+		} {
+			if strings.Contains(text, recordedPassword) {
+				t.Fatalf("%s leaked recorded password %q:\n%s", label, recordedPassword, text)
+			}
+		}
+		if !strings.Contains(res.Playbook.ApprovalBoundaries, compile.SensitiveSignInApprovalNotice) {
+			t.Fatalf("expected SensitiveSignInApprovalNotice, got %q", res.Playbook.ApprovalBoundaries)
+		}
+	})
+
+	t.Run("external_scrubber_applied_to_fallback_goal", func(t *testing.T) {
+		const vaultSecret = "CUSTOM-VAULT-VALUE-4242"
+		scrubber := &staticTestScrubber{}
+		scrubber.Register(vaultSecret)
+
+		res, err := compiler.Compile(ctx, compile.CompileRequest{
+			SessionID: "01J000000000000000R3SCRUB1",
+			BotID:     testBotAtlas,
+			Goal:      "Sync portal using " + vaultSecret,
+			NormalizeOptions: &compile.NormalizeOptions{
+				Scrubber: scrubber,
+			},
+		})
+		if err != nil {
+			t.Fatalf("Compile: %v", err)
+		}
+		if strings.Contains(res.SkillMD, vaultSecret) || strings.Contains(res.Playbook.Title, vaultSecret) {
+			t.Fatalf("external scrubber secret leaked into fallback draft:\n%s", res.SkillMD)
+		}
+	})
+
+	t.Run("credential_only_recording_preserves_signin_notice_and_scrubs_goal", func(t *testing.T) {
+		const onlyPass = "OnlyCredentialPass88"
+		// Only a sensitive password input event: compile.Normalize drops all
+		// steps and returns ErrEmptyRecording, triggering goal-only fallback.
+		res, err := compiler.Compile(ctx, compile.CompileRequest{
+			SessionID: "01J000000000000000R3CRED01",
+			BotID:     testBotAtlas,
+			Goal:      "Sign into Acme portal with " + onlyPass,
+			Events: []recorder.Event{
+				{
+					At:     base,
+					Kind:   recorder.KindInput,
+					URL:    "https://crm.acme.test/login",
+					Target: &recorder.Target{Role: "textbox", Name: "Password", CSS: "#password"},
+					Value:  onlyPass,
+				},
+			},
+		})
+		if err != nil {
+			t.Fatalf("Compile credential-only recording: %v", err)
+		}
+		if strings.Contains(res.SkillMD, onlyPass) || strings.Contains(res.Playbook.Title, onlyPass) {
+			t.Fatalf("credential-only password leaked into draft:\n%s", res.SkillMD)
+		}
+		if !strings.Contains(res.Playbook.ApprovalBoundaries, compile.SensitiveSignInApprovalNotice) {
+			t.Fatalf("credential-only recording dropped SensitiveSignInApprovalNotice: %q", res.Playbook.ApprovalBoundaries)
+		}
+		if !strings.Contains(res.SkillMD, compile.SensitiveSignInApprovalNotice) || !strings.Contains(res.SkillMD, "request_sign_in") {
+			t.Fatalf("credential-only SKILL.md missing SensitiveSignInApprovalNotice:\n%s", res.SkillMD)
+		}
+	})
+}
