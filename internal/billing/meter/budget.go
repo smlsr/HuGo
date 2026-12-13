@@ -13,6 +13,7 @@ import (
 
 	"go.opentelemetry.io/otel/attribute"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/hugo-ai/hugo/internal/buildinfo"
 	storebilling "github.com/hugo-ai/hugo/internal/store/billing"
@@ -227,6 +228,11 @@ func (r *BudgetRepo) PutIfVersion(ctx context.Context, budget ports.UsageBudget,
 			return err
 		}
 		if baseVersion == 0 {
+			if _, existingErr := r.getForScopeTx(ctx, tx, acct, strings.TrimSpace(budget.BotID)); existingErr == nil {
+				return ports.ErrConflict
+			} else if !errors.Is(existingErr, ports.ErrNotFound) {
+				return existingErr
+			}
 			id := strings.TrimSpace(budget.ID)
 			if id == "" {
 				id = storebilling.NewULID(now)
@@ -244,8 +250,16 @@ func (r *BudgetRepo) PutIfVersion(ctx context.Context, budget ports.UsageBudget,
 				UpdatedAt:          now,
 				CreatedAt:          now,
 			}
-			if err := tx.Create(&row).Error; err != nil {
-				return mapGormErr(err)
+			insertTx := tx
+			if r.dialect == storebilling.DialectPostgres {
+				insertTx = insertTx.Clauses(clause.OnConflict{DoNothing: true})
+			}
+			res := insertTx.Create(&row)
+			if res.Error != nil {
+				return mapGormErr(res.Error)
+			}
+			if res.RowsAffected == 0 {
+				return ports.ErrConflict
 			}
 			saved = row.toPort()
 			return nil

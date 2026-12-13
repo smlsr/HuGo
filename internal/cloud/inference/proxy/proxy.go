@@ -551,7 +551,7 @@ func (h *Handler) proxyEndpoint(w http.ResponseWriter, r *http.Request, spec end
 
 	// Step 1: Strict platform_managed vs tenant_byok separation (CR-012/CR-014).
 	if field, msg, rejected := checkBYOKHeaders(r); rejected {
-		h.logEvent(acctCtx, slog.LevelWarn, acctID, spec.headers.botID, spec.headers.runID, spec.headers.selectionID, "", "", "byok_rejected", 0)
+		h.logEvent(acctCtx, slog.LevelInfo, acctID, spec.headers.botID, spec.headers.runID, spec.headers.selectionID, "", "", "byok_rejected", 0)
 		httpx.FromError(w, r, &httpx.FieldError{Field: field, Message: msg})
 		return
 	}
@@ -582,7 +582,7 @@ func (h *Handler) proxyEndpoint(w http.ResponseWriter, r *http.Request, spec end
 
 	// Reject tenant BYOK fields or non-platform billing modes inside payload.
 	if field, msg, rejected := checkBYOKBody(payload); rejected {
-		h.logEvent(acctCtx, slog.LevelWarn, acctID, spec.headers.botID, spec.headers.runID, spec.headers.selectionID, "", "", "byok_rejected", 0)
+		h.logEvent(acctCtx, slog.LevelInfo, acctID, spec.headers.botID, spec.headers.runID, spec.headers.selectionID, "", "", "byok_rejected", 0)
 		httpx.FromError(w, r, &httpx.FieldError{Field: field, Message: msg})
 		return
 	}
@@ -652,7 +652,7 @@ func (h *Handler) proxyEndpoint(w http.ResponseWriter, r *http.Request, spec end
 
 	requestedModel := stringField(payload, "model")
 	if requestedModel != "" && strings.HasPrefix(strings.ToLower(requestedModel), "local:") {
-		h.logEvent(acctCtx, slog.LevelWarn, acctID, attr.botID, attr.runID, attr.selectionID, requestedModel, "", "byok_rejected", 0)
+		h.logEvent(acctCtx, slog.LevelInfo, acctID, attr.botID, attr.runID, attr.selectionID, requestedModel, "", "byok_rejected", 0)
 		httpx.FromError(w, r, &httpx.FieldError{
 			Field:   "/model",
 			Message: ErrBYOKNotAllowed.Error(),
@@ -697,7 +697,7 @@ func (h *Handler) proxyEndpoint(w http.ResponseWriter, r *http.Request, spec end
 			return
 		}
 		if field, msg, rejected := checkBYOKBody(payload); rejected {
-			h.logEvent(acctCtx, slog.LevelWarn, acctID, attr.botID, attr.runID, attr.selectionID, "", "", "byok_rejected", 0)
+			h.logEvent(acctCtx, slog.LevelInfo, acctID, attr.botID, attr.runID, attr.selectionID, "", "", "byok_rejected", 0)
 			httpx.FromError(w, r, &httpx.FieldError{Field: field, Message: msg})
 			return
 		}
@@ -707,7 +707,7 @@ func (h *Handler) proxyEndpoint(w http.ResponseWriter, r *http.Request, spec end
 			return
 		}
 		if strings.HasPrefix(strings.ToLower(requestedModel), "local:") {
-			h.logEvent(acctCtx, slog.LevelWarn, acctID, attr.botID, attr.runID, attr.selectionID, requestedModel, "", "byok_rejected", 0)
+			h.logEvent(acctCtx, slog.LevelInfo, acctID, attr.botID, attr.runID, attr.selectionID, requestedModel, "", "byok_rejected", 0)
 			httpx.FromError(w, r, &httpx.FieldError{
 				Field:   "/model",
 				Message: ErrBYOKNotAllowed.Error(),
@@ -737,7 +737,7 @@ func (h *Handler) proxyEndpoint(w http.ResponseWriter, r *http.Request, spec end
 			return
 		}
 		if errors.Is(err, ports.ErrNotFound) {
-			h.logEvent(acctCtx, slog.LevelWarn, acctID, attr.botID, attr.runID, attr.selectionID, requestedModel, "", "model_not_found", 0)
+			h.logEvent(acctCtx, slog.LevelInfo, acctID, attr.botID, attr.runID, attr.selectionID, requestedModel, "", "model_not_found", 0)
 			httpx.ErrorContext(w, acctCtx, http.StatusNotFound, httpx.CodeNotFound, errors.New("model not found or disabled"))
 			return
 		}
@@ -1059,7 +1059,7 @@ func (h *Handler) consumeStagedPrompt(
 	}
 
 	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(staged.ResolvedTarget)), "local:") {
-		h.logEvent(acctCtx, slog.LevelWarn, principal.AccountID, staged.BotID, attr.runID, staged.SelectionID, staged.ResolvedTarget, "", "byok_rejected", 0)
+		h.logEvent(acctCtx, slog.LevelInfo, principal.AccountID, staged.BotID, attr.runID, staged.SelectionID, staged.ResolvedTarget, "", "byok_rejected", 0)
 		httpx.FromError(w, r, &httpx.FieldError{
 			Field:   "/selection_id",
 			Message: ErrBYOKNotAllowed.Error(),

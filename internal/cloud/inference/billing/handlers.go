@@ -1091,7 +1091,7 @@ func (h *Handler) ReceiveBillingWebhook(w http.ResponseWriter, r *http.Request, 
 	})
 	if err != nil {
 		if errors.Is(err, ports.ErrBadSignature) {
-			h.logEvent(ctx, slog.LevelWarn, "", "", "", "webhook_bad_signature")
+			h.logEvent(ctx, slog.LevelInfo, "", "", "", "webhook_bad_signature")
 			httpx.ErrorContext(w, ctx, http.StatusUnauthorized, httpx.CodeInvalidCredentials, errors.New("invalid webhook signature"))
 			return
 		}
@@ -1411,7 +1411,7 @@ func (h *Handler) handlePutBillingBudget(w http.ResponseWriter, r *http.Request,
 	}, baseVersion)
 	if err != nil {
 		if errors.Is(err, ports.ErrConflict) {
-			h.logEvent(ctx, slog.LevelWarn, principal.AccountID, botID, "", "budget_version_conflict")
+			h.logEvent(ctx, slog.LevelInfo, principal.AccountID, botID, "", "budget_version_conflict")
 		}
 		httpx.FromError(w, r, err)
 		return

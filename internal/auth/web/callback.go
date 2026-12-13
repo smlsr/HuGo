@@ -55,7 +55,7 @@ func (h *Handler) SsoCallback(w http.ResponseWriter, r *http.Request, params gen
 	}
 
 	if code == "" || state == "" {
-		h.logEvent(ctx, slog.LevelWarn, "", "callback_invalid_state")
+		h.logEvent(ctx, slog.LevelInfo, "", "callback_invalid_state")
 		kit.WriteError(w, r, ssooidc.ErrBrowserState)
 		return
 	}
@@ -65,13 +65,15 @@ func (h *Handler) SsoCallback(w http.ResponseWriter, r *http.Request, params gen
 	cb, err := h.kit.Complete(ctx, code, state)
 	if err != nil {
 		outcome := "callback_complete_error"
+		level := slog.LevelWarn
 		switch {
 		case errors.Is(err, ssooidc.ErrBrowserState):
 			outcome = "callback_invalid_state"
+			level = slog.LevelInfo
 		case errors.Is(err, ssooidc.ErrProviderUnavailable):
 			outcome = "callback_provider_unavailable"
 		}
-		h.logEvent(ctx, slog.LevelWarn, "", outcome)
+		h.logEvent(ctx, level, "", outcome)
 		kit.WriteError(w, r, err)
 		return
 	}
@@ -86,7 +88,7 @@ func (h *Handler) SsoCallback(w http.ResponseWriter, r *http.Request, params gen
 		res, resolveErr := resolver.ResolveCallback(ctx, cb)
 		if resolveErr != nil {
 			// Never log ident.Email, cb.IDToken, or any token/secret on auth refusal.
-			h.logEvent(ctx, slog.LevelWarn, "", "callback_link_refused")
+			h.logEvent(ctx, slog.LevelInfo, "", "callback_link_refused")
 			kit.WriteError(w, r, resolveErr)
 			return
 		}
@@ -99,14 +101,14 @@ func (h *Handler) SsoCallback(w http.ResponseWriter, r *http.Request, params gen
 		ident, accounts, linkErr = h.kit.ValidateAndLink(ctx, cb.IDP, cb.IDToken, cb.Nonce)
 		if linkErr != nil {
 			// Never log ident.Email, cb.IDToken, or any token/secret on auth refusal.
-			h.logEvent(ctx, slog.LevelWarn, "", "callback_link_refused")
+			h.logEvent(ctx, slog.LevelInfo, "", "callback_link_refused")
 			kit.WriteError(w, r, linkErr)
 			return
 		}
 	}
 
 	if len(accounts) == 0 {
-		h.logEvent(ctx, slog.LevelWarn, "", "callback_link_refused")
+		h.logEvent(ctx, slog.LevelInfo, "", "callback_link_refused")
 		kit.WriteError(w, r, link.ErrUnknownUser)
 		return
 	}

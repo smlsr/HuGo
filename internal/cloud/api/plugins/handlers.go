@@ -247,7 +247,7 @@ func (h *Handler) handleInstallPlugin(w http.ResponseWriter, r *http.Request, pa
 
 	req, err := parseInstallRequest(bodyMap, strings.TrimSpace(r.Header.Get(HeaderDeviceID)))
 	if err != nil {
-		h.logEvent(ctx, slog.LevelWarn, acct, "", "installPlugin", req.Name, req.DeviceID, "validation_failed")
+		h.logEvent(ctx, slog.LevelInfo, acct, "", "installPlugin", req.Name, req.DeviceID, "validation_failed")
 		httpx.FromError(w, r, err)
 		return
 	}
@@ -315,7 +315,7 @@ func (h *Handler) handleUpdatePlugin(w http.ResponseWriter, r *http.Request, nam
 
 	req, err := parseUpdateRequest(name, bodyMap, strings.TrimSpace(r.Header.Get(HeaderDeviceID)))
 	if err != nil {
-		h.logEvent(ctx, slog.LevelWarn, acct, "", "updatePlugin", name, req.DeviceID, "validation_failed")
+		h.logEvent(ctx, slog.LevelInfo, acct, "", "updatePlugin", name, req.DeviceID, "validation_failed")
 		httpx.FromError(w, r, err)
 		return
 	}
@@ -355,7 +355,7 @@ func (h *Handler) handleUninstallPlugin(w http.ResponseWriter, r *http.Request, 
 	deviceID := strings.TrimSpace(r.Header.Get(HeaderDeviceID))
 	if deviceID != "" {
 		if err := validateDeviceID("/"+HeaderDeviceID, deviceID); err != nil {
-			h.logEvent(ctx, slog.LevelWarn, acct, "", "uninstallPlugin", name, "", "validation_failed")
+			h.logEvent(ctx, slog.LevelInfo, acct, "", "uninstallPlugin", name, "", "validation_failed")
 			httpx.FromError(w, r, err)
 			return
 		}
@@ -1427,7 +1427,7 @@ func logLevelForErr(err error) slog.Level {
 	if p.Status >= 500 {
 		return slog.LevelError
 	}
-	return slog.LevelWarn
+	return slog.LevelInfo
 }
 
 func outcomeForErr(err error) string {

@@ -458,7 +458,7 @@ func (h *Handler) ListAuditEvents(ctx context.Context, req gen.ListAuditEventsRe
 		Until:   req.Params.Until,
 	})
 	if valErr != nil {
-		h.logEvent(ctx, slog.LevelWarn, accountIDForLog(ctx), "", "", "validation_failed")
+		h.logEvent(ctx, slog.LevelInfo, accountIDForLog(ctx), "", "", "validation_failed")
 		return gen.ListAuditEvents422ApplicationProblemPlusJSONResponse{
 			ValidationApplicationProblemPlusJSONResponse: gen.ValidationApplicationProblemPlusJSONResponse(toGenProblem(ctx, *valErr)),
 		}, nil
@@ -515,7 +515,7 @@ func (h *Handler) ExportAuditEvents(ctx context.Context, req gen.ExportAuditEven
 		Until:   req.Params.Until,
 	})
 	if valErr != nil {
-		h.logEvent(ctx, slog.LevelWarn, accountIDForLog(ctx), "", "", "validation_failed")
+		h.logEvent(ctx, slog.LevelInfo, accountIDForLog(ctx), "", "", "validation_failed")
 		return gen.ExportAuditEvents422ApplicationProblemPlusJSONResponse{
 			ValidationApplicationProblemPlusJSONResponse: gen.ValidationApplicationProblemPlusJSONResponse(toGenProblem(ctx, *valErr)),
 		}, nil
@@ -523,7 +523,7 @@ func (h *Handler) ExportAuditEvents(ctx context.Context, req gen.ExportAuditEven
 
 	format, fmtErr := resolveExportFormat(req.Params.Format, requestMetaFromContext(ctx).accept)
 	if fmtErr != nil {
-		h.logEvent(ctx, slog.LevelWarn, accountIDForLog(ctx), q.botID, q.runID, "validation_failed")
+		h.logEvent(ctx, slog.LevelInfo, accountIDForLog(ctx), q.botID, q.runID, "validation_failed")
 		return gen.ExportAuditEvents422ApplicationProblemPlusJSONResponse{
 			ValidationApplicationProblemPlusJSONResponse: gen.ValidationApplicationProblemPlusJSONResponse(toGenProblem(ctx, *fmtErr)),
 		}, nil

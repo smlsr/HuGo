@@ -839,7 +839,7 @@ func (h *Handler) authorizeHandshake(
 			platformAllowed = allowed
 		}
 		if !platformAllowed {
-			h.logEvent(ctx, slog.LevelWarn, acctID, "", "", "cross_tenant_not_found")
+			h.logEvent(ctx, slog.LevelInfo, acctID, "", "", "cross_tenant_not_found")
 			enforcer.RejectCrossTenant(w, r, principal, authzObjEvent, authzActRead, h.auditor, h.enforcer, h.logger)
 			return enforcer.Principal{}, "", false
 		}
@@ -854,7 +854,7 @@ func (h *Handler) authorizeHandshake(
 		}
 		if !allowed {
 			h.recordRefusalAudit(ctx, principal, acctID, authzObjEvent, authzActRead, "openEventStream", "forbidden", http.StatusForbidden)
-			h.logEvent(ctx, slog.LevelWarn, acctID, "", "", "forbidden")
+			h.logEvent(ctx, slog.LevelInfo, acctID, "", "", "forbidden")
 			httpx.ErrorContext(w, ctx, http.StatusForbidden, httpx.CodeForbidden, errors.New("forbidden"))
 			return enforcer.Principal{}, "", false
 		}
@@ -882,13 +882,13 @@ func (h *Handler) writeHandshakeRefusal(
 		obj = authzObjBot
 	}
 	if status == http.StatusNotFound {
-		h.logEvent(ctx, slog.LevelWarn, acctID, "", "", "cross_tenant_not_found")
+		h.logEvent(ctx, slog.LevelInfo, acctID, "", "", "cross_tenant_not_found")
 		enforcer.RejectCrossTenant(w, r, principal, obj, authzActRead, h.auditor, h.enforcer, h.logger)
 		return
 	}
 	if status == http.StatusForbidden {
 		h.recordRefusalAudit(ctx, principal, acctID, obj, authzActRead, "openEventStream", "forbidden", http.StatusForbidden)
-		h.logEvent(ctx, slog.LevelWarn, acctID, "", "", "forbidden")
+		h.logEvent(ctx, slog.LevelInfo, acctID, "", "", "forbidden")
 		httpx.ErrorContext(w, ctx, http.StatusForbidden, httpx.CodeForbidden, errors.New("forbidden"))
 		return
 	}

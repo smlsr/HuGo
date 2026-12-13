@@ -167,12 +167,12 @@ func (h *Handler) SsoStart(w http.ResponseWriter, r *http.Request, params gen.Ss
 	loginHint := strings.TrimSpace(derefParam(params.LoginHint, r.URL.Query().Get("login_hint")))
 
 	if err := validateReturnToSyntax(returnTo); err != nil {
-		h.logEvent(ctx, slog.LevelWarn, "", "start_invalid_return_to")
+		h.logEvent(ctx, slog.LevelInfo, "", "start_invalid_return_to")
 		kit.WriteError(w, r, ssooidc.ErrReturnTo)
 		return
 	}
 	if idp == "" {
-		h.logEvent(ctx, slog.LevelWarn, "", "start_missing_idp")
+		h.logEvent(ctx, slog.LevelInfo, "", "start_missing_idp")
 		httpx.ErrorContext(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, httpx.Problem{
 			Status:  http.StatusUnprocessableEntity,
 			Code:    httpx.CodeValidationFailed,
@@ -182,7 +182,7 @@ func (h *Handler) SsoStart(w http.ResponseWriter, r *http.Request, params gen.Ss
 		return
 	}
 	if loginHint != "" && (len(loginHint) > maxLoginHintLength || strings.ContainsAny(loginHint, "\r\n")) {
-		h.logEvent(ctx, slog.LevelWarn, "", "start_invalid_login_hint")
+		h.logEvent(ctx, slog.LevelInfo, "", "start_invalid_login_hint")
 		httpx.ErrorContext(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, httpx.Problem{
 			Status:  http.StatusUnprocessableEntity,
 			Code:    httpx.CodeValidationFailed,

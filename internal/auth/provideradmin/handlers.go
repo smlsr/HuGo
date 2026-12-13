@@ -360,7 +360,7 @@ func (h *Handler) CreateOidcProvider(w http.ResponseWriter, r *http.Request, _ g
 
 		p, err := h.normalizeAndValidate(p)
 		if err != nil {
-			h.logOutcome(r.Context(), slog.LevelWarn, accountID, "create_validation_failed", slog.String("operation", "createOidcProvider"))
+			h.logOutcome(r.Context(), slog.LevelInfo, accountID, "create_validation_failed", slog.String("operation", "createOidcProvider"))
 			kit.WriteError(w, r, err)
 			return
 		}

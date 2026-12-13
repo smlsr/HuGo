@@ -784,6 +784,7 @@ func TestAC4_CasbinAllowsSeededOwnerWriteSelfInAcme(t *testing.T) {
 		User:    "owner@acme.test",
 		Account: "acme",
 		Env:     "local",
+		WorkDir: t.TempDir(),
 		Now:     st.clock.Now,
 	})
 	if err != nil {
@@ -802,6 +803,7 @@ func TestAC4_CasbinAllowsSeededOwnerWriteSelfInAcme(t *testing.T) {
 		User:    "nogrant@acme.test",
 		Account: "acme",
 		Env:     "local",
+		WorkDir: t.TempDir(),
 		Now:     st.clock.Now,
 	})
 	if err != nil {
@@ -837,6 +839,7 @@ func TestAC5_CrossTenantGlobexOwnerAddressingAcmeSelfReturns404AndAudits(t *test
 		User:    "owner@globex.test",
 		Account: "globex",
 		Env:     "local",
+		WorkDir: t.TempDir(),
 		Now:     st.clock.Now,
 	})
 	if err != nil {
@@ -908,6 +911,7 @@ func TestAC6_TestTokenLoginAllowedInLocalCiDevAndRefusedInProd(t *testing.T) {
 				User:    "owner@acme.test",
 				Account: "acme",
 				Env:     env,
+				WorkDir: t.TempDir(),
 				Now:     st.clock.Now,
 			})
 			if err != nil {
@@ -951,6 +955,7 @@ func TestAC6_TestTokenLoginAllowedInLocalCiDevAndRefusedInProd(t *testing.T) {
 				User:    "owner@acme.test",
 				Account: "acme",
 				Env:     "local",
+				WorkDir: t.TempDir(),
 				Now:     st.clock.Now,
 			})
 			if err != nil {
