@@ -23,6 +23,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/cloud/api/authloopback"
 	cloudauthproviders "github.com/hugo-ai/hugo/internal/cloud/api/authproviders"
 	botsapi "github.com/hugo-ai/hugo/internal/cloud/api/bots"
+	browserbackendsapi "github.com/hugo-ai/hugo/internal/cloud/api/browserbackends"
 	cloudchannels "github.com/hugo-ai/hugo/internal/cloud/api/channels"
 	"github.com/hugo-ai/hugo/internal/cloud/api/computerctl"
 	computersapi "github.com/hugo-ai/hugo/internal/cloud/api/computers"
@@ -171,4 +172,5 @@ func init() {
 	register(notificationsstore.WireCloud)
 	register(notificationsapi.WireApp)
 	register(authtoken.WireApp)
+	register(browserbackendsapi.WireApp)
 }

@@ -29,6 +29,7 @@ tags:
 - name: computers
 - name: computerctl
 - name: signin
+- name: browser
 - name: mcp
 - name: mcpgateway
 - name: plugins
@@ -147,6 +148,18 @@ paths:
     $ref: paths/bots.yaml#/~1api~1v1~1bots~1{botId}~1placement
   /api/v1/bots/{botId}/export:
     $ref: paths/bots.yaml#/~1api~1v1~1bots~1{botId}~1export
+  /api/v1/bots/{botId}/browser-routing:
+    $ref: paths/browser_backends.yaml#/~1api~1v1~1bots~1{botId}~1browser-routing
+  /api/v1/browser/backends:
+    $ref: paths/browser_backends.yaml#/~1api~1v1~1browser~1backends
+  /api/v1/browser/backends/{backendId}:
+    $ref: paths/browser_backends.yaml#/~1api~1v1~1browser~1backends~1{backendId}
+  /api/v1/browser/backends/{backendId}/test:
+    $ref: paths/browser_backends.yaml#/~1api~1v1~1browser~1backends~1{backendId}~1test
+  /api/v1/browser/routing:
+    $ref: paths/browser_backends.yaml#/~1api~1v1~1browser~1routing
+  /api/v1/browser/routing/preview:
+    $ref: paths/browser_backends.yaml#/~1api~1v1~1browser~1routing~1preview
   /api/v1/bots/{botId}/conversations:
     $ref: paths/conversations.yaml#/~1api~1v1~1bots~1{botId}~1conversations
   /api/v1/conversations/{conversationId}:
@@ -8610,3 +8623,386 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/NotificationEndpoint'
+    BrowserBackendKind:
+      type: string
+      enum:
+      - box-chromedp
+      - playwright-mcp
+      - playwright-persistent-mcp
+      - chrome-devtools-mcp
+      - browserbase-mcp
+      - kernel-mcp
+      - custom-mcp-browser
+    BrowserTier:
+      type: string
+      enum:
+      - tier1_stateless
+      - tier2_local_portal
+      - tier3_cloud_stealth
+    BrowserRunsOn:
+      type: string
+      enum:
+      - host
+      - computer
+      - cloud
+      - gateway
+    BrowserCredentialSource:
+      type: string
+      enum:
+      - none
+      - platform_secret
+      - byok
+      - vault_ref
+    BrowserBackendHealthState:
+      type: string
+      enum:
+      - unknown
+      - healthy
+      - degraded
+      - unhealthy
+      - disabled
+    BrowserRoutingMode:
+      type: string
+      enum:
+      - auto
+      - local_only
+      - cloud_stateless
+      - cloud_stealth
+    BrowserOfflineFallback:
+      type: string
+      enum:
+      - queue_and_notify
+      - fail_host_offline
+      - fallback_cloud_stealth
+    BrowserScreenshotMode:
+      type: string
+      enum:
+      - on_demand
+      - disabled
+      - always
+    BrowserBackend:
+      type: object
+      description: Non-secret projection of table `browser_backends` (`secret_enc` and tenant columns never returned).
+      required:
+      - id
+      - name
+      - kind
+      - tier
+      - runs_on
+      - enabled
+      - credential_source
+      - has_secret
+      - health
+      - version
+      - created_at
+      - updated_at
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        name:
+          type: string
+        kind:
+          $ref: '#/components/schemas/BrowserBackendKind'
+        tier:
+          $ref: '#/components/schemas/BrowserTier'
+        runs_on:
+          $ref: '#/components/schemas/BrowserRunsOn'
+        enabled:
+          type: boolean
+        endpoint_url:
+          type: string
+        config:
+          type: object
+          additionalProperties: true
+        credential_source:
+          $ref: '#/components/schemas/BrowserCredentialSource'
+        secret_ref:
+          type: string
+        has_secret:
+          type: boolean
+        health:
+          $ref: '#/components/schemas/BrowserBackendHealthState'
+        last_probed_at:
+          type: string
+          format: date-time
+        version:
+          type: integer
+          format: int64
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    CreateBrowserBackendRequest:
+      type: object
+      description: Request payload to create a tenant-scoped Browser MCP backend configuration.
+      required:
+      - name
+      - kind
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        kind:
+          $ref: '#/components/schemas/BrowserBackendKind'
+        runs_on:
+          $ref: '#/components/schemas/BrowserRunsOn'
+        enabled:
+          type: boolean
+        endpoint_url:
+          type: string
+        config:
+          type: object
+          additionalProperties: true
+        credential_source:
+          $ref: '#/components/schemas/BrowserCredentialSource'
+        secret_ref:
+          type: string
+        secret:
+          type: string
+          writeOnly: true
+          description: Optional write-only BYOK provider secret encrypted via KMS on write and never returned.
+    UpdateBrowserBackendRequest:
+      type: object
+      description: Request payload to update a Browser MCP backend with optimistic concurrency checking on `version`.
+      required:
+      - version
+      properties:
+        version:
+          type: integer
+          format: int64
+          minimum: 1
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        runs_on:
+          $ref: '#/components/schemas/BrowserRunsOn'
+        enabled:
+          type: boolean
+        endpoint_url:
+          type: string
+        config:
+          type: object
+          additionalProperties: true
+        credential_source:
+          $ref: '#/components/schemas/BrowserCredentialSource'
+        secret_ref:
+          type: string
+        secret:
+          type: string
+          writeOnly: true
+          description: Optional write-only BYOK provider secret replacing the KMS-encrypted ciphertext; never returned.
+        clear_secret:
+          type: boolean
+          description: When true, clears any stored KMS-encrypted BYOK secret on this backend.
+    BrowserBackendTestResult:
+      type: object
+      description: Non-secret health probe result returned by `POST /api/v1/browser/backends/{backendId}/test`.
+      required:
+      - backend_id
+      - kind
+      - ok
+      - health
+      - checked_at
+      properties:
+        backend_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        kind:
+          $ref: '#/components/schemas/BrowserBackendKind'
+        ok:
+          type: boolean
+        health:
+          $ref: '#/components/schemas/BrowserBackendHealthState'
+        latency_ms:
+          type: integer
+          format: int64
+        message:
+          type: string
+        checked_at:
+          type: string
+          format: date-time
+    BrowserRoutingRule:
+      type: object
+      description: Ordered domain-pattern routing rule attached to a `BrowserRoutingPolicy`.
+      required:
+      - priority
+      - domain_pattern
+      - mode
+      - offline_fallback
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        priority:
+          type: integer
+        domain_pattern:
+          type: string
+          minLength: 1
+        mode:
+          $ref: '#/components/schemas/BrowserRoutingMode'
+        backend_order:
+          type: array
+          items:
+            $ref: '#/components/schemas/BrowserBackendKind'
+        offline_fallback:
+          $ref: '#/components/schemas/BrowserOfflineFallback'
+        sticky_proxy:
+          type: boolean
+        proxy_country:
+          type: string
+        persistent_context:
+          type: boolean
+        locked:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+    BrowserRoutingPolicy:
+      type: object
+      description: Organization-default or per-bot browser routing policy and ordered domain rules.
+      required:
+      - id
+      - scope
+      - mode
+      - offline_fallback
+      - snapshot_first
+      - screenshot_mode
+      - rules
+      - version
+      - updated_at
+      properties:
+        id:
+          type: string
+        scope:
+          type: string
+          enum:
+          - org
+          - bot
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        mode:
+          $ref: '#/components/schemas/BrowserRoutingMode'
+        backend_order:
+          type: array
+          items:
+            $ref: '#/components/schemas/BrowserBackendKind'
+        offline_fallback:
+          $ref: '#/components/schemas/BrowserOfflineFallback'
+        snapshot_first:
+          type: boolean
+        screenshot_mode:
+          $ref: '#/components/schemas/BrowserScreenshotMode'
+        rules:
+          type: array
+          items:
+            $ref: '#/components/schemas/BrowserRoutingRule'
+        inherits_org_default:
+          type: boolean
+        version:
+          type: integer
+          format: int64
+        updated_at:
+          type: string
+          format: date-time
+    PutBrowserRoutingRequest:
+      type: object
+      description: Upsert payload for organization-default or per-bot browser routing policy and rules.
+      required:
+      - mode
+      - offline_fallback
+      - version
+      properties:
+        mode:
+          $ref: '#/components/schemas/BrowserRoutingMode'
+        backend_order:
+          type: array
+          items:
+            $ref: '#/components/schemas/BrowserBackendKind'
+        offline_fallback:
+          $ref: '#/components/schemas/BrowserOfflineFallback'
+        snapshot_first:
+          type: boolean
+        screenshot_mode:
+          $ref: '#/components/schemas/BrowserScreenshotMode'
+        rules:
+          type: array
+          items:
+            $ref: '#/components/schemas/BrowserRoutingRule'
+        version:
+          type: integer
+          format: int64
+          minimum: 0
+    BrowserRoutingPreviewRequest:
+      type: object
+      description: Dry-run request for `POST /api/v1/browser/routing/preview`.
+      required:
+      - url
+      properties:
+        url:
+          type: string
+          minLength: 1
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        run_origin:
+          type: string
+        placement:
+          type: string
+        host_online:
+          type: boolean
+        preferred_backend:
+          $ref: '#/components/schemas/BrowserBackendKind'
+    BrowserRoutingPreviewResponse:
+      type: object
+      description: Deterministic routing decision returned by `POST /api/v1/browser/routing/preview`.
+      required:
+      - tier
+      - mode
+      - backend_kind
+      - runs_on
+      - snapshot_first
+      - screenshot_mode
+      properties:
+        tier:
+          $ref: '#/components/schemas/BrowserTier'
+        mode:
+          $ref: '#/components/schemas/BrowserRoutingMode'
+        backend_kind:
+          $ref: '#/components/schemas/BrowserBackendKind'
+        backend_id:
+          type: string
+        fallback_order:
+          type: array
+          items:
+            $ref: '#/components/schemas/BrowserBackendKind'
+        runs_on:
+          $ref: '#/components/schemas/BrowserRunsOn'
+        offline_action:
+          $ref: '#/components/schemas/BrowserOfflineFallback'
+        matched_rule_id:
+          type: string
+        matched_scope:
+          type: string
+        locked:
+          type: boolean
+        snapshot_first:
+          type: boolean
+        screenshot_mode:
+          $ref: '#/components/schemas/BrowserScreenshotMode'
+        sticky_proxy:
+          type: boolean
+        proxy_country:
+          type: string
+        persistent_context:
+          type: boolean
+        reason:
+          type: string

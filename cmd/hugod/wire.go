@@ -11,6 +11,7 @@ import (
 	browsersignin "github.com/hugo-ai/hugo/internal/browser/signin"
 	cachemanager "github.com/hugo-ai/hugo/internal/cache/manager"
 	cloudaudit "github.com/hugo-ai/hugo/internal/cloud/api/audit"
+	browserbackendsapi "github.com/hugo-ai/hugo/internal/cloud/api/browserbackends"
 	computersapi "github.com/hugo-ai/hugo/internal/cloud/api/computers"
 	notificationsapi "github.com/hugo-ai/hugo/internal/cloud/api/notifications"
 	profileapi "github.com/hugo-ai/hugo/internal/cloud/api/profile"
@@ -78,4 +79,5 @@ func init() {
 	register(profileapi.WireHugod)
 	register(tokenpolicyapi.WireHugod)
 	register(notificationsapi.WireHugod)
+	register(browserbackendsapi.WireHugod)
 }
