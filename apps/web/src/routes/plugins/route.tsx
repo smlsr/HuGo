@@ -46,6 +46,38 @@ export function canonicalInstalledName(rawName: string | undefined): string {
   return slashIdx >= 0 ? trimmed.slice(slashIdx + 1) : trimmed;
 }
 
+function normalizePublisherId(value: string | undefined): string {
+  return (value ?? '').trim().toLowerCase();
+}
+
+function registryNamespaceFromEntry(entry: RegistryPlugin): string {
+  const explicitNs = normalizePublisherId(entry.namespace);
+  if (explicitNs) return explicitNs;
+  const name = (entry.name ?? '').trim();
+  const slashIdx = name.indexOf('/');
+  if (slashIdx > 0) {
+    return normalizePublisherId(name.slice(0, slashIdx));
+  }
+  return '';
+}
+
+export function matchesInstalledPublisher(
+  installedPublisher: string | undefined,
+  entry: RegistryPlugin,
+): boolean {
+  const expected = normalizePublisherId(installedPublisher);
+  if (!expected) return true;
+
+  const domain = normalizePublisherId(entry.verified_domain);
+  const ns = registryNamespaceFromEntry(entry);
+  const pubId = normalizePublisherId(entry.publisher_id);
+
+  if (!domain && !ns && !pubId) {
+    return false;
+  }
+  return expected === domain || expected === ns || expected === pubId;
+}
+
 function readStringArray(rec: Record<string, unknown>, key: string): string[] {
   const val = rec[key];
   if (!Array.isArray(val)) return [];
@@ -321,6 +353,7 @@ export function PluginsRoute() {
   const [updateTarget, setUpdateTarget] = useState<{
     installed: PluginInstall;
     registryName: string;
+    bareSlugFallback: boolean;
   } | null>(null);
 
   const [actionError, setActionError] = useState<string | null>(null);
@@ -332,10 +365,22 @@ export function PluginsRoute() {
     listingFilter === 'all' ? undefined : listingFilter,
   );
   const registryDetailQuery = useRegistryPluginDetailQuery(updateTarget?.registryName);
+  const publisherMismatch = Boolean(
+    updateTarget &&
+      registryDetailQuery.data &&
+      !matchesInstalledPublisher(updateTarget.installed.publisher, registryDetailQuery.data),
+  );
+  const blockUnverifiedBareSlugVersions = Boolean(
+    updateTarget?.bareSlugFallback &&
+      Boolean(updateTarget.installed.publisher?.trim()) &&
+      !registryDetailQuery.data,
+  );
   const needVersionsFallback =
     Boolean(updateTarget?.registryName) &&
     !registryDetailQuery.isPending &&
     !registryDetailQuery.isError &&
+    !publisherMismatch &&
+    !blockUnverifiedBareSlugVersions &&
     (!registryDetailQuery.data || !(registryDetailQuery.data.versions?.length));
   const versionsQuery = useRegistryVersionsQuery(updateTarget?.registryName, needVersionsFallback);
 
@@ -442,20 +487,17 @@ export function PluginsRoute() {
     setActionError(null);
     setActionNotice(null);
     const targetSlug = canonicalInstalledName(plugin.name);
-    const pubLower = plugin.publisher?.trim().toLowerCase();
     const matchingRegistry = registryItems.find((item) => {
       if (!item.name || canonicalInstalledName(item.name) !== targetSlug) {
         return false;
       }
-      if (!pubLower) return true;
-      const ns = item.namespace?.trim().toLowerCase();
-      const domain = item.verified_domain?.trim().toLowerCase();
-      if (!ns && !domain) return true;
-      return ns === pubLower || domain === pubLower;
+      return matchesInstalledPublisher(plugin.publisher, item);
     });
+    const registryName = matchingRegistry?.name ?? plugin.name;
     setUpdateTarget({
       installed: plugin,
-      registryName: matchingRegistry?.name ?? plugin.name,
+      registryName,
+      bareSlugFallback: !matchingRegistry && !plugin.name.includes('/'),
     });
   };
 
@@ -467,7 +509,9 @@ export function PluginsRoute() {
     registryDetailQuery.error ?? (needVersionsFallback ? versionsQuery.error : null);
 
   const latestUpdateVersion = useMemo<RegistryVersionSummary | null>(() => {
-    if (!updateTarget || updateVersionsLoading || updateVersionsError) return null;
+    if (!updateTarget || updateVersionsLoading || updateVersionsError || publisherMismatch) {
+      return null;
+    }
     const installedVer = updateTarget.installed.version ?? '0.0.0';
     const detail = registryDetailQuery.data;
     const candidateList: RegistryVersionSummary[] =
@@ -511,6 +555,7 @@ export function PluginsRoute() {
     updateTarget,
     updateVersionsLoading,
     updateVersionsError,
+    publisherMismatch,
     registryDetailQuery.data,
     versionsQuery.data,
   ]);
@@ -520,7 +565,7 @@ export function PluginsRoute() {
       ? 'loading'
       : updateVersionsError
         ? 'error'
-        : !registryDetailQuery.data && (versionsQuery.data?.length ?? 0) === 0
+        : publisherMismatch || (!registryDetailQuery.data && (versionsQuery.data?.length ?? 0) === 0)
           ? 'unlisted'
           : latestUpdateVersion
             ? 'available'

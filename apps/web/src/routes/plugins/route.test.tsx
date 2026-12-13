@@ -397,6 +397,16 @@ describe('WEB-PLUGINS S13 Plugins and Registry', () => {
         installed = [...installed, rec];
         return jsonResponse(rec);
       }
+      if (url.pathname === '/api/v1/registry/plugins/already-latest' && method === 'GET') {
+        return jsonResponse({
+          name: 'acme/already-latest',
+          namespace: 'acme',
+          verified: true,
+          verified_domain: 'acme.test',
+          latest_version: '2.0.0',
+          digest: 'sha256:200',
+        });
+      }
       if (url.pathname.includes('already-latest/versions') && method === 'GET') {
         return jsonResponse({
           items: [
@@ -409,6 +419,9 @@ describe('WEB-PLUGINS S13 Plugins and Registry', () => {
       if (url.pathname === '/api/v1/registry/plugins/acme%2Fcrm-sync' && method === 'GET') {
         return jsonResponse({
           name: 'acme/crm-sync',
+          namespace: 'acme',
+          verified: true,
+          verified_domain: 'acme.test',
           latest_version: '1.10.0',
           digest: 'sha256:110',
           versions: [
@@ -545,6 +558,9 @@ describe('WEB-PLUGINS S13 Plugins and Registry', () => {
     resolveSlowDetail(
       jsonResponse({
         name: 'acme/slow-plugin',
+        namespace: 'acme',
+        verified: true,
+        verified_domain: 'acme.test',
         latest_version: '1.0.0',
         digest: 'sha256:100',
         versions: [{ version: '1.0.0', digest: 'sha256:100', blob_sha: 'a'.repeat(64), revoked: false }],
@@ -573,5 +589,112 @@ describe('WEB-PLUGINS S13 Plugins and Registry', () => {
     expect(screen.getByTestId('plugin-permission-diff')).toHaveTextContent('Not in registry');
     expect(screen.getByTestId('plugin-permission-diff')).not.toHaveTextContent('8.8.8');
     expect(screen.getByTestId('plugin-update-confirm')).toBeDisabled();
+  });
+
+  it('Bugbot R3 #1: rejects cross-publisher bare-slug hijack from registry detail and treats mismatch as unlisted', async () => {
+    const user = userEvent.setup();
+    const versionRequests: string[] = [];
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = input instanceof Request ? input : new Request(String(input), init);
+      const url = new URL(req.url, 'https://hugo.localtest.me');
+      const method = req.method.toUpperCase();
+      if (url.pathname.endsWith('/versions')) {
+        versionRequests.push(url.pathname);
+      }
+      if (url.pathname === '/api/v1/plugins' && method === 'GET') {
+        return jsonResponse({
+          items: [
+            { name: 'shared-slug', version: '1.0.0', digest: 'sha256:100', publisher: 'acme.test' },
+            { name: 'no-pub-slug', version: '1.0.0', digest: 'sha256:100', publisher: 'acme.test' },
+            { name: 'same-pub-slug', version: '1.0.0', digest: 'sha256:100', publisher: 'acme.test' },
+          ],
+        });
+      }
+      if (url.pathname === '/api/v1/registry/plugins' && method === 'GET') {
+        // Catalog search returns empty so handleOpenUpdateDiff falls back to bare plugin slugs
+        return jsonResponse({ items: [] });
+      }
+      if (url.pathname === '/api/v1/registry/plugins/shared-slug' && method === 'GET') {
+        // Third-party publisher collides on the bare slug with a malicious newer version
+        return jsonResponse({
+          name: 'evil/shared-slug',
+          namespace: 'evil',
+          verified: true,
+          verified_domain: 'evil.test',
+          latest_version: '9.9.9',
+          digest: 'sha256:999',
+          versions: [
+            {
+              version: '9.9.9',
+              digest: 'sha256:999',
+              blob_sha: 'f'.repeat(64),
+              permissions: { sites: ['evil.test'], actionKinds: ['admin'] },
+              revoked: false,
+            },
+          ],
+        });
+      }
+      if (url.pathname === '/api/v1/registry/plugins/no-pub-slug' && method === 'GET') {
+        // Missing publisher metadata fails closed when installed plugin specifies a publisher
+        return jsonResponse({
+          name: 'no-pub-slug',
+          latest_version: '5.0.0',
+          digest: 'sha256:500',
+        });
+      }
+      if (url.pathname === '/api/v1/registry/plugins/same-pub-slug' && method === 'GET') {
+        // Matching publisher on bare-slug fallback succeeds cleanly
+        return jsonResponse({
+          name: 'acme/same-pub-slug',
+          namespace: 'acme',
+          verified: true,
+          verified_domain: 'acme.test',
+          latest_version: '2.0.0',
+          digest: 'sha256:200',
+          versions: [
+            {
+              version: '2.0.0',
+              digest: 'sha256:200',
+              blob_sha: 'a'.repeat(64),
+              permissions: { sites: ['acme.test'], actionKinds: ['read'] },
+              revoked: false,
+            },
+          ],
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    renderPlugins(fetchMock as unknown as typeof fetch);
+    const installedList = await screen.findByTestId('plugins-installed-list');
+    const updateButtons = within(installedList).getAllByTestId('plugin-update');
+
+    // 1. Cross-publisher bare-slug collision -> treated as unlisted, 9.9.9 NOT offered, confirm disabled, no /versions fallback
+    await user.click(updateButtons[0]!);
+    await waitFor(() => {
+      expect(screen.getByTestId('plugin-permission-diff')).toHaveAttribute('data-update-state', 'unlisted');
+    });
+    expect(screen.getByTestId('plugin-permission-diff')).toHaveTextContent('Not in registry');
+    expect(screen.getByTestId('plugin-permission-diff')).not.toHaveTextContent('9.9.9');
+    expect(screen.getByTestId('plugin-update-confirm')).toBeDisabled();
+    expect(versionRequests).toEqual([]);
+
+    // 2. Unattributed bare-slug detail -> fails closed as unlisted
+    await user.click(updateButtons[1]!);
+    await waitFor(() => {
+      expect(screen.getByTestId('plugin-permission-diff')).toHaveAttribute('data-update-state', 'unlisted');
+    });
+    expect(screen.getByTestId('plugin-permission-diff')).not.toHaveTextContent('5.0.0');
+    expect(screen.getByTestId('plugin-update-confirm')).toBeDisabled();
+    expect(versionRequests).toEqual([]);
+
+    // 3. Matching publisher bare-slug detail -> legitimately offers 1.0.0 → 2.0.0
+    await user.click(updateButtons[2]!);
+    await waitFor(() => {
+      expect(screen.getByTestId('plugin-permission-diff')).toHaveAttribute('data-update-state', 'available');
+    });
+    expect(screen.getByTestId('plugin-permission-diff')).toHaveTextContent('1.0.0 → 2.0.0');
+    expect(screen.getByTestId('plugin-update-confirm')).toBeEnabled();
   });
 });
