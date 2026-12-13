@@ -278,15 +278,22 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Install pinned appimagetool (v1.9.1) and verify SHA-256
+      - name: Install pinned appimagetool (v1.9.1) and type2-runtime (20251108) with SHA-256
         run: |
           set -euo pipefail
           tool_path="${RUNNER_TEMP}/appimagetool"
-          expected_sha256="ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
+          expected_tool_sha256="ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
           curl -fsSL "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage" -o "$tool_path"
-          printf '%s  %s\n' "$expected_sha256" "$tool_path" | sha256sum -c -
+          printf '%s  %s\n' "$expected_tool_sha256" "$tool_path" | sha256sum -c -
           chmod 0755 "$tool_path"
           echo "APPIMAGETOOL=${tool_path}" >> "$GITHUB_ENV"
+
+          runtime_path="${RUNNER_TEMP}/runtime-x86_64"
+          expected_runtime_sha256="2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d"
+          curl -fsSL "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64" -o "$runtime_path"
+          printf '%s  %s\n' "$expected_runtime_sha256" "$runtime_path" | sha256sum -c -
+          chmod 0644 "$runtime_path"
+          echo "APPIMAGE_RUNTIME_FILE=${runtime_path}" >> "$GITHUB_ENV"
 
       - name: Build Linux packages (.deb & AppImage) without signing secrets
         run: |
@@ -306,9 +313,9 @@ jobs:
               --arch amd64 \
               --allow-unsigned
           fi
-          rm -f "${RUNNER_TEMP}/appimagetool"
+          rm -f "${RUNNER_TEMP}/appimagetool" "${RUNNER_TEMP}/runtime-x86_64"
 
-      - name: GPG-sign Linux APT metadata and verify packages
+      - name: GPG-sign Linux APT metadata
         if: ${{ env.DRY_RUN != '1' }}
         env:
           HUGO_APT_GPG_PRIVATE_KEY: ${{ secrets.HUGO_APT_GPG_PRIVATE_KEY }}
@@ -362,15 +369,19 @@ jobs:
               fh.write("\n")
           PYEOF
 
-          bash apps/hugo_app/packaging/linux/verify.sh \
-            --deb "dist/native/linux/hugo_${VERSION}_amd64.deb" \
-            --appimage "dist/native/linux/HuGo-${VERSION}-x86_64.AppImage" \
-            --apt-dir "$apt_dir" \
-            --expected-version "$VERSION"
-
       - name: Clean up ephemeral GPG home
         if: always()
         run: rm -rf "${RUNNER_TEMP}/hugo-gnupg"
+
+      - name: Verify signed Linux packages (.deb, AppImage, APT keyring)
+        if: ${{ success() && env.DRY_RUN != '1' }}
+        run: |
+          set -euo pipefail
+          bash apps/hugo_app/packaging/linux/verify.sh \
+            --deb "dist/native/linux/hugo_${VERSION}_amd64.deb" \
+            --appimage "dist/native/linux/HuGo-${VERSION}-x86_64.AppImage" \
+            --apt-dir dist/native/linux/apt \
+            --expected-version "$VERSION"
 
       - name: Upload Linux native artifact
         if: ${{ !inputs.dry_run }}

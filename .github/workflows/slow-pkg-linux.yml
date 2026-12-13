@@ -176,17 +176,28 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Install appimagetool
+      - name: Install pinned appimagetool (v1.9.1) and type2-runtime (20251108) with SHA-256
         run: |
           set -euo pipefail
           arch_tag="x86_64"
+          expected_tool_sha256="ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
+          expected_runtime_sha256="2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d"
           if [ "${TARGET_ARCH}" = "arm64" ]; then
             arch_tag="aarch64"
+            expected_tool_sha256="f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158"
+            expected_runtime_sha256="00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444"
           fi
           tool_path="${RUNNER_TEMP}/appimagetool"
-          curl -fsSL "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${arch_tag}.AppImage" -o "$tool_path"
+          curl -fsSL "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-${arch_tag}.AppImage" -o "$tool_path"
+          printf '%s  %s\n' "$expected_tool_sha256" "$tool_path" | sha256sum -c -
           chmod 0755 "$tool_path"
           echo "APPIMAGETOOL=${tool_path}" >> "$GITHUB_ENV"
+
+          runtime_path="${RUNNER_TEMP}/runtime-${arch_tag}"
+          curl -fsSL "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-${arch_tag}" -o "$runtime_path"
+          printf '%s  %s\n' "$expected_runtime_sha256" "$runtime_path" | sha256sum -c -
+          chmod 0644 "$runtime_path"
+          echo "APPIMAGE_RUNTIME_FILE=${runtime_path}" >> "$GITHUB_ENV"
 
       - name: Build stamped Flutter Linux desktop bundle and hugod sidecar
         run: |

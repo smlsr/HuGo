@@ -174,24 +174,39 @@ assert "--artifact-dir dist/native/windows" in win_run, "windows verify.sh must 
 assert "--version \"$VERSION\"" in win_run, "windows verify.sh must pass --version"
 assert "WINDOWS_SIGN_PFX_BASE64" in raw, "windows job must pass WINDOWS_SIGN_PFX_BASE64"
 
-lin_run = "\n".join(str(s.get("run", "")) for s in jobs["linux"]["steps"])
+lin_steps = jobs["linux"]["steps"]
+lin_run = "\n".join(str(s.get("run", "")) for s in lin_steps)
 assert "--deb " in lin_run and "--appimage " in lin_run and "--apt-dir " in lin_run, "linux verify.sh must pass --deb/--appimage/--apt-dir"
 assert "libgtk-3-dev" in lin_run, "linux job must install libgtk-3-dev and Linux build deps"
 assert "APPIMAGETOOL" in lin_run, "linux job must install appimagetool and export APPIMAGETOOL"
-assert "/releases/download/continuous/appimagetool" not in lin_run, "linux job must pin appimagetool release tag instead of mutable continuous"
-assert "sha256sum -c -" in lin_run, "linux job must verify appimagetool SHA-256 checksum"
+assert "APPIMAGE_RUNTIME_FILE" in lin_run, "linux job must install pinned type2-runtime and export APPIMAGE_RUNTIME_FILE"
+assert "/releases/download/continuous/" not in lin_run, "linux job must pin appimagetool and type2-runtime release tags instead of mutable continuous"
+assert lin_run.count("sha256sum -c -") >= 2, "linux job must verify SHA-256 checksums for both appimagetool and type2-runtime"
 assert "--enable-linux-desktop" in lin_run, "linux job must run flutter config --enable-linux-desktop"
 assert "HUGO_APT_GPG_KEY_ID" in raw, "linux job must pass HUGO_APT_GPG_KEY_ID"
-for step in jobs["linux"]["steps"]:
+gpg_cleanup_idx = -1
+verify_signed_idx = -1
+for idx, step in enumerate(lin_steps):
     srun = str(step.get("run", ""))
     senv = step.get("env") or {}
-    if "packaging/linux/build.sh" in srun or "APPIMAGETOOL" in srun:
+    if "rm -rf" in srun and "hugo-gnupg" in srun:
+        gpg_cleanup_idx = idx
+    if "packaging/linux/verify.sh" in srun and "--deb " in srun:
+        verify_signed_idx = idx
+    if "packaging/linux/build.sh" in srun or "packaging/linux/verify.sh" in srun or "APPIMAGETOOL" in srun:
         assert "HUGO_APT_GPG_PRIVATE_KEY" not in senv and "HUGO_GPG_PRIVATE_KEY" not in senv and "HUGO_APT_GPG_PASSPHRASE" not in senv, (
-            "linux step invoking appimagetool/build.sh must not receive GPG signing secrets"
+            "linux step invoking appimagetool, build.sh, or verify.sh must not receive GPG signing secrets"
         )
+assert gpg_cleanup_idx >= 0 and verify_signed_idx > gpg_cleanup_idx, (
+    "linux verify.sh step must run AFTER ephemeral GPG home cleanup"
+)
 
 import os
 repo_root = os.path.dirname(os.path.dirname(os.path.dirname(path)))
+linux_build_sh = open(os.path.join(repo_root, "apps/hugo_app/packaging/linux/build.sh"), encoding="utf-8").read()
+assert "--runtime-file" in linux_build_sh and "APPIMAGE_RUNTIME_FILE" in linux_build_sh, (
+    "apps/hugo_app/packaging/linux/build.sh must support pinned APPIMAGE_RUNTIME_FILE / --runtime-file"
+)
 has_gemfile_lock = os.path.isfile(os.path.join(repo_root, "apps/hugo_app/Gemfile.lock"))
 for mobile_job in ("ios", "android"):
     steps = jobs[mobile_job]["steps"]

@@ -125,9 +125,67 @@ for plat in ("macos", "windows", "linux", "ios", "android", "extension"):
 PYEOF
 }
 
+# AC4: apps/hugo_app/packaging/linux/build.sh forwards pinned APPIMAGE_RUNTIME_FILE
+# via --runtime-file to appimagetool and fails closed in CI when APPIMAGE_RUNTIME_FILE is unset.
+test_AC4_linux_build_passes_pinned_runtime_file_and_fails_closed_in_ci() {
+  local work="${TMPDIR_BASE}/ac4-linux-runtime"
+  local bundle="${work}/bundle"
+  local hugod="${work}/hugod"
+  local fake_tool="${work}/fake-appimagetool"
+  local fake_runtime="${work}/runtime-x86_64"
+  local tool_args_log="${work}/tool-args.log"
+  local ver
+  ver="$(bash "${REPO_ROOT}/scripts/buildinfo.sh" --version)"
+
+  mkdir -p "${bundle}/lib" "${bundle}/data"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "${bundle}/hugo_app"
+  chmod 0755 "${bundle}/hugo_app"
+  printf 'stub-lib\n' > "${bundle}/lib/libflutter_linux_gtk.so"
+  printf 'stub-icu\n' > "${bundle}/data/icudtl.dat"
+  printf '#!/usr/bin/env bash\nprintf "%s\\n" "%s"\n' '%s' "$ver" > "$hugod"
+  chmod 0755 "$hugod"
+  printf 'pinned-runtime-bytes\n' > "$fake_runtime"
+
+  cat > "$fake_tool" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "\$@" > "${tool_args_log}"
+out_arg=""
+for a in "\$@"; do
+  out_arg="\$a"
+done
+printf '#!/usr/bin/env bash\nexit 0\n' > "\$out_arg"
+chmod 0755 "\$out_arg"
+EOF
+  chmod 0755 "$fake_tool"
+
+  # 1. With CI=true and APPIMAGE_RUNTIME_FILE unset, build.sh must fail closed.
+  local ci_rc=0
+  CI=true APPIMAGETOOL="$fake_tool" APPIMAGE_RUNTIME_FILE="" \
+    bash "${REPO_ROOT}/apps/hugo_app/packaging/linux/build.sh" \
+      --out-dir "${work}/out-fail" \
+      --arch amd64 \
+      --bundle-dir "$bundle" \
+      --hugod-bin "$hugod" \
+      --allow-unsigned >/dev/null 2>&1 || ci_rc=$?
+  [ "$ci_rc" -ne 0 ] || fail "expected build.sh to fail closed in CI when APPIMAGE_RUNTIME_FILE is unset"
+
+  # 2. With CI=true and pinned APPIMAGE_RUNTIME_FILE set, build.sh passes --runtime-file.
+  CI=true APPIMAGETOOL="$fake_tool" APPIMAGE_RUNTIME_FILE="$fake_runtime" \
+    bash "${REPO_ROOT}/apps/hugo_app/packaging/linux/build.sh" \
+      --out-dir "${work}/out-ok" \
+      --arch amd64 \
+      --bundle-dir "$bundle" \
+      --hugod-bin "$hugod" \
+      --allow-unsigned >/dev/null
+  grep -Fxq -- "--runtime-file" "$tool_args_log" || fail "appimagetool was not invoked with --runtime-file"
+  grep -Fxq -- "$fake_runtime" "$tool_args_log" || fail "appimagetool did not receive exact APPIMAGE_RUNTIME_FILE path"
+}
+
 run_test test_AC1_release_native_workflow_triggers_and_security
 run_test test_AC2_package_extension_stamps_version_and_checksums
 run_test test_AC3_release_manifest_aggregates_all_platforms_and_signs
+run_test test_AC4_linux_build_passes_pinned_runtime_file_and_fails_closed_in_ci
 
 printf 'release_native_test.sh: %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
