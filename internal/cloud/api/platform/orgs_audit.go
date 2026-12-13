@@ -234,6 +234,9 @@ func (h *Handler) UpdatePlatformOrg(w http.ResponseWriter, r *http.Request, acco
 
 	acctID := strings.TrimSpace(accountId)
 	acct, err := h.coreStore.Accounts().Get(ctx, acctID)
+	if errors.Is(err, ports.ErrNotFound) && acctID != "" {
+		acct, err = h.coreStore.Accounts().GetBySlug(ctx, strings.ToLower(acctID))
+	}
 	if err != nil {
 		if errors.Is(err, ports.ErrNotFound) {
 			httpx.ErrorContext(w, ctx, http.StatusNotFound, httpx.CodeNotFound, errors.New("organization not found"))
@@ -383,6 +386,9 @@ func (h *Handler) AssignPlatformUserMembership(w http.ResponseWriter, r *http.Re
 
 	uid := strings.TrimSpace(userId)
 	user, err := h.coreStore.Users().Get(ctx, uid)
+	if errors.Is(err, ports.ErrNotFound) && strings.Contains(uid, "@") {
+		user, err = h.coreStore.Users().GetByEmail(ctx, strings.ToLower(uid))
+	}
 	if err != nil {
 		if errors.Is(err, ports.ErrNotFound) {
 			httpx.ErrorContext(w, ctx, http.StatusNotFound, httpx.CodeNotFound, errors.New("user not found"))
@@ -417,6 +423,9 @@ func (h *Handler) AssignPlatformUserMembership(w http.ResponseWriter, r *http.Re
 		}
 		targetAcctID := strings.TrimSpace(*req.AccountId)
 		targetAcct, err := h.coreStore.Accounts().Get(ctx, targetAcctID)
+		if errors.Is(err, ports.ErrNotFound) && targetAcctID != "" {
+			targetAcct, err = h.coreStore.Accounts().GetBySlug(ctx, strings.ToLower(targetAcctID))
+		}
 		if err != nil {
 			if errors.Is(err, ports.ErrNotFound) {
 				httpx.ErrorContext(w, ctx, http.StatusNotFound, httpx.CodeNotFound, errors.New("target organization not found"))

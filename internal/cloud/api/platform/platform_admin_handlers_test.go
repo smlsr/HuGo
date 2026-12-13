@@ -103,6 +103,9 @@ func setupPlatformAdminTestEnv(t *testing.T) *platformAdminTestEnv {
 	if _, err := base.enforcer.AddGroupingPolicy(ctx, enforcer.SubjectForUser(platformAliasID), "role:operator", enforcer.DomainForAccount(acmeAccountID)); err != nil {
 		t.Fatalf("seed grouping platform-admin acme: %v", err)
 	}
+	if err := base.store.SetAccountKind(ctx, acmeAccountID, corestore.AccountKindOrg); err != nil {
+		t.Fatalf("seed acme account kind: %v", err)
+	}
 
 	// Apply platform_admin SQLite tables onto the same test DB so StoreGrantSyncer
 	// shares the exact SQL transaction with users + casbin_rule.
@@ -168,18 +171,18 @@ func setupPlatformAdminTestEnv(t *testing.T) *platformAdminTestEnv {
 		CoreStore:          base.store,
 		PlatformAdminStore: paStore,
 		Prober:             base.prober,
-		Plans:           base.plans,
-		VersionPolicies: base.versionPolicies,
-		Directory:       base.directory,
-		Prices:          base.meter,
-		Auditor:         base.auditChain,
-		Commands:        base.commands,
-		Forwarder:       base.forwarder,
-		PlatformAdmin:   paSvc,
-		PlatformBifrost: bfSvc,
-		PlatformOtel:    otelSvc,
-		Logger:          base.logger,
-		Clock:           base.clock,
+		Plans:              base.plans,
+		VersionPolicies:    base.versionPolicies,
+		Directory:          base.directory,
+		Prices:             base.meter,
+		Auditor:            base.auditChain,
+		Commands:           base.commands,
+		Forwarder:          base.forwarder,
+		PlatformAdmin:      paSvc,
+		PlatformBifrost:    bfSvc,
+		PlatformOtel:       otelSvc,
+		Logger:             base.logger,
+		Clock:              base.clock,
 	})
 
 	authn, err := enforcer.NewJWTAuthenticator(enforcer.JWTAuthenticatorConfig{

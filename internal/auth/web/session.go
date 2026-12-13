@@ -33,8 +33,8 @@ import (
 	"github.com/hugo-ai/hugo/internal/auth/directory"
 	"github.com/hugo-ai/hugo/internal/auth/kit"
 	"github.com/hugo-ai/hugo/internal/buildinfo"
-	"github.com/hugo-ai/hugo/internal/store/approvals"
 	"github.com/hugo-ai/hugo/internal/httpx"
+	"github.com/hugo-ai/hugo/internal/store/approvals"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	"github.com/hugo-ai/hugo/pkg/ports"
 )

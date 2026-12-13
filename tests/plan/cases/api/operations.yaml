@@ -127,6 +127,13 @@ cases:
   - viewer
   - approver
   cross_tenant: '404'
+- operationId: getAccountSummary
+  method: GET
+  path: /api/v1/accounts/{accountId}/summary
+  allow: *id003
+  deny:
+  - approver
+  cross_tenant: '404'
 - operationId: listMembers
   method: GET
   path: /api/v1/accounts/{accountId}/members
@@ -1559,6 +1566,102 @@ cases:
   cross_tenant: n/a
   path_params:
     adminId: plat-admin-3
+- operationId: listPlatformOrgs
+  method: GET
+  path: /api/v1/platform/orgs
+  allow: *id011
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: createPlatformOrg
+  method: POST
+  path: /api/v1/platform/orgs
+  allow: *id012
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+  body:
+    name: Catalog Probe Org
+    slug: catalog-probe-org
+    plan_id: pro
+    kind: org
+- operationId: updatePlatformOrg
+  method: PATCH
+  path: /api/v1/platform/orgs/{accountId}
+  allow: *id012
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+  path_params:
+    accountId: acme
+  body:
+    name: Acme Robotics
+    slug: acme
+    kind: org
+- operationId: listPlatformUsers
+  method: GET
+  path: /api/v1/platform/users
+  allow: *id011
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: assignPlatformUserMembership
+  method: PUT
+  path: /api/v1/platform/users/{userId}/membership
+  allow: *id012
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+  path_params:
+    userId: member@acme.test
+  body:
+    membership_type: member
+    account_id: acme
+    role: member
+- operationId: listPlatformAuditEvents
+  method: GET
+  path: /api/v1/platform/audit/events
+  allow: *id011
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: exportPlatformAuditEvents
+  method: GET
+  path: /api/v1/platform/audit/export
+  allow: *id011
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+  query:
+    format: json
 - operationId: listPlatformSecrets
   method: GET
   path: /api/v1/platform/secrets
