@@ -17,7 +17,8 @@
 #          cloud-ip and set-domain; `make cloud-ip` dry-runs; values.sh with a valid release JSON
 #          fixture renders global.siteDomain + edge.hosts and rejects an invalid --site-domain with
 #          exit 2 due to hostname validation.
-#   - AC5: .github/workflows/edge-ip.yml is workflow_dispatch only on ubuntu-slim, authenticates with
+#   - AC5: .github/workflows/edge-ip.yml supports workflow_dispatch and path-scoped Ready-for-Review
+#          pull_request (draft-guarded per CR-013, CR-020) on ubuntu-slim, authenticates with
 #          secrets.GCP_SA via google-github-actions/auth@v2, and passes inputs through env, never `run`.
 set -euo pipefail
 
@@ -595,12 +596,18 @@ path = sys.argv[1]
 text = open(path, encoding="utf-8").read()
 doc = yaml.safe_load(text)
 on = doc.get("on", doc.get(True))
-assert set(on) == {"workflow_dispatch"}, on
+assert set(on) == {"workflow_dispatch", "pull_request"}, on
 inputs = on["workflow_dispatch"]["inputs"]
 assert inputs["env"]["default"] == "dev", inputs
 assert inputs["site_domain"]["default"] == "hugoai.smldev.net", inputs
+assert "operator_email" in inputs, inputs
+pr = on["pull_request"]
+assert pr["types"] == ["opened", "synchronize", "reopened", "ready_for_review"], pr
+assert pr["paths"] == [".github/workflows/edge-ip.yml", "scripts/cloud/provision-edge-ip.sh"], pr
 assert doc["permissions"] == {"contents": "read"}, doc["permissions"]
+assert doc["concurrency"]["group"] == "edge-ip-${{ inputs.env || 'dev' }}", doc["concurrency"]
 job = doc["jobs"]["reserve"]
+assert job["if"] == "github.event_name != 'pull_request' || github.event.pull_request.draft == false", job
 assert job["runs-on"] == "ubuntu-slim", job["runs-on"]
 steps = job["steps"]
 auth = [s for s in steps if str(s.get("uses", "")).startswith("google-github-actions/auth@")]
@@ -612,8 +619,9 @@ for s in run_steps:
     assert not re.search(r"\$\{\{\s*(inputs|github\.event|secrets)\.", s["run"]), f"interpolated expression in run: {s['run']}"
 final = run_steps[-1]
 assert final["run"].strip() == "bash scripts/cloud/provision-edge-ip.sh", final
-assert final["env"]["SITE_DOMAIN"] == "${{ inputs.site_domain }}", final
-assert final["env"]["ENV"] == "${{ inputs.env }}", final
+assert final["env"]["SITE_DOMAIN"] == "${{ inputs.site_domain || 'hugoai.smldev.net' }}", final
+assert final["env"]["ENV"] == "${{ inputs.env || 'dev' }}", final
+assert final["env"]["OPERATOR_EMAIL"] == "${{ inputs.operator_email || '' }}", final
 assert "make deploy" not in text, "edge-ip.yml must never deploy"
 PY
 }
