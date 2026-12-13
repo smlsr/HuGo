@@ -125,6 +125,13 @@ test.describe('smoke: seeded persona login through fake IdP', () => {
             'oidc-sso login must set HttpOnly hugo_refresh cookie',
           ).toBeTruthy();
           expect(refreshCookie!.httpOnly).toBe(true);
+          expect(
+            accessToken,
+            'oidc-sso login must yield a Bearer access token',
+          ).toBeTruthy();
+          if (!accessToken) {
+            throw new Error('oidc-sso login returned no Bearer access token');
+          }
           expect(accessToken.split('.').length).toBe(3);
           expect(meResp, 'GET /api/v1/me response should exist').not.toBeNull();
           expect(meResp!.status()).toBe(200);

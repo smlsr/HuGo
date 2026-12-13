@@ -1212,7 +1212,8 @@ func (h *Handler) handleLookupError(
 	err error,
 ) {
 	if errors.Is(err, context.Canceled) {
-		h.logEvent(r.Context(), slog.LevelInfo, principal.AccountID, botID, "", "client_canceled", op, 499)
+		h.logEvent(r.Context(), slog.LevelInfo, principal.AccountID, botID, "", "client_canceled", op, http.StatusRequestTimeout)
+		httpx.FromError(w, r, err)
 		return
 	}
 	if errors.Is(err, ports.ErrNotFound) {

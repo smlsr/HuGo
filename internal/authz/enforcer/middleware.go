@@ -573,13 +573,12 @@ func (m *Middleware) Handler(next http.Handler) http.Handler {
 			httpx.ErrorContext(w, r.Context(), http.StatusInternalServerError, httpx.CodeInternal, errors.New("authorization error"))
 			return
 		} else if hasTarget && !m.sameTenant(r.Context(), principal, targetRaw) {
-			// User-scoped objects (`self`, `profile`) are NEVER cross-tenant
-			// platform resources: reject with 404 + cross_tenant refusal audit
-			// even if the caller holds wildcard platform `role:operator` rules.
+			// Allow platform-scoped callers ONLY on platform/registry objects when
+			// Casbin explicitly permits `(sub, "*", obj, act)` — no role checks in
+			// code. User-scoped (`self`, `profile`) and tenant objects MUST always
+			// refuse a foreign tenant target with 404 not_found + cross_tenant audit.
 			platformAllowed := false
-			if !isUserScopedObject(op.Obj) {
-				// Allow platform-scoped callers ONLY when Casbin explicitly permits
-				// `(sub, "*", obj, act)` — no role checks in code.
+			if allowsCrossTenantPlatformAccess(op.Obj) {
 				var pErr error
 				platformAllowed, pErr = m.enforcer.Enforce(r.Context(), principal.Subject, PlatformDomain, op.Obj, op.Act)
 				if pErr != nil {
@@ -682,6 +681,10 @@ func RejectCrossTenant(
 
 func isUserScopedObject(obj string) bool {
 	return obj == "self" || obj == "profile"
+}
+
+func allowsCrossTenantPlatformAccess(obj string) bool {
+	return obj == "platform" || strings.HasPrefix(obj, "platform_") || obj == "registry"
 }
 
 func (m *Middleware) sameTenant(ctx context.Context, principal Principal, targetRaw string) bool {

@@ -1396,10 +1396,7 @@ func (h *Handler) handlePutBillingBudget(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	updatedBy := strings.TrimSpace(principal.UserID)
-	if updatedBy == "" {
-		updatedBy = strings.TrimPrefix(strings.TrimSpace(principal.Subject), "user:")
-	}
+	updatedBy := budgetUpdatedByID(principal)
 
 	saved, err := h.budgets.PutIfVersion(ctx, ports.UsageBudget{
 		AccountID:          principal.AccountID,
@@ -1430,6 +1427,22 @@ func (h *Handler) handlePutBillingBudget(w http.ResponseWriter, r *http.Request,
 	resp := budgetToGen(saved)
 	h.logEvent(ctx, slog.LevelInfo, principal.AccountID, botID, "", "budget_put_ok")
 	_ = httpx.WriteJSON(w, http.StatusOK, resp)
+}
+
+func budgetUpdatedByID(p enforcer.Principal) string {
+	id := strings.TrimSpace(p.UserID)
+	if id == "" {
+		subj := strings.TrimSpace(p.Subject)
+		if _, after, ok := strings.Cut(subj, ":"); ok {
+			id = strings.TrimSpace(after)
+		} else {
+			id = subj
+		}
+	}
+	if len(id) > 26 {
+		id = id[:26]
+	}
+	return id
 }
 
 func (h *Handler) evaluateSavedBudget(ctx context.Context, accountID string, b ports.UsageBudget) {

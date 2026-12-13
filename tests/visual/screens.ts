@@ -860,6 +860,23 @@ const VISUAL_BEARER_BYPASS_PATHS = new Set<string>([
   '/api/v1/healthz',
 ]);
 
+function readVisualJwtExp(token: string): number | undefined {
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 3 || !parts[1]) {
+      return undefined;
+    }
+    const payload = JSON.parse(
+      Buffer.from(parts[1], 'base64url').toString('utf8'),
+    ) as { exp?: unknown };
+    return typeof payload.exp === 'number' && Number.isFinite(payload.exp)
+      ? payload.exp
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function readVisualCachedAccessToken(statePath: string, origin: string): string | undefined {
   if (!fs.existsSync(statePath)) {
     return undefined;
@@ -870,7 +887,14 @@ function readVisualCachedAccessToken(statePath: string, origin: string): string 
     };
     const originEntry = parsed.origins?.find((o) => o.origin === origin);
     const token = originEntry?.localStorage?.find((i) => i.name === 'hugo.auth.session')?.value;
-    return typeof token === 'string' && token.split('.').length === 3 ? token : undefined;
+    if (typeof token !== 'string' || token.split('.').length !== 3) {
+      return undefined;
+    }
+    const jwtExp = readVisualJwtExp(token);
+    if (jwtExp !== undefined && jwtExp * 1000 <= Date.now() + 60_000) {
+      return undefined;
+    }
+    return token;
   } catch {
     return undefined;
   }
@@ -969,12 +993,55 @@ export async function openVisualPersonaContext(
       `${cleanBase}/api/v1/auth/sso/start?idp=${encodeURIComponent(idpSlug)}` +
       `&return_to=${encodeURIComponent(`${cleanBase}/`)}` +
       `&login_hint=${encodeURIComponent(persona)}`;
+
+    let capturedAccessToken = '';
+    let refreshDone: Promise<void> = Promise.resolve();
+    loginPage.on('response', (response) => {
+      if (
+        response.request().method() === 'POST' &&
+        response.url().startsWith(`${cleanBase}/api/v1/auth/refresh`) &&
+        response.status() === 200
+      ) {
+        refreshDone = response
+          .json()
+          .then((body: { access_token?: string; token?: string }) => {
+            const tok = (body?.access_token || body?.token || '').trim();
+            if (tok.split('.').length === 3) {
+              capturedAccessToken = tok;
+            }
+          })
+          .catch(() => {});
+      }
+    });
+
     const resp = await loginPage.goto(startUrl, { waitUntil: 'domcontentloaded' });
     if (!resp || resp.status() >= 400) {
       throw new Error(
         `SSO sign-in for ${persona} failed at ${startUrl}: HTTP ${resp ? resp.status() : 'no-response'}`,
       );
     }
+    // Wait for the SPA's initial auth bootstrap (`POST /api/v1/auth/refresh`)
+    // to settle so we never race against it on the single-use `hugo_refresh` cookie.
+    await loginPage.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {});
+    await refreshDone;
+
+    let landedOrigin = '';
+    try {
+      landedOrigin = new URL(loginPage.url()).origin;
+    } catch {
+      landedOrigin = '';
+    }
+    if (landedOrigin !== targetOrigin) {
+      const homeResp = await loginPage.goto(`${cleanBase}/`, { waitUntil: 'domcontentloaded' });
+      if (!homeResp || homeResp.status() >= 400) {
+        throw new Error(
+          `Opening ${cleanBase}/ after SSO callback failed: HTTP ${homeResp ? homeResp.status() : 'no-response'}`,
+        );
+      }
+      await loginPage.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {});
+      await refreshDone;
+    }
+
     // Include both `/` (`hugo_session`) and `/api/v1/auth` (`hugo_refresh` HttpOnly cookie),
     // excluding unauthenticated flow cookies such as `hugo_chooser`.
     const minValidUntilMs = Date.now() + 60_000;
@@ -993,22 +1060,9 @@ export async function openVisualPersonaContext(
         `SSO sign-in for ${persona} completed at ${loginPage.url()} without setting valid hugo_refresh or hugo_session cookies on ${cleanBase}`,
       );
     }
-    let landedOrigin = '';
-    try {
-      landedOrigin = new URL(loginPage.url()).origin;
-    } catch {
-      landedOrigin = '';
-    }
-    if (landedOrigin !== targetOrigin) {
-      const homeResp = await loginPage.goto(`${cleanBase}/`, { waitUntil: 'domcontentloaded' });
-      if (!homeResp || homeResp.status() >= 400) {
-        throw new Error(
-          `Opening ${cleanBase}/ after SSO callback failed: HTTP ${homeResp ? homeResp.status() : 'no-response'}`,
-        );
-      }
-    }
-    let accessToken = '';
-    if (primaryCookie.name === 'hugo_refresh') {
+
+    let accessToken = capturedAccessToken;
+    if (!accessToken && primaryCookie.name === 'hugo_refresh') {
       const refreshResp = await ctx.request.post(`${cleanBase}/api/v1/auth/refresh`, {
         headers: {
           'Idempotency-Key': `visual-refresh-${crypto.randomUUID()}`,
@@ -1018,22 +1072,29 @@ export async function openVisualPersonaContext(
       if (refreshResp.status() === 200) {
         const body = (await refreshResp.json()) as { access_token?: string; token?: string };
         accessToken = (body.access_token || body.token || '').trim();
+      } else {
+        throw new Error(
+          `Exchanging hugo_refresh for ${persona} at POST /api/v1/auth/refresh failed: HTTP ${refreshResp.status()}`,
+        );
       }
     }
     const nowSec = Math.floor(Date.now() / 1000);
-    const expiresSec =
+    const cookieExp =
       primaryCookie.expires > nowSec + 60
         ? Math.floor(primaryCookie.expires)
         : nowSec + 15 * 60;
+    const jwtExp = accessToken ? readVisualJwtExp(accessToken) : undefined;
+    const expiresSec =
+      jwtExp !== undefined && jwtExp > nowSec + 60
+        ? Math.min(Math.floor(jwtExp), cookieExp)
+        : cookieExp;
     await loginPage.evaluate(
       ({ email, exp, token }) => {
-        if (!window.localStorage.getItem('hugo.auth.persona')) {
-          window.localStorage.setItem(
-            'hugo.auth.persona',
-            JSON.stringify({ email, exp, mode: 'oidc-sso' }),
-          );
-          window.localStorage.setItem('hugo.auth.mode', 'oidc-sso');
-        }
+        window.localStorage.setItem(
+          'hugo.auth.persona',
+          JSON.stringify({ email, exp, mode: 'oidc-sso' }),
+        );
+        window.localStorage.setItem('hugo.auth.mode', 'oidc-sso');
         if (token) {
           window.localStorage.setItem('hugo.auth.session', token);
         }
