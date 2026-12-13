@@ -90,6 +90,13 @@ const FULL_PERMISSIONS: readonly PermissionCheck[] = [
   { obj: 'policy', act: 'read' },
   { obj: 'registry', act: 'read' },
   { obj: 'platform', act: 'read' },
+  { obj: 'prompt', act: 'read' },
+  { obj: 'board', act: 'read' },
+  { obj: 'dm', act: 'read' },
+  { obj: 'kv', act: 'read' },
+  { obj: 'calendar', act: 'read' },
+  { obj: 'run', act: 'read' },
+  { obj: 'attachment', act: 'read' },
 ];
 
 const VIEWER_PERMISSIONS: readonly PermissionCheck[] = [
@@ -552,5 +559,61 @@ describe('UIF-WEB-SHELL router, auth guard, navigation, permissions, and 5 scree
       'aria-disabled',
       'true',
     );
+  });
+
+  it('AC-B8/X8: ScreenGate shows loading while permissions are unresolved and enforces permissions on S46-S51 + alias routes', async () => {
+    // 1. Disallowed user visiting CR-018 collab routes sees shell-forbidden instead of firing API calls
+    const noCollabFetch = createStubFetch({
+      meStatus: 200,
+      permBody: { permissions: [{ obj: 'self', act: 'read' }] },
+    });
+    const deniedPaths = [
+      '/settings/prompts',
+      '/boards',
+      '/boards/01J0SEED000000000000BRD001/topics/01J0SEED000000000000BTP001',
+      '/bots/01J0SEED0000000000000B0T01/dms',
+      '/settings/kv',
+      '/calendar',
+      '/runs/01J0SEED000000000000RVN002/prompt-pack',
+      '/routines/01J0SEED000000000000RTN001/runs/ea2535336b5404f958fd58f601c50a0d',
+    ];
+    for (const p of deniedPaths) {
+      const hist = createMemoryHistory({ initialEntries: [p] });
+      const { unmount } = render(
+        <WebAppShell
+          buildInfo={STUB_BUILD_INFO}
+          history={hist}
+          queryClient={makeQueryClient()}
+          apiOptions={{ fetch: noCollabFetch }}
+        />,
+      );
+      expect(await screen.findByTestId('shell-forbidden')).toBeInTheDocument();
+      unmount();
+    }
+
+    // 2. While permissionsLoaded is false, ScreenGate renders loading state (never shell-forbidden)
+    const bundle = createHugoApiClient({ fetch: createStubFetch({ meStatus: 200 }) });
+    const pendingAuth = createAuthController({
+      apiClient: bundle.client,
+      tokenStore: createMemoryTokenStore(),
+      initialState: {
+        status: 'authenticated',
+        user: OWNER_USER,
+        permissions: new Set<string>(),
+        permissionsLoaded: false,
+      },
+    });
+    render(
+      <WebAppShell
+        buildInfo={STUB_BUILD_INFO}
+        authController={pendingAuth}
+        apiClient={bundle.client}
+        queryClient={makeQueryClient()}
+        history={createMemoryHistory({ initialEntries: ['/boards'] })}
+      />,
+    );
+    expect(await screen.findByTestId('screen-boards')).toBeInTheDocument();
+    expect(document.querySelector('[data-state="loading"]')).toBeInTheDocument();
+    expect(screen.queryByTestId('shell-forbidden')).not.toBeInTheDocument();
   });
 });
