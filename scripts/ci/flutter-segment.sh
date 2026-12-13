@@ -94,9 +94,38 @@ resolve_test_concurrency() {
     printf '1\n'
     return 0
   fi
-  local cpus="${GOMAXPROCS:-$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || printf '4')}"
-  if ! [[ "$cpus" =~ ^[1-9][0-9]*$ ]]; then
-    cpus=4
+  local cpus=""
+  if [ "${HUGO_CLOUDBUILD:-0}" = "1" ] || [ -n "${HUGO_CLOUDBUILD_ACTIVE_LANES:-}" ]; then
+    local total_cores="${CLOUDBUILD_TOTAL_CPUS:-$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || printf '4')}"
+    if ! [[ "$total_cores" =~ ^[1-9][0-9]*$ ]]; then
+      total_cores=4
+    fi
+    local active_lanes="${HUGO_CLOUDBUILD_ACTIVE_LANES:-1}"
+    if ! [[ "$active_lanes" =~ ^[1-9][0-9]*$ ]]; then
+      active_lanes=1
+    fi
+    if [ "$active_lanes" -le 1 ]; then
+      cpus="$total_cores"
+    else
+      cpus=$(( total_cores / active_lanes ))
+      [ "$cpus" -lt 2 ] && cpus=2
+      [ "$total_cores" -lt "$cpus" ] && cpus="$total_cores"
+    fi
+    if [[ "${GOMAXPROCS:-}" =~ ^[1-9][0-9]*$ ]] && [ "$GOMAXPROCS" -lt "$cpus" ]; then
+      cpus="$GOMAXPROCS"
+    fi
+    if [ "$active_lanes" -ge 4 ]; then
+      if [ "$cpus" -ge 4 ]; then
+        cpus=2
+      else
+        cpus=1
+      fi
+    fi
+  else
+    cpus="${GOMAXPROCS:-$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || printf '4')}"
+    if ! [[ "$cpus" =~ ^[1-9][0-9]*$ ]]; then
+      cpus=4
+    fi
   fi
   if [ "$cpus" -gt 8 ]; then
     cpus=8

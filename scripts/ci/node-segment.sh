@@ -207,6 +207,47 @@ sys.exit(0 if sys.argv[2] in scripts else 1)
 PYEOF
 }
 
+script_uses_vitest() {
+  python3 - "$1/package.json" "$2" <<'PYEOF'
+import json, sys
+pkg = json.load(open(sys.argv[1], encoding="utf-8"))
+cmd = str((pkg.get("scripts") or {}).get(sys.argv[2], ""))
+tokens = cmd.split()
+uses = ("vitest" in tokens) and not any(t.startswith("--maxWorkers") or t == "--max-workers" for t in tokens)
+sys.exit(0 if uses else 1)
+PYEOF
+}
+
+node_cb_workers=""
+if [ "${HUGO_CLOUDBUILD:-0}" = "1" ] || [ -n "${HUGO_CLOUDBUILD_ACTIVE_LANES:-}" ]; then
+  cb_total_cores="${CLOUDBUILD_TOTAL_CPUS:-$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || printf '4')}"
+  if ! [[ "$cb_total_cores" =~ ^[1-9][0-9]*$ ]]; then
+    cb_total_cores=4
+  fi
+  cb_active_lanes="${HUGO_CLOUDBUILD_ACTIVE_LANES:-1}"
+  if ! [[ "$cb_active_lanes" =~ ^[1-9][0-9]*$ ]]; then
+    cb_active_lanes=1
+  fi
+  if [ "$cb_active_lanes" -le 1 ]; then
+    cb_cores_per_lane="$cb_total_cores"
+  else
+    cb_cores_per_lane=$(( cb_total_cores / cb_active_lanes ))
+    [ "$cb_cores_per_lane" -lt 2 ] && cb_cores_per_lane=2
+    [ "$cb_total_cores" -lt "$cb_cores_per_lane" ] && cb_cores_per_lane="$cb_total_cores"
+  fi
+  if [[ "${GOMAXPROCS:-}" =~ ^[1-9][0-9]*$ ]] && [ "$GOMAXPROCS" -lt "$cb_cores_per_lane" ]; then
+    cb_cores_per_lane="$GOMAXPROCS"
+  fi
+  export UV_THREADPOOL_SIZE="$cb_cores_per_lane"
+  if [[ "${VITEST_MAX_WORKERS:-}" =~ ^[1-9][0-9]*$ ]]; then
+    node_cb_workers="${VITEST_MAX_WORKERS}"
+  else
+    node_cb_workers="$cb_cores_per_lane"
+    [ "$node_cb_workers" -gt 8 ] && node_cb_workers=8
+  fi
+  export VITEST_MAX_WORKERS="$node_cb_workers"
+fi
+
 ensure_node_modules
 
 case "$phase" in
@@ -217,7 +258,11 @@ case "$phase" in
     ;;
   unit)
     for dir in "${target_dirs[@]}"; do
-      pnpm --dir "$dir" run --if-present test
+      if [ -n "$node_cb_workers" ] && script_uses_vitest "$dir" "test"; then
+        pnpm --dir "$dir" run test --maxWorkers="${node_cb_workers}"
+      else
+        pnpm --dir "$dir" run --if-present test
+      fi
     done
     ;;
   contract)
