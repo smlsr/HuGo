@@ -4,7 +4,12 @@ import 'package:hugo_ui/hugo_ui.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../features/about/about.dart';
+import '../features/channels/screen.dart';
+import '../features/mcp_servers/screen.dart';
+import '../features/plugins/screen.dart';
 import '../features/profile/profile.dart';
+import '../features/routines/screen.dart';
+import '../features/skills/screen.dart';
 import '../platform/build_info.dart';
 import 'auth_state.dart';
 import 'logging.dart';
@@ -27,6 +32,7 @@ abstract final class HugoRoutes {
   static const String skills = '/skills'; // S12
   static const String plugins = '/plugins'; // S13
   static const String mcp = '/mcp'; // S14
+  static const String integrations = '/integrations'; // S37
   static const String companions = '/companions'; // S15
   static const String devices = '/devices'; // S16
   static const String models = '/models'; // S17
@@ -147,6 +153,7 @@ class HugoScreenRegistry {
     this.skillsBuilder,
     this.pluginsBuilder,
     this.mcpBuilder,
+    this.integrationsBuilder,
     this.companionsBuilder,
     this.devicesBuilder,
     this.modelsBuilder,
@@ -172,6 +179,7 @@ class HugoScreenRegistry {
   final ScreenBuilder? skillsBuilder;
   final ScreenBuilder? pluginsBuilder;
   final ScreenBuilder? mcpBuilder;
+  final ScreenBuilder? integrationsBuilder;
   final ScreenBuilder? companionsBuilder;
   final ScreenBuilder? devicesBuilder;
   final ScreenBuilder? modelsBuilder;
@@ -371,47 +379,36 @@ final hugoRouterProvider = Provider<GoRouter>((ref) {
             path: HugoRoutes.routines,
             builder: (BuildContext context, GoRouterState state) =>
                 registry.routinesBuilder?.call(context, state) ??
-                const HugoShellPlaceholderScreen(
-                  screenKey: Key('routines-page'),
-                  screenId: 'S11',
-                  title: 'Routines',
-                  subtitle:
-                      'List, create, pause, and inspect scheduled or event routines.',
-                ),
+                const RoutinesScreen(),
           ),
           GoRoute(
             path: HugoRoutes.skills,
             builder: (BuildContext context, GoRouterState state) =>
                 registry.skillsBuilder?.call(context, state) ??
-                const HugoShellPlaceholderScreen(
-                  screenKey: Key('skills-page'),
-                  screenId: 'S12',
-                  title: 'Skills',
-                  subtitle: 'Browse, author, import, and roll back skills.',
-                ),
+                const SkillsScreen(),
           ),
           GoRoute(
             path: HugoRoutes.plugins,
             builder: (BuildContext context, GoRouterState state) =>
                 registry.pluginsBuilder?.call(context, state) ??
-                const HugoShellPlaceholderScreen(
-                  screenKey: Key('plugins-page'),
-                  screenId: 'S13',
-                  title: 'Plugins and registry',
-                  subtitle:
-                      'Install, update, and remove plugins or browse the registry.',
-                ),
+                const PluginsScreen(),
           ),
           GoRoute(
             path: HugoRoutes.mcp,
             builder: (BuildContext context, GoRouterState state) =>
                 registry.mcpBuilder?.call(context, state) ??
+                const McpServersScreen(),
+          ),
+          GoRoute(
+            path: HugoRoutes.integrations,
+            builder: (BuildContext context, GoRouterState state) =>
+                registry.integrationsBuilder?.call(context, state) ??
                 const HugoShellPlaceholderScreen(
-                  screenKey: Key('mcp-page'),
-                  screenId: 'S14',
-                  title: 'MCP servers',
+                  screenKey: Key('integrations-page'),
+                  screenId: 'S37',
+                  title: 'Integrations Hub',
                   subtitle:
-                      'Paste server configs, test tools, sign in, and set tool policies.',
+                      'Browse top connectors, discovery settings, and domain routing policies.',
                 ),
           ),
           GoRoute(
@@ -455,13 +452,7 @@ final hugoRouterProvider = Provider<GoRouter>((ref) {
             builder: (BuildContext context, GoRouterState state) {
               final channelId = state.pathParameters['channelId'] ?? '';
               return registry.channelBuilder?.call(context, state) ??
-                  HugoShellPlaceholderScreen(
-                    screenKey: const Key('channel-page'),
-                    screenId: 'S19',
-                    title: 'Channel · $channelId',
-                    subtitle:
-                        'Collaborate with multiple bots in one channel conversation.',
-                  );
+                  ChannelScreen(channelId: channelId);
             },
           ),
           GoRoute(
