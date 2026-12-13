@@ -2141,3 +2141,318 @@ func TestBugbotR3_2_FallbackSharesRedactorAndPreservesCredentialOnlySignInNotice
 		}
 	})
 }
+
+// TestBugbotR4_1_SensitiveKeystrokeCoalescingModifiersBackspaceAndPassive
+// verifies Round 4 Finding 1: eventsHaveSensitiveInput coalesces keystrokes
+// like compile.Normalize across modifier keys (Shift, CapsLock, Control, Alt,
+// Meta, Dead), Backspace (both typo correction and typed-then-erased secrets),
+// Space/Spacebar, and passive non-focus-changing events (scroll, hover, wait,
+// screenshot, snapshot, note) while still flushing on real target/action
+// boundaries.
+func TestBugbotR4_1_SensitiveKeystrokeCoalescingModifiersBackspaceAndPassive(t *testing.T) {
+	ctx := ports.WithAccount(context.Background(), testAccountAcme)
+	compiler := newHugodDraftCompiler(nil, nil, ports.RealClock{})
+	base := time.Date(2026, 12, 12, 19, 0, 0, 0, time.UTC)
+
+	genericTarget := &recorder.Target{Role: "textbox", Name: "Search", CSS: "#q"}
+	const liveSecret = "sk-LIVE1234567890abcdef1234567890"
+
+	makeKeyEvents := func(seq []string, target *recorder.Target, frame string) []recorder.Event {
+		out := make([]recorder.Event, 0, len(seq))
+		for i, k := range seq {
+			out = append(out, recorder.Event{
+				At:     base.Add(time.Duration(i) * 10 * time.Millisecond),
+				Kind:   recorder.KindKey,
+				URL:    "https://app.acme.test/settings",
+				Frame:  frame,
+				Target: target,
+				Key:    k,
+			})
+		}
+		return out
+	}
+
+	assertCredentialOnlyNotice := func(t *testing.T, sessionID, goal, secret string, events []recorder.Event) {
+		t.Helper()
+		// Confirm compile.Normalize really returns ErrEmptyRecording (norm == nil)
+		// so this exercises the credential-only fallback path directly.
+		if _, normErr := compile.Normalize(events, compile.NormalizeOptions{}); !errors.Is(normErr, compile.ErrEmptyRecording) {
+			t.Fatalf("expected compile.ErrEmptyRecording for credential-only events, got %v", normErr)
+		}
+		res, err := compiler.Compile(ctx, compile.CompileRequest{
+			SessionID: sessionID,
+			BotID:     testBotAtlas,
+			Goal:      goal,
+			Events:    events,
+		})
+		if err != nil {
+			t.Fatalf("Compile: %v", err)
+		}
+		if secret != "" && (strings.Contains(res.SkillMD, secret) || strings.Contains(res.Playbook.Title, secret)) {
+			t.Fatalf("secret %q leaked into draft:\n%s", secret, res.SkillMD)
+		}
+		if !strings.Contains(res.Playbook.ApprovalBoundaries, compile.SensitiveSignInApprovalNotice) {
+			t.Fatalf("expected SensitiveSignInApprovalNotice in ApprovalBoundaries, got %q", res.Playbook.ApprovalBoundaries)
+		}
+		if !strings.Contains(res.SkillMD, compile.SensitiveSignInApprovalNotice) || !strings.Contains(res.SkillMD, "request_sign_in") {
+			t.Fatalf("expected SensitiveSignInApprovalNotice in SKILL.md:\n%s", res.SkillMD)
+		}
+	}
+
+	t.Run("shift_and_modifier_keys_mid_secret_credential_only", func(t *testing.T) {
+		// Type "sk-" then Shift + "L","I","V","E", CapsLock, Control, Alt, Meta, Dead, then rest of secret.
+		var seq []string
+		seq = append(seq, "s", "k", "-", "Shift", "L", "I", "V", "E", "CapsLock", "Control", "Alt", "Meta", "Dead")
+		for _, r := range "1234567890abcdef1234567890" {
+			seq = append(seq, string(r))
+		}
+		events := makeKeyEvents(seq, genericTarget, "")
+		assertCredentialOnlyNotice(
+			t,
+			"01J000000000000000R4MOD001",
+			"Configure token "+liveSecret+" in Acme",
+			liveSecret,
+			events,
+		)
+	})
+
+	t.Run("backspace_typo_correction_mid_secret_credential_only", func(t *testing.T) {
+		// Type "sk-LIVE", wrong chars "ZZ", two Backspaces, then remaining characters.
+		var seq []string
+		seq = append(seq, "s", "k", "-", "Shift", "L", "I", "V", "E", "Z", "Z", "Backspace", "Backspace")
+		for _, r := range "1234567890abcdef1234567890" {
+			seq = append(seq, string(r))
+		}
+		events := makeKeyEvents(seq, genericTarget, "")
+		assertCredentialOnlyNotice(
+			t,
+			"01J000000000000000R4BKSP01",
+			"Rotate token "+liveSecret,
+			liveSecret,
+			events,
+		)
+	})
+
+	t.Run("backspace_typed_then_erased_secret_still_detected", func(t *testing.T) {
+		// Type the entire secret, then erase all of it with Backspace so the
+		// final buffer is empty (compile.Normalize sees nothing and returns ErrEmptyRecording).
+		var seq []string
+		for _, r := range liveSecret {
+			if r >= 'A' && r <= 'Z' {
+				seq = append(seq, "Shift")
+			}
+			seq = append(seq, string(r))
+		}
+		for range len(liveSecret) {
+			seq = append(seq, "Backspace")
+		}
+		events := makeKeyEvents(seq, genericTarget, "")
+		assertCredentialOnlyNotice(
+			t,
+			"01J000000000000000R4ERAS01",
+			"Attempted entry of "+liveSecret,
+			liveSecret,
+			events,
+		)
+	})
+
+	t.Run("passive_events_and_space_mid_typing_credential_only", func(t *testing.T) {
+		// Interleave scroll, hover, wait, screenshot, snapshot, note, and "Space"/" "
+		// while typing "Bearer <jwt>" with no target so compile.Normalize returns ErrEmptyRecording.
+		const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyMSJ9.abc123def456ghi789"
+		var events []recorder.Event
+		at := base
+		addKey := func(k string) {
+			at = at.Add(5 * time.Millisecond)
+			events = append(events, recorder.Event{
+				At:   at,
+				Kind: recorder.KindKey,
+				URL:  "https://app.acme.test/auth",
+				Key:  k,
+			})
+		}
+		addPassive := func(kind string) {
+			at = at.Add(5 * time.Millisecond)
+			events = append(events, recorder.Event{
+				At:   at,
+				Kind: kind,
+				URL:  "https://app.acme.test/auth",
+			})
+		}
+
+		for _, r := range "Bearer" {
+			if r == 'B' {
+				addKey("Shift")
+			}
+			addKey(string(r))
+		}
+		addKey("Space")
+		addPassive("hover")
+		for i, r := range jwt {
+			if i == 5 {
+				addPassive(recorder.KindScroll)
+			}
+			if i == 15 {
+				addPassive("wait")
+			}
+			if i == 25 {
+				addPassive("screenshot")
+			}
+			if i == 35 {
+				addPassive(recorder.KindSnapshot)
+			}
+			if i == 45 {
+				addPassive(recorder.KindNote)
+			}
+			addKey(string(r))
+		}
+
+		assertCredentialOnlyNotice(
+			t,
+			"01J000000000000000R4PASS01",
+			"Paste auth header Bearer "+jwt,
+			jwt,
+			events,
+		)
+	})
+
+	t.Run("real_boundaries_flush_without_cross_field_concatenation", func(t *testing.T) {
+		// Typing the first half of a secret into field A, then crossing a real
+		// boundary (different Target, different Frame, click, navigate, submit,
+		// Enter, Tab, Escape) and typing the second half into field B must NOT
+		// concatenate across fields into a false-positive secret.
+		prefix := "sk-a"
+		suffix := "bbbbccccddddeeee"
+		probe := recorder.NewRedactor(nil)
+		if probe.LooksLikeSecretValue(prefix) || probe.ScrubText(prefix) != prefix {
+			t.Fatalf("test setup error: prefix %q should not be sensitive alone", prefix)
+		}
+		if probe.LooksLikeSecretValue(suffix) || probe.ScrubText(suffix) != suffix {
+			t.Fatalf("test setup error: suffix %q should not be sensitive alone", suffix)
+		}
+		if !probe.LooksLikeSecretValue(prefix+suffix) && probe.ScrubText(prefix+suffix) == prefix+suffix {
+			t.Fatalf("test setup error: concatenated %q must be detected as sensitive", prefix+suffix)
+		}
+		targetA := &recorder.Target{Role: "textbox", Name: "First", CSS: "#first"}
+		targetB := &recorder.Target{Role: "textbox", Name: "Second", CSS: "#second"}
+
+		cases := []struct {
+			name   string
+			events []recorder.Event
+		}{
+			{
+				name: "different_target",
+				events: append(
+					makeKeyEvents(splitRunes(prefix), targetA, ""),
+					makeKeyEvents(splitRunes(suffix), targetB, "")...,
+				),
+			},
+			{
+				name: "different_frame",
+				events: append(
+					makeKeyEvents(splitRunes(prefix), targetA, "frame-1"),
+					makeKeyEvents(splitRunes(suffix), targetA, "frame-2")...,
+				),
+			},
+			{
+				name: "click_other_target",
+				events: append(
+					append(makeKeyEvents(splitRunes(prefix), targetA, ""), recorder.Event{
+						At:     base.Add(time.Second),
+						Kind:   recorder.KindClick,
+						URL:    "https://app.acme.test/settings",
+						Target: targetB,
+					}),
+					makeKeyEvents(splitRunes(suffix), targetA, "")...,
+				),
+			},
+			{
+				name: "navigate_boundary",
+				events: append(
+					append(makeKeyEvents(splitRunes(prefix), targetA, ""), recorder.Event{
+						At:   base.Add(time.Second),
+						Kind: recorder.KindNavigate,
+						URL:  "https://app.acme.test/other",
+					}),
+					makeKeyEvents(splitRunes(suffix), targetA, "")...,
+				),
+			},
+			{
+				name: "submit_boundary",
+				events: append(
+					append(makeKeyEvents(splitRunes(prefix), targetA, ""), recorder.Event{
+						At:   base.Add(time.Second),
+						Kind: "submit",
+						URL:  "https://app.acme.test/settings",
+					}),
+					makeKeyEvents(splitRunes(suffix), targetA, "")...,
+				),
+			},
+			{
+				name: "enter_boundary",
+				events: append(
+					append(makeKeyEvents(splitRunes(prefix), targetA, ""), recorder.Event{
+						At:     base.Add(time.Second),
+						Kind:   recorder.KindKey,
+						URL:    "https://app.acme.test/settings",
+						Target: targetA,
+						Key:    "Enter",
+					}),
+					makeKeyEvents(splitRunes(suffix), targetA, "")...,
+				),
+			},
+			{
+				name: "tab_boundary",
+				events: append(
+					append(makeKeyEvents(splitRunes(prefix), targetA, ""), recorder.Event{
+						At:     base.Add(time.Second),
+						Kind:   recorder.KindKey,
+						URL:    "https://app.acme.test/settings",
+						Target: targetA,
+						Key:    "Tab",
+					}),
+					makeKeyEvents(splitRunes(suffix), targetA, "")...,
+				),
+			},
+			{
+				name: "escape_boundary",
+				events: append(
+					append(makeKeyEvents(splitRunes(prefix), targetA, ""), recorder.Event{
+						At:     base.Add(time.Second),
+						Kind:   recorder.KindKey,
+						URL:    "https://app.acme.test/settings",
+						Target: targetA,
+						Key:    "Escape",
+					}),
+					makeKeyEvents(splitRunes(suffix), targetA, "")...,
+				),
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				red := recorder.NewRedactor(nil)
+				if eventsHaveSensitiveInput(tc.events, red, nil) {
+					t.Fatalf("%s: expected boundary to flush keystroke buffer without cross-field secret false positive", tc.name)
+				}
+			})
+		}
+	})
+
+	t.Run("literal_space_key_preserved_for_bearer_secret", func(t *testing.T) {
+		const secretToken = "Bearer " + liveSecret
+		events := makeKeyEvents(splitRunes(secretToken), genericTarget, "")
+		red := recorder.NewRedactor(nil)
+		if !eventsHaveSensitiveInput(events, red, nil) {
+			t.Fatalf("expected literal space keystroke in %q to be preserved and detected", secretToken)
+		}
+	})
+}
+
+func splitRunes(s string) []string {
+	out := make([]string, 0, len(s))
+	for _, r := range s {
+		out = append(out, string(r))
+	}
+	return out
+}

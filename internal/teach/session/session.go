@@ -22,6 +22,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
@@ -2726,8 +2727,8 @@ func (c *hugodDraftCompiler) Compile(ctx context.Context, req compile.CompileReq
 		norm, normErr = compile.Normalize(rawEvents, opts)
 	}
 
-	hadSensitiveInput := (norm != nil && norm.HadSensitiveInput) ||
-		eventsHaveSensitiveInput(rawEvents, opts.Redactor, opts.KnownSecrets)
+	eventsSensitive := eventsHaveSensitiveInput(rawEvents, opts.Redactor, opts.KnownSecrets)
+	hadSensitiveInput := (norm != nil && norm.HadSensitiveInput) || eventsSensitive
 
 	safeGoal := sanitizeFallbackGoal(req.Goal, opts.Redactor, opts.KnownSecrets)
 	if normErr != nil {
@@ -2834,6 +2835,72 @@ func normalizeEventsRef(raw string) (string, error) {
 	return trimmed, nil
 }
 
+var sessionModifierOnlyKeys = map[string]struct{}{
+	"shift":        {},
+	"control":      {},
+	"ctrl":         {},
+	"alt":          {},
+	"altgraph":     {},
+	"meta":         {},
+	"os":           {},
+	"capslock":     {},
+	"numlock":      {},
+	"scrolllock":   {},
+	"fn":           {},
+	"fnlock":       {},
+	"dead":         {},
+	"unidentified": {},
+	"process":      {},
+}
+
+func sessionPrintableKeyRune(key string) (rune, bool) {
+	if strings.EqualFold(key, "Space") || strings.EqualFold(key, "Spacebar") {
+		return ' ', true
+	}
+	if utf8.RuneCountInString(key) != 1 {
+		return 0, false
+	}
+	r, _ := utf8.DecodeRuneInString(key)
+	if unicode.IsControl(r) {
+		return 0, false
+	}
+	return r, true
+}
+
+func sameEventTarget(a, b *recorder.Target) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	if a.TestID != "" && b.TestID != "" {
+		return a.TestID == b.TestID
+	}
+	if a.CSS != "" && b.CSS != "" {
+		return a.CSS == b.CSS
+	}
+	roleA := strings.ToLower(strings.TrimSpace(a.Role))
+	roleB := strings.ToLower(strings.TrimSpace(b.Role))
+	nameA := firstNonEmpty(strings.TrimSpace(a.Name), strings.TrimSpace(a.Label), strings.TrimSpace(a.Text))
+	nameB := firstNonEmpty(strings.TrimSpace(b.Name), strings.TrimSpace(b.Label), strings.TrimSpace(b.Text))
+	if roleA == "" || roleA != roleB || nameA == "" || !strings.EqualFold(nameA, nameB) {
+		return false
+	}
+	if len(a.Ancestors) > 0 && len(b.Ancestors) > 0 {
+		return slices.Equal(a.Ancestors, b.Ancestors)
+	}
+	return true
+}
+
+func registerSecretIfRaw(redactor *recorder.Redactor, raw string) {
+	if redactor == nil || raw == "" {
+		return
+	}
+	trimmed := strings.TrimSpace(raw)
+	if utf8.RuneCountInString(trimmed) < 4 || trimmed == "[REDACTED]" || (strings.HasPrefix(trimmed, "[secret:") && strings.HasSuffix(trimmed, "]")) {
+		return
+	}
+	redactor.RegisterSecret(raw)
+}
+
 func eventsHaveSensitiveInput(events []recorder.Event, redactor *recorder.Redactor, knownSecrets []string) bool {
 	if len(events) == 0 {
 		return false
@@ -2841,36 +2908,135 @@ func eventsHaveSensitiveInput(events []recorder.Event, redactor *recorder.Redact
 	if redactor == nil {
 		redactor = recorder.NewRedactor(nil)
 	}
-	var keyBuf strings.Builder
-	flushKeyBuf := func() bool {
-		if keyBuf.Len() == 0 {
+
+	var (
+		found        bool
+		keyRunes     []rune
+		keyTarget    *recorder.Target
+		keyURL       string
+		keyFrame     string
+		keySensitive bool
+	)
+
+	checkAssembled := func(assembled string) bool {
+		if assembled == "" {
 			return false
 		}
-		assembled := keyBuf.String()
-		keyBuf.Reset()
-		return redactor.LooksLikeSecretValue(assembled) ||
+		if keySensitive ||
+			redactor.LooksLikeSecretValue(assembled) ||
 			redactor.ScrubText(assembled) != assembled ||
-			containsSecret(assembled, redactor, knownSecrets)
-	}
-	for _, ev := range events {
-		if ev.Sensitive {
+			containsSecret(assembled, redactor, knownSecrets) {
+			registerSecretIfRaw(redactor, assembled)
 			return true
 		}
-		if redactor.RedactEvent(ev, nil).Sensitive {
-			return true
+		return false
+	}
+
+	flushKeyBuf := func() {
+		if len(keyRunes) > 0 {
+			if checkAssembled(string(keyRunes)) {
+				found = true
+			}
+			keyRunes = keyRunes[:0]
+		}
+		keyTarget = nil
+		keyURL = ""
+		keyFrame = ""
+		keySensitive = false
+	}
+
+	for _, ev := range events {
+		evSensitive := ev.Sensitive || redactor.RedactEvent(ev, nil).Sensitive
+		if evSensitive {
+			found = true
+			registerSecretIfRaw(redactor, ev.Value)
 		}
 		if ev.Value != "" && (redactor.ScrubText(ev.Value) != ev.Value || containsSecret(ev.Value, redactor, knownSecrets)) {
-			return true
+			found = true
+			registerSecretIfRaw(redactor, ev.Value)
 		}
-		if strings.EqualFold(strings.TrimSpace(ev.Kind), recorder.KindKey) && utf8.RuneCountInString(ev.Key) == 1 {
-			keyBuf.WriteString(ev.Key)
-			continue
-		}
-		if flushKeyBuf() {
-			return true
+
+		kind := strings.ToLower(strings.TrimSpace(ev.Kind))
+		switch kind {
+		case recorder.KindKey:
+			if ev.Sensitive {
+				flushKeyBuf()
+				continue
+			}
+			if ev.Key == "" {
+				continue
+			}
+			lowerKey := strings.ToLower(strings.TrimSpace(ev.Key))
+			if _, isMod := sessionModifierOnlyKeys[lowerKey]; isMod {
+				continue
+			}
+			if lowerKey == "enter" || lowerKey == "tab" || lowerKey == "escape" ||
+				ev.Key == "\n" || ev.Key == "\r" || ev.Key == "\t" {
+				flushKeyBuf()
+				continue
+			}
+			if len(keyRunes) > 0 {
+				targetChanged := ev.Target != nil && keyTarget != nil && !sameEventTarget(keyTarget, ev.Target)
+				urlChanged := keyURL != "" && ev.URL != "" && keyURL != ev.URL
+				frameChanged := keyFrame != "" && ev.Frame != "" && keyFrame != ev.Frame
+				if targetChanged || urlChanged || frameChanged {
+					flushKeyBuf()
+				}
+			}
+			if lowerKey == "backspace" {
+				if len(keyRunes) > 0 {
+					// Check before popping so a secret typed and then erased still triggers notice and scrubbing.
+					if checkAssembled(string(keyRunes)) {
+						found = true
+					}
+					keyRunes = keyRunes[:len(keyRunes)-1]
+				}
+				continue
+			}
+			ch, printable := sessionPrintableKeyRune(ev.Key)
+			if !printable {
+				continue
+			}
+			if len(keyRunes) == 0 {
+				keyTarget = ev.Target
+				keyURL = ev.URL
+				keyFrame = ev.Frame
+				keySensitive = evSensitive
+			} else {
+				if keyTarget == nil && ev.Target != nil {
+					keyTarget = ev.Target
+				}
+				if keyURL == "" && ev.URL != "" {
+					keyURL = ev.URL
+				}
+				if keyFrame == "" && ev.Frame != "" {
+					keyFrame = ev.Frame
+				}
+				if evSensitive {
+					keySensitive = true
+				}
+			}
+			keyRunes = append(keyRunes, ch)
+
+		case recorder.KindClick:
+			// Ignore a focus click on the same target while mid-typing keystrokes.
+			if len(keyRunes) > 0 && ev.Target != nil && keyTarget != nil && sameEventTarget(keyTarget, ev.Target) && !ev.Sensitive {
+				continue
+			}
+			flushKeyBuf()
+
+		case recorder.KindNavigate, recorder.KindInput, recorder.KindSelect, recorder.KindUpload, recorder.KindTab,
+			"submit", "focus", "blur", "change":
+			flushKeyBuf()
+
+		default:
+			// Passive non-focus-changing events (scroll, hover, wait, screenshot,
+			// snapshot, note, download, etc.) do not split typed keystrokes.
 		}
 	}
-	return flushKeyBuf()
+
+	flushKeyBuf()
+	return found
 }
 
 func sanitizeFallbackGoal(raw string, redactor *recorder.Redactor, knownSecrets []string) string {
