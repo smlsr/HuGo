@@ -5,6 +5,7 @@ PW_PROJECT ?= chromium
 PW_ALL_BROWSERS ?= 0
 PW_SPEC ?=
 PW_ARGS ?=
+FLUTTER_ARGS ?=
 VERIFY_ARGS ?=
 VERIFY_ALLOW_PLANNED ?= 0
 VERIFY_DATA_JSON ?=
@@ -117,8 +118,8 @@ verify: check-go ## Run full verification suite [ENV=] [AREA=web|api|data|flutte
 	if [ -z "$$env_name" ]; then env_name="$${HUGO_ENV:-local}"; fi; \
 	area_name="$$(printf '%s' "$(AREA)" | tr '[:upper:]' '[:lower:]')"; \
 	if [ "$$area_name" = "flutter" ]; then \
-		if [ ! -f "tests/flutter/cases.yaml" ]; then \
-			echo "verify: AREA=flutter has no tests/flutter/cases.yaml yet (delivered by Flutter verification tickets)" >&2; \
+		if [ ! -f "tests/flutter/cases.yaml" ] || [ ! -f "tests/flutter/run.sh" ]; then \
+			echo "verify: AREA=flutter requires tests/flutter/cases.yaml and tests/flutter/run.sh" >&2; \
 			exit 1; \
 		fi; \
 	fi; \
@@ -132,13 +133,31 @@ verify: check-go ## Run full verification suite [ENV=] [AREA=web|api|data|flutte
 	mkdir -p "$$out_dir"; \
 	pw_json="$$out_dir/.playwright-results.json"; \
 	pw_artifacts="$$out_dir/.playwright-artifacts"; \
-	rm -rf "$$pw_json" "$$pw_artifacts" "$$out_dir/screenshots"; \
+	flutter_json="$$out_dir/.flutter-results.json"; \
+	rm -rf "$$pw_json" "$$pw_artifacts" "$$flutter_json" "$$out_dir/screenshots"; \
 	run_pw=1; \
 	if [ "$(VERIFY_SKIP_PLAYWRIGHT)" = "1" ] || [ "$$area_name" = "api" ] || [ "$$area_name" = "data" ] || [ "$$area_name" = "flutter" ]; then \
 		run_pw=0; \
 	fi; \
 	pw_rc=0; \
 	pw_unsharded=-1; \
+	flutter_rc=0; \
+	if [ "$$area_name" = "flutter" ]; then \
+		flutter_cmd=(bash tests/flutter/run.sh \
+			--env="$$env_name" \
+			--base-url="$$base_url" \
+			--out-dir="$$out_dir" \
+			--results-json="$$flutter_json" \
+			--screenshots-dir="$$out_dir/screenshots"); \
+		if [ -n "$(SHARD)" ]; then \
+			flutter_cmd+=(--shard="$(SHARD)"); \
+		fi; \
+		if [ -n "$(FLUTTER_ARGS)" ]; then \
+			read -r -a extra_flutter_args <<<"$(FLUTTER_ARGS)"; \
+			flutter_cmd+=("$${extra_flutter_args[@]}"); \
+		fi; \
+		HUGO_ENV="$$env_name" HUGO_BASE_URL="$$base_url" "$${flutter_cmd[@]}" || flutter_rc=$$?; \
+	fi; \
 	if [ "$$run_pw" = "1" ]; then \
 		pw_base_args=(); \
 		if [ -n "$(PW_SPEC)" ]; then \
@@ -171,12 +190,16 @@ verify: check-go ## Run full verification suite [ENV=] [AREA=web|api|data|flutte
 		PLAYWRIGHT_ARTIFACTS_DIR="$$pw_artifacts" \
 			"$${pw_cmd[@]}" || pw_rc=$$?; \
 	fi; \
+	verify_shard="$(SHARD)"; \
+	if [ "$$area_name" = "flutter" ]; then \
+		verify_shard=""; \
+	fi; \
 	verify_cmd=($(GO) run -ldflags "$(BUILDINFO)" ./tests/harness/cmd/verify \
 		--mode=full \
 		--env="$$env_name" \
 		--base-url="$$base_url" \
 		--area="$$area_name" \
-		--shard="$(SHARD)" \
+		--shard="$$verify_shard" \
 		--out-dir="$$out_dir" \
 		--api-cases-dir="$(VERIFY_CASES_DIR)" \
 		--users-file="$(VERIFY_USERS_FILE)" \
@@ -193,6 +216,8 @@ verify: check-go ## Run full verification suite [ENV=] [AREA=web|api|data|flutte
 	fi; \
 	if [ -n "$(VERIFY_DATA_JSON)" ]; then \
 		verify_cmd+=(--data-json="$(VERIFY_DATA_JSON)"); \
+	elif [ "$$area_name" = "flutter" ] && [ -f "$$flutter_json" ]; then \
+		verify_cmd+=(--data-json="$$flutter_json"); \
 	fi; \
 	if [ -n "$(VERIFY_ARGS)" ]; then \
 		read -r -a extra_verify_args <<<"$(VERIFY_ARGS)"; \
@@ -212,6 +237,7 @@ verify: check-go ## Run full verification suite [ENV=] [AREA=web|api|data|flutte
 		fi; \
 		ENV="$$env_name" HUGO_ENV="$$env_name" HUGO_BASE_URL="$$base_url" "$${clean_cmd[@]}" || clean_logs_rc=$$?; \
 	fi; \
-	rm -rf "$$pw_json" "$$pw_artifacts"; \
+	rm -rf "$$pw_json" "$$pw_artifacts" "$$flutter_json"; \
+	if [ "$$flutter_rc" -ne 0 ]; then exit "$$flutter_rc"; fi; \
 	if [ "$$verify_rc" -ne 0 ]; then exit "$$verify_rc"; fi; \
 	exit "$$clean_logs_rc"
