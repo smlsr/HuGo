@@ -564,6 +564,236 @@ clickables:
   testid: link-code-submit
   expect: device linked message
   persona: owner@acme.test
+- screen: S33
+  route: /knowledge
+  testid: knowledge-layer-filter
+  expect: filters entries by agent_knowledge, task_knowledge, or global_knowledge
+  persona: owner@acme.test
+- screen: S33
+  route: /knowledge
+  testid: knowledge-save
+  expect: saves entry revision with optimistic baseRev conflict handling
+  persona: owner@acme.test
+- screen: S33
+  route: /knowledge
+  testid: knowledge-proposal-approve
+  expect: activates a proposed global_knowledge learning
+  persona: owner@acme.test
+- screen: S33
+  route: /knowledge
+  testid: knowledge-proposal-reject
+  expect: marks proposal rejected with reason
+  persona: owner@acme.test
+- screen: S33
+  route: /knowledge
+  testid: knowledge-promote
+  expect: promotes a validated agent_knowledge or task_knowledge entry to global_knowledge
+  persona: owner@acme.test
+- screen: S33
+  route: /knowledge
+  testid: knowledge-undo
+  expect: restores the selected prior revision
+  persona: owner@acme.test
+- screen: S34
+  route: /browser-backends
+  testid: browser-backend-add
+  expect: opens backend configuration modal
+  persona: owner@acme.test
+- screen: S34
+  route: /browser-backends
+  testid: browser-backend-save
+  expect: saves backend config and encrypted BYOK secret without returning secret
+  persona: owner@acme.test
+- screen: S34
+  route: /browser-backends
+  testid: browser-backend-toggle
+  expect: enables or disables backend
+  persona: owner@acme.test
+- screen: S34
+  route: /browser-backends
+  testid: browser-backend-test
+  expect: probes backend health and displays status badge and latency with text label
+  persona: owner@acme.test
+- screen: S34
+  route: /browser-backends
+  testid: devtools-optin-toggle
+  expect: toggles local hugod Chrome DevTools MCP consent with loopback and allowlist warning
+  persona: owner@acme.test
+- screen: S34
+  route: /browser-backends
+  testid: devtools-revoke-tabs
+  expect: immediately revokes all active Chrome DevTools MCP tab consents
+  persona: owner@acme.test
+- screen: S34
+  route: /browser-backends
+  testid: routing-scope-pick
+  expect: switches between Org Default and per-bot override
+  persona: owner@acme.test
+- screen: S34
+  route: /browser-backends
+  testid: routing-mode-pick
+  expect: selects routing mode auto, local_only, cloud_stateless, or cloud_stealth
+  persona: owner@acme.test
+- screen: S34
+  route: /browser-backends
+  testid: routing-rule-add
+  expect: adds an ordered domain-pattern routing rule and blocks local_only cloud fallback
+  persona: owner@acme.test
+- screen: S34
+  route: /browser-backends
+  testid: routing-rule-save
+  expect: saves policy and rules with optimistic version check
+  persona: owner@acme.test
+- screen: S34
+  route: /browser-backends
+  testid: routing-preview-run
+  expect: simulates URL and host online or offline state and shows winning tier and backend
+  persona: owner@acme.test
+- screen: S35
+  route: /research
+  testid: research-new-btn
+  expect: opens new research bundle dialog and launches Research Mode run
+  persona: owner@acme.test
+- screen: S35
+  route: /research
+  testid: research-bundle-row-<id>
+  expect: opens research bundle detail with sub-questions, sources, citations, and contradictions
+  persona: owner@acme.test
+- screen: S35
+  route: /research
+  testid: research-export-md
+  expect: downloads compiled Markdown deliverable
+  persona: owner@acme.test
+- screen: S35
+  route: /research
+  testid: research-export-html
+  expect: downloads compiled HTML deliverable
+  persona: owner@acme.test
+- screen: S35
+  route: /research
+  testid: research-export-pdf
+  expect: downloads compiled PDF deliverable
+  persona: owner@acme.test
+- screen: S35
+  route: /research
+  testid: research-cancel-btn
+  expect: cancels an active Gatherer run
+  persona: owner@acme.test
+- screen: S36
+  route: /storage
+  testid: storage-tier-default-select
+  expect: selects default storage tier cloud or host for device
+  persona: owner@acme.test
+- screen: S36
+  route: /storage
+  testid: storage-cache-cap-input
+  expect: configures device local cache cap in GB
+  persona: owner@acme.test
+- screen: S36
+  route: /storage
+  testid: storage-cache-save-btn
+  expect: saves storage tier and cache cap policy
+  persona: owner@acme.test
+- screen: S36
+  route: /storage
+  testid: storage-category-filter-<cat>
+  expect: filters cached objects by category
+  persona: owner@acme.test
+- screen: S36
+  route: /storage
+  testid: storage-object-pin-<sha>
+  expect: pins or unpins an individual cached object against LRU eviction
+  persona: owner@acme.test
+- screen: S36
+  route: /storage
+  testid: storage-clear-cache-btn
+  expect: clears evictable unpinned cache after confirmation without touching browser_auth_profiles
+  persona: owner@acme.test
+- screen: S37
+  route: /integrations
+  testid: integration-top20-card-<id>
+  expect: opens 1-click setup drawer for a Top 20 default connector
+  persona: owner@acme.test
+- screen: S37
+  route: /integrations
+  testid: integration-connect-btn-<id>
+  expect: starts OAuth 2.1 or API key connection flow
+  persona: owner@acme.test
+- screen: S37
+  route: /integrations
+  testid: integration-discover-input
+  expect: accepts a domain to scan via Cloud Directory, DNS/Poppy, and .well-known
+  persona: owner@acme.test
+- screen: S37
+  route: /integrations
+  testid: integration-discover-btn
+  expect: triggers on-demand multi-protocol discovery scan
+  persona: owner@acme.test
+- screen: S37
+  route: /integrations
+  testid: integration-consent-approve-<id>
+  expect: approves discovered digital or MCP connector
+  persona: owner@acme.test
+- screen: S37
+  route: /integrations
+  testid: integration-consent-force-browser-<domain>
+  expect: denies digital connector and pins domain to force_browser
+  persona: owner@acme.test
+- screen: S37
+  route: /integrations
+  testid: integration-policy-mode-<domain>
+  expect: updates per-domain routing mode
+  persona: owner@acme.test
+- screen: S38
+  route: /models/profiles
+  testid: profile-new
+  expect: opens the natural-language profile editor
+  persona: owner@acme.test
+- screen: S38
+  route: /models/profiles
+  testid: profile-scope-pick
+  expect: switches scope between user, bot, or account
+  persona: owner@acme.test
+- screen: S38
+  route: /models/profiles
+  testid: profile-save
+  expect: saves profile with optimistic version and updates the profile list
+  persona: owner@acme.test
+- screen: S38
+  route: /models/profiles
+  testid: profile-delete
+  expect: deletes profile after confirm or surfaces 409 if referenced by locked policy
+  persona: owner@acme.test
+- screen: S38
+  route: /models/profiles
+  testid: profile-test-run
+  expect: runs testModelProfile against sample prompt and shows resolved target and rationale
+  persona: owner@acme.test
+- screen: S38
+  route: /models/profiles
+  testid: policy-lock-mode-pick
+  expect: selects unrestricted, curated, profile_locked, or cloud_auto_only
+  persona: owner@acme.test
+- screen: S38
+  route: /models/profiles
+  testid: policy-locked-profile-pick
+  expect: chooses the mandatory locked_profile_id when lock_mode is profile_locked
+  persona: owner@acme.test
+- screen: S38
+  route: /models/profiles
+  testid: policy-allow-local-toggle
+  expect: toggles allow_local_byok
+  persona: owner@acme.test
+- screen: S38
+  route: /models/profiles
+  testid: policy-allow-custom-toggle
+  expect: toggles allow_custom_profile_text
+  persona: owner@acme.test
+- screen: S38
+  route: /models/profiles
+  testid: policy-save
+  expect: saves account_model_policies via putAccountModelPolicy and updates effective status banner
+  persona: owner@acme.test
 - screen: S44
   route: /settings/profile
   testid: profile-display-name

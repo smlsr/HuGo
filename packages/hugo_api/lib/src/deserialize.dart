@@ -1,4 +1,6 @@
 import 'package:hugo_api/src/model/account.dart';
+import 'package:hugo_api/src/model/account_model_policy.dart';
+import 'package:hugo_api/src/model/account_model_policy_bundle.dart';
 import 'package:hugo_api/src/model/api_key.dart';
 import 'package:hugo_api/src/model/api_key_created.dart';
 import 'package:hugo_api/src/model/api_key_list.dart';
@@ -22,6 +24,20 @@ import 'package:hugo_api/src/model/blob.dart';
 import 'package:hugo_api/src/model/bot.dart';
 import 'package:hugo_api/src/model/bot_grant.dart';
 import 'package:hugo_api/src/model/bot_skill_attachment.dart';
+import 'package:hugo_api/src/model/browser_backend.dart';
+import 'package:hugo_api/src/model/browser_backend_health_state.dart';
+import 'package:hugo_api/src/model/browser_backend_kind.dart';
+import 'package:hugo_api/src/model/browser_backend_test_result.dart';
+import 'package:hugo_api/src/model/browser_credential_source.dart';
+import 'package:hugo_api/src/model/browser_offline_fallback.dart';
+import 'package:hugo_api/src/model/browser_routing_mode.dart';
+import 'package:hugo_api/src/model/browser_routing_policy.dart';
+import 'package:hugo_api/src/model/browser_routing_preview_request.dart';
+import 'package:hugo_api/src/model/browser_routing_preview_response.dart';
+import 'package:hugo_api/src/model/browser_routing_rule.dart';
+import 'package:hugo_api/src/model/browser_runs_on.dart';
+import 'package:hugo_api/src/model/browser_screenshot_mode.dart';
+import 'package:hugo_api/src/model/browser_tier.dart';
 import 'package:hugo_api/src/model/cancel_assignment_request.dart';
 import 'package:hugo_api/src/model/channel.dart';
 import 'package:hugo_api/src/model/channel_member.dart';
@@ -42,7 +58,11 @@ import 'package:hugo_api/src/model/computer_process_kill_response.dart';
 import 'package:hugo_api/src/model/conversation.dart';
 import 'package:hugo_api/src/model/create_api_key_request.dart';
 import 'package:hugo_api/src/model/create_assignment_request.dart';
+import 'package:hugo_api/src/model/create_browser_backend_request.dart';
+import 'package:hugo_api/src/model/create_conversation_run_request.dart';
 import 'package:hugo_api/src/model/create_credential_request.dart';
+import 'package:hugo_api/src/model/create_model_profile_request.dart';
+import 'package:hugo_api/src/model/create_research_bundle_request.dart';
 import 'package:hugo_api/src/model/credential.dart';
 import 'package:hugo_api/src/model/credential_kind.dart';
 import 'package:hugo_api/src/model/credential_list.dart';
@@ -53,12 +73,15 @@ import 'package:hugo_api/src/model/device_link_approve_response.dart';
 import 'package:hugo_api/src/model/device_link_poll_response.dart';
 import 'package:hugo_api/src/model/device_link_start_response.dart';
 import 'package:hugo_api/src/model/discovered_integration.dart';
+import 'package:hugo_api/src/model/effective_model_policy.dart';
 import 'package:hugo_api/src/model/entitlement_limits.dart';
 import 'package:hugo_api/src/model/entitlement_override_entry.dart';
 import 'package:hugo_api/src/model/entitlement_usage.dart';
 import 'package:hugo_api/src/model/entitlements.dart';
 import 'package:hugo_api/src/model/fleet_report.dart';
 import 'package:hugo_api/src/model/fleet_service_row.dart';
+import 'package:hugo_api/src/model/gatherer_note.dart';
+import 'package:hugo_api/src/model/gatherer_source.dart';
 import 'package:hugo_api/src/model/health_info.dart';
 import 'package:hugo_api/src/model/inference_model.dart';
 import 'package:hugo_api/src/model/integration_decision_request.dart';
@@ -81,6 +104,7 @@ import 'package:hugo_api/src/model/linked_auth_method_list.dart';
 import 'package:hugo_api/src/model/list_approvals200_response.dart';
 import 'package:hugo_api/src/model/list_audit_events200_response.dart';
 import 'package:hugo_api/src/model/list_bots200_response.dart';
+import 'package:hugo_api/src/model/list_browser_backends200_response.dart';
 import 'package:hugo_api/src/model/list_channels200_response.dart';
 import 'package:hugo_api/src/model/list_computer_files200_response.dart';
 import 'package:hugo_api/src/model/list_computer_processes200_response.dart';
@@ -125,6 +149,16 @@ import 'package:hugo_api/src/model/memory_file.dart';
 import 'package:hugo_api/src/model/memory_journal_entry.dart';
 import 'package:hugo_api/src/model/mfa_site_policy.dart';
 import 'package:hugo_api/src/model/mfa_site_policy_input.dart';
+import 'package:hugo_api/src/model/model_complexity.dart';
+import 'package:hugo_api/src/model/model_cost_tier.dart';
+import 'package:hugo_api/src/model/model_decision_source.dart';
+import 'package:hugo_api/src/model/model_lock_mode.dart';
+import 'package:hugo_api/src/model/model_profile.dart';
+import 'package:hugo_api/src/model/model_profile_list.dart';
+import 'package:hugo_api/src/model/model_profile_scope.dart';
+import 'package:hugo_api/src/model/model_provider_scope.dart';
+import 'package:hugo_api/src/model/model_reasoning_effort.dart';
+import 'package:hugo_api/src/model/model_routing_mode.dart';
 import 'package:hugo_api/src/model/model_selection.dart';
 import 'package:hugo_api/src/model/my_permissions.dart';
 import 'package:hugo_api/src/model/notification_delivery.dart';
@@ -170,6 +204,7 @@ import 'package:hugo_api/src/model/policy_test_result.dart';
 import 'package:hugo_api/src/model/price_list_entry.dart';
 import 'package:hugo_api/src/model/problem.dart';
 import 'package:hugo_api/src/model/promote_knowledge_entry_request.dart';
+import 'package:hugo_api/src/model/prompt_hints.dart';
 import 'package:hugo_api/src/model/public_auth_provider.dart';
 import 'package:hugo_api/src/model/public_auth_provider_list.dart';
 import 'package:hugo_api/src/model/public_changelog_entry.dart';
@@ -189,6 +224,8 @@ import 'package:hugo_api/src/model/public_service_parity.dart';
 import 'package:hugo_api/src/model/public_service_status.dart';
 import 'package:hugo_api/src/model/publisher_key_info.dart';
 import 'package:hugo_api/src/model/push_token.dart';
+import 'package:hugo_api/src/model/put_account_model_policy_request.dart';
+import 'package:hugo_api/src/model/put_browser_routing_request.dart';
 import 'package:hugo_api/src/model/put_client_version_policy_request.dart';
 import 'package:hugo_api/src/model/put_credential_grants_request.dart';
 import 'package:hugo_api/src/model/put_entitlement_overrides_request.dart';
@@ -214,6 +251,14 @@ import 'package:hugo_api/src/model/registry_listing.dart';
 import 'package:hugo_api/src/model/registry_plugin.dart';
 import 'package:hugo_api/src/model/registry_version_summary.dart';
 import 'package:hugo_api/src/model/reject_knowledge_proposal_request.dart';
+import 'package:hugo_api/src/model/research_artifact_format.dart';
+import 'package:hugo_api/src/model/research_bundle.dart';
+import 'package:hugo_api/src/model/research_bundle_detail.dart';
+import 'package:hugo_api/src/model/research_bundle_list.dart';
+import 'package:hugo_api/src/model/research_contradiction.dart';
+import 'package:hugo_api/src/model/research_note_confidence.dart';
+import 'package:hugo_api/src/model/research_source_kind.dart';
+import 'package:hugo_api/src/model/research_status.dart';
 import 'package:hugo_api/src/model/restart_computer_browser_request.dart';
 import 'package:hugo_api/src/model/rotate_credential_request.dart';
 import 'package:hugo_api/src/model/routine.dart';
@@ -222,6 +267,7 @@ import 'package:hugo_api/src/model/routine_step.dart';
 import 'package:hugo_api/src/model/routine_step_run.dart';
 import 'package:hugo_api/src/model/routine_trigger.dart';
 import 'package:hugo_api/src/model/run.dart';
+import 'package:hugo_api/src/model/run_message_block.dart';
 import 'package:hugo_api/src/model/run_usage_bucket.dart';
 import 'package:hugo_api/src/model/run_usage_item.dart';
 import 'package:hugo_api/src/model/run_usage_receipt.dart';
@@ -239,6 +285,11 @@ import 'package:hugo_api/src/model/scim_user.dart';
 import 'package:hugo_api/src/model/scim_user_create_request.dart';
 import 'package:hugo_api/src/model/scim_user_list_response.dart';
 import 'package:hugo_api/src/model/search_registry200_response.dart';
+import 'package:hugo_api/src/model/select_decision.dart';
+import 'package:hugo_api/src/model/select_inference_model_request.dart';
+import 'package:hugo_api/src/model/select_run_model_request.dart';
+import 'package:hugo_api/src/model/selectable_model_catalog.dart';
+import 'package:hugo_api/src/model/selection_candidate.dart';
 import 'package:hugo_api/src/model/send_notification_request.dart';
 import 'package:hugo_api/src/model/session.dart';
 import 'package:hugo_api/src/model/sign_in_cancel_input.dart';
@@ -275,13 +326,16 @@ import 'package:hugo_api/src/model/storage_summary.dart';
 import 'package:hugo_api/src/model/storage_tier.dart';
 import 'package:hugo_api/src/model/teach_draft.dart';
 import 'package:hugo_api/src/model/teach_session.dart';
+import 'package:hugo_api/src/model/test_model_profile_request.dart';
 import 'package:hugo_api/src/model/token_class.dart';
 import 'package:hugo_api/src/model/token_policy.dart';
 import 'package:hugo_api/src/model/token_policy_list.dart';
 import 'package:hugo_api/src/model/token_policy_put_request.dart';
 import 'package:hugo_api/src/model/tunnel.dart';
 import 'package:hugo_api/src/model/undo_knowledge_entry_request.dart';
+import 'package:hugo_api/src/model/update_browser_backend_request.dart';
 import 'package:hugo_api/src/model/update_credential_request.dart';
+import 'package:hugo_api/src/model/update_model_profile_request.dart';
 import 'package:hugo_api/src/model/usage_token_counts.dart';
 import 'package:hugo_api/src/model/user_profile.dart';
 import 'package:hugo_api/src/model/user_profile_update_request.dart';
@@ -1056,6 +1110,134 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return WebhookEndpoint.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'WriteComputerFileRequest':
           return WriteComputerFileRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'AccountModelPolicy':
+          return AccountModelPolicy.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'AccountModelPolicyBundle':
+          return AccountModelPolicyBundle.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'BrowserBackend':
+          return BrowserBackend.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'BrowserBackendHealthState':
+          
+          
+        case 'BrowserBackendKind':
+          
+          
+        case 'BrowserBackendTestResult':
+          return BrowserBackendTestResult.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'BrowserCredentialSource':
+          
+          
+        case 'BrowserOfflineFallback':
+          
+          
+        case 'BrowserRoutingMode':
+          
+          
+        case 'BrowserRoutingPolicy':
+          return BrowserRoutingPolicy.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'BrowserRoutingPreviewRequest':
+          return BrowserRoutingPreviewRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'BrowserRoutingPreviewResponse':
+          return BrowserRoutingPreviewResponse.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'BrowserRoutingRule':
+          return BrowserRoutingRule.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'BrowserRunsOn':
+          
+          
+        case 'BrowserScreenshotMode':
+          
+          
+        case 'BrowserTier':
+          
+          
+        case 'CreateBrowserBackendRequest':
+          return CreateBrowserBackendRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'CreateConversationRunRequest':
+          return CreateConversationRunRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'CreateModelProfileRequest':
+          return CreateModelProfileRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'CreateResearchBundleRequest':
+          return CreateResearchBundleRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'EffectiveModelPolicy':
+          return EffectiveModelPolicy.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'GathererNote':
+          return GathererNote.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'GathererSource':
+          return GathererSource.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ListBrowserBackends200Response':
+          return ListBrowserBackends200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ModelComplexity':
+          
+          
+        case 'ModelCostTier':
+          
+          
+        case 'ModelDecisionSource':
+          
+          
+        case 'ModelLockMode':
+          
+          
+        case 'ModelProfile':
+          return ModelProfile.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ModelProfileList':
+          return ModelProfileList.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ModelProfileScope':
+          
+          
+        case 'ModelProviderScope':
+          
+          
+        case 'ModelReasoningEffort':
+          
+          
+        case 'ModelRoutingMode':
+          
+          
+        case 'PromptHints':
+          return PromptHints.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PutAccountModelPolicyRequest':
+          return PutAccountModelPolicyRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PutBrowserRoutingRequest':
+          return PutBrowserRoutingRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ResearchArtifactFormat':
+          
+          
+        case 'ResearchBundle':
+          return ResearchBundle.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ResearchBundleDetail':
+          return ResearchBundleDetail.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ResearchBundleList':
+          return ResearchBundleList.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ResearchContradiction':
+          return ResearchContradiction.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ResearchNoteConfidence':
+          
+          
+        case 'ResearchSourceKind':
+          
+          
+        case 'ResearchStatus':
+          
+          
+        case 'RunMessageBlock':
+          return RunMessageBlock.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'SelectDecision':
+          return SelectDecision.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'SelectInferenceModelRequest':
+          return SelectInferenceModelRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'SelectRunModelRequest':
+          return SelectRunModelRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'SelectableModelCatalog':
+          return SelectableModelCatalog.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'SelectionCandidate':
+          return SelectionCandidate.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'TestModelProfileRequest':
+          return TestModelProfileRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'UpdateBrowserBackendRequest':
+          return UpdateBrowserBackendRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'UpdateModelProfileRequest':
+          return UpdateModelProfileRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         default:
           RegExpMatch? match;
 

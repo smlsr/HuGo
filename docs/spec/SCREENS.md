@@ -485,7 +485,7 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `credential-grants-save` | saves bot access bindings |
 | `credential-revoke` | marks credential revoked after confirm |
 
-## S33 Knowledge Hub & Learning Proposals (planned — CR-003)
+## S33 Knowledge Hub & Learning Proposals (`CR-003`; Flutter implemented in `CAP-KNOWLEDGE-FL`)
 
 - Route: `/knowledge` (user/org browse) and `/portal/knowledge` (admin governance) · Clients: FW · Tickets: CAP-KNOWLEDGE-FL, CAP-KNOWLEDGE-WEB
 - Job: Browse, edit, review agent self-learning proposals, promote validated learnings across `agent_knowledge`, `task_knowledge`, and `global_knowledge`, and roll back revisions (`D-043`).
@@ -501,7 +501,7 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `knowledge-promote` | promotes a validated `agent_knowledge` or `task_knowledge` entry to `global_knowledge` |
 | `knowledge-undo` | restores the selected prior revision |
 
-## S34 Browser Backends & Routing (`CR-007`; `S31`..`S33` reserved by `CR-003`)
+## S34 Browser Backends & Routing (`CR-007`; Flutter implemented in `CAP-BRW-FL`; `S31`..`S33` reserved by `CR-003`)
 
 - Route: `/browser-backends` (app) and `/portal/browser-backends` (portal) · Clients: FW · Tickets: `CAP-BRW-FL`, `CAP-BRW-WEB`
 - Job: Configure multi-backend Browser MCP adapters (`playwright-mcp`, `playwright-persistent-mcp`, opt-in local `chrome-devtools-mcp`, managed cloud `browserbase-mcp`, `kernel-mcp`, and `custom-mcp-browser`), manage BYOK/org credentials (metadata-only, never displaying secret values), edit hierarchical org/bot routing defaults and ordered domain-pattern rules (with explicit offline-laptop fallback and VPN non-downgrade badges), and test URL routing decisions.
@@ -522,7 +522,7 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `routing-rule-save` | saves policy and rules with optimistic `version` check |
 | `routing-preview-run` | simulates URL + host online/offline state and shows winning tier, backend, and fallback action |
 
-## S35 Research Gatherer (planned — `CR-009`, `D-054`; `S34` reserved by `CR-007`)
+## S35 Research Gatherer (`CR-009`, `D-054`; Flutter implemented in `CAP-RESEARCH-FL`; `S34` reserved by `CR-007`)
 
 - Route: `/research` · Clients: FW · Tickets: CAP-RESEARCH-FL, CAP-RESEARCH-WEB
 - Job: Launch deep multi-source Research Mode runs, inspect sub-questions, source tree, citations, and contradiction cross-checks, and export compiled Markdown/HTML/PDF deliverables.
@@ -538,9 +538,9 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `research-export-pdf` | downloads compiled PDF deliverable |
 | `research-cancel-btn` | cancels an active Gatherer run |
 
-## S36 Storage & Local Cache (planned — `CR-009`, `D-057`)
+## S36 Storage & Local Cache (`CR-009`, `D-057`; Flutter implemented in `CAP-CACHE-FL`)
 
-- Route: `/storage` · Clients: FW · Tickets: CAP-STORAGE-UI
+- Route: `/storage` · Clients: FW · Tickets: CAP-CACHE-FL, CAP-STORAGE-UI
 - Job: Inspect Cloud vs. Host vs. Local Cache usage per device across all 6 categories, adjust default tier and local cache cap, pin/unpin individual objects, and run safe `Clear Cache` without touching protected `browser_auth_profiles`.
 - Binds to: `getStorageSummary`, `listStorageObjects`, `putStoragePolicy`, `pinStorageObject`, `unpinStorageObject`, `clearLocalCache`
 - States: loading, empty, error, ready, offline
@@ -554,9 +554,9 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `storage-object-pin-<sha>` | pins or unpins an individual cached object against LRU eviction |
 | `storage-clear-cache-btn` | clears evictable unpinned cache after confirmation (never deletes `browser_auth_profiles` or pinned items) |
 
-## S37 Top 20 Integrations & Discovery Policies (planned — `CR-009`, `D-053`, `D-058`)
+## S37 Top 20 Integrations & Discovery Policies (`CR-009`, `D-053`, `D-058`; Flutter implemented in `CAP-INTEGRATIONS-FL`)
 
-- Route: `/integrations` · Clients: FW · Tickets: CAP-INTEGRATIONS-UI
+- Route: `/integrations` · Clients: FW · Tickets: CAP-INTEGRATIONS-FL, CAP-INTEGRATIONS-UI
 - Job: Connect baked-in Top 20 HuGo default integrations with 1-click setup cards, run multi-protocol domain discovery (Cloud Directory, DNS/Poppy, `.well-known`), approve or deny discovered digital/MCP connectors, and configure per-domain routing policies including explicit `force_browser` overrides (`CR-007` Browser MCP).
 - Binds to: `listTop20Integrations`, `listKnownDirectory`, `listDomainPolicies`, `discoverDomainIntegrations`, `decideDiscoveredIntegration`, `putDomainRoutingPolicy`
 - States: loading, empty, error, ready, offline
@@ -571,7 +571,7 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `integration-consent-force-browser-<domain>` | denies digital connector and pins domain to `force_browser` (`CR-007` Browser MCP) |
 | `integration-policy-mode-<domain>` | updates per-domain routing mode (`digital_preferred\|ask_on_discover\|force_browser\|digital_only`) |
 
-## S38 Model Profiles & Governance (`CR-010`, `D-068`, `D-069`)
+## S38 Model Profiles & Governance (`CR-010`, `D-068`, `D-069`; Flutter implemented in `CAP-MDL-FL`)
 
 - Route: `/models/profiles` and `/portal/model-governance` · Clients: FW · Tickets: CAP-MDL-FL, CAP-MDL-WEB
 - Job: Create, edit, delete, and dry-run test natural-language routing profiles (`user`, `bot`, `account` scopes), and (for `owner`/`admin` holding `model_policy:admin`) configure account/bot/role model selection governance including `cloud_auto_only` Auto Lockdown, `profile_locked`, and `curated` allowlists.

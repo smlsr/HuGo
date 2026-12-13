@@ -1,0 +1,677 @@
+// Ticket: CAP-MDL-FL
+import 'dart:async';
+import 'dart:io';
+
+import 'package:dio/dio.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:hugo_api/hugo_api.dart';
+import 'package:hugo_app/app/auth_state.dart';
+import 'package:hugo_app/features/model_profiles/model_profiles.dart';
+import 'package:hugo_ui/hugo_ui.dart';
+import 'package:material_ui/material_ui.dart';
+
+class _FakeModelsApi implements ModelsApi {
+  _FakeModelsApi({
+    List<ModelProfile>? profiles,
+    this.defaultPolicy,
+    this.effectivePolicy,
+    this.profilesCompleter,
+    this.failWith,
+  }) : profiles = List<ModelProfile>.from(profiles ?? <ModelProfile>[]);
+
+  final List<ModelProfile> profiles;
+  AccountModelPolicy? defaultPolicy;
+  EffectiveModelPolicy? effectivePolicy;
+  final Completer<ModelProfileList>? profilesCompleter;
+  Object? failWith;
+  bool failDeleteWith409 = false;
+
+  Response<T> _ok<T>(T data, String path) => Response<T>(
+        data: data,
+        statusCode: 200,
+        requestOptions: RequestOptions(path: path),
+      );
+
+  @override
+  Future<Response<ModelProfileList>> listModelProfiles({
+    ModelProfileScope? scope,
+    String? botId,
+    String? cursor,
+    int? limit = 50,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    if (profilesCompleter != null) {
+      return _ok(await profilesCompleter!.future, '/api/v1/models/profiles');
+    }
+    if (failWith != null) throw failWith!;
+    return _ok(
+      ModelProfileList(items: List<ModelProfile>.from(profiles)),
+      '/api/v1/models/profiles',
+    );
+  }
+
+  @override
+  Future<Response<SelectableModelCatalog>> listSelectableModels({
+    String? botId,
+    ModelProviderScope? scope,
+    bool? requiresTools,
+    bool? requiresVision,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final eff = effectivePolicy ?? _curatedEffectivePolicy();
+    return _ok(
+      SelectableModelCatalog(
+        items: <SelectionCandidate>[
+          SelectionCandidate(
+            modelRef: 'cloud:anthropic/claude-sonnet-4-5',
+            providerScope: ModelProviderScope.cloud,
+            provider: 'anthropic',
+            modelId: 'claude-sonnet-4-5',
+            displayName: 'Claude Sonnet 4.5',
+            costTier: ModelCostTier.standard,
+            supportsTools: true,
+            supportsVision: true,
+            supportsReasoningEffort: true,
+          ),
+          SelectionCandidate(
+            modelRef: 'local:ollama/qwen3-32b',
+            providerScope: ModelProviderScope.local,
+            provider: 'ollama',
+            modelId: 'qwen3-32b',
+            displayName: 'Qwen3 32B Local',
+            costTier: ModelCostTier.economy,
+            supportsTools: true,
+          ),
+        ],
+        effectivePolicy: eff,
+      ),
+      '/api/v1/models/catalog',
+    );
+  }
+
+  @override
+  Future<Response<AccountModelPolicyBundle>> getAccountModelPolicy({
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    return _ok(
+      AccountModelPolicyBundle(
+        defaultPolicy: defaultPolicy,
+        items: <AccountModelPolicy>[?defaultPolicy],
+      ),
+      '/api/v1/models/policy',
+    );
+  }
+
+  @override
+  Future<Response<EffectiveModelPolicy>> getEffectiveModelPolicy({
+    String? botId,
+    String? roleName,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    return _ok(
+      effectivePolicy ?? _curatedEffectivePolicy(),
+      '/api/v1/models/policy/effective',
+    );
+  }
+
+  @override
+  Future<Response<ModelProfile>> createModelProfile({
+    required CreateModelProfileRequest createModelProfileRequest,
+    String? idempotencyKey,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final now = DateTime.utc(2026, 12, 12, 12, 0);
+    final created = ModelProfile(
+      id: 'prof_${profiles.length + 1}',
+      scope: createModelProfileRequest.scope,
+      slug: createModelProfileRequest.slug,
+      name: createModelProfileRequest.name,
+      instructions: createModelProfileRequest.instructions,
+      fallbackModelRef: createModelProfileRequest.fallbackModelRef,
+      defaultReasoningEffort:
+          createModelProfileRequest.defaultReasoningEffort ??
+              ModelReasoningEffort.medium,
+      isDefault: false,
+      lockedByOrg: false,
+      version: 1,
+      createdAt: now,
+      updatedAt: now,
+    );
+    profiles.insert(0, created);
+    return _ok(created, '/api/v1/models/profiles');
+  }
+
+  @override
+  Future<Response<ModelProfile>> updateModelProfile({
+    required String profileId,
+    required UpdateModelProfileRequest updateModelProfileRequest,
+    String? idempotencyKey,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final idx = profiles.indexWhere((p) => p.id == profileId);
+    final updated = profiles[idx].copyWith(
+      name: updateModelProfileRequest.name ?? profiles[idx].name,
+      instructions:
+          updateModelProfileRequest.instructions ?? profiles[idx].instructions,
+      version: profiles[idx].version + 1,
+    );
+    profiles[idx] = updated;
+    return _ok(updated, '/api/v1/models/profiles/$profileId');
+  }
+
+  @override
+  Future<Response<void>> deleteModelProfile({
+    required String profileId,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    if (failDeleteWith409) {
+      throw DioException(
+        requestOptions: RequestOptions(path: '/api/v1/models/profiles/$profileId'),
+        response: Response<Object?>(
+          statusCode: 409,
+          requestOptions:
+              RequestOptions(path: '/api/v1/models/profiles/$profileId'),
+        ),
+        type: DioExceptionType.badResponse,
+      );
+    }
+    profiles.removeWhere((p) => p.id == profileId);
+    return Response<void>(
+      statusCode: 204,
+      requestOptions: RequestOptions(path: '/api/v1/models/profiles/$profileId'),
+    );
+  }
+
+  @override
+  Future<Response<SelectDecision>> testModelProfile({
+    required TestModelProfileRequest testModelProfileRequest,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    return _ok(
+      SelectDecision(
+        selectionId: 'sel_1',
+        modeRequested: ModelRoutingMode.profile,
+        profileId: testModelProfileRequest.profileId,
+        resolvedTarget: 'cloud:anthropic/claude-opus-4-5',
+        providerScope: ModelProviderScope.cloud,
+        provider: 'anthropic',
+        modelId: 'claude-opus-4-5',
+        reasoningEffort: ModelReasoningEffort.high,
+        complexity: ModelComplexity.large,
+        rationaleShort: 'Complex multi-file refactor selected flagship reasoning.',
+        decisionSource: ModelDecisionSource.routerFast,
+        routerLatencyMs: 28,
+        staged: false,
+      ),
+      '/api/v1/models/profiles/test',
+    );
+  }
+
+  @override
+  Future<Response<AccountModelPolicy>> putAccountModelPolicy({
+    required PutAccountModelPolicyRequest putAccountModelPolicyRequest,
+    String? idempotencyKey,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final saved = AccountModelPolicy(
+      id: 'pol_acct_1',
+      lockMode: putAccountModelPolicyRequest.lockMode,
+      allowedModes: putAccountModelPolicyRequest.allowedModes ??
+          <ModelRoutingMode>[ModelRoutingMode.cloud],
+      lockedProfileId: putAccountModelPolicyRequest.lockedProfileId,
+      allowLocalByok: putAccountModelPolicyRequest.allowLocalByok ?? true,
+      allowCustomProfileText:
+          putAccountModelPolicyRequest.allowCustomProfileText ?? true,
+      maxReasoningEffort: ModelReasoningEffort.high,
+      maxCostTier: ModelCostTier.flagship,
+      version: (defaultPolicy?.version ?? 1) + 1,
+      updatedAt: DateTime.utc(2026, 12, 12, 12, 15),
+    );
+    defaultPolicy = saved;
+    return _ok(saved, '/api/v1/models/policy');
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+AccountModelPolicy _curatedAccountPolicy() => AccountModelPolicy(
+      id: 'pol_acct_1',
+      lockMode: ModelLockMode.curated,
+      allowedModes: const <ModelRoutingMode>[
+        ModelRoutingMode.cloud,
+        ModelRoutingMode.profile,
+        ModelRoutingMode.manual,
+      ],
+      allowLocalByok: true,
+      allowCustomProfileText: true,
+      maxReasoningEffort: ModelReasoningEffort.high,
+      maxCostTier: ModelCostTier.flagship,
+      version: 1,
+      updatedAt: DateTime.utc(2026, 12, 12, 12, 0),
+    );
+
+EffectiveModelPolicy _curatedEffectivePolicy() => EffectiveModelPolicy(
+      lockMode: ModelLockMode.curated,
+      allowedModes: const <ModelRoutingMode>[
+        ModelRoutingMode.cloud,
+        ModelRoutingMode.profile,
+        ModelRoutingMode.manual,
+      ],
+      allowLocalByok: true,
+      allowCustomProfileText: true,
+      maxReasoningEffort: ModelReasoningEffort.high,
+      maxCostTier: ModelCostTier.flagship,
+      appliedPolicyIds: const <String>['pol_acct_1'],
+    );
+
+List<ModelProfile> _seededProfiles() {
+  final now = DateTime.utc(2026, 12, 12, 10, 0);
+  return <ModelProfile>[
+    ModelProfile(
+      id: 'prof_balanced',
+      scope: ModelProfileScope.account,
+      slug: 'balanced-auto',
+      name: 'Balanced Auto',
+      instructions: 'Fast models for simple chat, flagship reasoning for code.',
+      fallbackModelRef: 'cloud:anthropic/claude-sonnet-4-5',
+      defaultReasoningEffort: ModelReasoningEffort.medium,
+      isDefault: true,
+      lockedByOrg: false,
+      version: 1,
+      createdAt: now,
+      updatedAt: now,
+    ),
+    ModelProfile(
+      id: 'prof_local_first',
+      scope: ModelProfileScope.user,
+      slug: 'local-first',
+      name: 'Local First',
+      instructions: 'Prefer local Ollama for drafts; fall back to cloud.',
+      fallbackModelRef: 'local:ollama/qwen3-32b',
+      defaultReasoningEffort: ModelReasoningEffort.low,
+      isDefault: false,
+      lockedByOrg: false,
+      version: 1,
+      createdAt: now,
+      updatedAt: now,
+    ),
+    ModelProfile(
+      id: 'prof_deep_code',
+      scope: ModelProfileScope.bot,
+      botId: 'bot_atlas',
+      slug: 'deep-code',
+      name: 'Deep Code',
+      instructions: 'Always select high-effort flagship model for code audits.',
+      fallbackModelRef: 'cloud:anthropic/claude-opus-4-5',
+      defaultReasoningEffort: ModelReasoningEffort.high,
+      isDefault: false,
+      lockedByOrg: true,
+      version: 1,
+      createdAt: now,
+      updatedAt: now,
+    ),
+  ];
+}
+
+ShellPermissions _ownerPerms() => ShellPermissions.fromPayload(
+      const <String, Object?>{
+        'permissions': <String>[
+          'model_profile:read',
+          'model_profile:write',
+          'model_profile:admin',
+          'model_policy:read',
+          'model_policy:admin',
+        ],
+      },
+    );
+
+ShellPermissions _viewerPerms() => ShellPermissions.fromPayload(
+      const <String, Object?>{
+        'permissions': <String>[
+          'model_profile:read',
+          'model_policy:read',
+        ],
+      },
+    );
+
+Future<void> _pumpModelProfiles(
+  WidgetTester tester, {
+  required _FakeModelsApi api,
+  required ShellPermissions perms,
+}) async {
+  tester.view.physicalSize = const Size(1280, 2400);
+  tester.view.devicePixelRatio = 1.0;
+  addTearDown(() {
+    tester.view.resetPhysicalSize();
+    tester.view.resetDevicePixelRatio();
+  });
+
+  await tester.pumpWidget(
+    ProviderScope(
+      key: UniqueKey(),
+      overrides: [
+        modelsApiProvider.overrideWithValue(api),
+        shellPermissionsProvider.overrideWith((ref) async => perms),
+      ],
+      child: MaterialApp(
+        theme: HugoTheme.dark(),
+        home: const Scaffold(body: ModelProfilesScreen()),
+      ),
+    ),
+  );
+}
+
+void main() {
+  testWidgets(
+    'CAP-MDL-FL AC1 renders all 5 states, 3 seeded profiles, and curated governance policy with text status labels',
+    (WidgetTester tester) async {
+      final completer = Completer<ModelProfileList>();
+      await _pumpModelProfiles(
+        tester,
+        api: _FakeModelsApi(
+          profilesCompleter: completer,
+          defaultPolicy: _curatedAccountPolicy(),
+          effectivePolicy: _curatedEffectivePolicy(),
+        ),
+        perms: _ownerPerms(),
+      );
+      await tester.pump();
+      expect(find.byKey(const Key('screen-state-loading')), findsOneWidget);
+      completer.complete(ModelProfileList(items: _seededProfiles()));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('screen-state-ready')), findsOneWidget);
+      expect(find.textContaining('Balanced Auto'), findsWidgets);
+      expect(find.textContaining('Local First'), findsWidgets);
+      expect(find.textContaining('Deep Code'), findsWidgets);
+      expect(find.text('Curated'), findsOneWidget);
+
+      // Empty
+      await _pumpModelProfiles(
+        tester,
+        api: _FakeModelsApi(profiles: const <ModelProfile>[]),
+        perms: _ownerPerms(),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('screen-state-empty')), findsOneWidget);
+
+      // Error
+      await _pumpModelProfiles(
+        tester,
+        api: _FakeModelsApi(failWith: StateError('500')),
+        perms: _ownerPerms(),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('screen-state-error')), findsOneWidget);
+
+      // Offline
+      await _pumpModelProfiles(
+        tester,
+        api: _FakeModelsApi(failWith: const SocketException('offline')),
+        perms: _ownerPerms(),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('screen-state-offline')), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'CAP-MDL-FL AC2 exercises all 10 S38 widget keys and ModelSelectorPill / ModelPickerSheet including Auto Lockdown CLOUD (Managed)',
+    (WidgetTester tester) async {
+      final api = _FakeModelsApi(
+        profiles: _seededProfiles(),
+        defaultPolicy: _curatedAccountPolicy(),
+        effectivePolicy: _curatedEffectivePolicy(),
+      );
+      await _pumpModelProfiles(tester, api: api, perms: _ownerPerms());
+      await tester.pumpAndSettle();
+
+      // 1-3: profile-new, profile-scope-pick, profile-save
+      await tester.tap(find.byKey(const ValueKey<String>('profile-new')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey<String>('profile-scope-pick')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey<String>('profile-name-input')),
+        'Finance Guard',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey<String>('profile-instructions-input')),
+        'Route ledger checks to high-accuracy reasoning.',
+      );
+      await tester.tap(find.byKey(const ValueKey<String>('profile-save')));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Saved model profile "Finance Guard"'),
+        findsOneWidget,
+      );
+
+      // 4: profile-test-run
+      await tester.tap(find.byKey(const ValueKey<String>('profile-test-run')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey<String>('profile-test-result')),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('cloud:anthropic/claude-opus-4-5'),
+        findsWidgets,
+      );
+
+      // 5: profile-delete (first verify 409 locked conflict, then clean delete)
+      api.failDeleteWith409 = true;
+      await tester.tap(find.byKey(const ValueKey<String>('profile-delete')));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey<String>('profile-delete-confirm')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey<String>('model-profiles-conflict-banner')),
+        findsOneWidget,
+      );
+
+      api.failDeleteWith409 = false;
+      await tester.tap(find.byKey(const ValueKey<String>('profile-delete')));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey<String>('profile-delete-confirm')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Deleted profile'), findsOneWidget);
+
+      // 6-10: policy-lock-mode-pick -> profile_locked -> policy-locked-profile-pick ->
+      // cloud_auto_only, policy-allow-local-toggle, policy-allow-custom-toggle, policy-save
+      await tester.tap(
+        find.byKey(const ValueKey<String>('policy-lock-mode-pick')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey<String>('policy-locked-profile-pick')),
+        findsOneWidget,
+      );
+      await tester.tap(
+        find.byKey(const ValueKey<String>('policy-locked-profile-pick')),
+      );
+      await tester.pumpAndSettle();
+
+      // Advance once more to cloud_auto_only (Auto Lockdown)
+      await tester.tap(
+        find.byKey(const ValueKey<String>('policy-lock-mode-pick')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey<String>('policy-allow-local-toggle')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey<String>('policy-allow-custom-toggle')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey<String>('policy-save')));
+      await tester.pumpAndSettle();
+      expect(find.text('CLOUD (Managed)'), findsWidgets);
+      expect(
+        find.textContaining('Managed by your organization — automatic cloud routing'),
+        findsWidgets,
+      );
+
+      // Exercise ModelPickerSheet keys directly under curated policy
+      ModelSelection? picked;
+      String? inlineSaved;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: HugoTheme.dark(),
+          home: Scaffold(
+            body: ModelPickerSheet(
+              initialSelection: ModelSelection(
+                mode: ModelSelectionModeEnum.cloud,
+                reasoningEffort: ModelSelectionReasoningEffortEnum.auto,
+              ),
+              effectivePolicy: _curatedEffectivePolicy(),
+              profiles: _seededProfiles(),
+              candidates: <SelectionCandidate>[
+                SelectionCandidate(
+                  modelRef: 'cloud:anthropic/claude-sonnet-4-5',
+                  providerScope: ModelProviderScope.cloud,
+                  provider: 'anthropic',
+                  modelId: 'claude-sonnet-4-5',
+                  displayName: 'Claude Sonnet 4.5',
+                  costTier: ModelCostTier.standard,
+                  supportsTools: true,
+                  supportsVision: true,
+                ),
+              ],
+              onSelectionChanged: (ModelSelection s) => picked = s,
+              onSaveInlineProfile: (String txt) => inlineSaved = txt,
+              onManageProfiles: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey<String>('model-mode-profile')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey<String>('model-profile-pick')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey<String>('model-profile-custom-input')),
+        'Prefer concise cloud reasoning',
+      );
+      await tester.tap(
+        find.byKey(const ValueKey<String>('model-profile-save-inline')),
+      );
+      await tester.pumpAndSettle();
+      expect(inlineSaved, equals('Prefer concise cloud reasoning'));
+
+      await tester.tap(find.byKey(const ValueKey<String>('model-mode-manual')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey<String>('model-manual-pick')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey<String>('model-effort-pick')));
+      await tester.pumpAndSettle();
+      expect(picked?.mode, equals(ModelSelectionModeEnum.manual));
+      expect(
+        find.byKey(const ValueKey<String>('model-manage-profiles')),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'CAP-MDL-FL AC3 hides write and admin governance controls for viewer permission set',
+    (WidgetTester tester) async {
+      final api = _FakeModelsApi(
+        profiles: _seededProfiles(),
+        defaultPolicy: _curatedAccountPolicy(),
+        effectivePolicy: _curatedEffectivePolicy(),
+      );
+      await _pumpModelProfiles(tester, api: api, perms: _viewerPerms());
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey<String>('profile-new')), findsNothing);
+      expect(find.byKey(const ValueKey<String>('profile-save')), findsNothing);
+      expect(find.byKey(const ValueKey<String>('profile-delete')), findsNothing);
+      expect(
+        find.byKey(const ValueKey<String>('policy-lock-mode-pick')),
+        findsNothing,
+      );
+      expect(find.byKey(const ValueKey<String>('policy-save')), findsNothing);
+      // Simulator remains usable for read-only inspection.
+      expect(
+        find.byKey(const ValueKey<String>('profile-test-run')),
+        findsOneWidget,
+      );
+    },
+  );
+
+  test(
+    'CAP-MDL-FL AC4 and AC5 strictly enforce FRONTEND.md no-cross-feature-import and NFR rules',
+    () {
+      final dir = Directory('lib/features/model_profiles');
+      final files = dir
+          .listSync(recursive: true)
+          .whereType<File>()
+          .where((f) => f.path.endsWith('.dart'))
+          .toList();
+      expect(files, isNotEmpty);
+      final forbidden = RegExp(
+        r'(\brole\s*==|\bisAdmin\b|\bisOwner\b|factory\s+\w+\.fromJson|package:http/|Dio\s*\(|datadog|statsd|features/(?!model_profiles/))',
+      );
+      for (final file in files) {
+        expect(
+          forbidden.hasMatch(file.readAsStringSync()),
+          isFalse,
+          reason: '${file.path} violated FRONTEND.md isolation or NFR rules',
+        );
+      }
+    },
+  );
+}

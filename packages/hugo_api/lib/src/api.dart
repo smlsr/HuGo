@@ -16,6 +16,7 @@ import 'package:hugo_api/src/api/auth_api.dart';
 import 'package:hugo_api/src/api/billing_api.dart';
 import 'package:hugo_api/src/api/blobs_api.dart';
 import 'package:hugo_api/src/api/bots_api.dart';
+import 'package:hugo_api/src/api/browser_api.dart';
 import 'package:hugo_api/src/api/channels_api.dart';
 import 'package:hugo_api/src/api/computerctl_api.dart';
 import 'package:hugo_api/src/api/computers_api.dart';
@@ -32,6 +33,7 @@ import 'package:hugo_api/src/api/mcp_api.dart';
 import 'package:hugo_api/src/api/mcpgateway_api.dart';
 import 'package:hugo_api/src/api/me_api.dart';
 import 'package:hugo_api/src/api/memory_api.dart';
+import 'package:hugo_api/src/api/models_api.dart';
 import 'package:hugo_api/src/api/notifications_api.dart';
 import 'package:hugo_api/src/api/oidc_api.dart';
 import 'package:hugo_api/src/api/platform_api.dart';
@@ -40,6 +42,7 @@ import 'package:hugo_api/src/api/policies_api.dart';
 import 'package:hugo_api/src/api/public_api.dart';
 import 'package:hugo_api/src/api/push_api.dart';
 import 'package:hugo_api/src/api/registry_api.dart';
+import 'package:hugo_api/src/api/research_api.dart';
 import 'package:hugo_api/src/api/routines_api.dart';
 import 'package:hugo_api/src/api/runs_api.dart';
 import 'package:hugo_api/src/api/scim_api.dart';
@@ -391,5 +394,23 @@ class HugoApi {
   /// by doing that all interceptors will not be executed
   TunnelApi getTunnelApi() {
     return TunnelApi(dio);
+  }
+
+  /// Get BrowserApi instance, base route and serializer can be overridden by a given but be careful,
+  /// by doing that all interceptors will not be executed
+  BrowserApi getBrowserApi() {
+    return BrowserApi(dio);
+  }
+
+  /// Get ModelsApi instance, base route and serializer can be overridden by a given but be careful,
+  /// by doing that all interceptors will not be executed
+  ModelsApi getModelsApi() {
+    return ModelsApi(dio);
+  }
+
+  /// Get ResearchApi instance, base route and serializer can be overridden by a given but be careful,
+  /// by doing that all interceptors will not be executed
+  ResearchApi getResearchApi() {
+    return ResearchApi(dio);
   }
 }

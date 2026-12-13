@@ -3,6 +3,12 @@ import 'package:go_router/go_router.dart';
 import 'package:hugo_ui/hugo_ui.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../features/browser_backends/browser_backends.dart';
+import '../features/integrations/integrations.dart';
+import '../features/knowledge/knowledge.dart';
+import '../features/model_profiles/model_profiles.dart';
+import '../features/research/research.dart';
+import '../features/storage/storage.dart';
 import '../platform/build_info.dart';
 import 'auth_state.dart';
 import 'logging.dart';
@@ -34,6 +40,17 @@ abstract final class HugoRoutes {
   static const String health = '/health'; // S21
   static const String settings = '/settings'; // S22
   static const String link = '/link'; // S30
+  static const String knowledge = '/knowledge'; // S33
+  static const String portalKnowledge = '/portal/knowledge'; // S33 (portal)
+  static const String browserBackends = '/browser-backends'; // S34
+  static const String portalBrowserBackends =
+      '/portal/browser-backends'; // S34 (portal)
+  static const String research = '/research'; // S35
+  static const String storage = '/storage'; // S36
+  static const String integrations = '/integrations'; // S37
+  static const String modelProfiles = '/models/profiles'; // S38
+  static const String portalModelGovernance =
+      '/portal/model-governance'; // S38 (portal)
 
   static String chatPath(
     String botId,
@@ -153,6 +170,12 @@ class HugoScreenRegistry {
     this.healthBuilder,
     this.settingsBuilder,
     this.linkBuilder,
+    this.knowledgeBuilder,
+    this.browserBackendsBuilder,
+    this.researchBuilder,
+    this.storageBuilder,
+    this.integrationsBuilder,
+    this.modelProfilesBuilder,
   });
 
   final ScreenBuilder? loginBuilder;
@@ -177,6 +200,12 @@ class HugoScreenRegistry {
   final ScreenBuilder? healthBuilder;
   final ScreenBuilder? settingsBuilder;
   final ScreenBuilder? linkBuilder;
+  final ScreenBuilder? knowledgeBuilder;
+  final ScreenBuilder? browserBackendsBuilder;
+  final ScreenBuilder? researchBuilder;
+  final ScreenBuilder? storageBuilder;
+  final ScreenBuilder? integrationsBuilder;
+  final ScreenBuilder? modelProfilesBuilder;
 }
 
 final hugoScreenRegistryProvider = Provider<HugoScreenRegistry>(
@@ -493,6 +522,65 @@ final hugoRouterProvider = Provider<GoRouter>((ref) {
                   subtitle:
                       'Approve a device or extension by entering its code or scanning a QR.',
                 ),
+          ),
+          GoRoute(
+            path: HugoRoutes.knowledge,
+            builder: (BuildContext context, GoRouterState state) =>
+                registry.knowledgeBuilder?.call(context, state) ??
+                const KnowledgeScreen(),
+          ),
+          GoRoute(
+            path: HugoRoutes.portalKnowledge,
+            builder: (BuildContext context, GoRouterState state) =>
+                registry.knowledgeBuilder?.call(context, state) ??
+                const KnowledgeScreen(governanceMode: true),
+          ),
+          GoRoute(
+            path: HugoRoutes.browserBackends,
+            builder: (BuildContext context, GoRouterState state) =>
+                registry.browserBackendsBuilder?.call(context, state) ??
+                BrowserBackendsScreen(
+                  initialBotId: state.uri.queryParameters['bot'],
+                ),
+          ),
+          GoRoute(
+            path: HugoRoutes.portalBrowserBackends,
+            builder: (BuildContext context, GoRouterState state) =>
+                registry.browserBackendsBuilder?.call(context, state) ??
+                BrowserBackendsScreen(
+                  initialBotId: state.uri.queryParameters['bot'],
+                  portalMode: true,
+                ),
+          ),
+          GoRoute(
+            path: HugoRoutes.research,
+            builder: (BuildContext context, GoRouterState state) =>
+                registry.researchBuilder?.call(context, state) ??
+                const ResearchScreen(),
+          ),
+          GoRoute(
+            path: HugoRoutes.storage,
+            builder: (BuildContext context, GoRouterState state) =>
+                registry.storageBuilder?.call(context, state) ??
+                const StorageScreen(),
+          ),
+          GoRoute(
+            path: HugoRoutes.integrations,
+            builder: (BuildContext context, GoRouterState state) =>
+                registry.integrationsBuilder?.call(context, state) ??
+                const IntegrationsScreen(),
+          ),
+          GoRoute(
+            path: HugoRoutes.modelProfiles,
+            builder: (BuildContext context, GoRouterState state) =>
+                registry.modelProfilesBuilder?.call(context, state) ??
+                const ModelProfilesScreen(),
+          ),
+          GoRoute(
+            path: HugoRoutes.portalModelGovernance,
+            builder: (BuildContext context, GoRouterState state) =>
+                registry.modelProfilesBuilder?.call(context, state) ??
+                const ModelProfilesScreen(governanceMode: true),
           ),
         ],
       ),
