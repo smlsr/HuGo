@@ -79,7 +79,7 @@ func TestAC2_EnsureBootstrapAdminOnStartupIdempotentAndCloudScoped(t *testing.T)
 		`CREATE TABLE grants (id TEXT PRIMARY KEY, account_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT NOT NULL, scope_type TEXT NOT NULL, scope_id TEXT NOT NULL, granted_by TEXT NOT NULL, created_at DATETIME NOT NULL)`,
 		`CREATE TABLE platform_admins (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, email TEXT NOT NULL, canonical_role TEXT NOT NULL, role_label TEXT NOT NULL, alias_of TEXT NOT NULL, status TEXT NOT NULL, note TEXT NOT NULL, last_active_at DATETIME NOT NULL, created_by TEXT NOT NULL, created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL)`,
 		`CREATE TABLE user_password_credentials (user_id TEXT PRIMARY KEY, username TEXT, password_hash TEXT NOT NULL, must_change_password INTEGER NOT NULL DEFAULT 0, created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL)`,
-		`CREATE TABLE casbin_rule (id INTEGER PRIMARY KEY AUTOINCREMENT, ptype TEXT NOT NULL, v0 TEXT NOT NULL DEFAULT '', v1 TEXT NOT NULL DEFAULT '', v2 TEXT NOT NULL DEFAULT '', v3 TEXT NOT NULL DEFAULT '', v4 TEXT NOT NULL DEFAULT '', v5 TEXT NOT NULL DEFAULT '')`,
+		`CREATE TABLE casbin_rule (id INTEGER PRIMARY KEY AUTOINCREMENT, ptype TEXT NOT NULL, v0 TEXT, v1 TEXT, v2 TEXT, v3 TEXT, v4 TEXT, v5 TEXT)`,
 	} {
 		if _, err := db.ExecContext(ctx, ddl); err != nil {
 			t.Fatalf("exec ddl: %v", err)
@@ -141,9 +141,42 @@ func TestAC2_EnsureBootstrapAdminOnStartupIdempotentAndCloudScoped(t *testing.T)
 		t.Fatalf("casbin operator binding count = %d, want 1", opRuleCount)
 	}
 
+	var pRuleCount int
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM casbin_rule WHERE ptype='p'").Scan(&pRuleCount); err != nil {
+		t.Fatalf("query casbin_rule p rows: %v", err)
+	}
+	if pRuleCount == 0 {
+		t.Fatalf("expected baseline Casbin policy p rows to be loaded on fresh cloud startup, got 0")
+	}
+
 	// Second startup run is strictly idempotent (`changed == false`).
 	changed2, err := seed.EnsureBootstrapAdminOnStartup(ctx, db, false, cloudOpts)
 	if err != nil || changed2 {
 		t.Fatalf("second cloud EnsureBootstrapAdminOnStartup = (%v, %v), want (false, nil)", changed2, err)
+	}
+}
+
+func TestAC3_BootstrapSecretPrecedenceMatchesCredsScript(t *testing.T) {
+	ctx := context.Background()
+	sec := corefakes.NewMemorySecrets()
+	if err := sec.Put(ctx, "gsm:hugo-admin-password", "LegacyAdminPass!2026"); err != nil {
+		t.Fatalf("sec.Put legacy: %v", err)
+	}
+	if err := sec.Put(ctx, "gsm:hugo-bootstrap-admin-password", "PrimaryBootstrapPass!2026"); err != nil {
+		t.Fatalf("sec.Put primary: %v", err)
+	}
+
+	got := seed.ResolveBootstrapAdminPassword(ctx, seed.RunOptions{Env: "dev", Secrets: sec})
+	if got != "PrimaryBootstrapPass!2026" {
+		t.Fatalf("ResolveBootstrapAdminPassword = %q, want hugo-bootstrap-admin-password precedence", got)
+	}
+
+	// Placeholder primary falls back cleanly to legacy hugo-admin-password.
+	if err := sec.Put(ctx, "gsm:hugo-bootstrap-admin-password", "__GENERATE__"); err != nil {
+		t.Fatalf("sec.Put placeholder: %v", err)
+	}
+	gotFallback := seed.ResolveBootstrapAdminPassword(ctx, seed.RunOptions{Env: "dev", Secrets: sec})
+	if gotFallback != "LegacyAdminPass!2026" {
+		t.Fatalf("ResolveBootstrapAdminPassword placeholder fallback = %q, want legacy password", gotFallback)
 	}
 }

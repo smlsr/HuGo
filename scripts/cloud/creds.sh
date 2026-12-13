@@ -62,7 +62,8 @@ if [ -z "$TF_DIR_VAL" ]; then
   TF_DIR_VAL="${TF_ENVS_DIR_VAL}/${ENV_NAME}"
 fi
 
-# Resolve project from backend.hcl when not passed explicitly.
+# Resolve project and installer SA from backend.hcl when present; ignore any
+# backend.hcl SA belonging to a different project than the resolved PROJECT_ID.
 backend_sa=""
 if [ -r "${TF_DIR_VAL}/backend.hcl" ]; then
   while IFS= read -r line || [ -n "$line" ]; do
@@ -102,7 +103,8 @@ if [ -n "${GCP_SA:-}" ]; then
     printf '%s' "$GCP_SA" > "$sa_key"
   fi
   chmod 0600 "$sa_key"
-  "$GCLOUD_BIN_VAL" auth activate-service-account --key-file="$sa_key" >/dev/null 2>"${TMP_DIR}/auth.err" || {
+  env -u CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT -u GOOGLE_IMPERSONATE_SERVICE_ACCOUNT \
+    "$GCLOUD_BIN_VAL" auth activate-service-account --key-file="$sa_key" >/dev/null 2>"${TMP_DIR}/auth.err" || {
     echo "error: failed to activate GCP_SA service account" >&2
     if [ -r "${REPO_ROOT}/scripts/deploy/redact.py" ]; then
       python3 "${REPO_ROOT}/scripts/deploy/redact.py" < "${TMP_DIR}/auth.err" >&2 || true
@@ -112,11 +114,17 @@ if [ -n "${GCP_SA:-}" ]; then
 fi
 
 if [ -z "$PROJECT_ID" ]; then
-  PROJECT_ID="$("$GCLOUD_BIN_VAL" config get-value project 2>/dev/null | tr -d '[:space:]' || true)"
+  PROJECT_ID="$(env -u CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT -u GOOGLE_IMPERSONATE_SERVICE_ACCOUNT \
+    "$GCLOUD_BIN_VAL" config get-value project 2>/dev/null | tr -d '[:space:]' || true)"
 fi
 if [ -z "$PROJECT_ID" ] || [ "$PROJECT_ID" = "(unset)" ]; then
   echo "error: could not determine GCP project; pass PROJECT=<gcp-project-id>" >&2
   exit 2
+fi
+
+# Drop backend.hcl SA when it belongs to a different project than PROJECT_ID.
+if [ -n "$backend_sa" ] && [[ "$backend_sa" != *"@${PROJECT_ID}.iam.gserviceaccount.com" ]]; then
+  backend_sa=""
 fi
 
 if [ -z "$SITE_DOMAIN_VAL" ]; then
@@ -126,6 +134,9 @@ if [ -z "$SITE_DOMAIN_VAL" ]; then
   SITE_DOMAIN_VAL="${SITE_DOMAIN_VAL:-hugoai.smldev.net}"
 fi
 
+# Never allow ambient impersonation env vars to bypass --no-impersonate or the self-impersonation guard.
+unset CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT GOOGLE_IMPERSONATE_SERVICE_ACCOUNT
+
 # Resolve impersonation safely via shared self-impersonation guard.
 gcloud_extra=()
 if [ "$NO_IMPERSONATE_VAL" != "1" ]; then
@@ -134,7 +145,8 @@ if [ "$NO_IMPERSONATE_VAL" != "1" ]; then
     ""|none|false|0|off|no) target_sa="" ;;
   esac
   if [ -n "$target_sa" ] && [ -r "${REPO_ROOT}/scripts/deploy/impersonation.sh" ]; then
-    skip_imp="$(bash "${REPO_ROOT}/scripts/deploy/impersonation.sh" --target-sa "$target_sa" --gcloud-bin "$GCLOUD_BIN_VAL")"
+    skip_imp="$(IMPERSONATE_SA="$IMPERSONATE" NO_IMPERSONATE="$NO_IMPERSONATE_VAL" \
+      bash "${REPO_ROOT}/scripts/deploy/impersonation.sh" --target-sa "$target_sa" --gcloud-bin "$GCLOUD_BIN_VAL")"
     if [ "$skip_imp" != "1" ]; then
       gcloud_extra+=("--impersonate-service-account=${target_sa}")
     fi
@@ -143,23 +155,36 @@ if [ "$NO_IMPERSONATE_VAL" != "1" ]; then
   fi
 fi
 
+# Match internal/seed/cloud_hygiene.go isUsableBootstrapPassword exactly:
+# skip empty, whitespace-only, or placeholder (__GENERATE*, changeme, etc.) payloads.
+is_usable_password() {
+  local trimmed="$1" lower
+  [ -n "$trimmed" ] || return 1
+  lower="$(printf '%s' "$trimmed" | tr '[:upper:]' '[:lower:]')"
+  case "$lower" in
+    __generate*|placeholder|changeme|replace-me|todo) return 1 ;;
+  esac
+  return 0
+}
+
 candidates=()
 if [ -n "$SECRET_ID_EXPLICIT" ]; then
   candidates+=("$SECRET_ID_EXPLICIT")
 else
+  # Canonical lookup order matching internal/seed/cloud_hygiene.go ResolveBootstrapAdminPassword.
   candidates+=("hugo-bootstrap-admin-password" "hugo-admin-password")
 fi
 
 found_secret_id=""
 found_password=""
 for sid in "${candidates[@]}"; do
-  val="$("$GCLOUD_BIN_VAL" secrets versions access latest \
+  raw_val="$("$GCLOUD_BIN_VAL" secrets versions access latest \
     --secret="$sid" \
     --project="$PROJECT_ID" \
     ${gcloud_extra[@]+"${gcloud_extra[@]}"} \
     2>"${TMP_DIR}/access.err" || true)"
-  val="$(printf '%s' "$val" | tr -d '\r\n')"
-  if [ -n "$val" ]; then
+  val="$(printf '%s' "$raw_val" | python3 -c 'import sys; sys.stdout.write(sys.stdin.read().strip())')"
+  if is_usable_password "$val"; then
     found_secret_id="$sid"
     found_password="$val"
     break
@@ -167,7 +192,7 @@ for sid in "${candidates[@]}"; do
 done
 
 if [ -z "$found_password" ]; then
-  echo "error: no enabled bootstrap admin password version found in GCP Secret Manager (project=${PROJECT_ID}, tried: ${candidates[*]})" >&2
+  echo "error: no usable enabled bootstrap admin password version found in GCP Secret Manager (project=${PROJECT_ID}, tried: ${candidates[*]})" >&2
   echo "hint: run 'make cloud-up ENV=${ENV_NAME} PROJECT=${PROJECT_ID}' or add a version to hugo-bootstrap-admin-password" >&2
   if [ -s "${TMP_DIR}/access.err" ] && [ -r "${REPO_ROOT}/scripts/deploy/redact.py" ]; then
     python3 "${REPO_ROOT}/scripts/deploy/redact.py" < "${TMP_DIR}/access.err" >&2 || true

@@ -64,18 +64,29 @@ cat > "$TMP/bin/gcloud-mock" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 cmd="$*"
+if [ -n "${MOCK_LOG:-}" ]; then
+  printf 'ENV_IMP=%s ARGS=%s\n' "${CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT:-}" "$cmd" >> "$MOCK_LOG"
+fi
 if [[ "$cmd" == *"auth list"* ]]; then
-  echo "hugo-installer@demo-proj.iam.gserviceaccount.com"
+  echo "${MOCK_ACTIVE_ACCOUNT:-hugo-installer@demo-proj.iam.gserviceaccount.com}"
   exit 0
 fi
 if [[ "$cmd" == *"secrets versions access latest"* ]]; then
-  if [[ "$cmd" == *"--secret=hugo-bootstrap-admin-password"* ]] && [ "${MOCK_MODE:-primary}" = "primary" ]; then
-    printf 'MintedBootstrapPass!9988\n'
-    exit 0
+  if [[ "$cmd" == *"--secret=hugo-bootstrap-admin-password"* ]]; then
+    if [ "${MOCK_MODE:-primary}" = "primary" ]; then
+      printf 'MintedBootstrapPass!9988\n'
+      exit 0
+    fi
+    if [ "${MOCK_MODE:-primary}" = "placeholder_primary" ]; then
+      printf '  __GENERATE__  \n'
+      exit 0
+    fi
   fi
-  if [[ "$cmd" == *"--secret=hugo-admin-password"* ]] && [ "${MOCK_MODE:-primary}" = "fallback" ]; then
-    printf 'LegacyAdminPass!7766\n'
-    exit 0
+  if [[ "$cmd" == *"--secret=hugo-admin-password"* ]]; then
+    if [ "${MOCK_MODE:-primary}" = "fallback" ] || [ "${MOCK_MODE:-primary}" = "placeholder_primary" ]; then
+      printf 'LegacyAdminPass!7766\n'
+      exit 0
+    fi
   fi
   echo "ERROR: NOT_FOUND for secret" >&2
   exit 1
@@ -93,6 +104,27 @@ assert_contains "$out_cloud_primary" "GSM Secret : hugo-bootstrap-admin-password
 out_cloud_fallback="$(MOCK_MODE=fallback bash scripts/cloud/creds.sh --env dev --tf-dir "$TMP/tf-envs/dev" --site-domain hugoai.smldev.net --gcloud-bin "$TMP/bin/gcloud-mock")"
 assert_contains "$out_cloud_fallback" "LegacyAdminPass!7766" "AC2: cloud creds falls back to hugo-admin-password"
 assert_contains "$out_cloud_fallback" "GSM Secret : hugo-admin-password" "AC2: cloud creds reports fallback GSM secret id"
+
+out_cloud_placeholder="$(MOCK_MODE=placeholder_primary bash scripts/cloud/creds.sh --env dev --tf-dir "$TMP/tf-envs/dev" --site-domain hugoai.smldev.net --gcloud-bin "$TMP/bin/gcloud-mock")"
+assert_contains "$out_cloud_placeholder" "LegacyAdminPass!7766" "AC2: cloud creds skips __GENERATE__ placeholder and falls back"
+assert_contains "$out_cloud_placeholder" "GSM Secret : hugo-admin-password" "AC2: cloud creds reports fallback after placeholder"
+
+# Explicit --project override must ignore foreign backend.hcl SA and target the override project's installer SA.
+: > "$TMP/foreign-proj.log"
+MOCK_MODE=primary MOCK_ACTIVE_ACCOUNT="operator@example.com" MOCK_LOG="$TMP/foreign-proj.log" \
+  bash scripts/cloud/creds.sh --env dev --project other-proj --tf-dir "$TMP/tf-envs/dev" --site-domain hugoai.smldev.net --gcloud-bin "$TMP/bin/gcloud-mock" >/dev/null
+foreign_log="$(cat "$TMP/foreign-proj.log")"
+assert_contains "$foreign_log" "--impersonate-service-account=hugo-installer@other-proj.iam.gserviceaccount.com" "AC2: explicit --project ignores foreign backend.hcl SA"
+assert_not_contains "$foreign_log" "demo-proj" "AC2: explicit --project never impersonates foreign backend.hcl project SA"
+
+# Ambient CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT must be scrubbed under --no-impersonate.
+: > "$TMP/no-imp.log"
+CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT="stale@foreign-proj.iam.gserviceaccount.com" \
+  MOCK_MODE=primary MOCK_ACTIVE_ACCOUNT="operator@example.com" MOCK_LOG="$TMP/no-imp.log" \
+  bash scripts/cloud/creds.sh --env dev --no-impersonate --tf-dir "$TMP/tf-envs/dev" --site-domain hugoai.smldev.net --gcloud-bin "$TMP/bin/gcloud-mock" >/dev/null
+no_imp_log="$(cat "$TMP/no-imp.log")"
+assert_contains "$no_imp_log" "ENV_IMP= ARGS=secrets versions access latest" "AC2: --no-impersonate scrubs ambient CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT"
+assert_not_contains "$no_imp_log" "--impersonate-service-account" "AC2: --no-impersonate passes no impersonation flag"
 
 rc=0
 MOCK_MODE=missing bash scripts/cloud/creds.sh --env dev --tf-dir "$TMP/tf-envs/dev" --site-domain hugoai.smldev.net --gcloud-bin "$TMP/bin/gcloud-mock" >/dev/null 2>"$TMP/missing.err" || rc=$?

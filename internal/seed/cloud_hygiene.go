@@ -11,6 +11,7 @@ import (
 
 	passwordauth "github.com/hugo-ai/hugo/internal/auth/password"
 	authzgrants "github.com/hugo-ai/hugo/internal/authz/grants"
+	authzload "github.com/hugo-ai/hugo/internal/authz/load"
 	googlejitstore "github.com/hugo-ai/hugo/internal/store/googlejit"
 	"github.com/hugo-ai/hugo/pkg/ports"
 )
@@ -188,7 +189,8 @@ func isUsableBootstrapPassword(raw string) (string, bool) {
 
 // ResolveBootstrapAdminPassword returns the configured bootstrap admin password
 // from `HUGO_BOOTSTRAP_ADMIN_PASSWORD` (process env or GSM
-// `hugo-admin-password` / `hugo-bootstrap-admin-password`), or empty string when unset.
+// `hugo-bootstrap-admin-password` with legacy `hugo-admin-password` fallback),
+// or empty string when unset.
 func ResolveBootstrapAdminPassword(ctx context.Context, opts RunOptions) string {
 	if opts.LookupEnv != nil {
 		if v, ok := opts.LookupEnv("HUGO_BOOTSTRAP_ADMIN_PASSWORD"); ok {
@@ -199,9 +201,9 @@ func ResolveBootstrapAdminPassword(ctx context.Context, opts RunOptions) string 
 	}
 	if opts.Secrets != nil {
 		for _, ref := range []string{
-			"gsm:hugo-admin-password",
 			"gsm:hugo-bootstrap-admin-password",
 			"gsm:HUGO_BOOTSTRAP_ADMIN_PASSWORD",
+			"gsm:hugo-admin-password",
 		} {
 			if val, err := opts.Secrets.Get(ctx, ref); err == nil {
 				if pw, usable := isUsableBootstrapPassword(val); usable {
@@ -210,7 +212,7 @@ func ResolveBootstrapAdminPassword(ctx context.Context, opts RunOptions) string 
 			}
 		}
 		if proj := strings.TrimSpace(opts.GCPProject); proj != "" {
-			for _, secretID := range []string{"hugo-admin-password", "hugo-bootstrap-admin-password"} {
+			for _, secretID := range []string{"hugo-bootstrap-admin-password", "hugo-admin-password"} {
 				fullRef := fmt.Sprintf("gsm:projects/%s/secrets/%s/versions/latest", proj, secretID)
 				if val, err := opts.Secrets.Get(ctx, fullRef); err == nil {
 					if pw, usable := isUsableBootstrapPassword(val); usable {
@@ -326,6 +328,29 @@ func EnsureBootstrapAdminOnStartup(ctx context.Context, db *sql.DB, isPostgres b
 		return false, fmt.Errorf("seed: commit bootstrap startup tx: %w", err)
 	}
 	committed = true
+
+	// Ensure baseline Casbin policy `p` rows from embedded config/casbin/policy.csv
+	// are loaded on fresh cloud deployments where `make cloud-seed` has not run.
+	if hasCasbin {
+		dialect := authzload.DialectSQLite
+		if isPostgres {
+			dialect = authzload.DialectPostgres
+		}
+		res, loadErr := authzload.LoadDefault(ctx, db, dialect)
+		if loadErr != nil {
+			return changed, fmt.Errorf("seed: load baseline casbin policy: %w", loadErr)
+		}
+		if res.Changed > 0 {
+			changed = true
+			if isPostgres {
+				_, _ = db.ExecContext(ctx,
+					"SELECT pg_notify($1, $2)",
+					authzgrants.DefaultNotifyChannel, "bootstrap_policy",
+				)
+			}
+		}
+	}
+
 	return changed, nil
 }
 
