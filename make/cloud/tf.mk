@@ -217,7 +217,7 @@ tf-plan: ## Run Terraform plan for ENV impersonating hugo-installer
 		echo "tf: site_domain=$${site_domain}"; \
 	fi; \
 	if [ -f scripts/cloud/adopt-edge.sh ]; then \
-		bash scripts/cloud/adopt-edge.sh --dir "$${env_dir}" --project "$${project}" --env "$${env_name}" --tf-bin "$${tf_bin}"; \
+		bash scripts/cloud/adopt-edge.sh --dir "$${env_dir}" --project "$${project}" --env "$${env_name}" --tf-bin "$${tf_bin}" --gcloud-bin "$${GCLOUD_BIN:-gcloud}"; \
 	fi; \
 	if [ -f scripts/cloud/adopt-cloudbuild.sh ]; then \
 		bash scripts/cloud/adopt-cloudbuild.sh --dir "$${env_dir}" --project "$${project}" --tf-bin "$${tf_bin}"; \
@@ -358,7 +358,7 @@ tf-apply: ## Run Terraform apply for ENV impersonating hugo-installer
 			echo "tf: site_domain=$${site_domain}"; \
 		fi; \
 		if [ -f scripts/cloud/adopt-edge.sh ]; then \
-			bash scripts/cloud/adopt-edge.sh --dir "$${env_dir}" --project "$${project}" --env "$${env_name}" --tf-bin "$${tf_bin}"; \
+			bash scripts/cloud/adopt-edge.sh --dir "$${env_dir}" --project "$${project}" --env "$${env_name}" --ensure --tf-bin "$${tf_bin}" --gcloud-bin "$${GCLOUD_BIN:-gcloud}"; \
 		fi; \
 	fi; \
 	if [ -z "$${tf_plan_file}" ] && [ -f scripts/cloud/adopt-cloudbuild.sh ]; then \

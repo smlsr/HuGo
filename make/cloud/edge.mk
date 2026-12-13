@@ -2,9 +2,11 @@
 
 cloud-ip: ## Reserve or read the edge static IPv4 for ENV=<env> and print the DNS A record for SITE_DOMAIN=<host>
 	@set -euo pipefail; \
-	args=(--env "$${ENV:-dev}" --site-domain "$${SITE_DOMAIN:-hugoai.smldev.net}"); \
+	args=(--env "$${ENV:-dev}"); \
+	if [ -n "$${SITE_DOMAIN:-}" ]; then args+=(--site-domain "$${SITE_DOMAIN}"); fi; \
 	if [ -n "$${PROJECT:-}" ]; then args+=(--project "$${PROJECT}"); fi; \
 	if [ -n "$${OPERATOR_EMAIL:-}" ]; then args+=(--operator-email "$${OPERATOR_EMAIL}"); fi; \
+	if [ -n "$${EXPECTED_EDGE_IP:-}" ]; then args+=(--expected-ip "$${EXPECTED_EDGE_IP}"); fi; \
 	if [ -n "$${IMPERSONATE_SA:-}" ]; then args+=(--impersonate-sa "$${IMPERSONATE_SA}"); fi; \
 	if [ "$${NO_IMPERSONATE:-0}" = "1" ]; then args+=(--no-impersonate); fi; \
 	if [ -n "$${TF_ENVS_DIR:-}" ]; then args+=(--tf-envs-dir "$${TF_ENVS_DIR}"); fi; \

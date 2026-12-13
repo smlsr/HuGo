@@ -3,7 +3,7 @@
 # lightweight `plan` job on `ubuntu-slim`. When `secrets.GCP_SA` is available (non-fork PRs,
 # `merge_group`, `workflow_dispatch`) and `vars.HUGO_CI_BACKEND != 'github'`, planned segments
 # execute in parallel on Google Cloud Build (`E2_HIGHCPU_32` in `hugo-517401`) triggered from one
-# `ubuntu-latest` `cloud-build` waiter job (`timeout-minutes: 50`, since `ubuntu-slim` enforces a
+# `ubuntu-latest` `cloud-build` waiter job (`timeout-minutes: 65`, since `ubuntu-slim` enforces a
 # hard 15-minute platform execution cap that cannot be extended by `timeout-minutes`; 0 `_segment.yml`
 # matrix VMs). `_segment.yml` stays intact strictly as automatic fallback when `vars.HUGO_CI_BACKEND == 'github'` or fork PRs lack
 # `GCP_SA`. Draft pull requests skip `plan`, `cloud-build`, and `segment` (0 Cloud Build jobs and
@@ -357,14 +357,14 @@ jobs:
   # Primary heavy segment execution offloaded to Google Cloud Build (E2_HIGHCPU_32 in hugo-517401)
   # via one `ubuntu-latest` trigger/waiter job (0 `_segment.yml` matrix VMs; uses `ubuntu-latest`
   # instead of `ubuntu-slim` because GitHub hard-caps `ubuntu-slim` jobs at 15 minutes regardless
-  # of `timeout-minutes`, while Cloud Build runs up to 45m / `timeout: 2700s` on mega-cohorts).
+  # of `timeout-minutes`, while Cloud Build runs up to 60m / `timeout: 3600s` on mega-cohorts).
   cloud-build:
     name: Cloud Build segments (hugo-517401)
     needs:
       - plan
     if: needs.plan.result == 'success' && needs.plan.outputs.has_segments == 'true' && needs.plan.outputs.ci_backend == 'cloudbuild'
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 65
     permissions:
       contents: read
     env:
