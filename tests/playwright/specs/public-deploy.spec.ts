@@ -52,10 +52,11 @@ async function waitForLoginPageSettled(
 
 /**
  * Resolves a bearer access token for direct `page.request` calls.
- * In `dev-token` mode, reads the stored token from persona storage state.
- * In cookie-backed `oidc-sso` / `password-login` modes, exchanges the active
- * HttpOnly `hugo_refresh` cookie via `POST /api/v1/auth/refresh` (with valid
- * `Origin`) so `page.request` keeps the rotated refresh cookie in its jar.
+ * In `dev-token` and stateless `password-login` modes, reads the stored JWT
+ * directly from persona storage state. In cookie-backed `oidc-sso` mode,
+ * exchanges the active HttpOnly `hugo_refresh` cookie via
+ * `POST /api/v1/auth/refresh` (with valid `Origin`) so `page.request` keeps
+ * the rotated refresh cookie in its jar.
  */
 async function resolveAccessToken(
   page: Page,
