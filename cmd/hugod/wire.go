@@ -3,6 +3,7 @@ package main
 import (
 	localapi "github.com/hugo-ai/hugo/internal/bot/api"
 	"github.com/hugo-ai/hugo/internal/bot/app"
+	"github.com/hugo-ai/hugo/internal/bot/companion"
 	"github.com/hugo-ai/hugo/internal/bot/eventlog"
 	"github.com/hugo-ai/hugo/internal/bot/selfupdate"
 	"github.com/hugo-ai/hugo/internal/bot/service"
@@ -68,4 +69,5 @@ func init() {
 	register(localroutines.Wire)
 	register(selfupdate.Wire)
 	register(teachsession.WireHugod)
+	register(companion.Wire)
 }
