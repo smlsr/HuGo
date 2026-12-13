@@ -436,8 +436,8 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 ## S29 Operator console
 
 - Route: `/operator` · Clients: W · Tickets: WEB-OPERATOR
-- Job: Fleet detail, plans, per-account entitlement overrides, and versioned SKU rate-card (`price_list`) management (`CR-012`, `D-071`, `D-074`) (platform operators).
-- Binds to: `getFleetDetail`, `listPlans`, `putPlan`, `putEntitlementOverrides`, `listPriceList`, `putPriceListEntry`
+- Job: Fleet detail, plans, per-account entitlement overrides, versioned SKU rate-card (`price_list`) management (`CR-012`, `D-071`, `D-074`), client version & force-update policy controls (`CR-009`, `D-051`), and known connector directory curation (`CR-009`, `D-058`) (platform operators).
+- Binds to: `getFleetDetail`, `listPlans`, `putPlan`, `putEntitlementOverrides`, `listInferenceModels`, `putPriceListEntry`, `getClientVersionPolicy`, `putClientVersionPolicy`, `listKnownDirectory`, `putKnownDirectoryEntry`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
@@ -445,6 +445,9 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `plan-save` | plan saved |
 | `override-save` | override listed with reason |
 | `sku-price-save` | new versioned `price_list` effective window saved without rewriting historical ledger rows |
+| `operator-min-version-save` | updates minimum and recommended client version policy for the selected platform (`CR-009`) |
+| `operator-force-update-toggle` | toggles mandatory HTTP 426 / WS 4426 force-update lock for the selected platform (`CR-009`) |
+| `operator-directory-save` | saves a signed entry in the known connector directory (`CR-009`) |
 
 ## S30 Link a device
 
