@@ -365,6 +365,9 @@ func (ing *Ingestor) emitPostCommitUsage(ctx context.Context, post *usagePostCom
 		return
 	}
 	for i, rec := range post.Records {
+		if rec.Kind == ports.UsageKindComputer && !rec.Duplicate && rec.ComputerID != "" {
+			ing.clearObservedStopIfBilled(rec.AccountID, rec.ComputerID, rec.At)
+		}
 		storageOp := ""
 		if i < len(post.StorageOps) {
 			storageOp = post.StorageOps[i]

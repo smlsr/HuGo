@@ -59,11 +59,15 @@ func TestBugbotR2_1_ComputeCursorNeverBillsAcrossStoppedIntervals(t *testing.T) 
 		}
 
 		// Companion stops in DB (lifecycle.Manager sleep — no device_events, no stop usage_ledger row)
-		// and stays stopped for 2 hours.
+		// and stays stopped for 2 hours while the periodic heartbeat loop runs.
 		if err := h.db.Model(&computers.Computer{}).
 			Where("id = ?", testCompFly).
 			Update("state", "stopped").Error; err != nil {
 			t.Fatalf("stop computer in db: %v", err)
+		}
+		h.clock.Advance(60 * time.Second)
+		if n, err := h.ing.MeterRunningComputers(ctx, t0.Add(120*time.Second)); err != nil || n != 0 {
+			t.Fatalf("stopped sweep MeterRunningComputers = (%d, %v), want (0, nil)", n, err)
 		}
 
 		// Companion wakes 2 hours later via lifecycle.Manager.Wake() updating state + last_active_at.
@@ -79,7 +83,7 @@ func TestBugbotR2_1_ComputeCursorNeverBillsAcrossStoppedIntervals(t *testing.T) 
 
 		// Session 2: 60s after wake -> must bill ONLY [wakeAt, wakeAt+60s), NEVER the 2h sleep!
 		sweep2At := wakeAt.Add(60 * time.Second)
-		h.clock.Advance(2*time.Hour + 60*time.Second)
+		h.clock.Advance(2 * time.Hour)
 		n, err = h.ing.MeterRunningComputers(ctx, sweep2At)
 		if err != nil || n != 1 {
 			t.Fatalf("session 2 MeterRunningComputers = (%d, %v), want (1, nil)", n, err)

@@ -229,6 +229,10 @@ type Ingestor struct {
 
 	ackMu      sync.RWMutex
 	watermarks map[string]int64 // accountID + "\x00" + deviceID -> known contiguous ack seq
+
+	compObsMu     sync.Mutex
+	observedStops map[string]time.Time // accountID + "\x00" + computerID -> latest observed non-running timestamp
+	observedWakes map[string]time.Time // accountID + "\x00" + computerID -> latest observed wake-from-non-running timestamp
 }
 
 // New constructs a configured Ingestor.
@@ -307,6 +311,8 @@ func New(cfg Config) (*Ingestor, error) {
 		maxFrameBytes:     maxFrame,
 		streamReadTimeout: readTimeout,
 		watermarks:        make(map[string]int64),
+		observedStops:     make(map[string]time.Time),
+		observedWakes:     make(map[string]time.Time),
 	}, nil
 }
 
