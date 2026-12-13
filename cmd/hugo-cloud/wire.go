@@ -54,6 +54,7 @@ import (
 	inferbilling "github.com/hugo-ai/hugo/internal/cloud/inference/billing"
 	inferproxy "github.com/hugo-ai/hugo/internal/cloud/inference/proxy"
 	"github.com/hugo-ai/hugo/internal/cloud/mcpgateway"
+	cloudoffline "github.com/hugo-ai/hugo/internal/cloud/offline"
 	"github.com/hugo-ai/hugo/internal/cloud/placement"
 	"github.com/hugo-ai/hugo/internal/cloud/registry"
 	"github.com/hugo-ai/hugo/internal/cloud/versiongate"
@@ -177,4 +178,5 @@ func init() {
 	register(browserbackendsapi.WireApp)
 	register(ingress.WireApp)
 	register(modelprofilesapi.WireApp)
+	register(cloudoffline.WireApp)
 }
