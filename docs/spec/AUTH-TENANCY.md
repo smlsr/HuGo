@@ -308,3 +308,11 @@ Added to `config/casbin/policy.csv` and verified by `internal/authz/matrix` (`go
 | `notification` | `write` | allow | allow | allow | deny | deny | deny | sendNotification |
 | `token_policy` | `admin` | allow | allow | deny | deny | deny | deny | putTokenPolicy |
 | `token_policy` | `read` | allow | allow | allow | allow | deny | deny | listTokenPolicies |
+
+### 9.6 Showcase bot task templates (`CAP-SHOWCASE-TASKS`)
+
+The showcase template catalog (`GET /api/v1/showcase-templates`, `GET /api/v1/showcase-templates/{templateId}`, `POST /api/v1/showcase-templates/{templateId}/plan`) is read-only and tenant-neutral: templates are compiled into the binary and rendering a plan has no side effects. Every call still resolves the caller's account and enforces `showcase_template:read` in domain `acct:<account_id>`; an unknown template is `404`. Instantiating a plan calls the existing operations (`importBot`, `createChannel`, `createRoutine`, `putPolicyRules`) with the caller's own credentials, so each created object is authorized by that operation's own `x-authz` (`bot:write`, `channel:write`, `routine:write`, `policy:admin`). Plans never carry credentials or secrets, and template policy rules may only `ask` or `deny`, each scoped to the bot it was created for.
+
+| obj | act | owner | admin | member | viewer | approver | operator | operations |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `showcase_template` | `read` | allow | allow | allow | allow | deny | deny | listShowcaseTemplates, getShowcaseTemplate, planShowcaseTemplate |

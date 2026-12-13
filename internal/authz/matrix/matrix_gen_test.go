@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	generatedMatrixPairCount = 108
+	generatedMatrixPairCount = 109
 	generatedMatrixRoleCount = 6
 )
 
@@ -116,6 +116,7 @@ var generatedMatrixCells = []Cell{
 	{Role: "owner", Obj: "scim", Act: "admin", Allow: true},
 	{Role: "owner", Obj: "self", Act: "read", Allow: true},
 	{Role: "owner", Obj: "self", Act: "write", Allow: true},
+	{Role: "owner", Obj: "showcase_template", Act: "read", Allow: true},
 	{Role: "owner", Obj: "sign_in", Act: "read", Allow: true},
 	{Role: "owner", Obj: "sign_in", Act: "write", Allow: true},
 	{Role: "owner", Obj: "signin", Act: "write", Allow: true},
@@ -224,6 +225,7 @@ var generatedMatrixCells = []Cell{
 	{Role: "admin", Obj: "scim", Act: "admin", Allow: false},
 	{Role: "admin", Obj: "self", Act: "read", Allow: true},
 	{Role: "admin", Obj: "self", Act: "write", Allow: true},
+	{Role: "admin", Obj: "showcase_template", Act: "read", Allow: true},
 	{Role: "admin", Obj: "sign_in", Act: "read", Allow: true},
 	{Role: "admin", Obj: "sign_in", Act: "write", Allow: true},
 	{Role: "admin", Obj: "signin", Act: "write", Allow: true},
@@ -332,6 +334,7 @@ var generatedMatrixCells = []Cell{
 	{Role: "member", Obj: "scim", Act: "admin", Allow: false},
 	{Role: "member", Obj: "self", Act: "read", Allow: true},
 	{Role: "member", Obj: "self", Act: "write", Allow: true},
+	{Role: "member", Obj: "showcase_template", Act: "read", Allow: true},
 	{Role: "member", Obj: "sign_in", Act: "read", Allow: true},
 	{Role: "member", Obj: "sign_in", Act: "write", Allow: true},
 	{Role: "member", Obj: "signin", Act: "write", Allow: true},
@@ -440,6 +443,7 @@ var generatedMatrixCells = []Cell{
 	{Role: "viewer", Obj: "scim", Act: "admin", Allow: false},
 	{Role: "viewer", Obj: "self", Act: "read", Allow: true},
 	{Role: "viewer", Obj: "self", Act: "write", Allow: true},
+	{Role: "viewer", Obj: "showcase_template", Act: "read", Allow: true},
 	{Role: "viewer", Obj: "sign_in", Act: "read", Allow: true},
 	{Role: "viewer", Obj: "sign_in", Act: "write", Allow: false},
 	{Role: "viewer", Obj: "signin", Act: "write", Allow: false},
@@ -548,6 +552,7 @@ var generatedMatrixCells = []Cell{
 	{Role: "approver", Obj: "scim", Act: "admin", Allow: false},
 	{Role: "approver", Obj: "self", Act: "read", Allow: true},
 	{Role: "approver", Obj: "self", Act: "write", Allow: true},
+	{Role: "approver", Obj: "showcase_template", Act: "read", Allow: false},
 	{Role: "approver", Obj: "sign_in", Act: "read", Allow: false},
 	{Role: "approver", Obj: "sign_in", Act: "write", Allow: false},
 	{Role: "approver", Obj: "signin", Act: "write", Allow: true},
@@ -656,6 +661,7 @@ var generatedMatrixCells = []Cell{
 	{Role: "operator", Obj: "scim", Act: "admin", Allow: false},
 	{Role: "operator", Obj: "self", Act: "read", Allow: false},
 	{Role: "operator", Obj: "self", Act: "write", Allow: false},
+	{Role: "operator", Obj: "showcase_template", Act: "read", Allow: false},
 	{Role: "operator", Obj: "sign_in", Act: "read", Allow: false},
 	{Role: "operator", Obj: "sign_in", Act: "write", Allow: false},
 	{Role: "operator", Obj: "signin", Act: "write", Allow: false},

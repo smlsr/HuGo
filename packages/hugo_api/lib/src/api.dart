@@ -43,6 +43,7 @@ import 'package:hugo_api/src/api/registry_api.dart';
 import 'package:hugo_api/src/api/routines_api.dart';
 import 'package:hugo_api/src/api/runs_api.dart';
 import 'package:hugo_api/src/api/scim_api.dart';
+import 'package:hugo_api/src/api/showcase_api.dart';
 import 'package:hugo_api/src/api/signin_api.dart';
 import 'package:hugo_api/src/api/skills_api.dart';
 import 'package:hugo_api/src/api/storage_api.dart';
@@ -355,6 +356,12 @@ class HugoApi {
   /// by doing that all interceptors will not be executed
   ScimApi getScimApi() {
     return ScimApi(dio);
+  }
+
+  /// Get ShowcaseApi instance, base route and serializer can be overridden by a given but be careful,
+  /// by doing that all interceptors will not be executed
+  ShowcaseApi getShowcaseApi() {
+    return ShowcaseApi(dio);
   }
 
   /// Get SigninApi instance, base route and serializer can be overridden by a given but be careful,
