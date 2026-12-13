@@ -13,7 +13,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="${BUILDINFO_ROOT:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 BUILDINFO_SCRIPT="$REPO_ROOT/scripts/buildinfo.sh"
 
-ALL_IMAGES=(hugo-cloud hugod hugo-boxd hugo-fakes hugo-healthshim web)
+ALL_IMAGES=(hugo-cloud hugod hugo-boxd hugo-fakes hugo-healthshim hugo-otel-collector web)
 
 push_mode="${PUSH:-0}"
 out_file="${RELEASE_JSON:-$REPO_ROOT/dist/release.json}"
@@ -266,6 +266,8 @@ for name in "${selected_images[@]}"; do
   extra_build_args=()
   if [ "$name" = "web" ]; then
     dockerfile="$REPO_ROOT/deploy/docker/web.Dockerfile"
+  elif [ "$name" = "hugo-otel-collector" ]; then
+    dockerfile="$REPO_ROOT/deploy/docker/otel.Dockerfile"
   else
     dockerfile="$REPO_ROOT/deploy/docker/go.Dockerfile"
     extra_build_args+=(--build-arg "BIN=${name}")

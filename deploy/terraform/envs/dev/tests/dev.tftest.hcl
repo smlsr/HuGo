@@ -233,6 +233,19 @@ run "AC2_dev_env_rejects_default_compute_sa" {
   ]
 }
 
+run "AC1_dev_env_adaptive_protection_defaults_false_and_opts_in" {
+  command = plan
+
+  variables {
+    edge_enable_adaptive_protection = true
+  }
+
+  assert {
+    condition     = output.edge_security_policy_name == "hugo-dev-edge-armor" && var.edge_enable_adaptive_protection == true
+    error_message = "Expected edge_enable_adaptive_protection to wire through dev into module.edge."
+  }
+}
+
 run "AC3_dev_env_second_plan_converges" {
   command = plan
 

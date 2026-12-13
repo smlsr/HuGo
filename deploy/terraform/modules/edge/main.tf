@@ -220,9 +220,12 @@ resource "google_compute_security_policy" "edge" {
   description = "Cloud Armor edge policy for HUGO ${var.env}: per-client-IP throttle and adaptive L7 DDoS defense."
   type        = "CLOUD_ARMOR"
 
-  adaptive_protection_config {
-    layer_7_ddos_defense_config {
-      enable = true
+  dynamic "adaptive_protection_config" {
+    for_each = var.enable_adaptive_protection ? [1] : []
+    content {
+      layer_7_ddos_defense_config {
+        enable = true
+      }
     }
   }
 

@@ -113,6 +113,7 @@ module "edge" {
   existing_dns_zone_name      = var.edge_existing_dns_zone_name
   dns_ttl                     = var.edge_dns_ttl
   enable_cloud_armor          = var.edge_enable_cloud_armor
+  enable_adaptive_protection  = var.edge_enable_adaptive_protection
   armor_rate_limit_per_minute = var.edge_armor_rate_limit_per_minute
   labels                      = var.labels
 }

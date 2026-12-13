@@ -78,20 +78,29 @@ tf-init: ## Initialize Terraform for ENV impersonating hugo-installer
 		echo "error: backend.hcl mismatch: impersonate_service_account '$${impersonate_sa}' does not match project '$${project}' (expected '$${expected_sa}')" >&2; \
 		exit 2; \
 	fi; \
-	export GOOGLE_IMPERSONATE_SERVICE_ACCOUNT="$${impersonate_sa}"; \
+	no_impersonate="$$(bash scripts/deploy/impersonation.sh --target-sa "$${impersonate_sa}" --gcloud-bin "$${GCLOUD_BIN:-gcloud}")"; \
 	export TF_VAR_project_id="$${project}"; \
 	if [ -n "$${region}" ]; then \
 		export TF_VAR_region="$${region}"; \
 	fi; \
 	init_args=(init -input=false -reconfigure); \
-	if [ -f "$${backend_file}" ] && [ -z "$${explicit_project}" ]; then \
-		init_args+=(-backend-config=backend.hcl); \
-	else \
+	if [ "$${no_impersonate}" = "1" ]; then \
+		unset GOOGLE_IMPERSONATE_SERVICE_ACCOUNT CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT; \
 		init_args+=( \
 			"-backend-config=bucket=$${project}-hugo-tfstate" \
 			"-backend-config=prefix=hugo/$${env_name}" \
-			"-backend-config=impersonate_service_account=$${impersonate_sa}" \
 		); \
+	else \
+		export GOOGLE_IMPERSONATE_SERVICE_ACCOUNT="$${impersonate_sa}"; \
+		if [ -f "$${backend_file}" ] && [ -z "$${explicit_project}" ]; then \
+			init_args+=(-backend-config=backend.hcl); \
+		else \
+			init_args+=( \
+				"-backend-config=bucket=$${project}-hugo-tfstate" \
+				"-backend-config=prefix=hugo/$${env_name}" \
+				"-backend-config=impersonate_service_account=$${impersonate_sa}" \
+			); \
+		fi; \
 	fi; \
 	"$${tf_bin}" -chdir="$${env_dir}" "$${init_args[@]}"
 
@@ -183,7 +192,14 @@ tf-plan: ## Run Terraform plan for ENV impersonating hugo-installer
 		echo "error: backend.hcl mismatch: impersonate_service_account '$${impersonate_sa}' does not match project '$${project}' (expected '$${expected_sa}')" >&2; \
 		exit 2; \
 	fi; \
-	export GOOGLE_IMPERSONATE_SERVICE_ACCOUNT="$${impersonate_sa}"; \
+	no_impersonate="$$(bash scripts/deploy/impersonation.sh --target-sa "$${impersonate_sa}" --gcloud-bin "$${GCLOUD_BIN:-gcloud}")"; \
+	desired_backend_sa="$${impersonate_sa}"; \
+	if [ "$${no_impersonate}" = "1" ]; then \
+		unset GOOGLE_IMPERSONATE_SERVICE_ACCOUNT CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT; \
+		desired_backend_sa=""; \
+	else \
+		export GOOGLE_IMPERSONATE_SERVICE_ACCOUNT="$${impersonate_sa}"; \
+	fi; \
 	export TF_VAR_project_id="$${project}"; \
 	if [ -n "$${region}" ]; then \
 		export TF_VAR_region="$${region}"; \
@@ -192,14 +208,19 @@ tf-plan: ## Run Terraform plan for ENV impersonating hugo-installer
 		need_init=1; \
 		state_meta="$${env_dir}/.terraform/terraform.tfstate"; \
 		if [ -r "$${state_meta}" ] && command -v python3 >/dev/null 2>&1; then \
-			if python3 -c 'import json, sys; d = json.load(open(sys.argv[1], encoding="utf-8")); b = d.get("backend") or {}; c = b.get("config") or {}; sys.exit(0 if (b.get("type") == "gcs" and c.get("bucket") == sys.argv[2] and c.get("prefix") == sys.argv[3] and c.get("impersonate_service_account") == sys.argv[4]) else 1)' \
-				"$${state_meta}" "$${expected_bucket}" "$${expected_prefix}" "$${impersonate_sa}" >/dev/null 2>&1; then \
+			if python3 -c 'import json, sys; d = json.load(open(sys.argv[1], encoding="utf-8")); b = d.get("backend") or {}; c = b.get("config") or {}; want_sa = sys.argv[4]; got_sa = str(c.get("impersonate_service_account") or ""); sys.exit(0 if (b.get("type") == "gcs" and c.get("bucket") == sys.argv[2] and c.get("prefix") == sys.argv[3] and got_sa == want_sa) else 1)' \
+				"$${state_meta}" "$${expected_bucket}" "$${expected_prefix}" "$${desired_backend_sa}" >/dev/null 2>&1; then \
 				need_init=0; \
 			fi; \
 		fi; \
 		if [ "$${need_init}" = "1" ]; then \
 			init_args=(init -input=false -reconfigure); \
-			if [ -f "$${backend_file}" ] && [ -z "$${explicit_project}" ]; then \
+			if [ "$${no_impersonate}" = "1" ]; then \
+				init_args+=( \
+					"-backend-config=bucket=$${expected_bucket}" \
+					"-backend-config=prefix=$${expected_prefix}" \
+				); \
+			elif [ -f "$${backend_file}" ] && [ -z "$${explicit_project}" ]; then \
 				init_args+=(-backend-config=backend.hcl); \
 			else \
 				init_args+=( \
@@ -217,10 +238,10 @@ tf-plan: ## Run Terraform plan for ENV impersonating hugo-installer
 		echo "tf: site_domain=$${site_domain}"; \
 	fi; \
 	if [ -f scripts/cloud/adopt-edge.sh ]; then \
-		bash scripts/cloud/adopt-edge.sh --dir "$${env_dir}" --project "$${project}" --env "$${env_name}" --tf-bin "$${tf_bin}"; \
+		bash scripts/cloud/adopt-edge.sh --dir "$${env_dir}" --project "$${project}" --env "$${env_name}" --tf-bin "$${tf_bin}" --gcloud-bin "$${GCLOUD_BIN:-gcloud}"; \
 	fi; \
 	if [ -f scripts/cloud/adopt-cloudbuild.sh ]; then \
-		bash scripts/cloud/adopt-cloudbuild.sh --dir "$${env_dir}" --project "$${project}" --tf-bin "$${tf_bin}"; \
+		bash scripts/cloud/adopt-cloudbuild.sh --dir "$${env_dir}" --project "$${project}" --tf-bin "$${tf_bin}" --gcloud-bin "$${GCLOUD_BIN:-gcloud}"; \
 	fi; \
 	plan_args=(plan -input=false); \
 	if [ "$${tf_detailed_exitcode}" = "1" ]; then \
@@ -323,7 +344,14 @@ tf-apply: ## Run Terraform apply for ENV impersonating hugo-installer
 		echo "error: backend.hcl mismatch: impersonate_service_account '$${impersonate_sa}' does not match project '$${project}' (expected '$${expected_sa}')" >&2; \
 		exit 2; \
 	fi; \
-	export GOOGLE_IMPERSONATE_SERVICE_ACCOUNT="$${impersonate_sa}"; \
+	no_impersonate="$$(bash scripts/deploy/impersonation.sh --target-sa "$${impersonate_sa}" --gcloud-bin "$${GCLOUD_BIN:-gcloud}")"; \
+	desired_backend_sa="$${impersonate_sa}"; \
+	if [ "$${no_impersonate}" = "1" ]; then \
+		unset GOOGLE_IMPERSONATE_SERVICE_ACCOUNT CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT; \
+		desired_backend_sa=""; \
+	else \
+		export GOOGLE_IMPERSONATE_SERVICE_ACCOUNT="$${impersonate_sa}"; \
+	fi; \
 	export TF_VAR_project_id="$${project}"; \
 	if [ -n "$${region}" ]; then \
 		export TF_VAR_region="$${region}"; \
@@ -332,14 +360,19 @@ tf-apply: ## Run Terraform apply for ENV impersonating hugo-installer
 		need_init=1; \
 		state_meta="$${env_dir}/.terraform/terraform.tfstate"; \
 		if [ -r "$${state_meta}" ] && command -v python3 >/dev/null 2>&1; then \
-			if python3 -c 'import json, sys; d = json.load(open(sys.argv[1], encoding="utf-8")); b = d.get("backend") or {}; c = b.get("config") or {}; sys.exit(0 if (b.get("type") == "gcs" and c.get("bucket") == sys.argv[2] and c.get("prefix") == sys.argv[3] and c.get("impersonate_service_account") == sys.argv[4]) else 1)' \
-				"$${state_meta}" "$${expected_bucket}" "$${expected_prefix}" "$${impersonate_sa}" >/dev/null 2>&1; then \
+			if python3 -c 'import json, sys; d = json.load(open(sys.argv[1], encoding="utf-8")); b = d.get("backend") or {}; c = b.get("config") or {}; want_sa = sys.argv[4]; got_sa = str(c.get("impersonate_service_account") or ""); sys.exit(0 if (b.get("type") == "gcs" and c.get("bucket") == sys.argv[2] and c.get("prefix") == sys.argv[3] and got_sa == want_sa) else 1)' \
+				"$${state_meta}" "$${expected_bucket}" "$${expected_prefix}" "$${desired_backend_sa}" >/dev/null 2>&1; then \
 				need_init=0; \
 			fi; \
 		fi; \
 		if [ "$${need_init}" = "1" ]; then \
 			init_args=(init -input=false -reconfigure); \
-			if [ -f "$${backend_file}" ] && [ -z "$${explicit_project}" ]; then \
+			if [ "$${no_impersonate}" = "1" ]; then \
+				init_args+=( \
+					"-backend-config=bucket=$${expected_bucket}" \
+					"-backend-config=prefix=$${expected_prefix}" \
+				); \
+			elif [ -f "$${backend_file}" ] && [ -z "$${explicit_project}" ]; then \
 				init_args+=(-backend-config=backend.hcl); \
 			else \
 				init_args+=( \
@@ -358,11 +391,11 @@ tf-apply: ## Run Terraform apply for ENV impersonating hugo-installer
 			echo "tf: site_domain=$${site_domain}"; \
 		fi; \
 		if [ -f scripts/cloud/adopt-edge.sh ]; then \
-			bash scripts/cloud/adopt-edge.sh --dir "$${env_dir}" --project "$${project}" --env "$${env_name}" --tf-bin "$${tf_bin}"; \
+			bash scripts/cloud/adopt-edge.sh --dir "$${env_dir}" --project "$${project}" --env "$${env_name}" --tf-bin "$${tf_bin}" --gcloud-bin "$${GCLOUD_BIN:-gcloud}"; \
 		fi; \
 	fi; \
 	if [ -z "$${tf_plan_file}" ] && [ -f scripts/cloud/adopt-cloudbuild.sh ]; then \
-		bash scripts/cloud/adopt-cloudbuild.sh --dir "$${env_dir}" --project "$${project}" --tf-bin "$${tf_bin}"; \
+		bash scripts/cloud/adopt-cloudbuild.sh --dir "$${env_dir}" --project "$${project}" --tf-bin "$${tf_bin}" --gcloud-bin "$${GCLOUD_BIN:-gcloud}"; \
 	fi; \
 	apply_args=(apply -input=false); \
 	if [ -n "$${tf_plan_file}" ]; then \
@@ -455,18 +488,26 @@ kube: ## Configure kubeconfig for ENV GKE cluster impersonating hugo-installer (
 		echo "error: backend.hcl mismatch: impersonate_service_account '$${impersonate_sa}' does not match project '$${project}' (expected '$${expected_sa}')" >&2; \
 		exit 2; \
 	fi; \
-	export CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT="$${impersonate_sa}"; \
+	no_impersonate="$$(bash scripts/deploy/impersonation.sh --target-sa "$${impersonate_sa}" --gcloud-bin "$${gcloud_bin}")"; \
 	export USE_GKE_GCLOUD_AUTH_PLUGIN="True"; \
 	gcloud_args=( \
 		container clusters get-credentials "$${cluster_name}" \
 		--project "$${project}" \
 		--region "$${region}" \
-		"--impersonate-service-account=$${impersonate_sa}" \
 	); \
+	if [ "$${no_impersonate}" = "1" ]; then \
+		unset GOOGLE_IMPERSONATE_SERVICE_ACCOUNT CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT; \
+	else \
+		export CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT="$${impersonate_sa}"; \
+		gcloud_args+=("--impersonate-service-account=$${impersonate_sa}"); \
+	fi; \
 	if [ "$${kube_internal_ip}" = "1" ]; then \
 		gcloud_args+=(--internal-ip); \
 	fi; \
 	"$${gcloud_bin}" "$${gcloud_args[@]}"; \
+	if [ "$${no_impersonate}" = "1" ]; then \
+		exit 0; \
+	fi; \
 	kubeconfig_raw="$${KUBECONFIG:-$${HOME}/.kube/config}"; \
 	kubeconfig_path="$${kubeconfig_raw%%:*}"; \
 	if [ -z "$${kubeconfig_path}" ]; then \

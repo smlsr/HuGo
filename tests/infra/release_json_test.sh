@@ -414,7 +414,7 @@ if rel["version"] != want_ver or type(rel["build"]) is not int or rel["build"] !
 if rel.get("signed") is not True:
     sys.exit("expected signed=true for PUSH=1 release.json")
 
-expected_images = sorted(["hugo-cloud", "hugod", "hugo-boxd", "hugo-fakes", "hugo-healthshim", "web"])
+expected_images = sorted(["hugo-cloud", "hugod", "hugo-boxd", "hugo-fakes", "hugo-healthshim", "hugo-otel-collector", "web"])
 images = rel.get("images")
 if not isinstance(images, dict) or sorted(images.keys()) != expected_images:
     sys.exit(f"images keys = {sorted(images.keys()) if isinstance(images, dict) else images!r}, want {expected_images!r}")
@@ -444,6 +444,7 @@ PY
   assert_contains "$docker_log" "--build-arg BIN=hugo-boxd" "hugo-boxd BIN build-arg"
   assert_contains "$docker_log" "--build-arg BIN=hugo-fakes" "hugo-fakes BIN build-arg"
   assert_contains "$docker_log" "--build-arg BIN=hugo-healthshim" "hugo-healthshim BIN build-arg"
+  assert_contains "$docker_log" "deploy/docker/otel.Dockerfile" "hugo-otel-collector Dockerfile"
   assert_contains "$docker_log" "deploy/docker/web.Dockerfile" "web Dockerfile"
   assert_contains "$docker_log" "--build-arg VERSION=${want_ver}" "VERSION build-arg"
   assert_contains "$docker_log" "--build-arg BUILD_DATE=${build_date}" "BUILD_DATE build-arg"
@@ -467,7 +468,7 @@ PY
   python3 - "$local_json" "${base_ver}.42.${short_c}" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1], encoding="utf-8"))
-if d["version"] != sys.argv[2] or type(d["build"]) is not int or d["build"] != 42 or d["signed"] is not False or len(d["images"]) != 6:
+if d["version"] != sys.argv[2] or type(d["build"]) is not int or d["build"] != 42 or d["signed"] is not False or len(d["images"]) != 7:
     sys.exit(f"unexpected PUSH=0 release.json: {d}")
 PY
 

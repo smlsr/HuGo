@@ -7,6 +7,8 @@ import {
   expect,
   request,
   type Browser,
+  type BrowserContext,
+  type BrowserContextOptions,
   type Page,
   type TestInfo,
 } from '@playwright/test';
@@ -47,9 +49,32 @@ export interface IdpUser {
 export type AuthFlowMode =
   | 'oidc-sso'
   | 'oidc-id-token-exchange'
-  | 'fake-idp-pkce-dev-token';
+  | 'fake-idp-pkce-dev-token'
+  | 'dev-token';
+
+export type RequestedAuthMode = 'auto' | 'fake-idp' | 'dev-token';
 
 export type SignInMode = 'cached' | AuthFlowMode;
+
+const DEV_TOKEN_ALLOWED_ENVS = new Set(['', 'local', 'ci', 'dev']);
+
+export function resolveAuthMode(env: NodeJS.ProcessEnv = process.env): RequestedAuthMode {
+  const raw = (env.HUGO_AUTH_MODE ?? 'auto').trim().toLowerCase();
+  if (raw === '' || raw === 'auto') {
+    return 'auto';
+  }
+  if (raw === 'dev-token' || raw === 'fake-idp') {
+    return raw;
+  }
+  throw new Error(
+    `Invalid HUGO_AUTH_MODE "${raw}": expected one of auto, fake-idp, dev-token`,
+  );
+}
+
+export function isDevTokenEnvAllowed(env: NodeJS.ProcessEnv = process.env): boolean {
+  const hugoEnv = (env.HUGO_ENV ?? 'local').trim().toLowerCase();
+  return DEV_TOKEN_ALLOWED_ENVS.has(hugoEnv);
+}
 
 export interface SignInResult {
   persona: IdpUser;
@@ -71,6 +96,8 @@ export interface SignInOptions {
   clientID?: string;
   /** Seeded OIDC provider slug passed to /api/v1/auth/sso/start and /api/v1/auth/login (default: 'fake'). */
   idp?: string;
+  /** Authentication strategy override (defaults to HUGO_AUTH_MODE or 'auto'). */
+  authMode?: RequestedAuthMode;
 }
 
 interface RawUsersYAML {
@@ -383,6 +410,7 @@ function readValidCachedAuthMode(
   statePath: string,
   persona: IdpUser,
   origin: string,
+  requestedMode: RequestedAuthMode = 'auto',
 ): AuthFlowMode | null {
   if (!fs.existsSync(statePath)) {
     return null;
@@ -416,9 +444,16 @@ function readValidCachedAuthMode(
     if (
       authMode !== 'oidc-sso' &&
       authMode !== 'oidc-id-token-exchange' &&
-      authMode !== 'fake-idp-pkce-dev-token'
+      authMode !== 'fake-idp-pkce-dev-token' &&
+      authMode !== 'dev-token'
     ) {
-      return 'fake-idp-pkce-dev-token';
+      return requestedMode === 'dev-token' ? null : 'fake-idp-pkce-dev-token';
+    }
+    if (requestedMode === 'dev-token' && authMode !== 'dev-token') {
+      return null;
+    }
+    if (requestedMode === 'fake-idp' && authMode === 'dev-token') {
+      return null;
     }
     return authMode;
   } catch {
@@ -426,10 +461,115 @@ function readValidCachedAuthMode(
   }
 }
 
+export function readStoredSessionToken(
+  statePath: string,
+  baseURL: string = resolveBaseURL(),
+): { token: string; mode: AuthFlowMode | null } | null {
+  if (!fs.existsSync(statePath)) {
+    return null;
+  }
+  try {
+    const origin = new URL(baseURL).origin;
+    const state = JSON.parse(fs.readFileSync(statePath, 'utf8')) as StoredStorageState;
+    const originEntry = state.origins?.find((o) => o.origin === origin);
+    const lsToken = originEntry?.localStorage
+      ?.find((item) => item.name === 'hugo.auth.session')
+      ?.value?.trim();
+    const rawMode = originEntry?.localStorage
+      ?.find((item) => item.name === 'hugo.auth.mode')
+      ?.value?.trim();
+    const cookieToken = state.cookies?.find((c) => c.name === 'hugo_session')?.value?.trim();
+    const token = lsToken || cookieToken || '';
+    if (!token) {
+      return null;
+    }
+    const mode: AuthFlowMode | null =
+      rawMode === 'oidc-sso' ||
+      rawMode === 'oidc-id-token-exchange' ||
+      rawMode === 'fake-idp-pkce-dev-token' ||
+      rawMode === 'dev-token'
+        ? rawMode
+        : null;
+    return { token, mode };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Attaches a strictly same-origin request interceptor that injects
+ * `Authorization: Bearer <token>` on `/api/*` and `/scim/*` calls when a
+ * persona storage state carries a dev-token or token-exchange session (the
+ * web SPA keeps bearer tokens in memory-only `tokenStore`, so direct
+ * navigation into a pre-seeded storageState needs the header attached).
+ */
+export async function attachDevTokenAuthRoute(
+  context: BrowserContext,
+  baseURL: string,
+  storageStatePath: string,
+): Promise<string | null> {
+  const stored = readStoredSessionToken(storageStatePath, baseURL);
+  if (!stored || stored.mode === 'oidc-sso') {
+    return null;
+  }
+  const baseOrigin = new URL(baseURL).origin;
+  const bearerHeader = `Bearer ${stored.token}`;
+  await context.route('**/*', async (route) => {
+    const req = route.request();
+    let reqUrl: URL;
+    try {
+      reqUrl = new URL(req.url());
+    } catch {
+      await route.continue();
+      return;
+    }
+    const isSameOriginApi =
+      reqUrl.origin === baseOrigin &&
+      (reqUrl.pathname.startsWith('/api/') || reqUrl.pathname.startsWith('/scim/'));
+    if (!isSameOriginApi) {
+      await route.continue();
+      return;
+    }
+    const headers = req.headers();
+    if (headers['authorization']) {
+      await route.continue();
+      return;
+    }
+    await route.continue({
+      headers: {
+        ...headers,
+        authorization: bearerHeader,
+      },
+    });
+  });
+  return stored.token;
+}
+
+export async function newPersonaContext(
+  browser: Browser,
+  storageStatePath: string,
+  options: Omit<BrowserContextOptions, 'storageState'> = {},
+): Promise<BrowserContext> {
+  const targetBaseURL = (options.baseURL || resolveBaseURL()).replace(/\/+$/, '');
+  const context = await browser.newContext({
+    ...options,
+    baseURL: targetBaseURL,
+    ignoreHTTPSErrors: options.ignoreHTTPSErrors ?? shouldIgnoreHTTPSErrors(),
+    storageState: storageStatePath,
+  });
+  await attachDevTokenAuthRoute(context, targetBaseURL, storageStatePath);
+  return context;
+}
+
 function resolveHugoCliCommand(): { cmd: string; prefixArgs: string[] } {
-  const explicit = process.env.HUGO_CLI_BIN?.trim();
+  const explicit = process.env.HUGO_BIN?.trim() || process.env.HUGO_CLI_BIN?.trim();
   if (explicit && fs.existsSync(explicit)) {
     return { cmd: explicit, prefixArgs: [] };
+  }
+
+  const distDirect = path.join(REPO_ROOT, 'dist', 'hugo');
+  if (fs.existsSync(distDirect)) {
+    return { cmd: distDirect, prefixArgs: [] };
   }
 
   const goOs = process.platform === 'darwin' ? 'darwin' : 'linux';
@@ -443,6 +583,11 @@ function resolveHugoCliCommand(): { cmd: string; prefixArgs: string[] } {
 }
 
 function mintDevSessionToken(persona: IdpUser, baseURL: string): string {
+  if (!isDevTokenEnvAllowed()) {
+    throw new Error(
+      `Refusing dev-token minting in HUGO_ENV="${process.env.HUGO_ENV ?? ''}" (allowed only in local, ci, dev)`,
+    );
+  }
   const { cmd, prefixArgs } = resolveHugoCliCommand();
   const env: NodeJS.ProcessEnv = {
     ...process.env,
@@ -533,6 +678,81 @@ function isUsableUrl(raw: string | undefined): raw is string {
  * with `{auth_type: 'sso', idp, id_token, nonce, account}`, and falls back to
  * `hugo dev token` when AUTH-LOGIN-CHOOSER is not yet wired.
  */
+async function ensureDevTokenStorageState(
+  persona: IdpUser,
+  options: {
+    browser: Browser;
+    baseURL: string;
+    ignoreHTTPSErrors: boolean;
+    statePath: string;
+  },
+): Promise<SignInResult> {
+  const { browser, baseURL, ignoreHTTPSErrors, statePath } = options;
+  const returnTo = `${baseURL}/`;
+  const sessionToken = mintDevSessionToken(persona, baseURL);
+  const context = await browser.newContext({
+    baseURL,
+    ignoreHTTPSErrors,
+  });
+  try {
+    const parsedBase = new URL(baseURL);
+    const expiresSec = Math.floor(Date.now() / 1000) + 15 * 60;
+    await context.addCookies([
+      {
+        name: 'hugo_session',
+        value: sessionToken,
+        domain: parsedBase.hostname,
+        path: '/',
+        httpOnly: true,
+        secure: parsedBase.protocol === 'https:',
+        sameSite: 'Lax',
+        expires: expiresSec,
+      },
+    ]);
+
+    const page = await context.newPage();
+    const navResp = await page.goto(returnTo, { waitUntil: 'domcontentloaded' });
+    if (!navResp || navResp.status() >= 400) {
+      throw new Error(
+        `Opening ${returnTo} for dev-token storage state failed with HTTP ${navResp ? navResp.status() : 'no-response'}`,
+      );
+    }
+
+    const personaMeta: StoredPersonaMeta = {
+      sub: persona.sub,
+      email: persona.email,
+      name: persona.name,
+      account: persona.account,
+      role: persona.role,
+      groups: persona.groups,
+      issuer: baseURL,
+      exp: expiresSec,
+      mode: 'dev-token',
+    };
+    await page.evaluate(
+      ({ session, meta }) => {
+        window.localStorage.setItem('hugo.auth.session', session);
+        window.localStorage.setItem('hugo.auth.persona', JSON.stringify(meta));
+        window.localStorage.setItem('hugo.auth.mode', meta.mode);
+      },
+      { session: sessionToken, meta: personaMeta },
+    );
+
+    const state = await context.storageState();
+    writeFileAtomically(statePath, JSON.stringify(state, null, 2));
+    return {
+      persona,
+      storageStatePath: statePath,
+      mode: 'dev-token',
+      authMode: 'dev-token',
+      reused: false,
+      url: page.url(),
+    };
+  } finally {
+    await context.close();
+  }
+}
+
 export async function ensurePersonaStorageState(
   persona: IdpUser,
   options: SignInOptions,
@@ -544,9 +764,10 @@ export async function ensurePersonaStorageState(
   const statePath = storageStatePathFor(persona, authDir);
   const idpSlug =
     options.idp?.trim() || process.env.HUGO_FAKE_IDP_SLUG?.trim() || DEFAULT_FAKE_IDP_SLUG;
+  const requestedMode = options.authMode ?? resolveAuthMode();
 
   if (!options.forceRefresh) {
-    const cachedAuthMode = readValidCachedAuthMode(statePath, persona, origin);
+    const cachedAuthMode = readValidCachedAuthMode(statePath, persona, origin, requestedMode);
     if (cachedAuthMode) {
       return {
         persona,
@@ -561,6 +782,15 @@ export async function ensurePersonaStorageState(
 
   fs.mkdirSync(authDir, { recursive: true });
 
+  if (requestedMode === 'dev-token') {
+    return ensureDevTokenStorageState(persona, {
+      browser: options.browser,
+      baseURL,
+      ignoreHTTPSErrors,
+      statePath,
+    });
+  }
+
   const catalog = loadIdpCatalog(options.usersFile || DEFAULT_USERS_FILE, authDir);
   const clientID = options.clientID || catalog.defaultAudience || 'hugo-web';
 
@@ -574,6 +804,18 @@ export async function ensurePersonaStorageState(
     const discoveryURL = `${baseURL}/fake/idp/.well-known/openid-configuration`;
     const discoveryResp = await apiCtx.get(discoveryURL);
     if (discoveryResp.status() !== 200) {
+      if (
+        requestedMode === 'auto' &&
+        isBackendUnavailableStatus(discoveryResp.status()) &&
+        isDevTokenEnvAllowed()
+      ) {
+        return ensureDevTokenStorageState(persona, {
+          browser: options.browser,
+          baseURL,
+          ignoreHTTPSErrors,
+          statePath,
+        });
+      }
       throw new Error(
         `OIDC discovery failed at ${discoveryURL}: HTTP ${discoveryResp.status()}`,
       );
@@ -941,10 +1183,10 @@ export const test = base.extend<PersonaFixtures>({
     use,
     testInfo,
   ) => {
-    const context = await browser.newContext({
-      baseURL,
+    const targetBaseURL = (baseURL || resolveBaseURL()).replace(/\/+$/, '');
+    const context = await newPersonaContext(browser, personaStorageState, {
+      baseURL: targetBaseURL,
       ignoreHTTPSErrors: shouldIgnoreHTTPSErrors(),
-      storageState: personaStorageState,
     });
     const page = await context.newPage();
     try {

@@ -92,9 +92,10 @@ run "AC1_external_dns_single_host_static_ip_lb_certificate_and_armor" {
       length(google_compute_security_policy.edge) == 1 &&
       google_compute_security_policy.edge[0].name == "hugo-dev-edge-armor" &&
       google_compute_security_policy.edge[0].type == "CLOUD_ARMOR" &&
+      length(google_compute_security_policy.edge[0].adaptive_protection_config) == 0 &&
       output.security_policy_name == "hugo-dev-edge-armor"
     )
-    error_message = "Expected Cloud Armor edge policy hugo-dev-edge-armor."
+    error_message = "Expected Cloud Armor edge policy hugo-dev-edge-armor with adaptive_protection_config disabled by default."
   }
 
   assert {
@@ -298,6 +299,23 @@ run "AC2_invalid_dns_zone_domain_rejected" {
   expect_failures = [
     var.dns_zone_domain,
   ]
+}
+
+run "AC1_cloud_armor_adaptive_protection_opt_in" {
+  command = plan
+
+  variables {
+    enable_adaptive_protection = true
+  }
+
+  assert {
+    condition = (
+      length(google_compute_security_policy.edge) == 1 &&
+      length(google_compute_security_policy.edge[0].adaptive_protection_config) == 1 &&
+      google_compute_security_policy.edge[0].adaptive_protection_config[0].layer_7_ddos_defense_config[0].enable == true
+    )
+    error_message = "Expected enable_adaptive_protection = true to enable layer_7_ddos_defense_config."
+  }
 }
 
 run "AC3_second_plan_converges_with_zero_drift" {

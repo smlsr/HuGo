@@ -221,6 +221,12 @@ variable "edge_enable_cloud_armor" {
   default     = true
 }
 
+variable "edge_enable_adaptive_protection" {
+  description = "Whether dev enables Cloud Armor Adaptive Protection L7 DDoS defense (requires Managed Protection Plus; defaults to false in dev)."
+  type        = bool
+  default     = false
+}
+
 variable "edge_armor_rate_limit_per_minute" {
   description = "Requests per minute allowed per client IP at the dev edge before Cloud Armor answers 429."
   type        = number

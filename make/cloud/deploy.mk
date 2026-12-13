@@ -1,4 +1,4 @@
-.PHONY: deploy rollback cloud-seed cloud-up cloud-down
+.PHONY: deploy rollback cloud-seed cloud-up cloud-down dev-deploy
 
 deploy: ## Deploy release REL=<build|hash|version|latest> to ENV=<env> with tier-parity and smoke verification
 	@set -euo pipefail; \
@@ -447,3 +447,6 @@ cloud-down: ## Tear down Helm release and Terraform infrastructure for ENV=<env>
 	destroy_args=(destroy -input=false); \
 	if [ "$${tf_auto_approve}" = "1" ]; then destroy_args+=(-auto-approve); fi; \
 	"$${tf_bin}" -chdir="$${env_dir}" "$${destroy_args[@]}"
+
+dev-deploy: ## Turnkey resumable GCP dev bring-up: tfstate, tf-apply, images, deploy, seed, TLS wait, ready, Playwright
+	@bash scripts/cloud/dev-deploy.sh

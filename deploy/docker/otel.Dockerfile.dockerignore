@@ -6,3 +6,4 @@
 !internal/buildinfo/**
 !cmd/hugo-healthshim/**
 !deploy/compose/otel/**
+!HUGO/reference/ssokit/ssokit/**
