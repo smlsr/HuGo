@@ -227,6 +227,26 @@ variable "edge_armor_rate_limit_per_minute" {
   default     = 1200
 }
 
+variable "edge_manage_static_ip" {
+  description = "Whether Terraform creates and owns hugo-dev-edge-ip. Defaults to false (CR-020) so Terraform reads the permanent pre-reserved IP via a read-only data source and deploys, teardowns, and re-creates can never delete or reprovision it."
+  type        = bool
+  default     = false
+}
+
+variable "edge_expected_static_ip" {
+  description = "Optional pinned IPv4 address for hugo-dev-edge-ip. When empty and project_id is hugo-517401, dev automatically pins the reserved permanent address 34.160.60.200 (CR-020)."
+  type        = string
+  default     = ""
+
+  validation {
+    condition = (
+      trimspace(var.edge_expected_static_ip) == "" ||
+      can(regex("^((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])$", trimspace(var.edge_expected_static_ip)))
+    )
+    error_message = "edge_expected_static_ip must be empty or a valid IPv4 address (for example 34.160.60.200)."
+  }
+}
+
 variable "vertex_regions" {
   description = "Optional additional Vertex AI regions for dev model discovery and fallback routing."
   type        = list(string)
