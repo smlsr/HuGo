@@ -1,0 +1,21 @@
+# Cross-tenant isolation and Casbin RBAC test-plan catalog (Ticket: VER-ISOLATION, Acceptance Query Q1).
+ticket: VER-ISOLATION
+facet: security
+suite: tests/security/isolation
+cases:
+  - id: ISO-01
+    ac: VER-ISOLATION AC-1
+    description: Every OpenAPI path-ID operation called as owner@globex.test with seeded acme IDs returns 404 with zero acme IDs or names leaked, including CR-010 model profiles/policies/stage and CR-012 billing usage ($0 BYOK/local).
+    command: go test -race ./tests/security/isolation/... -run TestVerIsolation_AC1
+  - id: ISO-02
+    ac: VER-ISOLATION AC-2
+    description: Adding an uncovered path-ID operation fails coverage check explicitly naming the missing operationId.
+    command: go test -race ./tests/security/isolation/... -run TestVerIsolation_AC2
+  - id: ISO-03
+    ac: VER-ISOLATION AC-3
+    description: Every non-public path-ID operation matches the docs/spec/AUTH-TENANCY.md RBAC matrix across all 6 roles (owner, admin, member, viewer, approver, operator) behind real Casbin.
+    command: go test -race ./tests/security/isolation/... -run TestVerIsolation_AC3
+  - id: ISO-04
+    ac: VER-ISOLATION AC-4
+    description: Seeded acme ID extractor covers every OpenAPI path parameter and supports HUGO_STACK_URL live-stack runs.
+    command: go test -race ./tests/security/isolation/... -run TestVerIsolation_AC4

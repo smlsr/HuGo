@@ -1,0 +1,46 @@
+schema_version: 1
+ticket: VER-LOAD
+source_of_truth:
+  - docs/spec/00-FREEZE.md
+  - docs/spec/DESIGN.md
+  - docs/spec/OBSERVABILITY.md
+  - docs/spec/VERIFICATION.md
+
+# Production / dev-scale NFR targets driven by k6 scripts (tunnel.js, stream.js, inference.js).
+targets:
+  tunnel:
+    devices: 2000
+    forwards_per_sec: 200
+    p95_forward_latency_ms: 250
+    max_error_rate: 0.005
+  stream:
+    subscribers: 5000
+    replay_events: 50
+    p95_replay_latency_ms: 250
+    max_error_rate: 0.005
+  inference:
+    concurrent_streams: 300
+    p95_first_chunk_ms: 100
+    p95_stream_duration_ms: 1500
+    max_error_rate: 0.005
+
+# Hermetic in-process Go -race benchmark defaults (fast, deterministic, zero live vendors).
+hermetic:
+  tunnel:
+    devices: 8
+    forwards: 120
+    concurrency: 16
+    p95_forward_latency_ms: 250
+    max_error_rate: 0.0
+  stream:
+    subscribers: 40
+    seed_events: 25
+    live_events: 15
+    p95_replay_latency_ms: 250
+    max_error_rate: 0.0
+  inference:
+    concurrent_streams: 4
+    total_requests: 32
+    p95_first_chunk_ms: 100
+    p95_stream_duration_ms: 1000
+    max_error_rate: 0.0

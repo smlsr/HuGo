@@ -1,0 +1,234 @@
+# Shared host-to-companion parity suite cases (Ticket: RUN-PARITY).
+# Executed identically against hugod's local HTTP API and hugo-cloud over the
+# authenticated tunnel across all 8 required domains: bots, conversations,
+# messages, runs, approvals, routines, skills, and memory.
+cases:
+  # --- Domain 1: bots ---
+  - id: parity-bots-create
+    domain: bots
+    operationId: createBot
+    method: POST
+    path: /api/v1/bots
+    body:
+      name: parity-atlas
+      instructions: Assist the Acme ops team with parity verification.
+      placement: local
+      approval_mode: ask
+      memory_on: true
+    expected_status: 200
+    capture:
+      bot_id: id
+
+  - id: parity-bots-list
+    domain: bots
+    operationId: listBots
+    method: GET
+    path: /api/v1/bots
+    expected_status: 200
+
+  - id: parity-bots-get
+    domain: bots
+    operationId: getBot
+    method: GET
+    path: /api/v1/bots/{{bot_id}}
+    expected_status: 200
+
+  - id: parity-bots-update
+    domain: bots
+    operationId: updateBot
+    method: PATCH
+    path: /api/v1/bots/{{bot_id}}
+    body:
+      name: parity-atlas-updated
+      approval_mode: auto
+    expected_status: 200
+
+  # --- Domain 2: conversations ---
+  - id: parity-conversations-create
+    domain: conversations
+    operationId: createConversation
+    method: POST
+    path: /api/v1/bots/{{bot_id}}/conversations
+    body:
+      kind: direct
+      title: Q4 Parity Review
+    expected_status: 200
+    capture:
+      conversation_id: id
+
+  - id: parity-conversations-list
+    domain: conversations
+    operationId: listConversations
+    method: GET
+    path: /api/v1/bots/{{bot_id}}/conversations
+    expected_status: 200
+
+  - id: parity-conversations-get
+    domain: conversations
+    operationId: getConversation
+    method: GET
+    path: /api/v1/conversations/{{conversation_id}}
+    expected_status: 200
+
+  # --- Domain 3: messages ---
+  - id: parity-messages-send
+    domain: messages
+    operationId: sendMessage
+    method: POST
+    path: /api/v1/conversations/{{conversation_id}}/messages
+    body:
+      blocks:
+        - kind: text
+          text: Summarize parity check status.
+    expected_status: 200
+    capture:
+      run_id: header:X-Hugo-Run-Id
+
+  - id: parity-messages-list
+    domain: messages
+    operationId: listMessages
+    method: GET
+    path: /api/v1/conversations/{{conversation_id}}/messages
+    expected_status: 200
+
+  # --- Domain 4: runs ---
+  - id: parity-runs-get
+    domain: runs
+    operationId: getRun
+    method: GET
+    path: /api/v1/runs/{{seed_run_id}}
+    expected_status: 200
+
+  # --- Domain 5: approvals ---
+  - id: parity-approvals-list
+    domain: approvals
+    operationId: listApprovals
+    method: GET
+    path: /api/v1/approvals
+    expected_status: 200
+
+  - id: parity-approvals-get
+    domain: approvals
+    operationId: getApproval
+    method: GET
+    path: /api/v1/approvals/{{approval_id}}
+    expected_status: 200
+
+  - id: parity-approvals-answer
+    domain: approvals
+    operationId: answerApproval
+    method: POST
+    path: /api/v1/approvals/{{approval_id}}/answer
+    body:
+      answer: allow_once
+      note: Approved by parity harness
+    expected_status: 200
+
+  # --- Domain 6: routines ---
+  - id: parity-routines-create
+    domain: routines
+    operationId: createRoutine
+    method: POST
+    path: /api/v1/bots/{{bot_id}}/routines
+    body:
+      name: Morning parity brief
+      instruction: Compile daily operational summary.
+      enabled: true
+      remember_items: true
+      retry: safe
+      workflow_mode: single
+      triggers:
+        - kind: schedule
+          spec:
+            preset: weekdays
+            hour: 8
+            minute: 0
+            tz: America/New_York
+    expected_status: 200
+    capture:
+      routine_id: id
+
+  - id: parity-routines-list
+    domain: routines
+    operationId: listRoutines
+    method: GET
+    path: /api/v1/bots/{{bot_id}}/routines
+    expected_status: 200
+
+  - id: parity-routines-get
+    domain: routines
+    operationId: getRoutine
+    method: GET
+    path: /api/v1/routines/{{routine_id}}
+    expected_status: 200
+
+  - id: parity-routines-update
+    domain: routines
+    operationId: updateRoutine
+    method: PATCH
+    path: /api/v1/routines/{{routine_id}}
+    body:
+      name: Morning parity brief v2
+      enabled: false
+    expected_status: 200
+
+  # --- Domain 7: skills ---
+  - id: parity-skills-create
+    domain: skills
+    operationId: createSkill
+    method: POST
+    path: /api/v1/skills
+    body:
+      bot_id: "{{bot_id}}"
+      source: authored
+      enabled: true
+      skill_md: |
+        ---
+        name: parity-triage
+        description: Triage incoming parity events
+        ---
+
+        Inspect event headers and summarize fields.
+    expected_status: 200
+    capture:
+      skill_id: id
+
+  - id: parity-skills-list
+    domain: skills
+    operationId: listSkills
+    method: GET
+    path: /api/v1/skills
+    expected_status: 200
+
+  - id: parity-skills-get
+    domain: skills
+    operationId: getSkill
+    method: GET
+    path: /api/v1/skills/{{skill_id}}
+    expected_status: 200
+
+  # --- Domain 8: memory ---
+  - id: parity-memory-write
+    domain: memory
+    operationId: writeMemoryFile
+    method: PUT
+    path: /api/v1/bots/{{bot_id}}/memory/file
+    body:
+      path: MEMORY.md
+      content: "# Parity Memory\n\n- Verified host and tunnel parity.\n"
+      base_rev: 0
+    expected_status: 200
+
+  - id: parity-memory-list
+    domain: memory
+    operationId: listMemoryFiles
+    method: GET
+    path: /api/v1/bots/{{bot_id}}/memory
+    expected_status: 200
+
+  - id: parity-memory-read
+    domain: memory
+    operationId: readMemoryFile
+    method: GET
+    path: /api/v1/bots/{{bot_id}}/memory/file?path=MEMORY.md
+    expected_status: 200
