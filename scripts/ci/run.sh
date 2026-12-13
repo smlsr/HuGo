@@ -284,8 +284,9 @@ run_one_segment() {
   seg_start="$(date +%s)"
 
   : >"$log_file"
+  local unit_ran_go_dirs=""
   for phase in "${PHASES[@]}"; do
-    local cmd now remaining rc
+    local cmd now remaining rc exec_cmd
     cmd="$(get_segment_cmd "$seg" "$phase")"
     if [ -z "$cmd" ]; then
       continue
@@ -300,9 +301,14 @@ run_one_segment() {
       return 124
     fi
 
+    exec_cmd="$cmd"
+    if [ "$phase" = "contract" ] && [ -n "$unit_ran_go_dirs" ] && [[ "$cmd" == *"scripts/ci/go-segment.sh contract"* ]]; then
+      exec_cmd="HUGO_GO_UNIT_ALREADY_RAN=1 HUGO_GO_UNIT_DIRS=$(printf '%q' "$unit_ran_go_dirs") ${cmd}"
+    fi
+
     printf '=== [%s:%s] %s ===\n' "$seg" "$phase" "$cmd" >>"$log_file"
     set +e
-    run_with_budget "$remaining" "$cmd" >>"$log_file" 2>&1
+    run_with_budget "$remaining" "$exec_cmd" >>"$log_file" 2>&1
     rc=$?
     set -e
 
@@ -316,6 +322,10 @@ run_one_segment() {
       fi
       printf '%s\t%s\t%s\t%s\t%s\n' "$status" "$rc" "$phase" "$seg_dur" "$cmd" >"$meta_file"
       return "$rc"
+    fi
+
+    if [ "$phase" = "unit" ] && [[ "$cmd" == *"scripts/ci/go-segment.sh unit "* ]]; then
+      unit_ran_go_dirs="${cmd#*scripts/ci/go-segment.sh unit }"
     fi
   done
 

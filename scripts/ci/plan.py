@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Deterministic CI runner-lane planner for HUGO GitHub Actions workflows.
+"""Deterministic CI runner-lane planner for HUGO GitHub Actions & Cloud Build workflows.
 
-Implements adaptive 0 / 1-2 / 4 runner scaling across toolchain-coherent families:
-  - 0 lanes: docs/spec-only PRs (handled inline inside `plan` when `--exclude-spec`)
-  - 1 lane: single lightweight segment (`extension`, `flutter`, `openapi`, or `spec`)
-  - 2 lanes: single shardable segment (`go-*`, `web`, or `infra`), or Go-only multi-segment PRs
-  - <=4 lanes: multi-family / all-10-segments PRs (`go`, `clients`, `openapi`, `infra`)
+Supports two execution tiers controlled by `--max-lanes`:
+  1. GitHub Actions fallback (`--max-lanes <= 4`): adaptive 0 / 1-2 / 4 runner scaling
+     across toolchain-coherent families (`go`, `clients`, `openapi`, `infra`).
+  2. Google Cloud Build (`--max-lanes > 4`, default 16 on E2_HIGHCPU_32): unpacks every
+     affected non-`spec` segment into its own concurrent lane (zero multi-segment
+     sequential packing) and shards heavy segments (`go-cloud`, `go-bot`, `web`, `infra`,
+     `go-core`) 2-way or 4-way up to `--max-lanes` concurrent lanes.
 
 Every lane stays toolchain-minimal (Go-only lanes never install Flutter, Node, pnpm, or OpenAPI CLI)
 and keeps each assigned segment cleanly separated with its own `::group::` log and JUnit XML.
@@ -180,70 +182,119 @@ def plan_lanes(
             {"segment": seg, "kind": kind, "shard": 1, "total_shards": 1}
         )
 
-    raw_lanes: list[tuple[str, list[dict[str, Any]]]] = [
-        (fam, grouped[fam]) for fam in family_order if grouped[fam]
-    ]
+    if max_lanes > 4:
+        # High-parallelism Cloud Build mode (CR-025): unpack every non-spec segment into its
+        # own lane (zero multi-segment sequential packing) and spend spare lane budget sharding
+        # heavy segments 2-way then 4-way across all 32 vCPUs.
+        ordered_entries: list[tuple[str, dict[str, Any]]] = [
+            (fam, entry) for fam in family_order for entry in grouped[fam]
+        ]
+        shard_counts: dict[str, int] = {entry["segment"]: 1 for _, entry in ordered_entries}
+        spare = max_lanes - len(ordered_entries)
 
-    # Adaptive 1-2 / 4 scaling while staying strictly <= max_lanes:
-    # 1. If only ONE family is active and max_lanes >= 2:
-    #    - Single shardable segment (go-*, web, infra) -> 2 shards (keeps latency low with 2 VMs vs 4-8).
-    #    - Multiple Go segments (e.g. go.mod touching go-core/cloud/bot/box) -> 2 balanced pure-Go lanes.
-    #    - Single lightweight segment (extension, flutter, openapi) -> stays 1 lane.
-    if len(raw_lanes) == 1 and max_lanes >= 2:
-        fam, entries = raw_lanes[0]
-        if len(entries) == 1:
-            e = entries[0]
-            should_split_single = e["kind"] == "go" or e["segment"] == "web"
-            if allow_infra_shards and e["kind"] == "infra":
-                should_split_single = True
-            if should_split_single:
-                raw_lanes = [
-                    (fam, [{**e, "shard": 1, "total_shards": 2}]),
-                    (fam, [{**e, "shard": 2, "total_shards": 2}]),
-                ]
-        elif fam == "go" and len(entries) >= 2:
-            mid = (len(entries) + 1) // 2
-            raw_lanes = [
-                ("go (1/2)", entries[:mid]),
-                ("go (2/2)", entries[mid:]),
-            ]
-    elif len(raw_lanes) < max_lanes:
-        # Multi-family PR with spare slots:
-        # 1. Split large Go lanes (>=3 segments) across 2 Go lanes while staying <= max_lanes.
-        # 2. Split infra into 2 shards when spare slots remain.
-        spare = max_lanes - len(raw_lanes)
-        expanded: list[tuple[str, list[dict[str, Any]]]] = []
-        for fam, entries in raw_lanes:
-            if fam == "go" and len(entries) >= 3 and spare > 0:
-                mid = (len(entries) + 1) // 2
-                expanded.append(("go (1/2)", entries[:mid]))
-                expanded.append(("go (2/2)", entries[mid:]))
+        heavy_order = ["go-cloud", "go-bot", "web"]
+        if allow_infra_shards:
+            heavy_order.append("infra")
+        heavy_order.append("go-core")
+
+        # Pass 1: 1 -> 2 shards (+1 lane each) for heavy segments in priority order.
+        for seg in heavy_order:
+            if spare < 1:
+                break
+            if seg in shard_counts and shard_counts[seg] == 1:
+                shard_counts[seg] = 2
                 spare -= 1
-            else:
-                expanded.append((fam, entries))
-        raw_lanes = expanded
 
-        if spare > 0:
-            expanded = []
+        # Pass 2: 2 -> 4 shards (+2 lanes each) for heavy segments when spare capacity allows.
+        for seg in heavy_order:
+            if spare < 2:
+                break
+            if seg in shard_counts and shard_counts[seg] == 2:
+                shard_counts[seg] = 4
+                spare -= 2
+
+        # Pass 3: if spare capacity still remains, allow remaining Go segments (e.g. go-box) 2-way sharding.
+        for _fam, entry in ordered_entries:
+            if spare < 1:
+                break
+            seg = entry["segment"]
+            if entry["kind"] == "go" and shard_counts.get(seg) == 1:
+                shard_counts[seg] = 2
+                spare -= 1
+
+        raw_lanes: list[tuple[str, list[dict[str, Any]]]] = []
+        for fam, entry in ordered_entries:
+            total = shard_counts[entry["segment"]]
+            if total == 1:
+                raw_lanes.append((fam, [entry]))
+            else:
+                for idx in range(1, total + 1):
+                    raw_lanes.append((fam, [{**entry, "shard": idx, "total_shards": total}]))
+    else:
+        raw_lanes = [
+            (fam, grouped[fam]) for fam in family_order if grouped[fam]
+        ]
+
+        # Adaptive 1-2 / 4 scaling while staying strictly <= max_lanes:
+        # 1. If only ONE family is active and max_lanes >= 2:
+        #    - Single shardable segment (go-*, web, infra) -> 2 shards (keeps latency low with 2 VMs vs 4-8).
+        #    - Multiple Go segments (e.g. go.mod touching go-core/cloud/bot/box) -> 2 balanced pure-Go lanes.
+        #    - Single lightweight segment (extension, flutter, openapi) -> stays 1 lane.
+        if len(raw_lanes) == 1 and max_lanes >= 2:
+            fam, entries = raw_lanes[0]
+            if len(entries) == 1:
+                e = entries[0]
+                should_split_single = e["kind"] == "go" or e["segment"] == "web"
+                if allow_infra_shards and e["kind"] == "infra":
+                    should_split_single = True
+                if should_split_single:
+                    raw_lanes = [
+                        (fam, [{**e, "shard": 1, "total_shards": 2}]),
+                        (fam, [{**e, "shard": 2, "total_shards": 2}]),
+                    ]
+            elif fam == "go" and len(entries) >= 2:
+                mid = (len(entries) + 1) // 2
+                raw_lanes = [
+                    ("go (1/2)", entries[:mid]),
+                    ("go (2/2)", entries[mid:]),
+                ]
+        elif len(raw_lanes) < max_lanes:
+            # Multi-family PR with spare slots:
+            # 1. Split large Go lanes (>=3 segments) across 2 Go lanes while staying <= max_lanes.
+            # 2. Split infra into 2 shards when spare slots remain.
+            spare = max_lanes - len(raw_lanes)
+            expanded: list[tuple[str, list[dict[str, Any]]]] = []
             for fam, entries in raw_lanes:
-                if (
-                    allow_infra_shards
-                    and
-                    fam == "infra"
-                    and len(entries) == 1
-                    and entries[0]["segment"] == "infra"
-                    and spare > 0
-                ):
-                    expanded.append(
-                        ("infra", [{"segment": "infra", "kind": "infra", "shard": 1, "total_shards": 2}])
-                    )
-                    expanded.append(
-                        ("infra", [{"segment": "infra", "kind": "infra", "shard": 2, "total_shards": 2}])
-                    )
+                if fam == "go" and len(entries) >= 3 and spare > 0:
+                    mid = (len(entries) + 1) // 2
+                    expanded.append(("go (1/2)", entries[:mid]))
+                    expanded.append(("go (2/2)", entries[mid:]))
                     spare -= 1
                 else:
                     expanded.append((fam, entries))
             raw_lanes = expanded
+
+            if spare > 0:
+                expanded = []
+                for fam, entries in raw_lanes:
+                    if (
+                        allow_infra_shards
+                        and
+                        fam == "infra"
+                        and len(entries) == 1
+                        and entries[0]["segment"] == "infra"
+                        and spare > 0
+                    ):
+                        expanded.append(
+                            ("infra", [{"segment": "infra", "kind": "infra", "shard": 1, "total_shards": 2}])
+                        )
+                        expanded.append(
+                            ("infra", [{"segment": "infra", "kind": "infra", "shard": 2, "total_shards": 2}])
+                        )
+                        spare -= 1
+                    else:
+                        expanded.append((fam, entries))
+                raw_lanes = expanded
 
     while len(raw_lanes) > max_lanes:
         _, tail_entries = raw_lanes.pop()

@@ -73,19 +73,54 @@ case "$phase" in
     ;;
 
   contract)
+    unit_dirs_norm=()
+    if [ "${HUGO_GO_UNIT_ALREADY_RAN:-0}" = "1" ] && [ -n "${HUGO_GO_UNIT_DIRS:-}" ]; then
+      read -r -a _raw_unit_dirs <<< "${HUGO_GO_UNIT_DIRS}"
+      for _ud in "${_raw_unit_dirs[@]+"${_raw_unit_dirs[@]}"}"; do
+        _ud="${_ud#./}"
+        _ud="${_ud%/...}"
+        _ud="${_ud%/}"
+        [ -n "$_ud" ] && unit_dirs_norm+=("$_ud")
+      done
+    fi
+
     test_patterns=()
+    skipped_dirs=()
     for dir in "$@"; do
       if [ -d "$dir" ] && [ -n "$(find "$dir" -type f -name '*_test.go' -print -quit 2>/dev/null)" ]; then
+        if [ "${HUGO_GO_UNIT_ALREADY_RAN:-0}" = "1" ]; then
+          if [ "${#unit_dirs_norm[@]}" -eq 0 ]; then
+            skipped_dirs+=("$dir")
+            continue
+          fi
+          _norm_dir="${dir#./}"
+          _norm_dir="${_norm_dir%/...}"
+          _norm_dir="${_norm_dir%/}"
+          _covered=0
+          for _ud in "${unit_dirs_norm[@]}"; do
+            if [ "$_norm_dir" = "$_ud" ] || [[ "$_norm_dir" == "${_ud}/"* ]]; then
+              _covered=1
+              break
+            fi
+          done
+          if [ "$_covered" -eq 1 ]; then
+            skipped_dirs+=("$dir")
+            continue
+          fi
+        fi
         test_patterns+=("./${dir}/...")
       fi
     done
+    if [ "${#skipped_dirs[@]}" -gt 0 ]; then
+      printf '[go-segment:contract] skipping redundant go test for unit-covered dir(s): %s (HUGO_GO_UNIT_ALREADY_RAN=1)\n' "${skipped_dirs[*]}"
+    fi
     if [ "${#test_patterns[@]}" -gt 0 ]; then
       go_test_args=()
       if [ -n "${GO_TEST_TIMEOUT:-}" ]; then
         go_test_args+=("-timeout" "${GO_TEST_TIMEOUT}")
       fi
       GO="$go_bin" "$go_bin" test "${go_test_args[@]}" "${test_patterns[@]}"
-    else
+    elif [ "${#skipped_dirs[@]}" -eq 0 ]; then
       echo "[go-segment:contract] no contract test packages yet in: $*"
     fi
     if [ "$build_all" -eq 1 ]; then

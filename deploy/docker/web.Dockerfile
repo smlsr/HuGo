@@ -1,4 +1,4 @@
-FROM node:22-alpine AS build
+FROM --platform=$BUILDPLATFORM node:22-alpine AS build
 RUN apk add --no-cache bash git \
  && corepack enable \
  && corepack prepare pnpm@10.33.4 --activate
@@ -12,8 +12,9 @@ COPY scripts/buildinfo.sh ./scripts/buildinfo.sh
 COPY tooling/buildinfo.mjs ./tooling/buildinfo.mjs
 COPY apps/web/package.json ./apps/web/package.json
 
-RUN chmod +x ./scripts/buildinfo.sh \
- && pnpm install --frozen-lockfile --filter web...
+RUN --mount=type=cache,id=hugo-pnpm-store,target=/root/.local/share/pnpm/store \
+    chmod +x ./scripts/buildinfo.sh \
+ && pnpm install --frozen-lockfile --store-dir /root/.local/share/pnpm/store --filter web...
 
 COPY apps/web/index.html apps/web/tsconfig.json apps/web/vite.config.ts ./apps/web/
 COPY apps/web/public ./apps/web/public

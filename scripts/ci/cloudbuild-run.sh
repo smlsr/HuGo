@@ -449,7 +449,8 @@ if (
                 "--segments-file",
                 seg_yaml,
                 "--max-lanes",
-                "4",
+                "16",
+                "--allow-infra-shards",
                 "--exclude-spec",
             ],
             capture_output=True,
@@ -540,6 +541,7 @@ tar -C "$REPO_ROOT" \
   --exclude='./packages/*/build' \
   --exclude='*/build/test_cache' \
   --exclude='./.git/worktrees' \
+  --exclude='./.git/*.lock' \
   --exclude='*/.turbo' \
   --exclude='*/.vite' \
   --exclude='*/__pycache__' \
@@ -621,7 +623,13 @@ for root, _dirs, files in os.walk(stage_dir):
 PYEOF
 
 SOURCE_LOCAL="${WORK_TMP}/source.tar.gz"
-tar -C "$STAGE_DIR" -czf "$SOURCE_LOCAL" .
+# Fast level-1 gzip (parallel pigz when installed, else gzip -1) cuts staging tar latency
+# dramatically while staying 100% standard `.tar.gz` compatible across Linux/macOS/Cloud Build.
+if command -v pigz >/dev/null 2>&1; then
+  tar -C "$STAGE_DIR" -cf - . | pigz -1 > "$SOURCE_LOCAL"
+else
+  tar -C "$STAGE_DIR" -cf - . | gzip -1 > "$SOURCE_LOCAL"
+fi
 rm -rf "$STAGE_DIR"
 
 if [ "$DRY_RUN" -eq 1 ]; then
