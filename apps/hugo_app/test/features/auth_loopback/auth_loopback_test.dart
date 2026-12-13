@@ -360,6 +360,29 @@ void main() {
     expect(authApi4.exchangeCalls, 0);
   });
 
+  test('AC2 (initial manual submit): submitManualCode before startSignIn transitions to error instead of being ignored', () async {
+    final authApi = _FakeAuthApi();
+    final controller = AuthLoopbackController(
+      authApi: authApi,
+      tokenStore: InMemoryAuthTokenStore(),
+      cloudBaseUri: Uri.parse('https://hugo.localtest.me'),
+      launchBrowser: (_) async => true,
+    );
+    addTearDown(controller.dispose);
+
+    await controller.submitManualCode('   ');
+    expect(controller.state.phase, AuthLoopbackPhase.error);
+    expect(
+      controller.state.errorMessage,
+      'Enter the verification code shown in your browser.',
+    );
+
+    await controller.submitManualCode('HUGO-1234-5678');
+    expect(controller.state.phase, AuthLoopbackPhase.error);
+    expect(controller.state.errorMessage, 'No active sign-in request.');
+    expect(authApi.exchangeCalls, 0);
+  });
+
   testWidgets('AC2 (browser launch failure): throw or false keeps waitingBrowser, loopback server open, and exposes link copy + manual input', (tester) async {
     String? copiedLink;
     final authApi = _FakeAuthApi();

@@ -13,6 +13,7 @@ import (
 
 	"github.com/hugo-ai/hugo/api/gen"
 	"github.com/hugo-ai/hugo/cmd/hugo/dev"
+	"github.com/hugo-ai/hugo/internal/auth/apikeys"
 	"github.com/hugo-ai/hugo/internal/auth/loopback"
 	"github.com/hugo-ai/hugo/internal/authz/enforcer"
 	authzload "github.com/hugo-ai/hugo/internal/authz/load"
@@ -341,5 +342,225 @@ func TestAC_WireApp_OverrideAccountBypassesHomeDomainPrecheck(t *testing.T) {
 	}
 	if len(auditRows) < 2 {
 		t.Fatalf("expected >= 2 cross_tenant audit_events rows for %s, got %d (%+v)", acctA, len(auditRows), auditRows)
+	}
+}
+
+// TestAC_WireApp_APIKeyEnforcesCrossTenantAndCasbin verifies that `hugo_sk_`
+// API key bearer tokens hitting `POST /api/v1/auth/app/handoffs/{id}/complete`
+// authenticate dynamically via `auth.apikeys.authenticator` (even when
+// `apikeys.WireApp` registers after `authloopback.WireApp`) and enforce
+// cross-tenant 404 + `cross_tenant` audit and Casbin `self:write` 403 +
+// `forbidden` audit identically to `enforcer.Middleware`.
+func TestAC_WireApp_APIKeyEnforcesCrossTenantAndCasbin(t *testing.T) {
+	ctx := context.Background()
+	const (
+		acctA  = "01J00000000000000000000301"
+		acctC  = "01J00000000000000000000302"
+		userID = "01J00000000000000000000311"
+	)
+
+	dbPath := filepath.Join(t.TempDir(), "wire_apikey_test.db")
+	runner, err := migrate.OpenBot(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("migrate.OpenBot: %v", err)
+	}
+	if _, err := runner.Up(ctx); err != nil {
+		_ = runner.Close()
+		t.Fatalf("migrate.OpenBot Up: %v", err)
+	}
+	_ = runner.Close()
+
+	store, err := corestore.Open(ctx, corestore.Config{
+		Dialect: corestore.DialectSQLite,
+		DSN:     dbPath,
+	})
+	if err != nil {
+		t.Fatalf("corestore.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("corestore.Migrate: %v", err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	for _, acct := range []corestore.Account{
+		{ID: acctA, Name: "Acme Key Org", Slug: "acme-key", PlanID: "pro", CreatedAt: now},
+		{ID: acctC, Name: "Foreign Key Org", Slug: "foreign-key", PlanID: "pro", CreatedAt: now},
+	} {
+		if err := store.Accounts().Put(ctx, acct); err != nil {
+			t.Fatalf("seed account %s: %v", acct.Slug, err)
+		}
+	}
+	dn := "Owner Key"
+	if err := store.Users().Put(ctx, corestore.User{
+		ID:          userID,
+		Email:       "owner-key@acme.test",
+		DisplayName: &dn,
+		AuthType:    "sso",
+		Status:      "active",
+		CreatedAt:   now,
+	}); err != nil {
+		t.Fatalf("seed user: %v", err)
+	}
+	if err := store.Memberships().Put(ports.WithAccount(ctx, acctA), corestore.Membership{
+		ID: "01J00000000000000000000321", AccountID: acctA, UserID: userID, CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed membership: %v", err)
+	}
+	if _, err := authzload.NewLoader(store, nil).LoadDefault(ctx); err != nil {
+		t.Fatalf("LoadDefault: %v", err)
+	}
+
+	// Register authloopback.WireApp BEFORE apikeys.WireApp to prove dynamic
+	// per-request lookup of `auth.apikeys.authenticator` works in any order.
+	cloudApp, err := app.New(ctx, app.Config{
+		Role:    app.RoleAPI,
+		Env:     "local",
+		BaseURL: "https://hugo.localtest.me",
+	},
+		app.WithSecrets(mapSecretStore{"env:SESSION_SIGNING_KEY": testWireSigningKeyHex}),
+		app.WithRegistrations(
+			func(a *app.App) {
+				a.Repos.Register("core.store", store)
+			},
+			authzload.WireApp,
+			enforcer.WireApp,
+			WireApp,
+			apikeys.WireApp,
+		),
+	)
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	t.Cleanup(func() { _ = cloudApp.Close(context.Background()) })
+
+	enf := cloudApp.Enforcer.(*enforcer.Enforcer)
+	if _, err := enf.AddGroupingPolicy(ctx, enforcer.SubjectForUser(userID), "role:owner", enforcer.DomainForAccount(acctA)); err != nil {
+		t.Fatalf("AddGroupingPolicy: %v", err)
+	}
+
+	var tokOut, tokErr bytes.Buffer
+	if code := dev.RunToken(ctx,
+		[]string{"--user", "owner-key@acme.test", "--account", "acme-key", "--ttl", "5m"},
+		&tokOut,
+		&tokErr,
+		map[string]string{
+			"HUGO_ENV":            "local",
+			"HUGO_BASE_URL":       "https://hugo.localtest.me",
+			"SESSION_SIGNING_KEY": testWireSigningKeyHex,
+		},
+	); code != 0 {
+		t.Fatalf("dev.RunToken exit=%d stderr=%s", code, tokErr.String())
+	}
+	ownerTok := strings.TrimSpace(tokOut.String())
+
+	srv := httptest.NewServer(cloudApp.Router)
+	defer srv.Close()
+
+	// Create a real scoped `hugo_sk_` API key in acctA (without self:write).
+	createKeyBody, _ := json.Marshal(map[string]any{
+		"name":   "loopback-deny-test",
+		"scopes": []string{"bot:read"},
+	})
+	createReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/api-keys", bytes.NewReader(createKeyBody))
+	createReq.Header.Set("Content-Type", "application/json")
+	createReq.Header.Set("Authorization", "Bearer "+ownerTok)
+	createResp, err := srv.Client().Do(createReq)
+	if err != nil {
+		t.Fatalf("POST /api/v1/api-keys: %v", err)
+	}
+	var created gen.ApiKeyCreated
+	if err := json.NewDecoder(createResp.Body).Decode(&created); err != nil {
+		_ = createResp.Body.Close()
+		t.Fatalf("decode created key: %v", err)
+	}
+	_ = createResp.Body.Close()
+	if createResp.StatusCode != http.StatusOK || created.Key == nil || !strings.HasPrefix(*created.Key, apikeys.KeyPrefix) {
+		t.Fatalf("createApiKey status=%d key=%v", createResp.StatusCode, created.Key)
+	}
+	apiKey := *created.Key
+
+	// Start a pending handoff.
+	_, ch, _ := loopback.GeneratePKCE()
+	sk, _ := loopback.GenerateStateKey()
+	cb := "http://127.0.0.1:49215/auth/callback"
+	startBody, _ := json.Marshal(gen.AppAuthHandoffStartRequest{
+		ClientKind:          gen.AppAuthClientKindDesktop,
+		CallbackMode:        gen.AppAuthCallbackModeLoopbackPost,
+		CallbackUrl:         &cb,
+		CodeChallenge:       ch,
+		CodeChallengeMethod: gen.S256,
+		StateKey:            sk,
+	})
+	startResp, err := srv.Client().Post(srv.URL+"/api/v1/auth/app/handoffs", "application/json", bytes.NewReader(startBody))
+	if err != nil {
+		t.Fatalf("POST start: %v", err)
+	}
+	var started gen.AppAuthHandoffStartResponse
+	_ = json.NewDecoder(startResp.Body).Decode(&started)
+	_ = startResp.Body.Close()
+
+	doComplete := func(bearer string, body any, headers map[string]string) int {
+		t.Helper()
+		raw, _ := json.Marshal(body)
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/auth/app/handoffs/"+started.HandoffId+"/complete", bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+bearer)
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatalf("POST complete: %v", err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	// 1. Valid `hugo_sk_` key in its own account lacks `self:write` -> 403 forbidden + audit row.
+	if st := doComplete(apiKey, map[string]any{}, nil); st != http.StatusForbidden {
+		t.Fatalf("hugo_sk_ own-account complete status = %d, want 403", st)
+	}
+
+	// 2. Valid `hugo_sk_` key overriding body.account_id to foreign acctC -> 404 not_found + cross_tenant audit row.
+	if st := doComplete(apiKey, map[string]any{"account_id": acctC}, nil); st != http.StatusNotFound {
+		t.Fatalf("hugo_sk_ foreign body.account_id status = %d, want 404", st)
+	}
+
+	// 3. Valid `hugo_sk_` key with foreign X-Hugo-Account header -> 404 not_found + cross_tenant audit row.
+	if st := doComplete(apiKey, map[string]any{}, map[string]string{enforcer.HeaderTargetAccount: acctC}); st != http.StatusNotFound {
+		t.Fatalf("hugo_sk_ foreign X-Hugo-Account status = %d, want 404", st)
+	}
+
+	// 4. Unknown `hugo_sk_` key -> 401 invalid_credentials.
+	if st := doComplete("hugo_sk_00000000000000000000000000000000", map[string]any{}, nil); st != http.StatusUnauthorized {
+		t.Fatalf("invalid hugo_sk_ status = %d, want 401", st)
+	}
+
+	var rows []struct {
+		Actor  string `gorm:"column:actor"`
+		RuleID string `gorm:"column:rule_id"`
+	}
+	if err := store.DB().Table("audit_events").
+		Where("account_id = ?", acctA).
+		Order("id ASC").
+		Find(&rows).Error; err != nil {
+		t.Fatalf("query audit_events: %v", err)
+	}
+	var forbiddenCnt, crossTenantCnt int
+	for _, r := range rows {
+		if !strings.HasPrefix(r.Actor, "key:") {
+			continue
+		}
+		switch r.RuleID {
+		case "forbidden":
+			forbiddenCnt++
+		case "cross_tenant":
+			crossTenantCnt++
+		}
+	}
+	if forbiddenCnt != 1 || crossTenantCnt != 2 {
+		t.Fatalf("expected 1 forbidden + 2 cross_tenant key:* audit rows for %s, got forbidden=%d cross_tenant=%d rows=%+v",
+			acctA, forbiddenCnt, crossTenantCnt, rows)
 	}
 }

@@ -239,35 +239,68 @@ func (h *Handler) CompleteAppAuthHandoff(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	target, resolveErr := h.service.ResolveTargetAccount(ctx, caller, body.AccountId)
-	if resolveErr != nil {
-		switch {
-		case errors.Is(resolveErr, loopback.ErrCrossTenantAccount):
-			enforcer.RejectCrossTenant(w, r, principal, AuthzObj, AuthzActWrite, h.auditor, concreteEnf, h.logger)
-		case errors.Is(resolveErr, loopback.ErrInvalidCredentials):
-			writeUniformAuthRefusal(w, r)
-		default:
-			h.logOutcome(ctx, slog.LevelError, principal.AccountID, "http_complete_resolve_account_error")
-			httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, httpx.Problem{
-				Status: http.StatusInternalServerError,
-				Code:   httpx.CodeInternal,
-				Detail: "failed to complete app auth handoff",
-			})
-		}
+	homeAccountID := strings.TrimSpace(principal.AccountID)
+	if homeAccountID == "" {
+		writeUniformAuthRefusal(w, r)
 		return
 	}
 
-	targetDomain := enforcer.DomainForAccount(target.AccountID)
+	var targetAccountID string
+	var targetCaller loopback.CallerIdentity
+	if userID == "" {
+		// Non-user principals (such as `key:<id>` API keys) have no cross-tenant
+		// memberships: evaluate cross-tenant body.account_id (404 + audit) and
+		// Casbin `self:write` (403 + audit) before rejecting missing user identity.
+		if body.AccountId != nil {
+			reqAcct := strings.TrimSpace(*body.AccountId)
+			if reqAcct != "" &&
+				!strings.EqualFold(reqAcct, homeAccountID) &&
+				(strings.TrimSpace(principal.AccountSlug) == "" || !strings.EqualFold(reqAcct, strings.TrimSpace(principal.AccountSlug))) {
+				enforcer.RejectCrossTenant(w, r, principal, AuthzObj, AuthzActWrite, h.auditor, concreteEnf, h.logger)
+				return
+			}
+		}
+		targetAccountID = homeAccountID
+		targetCaller = caller
+	} else {
+		target, resolveErr := h.service.ResolveTargetAccount(ctx, caller, body.AccountId)
+		if resolveErr != nil {
+			switch {
+			case errors.Is(resolveErr, loopback.ErrCrossTenantAccount):
+				enforcer.RejectCrossTenant(w, r, principal, AuthzObj, AuthzActWrite, h.auditor, concreteEnf, h.logger)
+			case errors.Is(resolveErr, loopback.ErrInvalidCredentials):
+				writeUniformAuthRefusal(w, r)
+			default:
+				h.logOutcome(ctx, slog.LevelError, principal.AccountID, "http_complete_resolve_account_error")
+				httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, httpx.Problem{
+					Status: http.StatusInternalServerError,
+					Code:   httpx.CodeInternal,
+					Detail: "failed to complete app auth handoff",
+				})
+			}
+			return
+		}
+		targetAccountID = target.AccountID
+		targetCaller = loopback.CallerIdentity{
+			UserID:      target.UserID,
+			AccountID:   target.AccountID,
+			AccountSlug: target.AccountSlug,
+			Email:       target.Email,
+			DisplayName: target.DisplayName,
+		}
+	}
+
+	targetDomain := enforcer.DomainForAccount(targetAccountID)
 	allowed, enfErr := authz.Enforce(ctx, principal.Subject, targetDomain, AuthzObj, AuthzActWrite)
 	if enfErr != nil {
-		h.logOutcome(ctx, slog.LevelError, target.AccountID, "http_complete_authz_error")
+		h.logOutcome(ctx, slog.LevelError, targetAccountID, "http_complete_authz_error")
 		writeServiceUnavailable(w, r)
 		return
 	}
 	if !allowed {
 		h.recordRefusalAudit(ctx, enforcer.RefusalAuditEvent{
 			At:        h.clock.Now().UTC(),
-			AccountID: target.AccountID,
+			AccountID: targetAccountID,
 			Actor:     principal.Subject,
 			Obj:       AuthzObj,
 			Act:       AuthzActWrite,
@@ -285,13 +318,6 @@ func (h *Handler) CompleteAppAuthHandoff(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	targetCaller := loopback.CallerIdentity{
-		UserID:      target.UserID,
-		AccountID:   target.AccountID,
-		AccountSlug: target.AccountSlug,
-		Email:       target.Email,
-		DisplayName: target.DisplayName,
-	}
 	body.AccountId = nil
 
 	resp, err := h.service.Complete(ctx, handoffId, targetCaller, body)

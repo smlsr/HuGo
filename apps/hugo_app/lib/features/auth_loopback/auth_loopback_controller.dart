@@ -93,7 +93,7 @@ class AuthLoopbackController extends ChangeNotifier {
   String? _handoffId;
   bool _disposed = false;
   int _attempt = 0;
-  int _exchangingAttempt = 0;
+  int _exchangingAttempt = -1;
 
   /// Updates connectivity state (for example when the device goes offline).
   void setOnline(bool online) {
@@ -380,7 +380,7 @@ class AuthLoopbackController extends ChangeNotifier {
       );
     } finally {
       if (_exchangingAttempt == attempt) {
-        _exchangingAttempt = 0;
+        _exchangingAttempt = -1;
       }
     }
   }

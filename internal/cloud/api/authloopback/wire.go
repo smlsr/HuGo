@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/hugo-ai/hugo/api/gen"
+	"github.com/hugo-ai/hugo/internal/auth/apikeys"
 	"github.com/hugo-ai/hugo/internal/auth/loopback"
 	authweb "github.com/hugo-ai/hugo/internal/auth/web"
 	"github.com/hugo-ai/hugo/internal/authz/enforcer"
@@ -140,7 +141,7 @@ func WireApp(a *app.App) {
 		return
 	}
 
-	var authn enforcer.Authenticator
+	var jwtFallback enforcer.Authenticator
 	jwtAuthn, jwtErr := enforcer.NewJWTAuthenticator(enforcer.JWTAuthenticatorConfig{
 		SigningKey:     signingKey,
 		Env:            a.Config.Env,
@@ -150,12 +151,31 @@ func WireApp(a *app.App) {
 	})
 	if jwtErr != nil {
 		logWireError(a.Logger, "wire_loopback_authenticator_failed")
-		authn = enforcer.AuthenticatorFunc(func(context.Context, *http.Request) (enforcer.Principal, error) {
+		jwtFallback = enforcer.AuthenticatorFunc(func(context.Context, *http.Request) (enforcer.Principal, error) {
 			return enforcer.Principal{}, enforcer.ErrUnauthenticated
 		})
 	} else {
-		authn = jwtAuthn
+		jwtFallback = jwtAuthn
 	}
+
+	// Resolve `auth.apikeys.authenticator` dynamically per request so `hugo_sk_`
+	// API keys are authenticated via CompositeAuthenticator regardless of whether
+	// `apikeys.WireApp` registered before or after `authloopback.WireApp`.
+	authn := enforcer.AuthenticatorFunc(func(ctx context.Context, r *http.Request) (enforcer.Principal, error) {
+		if a != nil && a.Repos != nil {
+			if rawKeyAuthn, ok := a.Repos.Lookup("auth.apikeys.authenticator"); ok && rawKeyAuthn != nil {
+				if keyAuthn, ok := rawKeyAuthn.(*apikeys.BearerAuthenticator); ok && keyAuthn != nil {
+					return apikeys.NewCompositeAuthenticator(keyAuthn, jwtFallback).Authenticate(ctx, r)
+				}
+				if keyAuthn, ok := rawKeyAuthn.(enforcer.Authenticator); ok {
+					if tok, okBearer := bearerTokenFromRequest(r); okBearer && apikeys.IsAPIKeyToken(tok) {
+						return keyAuthn.Authenticate(ctx, r)
+					}
+				}
+			}
+		}
+		return jwtFallback.Authenticate(ctx, r)
+	})
 
 	a.Repos.Register("auth.loopback.store", ls)
 	a.Repos.Register("auth.loopback.service", svc)
@@ -281,6 +301,17 @@ func extractCompleteHandoffID(r *http.Request) (string, bool) {
 		return "", false
 	}
 	return parts[5], true
+}
+
+func bearerTokenFromRequest(r *http.Request) (string, bool) {
+	if r == nil {
+		return "", false
+	}
+	parts := strings.Fields(strings.TrimSpace(r.Header.Get("Authorization")))
+	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") || parts[1] == "" {
+		return "", false
+	}
+	return parts[1], true
 }
 
 func sameTenantAccount(ctx context.Context, principal enforcer.Principal, targetRaw string, lookup enforcer.AccountLookup) bool {
