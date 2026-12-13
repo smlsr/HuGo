@@ -274,7 +274,7 @@ func (h *Handler) CompleteAppAuthHandoff(w http.ResponseWriter, r *http.Request,
 			Operation: "completeAppAuthHandoff",
 			Target:    AuthzObj,
 			Outcome:   "deny",
-			Reason:    "casbin_deny",
+			Reason:    "forbidden",
 			Status:    http.StatusForbidden,
 		})
 		httpx.ErrorContext(w, ctx, http.StatusForbidden, httpx.CodeForbidden, httpx.Problem{

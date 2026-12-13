@@ -93,6 +93,7 @@ class AuthLoopbackController extends ChangeNotifier {
   String? _handoffId;
   bool _disposed = false;
   int _attempt = 0;
+  int _exchangingAttempt = 0;
 
   /// Updates connectivity state (for example when the device goes offline).
   void setOnline(bool online) {
@@ -246,9 +247,13 @@ class AuthLoopbackController extends ChangeNotifier {
   }
 
   /// Handles an OS-delivered mobile deep-link callback
-  /// (`hugo://auth/callback?code=...&state=...`).
+  /// (`hugo://auth/callback?code=...&state=...`). Duplicate, stale, or late
+  /// deliveries outside `waitingBrowser` (such as after `signedIn`, `cancelled`,
+  /// `offline`, or while an exchange is already in flight) are ignored.
   Future<void> handleDeepLinkUri(Uri uri) async {
-    if (_disposed) {
+    if (_disposed ||
+        _state.phase != AuthLoopbackPhase.waitingBrowser ||
+        _exchangingAttempt == _attempt) {
       return;
     }
     final attempt = _attempt;
@@ -270,7 +275,7 @@ class AuthLoopbackController extends ChangeNotifier {
 
   /// Exchanges a user-pasted one-time manual fallback code (`HUGO-XXXX-XXXX`).
   Future<void> submitManualCode(String rawCode) async {
-    if (_disposed) {
+    if (_disposed || _exchangingAttempt == _attempt) {
       return;
     }
     final attempt = _attempt;
@@ -292,6 +297,9 @@ class AuthLoopbackController extends ChangeNotifier {
   }
 
   Future<void> _exchangeCode(String exchangeCode, int attempt) async {
+    if (_disposed || attempt != _attempt || _exchangingAttempt == attempt) {
+      return;
+    }
     final handoffId = _handoffId;
     final pkce = _pkce;
     final stateKey = _stateKey;
@@ -305,6 +313,7 @@ class AuthLoopbackController extends ChangeNotifier {
       return;
     }
 
+    _exchangingAttempt = attempt;
     _setState(_state.copyWith(phase: AuthLoopbackPhase.exchanging, clearError: true));
 
     try {
@@ -344,6 +353,14 @@ class AuthLoopbackController extends ChangeNotifier {
         return;
       }
 
+      _pkce = null;
+      _stateKey = null;
+      _handoffId = null;
+      await _closeServer();
+      if (_disposed || attempt != _attempt) {
+        return;
+      }
+
       _setState(
         _state.copyWith(
           phase: AuthLoopbackPhase.signedIn,
@@ -361,6 +378,10 @@ class AuthLoopbackController extends ChangeNotifier {
           errorMessage: 'Sign-in code was invalid or expired. Start sign-in again.',
         ),
       );
+    } finally {
+      if (_exchangingAttempt == attempt) {
+        _exchangingAttempt = 0;
+      }
     }
   }
 

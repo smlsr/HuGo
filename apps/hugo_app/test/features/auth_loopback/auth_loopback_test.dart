@@ -238,6 +238,126 @@ void main() {
     expect(parseDeepLinkCallback(Uri.parse('hugo://auth/callback?code=a&code=b&state=xyz')), isNull);
     expect(parseDeepLinkCallback(Uri.parse('hugo://auth/callback?code=abc')), isNull);
     expect(parseDeepLinkCallback(Uri.parse('hugo://auth/callback?state=xyz')), isNull);
+    // Malformed percent-encoding and invalid UTF-8 sequences must return null, never throw.
+    expect(parseDeepLinkCallback(Uri.parse('hugo://auth/callback?code=%FF&state=xyz')), isNull);
+    expect(parseDeepLinkCallback(Uri.parse('hugo://auth/callback?code=abc&state=%E0%A4%A')), isNull);
+    expect(parseDeepLinkCallback(Uri.parse('hugo://auth/callback?code=abc&state=%C0%AF')), isNull);
+  });
+
+  test('AC2 (deep_link idempotency & guards): duplicate/late/malformed deep links never clobber signedIn, cancelled, offline, or in-flight exchange', () async {
+    // 1. Duplicate delivery after signedIn and concurrent delivery during exchange.
+    final gate = Completer<void>();
+    final authApi = _FakeAuthApi(exchangeGate: gate);
+    final tokenStore = InMemoryAuthTokenStore();
+    final controller = AuthLoopbackController(
+      authApi: authApi,
+      tokenStore: tokenStore,
+      cloudBaseUri: Uri.parse('https://hugo.localtest.me'),
+      launchBrowser: (_) async => true,
+    );
+    addTearDown(controller.dispose);
+
+    await controller.startSignIn(
+      clientKind: AppAuthClientKind.AppAuthClientKindMobileIos,
+      callbackMode: AppAuthCallbackMode.AppAuthCallbackModeDeepLink,
+    );
+    final stateKey = authApi.lastStartRequest!.stateKey;
+    final callbackUri = Uri.parse('hugo://auth/callback?code=exc_once&state=$stateKey');
+
+    // Fire two concurrent OS deliveries while exchange is in flight.
+    final first = controller.handleDeepLinkUri(callbackUri);
+    final second = controller.handleDeepLinkUri(callbackUri);
+    gate.complete();
+    await Future.wait(<Future<void>>[first, second]);
+
+    expect(controller.state.phase, AuthLoopbackPhase.signedIn);
+    expect(authApi.exchangeCalls, 1);
+
+    // Re-delivering the exact same deep link (e.g. tapping Open HuGo again) after signedIn is a no-op.
+    await controller.handleDeepLinkUri(callbackUri);
+    expect(controller.state.phase, AuthLoopbackPhase.signedIn);
+    expect(controller.state.errorMessage, isNull);
+    expect(authApi.exchangeCalls, 1);
+
+    // 2. Late deep link after cancel() preserves cancelled phase.
+    final authApi2 = _FakeAuthApi();
+    final cancelledController = AuthLoopbackController(
+      authApi: authApi2,
+      tokenStore: InMemoryAuthTokenStore(),
+      cloudBaseUri: Uri.parse('https://hugo.localtest.me'),
+      launchBrowser: (_) async => true,
+    );
+    addTearDown(cancelledController.dispose);
+
+    await cancelledController.startSignIn(
+      clientKind: AppAuthClientKind.AppAuthClientKindMobileIos,
+      callbackMode: AppAuthCallbackMode.AppAuthCallbackModeDeepLink,
+    );
+    final sk2 = authApi2.lastStartRequest!.stateKey;
+    await cancelledController.cancel();
+    expect(cancelledController.state.phase, AuthLoopbackPhase.cancelled);
+
+    await cancelledController.handleDeepLinkUri(
+      Uri.parse('hugo://auth/callback?code=exc_late&state=$sk2'),
+    );
+    expect(cancelledController.state.phase, AuthLoopbackPhase.cancelled);
+    expect(authApi2.exchangeCalls, 0);
+
+    // 3. Late deep link while offline preserves offline phase.
+    final authApi3 = _FakeAuthApi();
+    final offlineController = AuthLoopbackController(
+      authApi: authApi3,
+      tokenStore: InMemoryAuthTokenStore(),
+      cloudBaseUri: Uri.parse('https://hugo.localtest.me'),
+      launchBrowser: (_) async => true,
+    );
+    addTearDown(offlineController.dispose);
+
+    await offlineController.startSignIn(
+      clientKind: AppAuthClientKind.AppAuthClientKindMobileIos,
+      callbackMode: AppAuthCallbackMode.AppAuthCallbackModeDeepLink,
+    );
+    final sk3 = authApi3.lastStartRequest!.stateKey;
+    offlineController.setOnline(false);
+    expect(offlineController.state.phase, AuthLoopbackPhase.offline);
+
+    await offlineController.handleDeepLinkUri(
+      Uri.parse('hugo://auth/callback?code=exc_offline&state=$sk3'),
+    );
+    expect(offlineController.state.phase, AuthLoopbackPhase.offline);
+    expect(authApi3.exchangeCalls, 0);
+
+    // 4. Malformed %FF / %ZZ deep links during waitingBrowser set error cleanly without throwing.
+    final authApi4 = _FakeAuthApi();
+    final badEncodingController = AuthLoopbackController(
+      authApi: authApi4,
+      tokenStore: InMemoryAuthTokenStore(),
+      cloudBaseUri: Uri.parse('https://hugo.localtest.me'),
+      launchBrowser: (_) async => true,
+    );
+    addTearDown(badEncodingController.dispose);
+
+    await badEncodingController.startSignIn(
+      clientKind: AppAuthClientKind.AppAuthClientKindMobileIos,
+      callbackMode: AppAuthCallbackMode.AppAuthCallbackModeDeepLink,
+    );
+    await badEncodingController.handleDeepLinkUri(
+      Uri.parse('hugo://auth/callback?code=%FF&state=%E0%A4%A'),
+    );
+    expect(badEncodingController.state.phase, AuthLoopbackPhase.error);
+    expect(badEncodingController.state.errorMessage, 'Invalid sign-in callback.');
+    expect(authApi4.exchangeCalls, 0);
+
+    await badEncodingController.startSignIn(
+      clientKind: AppAuthClientKind.AppAuthClientKindMobileIos,
+      callbackMode: AppAuthCallbackMode.AppAuthCallbackModeDeepLink,
+    );
+    await badEncodingController.handleDeepLinkUri(
+      Uri.parse('hugo://auth/callback?code=%ZZ&state=abc'),
+    );
+    expect(badEncodingController.state.phase, AuthLoopbackPhase.error);
+    expect(badEncodingController.state.errorMessage, 'Invalid sign-in callback.');
+    expect(authApi4.exchangeCalls, 0);
   });
 
   testWidgets('AC2 (browser launch failure): throw or false keeps waitingBrowser, loopback server open, and exposes link copy + manual input', (tester) async {
