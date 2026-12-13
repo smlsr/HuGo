@@ -102,8 +102,8 @@ paths:
     $ref: paths/tokens.yaml#/~1api~1v1~1platform~1token-policies~1{tokenClass}
   /api/v1/oidc-providers:
     $ref: paths/oidc.yaml#/~1api~1v1~1oidc-providers
-  /api/v1/oidc-providers/{providerId}:test:
-    $ref: paths/oidc.yaml#/~1api~1v1~1oidc-providers~1{providerId}:test
+  /api/v1/oidc-providers/{providerId}:
+    $ref: paths/oidc.yaml#/~1api~1v1~1oidc-providers~1{providerId}
   /api/v1/oidc-providers/{providerId}:test:
     $ref: paths/oidc.yaml#/~1api~1v1~1oidc-providers~1{providerId}:test
   /api/v1/accounts/{accountId}:
@@ -212,8 +212,8 @@ paths:
     $ref: paths/routines.yaml#/~1api~1v1~1routines~1{routineId}~1runs
   /api/v1/routines/{routineId}/runs/{fireId}/steps:
     $ref: paths/routines.yaml#/~1api~1v1~1routines~1{routineId}~1runs~1{fireId}~1steps
-  /api/v1/routines/{routineId}/webhook:rotate:
-    $ref: paths/hooks.yaml#/~1api~1v1~1routines~1{routineId}~1webhook:rotate
+  /api/v1/routines/{routineId}/webhook:
+    $ref: paths/hooks.yaml#/~1api~1v1~1routines~1{routineId}~1webhook
   /api/v1/routines/{routineId}/webhook:rotate:
     $ref: paths/hooks.yaml#/~1api~1v1~1routines~1{routineId}~1webhook:rotate
   /api/v1/hooks/{endpointId}:
@@ -388,8 +388,8 @@ paths:
     $ref: paths/model_profiles.yaml#/~1api~1v1~1inference~1select
   /api/v1/inference/selections/{selectionId}:
     $ref: paths/model_profiles.yaml#/~1api~1v1~1inference~1selections~1{selectionId}
-  /api/v1/model-profiles:test:
-    $ref: paths/model_profiles.yaml#/~1api~1v1~1model-profiles:test
+  /api/v1/model-profiles:
+    $ref: paths/model_profiles.yaml#/~1api~1v1~1model-profiles
   /api/v1/model-profiles/{profileId}:
     $ref: paths/model_profiles.yaml#/~1api~1v1~1model-profiles~1{profileId}
   /api/v1/model-profiles:test:
@@ -567,6 +567,15 @@ components:
       schema:
         type: string
         maxLength: 128
+    ShowcaseTemplateId:
+      name: templateId
+      in: path
+      required: true
+      description: Showcase template id, for example `founder-ops`.
+      schema:
+        type: string
+        pattern: ^[a-z][a-z0-9-]{1,63}$
+      example: founder-ops
   headers:
     Version:
       schema:

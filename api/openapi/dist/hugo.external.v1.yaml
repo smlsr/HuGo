@@ -55,6 +55,7 @@ tags:
   - name: health
   - name: public
   - name: platform
+  - name: showcase
 paths:
   /api/v1/accounts/{accountId}:
     get:
@@ -18650,6 +18651,517 @@ paths:
         - registry
       x-audience: external
       x-status: implemented
+  /api/v1/research/bundles:
+    get:
+      description: |
+        Returns a cursor-paginated list of tenant-scoped deep-research bundles
+        created under Special Research Mode (`CR-009`, `D-054`). Supports optional
+        filtering by `bot_id` and `status`. Enforced by Casbin
+        (`x-authz: {obj: research, act: read}`).
+      operationId: listResearchBundles
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - description: Optional bot ULID filter.
+          in: query
+          name: bot_id
+          required: false
+          schema:
+            pattern: ^[0-9A-Z]{26}$
+            type: string
+        - description: Optional research bundle status filter.
+          in: query
+          name: status
+          required: false
+          schema:
+            $ref: '#/components/schemas/ResearchStatus'
+      responses:
+        "200":
+          content:
+            application/json:
+              example:
+                items:
+                  - artifact_blob_sha: sha256:6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b
+                    artifact_format: md
+                    bot_id: 01J0ATLS000000000000000001
+                    contradictions: []
+                    conversation_id: 01J0CONV000000000000000001
+                    created_at: "2026-12-10T14:00:00Z"
+                    id: 01J0RBND000000000000000001
+                    note_count: 8
+                    query: Compare enterprise agent orchestration platforms on Q4
+                      revenue, pricing, security compliance, and latency benchmarks.
+                    run_id: 01J0RUN0000000000000000001
+                    source_count: 8
+                    status: done
+                    storage_tier: cloud
+                    sub_questions:
+                      - What are the reported Q4 revenue figures and market share
+                        estimates for leading enterprise agent orchestrators?
+                    title: Q4 Competitive Landscape
+                    updated_at: "2026-12-10T14:04:12Z"
+              schema:
+                $ref: '#/components/schemas/ResearchBundleList'
+          description: Paginated list of research bundles for the caller's tenant.
+          headers:
+            Link:
+              description: RFC 8288 pagination link (`rel="next"`) when more items
+                exist.
+              schema:
+                type: string
+            X-Hugo-Commit:
+              description: 9-character lowercase commit short hash (or dev) of the
+                responding API instance.
+              schema:
+                type: string
+            X-Hugo-Version:
+              $ref: '#/components/headers/Version'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateRemaining'
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "409":
+          $ref: '#/components/responses/Conflict'
+        "422":
+          $ref: '#/components/responses/Validation'
+        "429":
+          $ref: '#/components/responses/RateLimited'
+        "500":
+          $ref: '#/components/responses/Internal'
+        "503":
+          $ref: '#/components/responses/Unavailable'
+      security:
+        - session: []
+        - apiKey: []
+      summary: List research bundles
+      tags:
+        - research
+      x-audience: external
+      x-status: implemented
+    post:
+      description: |
+        Creates a tenant-scoped deep-research bundle, writes an immutable policy
+        and audit row before commit, and dispatches execution to the active bot
+        companion (or local gatherer / command queue when offline). Supports
+        principal-scoped `Idempotency-Key` replay with `409 Conflict` on payload
+        mismatch. Enforced by Casbin (`x-authz: {obj: research, act: write}`).
+      operationId: createResearchBundle
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        content:
+          application/json:
+            example:
+              artifact_format: md
+              bot_id: 01J0ATLS000000000000000001
+              query: Compare enterprise agent orchestration platforms on Q4 revenue,
+                pricing, security compliance, and latency benchmarks.
+              storage_tier: cloud
+              title: Q4 Competitive Landscape
+            schema:
+              $ref: '#/components/schemas/CreateResearchBundleRequest'
+        description: Research bundle creation request payload.
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              example:
+                artifact_format: md
+                bot_id: 01J0ATLS000000000000000001
+                contradictions: []
+                created_at: "2026-12-10T14:00:00Z"
+                dispatch_mode: local
+                id: 01J0RBND000000000000000001
+                notes: []
+                query: Compare enterprise agent orchestration platforms on Q4 revenue,
+                  pricing, security compliance, and latency benchmarks.
+                sources: []
+                status: decomposing
+                storage_tier: cloud
+                sub_questions:
+                  - What are the reported Q4 revenue figures and market share estimates
+                    for leading enterprise agent orchestrators?
+                title: Q4 Competitive Landscape
+                updated_at: "2026-12-10T14:00:00Z"
+              schema:
+                $ref: '#/components/schemas/ResearchBundleDetail'
+          description: Research bundle created and dispatched.
+          headers:
+            Idempotency-Replayed:
+              description: Set to `true` when serving a replayed idempotent response.
+              schema:
+                type: string
+            Location:
+              description: Canonical URI of the created research bundle.
+              schema:
+                type: string
+            X-Hugo-Commit:
+              description: 9-character lowercase commit short hash (or dev) of the
+                responding API instance.
+              schema:
+                type: string
+            X-Hugo-Version:
+              $ref: '#/components/headers/Version'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateRemaining'
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "409":
+          $ref: '#/components/responses/Conflict'
+        "422":
+          $ref: '#/components/responses/Validation'
+        "429":
+          $ref: '#/components/responses/RateLimited'
+        "500":
+          $ref: '#/components/responses/Internal'
+        "503":
+          $ref: '#/components/responses/Unavailable'
+      security:
+        - session: []
+        - apiKey: []
+      summary: Create and dispatch a research bundle
+      tags:
+        - research
+      x-audience: external
+      x-status: implemented
+  /api/v1/research/bundles/{id}:
+    delete:
+      description: |
+        Cancels an active tenant-scoped research bundle, writes an immutable
+        policy and audit row before commit, forwards cancellation to the active
+        bot companion (or enqueues a cancel command when offline), and marks the
+        bundle status `failed`. Cross-tenant or missing IDs always return
+        `404 not_found` without leaking existence. Enforced by Casbin
+        (`x-authz: {obj: research, act: write}`).
+      operationId: cancelResearchBundle
+      parameters:
+        - description: Research bundle ULID.
+          example: 01J0RBND000000000000000001
+          in: path
+          name: id
+          required: true
+          schema:
+            type: string
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        "200":
+          content:
+            application/json:
+              example:
+                artifact_format: md
+                bot_id: 01J0ATLS000000000000000001
+                contradictions: []
+                created_at: "2026-12-10T14:00:00Z"
+                id: 01J0RBND000000000000000001
+                query: Compare enterprise agent orchestration platforms on Q4 revenue,
+                  pricing, security compliance, and latency benchmarks.
+                status: failed
+                storage_tier: cloud
+                sub_questions:
+                  - What are the reported Q4 revenue figures and market share estimates
+                    for leading enterprise agent orchestrators?
+                title: Q4 Competitive Landscape
+                updated_at: "2026-12-10T14:05:00Z"
+              schema:
+                $ref: '#/components/schemas/ResearchBundle'
+          description: Research bundle canceled.
+          headers:
+            Idempotency-Replayed:
+              description: Set to `true` when serving a replayed idempotent response.
+              schema:
+                type: string
+            X-Hugo-Commit:
+              description: 9-character lowercase commit short hash (or dev) of the
+                responding API instance.
+              schema:
+                type: string
+            X-Hugo-Version:
+              $ref: '#/components/headers/Version'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateRemaining'
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "409":
+          $ref: '#/components/responses/Conflict'
+        "422":
+          $ref: '#/components/responses/Validation'
+        "429":
+          $ref: '#/components/responses/RateLimited'
+        "500":
+          $ref: '#/components/responses/Internal'
+        "503":
+          $ref: '#/components/responses/Unavailable'
+      security:
+        - session: []
+        - apiKey: []
+      summary: Cancel an active research bundle
+      tags:
+        - research
+      x-audience: external
+      x-status: implemented
+    get:
+      description: |
+        Returns a tenant-scoped research bundle including decomposed
+        sub-questions, tainted source ledger (`gatherer_sources`), extracted
+        structured notes (`gatherer_notes`), detected contradictions, and optional
+        short-lived signed Cloud artifact download URL. Cross-tenant or missing
+        IDs always return `404 not_found` without leaking existence. Enforced by
+        Casbin (`x-authz: {obj: research, act: read}`).
+      operationId: getResearchBundle
+      parameters:
+        - description: Research bundle ULID.
+          example: 01J0RBND000000000000000001
+          in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              example:
+                artifact_blob_sha: sha256:6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b
+                artifact_format: md
+                bot_id: 01J0ATLS000000000000000001
+                contradictions:
+                  - claim_a: Competitor Alpha Q4 revenue reached $120M per press release.
+                    claim_b: Independent analyst filing estimates Competitor Alpha
+                      Q4 revenue at $85M.
+                    resolution: Unresolved figure discrepancy ($120M vs $85M); verify
+                      against audited annual filing.
+                    source_a: Competitor Alpha Q4 Press Release
+                    source_b: Gartner/Analyst Q4 Market Filing
+                    topic: Q4 Revenue
+                conversation_id: 01J0CONV000000000000000001
+                created_at: "2026-12-10T14:00:00Z"
+                id: 01J0RBND000000000000000001
+                note_count: 1
+                notes:
+                  - bundle_id: 01J0RBND000000000000000001
+                    claim: 'Q4 Revenue: Competitor Alpha reported $120M in Q4 revenue.'
+                    confidence: high
+                    created_at: "2026-12-10T14:02:01Z"
+                    excerpt: Competitor Alpha Q4 press release states $120M quarterly
+                      revenue across enterprise accounts.
+                    id: 01J0GNOT000000000000000001
+                    source_id: 01J0GSRC000000000000000001
+                    sub_question_idx: 0
+                query: Compare enterprise agent orchestration platforms on Q4 revenue,
+                  pricing, security compliance, and latency benchmarks.
+                run_id: 01J0RUN0000000000000000001
+                source_count: 1
+                sources:
+                  - bundle_id: 01J0RBND000000000000000001
+                    content_hash: "1111111111111111111111111111111111111111111111111111111111111111"
+                    fetched_at: "2026-12-10T14:01:02Z"
+                    id: 01J0GSRC000000000000000001
+                    snapshot_blob_sha: sha256:1111111111111111111111111111111111111111111111111111111111111111
+                    source_kind: web
+                    tainted: true
+                    title: Competitor Alpha Q4 Press Release
+                    uri: https://news.competitor-alpha.example/q4-results
+                status: done
+                storage_tier: cloud
+                sub_questions:
+                  - What are the reported Q4 revenue figures and market share estimates
+                    for leading enterprise agent orchestrators?
+                title: Q4 Competitive Landscape
+                updated_at: "2026-12-10T14:04:12Z"
+              schema:
+                $ref: '#/components/schemas/ResearchBundleDetail'
+          description: Research bundle detail including sub-questions, source ledger,
+            notes, and contradictions.
+          headers:
+            Cache-Control:
+              description: Always `no-store` so signed artifact URLs are never cached
+                by intermediaries.
+              schema:
+                type: string
+            X-Hugo-Commit:
+              description: 9-character lowercase commit short hash (or dev) of the
+                responding API instance.
+              schema:
+                type: string
+            X-Hugo-Version:
+              $ref: '#/components/headers/Version'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateRemaining'
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "409":
+          $ref: '#/components/responses/Conflict'
+        "422":
+          $ref: '#/components/responses/Validation'
+        "429":
+          $ref: '#/components/responses/RateLimited'
+        "500":
+          $ref: '#/components/responses/Internal'
+        "503":
+          $ref: '#/components/responses/Unavailable'
+      security:
+        - session: []
+        - apiKey: []
+      summary: Inspect a research bundle
+      tags:
+        - research
+      x-audience: external
+      x-status: implemented
+  /api/v1/research/bundles/{id}/export:
+    get:
+      description: |
+        Streams the compiled cited research deliverable for a tenant-scoped bundle
+        in Markdown (`md`), HTML (`html`), or PDF (`pdf`) format. When
+        `redirect=true` and a Cloud signed download URL is available for the
+        persisted artifact blob, responds with `302 Found` and a short-lived
+        pre-signed `Location` header. Cross-tenant or missing IDs always return
+        `404 not_found` without leaking existence. Enforced by Casbin
+        (`x-authz: {obj: research, act: read}`).
+      operationId: exportResearchArtifact
+      parameters:
+        - description: Research bundle ULID.
+          example: 01J0RBND000000000000000001
+          in: path
+          name: id
+          required: true
+          schema:
+            type: string
+        - description: Target deliverable format (`md`, `html`, or `pdf`). Defaults
+            to `md`.
+          in: query
+          name: format
+          required: false
+          schema:
+            $ref: '#/components/schemas/ResearchArtifactFormat'
+        - description: When `true` and a pre-signed Cloud artifact URL is available,
+            respond with `302 Found` redirecting to the signed URL.
+          in: query
+          name: redirect
+          required: false
+          schema:
+            type: boolean
+      responses:
+        "200":
+          content:
+            application/pdf:
+              example: '%PDF-1.4'
+              schema:
+                format: binary
+                type: string
+            text/html:
+              example: <!doctype html><html><body><h1>Q4 Competitive Landscape</h1></body></html>
+              schema:
+                type: string
+            text/markdown:
+              example: |
+                # Q4 Competitive Landscape
+
+                ## Executive Summary
+                Compiled research bundle with inline citations [1].
+              schema:
+                type: string
+          description: Compiled cited research deliverable streamed in the requested
+            format.
+          headers:
+            Cache-Control:
+              description: Always `no-store` so exported deliverables are never cached
+                by intermediaries.
+              schema:
+                type: string
+            Content-Disposition:
+              description: Suggested attachment filename for the exported deliverable.
+              schema:
+                type: string
+            X-Hugo-Artifact-Sha256:
+              description: Lowercase hex SHA-256 digest of the exported deliverable
+                bytes.
+              schema:
+                type: string
+            X-Hugo-Commit:
+              description: 9-character lowercase commit short hash (or dev) of the
+                responding API instance.
+              schema:
+                type: string
+            X-Hugo-Version:
+              $ref: '#/components/headers/Version'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateRemaining'
+        "302":
+          description: Redirects to a short-lived pre-signed Cloud artifact download
+            URL.
+          headers:
+            Cache-Control:
+              description: Always `no-store` so signed redirect URLs are never cached
+                by intermediaries.
+              schema:
+                type: string
+            Location:
+              description: Short-lived pre-signed HTTP GET URL for direct artifact
+                download from Cloud object storage.
+              required: true
+              schema:
+                format: uri
+                type: string
+            X-Hugo-Commit:
+              description: 9-character lowercase commit short hash (or dev) of the
+                responding API instance.
+              schema:
+                type: string
+            X-Hugo-Version:
+              $ref: '#/components/headers/Version'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateRemaining'
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "409":
+          $ref: '#/components/responses/Conflict'
+        "422":
+          $ref: '#/components/responses/Validation'
+        "429":
+          $ref: '#/components/responses/RateLimited'
+        "500":
+          $ref: '#/components/responses/Internal'
+        "503":
+          $ref: '#/components/responses/Unavailable'
+      security:
+        - session: []
+        - apiKey: []
+      summary: Export compiled research artifact
+      tags:
+        - research
+      x-audience: external
+      x-status: implemented
   /api/v1/routines/{routineId}:
     delete:
       description: |
@@ -19721,6 +20233,341 @@ paths:
       summary: Get run usage receipt
       tags:
         - runs
+      x-audience: external
+      x-status: implemented
+  /api/v1/showcase-templates:
+    get:
+      description: |
+        Lists the first-class bot and task templates for every hugo.smldev.net use case
+        (AT HOME, AT WORK, FOR BUILDERS, FOR FOUNDERS), in the website's order.
+
+        - Templates are a read-only, versioned catalog compiled into the cloud binary
+          (`internal/roster/showcase/manifests/*.yaml`); every template is validated against
+          the integration catalog, schedule parser, DAG validator and CEL compiler at load.
+        - Enforced by Casbin (`x-authz: {obj: showcase_template, act: read}`) in domain `acct:<account_id>`.
+        - `realm` filters to one website realm; an unknown realm returns `422 validation_failed`.
+      operationId: listShowcaseTemplates
+      parameters:
+        - description: Website realm to filter by.
+          in: query
+          name: realm
+          required: false
+          schema:
+            $ref: '#/components/schemas/ShowcaseRealm'
+      responses:
+        "200":
+          content:
+            application/json:
+              example:
+                items:
+                  - bot_count: 1
+                    creation_modes:
+                      - scheduled_routine
+                      - watch_trigger
+                      - dag_pipeline
+                    gaps:
+                      - G-049
+                      - G-053
+                    headline: Revenue Guardian & Content Engine
+                    id: founder-ops
+                    integrations:
+                      - stripe
+                      - research-news
+                      - web
+                      - slack
+                    rank: 1
+                    realm: for_founders
+                    routine_count: 2
+                    summary: Nightly Stripe guard with pre-AI checks and a weekly
+                      LinkedIn draft; charges, refunds and posts always ask.
+                    time_tag: 24/7 Business Pulse
+              schema:
+                properties:
+                  items:
+                    items:
+                      $ref: '#/components/schemas/ShowcaseTemplateSummary'
+                    type: array
+                required:
+                  - items
+                type: object
+          description: Templates in website order.
+          headers:
+            X-Hugo-Version:
+              $ref: '#/components/headers/Version'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateRemaining'
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "422":
+          $ref: '#/components/responses/Validation'
+        "429":
+          $ref: '#/components/responses/RateLimited'
+        "500":
+          $ref: '#/components/responses/Internal'
+      security:
+        - session: []
+        - apiKey: []
+      summary: List showcase bot task templates
+      tags:
+        - showcase
+      x-audience: external
+      x-status: implemented
+  /api/v1/showcase-templates/{templateId}:
+    get:
+      description: |
+        Returns one template: the verbatim website copy, variables, resolved tool bindings
+        (with the policy action kind each tool is gated as), skills, prerequisites, bots,
+        optional channel, routines (triggers, multi-stage DAG steps), policy rules and outputs.
+
+        - Enforced by Casbin (`x-authz: {obj: showcase_template, act: read}`).
+        - Unknown `templateId` returns `404 not_found`.
+      operationId: getShowcaseTemplate
+      parameters:
+        - $ref: '#/components/parameters/ShowcaseTemplateId'
+      responses:
+        "200":
+          content:
+            application/json:
+              example:
+                bot_count: 1
+                bots:
+                  - approval_mode: ask
+                    grants:
+                      - kind: builtin
+                        ref: files
+                    instructions: Sort receipts locally.
+                    key: ledger
+                    memory_on: false
+                    name: Ledger
+                    placement: local
+                creation_modes:
+                  - interactive_task
+                  - local_only
+                gaps:
+                  - G-054
+                headline: Private Financial Sorting
+                id: home-finances
+                integrations: []
+                outputs:
+                  deliver: workspace
+                  description: Workbook in the workspace.
+                policy_rules:
+                  - bot: ledger
+                    reason: Nothing leaves this device.
+                    rule_id: block-egress
+                    then: deny
+                    when_cel: action.bot == "{{bot.id}}" && action.kind in ["send",
+                      "share", "publish"]
+                prerequisites:
+                  - kind: model
+                    note: Run a local OpenAI-compatible model server.
+                    ref: openaicompat
+                rank: 3
+                realm: at_home
+                routine_count: 1
+                routines:
+                  - bot: ledger
+                    enabled: true
+                    instruction: Sort the receipts into the workbook.
+                    key: sort-receipts
+                    name: Sort receipts
+                    remember_items: false
+                    retry: none
+                    triggers:
+                      - kind: manual
+                        spec: {}
+                    workflow_mode: single
+                summary: Local-only receipt sorting with a pinned local model and
+                  no egress.
+                time_tag: Weekend Admin
+                tools:
+                  - builtin: true
+                    catalog_ask: false
+                    kind: read
+                    name: read_file
+                    purpose: Read receipts in the inbox folder.
+                    read_only: true
+                    tool: read_file
+                variables:
+                  - default: 2026
+                    description: Tax year to sort.
+                    key: tax_year
+                    type: int
+                website:
+                  ask: '"Sort my receipts into a tax workbook without anything leaving
+                    this laptop."'
+                  headline: Private Financial Sorting
+                  human_control: Every script run and file write waits for your approval.
+                  outcome: A finished workbook, privately.
+                  source: smlsr/HuGo-Web@656bfd96 src/data/scenarios.ts#home-finances
+                  time_tag: Weekend Admin
+                  tools_used:
+                    - Local Model
+                  what_hugo_does:
+                    - Reads every receipt in your tax inbox.
+              schema:
+                $ref: '#/components/schemas/ShowcaseTemplate'
+          description: The template.
+          headers:
+            X-Hugo-Version:
+              $ref: '#/components/headers/Version'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateRemaining'
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "429":
+          $ref: '#/components/responses/RateLimited'
+        "500":
+          $ref: '#/components/responses/Internal'
+      security:
+        - session: []
+        - apiKey: []
+      summary: Get a showcase template
+      tags:
+        - showcase
+      x-audience: external
+      x-status: implemented
+  /api/v1/showcase-templates/{templateId}/plan:
+    post:
+      description: |
+        Renders a template with variable overrides into the ordered list of existing API
+        calls that instantiate it: `importBot` for each bot, one `putPolicyRules` (applied
+        before any channel or routine so org `ask`/`deny` guardrails are live first; `D-079`),
+        optional `createChannel`, and `createRoutine` for each routine. Rendering has no side
+        effects; the caller (Web, Flutter, `hugo showcase create`, or any API client) executes
+        the steps with its own credentials, so each step is authorized by that step's own
+        `x-authz`.
+
+        - Bodies may contain `{{bots.<key>.id}}` / `{{channel.id}}` references to ids
+          created by earlier steps (listed in `requires`); the client substitutes them.
+        - Credentials and secrets are never part of a plan; they are listed in `prerequisites`.
+        - Enforced by Casbin (`x-authz: {obj: showcase_template, act: read}`).
+        - Unknown `templateId` returns `404 not_found`; an unknown variable, a wrong type,
+          template delimiters (`{{`/`}}`), an invalid rendered schedule/DAG/check, or a value
+          unsafe inside a policy expression returns `422 validation_failed`.
+      operationId: planShowcaseTemplate
+      parameters:
+        - $ref: '#/components/parameters/ShowcaseTemplateId'
+      requestBody:
+        content:
+          application/json:
+            examples:
+              founderThreshold:
+                summary: Raise the enterprise invoice threshold
+                value:
+                  variables:
+                    alert_channel: '#revenue'
+                    enterprise_invoice_min_usd: 2500
+            schema:
+              $ref: '#/components/schemas/ShowcasePlanRequest'
+        description: Optional typed variable overrides; omitted variables use their
+          defaults.
+        required: false
+      responses:
+        "200":
+          content:
+            application/json:
+              example:
+                gaps:
+                  - G-049
+                headline: Revenue Guardian & Content Engine
+                prerequisites:
+                  - kind: integration
+                    note: Connect Stripe with a restricted read key.
+                    ref: stripe
+                realm: for_founders
+                steps:
+                  - authz:
+                      act: write
+                      obj: bot
+                    binds: bots.guardian
+                    body:
+                      bot:
+                        approval_mode: auto
+                        instructions: You guard revenue.
+                        memory_on: true
+                        name: Revenue Guardian
+                        placement: host_with_failover
+                      grants:
+                        - kind: connector
+                          ref: stripe
+                    key: bot:guardian
+                    method: POST
+                    operation: importBot
+                    path: /api/v1/bots/import
+                  - authz:
+                      act: write
+                      obj: routine
+                    body:
+                      enabled: true
+                      instruction: Investigate failed enterprise invoices.
+                      name: Nightly Stripe churn and failed-invoice guard
+                      remember_items: true
+                      retry: safe
+                      triggers:
+                        - kind: schedule
+                          spec:
+                            cron: 0 2 * * *
+                            tz: America/New_York
+                      workflow_mode: dag
+                    key: routine:nightly-revenue
+                    method: POST
+                    operation: createRoutine
+                    path: /api/v1/bots/{botId}/routines
+                    path_params:
+                      botId: '{{bots.guardian.id}}'
+                    requires:
+                      - bots.guardian
+                template_id: founder-ops
+                tools:
+                  - builtin: false
+                    catalog_ask: true
+                    integration: stripe
+                    kind: pay
+                    name: stripe__create_charge
+                    purpose: Retry a charge after explicit approval.
+                    read_only: false
+                    tool: create_charge
+                variables:
+                  enterprise_invoice_min_usd: 2500
+              schema:
+                $ref: '#/components/schemas/ShowcasePlan'
+          description: The creation plan.
+          headers:
+            X-Hugo-Version:
+              $ref: '#/components/headers/Version'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateRemaining'
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "422":
+          $ref: '#/components/responses/Validation'
+        "429":
+          $ref: '#/components/responses/RateLimited'
+        "500":
+          $ref: '#/components/responses/Internal'
+      security:
+        - session: []
+        - apiKey: []
+      summary: Render a showcase template into a creation plan
+      tags:
+        - showcase
       x-audience: external
       x-status: implemented
   /api/v1/sign-in-requests:
@@ -23160,6 +24007,15 @@ components:
         maximum: 200
         minimum: 1
         type: integer
+    ShowcaseTemplateId:
+      description: Showcase template id, for example `founder-ops`.
+      example: founder-ops
+      in: path
+      name: templateId
+      required: true
+      schema:
+        pattern: ^[a-z][a-z0-9-]{1,63}$
+        type: string
   responses:
     BadGateway:
       content:
@@ -25457,6 +26313,45 @@ components:
         - instructions
         - fallback_model_ref
       type: object
+    CreateResearchBundleRequest:
+      description: Payload to launch a Special Research Mode gatherer bundle.
+      properties:
+        artifact_format:
+          $ref: '#/components/schemas/ResearchArtifactFormat'
+        bot_id:
+          pattern: ^[0-9A-Z]{26}$
+          type: string
+        conversation_id:
+          pattern: ^[0-9A-Z]{26}$
+          type: string
+        device_id:
+          pattern: ^[0-9A-Z]{26}$
+          type: string
+        query:
+          maxLength: 4096
+          minLength: 1
+          type: string
+        run_id:
+          pattern: ^[0-9A-Z]{26}$
+          type: string
+        storage_tier:
+          $ref: '#/components/schemas/StorageTier'
+        sub_questions:
+          items:
+            maxLength: 512
+            minLength: 1
+            type: string
+          maxItems: 8
+          type: array
+        title:
+          maxLength: 256
+          minLength: 1
+          type: string
+      required:
+        - bot_id
+        - title
+        - query
+      type: object
     Credential:
       description: Metadata-only projection of table `credentials` (secret payload,
         ciphertext, wrapped DEK, and tenant columns are never returned).
@@ -26113,6 +27008,73 @@ components:
         - status
         - version
         - versionMatch
+      type: object
+    GathererNote:
+      description: Structured extracted claim persisted in `gatherer_notes`.
+      properties:
+        bundle_id:
+          pattern: ^[0-9A-Z]{26}$
+          type: string
+        claim:
+          type: string
+        confidence:
+          $ref: '#/components/schemas/ResearchNoteConfidence'
+        created_at:
+          format: date-time
+          type: string
+        excerpt:
+          type: string
+        id:
+          pattern: ^[0-9A-Z]{26}$
+          type: string
+        source_id:
+          pattern: ^[0-9A-Z]{26}$
+          type: string
+        sub_question_idx:
+          minimum: 0
+          type: integer
+      required:
+        - id
+        - bundle_id
+        - sub_question_idx
+        - claim
+        - excerpt
+        - confidence
+        - created_at
+      type: object
+    GathererSource:
+      description: Off-context tainted evidence snapshot persisted in `gatherer_sources`.
+      properties:
+        bundle_id:
+          pattern: ^[0-9A-Z]{26}$
+          type: string
+        content_hash:
+          type: string
+        fetched_at:
+          format: date-time
+          type: string
+        id:
+          pattern: ^[0-9A-Z]{26}$
+          type: string
+        snapshot_blob_sha:
+          type: string
+        source_kind:
+          $ref: '#/components/schemas/ResearchSourceKind'
+        tainted:
+          description: Always `true` for untrusted evidence ingested by the Research
+            Gatherer.
+          type: boolean
+        title:
+          type: string
+        uri:
+          type: string
+      required:
+        - id
+        - bundle_id
+        - source_kind
+        - uri
+        - tainted
+        - fetched_at
       type: object
     InferenceModel:
       description: Platform-managed HUGO Inference catalog entry backed by `price_list`
@@ -29549,6 +30511,222 @@ components:
       required:
         - expected_rev
       type: object
+    ResearchArtifactFormat:
+      description: Export format for a compiled cited research deliverable.
+      enum:
+        - md
+        - html
+        - pdf
+      type: string
+    ResearchBundle:
+      description: Summary projection of `research_bundles` (tenant column never returned).
+      properties:
+        artifact_blob_sha:
+          type: string
+        artifact_format:
+          $ref: '#/components/schemas/ResearchArtifactFormat'
+        bot_id:
+          pattern: ^[0-9A-Z]{26}$
+          type: string
+        contradictions:
+          items:
+            $ref: '#/components/schemas/ResearchContradiction'
+          type: array
+        conversation_id:
+          pattern: ^[0-9A-Z]{26}$
+          type: string
+        created_at:
+          format: date-time
+          type: string
+        id:
+          pattern: ^[0-9A-Z]{26}$
+          type: string
+        note_count:
+          minimum: 0
+          type: integer
+        query:
+          type: string
+        run_id:
+          pattern: ^[0-9A-Z]{26}$
+          type: string
+        source_count:
+          minimum: 0
+          type: integer
+        status:
+          $ref: '#/components/schemas/ResearchStatus'
+        storage_tier:
+          $ref: '#/components/schemas/StorageTier'
+        sub_questions:
+          items:
+            type: string
+          type: array
+        title:
+          type: string
+        updated_at:
+          format: date-time
+          type: string
+      required:
+        - id
+        - bot_id
+        - title
+        - query
+        - status
+        - sub_questions
+        - contradictions
+        - artifact_format
+        - storage_tier
+        - created_at
+        - updated_at
+      type: object
+    ResearchBundleDetail:
+      description: Full inspection view of a research bundle including source ledger,
+        structured notes, contradictions, and optional signed Cloud export URL.
+      properties:
+        artifact_blob_sha:
+          type: string
+        artifact_format:
+          $ref: '#/components/schemas/ResearchArtifactFormat'
+        bot_id:
+          pattern: ^[0-9A-Z]{26}$
+          type: string
+        contradictions:
+          items:
+            $ref: '#/components/schemas/ResearchContradiction'
+          type: array
+        conversation_id:
+          pattern: ^[0-9A-Z]{26}$
+          type: string
+        created_at:
+          format: date-time
+          type: string
+        dispatch_mode:
+          description: Indicates how execution was dispatched (`forwarded` to active
+            companion, `queued` for offline companion, or `local` cloud gatherer).
+          enum:
+            - forwarded
+            - queued
+            - local
+          type: string
+        export_expires_at:
+          description: UTC expiry timestamp of `export_url`.
+          format: date-time
+          type: string
+        export_url:
+          description: Optional short-lived pre-signed Cloud GET URL for the persisted
+            deliverable blob.
+          format: uri
+          type: string
+        id:
+          pattern: ^[0-9A-Z]{26}$
+          type: string
+        note_count:
+          minimum: 0
+          type: integer
+        notes:
+          items:
+            $ref: '#/components/schemas/GathererNote'
+          type: array
+        query:
+          type: string
+        run_id:
+          pattern: ^[0-9A-Z]{26}$
+          type: string
+        source_count:
+          minimum: 0
+          type: integer
+        sources:
+          items:
+            $ref: '#/components/schemas/GathererSource'
+          type: array
+        status:
+          $ref: '#/components/schemas/ResearchStatus'
+        storage_tier:
+          $ref: '#/components/schemas/StorageTier'
+        sub_questions:
+          items:
+            type: string
+          type: array
+        title:
+          type: string
+        updated_at:
+          format: date-time
+          type: string
+      required:
+        - id
+        - bot_id
+        - title
+        - query
+        - status
+        - sub_questions
+        - contradictions
+        - artifact_format
+        - storage_tier
+        - sources
+        - notes
+        - created_at
+        - updated_at
+      type: object
+    ResearchBundleList:
+      description: Cursor-paginated list of research bundles.
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/ResearchBundle'
+          type: array
+        next_cursor:
+          type: string
+      required:
+        - items
+      type: object
+    ResearchContradiction:
+      description: Cross-source discrepancy flagged by the Research Gatherer contradiction
+        checker.
+      properties:
+        claim_a:
+          type: string
+        claim_b:
+          type: string
+        resolution:
+          type: string
+        source_a:
+          type: string
+        source_b:
+          type: string
+        topic:
+          type: string
+      required:
+        - topic
+        - claim_a
+        - source_a
+        - claim_b
+        - source_b
+      type: object
+    ResearchNoteConfidence:
+      description: Extraction confidence level for a structured gatherer note.
+      enum:
+        - high
+        - medium
+        - low
+      type: string
+    ResearchSourceKind:
+      description: Read-only evidence source channel collected by the Research Gatherer.
+      enum:
+        - web
+        - mcp
+        - mail
+        - doc
+        - file
+      type: string
+    ResearchStatus:
+      description: Lifecycle status of a Special Research Mode gatherer bundle (`CR-009`,
+        `D-054`).
+      enum:
+        - decomposing
+        - gathering
+        - synthesizing
+        - done
+        - failed
+      type: string
     RestartComputerBrowserRequest:
       description: Optional parameters for restarting a companion computer's managed
         Chrome browser while keeping its persistent user profile intact.
@@ -30663,6 +31841,552 @@ components:
         user_id:
           description: Canonical user ULID.
           type: string
+      type: object
+    ShowcaseBot:
+      properties:
+        approval_mode:
+          type: string
+        avatar:
+          type: string
+        default_selection:
+          additionalProperties: true
+          type: object
+        grants:
+          items:
+            $ref: '#/components/schemas/ShowcaseGrant'
+          type: array
+        instructions:
+          type: string
+        key:
+          type: string
+        memory_on:
+          type: boolean
+        models:
+          additionalProperties: true
+          type: object
+        name:
+          type: string
+        placement:
+          type: string
+      required:
+        - key
+        - name
+        - instructions
+        - approval_mode
+        - placement
+        - memory_on
+        - grants
+      type: object
+    ShowcaseChannel:
+      properties:
+        instructions:
+          type: string
+        lead_bot:
+          type: string
+        members:
+          items:
+            type: string
+          type: array
+        name:
+          type: string
+        routing:
+          type: string
+      required:
+        - name
+        - instructions
+        - routing
+        - members
+      type: object
+    ShowcaseGrant:
+      properties:
+        kind:
+          type: string
+        ref:
+          type: string
+      required:
+        - kind
+        - ref
+      type: object
+    ShowcaseOutputs:
+      properties:
+        deliver:
+          type: string
+        description:
+          type: string
+        formats:
+          items:
+            type: string
+          type: array
+      required:
+        - deliver
+        - description
+      type: object
+    ShowcasePlan:
+      properties:
+        gaps:
+          items:
+            type: string
+          type: array
+        headline:
+          type: string
+        prerequisites:
+          items:
+            $ref: '#/components/schemas/ShowcasePrerequisite'
+          type: array
+        realm:
+          $ref: '#/components/schemas/ShowcaseRealm'
+        steps:
+          items:
+            $ref: '#/components/schemas/ShowcasePlanStep'
+          type: array
+        template_id:
+          type: string
+        tools:
+          items:
+            $ref: '#/components/schemas/ShowcaseToolBinding'
+          type: array
+        variables:
+          additionalProperties: true
+          type: object
+      required:
+        - template_id
+        - realm
+        - headline
+        - variables
+        - prerequisites
+        - tools
+        - steps
+        - gaps
+      type: object
+    ShowcasePlanRequest:
+      properties:
+        variables:
+          additionalProperties: true
+          description: Typed overrides keyed by variable key.
+          type: object
+      type: object
+    ShowcasePlanStep:
+      properties:
+        authz:
+          $ref: '#/components/schemas/ShowcaseStepAuthz'
+        binds:
+          description: Binding name (`bots.<key>` or `channel`) that later steps reference
+            as `{{<binds>.id}}`.
+          type: string
+        body:
+          additionalProperties: true
+          type: object
+        key:
+          type: string
+        method:
+          type: string
+        operation:
+          description: operationId of the existing API call this step makes.
+          enum:
+            - importBot
+            - createChannel
+            - createRoutine
+            - putPolicyRules
+          type: string
+        path:
+          type: string
+        path_params:
+          additionalProperties:
+            type: string
+          type: object
+        requires:
+          items:
+            type: string
+          type: array
+      required:
+        - key
+        - operation
+        - method
+        - path
+        - body
+        - authz
+      type: object
+    ShowcasePolicyRule:
+      properties:
+        bot:
+          type: string
+        granted_on_kind_card:
+          type: boolean
+        reason:
+          type: string
+        rule_id:
+          type: string
+        then:
+          description: Templates may only tighten policy.
+          pattern: ^(ask|deny)$
+          type: string
+        when_cel:
+          type: string
+      required:
+        - rule_id
+        - bot
+        - when_cel
+        - then
+        - reason
+      type: object
+    ShowcasePrerequisite:
+      description: Something the owner connects once (never a secret value).
+      properties:
+        kind:
+          enum:
+            - integration
+            - credential
+            - skill
+            - plugin
+            - model
+            - workspace
+          type: string
+        note:
+          type: string
+        ref:
+          type: string
+      required:
+        - kind
+        - ref
+        - note
+      type: object
+    ShowcaseRealm:
+      description: hugo.smldev.net use-case realm.
+      enum:
+        - at_home
+        - at_work
+        - for_builders
+        - for_founders
+      type: string
+    ShowcaseRoutine:
+      properties:
+        bot:
+          type: string
+        briefing_template:
+          type: string
+        enabled:
+          type: boolean
+        instruction:
+          type: string
+        key:
+          type: string
+        model:
+          additionalProperties: true
+          type: object
+        name:
+          type: string
+        remember_items:
+          type: boolean
+        retry:
+          type: string
+        steps:
+          items:
+            $ref: '#/components/schemas/ShowcaseStep'
+          type: array
+        triggers:
+          items:
+            $ref: '#/components/schemas/ShowcaseTrigger'
+          type: array
+        workflow_mode:
+          type: string
+      required:
+        - key
+        - bot
+        - name
+        - instruction
+        - enabled
+        - remember_items
+        - retry
+        - workflow_mode
+        - triggers
+      type: object
+    ShowcaseSkillRef:
+      properties:
+        bot:
+          type: string
+        note:
+          type: string
+        ref:
+          type: string
+        source:
+          enum:
+            - teach
+            - plugin
+            - example
+          type: string
+      required:
+        - ref
+        - source
+        - bot
+        - note
+      type: object
+    ShowcaseStep:
+      properties:
+        condition_cel:
+          type: string
+        depends_on:
+          items:
+            type: string
+          type: array
+        on_failure:
+          type: string
+        retry_policy:
+          additionalProperties: true
+          type: object
+        step_key:
+          type: string
+        timeout_sec:
+          type: integer
+        title:
+          type: string
+        tool_or_prompt:
+          additionalProperties: true
+          type: object
+      required:
+        - step_key
+        - title
+        - depends_on
+        - tool_or_prompt
+        - timeout_sec
+        - on_failure
+      type: object
+    ShowcaseStepAuthz:
+      properties:
+        act:
+          type: string
+        obj:
+          type: string
+      required:
+        - obj
+        - act
+      type: object
+    ShowcaseTemplate:
+      properties:
+        bot_count:
+          type: integer
+        bots:
+          items:
+            $ref: '#/components/schemas/ShowcaseBot'
+          type: array
+        channel:
+          $ref: '#/components/schemas/ShowcaseChannel'
+        creation_modes:
+          items:
+            type: string
+          type: array
+        gaps:
+          items:
+            type: string
+          type: array
+        headline:
+          type: string
+        id:
+          type: string
+        integrations:
+          items:
+            type: string
+          type: array
+        outputs:
+          $ref: '#/components/schemas/ShowcaseOutputs'
+        policy_rules:
+          items:
+            $ref: '#/components/schemas/ShowcasePolicyRule'
+          type: array
+        prerequisites:
+          items:
+            $ref: '#/components/schemas/ShowcasePrerequisite'
+          type: array
+        rank:
+          type: integer
+        realm:
+          $ref: '#/components/schemas/ShowcaseRealm'
+        routine_count:
+          type: integer
+        routines:
+          items:
+            $ref: '#/components/schemas/ShowcaseRoutine'
+          type: array
+        skills:
+          items:
+            $ref: '#/components/schemas/ShowcaseSkillRef'
+          type: array
+        summary:
+          type: string
+        time_tag:
+          type: string
+        tools:
+          items:
+            $ref: '#/components/schemas/ShowcaseToolBinding'
+          type: array
+        variables:
+          items:
+            $ref: '#/components/schemas/ShowcaseVariable'
+          type: array
+        website:
+          $ref: '#/components/schemas/ShowcaseWebsiteCopy'
+      required:
+        - id
+        - realm
+        - rank
+        - headline
+        - time_tag
+        - summary
+        - creation_modes
+        - integrations
+        - bot_count
+        - routine_count
+        - gaps
+        - website
+        - variables
+        - tools
+        - prerequisites
+        - bots
+        - routines
+        - policy_rules
+        - outputs
+      type: object
+    ShowcaseTemplateSummary:
+      properties:
+        bot_count:
+          type: integer
+        creation_modes:
+          items:
+            type: string
+          type: array
+        gaps:
+          description: GAP-REPORT ids for capabilities the use case still lacks.
+          items:
+            type: string
+          type: array
+        headline:
+          type: string
+        id:
+          type: string
+        integrations:
+          items:
+            type: string
+          type: array
+        rank:
+          type: integer
+        realm:
+          $ref: '#/components/schemas/ShowcaseRealm'
+        routine_count:
+          type: integer
+        summary:
+          type: string
+        time_tag:
+          type: string
+      required:
+        - id
+        - realm
+        - rank
+        - headline
+        - time_tag
+        - summary
+        - creation_modes
+        - integrations
+        - bot_count
+        - routine_count
+        - gaps
+      type: object
+    ShowcaseToolBinding:
+      description: A tool the template exposes to its bots and the policy action kind
+        it is gated as.
+      properties:
+        builtin:
+          type: boolean
+        catalog_ask:
+          description: True when the integration catalog defaults the tool to `ask`.
+          type: boolean
+        integration:
+          type: string
+        kind:
+          description: Policy action kind (never weaker than the catalog or the classifier).
+          type: string
+        name:
+          description: Registered tool name (`<integration>__<tool>` for connector
+            tools).
+          type: string
+        purpose:
+          type: string
+        read_only:
+          type: boolean
+        tool:
+          type: string
+      required:
+        - name
+        - tool
+        - builtin
+        - kind
+        - read_only
+        - catalog_ask
+        - purpose
+      type: object
+    ShowcaseTrigger:
+      properties:
+        kind:
+          type: string
+        spec:
+          additionalProperties: true
+          type: object
+      required:
+        - kind
+        - spec
+      type: object
+    ShowcaseVariable:
+      description: A typed template variable referenced as `{{vars.<key>}}`.
+      properties:
+        default:
+          description: Default value of the declared type.
+        description:
+          type: string
+        key:
+          type: string
+        type:
+          enum:
+            - string
+            - int
+            - number
+            - bool
+          type: string
+      required:
+        - key
+        - type
+        - description
+        - default
+      type: object
+    ShowcaseWebsiteCopy:
+      description: The use case's website copy, verbatim, with its source revision.
+      properties:
+        ask:
+          type: string
+        headline:
+          type: string
+        human_control:
+          type: string
+        outcome:
+          type: string
+        source:
+          type: string
+        time_tag:
+          type: string
+        tools_used:
+          items:
+            type: string
+          type: array
+        what_hugo_does:
+          items:
+            type: string
+          type: array
+      required:
+        - source
+        - time_tag
+        - headline
+        - ask
+        - what_hugo_does
+        - human_control
+        - outcome
+        - tools_used
       type: object
     SignInCancelInput:
       additionalProperties: true

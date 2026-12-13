@@ -307,6 +307,11 @@ Class | Method | HTTP request | Description
 [*RegistryApi*](doc/RegistryApi.md) | [**publishPlugin**](doc/RegistryApi.md#publishplugin) | **POST** /api/v1/registry/publish | Publish plugin
 [*RegistryApi*](doc/RegistryApi.md) | [**revokeRegistryVersion**](doc/RegistryApi.md#revokeregistryversion) | **POST** /api/v1/registry/plugins/{name}/versions/{version}/revoke | Revoke registry version
 [*RegistryApi*](doc/RegistryApi.md) | [**searchRegistry**](doc/RegistryApi.md#searchregistry) | **GET** /api/v1/registry/plugins | Search registry
+[*ResearchApi*](doc/ResearchApi.md) | [**cancelResearchBundle**](doc/ResearchApi.md#cancelresearchbundle) | **DELETE** /api/v1/research/bundles/{id} | Cancel an active research bundle
+[*ResearchApi*](doc/ResearchApi.md) | [**createResearchBundle**](doc/ResearchApi.md#createresearchbundle) | **POST** /api/v1/research/bundles | Create and dispatch a research bundle
+[*ResearchApi*](doc/ResearchApi.md) | [**exportResearchArtifact**](doc/ResearchApi.md#exportresearchartifact) | **GET** /api/v1/research/bundles/{id}/export | Export compiled research artifact
+[*ResearchApi*](doc/ResearchApi.md) | [**getResearchBundle**](doc/ResearchApi.md#getresearchbundle) | **GET** /api/v1/research/bundles/{id} | Inspect a research bundle
+[*ResearchApi*](doc/ResearchApi.md) | [**listResearchBundles**](doc/ResearchApi.md#listresearchbundles) | **GET** /api/v1/research/bundles | List research bundles
 [*RoutinesApi*](doc/RoutinesApi.md) | [**createRoutine**](doc/RoutinesApi.md#createroutine) | **POST** /api/v1/bots/{botId}/routines | Create routine
 [*RoutinesApi*](doc/RoutinesApi.md) | [**deleteRoutine**](doc/RoutinesApi.md#deleteroutine) | **DELETE** /api/v1/routines/{routineId} | Delete routine
 [*RoutinesApi*](doc/RoutinesApi.md) | [**getRoutine**](doc/RoutinesApi.md#getroutine) | **GET** /api/v1/routines/{routineId} | Get routine
@@ -328,6 +333,9 @@ Class | Method | HTTP request | Description
 [*ScimApi*](doc/ScimApi.md) | [**scimListUsers**](doc/ScimApi.md#scimlistusers) | **GET** /scim/v2/Users | Scim list users
 [*ScimApi*](doc/ScimApi.md) | [**scimPatchGroup**](doc/ScimApi.md#scimpatchgroup) | **PATCH** /scim/v2/Groups/{id} | Scim patch group
 [*ScimApi*](doc/ScimApi.md) | [**scimPatchUser**](doc/ScimApi.md#scimpatchuser) | **PATCH** /scim/v2/Users/{id} | Scim patch user
+[*ShowcaseApi*](doc/ShowcaseApi.md) | [**getShowcaseTemplate**](doc/ShowcaseApi.md#getshowcasetemplate) | **GET** /api/v1/showcase-templates/{templateId} | Get a showcase template
+[*ShowcaseApi*](doc/ShowcaseApi.md) | [**listShowcaseTemplates**](doc/ShowcaseApi.md#listshowcasetemplates) | **GET** /api/v1/showcase-templates | List showcase bot task templates
+[*ShowcaseApi*](doc/ShowcaseApi.md) | [**planShowcaseTemplate**](doc/ShowcaseApi.md#planshowcasetemplate) | **POST** /api/v1/showcase-templates/{templateId}/plan | Render a showcase template into a creation plan
 [*SigninApi*](doc/SigninApi.md) | [**cancelSignIn**](doc/SigninApi.md#cancelsignin) | **POST** /api/v1/sign-in-requests/{requestId}/cancel | Cancel sign in
 [*SigninApi*](doc/SigninApi.md) | [**finishSignIn**](doc/SigninApi.md#finishsignin) | **POST** /api/v1/sign-in-requests/{requestId}/finish | Finish sign in
 [*SigninApi*](doc/SigninApi.md) | [**listMFASitePolicies**](doc/SigninApi.md#listmfasitepolicies) | **GET** /api/v1/mfa/site-policies | List per-site MFA policies
@@ -443,6 +451,7 @@ Class | Method | HTTP request | Description
  - [CreateModelProfileRequest](doc/CreateModelProfileRequest.md)
  - [CreatePlatformAdminRequest](doc/CreatePlatformAdminRequest.md)
  - [CreatePlatformSecretRequest](doc/CreatePlatformSecretRequest.md)
+ - [CreateResearchBundleRequest](doc/CreateResearchBundleRequest.md)
  - [Credential](doc/Credential.md)
  - [CredentialKind](doc/CredentialKind.md)
  - [CredentialList](doc/CredentialList.md)
@@ -465,6 +474,8 @@ Class | Method | HTTP request | Description
  - [EventStreamUnsubscribeFrame](doc/EventStreamUnsubscribeFrame.md)
  - [FleetReport](doc/FleetReport.md)
  - [FleetServiceRow](doc/FleetServiceRow.md)
+ - [GathererNote](doc/GathererNote.md)
+ - [GathererSource](doc/GathererSource.md)
  - [HealthInfo](doc/HealthInfo.md)
  - [InferenceModel](doc/InferenceModel.md)
  - [IntegrationDecisionRequest](doc/IntegrationDecisionRequest.md)
@@ -507,10 +518,10 @@ Class | Method | HTTP request | Description
  - [ListMemoryFiles200Response](doc/ListMemoryFiles200Response.md)
  - [ListMemoryJournal200Response](doc/ListMemoryJournal200Response.md)
  - [ListPlans200Response](doc/ListPlans200Response.md)
- - [ListPlatformBifrostProviders200Response](doc/ListPlatformBifrostProviders200Response.md)
  - [ListPolicyRules200Response](doc/ListPolicyRules200Response.md)
  - [ListPriceList200Response](doc/ListPriceList200Response.md)
  - [ListRoutines200Response](doc/ListRoutines200Response.md)
+ - [ListShowcaseTemplates200Response](doc/ListShowcaseTemplates200Response.md)
  - [ListSignInRequests200Response](doc/ListSignInRequests200Response.md)
  - [ListSkillFiles200Response](doc/ListSkillFiles200Response.md)
  - [ListSkillRevisions200Response](doc/ListSkillRevisions200Response.md)
@@ -569,13 +580,18 @@ Class | Method | HTTP request | Description
  - [Plan](doc/Plan.md)
  - [PlatformAdminListResponse](doc/PlatformAdminListResponse.md)
  - [PlatformAdminRecord](doc/PlatformAdminRecord.md)
+ - [PlatformBifrostCircuitBreaker](doc/PlatformBifrostCircuitBreaker.md)
  - [PlatformBifrostConfig](doc/PlatformBifrostConfig.md)
  - [PlatformBifrostProvider](doc/PlatformBifrostProvider.md)
+ - [PlatformBifrostProviderListResponse](doc/PlatformBifrostProviderListResponse.md)
+ - [PlatformBifrostRoutingPolicy](doc/PlatformBifrostRoutingPolicy.md)
  - [PlatformBifrostStatus](doc/PlatformBifrostStatus.md)
  - [PlatformConfigValidationResult](doc/PlatformConfigValidationResult.md)
  - [PlatformMaintenanceState](doc/PlatformMaintenanceState.md)
  - [PlatformOtelConfig](doc/PlatformOtelConfig.md)
+ - [PlatformOtelRevisionSummary](doc/PlatformOtelRevisionSummary.md)
  - [PlatformOtelStatus](doc/PlatformOtelStatus.md)
+ - [PlatformOtelValidationError](doc/PlatformOtelValidationError.md)
  - [PlatformSecretListResponse](doc/PlatformSecretListResponse.md)
  - [PlatformSecretMetadata](doc/PlatformSecretMetadata.md)
  - [PlatformTokenPolicy](doc/PlatformTokenPolicy.md)
@@ -622,6 +638,7 @@ Class | Method | HTTP request | Description
  - [PutKnowledgeEntryRequest](doc/PutKnowledgeEntryRequest.md)
  - [PutKnownDirectoryEntryRequest](doc/PutKnownDirectoryEntryRequest.md)
  - [PutPlanRequest](doc/PutPlanRequest.md)
+ - [PutPlatformBifrostProviderSecretRequest](doc/PutPlatformBifrostProviderSecretRequest.md)
  - [PutPlatformMaintenanceRequest](doc/PutPlatformMaintenanceRequest.md)
  - [PutPriceListEntryRequest](doc/PutPriceListEntryRequest.md)
  - [PutStoragePolicyRequest](doc/PutStoragePolicyRequest.md)
@@ -641,6 +658,14 @@ Class | Method | HTTP request | Description
  - [RegistryPlugin](doc/RegistryPlugin.md)
  - [RegistryVersionSummary](doc/RegistryVersionSummary.md)
  - [RejectKnowledgeProposalRequest](doc/RejectKnowledgeProposalRequest.md)
+ - [ResearchArtifactFormat](doc/ResearchArtifactFormat.md)
+ - [ResearchBundle](doc/ResearchBundle.md)
+ - [ResearchBundleDetail](doc/ResearchBundleDetail.md)
+ - [ResearchBundleList](doc/ResearchBundleList.md)
+ - [ResearchContradiction](doc/ResearchContradiction.md)
+ - [ResearchNoteConfidence](doc/ResearchNoteConfidence.md)
+ - [ResearchSourceKind](doc/ResearchSourceKind.md)
+ - [ResearchStatus](doc/ResearchStatus.md)
  - [RestartComputerBrowserRequest](doc/RestartComputerBrowserRequest.md)
  - [RevokePlatformSecretRequest](doc/RevokePlatformSecretRequest.md)
  - [RotateCredentialRequest](doc/RotateCredentialRequest.md)
@@ -676,6 +701,26 @@ Class | Method | HTTP request | Description
  - [SelectionCandidate](doc/SelectionCandidate.md)
  - [SendNotificationRequest](doc/SendNotificationRequest.md)
  - [Session](doc/Session.md)
+ - [ShowcaseBot](doc/ShowcaseBot.md)
+ - [ShowcaseChannel](doc/ShowcaseChannel.md)
+ - [ShowcaseGrant](doc/ShowcaseGrant.md)
+ - [ShowcaseOutputs](doc/ShowcaseOutputs.md)
+ - [ShowcasePlan](doc/ShowcasePlan.md)
+ - [ShowcasePlanRequest](doc/ShowcasePlanRequest.md)
+ - [ShowcasePlanStep](doc/ShowcasePlanStep.md)
+ - [ShowcasePolicyRule](doc/ShowcasePolicyRule.md)
+ - [ShowcasePrerequisite](doc/ShowcasePrerequisite.md)
+ - [ShowcaseRealm](doc/ShowcaseRealm.md)
+ - [ShowcaseRoutine](doc/ShowcaseRoutine.md)
+ - [ShowcaseSkillRef](doc/ShowcaseSkillRef.md)
+ - [ShowcaseStep](doc/ShowcaseStep.md)
+ - [ShowcaseStepAuthz](doc/ShowcaseStepAuthz.md)
+ - [ShowcaseTemplate](doc/ShowcaseTemplate.md)
+ - [ShowcaseTemplateSummary](doc/ShowcaseTemplateSummary.md)
+ - [ShowcaseToolBinding](doc/ShowcaseToolBinding.md)
+ - [ShowcaseTrigger](doc/ShowcaseTrigger.md)
+ - [ShowcaseVariable](doc/ShowcaseVariable.md)
+ - [ShowcaseWebsiteCopy](doc/ShowcaseWebsiteCopy.md)
  - [SignInCancelInput](doc/SignInCancelInput.md)
  - [SignInFinishInput](doc/SignInFinishInput.md)
  - [SignInMFACodeInput](doc/SignInMFACodeInput.md)

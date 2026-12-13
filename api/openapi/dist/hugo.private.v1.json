@@ -74,6 +74,17 @@
           "minimum": 1,
           "type": "integer"
         }
+      },
+      "ShowcaseTemplateId": {
+        "description": "Showcase template id, for example `founder-ops`.",
+        "example": "founder-ops",
+        "in": "path",
+        "name": "templateId",
+        "required": true,
+        "schema": {
+          "pattern": "^[a-z][a-z0-9-]{1,63}$",
+          "type": "string"
+        }
       }
     },
     "responses": {
@@ -3125,6 +3136,58 @@
         },
         "type": "object"
       },
+      "CreateResearchBundleRequest": {
+        "description": "Payload to launch a Special Research Mode gatherer bundle.",
+        "properties": {
+          "artifact_format": {
+            "$ref": "#/components/schemas/ResearchArtifactFormat"
+          },
+          "bot_id": {
+            "pattern": "^[0-9A-Z]{26}$",
+            "type": "string"
+          },
+          "conversation_id": {
+            "pattern": "^[0-9A-Z]{26}$",
+            "type": "string"
+          },
+          "device_id": {
+            "pattern": "^[0-9A-Z]{26}$",
+            "type": "string"
+          },
+          "query": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "type": "string"
+          },
+          "run_id": {
+            "pattern": "^[0-9A-Z]{26}$",
+            "type": "string"
+          },
+          "storage_tier": {
+            "$ref": "#/components/schemas/StorageTier"
+          },
+          "sub_questions": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
+          "title": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "bot_id",
+          "title",
+          "query"
+        ],
+        "type": "object"
+      },
       "Credential": {
         "description": "Metadata-only projection of table `credentials` (secret payload, ciphertext, wrapped DEK, and tenant columns are never returned).",
         "properties": {
@@ -4149,6 +4212,95 @@
           "status",
           "version",
           "versionMatch"
+        ],
+        "type": "object"
+      },
+      "GathererNote": {
+        "description": "Structured extracted claim persisted in `gatherer_notes`.",
+        "properties": {
+          "bundle_id": {
+            "pattern": "^[0-9A-Z]{26}$",
+            "type": "string"
+          },
+          "claim": {
+            "type": "string"
+          },
+          "confidence": {
+            "$ref": "#/components/schemas/ResearchNoteConfidence"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "excerpt": {
+            "type": "string"
+          },
+          "id": {
+            "pattern": "^[0-9A-Z]{26}$",
+            "type": "string"
+          },
+          "source_id": {
+            "pattern": "^[0-9A-Z]{26}$",
+            "type": "string"
+          },
+          "sub_question_idx": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "bundle_id",
+          "sub_question_idx",
+          "claim",
+          "excerpt",
+          "confidence",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "GathererSource": {
+        "description": "Off-context tainted evidence snapshot persisted in `gatherer_sources`.",
+        "properties": {
+          "bundle_id": {
+            "pattern": "^[0-9A-Z]{26}$",
+            "type": "string"
+          },
+          "content_hash": {
+            "type": "string"
+          },
+          "fetched_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "pattern": "^[0-9A-Z]{26}$",
+            "type": "string"
+          },
+          "snapshot_blob_sha": {
+            "type": "string"
+          },
+          "source_kind": {
+            "$ref": "#/components/schemas/ResearchSourceKind"
+          },
+          "tainted": {
+            "description": "Always `true` for untrusted evidence ingested by the Research Gatherer.",
+            "type": "boolean"
+          },
+          "title": {
+            "type": "string"
+          },
+          "uri": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "bundle_id",
+          "source_kind",
+          "uri",
+          "tainted",
+          "fetched_at"
         ],
         "type": "object"
       },
@@ -6726,35 +6878,136 @@
         },
         "type": "object"
       },
-      "PlatformBifrostConfig": {
+      "PlatformBifrostCircuitBreaker": {
+        "description": "Circuit-breaker policy governing platform-managed Bifrost upstream provider pools.",
         "properties": {
-          "config_text": {
-            "type": "string"
+          "cooldown_seconds": {
+            "description": "Cooldown period in seconds before transitioning to half-open.",
+            "minimum": 1,
+            "type": "integer"
           },
-          "default_vertex_project_id": {
-            "type": "string"
+          "failure_threshold": {
+            "description": "Consecutive upstream failures before opening the provider circuit.",
+            "minimum": 1,
+            "type": "integer"
           },
-          "default_vertex_region": {
-            "type": "string"
+          "half_open_max_calls": {
+            "description": "Probe requests allowed while the circuit is half-open.",
+            "minimum": 1,
+            "type": "integer"
           },
-          "google_backend_mode": {
-            "type": "string"
-          },
-          "revision": {
+          "state": {
+            "description": "Observed aggregate circuit state (`closed`, `open`, `half_open`).",
             "type": "string"
           }
         },
         "type": "object"
       },
-      "PlatformBifrostProvider": {
+      "PlatformBifrostConfig": {
+        "description": "Persisted platform-managed Bifrost configuration revision, Gemini backend mode, Vertex AI target, and routing/fallback/circuit-breaker policy.",
         "properties": {
+          "audit_id": {
+            "description": "Immutable platform admin audit row identifier for this revision.",
+            "type": "string"
+          },
+          "config_text": {
+            "type": "string"
+          },
           "credential_source": {
+            "description": "Optional credential source guard; if provided must be `platform_managed` (never `tenant_byok`).",
+            "type": "string"
+          },
+          "default_vertex_project_id": {
+            "description": "Default Google Cloud project ID for `google_vertex` mode (default `hugo-517401`).",
+            "type": "string"
+          },
+          "default_vertex_region": {
+            "description": "Default Google Cloud region for `google_vertex` mode (default `us-central1`).",
+            "type": "string"
+          },
+          "google_backend_mode": {
+            "description": "Explicit Gemini backend mode (`google_vertex` or `google_ai_studio`).",
+            "type": "string"
+          },
+          "plane": {
+            "description": "Optional plane guard; if provided must be `platform_managed`.",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Operator audit reason recorded before mutating Bifrost config.",
+            "maxLength": 500,
+            "type": "string"
+          },
+          "reload_mode": {
+            "description": "Config apply strategy (`reload_or_restart`, `reload_only`, `supervised_restart`).",
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "routing": {
+            "$ref": "#/components/schemas/PlatformBifrostRoutingPolicy"
+          },
+          "secret_revisions": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Metadata-only snapshot of active platform-managed provider secret versions.",
+            "type": "object"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "updated_by": {
+            "type": "string"
+          },
+          "vertex_regions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "PlatformBifrostProvider": {
+        "description": "Metadata-only view of one platform-managed Bifrost upstream provider pool. Never contains plaintext secret values or tenant BYOK credentials.",
+        "properties": {
+          "audit_id": {
+            "description": "Immutable platform admin audit row identifier for the latest mutation.",
+            "type": "string"
+          },
+          "auth_mode": {
+            "description": "Authentication mechanism (`adc` or `kms_secret_ref`).",
+            "type": "string"
+          },
+          "circuit_state": {
+            "description": "Circuit breaker state for this pool (`closed`, `open`, `half_open`).",
+            "type": "string"
+          },
+          "credential_source": {
+            "description": "Always `platform_managed` (strictly isolated from `tenant_byok`).",
             "type": "string"
           },
           "fingerprint": {
+            "description": "Non-reversible SHA-256 fingerprint prefix or `adc` marker.",
+            "type": "string"
+          },
+          "google_backend_mode": {
+            "description": "For Google/Gemini pools, `google_vertex` or `google_ai_studio`.",
             "type": "string"
           },
           "health": {
+            "description": "Provider pool health (`ok`, `pending_ref`, `degraded`, `revoked`).",
+            "type": "string"
+          },
+          "kms_key_version": {
+            "description": "KMS key version used to wrap the secret DEK (or `adc`).",
+            "type": "string"
+          },
+          "plane": {
+            "description": "Always `platform_managed`.",
             "type": "string"
           },
           "provider": {
@@ -6763,14 +7016,72 @@
           "provider_id": {
             "type": "string"
           },
+          "revoked_at": {
+            "format": "date-time",
+            "type": "string"
+          },
           "rotated_at": {
             "format": "date-time",
+            "type": "string"
+          },
+          "secret_id": {
+            "description": "Platform secret metadata ID backing this pool (metadata ref only).",
+            "type": "string"
+          },
+          "secret_ref": {
+            "description": "Non-sensitive secret reference (`gsm:...`, `env:...`, or `adc://...`).",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "version": {
+            "description": "Current active secret revision (e.g. `v1`, `v2`, `adc`, `revoked`).",
+            "type": "string"
+          },
+          "vertex_project_id": {
+            "type": "string"
+          },
+          "vertex_region": {
             "type": "string"
           }
         },
         "type": "object"
       },
+      "PlatformBifrostProviderListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/PlatformBifrostProvider"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "PlatformBifrostRoutingPolicy": {
+        "description": "Routing, fallback, and circuit-breaker policy for platform-managed Bifrost upstream pools (`credential_source=platform_managed`).",
+        "properties": {
+          "circuit_breaker": {
+            "$ref": "#/components/schemas/PlatformBifrostCircuitBreaker"
+          },
+          "default_provider": {
+            "description": "Primary upstream provider pool (`google`, `openai`, `anthropic`, `xai`).",
+            "type": "string"
+          },
+          "fallback_order": {
+            "description": "Ordered list of platform-managed fallback upstream provider pools.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
       "PlatformBifrostStatus": {
+        "description": "Platform-managed Bifrost gateway health, active upstream pools, Gemini backend mode, Vertex AI readiness, and reload/restart healthz verification status.",
         "properties": {
           "active_provider_pools": {
             "items": {
@@ -6778,23 +7089,133 @@
             },
             "type": "array"
           },
+          "audit_id": {
+            "description": "Immutable platform admin audit row identifier for the latest mutation.",
+            "type": "string"
+          },
+          "credential_source": {
+            "description": "Upstream credential attribution for platform-managed inference; always `platform_managed`.",
+            "type": "string"
+          },
           "google_backend_mode": {
+            "description": "Explicit Gemini backend mode (`google_vertex` or `google_ai_studio`).",
             "type": "string"
           },
           "health": {
             "type": "string"
           },
-          "reload_mode": {
+          "healthz_checked_at": {
+            "description": "UTC timestamp of the latest `/healthz` verification probe.",
+            "format": "date-time",
             "type": "string"
+          },
+          "healthz_status_code": {
+            "description": "HTTP status code observed on the latest `/healthz` verification probe.",
+            "type": "integer"
+          },
+          "healthz_verified": {
+            "description": "True only when post-action `/healthz` verification returned healthy.",
+            "type": "boolean"
+          },
+          "last_action": {
+            "description": "Most recent lifecycle operation (`status`, `config_update`, `reload`, `supervised_restart`).",
+            "type": "string"
+          },
+          "last_action_outcome": {
+            "description": "Outcome of the most recent lifecycle operation (`ok`, `fallback_restart_ok`, `failed`).",
+            "type": "string"
+          },
+          "plane": {
+            "description": "Control plane owner; always `platform_managed`.",
+            "type": "string"
+          },
+          "reload_mode": {
+            "description": "Active reload/restart strategy (`reload_or_restart`, `reload_only`, `supervised_restart`).",
+            "type": "string"
+          },
+          "revision": {
+            "description": "Active persisted Bifrost configuration revision identifier (e.g. `bf-r1`).",
+            "type": "string"
+          },
+          "routing": {
+            "$ref": "#/components/schemas/PlatformBifrostRoutingPolicy"
+          },
+          "secret_revisions": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Map of provider pool ID to active platform-managed secret version/revision (metadata only; never plaintext).",
+            "type": "object"
           },
           "service": {
             "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "vertex_api_enabled": {
+            "description": "Whether `aiplatform.googleapis.com` enablement check succeeded for `vertex_project_id`.",
+            "type": "boolean"
+          },
+          "vertex_iam_ready": {
+            "description": "Whether Vertex AI ADC / Workload Identity IAM readiness check succeeded.",
+            "type": "boolean"
+          },
+          "vertex_project_id": {
+            "description": "Active Google Cloud Vertex AI project identifier (default `hugo-517401`).",
+            "type": "string"
+          },
+          "vertex_region": {
+            "description": "Primary Google Cloud Vertex AI region (default `us-central1`).",
+            "type": "string"
+          },
+          "vertex_regions": {
+            "description": "Configured Vertex AI discovery/routing regions.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "type": "object"
       },
       "PlatformConfigValidationResult": {
         "properties": {
+          "audit_id": {
+            "description": "Optional immutable platform admin audit row identifier.",
+            "type": "string"
+          },
+          "checked_at": {
+            "description": "UTC timestamp of validation or probe execution.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "errors": {
+            "items": {
+              "$ref": "#/components/schemas/PlatformOtelValidationError"
+            },
+            "type": "array"
+          },
+          "exporter_mode": {
+            "type": "string"
+          },
+          "google_backend_mode": {
+            "description": "Active or candidate Gemini backend mode (`google_vertex` or `google_ai_studio`).",
+            "type": "string"
+          },
+          "health": {
+            "description": "Resulting probe or readiness state (`ok`, `degraded`, `error`, `revoked`).",
+            "type": "string"
+          },
+          "latency_ms": {
+            "description": "Optional probe latency in milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
           "messages": {
             "items": {
               "type": "string"
@@ -6803,6 +7224,17 @@
           },
           "ok": {
             "type": "boolean"
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "provider_id": {
+            "description": "Optional provider pool identifier when returned from a connectivity probe.",
+            "type": "string"
+          },
+          "revision": {
+            "description": "Optional candidate or active config revision identifier.",
+            "type": "string"
           }
         },
         "type": "object"
@@ -6854,7 +7286,17 @@
       },
       "PlatformOtelConfig": {
         "properties": {
+          "applied_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "audit_id": {
+            "type": "string"
+          },
           "config_text": {
+            "type": "string"
+          },
+          "digest": {
             "type": "string"
           },
           "exporter_mode": {
@@ -6863,7 +7305,81 @@
           "project_id": {
             "type": "string"
           },
+          "reason": {
+            "maxLength": 500,
+            "type": "string"
+          },
+          "reload_mode": {
+            "type": "string"
+          },
           "revision": {
+            "type": "string"
+          },
+          "revision_number": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "revisions": {
+            "items": {
+              "$ref": "#/components/schemas/PlatformOtelRevisionSummary"
+            },
+            "type": "array"
+          },
+          "status": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "updated_by": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PlatformOtelRevisionSummary": {
+        "properties": {
+          "applied_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_by": {
+            "type": "string"
+          },
+          "digest": {
+            "description": "SHA-256 digest of the collector configuration text.",
+            "type": "string"
+          },
+          "exporter_mode": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "revision": {
+            "description": "Revision identifier (e.g. otel-r1).",
+            "type": "string"
+          },
+          "revision_number": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "status": {
+            "description": "Revision status (`draft`, `validated`, `active`, `rolled_back`, `failed`).",
+            "type": "string"
+          },
+          "summary": {
             "type": "string"
           }
         },
@@ -6871,10 +7387,39 @@
       },
       "PlatformOtelStatus": {
         "properties": {
+          "active_revision": {
+            "type": "string"
+          },
+          "audit_id": {
+            "type": "string"
+          },
+          "config_digest": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
           "exporter_mode": {
             "type": "string"
           },
           "health": {
+            "type": "string"
+          },
+          "health_checked_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "last_action": {
+            "type": "string"
+          },
+          "last_action_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "last_action_mode": {
+            "type": "string"
+          },
+          "last_action_outcome": {
             "type": "string"
           },
           "project_id": {
@@ -6883,10 +7428,52 @@
           "reload_mode": {
             "type": "string"
           },
+          "restart_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "revision_number": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "revisions": {
+            "items": {
+              "$ref": "#/components/schemas/PlatformOtelRevisionSummary"
+            },
+            "type": "array"
+          },
+          "rollback_revision": {
+            "type": "string"
+          },
+          "rolled_back": {
+            "type": "boolean"
+          },
           "service": {
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "PlatformOtelValidationError": {
+        "properties": {
+          "code": {
+            "description": "Deterministic machine-readable validation error code.",
+            "type": "string"
+          },
+          "message": {
+            "description": "Sanitized human-readable explanation (never echoes secret values).",
+            "type": "string"
+          },
+          "path": {
+            "description": "YAML or JSON field path that failed validation.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "path",
+          "message"
+        ],
         "type": "object"
       },
       "PlatformSecretListResponse": {
@@ -8693,6 +9280,49 @@
         },
         "type": "object"
       },
+      "PutPlatformBifrostProviderSecretRequest": {
+        "additionalProperties": true,
+        "description": "Write-only request payload to rotate or bind a `platform_managed` Bifrost upstream provider secret or reference. Plaintext `secret_value` is envelope-encrypted immediately via KMS and never echoed, logged, or stored in audit metadata.",
+        "properties": {
+          "credential_source": {
+            "description": "Optional guard; if provided must be `platform_managed` (never `tenant_byok`).",
+            "type": "string"
+          },
+          "google_backend_mode": {
+            "description": "Optional Gemini backend selector (`google_vertex` or `google_ai_studio`) when targeting the `google` provider pool.",
+            "type": "string"
+          },
+          "plane": {
+            "description": "Optional guard; if provided must be `platform_managed`.",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 500,
+            "type": "string"
+          },
+          "secret_ref": {
+            "description": "Optional external secret reference (`gsm:...`, `env:...`, or `adc://...` for `google_vertex`).",
+            "maxLength": 512,
+            "type": "string"
+          },
+          "secret_value": {
+            "description": "Write-only plaintext API key sealed via KMS envelope encryption under platform AAD.",
+            "type": "string",
+            "writeOnly": true
+          },
+          "vertex_project_id": {
+            "description": "Optional Vertex AI GCP project ID override when configuring `google_vertex`.",
+            "maxLength": 128,
+            "type": "string"
+          },
+          "vertex_region": {
+            "description": "Optional Vertex AI region override when configuring `google_vertex`.",
+            "maxLength": 64,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "PutPlatformMaintenanceRequest": {
         "additionalProperties": true,
         "description": "Request payload for updating platform maintenance, drain, and cache state.",
@@ -9356,6 +9986,290 @@
           "expected_rev"
         ],
         "type": "object"
+      },
+      "ResearchArtifactFormat": {
+        "description": "Export format for a compiled cited research deliverable.",
+        "enum": [
+          "md",
+          "html",
+          "pdf"
+        ],
+        "type": "string"
+      },
+      "ResearchBundle": {
+        "description": "Summary projection of `research_bundles` (tenant column never returned).",
+        "properties": {
+          "artifact_blob_sha": {
+            "type": "string"
+          },
+          "artifact_format": {
+            "$ref": "#/components/schemas/ResearchArtifactFormat"
+          },
+          "bot_id": {
+            "pattern": "^[0-9A-Z]{26}$",
+            "type": "string"
+          },
+          "contradictions": {
+            "items": {
+              "$ref": "#/components/schemas/ResearchContradiction"
+            },
+            "type": "array"
+          },
+          "conversation_id": {
+            "pattern": "^[0-9A-Z]{26}$",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "pattern": "^[0-9A-Z]{26}$",
+            "type": "string"
+          },
+          "note_count": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "query": {
+            "type": "string"
+          },
+          "run_id": {
+            "pattern": "^[0-9A-Z]{26}$",
+            "type": "string"
+          },
+          "source_count": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ResearchStatus"
+          },
+          "storage_tier": {
+            "$ref": "#/components/schemas/StorageTier"
+          },
+          "sub_questions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "bot_id",
+          "title",
+          "query",
+          "status",
+          "sub_questions",
+          "contradictions",
+          "artifact_format",
+          "storage_tier",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "ResearchBundleDetail": {
+        "description": "Full inspection view of a research bundle including source ledger, structured notes, contradictions, and optional signed Cloud export URL.",
+        "properties": {
+          "artifact_blob_sha": {
+            "type": "string"
+          },
+          "artifact_format": {
+            "$ref": "#/components/schemas/ResearchArtifactFormat"
+          },
+          "bot_id": {
+            "pattern": "^[0-9A-Z]{26}$",
+            "type": "string"
+          },
+          "contradictions": {
+            "items": {
+              "$ref": "#/components/schemas/ResearchContradiction"
+            },
+            "type": "array"
+          },
+          "conversation_id": {
+            "pattern": "^[0-9A-Z]{26}$",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "dispatch_mode": {
+            "description": "Indicates how execution was dispatched (`forwarded` to active companion, `queued` for offline companion, or `local` cloud gatherer).",
+            "enum": [
+              "forwarded",
+              "queued",
+              "local"
+            ],
+            "type": "string"
+          },
+          "export_expires_at": {
+            "description": "UTC expiry timestamp of `export_url`.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "export_url": {
+            "description": "Optional short-lived pre-signed Cloud GET URL for the persisted deliverable blob.",
+            "format": "uri",
+            "type": "string"
+          },
+          "id": {
+            "pattern": "^[0-9A-Z]{26}$",
+            "type": "string"
+          },
+          "note_count": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "notes": {
+            "items": {
+              "$ref": "#/components/schemas/GathererNote"
+            },
+            "type": "array"
+          },
+          "query": {
+            "type": "string"
+          },
+          "run_id": {
+            "pattern": "^[0-9A-Z]{26}$",
+            "type": "string"
+          },
+          "source_count": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/GathererSource"
+            },
+            "type": "array"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ResearchStatus"
+          },
+          "storage_tier": {
+            "$ref": "#/components/schemas/StorageTier"
+          },
+          "sub_questions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "bot_id",
+          "title",
+          "query",
+          "status",
+          "sub_questions",
+          "contradictions",
+          "artifact_format",
+          "storage_tier",
+          "sources",
+          "notes",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "ResearchBundleList": {
+        "description": "Cursor-paginated list of research bundles.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ResearchBundle"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "ResearchContradiction": {
+        "description": "Cross-source discrepancy flagged by the Research Gatherer contradiction checker.",
+        "properties": {
+          "claim_a": {
+            "type": "string"
+          },
+          "claim_b": {
+            "type": "string"
+          },
+          "resolution": {
+            "type": "string"
+          },
+          "source_a": {
+            "type": "string"
+          },
+          "source_b": {
+            "type": "string"
+          },
+          "topic": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "topic",
+          "claim_a",
+          "source_a",
+          "claim_b",
+          "source_b"
+        ],
+        "type": "object"
+      },
+      "ResearchNoteConfidence": {
+        "description": "Extraction confidence level for a structured gatherer note.",
+        "enum": [
+          "high",
+          "medium",
+          "low"
+        ],
+        "type": "string"
+      },
+      "ResearchSourceKind": {
+        "description": "Read-only evidence source channel collected by the Research Gatherer.",
+        "enum": [
+          "web",
+          "mcp",
+          "mail",
+          "doc",
+          "file"
+        ],
+        "type": "string"
+      },
+      "ResearchStatus": {
+        "description": "Lifecycle status of a Special Research Mode gatherer bundle (`CR-009`, `D-054`).",
+        "enum": [
+          "decomposing",
+          "gathering",
+          "synthesizing",
+          "done",
+          "failed"
+        ],
+        "type": "string"
       },
       "RestartComputerBrowserRequest": {
         "description": "Optional parameters for restarting a companion computer's managed Chrome browser while keeping its persistent user profile intact.",
@@ -10847,6 +11761,765 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "ShowcaseBot": {
+        "properties": {
+          "approval_mode": {
+            "type": "string"
+          },
+          "avatar": {
+            "type": "string"
+          },
+          "default_selection": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "grants": {
+            "items": {
+              "$ref": "#/components/schemas/ShowcaseGrant"
+            },
+            "type": "array"
+          },
+          "instructions": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "memory_on": {
+            "type": "boolean"
+          },
+          "models": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "name": {
+            "type": "string"
+          },
+          "placement": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "name",
+          "instructions",
+          "approval_mode",
+          "placement",
+          "memory_on",
+          "grants"
+        ],
+        "type": "object"
+      },
+      "ShowcaseChannel": {
+        "properties": {
+          "instructions": {
+            "type": "string"
+          },
+          "lead_bot": {
+            "type": "string"
+          },
+          "members": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "routing": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "instructions",
+          "routing",
+          "members"
+        ],
+        "type": "object"
+      },
+      "ShowcaseGrant": {
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "ref"
+        ],
+        "type": "object"
+      },
+      "ShowcaseOutputs": {
+        "properties": {
+          "deliver": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "formats": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "deliver",
+          "description"
+        ],
+        "type": "object"
+      },
+      "ShowcasePlan": {
+        "properties": {
+          "gaps": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "headline": {
+            "type": "string"
+          },
+          "prerequisites": {
+            "items": {
+              "$ref": "#/components/schemas/ShowcasePrerequisite"
+            },
+            "type": "array"
+          },
+          "realm": {
+            "$ref": "#/components/schemas/ShowcaseRealm"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/ShowcasePlanStep"
+            },
+            "type": "array"
+          },
+          "template_id": {
+            "type": "string"
+          },
+          "tools": {
+            "items": {
+              "$ref": "#/components/schemas/ShowcaseToolBinding"
+            },
+            "type": "array"
+          },
+          "variables": {
+            "additionalProperties": true,
+            "type": "object"
+          }
+        },
+        "required": [
+          "template_id",
+          "realm",
+          "headline",
+          "variables",
+          "prerequisites",
+          "tools",
+          "steps",
+          "gaps"
+        ],
+        "type": "object"
+      },
+      "ShowcasePlanRequest": {
+        "properties": {
+          "variables": {
+            "additionalProperties": true,
+            "description": "Typed overrides keyed by variable key.",
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "ShowcasePlanStep": {
+        "properties": {
+          "authz": {
+            "$ref": "#/components/schemas/ShowcaseStepAuthz"
+          },
+          "binds": {
+            "description": "Binding name (`bots.\u003ckey\u003e` or `channel`) that later steps reference as `{{\u003cbinds\u003e.id}}`.",
+            "type": "string"
+          },
+          "body": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "key": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "operation": {
+            "description": "operationId of the existing API call this step makes.",
+            "enum": [
+              "importBot",
+              "createChannel",
+              "createRoutine",
+              "putPolicyRules"
+            ],
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "path_params": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "requires": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "key",
+          "operation",
+          "method",
+          "path",
+          "body",
+          "authz"
+        ],
+        "type": "object"
+      },
+      "ShowcasePolicyRule": {
+        "properties": {
+          "bot": {
+            "type": "string"
+          },
+          "granted_on_kind_card": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "rule_id": {
+            "type": "string"
+          },
+          "then": {
+            "description": "Templates may only tighten policy.",
+            "pattern": "^(ask|deny)$",
+            "type": "string"
+          },
+          "when_cel": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "rule_id",
+          "bot",
+          "when_cel",
+          "then",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "ShowcasePrerequisite": {
+        "description": "Something the owner connects once (never a secret value).",
+        "properties": {
+          "kind": {
+            "enum": [
+              "integration",
+              "credential",
+              "skill",
+              "plugin",
+              "model",
+              "workspace"
+            ],
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "ref",
+          "note"
+        ],
+        "type": "object"
+      },
+      "ShowcaseRealm": {
+        "description": "hugo.smldev.net use-case realm.",
+        "enum": [
+          "at_home",
+          "at_work",
+          "for_builders",
+          "for_founders"
+        ],
+        "type": "string"
+      },
+      "ShowcaseRoutine": {
+        "properties": {
+          "bot": {
+            "type": "string"
+          },
+          "briefing_template": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "instruction": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "model": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "name": {
+            "type": "string"
+          },
+          "remember_items": {
+            "type": "boolean"
+          },
+          "retry": {
+            "type": "string"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/ShowcaseStep"
+            },
+            "type": "array"
+          },
+          "triggers": {
+            "items": {
+              "$ref": "#/components/schemas/ShowcaseTrigger"
+            },
+            "type": "array"
+          },
+          "workflow_mode": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "bot",
+          "name",
+          "instruction",
+          "enabled",
+          "remember_items",
+          "retry",
+          "workflow_mode",
+          "triggers"
+        ],
+        "type": "object"
+      },
+      "ShowcaseSkillRef": {
+        "properties": {
+          "bot": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "teach",
+              "plugin",
+              "example"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "ref",
+          "source",
+          "bot",
+          "note"
+        ],
+        "type": "object"
+      },
+      "ShowcaseStep": {
+        "properties": {
+          "condition_cel": {
+            "type": "string"
+          },
+          "depends_on": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "on_failure": {
+            "type": "string"
+          },
+          "retry_policy": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "step_key": {
+            "type": "string"
+          },
+          "timeout_sec": {
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          },
+          "tool_or_prompt": {
+            "additionalProperties": true,
+            "type": "object"
+          }
+        },
+        "required": [
+          "step_key",
+          "title",
+          "depends_on",
+          "tool_or_prompt",
+          "timeout_sec",
+          "on_failure"
+        ],
+        "type": "object"
+      },
+      "ShowcaseStepAuthz": {
+        "properties": {
+          "act": {
+            "type": "string"
+          },
+          "obj": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "obj",
+          "act"
+        ],
+        "type": "object"
+      },
+      "ShowcaseTemplate": {
+        "properties": {
+          "bot_count": {
+            "type": "integer"
+          },
+          "bots": {
+            "items": {
+              "$ref": "#/components/schemas/ShowcaseBot"
+            },
+            "type": "array"
+          },
+          "channel": {
+            "$ref": "#/components/schemas/ShowcaseChannel"
+          },
+          "creation_modes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "gaps": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "headline": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "integrations": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "outputs": {
+            "$ref": "#/components/schemas/ShowcaseOutputs"
+          },
+          "policy_rules": {
+            "items": {
+              "$ref": "#/components/schemas/ShowcasePolicyRule"
+            },
+            "type": "array"
+          },
+          "prerequisites": {
+            "items": {
+              "$ref": "#/components/schemas/ShowcasePrerequisite"
+            },
+            "type": "array"
+          },
+          "rank": {
+            "type": "integer"
+          },
+          "realm": {
+            "$ref": "#/components/schemas/ShowcaseRealm"
+          },
+          "routine_count": {
+            "type": "integer"
+          },
+          "routines": {
+            "items": {
+              "$ref": "#/components/schemas/ShowcaseRoutine"
+            },
+            "type": "array"
+          },
+          "skills": {
+            "items": {
+              "$ref": "#/components/schemas/ShowcaseSkillRef"
+            },
+            "type": "array"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "time_tag": {
+            "type": "string"
+          },
+          "tools": {
+            "items": {
+              "$ref": "#/components/schemas/ShowcaseToolBinding"
+            },
+            "type": "array"
+          },
+          "variables": {
+            "items": {
+              "$ref": "#/components/schemas/ShowcaseVariable"
+            },
+            "type": "array"
+          },
+          "website": {
+            "$ref": "#/components/schemas/ShowcaseWebsiteCopy"
+          }
+        },
+        "required": [
+          "id",
+          "realm",
+          "rank",
+          "headline",
+          "time_tag",
+          "summary",
+          "creation_modes",
+          "integrations",
+          "bot_count",
+          "routine_count",
+          "gaps",
+          "website",
+          "variables",
+          "tools",
+          "prerequisites",
+          "bots",
+          "routines",
+          "policy_rules",
+          "outputs"
+        ],
+        "type": "object"
+      },
+      "ShowcaseTemplateSummary": {
+        "properties": {
+          "bot_count": {
+            "type": "integer"
+          },
+          "creation_modes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "gaps": {
+            "description": "GAP-REPORT ids for capabilities the use case still lacks.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "headline": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "integrations": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "rank": {
+            "type": "integer"
+          },
+          "realm": {
+            "$ref": "#/components/schemas/ShowcaseRealm"
+          },
+          "routine_count": {
+            "type": "integer"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "time_tag": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "realm",
+          "rank",
+          "headline",
+          "time_tag",
+          "summary",
+          "creation_modes",
+          "integrations",
+          "bot_count",
+          "routine_count",
+          "gaps"
+        ],
+        "type": "object"
+      },
+      "ShowcaseToolBinding": {
+        "description": "A tool the template exposes to its bots and the policy action kind it is gated as.",
+        "properties": {
+          "builtin": {
+            "type": "boolean"
+          },
+          "catalog_ask": {
+            "description": "True when the integration catalog defaults the tool to `ask`.",
+            "type": "boolean"
+          },
+          "integration": {
+            "type": "string"
+          },
+          "kind": {
+            "description": "Policy action kind (never weaker than the catalog or the classifier).",
+            "type": "string"
+          },
+          "name": {
+            "description": "Registered tool name (`\u003cintegration\u003e__\u003ctool\u003e` for connector tools).",
+            "type": "string"
+          },
+          "purpose": {
+            "type": "string"
+          },
+          "read_only": {
+            "type": "boolean"
+          },
+          "tool": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "tool",
+          "builtin",
+          "kind",
+          "read_only",
+          "catalog_ask",
+          "purpose"
+        ],
+        "type": "object"
+      },
+      "ShowcaseTrigger": {
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "spec": {
+            "additionalProperties": true,
+            "type": "object"
+          }
+        },
+        "required": [
+          "kind",
+          "spec"
+        ],
+        "type": "object"
+      },
+      "ShowcaseVariable": {
+        "description": "A typed template variable referenced as `{{vars.\u003ckey\u003e}}`.",
+        "properties": {
+          "default": {
+            "description": "Default value of the declared type."
+          },
+          "description": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "string",
+              "int",
+              "number",
+              "bool"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "type",
+          "description",
+          "default"
+        ],
+        "type": "object"
+      },
+      "ShowcaseWebsiteCopy": {
+        "description": "The use case's website copy, verbatim, with its source revision.",
+        "properties": {
+          "ask": {
+            "type": "string"
+          },
+          "headline": {
+            "type": "string"
+          },
+          "human_control": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "time_tag": {
+            "type": "string"
+          },
+          "tools_used": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "what_hugo_does": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "source",
+          "time_tag",
+          "headline",
+          "ask",
+          "what_hugo_does",
+          "human_control",
+          "outcome",
+          "tools_used"
+        ],
         "type": "object"
       },
       "SignInCancelInput": {
@@ -38377,24 +40050,48 @@
     },
     "/api/v1/platform/bifrost/config": {
       "get": {
+        "description": "Returns the active persisted platform-managed Bifrost configuration\nrevision, Gemini backend mode, Vertex AI project/region defaults, and\nrouting/fallback/circuit-breaker policy. Never includes plaintext secrets\nor tenant BYOK credentials.\n\n- Enforced strictly by Casbin (`x-authz: {obj: platform_bifrost, act: read}`).\n",
         "operationId": "getPlatformBifrostConfig",
         "responses": {
           "200": {
             "content": {
               "application/json": {
                 "example": {
-                  "config_text": "providers:\n  vertex: {}",
+                  "config_text": "{\"providers\":{\"vertex\":{\"project_id\":\"hugo-517401\",\"region\":\"us-central1\"}}}",
+                  "credential_source": "platform_managed",
                   "default_vertex_project_id": "hugo-517401",
                   "default_vertex_region": "us-central1",
                   "google_backend_mode": "google_vertex",
-                  "revision": "bf-r11"
+                  "plane": "platform_managed",
+                  "reload_mode": "reload_or_restart",
+                  "revision": "bf-r1"
                 },
                 "schema": {
                   "$ref": "#/components/schemas/PlatformBifrostConfig"
                 }
               }
             },
-            "description": "OK"
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always `no-store`.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Commit": {
+                "description": "9-character lowercase commit short hash (or dev) of the responding API instance.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateRemaining"
+              }
+            }
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -38402,8 +40099,14 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
         },
         "security": [
@@ -38423,20 +40126,28 @@
           "act": "read",
           "obj": "platform_bifrost"
         },
-        "x-status": "planned",
-        "x-ticket": "CR-014"
+        "x-status": "implemented",
+        "x-ticket": "CAP-PLAT-BIFROST-VERTEX"
       },
       "put": {
+        "description": "Validates and persists a new platform-managed Bifrost configuration\nrevision (`component=bifrost`) after recording an immutable platform admin\naudit row BEFORE the side effect. Rejects invalid configs, embedded\nplaintext API keys, and any `tenant_byok` / cross-plane fields with `422`.\n\n- Enforced strictly by Casbin (`x-authz: {obj: platform_bifrost, act: write}`).\n",
         "operationId": "putPlatformBifrostConfig",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
               "example": {
-                "config_text": "providers:\n  vertex: {}",
+                "config_text": "{\"providers\":{\"vertex\":{\"project_id\":\"hugo-517401\",\"region\":\"us-central1\"}}}",
                 "default_vertex_project_id": "hugo-517401",
                 "default_vertex_region": "us-central1",
                 "google_backend_mode": "google_vertex",
-                "revision": "bf-r12"
+                "reason": "Update Vertex fallback policy",
+                "reload_mode": "reload_or_restart",
+                "revision": "bf-r2"
               },
               "schema": {
                 "$ref": "#/components/schemas/PlatformBifrostConfig"
@@ -38450,18 +40161,44 @@
             "content": {
               "application/json": {
                 "example": {
-                  "config_text": "providers:\n  vertex: {}",
+                  "config_text": "{\"providers\":{\"vertex\":{\"project_id\":\"hugo-517401\",\"region\":\"us-central1\"}}}",
+                  "credential_source": "platform_managed",
                   "default_vertex_project_id": "hugo-517401",
                   "default_vertex_region": "us-central1",
                   "google_backend_mode": "google_vertex",
-                  "revision": "bf-r12"
+                  "plane": "platform_managed",
+                  "reload_mode": "reload_or_restart",
+                  "revision": "bf-r2"
                 },
                 "schema": {
                   "$ref": "#/components/schemas/PlatformBifrostConfig"
                 }
               }
             },
-            "description": "OK"
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always `no-store`.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Commit": {
+                "description": "9-character lowercase commit short hash (or dev) of the responding API instance.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateRemaining"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -38469,8 +40206,20 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
         },
         "security": [
@@ -38490,12 +40239,13 @@
           "act": "write",
           "obj": "platform_bifrost"
         },
-        "x-status": "planned",
-        "x-ticket": "CR-014"
+        "x-status": "implemented",
+        "x-ticket": "CAP-PLAT-BIFROST-VERTEX"
       }
     },
     "/api/v1/platform/bifrost/providers": {
       "get": {
+        "description": "Lists metadata for every platform-managed Bifrost upstream provider pool\n(`credential_source=platform_managed`). Returns secret refs, SHA-256\nfingerprints, versions, and rotation timestamps only — NEVER plaintext\nsecret values or tenant BYOK credentials.\n\n- Enforced strictly by Casbin (`x-authz: {obj: platform_bifrost, act: read}`).\n",
         "operationId": "listPlatformBifrostProviders",
         "responses": {
           "200": {
@@ -38504,29 +40254,46 @@
                 "example": {
                   "items": [
                     {
+                      "auth_mode": "adc",
                       "credential_source": "platform_managed",
                       "fingerprint": "adc",
+                      "google_backend_mode": "google_vertex",
                       "health": "ok",
+                      "plane": "platform_managed",
                       "provider": "google",
                       "provider_id": "google",
-                      "rotated_at": "2026-12-12T16:00:00Z"
+                      "rotated_at": "2026-12-12T16:00:00Z",
+                      "secret_ref": "adc://hugo-517401/us-central1/vertex-ai",
+                      "version": "adc"
                     }
                   ]
                 },
                 "schema": {
-                  "properties": {
-                    "items": {
-                      "items": {
-                        "$ref": "#/components/schemas/PlatformBifrostProvider"
-                      },
-                      "type": "array"
-                    }
-                  },
-                  "type": "object"
+                  "$ref": "#/components/schemas/PlatformBifrostProviderListResponse"
                 }
               }
             },
-            "description": "OK"
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always `no-store`.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Commit": {
+                "description": "9-character lowercase commit short hash (or dev) of the responding API instance.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateRemaining"
+              }
+            }
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -38534,8 +40301,14 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
         },
         "security": [
@@ -38555,21 +40328,26 @@
           "act": "read",
           "obj": "platform_bifrost"
         },
-        "x-status": "planned",
-        "x-ticket": "CR-014"
+        "x-status": "implemented",
+        "x-ticket": "CAP-PLAT-BIFROST-VERTEX"
       }
     },
     "/api/v1/platform/bifrost/providers/{providerId}/revoke": {
       "post": {
+        "description": "Revokes the active `platform_managed` secret backing a Bifrost upstream\nprovider pool, scrubbing ciphertext and wrapped DEK blobs after writing an\nimmutable platform admin audit row BEFORE the side effect.\n\n- Enforced strictly by Casbin (`x-authz: {obj: platform_bifrost, act: admin}`).\n",
         "operationId": "revokePlatformBifrostProviderSecret",
         "parameters": [
           {
+            "description": "Platform Bifrost provider pool identifier.",
             "in": "path",
             "name": "providerId",
             "required": true,
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "responses": {
@@ -38580,15 +40358,40 @@
                   "credential_source": "platform_managed",
                   "fingerprint": "sha256:af92",
                   "health": "revoked",
-                  "provider": "google",
-                  "provider_id": "google"
+                  "plane": "platform_managed",
+                  "provider": "google_ai_studio",
+                  "provider_id": "google",
+                  "version": "revoked"
                 },
                 "schema": {
                   "$ref": "#/components/schemas/PlatformBifrostProvider"
                 }
               }
             },
-            "description": "OK"
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always `no-store`.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Commit": {
+                "description": "9-character lowercase commit short hash (or dev) of the responding API instance.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateRemaining"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -38596,8 +40399,20 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
         },
         "security": [
@@ -38617,21 +40432,26 @@
           "act": "admin",
           "obj": "platform_bifrost"
         },
-        "x-status": "planned",
-        "x-ticket": "CR-014"
+        "x-status": "implemented",
+        "x-ticket": "CAP-PLAT-BIFROST-VERTEX"
       }
     },
     "/api/v1/platform/bifrost/providers/{providerId}/secret": {
       "put": {
+        "description": "Creates or rotates a `platform_managed` Bifrost upstream provider secret\n(KMS-backed `secret_value` or external `secret_ref`) after recording an\nimmutable platform admin audit row BEFORE the side effect. Rejects any\n`tenant_byok` or cross-plane fields with `422`. Returns metadata,\nfingerprint, version, and timestamps only — NEVER plaintext secret\nmaterial.\n\n- Enforced strictly by Casbin (`x-authz: {obj: platform_bifrost, act: write}`).\n",
         "operationId": "putPlatformBifrostProviderSecret",
         "parameters": [
           {
+            "description": "Platform Bifrost provider pool identifier (`openai`, `anthropic`, `xai`, `google`, `google_vertex`, `google_ai_studio`).",
             "in": "path",
             "name": "providerId",
             "required": true,
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "requestBody": {
@@ -38639,11 +40459,12 @@
             "application/json": {
               "example": {
                 "google_backend_mode": "google_ai_studio",
+                "plane": "platform_managed",
+                "reason": "Rotate Gemini AI Studio platform key",
                 "secret_value": "***write-only***"
               },
               "schema": {
-                "additionalProperties": true,
-                "type": "object"
+                "$ref": "#/components/schemas/PutPlatformBifrostProviderSecretRequest"
               }
             }
           },
@@ -38654,19 +40475,46 @@
             "content": {
               "application/json": {
                 "example": {
+                  "auth_mode": "kms_secret_ref",
                   "credential_source": "platform_managed",
                   "fingerprint": "sha256:af92",
+                  "google_backend_mode": "google_ai_studio",
                   "health": "ok",
-                  "provider": "google",
+                  "plane": "platform_managed",
+                  "provider": "google_ai_studio",
                   "provider_id": "google",
-                  "rotated_at": "2026-12-12T16:10:00Z"
+                  "rotated_at": "2026-12-12T16:10:00Z",
+                  "version": "v2"
                 },
                 "schema": {
                   "$ref": "#/components/schemas/PlatformBifrostProvider"
                 }
               }
             },
-            "description": "OK"
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always `no-store`.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Commit": {
+                "description": "9-character lowercase commit short hash (or dev) of the responding API instance.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateRemaining"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -38674,8 +40522,23 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
         },
         "security": [
@@ -38695,15 +40558,17 @@
           "act": "write",
           "obj": "platform_bifrost"
         },
-        "x-status": "planned",
-        "x-ticket": "CR-014"
+        "x-status": "implemented",
+        "x-ticket": "CAP-PLAT-BIFROST-VERTEX"
       }
     },
     "/api/v1/platform/bifrost/providers/{providerId}/test": {
       "post": {
+        "description": "Probes connectivity and readiness for a `platform_managed` Bifrost\nupstream provider pool (including Vertex AI ADC / `aiplatform.googleapis.com`\nenablement and IAM verification when `google_backend_mode=google_vertex`,\nor KMS secret ref resolution when `google_ai_studio`). Never echoes\nplaintext secret material.\n\n- Enforced strictly by Casbin (`x-authz: {obj: platform_bifrost, act: read}`).\n",
         "operationId": "testPlatformBifrostProvider",
         "parameters": [
           {
+            "description": "Platform Bifrost provider pool identifier.",
             "in": "path",
             "name": "providerId",
             "required": true,
@@ -38717,17 +40582,43 @@
             "content": {
               "application/json": {
                 "example": {
+                  "google_backend_mode": "google_vertex",
+                  "health": "ok",
                   "messages": [
                     "provider connection healthy"
                   ],
-                  "ok": true
+                  "ok": true,
+                  "provider_id": "google"
                 },
                 "schema": {
                   "$ref": "#/components/schemas/PlatformConfigValidationResult"
                 }
               }
             },
-            "description": "OK"
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always `no-store`.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Commit": {
+                "description": "9-character lowercase commit short hash (or dev) of the responding API instance.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateRemaining"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -38735,8 +40626,17 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
         },
         "security": [
@@ -38756,13 +40656,19 @@
           "act": "read",
           "obj": "platform_bifrost"
         },
-        "x-status": "planned",
-        "x-ticket": "CR-014"
+        "x-status": "implemented",
+        "x-ticket": "CAP-PLAT-BIFROST-VERTEX"
       }
     },
     "/api/v1/platform/bifrost/reload": {
       "post": {
+        "description": "Records an immutable platform admin audit row BEFORE the side effect,\nattempts a live Bifrost config reload, automatically falls back to\nsupervised restart if reload is unsupported or fails, and requires\npost-action `/healthz` verification to pass before reporting `200 OK`\n(failing closed with `503` if `/healthz` is unhealthy).\n\n- Enforced strictly by Casbin (`x-authz: {obj: platform_bifrost, act: admin}`).\n",
         "operationId": "reloadPlatformBifrostConfig",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -38773,6 +40679,10 @@
                   ],
                   "google_backend_mode": "google_vertex",
                   "health": "ok",
+                  "healthz_status_code": 200,
+                  "healthz_verified": true,
+                  "last_action": "reload",
+                  "last_action_outcome": "ok",
                   "reload_mode": "reload_or_restart",
                   "service": "hugo-bifrost"
                 },
@@ -38781,7 +40691,27 @@
                 }
               }
             },
-            "description": "OK"
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always `no-store`.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Commit": {
+                "description": "9-character lowercase commit short hash (or dev) of the responding API instance.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateRemaining"
+              }
+            }
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -38789,8 +40719,14 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
         },
         "security": [
@@ -38810,13 +40746,19 @@
           "act": "admin",
           "obj": "platform_bifrost"
         },
-        "x-status": "planned",
-        "x-ticket": "CR-014"
+        "x-status": "implemented",
+        "x-ticket": "CAP-PLAT-BIFROST-VERTEX"
       }
     },
     "/api/v1/platform/bifrost/restart": {
       "post": {
+        "description": "Records an immutable platform admin audit row BEFORE the side effect,\ntriggers a supervised restart of the platform-managed Bifrost router, and\nrequires post-action `/healthz` verification to pass before reporting\n`200 OK` (failing closed with `503` if `/healthz` is unhealthy).\n\n- Enforced strictly by Casbin (`x-authz: {obj: platform_bifrost, act: admin}`).\n",
         "operationId": "restartPlatformBifrost",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -38827,6 +40769,10 @@
                   ],
                   "google_backend_mode": "google_vertex",
                   "health": "ok",
+                  "healthz_status_code": 200,
+                  "healthz_verified": true,
+                  "last_action": "supervised_restart",
+                  "last_action_outcome": "ok",
                   "reload_mode": "supervised_restart",
                   "service": "hugo-bifrost"
                 },
@@ -38835,7 +40781,27 @@
                 }
               }
             },
-            "description": "OK"
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always `no-store`.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Commit": {
+                "description": "9-character lowercase commit short hash (or dev) of the responding API instance.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateRemaining"
+              }
+            }
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -38843,8 +40809,14 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
         },
         "security": [
@@ -38864,12 +40836,13 @@
           "act": "admin",
           "obj": "platform_bifrost"
         },
-        "x-status": "planned",
-        "x-ticket": "CR-014"
+        "x-status": "implemented",
+        "x-ticket": "CAP-PLAT-BIFROST-VERTEX"
       }
     },
     "/api/v1/platform/bifrost/status": {
       "get": {
+        "description": "Returns the current platform-managed Bifrost router health, active\nprovider pools (`credential_source=platform_managed`), explicit Gemini\nbackend mode (`google_vertex` or `google_ai_studio`), Vertex AI project\nand IAM readiness state, routing/circuit-breaker summary, active provider\nsecret revisions (metadata only), and post-action `/healthz` verification\nstate.\n\n- Enforced strictly by Casbin (`x-authz: {obj: platform_bifrost, act: read}`).\n",
         "operationId": "getPlatformBifrostStatus",
         "responses": {
           "200": {
@@ -38877,21 +40850,51 @@
               "application/json": {
                 "example": {
                   "active_provider_pools": [
+                    "google",
                     "openai",
                     "anthropic",
-                    "google"
+                    "xai"
                   ],
+                  "credential_source": "platform_managed",
                   "google_backend_mode": "google_vertex",
                   "health": "ok",
+                  "healthz_status_code": 200,
+                  "healthz_verified": true,
+                  "plane": "platform_managed",
                   "reload_mode": "reload_or_restart",
-                  "service": "hugo-bifrost"
+                  "revision": "bf-r1",
+                  "service": "hugo-bifrost",
+                  "vertex_api_enabled": true,
+                  "vertex_iam_ready": true,
+                  "vertex_project_id": "hugo-517401",
+                  "vertex_region": "us-central1"
                 },
                 "schema": {
                   "$ref": "#/components/schemas/PlatformBifrostStatus"
                 }
               }
             },
-            "description": "OK"
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always `no-store`.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Commit": {
+                "description": "9-character lowercase commit short hash (or dev) of the responding API instance.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateRemaining"
+              }
+            }
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -38899,8 +40902,14 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
         },
         "security": [
@@ -38920,18 +40929,22 @@
           "act": "read",
           "obj": "platform_bifrost"
         },
-        "x-status": "planned",
-        "x-ticket": "CR-014"
+        "x-status": "implemented",
+        "x-ticket": "CAP-PLAT-BIFROST-VERTEX"
       }
     },
     "/api/v1/platform/bifrost/validate": {
       "post": {
+        "description": "Performs deterministic validation of a candidate platform-managed Bifrost\nconfig payload (syntax, `google_backend_mode`, Vertex project/region,\nrouting/fallback/circuit-breaker bounds, no embedded plaintext keys, and\nstrict `platform_managed` plane isolation) without mutating the active\nrevision.\n\n- Enforced strictly by Casbin (`x-authz: {obj: platform_bifrost, act: write}`).\n",
         "operationId": "validatePlatformBifrostConfig",
         "requestBody": {
           "content": {
             "application/json": {
               "example": {
-                "config_text": "providers:\n  vertex: {}"
+                "config_text": "{\"providers\":{\"vertex\":{\"project_id\":\"hugo-517401\",\"region\":\"us-central1\"}}}",
+                "default_vertex_project_id": "hugo-517401",
+                "default_vertex_region": "us-central1",
+                "google_backend_mode": "google_vertex"
               },
               "schema": {
                 "$ref": "#/components/schemas/PlatformBifrostConfig"
@@ -38945,6 +40958,8 @@
             "content": {
               "application/json": {
                 "example": {
+                  "google_backend_mode": "google_vertex",
+                  "health": "ok",
                   "messages": [
                     "config accepted"
                   ],
@@ -38955,7 +40970,30 @@
                 }
               }
             },
-            "description": "OK"
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always `no-store`.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Commit": {
+                "description": "9-character lowercase commit short hash (or dev) of the responding API instance.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateRemaining"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -38963,8 +41001,17 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
         },
         "security": [
@@ -38984,8 +41031,8 @@
           "act": "write",
           "obj": "platform_bifrost"
         },
-        "x-status": "planned",
-        "x-ticket": "CR-014"
+        "x-status": "implemented",
+        "x-ticket": "CAP-PLAT-BIFROST-VERTEX"
       }
     },
     "/api/v1/platform/maintenance": {
@@ -39189,23 +41236,50 @@
     },
     "/api/v1/platform/otel/config": {
       "get": {
+        "description": "Returns the current persisted Platform OpenTelemetry Collector configuration\nrevision, exporter mode, GCP project ID, digest, metadata, and recent\nrevision history. Never includes plaintext secrets.\n\n- Enforced strictly by Casbin (`x-authz: {obj: platform_otel, act: read}`).\n",
         "operationId": "getPlatformOtelConfig",
         "responses": {
           "200": {
             "content": {
               "application/json": {
                 "example": {
-                  "config_text": "exporters:\n  googlecloud: {}",
+                  "config_text": "extensions:\n  health_check:\n    endpoint: 0.0.0.0:13133\nreceivers:\n  otlp:\n    protocols:\n      grpc:\n        endpoint: 0.0.0.0:4317\n      http:\n        endpoint: 0.0.0.0:4318\nexporters:\n  googlecloud:\n    project: hugo-517401\nservice:\n  extensions: [health_check]\n  pipelines:\n    traces:\n      receivers: [otlp]\n      exporters: [googlecloud]\n    metrics:\n      receivers: [otlp]\n      exporters: [googlecloud]\n    logs:\n      receivers: [otlp]\n      exporters: [googlecloud]\n",
                   "exporter_mode": "googlecloud",
                   "project_id": "hugo-517401",
-                  "revision": "otel-r7"
+                  "reload_mode": "sighup_then_restart",
+                  "revision": "otel-r1",
+                  "revision_number": 1,
+                  "status": "active"
                 },
                 "schema": {
                   "$ref": "#/components/schemas/PlatformOtelConfig"
                 }
               }
             },
-            "description": "OK"
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always `no-store`.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Commit": {
+                "description": "9-character lowercase commit short hash (or dev) of the responding API instance.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateRemaining"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -39213,8 +41287,17 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
         },
         "security": [
@@ -39234,19 +41317,26 @@
           "act": "read",
           "obj": "platform_otel"
         },
-        "x-status": "planned",
-        "x-ticket": "CR-014"
+        "x-status": "implemented",
+        "x-ticket": "CAP-PLAT-OTEL-SUPERVISOR"
       },
       "put": {
+        "description": "Deterministically validates and persists a new Platform OpenTelemetry\nCollector configuration revision in `platform_config_revisions`\n(`component = 'otel'`) with an immutable `platform_admin_audit` record\nwritten before mutation. Invalid YAML, missing required collector sections,\ninvalid GCP project IDs, or embedded plaintext secrets are rejected with\n`422` without mutating the active revision.\n\n- Enforced strictly by Casbin (`x-authz: {obj: platform_otel, act: write}`).\n",
         "operationId": "putPlatformOtelConfig",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
               "example": {
-                "config_text": "exporters:\n  googlecloud: {}",
+                "config_text": "extensions:\n  health_check:\n    endpoint: 0.0.0.0:13133\nreceivers:\n  otlp:\n    protocols:\n      grpc:\n        endpoint: 0.0.0.0:4317\n      http:\n        endpoint: 0.0.0.0:4318\nexporters:\n  googlecloud:\n    project: hugo-517401\nservice:\n  extensions: [health_check]\n  pipelines:\n    traces:\n      receivers: [otlp]\n      exporters: [googlecloud]\n    metrics:\n      receivers: [otlp]\n      exporters: [googlecloud]\n    logs:\n      receivers: [otlp]\n      exporters: [googlecloud]\n",
                 "exporter_mode": "googlecloud",
                 "project_id": "hugo-517401",
-                "revision": "otel-r8"
+                "reason": "update collector exporter config",
+                "reload_mode": "sighup_then_restart"
               },
               "schema": {
                 "$ref": "#/components/schemas/PlatformOtelConfig"
@@ -39260,17 +41350,43 @@
             "content": {
               "application/json": {
                 "example": {
-                  "config_text": "exporters:\n  googlecloud: {}",
+                  "config_text": "extensions:\n  health_check:\n    endpoint: 0.0.0.0:13133\nreceivers:\n  otlp:\n    protocols:\n      grpc:\n        endpoint: 0.0.0.0:4317\n      http:\n        endpoint: 0.0.0.0:4318\nexporters:\n  googlecloud:\n    project: hugo-517401\nservice:\n  extensions: [health_check]\n  pipelines:\n    traces:\n      receivers: [otlp]\n      exporters: [googlecloud]\n    metrics:\n      receivers: [otlp]\n      exporters: [googlecloud]\n    logs:\n      receivers: [otlp]\n      exporters: [googlecloud]\n",
                   "exporter_mode": "googlecloud",
                   "project_id": "hugo-517401",
-                  "revision": "otel-r8"
+                  "reload_mode": "sighup_then_restart",
+                  "revision": "otel-r2",
+                  "revision_number": 2,
+                  "status": "validated"
                 },
                 "schema": {
                   "$ref": "#/components/schemas/PlatformOtelConfig"
                 }
               }
             },
-            "description": "OK"
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always `no-store`.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Commit": {
+                "description": "9-character lowercase commit short hash (or dev) of the responding API instance.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateRemaining"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -39278,8 +41394,20 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
         },
         "security": [
@@ -39299,22 +41427,35 @@
           "act": "write",
           "obj": "platform_otel"
         },
-        "x-status": "planned",
-        "x-ticket": "CR-014"
+        "x-status": "implemented",
+        "x-ticket": "CAP-PLAT-OTEL-SUPERVISOR"
       }
     },
     "/api/v1/platform/otel/reload": {
       "post": {
+        "description": "Atomically writes the latest validated Platform OpenTelemetry Collector\nconfiguration (`tmp` + `fsync` + `rename`), attempts hot reload (`SIGHUP`\nor reload hook) first, falls back to a supervised restart if hot reload\nfails or is unsupported, and verifies post-action collector `/healthz`\nbefore reporting `health: ok`. If `/healthz` remains unhealthy, rolls back\nto the prior known-good configuration and fails closed with `503`.\n\n- Enforced strictly by Casbin (`x-authz: {obj: platform_otel, act: admin}`).\n",
         "operationId": "reloadPlatformOtelConfig",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
         "responses": {
           "200": {
             "content": {
               "application/json": {
                 "example": {
+                  "active_revision": "otel-r2",
                   "exporter_mode": "googlecloud",
                   "health": "ok",
+                  "last_action": "reload",
+                  "last_action_mode": "sighup",
+                  "last_action_outcome": "ok",
                   "project_id": "hugo-517401",
                   "reload_mode": "sighup_then_restart",
+                  "restart_count": 0,
+                  "revision_number": 2,
+                  "rolled_back": false,
                   "service": "hugo-otel-collector"
                 },
                 "schema": {
@@ -39322,7 +41463,30 @@
                 }
               }
             },
-            "description": "OK"
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always `no-store`.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Commit": {
+                "description": "9-character lowercase commit short hash (or dev) of the responding API instance.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateRemaining"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -39330,8 +41494,20 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
         },
         "security": [
@@ -39351,22 +41527,35 @@
           "act": "admin",
           "obj": "platform_otel"
         },
-        "x-status": "planned",
-        "x-ticket": "CR-014"
+        "x-status": "implemented",
+        "x-ticket": "CAP-PLAT-OTEL-SUPERVISOR"
       }
     },
     "/api/v1/platform/otel/restart": {
       "post": {
+        "description": "Performs a supervised restart of the Platform OpenTelemetry Collector\nprocess, writes an immutable `platform_admin_audit` record before the\nrestart, and verifies post-action `/healthz` before reporting `health: ok`.\nFails closed with `503` if the collector fails to become healthy.\n\n- Enforced strictly by Casbin (`x-authz: {obj: platform_otel, act: admin}`).\n",
         "operationId": "restartPlatformOtel",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
         "responses": {
           "200": {
             "content": {
               "application/json": {
                 "example": {
+                  "active_revision": "otel-r2",
                   "exporter_mode": "googlecloud",
                   "health": "ok",
+                  "last_action": "restart",
+                  "last_action_mode": "supervised_restart",
+                  "last_action_outcome": "ok",
                   "project_id": "hugo-517401",
                   "reload_mode": "supervised_restart",
+                  "restart_count": 1,
+                  "revision_number": 2,
+                  "rolled_back": false,
                   "service": "hugo-otel-collector"
                 },
                 "schema": {
@@ -39374,7 +41563,30 @@
                 }
               }
             },
-            "description": "OK"
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always `no-store`.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Commit": {
+                "description": "9-character lowercase commit short hash (or dev) of the responding API instance.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateRemaining"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -39382,8 +41594,17 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
         },
         "security": [
@@ -39403,22 +41624,31 @@
           "act": "admin",
           "obj": "platform_otel"
         },
-        "x-status": "planned",
-        "x-ticket": "CR-014"
+        "x-status": "implemented",
+        "x-ticket": "CAP-PLAT-OTEL-SUPERVISOR"
       }
     },
     "/api/v1/platform/otel/status": {
       "get": {
+        "description": "Returns the current Platform OpenTelemetry Collector runtime status,\nlive `/healthz` verification result, active revision metadata, exporter\nmode, GCP project ID (default `hugo-517401` in managed cloud mode), reload\nmode, restart count, last reload/restart outcome, and recent revision\nhistory. Never returns or logs secret values.\n\n- Enforced strictly by Casbin (`x-authz: {obj: platform_otel, act: read}`).\n",
         "operationId": "getPlatformOtelStatus",
         "responses": {
           "200": {
             "content": {
               "application/json": {
                 "example": {
+                  "active_revision": "otel-r1",
+                  "config_digest": "sha256:6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b",
                   "exporter_mode": "googlecloud",
                   "health": "ok",
+                  "last_action": "bootstrap",
+                  "last_action_mode": "none",
+                  "last_action_outcome": "ok",
                   "project_id": "hugo-517401",
                   "reload_mode": "sighup_then_restart",
+                  "restart_count": 0,
+                  "revision_number": 1,
+                  "rolled_back": false,
                   "service": "hugo-otel-collector"
                 },
                 "schema": {
@@ -39426,7 +41656,30 @@
                 }
               }
             },
-            "description": "OK"
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always `no-store`.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Commit": {
+                "description": "9-character lowercase commit short hash (or dev) of the responding API instance.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateRemaining"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -39434,8 +41687,17 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
         },
         "security": [
@@ -39455,18 +41717,21 @@
           "act": "read",
           "obj": "platform_otel"
         },
-        "x-status": "planned",
-        "x-ticket": "CR-014"
+        "x-status": "implemented",
+        "x-ticket": "CAP-PLAT-OTEL-SUPERVISOR"
       }
     },
     "/api/v1/platform/otel/validate": {
       "post": {
+        "description": "Performs deterministic validation of a candidate Platform OpenTelemetry\nCollector configuration without mutating the active revision, collector\nconfig file, or running process. Rejects malformed YAML, missing required\nsections (`health_check`, `otlp`, `exporters`, `service.pipelines`),\ninvalid exporter/project settings, and embedded plaintext secrets. Never\nechoes or logs secret values.\n\n- Enforced strictly by Casbin (`x-authz: {obj: platform_otel, act: write}`).\n",
         "operationId": "validatePlatformOtelConfig",
         "requestBody": {
           "content": {
             "application/json": {
               "example": {
-                "config_text": "exporters:\n  googlecloud: {}"
+                "config_text": "extensions:\n  health_check:\n    endpoint: 0.0.0.0:13133\nreceivers:\n  otlp:\n    protocols:\n      grpc:\n        endpoint: 0.0.0.0:4317\n      http:\n        endpoint: 0.0.0.0:4318\nexporters:\n  googlecloud:\n    project: hugo-517401\nservice:\n  extensions: [health_check]\n  pipelines:\n    traces:\n      receivers: [otlp]\n      exporters: [googlecloud]\n    metrics:\n      receivers: [otlp]\n      exporters: [googlecloud]\n    logs:\n      receivers: [otlp]\n      exporters: [googlecloud]\n",
+                "exporter_mode": "googlecloud",
+                "project_id": "hugo-517401"
               },
               "schema": {
                 "$ref": "#/components/schemas/PlatformOtelConfig"
@@ -39480,17 +41745,43 @@
             "content": {
               "application/json": {
                 "example": {
+                  "digest": "sha256:6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b",
+                  "exporter_mode": "googlecloud",
                   "messages": [
                     "config accepted"
                   ],
-                  "ok": true
+                  "ok": true,
+                  "project_id": "hugo-517401"
                 },
                 "schema": {
                   "$ref": "#/components/schemas/PlatformConfigValidationResult"
                 }
               }
             },
-            "description": "OK"
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always `no-store`.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Commit": {
+                "description": "9-character lowercase commit short hash (or dev) of the responding API instance.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateRemaining"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -39498,8 +41789,17 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
         },
         "security": [
@@ -39519,8 +41819,8 @@
           "act": "write",
           "obj": "platform_otel"
         },
-        "x-status": "planned",
-        "x-ticket": "CR-014"
+        "x-status": "implemented",
+        "x-ticket": "CAP-PLAT-OTEL-SUPERVISOR"
       }
     },
     "/api/v1/platform/secrets": {
@@ -43061,6 +45361,703 @@
         "x-ticket": "PLG-REGISTRY-API"
       }
     },
+    "/api/v1/research/bundles": {
+      "get": {
+        "description": "Returns a cursor-paginated list of tenant-scoped deep-research bundles\ncreated under Special Research Mode (`CR-009`, `D-054`). Supports optional\nfiltering by `bot_id` and `status`. Enforced by Casbin\n(`x-authz: {obj: research, act: read}`).\n",
+        "operationId": "listResearchBundles",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Cursor"
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "description": "Optional bot ULID filter.",
+            "in": "query",
+            "name": "bot_id",
+            "required": false,
+            "schema": {
+              "pattern": "^[0-9A-Z]{26}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional research bundle status filter.",
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/ResearchStatus"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "items": [
+                    {
+                      "artifact_blob_sha": "sha256:6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b",
+                      "artifact_format": "md",
+                      "bot_id": "01J0ATLS000000000000000001",
+                      "contradictions": [],
+                      "conversation_id": "01J0CONV000000000000000001",
+                      "created_at": "2026-12-10T14:00:00Z",
+                      "id": "01J0RBND000000000000000001",
+                      "note_count": 8,
+                      "query": "Compare enterprise agent orchestration platforms on Q4 revenue, pricing, security compliance, and latency benchmarks.",
+                      "run_id": "01J0RUN0000000000000000001",
+                      "source_count": 8,
+                      "status": "done",
+                      "storage_tier": "cloud",
+                      "sub_questions": [
+                        "What are the reported Q4 revenue figures and market share estimates for leading enterprise agent orchestrators?"
+                      ],
+                      "title": "Q4 Competitive Landscape",
+                      "updated_at": "2026-12-10T14:04:12Z"
+                    }
+                  ]
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchBundleList"
+                }
+              }
+            },
+            "description": "Paginated list of research bundles for the caller's tenant.",
+            "headers": {
+              "Link": {
+                "description": "RFC 8288 pagination link (`rel=\"next\"`) when more items exist.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Commit": {
+                "description": "9-character lowercase commit short hash (or dev) of the responding API instance.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateRemaining"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "List research bundles",
+        "tags": [
+          "research"
+        ],
+        "x-audience": "external",
+        "x-authz": {
+          "act": "read",
+          "obj": "research"
+        },
+        "x-status": "implemented",
+        "x-ticket": "CAP-RESEARCH-API"
+      },
+      "post": {
+        "description": "Creates a tenant-scoped deep-research bundle, writes an immutable policy\nand audit row before commit, and dispatches execution to the active bot\ncompanion (or local gatherer / command queue when offline). Supports\nprincipal-scoped `Idempotency-Key` replay with `409 Conflict` on payload\nmismatch. Enforced by Casbin (`x-authz: {obj: research, act: write}`).\n",
+        "operationId": "createResearchBundle",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "artifact_format": "md",
+                "bot_id": "01J0ATLS000000000000000001",
+                "query": "Compare enterprise agent orchestration platforms on Q4 revenue, pricing, security compliance, and latency benchmarks.",
+                "storage_tier": "cloud",
+                "title": "Q4 Competitive Landscape"
+              },
+              "schema": {
+                "$ref": "#/components/schemas/CreateResearchBundleRequest"
+              }
+            }
+          },
+          "description": "Research bundle creation request payload.",
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "artifact_format": "md",
+                  "bot_id": "01J0ATLS000000000000000001",
+                  "contradictions": [],
+                  "created_at": "2026-12-10T14:00:00Z",
+                  "dispatch_mode": "local",
+                  "id": "01J0RBND000000000000000001",
+                  "notes": [],
+                  "query": "Compare enterprise agent orchestration platforms on Q4 revenue, pricing, security compliance, and latency benchmarks.",
+                  "sources": [],
+                  "status": "decomposing",
+                  "storage_tier": "cloud",
+                  "sub_questions": [
+                    "What are the reported Q4 revenue figures and market share estimates for leading enterprise agent orchestrators?"
+                  ],
+                  "title": "Q4 Competitive Landscape",
+                  "updated_at": "2026-12-10T14:00:00Z"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchBundleDetail"
+                }
+              }
+            },
+            "description": "Research bundle created and dispatched.",
+            "headers": {
+              "Idempotency-Replayed": {
+                "description": "Set to `true` when serving a replayed idempotent response.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "description": "Canonical URI of the created research bundle.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Commit": {
+                "description": "9-character lowercase commit short hash (or dev) of the responding API instance.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateRemaining"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "Create and dispatch a research bundle",
+        "tags": [
+          "research"
+        ],
+        "x-audience": "external",
+        "x-authz": {
+          "act": "write",
+          "obj": "research"
+        },
+        "x-status": "implemented",
+        "x-ticket": "CAP-RESEARCH-API"
+      }
+    },
+    "/api/v1/research/bundles/{id}": {
+      "delete": {
+        "description": "Cancels an active tenant-scoped research bundle, writes an immutable\npolicy and audit row before commit, forwards cancellation to the active\nbot companion (or enqueues a cancel command when offline), and marks the\nbundle status `failed`. Cross-tenant or missing IDs always return\n`404 not_found` without leaking existence. Enforced by Casbin\n(`x-authz: {obj: research, act: write}`).\n",
+        "operationId": "cancelResearchBundle",
+        "parameters": [
+          {
+            "description": "Research bundle ULID.",
+            "example": "01J0RBND000000000000000001",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "artifact_format": "md",
+                  "bot_id": "01J0ATLS000000000000000001",
+                  "contradictions": [],
+                  "created_at": "2026-12-10T14:00:00Z",
+                  "id": "01J0RBND000000000000000001",
+                  "query": "Compare enterprise agent orchestration platforms on Q4 revenue, pricing, security compliance, and latency benchmarks.",
+                  "status": "failed",
+                  "storage_tier": "cloud",
+                  "sub_questions": [
+                    "What are the reported Q4 revenue figures and market share estimates for leading enterprise agent orchestrators?"
+                  ],
+                  "title": "Q4 Competitive Landscape",
+                  "updated_at": "2026-12-10T14:05:00Z"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchBundle"
+                }
+              }
+            },
+            "description": "Research bundle canceled.",
+            "headers": {
+              "Idempotency-Replayed": {
+                "description": "Set to `true` when serving a replayed idempotent response.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Commit": {
+                "description": "9-character lowercase commit short hash (or dev) of the responding API instance.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateRemaining"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "Cancel an active research bundle",
+        "tags": [
+          "research"
+        ],
+        "x-audience": "external",
+        "x-authz": {
+          "act": "write",
+          "obj": "research"
+        },
+        "x-status": "implemented",
+        "x-ticket": "CAP-RESEARCH-API"
+      },
+      "get": {
+        "description": "Returns a tenant-scoped research bundle including decomposed\nsub-questions, tainted source ledger (`gatherer_sources`), extracted\nstructured notes (`gatherer_notes`), detected contradictions, and optional\nshort-lived signed Cloud artifact download URL. Cross-tenant or missing\nIDs always return `404 not_found` without leaking existence. Enforced by\nCasbin (`x-authz: {obj: research, act: read}`).\n",
+        "operationId": "getResearchBundle",
+        "parameters": [
+          {
+            "description": "Research bundle ULID.",
+            "example": "01J0RBND000000000000000001",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "artifact_blob_sha": "sha256:6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b",
+                  "artifact_format": "md",
+                  "bot_id": "01J0ATLS000000000000000001",
+                  "contradictions": [
+                    {
+                      "claim_a": "Competitor Alpha Q4 revenue reached $120M per press release.",
+                      "claim_b": "Independent analyst filing estimates Competitor Alpha Q4 revenue at $85M.",
+                      "resolution": "Unresolved figure discrepancy ($120M vs $85M); verify against audited annual filing.",
+                      "source_a": "Competitor Alpha Q4 Press Release",
+                      "source_b": "Gartner/Analyst Q4 Market Filing",
+                      "topic": "Q4 Revenue"
+                    }
+                  ],
+                  "conversation_id": "01J0CONV000000000000000001",
+                  "created_at": "2026-12-10T14:00:00Z",
+                  "id": "01J0RBND000000000000000001",
+                  "note_count": 1,
+                  "notes": [
+                    {
+                      "bundle_id": "01J0RBND000000000000000001",
+                      "claim": "Q4 Revenue: Competitor Alpha reported $120M in Q4 revenue.",
+                      "confidence": "high",
+                      "created_at": "2026-12-10T14:02:01Z",
+                      "excerpt": "Competitor Alpha Q4 press release states $120M quarterly revenue across enterprise accounts.",
+                      "id": "01J0GNOT000000000000000001",
+                      "source_id": "01J0GSRC000000000000000001",
+                      "sub_question_idx": 0
+                    }
+                  ],
+                  "query": "Compare enterprise agent orchestration platforms on Q4 revenue, pricing, security compliance, and latency benchmarks.",
+                  "run_id": "01J0RUN0000000000000000001",
+                  "source_count": 1,
+                  "sources": [
+                    {
+                      "bundle_id": "01J0RBND000000000000000001",
+                      "content_hash": "1111111111111111111111111111111111111111111111111111111111111111",
+                      "fetched_at": "2026-12-10T14:01:02Z",
+                      "id": "01J0GSRC000000000000000001",
+                      "snapshot_blob_sha": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+                      "source_kind": "web",
+                      "tainted": true,
+                      "title": "Competitor Alpha Q4 Press Release",
+                      "uri": "https://news.competitor-alpha.example/q4-results"
+                    }
+                  ],
+                  "status": "done",
+                  "storage_tier": "cloud",
+                  "sub_questions": [
+                    "What are the reported Q4 revenue figures and market share estimates for leading enterprise agent orchestrators?"
+                  ],
+                  "title": "Q4 Competitive Landscape",
+                  "updated_at": "2026-12-10T14:04:12Z"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchBundleDetail"
+                }
+              }
+            },
+            "description": "Research bundle detail including sub-questions, source ledger, notes, and contradictions.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always `no-store` so signed artifact URLs are never cached by intermediaries.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Commit": {
+                "description": "9-character lowercase commit short hash (or dev) of the responding API instance.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateRemaining"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "Inspect a research bundle",
+        "tags": [
+          "research"
+        ],
+        "x-audience": "external",
+        "x-authz": {
+          "act": "read",
+          "obj": "research"
+        },
+        "x-status": "implemented",
+        "x-ticket": "CAP-RESEARCH-API"
+      }
+    },
+    "/api/v1/research/bundles/{id}/export": {
+      "get": {
+        "description": "Streams the compiled cited research deliverable for a tenant-scoped bundle\nin Markdown (`md`), HTML (`html`), or PDF (`pdf`) format. When\n`redirect=true` and a Cloud signed download URL is available for the\npersisted artifact blob, responds with `302 Found` and a short-lived\npre-signed `Location` header. Cross-tenant or missing IDs always return\n`404 not_found` without leaking existence. Enforced by Casbin\n(`x-authz: {obj: research, act: read}`).\n",
+        "operationId": "exportResearchArtifact",
+        "parameters": [
+          {
+            "description": "Research bundle ULID.",
+            "example": "01J0RBND000000000000000001",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Target deliverable format (`md`, `html`, or `pdf`). Defaults to `md`.",
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/ResearchArtifactFormat"
+            }
+          },
+          {
+            "description": "When `true` and a pre-signed Cloud artifact URL is available, respond with `302 Found` redirecting to the signed URL.",
+            "in": "query",
+            "name": "redirect",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/pdf": {
+                "example": "%PDF-1.4",
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "text/html": {
+                "example": "\u003c!doctype html\u003e\u003chtml\u003e\u003cbody\u003e\u003ch1\u003eQ4 Competitive Landscape\u003c/h1\u003e\u003c/body\u003e\u003c/html\u003e",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "text/markdown": {
+                "example": "# Q4 Competitive Landscape\n\n## Executive Summary\nCompiled research bundle with inline citations [1].\n",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Compiled cited research deliverable streamed in the requested format.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always `no-store` so exported deliverables are never cached by intermediaries.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Disposition": {
+                "description": "Suggested attachment filename for the exported deliverable.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Artifact-Sha256": {
+                "description": "Lowercase hex SHA-256 digest of the exported deliverable bytes.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Commit": {
+                "description": "9-character lowercase commit short hash (or dev) of the responding API instance.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateRemaining"
+              }
+            }
+          },
+          "302": {
+            "description": "Redirects to a short-lived pre-signed Cloud artifact download URL.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always `no-store` so signed redirect URLs are never cached by intermediaries.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "description": "Short-lived pre-signed HTTP GET URL for direct artifact download from Cloud object storage.",
+                "required": true,
+                "schema": {
+                  "format": "uri",
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Commit": {
+                "description": "9-character lowercase commit short hash (or dev) of the responding API instance.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateRemaining"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "Export compiled research artifact",
+        "tags": [
+          "research"
+        ],
+        "x-audience": "external",
+        "x-authz": {
+          "act": "read",
+          "obj": "research"
+        },
+        "x-status": "implemented",
+        "x-ticket": "CAP-RESEARCH-API"
+      }
+    },
     "/api/v1/routines/{routineId}": {
       "delete": {
         "description": "Deletes a routine and its child triggers, runs, steps, and step runs from\nthe cloud store and enqueues a `routine.delete` sync command for the\nbot's lease holder. Cross-tenant or unknown `routineId` returns `404 not_found`.\n",
@@ -44592,6 +47589,477 @@
         },
         "x-status": "implemented",
         "x-ticket": "API-RUNS"
+      }
+    },
+    "/api/v1/showcase-templates": {
+      "get": {
+        "description": "Lists the first-class bot and task templates for every hugo.smldev.net use case\n(AT HOME, AT WORK, FOR BUILDERS, FOR FOUNDERS), in the website's order.\n\n- Templates are a read-only, versioned catalog compiled into the cloud binary\n  (`internal/roster/showcase/manifests/*.yaml`); every template is validated against\n  the integration catalog, schedule parser, DAG validator and CEL compiler at load.\n- Enforced by Casbin (`x-authz: {obj: showcase_template, act: read}`) in domain `acct:\u003caccount_id\u003e`.\n- `realm` filters to one website realm; an unknown realm returns `422 validation_failed`.\n",
+        "operationId": "listShowcaseTemplates",
+        "parameters": [
+          {
+            "description": "Website realm to filter by.",
+            "in": "query",
+            "name": "realm",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/ShowcaseRealm"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "items": [
+                    {
+                      "bot_count": 1,
+                      "creation_modes": [
+                        "scheduled_routine",
+                        "watch_trigger",
+                        "dag_pipeline"
+                      ],
+                      "gaps": [
+                        "G-049",
+                        "G-053"
+                      ],
+                      "headline": "Revenue Guardian \u0026 Content Engine",
+                      "id": "founder-ops",
+                      "integrations": [
+                        "stripe",
+                        "research-news",
+                        "web",
+                        "slack"
+                      ],
+                      "rank": 1,
+                      "realm": "for_founders",
+                      "routine_count": 2,
+                      "summary": "Nightly Stripe guard with pre-AI checks and a weekly LinkedIn draft; charges, refunds and posts always ask.",
+                      "time_tag": "24/7 Business Pulse"
+                    }
+                  ]
+                },
+                "schema": {
+                  "properties": {
+                    "items": {
+                      "items": {
+                        "$ref": "#/components/schemas/ShowcaseTemplateSummary"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "items"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Templates in website order.",
+            "headers": {
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateRemaining"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "List showcase bot task templates",
+        "tags": [
+          "showcase"
+        ],
+        "x-audience": "external",
+        "x-authz": {
+          "act": "read",
+          "obj": "showcase_template"
+        },
+        "x-status": "implemented",
+        "x-ticket": "CAP-SHOWCASE-TASKS"
+      }
+    },
+    "/api/v1/showcase-templates/{templateId}": {
+      "get": {
+        "description": "Returns one template: the verbatim website copy, variables, resolved tool bindings\n(with the policy action kind each tool is gated as), skills, prerequisites, bots,\noptional channel, routines (triggers, multi-stage DAG steps), policy rules and outputs.\n\n- Enforced by Casbin (`x-authz: {obj: showcase_template, act: read}`).\n- Unknown `templateId` returns `404 not_found`.\n",
+        "operationId": "getShowcaseTemplate",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ShowcaseTemplateId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "bot_count": 1,
+                  "bots": [
+                    {
+                      "approval_mode": "ask",
+                      "grants": [
+                        {
+                          "kind": "builtin",
+                          "ref": "files"
+                        }
+                      ],
+                      "instructions": "Sort receipts locally.",
+                      "key": "ledger",
+                      "memory_on": false,
+                      "name": "Ledger",
+                      "placement": "local"
+                    }
+                  ],
+                  "creation_modes": [
+                    "interactive_task",
+                    "local_only"
+                  ],
+                  "gaps": [
+                    "G-054"
+                  ],
+                  "headline": "Private Financial Sorting",
+                  "id": "home-finances",
+                  "integrations": [],
+                  "outputs": {
+                    "deliver": "workspace",
+                    "description": "Workbook in the workspace."
+                  },
+                  "policy_rules": [
+                    {
+                      "bot": "ledger",
+                      "reason": "Nothing leaves this device.",
+                      "rule_id": "block-egress",
+                      "then": "deny",
+                      "when_cel": "action.bot == \"{{bot.id}}\" \u0026\u0026 action.kind in [\"send\", \"share\", \"publish\"]"
+                    }
+                  ],
+                  "prerequisites": [
+                    {
+                      "kind": "model",
+                      "note": "Run a local OpenAI-compatible model server.",
+                      "ref": "openaicompat"
+                    }
+                  ],
+                  "rank": 3,
+                  "realm": "at_home",
+                  "routine_count": 1,
+                  "routines": [
+                    {
+                      "bot": "ledger",
+                      "enabled": true,
+                      "instruction": "Sort the receipts into the workbook.",
+                      "key": "sort-receipts",
+                      "name": "Sort receipts",
+                      "remember_items": false,
+                      "retry": "none",
+                      "triggers": [
+                        {
+                          "kind": "manual",
+                          "spec": {}
+                        }
+                      ],
+                      "workflow_mode": "single"
+                    }
+                  ],
+                  "summary": "Local-only receipt sorting with a pinned local model and no egress.",
+                  "time_tag": "Weekend Admin",
+                  "tools": [
+                    {
+                      "builtin": true,
+                      "catalog_ask": false,
+                      "kind": "read",
+                      "name": "read_file",
+                      "purpose": "Read receipts in the inbox folder.",
+                      "read_only": true,
+                      "tool": "read_file"
+                    }
+                  ],
+                  "variables": [
+                    {
+                      "default": 2026,
+                      "description": "Tax year to sort.",
+                      "key": "tax_year",
+                      "type": "int"
+                    }
+                  ],
+                  "website": {
+                    "ask": "\"Sort my receipts into a tax workbook without anything leaving this laptop.\"",
+                    "headline": "Private Financial Sorting",
+                    "human_control": "Every script run and file write waits for your approval.",
+                    "outcome": "A finished workbook, privately.",
+                    "source": "smlsr/HuGo-Web@656bfd96 src/data/scenarios.ts#home-finances",
+                    "time_tag": "Weekend Admin",
+                    "tools_used": [
+                      "Local Model"
+                    ],
+                    "what_hugo_does": [
+                      "Reads every receipt in your tax inbox."
+                    ]
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ShowcaseTemplate"
+                }
+              }
+            },
+            "description": "The template.",
+            "headers": {
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateRemaining"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "Get a showcase template",
+        "tags": [
+          "showcase"
+        ],
+        "x-audience": "external",
+        "x-authz": {
+          "act": "read",
+          "obj": "showcase_template"
+        },
+        "x-status": "implemented",
+        "x-ticket": "CAP-SHOWCASE-TASKS"
+      }
+    },
+    "/api/v1/showcase-templates/{templateId}/plan": {
+      "post": {
+        "description": "Renders a template with variable overrides into the ordered list of existing API\ncalls that instantiate it: `importBot` for each bot, one `putPolicyRules` (applied\nbefore any channel or routine so org `ask`/`deny` guardrails are live first; `D-079`),\noptional `createChannel`, and `createRoutine` for each routine. Rendering has no side\neffects; the caller (Web, Flutter, `hugo showcase create`, or any API client) executes\nthe steps with its own credentials, so each step is authorized by that step's own\n`x-authz`.\n\n- Bodies may contain `{{bots.\u003ckey\u003e.id}}` / `{{channel.id}}` references to ids\n  created by earlier steps (listed in `requires`); the client substitutes them.\n- Credentials and secrets are never part of a plan; they are listed in `prerequisites`.\n- Enforced by Casbin (`x-authz: {obj: showcase_template, act: read}`).\n- Unknown `templateId` returns `404 not_found`; an unknown variable, a wrong type,\n  template delimiters (`{{`/`}}`), an invalid rendered schedule/DAG/check, or a value\n  unsafe inside a policy expression returns `422 validation_failed`.\n",
+        "operationId": "planShowcaseTemplate",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ShowcaseTemplateId"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "founderThreshold": {
+                  "summary": "Raise the enterprise invoice threshold",
+                  "value": {
+                    "variables": {
+                      "alert_channel": "#revenue",
+                      "enterprise_invoice_min_usd": 2500
+                    }
+                  }
+                }
+              },
+              "schema": {
+                "$ref": "#/components/schemas/ShowcasePlanRequest"
+              }
+            }
+          },
+          "description": "Optional typed variable overrides; omitted variables use their defaults.",
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "gaps": [
+                    "G-049"
+                  ],
+                  "headline": "Revenue Guardian \u0026 Content Engine",
+                  "prerequisites": [
+                    {
+                      "kind": "integration",
+                      "note": "Connect Stripe with a restricted read key.",
+                      "ref": "stripe"
+                    }
+                  ],
+                  "realm": "for_founders",
+                  "steps": [
+                    {
+                      "authz": {
+                        "act": "write",
+                        "obj": "bot"
+                      },
+                      "binds": "bots.guardian",
+                      "body": {
+                        "bot": {
+                          "approval_mode": "auto",
+                          "instructions": "You guard revenue.",
+                          "memory_on": true,
+                          "name": "Revenue Guardian",
+                          "placement": "host_with_failover"
+                        },
+                        "grants": [
+                          {
+                            "kind": "connector",
+                            "ref": "stripe"
+                          }
+                        ]
+                      },
+                      "key": "bot:guardian",
+                      "method": "POST",
+                      "operation": "importBot",
+                      "path": "/api/v1/bots/import"
+                    },
+                    {
+                      "authz": {
+                        "act": "write",
+                        "obj": "routine"
+                      },
+                      "body": {
+                        "enabled": true,
+                        "instruction": "Investigate failed enterprise invoices.",
+                        "name": "Nightly Stripe churn and failed-invoice guard",
+                        "remember_items": true,
+                        "retry": "safe",
+                        "triggers": [
+                          {
+                            "kind": "schedule",
+                            "spec": {
+                              "cron": "0 2 * * *",
+                              "tz": "America/New_York"
+                            }
+                          }
+                        ],
+                        "workflow_mode": "dag"
+                      },
+                      "key": "routine:nightly-revenue",
+                      "method": "POST",
+                      "operation": "createRoutine",
+                      "path": "/api/v1/bots/{botId}/routines",
+                      "path_params": {
+                        "botId": "{{bots.guardian.id}}"
+                      },
+                      "requires": [
+                        "bots.guardian"
+                      ]
+                    }
+                  ],
+                  "template_id": "founder-ops",
+                  "tools": [
+                    {
+                      "builtin": false,
+                      "catalog_ask": true,
+                      "integration": "stripe",
+                      "kind": "pay",
+                      "name": "stripe__create_charge",
+                      "purpose": "Retry a charge after explicit approval.",
+                      "read_only": false,
+                      "tool": "create_charge"
+                    }
+                  ],
+                  "variables": {
+                    "enterprise_invoice_min_usd": 2500
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ShowcasePlan"
+                }
+              }
+            },
+            "description": "The creation plan.",
+            "headers": {
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateRemaining"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "Render a showcase template into a creation plan",
+        "tags": [
+          "showcase"
+        ],
+        "x-audience": "external",
+        "x-authz": {
+          "act": "read",
+          "obj": "showcase_template"
+        },
+        "x-status": "implemented",
+        "x-ticket": "CAP-SHOWCASE-TASKS"
       }
     },
     "/api/v1/sign-in-requests": {
@@ -50548,6 +54016,9 @@
     },
     {
       "name": "tunnel"
+    },
+    {
+      "name": "showcase"
     },
     {
       "name": "hugo-boxd"
