@@ -644,6 +644,7 @@ func policyMoreRestrictive(a, b modelselect.EffectiveModelPolicy) bool {
 }
 
 type preparedSelection struct {
+	ctx           context.Context
 	combinedEff   modelselect.EffectiveModelPolicy
 	strictestRole string
 	effectiveSel  modelselect.ModelSelection
@@ -651,9 +652,10 @@ type preparedSelection struct {
 }
 
 // prepareSelectionForPolicy resolves the caller's strictest-wins policy across
-// every Casbin role held by principal. For multi-role callers it pre-evaluates
-// sel against the combined EffectiveModelPolicy so stricter secondary roles can
-// never be bypassed via roles[0].
+// every Casbin role held by principal. For multi-role callers it attaches the
+// pre-intersected combinedEff via selector.WithEffectivePolicyOverride so
+// *selector.Service evaluates candidate filtering, reasoning-effort clamping,
+// cloud prompt staging, and receipt persistence directly against combinedEff.
 func (h *Handler) prepareSelectionForPolicy(
 	ctx context.Context,
 	principal authzenforcer.Principal,
@@ -665,10 +667,11 @@ func (h *Handler) prepareSelectionForPolicy(
 ) (preparedSelection, error) {
 	roles := h.resolveCallerRoles(ctx, principal)
 	if len(roles) == 0 {
-		return preparedSelection{effectiveSel: sel}, nil
+		return preparedSelection{ctx: ctx, effectiveSel: sel}, nil
 	}
 	if len(roles) == 1 || h.policies == nil {
 		return preparedSelection{
+			ctx:           ctx,
 			strictestRole: roles[0],
 			effectiveSel:  sel,
 		}, nil
@@ -678,39 +681,53 @@ func (h *Handler) prepareSelectionForPolicy(
 	if err != nil {
 		return preparedSelection{}, err
 	}
+	selCtx := selector.WithEffectivePolicyOverride(ctx, combinedEff)
+	effectiveSel := sel
 
-	eval := selector.NewPolicyEvaluator(selector.NewAuditRecorder(h.policyAudit))
-	var evaluated selector.EvaluatedSelection
-	if isTestProfile {
-		evaluated, err = eval.EvaluateTestProfileRequest(ctx, combinedEff, sel, callerID, botID)
+	// *selector.Service honors EffectivePolicyOverrideFromContext natively
+	// before candidate filtering, effort clamping, staging, and receipt writes.
+	// Pass the canonical sorted role set as ActorRole for stable idempotency
+	// fingerprinting; keep strictestRole + pre-validation for custom/fake impls.
+	actorRole := strictestRole
+	if _, isNative := h.selector.(*selector.Service); isNative {
+		actorRole = strings.Join(roles, ",")
 	} else {
-		evaluated, err = eval.EvaluateRequest(ctx, combinedEff, sel, callerID, botID)
-	}
-	if err != nil {
-		return preparedSelection{}, err
-	}
-
-	if !isTestProfile && evaluated.EffectiveSelection.Mode == modelselect.SelectionModeManual {
-		cloudCatalog, catErr := h.catalog.ListCloudCandidates(ctx)
-		if catErr != nil {
-			return preparedSelection{}, catErr
+		eval := selector.NewPolicyEvaluator(selector.NewAuditRecorder(h.policyAudit))
+		var evaluated selector.EvaluatedSelection
+		if isTestProfile {
+			evaluated, err = eval.EvaluateTestProfileRequest(ctx, combinedEff, sel, callerID, botID)
+		} else {
+			evaluated, err = eval.EvaluateRequest(ctx, combinedEff, sel, callerID, botID)
 		}
-		if _, err := eval.CheckManualCandidate(ctx, combinedEff, evaluated.EffectiveSelection.ModelRef, cloudCatalog, localCandidates, callerID, botID); err != nil {
+		if err != nil {
 			return preparedSelection{}, err
+		}
+		effectiveSel = evaluated.EffectiveSelection
+
+		if !isTestProfile && evaluated.EffectiveSelection.Mode == modelselect.SelectionModeManual {
+			cloudCatalog, catErr := h.catalog.ListCloudCandidates(ctx)
+			if catErr != nil {
+				return preparedSelection{}, catErr
+			}
+			if _, err := eval.CheckManualCandidate(ctx, combinedEff, evaluated.EffectiveSelection.ModelRef, cloudCatalog, localCandidates, callerID, botID); err != nil {
+				return preparedSelection{}, err
+			}
 		}
 	}
 
 	return preparedSelection{
+		ctx:           selCtx,
 		combinedEff:   combinedEff,
-		strictestRole: strictestRole,
-		effectiveSel:  evaluated.EffectiveSelection,
+		strictestRole: actorRole,
+		effectiveSel:  effectiveSel,
 		multiRole:     true,
 	}, nil
 }
 
-// verifyMultiRoleDecision post-validates a selector decision against the
-// combined multi-role EffectiveModelPolicy (handling split constraints where
-// different roles restrict different axes such as allowlist vs cost tier).
+// verifyMultiRoleDecision is a non-mutating fail-closed guard verifying that a
+// selector decision satisfies the combined multi-role EffectiveModelPolicy
+// (including ReasoningEffort ceiling, preventing any custom/fake ModelSelector
+// from returning an unclamped staged prompt or receipt).
 func (h *Handler) verifyMultiRoleDecision(
 	ctx context.Context,
 	prep preparedSelection,
@@ -787,7 +804,14 @@ func (h *Handler) verifyMultiRoleDecision(
 		}
 	}
 
-	dec.ReasoningEffort = modelselect.ClampReasoningEffort(dec.ReasoningEffort, policy.MaxReasoningEffort)
+	eff := dec.ReasoningEffort
+	if eff == "" {
+		eff = modelselect.ReasoningEffortAuto
+	}
+	if modelselect.ClampReasoningEffort(eff, policy.MaxReasoningEffort) != eff {
+		evictIfStaged()
+		return modelselect.SelectDecision{}, fmt.Errorf("%w: reasoning_effort %q exceeds combined role max_reasoning_effort %q", modelselect.ErrModelPolicyViolation, eff, policy.MaxReasoningEffort)
+	}
 	_ = callerID
 	_ = botID
 	return dec, nil

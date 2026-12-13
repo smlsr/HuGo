@@ -257,7 +257,7 @@ func (h *Handler) handleSelectCore(
 		selectorBotID = "_inference"
 	}
 
-	dec, err := h.selector.SelectAndStage(ctx, modelselect.SelectRequest{
+	dec, err := h.selector.SelectAndStage(prep.ctx, modelselect.SelectRequest{
 		BotID:           selectorBotID,
 		ConversationID:  in.conversationID,
 		ActorUserID:     callerID,
@@ -559,7 +559,7 @@ func (h *Handler) CreateConversationRun(w http.ResponseWriter, r *http.Request, 
 				return
 			}
 
-			dec, err := h.selector.SelectAndStage(ctx, modelselect.SelectRequest{
+			dec, err := h.selector.SelectAndStage(prep.ctx, modelselect.SelectRequest{
 				BotID:           botID,
 				ConversationID:  convID,
 				ActorUserID:     caller,

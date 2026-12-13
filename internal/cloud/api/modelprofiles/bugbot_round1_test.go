@@ -1198,3 +1198,280 @@ func TestBugbot8_PaginationValidationLinkHeaderAndSelectValidation(t *testing.T)
 		t.Fatalf("invalid origin pointer=%q want /origin", prob.Pointer)
 	}
 }
+
+// TestBugbotR2_1_MultiRoleOrthogonalAutoSelectionAndNoOrphanReceipts verifies Bugbot R2 Finding #1:
+// multi-role callers with orthogonal role restrictions (e.g. Role A allowlist + Role B cost tier)
+// evaluate candidate filtering directly against the pre-intersected combinedEff policy inside
+// ModelSelector.SelectAndStage and ModelSelector.TestProfile — selecting a valid permitted model
+// without 403, and returning 403 with ZERO orphan SelectionReceipts when the intersection is empty.
+func TestBugbotR2_1_MultiRoleOrthogonalAutoSelectionAndNoOrphanReceipts(t *testing.T) {
+	env := newTestEnv(t)
+	owner := principalFor(acmeAccountID, acmeOwnerID)
+	dualUserID := corestore.NewULID()
+	dualUser := principalFor(acmeAccountID, dualUserID)
+
+	// Assign BOTH admin and member roles to dualUser.
+	dom := authzenforcer.DomainForAccount(acmeAccountID)
+	for _, role := range []string{"role:admin", "role:member"} {
+		if _, err := env.enforcer.AddGroupingPolicy(context.Background(), "user:"+dualUserID, role, dom); err != nil {
+			t.Fatalf("AddGroupingPolicy(%s): %v", role, err)
+		}
+	}
+
+	// Role A (admin): allows only cloud:google/*, unlimited cost tier.
+	rAdmin := env.do(owner, http.MethodPut, "/api/v1/model-policy", map[string]any{
+		"role_name":            "admin",
+		"lock_mode":            "curated",
+		"allowed_modes":        []string{"cloud", "profile", "manual"},
+		"allowed_cloud_models": []string{"cloud:google/*"},
+		"max_cost_tier":        "unlimited",
+		"max_reasoning_effort": "high",
+	}, nil)
+	if rAdmin.Code != http.StatusOK {
+		t.Fatalf("put admin policy status=%d; body=%s", rAdmin.Code, rAdmin.Body.String())
+	}
+	var adminPol gen.AccountModelPolicy
+	env.decodeJSON(rAdmin, &adminPol)
+
+	// Role B (member): no allowlist restriction, but caps max_cost_tier=economy.
+	// Note pickStrictestRole prefers member (economy < unlimited) over admin, so a
+	// single-role ModelSelector would filter only by economy (picking Anthropic Haiku
+	// or OpenAI mini) and then fail post-check with 403 + an orphan receipt!
+	rMember := env.do(owner, http.MethodPut, "/api/v1/model-policy", map[string]any{
+		"role_name":            "member",
+		"lock_mode":            "curated",
+		"allowed_modes":        []string{"cloud", "profile", "manual"},
+		"max_cost_tier":        "economy",
+		"max_reasoning_effort": "high",
+	}, nil)
+	if rMember.Code != http.StatusOK {
+		t.Fatalf("put member policy status=%d; body=%s", rMember.Code, rMember.Body.String())
+	}
+
+	// 1. Auto cloud selection on /bots/{botId}/runs/select MUST succeed with 200 OK
+	// and pick cloud:google/gemini-3-flash (the unique google + economy candidate).
+	rBotSelect := env.do(dualUser, http.MethodPost, "/api/v1/bots/"+atlasBotID+"/runs/select", map[string]any{
+		"selection":      map[string]any{"mode": "cloud"},
+		"task_excerpt":   "quick lookup",
+		"prompt_payload": map[string]any{"text": "quick lookup"},
+		"stage_prompt":   true,
+	}, nil)
+	if rBotSelect.Code != http.StatusOK {
+		t.Fatalf("orthogonal multi-role cloud auto select status=%d want 200; body=%s", rBotSelect.Code, rBotSelect.Body.String())
+	}
+	var botDec gen.SelectDecision
+	env.decodeJSON(rBotSelect, &botDec)
+	if botDec.ResolvedTarget != "cloud:google/gemini-3-flash" {
+		t.Fatalf("bot select target=%q want cloud:google/gemini-3-flash", botDec.ResolvedTarget)
+	}
+
+	// 2. Account-wide /inference/select (without bot_id, selectorBotID="_inference") MUST
+	// also evaluate combinedEff directly and pick cloud:google/gemini-3-flash.
+	rInfSelect := env.do(dualUser, http.MethodPost, "/api/v1/inference/select", map[string]any{
+		"selection":    map[string]any{"mode": "cloud"},
+		"task_excerpt": "quick account-wide inference",
+	}, nil)
+	if rInfSelect.Code != http.StatusOK {
+		t.Fatalf("orthogonal multi-role inference select status=%d want 200; body=%s", rInfSelect.Code, rInfSelect.Body.String())
+	}
+	var infDec gen.SelectDecision
+	env.decodeJSON(rInfSelect, &infDec)
+	if infDec.ResolvedTarget != "cloud:google/gemini-3-flash" {
+		t.Fatalf("inference select target=%q want cloud:google/gemini-3-flash", infDec.ResolvedTarget)
+	}
+
+	// 3. TestModelProfile MUST also evaluate combinedEff directly.
+	rProf := env.do(owner, http.MethodPost, "/api/v1/model-profiles", map[string]any{
+		"scope": "account", "slug": "r2-multi-role-prof", "name": "R2 Multi Role Prof",
+		"instructions":       "use Anthropic Opus if available, otherwise fast model",
+		"fallback_model_ref": "cloud:anthropic/claude-opus-4-6",
+	}, nil)
+	if rProf.Code != http.StatusCreated {
+		t.Fatalf("create profile status=%d; body=%s", rProf.Code, rProf.Body.String())
+	}
+	var prof gen.ModelProfile
+	env.decodeJSON(rProf, &prof)
+
+	rTest := env.do(dualUser, http.MethodPost, "/api/v1/model-profiles:test", map[string]any{
+		"profile_id":    prof.Id,
+		"bot_id":        atlasBotID,
+		"sample_prompt": "summarize this email",
+	}, nil)
+	if rTest.Code != http.StatusOK {
+		t.Fatalf("orthogonal multi-role TestModelProfile status=%d want 200; body=%s", rTest.Code, rTest.Body.String())
+	}
+	var testDec gen.SelectDecision
+	env.decodeJSON(rTest, &testDec)
+	if testDec.ResolvedTarget != "cloud:google/gemini-3-flash" {
+		t.Fatalf("TestModelProfile target=%q want cloud:google/gemini-3-flash", testDec.ResolvedTarget)
+	}
+
+	// 4. Disjoint orthogonal constraints (admin allows only flagship Opus, member caps
+	// max_cost_tier=economy) MUST fail with 403 model_not_allowed BEFORE persisting
+	// any SelectionReceipt (zero orphan receipts!).
+	rDisjoint := env.do(owner, http.MethodPut, "/api/v1/model-policy", map[string]any{
+		"role_name":            "admin",
+		"version":              adminPol.Version,
+		"lock_mode":            "curated",
+		"allowed_modes":        []string{"cloud", "profile", "manual"},
+		"allowed_cloud_models": []string{"cloud:anthropic/claude-opus-4-6"},
+		"max_cost_tier":        "unlimited",
+		"max_reasoning_effort": "high",
+	}, nil)
+	if rDisjoint.Code != http.StatusOK {
+		t.Fatalf("put disjoint admin policy status=%d; body=%s", rDisjoint.Code, rDisjoint.Body.String())
+	}
+
+	receiptsBefore := env.receipts.Count(acmeAccountID)
+	rFail := env.do(dualUser, http.MethodPost, "/api/v1/bots/"+atlasBotID+"/runs/select", map[string]any{
+		"selection":      map[string]any{"mode": "cloud"},
+		"task_excerpt":   "cannot satisfy both roles",
+		"prompt_payload": map[string]any{"text": "cannot satisfy both roles"},
+		"stage_prompt":   true,
+	}, nil)
+	env.assertProblem(rFail, http.StatusForbidden, modelprofilesapi.CodeModelNotAllowed)
+	if after := env.receipts.Count(acmeAccountID); after != receiptsBefore {
+		t.Fatalf("disjoint multi-role failure persisted orphan SelectionReceipt(s): before=%d after=%d", receiptsBefore, after)
+	}
+}
+
+// TestBugbotR2_2_MultiRoleClampedEffortPersistedInStageReceiptAndRun verifies Bugbot R2 Finding #2:
+// when a secondary role carries a stricter MaxReasoningEffort ceiling than the role with stricter
+// LockMode, ModelSelector clamps ReasoningEffort against combinedEff BEFORE staging in
+// StagedPromptStore and persisting in SelectionReceiptRepo so CreateConversationRun executes with
+// the clamped effort on both the two-step staged path and the inline path.
+func TestBugbotR2_2_MultiRoleClampedEffortPersistedInStageReceiptAndRun(t *testing.T) {
+	env := newTestEnv(t)
+	owner := principalFor(acmeAccountID, acmeOwnerID)
+	dualUserID := corestore.NewULID()
+	dualUser := principalFor(acmeAccountID, dualUserID)
+
+	dom := authzenforcer.DomainForAccount(acmeAccountID)
+	for _, role := range []string{"role:admin", "role:member"} {
+		if _, err := env.enforcer.AddGroupingPolicy(context.Background(), "user:"+dualUserID, role, dom); err != nil {
+			t.Fatalf("AddGroupingPolicy(%s): %v", role, err)
+		}
+	}
+
+	// Role A (admin): stricter LockMode (curated > unrestricted), high effort ceiling, google-only.
+	// Role B (member): looser LockMode (unrestricted), stricter MaxReasoningEffort (low).
+	// pickStrictestRole selects admin, so ONLY pre-intersected combinedEff enforcement
+	// inside ModelSelector can clamp effort BEFORE staging & receipt persistence!
+	rAdmin := env.do(owner, http.MethodPut, "/api/v1/model-policy", map[string]any{
+		"role_name":            "admin",
+		"lock_mode":            "curated",
+		"allowed_modes":        []string{"cloud", "profile", "manual"},
+		"allowed_cloud_models": []string{"cloud:google/*"},
+		"max_reasoning_effort": "high",
+	}, nil)
+	if rAdmin.Code != http.StatusOK {
+		t.Fatalf("put admin policy status=%d; body=%s", rAdmin.Code, rAdmin.Body.String())
+	}
+	rMember := env.do(owner, http.MethodPut, "/api/v1/model-policy", map[string]any{
+		"role_name":            "member",
+		"lock_mode":            "unrestricted",
+		"allowed_modes":        []string{"cloud", "profile", "manual"},
+		"max_reasoning_effort": "low",
+	}, nil)
+	if rMember.Code != http.StatusOK {
+		t.Fatalf("put member policy status=%d; body=%s", rMember.Code, rMember.Body.String())
+	}
+
+	convID := corestore.NewULID()
+	botCopy := atlasBotID
+	acmeCtx := ports.WithAccount(context.Background(), acmeAccountID)
+	if err := env.botsStore.Conversations().Put(acmeCtx, bots.Conversation{
+		ID: convID, AccountID: acmeAccountID, BotID: &botCopy, Kind: "direct", CreatedAt: env.clock.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("seed conv: %v", err)
+	}
+
+	// Step 1: F22 Select + Stage with reasoning_effort="high".
+	rSel := env.do(dualUser, http.MethodPost, "/api/v1/bots/"+atlasBotID+"/runs/select", map[string]any{
+		"conversation_id": convID,
+		"selection":       map[string]any{"mode": "cloud", "reasoning_effort": "high"},
+		"task_excerpt":    "deep reasoning request",
+		"prompt_payload":  map[string]any{"text": "deep reasoning request"},
+		"stage_prompt":    true,
+	}, nil)
+	if rSel.Code != http.StatusOK {
+		t.Fatalf("select+stage status=%d want 200; body=%s", rSel.Code, rSel.Body.String())
+	}
+	var dec gen.SelectDecision
+	env.decodeJSON(rSel, &dec)
+	if !dec.Staged {
+		t.Fatalf("expected staged=true")
+	}
+	if dec.ReasoningEffort != gen.ModelReasoningEffortLow {
+		t.Fatalf("SelectDecision reasoning_effort=%q want low", dec.ReasoningEffort)
+	}
+
+	// SelectionReceiptRepo MUST have persisted the clamped effort ("low"), NOT "high".
+	rec, err := env.receipts.Get(acmeCtx, dec.SelectionId)
+	if err != nil {
+		t.Fatalf("receipts.Get(%q): %v", dec.SelectionId, err)
+	}
+	if rec.ReasoningEffort != modelselect.ReasoningEffortLow {
+		t.Fatalf("SelectionReceipt persisted unclamped reasoning_effort=%q, want low", rec.ReasoningEffort)
+	}
+
+	// Step 2: CreateConversationRun consuming the staged selection_id MUST execute with
+	// clamped reasoning_effort="low" from StagedPromptStore (in both Run response and forwarded body).
+	rRun := env.do(dualUser, http.MethodPost, "/api/v1/bots/"+atlasBotID+"/conversations/"+convID+"/runs", map[string]any{
+		"selection_id": dec.SelectionId,
+	}, nil)
+	if rRun.Code != http.StatusOK {
+		t.Fatalf("CreateConversationRun(staged) status=%d want 200; body=%s", rRun.Code, rRun.Body.String())
+	}
+	var run gen.Run
+	env.decodeJSON(rRun, &run)
+	if run.ReasoningEffort == nil || *run.ReasoningEffort != string(gen.ModelReasoningEffortLow) {
+		t.Fatalf("staged Run reasoning_effort=%v want low", run.ReasoningEffort)
+	}
+
+	env.forwarder.mu.Lock()
+	fwdBody := append([]byte(nil), env.forwarder.lastBody...)
+	env.forwarder.mu.Unlock()
+	var fwdPayload map[string]any
+	if err := json.Unmarshal(fwdBody, &fwdPayload); err != nil {
+		t.Fatalf("unmarshal forwarded payload: %v", err)
+	}
+	if got, _ := fwdPayload["reasoning_effort"].(string); got != "low" {
+		t.Fatalf("forwarded staged run carried unclamped reasoning_effort=%q, want low", got)
+	}
+
+	// Step 3: Inline CreateConversationRun requesting reasoning_effort="high" MUST also
+	// persist clamped "low" into SelectionReceiptRepo, Run, and forwarded device payload.
+	rInline := env.do(dualUser, http.MethodPost, "/api/v1/bots/"+atlasBotID+"/conversations/"+convID+"/runs", map[string]any{
+		"text":      "inline deep reasoning request",
+		"selection": map[string]any{"mode": "cloud", "reasoning_effort": "high"},
+	}, nil)
+	if rInline.Code != http.StatusOK {
+		t.Fatalf("CreateConversationRun(inline) status=%d want 200; body=%s", rInline.Code, rInline.Body.String())
+	}
+	var inlineRun gen.Run
+	env.decodeJSON(rInline, &inlineRun)
+	if inlineRun.ReasoningEffort == nil || *inlineRun.ReasoningEffort != string(gen.ModelReasoningEffortLow) {
+		t.Fatalf("inline Run reasoning_effort=%v want low", inlineRun.ReasoningEffort)
+	}
+	if inlineRun.SelectionId == nil || *inlineRun.SelectionId == "" {
+		t.Fatalf("expected inline Run selection_id to be populated")
+	}
+	inlineRec, err := env.receipts.Get(acmeCtx, *inlineRun.SelectionId)
+	if err != nil {
+		t.Fatalf("receipts.Get(inline): %v", err)
+	}
+	if inlineRec.ReasoningEffort != modelselect.ReasoningEffortLow {
+		t.Fatalf("inline SelectionReceipt persisted unclamped reasoning_effort=%q, want low", inlineRec.ReasoningEffort)
+	}
+	env.forwarder.mu.Lock()
+	inlineFwdBody := append([]byte(nil), env.forwarder.lastBody...)
+	env.forwarder.mu.Unlock()
+	var inlineFwdPayload map[string]any
+	if err := json.Unmarshal(inlineFwdBody, &inlineFwdPayload); err != nil {
+		t.Fatalf("unmarshal inline forwarded payload: %v", err)
+	}
+	if got, _ := inlineFwdPayload["reasoning_effort"].(string); got != "low" {
+		t.Fatalf("forwarded inline run carried unclamped reasoning_effort=%q, want low", got)
+	}
+}

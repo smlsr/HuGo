@@ -552,7 +552,7 @@ func (h *Handler) TestModelProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	dec, err := h.selector.TestProfile(ctx, modelselect.TestProfileRequest{
+	dec, err := h.selector.TestProfile(prep.ctx, modelselect.TestProfileRequest{
 		BotID:           botID,
 		ActorUserID:     callerID,
 		ActorRole:       prep.strictestRole,
