@@ -1,9 +1,40 @@
 # Default platform token TTL bounds, Acme Robotics tenant token policies, and
 # sample pending companion re-auth fixture (CAP-AUTH-TOKEN-TTL, docs/spec/SEED.md).
+# Includes verbatim SEED-CORE parent rows (acme account, owner@acme.test user,
+# membership) so standalone seed runs satisfy every foreign key without row churn.
 # Idempotent natural-key upserts; running `make seed` twice changes 0 rows.
 version: 1
 name: 280-auth-token-policies
 sections:
+  - entity: accounts
+    natural_key: [slug]
+    records:
+      - id: 01J0000000000000000000ACME
+        name: Acme Robotics
+        slug: acme
+        plan_id: pro
+        created_at: "2026-01-01T00:00:00Z"
+
+  - entity: users
+    natural_key: [email]
+    records:
+      - id: 01J00000000000000000ACME01
+        email: owner@acme.test
+        display_name: Acme Owner
+        auth_type: sso
+        idp: fake
+        idp_subject: fake-sub-owner-acme
+        status: active
+        created_at: "2026-01-01T00:00:00Z"
+
+  - entity: memberships
+    natural_key: [account_id, user_id]
+    tenant_scoped: true
+    records:
+      - account_id: 01J0000000000000000000ACME
+        user_id: 01J00000000000000000ACME01
+        created_at: "2026-01-01T00:00:00Z"
+
   - entity: platform_token_policies
     natural_key: [token_class]
     records:
@@ -78,54 +109,54 @@ sections:
     tenant_scoped: true
     records:
       - id: '01J00000000000000000000801'
-        account_id: '01J00000000000000000000010'
+        account_id: '01J0000000000000000000ACME'
         token_class: web_session
         access_ttl_sec: 900
         max_lifetime_sec: 2592000
         idle_expiry_sec: 604800
         reauth_grace_sec: 300
         version: 1
-        updated_by: '01J00000000000000000000001'
+        updated_by: '01J00000000000000000ACME01'
         updated_at: '2026-12-12T12:00:00Z'
       - id: '01J00000000000000000000802'
-        account_id: '01J00000000000000000000010'
+        account_id: '01J0000000000000000000ACME'
         token_class: interactive_app
         access_ttl_sec: 900
         max_lifetime_sec: 2592000
         idle_expiry_sec: 1209600
         reauth_grace_sec: 300
         version: 1
-        updated_by: '01J00000000000000000000001'
+        updated_by: '01J00000000000000000ACME01'
         updated_at: '2026-12-12T12:00:00Z'
       - id: '01J00000000000000000000803'
-        account_id: '01J00000000000000000000010'
+        account_id: '01J0000000000000000000ACME'
         token_class: companion_daemon
         access_ttl_sec: 3600
         max_lifetime_sec: 2592000
         idle_expiry_sec: 604800
         reauth_grace_sec: 300
         version: 1
-        updated_by: '01J00000000000000000000001'
+        updated_by: '01J00000000000000000ACME01'
         updated_at: '2026-12-12T12:00:00Z'
       - id: '01J00000000000000000000804'
-        account_id: '01J00000000000000000000010'
+        account_id: '01J0000000000000000000ACME'
         token_class: subagent_worker
         access_ttl_sec: 900
         max_lifetime_sec: 86400
         idle_expiry_sec: 3600
         reauth_grace_sec: 300
         version: 1
-        updated_by: '01J00000000000000000000001'
+        updated_by: '01J00000000000000000ACME01'
         updated_at: '2026-12-12T12:00:00Z'
       - id: '01J00000000000000000000805'
-        account_id: '01J00000000000000000000010'
+        account_id: '01J0000000000000000000ACME'
         token_class: api_key
         access_ttl_sec: 7776000
         max_lifetime_sec: 31536000
         idle_expiry_sec: 7776000
         reauth_grace_sec: 0
         version: 1
-        updated_by: '01J00000000000000000000001'
+        updated_by: '01J00000000000000000ACME01'
         updated_at: '2026-12-12T12:00:00Z'
 
   - entity: reauth_requests
@@ -133,12 +164,15 @@ sections:
     tenant_scoped: true
     records:
       - id: '01J00000000000000000000701'
-        account_id: '01J00000000000000000000010'
-        user_id: '01J00000000000000000000001'
+        account_id: '01J0000000000000000000ACME'
+        user_id: '01J00000000000000000ACME01'
         token_class: companion_daemon
         run_id: '01J00000000000000000000601'
-        challenge_hash: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
+        challenge_hash: '3c01a00d4b3f9a6ed2f76f3752d6a88c17a2206fa5763072812e9171106d0148'
         reason: token_expired
         status: pending
-        expires_at: '2026-12-13T12:00:00Z'
+        approved_by: null
+        approved_at: null
+        consumed_at: null
+        expires_at: '2099-01-01T00:00:00Z'
         created_at: '2026-12-12T12:00:00Z'

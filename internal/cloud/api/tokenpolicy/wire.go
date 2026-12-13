@@ -4,9 +4,8 @@ import (
 	"context"
 	"crypto/ed25519"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"gorm.io/gorm"
@@ -20,6 +19,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/store/approvals"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	storetp "github.com/hugo-ai/hugo/internal/store/tokenpolicy"
+	"github.com/hugo-ai/hugo/pkg/ports"
 )
 
 const (
@@ -31,6 +31,8 @@ const (
 	// *storetp.Store.
 	RepoKeyStore = "tokenpolicy.store"
 )
+
+var hugodStores sync.Map // *botapp.App -> *storetp.Store
 
 // WireApp wires CAP-AUTH-TOKEN-TTL handlers, store, and domain service onto
 // hugo-cloud's API App from cmd/hugo-cloud/wire.go.
@@ -44,6 +46,27 @@ func WireApp(a *cloudapp.App) {
 	}
 	store, ok := rawStore.(*corestore.Store)
 	if !ok || store == nil || store.DB() == nil {
+		return
+	}
+
+	rawKey := resolveAppSessionSigningKey(context.Background(), a)
+	var privKey ed25519.PrivateKey
+	switch {
+	case rawKey != "":
+		parsed, parseErr := dev.ParseSigningKey(rawKey)
+		if parseErr != nil {
+			if a.Logger != nil {
+				a.Logger.Error(LogEvent, slog.String("outcome", "wire_signing_key_invalid"))
+			}
+			return
+		}
+		privKey = parsed
+	case dev.IsAllowedEnv(a.Config.Env):
+		privKey = dev.DefaultLocalSigningKey()
+	default:
+		if a.Logger != nil {
+			a.Logger.Error(LogEvent, slog.String("outcome", "wire_signing_key_missing"))
+		}
 		return
 	}
 
@@ -78,15 +101,11 @@ func WireApp(a *cloudapp.App) {
 		Delegate: delegate,
 	}
 
-	privKey := resolveSessionSigningKey()
-	baseURL := strings.TrimSpace(os.Getenv("HUGO_BASE_URL"))
+	baseURL := strings.TrimRight(strings.TrimSpace(a.Config.BaseURL), "/")
 	if baseURL == "" {
 		baseURL = dev.DefaultIssuer
 	}
-	envName := strings.TrimSpace(os.Getenv("HUGO_ENV"))
-	if envName == "" {
-		envName = "local"
-	}
+	envName := strings.TrimSpace(a.Config.Env)
 
 	svc, err := authtp.NewService(authtp.Config{
 		Store:      tpStore,
@@ -109,13 +128,12 @@ func WireApp(a *cloudapp.App) {
 	}
 
 	var authz Authorizer
-	skipAuthz := false
 	if rawEnf, ok := a.Repos.Lookup("authz.enforcer"); ok {
 		if enf, ok := rawEnf.(*authzenforcer.Enforcer); ok && enf != nil {
 			authz = enf
-			skipAuthz = true
 		}
-	} else if a.Enforcer != nil {
+	}
+	if authz == nil && a.Enforcer != nil {
 		authz = a.Enforcer
 	}
 
@@ -126,7 +144,7 @@ func WireApp(a *cloudapp.App) {
 		IdempotencyRepo: a.Repos.Idempotency,
 		Logger:          a.Logger,
 		Clock:           clockFn,
-		SkipAuthzCheck:  skipAuthz,
+		SkipAuthzCheck:  false,
 	})
 	if err != nil {
 		if a.Logger != nil {
@@ -140,44 +158,76 @@ func WireApp(a *cloudapp.App) {
 	a.Server = WrapServer(a.Server, h)
 }
 
-// WireHugod initializes bot-local SQLite token-policy metadata storage on
-// hugod so companion daemons and local subagent workers persist class expiry
-// and pending re-auth state across restarts (cmd/hugod/wire.go).
+// WireHugod binds bot-local SQLite token-policy metadata storage directly onto
+// hugod's shared `hugod.db` connection (`a.Store.DB()`) so companion daemons
+// and local subagent workers persist class expiry and pending re-auth state
+// across restarts (cmd/hugod/wire.go).
 func WireHugod(a *botapp.App) error {
-	if a == nil {
+	if a == nil || a.Store == nil || a.Store.DB() == nil {
 		return nil
 	}
-	dataDir := strings.TrimSpace(a.Config.DataDir)
-	if dataDir == "" {
-		return nil
-	}
-	dbPath := filepath.Join(dataDir, "tokenpolicy.db")
-	db, err := gorm.Open(corestore.NewSQLiteDialector(dbPath), &gorm.Config{
-		Logger: logger.Discard,
+	gdb, err := gorm.Open(corestore.NewSQLiteDialectorWithConn(a.Store.DB()), &gorm.Config{
+		Logger:               logger.Discard,
+		DisableAutomaticPing: true,
 	})
 	if err != nil {
 		return err
 	}
-	sqlDB, err := db.DB()
+	clockFn := func() time.Time { return time.Now().UTC() }
+	if a.Clock != nil {
+		clockFn = func() time.Time { return a.Clock.Now().UTC() }
+	}
+	st, err := storetp.OpenGORM(context.Background(), gdb, clockFn)
 	if err != nil {
 		return err
 	}
-	sqlDB.SetMaxOpenConns(1)
-	if _, err := storetp.OpenGORM(context.Background(), db, nil); err != nil {
-		_ = sqlDB.Close()
-		return err
-	}
-	a.AddCloseHook(func(_ context.Context) error {
-		return sqlDB.Close()
+	hugodStores.Store(a, st)
+	a.AddCloseHook(func(context.Context) error {
+		hugodStores.Delete(a)
+		return nil
 	})
 	return nil
 }
 
-func resolveSessionSigningKey() ed25519.PrivateKey {
-	if raw := strings.TrimSpace(os.Getenv("SESSION_SIGNING_KEY")); raw != "" {
-		if priv, err := dev.ParseSigningKey(raw); err == nil {
-			return priv
+// FromHugod returns the *storetp.Store attached to hugod App a, if wired.
+func FromHugod(a *botapp.App) (*storetp.Store, bool) {
+	if a == nil {
+		return nil, false
+	}
+	v, ok := hugodStores.Load(a)
+	if !ok {
+		return nil, false
+	}
+	st, ok := v.(*storetp.Store)
+	return st, ok && st != nil
+}
+
+func resolveAppSessionSigningKey(ctx context.Context, a *cloudapp.App) string {
+	if a == nil || a.Secrets == nil {
+		return ""
+	}
+	if val, err := a.Secrets.Get(ctx, "env:SESSION_SIGNING_KEY"); err == nil {
+		trimmed := strings.TrimSpace(val)
+		if trimmed != "" && trimmed != "__GENERATE_HEX32__" {
+			if strings.HasPrefix(strings.ToLower(trimmed), string(ports.SecretSchemeGSM)+":") {
+				if gsmVal, gsmErr := a.Secrets.Get(ctx, trimmed); gsmErr == nil && strings.TrimSpace(gsmVal) != "" {
+					return strings.TrimSpace(gsmVal)
+				}
+			} else {
+				return trimmed
+			}
 		}
 	}
-	return dev.DefaultLocalSigningKey()
+	for _, key := range []string{"SESSION_SIGNING_KEY", "hugo-session-signing-key"} {
+		if id, ok := a.Config.SecretIDs[key]; ok && strings.TrimSpace(id) != "" {
+			ref := strings.TrimSpace(id)
+			if !strings.HasPrefix(strings.ToLower(ref), string(ports.SecretSchemeGSM)+":") {
+				ref = string(ports.SecretSchemeGSM) + ":" + ref
+			}
+			if gsmVal, err := a.Secrets.Get(ctx, ref); err == nil && strings.TrimSpace(gsmVal) != "" {
+				return strings.TrimSpace(gsmVal)
+			}
+		}
+	}
+	return ""
 }

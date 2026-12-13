@@ -340,7 +340,7 @@ _responseData = rawData == null ? null : deserialize<AppAuthHandoffCompleteRespo
   }
 
   /// Request companion or subagent re-authorization
-  /// Initiates a deterministic re-auth handoff (&#x60;F31&#x60;) for a headless &#x60;companion_daemon&#x60; or &#x60;subagent_worker&#x60; whose token expired or was revoked. Parks in-flight work (&#x60;parked_run_id&#x60;), persists a pending &#x60;reauth_requests&#x60; row, and dispatches an account-wide urgent notification via the universal notification service (&#x60;F33&#x60;) to the owner&#39;s human-attended endpoints (&#x60;ios&#x60;, &#x60;macos&#x60;, &#x60;windows&#x60;, &#x60;android&#x60;, &#x60;web&#x60;), never to companions. 
+  /// Initiates a deterministic re-auth handoff (&#x60;F31&#x60;) for a headless &#x60;companion_daemon&#x60; or &#x60;subagent_worker&#x60; whose token expired or was revoked. Parks in-flight work (&#x60;parked_run_id&#x60;), persists a pending &#x60;reauth_requests&#x60; row, and dispatches an account-wide urgent notification via the universal notification service (&#x60;F33&#x60;) to the owner&#39;s human-attended endpoints (&#x60;ios&#x60;, &#x60;macos&#x60;, &#x60;windows&#x60;, &#x60;android&#x60;, &#x60;web&#x60;), never to companions. Replaying an &#x60;Idempotency-Key&#x60; with matching fields while pending rotates &#x60;poll_secret&#x60; in place without resending notifications (invalidating the prior secret); reusing the key with different fields returns &#x60;409&#x60; (&#x60;idempotency_key_reuse&#x60;). 
   ///
   /// Parameters:
   /// * [reauthRequestCreateRequest] 

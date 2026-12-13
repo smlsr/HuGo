@@ -208,3 +208,92 @@ func TestReauthAtomicSingleUseConsumptionRace(t *testing.T) {
 		t.Fatalf("expected ErrInvalidCredentials on replay, got %v", err)
 	}
 }
+
+func TestReauthRunIDLongAndTrimmed(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	st := openTestStore(t, now)
+	ctx := context.Background()
+
+	acctID := "01J0000000000000000000ACME"
+	userID := "01J00000000000000000ACME01"
+	longRunID := "run-0123456789abcdefghijklmnopqrstuvwxyz-0123456789abcdefghijklm" // 64 chars
+	if len(longRunID) != 64 {
+		t.Fatalf("test setup error: want 64-char run_id, got %d", len(longRunID))
+	}
+	longActor := "key:01J00000000000000000000099" // 30 chars (> char(26))
+
+	// Round-trip 64-char run_id and 30-char approved_by without truncation.
+	created, err := st.Reauth.Create(ctx, ReauthRequest{
+		AccountID:     acctID,
+		UserID:        userID,
+		TokenClass:    ClassSubagentWorker,
+		RunID:         &longRunID,
+		ChallengeHash: HashSecret("rps_long_run_test"),
+		Reason:        "token_expired",
+		ExpiresAt:     now.Add(15 * time.Minute),
+	})
+	if err != nil {
+		t.Fatalf("create reauth with 64-char run_id: %v", err)
+	}
+	if _, err := st.Reauth.Decide(ctx, acctID, userID, created.ID, ReauthStatusApproved, longActor, now.Add(time.Minute)); err != nil {
+		t.Fatalf("decide with 30-char approved_by: %v", err)
+	}
+	loaded, err := st.Reauth.GetByID(ctx, created.ID)
+	if err != nil {
+		t.Fatalf("GetByID: %v", err)
+	}
+	if loaded.RunID == nil || *loaded.RunID != longRunID {
+		t.Fatalf("run_id = %v, want %q", loaded.RunID, longRunID)
+	}
+	if loaded.ApprovedBy == nil || *loaded.ApprovedBy != longActor {
+		t.Fatalf("approved_by = %v, want %q", loaded.ApprovedBy, longActor)
+	}
+
+	// Simulate PostgreSQL char(26) right-padding in storage and confirm AfterFind trims it.
+	paddedID := "01J00000000000000000000999"
+	if err := st.DB().Exec(
+		`INSERT INTO reauth_requests (id, account_id, user_id, token_class, device_id, run_id, challenge_hash, reason, status, approved_by, expires_at, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		paddedID, acctID+"   ", userID+"  ", ClassCompanionDaemon, "01J00000000000000000000105   ", "  "+longRunID+"  ",
+		HashSecret("rps_pad"), "token_expired", ReauthStatusPending, " "+longActor+" ", now.Add(10*time.Minute), now,
+	).Error; err != nil {
+		t.Fatalf("insert padded reauth_requests row: %v", err)
+	}
+	trimmed, err := st.Reauth.GetByID(ctx, paddedID)
+	if err != nil {
+		t.Fatalf("GetByID padded: %v", err)
+	}
+	if trimmed.AccountID != acctID || trimmed.UserID != userID {
+		t.Fatalf("expected trimmed account/user IDs, got acct=%q user=%q", trimmed.AccountID, trimmed.UserID)
+	}
+	if trimmed.DeviceID == nil || *trimmed.DeviceID != "01J00000000000000000000105" {
+		t.Fatalf("expected trimmed device_id, got %v", trimmed.DeviceID)
+	}
+	if trimmed.RunID == nil || *trimmed.RunID != longRunID {
+		t.Fatalf("expected trimmed run_id, got %v", trimmed.RunID)
+	}
+	if trimmed.ApprovedBy == nil || *trimmed.ApprovedBy != longActor {
+		t.Fatalf("expected trimmed approved_by, got %v", trimmed.ApprovedBy)
+	}
+
+	// TokenPolicy updated_by supports 30-char principals and trims whitespace on load.
+	tp, err := st.Tenant.Upsert(ctx, TokenPolicy{
+		AccountID:      acctID,
+		TokenClass:     ClassWebSession,
+		AccessTTLSec:   900,
+		MaxLifetimeSec: 86400,
+		IdleExpirySec:  3600,
+		ReauthGraceSec: 300,
+		UpdatedBy:      &longActor,
+	})
+	if err != nil {
+		t.Fatalf("upsert token_policy with 30-char updated_by: %v", err)
+	}
+	loadedTP, err := st.Tenant.Get(ctx, acctID, ClassWebSession)
+	if err != nil {
+		t.Fatalf("get token_policy: %v", err)
+	}
+	if loadedTP.ID != tp.ID || loadedTP.UpdatedBy == nil || *loadedTP.UpdatedBy != longActor {
+		t.Fatalf("unexpected loaded token_policy: %+v", loadedTP)
+	}
+}

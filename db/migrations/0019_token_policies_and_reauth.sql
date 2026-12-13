@@ -70,7 +70,7 @@ CREATE TABLE IF NOT EXISTS token_policies (
     idle_expiry_sec integer NOT NULL CHECK (idle_expiry_sec >= 60),
     reauth_grace_sec integer NOT NULL DEFAULT 300 CHECK (reauth_grace_sec >= 0),
     version bigint NOT NULL DEFAULT 1,
-    updated_by char(26),
+    updated_by text,
     updated_at timestamptz NOT NULL DEFAULT now(),
     UNIQUE (account_id, token_class)
 );
@@ -87,11 +87,12 @@ CREATE TABLE IF NOT EXISTS reauth_requests (
     token_class text NOT NULL CHECK (token_class IN ('companion_daemon', 'subagent_worker')),
     device_id char(26) REFERENCES devices,
     bot_id char(26),
-    run_id char(26),
+    run_id text,
     challenge_hash text NOT NULL,
+    idempotency_hash text,
     reason text NOT NULL,
     status text NOT NULL CHECK (status IN ('pending', 'approved', 'denied', 'consumed', 'expired')),
-    approved_by char(26),
+    approved_by text,
     approved_at timestamptz,
     expires_at timestamptz NOT NULL,
     consumed_at timestamptz,
@@ -101,6 +102,9 @@ CREATE TABLE IF NOT EXISTS reauth_requests (
 CREATE INDEX IF NOT EXISTS reauth_requests_acct_idx ON reauth_requests (account_id);
 CREATE INDEX IF NOT EXISTS reauth_requests_user_status_idx ON reauth_requests (account_id, user_id, status);
 CREATE INDEX IF NOT EXISTS reauth_requests_expires_idx ON reauth_requests (expires_at);
+CREATE UNIQUE INDEX IF NOT EXISTS reauth_requests_idem_pending_uq
+    ON reauth_requests (account_id, idempotency_hash)
+    WHERE idempotency_hash IS NOT NULL AND status = 'pending';
 ALTER TABLE reauth_requests ENABLE ROW LEVEL SECURITY;
 
 -- +goose Down

@@ -277,9 +277,11 @@ func ValidateTenantPut(
 		}
 	}
 
-	notifyBefore := platform.ReauthGraceSec
+	var notifyBefore int64
 	if req.ReauthNotifyBeforeSeconds != nil {
 		notifyBefore = *req.ReauthNotifyBeforeSeconds
+	} else {
+		notifyBefore = clampInt64(platform.ReauthGraceSec, 0, req.AccessTtlSeconds)
 	}
 	if notifyBefore < 0 {
 		return 0, &ValidationError{
@@ -314,11 +316,12 @@ func EffectiveTokenPolicy(tenant *storetp.TokenPolicy, platform storetp.Platform
 			idleMax = platform.MaxIdleExpirySec
 		}
 		idleExp = clampInt64(tenant.IdleExpirySec, maxInt64(platform.MinIdleExpirySec, 60), idleMax)
-		notifyBefore = clampInt64(tenant.ReauthGraceSec, 0, accessTTL)
+		notifyBefore = tenant.ReauthGraceSec
 		if !tenant.UpdatedAt.IsZero() {
 			updatedAt = tenant.UpdatedAt
 		}
 	}
+	notifyBefore = clampInt64(notifyBefore, 0, accessTTL)
 
 	minAccess := platform.MinAccessTTLSec
 	maxCeiling := platform.MaxMaxLifetimeSec

@@ -261,6 +261,10 @@ export interface paths {
          *     row, and dispatches an account-wide urgent notification via the universal
          *     notification service (`F33`) to the owner's human-attended endpoints
          *     (`ios`, `macos`, `windows`, `android`, `web`), never to companions.
+         *     Replaying an `Idempotency-Key` with matching fields while pending rotates
+         *     `poll_secret` in place without resending notifications (invalidating the
+         *     prior secret); reusing the key with different fields returns `409`
+         *     (`idempotency_key_reuse`).
          */
         post: operations["createReauthRequest"];
         delete?: never;
@@ -7247,6 +7251,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            409: components["responses"]["Conflict"];
             422: components["responses"]["Validation"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];

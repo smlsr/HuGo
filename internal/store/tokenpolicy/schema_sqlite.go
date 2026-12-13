@@ -52,6 +52,7 @@ var sqliteTokenPolicyStatements = []string{
   bot_id TEXT,
   run_id TEXT,
   challenge_hash TEXT NOT NULL,
+  idempotency_hash TEXT,
   reason TEXT NOT NULL,
   status TEXT NOT NULL CHECK (status IN ('pending','approved','denied','consumed','expired')),
   approved_by TEXT,
@@ -64,6 +65,12 @@ var sqliteTokenPolicyStatements = []string{
 	`CREATE INDEX IF NOT EXISTS reauth_requests_user_status_idx ON reauth_requests (account_id, user_id, status);`,
 	`CREATE INDEX IF NOT EXISTS reauth_requests_expires_idx ON reauth_requests (expires_at);`,
 }
+
+var additiveReauthColumns = []columnSpec{
+	{table: "reauth_requests", name: "idempotency_hash", ddl: `ALTER TABLE reauth_requests ADD COLUMN idempotency_hash TEXT`},
+}
+
+const sqliteReauthIdemIndexStmt = `CREATE UNIQUE INDEX IF NOT EXISTS reauth_requests_idem_pending_uq ON reauth_requests (account_id, idempotency_hash) WHERE idempotency_hash IS NOT NULL AND status = 'pending';`
 
 type columnSpec struct {
 	table string
@@ -106,6 +113,12 @@ func MigrateSQLite(ctx context.Context, db *gorm.DB) error {
 		if _, err := sqlDB.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("store/tokenpolicy: exec sqlite schema: %w", err)
 		}
+	}
+	if err := ensureSQLiteColumns(ctx, sqlDB, "reauth_requests", additiveReauthColumns); err != nil {
+		return err
+	}
+	if _, err := sqlDB.ExecContext(ctx, sqliteReauthIdemIndexStmt); err != nil {
+		return fmt.Errorf("store/tokenpolicy: create reauth idempotency index: %w", err)
 	}
 	if err := ensureSQLiteColumns(ctx, sqlDB, "sessions", additiveSessionColumns); err != nil {
 		return err

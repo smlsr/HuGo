@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -18,6 +20,7 @@ import (
 
 	"github.com/hugo-ai/hugo/api/gen"
 	"github.com/hugo-ai/hugo/cmd/hugo/dev"
+	authdevices "github.com/hugo-ai/hugo/internal/auth/devices"
 	"github.com/hugo-ai/hugo/internal/store/approvals"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	storetp "github.com/hugo-ai/hugo/internal/store/tokenpolicy"
@@ -46,11 +49,28 @@ const (
 	defaultAudience    = dev.DefaultAudience
 	defaultEnv         = "local"
 	reauthApprovePath  = "/settings/profile?reauth="
+	reauthCreatePath   = "/api/v1/auth/reauth/requests"
 )
 
-// ErrReauthRequired indicates a session reached its absolute max_expires_at or
-// sliding idle_expires_at ceiling and requires fresh owner authorization.
-var ErrReauthRequired = errors.New("auth/tokenpolicy: re-authorization required")
+// Sentinel domain errors returned by Service.
+var (
+	// ErrReauthRequired indicates a session reached its absolute max_expires_at or
+	// sliding idle_expires_at ceiling and requires fresh owner authorization.
+	ErrReauthRequired = errors.New("auth/tokenpolicy: re-authorization required")
+
+	// ErrIdempotencyKeyReuse indicates an Idempotency-Key was reused with
+	// different request parameters against an active pending reauth request.
+	ErrIdempotencyKeyReuse = errors.New("auth/tokenpolicy: idempotency key reused with different payload")
+)
+
+// ReauthCaller identifies the verified headless caller of a public re-auth request.
+type ReauthCaller struct {
+	AccountID    string
+	UserID       string
+	DeviceID     string
+	DeviceName   string
+	ProofSubject string
+}
 
 // AuditAppender records immutable hash-chained audit rows.
 type AuditAppender interface {
@@ -101,25 +121,28 @@ func NewService(cfg Config) (*Service, error) {
 	if coreDB == nil {
 		coreDB = cfg.Store.DB()
 	}
+	envName := strings.TrimSpace(cfg.Env)
+	if envName == "" {
+		envName = defaultEnv
+	}
 	priv := cfg.PrivateKey
 	if len(priv) == 0 {
+		if !dev.IsAllowedEnv(envName) {
+			return nil, errors.New("auth/tokenpolicy: signing key required outside local/ci/dev")
+		}
 		priv = dev.DefaultLocalSigningKey()
 	}
 	if len(priv) != ed25519.PrivateKeySize {
 		return nil, errors.New("auth/tokenpolicy: invalid Ed25519 private key")
 	}
 	pub := priv.Public().(ed25519.PublicKey)
-	issuer := strings.TrimSpace(cfg.Issuer)
+	issuer := strings.TrimRight(strings.TrimSpace(cfg.Issuer), "/")
 	if issuer == "" {
 		issuer = defaultBaseURL
 	}
 	audience := strings.TrimSpace(cfg.Audience)
 	if audience == "" {
 		audience = defaultAudience
-	}
-	envName := strings.TrimSpace(cfg.Env)
-	if envName == "" {
-		envName = defaultEnv
 	}
 	baseURL := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
 	if baseURL == "" {
@@ -189,7 +212,7 @@ func (s *Service) PutPlatformPolicy(
 	class gen.TokenClass,
 	req gen.PlatformTokenPolicyPutRequest,
 ) (gen.PlatformTokenPolicy, error) {
-	existing, err := s.loadPlatformPolicy(ctx, string(class))
+	existing, err := s.loadPlatformPolicyWith(ctx, s.store, string(class))
 	if err != nil {
 		return gen.PlatformTokenPolicy{}, err
 	}
@@ -251,19 +274,23 @@ func (s *Service) ListTenantPolicies(ctx context.Context, accountID string) (gen
 
 // ResolveEffectivePolicy returns the effective TokenPolicy for `(accountID, class)`.
 func (s *Service) ResolveEffectivePolicy(ctx context.Context, accountID string, class gen.TokenClass) (gen.TokenPolicy, error) {
+	return s.resolveEffectivePolicyWith(ctx, s.store, accountID, class)
+}
+
+func (s *Service) resolveEffectivePolicyWith(ctx context.Context, st *storetp.Store, accountID string, class gen.TokenClass) (gen.TokenPolicy, error) {
 	if !storetp.IsValidTokenClass(string(class)) {
 		return gen.TokenPolicy{}, &ValidationError{
 			Pointer: "/token_class",
 			Message: fmt.Sprintf("unsupported token_class %q", class),
 		}
 	}
-	plat, err := s.loadPlatformPolicy(ctx, string(class))
+	plat, err := s.loadPlatformPolicyWith(ctx, st, string(class))
 	if err != nil {
 		return gen.TokenPolicy{}, err
 	}
 	var tenantPtr *storetp.TokenPolicy
 	if strings.TrimSpace(accountID) != "" {
-		row, err := s.store.Tenant.Get(ctx, accountID, string(class))
+		row, err := st.Tenant.Get(ctx, accountID, string(class))
 		if err == nil {
 			tenantPtr = &row
 		} else if !errors.Is(err, ports.ErrNotFound) {
@@ -290,7 +317,7 @@ func (s *Service) PutTenantPolicy(
 			Message: fmt.Sprintf("unsupported token_class %q", class),
 		}
 	}
-	plat, err := s.loadPlatformPolicy(ctx, string(class))
+	plat, err := s.loadPlatformPolicyWith(ctx, s.store, string(class))
 	if err != nil {
 		return gen.TokenPolicy{}, err
 	}
@@ -341,11 +368,31 @@ type SessionIssueInput struct {
 }
 
 // IssueClassSession resolves the tenant's effective TokenPolicy for
-// `in.TokenClass`, persists a session row with additive class/expiry columns,
-// updates device expiry metadata when `DeviceID` is set, and returns a
-// class-scoped `gen.Session` with explicit `token_class`, `expires_at`,
-// `max_expires_at`, `idle_expires_at`, and `reauth_required`.
+// `in.TokenClass`, persists a session row with additive class/expiry columns
+// and device expiry metadata atomically, and returns a class-scoped `gen.Session`.
 func (s *Service) IssueClassSession(ctx context.Context, in SessionIssueInput) (gen.Session, error) {
+	var out gen.Session
+	err := s.coreDB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		st := s.store.WithTx(tx)
+		sess, err := s.issueClassSessionWith(ctx, tx, st, in)
+		if err != nil {
+			return err
+		}
+		out = sess
+		return nil
+	})
+	if err != nil {
+		return gen.Session{}, err
+	}
+	return out, nil
+}
+
+func (s *Service) issueClassSessionWith(
+	ctx context.Context,
+	db *gorm.DB,
+	st *storetp.Store,
+	in SessionIssueInput,
+) (gen.Session, error) {
 	if in.TokenClass == "" {
 		in.TokenClass = gen.TokenClassWebSession
 	}
@@ -355,7 +402,7 @@ func (s *Service) IssueClassSession(ctx context.Context, in SessionIssueInput) (
 			Message: fmt.Sprintf("unsupported token_class %q", in.TokenClass),
 		}
 	}
-	policy, err := s.ResolveEffectivePolicy(ctx, in.AccountID, in.TokenClass)
+	policy, err := s.resolveEffectivePolicyWith(ctx, st, in.AccountID, in.TokenClass)
 	if err != nil {
 		return gen.Session{}, err
 	}
@@ -394,7 +441,7 @@ func (s *Service) IssueClassSession(ctx context.Context, in SessionIssueInput) (
 		RefreshHash: storetp.HashSecret(rawRefresh),
 		ExpiresAt:   maxExpiresAt,
 	}
-	if err := s.coreDB.WithContext(ctx).Create(&sessRow).Error; err != nil {
+	if err := db.WithContext(ctx).Create(&sessRow).Error; err != nil {
 		return gen.Session{}, fmt.Errorf("auth/tokenpolicy: insert session: %w", err)
 	}
 
@@ -406,7 +453,7 @@ func (s *Service) IssueClassSession(ctx context.Context, in SessionIssueInput) (
 	if l := strings.TrimSpace(in.ClientLabel); l != "" {
 		labelPtr = &l
 	}
-	if err := s.store.UpdateSessionMetadata(ctx, sessionID, storetp.SessionExpiryMetadata{
+	if err := st.UpdateSessionMetadata(ctx, sessionID, storetp.SessionExpiryMetadata{
 		TokenClass:     string(in.TokenClass),
 		MaxExpiresAt:   &maxExpiresAt,
 		IdleExpiresAt:  &idleExpiresAt,
@@ -419,20 +466,23 @@ func (s *Service) IssueClassSession(ctx context.Context, in SessionIssueInput) (
 	}
 
 	if devPtr != nil {
-		_ = s.store.UpdateDeviceMetadata(ctx, *devPtr, storetp.DeviceExpiryMetadata{
+		if err := st.UpdateDeviceMetadata(ctx, in.AccountID, *devPtr, storetp.DeviceExpiryMetadata{
 			TokenClass:         string(in.TokenClass),
 			TokenExpiresAt:     &expiresAt,
 			TokenMaxExpiresAt:  &maxExpiresAt,
 			TokenIdleExpiresAt: &idleExpiresAt,
 			ReauthRequired:     false,
-		})
+		}); err != nil {
+			return gen.Session{}, err
+		}
 	}
 
 	return buildGenSession(sessionID, accessJWT, rawRefresh, in, policy.AccessTtlSeconds, expiresAt, maxExpiresAt, idleExpiresAt, reauthRequired), nil
 }
 
 // RefreshClassSession rotates a session refresh token while enforcing its
-// absolute max_expires_at and sliding idle_expires_at bounds.
+// absolute max_expires_at and sliding idle_expires_at bounds, keeping bound
+// device expiry metadata synchronized.
 func (s *Service) RefreshClassSession(ctx context.Context, rawRefresh string) (gen.Session, error) {
 	rawRefresh = strings.TrimSpace(rawRefresh)
 	if rawRefresh == "" {
@@ -448,6 +498,9 @@ func (s *Service) RefreshClassSession(ctx context.Context, rawRefresh string) (g
 		}
 		return gen.Session{}, fmt.Errorf("auth/tokenpolicy: lookup session: %w", err)
 	}
+	sess.ID = strings.TrimSpace(sess.ID)
+	sess.AccountID = strings.TrimSpace(sess.AccountID)
+	sess.UserID = strings.TrimSpace(sess.UserID)
 	if sess.RevokedAt != nil {
 		return gen.Session{}, storetp.ErrInvalidCredentials
 	}
@@ -470,6 +523,9 @@ func (s *Service) RefreshClassSession(ctx context.Context, rawRefresh string) (g
 		meta.ReauthRequired = true
 		meta.ReauthReason = &reason
 		_ = s.store.UpdateSessionMetadata(ctx, sess.ID, meta)
+		if meta.DeviceID != nil {
+			_ = s.store.MarkDeviceReauthRequired(ctx, sess.AccountID, *meta.DeviceID, string(tokenClass), reason)
+		}
 		return gen.Session{}, ErrReauthRequired
 	}
 	if meta.IdleExpiresAt != nil && !meta.IdleExpiresAt.IsZero() && !now.Before(meta.IdleExpiresAt.UTC()) {
@@ -477,14 +533,17 @@ func (s *Service) RefreshClassSession(ctx context.Context, rawRefresh string) (g
 		meta.ReauthRequired = true
 		meta.ReauthReason = &reason
 		_ = s.store.UpdateSessionMetadata(ctx, sess.ID, meta)
+		if meta.DeviceID != nil {
+			_ = s.store.MarkDeviceReauthRequired(ctx, sess.AccountID, *meta.DeviceID, string(tokenClass), reason)
+		}
 		return gen.Session{}, ErrReauthRequired
 	}
 
-	policy, err := s.ResolveEffectivePolicy(ctx, sess.AccountID, tokenClass)
+	policy, err := s.resolveEffectivePolicyWith(ctx, s.store, sess.AccountID, tokenClass)
 	if err != nil {
 		return gen.Session{}, err
 	}
-	identity, err := s.loadIdentity(ctx, sess.AccountID, sess.UserID)
+	identity, err := s.loadIdentityWith(ctx, s.coreDB, sess.AccountID, sess.UserID)
 	if err != nil {
 		return gen.Session{}, err
 	}
@@ -537,6 +596,17 @@ func (s *Service) RefreshClassSession(ctx context.Context, rawRefresh string) (g
 	if err := s.store.UpdateSessionMetadata(ctx, sess.ID, meta); err != nil {
 		return gen.Session{}, err
 	}
+	if meta.DeviceID != nil {
+		if err := s.store.UpdateDeviceMetadata(ctx, sess.AccountID, *meta.DeviceID, storetp.DeviceExpiryMetadata{
+			TokenClass:         string(tokenClass),
+			TokenExpiresAt:     &expiresAt,
+			TokenMaxExpiresAt:  &maxExpiresAt,
+			TokenIdleExpiresAt: &idleExpiresAt,
+			ReauthRequired:     reauthRequired,
+		}); err != nil {
+			return gen.Session{}, err
+		}
+	}
 
 	expiresIn := int64(expiresAt.Sub(now).Seconds())
 	if expiresIn < 0 {
@@ -547,10 +617,12 @@ func (s *Service) RefreshClassSession(ctx context.Context, rawRefresh string) (g
 
 // CreateReauthRequest initiates a deterministic companion_daemon or
 // subagent_worker re-authorization handoff (F31), persists only SHA-256 of
-// poll_secret, and dispatches an urgent account-wide human-endpoint alert.
+// poll_secret, supports hash-only idempotent secret rotation without storing
+// plaintext secrets, and dispatches an urgent account-wide human-endpoint alert.
 func (s *Service) CreateReauthRequest(
 	ctx context.Context,
 	req gen.ReauthRequestCreateRequest,
+	idemKey string,
 ) (gen.ReauthRequestCreateResponse, error) {
 	if !storetp.IsHeadlessReauthClass(string(req.TokenClass)) {
 		return gen.ReauthRequestCreateResponse{}, &ValidationError{
@@ -576,59 +648,120 @@ func (s *Service) CreateReauthRequest(
 		}
 	}
 
-	accountID, userID, deviceID, deviceName, err := s.verifyReauthProof(ctx, req, parkedRunID, reason)
+	caller, err := s.VerifyReauthCaller(ctx, req, parkedRunID, reason)
 	if err != nil {
 		return gen.ReauthRequestCreateResponse{}, err
+	}
+
+	now := s.clock().UTC()
+	var idemHash string
+	var idemHashPtr *string
+	if trimmedKey := strings.TrimSpace(idemKey); trimmedKey != "" {
+		idemHash = storetp.HashSecret(
+			caller.AccountID + "|" + caller.ProofSubject + "|POST|" + reauthCreatePath + "|" + trimmedKey,
+		)
+		idemHashPtr = &idemHash
+	}
+
+	rotateExisting := func(existing storetp.ReauthRequest) (gen.ReauthRequestCreateResponse, error) {
+		if existing.TokenClass != string(req.TokenClass) ||
+			ptrStr(existing.DeviceID) != caller.DeviceID ||
+			ptrStr(existing.RunID) != parkedRunID ||
+			existing.Reason != reason {
+			return gen.ReauthRequestCreateResponse{}, ErrIdempotencyKeyReuse
+		}
+		newSecret, secErr := generatePrefixedSecret(pollSecretPrefix)
+		if secErr != nil {
+			return gen.ReauthRequestCreateResponse{}, secErr
+		}
+		rotated, rotErr := s.store.Reauth.RotateChallenge(ctx, existing.ID, caller.AccountID, storetp.HashSecret(newSecret), now)
+		if rotErr != nil {
+			return gen.ReauthRequestCreateResponse{}, rotErr
+		}
+		s.appendAudit(ctx, caller.AccountID, caller.UserID, "auth.reauth.rotated", rotated.ID, map[string]any{
+			"request_id":    rotated.ID,
+			"token_class":   string(req.TokenClass),
+			"device_id":     caller.DeviceID,
+			"parked_run_id": parkedRunID,
+		})
+		return gen.ReauthRequestCreateResponse{
+			RequestId:       rotated.ID,
+			Status:          gen.ReauthStatusPending,
+			TokenClass:      req.TokenClass,
+			PollSecret:      newSecret,
+			ApproveUrl:      s.baseURL + reauthApprovePath + rotated.ID,
+			IntervalSeconds: DefaultPollIntervalSeconds,
+			ExpiresAt:       rotated.ExpiresAt.UTC(),
+		}, nil
+	}
+
+	if idemHash != "" {
+		existing, findErr := s.store.Reauth.FindPendingByIdempotencyHash(ctx, caller.AccountID, idemHash, now)
+		if findErr == nil {
+			return rotateExisting(existing)
+		}
+		if !errors.Is(findErr, ports.ErrNotFound) {
+			return gen.ReauthRequestCreateResponse{}, findErr
+		}
 	}
 
 	pollSecret, err := generatePrefixedSecret(pollSecretPrefix)
 	if err != nil {
 		return gen.ReauthRequestCreateResponse{}, err
 	}
-	now := s.clock().UTC()
 	expiresAt := now.Add(s.reauthTTL)
 
 	var devPtr *string
-	if deviceID != "" {
-		devPtr = &deviceID
+	if caller.DeviceID != "" {
+		d := caller.DeviceID
+		devPtr = &d
 	}
 	var runPtr *string
 	if parkedRunID != "" {
-		runPtr = &parkedRunID
+		r := parkedRunID
+		runPtr = &r
 	}
 
 	created, err := s.store.Reauth.Create(ctx, storetp.ReauthRequest{
-		AccountID:     accountID,
-		UserID:        userID,
-		TokenClass:    string(req.TokenClass),
-		DeviceID:      devPtr,
-		RunID:         runPtr,
-		ChallengeHash: storetp.HashSecret(pollSecret),
-		Reason:        reason,
-		Status:        storetp.ReauthStatusPending,
-		ExpiresAt:     expiresAt,
-		CreatedAt:     now,
+		AccountID:       caller.AccountID,
+		UserID:          caller.UserID,
+		TokenClass:      string(req.TokenClass),
+		DeviceID:        devPtr,
+		RunID:           runPtr,
+		ChallengeHash:   storetp.HashSecret(pollSecret),
+		IdempotencyHash: idemHashPtr,
+		Reason:          reason,
+		Status:          storetp.ReauthStatusPending,
+		ExpiresAt:       expiresAt,
+		CreatedAt:       now,
 	})
 	if err != nil {
+		if idemHash != "" && errors.Is(err, storetp.ErrDuplicateIdemKey) {
+			existing, findErr := s.store.Reauth.FindPendingByIdempotencyHash(ctx, caller.AccountID, idemHash, now)
+			if findErr == nil {
+				return rotateExisting(existing)
+			}
+		}
 		return gen.ReauthRequestCreateResponse{}, err
 	}
 
 	approveURL := s.baseURL + reauthApprovePath + created.ID
 
 	if devPtr != nil {
-		rCopy := reason
-		_ = s.store.UpdateDeviceMetadata(ctx, *devPtr, storetp.DeviceExpiryMetadata{
-			TokenClass:     string(req.TokenClass),
-			ReauthRequired: true,
-			ReauthReason:   &rCopy,
-		})
+		if markErr := s.store.MarkDeviceReauthRequired(ctx, caller.AccountID, *devPtr, string(req.TokenClass), reason); markErr != nil {
+			s.logger.WarnContext(ctx, "auth.tokenpolicy.mark_device_reauth_failed",
+				slog.String("request_id", created.ID),
+				slog.String("account_id", caller.AccountID),
+				slog.String("error", markErr.Error()),
+			)
+		}
 	}
 
 	if s.notifier != nil {
 		title := fmt.Sprintf("Re-authorization required for %s", req.TokenClass)
 		body := fmt.Sprintf("Headless %s paused work (%s). Approve in Profile to resume.", req.TokenClass, reason)
-		if deviceName != "" {
-			title = fmt.Sprintf("Re-authorization required for %s", deviceName)
+		if caller.DeviceName != "" {
+			title = fmt.Sprintf("Re-authorization required for %s", caller.DeviceName)
 		}
 		meta := map[string]string{
 			"request_id":  created.ID,
@@ -638,16 +771,16 @@ func (s *Service) CreateReauthRequest(
 		if parkedRunID != "" {
 			meta["parked_run_id"] = parkedRunID
 		}
-		if deviceID != "" {
-			meta["device_id"] = deviceID
+		if caller.DeviceID != "" {
+			meta["device_id"] = caller.DeviceID
 		}
 		if notifyErr := s.notifier.NotifyReauthRequested(ctx, ReauthAlert{
-			AccountID:         accountID,
-			UserID:            userID,
+			AccountID:         caller.AccountID,
+			UserID:            caller.UserID,
 			RequestID:         created.ID,
 			TokenClass:        req.TokenClass,
-			DeviceID:          deviceID,
-			DeviceName:        deviceName,
+			DeviceID:          caller.DeviceID,
+			DeviceName:        caller.DeviceName,
 			ParkedRunID:       parkedRunID,
 			Reason:            reason,
 			ApproveURL:        approveURL,
@@ -661,16 +794,16 @@ func (s *Service) CreateReauthRequest(
 		}); notifyErr != nil {
 			s.logger.WarnContext(ctx, "auth.tokenpolicy.reauth_notify_failed",
 				slog.String("request_id", created.ID),
-				slog.String("account_id", accountID),
+				slog.String("account_id", caller.AccountID),
 				slog.String("error", notifyErr.Error()),
 			)
 		}
 	}
 
-	s.appendAudit(ctx, accountID, userID, "auth.reauth.requested", created.ID, map[string]any{
+	s.appendAudit(ctx, caller.AccountID, caller.UserID, "auth.reauth.requested", created.ID, map[string]any{
 		"request_id":    created.ID,
 		"token_class":   string(req.TokenClass),
-		"device_id":     deviceID,
+		"device_id":     caller.DeviceID,
 		"parked_run_id": parkedRunID,
 		"reason":        reason,
 	})
@@ -777,7 +910,8 @@ func (s *Service) ApproveReauthRequest(
 
 // PollReauthRequest polls a re-auth request with its single-use poll_secret.
 // When approved, atomically consumes the request and issues one fresh
-// class-scoped Session honoring the active tenant+platform TokenPolicy.
+// class-scoped Session in a single database transaction so any failure rolls
+// back cleanly without burning the single-use poll_secret.
 func (s *Service) PollReauthRequest(
 	ctx context.Context,
 	requestID string,
@@ -787,53 +921,79 @@ func (s *Service) PollReauthRequest(
 		return gen.ReauthRequestPollResponse{}, storetp.ErrInvalidCredentials
 	}
 	now := s.clock().UTC()
-	outcome, err := s.store.Reauth.PollAndConsume(ctx, requestID, storetp.HashSecret(strings.TrimSpace(*req.PollSecret)), now)
-	if err != nil {
-		return gen.ReauthRequestPollResponse{}, err
-	}
+	secretHash := storetp.HashSecret(strings.TrimSpace(*req.PollSecret))
 
-	if !outcome.Consumed {
-		resp := gen.ReauthRequestPollResponse{
+	var (
+		resp        gen.ReauthRequestPollResponse
+		consumedReq storetp.ReauthRequest
+		issuedSess  gen.Session
+		didConsume  bool
+	)
+
+	err := s.coreDB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		st := s.store.WithTx(tx)
+		outcome, err := st.Reauth.PollAndConsume(ctx, requestID, secretHash, now)
+		if err != nil {
+			return err
+		}
+
+		if !outcome.Consumed {
+			resp = gen.ReauthRequestPollResponse{
+				RequestId: outcome.Request.ID,
+				Status:    gen.ReauthStatus(outcome.Request.Status),
+				ExpiresAt: outcome.Request.ExpiresAt.UTC(),
+			}
+			if outcome.Request.Status == storetp.ReauthStatusPending {
+				interval := DefaultPollIntervalSeconds
+				resp.IntervalSeconds = &interval
+			}
+			return nil
+		}
+
+		if !s.isActiveMemberWith(ctx, tx, outcome.Request.AccountID, outcome.Request.UserID) {
+			return storetp.ErrInvalidCredentials
+		}
+
+		identity, err := s.loadIdentityWith(ctx, tx, outcome.Request.AccountID, outcome.Request.UserID)
+		if err != nil {
+			return err
+		}
+		identity.TokenClass = gen.TokenClass(outcome.Request.TokenClass)
+		if outcome.Request.DeviceID != nil {
+			identity.DeviceID = *outcome.Request.DeviceID
+		}
+		if outcome.Request.RunID != nil {
+			identity.ClientLabel = "run:" + *outcome.Request.RunID
+		}
+
+		sess, err := s.issueClassSessionWith(ctx, tx, st, identity)
+		if err != nil {
+			return err
+		}
+
+		didConsume = true
+		consumedReq = outcome.Request
+		issuedSess = sess
+		resp = gen.ReauthRequestPollResponse{
 			RequestId: outcome.Request.ID,
-			Status:    gen.ReauthStatus(outcome.Request.Status),
+			Status:    gen.ReauthStatusConsumed,
 			ExpiresAt: outcome.Request.ExpiresAt.UTC(),
+			Session:   &issuedSess,
 		}
-		if outcome.Request.Status == storetp.ReauthStatusPending {
-			interval := DefaultPollIntervalSeconds
-			resp.IntervalSeconds = &interval
-		}
-		return resp, nil
-	}
-
-	identity, err := s.loadIdentity(ctx, outcome.Request.AccountID, outcome.Request.UserID)
-	if err != nil {
-		return gen.ReauthRequestPollResponse{}, err
-	}
-	identity.TokenClass = gen.TokenClass(outcome.Request.TokenClass)
-	if outcome.Request.DeviceID != nil {
-		identity.DeviceID = *outcome.Request.DeviceID
-	}
-	if outcome.Request.RunID != nil {
-		identity.ClientLabel = "run:" + *outcome.Request.RunID
-	}
-
-	sess, err := s.IssueClassSession(ctx, identity)
-	if err != nil {
-		return gen.ReauthRequestPollResponse{}, err
-	}
-
-	s.appendAudit(ctx, outcome.Request.AccountID, outcome.Request.UserID, "auth.reauth.consumed", outcome.Request.ID, map[string]any{
-		"request_id":  outcome.Request.ID,
-		"token_class": outcome.Request.TokenClass,
-		"session_id":  ptrStr(sess.SessionId),
+		return nil
 	})
+	if err != nil {
+		return gen.ReauthRequestPollResponse{}, err
+	}
 
-	return gen.ReauthRequestPollResponse{
-		RequestId: outcome.Request.ID,
-		Status:    gen.ReauthStatusConsumed,
-		ExpiresAt: outcome.Request.ExpiresAt.UTC(),
-		Session:   &sess,
-	}, nil
+	if didConsume {
+		s.appendAudit(ctx, consumedReq.AccountID, consumedReq.UserID, "auth.reauth.consumed", consumedReq.ID, map[string]any{
+			"request_id":  consumedReq.ID,
+			"token_class": consumedReq.TokenClass,
+			"session_id":  ptrStr(issuedSess.SessionId),
+		})
+	}
+	return resp, nil
 }
 
 // SignDeviceReauthProof produces the canonical Ed25519 proof signature for a
@@ -848,135 +1008,244 @@ func canonicalReauthProofMessage(tokenClass gen.TokenClass, deviceID, parkedRunI
 	return ReauthProofPrefix + string(tokenClass) + ":" + deviceID + ":" + parkedRunID + ":" + reason
 }
 
-func (s *Service) verifyReauthProof(
+// VerifyReauthCaller verifies the cryptographic proof submitted on a public
+// re-auth initiation request and returns the verified caller identity.
+func (s *Service) VerifyReauthCaller(
 	ctx context.Context,
 	req gen.ReauthRequestCreateRequest,
 	parkedRunID, reason string,
-) (accountID, userID, deviceID, deviceName string, err error) {
+) (ReauthCaller, error) {
 	proof := ""
 	if req.Proof != nil {
 		proof = strings.TrimSpace(*req.Proof)
 	}
 	if proof == "" {
-		return "", "", "", "", storetp.ErrInvalidCredentials
+		return ReauthCaller{}, storetp.ErrInvalidCredentials
 	}
 
+	// Path A: device_id present (required for companion_daemon, optional for subagent_worker).
 	if req.DeviceId != nil && strings.TrimSpace(*req.DeviceId) != "" {
-		deviceID = strings.TrimSpace(*req.DeviceId)
+		deviceID := strings.TrimSpace(*req.DeviceId)
 		devRow, devErr := s.lookupDevice(ctx, deviceID)
 		if devErr != nil || devRow.RevokedAt != nil {
-			return "", "", "", "", storetp.ErrInvalidCredentials
+			return ReauthCaller{}, storetp.ErrInvalidCredentials
 		}
 
-		// Try Ed25519 signature verification against device public key first.
-		sigVerified := false
+		// A1. Canonical Ed25519 device signature bound to (class, device, run, reason).
+		deviceCryptoOK := false
 		if len(devRow.PublicKey) == ed25519.PublicKeySize {
 			pub := ed25519.PublicKey(devRow.PublicKey)
 			if sigBytes, ok := decodeSignature(proof); ok {
 				canonicalMsg := []byte(canonicalReauthProofMessage(req.TokenClass, deviceID, parkedRunID, reason))
-				shortMsg := []byte(ReauthProofPrefix + deviceID)
-				if ed25519.Verify(pub, canonicalMsg, sigBytes) || ed25519.Verify(pub, shortMsg, sigBytes) {
-					sigVerified = true
+				if ed25519.Verify(pub, canonicalMsg, sigBytes) {
+					deviceCryptoOK = true
 				}
 			}
 		}
 
-		// Fallback: signed EdDSA JWT (expired exp allowed) matching device's account.
-		var claimsUserID string
-		if !sigVerified {
-			claims, jwtErr := s.verifySignedJWTAllowExpired(proof)
-			if jwtErr != nil || claims.Acct != devRow.AccountID {
-				return "", "", "", "", storetp.ErrInvalidCredentials
+		// A2. Device credential JWT (expired exp allowed) matching device & public key digest.
+		if !deviceCryptoOK {
+			var devClaims authdevices.DeviceCredentialClaims
+			if err := s.verifyEdDSAAllowExpired(proof, &devClaims); err == nil {
+				if s.verifyDeviceCredentialClaims(devClaims, devRow) {
+					deviceCryptoOK = true
+				}
 			}
-			claimsUserID = strings.TrimPrefix(claims.Subject, "user:")
-			sigVerified = true
 		}
 
-		if !sigVerified {
-			return "", "", "", "", storetp.ErrInvalidCredentials
+		accountID := devRow.AccountID
+		var userID string
+		if deviceCryptoOK {
+			if req.SessionId != nil && strings.TrimSpace(*req.SessionId) != "" {
+				uid, ok := s.lookupDeviceSessionUser(ctx, accountID, deviceID, strings.TrimSpace(*req.SessionId))
+				if !ok {
+					return ReauthCaller{}, storetp.ErrInvalidCredentials
+				}
+				userID = uid
+			} else if uid, ok := s.lookupNewestDeviceSessionUser(ctx, accountID, deviceID); ok {
+				userID = uid
+			} else {
+				userID = s.resolveAccountOwnerUser(ctx, s.coreDB, accountID)
+			}
+			if userID == "" {
+				return ReauthCaller{}, storetp.ErrInvalidCredentials
+			}
+		} else {
+			// A3. User session JWT (expired exp allowed) bound to this device and account.
+			sessAcct, sessUser, err := s.verifySessionJWTProof(ctx, s.coreDB, proof, req.SessionId, deviceID)
+			if err != nil || sessAcct != accountID {
+				return ReauthCaller{}, storetp.ErrInvalidCredentials
+			}
+			userID = sessUser
 		}
 
-		accountID = devRow.AccountID
-		deviceName = devRow.Name
-		userID = claimsUserID
-		if userID == "" && req.SessionId != nil && strings.TrimSpace(*req.SessionId) != "" {
-			userID = s.lookupSessionUser(ctx, accountID, strings.TrimSpace(*req.SessionId))
+		if !s.isActiveMemberWith(ctx, s.coreDB, accountID, userID) {
+			return ReauthCaller{}, storetp.ErrInvalidCredentials
 		}
-		if userID == "" {
-			userID = s.resolveAccountOwnerUser(ctx, accountID)
-		}
-		if userID == "" {
-			return "", "", "", "", storetp.ErrInvalidCredentials
-		}
-		return accountID, userID, deviceID, deviceName, nil
+		return ReauthCaller{
+			AccountID:    accountID,
+			UserID:       userID,
+			DeviceID:     deviceID,
+			DeviceName:   devRow.Name,
+			ProofSubject: "device:" + deviceID,
+		}, nil
 	}
 
 	// companion_daemon requires a linked device_id; subagent_worker may prove
-	// continuity via signed (possibly expired) EdDSA JWT + optional session_id.
+	// continuity via a signed (possibly expired) non-revoked user session JWT.
 	if req.TokenClass == gen.TokenClassCompanionDaemon {
-		return "", "", "", "", &ValidationError{
+		return ReauthCaller{}, &ValidationError{
 			Pointer: "/device_id",
 			Message: "device_id is required for companion_daemon re-auth requests",
 		}
 	}
 
-	claims, jwtErr := s.verifySignedJWTAllowExpired(proof)
-	if jwtErr != nil {
-		return "", "", "", "", storetp.ErrInvalidCredentials
+	// Path B: User session JWT without device_id.
+	accountID, userID, err := s.verifySessionJWTProof(ctx, s.coreDB, proof, req.SessionId, "")
+	if err != nil {
+		return ReauthCaller{}, storetp.ErrInvalidCredentials
 	}
-	accountID = strings.TrimSpace(claims.Acct)
-	userID = strings.TrimPrefix(strings.TrimSpace(claims.Subject), "user:")
-	if accountID == "" || userID == "" {
-		return "", "", "", "", storetp.ErrInvalidCredentials
+	if !s.isActiveMemberWith(ctx, s.coreDB, accountID, userID) {
+		return ReauthCaller{}, storetp.ErrInvalidCredentials
 	}
-	if req.SessionId != nil && strings.TrimSpace(*req.SessionId) != "" {
-		sid := strings.TrimSpace(*req.SessionId)
-		if claims.Session != "" && claims.Session != sid {
-			return "", "", "", "", storetp.ErrInvalidCredentials
-		}
-		if sessUser := s.lookupSessionUser(ctx, accountID, sid); sessUser != "" && sessUser != userID {
-			return "", "", "", "", storetp.ErrInvalidCredentials
-		}
-	}
-	if !s.isActiveMember(ctx, accountID, userID) {
-		return "", "", "", "", storetp.ErrInvalidCredentials
-	}
-	return accountID, userID, "", "", nil
+	return ReauthCaller{
+		AccountID:    accountID,
+		UserID:       userID,
+		ProofSubject: "user:" + userID,
+	}, nil
 }
 
-// verifySignedJWTAllowExpired checks the EdDSA JWS signature using s.pubKey
-// while intentionally permitting an expired `exp` claim (since re-auth is
-// triggered specifically when a worker's token expires).
-func (s *Service) verifySignedJWTAllowExpired(token string) (*dev.Claims, error) {
+func (s *Service) verifyDeviceCredentialClaims(claims authdevices.DeviceCredentialClaims, devRow deviceLookupRow) bool {
+	if claims.TokenUse != authdevices.TokenUseDevice || claims.Audience != authdevices.DeviceCredentialAudience {
+		return false
+	}
+	if claims.Subject != "device:"+devRow.ID || claims.DeviceID != devRow.ID || claims.AccountID != devRow.AccountID {
+		return false
+	}
+	if strings.TrimRight(strings.TrimSpace(claims.Issuer), "/") != s.issuer {
+		return false
+	}
+	if len(devRow.PublicKey) == 0 {
+		return false
+	}
+	pkSum := sha256.Sum256(devRow.PublicKey)
+	wantHex := hex.EncodeToString(pkSum[:])
+	gotHex := strings.ToLower(strings.TrimSpace(claims.PKSHA256))
+	return subtle.ConstantTimeCompare([]byte(gotHex), []byte(wantHex)) == 1
+}
+
+func (s *Service) verifySessionJWTProof(
+	ctx context.Context,
+	db *gorm.DB,
+	proof string,
+	reqSessionID *string,
+	requiredDeviceID string,
+) (accountID, userID string, err error) {
+	var claims dev.Claims
+	if err := s.verifyEdDSAAllowExpired(proof, &claims); err != nil {
+		return "", "", storetp.ErrInvalidCredentials
+	}
+	switch claims.TokenUse {
+	case TokenUseSession:
+		// valid in all environments
+	case dev.TokenUseTestSession:
+		if !dev.IsAllowedEnv(s.env) {
+			return "", "", storetp.ErrInvalidCredentials
+		}
+	default:
+		return "", "", storetp.ErrInvalidCredentials
+	}
+	if strings.TrimRight(strings.TrimSpace(claims.Issuer), "/") != s.issuer {
+		return "", "", storetp.ErrInvalidCredentials
+	}
+	if strings.TrimSpace(claims.Audience) != s.audience {
+		return "", "", storetp.ErrInvalidCredentials
+	}
+	uid, ok := parseUserSubject(claims.Subject)
+	if !ok {
+		return "", "", storetp.ErrInvalidCredentials
+	}
+	acct := strings.TrimSpace(claims.Acct)
+	sid := strings.TrimSpace(claims.Session)
+	if acct == "" || sid == "" {
+		return "", "", storetp.ErrInvalidCredentials
+	}
+	if reqSessionID != nil && strings.TrimSpace(*reqSessionID) != "" && strings.TrimSpace(*reqSessionID) != sid {
+		return "", "", storetp.ErrInvalidCredentials
+	}
+
+	var sessRow struct {
+		ID        string     `gorm:"column:id"`
+		AccountID string     `gorm:"column:account_id"`
+		UserID    string     `gorm:"column:user_id"`
+		DeviceID  *string    `gorm:"column:device_id"`
+		RevokedAt *time.Time `gorm:"column:revoked_at"`
+	}
+	if err := db.WithContext(ctx).
+		Table("sessions").
+		Select("id, account_id, user_id, device_id, revoked_at").
+		Where("id = ? AND account_id = ? AND user_id = ? AND revoked_at IS NULL", sid, acct, uid).
+		Take(&sessRow).Error; err != nil {
+		return "", "", storetp.ErrInvalidCredentials
+	}
+	if requiredDeviceID != "" {
+		if sessRow.DeviceID == nil || strings.TrimSpace(*sessRow.DeviceID) != requiredDeviceID {
+			return "", "", storetp.ErrInvalidCredentials
+		}
+	}
+	return acct, uid, nil
+}
+
+// verifyEdDSAAllowExpired verifies the EdDSA JWS signature using s.pubKey
+// and unmarshals the payload into dst while intentionally permitting an
+// expired `exp` claim (since re-auth is triggered when a worker token expires).
+func (s *Service) verifyEdDSAAllowExpired(token string, dst any) error {
 	parts := strings.Split(strings.TrimSpace(token), ".")
 	if len(parts) != 3 {
-		return nil, storetp.ErrInvalidCredentials
+		return storetp.ErrInvalidCredentials
 	}
 	hdrBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
 	if err != nil {
-		return nil, storetp.ErrInvalidCredentials
+		return storetp.ErrInvalidCredentials
 	}
 	var hdr dev.Header
 	if err := json.Unmarshal(hdrBytes, &hdr); err != nil || hdr.Alg != "EdDSA" {
-		return nil, storetp.ErrInvalidCredentials
+		return storetp.ErrInvalidCredentials
 	}
 	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
 	if err != nil || len(sig) != ed25519.SignatureSize {
-		return nil, storetp.ErrInvalidCredentials
+		return storetp.ErrInvalidCredentials
 	}
 	signingInput := parts[0] + "." + parts[1]
 	if !ed25519.Verify(s.pubKey, []byte(signingInput), sig) {
-		return nil, storetp.ErrInvalidCredentials
+		return storetp.ErrInvalidCredentials
 	}
 	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		return nil, storetp.ErrInvalidCredentials
+		return storetp.ErrInvalidCredentials
 	}
-	var claims dev.Claims
-	if err := json.Unmarshal(payloadBytes, &claims); err != nil {
-		return nil, storetp.ErrInvalidCredentials
+	if err := json.Unmarshal(payloadBytes, dst); err != nil {
+		return storetp.ErrInvalidCredentials
 	}
-	return &claims, nil
+	return nil
+}
+
+func parseUserSubject(sub string) (string, bool) {
+	sub = strings.TrimSpace(sub)
+	if !strings.HasPrefix(sub, "user:") {
+		return "", false
+	}
+	id := sub[len("user:"):]
+	if len(id) != 26 {
+		return "", false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if !((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) {
+			return "", false
+		}
+	}
+	return id, true
 }
 
 func decodeSignature(raw string) ([]byte, bool) {
@@ -1068,9 +1337,9 @@ func buildGenSession(
 	return sess
 }
 
-func (s *Service) loadPlatformPolicy(ctx context.Context, class string) (storetp.PlatformTokenPolicy, error) {
+func (s *Service) loadPlatformPolicyWith(ctx context.Context, st *storetp.Store, class string) (storetp.PlatformTokenPolicy, error) {
 	defaults := CanonicalPlatformDefaults(s.clock())
-	row, err := s.store.Platform.Get(ctx, class)
+	row, err := st.Platform.Get(ctx, class)
 	if err == nil {
 		return row, nil
 	}
@@ -1116,6 +1385,8 @@ func (s *Service) lookupDevice(ctx context.Context, deviceID string) (deviceLook
 	if err != nil {
 		return deviceLookupRow{}, err
 	}
+	row.ID = strings.TrimSpace(row.ID)
+	row.AccountID = strings.TrimSpace(row.AccountID)
 	return row, nil
 }
 
@@ -1133,49 +1404,66 @@ func (s *Service) lookupDeviceName(ctx context.Context, accountID, deviceID stri
 	return row.Name
 }
 
-func (s *Service) lookupSessionUser(ctx context.Context, accountID, sessionID string) string {
+func (s *Service) lookupDeviceSessionUser(ctx context.Context, accountID, deviceID, sessionID string) (string, bool) {
 	var row struct {
 		UserID string `gorm:"column:user_id"`
 	}
 	if err := s.coreDB.WithContext(ctx).
 		Table("sessions").
 		Select("user_id").
-		Where("id = ? AND account_id = ?", sessionID, accountID).
+		Where("id = ? AND account_id = ? AND device_id = ? AND revoked_at IS NULL", sessionID, accountID, deviceID).
 		Take(&row).Error; err != nil {
-		return ""
+		return "", false
 	}
-	return row.UserID
+	uid := strings.TrimSpace(row.UserID)
+	return uid, uid != ""
 }
 
-func (s *Service) resolveAccountOwnerUser(ctx context.Context, accountID string) string {
-	var grantRow struct {
+func (s *Service) lookupNewestDeviceSessionUser(ctx context.Context, accountID, deviceID string) (string, bool) {
+	var row struct {
 		UserID string `gorm:"column:user_id"`
 	}
 	if err := s.coreDB.WithContext(ctx).
+		Table("sessions").
+		Select("user_id").
+		Where("account_id = ? AND device_id = ? AND revoked_at IS NULL", accountID, deviceID).
+		Order("created_at DESC, id DESC").
+		Take(&row).Error; err != nil {
+		return "", false
+	}
+	uid := strings.TrimSpace(row.UserID)
+	return uid, uid != ""
+}
+
+func (s *Service) resolveAccountOwnerUser(ctx context.Context, db *gorm.DB, accountID string) string {
+	var grantRow struct {
+		UserID string `gorm:"column:user_id"`
+	}
+	if err := db.WithContext(ctx).
 		Table("grants").
 		Select("user_id").
 		Where("account_id = ? AND role IN ?", accountID, []string{"owner", "admin"}).
 		Order("created_at ASC").
-		Take(&grantRow).Error; err == nil && grantRow.UserID != "" {
-		return grantRow.UserID
+		Take(&grantRow).Error; err == nil && strings.TrimSpace(grantRow.UserID) != "" {
+		return strings.TrimSpace(grantRow.UserID)
 	}
 	var memberRow struct {
 		UserID string `gorm:"column:user_id"`
 	}
-	if err := s.coreDB.WithContext(ctx).
+	if err := db.WithContext(ctx).
 		Table("memberships").
 		Select("user_id").
 		Where("account_id = ?", accountID).
 		Order("created_at ASC").
-		Take(&memberRow).Error; err == nil && memberRow.UserID != "" {
-		return memberRow.UserID
+		Take(&memberRow).Error; err == nil && strings.TrimSpace(memberRow.UserID) != "" {
+		return strings.TrimSpace(memberRow.UserID)
 	}
 	return ""
 }
 
-func (s *Service) isActiveMember(ctx context.Context, accountID, userID string) bool {
+func (s *Service) isActiveMemberWith(ctx context.Context, db *gorm.DB, accountID, userID string) bool {
 	var count int64
-	if err := s.coreDB.WithContext(ctx).
+	if err := db.WithContext(ctx).
 		Table("memberships").
 		Where("account_id = ? AND user_id = ?", accountID, userID).
 		Count(&count).Error; err != nil || count == 0 {
@@ -1184,7 +1472,7 @@ func (s *Service) isActiveMember(ctx context.Context, accountID, userID string) 
 	var userRow struct {
 		Status string `gorm:"column:status"`
 	}
-	if err := s.coreDB.WithContext(ctx).
+	if err := db.WithContext(ctx).
 		Table("users").
 		Select("status").
 		Where("id = ?", userID).
@@ -1194,13 +1482,13 @@ func (s *Service) isActiveMember(ctx context.Context, accountID, userID string) 
 	return strings.EqualFold(userRow.Status, "active") || userRow.Status == ""
 }
 
-func (s *Service) loadIdentity(ctx context.Context, accountID, userID string) (SessionIssueInput, error) {
+func (s *Service) loadIdentityWith(ctx context.Context, db *gorm.DB, accountID, userID string) (SessionIssueInput, error) {
 	var acct corestore.Account
-	if err := s.coreDB.WithContext(ctx).Where("id = ?", accountID).Take(&acct).Error; err != nil {
+	if err := db.WithContext(ctx).Where("id = ?", accountID).Take(&acct).Error; err != nil {
 		return SessionIssueInput{}, fmt.Errorf("auth/tokenpolicy: load account: %w", err)
 	}
 	var user corestore.User
-	if err := s.coreDB.WithContext(ctx).Where("id = ?", userID).Take(&user).Error; err != nil {
+	if err := db.WithContext(ctx).Where("id = ?", userID).Take(&user).Error; err != nil {
 		return SessionIssueInput{}, fmt.Errorf("auth/tokenpolicy: load user: %w", err)
 	}
 	dn := ""
@@ -1208,9 +1496,9 @@ func (s *Service) loadIdentity(ctx context.Context, accountID, userID string) (S
 		dn = *user.DisplayName
 	}
 	return SessionIssueInput{
-		AccountID:   acct.ID,
+		AccountID:   strings.TrimSpace(acct.ID),
 		AccountSlug: acct.Slug,
-		UserID:      user.ID,
+		UserID:      strings.TrimSpace(user.ID),
 		Email:       user.Email,
 		DisplayName: dn,
 	}, nil

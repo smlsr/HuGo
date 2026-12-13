@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"gorm.io/gorm"
 )
 
 // Canonical token classes managed by CAP-AUTH-TOKEN-TTL (AUTH-TENANCY.md §9.2).
@@ -63,6 +65,7 @@ var (
 	ErrExpired            = errors.New("store/tokenpolicy: reauth request expired")
 	ErrConflict           = errors.New("store/tokenpolicy: reauth request already decided")
 	ErrCrossTenant        = errors.New("store/tokenpolicy: cross-tenant access refused")
+	ErrDuplicateIdemKey   = errors.New("store/tokenpolicy: duplicate pending idempotency key")
 )
 
 // PlatformTokenPolicy maps to table `platform_token_policies` (global scope).
@@ -94,33 +97,55 @@ type TokenPolicy struct {
 	IdleExpirySec  int64     `gorm:"column:idle_expiry_sec;not null"`
 	ReauthGraceSec int64     `gorm:"column:reauth_grace_sec;not null"`
 	Version        int64     `gorm:"column:version;not null"`
-	UpdatedBy      *string   `gorm:"column:updated_by;type:char(26)"`
+	UpdatedBy      *string   `gorm:"column:updated_by;type:text"`
 	UpdatedAt      time.Time `gorm:"column:updated_at;not null"`
 }
 
 func (TokenPolicy) TableName() string { return "token_policies" }
 
+// AfterFind trims any PostgreSQL char(26) right-padding on loaded identifiers.
+func (p *TokenPolicy) AfterFind(_ *gorm.DB) error {
+	p.ID = strings.TrimSpace(p.ID)
+	p.AccountID = strings.TrimSpace(p.AccountID)
+	p.UpdatedBy = trimPtr(p.UpdatedBy)
+	return nil
+}
+
 // ReauthRequest maps to tenant-scoped table `reauth_requests`.
 // Plaintext poll_secret is never stored; ChallengeHash holds SHA-256 hex.
 type ReauthRequest struct {
-	ID            string     `gorm:"column:id;type:char(26);primaryKey"`
-	AccountID     string     `gorm:"column:account_id;type:char(26);not null;index:reauth_requests_acct_idx"`
-	UserID        string     `gorm:"column:user_id;type:char(26);not null"`
-	TokenClass    string     `gorm:"column:token_class;type:text;not null"`
-	DeviceID      *string    `gorm:"column:device_id;type:char(26)"`
-	BotID         *string    `gorm:"column:bot_id;type:char(26)"`
-	RunID         *string    `gorm:"column:run_id;type:char(26)"`
-	ChallengeHash string     `gorm:"column:challenge_hash;type:text;not null"`
-	Reason        string     `gorm:"column:reason;type:text;not null"`
-	Status        string     `gorm:"column:status;type:text;not null"`
-	ApprovedBy    *string    `gorm:"column:approved_by;type:char(26)"`
-	ApprovedAt    *time.Time `gorm:"column:approved_at"`
-	ExpiresAt     time.Time  `gorm:"column:expires_at;not null"`
-	ConsumedAt    *time.Time `gorm:"column:consumed_at"`
-	CreatedAt     time.Time  `gorm:"column:created_at;not null"`
+	ID              string     `gorm:"column:id;type:char(26);primaryKey"`
+	AccountID       string     `gorm:"column:account_id;type:char(26);not null;index:reauth_requests_acct_idx"`
+	UserID          string     `gorm:"column:user_id;type:char(26);not null"`
+	TokenClass      string     `gorm:"column:token_class;type:text;not null"`
+	DeviceID        *string    `gorm:"column:device_id;type:char(26)"`
+	BotID           *string    `gorm:"column:bot_id;type:char(26)"`
+	RunID           *string    `gorm:"column:run_id;type:text"`
+	ChallengeHash   string     `gorm:"column:challenge_hash;type:text;not null"`
+	IdempotencyHash *string    `gorm:"column:idempotency_hash;type:text"`
+	Reason          string     `gorm:"column:reason;type:text;not null"`
+	Status          string     `gorm:"column:status;type:text;not null"`
+	ApprovedBy      *string    `gorm:"column:approved_by;type:text"`
+	ApprovedAt      *time.Time `gorm:"column:approved_at"`
+	ExpiresAt       time.Time  `gorm:"column:expires_at;not null"`
+	ConsumedAt      *time.Time `gorm:"column:consumed_at"`
+	CreatedAt       time.Time  `gorm:"column:created_at;not null"`
 }
 
 func (ReauthRequest) TableName() string { return "reauth_requests" }
+
+// AfterFind trims any PostgreSQL char(26) right-padding on loaded identifiers.
+func (r *ReauthRequest) AfterFind(_ *gorm.DB) error {
+	r.ID = strings.TrimSpace(r.ID)
+	r.AccountID = strings.TrimSpace(r.AccountID)
+	r.UserID = strings.TrimSpace(r.UserID)
+	r.DeviceID = trimPtr(r.DeviceID)
+	r.BotID = trimPtr(r.BotID)
+	r.RunID = trimPtr(r.RunID)
+	r.ApprovedBy = trimPtr(r.ApprovedBy)
+	r.IdempotencyHash = trimPtr(r.IdempotencyHash)
+	return nil
+}
 
 // SessionExpiryMetadata holds the additive class/expiry columns on `sessions`.
 type SessionExpiryMetadata struct {

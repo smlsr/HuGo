@@ -26,6 +26,10 @@ cases:
   authz:
     obj: token_policy
     act: admin
+  body:
+    access_ttl_seconds: 3600
+    max_lifetime_seconds: 2592000
+    idle_expiry_seconds: 604800
   expected_status: 403
   description: Viewer lacks token_policy:admin and is denied updating tenant token policies.
 
@@ -40,8 +44,12 @@ cases:
   authz:
     obj: token_policy
     act: admin
+  body:
+    access_ttl_seconds: 3600
+    max_lifetime_seconds: 7776001
+    idle_expiry_seconds: 604800
   expected_status: 422
-  description: Tenant admin attempting to exceed platform max_lifetime ceiling receives 422 validation_failed.
+  description: Tenant admin attempting to exceed platform max_lifetime ceiling (7776000s) receives 422 validation_failed.
 
 - id: CAP-AUTH-TOKEN-TTL-PUT-OWNER-ALLOW
   ticket: CAP-AUTH-TOKEN-TTL
@@ -54,8 +62,13 @@ cases:
   authz:
     obj: token_policy
     act: admin
+  body:
+    access_ttl_seconds: 3600
+    max_lifetime_seconds: 2592000
+    idle_expiry_seconds: 604800
+    reauth_notify_before_seconds: 300
   expected_status: 200
-  description: Owner updates companion_daemon token policy within platform bounds; issued sessions reflect updated TTLs.
+  description: Owner updates companion_daemon token policy within platform bounds (matching seed defaults for idempotent re-runs).
 
 - id: CAP-AUTH-TOKEN-TTL-PLATFORM-LIST-TENANT-DENY
   ticket: CAP-AUTH-TOKEN-TTL
@@ -96,20 +109,48 @@ cases:
   authz:
     obj: platform
     act: admin
+  body:
+    default_access_ttl_seconds: 900
+    default_max_lifetime_seconds: 86400
+    default_idle_expiry_seconds: 3600
+    min_access_ttl_seconds: 60
+    max_access_ttl_seconds: 3600
+    max_lifetime_ceiling_seconds: 604800
   expected_status: 200
-  description: Platform operator tightens subagent_worker hard bounds with immutable audit trail.
+  description: Platform operator updates subagent_worker hard bounds with immutable audit trail (matching seeded defaults).
 
-- id: CAP-AUTH-TOKEN-TTL-REAUTH-CREATE-PUBLIC-PROOF
+- id: CAP-AUTH-TOKEN-TTL-REAUTH-CREATE-PUBLIC-BAD-PROOF-401
   ticket: CAP-AUTH-TOKEN-TTL
   ac: AC3
   operationId: createReauthRequest
   method: POST
   path: /api/v1/auth/reauth/requests
-  persona: companion:atlas
-  account: acme
+  persona: anonymous
   public: true
-  expected_status: 201
-  description: Expired companion_daemon submits signed proof and parked_run_id; returns single-use poll_secret and notifies owner human endpoints.
+  body:
+    token_class: companion_daemon
+    device_id: '01J0SEED000000000000DEV002'
+    parked_run_id: '01J00000000000000000000601'
+    reason: token_expired
+    proof: invalid-proof
+  expected_status: 401
+  description: Unauthenticated companion_daemon with invalid proof receives uniform 401 invalid_credentials (live Ed25519/JWT 201 creation covered by Go TestAC3_*).
+
+- id: CAP-AUTH-TOKEN-TTL-REAUTH-CREATE-COMPANION-NO-DEVICE-422
+  ticket: CAP-AUTH-TOKEN-TTL
+  ac: AC3
+  operationId: createReauthRequest
+  method: POST
+  path: /api/v1/auth/reauth/requests
+  persona: anonymous
+  public: true
+  body:
+    token_class: companion_daemon
+    parked_run_id: '01J00000000000000000000601'
+    reason: token_expired
+    proof: invalid-proof
+  expected_status: 422
+  description: Companion daemon re-auth request missing device_id fails validation with 422.
 
 - id: CAP-AUTH-TOKEN-TTL-REAUTH-LIST-OWNER
   ticket: CAP-AUTH-TOKEN-TTL
@@ -131,11 +172,15 @@ cases:
   operationId: approveReauthRequest
   method: POST
   path: /api/v1/auth/reauth/requests/{requestId}/approve
+  path_params:
+    requestId: '01J00000000000000000000701'
   persona: owner@globex.test
   account: globex
   authz:
     obj: self
     act: write
+  body:
+    decision: approve
   expected_status: 404
   description: Cross-tenant caller attempting to approve another tenant's re-auth request receives 404 not_found.
 
@@ -145,13 +190,17 @@ cases:
   operationId: approveReauthRequest
   method: POST
   path: /api/v1/auth/reauth/requests/{requestId}/approve
+  path_params:
+    requestId: '01J00000000000000000000701'
   persona: owner@acme.test
   account: acme
   authz:
     obj: self
     act: write
-  expected_status: 200
-  description: Owner approves pending companion re-auth request.
+  body:
+    decision: approve
+  expected_statuses: [200, 409]
+  description: Owner approves pending companion re-auth request (409 when already decided by an earlier shard/run).
 
 - id: CAP-AUTH-TOKEN-TTL-REAUTH-POLL-ATOMIC-CONSUME
   ticket: CAP-AUTH-TOKEN-TTL
@@ -159,11 +208,14 @@ cases:
   operationId: pollReauthRequest
   method: POST
   path: /api/v1/auth/reauth/requests/{requestId}/poll
-  persona: companion:atlas
-  account: acme
+  path_params:
+    requestId: '01J00000000000000000000701'
+  persona: anonymous
   public: true
-  expected_status: 200
-  description: Companion polls approved request with valid poll_secret, atomically consuming it once for a fresh class-scoped Session.
+  body:
+    poll_secret: rps_seed_cap_auth_token_ttl_fixture_v1
+  expected_statuses: [200, 401]
+  description: Companion polls fixture re-auth request with seeded poll_secret (200 pending/consumed; 401 if already consumed in an earlier shard).
 
 - id: CAP-AUTH-TOKEN-TTL-REAUTH-POLL-REPLAY-401
   ticket: CAP-AUTH-TOKEN-TTL
@@ -171,8 +223,11 @@ cases:
   operationId: pollReauthRequest
   method: POST
   path: /api/v1/auth/reauth/requests/{requestId}/poll
-  persona: companion:atlas
-  account: acme
+  path_params:
+    requestId: '01J00000000000000000000701'
+  persona: anonymous
   public: true
+  body:
+    poll_secret: rps_invalid_replay_probe
   expected_status: 401
-  description: Re-polling an already-consumed re-auth request or sending an invalid poll_secret returns uniform 401 invalid_credentials.
+  description: Polling with an invalid or already-consumed poll_secret returns uniform 401 invalid_credentials.

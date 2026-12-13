@@ -12,6 +12,8 @@ package tokenpolicy
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -61,7 +63,10 @@ type Config struct {
 	IdempotencyRepo ports.Repo[httpx.IdempotencyRecord]
 	Logger          *slog.Logger
 	Clock           func() time.Time
-	SkipAuthzCheck  bool
+
+	// SkipAuthzCheck bypasses handler-level Casbin checks. Explicit local/test
+	// mode only; cloud wiring must always keep this false.
+	SkipAuthzCheck bool
 }
 
 // Handler serves the 8 CAP-AUTH-TOKEN-TTL HTTP operations.
@@ -74,6 +79,14 @@ type Handler struct {
 	clock          func() time.Time
 	skipAuthz      bool
 }
+
+type funcClock struct {
+	fn func() time.Time
+}
+
+func (c funcClock) Now() time.Time { return c.fn() }
+
+func (c funcClock) After(d time.Duration) <-chan time.Time { return time.After(d) }
 
 // NewHandler validates cfg and returns a configured Handler.
 func NewHandler(cfg Config) (*Handler, error) {
@@ -91,7 +104,8 @@ func NewHandler(cfg Config) (*Handler, error) {
 	var idemMW func(http.Handler) http.Handler
 	if cfg.IdempotencyRepo != nil {
 		idemMW = httpx.Idempotency(httpx.IdempotencyConfig{
-			Repo: cfg.IdempotencyRepo,
+			Repo:  cfg.IdempotencyRepo,
+			Clock: funcClock{fn: clock},
 		})
 	}
 	return &Handler{
@@ -122,12 +136,12 @@ func (h *Handler) ListTokenPolicies(w http.ResponseWriter, r *http.Request) {
 
 // PutTokenPolicy serves PUT /api/v1/token-policies/{tokenClass}.
 func (h *Handler) PutTokenPolicy(w http.ResponseWriter, r *http.Request, tokenClass gen.TokenClass, _ gen.PutTokenPolicyParams) {
-	h.withIdempotency(w, r, func(w http.ResponseWriter, r *http.Request) {
-		h.setStandardHeaders(w, false)
-		principal, ok := h.requireTenantAuthz(w, r, AuthzObjTokenPolicy, AuthzActAdmin)
-		if !ok {
-			return
-		}
+	h.setStandardHeaders(w, false)
+	principal, ok := h.requireTenantAuthz(w, r, AuthzObjTokenPolicy, AuthzActAdmin)
+	if !ok {
+		return
+	}
+	h.withScopedIdempotency(w, r, principal, principal.Domain(), func(w http.ResponseWriter, r *http.Request) {
 		var req gen.TokenPolicyPutRequest
 		if !decodeJSONBody(w, r, &req) {
 			return
@@ -157,12 +171,12 @@ func (h *Handler) ListPlatformTokenPolicies(w http.ResponseWriter, r *http.Reque
 
 // PutPlatformTokenPolicy serves PUT /api/v1/platform/token-policies/{tokenClass}.
 func (h *Handler) PutPlatformTokenPolicy(w http.ResponseWriter, r *http.Request, tokenClass gen.TokenClass, _ gen.PutPlatformTokenPolicyParams) {
-	h.withIdempotency(w, r, func(w http.ResponseWriter, r *http.Request) {
-		h.setStandardHeaders(w, false)
-		principal, ok := h.requirePlatformAuthz(w, r, AuthzActAdmin)
-		if !ok {
-			return
-		}
+	h.setStandardHeaders(w, false)
+	principal, ok := h.requirePlatformAuthz(w, r, AuthzActAdmin)
+	if !ok {
+		return
+	}
+	h.withScopedIdempotency(w, r, principal, authzenforcer.PlatformDomain, func(w http.ResponseWriter, r *http.Request) {
 		var req gen.PlatformTokenPolicyPutRequest
 		if !decodeJSONBody(w, r, &req) {
 			return
@@ -177,20 +191,41 @@ func (h *Handler) PutPlatformTokenPolicy(w http.ResponseWriter, r *http.Request,
 }
 
 // CreateReauthRequest serves POST /api/v1/auth/reauth/requests (public with proof).
+// Intentionally avoids httpx.Idempotency response caching so plaintext poll_secret
+// is never stored; idempotent retries are handled hash-only in Service via
+// in-place challenge rotation.
 func (h *Handler) CreateReauthRequest(w http.ResponseWriter, r *http.Request, _ gen.CreateReauthRequestParams) {
-	h.withIdempotency(w, r, func(w http.ResponseWriter, r *http.Request) {
-		h.setStandardHeaders(w, true)
-		var req gen.ReauthRequestCreateRequest
-		if !decodeJSONBody(w, r, &req) {
+	h.setStandardHeaders(w, true)
+	var idemKey string
+	if rawKey := r.Header.Get(httpx.HeaderIdempotencyKey); rawKey != "" {
+		normalized, valid := normalizeIdempotencyKey(rawKey)
+		if !valid {
+			httpx.ErrorContext(
+				w,
+				r.Context(),
+				http.StatusBadRequest,
+				httpx.CodeInvalidRequest,
+				httpx.Problem{
+					Status:  http.StatusBadRequest,
+					Code:    httpx.CodeInvalidRequest,
+					Detail:  "Idempotency-Key must be 1 to 128 printable ASCII characters",
+					Pointer: "/header/Idempotency-Key",
+				},
+			)
 			return
 		}
-		resp, err := h.svc.CreateReauthRequest(r.Context(), req)
-		if err != nil {
-			h.writeError(w, r, err)
-			return
-		}
-		_ = httpx.WriteJSON(w, http.StatusCreated, resp)
-	})
+		idemKey = normalized
+	}
+	var req gen.ReauthRequestCreateRequest
+	if !decodeJSONBody(w, r, &req) {
+		return
+	}
+	resp, err := h.svc.CreateReauthRequest(r.Context(), req, idemKey)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	_ = httpx.WriteJSON(w, http.StatusCreated, resp)
 }
 
 // ListReauthRequests serves GET /api/v1/auth/reauth/requests.
@@ -221,12 +256,12 @@ func (h *Handler) ListReauthRequests(w http.ResponseWriter, r *http.Request, par
 
 // ApproveReauthRequest serves POST /api/v1/auth/reauth/requests/{requestId}/approve.
 func (h *Handler) ApproveReauthRequest(w http.ResponseWriter, r *http.Request, requestId string, _ gen.ApproveReauthRequestParams) {
-	h.withIdempotency(w, r, func(w http.ResponseWriter, r *http.Request) {
-		h.setStandardHeaders(w, true)
-		principal, ok := h.requireTenantAuthz(w, r, AuthzObjSelf, AuthzActWrite)
-		if !ok {
-			return
-		}
+	h.setStandardHeaders(w, true)
+	principal, ok := h.requireTenantAuthz(w, r, AuthzObjSelf, AuthzActWrite)
+	if !ok {
+		return
+	}
+	h.withScopedIdempotency(w, r, principal, principal.Domain(), func(w http.ResponseWriter, r *http.Request) {
 		var req gen.ReauthRequestApproveRequest
 		if !decodeJSONBody(w, r, &req) {
 			return
@@ -261,12 +296,57 @@ func (h *Handler) PollReauthRequest(w http.ResponseWriter, r *http.Request, requ
 	_ = httpx.WriteJSON(w, http.StatusOK, resp)
 }
 
-func (h *Handler) withIdempotency(w http.ResponseWriter, r *http.Request, fn http.HandlerFunc) {
-	if h.idemMiddleware == nil || strings.TrimSpace(r.Header.Get("Idempotency-Key")) == "" {
+func (h *Handler) withScopedIdempotency(
+	w http.ResponseWriter,
+	r *http.Request,
+	principal authzenforcer.Principal,
+	domain string,
+	fn http.HandlerFunc,
+) {
+	if h.idemMiddleware == nil || r.Header.Get(httpx.HeaderIdempotencyKey) == "" {
 		fn(w, r)
 		return
 	}
-	h.idemMiddleware(fn).ServeHTTP(w, r)
+	ctx := r.Context()
+	if strings.TrimSpace(principal.AccountID) == "" {
+		ctx = ports.WithAccount(ctx, authzenforcer.PlatformDomain)
+	} else if _, err := ports.RequireAccount(ctx); err != nil {
+		ctx = ports.WithAccount(ctx, principal.AccountID)
+	}
+	scopedReq := cloneWithScopedIdempotencyKey(r.WithContext(ctx), domain, principal.Subject)
+	h.idemMiddleware(fn).ServeHTTP(w, scopedReq)
+}
+
+func cloneWithScopedIdempotencyKey(r *http.Request, domain, subject string) *http.Request {
+	trimmed, ok := normalizeIdempotencyKey(r.Header.Get(httpx.HeaderIdempotencyKey))
+	if !ok {
+		// Pass malformed key through untouched so httpx.Idempotency emits its canonical 400 problem.
+		return r
+	}
+	sum := sha256.Sum256([]byte(
+		strings.TrimSpace(domain) + "\x00" +
+			strings.TrimSpace(subject) + "\x00" +
+			r.Method + "\x00" +
+			r.URL.EscapedPath() + "\x00" +
+			trimmed,
+	))
+	cloned := r.Clone(r.Context())
+	cloned.Header = r.Header.Clone()
+	cloned.Header.Set(httpx.HeaderIdempotencyKey, hex.EncodeToString(sum[:]))
+	return cloned
+}
+
+func normalizeIdempotencyKey(raw string) (string, bool) {
+	key := strings.TrimSpace(raw)
+	if key == "" || len(key) > httpx.MaxIdempotencyKeyLength {
+		return "", false
+	}
+	for i := 0; i < len(key); i++ {
+		if key[i] < 0x21 || key[i] > 0x7e {
+			return "", false
+		}
+	}
+	return key, true
 }
 
 func (h *Handler) requireTenantAuthz(w http.ResponseWriter, r *http.Request, obj, act string) (authzenforcer.Principal, bool) {
@@ -275,8 +355,12 @@ func (h *Handler) requireTenantAuthz(w http.ResponseWriter, r *http.Request, obj
 		httpx.ErrorContext(w, r.Context(), http.StatusUnauthorized, httpx.CodeInvalidCredentials, storetp.ErrInvalidCredentials)
 		return authzenforcer.Principal{}, false
 	}
-	if h.skipAuthz || h.authorizer == nil {
+	if h.skipAuthz {
 		return principal, true
+	}
+	if h.authorizer == nil {
+		httpx.ErrorContext(w, r.Context(), http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("authorization enforcer unavailable"))
+		return authzenforcer.Principal{}, false
 	}
 	allowed, err := h.authorizer.Enforce(r.Context(), principal.Subject, principal.Domain(), obj, act)
 	if err != nil {
@@ -301,7 +385,7 @@ func (h *Handler) requirePlatformAuthz(w http.ResponseWriter, r *http.Request, a
 		return principal, true
 	}
 	if h.authorizer == nil {
-		httpx.ErrorContext(w, r.Context(), http.StatusForbidden, httpx.CodeForbidden, errors.New("forbidden"))
+		httpx.ErrorContext(w, r.Context(), http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("authorization enforcer unavailable"))
 		return authzenforcer.Principal{}, false
 	}
 	// Platform operator grants live in PlatformDomain ("*"), with fallback to
@@ -371,6 +455,8 @@ func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) 
 		httpx.ErrorContext(w, r.Context(), http.StatusNotFound, httpx.CodeNotFound, errors.New("not found"))
 	case errors.Is(err, storetp.ErrExpired):
 		httpx.ErrorContext(w, r.Context(), http.StatusGone, CodeReauthExpired, errors.New("reauth request expired"))
+	case errors.Is(err, authtp.ErrIdempotencyKeyReuse):
+		httpx.ErrorContext(w, r.Context(), http.StatusConflict, httpx.CodeIdempotencyKeyReuse, errors.New("idempotency key reused with different request payload"))
 	case errors.Is(err, storetp.ErrConflict), errors.Is(err, ports.ErrConflict):
 		httpx.ErrorContext(w, r.Context(), http.StatusConflict, httpx.CodeConflict, errors.New("reauth request already decided"))
 	case errors.Is(err, ports.ErrMissingAccount):

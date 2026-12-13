@@ -11,6 +11,8 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/hugo-ai/hugo/pkg/ports"
 )
 
@@ -54,6 +56,24 @@ func OpenGORM(ctx context.Context, db *gorm.DB, clock func() time.Time) (*Store,
 
 // DB exposes the underlying *gorm.DB for transaction composition.
 func (s *Store) DB() *gorm.DB { return s.db }
+
+// WithTx returns a shallow clone bound to tx whose repositories share dialect
+// metadata and clock, so nested Transaction calls use SAVEPOINTs on both
+// PostgreSQL and SQLite.
+func (s *Store) WithTx(tx *gorm.DB) *Store {
+	if tx == nil {
+		return s
+	}
+	clone := &Store{
+		db:    tx,
+		isPG:  s.isPG,
+		clock: s.clock,
+	}
+	clone.Platform = &PlatformPolicyRepo{store: clone}
+	clone.Tenant = &TenantPolicyRepo{store: clone}
+	clone.Reauth = &ReauthRequestRepo{store: clone}
+	return clone
+}
 
 // UpdateSessionMetadata persists additive token class and expiry columns onto an
 // existing `sessions` row.
@@ -111,21 +131,24 @@ func (s *Store) GetSessionMetadata(ctx context.Context, sessionID string) (Sessi
 		row.TokenClass = ClassWebSession
 	}
 	return SessionExpiryMetadata{
-		TokenClass:     row.TokenClass,
+		TokenClass:     strings.TrimSpace(row.TokenClass),
 		MaxExpiresAt:   row.MaxExpiresAt,
 		IdleExpiresAt:  row.IdleExpiresAt,
 		LastUsedAt:     row.LastUsedAt,
-		DeviceID:       row.DeviceID,
-		ClientLabel:    row.ClientLabel,
+		DeviceID:       trimPtr(row.DeviceID),
+		ClientLabel:    trimPtr(row.ClientLabel),
 		ReauthRequired: row.ReauthRequired,
-		ReauthReason:   row.ReauthReason,
+		ReauthReason:   trimPtr(row.ReauthReason),
 	}, nil
 }
 
 // UpdateDeviceMetadata persists additive class and expiry columns onto an
-// existing `devices` row. No-ops cleanly if no row matches (e.g., unbound worker).
-func (s *Store) UpdateDeviceMetadata(ctx context.Context, deviceID string, meta DeviceExpiryMetadata) error {
-	if strings.TrimSpace(deviceID) == "" {
+// existing `devices` row scoped by `(accountID, deviceID)`. No-ops cleanly if
+// no row matches (e.g., unbound worker).
+func (s *Store) UpdateDeviceMetadata(ctx context.Context, accountID, deviceID string, meta DeviceExpiryMetadata) error {
+	accountID = strings.TrimSpace(accountID)
+	deviceID = strings.TrimSpace(deviceID)
+	if accountID == "" || deviceID == "" {
 		return nil
 	}
 	if meta.TokenClass == "" {
@@ -139,11 +162,73 @@ func (s *Store) UpdateDeviceMetadata(ctx context.Context, deviceID string, meta 
 		"reauth_required":       meta.ReauthRequired,
 		"reauth_reason":         trimPtr(meta.ReauthReason),
 	}
-	res := s.db.WithContext(ctx).Table("devices").Where("id = ?", deviceID).Updates(updates)
+	res := s.db.WithContext(ctx).Table("devices").
+		Where("id = ? AND account_id = ?", deviceID, accountID).
+		Updates(updates)
 	if res.Error != nil {
 		return fmt.Errorf("store/tokenpolicy: update device metadata: %w", res.Error)
 	}
 	return nil
+}
+
+// MarkDeviceReauthRequired flags an existing device row as requiring
+// re-authorization without overwriting its existing token_*_expires_at columns.
+func (s *Store) MarkDeviceReauthRequired(ctx context.Context, accountID, deviceID, tokenClass, reason string) error {
+	accountID = strings.TrimSpace(accountID)
+	deviceID = strings.TrimSpace(deviceID)
+	if accountID == "" || deviceID == "" {
+		return nil
+	}
+	if tokenClass == "" {
+		tokenClass = ClassCompanionDaemon
+	}
+	updates := map[string]any{
+		"token_class":     tokenClass,
+		"reauth_required": true,
+		"reauth_reason":   trimPtr(&reason),
+	}
+	res := s.db.WithContext(ctx).Table("devices").
+		Where("id = ? AND account_id = ?", deviceID, accountID).
+		Updates(updates)
+	if res.Error != nil {
+		return fmt.Errorf("store/tokenpolicy: mark device reauth required: %w", res.Error)
+	}
+	return nil
+}
+
+// GetDeviceMetadata loads additive token class and expiry columns for a device
+// scoped by `(accountID, deviceID)`.
+func (s *Store) GetDeviceMetadata(ctx context.Context, accountID, deviceID string) (DeviceExpiryMetadata, error) {
+	var row struct {
+		TokenClass         string     `gorm:"column:token_class"`
+		TokenExpiresAt     *time.Time `gorm:"column:token_expires_at"`
+		TokenMaxExpiresAt  *time.Time `gorm:"column:token_max_expires_at"`
+		TokenIdleExpiresAt *time.Time `gorm:"column:token_idle_expires_at"`
+		ReauthRequired     bool       `gorm:"column:reauth_required"`
+		ReauthReason       *string    `gorm:"column:reauth_reason"`
+	}
+	err := s.db.WithContext(ctx).
+		Table("devices").
+		Select("token_class, token_expires_at, token_max_expires_at, token_idle_expires_at, reauth_required, reauth_reason").
+		Where("id = ? AND account_id = ?", strings.TrimSpace(deviceID), strings.TrimSpace(accountID)).
+		Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return DeviceExpiryMetadata{}, ports.ErrNotFound
+	}
+	if err != nil {
+		return DeviceExpiryMetadata{}, fmt.Errorf("store/tokenpolicy: get device metadata: %w", err)
+	}
+	if row.TokenClass == "" {
+		row.TokenClass = ClassCompanionDaemon
+	}
+	return DeviceExpiryMetadata{
+		TokenClass:         strings.TrimSpace(row.TokenClass),
+		TokenExpiresAt:     row.TokenExpiresAt,
+		TokenMaxExpiresAt:  row.TokenMaxExpiresAt,
+		TokenIdleExpiresAt: row.TokenIdleExpiresAt,
+		ReauthRequired:     row.ReauthRequired,
+		ReauthReason:       trimPtr(row.ReauthReason),
+	}, nil
 }
 
 // PlatformPolicyRepo accesses global `platform_token_policies`.
@@ -347,10 +432,108 @@ func (r *ReauthRequestRepo) Create(ctx context.Context, req ReauthRequest) (Reau
 	req.DeviceID = trimPtr(req.DeviceID)
 	req.BotID = trimPtr(req.BotID)
 	req.RunID = trimPtr(req.RunID)
+	req.IdempotencyHash = trimPtr(req.IdempotencyHash)
 	if err := r.store.db.WithContext(ctx).Create(&req).Error; err != nil {
+		if req.IdempotencyHash != nil && isUniqueViolation(err) {
+			return ReauthRequest{}, fmt.Errorf("%w: %v", ErrDuplicateIdemKey, err)
+		}
 		return ReauthRequest{}, fmt.Errorf("store/tokenpolicy: create reauth request: %w", err)
 	}
 	return req, nil
+}
+
+// FindPendingByIdempotencyHash looks up an active (pending, unexpired) reauth
+// request matching `(accountID, idemHash)`. If a matching pending row exists
+// whose expires_at has elapsed, it is transitioned to `expired` so a fresh
+// request may reuse the idempotency slot, and ports.ErrNotFound is returned.
+func (r *ReauthRequestRepo) FindPendingByIdempotencyHash(
+	ctx context.Context,
+	accountID, idemHash string,
+	now time.Time,
+) (ReauthRequest, error) {
+	accountID = strings.TrimSpace(accountID)
+	idemHash = strings.TrimSpace(idemHash)
+	if accountID == "" || idemHash == "" {
+		return ReauthRequest{}, ports.ErrNotFound
+	}
+	if now.IsZero() {
+		now = r.store.clock().UTC()
+	}
+	var row ReauthRequest
+	err := r.store.db.WithContext(ctx).
+		Where("account_id = ? AND idempotency_hash = ? AND status = ?", accountID, idemHash, ReauthStatusPending).
+		Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return ReauthRequest{}, ports.ErrNotFound
+	}
+	if err != nil {
+		return ReauthRequest{}, fmt.Errorf("store/tokenpolicy: find pending reauth by idempotency hash: %w", err)
+	}
+	if !now.Before(row.ExpiresAt) {
+		if expErr := r.store.db.WithContext(ctx).Model(&ReauthRequest{}).
+			Where("id = ? AND account_id = ? AND status = ?", row.ID, accountID, ReauthStatusPending).
+			Update("status", ReauthStatusExpired).Error; expErr != nil {
+			return ReauthRequest{}, fmt.Errorf("store/tokenpolicy: expire stale pending reauth: %w", expErr)
+		}
+		return ReauthRequest{}, ports.ErrNotFound
+	}
+	return row, nil
+}
+
+// RotateChallenge atomically replaces `challenge_hash` on an active pending
+// unexpired reauth request, invalidating any previously returned poll_secret.
+func (r *ReauthRequestRepo) RotateChallenge(
+	ctx context.Context,
+	id, accountID, newChallengeHash string,
+	now time.Time,
+) (ReauthRequest, error) {
+	id = strings.TrimSpace(id)
+	accountID = strings.TrimSpace(accountID)
+	newChallengeHash = strings.TrimSpace(newChallengeHash)
+	if id == "" || accountID == "" || newChallengeHash == "" {
+		return ReauthRequest{}, fmt.Errorf("%w: id, account_id, and challenge_hash are required", ports.ErrInvalidInput)
+	}
+	if now.IsZero() {
+		now = r.store.clock().UTC()
+	}
+
+	var rotated ReauthRequest
+	err := r.store.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		q := tx.Where("id = ? AND account_id = ?", id, accountID)
+		if r.store.isPG {
+			q = q.Clauses(clause.Locking{Strength: "UPDATE"})
+		}
+		var row ReauthRequest
+		if err := q.Take(&row).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ports.ErrNotFound
+			}
+			return err
+		}
+		if row.Status == ReauthStatusExpired || !now.Before(row.ExpiresAt) {
+			return ErrExpired
+		}
+		if row.Status != ReauthStatusPending {
+			return ErrConflict
+		}
+		res := tx.Model(&ReauthRequest{}).
+			Where("id = ? AND account_id = ? AND status = ? AND expires_at > ?",
+				row.ID, accountID, ReauthStatusPending, now).
+			Update("challenge_hash", newChallengeHash)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected != 1 {
+			return ErrConflict
+		}
+		row.ChallengeHash = newChallengeHash
+		rotated = row
+		return nil
+	})
+	if err != nil {
+		return ReauthRequest{}, err
+	}
+	return rotated, nil
 }
 
 // GetByID fetches a reauth request by ID without tenant filtering so callers
@@ -428,9 +611,11 @@ func (r *ReauthRequestRepo) Decide(
 		}
 		if row.Status == ReauthStatusExpired || !now.Before(row.ExpiresAt) {
 			if row.Status == ReauthStatusPending {
-				_ = tx.Model(&ReauthRequest{}).
+				if expErr := tx.Model(&ReauthRequest{}).
 					Where("id = ? AND status = ?", row.ID, ReauthStatusPending).
-					Update("status", ReauthStatusExpired).Error
+					Update("status", ReauthStatusExpired).Error; expErr != nil {
+					return expErr
+				}
 			}
 			return ErrExpired
 		}
@@ -517,9 +702,11 @@ func (r *ReauthRequestRepo) PollAndConsume(
 
 		if row.Status == ReauthStatusExpired || !now.Before(row.ExpiresAt) {
 			if row.Status == ReauthStatusPending || row.Status == ReauthStatusApproved {
-				_ = tx.Model(&ReauthRequest{}).
+				if expErr := tx.Model(&ReauthRequest{}).
 					Where("id = ? AND status IN ?", row.ID, []string{ReauthStatusPending, ReauthStatusApproved}).
-					Update("status", ReauthStatusExpired).Error
+					Update("status", ReauthStatusExpired).Error; expErr != nil {
+					return expErr
+				}
 			}
 			return ErrExpired
 		}
@@ -556,4 +743,19 @@ func (r *ReauthRequestRepo) PollAndConsume(
 		return PollOutcome{}, err
 	}
 	return outcome, nil
+}
+
+func isUniqueViolation(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, gorm.ErrDuplicatedKey) {
+		return true
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		return true
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "unique constraint") || strings.Contains(lower, "duplicate key")
 }
