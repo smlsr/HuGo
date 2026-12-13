@@ -173,7 +173,7 @@ assert pr_types == ["opened", "synchronize", "reopened", "ready_for_review"], (
 jobs = fast["jobs"]
 assert set(jobs.keys()) == {"plan", "cloud-build", "segment", "fast-required"}, f"unexpected fast.yml jobs: {set(jobs.keys())}"
 assert jobs["plan"]["runs-on"] == "ubuntu-slim"
-# cloud-build waits on up to 45m Cloud Build runs (timeout-minutes: 50); ubuntu-slim hard-caps jobs at 15m.
+# cloud-build waits on up to 60m Cloud Build runs (timeout-minutes: 65); ubuntu-slim hard-caps jobs at 15m.
 assert jobs["cloud-build"]["runs-on"] == "ubuntu-latest"
 assert "plan" in jobs["cloud-build"]["needs"]
 assert "plan" in jobs["segment"]["needs"]
@@ -245,7 +245,7 @@ assert "exit 1" in req_step_run, "fast-required step must exit 1 on draft PRs"
 for jname, jdef in jobs.items():
     if "timeout-minutes" in jdef:
         if jname == "cloud-build":
-            assert 45 <= int(jdef["timeout-minutes"]) <= 60, f"cloud-build timeout out of expected 45..60m range: {jdef['timeout-minutes']}"
+            assert 60 <= int(jdef["timeout-minutes"]) <= 75, f"cloud-build timeout out of expected 60..75m range: {jdef['timeout-minutes']}"
         else:
             assert int(jdef["timeout-minutes"]) < 10, f"fast.yml job {jname} timeout >= 10m"
 

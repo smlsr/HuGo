@@ -379,7 +379,7 @@ test_AC1_cloudbuild_config_bootstrap_submit_artifacts_and_fail_closed() {
   local val_out
   val_out="$(bash "$RUN_SH" --validate-config "$CB_YAML")"
   assert_contains "$val_out" "machineType=E2_HIGHCPU_32" "validate-config output"
-  assert_contains "$val_out" "timeout=2700s" "validate-config output"
+  assert_contains "$val_out" "timeout=3600s" "validate-config output"
 
   local no_yaml_dir="${work}/no-yaml"
   mkdir -p "$no_yaml_dir"
@@ -655,11 +655,11 @@ assert "vars.HUGO_CI_BACKEND == 'github'" in cw_if, f"cache-warm.yml warm-go-cac
 
 # Check cloud-build job wiring.
 # GitHub's single-CPU `ubuntu-slim` runner enforces a hard 15-minute job execution cap that
-# `timeout-minutes` cannot extend; because Cloud Build runs up to 45m (`timeout: 2700s`),
+# `timeout-minutes` cannot extend; because Cloud Build runs up to 60m (`timeout: 3600s`),
 # `cloud-build` must use `ubuntu-latest` (never `ubuntu-slim`).
 cb_job = wf["jobs"]["cloud-build"]
 assert cb_job["runs-on"] == "ubuntu-latest", f"cloud-build must use ubuntu-latest (ubuntu-slim hard-caps jobs at 15m): got {cb_job['runs-on']!r}"
-assert 45 <= int(cb_job["timeout-minutes"]) <= 60, f"cloud-build timeout-minutes must cover Cloud Build 2700s timeout: {cb_job['timeout-minutes']!r}"
+assert 60 <= int(cb_job["timeout-minutes"]) <= 75, f"cloud-build timeout-minutes must cover Cloud Build 3600s timeout: {cb_job['timeout-minutes']!r}"
 uses_list = [str(s.get("uses", "")) for s in cb_job["steps"]]
 assert any(u.startswith("google-github-actions/auth@") for u in uses_list), f"missing GCP auth action: {uses_list}"
 assert any(u.startswith("google-github-actions/setup-gcloud@") for u in uses_list), f"missing setup-gcloud action: {uses_list}"
@@ -906,7 +906,333 @@ weights = [ns["lane_weight"]({"go"}), ns["lane_weight"]({"node", "flutter"}), ns
 alloc = ns["partition_cores"](weights, 32)
 assert sum(alloc) == 32 and all(c >= 2 for c in alloc), f"bad 32-vCPU partition: {alloc}"
 assert alloc == [13, 7, 7, 5], f"expected [13, 7, 7, 5] for go/clients/openapi/infra, got {alloc}"
+weights_5 = [ns["lane_weight"]({"go"}), ns["lane_weight"]({"go"}), ns["lane_weight"]({"node", "flutter"}), ns["lane_weight"]({"contract"}), ns["lane_weight"]({"infra"})]
+alloc_5 = ns["partition_cores"](weights_5, 32)
+assert sum(alloc_5) == 32 and all(c >= 4 for c in alloc_5), f"bad 5-lane 32-vCPU partition: {alloc_5}"
+assert alloc_5 == [9, 9, 5, 5, 4], f"expected [9, 9, 5, 5, 4] for go-cloud/go/clients/openapi/infra, got {alloc_5}"
 PYEOF
+
+  # Verify cloudbuild-run.sh default wait timeout covers Cloud Build's 3600s timeout.
+  assert_contains "$(cat "$RUN_SH")" 'MAX_WAIT_SECONDS="${CLOUDBUILD_MAX_WAIT_SECONDS:-3720}"' "cloudbuild-run.sh MAX_WAIT_SECONDS >= 3600s"
+
+  # Verify cloudbuild-worker.sh defaults go test -race to GOMAXPROCS=6 -p 4 -parallel 2 -timeout 15m,
+  # clamps cleanly on smaller hosts, and honors valid env overrides.
+  local race_check_script
+  race_check_script="$(sed -n '/local go_test_timeout=/,/local race_flags=/p' "$WORKER_SH")"
+  [ -n "$race_check_script" ] || fail "could not extract go test -race flag builder from cloudbuild-worker.sh"
+  local got_flags
+  got_flags="$(env -u CLOUDBUILD_GO_RACE_GOMAXPROCS -u CLOUDBUILD_GO_RACE_P -u CLOUDBUILD_GO_RACE_PARALLEL -u CLOUDBUILD_GO_TEST_TIMEOUT -u GOMAXPROCS -u TOTAL_CPUS \
+    bash -c 'run_case() { '"$race_check_script"$'\nprintf "GOMAXPROCS=%s %s\n" "$race_gomaxprocs" "${race_flags[*]}"; }; GOMAXPROCS=6 run_case; GOMAXPROCS=32 run_case; GOMAXPROCS=4 run_case; GOMAXPROCS=2 run_case; GOMAXPROCS=1 run_case; CLOUDBUILD_GO_RACE_GOMAXPROCS=3 CLOUDBUILD_GO_RACE_P=5 CLOUDBUILD_GO_RACE_PARALLEL=3 CLOUDBUILD_GO_TEST_TIMEOUT=20m GOMAXPROCS=6 run_case; CLOUDBUILD_GO_RACE_GOMAXPROCS=0 CLOUDBUILD_GO_RACE_P=0 CLOUDBUILD_GO_RACE_PARALLEL=abc CLOUDBUILD_GO_TEST_TIMEOUT=bogus GOMAXPROCS=6 run_case')"
+  local expected_flags
+  expected_flags="$(printf '%s\n' \
+    "GOMAXPROCS=6 -race -timeout 15m -p 4 -parallel 2" \
+    "GOMAXPROCS=6 -race -timeout 15m -p 4 -parallel 2" \
+    "GOMAXPROCS=4 -race -timeout 15m -p 4 -parallel 2" \
+    "GOMAXPROCS=2 -race -timeout 15m -p 2 -parallel 2" \
+    "GOMAXPROCS=1 -race -timeout 15m -p 1 -parallel 1" \
+    "GOMAXPROCS=3 -race -timeout 20m -p 5 -parallel 3" \
+    "GOMAXPROCS=6 -race -timeout 15m -p 4 -parallel 2")"
+  if [ "$got_flags" != "$expected_flags" ]; then
+    fail "unexpected go test -race flags:\nGOT:\n${got_flags}\nWANT:\n${expected_flags}"
+  fi
+
+  # End-to-end Go two-lane split + clients 0-7 / backend 8-31 CPU pool isolation + GOMAXPROCS=6 -p 4 -parallel 2 test.
+  local go_repo="${work}/go-split-repo"
+  mkdir -p "$go_repo/scripts/ci"
+  cp "$WORKER_SH" "$go_repo/scripts/ci/cloudbuild-worker.sh"
+  cat > "$go_repo/scripts/ci/segments.yaml" <<'EOF'
+version: 1
+budget_seconds: 600
+segments:
+  go-core:
+    kind: go
+    commands:
+      lint: "true"
+      unit: "bash scripts/ci/go-segment.sh unit ./internal/core/..."
+      contract: "true"
+  go-cloud:
+    kind: go
+    commands:
+      lint: "true"
+      unit: "bash scripts/ci/go-segment.sh unit ./internal/cloud/..."
+      contract: "true"
+  go-bot:
+    kind: go
+    commands:
+      lint: "true"
+      unit: "bash scripts/ci/go-segment.sh unit ./internal/bot/..."
+      contract: "true"
+  go-box:
+    kind: go
+    commands:
+      lint: "true"
+      unit: "bash scripts/ci/go-segment.sh unit ./internal/box/..."
+      contract: "true"
+  web:
+    kind: node
+    commands:
+      lint: "true"
+      unit: "sleep 1"
+      contract: "true"
+  flutter:
+    kind: flutter
+    commands:
+      lint: "true"
+      unit: "true"
+      contract: "true"
+  openapi:
+    kind: contract
+    commands:
+      lint: "true"
+      unit: "true"
+      contract: "true"
+  infra:
+    kind: infra
+    commands:
+      lint: "true"
+      unit: "true"
+      contract: "true"
+EOF
+  cat > "$go_repo/scripts/ci/shard.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'example.com/hugo/%s\n' "${SEGMENT:?}"
+EOF
+  chmod +x "$go_repo/scripts/ci/shard.sh"
+  cat > "$go_repo/scripts/ci/go-race-split.py" <<'EOF'
+import argparse, pathlib
+p = argparse.ArgumentParser()
+p.add_argument("--event-name")
+p.add_argument("--changed-dirs-json")
+p.add_argument("--shard-pkgs-file")
+p.add_argument("--race-out")
+p.add_argument("--std-out")
+a = p.parse_args()
+pathlib.Path(a.race_out).write_text(pathlib.Path(a.shard_pkgs_file).read_text(encoding="utf-8"), encoding="utf-8")
+pathlib.Path(a.std_out).write_text("", encoding="utf-8")
+EOF
+  local go_fake_bin="${work}/go-fake-bin"
+  mkdir -p "$go_fake_bin"
+  cat > "${go_fake_bin}/go" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "${1:-}" = "test" ]; then
+  printf 'start %s %s %s %s %s\n' "${SEGMENT:?}" "$(date +%s)" "$(pwd -P)" "${GOMAXPROCS:-unset}" "$*" >> "${FAKE_GO_LOG:?}"
+  sleep 1
+  printf 'end %s %s %s\n' "${SEGMENT:?}" "$(date +%s)" "$(pwd -P)" >> "${FAKE_GO_LOG:?}"
+  printf '{"Action":"pass","Package":"example.com/hugo/%s","Test":"TestFake","Elapsed":0.01}\n' "${SEGMENT:?}"
+fi
+EOF
+  chmod +x "${go_fake_bin}/go"
+  git -C "$go_repo" init -q -b main
+  git -C "$go_repo" config user.email "test@acme.test"
+  git -C "$go_repo" config user.name "Test"
+  git -C "$go_repo" add -A
+  git -C "$go_repo" commit -q -m "init go split test repo"
+
+  # Verify exact lane planner cpuset assignments across modes:
+  # - default `clients`: clients -> 0-7 (8 CPUs), go-cloud/go/openapi/infra -> 8-31 (24 shared CPUs, Go gomaxprocs=6)
+  # - default `clients` with no clients lane: all backend lanes unpinned (`-`)
+  # - opt-out `0`: all lanes unpinned (`-`)
+  # - opt-in `1`: disjoint partitions [9, 9, 5, 5, 4]
+  local plan_full_split="${work}/plan-full-split.json"
+  cat > "$plan_full_split" <<'EOF'
+{
+  "version": "0.1.0.42.123456789",
+  "base_ref": "origin/main",
+  "caller_event_name": "pull_request",
+  "project_id": "hugo-517401",
+  "region": "us-central1",
+  "run_key": "ac3-full-split",
+  "artifacts_uri": "gs://hugo-517401-hugo-ci-cache/artifacts/ac3-full-split",
+  "changed_go_dirs": ["*"],
+  "segments": ["go-core", "go-cloud", "go-bot", "go-box", "web", "flutter", "openapi", "infra"],
+  "matrix": [
+    {
+      "lane": "go",
+      "lane_slug": "go",
+      "segments_json": "[{\"segment\":\"go-core\",\"kind\":\"go\",\"shard\":1,\"total_shards\":1},{\"segment\":\"go-cloud\",\"kind\":\"go\",\"shard\":1,\"total_shards\":1},{\"segment\":\"go-bot\",\"kind\":\"go\",\"shard\":1,\"total_shards\":1},{\"segment\":\"go-box\",\"kind\":\"go\",\"shard\":1,\"total_shards\":1}]",
+      "segments_csv": ",go-core,go-cloud,go-bot,go-box,",
+      "kinds_csv": ",go,",
+      "timeout_minutes": 45
+    },
+    {
+      "lane": "clients",
+      "lane_slug": "clients",
+      "segments_json": "[{\"segment\":\"web\",\"kind\":\"node\",\"shard\":1,\"total_shards\":1},{\"segment\":\"flutter\",\"kind\":\"flutter\",\"shard\":1,\"total_shards\":1}]",
+      "segments_csv": ",web,flutter,",
+      "kinds_csv": ",flutter,node,",
+      "timeout_minutes": 25
+    },
+    {
+      "lane": "openapi",
+      "lane_slug": "openapi",
+      "segments_json": "[{\"segment\":\"openapi\",\"kind\":\"contract\",\"shard\":1,\"total_shards\":1}]",
+      "segments_csv": ",openapi,",
+      "kinds_csv": ",contract,",
+      "timeout_minutes": 25
+    },
+    {
+      "lane": "infra",
+      "lane_slug": "infra",
+      "segments_json": "[{\"segment\":\"infra\",\"kind\":\"infra\",\"shard\":1,\"total_shards\":1}]",
+      "segments_csv": ",infra,",
+      "kinds_csv": ",infra,",
+      "timeout_minutes": 25
+    }
+  ]
+}
+EOF
+  local plan_go_only="${work}/plan-go-only.json"
+  cat > "$plan_go_only" <<'EOF'
+{
+  "version": "0.1.0.42.123456789",
+  "base_ref": "origin/main",
+  "caller_event_name": "pull_request",
+  "project_id": "hugo-517401",
+  "region": "us-central1",
+  "run_key": "ac3-go-only",
+  "artifacts_uri": "gs://hugo-517401-hugo-ci-cache/artifacts/ac3-go-only",
+  "changed_go_dirs": ["*"],
+  "segments": ["go-core", "go-cloud", "go-bot", "go-box"],
+  "matrix": [
+    {
+      "lane": "go",
+      "lane_slug": "go",
+      "segments_json": "[{\"segment\":\"go-core\",\"kind\":\"go\",\"shard\":1,\"total_shards\":1},{\"segment\":\"go-cloud\",\"kind\":\"go\",\"shard\":1,\"total_shards\":1},{\"segment\":\"go-bot\",\"kind\":\"go\",\"shard\":1,\"total_shards\":1},{\"segment\":\"go-box\",\"kind\":\"go\",\"shard\":1,\"total_shards\":1}]",
+      "segments_csv": ",go-core,go-cloud,go-bot,go-box,",
+      "kinds_csv": ",go,",
+      "timeout_minutes": 45
+    }
+  ]
+}
+EOF
+  python3 - "$WORKER_SH" "$go_repo" "$plan_full_split" "$plan_go_only" "$work" <<'PYEOF'
+import os, re, subprocess, sys
+
+worker_sh, repo_dir, full_plan, go_only_plan, work_dir = sys.argv[1:6]
+src = open(worker_sh, encoding="utf-8").read()
+m = re.search(r'python3 - "\$PLAN_JSON_PATH"[^\n]*<<\x27PYEOF\x27\n(.*?)\nPYEOF', src, re.S)
+assert m, "could not extract lane planner python block from cloudbuild-worker.sh"
+planner_code = m.group(1)
+
+def run_planner(plan_path, mode, bin_ok):
+    out_d = os.path.join(work_dir, f"plan-out-{os.path.basename(plan_path)}-{mode}-{bin_ok}")
+    os.makedirs(out_d, exist_ok=True)
+    idx_f = os.path.join(out_d, "lanes-index.tsv")
+    subprocess.run(
+        [sys.executable, "-c", planner_code, plan_path, out_d, idx_f, "32", "8", mode, str(bin_ok)],
+        cwd=repo_dir,
+        check=True,
+    )
+    rows = {}
+    for line in open(idx_f, encoding="utf-8"):
+        parts = line.rstrip("\n").split("\t")
+        rows[parts[1]] = (int(parts[4]), parts[5])
+    return rows
+
+# 1. Default `clients` mode on 32 vCPUs: clients pinned 0-7 (8 CPUs), all backend lanes 8-31 (24 shared CPUs, Go=6).
+r_clients = run_planner(full_plan, "clients", 1)
+assert r_clients == {
+    "go-cloud": (6, "8-31"),
+    "go": (6, "8-31"),
+    "clients": (8, "0-7"),
+    "openapi": (6, "8-31"),
+    "infra": (6, "8-31"),
+}, f"unexpected clients-split cpusets: {r_clients}"
+
+# 2. Default `clients` mode when no clients lane exists: backend lanes use all CPUs (`-`), Go=6.
+r_go_only = run_planner(go_only_plan, "clients", 1)
+assert r_go_only == {"go-cloud": (6, "-"), "go": (6, "-")}, f"unexpected go-only cpusets: {r_go_only}"
+
+# 3. Opt-out `0`: all lanes unpinned (`-`).
+r_off = run_planner(full_plan, "0", 0)
+assert all(cpuset == "-" for _ncpus, cpuset in r_off.values()), f"mode=0 must unpin all lanes: {r_off}"
+assert r_off["go-cloud"][0] == 6 and r_off["go"][0] == 6, f"mode=0 Go gomaxprocs must be 6: {r_off}"
+
+# 4. Opt-in `1`: disjoint partitions [9, 9, 5, 5, 4].
+r_disjoint = run_planner(full_plan, "1", 1)
+assert r_disjoint == {
+    "go-cloud": (9, "0-8"),
+    "go": (9, "9-17"),
+    "clients": (5, "18-22"),
+    "openapi": (5, "23-27"),
+    "infra": (4, "28-31"),
+}, f"unexpected disjoint cpusets: {r_disjoint}"
+PYEOF
+
+  local go_log="${work}/go-split.log" go_out_dir="${work}/go-split-out" go_worker_out=""
+  : > "$go_log"
+  go_worker_out="$(
+    cd "$go_repo"
+    PATH="${go_fake_bin}:${PATH}" \
+    GCLOUD_BIN="${fake_bin}/gcloud" \
+    FAKE_GCLOUD_STATE="$state" \
+    FAKE_GO_LOG="$go_log" \
+    CLOUDBUILD_TOTAL_CPUS=32 \
+    CLOUDBUILD_SKIP_TOOL_SETUP=1 \
+      bash scripts/ci/cloudbuild-worker.sh --plan-file "$plan_full_split" --out-dir "$go_out_dir"
+  )"
+  if command -v taskset >/dev/null 2>&1 && taskset -c 0 true 2>/dev/null; then
+    assert_contains "$go_worker_out" "concurrent_lanes=5 taskset=1 taskset_mode=clients isolate_lanes=1 nice_heavy=0" "clients mode isolates clients and avoids nice_heavy on Go"
+  else
+    assert_contains "$go_worker_out" "concurrent_lanes=5 taskset=0 taskset_mode=clients isolate_lanes=1" "clients mode degrades cleanly when taskset unavailable"
+  fi
+  assert_contains "$go_worker_out" "START lane=go-cloud (entries=1 " "go-cloud runs in its own isolated lane"
+  assert_contains "$go_worker_out" "gomaxprocs=6 ws=isolated)" "Go lanes default to gomaxprocs=6 in isolated workspaces"
+  assert_contains "$go_worker_out" "START lane=clients (entries=2 " "clients lane runs in isolated workspace"
+  assert_contains "$go_worker_out" "gomaxprocs=8 ws=isolated)" "clients lane receives 8 dedicated cores"
+  assert_eq "$(git -C "$go_repo" worktree list --porcelain | grep -c '^worktree ')" "1" "no leftover linked worktrees after go-split worker"
+
+  python3 - "$go_log" "$go_out_dir/summary.json" "$go_repo" <<'PYEOF'
+import json, os, sys
+
+log_path, summary_path, repo_root = sys.argv[1], sys.argv[2], os.path.realpath(sys.argv[3])
+starts, ends, cwds, gomax, args = {}, {}, {}, {}, {}
+for raw in open(log_path, encoding="utf-8"):
+    parts = raw.strip().split(None, 5)
+    if not parts:
+        continue
+    if parts[0] == "start":
+        seg, ts, cwd, gm, argv = parts[1], int(parts[2]), os.path.realpath(parts[3]), parts[4], parts[5]
+        starts[seg], cwds[seg], gomax[seg], args[seg] = ts, cwd, gm, argv
+    elif parts[0] == "end":
+        ends[parts[1]] = int(parts[2])
+
+expected_segs = {"go-core", "go-cloud", "go-bot", "go-box"}
+assert set(starts) == expected_segs, f"expected all 4 Go segments to run: {starts}"
+# go-cloud and go-core start concurrently in distinct isolated workspaces.
+assert max(starts["go-cloud"], starts["go-core"]) <= min(ends["go-cloud"], ends["go-core"]), (
+    f"go-cloud and go-core must overlap in parallel: starts={starts} ends={ends}"
+)
+assert cwds["go-cloud"] != cwds["go-core"], f"go-cloud and go must use distinct isolated workspaces: {cwds}"
+assert cwds["go-cloud"] != repo_root and cwds["go-core"] != repo_root, f"Go lanes must not run in shared repo root: {cwds}"
+assert cwds["go-core"] == cwds["go-bot"] == cwds["go-box"], f"sibling go segments share lane workspace: {cwds}"
+for seg in expected_segs:
+    assert gomax[seg] == "6", f"{seg} expected GOMAXPROCS=6, got {gomax[seg]}"
+    assert "-race -timeout 15m -p 4 -parallel 2" in args[seg], f"{seg} missing expected -race flags: {args[seg]}"
+
+summary = json.load(open(summary_path, encoding="utf-8"))
+assert summary["status"] == "PASS" and summary["overall_rc"] == 0
+lanes_by_seg = {s["segment"]: s["lane"] for s in summary["segments"]}
+assert lanes_by_seg["go-cloud"] == "go-cloud" and lanes_by_seg["go-core"] == "go" and lanes_by_seg["go-bot"] == "go" and lanes_by_seg["go-box"] == "go", lanes_by_seg
+PYEOF
+
+  # Verify opt-out CLOUDBUILD_TASKSET=0 cleanly disables taskset core pinning.
+  local go_unpinned_out=""
+  go_unpinned_out="$(
+    cd "$go_repo"
+    PATH="${go_fake_bin}:${PATH}" \
+    GCLOUD_BIN="${fake_bin}/gcloud" \
+    FAKE_GCLOUD_STATE="$state" \
+    FAKE_GO_LOG="${work}/go-split-unpinned.log" \
+    CLOUDBUILD_TOTAL_CPUS=32 \
+    CLOUDBUILD_TASKSET=0 \
+    CLOUDBUILD_SKIP_TOOL_SETUP=1 \
+      bash scripts/ci/cloudbuild-worker.sh --plan-file "$plan_go_only" --out-dir "${work}/go-split-unpinned-out"
+  )"
+  assert_contains "$go_unpinned_out" "concurrent_lanes=2 taskset=0 taskset_mode=0 isolate_lanes=1" "opt-out CLOUDBUILD_TASKSET=0 disables taskset"
+  assert_contains "$go_unpinned_out" "START lane=go-cloud (entries=1 cpus=all gomaxprocs=6 ws=isolated)" "unpinned go-cloud uses cpus=all gomaxprocs=6"
 
   # Fail-closed test: failing segment causes non-zero exit AND uploads sanitized JUnit XML + summary.
   local plan_fail="${work}/plan-fail.json"

@@ -51,6 +51,26 @@ variable "enabled_services" {
   default     = []
 }
 
+variable "manage_static_ip" {
+  description = "Whether Terraform creates and owns the global external static IPv4 resource hugo-<env>-edge-ip. False (default, CR-020) reads the permanent pre-reserved IP via a read-only data source so deploys, cloud-down, terraform destroy, and cluster re-creates can never delete or reprovision the published DNS IP."
+  type        = bool
+  default     = false
+}
+
+variable "expected_static_ip_address" {
+  description = "Optional pinned IPv4 address for hugo-<env>-edge-ip (for example 34.160.60.200 for dev in hugo-517401). When non-empty, Terraform verifies the resolved address equals this value and refuses to drift DNS."
+  type        = string
+  default     = ""
+
+  validation {
+    condition = (
+      trimspace(var.expected_static_ip_address) == "" ||
+      can(regex("^((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])$", trimspace(var.expected_static_ip_address)))
+    )
+    error_message = "expected_static_ip_address must be empty or a valid IPv4 address (for example 34.160.60.200)."
+  }
+}
+
 variable "manage_dns_zone" {
   description = "Whether Terraform manages DNS in Google Cloud DNS (A records plus Certificate Manager DNS authorizations). False (default) is external DNS mode: the operator publishes output.required_dns_records and the certificate uses load balancer authorization."
   type        = bool

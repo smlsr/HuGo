@@ -7,8 +7,9 @@
 #      edge module adopts (scripts/cloud/adopt-edge.sh) and the GKE Gateway serves on.
 #   3. Ensures Secret Manager secret hugo-<env>-bootstrap-operator (non-secret operator/CI bootstrap
 #      JSON read via gcloud, not by hugo-cloud-api: site domain, IP, sign-in method, OIDC callback,
-#      bootstrap operator e-mail — preserving any existing bootstrap_operator_email when
-#      --operator-email / OPERATOR_EMAIL is omitted) and checks the IAM-bound
+#      bootstrap operator e-mail — preserving any existing site_domain and bootstrap_operator_email
+#      when --site-domain / SITE_DOMAIN or --operator-email / OPERATOR_EMAIL are omitted, defaulting
+#      site_domain to hugoai.smldev.net only on initial creation) and checks the IAM-bound
 #      hugo-google-oidc-client-secret container (created with hugo-cloud-api secretAccessor IAM by
 #      Terraform modules/data in `make cloud-up`; never pre-created here so Terraform never hits 409).
 #      Secret values are never printed; only names and the access/add commands are.
@@ -22,10 +23,11 @@
 #
 # Usage:
 #   scripts/cloud/provision-edge-ip.sh [--project <id>] [--env dev] [--site-domain hugoai.smldev.net]
-#     [--operator-email <email>] [--dns-ttl 300] [--impersonate-sa <sa>] [--no-impersonate]
-#     [--tf-envs-dir <dir>] [--skip-secrets] [--gcloud-bin gcloud] [--summary-file <path>] [--dry-run]
+#     [--operator-email <email>] [--expected-ip <ipv4>] [--dns-ttl 300] [--impersonate-sa <sa>]
+#     [--no-impersonate] [--tf-envs-dir <dir>] [--skip-secrets] [--gcloud-bin gcloud]
+#     [--summary-file <path>] [--dry-run]
 #
-# Exit codes: 0 success, 1 gcloud/auth failure, 2 invalid arguments.
+# Exit codes: 0 success, 1 gcloud/auth/drift failure, 2 invalid arguments.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -35,8 +37,12 @@ IMPERSONATION_SH="${REPO_ROOT}/scripts/deploy/impersonation.sh"
 
 PROJECT_ID="${PROJECT:-${GCP_PROJECT_ID:-}}"
 ENV_NAME="${ENV:-dev}"
-SITE_DOMAIN="${SITE_DOMAIN:-hugoai.smldev.net}"
+DEFAULT_SITE_DOMAIN="hugoai.smldev.net"
+SITE_DOMAIN="${SITE_DOMAIN:-}"
+SITE_DOMAIN_EXPLICIT=0
+[ -z "$SITE_DOMAIN" ] || SITE_DOMAIN_EXPLICIT=1
 OPERATOR_EMAIL="${OPERATOR_EMAIL:-}"
+EXPECTED_IP="${EXPECTED_EDGE_IP:-}"
 DNS_TTL="${DNS_TTL:-300}"
 GCLOUD_BIN="${GCLOUD_BIN:-gcloud}"
 SUMMARY_FILE="${GITHUB_STEP_SUMMARY:-}"
@@ -48,8 +54,9 @@ SKIP_SECRETS=0
 DRY_RUN=0
 HOST_RE='^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$'
 PROJ_RE='^[a-z][a-z0-9-]{4,28}[a-z0-9]$'
+IPV4_RE='^((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])$'
 
-usage() { sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'; }
 
 need_value() {
   [ $# -ge 2 ] && [ -n "$2" ] && [ "${2#--}" = "$2" ] || { echo "error: $1 requires a value" >&2; exit 2; }
@@ -59,8 +66,9 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --project) need_value "$@"; PROJECT_ID="$2"; shift 2 ;;
     --env) need_value "$@"; ENV_NAME="$2"; shift 2 ;;
-    --site-domain) need_value "$@"; SITE_DOMAIN="$2"; shift 2 ;;
+    --site-domain) need_value "$@"; SITE_DOMAIN="$2"; SITE_DOMAIN_EXPLICIT=1; shift 2 ;;
     --operator-email) need_value "$@"; OPERATOR_EMAIL="$2"; shift 2 ;;
+    --expected-ip) need_value "$@"; EXPECTED_IP="$2"; shift 2 ;;
     --dns-ttl) need_value "$@"; DNS_TTL="$2"; shift 2 ;;
     --impersonate-sa) need_value "$@"; RAW_IMP_SA="$2"; shift 2 ;;
     --no-impersonate) NO_IMPERSONATE=1; shift ;;
@@ -78,12 +86,16 @@ if [[ ! "$ENV_NAME" =~ ^(ci|dev|qa|uat|staging|prod)$ ]]; then
   echo "error: --env must be one of ci, dev, qa, uat, staging, prod (got '${ENV_NAME}')" >&2
   exit 2
 fi
-if [[ ! "$SITE_DOMAIN" =~ $HOST_RE ]]; then
+if [ -n "$SITE_DOMAIN" ] && [[ ! "$SITE_DOMAIN" =~ $HOST_RE ]]; then
   echo "error: --site-domain must be a lowercase DNS hostname such as hugoai.smldev.net (got '${SITE_DOMAIN}')" >&2
   exit 2
 fi
 if [ -n "$OPERATOR_EMAIL" ] && [[ ! "$OPERATOR_EMAIL" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]]; then
   echo "error: --operator-email is not a valid e-mail address" >&2
+  exit 2
+fi
+if [ -n "$EXPECTED_IP" ] && [[ ! "$EXPECTED_IP" =~ $IPV4_RE ]]; then
+  echo "error: --expected-ip must be a valid IPv4 address (got '${EXPECTED_IP}')" >&2
   exit 2
 fi
 if [[ ! "$DNS_TTL" =~ ^[0-9]+$ ]] || [ "$DNS_TTL" -lt 60 ]; then
@@ -231,8 +243,6 @@ fi
 IP_NAME="hugo-${ENV_NAME}-edge-ip"
 BOOTSTRAP_SECRET="hugo-${ENV_NAME}-bootstrap-operator"
 OIDC_SECRET="hugo-google-oidc-client-secret"
-BASE_URL="https://${SITE_DOMAIN}"
-CALLBACK_URL="${BASE_URL}/api/v1/auth/sso/callback"
 LABELS="app=hugo,env=${ENV_NAME},managed-by=provision-edge-ip"
 
 if [ "$DRY_RUN" -eq 0 ] && ! command -v "$GCLOUD_BIN" >/dev/null 2>&1; then
@@ -310,10 +320,31 @@ fi
 
 # 2. Static global IPv4 address (description matches module.edge.google_compute_global_address.edge).
 ip_describe=(compute addresses describe "$IP_NAME" --global "--project=${PROJECT_ID}" '--format=value(address)')
-EDGE_IP="$(query "${ip_describe[@]}" || true)"
+EDGE_IP=""
+if [ "$DRY_RUN" -eq 0 ]; then
+  : >"$TMP_DIR/ip.out"
+  : >"$TMP_DIR/ip.err"
+  if "$GCLOUD_BIN" "${ip_describe[@]}" ${GCLOUD_IMP_ARGS[@]+"${GCLOUD_IMP_ARGS[@]}"} >"$TMP_DIR/ip.out" 2>"$TMP_DIR/ip.err"; then
+    EDGE_IP="$(tr -d '[:space:]' <"$TMP_DIR/ip.out")"
+  elif grep -qiE 'not[ _-]?found|was not found|404' "$TMP_DIR/ip.err" || [ ! -s "$TMP_DIR/ip.err" ]; then
+    EDGE_IP=""
+  else
+    echo "error: gcloud compute addresses describe ${IP_NAME} failed:" >&2
+    scrub <"$TMP_DIR/ip.err" >&2
+    exit 1
+  fi
+fi
 if [ -n "$EDGE_IP" ]; then
+  if [ -n "$EXPECTED_IP" ] && [ "$EDGE_IP" != "$EXPECTED_IP" ]; then
+    echo "error: ${IP_NAME} resolved to ${EDGE_IP}, which does not match pinned --expected-ip (${EXPECTED_IP}); refusing to drift DNS" >&2
+    exit 1
+  fi
   log "exists: ${IP_NAME} = ${EDGE_IP}"
 else
+  if [ -n "$EXPECTED_IP" ] && [ "$DRY_RUN" -eq 0 ]; then
+    echo "error: ${IP_NAME} does not exist in ${PROJECT_ID}, but --expected-ip (${EXPECTED_IP}) is pinned; refusing to allocate a replacement IP" >&2
+    exit 1
+  fi
   log "reserving global external IPv4 address ${IP_NAME}"
   mutate compute addresses create "$IP_NAME" --global --ip-version=IPV4 \
     "--description=Global external IPv4 address for the HUGO ${ENV_NAME} GKE Gateway." \
@@ -341,6 +372,26 @@ ensure_secret() {
 if [ "$SKIP_SECRETS" -eq 0 ]; then
   ensure_secret "$BOOTSTRAP_SECRET"
   current="$(query secrets versions access latest "--secret=${BOOTSTRAP_SECRET}" "--project=${PROJECT_ID}" || true)"
+  if [ "$SITE_DOMAIN_EXPLICIT" -eq 0 ] && [ -n "$current" ]; then
+    preserved_domain="$(printf '%s' "$current" | python3 -c 'import json, re, sys
+try:
+    doc = json.load(sys.stdin)
+except ValueError:
+    sys.exit(0)
+if isinstance(doc, dict):
+    dom = doc.get("site_domain")
+    if isinstance(dom, str):
+        dom = dom.strip().lower()
+        if re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+", dom):
+            print(dom)
+' 2>/dev/null || true)"
+    if [ -n "$preserved_domain" ]; then
+      SITE_DOMAIN="$preserved_domain"
+    fi
+  fi
+  [ -n "$SITE_DOMAIN" ] || SITE_DOMAIN="$DEFAULT_SITE_DOMAIN"
+  BASE_URL="https://${SITE_DOMAIN}"
+  CALLBACK_URL="${BASE_URL}/api/v1/auth/sso/callback"
   if [ -z "$OPERATOR_EMAIL" ] && [ -n "$current" ]; then
     preserved_email="$(printf '%s' "$current" | python3 -c 'import json, sys
 try:
@@ -391,6 +442,9 @@ PY
     OIDC_STATE="created with hugo-cloud-api IAM access by make cloud-up (then add a version with the command below)"
   fi
 else
+  [ -n "$SITE_DOMAIN" ] || SITE_DOMAIN="$DEFAULT_SITE_DOMAIN"
+  BASE_URL="https://${SITE_DOMAIN}"
+  CALLBACK_URL="${BASE_URL}/api/v1/auth/sso/callback"
   OIDC_STATE="skipped (--skip-secrets)"
 fi
 

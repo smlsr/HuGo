@@ -54,7 +54,7 @@ EDGE_IP=<ip>
 DNS_RECORD=A hugoai.smldev.net <ip> 300
 ```
 
-Create that record at your DNS provider: name `hugoai.smldev.net`, type `A`, value `<ip>`, TTL `300`. The address is reserved, so it does not change when you redeploy, change the domain or run `make cloud-down`. Re-running either command is safe and prints the same IP.
+Create that record at your DNS provider: name `hugoai.smldev.net`, type `A`, value `<ip>`, TTL `300`. For `dev` in `hugo-517401`, the permanent reserved address is **`34.160.60.200`**, pinned in `deploy/terraform/envs/dev/dev.tfvars` (`edge_manage_static_ip = false`, `edge_expected_static_ip = "34.160.60.200"`). Because Terraform consumes `hugo-dev-edge-ip` as a read-only data source (backed by remote GCS state `gs://<project>-hugo-tfstate`), the IP **never reprovisions or changes** across `make deploy`, `make set-domain`, `make cloud-down`, `terraform destroy`, or full cluster re-creates (`make cloud-up`). Re-running `make cloud-ip` or the `edge-ip` workflow is safe, preserves any custom `site_domain` already saved in `hugo-dev-bootstrap-operator` when `SITE_DOMAIN` is omitted, and prints the same IP.
 
 The TLS certificate is Google-managed and is authorized by the load balancer, so it becomes `ACTIVE` only after the name resolves to this IP (usually 15–60 minutes after DNS propagates).
 
@@ -189,7 +189,7 @@ To split app, API or OTLP onto their own hostnames instead of one, add for examp
 make cloud-down ENV=dev PROJECT=hugo-517401
 ```
 
-The Helm release and all Terraform resources are destroyed except the static IP, which is kept so your DNS record stays valid for the next `make cloud-up`. Add `RELEASE_EDGE_IP=1` to release it as well. `ENV=prod` also needs `CONFIRM_DESTROY_PROD=YES`.
+The Helm release and all Terraform resources are destroyed **except** the permanent static IP (`hugo-dev-edge-ip`, read via a Terraform data source and detached if present in legacy state), which is kept so your DNS record stays valid across teardowns and re-creates (`make cloud-up`). Add `DESTROY_EDGE_IP=true` (or `RELEASE_EDGE_IP=1`) only if you intentionally want to release the static IP as well. `ENV=prod` also needs `CONFIRM_DESTROY_PROD=YES`.
 
 ## 10. Troubleshooting
 
