@@ -64,6 +64,11 @@ SCREEN_WIDGET_FALLBACKS: dict[str, str] = {
     "S37": "apps/hugo_app/test/features/integrations/integrations_screen_test.dart",
     "S38": "apps/hugo_app/test/features/model_profiles/model_profiles_screen_test.dart",
     "S44": "apps/hugo_app/test/features/profile/profile_screen_test.dart",
+    "S47": "apps/hugo_app/test/features/boards/boards_and_topics_test.dart",
+    "S48": "apps/hugo_app/test/features/boards/boards_and_topics_test.dart",
+    "S49": "apps/hugo_app/test/features/agent_dms/agent_dms_test.dart",
+    "S50": "apps/hugo_app/test/features/kv_calendar/kv_calendar_and_transfer_test.dart",
+    "S51": "apps/hugo_app/test/features/kv_calendar/kv_calendar_and_transfer_test.dart",
 }
 
 # Non-screen integration tests (e.g. mobile native share sheet / force-update).

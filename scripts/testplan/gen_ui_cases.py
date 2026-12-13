@@ -50,6 +50,11 @@ DEFAULT_OPERATOR_PERSONA = "operator@hugo.test"
 OPERATOR_SCREENS = frozenset({"S29", "S39", "S40", "S41", "S42", "S43"})
 OPERATOR_CLICKABLES = frozenset({("S21", "health-open-operator")})
 GLOBAL_ABOUT_HEADING_RE = re.compile(r"(?m)^##\s+Global Version Footer\b.*$")
+ADDITIVE_CLICKABLES_HEADING_RE = re.compile(r"(?m)^##\s+Additive Clickables\b.*$")
+SCREEN_ID_TOKEN_RE = re.compile(r"\b(S\d{2})\b")
+ADDITIVE_SCREEN_ALIASES: dict[str, str] = {
+    "run view": "S51",
+}
 GLOBAL_ABOUT_CLICKABLE_DEFAULTS: dict[str, str] = {
     "about-version-copy": "copies the stamped 5-part build version string from About HuGo dialog",
     "about-open-health": "navigates from About HuGo dialog to /health",
@@ -328,6 +333,51 @@ def parse_screens_markdown(text: str) -> tuple[list[ScreenSpec], list[ClickableS
                     ),
                 )
                 insert_idx += 1
+
+    # Include additive clickables declared under `## Additive Clickables ...`
+    # (e.g. CR-018 additive controls on S05, S10, S11, and S51 Run view).
+    screens_by_id = {s.id: s for s in screens}
+    seen_all = {(c.screen, c.testid) for c in clickables}
+    for add_match in ADDITIVE_CLICKABLES_HEADING_RE.finditer(text):
+        add_start = add_match.end()
+        next_h2 = NEXT_H2_RE.search(text, add_start)
+        add_body = text[add_start : next_h2.start()] if next_h2 else text[add_start:]
+        for raw_line in add_body.splitlines():
+            stripped = raw_line.strip()
+            if not stripped.startswith("|") or re.match(r"^\|\s*:?-{2,}", stripped):
+                continue
+            raw_inner = stripped[1:-1] if stripped.endswith("|") else stripped[1:]
+            cells = [
+                c.replace(r"\|", "|").strip()
+                for c in re.split(r"(?<!\\)\|", raw_inner)
+            ]
+            if len(cells) < 3 or cells[0].lower() == "screen":
+                continue
+            screen_cell, clickable_cell, result_cell = cells[0], cells[1], cells[2]
+            if _is_flutter_only_row(result_cell):
+                continue
+            sid_match = SCREEN_ID_TOKEN_RE.search(screen_cell)
+            if sid_match:
+                sid = sid_match.group(1)
+            else:
+                sid = ADDITIVE_SCREEN_ALIASES.get(screen_cell.strip("` ").lower(), "")
+            screen_spec = screens_by_id.get(sid)
+            if screen_spec is None:
+                continue
+            for testid in _extract_cell_testids(clickable_cell):
+                key = (sid, testid)
+                if key in seen_all:
+                    continue
+                seen_all.add(key)
+                clickables.append(
+                    ClickableSpec(
+                        screen=sid,
+                        route=_resolve_clickable_route(screen_spec, testid, result_cell),
+                        testid=testid,
+                        expect=result_cell,
+                        persona=_resolve_clickable_persona(screen_spec, testid),
+                    )
+                )
 
     return screens, clickables
 

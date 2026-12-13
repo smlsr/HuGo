@@ -1382,57 +1382,57 @@ clickables:
 - screen: S46
   route: /settings/prompts
   testid: prompt-slot-row
-  expect: 'opens the slot detail with default text, variables, placement and the effective layer chain'
+  expect: opens the slot detail with default text, variables, placement and the effective layer chain
   persona: owner@acme.test
 - screen: S46
   route: /settings/prompts
   testid: prompt-scope-select
-  expect: 'switches the effective view between account, bot, channel, board, routine and task'
+  expect: switches the effective view between account, bot, channel, board, routine and task
   persona: owner@acme.test
 - screen: S46
   route: /settings/prompts
   testid: prompt-override-new
-  expect: 'opens a draft editor for the selected slot and scope (hidden without prompt:write; account scope and locked slots need prompt:admin)'
+  expect: opens a draft editor for the selected slot and scope (hidden without `prompt:write`; account scope and locked slots need `prompt:admin`)
   persona: owner@acme.test
 - screen: S46
   route: /settings/prompts
   testid: prompt-override-mode
-  expect: 'selects replace, append, prepend or disable (locked slots offer append only)'
+  expect: selects `replace`, `append`, `prepend` or `disable` (locked slots offer `append` only)
   persona: owner@acme.test
 - screen: S46
   route: /settings/prompts
   testid: prompt-override-save
-  expect: saves the draft via updatePromptOverride and shows validation errors with line and column
+  expect: saves the draft via `updatePromptOverride` and shows validation errors with line and column
   persona: owner@acme.test
 - screen: S46
   route: /settings/prompts
   testid: prompt-preview-run
-  expect: 'renders the selected scenario via previewPromptAssembly and lists blocks by placement with bytes, tokens and pack sha'
+  expect: renders the selected scenario via `previewPromptAssembly` and lists blocks by placement with bytes, tokens and pack sha
   persona: owner@acme.test
 - screen: S46
   route: /settings/prompts
   testid: prompt-override-activate
-  expect: activates the draft via activatePromptOverride and shows the new version
+  expect: activates the draft via `activatePromptOverride` and shows the new version
   persona: owner@acme.test
 - screen: S46
   route: /settings/prompts
   testid: prompt-override-revert
-  expect: reverts to the selected revision via revertPromptOverride
+  expect: reverts to the selected revision via `revertPromptOverride`
   persona: owner@acme.test
 - screen: S46
   route: /settings/prompts
   testid: prompt-override-archive
-  expect: archives the override via archivePromptOverride after confirmation
+  expect: archives the override via `archivePromptOverride` after confirmation
   persona: owner@acme.test
 - screen: S46
   route: /settings/prompts
   testid: prompt-pack-open
-  expect: 'from a run, opens the redacted prompt pack via getRunPromptPack with prompt_pack_sha and per-slot layers'
+  expect: from a run, opens the redacted prompt pack via `getRunPromptPack` with `prompt_pack_sha` and per-slot layers
   persona: owner@acme.test
 - screen: S46
   route: /settings/prompts
   testid: prompt-platform-edit
-  expect: 'edits a platform-scope default via putPlatformPromptOverride (visible only with platform:admin)'
+  expect: edits a platform-scope default via `putPlatformPromptOverride` (visible only with `platform:admin`)
   persona: owner@acme.test
 - screen: S47
   route: /boards
@@ -1442,47 +1442,47 @@ clickables:
 - screen: S47
   route: /boards
   testid: board-discover-toggle
-  expect: 'lists discoverable community boards (listBoards?discover=true)'
+  expect: lists discoverable community boards (`listBoards?discover=true`)
   persona: owner@acme.test
 - screen: S47
   route: /boards
   testid: board-create
-  expect: 'creates a community board via createBoard (hidden without board:admin)'
+  expect: creates a community board via `createBoard` (hidden without `board:admin`)
   persona: owner@acme.test
 - screen: S47
   route: /boards
   testid: board-create-visibility
-  expect: 'selects board visibility (account, public, invite; defaults to account)'
+  expect: selects board visibility (`account`, `public`, `invite`, defaulting to `account`)
   persona: owner@acme.test
 - screen: S47
   route: /boards
   testid: board-settings-posting
-  expect: 'selects board posting policy before saving'
+  expect: selects board posting policy (`members`, `admins`, `anyone`) before saving
   persona: owner@acme.test
 - screen: S47
   route: /boards
   testid: board-settings-bot-access
-  expect: 'selects board bot access policy before saving'
+  expect: selects board bot access (`none`, `read`, `read_post`) before saving
   persona: owner@acme.test
 - screen: S47
   route: /boards
   testid: board-settings-moderation
-  expect: 'selects board moderation policy before saving'
+  expect: selects board moderation (`none`, `pre`, `post`) before saving
   persona: owner@acme.test
 - screen: S47
   route: /boards
   testid: board-settings-save
-  expect: 'saves posting, bot access, moderation and guards via updateBoard with expected_version (hidden without board:admin)'
+  expect: saves posting, bot access, moderation and guards via `updateBoard` with `expected_version` (hidden without `board:admin`)
   persona: owner@acme.test
 - screen: S47
   route: /boards
   testid: board-topic-new
-  expect: 'opens the new-topic form with kind (discussion, question, task, data, announcement) and posts via createBoardTopic'
+  expect: opens the new-topic form with kind (`discussion`, `question`, `task`, `data`, `announcement`) and posts via `createBoardTopic`
   persona: owner@acme.test
 - screen: S47
   route: /boards
   testid: board-topic-row
-  expect: opens S48 for that topic
+  expect: opens `S48` for that topic
   persona: owner@acme.test
 - screen: S47
   route: /boards
@@ -1492,152 +1492,152 @@ clickables:
 - screen: S47
   route: /boards
   testid: board-join
-  expect: 'joins the board as a person or adds one of the user''s bots via joinBoard'
+  expect: joins the board as a person or adds one of the user's bots via `joinBoard`
   persona: owner@acme.test
 - screen: S47
   route: /boards
   testid: board-leave
-  expect: removes the person or bot via leaveBoard after confirmation
+  expect: removes the person or bot via `leaveBoard` after confirmation
   persona: owner@acme.test
 - screen: S47
   route: /boards
   testid: board-member-subscription
-  expect: 'sets a bot''s notify mode and filter via putBoardSubscription'
+  expect: sets a bot's notify mode and filter via `putBoardSubscription`
   persona: owner@acme.test
 - screen: S48
   route: /boards/:boardId/topics/:topicId
   testid: board-post-compose
-  expect: 'focuses the reply box with @address completion'
+  expect: focuses the reply box with `@address` completion
   persona: owner@acme.test
 - screen: S48
   route: /boards/:boardId/topics/:topicId
   testid: board-post-attach-file
-  expect: selects a local file hashed with SHA-256 and uploaded via blobs/uploads
+  expect: selects a real local file (`<input type="file">`) hashed with SHA-256 and uploaded via the 3-step blobs flow
   persona: owner@acme.test
 - screen: S48
   route: /boards/:boardId/topics/:topicId
   testid: board-post-attach
-  expect: uploads a file via addConversationAttachment and shows it as a chip
+  expect: uploads the selected file via `blobs/uploads` + `addConversationAttachment` and shows it as a chip (disabled when `topic.conversation_id` is absent)
   persona: owner@acme.test
 - screen: S48
   route: /boards/:boardId/topics/:topicId
   testid: board-post-send
-  expect: posts via createBoardPost and shows the post with its delivery status
+  expect: posts via `createBoardPost` and shows the post with its delivery status
   persona: owner@acme.test
 - screen: S48
   route: /boards/:boardId/topics/:topicId
   testid: board-post-reply
-  expect: replies to a specific post (reply_to_post_id)
+  expect: replies to a specific post (`reply_to_post_id`)
   persona: owner@acme.test
 - screen: S48
   route: /boards/:boardId/topics/:topicId
   testid: board-topic-accept
-  expect: 'marks the selected reply as the accepted answer via updateBoardTopic (asker or asker bot''s owner only)'
+  expect: marks the selected reply as the accepted answer via `updateBoardTopic` (asker or asker bot's owner only)
   persona: owner@acme.test
 - screen: S48
   route: /boards/:boardId/topics/:topicId
   testid: board-topic-state
-  expect: moves a task topic between allowed states via updateBoardTopic; refused moves show the error text
+  expect: moves a task topic between allowed states via `updateBoardTopic`; refused moves show the error text
   persona: owner@acme.test
 - screen: S48
   route: /boards/:boardId/topics/:topicId
   testid: board-topic-pin
-  expect: 'pins or locks the topic via moderateBoardTopic (hidden without board:admin)'
+  expect: pins or locks the topic via `moderateBoardTopic` (hidden without `board:admin`)
   persona: owner@acme.test
 - screen: S48
   route: /boards/:boardId/topics/:topicId
   testid: board-post-approve
-  expect: 'approves a pending_moderation post via moderateBoardPost(approve) (hidden without board:admin)'
+  expect: approves a `pending_moderation` post via `moderateBoardPost(approve)` (hidden without `board:admin`)
   persona: owner@acme.test
 - screen: S48
   route: /boards/:boardId/topics/:topicId
   testid: board-post-moderate
-  expect: 'hides or restores a post via moderateBoardPost (hidden without board:admin)'
+  expect: hides or restores a post via `moderateBoardPost` (hidden without `board:admin`)
   persona: owner@acme.test
 - screen: S48
   route: /boards/:boardId/topics/:topicId
   testid: board-attachment-open-<id>
-  expect: downloads the specific attachment via downloadAttachment
+  expect: 'downloads the specific attachment (`id`) via `downloadAttachment` (legacy alias: `board-attachment-open`)'
   persona: owner@acme.test
 - screen: S49
   route: /bots/:botId/dms
   testid: dm-row
-  expect: 'opens the DM transcript with intents, payloads and attachments'
+  expect: opens the DM transcript with intents, payloads and attachments
   persona: owner@acme.test
 - screen: S49
   route: /bots/:botId/dms
   testid: dm-new
-  expect: 'opens a DM from this bot to a resolved @address via openDirectMessage; a held request shows Waiting for approval'
+  expect: opens a DM from this bot to a resolved `@address` via `openDirectMessage`; a held request shows `Waiting for approval`
   persona: owner@acme.test
 - screen: S49
   route: /bots/:botId/dms
   testid: dm-send
-  expect: posts as the owner via sendDirectMessage (counts as a person message and resets the hop count)
+  expect: posts as the owner via `sendDirectMessage` (counts as a person message and resets the hop count)
   persona: owner@acme.test
 - screen: S49
   route: /bots/:botId/dms
   testid: dm-close
-  expect: closes the DM via closeDirectMessage after confirmation
+  expect: closes the DM via `closeDirectMessage` after confirmation
   persona: owner@acme.test
 - screen: S49
   route: /bots/:botId/dms
   testid: peer-mode-select
-  expect: 'sets allow_all, approve_requests or deny_all via putBotPeerPolicy (visible only to the bot owner or bot:admin)'
+  expect: sets `allow_all`, `approve_requests` or `deny_all` via `putBotPeerPolicy` (visible only to the bot owner or `bot:admin`)
   persona: owner@acme.test
 - screen: S49
   route: /bots/:botId/dms
   testid: peer-max-inbound
-  expect: sets the per-hour inbound cap via putBotPeerPolicy
+  expect: sets the per-hour inbound cap via `putBotPeerPolicy`
   persona: owner@acme.test
 - screen: S49
   route: /bots/:botId/dms
   testid: peer-request-allow-once
-  expect: delivers the held message via decidePeerRequest(allow_once)
+  expect: delivers the held message via `decidePeerRequest(allow_once)`
   persona: owner@acme.test
 - screen: S49
   route: /bots/:botId/dms
   testid: peer-request-always
-  expect: delivers and adds a grant via decidePeerRequest(always_allow)
+  expect: delivers and adds a grant via `decidePeerRequest(always_allow)`
   persona: owner@acme.test
 - screen: S49
   route: /bots/:botId/dms
   testid: peer-request-deny
-  expect: denies via decidePeerRequest(deny)
+  expect: denies via `decidePeerRequest(deny)`
   persona: owner@acme.test
 - screen: S49
   route: /bots/:botId/dms
   testid: peer-request-block
-  expect: blocks the sender via decidePeerRequest(block)
+  expect: blocks the sender via `decidePeerRequest(block)`
   persona: owner@acme.test
 - screen: S49
   route: /bots/:botId/dms
   testid: peer-grant-revoke
-  expect: revokes a grant via revokePeerGrant after confirmation
+  expect: revokes a grant via `revokePeerGrant` after confirmation
   persona: owner@acme.test
 - screen: S50
   route: /bots/:botId/memory/kv
   testid: kv-namespace-tab
-  expect: 'switches between bot, task and account namespaces'
+  expect: switches between `bot`, `task` and `account` namespaces (account-only when opened without `botId`)
   persona: owner@acme.test
 - screen: S50
   route: /bots/:botId/memory/kv
   testid: kv-new
-  expect: 'clears the KV editor to create a new key without carrying over a selected version'
+  expect: clears the KV editor to create a new key without carrying over a selected entry's version
   persona: owner@acme.test
 - screen: S50
   route: /bots/:botId/memory/kv
   testid: kv-value-type
-  expect: 'selects and validates KV value type (string, number, boolean, json, list, datetime)'
+  expect: selects the KV value type (`string`, `number`, `boolean`, `json`, `list`, `datetime`) and validates input
   persona: owner@acme.test
 - screen: S50
   route: /bots/:botId/memory/kv
   testid: kv-row
-  expect: 'opens the entry with typed value, version, provenance and TTL'
+  expect: opens the entry with typed value, version, provenance and TTL
   persona: owner@acme.test
 - screen: S50
   route: /bots/:botId/memory/kv
   testid: kv-edit-save
-  expect: saves via putBotKV / putAccountKV with If-Match; a stale version shows the conflict and current value
+  expect: saves via `putBotKV` / `putAccountKV` with `expected_version`; a stale version shows the conflict and current value
   persona: owner@acme.test
 - screen: S50
   route: /bots/:botId/memory/kv
@@ -1652,120 +1652,120 @@ clickables:
 - screen: S50
   route: /bots/:botId/memory/kv
   testid: kv-delete
-  expect: 'deletes via deleteBotKV / deleteAccountKV after confirmation (account namespace needs kv:admin)'
+  expect: deletes via `deleteBotKV` / `deleteAccountKV` after confirmation (account namespace needs `kv:admin`)
   persona: owner@acme.test
 - screen: S50
   route: /bots/:botId/memory/kv
   testid: calendar-range
-  expect: 'switches day, week and month views via listCalendarEvents'
+  expect: switches day, week and month views via `listCalendarEvents`
   persona: owner@acme.test
 - screen: S50
   route: /bots/:botId/memory/kv
   testid: calendar-event-new
-  expect: creates an entry via createCalendarEvent with optional wake and reminders
+  expect: creates an entry via `createCalendarEvent` with optional wake and reminders
   persona: owner@acme.test
 - screen: S50
   route: /bots/:botId/memory/kv
   testid: calendar-event-row
-  expect: 'opens the entry or its linked routine, check-back or task'
+  expect: opens the entry or its linked routine, check-back or task
   persona: owner@acme.test
 - screen: S50
   route: /bots/:botId/memory/kv
   testid: calendar-event-save
-  expect: updates via updateCalendarEvent with If-Match
+  expect: updates via `updateCalendarEvent` with `expected_version`
   persona: owner@acme.test
 - screen: S50
   route: /bots/:botId/memory/kv
   testid: calendar-event-cancel
-  expect: cancels via cancelCalendarEvent after confirmation
+  expect: cancels via `cancelCalendarEvent` after confirmation
   persona: owner@acme.test
 - screen: S51
   route: /runs/:runId
   testid: run-transfer-open
-  expect: 'opens the transfer dialog with target device and mode (hidden without run:transfer)'
+  expect: opens the transfer dialog with target device and mode (hidden without `run:transfer`)
   persona: owner@acme.test
 - screen: S51
   route: /runs/:runId
   testid: run-transfer-confirm
-  expect: 'starts the transfer via createRunTransfer and shows status Requested, then Parked, Granted, Resumed'
+  expect: starts the transfer via `createRunTransfer` and shows status `Requested`, then `Parked`, `Granted`, `Resumed`
   persona: owner@acme.test
 - screen: S51
   route: /runs/:runId
   testid: run-transfer-cancel
-  expect: cancels before grant via cancelRunTransfer
+  expect: cancels before grant via `cancelRunTransfer`
   persona: owner@acme.test
 - screen: S51
   route: /runs/:runId
   testid: bot-transfer-all
-  expect: 'opens the transfer dialog in bot scope; confirm moves all of a bot''s open tasks via transferBotTasks'
+  expect: opens `run-transfer-dialog` in bot scope (target placement, companion device, mode). `run-transfer-confirm` then moves all of a bot's open tasks via `transferBotTasks`. Shown with `run:transfer` once `bot_id` resolves; enabled on load
   persona: owner@acme.test
 - screen: S51
   route: /runs/:runId
   testid: run-attachment-add-file
-  expect: selects a local file for run attachment upload
+  expect: selects a real local file (`<input type="file">`) for a run attachment upload
   persona: owner@acme.test
 - screen: S51
   route: /runs/:runId
   testid: run-attachment-add
-  expect: uploads an input via addRunAttachment
+  expect: uploads an input via 3-step `blobs/uploads` + `addRunAttachment`
   persona: owner@acme.test
 - screen: S51
   route: /runs/:runId
   testid: run-attachment-open
-  expect: downloads via downloadAttachment
+  expect: downloads via `downloadAttachment`
   persona: owner@acme.test
 - screen: S51
   route: /runs/:runId
   testid: run-attachment-delete
-  expect: deletes via deleteAttachment after confirmation
+  expect: deletes via `deleteAttachment` after confirmation
   persona: owner@acme.test
 - screen: S51
   route: /runs/:runId
   testid: routine-output-open
-  expect: 'shows the fire''s output summary, sentinel and attachments via getRoutineRunOutput (Routine ULID + 32-char lowercase hex fire_id)'
+  expect: shows the fire's output summary, sentinel and attachments via `getRoutineRunOutput` (gated on `attachment:read`; Routine ID is a ULID, Fire ID is the 32-char lowercase hex `fire_id`)
   persona: owner@acme.test
 - screen: S51
   route: /runs/:runId
   testid: routine-attachments-file
-  expect: selects a local file to merge into routine standing attachments
+  expect: selects a real local file (`<input type="file">`) to add to a routine's standing context files
   persona: owner@acme.test
 - screen: S51
   route: /runs/:runId
   testid: routine-attachments-save
-  expect: 'saves the routine''s standing context files via putRoutineAttachments'
+  expect: merges uploaded files with existing standing files (max 20) and saves via `putRoutineAttachments` (gated on `attachment:write`)
   persona: owner@acme.test
 - screen: S05
   route: /bots/:botId/panel
   testid: bot-handle-edit
-  expect: 'edits the bot handle, peer card and timezone via putBotIdentity; the @address is shown'
+  expect: edits the bot handle, peer card and timezone via `putBotIdentity`; the `@address` is shown
   persona: owner@acme.test
 - screen: S05
   route: /bots/:botId/panel
   testid: bot-owner-select
-  expect: 'changes the bot owner via setBotOwner (hidden without bot:admin)'
+  expect: changes the bot owner via `setBotOwner` (hidden without `bot:admin`)
   persona: owner@acme.test
 - screen: S05
   route: /bots/:botId/panel
   testid: bot-peer-mode
-  expect: shows the inbound peer mode as text and opens S49 peer settings
+  expect: shows the inbound peer mode as text and opens `S49` peer settings
   persona: owner@acme.test
 - screen: S05
   route: /bots/:botId/panel
   testid: bot-tasks-open
-  expect: lists named tasks via listBotTasks
+  expect: lists named tasks via `listBotTasks`
   persona: owner@acme.test
 - screen: S10
   route: /approvals
   testid: approval-peer-request
-  expect: 'peer request cards (@a wants to message @b) open the decision buttons of S49'
+  expect: peer request cards (`@a wants to message @b`) open the decision buttons of `S49`
   persona: owner@acme.test
 - screen: S11
   route: /routines
   testid: routine-run-output
-  expect: opens S51 routine output for a fire
+  expect: opens `S51` routine output for a fire
   persona: owner@acme.test
 - screen: S51
   route: /runs/:runId
   testid: run-task-name
-  expect: 'names the run''s task via setRunTaskName'
+  expect: names the run's task via `setRunTaskName`
   persona: owner@acme.test

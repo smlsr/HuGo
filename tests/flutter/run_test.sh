@@ -602,8 +602,8 @@ import json, sys
 d = json.load(open(sys.argv[1], encoding="utf-8"))
 expected = int(sys.argv[2])
 assert d["integration_tests_count"] == expected, d
-assert d["screens_count"] == 32, d
-assert d["clickables_count"] >= 200, d
+assert d["screens_count"] == 37, d
+assert d["clickables_count"] >= 300, d
 assert d["targets"] == ["linux-desktop", "android-emulator"], d
 PYEOF
 

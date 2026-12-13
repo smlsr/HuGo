@@ -57,6 +57,9 @@ export const SEEDED_IDS = {
   conversationId: '01J0SEED000000000000C0NV01',
   computerId: '01J0SEED000000000000CMP001',
   channelId: '01J0SEED0000000000000CH001',
+  boardId: '01J0SEED000000000000BRD001',
+  topicId: '01J0SEED000000000000BTP001',
+  runId: '01J0SEED000000000000RVN002',
 } as const;
 
 export type VisualTheme = 'dark' | 'light' | 'high-contrast';
@@ -124,6 +127,12 @@ export const WEB_SCREENS: readonly VisualScreenSpec[] = [
   { id: 'S43', slug: 'platform-bifrost', title: 'Platform Bifrost', route: '/admin/platform/bifrost', testId: 'screen-platform-bifrost', persona: 'operator@hugo.test', statusTone: 'ok', statusLabel: 'Router healthy', primaryControlTestId: 'bifrost-config-validate', primaryControlLabel: 'Validate routing' },
   { id: 'S44', slug: 'settings-profile', title: 'User Profile & Active Tokens', route: '/settings/profile', testId: 'screen-settings-profile', persona: 'owner@acme.test', statusTone: 'ok', statusLabel: 'Verified email', primaryControlTestId: 'profile-save', primaryControlLabel: 'Save profile' },
   { id: 'S45', slug: 'portal-token-policies', title: 'Token Lifetime Policies & Re-Auth Governance', route: '/portal/token-policies', testId: 'screen-portal-token-policies', persona: 'owner@acme.test', statusTone: 'ok', statusLabel: 'Bounded', primaryControlTestId: 'token-policy-save', primaryControlLabel: 'Save policy' },
+  { id: 'S46', slug: 'prompts', title: 'Prompt Studio & Prompt Pack Inspector', route: '/settings/prompts', testId: 'screen-prompts', persona: 'owner@acme.test', statusTone: 'ok', statusLabel: 'Pack verified', primaryControlTestId: 'prompt-preview-run', primaryControlLabel: 'Preview prompt' },
+  { id: 'S47', slug: 'boards', title: 'Message Boards', route: '/boards', testId: 'screen-boards', persona: 'owner@acme.test', statusTone: 'ok', statusLabel: 'Account All', primaryControlTestId: 'board-create', primaryControlLabel: 'New board' },
+  { id: 'S48', slug: 'board-topic', title: 'Board Topic', route: `/boards/${SEEDED_IDS.boardId}/topics/${SEEDED_IDS.topicId}`, testId: 'screen-board-topic', persona: 'owner@acme.test', statusTone: 'info', statusLabel: 'Ready', primaryControlTestId: 'board-post-send', primaryControlLabel: 'Post reply' },
+  { id: 'S49', slug: 'agent-dms', title: 'Agent DMs & Peer Requests', route: `/bots/${SEEDED_IDS.botId}/dms`, testId: 'screen-agent-dms', persona: 'owner@acme.test', statusTone: 'warn', statusLabel: 'Approve requests', primaryControlTestId: 'dm-new', primaryControlLabel: 'New DM' },
+  { id: 'S50', slug: 'kv-calendar', title: 'Bot KV & Calendar', route: `/bots/${SEEDED_IDS.botId}/memory/kv`, testId: 'screen-kv-calendar', persona: 'owner@acme.test', statusTone: 'ok', statusLabel: 'Synced', primaryControlTestId: 'kv-edit-save', primaryControlLabel: 'Save entry' },
+  { id: 'S51', slug: 'run-transfer', title: 'Run Transfer & Attachments', route: `/runs/${SEEDED_IDS.runId}`, testId: 'screen-run-transfer', persona: 'owner@acme.test', statusTone: 'ok', statusLabel: 'Resumed', primaryControlTestId: 'run-transfer-open', primaryControlLabel: 'Transfer run' },
 ] as const;
 
 export interface BuildInfoStamp {

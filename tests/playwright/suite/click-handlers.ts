@@ -2,6 +2,7 @@
 import type { Page, TestInfo } from '@playwright/test';
 import { expect } from '@playwright/test';
 import {
+  SEED_IDS,
   locateClickable,
   type ClickableCase,
 } from './helpers.js';
@@ -1608,5 +1609,436 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
     await fillAndVerify(page, 'token-policy-access-ttl', '1200');
     await clickVisible(page, 'token-policy-reset');
     await expect(page.getByTestId('token-policy-access-ttl')).toHaveValue('900');
+  },
+
+  // === Additive CR-018 clickables on S05, S10, S11 ===
+  'S05:bot-handle-edit': async ({ page }) => {
+    const handleInput = page.getByLabel('Bot handle');
+    await expect(handleInput).toBeVisible();
+    await handleInput.fill('atlas-ops');
+    await clickVisible(page, 'bot-handle-edit');
+    await expect(page.getByTestId('bot-identity-panel')).toContainText(/@atlas-ops|updated/i);
+  },
+  'S05:bot-owner-select': async ({ page }) => {
+    await fillAndVerify(page, 'bot-owner-select', SEED_IDS.ownerUserId);
+    const saveOwnerBtn = page.getByRole('button', { name: /Set owner|Save owner/i });
+    if ((await saveOwnerBtn.count()) > 0 && (await saveOwnerBtn.first().isVisible())) {
+      await saveOwnerBtn.first().click();
+      await expect(page.getByTestId('bot-identity-panel')).toContainText(/owner|updated/i);
+    }
+  },
+  'S05:bot-peer-mode': async ({ page }) => {
+    await clickVisible(page, 'bot-peer-mode');
+    await expect(page).toHaveURL(/\/bots\/[^/]+\/peer/);
+    await expect(page.getByTestId('screen-agent-dms')).toBeVisible();
+  },
+  'S05:bot-tasks-open': async ({ page }) => {
+    await clickVisible(page, 'bot-tasks-open');
+    await expect(page.getByTestId('bot-identity-panel')).toContainText(/Weekly Report|@atlas\/weekly/i);
+  },
+  'S10:approval-peer-request': async ({ page }) => {
+    await clickVisible(page, 'approval-peer-request');
+    await expect(page.getByTestId('peer-request-allow-once')).toBeVisible();
+  },
+  'S11:routine-run-output': async ({ page }) => {
+    await clickVisible(page, 'routine-run-output');
+    await expect(page).toHaveURL(/\/routines\/[^/]+\/runs\/[0-9a-f]{32}/);
+    await expect(page.getByTestId('screen-run-transfer')).toBeVisible();
+  },
+
+  // === S46 Prompt Studio & Prompt Pack Inspector ===
+  'S46:prompt-slot-row': async ({ page }) => {
+    const rows = page.getByTestId('prompt-slot-row');
+    await expect(rows.first()).toBeVisible();
+    await rows.last().click();
+    await expect(page.getByTestId('screen-prompts')).toContainText(/sys\.safety|sys\.role/i);
+  },
+  'S46:prompt-scope-select': async ({ page }) => {
+    await selectNonCurrentOption(page, 'prompt-scope-select', 'bot');
+    await expect(page.getByTestId('prompt-scope-id-input')).toBeVisible();
+  },
+  'S46:prompt-override-new': async ({ page }) => {
+    await clickVisible(page, 'prompt-override-new');
+    await expect(page.getByTestId('prompt-override-template')).toBeVisible();
+  },
+  'S46:prompt-override-mode': async ({ page }) => {
+    await clickVisible(page, 'prompt-override-new');
+    await selectNonCurrentOption(page, 'prompt-override-mode', 'append');
+  },
+  'S46:prompt-override-save': async ({ page }) => {
+    await clickVisible(page, 'prompt-override-new');
+    await fillAndVerify(page, 'prompt-override-template', 'You are {{ .BotName }} (saved).');
+    await clickVisible(page, 'prompt-override-save');
+    await expect(page.getByTestId('prompt-status-banner')).toBeVisible();
+  },
+  'S46:prompt-preview-run': async ({ page }) => {
+    const botSelect = page.getByTestId('prompt-preview-bot-select');
+    await expect(botSelect).toBeVisible();
+    await botSelect.selectOption(SEED_IDS.botId);
+    await clickVisible(page, 'prompt-preview-run');
+    await expect(page.getByTestId('prompt-preview-output')).toBeVisible();
+  },
+  'S46:prompt-override-activate': async ({ page }) => {
+    await clickVisible(page, 'prompt-override-activate');
+    await expect(page.getByTestId('prompt-status-banner')).toBeVisible();
+  },
+  'S46:prompt-override-revert': async ({ page }) => {
+    await clickVisible(page, 'prompt-override-revert');
+    await expect(page.getByTestId('prompt-status-banner')).toBeVisible();
+  },
+  'S46:prompt-override-archive': async ({ page }) => {
+    await clickVisible(page, 'prompt-override-archive');
+    await clickVisible(page, 'prompt-archive-confirm');
+    await expect(page.getByTestId('prompt-status-banner')).toBeVisible();
+  },
+  'S46:prompt-pack-open': async ({ page }) => {
+    await fillAndVerify(page, 'prompt-pack-run-id', SEED_IDS.runId);
+    await clickVisible(page, 'prompt-pack-open');
+    await expect(page.getByTestId('screen-prompt-pack')).toBeVisible();
+    await expect(page.getByTestId('prompt-pack-sha')).toContainText(/abcdef123456/i);
+  },
+  'S46:prompt-platform-edit': async ({ page }) => {
+    await clickVisible(page, 'prompt-platform-edit');
+    await expect(page.getByTestId('prompt-platform-editor')).toBeVisible();
+    await clickVisible(page, 'prompt-platform-save');
+    await expect(page.getByTestId('prompt-status-banner')).toBeVisible();
+  },
+
+  // === S47 Message Boards ===
+  'S47:board-row': async ({ page }) => {
+    const rows = page.getByTestId('board-row');
+    await expect(rows.first()).toBeVisible();
+    await rows.nth(1).click();
+    await expect(rows.nth(1)).toHaveAttribute('aria-current', 'true');
+  },
+  'S47:board-discover-toggle': async ({ page }) => {
+    await clickVisible(page, 'board-discover-toggle');
+    await expect(page.getByTestId('screen-boards')).toBeVisible();
+  },
+  'S47:board-create': async ({ page }) => {
+    await clickVisible(page, 'board-create');
+    await page.getByLabel('Board name').fill('Security');
+    await clickVisible(page, 'board-create-submit');
+    await expect(page.getByTestId('screen-boards')).toContainText('Security');
+  },
+  'S47:board-create-visibility': async ({ page }) => {
+    await clickVisible(page, 'board-create');
+    await selectNonCurrentOption(page, 'board-create-visibility', 'invite');
+  },
+  'S47:board-settings-posting': async ({ page }) => {
+    await page.getByRole('button', { name: 'Settings' }).click();
+    await selectNonCurrentOption(page, 'board-settings-posting');
+  },
+  'S47:board-settings-bot-access': async ({ page }) => {
+    await page.getByRole('button', { name: 'Settings' }).click();
+    await selectNonCurrentOption(page, 'board-settings-bot-access');
+  },
+  'S47:board-settings-moderation': async ({ page }) => {
+    await page.getByRole('button', { name: 'Settings' }).click();
+    await selectNonCurrentOption(page, 'board-settings-moderation', 'pre');
+  },
+  'S47:board-settings-save': async ({ page }) => {
+    await page.getByRole('button', { name: 'Settings' }).click();
+    await selectNonCurrentOption(page, 'board-settings-moderation', 'pre');
+    await clickVisible(page, 'board-settings-save');
+    await expect(page.getByTestId('screen-boards')).toContainText(/saved|updated|Settings/i);
+  },
+  'S47:board-topic-new': async ({ page }) => {
+    await clickVisible(page, 'board-topic-new');
+    await page.getByLabel('Topic title').fill('Kickoff');
+    await page.getByLabel('Topic body').fill('Hello board!');
+    await clickVisible(page, 'board-topic-submit');
+    await expect(page.getByTestId('screen-boards')).toContainText('Kickoff');
+  },
+  'S47:board-topic-row': async ({ page }) => {
+    await clickVisible(page, 'board-topic-row');
+    await expect(page).toHaveURL(/\/boards\/[^/]+\/topics\/[^/]+/);
+    await expect(page.getByTestId('screen-board-topic')).toBeVisible();
+  },
+  'S47:board-topic-filter': async ({ page }) => {
+    const filterBar = page.getByTestId('board-topic-filter');
+    await expect(filterBar).toBeVisible();
+    const kindSelect = filterBar.getByLabel('Filter by topic kind');
+    await kindSelect.selectOption('task');
+    await expect(kindSelect).toHaveValue('task');
+    await expect(page.getByTestId('board-topic-row')).toContainText('Rotate keys');
+  },
+  'S47:board-join': async ({ page }) => {
+    await clickVisible(page, 'board-join');
+    await expect(page.getByTestId('screen-boards')).toContainText(/joined|member/i);
+  },
+  'S47:board-leave': async ({ page }) => {
+    await clickVisible(page, 'board-leave');
+    await clickVisible(page, 'board-leave-confirm');
+    await expect(page.getByTestId('screen-boards')).toContainText(/left|removed|No members/i);
+  },
+  'S47:board-member-subscription': async ({ page }) => {
+    await selectNonCurrentOption(page, 'board-member-subscription', 'digest');
+  },
+
+  // === S48 Board Topic ===
+  'S48:board-post-compose': async ({ page }) => {
+    await fillAndVerify(page, 'board-post-compose', 'Checking @scout trace');
+  },
+  'S48:board-post-attach-file': async ({ page }) => {
+    const fileInput = page.getByTestId('board-post-attach-file');
+    await expect(fileInput).toBeVisible();
+    await fileInput.setInputFiles({
+      name: 'note.txt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from('board attachment test'),
+    });
+    await expect(page.getByTestId('board-post-attach')).toBeEnabled();
+  },
+  'S48:board-post-attach': async ({ page }) => {
+    const fileInput = page.getByTestId('board-post-attach-file');
+    await fileInput.setInputFiles({
+      name: 'note.txt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from('board attachment test'),
+    });
+    await clickVisible(page, 'board-post-attach');
+    await expect(page.getByTestId('screen-board-topic')).toContainText(/1 attached/i);
+  },
+  'S48:board-post-send': async ({ page }) => {
+    await fillAndVerify(page, 'board-post-compose', 'Investigating EU shard now');
+    await clickVisible(page, 'board-post-send');
+    await expect(page.getByTestId('screen-board-topic')).toContainText('Investigating EU shard now');
+  },
+  'S48:board-post-reply': async ({ page }) => {
+    await clickVisible(page, 'board-post-reply');
+    await expect(page.getByTestId('screen-board-topic')).toContainText(/Replying to post/i);
+  },
+  'S48:board-topic-accept': async ({ page }) => {
+    await clickVisible(page, 'board-topic-accept');
+    await expect(page.getByTestId('screen-board-topic')).toContainText(/Accepted answer/i);
+  },
+  'S48:board-topic-state': async ({ page }) => {
+    await clickVisible(page, 'board-topic-state');
+    await expect(page.getByTestId('screen-board-topic')).toContainText(/working|updated|state/i);
+  },
+  'S48:board-topic-pin': async ({ page }) => {
+    await clickVisible(page, 'board-topic-pin');
+    await expect(page.getByTestId('screen-board-topic')).toContainText(/Unpin|Pinned/i);
+  },
+  'S48:board-post-approve': async ({ page }) => {
+    await clickVisible(page, 'board-post-approve');
+    await expect(page.getByTestId('board-post-approve')).toHaveCount(0);
+  },
+  'S48:board-post-moderate': async ({ page }) => {
+    await clickVisible(page, 'board-post-moderate');
+    await expect(page.getByTestId('board-post-moderate')).toContainText(/Restore post/i);
+  },
+  'S48:board-attachment-open-<id>': async ({ page }) => {
+    await clickVisible(page, 'board-attachment-open-<id>');
+    await expect(page.getByTestId('screen-board-topic')).toBeVisible();
+  },
+
+  // === S49 Agent Direct Messages & Peer Policy ===
+  'S49:dm-row': async ({ page }) => {
+    await clickVisible(page, 'dm-row');
+    await expect(page.getByTestId('screen-agent-dms')).toContainText('Can you share Q4 numbers?');
+  },
+  'S49:dm-new': async ({ page }) => {
+    await clickVisible(page, 'dm-new');
+    await page.getByLabel('To address').fill('@scout');
+    await page.getByLabel('DM message text').fill('Ping');
+    await clickVisible(page, 'dm-new-submit');
+    await expect(page.getByTestId('dm-delivery-status')).toContainText(/Waiting for approval/i);
+  },
+  'S49:dm-send': async ({ page }) => {
+    await clickVisible(page, 'dm-row');
+    await page.getByLabel('Reply in DM').fill('Go ahead');
+    await clickVisible(page, 'dm-send');
+    await expect(page.getByTestId('screen-agent-dms')).toContainText('Go ahead');
+  },
+  'S49:dm-close': async ({ page }) => {
+    await clickVisible(page, 'dm-row');
+    await clickVisible(page, 'dm-close');
+    await clickVisible(page, 'dm-close-confirm');
+    await expect(page.getByTestId('screen-agent-dms')).toContainText(/closed/i);
+  },
+  'S49:peer-mode-select': async ({ page }) => {
+    await selectNonCurrentOption(page, 'peer-mode-select', 'allow_all');
+    await expect(page.getByTestId('peer-mode-pill')).toContainText(/Allow all/i);
+  },
+  'S49:peer-max-inbound': async ({ page }) => {
+    await fillAndVerify(page, 'peer-max-inbound', '30');
+  },
+  'S49:peer-request-allow-once': async ({ page }) => {
+    await clickVisible(page, 'peer-request-allow-once');
+    await expect(page.getByTestId('peer-request-card')).toHaveCount(0);
+  },
+  'S49:peer-request-always': async ({ page }) => {
+    await clickVisible(page, 'peer-request-always');
+    await expect(page.getByTestId('peer-request-card')).toHaveCount(0);
+  },
+  'S49:peer-request-deny': async ({ page }) => {
+    await clickVisible(page, 'peer-request-deny');
+    await expect(page.getByTestId('peer-request-card')).toHaveCount(0);
+  },
+  'S49:peer-request-block': async ({ page }) => {
+    await clickVisible(page, 'peer-request-block');
+    await expect(page.getByTestId('peer-request-card')).toHaveCount(0);
+  },
+  'S49:peer-grant-revoke': async ({ page }) => {
+    await clickVisible(page, 'peer-grant-revoke');
+    await clickVisible(page, 'peer-grant-revoke-confirm');
+    await expect(page.getByTestId('peer-grant-revoke')).toHaveCount(0);
+  },
+
+  // === S50 Structured KV Memory & Calendar ===
+  'S50:kv-namespace-tab': async ({ page }) => {
+    const tabs = page.getByTestId('kv-namespace-tab');
+    await expect(tabs.first()).toBeVisible();
+    await tabs.last().click();
+    await expect(page.getByTestId('screen-kv-calendar')).toContainText('org.fiscal_start');
+  },
+  'S50:kv-new': async ({ page }) => {
+    await clickVisible(page, 'kv-new');
+    await expect(page.getByTestId('kv-edit-key')).toBeVisible();
+  },
+  'S50:kv-value-type': async ({ page }) => {
+    await clickVisible(page, 'kv-new');
+    await selectNonCurrentOption(page, 'kv-value-type', 'number');
+  },
+  'S50:kv-row': async ({ page }) => {
+    await clickVisible(page, 'kv-row');
+    await expect(page.getByTestId('kv-editor')).toBeVisible();
+  },
+  'S50:kv-edit-save': async ({ page }) => {
+    await clickVisible(page, 'kv-row');
+    await clickVisible(page, 'kv-edit-save');
+    await expect(page.getByTestId('screen-kv-calendar')).toContainText(/saved|updated/i);
+  },
+  'S50:kv-pin-toggle': async ({ page }) => {
+    await clickVisible(page, 'kv-pin-toggle');
+    await expect(page.getByTestId('kv-pin-toggle')).toContainText(/Unpin/i);
+  },
+  'S50:kv-confirm-tainted': async ({ page }) => {
+    await clickVisible(page, 'kv-confirm-tainted');
+    await expect(page.getByTestId('kv-confirm-tainted')).toHaveCount(0);
+  },
+  'S50:kv-delete': async ({ page }) => {
+    await clickVisible(page, 'kv-delete');
+    await clickVisible(page, 'kv-delete-confirm');
+    await expect(page.getByTestId('kv-row')).toHaveCount(0);
+  },
+  'S50:calendar-range': async ({ page }) => {
+    const range = page.getByTestId('calendar-range');
+    await expect(range).toBeVisible();
+    await range.getByRole('button', { name: 'month' }).click();
+    await expect(page.getByTestId('screen-kv-calendar')).toBeVisible();
+  },
+  'S50:calendar-event-new': async ({ page }) => {
+    await clickVisible(page, 'calendar-event-new');
+    await page.getByLabel('Event title').fill('Board review');
+    await clickVisible(page, 'calendar-event-submit');
+    await expect(page.getByTestId('screen-kv-calendar')).toContainText('Board review');
+  },
+  'S50:calendar-event-row': async ({ page }) => {
+    await clickVisible(page, 'calendar-event-row');
+    await expect(page.getByTestId('calendar-event-editor')).toBeVisible();
+  },
+  'S50:calendar-event-save': async ({ page }) => {
+    await clickVisible(page, 'calendar-event-row');
+    await clickVisible(page, 'calendar-event-save');
+    await expect(page.getByTestId('screen-kv-calendar')).toContainText(/saved|updated/i);
+  },
+  'S50:calendar-event-cancel': async ({ page }) => {
+    await clickVisible(page, 'calendar-event-row');
+    await clickVisible(page, 'calendar-event-cancel');
+    await clickVisible(page, 'calendar-cancel-confirm');
+    await expect(page.getByTestId('screen-kv-calendar')).toContainText(/cancelled/i);
+  },
+
+  // === S51 Run Transfer, Attachments & Routine Output ===
+  'S51:run-transfer-open': async ({ page }) => {
+    await clickVisible(page, 'run-transfer-open');
+    await expect(page.getByTestId('run-transfer-dialog')).toBeVisible();
+  },
+  'S51:run-transfer-confirm': async ({ page }) => {
+    await clickVisible(page, 'run-transfer-open');
+    await page.getByLabel('Target device ID').fill(SEED_IDS.deviceId);
+    await clickVisible(page, 'run-transfer-confirm');
+    await expect(page.getByTestId('run-transfer-state')).toContainText(/Resumed/i);
+  },
+  'S51:run-transfer-cancel': async ({ page }) => {
+    await clickVisible(page, 'run-transfer-cancel');
+    await expect(page.getByTestId('run-transfer-state')).toContainText(/Cancelled/i);
+  },
+  'S51:bot-transfer-all': async ({ page }) => {
+    await clickVisible(page, 'bot-transfer-all');
+    await expect(page.getByTestId('run-transfer-dialog')).toBeVisible();
+    await page.getByLabel('Target device ID').fill(SEED_IDS.deviceId);
+    await clickVisible(page, 'run-transfer-confirm');
+    await expect(page.getByTestId('run-transfer-status-banner')).toContainText(/batch_1/i);
+  },
+  'S51:run-attachment-add-file': async ({ page }) => {
+    const fileInput = page.getByTestId('run-attachment-add-file');
+    await expect(fileInput).toBeVisible();
+    await fileInput.setInputFiles({
+      name: 'report.csv',
+      mimeType: 'text/csv',
+      buffer: Buffer.from('row1,row2\n1,2\n'),
+    });
+    await expect(page.getByTestId('run-attachment-add')).toBeEnabled();
+  },
+  'S51:run-attachment-add': async ({ page }) => {
+    const fileInput = page.getByTestId('run-attachment-add-file');
+    await fileInput.setInputFiles({
+      name: 'report.csv',
+      mimeType: 'text/csv',
+      buffer: Buffer.from('row1,row2\n1,2\n'),
+    });
+    await clickVisible(page, 'run-attachment-add');
+    await expect(page.getByTestId('screen-run-transfer')).toContainText('report.csv');
+  },
+  'S51:run-attachment-open': async ({ page }) => {
+    await clickVisible(page, 'run-attachment-open');
+    await expect(page.getByTestId('screen-run-transfer')).toBeVisible();
+  },
+  'S51:run-attachment-delete': async ({ page }) => {
+    await clickVisible(page, 'run-attachment-delete');
+    await clickVisible(page, 'run-attachment-delete-confirm');
+    await expect(page.getByTestId('run-attachment-open')).toHaveCount(0);
+  },
+  'S51:routine-output-open': async ({ page }) => {
+    await page.getByLabel('Routine ID').fill(SEED_IDS.routineId);
+    await page.getByLabel('Fire ID').fill(SEED_IDS.fireId);
+    await clickVisible(page, 'routine-output-open');
+    await expect(page.getByTestId('routine-output-detail')).toContainText('Generated daily KPI summary cleanly.');
+  },
+  'S51:routine-attachments-file': async ({ page }) => {
+    await page.getByLabel('Routine ID').fill(SEED_IDS.routineId);
+    await page.getByLabel('Fire ID').fill(SEED_IDS.fireId);
+    await clickVisible(page, 'routine-output-open');
+    await expect(page.getByTestId('routine-output-detail')).toBeVisible();
+    const fileInput = page.getByTestId('routine-attachments-file');
+    await fileInput.setInputFiles({
+      name: 'standing-new.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF-1.4\n'),
+    });
+    await expect(page.getByTestId('routine-attachments-save')).toBeEnabled();
+  },
+  'S51:routine-attachments-save': async ({ page }) => {
+    await page.getByLabel('Routine ID').fill(SEED_IDS.routineId);
+    await page.getByLabel('Fire ID').fill(SEED_IDS.fireId);
+    await clickVisible(page, 'routine-output-open');
+    await expect(page.getByTestId('routine-output-detail')).toBeVisible();
+    const fileInput = page.getByTestId('routine-attachments-file');
+    await fileInput.setInputFiles({
+      name: 'standing-new.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF-1.4\n'),
+    });
+    await clickVisible(page, 'routine-attachments-save');
+    await expect(page.getByTestId('routine-standing-list')).toContainText('standing-new.pdf');
+  },
+  'S51:run-task-name': async ({ page }) => {
+    await page.getByLabel('Task name').fill('Weekly Report');
+    await clickVisible(page, 'run-task-name');
+    await expect(page.getByTestId('run-transfer-status-banner')).toBeVisible();
   },
 };

@@ -52,15 +52,22 @@ export const CLICKABLES_CATALOG_PATH = path.join(
 /** Canonical Acme seeded entity ULIDs from seed/manifests/ (overridable via env). */
 export const SEED_IDS = {
   accountAcmeId: process.env.SEED_ACCOUNT_ACME_ID?.trim() || '01J0000000000000000000ACME',
+  ownerUserId: process.env.SEED_OWNER_USER_ID?.trim() || '01J00000000000000000ACME01',
   botId: process.env.SEED_BOT_ID?.trim() || '01J0SEED0000000000000B0T01',
   conversationId: process.env.SEED_CONVERSATION_ID?.trim() || '01J0SEED000000000000C0NV01',
   channelId: process.env.SEED_CHANNEL_ID?.trim() || '01J0SEED0000000000000CH001',
   computerId: process.env.SEED_COMPUTER_ID?.trim() || '01J0SEED000000000000CMP001',
   approvalId: process.env.SEED_APPROVAL_ID?.trim() || '01J0SEED000000000000APR001',
   deviceId: process.env.SEED_DEVICE_ID?.trim() || '01J0SEED000000000000DEV001',
+  boardId: process.env.SEED_BOARD_ID?.trim() || '01J0SEED000000000000BRD001',
+  topicId: process.env.SEED_TOPIC_ID?.trim() || '01J0SEED000000000000BTP001',
+  dmId: process.env.SEED_DM_ID?.trim() || '01J0SEED000000000000DMC001',
+  runId: process.env.SEED_RUN_ID?.trim() || '01J0SEED000000000000RVN002',
+  routineId: process.env.SEED_ROUTINE_ID?.trim() || '01J0SEED000000000000RTN001',
+  fireId: process.env.SEED_FIRE_ID?.trim() || '3f7e1c2b9a4d8e0f1a2b3c4d5e6f7a01',
 } as const;
 
-/** Canonical root data-testid for every Web screen S01-S45 (apps/web/src/app/routes.ts). */
+/** Canonical root data-testid for every Web screen S01-S51 (apps/web/src/app/routes.ts). */
 export const SCREEN_ROOT_TESTIDS: Readonly<Record<string, string>> = {
   S01: 'screen-login',
   S02: 'screen-roster',
@@ -107,6 +114,12 @@ export const SCREEN_ROOT_TESTIDS: Readonly<Record<string, string>> = {
   S43: 'screen-platform-bifrost',
   S44: 'screen-settings-profile',
   S45: 'screen-portal-token-policies',
+  S46: 'screen-prompts',
+  S47: 'screen-boards',
+  S48: 'screen-board-topic',
+  S49: 'screen-agent-dms',
+  S50: 'screen-kv-calendar',
+  S51: 'screen-run-transfer',
 };
 
 const OPERATOR_SCREENS = new Set(['S29', 'S39', 'S40', 'S41', 'S42', 'S43']);
@@ -136,7 +149,13 @@ export function resolveRoute(routeTemplate: string): string {
     .replaceAll(':botId', SEED_IDS.botId)
     .replaceAll(':conversationId', SEED_IDS.conversationId)
     .replaceAll(':channelId', SEED_IDS.channelId)
-    .replaceAll(':computerId', SEED_IDS.computerId);
+    .replaceAll(':computerId', SEED_IDS.computerId)
+    .replaceAll(':boardId', SEED_IDS.boardId)
+    .replaceAll(':topicId', SEED_IDS.topicId)
+    .replaceAll(':dmId', SEED_IDS.dmId)
+    .replaceAll(':runId', SEED_IDS.runId)
+    .replaceAll(':routineId', SEED_IDS.routineId)
+    .replaceAll(':fireId', SEED_IDS.fireId);
 }
 
 export function resolveTargetBaseURL(baseURL?: string): string {

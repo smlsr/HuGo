@@ -103,10 +103,10 @@ async function waitForScreenSettled(
 }
 
 test.describe('VER-PW-JOURNEYS: Every W screen loads in ready state (screens.yaml)', () => {
-  test('VER-PW-JOURNEYS AC3: screens.yaml covers every W screen S01-S45 with a registered root test id', async () => {
-    expect(webScreens.length).toBeGreaterThanOrEqual(45);
+  test('VER-PW-JOURNEYS AC3: screens.yaml covers every W screen S01-S51 with a registered root test id', async () => {
+    expect(webScreens.length).toBeGreaterThanOrEqual(51);
     const ids = new Set(webScreens.map((s) => s.id));
-    for (let i = 1; i <= 45; i += 1) {
+    for (let i = 1; i <= 51; i += 1) {
       const sid = `S${String(i).padStart(2, '0')}`;
       expect(ids.has(sid), `screens.yaml must include ${sid}`).toBe(true);
       expect(

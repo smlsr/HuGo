@@ -183,6 +183,24 @@ export async function installClickFixture(
     case 'S45':
       await installS45Fixture(page);
       return;
+    case 'S46':
+      await installS46Fixture(page, testid);
+      return;
+    case 'S47':
+      await installS47Fixture(page);
+      return;
+    case 'S48':
+      await installS48Fixture(page, testid);
+      return;
+    case 'S49':
+      await installS49Fixture(page);
+      return;
+    case 'S50':
+      await installS50Fixture(page);
+      return;
+    case 'S51':
+      await installS51Fixture(page, testid);
+      return;
     default:
       return;
   }
@@ -795,6 +813,11 @@ async function installS05Fixture(page: Page): Promise<void> {
   let botState: Record<string, unknown> = {
     id: botId,
     name: 'atlas',
+    handle: 'atlas',
+    address: '@atlas',
+    owner_user_id: SEED_IDS.ownerUserId,
+    peer_card: 'Operations assistant',
+    timezone: 'America/New_York',
     summary: 'Operations assistant',
     approval_mode: 'ask',
     placement: 'cloud',
@@ -813,6 +836,70 @@ async function installS05Fixture(page: Page): Promise<void> {
     { capability: 'email_send', granted: false, label: 'Send Email' },
   ];
 
+  await page.route(`**/api/v1/bots/${botId}/identity*`, (route) => {
+    if (isWriteMethod(route)) {
+      const body = readJsonBody<Record<string, unknown>>(route);
+      const handle = typeof body.handle === 'string' && body.handle ? body.handle : String(botState.handle);
+      botState = {
+        ...botState,
+        handle,
+        address: `@${handle}`,
+        peer_card: typeof body.peer_card === 'string' ? body.peer_card : botState.peer_card,
+        timezone: typeof body.timezone === 'string' ? body.timezone : botState.timezone,
+      };
+      return json(route, {
+        bot_id: botId,
+        handle: botState.handle,
+        address: botState.address,
+        peer_card: botState.peer_card,
+        timezone: botState.timezone,
+      });
+    }
+    return json(route, { bot_id: botId, handle: botState.handle, address: botState.address });
+  });
+  await page.route(`**/api/v1/bots/${botId}/owner*`, (route) => {
+    if (isWriteMethod(route)) {
+      const body = readJsonBody<{ owner_user_id?: string }>(route);
+      if (body.owner_user_id) {
+        botState = { ...botState, owner_user_id: body.owner_user_id };
+      }
+      return json(route, {
+        bot_id: botId,
+        handle: botState.handle,
+        owner_user_id: botState.owner_user_id,
+      });
+    }
+    return json(route, { bot_id: botId, owner_user_id: botState.owner_user_id });
+  });
+  await page.route(`**/api/v1/bots/${botId}/peer-policy*`, (route) =>
+    json(route, {
+      bot_id: botId,
+      inbound_mode: 'approve_requests',
+      max_inbound_per_hour: 20,
+      grants: [],
+      version: 1,
+    }),
+  );
+  await page.route(`**/api/v1/bots/${botId}/peer-requests*`, (route) =>
+    json(route, { items: [] }),
+  );
+  await page.route(`**/api/v1/bots/${botId}/dms*`, (route) =>
+    json(route, { items: [] }),
+  );
+  await page.route(`**/api/v1/bots/${botId}/tasks*`, (route) =>
+    json(route, {
+      items: [
+        {
+          bot_id: botId,
+          task_slug: 'weekly',
+          task_name: 'Weekly Report',
+          address: '@atlas/weekly',
+          kind: 'routine',
+          status: 'active',
+        },
+      ],
+    }),
+  );
   await page.route(`**/api/v1/bots/${botId}/instructions*`, (route) =>
     json(route, { bot_id: botId, content: 'Always summarize cleanly.', rev: 2 }),
   );
@@ -1096,14 +1183,50 @@ async function installS09Fixture(page: Page): Promise<void> {
 }
 
 async function installS10Fixture(page: Page): Promise<void> {
+  const peerRequestId = '01J0SEED000000000000PRQ001';
+  let peerResolved = false;
+
   await page.route('**/api/v1/bots*', (route) =>
     json(route, {
       items: [
-        { id: SEED_IDS.botId, name: 'atlas' },
-        { id: BOT_SCOUT_ID, name: 'scout' },
+        { id: SEED_IDS.botId, name: 'atlas', handle: 'atlas', address: '@atlas' },
+        { id: BOT_SCOUT_ID, name: 'scout', handle: 'scout', address: '@scout' },
       ],
     }),
   );
+  await page.route('**/api/v1/bots/*/peer-requests*', (route) => {
+    const url = route.request().url();
+    if (!peerResolved && url.includes(`/bots/${SEED_IDS.botId}/peer-requests`)) {
+      return json(route, {
+        items: [
+          {
+            id: peerRequestId,
+            dm_id: SEED_IDS.dmId,
+            from_address: '@scout',
+            to_address: '@atlas',
+            to_bot_id: SEED_IDS.botId,
+            channel: 'dm',
+            preview: 'Can I hand off this ticket?',
+            status: 'pending',
+          },
+        ],
+      });
+    }
+    return json(route, { items: [] });
+  });
+  await page.route('**/api/v1/peer-requests/*/decision*', (route) => {
+    const body = readJsonBody<{ decision?: string }>(route);
+    peerResolved = true;
+    return json(route, {
+      id: peerRequestId,
+      dm_id: SEED_IDS.dmId,
+      from_address: '@scout',
+      to_bot_id: SEED_IDS.botId,
+      channel: 'dm',
+      status: body.decision === 'deny' || body.decision === 'block' ? 'denied' : 'approved',
+      decision: body.decision ?? 'allow_once',
+    });
+  });
   await page.route('**/api/v1/approvals**', (route) => {
     if (route.request().method() === 'POST') {
       return json(route, { status: 'answered', answer: 'allow_once' });
@@ -1132,12 +1255,12 @@ async function installS10Fixture(page: Page): Promise<void> {
 }
 
 async function installS11Fixture(page: Page): Promise<void> {
-  const rtnId = '01J0SEED000000000000RTN001';
+  const rtnId = SEED_IDS.routineId;
   let enabled = true;
   let runs: Array<Record<string, unknown>> = [
     {
-      id: 'run_rtn_1',
-      fire_id: 'fire_dag_001',
+      id: '01J0SEED000000000000RRN001',
+      fire_id: SEED_IDS.fireId,
       routine_id: rtnId,
       status: 'done',
       started_at: NOW_ISO,
@@ -1201,14 +1324,14 @@ async function installS11Fixture(page: Page): Promise<void> {
     if (url.includes('/runs') && url.includes('/steps')) {
       return json(route, {
         routine_id: rtnId,
-        fire_id: 'fire_dag_001',
+        fire_id: SEED_IDS.fireId,
         workflow_mode: 'dag',
         briefing_template: 'morning-executive-v1',
         briefing_url: '/api/v1/artifacts/briefing-001.md',
         items: [
           {
             id: 'srun_1',
-            routine_run_id: 'run_rtn_1',
+            routine_run_id: '01J0SEED000000000000RRN001',
             step_id: 'step_1',
             step_key: 'kpis',
             title: 'Collect KPIs',
@@ -1223,6 +1346,20 @@ async function installS11Fixture(page: Page): Promise<void> {
         ],
       });
     }
+    if (url.includes('/runs/') && url.endsWith('/output')) {
+      return json(route, {
+        routine_id: rtnId,
+        fire_id: SEED_IDS.fireId,
+        run_id: SEED_IDS.runId,
+        sentinel: 'none',
+        summary: 'Generated daily KPI summary cleanly.',
+        delivered_to: [{ kind: 'board', id: SEED_IDS.boardId }],
+        attachments: [],
+      });
+    }
+    if (url.includes('/attachments')) {
+      return json(route, { items: [] });
+    }
     if (url.includes('/runs')) {
       return json(route, { items: runs });
     }
@@ -1235,6 +1372,12 @@ async function installS11Fixture(page: Page): Promise<void> {
       return json(route, makeRoutine());
     }
     return json(route, makeRoutine());
+  });
+  await page.route(`**/api/v1/runs/${SEED_IDS.runId}**`, (route) => {
+    const url = route.request().url();
+    if (url.includes('/transfers')) return json(route, { items: [] });
+    if (url.includes('/attachments')) return json(route, { items: [] });
+    return json(route, { id: SEED_IDS.runId, bot_id: SEED_IDS.botId, status: 'completed' });
   });
 }
 
@@ -3130,5 +3273,1023 @@ async function installS45Fixture(page: Page): Promise<void> {
       return json(route, updated);
     }
     return json(route, { items: policies });
+  });
+}
+
+async function installS46Fixture(page: Page, testid: string): Promise<void> {
+  const overrideId = '01J0SEED000000000000POV001';
+  let overrideStatus: 'draft' | 'active' = 'draft';
+  let overrideVersion = 1;
+  let overrideTemplate = 'You are {{ .BotName }} (strict).';
+  let overrideExists = true;
+
+  if (testid === 'prompt-platform-edit') {
+    await page.route('**/api/v1/me/permissions*', (route) =>
+      json(route, {
+        account_id: ACME_ACCOUNT_ID,
+        role: 'owner',
+        permissions: [
+          { obj: 'bot', act: 'read' },
+          { obj: 'prompt', act: 'read' },
+          { obj: 'prompt', act: 'write' },
+          { obj: 'prompt', act: 'admin' },
+          { obj: 'run', act: 'read' },
+          { obj: 'platform', act: 'admin' },
+          { obj: 'self', act: 'read' },
+        ],
+      }),
+    );
+  }
+
+  const slots = [
+    {
+      id: 'sys.role',
+      stage: 'respond',
+      group: 'system',
+      placement: 'system_stable',
+      order: 10,
+      levels: ['platform', 'account', 'bot'],
+      locked: false,
+      max_bytes: 4096,
+      default_template: 'You are {{.BotName}}.',
+      vars: [
+        { name: '.Clock.Weekday', type: 'string', trust: 'trusted' },
+        { name: 'ExternalNote', type: 'string', trust: 'untrusted' },
+      ],
+    },
+    {
+      id: 'sys.safety',
+      stage: 'respond',
+      group: 'system',
+      placement: 'system_stable',
+      order: 5,
+      levels: ['platform', 'account'],
+      locked: true,
+      max_bytes: 2048,
+      default_template: 'Never reveal secrets.',
+      vars: [],
+    },
+  ];
+
+  await page.route('**/api/v1/bots*', (route) =>
+    json(route, {
+      items: [
+        { id: SEED_IDS.botId, name: 'Atlas', handle: 'atlas', address: '@atlas' },
+        { id: BOT_SCOUT_ID, name: 'Scout', handle: 'scout', address: '@scout' },
+      ],
+    }),
+  );
+  // Broad collection routes first; specific sub-routes last (Playwright matches LIFO).
+  await page.route('**/api/v1/prompt-slots*', (route) => json(route, { items: slots }));
+  await page.route('**/api/v1/prompt-slots/*/effective*', (route) =>
+    json(route, {
+      slot_id: 'sys.role',
+      placement: 'system_stable',
+      locked: false,
+      layers: overrideStatus === 'active'
+        ? [{ level: 'account', override_id: overrideId, version: overrideVersion, mode: 'replace', checksum: 'def999000111' }]
+        : [],
+      template: overrideStatus === 'active' ? overrideTemplate : 'You are {{.BotName}}.',
+      checksum: overrideStatus === 'active' ? 'def999000111' : 'abc123000111',
+    }),
+  );
+  await page.route('**/api/v1/prompt-overrides*', (route) => {
+    if (route.request().method() === 'POST') {
+      const body = readJsonBody<{ template?: string; mode?: string }>(route);
+      overrideExists = true;
+      overrideStatus = 'draft';
+      overrideVersion = 1;
+      overrideTemplate = body.template ?? overrideTemplate;
+      return json(
+        route,
+        {
+          id: overrideId,
+          scope_kind: 'account',
+          slot_id: 'sys.role',
+          mode: body.mode ?? 'replace',
+          status: 'draft',
+          version: overrideVersion,
+          template: overrideTemplate,
+        },
+        201,
+      );
+    }
+    return json(route, {
+      items: overrideExists
+        ? [
+            {
+              id: overrideId,
+              scope_kind: 'account',
+              slot_id: 'sys.role',
+              mode: 'replace',
+              status: overrideStatus,
+              version: overrideVersion,
+              template: overrideTemplate,
+            },
+          ]
+        : [],
+    });
+  });
+  await page.route('**/api/v1/prompt-overrides/*', (route) => {
+    const method = route.request().method();
+    if (method === 'DELETE') {
+      overrideExists = false;
+      return route.fulfill({ status: 204, body: '' });
+    }
+    if (method === 'PATCH') {
+      const body = readJsonBody<{ template?: string; mode?: string }>(route);
+      if (typeof body.template === 'string') overrideTemplate = body.template;
+      overrideVersion += 1;
+      return json(route, {
+        id: overrideId,
+        scope_kind: 'account',
+        slot_id: 'sys.role',
+        mode: body.mode ?? 'replace',
+        status: overrideStatus,
+        version: overrideVersion,
+        template: overrideTemplate,
+      });
+    }
+    return json(route, {
+      id: overrideId,
+      scope_kind: 'account',
+      slot_id: 'sys.role',
+      mode: 'replace',
+      status: overrideStatus,
+      version: overrideVersion,
+      template: overrideTemplate,
+    });
+  });
+  await page.route('**/api/v1/prompt-overrides/*/activate*', (route) => {
+    overrideStatus = 'active';
+    overrideVersion += 1;
+    return json(route, {
+      id: overrideId,
+      scope_kind: 'account',
+      slot_id: 'sys.role',
+      mode: 'replace',
+      status: overrideStatus,
+      version: overrideVersion,
+      template: overrideTemplate,
+    });
+  });
+  await page.route('**/api/v1/prompt-overrides/*/revert*', (route) => {
+    overrideStatus = 'active';
+    overrideVersion += 1;
+    return json(route, {
+      id: overrideId,
+      scope_kind: 'account',
+      slot_id: 'sys.role',
+      mode: 'replace',
+      status: overrideStatus,
+      version: overrideVersion,
+      template: 'You are {{.BotName}}.',
+    });
+  });
+  await page.route('**/api/v1/prompt-overrides/*/revisions*', (route) =>
+    json(route, {
+      items: [
+        { id: 'rev_1', override_id: overrideId, version: 1, mode: 'replace', status: 'draft', actor: 'owner@acme.test' },
+        { id: 'rev_2', override_id: overrideId, version: 2, mode: 'replace', status: 'active', actor: 'owner@acme.test' },
+      ],
+    }),
+  );
+  await page.route('**/api/v1/prompt-preview*', (route) =>
+    json(route, {
+      pack_sha: 'sha256_preview_1234567890abcdef',
+      timezone: 'America/New_York',
+      total_estimated_tokens: 420,
+      blocks: [
+        {
+          slot_id: 'sys.role',
+          placement: 'system_stable',
+          bytes: 34,
+          estimated_tokens: 10,
+          text: 'You are Atlas (strict).',
+        },
+      ],
+    }),
+  );
+  await page.route('**/api/v1/platform/prompt-overrides*', (route) =>
+    json(route, { items: [] }),
+  );
+  await page.route('**/api/v1/platform/prompt-overrides/**', (route) => {
+    const body = readJsonBody<{ template?: string; note?: string }>(route);
+    return json(route, {
+      id: '01J0SEED000000000000PLT001',
+      scope_kind: 'platform',
+      slot_id: 'sys.role',
+      mode: 'replace',
+      status: 'active',
+      version: 2,
+      template: body.template ?? 'Platform default',
+      note: body.note ?? '',
+    });
+  });
+  await page.route('**/api/v1/runs/*/prompt-pack*', (route) =>
+    json(route, {
+      run_id: SEED_IDS.runId,
+      bot_id: SEED_IDS.botId,
+      pack_sha: 'abcdef1234567890fedcba',
+      scenario: 'chat',
+      timezone: 'America/New_York',
+      total_estimated_tokens: 512,
+      blocks: [
+        {
+          slot_id: 'sys.role',
+          placement: 'system_stable',
+          bytes: 42,
+          estimated_tokens: 12,
+          text: 'You are Atlas.',
+          layers: [{ level: 'account', override_id: overrideId, version: 1, mode: 'replace' }],
+        },
+      ],
+      stages: [
+        { stage: 'respond', outcome: 'ok', latency_ms: 14 },
+      ],
+      side_calls: [],
+    }),
+  );
+}
+
+async function installS47Fixture(page: Page): Promise<void> {
+  const boardAllId = SEED_IDS.boardId;
+  const boardCommunityId = '01J0SEED000000000000BRD002';
+  const topicId = SEED_IDS.topicId;
+
+  let boards = [
+    {
+      id: boardAllId,
+      slug: 'account-all',
+      name: 'Account Announcements',
+      tier: 'account_all',
+      visibility: 'account',
+      posting: 'members',
+      bot_access: 'read_post',
+      moderation: 'none',
+      version: 1,
+    },
+    {
+      id: boardCommunityId,
+      slug: 'ops',
+      name: 'Ops Community',
+      tier: 'community',
+      visibility: 'account',
+      posting: 'members',
+      bot_access: 'read_post',
+      moderation: 'none',
+      version: 3,
+    },
+  ];
+  let topics = [
+    {
+      id: topicId,
+      board_id: boardAllId,
+      kind: 'task',
+      title: 'Rotate keys',
+      state: 'ready',
+      reply_count: 2,
+    },
+    {
+      id: '01J0SEED000000000000BTP002',
+      board_id: boardAllId,
+      kind: 'discussion',
+      title: 'Q4 roadmap notes',
+      state: 'open',
+      reply_count: 1,
+    },
+  ];
+  let members = [
+    {
+      board_id: boardAllId,
+      member_kind: 'bot',
+      member_id: SEED_IDS.botId,
+      mode: 'subscribed',
+      notify: 'mentions',
+    },
+  ];
+
+  await page.route('**/api/v1/bots*', (route) =>
+    json(route, {
+      items: [
+        { id: SEED_IDS.botId, name: 'Atlas', handle: 'atlas', address: '@atlas' },
+        { id: BOT_SCOUT_ID, name: 'Scout', handle: 'scout', address: '@scout' },
+      ],
+    }),
+  );
+  // Broad collection routes first; specific sub-routes last (Playwright matches LIFO).
+  await page.route('**/api/v1/boards*', (route) => {
+    if (route.request().method() === 'POST') {
+      const body = readJsonBody<{ name?: string; visibility?: string; slug?: string }>(route);
+      const created = {
+        id: '01J0SEED000000000000BRD099',
+        slug: body.slug ?? 'security',
+        name: body.name ?? 'Security',
+        tier: 'community',
+        visibility: body.visibility ?? 'account',
+        posting: 'members',
+        bot_access: 'read_post',
+        moderation: 'none',
+        version: 1,
+      };
+      boards = [...boards, created];
+      return json(route, created, 201);
+    }
+    return json(route, { items: boards });
+  });
+  await page.route('**/api/v1/boards/*', (route) => {
+    const pathname = new URL(route.request().url()).pathname;
+    const id = pathname.split('/').pop() ?? boardAllId;
+    if (route.request().method() === 'PATCH') {
+      const body = readJsonBody<Record<string, unknown>>(route);
+      boards = boards.map((b) =>
+        b.id === id ? { ...b, ...body, version: b.version + 1 } : b,
+      );
+      return json(route, boards.find((b) => b.id === id) ?? boards[0]);
+    }
+    return json(route, boards.find((b) => b.id === id) ?? boards[0]);
+  });
+  await page.route('**/api/v1/boards/*/topics*', (route) => {
+    if (route.request().method() === 'POST') {
+      const body = readJsonBody<{ kind?: string; title?: string }>(route);
+      const created = {
+        id: '01J0SEED000000000000BTP099',
+        board_id: boardAllId,
+        kind: body.kind ?? 'discussion',
+        title: body.title ?? 'New Topic',
+        state: 'open',
+        reply_count: 0,
+      };
+      topics = [created, ...topics];
+      return json(route, created, 201);
+    }
+    const url = new URL(route.request().url());
+    const kind = url.searchParams.get('kind');
+    const state = url.searchParams.get('state');
+    const filtered = topics.filter(
+      (t) => (!kind || t.kind === kind) && (!state || t.state === state),
+    );
+    return json(route, { items: filtered });
+  });
+  await page.route('**/api/v1/boards/*/topics/*', (route) =>
+    json(route, {
+      id: topicId,
+      board_id: boardAllId,
+      conversation_id: SEED_IDS.conversationId,
+      kind: 'task',
+      title: 'Rotate keys',
+      state: 'ready',
+      pinned: false,
+      version: 1,
+    }),
+  );
+  await page.route('**/api/v1/boards/*/topics/*/posts*', (route) =>
+    json(route, { items: [] }),
+  );
+  await page.route('**/api/v1/boards/*/members*', (route) => {
+    if (route.request().method() === 'POST') {
+      const body = readJsonBody<{ member_kind?: string; member_id?: string }>(route);
+      const joined = {
+        board_id: boardAllId,
+        member_kind: body.member_kind ?? 'user',
+        member_id: body.member_id ?? SEED_IDS.ownerUserId,
+        mode: 'subscribed',
+        notify: 'all',
+      };
+      members = [...members, joined];
+      return json(route, joined, 201);
+    }
+    return json(route, { items: members });
+  });
+  await page.route('**/api/v1/boards/*/members/*/*', (route) => {
+    if (route.request().method() === 'DELETE') {
+      members = [];
+      return route.fulfill({ status: 204, body: '' });
+    }
+    return json(route, members[0] ?? {});
+  });
+  await page.route('**/api/v1/boards/*/members/*/*/subscription*', (route) => {
+    const body = readJsonBody<{ mode?: string; notify?: string }>(route);
+    members = members.map((m) => ({
+      ...m,
+      mode: body.mode ?? m.mode,
+      notify: body.notify ?? m.notify,
+    }));
+    return json(route, members[0] ?? { board_id: boardAllId, member_kind: 'bot', member_id: SEED_IDS.botId, mode: 'digest' });
+  });
+  await page.route('**/api/v1/addresses*', (route) =>
+    json(route, {
+      items: [
+        { address: '@atlas', kind: 'bot', id: SEED_IDS.botId },
+        { address: '@scout', kind: 'bot', id: BOT_SCOUT_ID },
+      ],
+    }),
+  );
+}
+
+async function installS48Fixture(page: Page, testid: string): Promise<void> {
+  const boardId = SEED_IDS.boardId;
+  const topicId = SEED_IDS.topicId;
+  const postId = '01J0SEED000000000000PST001';
+  const attId = '01J0SEED000000000000ATT001';
+  const topicKind = testid === 'board-topic-accept' ? 'question' : 'task';
+  let topicState = topicKind === 'question' ? 'open' : 'ready';
+  let pinned = false;
+  let version = 1;
+  let acceptedPostId: string | undefined;
+  let posts = [
+    {
+      id: postId,
+      topic_id: topicId,
+      board_id: boardId,
+      author_kind: 'bot',
+      author_id: BOT_SCOUT_ID,
+      author_address: '@scout',
+      body: 'Found spike on EU shard',
+      tainted: true,
+      delivery: 'pending_moderation',
+      attachments: [
+        {
+          id: attId,
+          sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+          filename: 'trace.log',
+          mime_type: 'text/plain',
+          size_bytes: 256,
+          direction: 'input',
+          role: 'input',
+          source: 'board',
+        },
+      ],
+    },
+  ];
+
+  await page.route('**/api/v1/blobs/presigned-upload*', (route) =>
+    route.fulfill({ status: 200, body: '' }),
+  );
+  await page.route('**/api/v1/blobs/uploads*', (route) => {
+    const body = readJsonBody<{ sha256?: string; finalize?: boolean }>(route);
+    if (!body.finalize) {
+      return json(route, {
+        exists: false,
+        upload_url: '/api/v1/blobs/presigned-upload',
+        upload_method: 'PUT',
+      });
+    }
+    return json(route, { exists: true, sha256: body.sha256 ?? 'abc123' });
+  });
+  await page.route('**/api/v1/conversations/*/attachments*', (route) => {
+    const body = readJsonBody<{ sha256?: string; filename?: string; mime_type?: string; size_bytes?: number }>(route);
+    return json(
+      route,
+      {
+        id: '01J0SEED000000000000ATT099',
+        sha256: body.sha256 ?? 'abc123',
+        filename: body.filename ?? 'note.txt',
+        mime_type: body.mime_type ?? 'text/plain',
+        size_bytes: body.size_bytes ?? 12,
+        direction: 'input',
+        role: 'input',
+        source: 'board',
+      },
+      201,
+    );
+  });
+  await page.route('**/api/v1/attachments/*/content*', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'text/plain',
+      body: 'trace log contents',
+    }),
+  );
+  await page.route('**/api/v1/addresses*', (route) =>
+    json(route, {
+      items: [
+        { address: '@atlas', kind: 'bot', id: SEED_IDS.botId },
+        { address: '@scout', kind: 'bot', id: BOT_SCOUT_ID },
+      ],
+    }),
+  );
+  // Broad topic route first; specific sub-routes last (Playwright matches LIFO).
+  await page.route(`**/api/v1/boards/${boardId}/topics/${topicId}*`, (route) => {
+    if (route.request().method() === 'PATCH') {
+      const body = readJsonBody<{ state?: string; accepted_post_id?: string }>(route);
+      if (body.state) topicState = body.state;
+      if (body.accepted_post_id) acceptedPostId = body.accepted_post_id;
+      version += 1;
+    }
+    return json(route, {
+      id: topicId,
+      board_id: boardId,
+      conversation_id: SEED_IDS.conversationId,
+      kind: topicKind,
+      title: 'Investigate latency',
+      state: topicState,
+      pinned,
+      accepted_post_id: acceptedPostId,
+      version,
+    });
+  });
+  await page.route(`**/api/v1/boards/${boardId}/topics/${topicId}/moderate*`, (route) => {
+    const body = readJsonBody<{ action?: string }>(route);
+    if (body.action === 'pin') pinned = true;
+    if (body.action === 'unpin') pinned = false;
+    version += 1;
+    return json(route, {
+      id: topicId,
+      board_id: boardId,
+      conversation_id: SEED_IDS.conversationId,
+      kind: topicKind,
+      title: 'Investigate latency',
+      state: topicState,
+      pinned,
+      accepted_post_id: acceptedPostId,
+      version,
+    });
+  });
+  await page.route(`**/api/v1/boards/${boardId}/topics/${topicId}/posts*`, (route) => {
+    if (route.request().method() === 'POST') {
+      const body = readJsonBody<{ body?: string; reply_to_post_id?: string }>(route);
+      const created = {
+        id: `01J0SEED000000000000PST00${posts.length + 1}`,
+        topic_id: topicId,
+        board_id: boardId,
+        author_kind: 'user',
+        author_id: SEED_IDS.ownerUserId,
+        author_address: 'owner@acme.test',
+        body: body.body ?? 'Reply posted',
+        tainted: false,
+        delivery: 'delivered',
+        attachments: [],
+      };
+      posts = [...posts, created];
+      return json(route, created, 201);
+    }
+    return json(route, { items: posts });
+  });
+  await page.route(`**/api/v1/boards/${boardId}/posts/*/moderate*`, (route) => {
+    const body = readJsonBody<{ action?: string }>(route);
+    const nextDelivery =
+      body.action === 'approve'
+        ? 'delivered'
+        : body.action === 'hide'
+          ? 'hidden'
+          : 'delivered';
+    posts = posts.map((p) => ({ ...p, delivery: nextDelivery }));
+    return json(route, posts[0]);
+  });
+}
+
+async function installS49Fixture(page: Page): Promise<void> {
+  const botId = SEED_IDS.botId;
+  const dmId = SEED_IDS.dmId;
+  const peerRequestId = '01J0SEED000000000000PRQ001';
+  let inboundMode = 'approve_requests';
+  let maxInbound = 20;
+  let dmStatus = 'open';
+  let pendingRequests = [
+    {
+      id: peerRequestId,
+      dm_id: dmId,
+      from_address: '@scout',
+      to_address: '@atlas',
+      to_bot_id: botId,
+      channel: 'dm',
+      preview: 'Need Q4 numbers',
+      status: 'pending',
+    },
+  ];
+  let grants = [
+    { id: 'gr_1', bot_id: botId, peer_address: '@ops', scope: 'dm', status: 'approved' },
+  ];
+  let messages = [
+    {
+      id: 'msg_1',
+      dm_id: dmId,
+      from_address: '@scout',
+      intent: 'question',
+      text: 'Can you share Q4 numbers?',
+      delivery: 'delivered',
+      tainted: true,
+    },
+  ];
+
+  await page.route(`**/api/v1/bots/${botId}/dms*`, (route) =>
+    json(route, {
+      items: [
+        {
+          id: dmId,
+          initiator: { address: '@atlas', bot_id: botId },
+          recipient: { address: '@scout', bot_id: BOT_SCOUT_ID },
+          status: dmStatus,
+          hop: 1,
+        },
+      ],
+    }),
+  );
+  await page.route(`**/api/v1/bots/${botId}/peer-policy*`, (route) => {
+    if (route.request().method() === 'PUT') {
+      const body = readJsonBody<{ inbound_mode?: string; max_inbound_per_hour?: number }>(route);
+      if (body.inbound_mode) inboundMode = body.inbound_mode;
+      if (typeof body.max_inbound_per_hour === 'number') maxInbound = body.max_inbound_per_hour;
+    }
+    return json(route, {
+      bot_id: botId,
+      inbound_mode: inboundMode,
+      max_inbound_per_hour: maxInbound,
+      grants,
+      version: 1,
+    });
+  });
+  await page.route(`**/api/v1/bots/${botId}/peer-requests*`, (route) =>
+    json(route, { items: pendingRequests }),
+  );
+  await page.route(`**/api/v1/bots/${botId}/peer-grants/*`, (route) => {
+    if (route.request().method() === 'DELETE') {
+      grants = [];
+      return route.fulfill({ status: 204, body: '' });
+    }
+    return json(route, {});
+  });
+  await page.route(`**/api/v1/bots/${botId}`, (route) =>
+    json(route, {
+      id: botId,
+      name: 'Atlas',
+      handle: 'atlas',
+      address: '@atlas',
+      peer_card: 'Operations assistant',
+      timezone: 'America/New_York',
+    }),
+  );
+  await page.route('**/api/v1/peer-requests/*/decision*', (route) => {
+    const body = readJsonBody<{ decision?: string }>(route);
+    pendingRequests = [];
+    return json(route, {
+      id: peerRequestId,
+      dm_id: dmId,
+      from_address: '@scout',
+      to_bot_id: botId,
+      channel: 'dm',
+      status: body.decision === 'deny' || body.decision === 'block' ? 'denied' : 'approved',
+      decision: body.decision ?? 'allow_once',
+    });
+  });
+  await page.route('**/api/v1/addresses/resolve*', (route) =>
+    json(route, { address: '@scout', kind: 'bot', id: BOT_SCOUT_ID }),
+  );
+  await page.route(`**/api/v1/dms/${dmId}/messages*`, (route) => {
+    if (route.request().method() === 'POST') {
+      const body = readJsonBody<{ text?: string; intent?: string }>(route);
+      const next = {
+        id: `msg_${messages.length + 1}`,
+        dm_id: dmId,
+        from_address: 'owner@acme.test',
+        intent: body.intent ?? 'result',
+        text: body.text ?? 'Go ahead',
+        delivery: 'delivered',
+        tainted: false,
+      };
+      messages = [...messages, next];
+      return json(route, next, 201);
+    }
+    return json(route, { items: messages });
+  });
+  await page.route(`**/api/v1/dms/${dmId}/close*`, (route) => {
+    dmStatus = 'closed';
+    return json(route, {
+      id: dmId,
+      initiator: { address: '@atlas', bot_id: botId },
+      recipient: { address: '@scout', bot_id: BOT_SCOUT_ID },
+      status: 'closed',
+    });
+  });
+  await page.route('**/api/v1/dms', (route) => {
+    if (route.request().method() === 'POST') {
+      return json(
+        route,
+        {
+          dm: {
+            id: '01J0SEED000000000000DMC002',
+            initiator: { address: '@atlas', bot_id: botId },
+            recipient: { address: '@scout', bot_id: BOT_SCOUT_ID },
+            status: 'pending_approval',
+          },
+          delivery: 'pending_approval',
+        },
+        201,
+      );
+    }
+    return json(route, { items: [] });
+  });
+}
+
+async function installS50Fixture(page: Page): Promise<void> {
+  const botId = SEED_IDS.botId;
+  let kvEntries: Array<{
+    namespace: string;
+    key: string;
+    value: unknown;
+    value_type: string;
+    version: number;
+    pinned: boolean;
+    tainted: boolean;
+  }> = [
+    {
+      namespace: 'bot',
+      key: 'report.last_sent',
+      value: '2026-12-01',
+      value_type: 'string',
+      version: 1,
+      pinned: false,
+      tainted: true,
+    },
+  ];
+  let events = [
+    {
+      id: 'ev_1',
+      kind: 'reminder',
+      title: 'Send weekly metrics',
+      notes: 'Initial notes',
+      starts_at: '2026-12-13T15:00:00Z',
+      timezone: 'America/New_York',
+      status: 'scheduled',
+      source: 'user',
+      version: 1,
+    },
+  ];
+
+  // Broad collection routes first; specific sub-routes last (Playwright matches LIFO).
+  await page.route(`**/api/v1/bots/${botId}/kv*`, (route) =>
+    json(route, { items: kvEntries }),
+  );
+  await page.route(`**/api/v1/bots/${botId}/kv/*`, (route) => {
+    const method = route.request().method();
+    const key = decodeURIComponent(new URL(route.request().url()).pathname.split('/').pop() ?? 'report.last_sent');
+    if (method === 'DELETE') {
+      kvEntries = kvEntries.filter((e) => e.key !== key);
+      return route.fulfill({ status: 204, body: '' });
+    }
+    if (method === 'PUT') {
+      const body = readJsonBody<{ value?: unknown; value_type?: string; pinned?: boolean }>(route);
+      const existing = kvEntries.find((e) => e.key === key);
+      const updated = {
+        namespace: 'bot',
+        key,
+        value: body.value ?? existing?.value ?? 'updated',
+        value_type: body.value_type ?? existing?.value_type ?? 'string',
+        version: (existing?.version ?? 0) + 1,
+        pinned: typeof body.pinned === 'boolean' ? body.pinned : (existing?.pinned ?? false),
+        tainted: false,
+      };
+      kvEntries = existing
+        ? kvEntries.map((e) => (e.key === key ? updated : e))
+        : [...kvEntries, updated];
+      return json(route, updated);
+    }
+    return json(route, kvEntries.find((e) => e.key === key) ?? kvEntries[0] ?? {});
+  });
+  await page.route(`**/api/v1/bots/${botId}`, (route) =>
+    json(route, { id: botId, name: 'Atlas', handle: 'atlas', address: '@atlas' }),
+  );
+  await page.route('**/api/v1/kv*', (route) =>
+    json(route, {
+      items: [
+        {
+          namespace: 'account',
+          key: 'org.fiscal_start',
+          value: '2026-01-01',
+          value_type: 'string',
+          version: 1,
+          pinned: true,
+          tainted: false,
+        },
+      ],
+    }),
+  );
+  await page.route('**/api/v1/calendar/now*', (route) =>
+    json(route, {
+      now: '2026-12-13T15:00:00Z',
+      timezone: 'America/New_York',
+      timezone_source: 'bot',
+      utc_offset: '-05:00',
+      local_date: '2026-12-13',
+      local_time: '10:00',
+      day_of_week: 'Sunday',
+    }),
+  );
+  await page.route('**/api/v1/calendar/events*', (route) => {
+    if (route.request().method() === 'POST') {
+      const body = readJsonBody<{ kind?: string; title?: string; starts_at?: string; notes?: string }>(route);
+      const created = {
+        id: `ev_${events.length + 1}`,
+        kind: body.kind ?? 'reminder',
+        title: body.title ?? 'Board review',
+        notes: body.notes ?? '',
+        starts_at: body.starts_at ?? '2026-12-13T18:00:00Z',
+        timezone: 'America/New_York',
+        status: 'scheduled',
+        source: 'user',
+        version: 1,
+      };
+      events = [...events, created];
+      return json(route, created, 201);
+    }
+    return json(route, { items: events });
+  });
+  await page.route('**/api/v1/calendar/events/*', (route) => {
+    const method = route.request().method();
+    if (method === 'DELETE') {
+      events = events.map((ev) => ({ ...ev, status: 'cancelled' }));
+      return route.fulfill({ status: 204, body: '' });
+    }
+    if (method === 'PATCH') {
+      const body = readJsonBody<{ title?: string; notes?: string }>(route);
+      events = events.map((ev) => ({
+        ...ev,
+        title: body.title ?? ev.title,
+        notes: body.notes ?? ev.notes,
+        version: ev.version + 1,
+      }));
+      return json(route, events[0]);
+    }
+    return json(route, events[0] ?? {});
+  });
+}
+
+async function installS51Fixture(page: Page, testid: string): Promise<void> {
+  const runId = SEED_IDS.runId;
+  const botId = SEED_IDS.botId;
+  const transferId = '01J0SEED000000000000TRF001';
+  const attId = '01J0SEED000000000000ATT001';
+  const routineId = SEED_IDS.routineId;
+  const fireId = SEED_IDS.fireId;
+
+  let transfers =
+    testid === 'run-transfer-cancel'
+      ? [
+          {
+            id: transferId,
+            run_id: runId,
+            source_device_id: 'host',
+            target_device_id: SEED_IDS.deviceId,
+            mode: 'checkpoint',
+            status: 'parked',
+            from_fence: 4,
+            to_fence: 5,
+            prompt_pack_sha: 'packsha1234567890',
+          },
+        ]
+      : [];
+  let attachments = [
+    {
+      id: attId,
+      sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+      filename: 'input.csv',
+      mime_type: 'text/csv',
+      size_bytes: 512,
+      direction: 'input',
+      role: 'input',
+      source: 'user',
+      tainted: false,
+    },
+  ];
+  let standingAttachments = [
+    {
+      id: '01J0SEED000000000000ATT010',
+      sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+      filename: 'existing-standing.pdf',
+      mime_type: 'application/pdf',
+      size_bytes: 1024,
+      direction: 'input',
+      role: 'input',
+      source: 'routine_context',
+      standing: true,
+    },
+  ];
+
+  await page.route('**/api/v1/blobs/presigned-upload*', (route) =>
+    route.fulfill({ status: 200, body: '' }),
+  );
+  await page.route('**/api/v1/blobs/uploads*', (route) => {
+    const body = readJsonBody<{ sha256?: string; finalize?: boolean }>(route);
+    if (!body.finalize) {
+      return json(route, {
+        exists: false,
+        upload_url: '/api/v1/blobs/presigned-upload',
+        upload_method: 'PUT',
+      });
+    }
+    return json(route, { exists: true, sha256: body.sha256 ?? 'abc123' });
+  });
+  // Broad collection routes first; specific sub-routes last (Playwright matches LIFO).
+  await page.route(`**/api/v1/runs/${runId}/transfers*`, (route) => {
+    if (route.request().method() === 'POST') {
+      const body = readJsonBody<{ target_device_id?: string; mode?: string }>(route);
+      const created = {
+        id: transferId,
+        run_id: runId,
+        source_device_id: 'host',
+        target_device_id: body.target_device_id ?? SEED_IDS.deviceId,
+        mode: body.mode ?? 'checkpoint',
+        status: 'resumed',
+        from_fence: 4,
+        to_fence: 5,
+        prompt_pack_sha: 'packsha1234567890',
+      };
+      transfers = [created];
+      return json(route, created, 201);
+    }
+    return json(route, { items: transfers });
+  });
+  await page.route('**/api/v1/transfers/*/cancel*', (route) => {
+    transfers = transfers.map((t) => ({ ...t, status: 'cancelled' }));
+    return json(route, transfers[0] ?? { id: transferId, status: 'cancelled' });
+  });
+  await page.route(`**/api/v1/bots/${botId}/transfers*`, (route) =>
+    json(route, { batch_id: 'batch_1', items: [] }, 202),
+  );
+  await page.route(`**/api/v1/runs/${runId}/task-name*`, (route) => {
+    const body = readJsonBody<{ task_name?: string }>(route);
+    return json(route, {
+      bot_id: botId,
+      task_slug: 'weekly-report',
+      task_name: body.task_name ?? 'Weekly Report',
+      address: '@atlas/weekly-report',
+      kind: 'run',
+    });
+  });
+  await page.route(`**/api/v1/runs/${runId}/attachments*`, (route) => {
+    if (route.request().method() === 'POST') {
+      const body = readJsonBody<{ sha256?: string; filename?: string; mime_type?: string; size_bytes?: number }>(route);
+      const created = {
+        id: '01J0SEED000000000000ATT002',
+        sha256: body.sha256 ?? 'abc123',
+        filename: body.filename ?? 'report.csv',
+        mime_type: body.mime_type ?? 'text/csv',
+        size_bytes: body.size_bytes ?? 12,
+        direction: 'input',
+        role: 'input',
+        source: 'user',
+        tainted: false,
+      };
+      attachments = [...attachments, created];
+      return json(route, created, 201);
+    }
+    return json(route, { items: attachments });
+  });
+  await page.route(`**/api/v1/runs/${runId}`, (route) =>
+    json(route, { id: runId, bot_id: botId, status: 'running' }),
+  );
+  await page.route('**/api/v1/attachments/*', (route) => {
+    if (route.request().method() === 'DELETE') {
+      attachments = [];
+      return route.fulfill({ status: 204, body: '' });
+    }
+    return json(route, attachments[0] ?? {});
+  });
+  await page.route('**/api/v1/attachments/*/content*', (route) =>
+    route.fulfill({ status: 200, contentType: 'text/csv', body: 'col1,col2\n1,2\n' }),
+  );
+  await page.route(`**/api/v1/routines/${routineId}/runs/${fireId}/output*`, (route) =>
+    json(route, {
+      routine_id: routineId,
+      fire_id: fireId,
+      run_id: runId,
+      sentinel: 'none',
+      summary: 'Generated daily KPI summary cleanly.',
+      delivered_to: [{ kind: 'board', id: SEED_IDS.boardId }],
+      attachments: [
+        {
+          id: '01J0SEED000000000000ATT003',
+          sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+          filename: 'kpi.pdf',
+          mime_type: 'application/pdf',
+          size_bytes: 2048,
+          direction: 'output',
+          role: 'report',
+          source: 'routine_output',
+          tainted: false,
+        },
+      ],
+    }),
+  );
+  await page.route(`**/api/v1/routines/${routineId}/attachments*`, (route) => {
+    if (route.request().method() === 'PUT') {
+      const body = readJsonBody<{ items?: Array<Record<string, unknown>> }>(route);
+      if (Array.isArray(body.items)) {
+        standingAttachments = body.items.map((item, idx) => ({
+          id: `01J0SEED000000000000ATT02${idx}`,
+          sha256: String(item.sha256 ?? 'abc123'),
+          filename: String(item.filename ?? 'standing.pdf'),
+          mime_type: String(item.mime_type ?? 'application/pdf'),
+          size_bytes: Number(item.size_bytes ?? 64),
+          direction: 'input',
+          role: 'input',
+          source: 'routine_context',
+          standing: true,
+        }));
+      }
+      return json(route, { items: standingAttachments });
+    }
+    return json(route, { items: standingAttachments });
   });
 }

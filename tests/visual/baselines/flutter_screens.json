@@ -48,6 +48,11 @@
     { "id": "S36", "routeConstant": "storage", "route": "/storage", "testFile": "apps/hugo_app/test/features/storage/storage_screen_test.dart" },
     { "id": "S37", "routeConstant": "integrations", "route": "/integrations", "testFile": "apps/hugo_app/test/features/integrations/integrations_screen_test.dart" },
     { "id": "S38", "routeConstant": "modelProfiles", "route": "/models/profiles", "testFile": "apps/hugo_app/test/features/model_profiles/model_profiles_screen_test.dart" },
-    { "id": "S44", "routeConstant": "settingsProfile", "route": "/settings/profile", "testFile": "apps/hugo_app/test/features/profile/profile_screen_test.dart" }
+    { "id": "S44", "routeConstant": "settingsProfile", "route": "/settings/profile", "testFile": "apps/hugo_app/test/features/profile/profile_screen_test.dart" },
+    { "id": "S47", "routeConstant": "boards", "route": "/boards", "testFile": "apps/hugo_app/test/features/boards/boards_and_topics_test.dart" },
+    { "id": "S48", "routeConstant": "boardTopic", "route": "/boards/:boardId/topics/:topicId", "testFile": "apps/hugo_app/test/features/boards/boards_and_topics_test.dart" },
+    { "id": "S49", "routeConstant": "botDms", "route": "/bots/:botId/dms", "testFile": "apps/hugo_app/test/features/agent_dms/agent_dms_test.dart" },
+    { "id": "S50", "routeConstant": "botKv", "route": "/bots/:botId/memory/kv", "testFile": "apps/hugo_app/test/features/kv_calendar/kv_calendar_and_transfer_test.dart" },
+    { "id": "S51", "routeConstant": "runDetail", "route": "/runs/:runId", "testFile": "apps/hugo_app/test/features/kv_calendar/kv_calendar_and_transfer_test.dart" }
   ]
 }
