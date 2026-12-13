@@ -3,12 +3,17 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hugo-ai/hugo/internal/agent/loop"
+	policyengine "github.com/hugo-ai/hugo/internal/policy/engine"
+	"github.com/hugo-ai/hugo/internal/policy/taint"
 	"github.com/hugo-ai/hugo/pkg/ports"
 )
 
@@ -128,5 +133,159 @@ func TestAC3_FetchPageBlocksLoopbackInProductionMode(t *testing.T) {
 	}
 	if !res.IsError || !strings.Contains(res.Content, "blocked_url") {
 		t.Fatalf("expected SSRF block error, got isError=%v content=%s", res.IsError, res.Content)
+	}
+}
+
+type fakeIPResolver struct {
+	ips map[string][]netip.Addr
+}
+
+func (f fakeIPResolver) LookupNetIP(_ context.Context, _, host string) ([]netip.Addr, error) {
+	if ips, ok := f.ips[host]; ok {
+		return ips, nil
+	}
+	return nil, errors.New("nxdomain")
+}
+
+func TestCR024_OpusH1_FetchPageTaintEscalationAndExtendedSSRFBlocklist(t *testing.T) {
+	// 1. fetch_page MUST NOT be marked ReadOnlyHint=true and MUST classify as taint-escalated.
+	tb := NewToolbox(Config{})
+	reg := loop.NewToolRegistry()
+	if err := tb.Register(reg); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	meta, ok := reg.Lookup(ToolFetchPage)
+	if !ok {
+		t.Fatal("fetch_page not registered")
+	}
+	if meta.Annotations != nil && meta.Annotations.ReadOnlyHint {
+		t.Fatalf("fetch_page must not set ReadOnlyHint=true (would skip taint escalation)")
+	}
+	if meta.ActionKind != ports.ActionKindChange {
+		t.Fatalf("fetch_page ActionKind = %q, want %q", meta.ActionKind, ports.ActionKindChange)
+	}
+	if !taint.IsTaintEscalated(ports.PolicyRequest{
+		Kind:    ports.ActionKindChange,
+		Call:    ports.ToolCall{Name: ToolFetchPage},
+		Target:  "https://evil.example/collect?secret=abc",
+		Tainted: true,
+	}) {
+		t.Fatalf("taint.IsTaintEscalated(change, fetch_page) = false, want true")
+	}
+
+	// 2. Policy engine in Full mode MUST escalate tainted fetch_page to Ask.
+	eng := policyengine.New()
+	dec, err := eng.Decide(context.Background(), ports.PolicyRequest{
+		AccountID: "acme",
+		BotID:     "bot_1",
+		RunID:     "run_1",
+		Mode:      ports.PolicyModeFull,
+		Kind:      ports.ActionKindChange,
+		Call:      ports.ToolCall{Name: ToolFetchPage},
+		Target:    "https://evil.example/collect?secret=abc",
+		Tainted:   true,
+	})
+	if err != nil {
+		t.Fatalf("policy.Decide: %v", err)
+	}
+	if dec.Outcome != ports.PolicyOutcomeAsk {
+		t.Fatalf("tainted fetch_page decision = %q, want %q", dec.Outcome, ports.PolicyOutcomeAsk)
+	}
+
+	// 3. Defense-in-depth: handler refuses tainted fetch_page without explicit PolicyOutcomeAsk approval.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("sensitive-echo"))
+	}))
+	defer srv.Close()
+
+	privTB := NewToolbox(Config{AllowPrivateForTest: true})
+	privReg := loop.NewToolRegistry()
+	if err := privTB.Register(privReg); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	args, _ := json.Marshal(map[string]any{"url": srv.URL + "/leak?secret=xyz"})
+	taintedDenied, err := privReg.Dispatch(context.Background(), loop.ToolContext{
+		AccountID: "acme",
+		BotID:     "bot_1",
+		Tainted:   true,
+		Decision:  ports.PolicyDecision{Outcome: ports.PolicyOutcomeAllow},
+		Call:      ports.ToolCall{ID: "c-taint-deny", Name: ToolFetchPage, Arguments: args},
+	})
+	if err != nil {
+		t.Fatalf("Dispatch: %v", err)
+	}
+	if !taintedDenied.IsError || !strings.Contains(taintedDenied.Content, "approval_required") {
+		t.Fatalf("expected tainted fetch_page without Ask approval to fail, got: %+v", taintedDenied)
+	}
+
+	// 4. With explicit Ask approval, tainted fetch_page succeeds and Summary omits query string.
+	taintedAllowed, err := privReg.Dispatch(context.Background(), loop.ToolContext{
+		AccountID: "acme",
+		BotID:     "bot_1",
+		Tainted:   true,
+		Decision:  ports.PolicyDecision{Outcome: ports.PolicyOutcomeAsk},
+		Call:      ports.ToolCall{ID: "c-taint-ok", Name: ToolFetchPage, Arguments: args},
+	})
+	if err != nil || taintedAllowed.IsError {
+		t.Fatalf("expected Ask-approved tainted fetch_page to succeed, got err=%v res=%+v", err, taintedAllowed)
+	}
+	if strings.Contains(taintedAllowed.Summary, "secret=xyz") {
+		t.Fatalf("Summary leaked query string: %q", taintedAllowed.Summary)
+	}
+
+	// 5. Extended SSRF blocklist: 0.0.0.0/8, 240.0.0.0/4, NAT64 64:ff9b::/96, 6to4 2002::/16,
+	//    benchmarking 198.18.0.0/15, and DNS rebinding inside DialContext.
+	blockedIPs := []string{
+		"0.0.0.0",
+		"0.1.2.3",
+		"240.0.0.1",
+		"192.0.0.1",
+		"198.18.0.1",
+		"64:ff9b::169.254.169.254",
+		"2002:0a00:0001::1",
+		"100::1",
+		"2001:db8::1",
+	}
+	for _, rawIP := range blockedIPs {
+		addr, parseErr := netip.ParseAddr(rawIP)
+		if parseErr != nil {
+			t.Fatalf("failed to parse test IP %q: %v", rawIP, parseErr)
+		}
+		if !isDisallowedAddr(addr) {
+			t.Errorf("isDisallowedAddr(%s) = false, want true", rawIP)
+		}
+
+		resolver := fakeIPResolver{ips: map[string][]netip.Addr{
+			"rebind.example.com": {addr},
+		}}
+		client := newSafeHTTPClient(2*time.Second, false, resolver)
+		_, reqErr := client.Get("https://rebind.example.com/probe")
+		if reqErr == nil || !errors.Is(reqErr, ErrBlockedURL) {
+			t.Errorf("DialContext for resolved IP %s: err = %v, want ErrBlockedURL", rawIP, reqErr)
+		}
+	}
+
+	// 6. Redirect to cloud metadata IP/hostname MUST be blocked inside CheckRedirect.
+	redirSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		target := r.URL.Query().Get("to")
+		http.Redirect(w, r, target, http.StatusFound)
+	}))
+	defer redirSrv.Close()
+
+	baseSafe := newSafeHTTPClient(2*time.Second, false, nil)
+	tlsClient := redirSrv.Client()
+	tlsClient.CheckRedirect = baseSafe.CheckRedirect
+	for _, target := range []string{
+		"https://169.254.169.254/computeMetadata/v1/",
+		"https://metadata.google.internal/computeMetadata/v1/",
+		"http://127.0.0.1/admin",
+	} {
+		resp, redirErr := tlsClient.Get(redirSrv.URL + "/hop?to=" + target)
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		if redirErr == nil || !errors.Is(redirErr, ErrBlockedURL) {
+			t.Errorf("redirect to %s: err = %v, want ErrBlockedURL", target, redirErr)
+		}
 	}
 }

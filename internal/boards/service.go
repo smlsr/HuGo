@@ -960,10 +960,11 @@ func (s *Service) checkPostPermissionsAndPolicy(ctx context.Context, board store
 			deliveryOverride = "pending_moderation"
 		}
 		// Policy.Decide ActionKindPublish on org_all and community boards (D-087 / F2), fail-closed.
-		// When loop.Runner already evaluated Policy.Decide and completed any human approval
-		// for a same-account board publish, do not double-hold in pending_moderation.
+		// When loop.Runner already evaluated Policy.Decide and completed any required human approval
+		// for callerAccountID, skip duplicate caller-side Policy.Decide while still enforcing all
+		// target board visibility, membership, posting, and read_post_with_approval moderation checks.
 		sameAccount := strings.TrimSpace(callerAccountID) == strings.TrimSpace(board.AccountID)
-		if s.policy != nil && (board.Tier == "org_all" || board.Tier == "community") && !(policyApproved && sameAccount) {
+		if s.policy != nil && (board.Tier == "org_all" || board.Tier == "community") && !policyApproved {
 			dec, err := s.policy.Decide(ports.WithAccount(ctx, callerAccountID), ports.PolicyRequest{
 				AccountID: callerAccountID,
 				BotID:     authorID,

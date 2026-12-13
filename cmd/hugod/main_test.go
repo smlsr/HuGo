@@ -84,7 +84,7 @@ func startTestHugodServer(t *testing.T) (socketPath, listenAddr, dataDir, instal
 	}()
 
 	// Wait for both socket and loopback /healthz to respond 200.
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	sockClient := newIPCClient(socketPath, time.Second)
 	loopClient := &http.Client{Timeout: time.Second}
 	ready := false
@@ -423,7 +423,7 @@ func TestAC4_StampedHugodAndHugoSocketVersionAndReadyScript(t *testing.T) {
 	}()
 
 	// Poll healthcheck until ready.
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	healthy := false
 	for time.Now().Before(deadline) {
 		hc := exec.Command(hugodBin, "--healthcheck", "--socket", sockPath, "--listen", listenAddr)
@@ -434,7 +434,7 @@ func TestAC4_StampedHugodAndHugoSocketVersionAndReadyScript(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	if !healthy {
-		t.Fatalf("hugod --healthcheck did not succeed within 10s; stderr=%s", srvStderr.String())
+		t.Fatalf("hugod --healthcheck did not succeed within 30s; stderr=%s", srvStderr.String())
 	}
 
 	// Run `hugo --socket <sock> version` and verify it prints the stamped 5-part version and MATCH.

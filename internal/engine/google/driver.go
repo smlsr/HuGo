@@ -443,6 +443,19 @@ func (d *Driver) Describe() ports.EngineDescriptor {
 	}
 }
 
+func isVertexListUnsupportedErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	var apiErr genai.APIError
+	if errors.As(err, &apiErr) {
+		return apiErr.Code == http.StatusNotFound ||
+			apiErr.Code == http.StatusBadRequest ||
+			apiErr.Code == http.StatusNotImplemented
+	}
+	return false
+}
+
 // Models returns the catalog of Gemini models available to this driver.
 func (d *Driver) Models(ctx context.Context) ([]ports.ModelInfo, error) {
 	if err := ctx.Err(); err != nil {
@@ -453,9 +466,6 @@ func (d *Driver) Models(ctx context.Context) ([]ports.ModelInfo, error) {
 		copy(out, d.staticModels)
 		return out, nil
 	}
-	if d.backendMode == BackendModeVertex && d.baseURL == "" {
-		return DefaultCatalog(), nil
-	}
 
 	holder := &retryAfterHolder{}
 	reqCtx := context.WithValue(ctx, retryAfterContextKey{}, holder)
@@ -463,7 +473,7 @@ func (d *Driver) Models(ctx context.Context) ([]ports.ModelInfo, error) {
 	var models []ports.ModelInfo
 	for m, err := range d.client.Models.All(reqCtx) {
 		if err != nil {
-			if d.backendMode == BackendModeVertex {
+			if d.backendMode == BackendModeVertex && d.baseURL == "" && ctx.Err() == nil && isVertexListUnsupportedErr(err) {
 				return DefaultCatalog(), nil
 			}
 			return nil, mapProviderError(err, holder.get(), d.apiKey)
@@ -472,7 +482,7 @@ func (d *Driver) Models(ctx context.Context) ([]ports.ModelInfo, error) {
 			models = append(models, info)
 		}
 	}
-	if d.backendMode == BackendModeVertex && len(models) == 0 {
+	if d.backendMode == BackendModeVertex && d.baseURL == "" && len(models) == 0 {
 		return DefaultCatalog(), nil
 	}
 	return models, nil
@@ -498,13 +508,14 @@ func (d *Driver) Stream(ctx context.Context, req ports.TurnRequest, out chan<- p
 	reqCtx := context.WithValue(ctx, retryAfterContextKey{}, holder)
 
 	var (
-		thinkingBuf  strings.Builder
-		textBuf      strings.Builder
-		pendingCalls []ports.ToolCall
-		usage        ports.TokenUsage
-		hasUsage     bool
-		finishReason genai.FinishReason
-		blocked      bool
+		thinkingBuf    strings.Builder
+		textBuf        strings.Builder
+		pendingCalls   []ports.ToolCall
+		lastThoughtSig string
+		usage          ports.TokenUsage
+		hasUsage       bool
+		finishReason   genai.FinishReason
+		blocked        bool
 	)
 
 	client, err := d.clientForModel(reqCtx, modelID)
@@ -559,6 +570,12 @@ func (d *Driver) Stream(ctx context.Context, req ports.TurnRequest, out chan<- p
 			if part == nil {
 				continue
 			}
+			if len(part.ThoughtSignature) > 0 {
+				lastThoughtSig = base64.StdEncoding.EncodeToString(part.ThoughtSignature)
+				if len(pendingCalls) > 0 && pendingCalls[0].ThoughtSignature == "" {
+					pendingCalls[0].ThoughtSignature = lastThoughtSig
+				}
+			}
 			if part.Thought && part.Text != "" {
 				thinkingBuf.WriteString(part.Text)
 				if err := sendDelta(ctx, out, ports.Delta{
@@ -598,6 +615,8 @@ func (d *Driver) Stream(ctx context.Context, req ports.TurnRequest, out chan<- p
 				var thoughtSig string
 				if len(part.ThoughtSignature) > 0 {
 					thoughtSig = base64.StdEncoding.EncodeToString(part.ThoughtSignature)
+				} else if len(pendingCalls) == 0 && lastThoughtSig != "" {
+					thoughtSig = lastThoughtSig
 				}
 				pendingCalls = append(pendingCalls, ports.ToolCall{
 					ID:               callID,
@@ -612,6 +631,12 @@ func (d *Driver) Stream(ctx context.Context, req ports.TurnRequest, out chan<- p
 	if err := ctx.Err(); err != nil {
 		d.logOutcome(ctx, req, modelID, "cancelled")
 		return nil, err
+	}
+
+	// Backfill turn-level thought signature onto the first function call if it arrived
+	// on a separate thought, text, or trailing signature-only part.
+	if !blocked && len(pendingCalls) > 0 && pendingCalls[0].ThoughtSignature == "" && lastThoughtSig != "" {
+		pendingCalls[0].ThoughtSignature = lastThoughtSig
 	}
 
 	// Emit buffered tool-call deltas only when the turn was not safety-blocked so a

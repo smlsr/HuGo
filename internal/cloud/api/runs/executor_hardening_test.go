@@ -1,0 +1,1314 @@
+package runs_test
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/hugo-ai/hugo/api/gen"
+	"github.com/hugo-ai/hugo/internal/agent/loop"
+	authzenforcer "github.com/hugo-ai/hugo/internal/authz/enforcer"
+	"github.com/hugo-ai/hugo/internal/billing/meter"
+	"github.com/hugo-ai/hugo/internal/cloud/api/approvals"
+	"github.com/hugo-ai/hugo/internal/cloud/api/conversations"
+	"github.com/hugo-ai/hugo/internal/cloud/api/runs"
+	engregistry "github.com/hugo-ai/hugo/internal/engine/registry"
+	storeapprovals "github.com/hugo-ai/hugo/internal/store/approvals"
+	storebilling "github.com/hugo-ai/hugo/internal/store/billing"
+	"github.com/hugo-ai/hugo/internal/store/bots"
+	corestore "github.com/hugo-ai/hugo/internal/store/core"
+	"github.com/hugo-ai/hugo/internal/store/devices"
+	"github.com/hugo-ai/hugo/pkg/ports"
+	"github.com/hugo-ai/hugo/pkg/ports/engine/fake"
+)
+
+// --- Shared test doubles ---
+
+type testBus struct {
+	mu   sync.RWMutex
+	subs map[string]map[*testSub]struct{}
+}
+
+func newTestBus() *testBus {
+	return &testBus{subs: make(map[string]map[*testSub]struct{})}
+}
+
+type testSub struct {
+	bus   *testBus
+	topic string
+	ch    chan ports.BusMessage
+	once  sync.Once
+}
+
+func (s *testSub) Messages() <-chan ports.BusMessage { return s.ch }
+
+func (s *testSub) Unsubscribe() error {
+	s.once.Do(func() {
+		s.bus.mu.Lock()
+		if m, ok := s.bus.subs[s.topic]; ok {
+			delete(m, s)
+			if len(m) == 0 {
+				delete(s.bus.subs, s.topic)
+			}
+		}
+		s.bus.mu.Unlock()
+		close(s.ch)
+	})
+	return nil
+}
+
+func (b *testBus) Publish(_ context.Context, topic string, payload []byte) error {
+	b.mu.RLock()
+	targets := make([]*testSub, 0, len(b.subs[topic]))
+	for s := range b.subs[topic] {
+		targets = append(targets, s)
+	}
+	b.mu.RUnlock()
+	cp := append([]byte(nil), payload...)
+	for _, s := range targets {
+		select {
+		case s.ch <- ports.BusMessage{Topic: topic, Payload: cp}:
+		default:
+		}
+	}
+	return nil
+}
+
+func (b *testBus) Subscribe(ctx context.Context, topic string) (ports.Subscription, error) {
+	s := &testSub{bus: b, topic: topic, ch: make(chan ports.BusMessage, 64)}
+	b.mu.Lock()
+	if b.subs[topic] == nil {
+		b.subs[topic] = make(map[*testSub]struct{})
+	}
+	b.subs[topic][s] = struct{}{}
+	b.mu.Unlock()
+	go func() {
+		<-ctx.Done()
+		_ = s.Unsubscribe()
+	}()
+	return s, nil
+}
+
+// burstDriver emits N text deltas in a tight loop to exercise lossless SSE fan-out.
+type burstDriver struct {
+	*fake.Driver
+	count int
+	gate  <-chan struct{}
+}
+
+func (d *burstDriver) Stream(ctx context.Context, req ports.TurnRequest, out chan<- ports.Delta) (*ports.Message, error) {
+	if out != nil {
+		defer close(out)
+	}
+	if d.gate != nil {
+		select {
+		case <-d.gate:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	var sb strings.Builder
+	for i := 0; i < d.count; i++ {
+		chunk := fmt.Sprintf("c%03d ", i)
+		sb.WriteString(chunk)
+		if out != nil {
+			out <- ports.Delta{Kind: ports.DeltaText, Text: chunk}
+		}
+	}
+	return &ports.Message{
+		Role:       ports.RoleAssistant,
+		Blocks:     []ports.ContentBlock{{Kind: ports.BlockKindText, Text: sb.String()}},
+		Usage:      ports.TokenUsage{InputTokens: 50, OutputTokens: d.count, TotalTokens: 50 + d.count},
+		StopReason: ports.StopReasonEndTurn,
+		Model:      req.Model,
+	}, nil
+}
+
+// slowFlushingRecorder simulates a slow SSE HTTP consumer while remaining race-free.
+type slowFlushingRecorder struct {
+	mu      sync.Mutex
+	headers http.Header
+	code    int
+	buf     bytes.Buffer
+	writes  int
+}
+
+func newSlowFlushingRecorder() *slowFlushingRecorder {
+	return &slowFlushingRecorder{headers: make(http.Header)}
+}
+
+func (r *slowFlushingRecorder) Header() http.Header { return r.headers }
+func (r *slowFlushingRecorder) WriteHeader(code int) {
+	r.mu.Lock()
+	r.code = code
+	r.mu.Unlock()
+}
+func (r *slowFlushingRecorder) Write(p []byte) (int, error) {
+	r.mu.Lock()
+	r.writes++
+	n := r.writes
+	_, _ = r.buf.Write(p)
+	r.mu.Unlock()
+	if n%40 == 0 {
+		time.Sleep(2 * time.Millisecond)
+	}
+	return len(p), nil
+}
+func (r *slowFlushingRecorder) Flush() {}
+func (r *slowFlushingRecorder) BodyString() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.buf.String()
+}
+
+// 1. Findings #10 + Opus M1/M2/M3: Multi-replica device_events persistence, peer SSE, and peer CancelRun.
+func TestCR024_MultiReplicaDeviceEventsSSEAndCancel(t *testing.T) {
+	cs, bStore, enf := setupCloudExecutorTestDB(t)
+	if err := devices.MigrateSQLiteCloudTables(context.Background(), cs.SQLDB()); err != nil {
+		t.Fatalf("devices.MigrateSQLiteCloudTables: %v", err)
+	}
+	dStore, err := devices.NewStore(cs.DB(), devices.DialectSQLite)
+	if err != nil {
+		t.Fatalf("devices.NewStore: %v", err)
+	}
+	bus := newTestBus()
+	acctCtx := ports.WithAccount(context.Background(), cr024Acct)
+
+	botRec := bots.Bot{
+		ID:           "01J000000000000000000BOTM1",
+		AccountID:    cr024Acct,
+		Name:         "Peer Cloud Bot",
+		Models:       bots.JSON(`{"main":{"engine":"fake","model":"fake-smart"}}`),
+		Placement:    "cloud",
+		ApprovalMode: "normal",
+		Version:      1,
+		CreatedAt:    time.Now().UTC(),
+	}
+	if err := bStore.Bots().Put(acctCtx, botRec); err != nil {
+		t.Fatalf("Bots.Put: %v", err)
+	}
+	conv := bots.Conversation{
+		ID:        "01J0000000000000000CONVM01",
+		AccountID: cr024Acct,
+		BotID:     &botRec.ID,
+		Kind:      "direct",
+		CreatedAt: time.Now().UTC(),
+	}
+	if err := bStore.Conversations().Put(acctCtx, conv); err != nil {
+		t.Fatalf("Conversations.Put: %v", err)
+	}
+
+	// Sub-test A: Replica A executes run; Replica B streams live SSE over Bus + device_events.
+	gate := make(chan struct{})
+	regA := engregistry.New()
+	_ = regA.RegisterDriver("fake", &burstDriver{Driver: fake.New(), count: 12, gate: gate})
+
+	execA, err := runs.NewCloudExecutor(runs.CloudExecutorConfig{
+		Env:            "test",
+		DB:             cs.DB(),
+		Dialect:        corestore.DialectSQLite,
+		Bots:           bStore.Bots(),
+		Conversations:  bStore.Conversations(),
+		Messages:       bStore.Messages(),
+		Runs:           bStore.Runs(),
+		Devices:        dStore.Devices,
+		DeviceEvents:   dStore.DeviceEvents,
+		Bus:            bus,
+		DriverResolver: regA.DriverForRole,
+		PollInterval:   20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewCloudExecutor A: %v", err)
+	}
+	t.Cleanup(func() { _ = execA.Close(context.Background()) })
+
+	// Replica B shares DB + DeviceEvents + Bus, with ZERO local streams!
+	execB, err := runs.NewCloudExecutor(runs.CloudExecutorConfig{
+		Env:           "test",
+		DB:            cs.DB(),
+		Dialect:       corestore.DialectSQLite,
+		Bots:          bStore.Bots(),
+		Conversations: bStore.Conversations(),
+		Messages:      bStore.Messages(),
+		Runs:          bStore.Runs(),
+		Devices:       dStore.Devices,
+		DeviceEvents:  dStore.DeviceEvents,
+		Bus:           bus,
+		PollInterval:  20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewCloudExecutor B: %v", err)
+	}
+	t.Cleanup(func() { _ = execB.Close(context.Background()) })
+
+	runsHandlerB, err := runs.New(runs.Config{
+		Runs:          bStore.Runs(),
+		DeviceEvents:  dStore.DeviceEvents,
+		Enforcer:      enf,
+		CloudExecutor: execB,
+	})
+	if err != nil {
+		t.Fatalf("runs.New B: %v", err)
+	}
+
+	run1 := bots.Run{
+		ID:             "01J00000000000000000RUNM01",
+		AccountID:      cr024Acct,
+		BotID:          botRec.ID,
+		ConversationID: conv.ID,
+		Origin:         "user",
+		Status:         "queued",
+		StartedAt:      time.Now().UTC(),
+	}
+	_ = bStore.Runs().Put(acctCtx, run1)
+	rawBlocks, _ := json.Marshal([]gen.EventMessageBlock{{Kind: "text", Text: "hello multi-replica"}})
+	_ = bStore.Messages().Put(acctCtx, bots.Message{
+		ID:             "01J00000000000000000MSGM01",
+		AccountID:      cr024Acct,
+		ConversationID: conv.ID,
+		Role:           "user",
+		Blocks:         bots.JSON(rawBlocks),
+		RunID:          &run1.ID,
+		CreatedAt:      time.Now().UTC(),
+	})
+
+	if err := execA.EnqueueRun(acctCtx, botRec, conv, run1, ""); err != nil {
+		t.Fatalf("EnqueueRun run1: %v", err)
+	}
+
+	sseDone := make(chan string, 1)
+	go func() {
+		req := withOwnerPrincipal(httptest.NewRequest(http.MethodGet, "/api/v1/runs/"+run1.ID+"/events", nil))
+		req.Header.Set("Accept", "text/event-stream")
+		rec := httptest.NewRecorder()
+		runsHandlerB.StreamRunEvents(rec, req, run1.ID, gen.StreamRunEventsParams{})
+		sseDone <- rec.Body.String()
+	}()
+
+	time.Sleep(40 * time.Millisecond)
+	close(gate)
+
+	var sseBody string
+	select {
+	case sseBody = <-sseDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for peer-replica SSE stream to complete")
+	}
+	if !strings.Contains(sseBody, "event: run.finished") {
+		t.Fatalf("peer-replica SSE missing run.finished: %s", sseBody)
+	}
+	if !strings.Contains(sseBody, "c011") {
+		t.Fatalf("peer-replica SSE missing streamed delta c011: %s", sseBody)
+	}
+
+	// Verify virtual cloud device row & persisted device_events rows exist with valid FK & monotonic seq.
+	virtDevID := runs.CloudVirtualDeviceID(cr024Acct)
+	if _, err := dStore.Devices.Get(acctCtx, virtDevID); err != nil {
+		t.Fatalf("virtual cloud device %s missing in devices table: %v", virtDevID, err)
+	}
+	evPage, err := dStore.DeviceEvents.List(acctCtx, ports.ListOpts{
+		Limit:  100,
+		Filter: map[string]string{"device_id": virtDevID},
+	})
+	if err != nil || len(evPage.Items) == 0 {
+		t.Fatalf("expected persisted device_events under %s, got count=%d err=%v", virtDevID, len(evPage.Items), err)
+	}
+
+	// Sub-test B: Replica A runs blocking driver; Replica B cancels via HTTP POST /cancel!
+	blockDrv := &blockingDriver{Driver: fake.New(), started: make(chan struct{})}
+	regBlock := engregistry.New()
+	_ = regBlock.RegisterDriver("fake", blockDrv)
+	execABlock, err := runs.NewCloudExecutor(runs.CloudExecutorConfig{
+		Env:            "test",
+		DB:             cs.DB(),
+		Dialect:        corestore.DialectSQLite,
+		Bots:           bStore.Bots(),
+		Conversations:  bStore.Conversations(),
+		Messages:       bStore.Messages(),
+		Runs:           bStore.Runs(),
+		Devices:        dStore.Devices,
+		DeviceEvents:   dStore.DeviceEvents,
+		Bus:            bus,
+		DriverResolver: regBlock.DriverForRole,
+		PollInterval:   20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewCloudExecutor A block: %v", err)
+	}
+	t.Cleanup(func() { _ = execABlock.Close(context.Background()) })
+
+	run2 := bots.Run{
+		ID:             "01J00000000000000000RUNM02",
+		AccountID:      cr024Acct,
+		BotID:          botRec.ID,
+		ConversationID: conv.ID,
+		Origin:         "user",
+		Status:         "queued",
+		StartedAt:      time.Now().UTC(),
+	}
+	_ = bStore.Runs().Put(acctCtx, run2)
+	if err := execABlock.EnqueueRun(acctCtx, botRec, conv, run2, ""); err != nil {
+		t.Fatalf("EnqueueRun run2: %v", err)
+	}
+	select {
+	case <-blockDrv.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for run2 to start")
+	}
+
+	// Cancel on Replica B (which does NOT hold run2 in its local streams map).
+	cancelReq := withOwnerPrincipal(httptest.NewRequest(http.MethodPost, "/api/v1/runs/"+run2.ID+"/cancel", bytes.NewBufferString(`{"reason":"peer_cancel"}`)))
+	cancelReq.Header.Set("Content-Type", "application/json")
+	cancelW := httptest.NewRecorder()
+	runsHandlerB.CancelRun(cancelW, cancelReq, run2.ID, gen.CancelRunParams{})
+	if cancelW.Code != http.StatusOK {
+		t.Fatalf("peer CancelRun status = %d, want 200; body=%s", cancelW.Code, cancelW.Body.String())
+	}
+	got2, err := bStore.Runs().Get(acctCtx, run2.ID)
+	if err != nil || got2.Status != "cancelled" {
+		t.Fatalf("expected run2 status=cancelled, got %+v err=%v", got2, err)
+	}
+}
+
+// 2. Finding #12 / Opus M9: Lossless SSE fan-out under a 350-event burst to a slow consumer.
+func TestCR024_LosslessSSEFanoutUnderHeavyBurst(t *testing.T) {
+	cs, bStore, enf := setupCloudExecutorTestDB(t)
+	acctCtx := ports.WithAccount(context.Background(), cr024Acct)
+
+	botRec := bots.Bot{
+		ID:           "01J00000000000000000BOTB01",
+		AccountID:    cr024Acct,
+		Name:         "Burst Bot",
+		Models:       bots.JSON(`{"main":{"engine":"fake","model":"fake-smart"}}`),
+		Placement:    "cloud",
+		ApprovalMode: "normal",
+		Version:      1,
+		CreatedAt:    time.Now().UTC(),
+	}
+	_ = bStore.Bots().Put(acctCtx, botRec)
+	conv := bots.Conversation{
+		ID:        "01J0000000000000000CONVB01",
+		AccountID: cr024Acct,
+		BotID:     &botRec.ID,
+		Kind:      "direct",
+		CreatedAt: time.Now().UTC(),
+	}
+	_ = bStore.Conversations().Put(acctCtx, conv)
+	runRec := bots.Run{
+		ID:             "01J00000000000000000RUNB01",
+		AccountID:      cr024Acct,
+		BotID:          botRec.ID,
+		ConversationID: conv.ID,
+		Origin:         "user",
+		Status:         "queued",
+		StartedAt:      time.Now().UTC(),
+	}
+	_ = bStore.Runs().Put(acctCtx, runRec)
+	rawBlocks, _ := json.Marshal([]gen.EventMessageBlock{{Kind: "text", Text: "burst"}})
+	_ = bStore.Messages().Put(acctCtx, bots.Message{
+		ID:             "01J00000000000000000MSGB01",
+		AccountID:      cr024Acct,
+		ConversationID: conv.ID,
+		Role:           "user",
+		Blocks:         bots.JSON(rawBlocks),
+		RunID:          &runRec.ID,
+		CreatedAt:      time.Now().UTC(),
+	})
+
+	const totalChunks = 350
+	gate := make(chan struct{})
+	reg := engregistry.New()
+	_ = reg.RegisterDriver("fake", &burstDriver{Driver: fake.New(), count: totalChunks, gate: gate})
+
+	exec, err := runs.NewCloudExecutor(runs.CloudExecutorConfig{
+		Env:            "test",
+		DB:             cs.DB(),
+		Dialect:        corestore.DialectSQLite,
+		Messages:       bStore.Messages(),
+		Runs:           bStore.Runs(),
+		DriverResolver: reg.DriverForRole,
+	})
+	if err != nil {
+		t.Fatalf("NewCloudExecutor: %v", err)
+	}
+	t.Cleanup(func() { _ = exec.Close(context.Background()) })
+
+	h, err := runs.New(runs.Config{
+		Runs:          bStore.Runs(),
+		Enforcer:      enf,
+		CloudExecutor: exec,
+	})
+	if err != nil {
+		t.Fatalf("runs.New: %v", err)
+	}
+
+	if err := exec.EnqueueRun(acctCtx, botRec, conv, runRec, ""); err != nil {
+		t.Fatalf("EnqueueRun: %v", err)
+	}
+
+	rec := newSlowFlushingRecorder()
+	done := make(chan struct{})
+	go func() {
+		req := withOwnerPrincipal(httptest.NewRequest(http.MethodGet, "/api/v1/runs/"+runRec.ID+"/events", nil))
+		req.Header.Set("Accept", "text/event-stream")
+		h.StreamRunEvents(rec, req, runRec.ID, gen.StreamRunEventsParams{})
+		close(done)
+	}()
+
+	time.Sleep(30 * time.Millisecond)
+	close(gate)
+
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for slow SSE consumer")
+	}
+
+	body := rec.BodyString()
+	deltaCount := 0
+	hasFinished := false
+	scanner := bufio.NewScanner(strings.NewReader(body))
+	for scanner.Scan() {
+		line := scanner.Text()
+		if line == "event: run.delta" {
+			deltaCount++
+		}
+		if line == "event: run.finished" {
+			hasFinished = true
+		}
+	}
+	if deltaCount != totalChunks {
+		t.Fatalf("delivered run.delta count = %d, want %d (dropped events!)", deltaCount, totalChunks)
+	}
+	if !hasFinished {
+		t.Fatalf("missing terminal event: run.finished in slow SSE burst stream")
+	}
+}
+
+// 3. Finding #13 / Opus M6: UsageMeter metering + cache/thinking tokens + budget hard stop.
+type richTokenDriver struct {
+	*fake.Driver
+	called atomic.Int32
+}
+
+func (d *richTokenDriver) Stream(_ context.Context, req ports.TurnRequest, out chan<- ports.Delta) (*ports.Message, error) {
+	d.called.Add(1)
+	if out != nil {
+		out <- ports.Delta{Kind: ports.DeltaText, Text: "metered answer"}
+		close(out)
+	}
+	return &ports.Message{
+		Role:   ports.RoleAssistant,
+		Blocks: []ports.ContentBlock{{Kind: ports.BlockKindText, Text: "metered answer"}},
+		Usage: ports.TokenUsage{
+			InputTokens:     100,
+			CacheReadTokens: 30,
+			OutputTokens:    40,
+			TotalTokens:     170, // 30 thinking/reasoning tokens
+		},
+		StopReason: ports.StopReasonEndTurn,
+		Model:      req.Model,
+	}, nil
+}
+
+type budgetDenyMeter struct {
+	ports.UsageMeter
+}
+
+func (b budgetDenyMeter) CheckBudget(_ context.Context, _ string, _ int64, _ ports.HostedBy) (ports.BudgetCheckResult, error) {
+	return ports.BudgetCheckResult{Allowed: false, HasBudget: true, Exceeded: true, HardStop: true}, ports.ErrBudgetExceeded
+}
+
+func TestCR024_UsageMeterAndBudgetHardStop(t *testing.T) {
+	cs, bStore, enf := setupCloudExecutorTestDB(t)
+	billStore, err := storebilling.New(storebilling.DialectSQLite, cs.DB())
+	if err != nil {
+		t.Fatalf("storebilling.New: %v", err)
+	}
+	if err := billStore.MigrateSQLite(context.Background()); err != nil {
+		t.Fatalf("billStore.MigrateSQLite: %v", err)
+	}
+	if err := meter.ApplySQLiteSchema(context.Background(), cs.DB()); err != nil {
+		t.Fatalf("meter.ApplySQLiteSchema: %v", err)
+	}
+	um, err := meter.New(billStore)
+	if err != nil {
+		t.Fatalf("meter.New: %v", err)
+	}
+	acctCtx := ports.WithAccount(context.Background(), cr024Acct)
+
+	botRec := bots.Bot{
+		ID:           "01J00000000000000000BOTU01",
+		AccountID:    cr024Acct,
+		Name:         "Metered Bot",
+		Models:       bots.JSON(`{"main":{"engine":"fake","model":"fake-smart"}}`),
+		Placement:    "cloud",
+		ApprovalMode: "normal",
+		Version:      1,
+		CreatedAt:    time.Now().UTC(),
+	}
+	_ = bStore.Bots().Put(acctCtx, botRec)
+	conv := bots.Conversation{
+		ID:        "01J0000000000000000CONVU01",
+		AccountID: cr024Acct,
+		BotID:     &botRec.ID,
+		Kind:      "direct",
+		CreatedAt: time.Now().UTC(),
+	}
+	_ = bStore.Conversations().Put(acctCtx, conv)
+	runRec := bots.Run{
+		ID:             "01J00000000000000000RUNU01",
+		AccountID:      cr024Acct,
+		BotID:          botRec.ID,
+		ConversationID: conv.ID,
+		Origin:         "user",
+		Status:         "queued",
+		StartedAt:      time.Now().UTC(),
+	}
+	_ = bStore.Runs().Put(acctCtx, runRec)
+	rawBlocks, _ := json.Marshal([]gen.EventMessageBlock{{Kind: "text", Text: "bill me"}})
+	_ = bStore.Messages().Put(acctCtx, bots.Message{
+		ID:             "01J00000000000000000MSGU01",
+		AccountID:      cr024Acct,
+		ConversationID: conv.ID,
+		Role:           "user",
+		Blocks:         bots.JSON(rawBlocks),
+		RunID:          &runRec.ID,
+		CreatedAt:      time.Now().UTC(),
+	})
+
+	drv := &richTokenDriver{Driver: fake.New()}
+	reg := engregistry.New()
+	_ = reg.RegisterDriver("fake", drv)
+	_ = reg.RegisterDriver("google", drv)
+
+	exec, err := runs.NewCloudExecutor(runs.CloudExecutorConfig{
+		Env:            "test",
+		DB:             cs.DB(),
+		Dialect:        corestore.DialectSQLite,
+		Messages:       bStore.Messages(),
+		Runs:           bStore.Runs(),
+		UsageMeter:     um,
+		DriverResolver: reg.DriverForRole,
+	})
+	if err != nil {
+		t.Fatalf("NewCloudExecutor: %v", err)
+	}
+	t.Cleanup(func() { _ = exec.Close(context.Background()) })
+
+	runsH, err := runs.New(runs.Config{
+		Runs:          bStore.Runs(),
+		UsageMeter:    um,
+		Enforcer:      enf,
+		CloudExecutor: exec,
+	})
+	if err != nil {
+		t.Fatalf("runs.New: %v", err)
+	}
+
+	if err := exec.EnqueueRun(acctCtx, botRec, conv, runRec, ""); err != nil {
+		t.Fatalf("EnqueueRun: %v", err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		got, err := bStore.Runs().Get(acctCtx, runRec.ID)
+		if err == nil && got.Status == "done" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	// Verify run.Usage preserves cache_read_tokens and reasoning_tokens/thinking_tokens!
+	gotRun, err := bStore.Runs().Get(acctCtx, runRec.ID)
+	if err != nil || gotRun.Status != "done" || gotRun.Usage == nil {
+		t.Fatalf("expected done run with Usage, got %+v err=%v", gotRun, err)
+	}
+	var usageMap map[string]any
+	if err := json.Unmarshal(*gotRun.Usage, &usageMap); err != nil {
+		t.Fatalf("unmarshal run.Usage: %v", err)
+	}
+	if usageMap["cache_read_tokens"] != float64(30) || usageMap["reasoning_tokens"] != float64(30) || usageMap["total_tokens"] != float64(170) {
+		t.Fatalf("run.Usage lost cache/reasoning tokens: %+v", usageMap)
+	}
+
+	// Verify GET /api/v1/runs/{runId}/usage returns the metered ledger row!
+	usageReq := withOwnerPrincipal(httptest.NewRequest(http.MethodGet, "/api/v1/runs/"+runRec.ID+"/usage", nil))
+	usageW := httptest.NewRecorder()
+	runsH.GetRunUsage(usageW, usageReq, runRec.ID)
+	if usageW.Code != http.StatusOK {
+		t.Fatalf("GetRunUsage status = %d, want 200; body=%s", usageW.Code, usageW.Body.String())
+	}
+	var receipt gen.RunUsageReceipt
+	if err := json.Unmarshal(usageW.Body.Bytes(), &receipt); err != nil {
+		t.Fatalf("unmarshal receipt: %v", err)
+	}
+	if receipt.TotalEvents < 1 || receipt.TotalTokens.CacheReadTokens != 30 || receipt.TotalTokens.ReasoningTokens != 30 {
+		t.Fatalf("unexpected usage receipt: %+v", receipt)
+	}
+
+	// Budget hard-stop on hugo_cloud (Vertex) refuses inference before calling driver.
+	drvDeny := &richTokenDriver{Driver: fake.New()}
+	regDeny := engregistry.New()
+	_ = regDeny.RegisterDriver("google", drvDeny)
+	execDeny, err := runs.NewCloudExecutor(runs.CloudExecutorConfig{
+		Env:             "test",
+		DB:              cs.DB(),
+		Dialect:         corestore.DialectSQLite,
+		Messages:        bStore.Messages(),
+		Runs:            bStore.Runs(),
+		UsageMeter:      budgetDenyMeter{UsageMeter: um},
+		VertexProjectID: "hugo-test-proj",
+		DriverResolver:  regDeny.DriverForRole,
+	})
+	if err != nil {
+		t.Fatalf("NewCloudExecutor deny: %v", err)
+	}
+	t.Cleanup(func() { _ = execDeny.Close(context.Background()) })
+
+	botVertex := botRec
+	botVertex.ID = "01J00000000000000000BOTU02"
+	botVertex.Models = bots.JSON(`{"main":{"engine":"google","model":"gemini-3-flash-preview"}}`)
+	_ = bStore.Bots().Put(acctCtx, botVertex)
+
+	runBudget := bots.Run{
+		ID:             "01J00000000000000000RUNU02",
+		AccountID:      cr024Acct,
+		BotID:          botVertex.ID,
+		ConversationID: conv.ID,
+		Origin:         "user",
+		Status:         "queued",
+		StartedAt:      time.Now().UTC(),
+	}
+	_ = bStore.Runs().Put(acctCtx, runBudget)
+	if err := execDeny.EnqueueRun(acctCtx, botVertex, conv, runBudget, ""); err != nil {
+		t.Fatalf("EnqueueRun budget deny: %v", err)
+	}
+
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		got, err := bStore.Runs().Get(acctCtx, runBudget.ID)
+		if err == nil && got.Status == "failed" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	gotBudget, _ := bStore.Runs().Get(acctCtx, runBudget.ID)
+	if gotBudget.Status != "failed" {
+		t.Fatalf("expected budget-exceeded run status=failed, got %q", gotBudget.Status)
+	}
+	if drvDeny.called.Load() != 0 {
+		t.Fatalf("expected driver not to be invoked after CheckBudget hard stop, called=%d", drvDeny.called.Load())
+	}
+}
+
+// 4. Finding #14: CancelRun CAS returns 409 Conflict without overwriting done status or wiping Usage.
+func TestCR024_CancelRunCASConflictPreservesDoneAndUsage(t *testing.T) {
+	cs, bStore, enf := setupCloudExecutorTestDB(t)
+	acctCtx := ports.WithAccount(context.Background(), cr024Acct)
+
+	botRec := bots.Bot{
+		ID:           "01J00000000000000000BOTC01",
+		AccountID:    cr024Acct,
+		Name:         "CAS Bot",
+		Models:       bots.JSON(`{"main":{"engine":"fake","model":"fake-smart"}}`),
+		Placement:    "cloud",
+		ApprovalMode: "normal",
+		Version:      1,
+		CreatedAt:    time.Now().UTC(),
+	}
+	_ = bStore.Bots().Put(acctCtx, botRec)
+	conv := bots.Conversation{
+		ID:        "01J0000000000000000CONVC01",
+		AccountID: cr024Acct,
+		BotID:     &botRec.ID,
+		Kind:      "direct",
+		CreatedAt: time.Now().UTC(),
+	}
+	_ = bStore.Conversations().Put(acctCtx, conv)
+
+	ended := time.Now().UTC()
+	origUsage := bots.JSON(`{"input_tokens":42,"output_tokens":18,"total_tokens":60}`)
+	doneRun := bots.Run{
+		ID:             "01J00000000000000000RUNC01",
+		AccountID:      cr024Acct,
+		BotID:          botRec.ID,
+		ConversationID: conv.ID,
+		Origin:         "user",
+		Status:         "done",
+		Usage:          &origUsage,
+		StartedAt:      ended.Add(-time.Second),
+		EndedAt:        &ended,
+	}
+	_ = bStore.Runs().Put(acctCtx, doneRun)
+
+	exec, err := runs.NewCloudExecutor(runs.CloudExecutorConfig{
+		Env:      "test",
+		DB:       cs.DB(),
+		Dialect:  corestore.DialectSQLite,
+		Bots:     bStore.Bots(),
+		Messages: bStore.Messages(),
+		Runs:     bStore.Runs(),
+	})
+	if err != nil {
+		t.Fatalf("NewCloudExecutor: %v", err)
+	}
+	t.Cleanup(func() { _ = exec.Close(context.Background()) })
+
+	h, err := runs.New(runs.Config{
+		Runs:          bStore.Runs(),
+		Enforcer:      enf,
+		CloudExecutor: exec,
+	})
+	if err != nil {
+		t.Fatalf("runs.New: %v", err)
+	}
+
+	// Direct CancelAndPersist on a done run MUST return ErrConflict and preserve done + Usage.
+	got, err := exec.CancelAndPersist(acctCtx, cr024Acct, doneRun.ID, "too_late")
+	if !errors.Is(err, ports.ErrConflict) {
+		t.Fatalf("CancelAndPersist on done run: err = %v, want ErrConflict", err)
+	}
+	if got.Status != "done" || got.Usage == nil || !strings.Contains(string(*got.Usage), `"total_tokens":60`) {
+		t.Fatalf("CancelAndPersist mutated terminal run: %+v", got)
+	}
+
+	// HTTP CancelRun on a done run returns 409 Conflict.
+	req := withOwnerPrincipal(httptest.NewRequest(http.MethodPost, "/api/v1/runs/"+doneRun.ID+"/cancel", bytes.NewBufferString(`{}`)))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	h.CancelRun(w, req, doneRun.ID, gen.CancelRunParams{})
+	if w.Code != http.StatusConflict {
+		t.Fatalf("CancelRun on done run status = %d, want 409; body=%s", w.Code, w.Body.String())
+	}
+}
+
+// 5. Findings #11 & #15: Offline CreateConversation for a bound device queues 202; failed EnqueueRun marks run failed.
+type offlineForwarder struct{}
+
+func (offlineForwarder) Forward(_ http.ResponseWriter, _ *http.Request, _ string) error {
+	return ports.ErrBotOffline
+}
+
+type staticDeviceResolver struct{ devID string }
+
+func (r staticDeviceResolver) ResolveBotDevice(_ context.Context, _ string) (string, bool, error) {
+	return r.devID, r.devID != "", nil
+}
+
+type hardeningCommands struct {
+	mu   sync.Mutex
+	cmds []string
+}
+
+func (f *hardeningCommands) Enqueue(_ context.Context, _ string, cmdType string, _ json.RawMessage) (ports.Command, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cmds = append(f.cmds, cmdType)
+	return ports.Command{CSeq: int64(len(f.cmds)), Type: cmdType}, nil
+}
+
+func TestCR024_OfflineBoundCreateConversationQueues202AndEnqueueFailMarksFailed(t *testing.T) {
+	cs, bStore, enf := setupCloudExecutorTestDB(t)
+	acctCtx := ports.WithAccount(context.Background(), cr024Acct)
+
+	botRec := bots.Bot{
+		ID:           "01J00000000000000000BOTQ01",
+		AccountID:    cr024Acct,
+		Name:         "Host Bound Bot",
+		Models:       bots.JSON(`{"main":{"engine":"fake","model":"fake-smart"}}`),
+		Placement:    "local",
+		ApprovalMode: "normal",
+		Version:      1,
+		CreatedAt:    time.Now().UTC(),
+	}
+	_ = bStore.Bots().Put(acctCtx, botRec)
+
+	reg := engregistry.New()
+	_ = reg.RegisterDriver("fake", &scriptedDriver{Driver: fake.New(), text: "ok"})
+
+	// Staging env where CloudExecutor handles offline sendMessage fallback.
+	exec, err := runs.NewCloudExecutor(runs.CloudExecutorConfig{
+		Env:            "staging",
+		DB:             cs.DB(),
+		Dialect:        corestore.DialectSQLite,
+		Bots:           bStore.Bots(),
+		Conversations:  bStore.Conversations(),
+		Messages:       bStore.Messages(),
+		Runs:           bStore.Runs(),
+		DriverResolver: reg.DriverForRole,
+	})
+	if err != nil {
+		t.Fatalf("NewCloudExecutor: %v", err)
+	}
+
+	cmds := &hardeningCommands{}
+	convH, err := conversations.NewHandler(conversations.Config{
+		Bots:           bStore.Bots(),
+		Conversations:  bStore.Conversations(),
+		Messages:       bStore.Messages(),
+		Runs:           bStore.Runs(),
+		Tx:             bStore,
+		Enforcer:       enf,
+		Forwarder:      offlineForwarder{},
+		Commands:       cmds,
+		DeviceResolver: staticDeviceResolver{devID: "01J000000000000000000DEV01"},
+		CloudExecutor:  exec,
+	})
+	if err != nil {
+		t.Fatalf("conversations.NewHandler: %v", err)
+	}
+
+	// Finding #11: Offline CreateConversation for bound host device MUST still queue 202!
+	createReq := withOwnerPrincipal(httptest.NewRequest(http.MethodPost, "/api/v1/bots/"+botRec.ID+"/conversations", bytes.NewBufferString(`{"title":"Offline Sync Conv"}`)))
+	createReq.Header.Set("Content-Type", "application/json")
+	createW := httptest.NewRecorder()
+	convH.CreateConversation(createW, createReq, botRec.ID, gen.CreateConversationParams{})
+	if createW.Code != http.StatusAccepted {
+		t.Fatalf("offline bound CreateConversation status = %d, want 202; body=%s", createW.Code, createW.Body.String())
+	}
+	cmds.mu.Lock()
+	gotCmdCount := len(cmds.cmds)
+	cmds.mu.Unlock()
+	if gotCmdCount != 1 {
+		t.Fatalf("expected 1 enqueued createConversation command, got %d", gotCmdCount)
+	}
+	var createdConv gen.Conversation
+	_ = json.Unmarshal(createW.Body.Bytes(), &createdConv)
+
+	// Finding #15: Close executor so EnqueueRun returns an error -> run MUST transition to status="failed"!
+	_ = exec.Close(context.Background())
+
+	sendReq := withOwnerPrincipal(httptest.NewRequest(http.MethodPost, "/api/v1/conversations/"+*createdConv.Id+"/messages", bytes.NewBufferString(`{"text":"hello after close"}`)))
+	sendReq.Header.Set("Content-Type", "application/json")
+	sendW := httptest.NewRecorder()
+	convH.SendMessage(sendW, sendReq, *createdConv.Id, gen.SendMessageParams{})
+	if sendW.Code == http.StatusCreated || sendW.Code == http.StatusOK {
+		t.Fatalf("expected SendMessage with closed CloudExecutor to fail, got %d", sendW.Code)
+	}
+
+	runPage, err := bStore.Runs().List(acctCtx, ports.ListOpts{
+		Limit:  10,
+		Filter: map[string]string{"conversation_id": *createdConv.Id},
+	})
+	if err != nil || len(runPage.Items) != 1 {
+		t.Fatalf("expected 1 run row, got %+v err=%v", runPage.Items, err)
+	}
+	if runPage.Items[0].Status != "failed" {
+		t.Fatalf("expected run status=failed after EnqueueRun failure, got %q", runPage.Items[0].Status)
+	}
+}
+
+// 6. Opus H2: Cloud-hosted approval card answered via approvals.Handler wakes waiting CloudExecutor run!
+type approvalToolDriver struct {
+	*fake.Driver
+	turn atomic.Int32
+}
+
+func (d *approvalToolDriver) Stream(_ context.Context, req ports.TurnRequest, out chan<- ports.Delta) (*ports.Message, error) {
+	if out != nil {
+		defer close(out)
+	}
+	if d.turn.Add(1) == 1 {
+		return &ports.Message{
+			Role: ports.RoleAssistant,
+			Blocks: []ports.ContentBlock{{
+				Kind: ports.BlockKindToolCall,
+				ToolCall: &ports.ToolCall{
+					ID:        "01J00000000000000000TCAP01",
+					Name:      "cloud_guarded_action",
+					Arguments: json.RawMessage(`{"target":"prod"}`),
+				},
+			}},
+			StopReason: ports.StopReasonToolUse,
+			Model:      req.Model,
+		}, nil
+	}
+	return &ports.Message{
+		Role:       ports.RoleAssistant,
+		Blocks:     []ports.ContentBlock{{Kind: ports.BlockKindText, Text: "Approved and completed!"}},
+		StopReason: ports.StopReasonEndTurn,
+		Model:      req.Model,
+	}, nil
+}
+
+type askEveryChangePolicy struct{}
+
+func (askEveryChangePolicy) Decide(_ context.Context, req ports.PolicyRequest) (ports.PolicyDecision, error) {
+	return ports.PolicyDecision{Outcome: ports.PolicyOutcomeAsk, Kind: req.Kind, Reason: "human confirm required"}, nil
+}
+
+func TestCR024_OpusH2_CloudApprovalAnsweredViaAPIUnblocksRun(t *testing.T) {
+	cs, bStore, enf := setupCloudExecutorTestDB(t)
+	appStore, err := storeapprovals.OpenGORM(cs.DB())
+	if err != nil {
+		t.Fatalf("storeapprovals.OpenGORM: %v", err)
+	}
+	bus := newTestBus()
+	acctCtx := ports.WithAccount(context.Background(), cr024Acct)
+
+	botRec := bots.Bot{
+		ID:           "01J00000000000000000BOTA01",
+		AccountID:    cr024Acct,
+		Name:         "Approval Bot",
+		Models:       bots.JSON(`{"main":{"engine":"fake","model":"fake-smart"}}`),
+		Placement:    "cloud",
+		ApprovalMode: "ask",
+		Version:      1,
+		CreatedAt:    time.Now().UTC(),
+	}
+	_ = bStore.Bots().Put(acctCtx, botRec)
+	conv := bots.Conversation{
+		ID:        "01J0000000000000000CONVA01",
+		AccountID: cr024Acct,
+		BotID:     &botRec.ID,
+		Kind:      "direct",
+		CreatedAt: time.Now().UTC(),
+	}
+	_ = bStore.Conversations().Put(acctCtx, conv)
+	runRec := bots.Run{
+		ID:             "01J00000000000000000RUNA01",
+		AccountID:      cr024Acct,
+		BotID:          botRec.ID,
+		ConversationID: conv.ID,
+		Origin:         "user",
+		Status:         "queued",
+		StartedAt:      time.Now().UTC(),
+	}
+	_ = bStore.Runs().Put(acctCtx, runRec)
+	rawBlocks, _ := json.Marshal([]gen.EventMessageBlock{{Kind: "text", Text: "run guarded action"}})
+	_ = bStore.Messages().Put(acctCtx, bots.Message{
+		ID:             "01J00000000000000000MSGA01",
+		AccountID:      cr024Acct,
+		ConversationID: conv.ID,
+		Role:           "user",
+		Blocks:         bots.JSON(rawBlocks),
+		RunID:          &runRec.ID,
+		CreatedAt:      time.Now().UTC(),
+	})
+
+	var toolExecuted atomic.Bool
+	toolReg := loop.NewToolRegistry()
+	if err := toolReg.Register(
+		"cloud_guarded_action",
+		func(_ context.Context, _ loop.ToolContext) (loop.ToolResult, error) {
+			toolExecuted.Store(true)
+			return loop.ToolResult{Content: `{"ok":true}`}, nil
+		},
+		&ports.ToolAnnotations{},
+		loop.WithActionKind(ports.ActionKindChange),
+		loop.WithDescription("Requires approval"),
+		loop.WithInputSchema(json.RawMessage(`{"type":"object","properties":{"target":{"type":"string"}}}`)),
+	); err != nil {
+		t.Fatalf("Register tool: %v", err)
+	}
+
+	reg := engregistry.New()
+	_ = reg.RegisterDriver("fake", &approvalToolDriver{Driver: fake.New()})
+
+	exec, err := runs.NewCloudExecutor(runs.CloudExecutorConfig{
+		Env:            "test",
+		DB:             cs.DB(),
+		Dialect:        corestore.DialectSQLite,
+		Messages:       bStore.Messages(),
+		Runs:           bStore.Runs(),
+		Bus:            bus,
+		Tools:          toolReg,
+		Policy:         askEveryChangePolicy{},
+		DriverResolver: reg.DriverForRole,
+		PollInterval:   25 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewCloudExecutor: %v", err)
+	}
+	t.Cleanup(func() { _ = exec.Close(context.Background()) })
+
+	// Separate approvals.Handler simulating a peer API replica sharing DB + Bus.
+	appHandler, err := approvals.NewHandler(approvals.Config{
+		Repo:     appStore.Approvals(),
+		Enforcer: enf,
+		Audit:    approvals.NewAuditChainRecorder(appStore.AuditChain()),
+		Runs:     bStore.Runs(),
+		Bus:      bus,
+	})
+	if err != nil {
+		t.Fatalf("approvals.NewHandler: %v", err)
+	}
+
+	if err := exec.EnqueueRun(acctCtx, botRec, conv, runRec, ""); err != nil {
+		t.Fatalf("EnqueueRun: %v", err)
+	}
+
+	// Wait for the open cloud approval card to appear in the shared approvals table.
+	var openCard storeapprovals.Approval
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		page, lErr := appStore.Approvals().List(acctCtx, ports.ListOpts{
+			Limit:  10,
+			Filter: map[string]string{"status": storeapprovals.ApprovalStatusOpen},
+		})
+		if lErr == nil && len(page.Items) > 0 {
+			openCard = page.Items[0]
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if openCard.ID == "" {
+		t.Fatal("timed out waiting for open cloud approval card")
+	}
+
+	// Answer via POST /api/v1/approvals/{id}/answer on the approvals handler.
+	answerCtx := authzenforcer.WithPrincipal(acctCtx, authzenforcer.Principal{
+		Subject:   authzenforcer.SubjectForUser(cr024User),
+		UserID:    cr024User,
+		AccountID: cr024Acct,
+		Email:     "owner@acme.test",
+	})
+	ansBody := gen.AnswerApprovalJSONRequestBody{"answer": "allow_once"}
+	ansResp, err := appHandler.AnswerApproval(answerCtx, gen.AnswerApprovalRequestObject{
+		ApprovalId: openCard.ID,
+		Body:       &ansBody,
+	})
+	if err != nil {
+		t.Fatalf("AnswerApproval: %v", err)
+	}
+	if _, ok := ansResp.(gen.AnswerApproval200JSONResponse); !ok {
+		t.Fatalf("expected AnswerApproval 200 OK, got %T (%+v)", ansResp, ansResp)
+	}
+
+	// Wait for the unblocked cloud run to finish cleanly!
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		got, err := bStore.Runs().Get(acctCtx, runRec.ID)
+		if err == nil && got.Status == "done" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	gotRun, _ := bStore.Runs().Get(acctCtx, runRec.ID)
+	if gotRun.Status != "done" {
+		t.Fatalf("expected unblocked cloud run status=done, got %q", gotRun.Status)
+	}
+	if !toolExecuted.Load() {
+		t.Fatal("expected guarded tool to execute after human approval")
+	}
+}
+
+// 7. Opus H3: loadConversationHistory fetches the NEWEST 200 messages (never dropping turn #210).
+type historyCaptureDriver struct {
+	*fake.Driver
+	mu   sync.Mutex
+	seen []ports.Message
+}
+
+func (d *historyCaptureDriver) Stream(_ context.Context, req ports.TurnRequest, out chan<- ports.Delta) (*ports.Message, error) {
+	if out != nil {
+		defer close(out)
+	}
+	d.mu.Lock()
+	d.seen = append([]ports.Message(nil), req.Messages...)
+	d.mu.Unlock()
+	return &ports.Message{
+		Role:       ports.RoleAssistant,
+		Blocks:     []ports.ContentBlock{{Kind: ports.BlockKindText, Text: "saw latest"}},
+		StopReason: ports.StopReasonEndTurn,
+		Model:      req.Model,
+	}, nil
+}
+
+func TestCR024_OpusH3_ConversationHistoryFetchesNewest200Messages(t *testing.T) {
+	cs, bStore, _ := setupCloudExecutorTestDB(t)
+	acctCtx := ports.WithAccount(context.Background(), cr024Acct)
+
+	botRec := bots.Bot{
+		ID:           "01J00000000000000000BOTH01",
+		AccountID:    cr024Acct,
+		Name:         "History Bot",
+		Models:       bots.JSON(`{"main":{"engine":"fake","model":"fake-smart"}}`),
+		Placement:    "cloud",
+		ApprovalMode: "normal",
+		Version:      1,
+		CreatedAt:    time.Now().UTC(),
+	}
+	_ = bStore.Bots().Put(acctCtx, botRec)
+	conv := bots.Conversation{
+		ID:        "01J0000000000000000CONVH01",
+		AccountID: cr024Acct,
+		BotID:     &botRec.ID,
+		Kind:      "direct",
+		CreatedAt: time.Now().UTC(),
+	}
+	_ = bStore.Conversations().Put(acctCtx, conv)
+
+	baseTime := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+	for i := 1; i <= 210; i++ {
+		rawBlocks, _ := json.Marshal([]gen.EventMessageBlock{{Kind: "text", Text: fmt.Sprintf("turn-%03d", i)}})
+		role := "user"
+		if i%2 == 0 && i < 210 {
+			role = "assistant"
+		}
+		if err := bStore.Messages().Put(acctCtx, bots.Message{
+			ID:             fmt.Sprintf("01J00000000000000000MSH%03d", i),
+			AccountID:      cr024Acct,
+			ConversationID: conv.ID,
+			Role:           role,
+			Blocks:         bots.JSON(rawBlocks),
+			CreatedAt:      baseTime.Add(time.Duration(i) * time.Second),
+		}); err != nil {
+			t.Fatalf("Messages.Put %d: %v", i, err)
+		}
+	}
+
+	runRec := bots.Run{
+		ID:             "01J00000000000000000RUNH01",
+		AccountID:      cr024Acct,
+		BotID:          botRec.ID,
+		ConversationID: conv.ID,
+		Origin:         "user",
+		Status:         "queued",
+		StartedAt:      time.Now().UTC(),
+	}
+	_ = bStore.Runs().Put(acctCtx, runRec)
+
+	capDrv := &historyCaptureDriver{Driver: fake.New()}
+	reg := engregistry.New()
+	_ = reg.RegisterDriver("fake", capDrv)
+
+	exec, err := runs.NewCloudExecutor(runs.CloudExecutorConfig{
+		Env:            "test",
+		DB:             cs.DB(),
+		Dialect:        corestore.DialectSQLite,
+		Messages:       bStore.Messages(),
+		Runs:           bStore.Runs(),
+		DriverResolver: reg.DriverForRole,
+	})
+	if err != nil {
+		t.Fatalf("NewCloudExecutor: %v", err)
+	}
+	t.Cleanup(func() { _ = exec.Close(context.Background()) })
+
+	if err := exec.EnqueueRun(acctCtx, botRec, conv, runRec, ""); err != nil {
+		t.Fatalf("EnqueueRun: %v", err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		got, err := bStore.Runs().Get(acctCtx, runRec.ID)
+		if err == nil && got.Status == "done" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	capDrv.mu.Lock()
+	seen := append([]ports.Message(nil), capDrv.seen...)
+	capDrv.mu.Unlock()
+	if len(seen) != 200 {
+		t.Fatalf("history message count = %d, want 200", len(seen))
+	}
+	firstText := seen[0].Blocks[0].Text
+	lastText := seen[len(seen)-1].Blocks[0].Text
+	if firstText != "turn-011" {
+		t.Fatalf("oldest kept message = %q, want turn-011", firstText)
+	}
+	if lastText != "turn-210" {
+		t.Fatalf("newest message = %q, want turn-210", lastText)
+	}
+}
+
+// 8. Opus M4: Cloud run exceeding RunTimeout reports status="failed" (error_code="run_timeout"), NOT cancelled.
+func TestCR024_OpusM4_RunTimeoutMarksFailedNotCancelled(t *testing.T) {
+	cs, bStore, _ := setupCloudExecutorTestDB(t)
+	acctCtx := ports.WithAccount(context.Background(), cr024Acct)
+
+	botRec := bots.Bot{
+		ID:           "01J00000000000000000BOTT01",
+		AccountID:    cr024Acct,
+		Name:         "Timeout Bot",
+		Models:       bots.JSON(`{"main":{"engine":"fake","model":"fake-smart"}}`),
+		Placement:    "cloud",
+		ApprovalMode: "normal",
+		Version:      1,
+		CreatedAt:    time.Now().UTC(),
+	}
+	_ = bStore.Bots().Put(acctCtx, botRec)
+	conv := bots.Conversation{
+		ID:        "01J0000000000000000CONVT01",
+		AccountID: cr024Acct,
+		BotID:     &botRec.ID,
+		Kind:      "direct",
+		CreatedAt: time.Now().UTC(),
+	}
+	_ = bStore.Conversations().Put(acctCtx, conv)
+	runRec := bots.Run{
+		ID:             "01J00000000000000000RUNT01",
+		AccountID:      cr024Acct,
+		BotID:          botRec.ID,
+		ConversationID: conv.ID,
+		Origin:         "user",
+		Status:         "queued",
+		StartedAt:      time.Now().UTC(),
+	}
+	_ = bStore.Runs().Put(acctCtx, runRec)
+	rawBlocks, _ := json.Marshal([]gen.EventMessageBlock{{Kind: "text", Text: "hang"}})
+	_ = bStore.Messages().Put(acctCtx, bots.Message{
+		ID:             "01J00000000000000000MSGT01",
+		AccountID:      cr024Acct,
+		ConversationID: conv.ID,
+		Role:           "user",
+		Blocks:         bots.JSON(rawBlocks),
+		RunID:          &runRec.ID,
+		CreatedAt:      time.Now().UTC(),
+	})
+
+	blockDrv := &blockingDriver{Driver: fake.New(), started: make(chan struct{})}
+	reg := engregistry.New()
+	_ = reg.RegisterDriver("fake", blockDrv)
+
+	exec, err := runs.NewCloudExecutor(runs.CloudExecutorConfig{
+		Env:            "test",
+		DB:             cs.DB(),
+		Dialect:        corestore.DialectSQLite,
+		Messages:       bStore.Messages(),
+		Runs:           bStore.Runs(),
+		DriverResolver: reg.DriverForRole,
+		RunTimeout:     80 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewCloudExecutor: %v", err)
+	}
+	t.Cleanup(func() { _ = exec.Close(context.Background()) })
+
+	if err := exec.EnqueueRun(acctCtx, botRec, conv, runRec, ""); err != nil {
+		t.Fatalf("EnqueueRun: %v", err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		got, err := bStore.Runs().Get(acctCtx, runRec.ID)
+		if err == nil && (got.Status == "failed" || got.Status == "cancelled") {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	gotRun, err := bStore.Runs().Get(acctCtx, runRec.ID)
+	if err != nil {
+		t.Fatalf("Runs.Get: %v", err)
+	}
+	if gotRun.Status != "failed" {
+		t.Fatalf("timed-out run status = %q, want failed (not cancelled)", gotRun.Status)
+	}
+	if gotRun.Usage == nil || !strings.Contains(string(*gotRun.Usage), `"run_timeout"`) {
+		t.Fatalf("expected error_code=run_timeout in run.Usage, got %v", gotRun.Usage)
+	}
+}

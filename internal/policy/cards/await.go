@@ -174,6 +174,7 @@ type CardDetail struct {
 	KindCard       bool     `json:"kind_card"`
 	ExpiresAt      string   `json:"expires_at,omitempty"`
 	Note           string   `json:"note,omitempty"`
+	Executor       string   `json:"executor,omitempty"`
 }
 
 // ToMap converts d into a JSON-compatible map for gen.ApprovalRequestedEvent.Detail.
@@ -908,6 +909,7 @@ func buildCardDetailAndSummary(
 		Reason:         scrubAndTruncate(req.Decision.Reason, maxFieldRunes, knownSecrets),
 		KindCard:       kind.AlwaysAsks(),
 		ExpiresAt:      expiresAt,
+		Executor:       strings.TrimSpace(metaString(meta, "executor")),
 	}
 	if hasAmount {
 		amt := amountUSD

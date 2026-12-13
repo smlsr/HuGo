@@ -1091,6 +1091,7 @@ func (h *Handler) SendMessage(w http.ResponseWriter, r *http.Request, conversati
 
 	if plan.mode == remoteDeliveryCloud && h.cloudExecutor != nil {
 		if err := h.cloudExecutor.EnqueueRun(ctx, bot, conv, runRec, pin.ResolvedModel); err != nil {
+			h.markCloudRunEnqueueFailed(ctx, principal.AccountID, bot.ID, runRec, err)
 			httpx.FromError(w, r, err)
 			return
 		}
@@ -1314,6 +1315,33 @@ type deviceOnlineChecker interface {
 	IsDeviceOnline(deviceID string) bool
 }
 
+func (h *Handler) markCloudRunEnqueueFailed(ctx context.Context, accountID, botID string, runRec bots.Run, enqErr error) {
+	if h.runs == nil {
+		return
+	}
+	cleanupCtx, cancel := context.WithTimeout(ports.WithAccount(context.WithoutCancel(ctx), accountID), 5*time.Second)
+	defer cancel()
+
+	if latest, err := h.runs.Get(cleanupCtx, runRec.ID); err == nil {
+		runRec = latest
+	}
+	now := h.clock.Now().UTC()
+	runRec.Status = "failed"
+	runRec.EndedAt = &now
+	merged := map[string]any{}
+	if runRec.Usage != nil && len(*runRec.Usage) > 0 {
+		_ = json.Unmarshal(*runRec.Usage, &merged)
+	}
+	merged["enqueue_error"] = enqErr.Error()
+	if raw, mErr := json.Marshal(merged); mErr == nil {
+		j := bots.JSON(raw)
+		runRec.Usage = &j
+	}
+	if putErr := h.runs.Put(cleanupCtx, runRec); putErr != nil {
+		h.logEvent(cleanupCtx, slog.LevelError, accountID, botID, runRec.ID, "cloud_enqueue_fail_update_error", "sendMessage", http.StatusInternalServerError)
+	}
+}
+
 // preflightRemoteDelivery resolves the bot's target device and verifies
 // reachability BEFORE consuming staged selection_ids or mutating DB state.
 // If the bot is offline and no Commands queue is configured, it writes
@@ -1362,8 +1390,16 @@ func (h *Handler) preflightRemoteDelivery(
 		return remoteDeliveryPlan{mode: remoteDeliveryNone}, false
 	}
 
+	// Only intercept offline bound-device requests for CloudExecutor on sendMessage
+	// (or pure cloud bots without a bound device, handled above). Offline
+	// createConversation for a bound host/companion device MUST still enqueue
+	// CommandKindCreateConversation (202) so the device receives it upon reconnect.
+	shouldUseCloudForBoundOffline := func() bool {
+		return op == "sendMessage" && h.cloudExecutor != nil && h.cloudExecutor.ShouldExecute(bot, false)
+	}
+
 	if h.forwarder == nil {
-		if h.cloudExecutor != nil && h.cloudExecutor.ShouldExecute(bot, false) {
+		if shouldUseCloudForBoundOffline() {
 			return cloudFallback(), false
 		}
 		return remoteDeliveryPlan{mode: remoteDeliveryQueue, deviceID: deviceID}, false
@@ -1377,7 +1413,7 @@ func (h *Handler) preflightRemoteDelivery(
 		httpx.FromError(w, r, pErr)
 		return remoteDeliveryPlan{}, true
 	}
-	if h.cloudExecutor != nil && h.cloudExecutor.ShouldExecute(bot, false) {
+	if shouldUseCloudForBoundOffline() {
 		return cloudFallback(), false
 	}
 	if h.commands == nil {

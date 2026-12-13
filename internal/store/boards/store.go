@@ -355,26 +355,29 @@ func (s *Store) withTx(ctx context.Context, accountID string, fn func(tx *gorm.D
 	})
 }
 
-func isMissingAccountsTableErr(err error) bool {
-	if err == nil {
+func (s *Store) hasAccountsTable(tx *gorm.DB) bool {
+	if s.dialect != DialectSQLite {
+		return true
+	}
+	var count int64
+	if err := tx.Raw(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'accounts'`).Scan(&count).Error; err != nil {
 		return false
 	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "no such table: accounts") || strings.Contains(msg, "relation \"accounts\" does not exist")
+	return count > 0
 }
 
 // GetAccountKind returns the `accounts.kind` ("personal" or "org") for accountID.
 func (s *Store) GetAccountKind(ctx context.Context, accountID string) (string, error) {
 	var kind string
 	err := s.withTx(ctx, accountID, func(tx *gorm.DB) error {
+		if !s.hasAccountsTable(tx) {
+			kind = "org"
+			return nil
+		}
 		var row struct {
 			Kind sql.NullString `gorm:"column:kind"`
 		}
 		if err := tx.Table("accounts").Select("kind").Where("id = ?", strings.TrimSpace(accountID)).Take(&row).Error; err != nil {
-			if isMissingAccountsTableErr(err) {
-				kind = "org"
-				return nil
-			}
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ports.ErrNotFound
 			}
@@ -399,18 +402,18 @@ func (s *Store) ProvisionAccountBoards(ctx context.Context, accountID, ownerUser
 			Name string         `gorm:"column:name"`
 			Kind sql.NullString `gorm:"column:kind"`
 		}
-		if err := tx.Table("accounts").Select("id, name, kind").Where("id = ?", strings.TrimSpace(accountID)).Take(&acct).Error; err != nil {
-			if isMissingAccountsTableErr(err) {
-				// Local hugod SQLite runs without a cloud `accounts` table; treat as an org
-				// workspace so both `account_all` and `org_all` boards provision cleanly.
-				acct.ID = strings.TrimSpace(accountID)
-				acct.Name = strings.TrimSpace(accountID)
-				acct.Kind = sql.NullString{String: "org", Valid: true}
-			} else if errors.Is(err, gorm.ErrRecordNotFound) {
+		if !s.hasAccountsTable(tx) {
+			// Local hugod SQLite runs without a cloud `accounts` table; treat as an org
+			// workspace so both `account_all` and `org_all` boards provision cleanly
+			// without risking an aborted Postgres transaction (SQLSTATE 25P02).
+			acct.ID = strings.TrimSpace(accountID)
+			acct.Name = strings.TrimSpace(accountID)
+			acct.Kind = sql.NullString{String: "org", Valid: true}
+		} else if err := tx.Table("accounts").Select("id, name, kind").Where("id = ?", strings.TrimSpace(accountID)).Take(&acct).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ports.ErrNotFound
-			} else {
-				return err
 			}
+			return err
 		}
 		kind := strings.TrimSpace(acct.Kind.String)
 		if kind == "" {

@@ -26,7 +26,7 @@ var (
 		"type": "object",
 		"properties": {
 			"tier": {"type": "string", "enum": ["account_all", "org_all", "community"], "description": "Optional board tier filter."},
-			"visibility": {"type": "string", "enum": ["private", "org", "public"], "description": "Optional visibility filter."},
+			"visibility": {"type": "string", "enum": ["private", "account", "org", "public"], "description": "Optional visibility filter."},
 			"q": {"type": "string", "description": "Optional substring query matching board name or slug."},
 			"limit": {"type": "integer", "minimum": 1, "maximum": 200, "description": "Maximum boards to return."}
 		}

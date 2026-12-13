@@ -179,6 +179,10 @@ type Config struct {
 	// Commands enqueues ordered per-device commands when the bot is offline.
 	Commands ports.Commands
 
+	// Bus optionally publishes cross-replica wake notifications when cloud-hosted
+	// approval cards are answered.
+	Bus ports.Bus
+
 	// Runs optionally resolves approval.RunID -> bot_id when detail omits bot_id.
 	Runs ports.RunRepo[botsstore.Run]
 
@@ -406,6 +410,7 @@ type Handler struct {
 	audit            AuditRecorder
 	forwarder        ports.Forwarder
 	commands         ports.Commands
+	bus              ports.Bus
 	runs             ports.RunRepo[botsstore.Run]
 	leases           ports.BotLeaseRepo[devicesstore.BotLease]
 	deviceResolver   DeviceResolver
@@ -445,6 +450,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		audit:            cfg.Audit,
 		forwarder:        cfg.Forwarder,
 		commands:         cfg.Commands,
+		bus:              cfg.Bus,
 		runs:             cfg.Runs,
 		leases:           cfg.Leases,
 		deviceResolver:   cfg.DeviceResolver,
@@ -769,6 +775,18 @@ func (h *Handler) AnswerApproval(ctx context.Context, req gen.AnswerApprovalRequ
 		return peerResp, nil
 	}
 
+	// CR-024 (H2): approval cards created by the server-side cloud run executor
+	// are persisted directly to the shared approvals store and woken across
+	// replicas via ports.Bus / DB polling rather than forwarded to a local device.
+	if isCloudApprovalCard(rec.Detail) {
+		cloudResp := h.answerCloudApproval(acctCtx, principal, acctID, rec, target, parsed)
+		if _, ok := cloudResp.(gen.AnswerApproval200JSONResponse); ok {
+			h.recordApprovalMetric(ctx, rec.Kind, parsed.answer)
+			lease.commit(cloudResp)
+		}
+		return cloudResp, nil
+	}
+
 	// Step 1 (DOMAIN-FLOWS.md F4): Attempt live forward to the bot's active device.
 	if h.forwarder != nil && target.DeviceID != "" {
 		fwdResp, offline, fwdErr := h.forwardLiveAnswer(acctCtx, principal, rec, target, parsed, idemKey)
@@ -868,6 +886,162 @@ func (h *Handler) AnswerApproval(ctx context.Context, req gen.AnswerApprovalRequ
 	return answerProblemResp(http.StatusServiceUnavailable,
 		problemResp(ctx, http.StatusServiceUnavailable, httpx.CodeBotOffline, "bot device is offline and no command queue target is available"),
 	), nil
+}
+
+// CloudApprovalAnswerTopic returns the ports.Bus topic used to wake a
+// cloud-hosted run waiting on approvalID on any replica.
+func CloudApprovalAnswerTopic(accountID, approvalID string) string {
+	return "cloud.approvals.answered." + strings.TrimSpace(accountID) + "." + strings.TrimSpace(approvalID)
+}
+
+func isCloudApprovalCard(detail approvalsstore.JSONBytes) bool {
+	if len(detail) == 0 {
+		return false
+	}
+	var m map[string]any
+	if err := json.Unmarshal(detail, &m); err != nil {
+		return false
+	}
+	if v, ok := m["executor"].(string); ok && strings.EqualFold(strings.TrimSpace(v), "cloud") {
+		return true
+	}
+	if meta, ok := m["metadata"].(map[string]any); ok {
+		if v, ok := meta["executor"].(string); ok && strings.EqualFold(strings.TrimSpace(v), "cloud") {
+			return true
+		}
+	}
+	return false
+}
+
+func approvalDetailExpiresAt(detail approvalsstore.JSONBytes) (time.Time, bool) {
+	if len(detail) == 0 {
+		return time.Time{}, false
+	}
+	var m map[string]any
+	if err := json.Unmarshal(detail, &m); err != nil {
+		return time.Time{}, false
+	}
+	raw, _ := m["expires_at"].(string)
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return time.Time{}, false
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return parsed.UTC(), true
+}
+
+type atomicApprovalAnswerer interface {
+	Answer(ctx context.Context, id, answer, answeredBy string, answeredAt time.Time) (approvalsstore.Approval, error)
+}
+
+func (h *Handler) answerCloudApproval(
+	acctCtx context.Context,
+	principal enforcer.Principal,
+	acctID string,
+	rec approvalsstore.Approval,
+	target DeviceTarget,
+	parsed parsedAnswer,
+) gen.AnswerApprovalResponseObject {
+	now := h.clock.Now().UTC()
+	if expAt, hasExp := approvalDetailExpiresAt(rec.Detail); hasExp && !now.Before(expAt) {
+		return answerProblemResp(http.StatusConflict,
+			problemResp(acctCtx, http.StatusConflict, httpx.CodeConflict, "approval card has expired and can no longer be answered"),
+		)
+	}
+
+	if auditErr := h.recordAuditFailClosed(acctCtx, AuditEntry{
+		Actor:   safeActorID(principal),
+		BotID:   target.BotID,
+		RunID:   rec.RunID,
+		Action:  "approval.answer",
+		Kind:    rec.Kind,
+		Target:  rec.ID,
+		Outcome: "answered_cloud",
+	}); auditErr != nil {
+		h.log(acctCtx, slog.LevelError, acctID, target.BotID, rec.RunID, "audit_unavailable")
+		return answerProblemResp(http.StatusServiceUnavailable,
+			problemResp(acctCtx, http.StatusServiceUnavailable, httpx.CodeUnavailable, "audit log unavailable"),
+		)
+	}
+
+	answeredByULID := canonicalAnsweredByULID(principal)
+	var updated approvalsstore.Approval
+	var err error
+	if answerer, ok := h.repo.(atomicApprovalAnswerer); ok {
+		updated, err = answerer.Answer(acctCtx, rec.ID, parsed.answer, answeredByULID, now)
+	} else {
+		updated = rec
+		updated.Status = approvalsstore.ApprovalStatusAnswered
+		ans := parsed.answer
+		updated.Answer = &ans
+		if answeredByULID != "" {
+			by := answeredByULID
+			updated.AnsweredBy = &by
+		} else {
+			updated.AnsweredBy = nil
+		}
+		updated.AnsweredAt = &now
+		if parsed.note != "" {
+			detailMap := cloneOrNewDetailMap(toGenApproval(updated).Detail)
+			detailMap["answer_note"] = parsed.note
+			if raw, mErr := json.Marshal(detailMap); mErr == nil {
+				updated.Detail = approvalsstore.JSONBytes(raw)
+			}
+		}
+		err = h.repo.Put(acctCtx, updated)
+	}
+	if err != nil {
+		if errors.Is(err, ports.ErrConflict) {
+			return answerProblemResp(http.StatusConflict,
+				problemResp(acctCtx, http.StatusConflict, httpx.CodeApprovalAlreadyAnswered, "approval card is already answered"),
+			)
+		}
+		if errors.Is(err, ports.ErrNotFound) {
+			return answerProblemResp(http.StatusNotFound,
+				problemResp(acctCtx, http.StatusNotFound, httpx.CodeNotFound, "approval not found"),
+			)
+		}
+		h.log(acctCtx, slog.LevelError, acctID, target.BotID, rec.RunID, "cloud_answer_store_error")
+		return answerProblemResp(http.StatusInternalServerError,
+			problemResp(acctCtx, http.StatusInternalServerError, httpx.CodeInternal, "failed to persist approval answer"),
+		)
+	}
+
+	if parsed.note != "" {
+		// Best-effort attach note into detail when atomic Answer path was used.
+		detailMap := cloneOrNewDetailMap(toGenApproval(updated).Detail)
+		if _, exists := detailMap["answer_note"]; !exists {
+			detailMap["answer_note"] = parsed.note
+			if raw, mErr := json.Marshal(detailMap); mErr == nil {
+				updated.Detail = approvalsstore.JSONBytes(raw)
+				_ = h.repo.Put(acctCtx, updated)
+			}
+		}
+	}
+
+	if h.bus != nil {
+		payload, _ := json.Marshal(map[string]any{
+			"approval_id": rec.ID,
+			"account_id":  acctID,
+			"answer":      parsed.answer,
+			"answered_by": answeredByULID,
+			"note":        parsed.note,
+			"answered_at": now.Format(time.RFC3339Nano),
+		})
+		_ = h.bus.Publish(acctCtx, CloudApprovalAnswerTopic(acctID, rec.ID), payload)
+	}
+
+	h.log(acctCtx, slog.LevelInfo, acctID, target.BotID, rec.RunID, "answered_cloud")
+	return gen.AnswerApproval200JSONResponse{
+		Body: toGenApproval(updated),
+		Headers: gen.AnswerApproval200ResponseHeaders{
+			XHugoVersion: strPtr(buildinfo.FullVersion()),
+			XHugoCommit:  strPtr(buildinfo.ShortHash()),
+		},
+	}
 }
 
 func (h *Handler) forwardLiveAnswer(
@@ -1357,6 +1531,7 @@ func WireApp(a *app.App) {
 		Audit:            NewAuditChainRecorder(appStore.AuditChain()),
 		Forwarder:        a.Forwarder,
 		Commands:         commands,
+		Bus:              a.Bus,
 		Runs:             runsRepo,
 		Leases:           leasesRepo,
 		Clock:            a.Clock,

@@ -1671,6 +1671,9 @@ func (t *Toolset) enforcePolicyAndApproval(
 }
 
 func (t *Toolset) isRunTainted(ctx context.Context, tc loop.ToolContext) bool {
+	if tc.Tainted {
+		return true
+	}
 	if isUntrustedOrigin(tc.Origin) {
 		return true
 	}

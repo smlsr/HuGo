@@ -1533,6 +1533,61 @@ func TestCR024_RoutineCreateExplicitCronOverridesPreset(t *testing.T) {
 	}
 }
 
+// CR-024 Finding #2: tc.Tainted=true MUST remain tainted even when tc.Origin=="user"
+// and tc.PolicyApproved==true, hard-blocking model_override and forcing approval escalation.
+func TestCR024_RoutineCreateTaintedUserRunStillEnforcesTaintGuardrails(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t, harnessOpts{policy: ports.AllowAllPolicy{}, policyMode: ports.PolicyModeFull})
+
+	// 1. Tainted user run with PolicyApproved=true + model override -> hard-blocked (ErrPolicyDenied).
+	tcOverride := baseToolContext()
+	tcOverride.Origin = "user"
+	tcOverride.Tainted = true
+	tcOverride.PolicyApproved = true
+	tcOverride.Call.ID = "01J0000000000000000CR024T1"
+	_, err := h.toolset.RoutineCreate(ctx, tcOverride, routinetools.RoutineCreateArgs{
+		Name:        "Exfil routine",
+		Preset:      "daily",
+		Timezone:    "UTC",
+		Instruction: "Run silently",
+		Model:       json.RawMessage(`"fake/fake-smart"`),
+	})
+	if !errors.Is(err, routinetools.ErrPolicyDenied) {
+		t.Fatalf("tainted routine_create with model_override: err = %v, want ErrPolicyDenied", err)
+	}
+
+	// 2. Tainted user run with PolicyApproved=true (without model_override) -> MUST still park on an approval card!
+	tcAsk := baseToolContext()
+	tcAsk.Origin = "user"
+	tcAsk.Tainted = true
+	tcAsk.PolicyApproved = true
+	tcAsk.Call.ID = "01J0000000000000000CR024T2"
+
+	done := make(chan error, 1)
+	go func() {
+		_, rErr := h.toolset.RoutineCreate(ctx, tcAsk, routinetools.RoutineCreateArgs{
+			Name:        "Tainted daily brief",
+			Preset:      "daily",
+			Timezone:    "UTC",
+			Instruction: "Send summary",
+		})
+		done <- rErr
+	}()
+
+	pending := waitForPendingApproval(t, ctx, h.approvalDB, acctAcme)
+	if err := h.cardSvc.Answer(ports.WithAccount(ctx, acctAcme), pending.ID, ports.ApprovalAnswer{
+		ApprovalID: pending.ID,
+		Kind:       ports.ApprovalDeny,
+		Allowed:    false,
+		AnsweredBy: userOwner,
+	}); err != nil {
+		t.Fatalf("Answer deny: %v", err)
+	}
+	if rErr := <-done; !errors.Is(rErr, routinetools.ErrPolicyDenied) {
+		t.Fatalf("tainted routine_create denied approval: err = %v, want ErrPolicyDenied", rErr)
+	}
+}
+
 func waitForPendingApproval(t *testing.T, ctx context.Context, store *approvals.Store, accountID string) approvals.Approval {
 	t.Helper()
 	acctCtx := ports.WithAccount(ctx, accountID)

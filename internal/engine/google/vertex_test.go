@@ -480,3 +480,186 @@ func TestAC4_Gemini3GlobalRoutingAndThoughtSignatureRoundTrip(t *testing.T) {
 		t.Fatalf("Turn 2 request body did not replay thoughtSignature %q: %s", wantSigB64, string(secondBody))
 	}
 }
+
+func TestCR024_VertexModelsPropagatesErrorsOnCustomBaseURLAndAuthFailures(t *testing.T) {
+	// 1. Custom BaseURL returning HTTP 401 MUST return an auth error, never DefaultCatalog().
+	authSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":{"code":401,"message":"invalid credentials"}}`))
+	}))
+	defer authSrv.Close()
+
+	drvAuth, err := New(context.Background(), Config{
+		BackendMode:     BackendModeVertex,
+		VertexProjectID: DefaultVertexProjectID,
+		VertexRegion:    GlobalVertexLocation,
+		BaseURL:         authSrv.URL + "/",
+		VertexVerifier:  func(context.Context, string, string) error { return nil },
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, err := drvAuth.Models(context.Background()); err == nil {
+		t.Fatal("expected Models() against 401 BaseURL to return error, got nil")
+	}
+
+	// 2. Custom BaseURL returning HTTP 404 MUST return an error (BaseURL is explicitly set).
+	notFoundSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":{"code":404,"message":"not found"}}`))
+	}))
+	defer notFoundSrv.Close()
+
+	drv404, err := New(context.Background(), Config{
+		BackendMode:     BackendModeVertex,
+		VertexProjectID: DefaultVertexProjectID,
+		VertexRegion:    GlobalVertexLocation,
+		BaseURL:         notFoundSrv.URL + "/",
+		VertexVerifier:  func(context.Context, string, string) error { return nil },
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, err := drv404.Models(context.Background()); err == nil {
+		t.Fatal("expected Models() against explicit 404 BaseURL to return error, got nil")
+	}
+
+	// 3. Cancelled context MUST propagate context.Canceled rather than returning DefaultCatalog().
+	cancelledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := drvAuth.Models(cancelledCtx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Models(cancelledCtx) err = %v, want context.Canceled", err)
+	}
+}
+
+func TestCR024_Gemini3ThoughtSignatureFromPrecedingThoughtAndTrailingChunkBackfillsToolCall(t *testing.T) {
+	wantSigBytes := []byte("vertex-trailing-thought-sig-xyz")
+	wantSigB64 := base64.StdEncoding.EncodeToString(wantSigBytes)
+
+	var (
+		mu         sync.Mutex
+		turn       int
+		secondBody []byte
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		turn++
+		curTurn := turn
+		if curTurn == 2 {
+			secondBody = append([]byte(nil), body...)
+		}
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		if curTurn == 1 {
+			// Chunk 1: functionCall without signature; Chunk 2: trailing signature-only empty text part.
+			c1 := map[string]any{
+				"candidates": []any{
+					map[string]any{
+						"content": map[string]any{
+							"role": "model",
+							"parts": []any{
+								map[string]any{
+									"functionCall": map[string]any{
+										"id":   "fc-trailing-1",
+										"name": "kv_get",
+										"args": map[string]any{"key": "status"},
+									},
+								},
+							},
+						},
+					},
+				},
+			}
+			c2 := map[string]any{
+				"candidates": []any{
+					map[string]any{
+						"content": map[string]any{
+							"role": "model",
+							"parts": []any{
+								map[string]any{
+									"text":             "",
+									"thoughtSignature": wantSigB64,
+								},
+							},
+						},
+						"finishReason": "STOP",
+					},
+				},
+			}
+			b1, _ := json.Marshal(c1)
+			b2, _ := json.Marshal(c2)
+			_, _ = w.Write([]byte("data: " + string(b1) + "\n\ndata: " + string(b2) + "\n\n"))
+			return
+		}
+		cFinal := map[string]any{
+			"candidates": []any{
+				map[string]any{
+					"content": map[string]any{
+						"role":  "model",
+						"parts": []any{map[string]any{"text": "Recovered trailing signature!"}},
+					},
+					"finishReason": "STOP",
+				},
+			},
+		}
+		bf, _ := json.Marshal(cFinal)
+		_, _ = w.Write([]byte("data: " + string(bf) + "\n\n"))
+	}))
+	defer srv.Close()
+
+	drv, err := New(context.Background(), Config{
+		BackendMode:     BackendModeVertex,
+		VertexProjectID: DefaultVertexProjectID,
+		VertexRegion:    GlobalVertexLocation,
+		BaseURL:         srv.URL + "/",
+		VertexVerifier:  func(context.Context, string, string) error { return nil },
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	turn1, err := drv.Stream(context.Background(), ports.TurnRequest{
+		Model:    "gemini-3-flash-preview",
+		Messages: []ports.Message{{Role: ports.RoleUser, Blocks: []ports.ContentBlock{ports.TextBlock("check")}}},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Turn 1 Stream: %v", err)
+	}
+	calls := turn1.ToolCalls()
+	if len(calls) != 1 {
+		t.Fatalf("expected 1 tool call, got %d", len(calls))
+	}
+	if calls[0].ThoughtSignature != wantSigB64 {
+		t.Fatalf("backfilled ThoughtSignature = %q, want %q", calls[0].ThoughtSignature, wantSigB64)
+	}
+
+	_, err = drv.Stream(context.Background(), ports.TurnRequest{
+		Model: "gemini-3-flash-preview",
+		Messages: []ports.Message{
+			{Role: ports.RoleUser, Blocks: []ports.ContentBlock{ports.TextBlock("check")}},
+			*turn1,
+			{
+				Role: ports.RoleTool,
+				Blocks: []ports.ContentBlock{{
+					Kind: ports.BlockKindToolResult,
+					ToolOutput: &ports.ToolOutput{
+						ToolCallID: calls[0].ID,
+						ToolName:   calls[0].Name,
+						Content:    `{"ok":true}`,
+					},
+				}},
+			},
+		},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Turn 2 Stream: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !strings.Contains(string(secondBody), wantSigB64) {
+		t.Fatalf("Turn 2 request did not replay backfilled thoughtSignature %q: %s", wantSigB64, string(secondBody))
+	}
+}

@@ -282,32 +282,30 @@ func WireApp(a *app.App) {
 					cfg.Runs = bStore.Runs()
 					a.Repos.Register("bots.runs", cfg.Runs)
 				}
-				if cfg.CloudExecutor == nil && bStore != nil {
-					if exec, execErr := NewCloudExecutor(CloudExecutorConfig{
-						Env:           a.Config.Env,
-						DB:            db,
-						Dialect:       coreSt.Dialect(),
-						Bots:          bStore.Bots(),
-						Conversations: bStore.Conversations(),
-						Messages:      bStore.Messages(),
-						Runs:          bStore.Runs(),
-						Blobs:         a.Blobs,
-						Bus:           a.Bus,
-						Clock:         a.Clock,
-						Telemetry:     a.Telemetry,
-						Logger:        a.Logger,
-					}); execErr == nil {
-						cfg.CloudExecutor = exec
-						a.Repos.Register("runs.cloud_executor", exec)
-						a.AddCloser(exec.Close)
+				var devicesRepo ports.DeviceRepo[devices.Device]
+				if rawDevStore, ok := a.Repos.Lookup("devices.store"); ok {
+					if ds, ok := rawDevStore.(*devices.Store); ok && ds != nil {
+						devicesRepo = ds.Devices
+						if cfg.BotLeases == nil {
+							cfg.BotLeases = ds.BotLeases
+						}
+						if cfg.DeviceEvents == nil {
+							cfg.DeviceEvents = ds.DeviceEvents
+						}
+						if cfg.Commands == nil {
+							cfg.Commands = deviceCommandsAdapter{repo: ds.Commands}
+						}
 					}
 				}
-				if cfg.BotLeases == nil || cfg.DeviceEvents == nil || cfg.Commands == nil {
+				if devicesRepo == nil || cfg.BotLeases == nil || cfg.DeviceEvents == nil || cfg.Commands == nil {
 					dDialect := devices.DialectPostgres
 					if coreSt.Dialect() == corestore.DialectSQLite {
 						dDialect = devices.DialectSQLite
 					}
 					if dStore, err := devices.NewStore(db, dDialect, devices.WithClock(a.Clock), devices.WithLogger(a.Logger)); err == nil {
+						if devicesRepo == nil {
+							devicesRepo = dStore.Devices
+						}
 						if cfg.BotLeases == nil {
 							cfg.BotLeases = dStore.BotLeases
 						}
@@ -341,6 +339,31 @@ func WireApp(a *app.App) {
 							a.Repos.Register("billing.store", billStore)
 							a.Repos.Register("billing.meter", m)
 						}
+					}
+				}
+				if cfg.CloudExecutor == nil && bStore != nil {
+					if exec, execErr := NewCloudExecutor(CloudExecutorConfig{
+						Env:           a.Config.Env,
+						DB:            db,
+						Dialect:       coreSt.Dialect(),
+						Bots:          bStore.Bots(),
+						Conversations: bStore.Conversations(),
+						Messages:      bStore.Messages(),
+						Runs:          bStore.Runs(),
+						Devices:       devicesRepo,
+						DeviceEvents:  cfg.DeviceEvents,
+						UsageMeter:    cfg.UsageMeter,
+						Blobs:         a.Blobs,
+						Bus:           a.Bus,
+						Clock:         a.Clock,
+						Telemetry:     a.Telemetry,
+						Logger:        a.Logger,
+					}); execErr == nil {
+						cfg.CloudExecutor = exec
+						a.Repos.Register("runs.cloud_executor", exec)
+						a.AddCloser(exec.Close)
+					} else if a.Logger != nil {
+						a.Logger.Error("wire cloud executor failed", slog.String("err", execErr.Error()))
 					}
 				}
 			}
@@ -442,13 +465,19 @@ func (h *Handler) cancelRun(w http.ResponseWriter, r *http.Request, runId string
 		return
 	}
 
-	if h.cloudExecutor != nil && h.cloudExecutor.Cancel(acctID, run.ID) {
-		now := h.clock.Now().UTC()
-		run.Status = "cancelled"
-		run.EndedAt = &now
-		_ = h.runs.Put(ctx, run)
-		dto := h.buildRunDTO(ctx, run)
-		h.logOutcome(ctx, acctID, run.BotID, run.ID, "cancelRun", "cloud_cancelled")
+	cancelCloud := func() bool {
+		updated, cancelErr := h.cloudExecutor.CancelAndPersist(ctx, acctID, run.ID, reason)
+		if cancelErr != nil {
+			if errors.Is(cancelErr, ports.ErrConflict) {
+				h.logOutcome(ctx, acctID, run.BotID, run.ID, "cancelRun", "conflict")
+				httpx.ErrorContext(w, ctx, http.StatusConflict, httpx.CodeConflict, fmt.Errorf("run %s is already in terminal state %s", updated.ID, updated.Status))
+				return true
+			}
+			h.writeRepoError(w, r, ctx, acctID, run.BotID, run.ID, "cancelRun", cancelErr)
+			return true
+		}
+		dto := h.buildRunDTO(ctx, updated)
+		h.logOutcome(ctx, acctID, updated.BotID, updated.ID, "cancelRun", "cloud_cancelled")
 		ver := buildinfo.FullVersion()
 		_ = (gen.CancelRun200JSONResponse{
 			Body: dto,
@@ -456,7 +485,13 @@ func (h *Handler) cancelRun(w http.ResponseWriter, r *http.Request, runId string
 				XHugoVersion: &ver,
 			},
 		}).VisitCancelRunResponse(w)
-		return
+		return true
+	}
+
+	if h.cloudExecutor != nil && (h.cloudExecutor.HasStream(acctID, run.ID) || h.cloudExecutor.HasPersistedCloudEvents(ctx, acctID, run.ID)) {
+		if cancelCloud() {
+			return
+		}
 	}
 
 	deviceID := h.resolveActiveDeviceID(ctx, run.BotID)
@@ -473,6 +508,15 @@ func (h *Handler) cancelRun(w http.ResponseWriter, r *http.Request, runId string
 		if !errors.Is(fwdErr, ports.ErrBotOffline) {
 			h.logOutcome(ctx, acctID, run.BotID, run.ID, "cancelRun", "forward_error")
 			httpx.FromError(w, r, fwdErr)
+			return
+		}
+		if h.cloudExecutor != nil && h.cloudExecutor.IsCloudRun(ctx, acctID, run) {
+			if cancelCloud() {
+				return
+			}
+		}
+	} else if h.cloudExecutor != nil && h.cloudExecutor.IsCloudRun(ctx, acctID, run) {
+		if cancelCloud() {
 			return
 		}
 	}
@@ -550,23 +594,41 @@ func (h *Handler) StreamRunEvents(w http.ResponseWriter, r *http.Request, runId 
 			h.logOutcome(ctx, acctID, run.BotID, run.ID, "streamRunEvents", "cloud_streamed")
 			return
 		}
+		if h.cloudExecutor != nil && h.cloudExecutor.HasPersistedCloudEvents(ctx, acctID, run.ID) {
+			if h.cloudExecutor.StreamRemoteSSE(w, r, acctID, run, sinceSeq) {
+				h.logOutcome(ctx, acctID, run.BotID, run.ID, "streamRunEvents", "cloud_streamed_remote")
+				return
+			}
+		}
 		deviceID := h.resolveActiveDeviceID(ctx, run.BotID)
-		if h.forwarder == nil || deviceID == "" {
-			h.logOutcome(ctx, acctID, run.BotID, run.ID, "streamRunEvents", "bot_offline")
-			httpx.FromError(w, r, ports.ErrBotOffline)
+		if h.forwarder != nil && deviceID != "" {
+			fwdErr := h.forwarder.Forward(w, r.WithContext(ctx), deviceID)
+			if fwdErr == nil {
+				h.logOutcome(ctx, acctID, run.BotID, run.ID, "streamRunEvents", "forwarded")
+				return
+			}
+			if errors.Is(fwdErr, ports.ErrBotOffline) {
+				if h.cloudExecutor != nil && h.cloudExecutor.IsCloudRun(ctx, acctID, run) {
+					if h.cloudExecutor.StreamRemoteSSE(w, r, acctID, run, sinceSeq) {
+						h.logOutcome(ctx, acctID, run.BotID, run.ID, "streamRunEvents", "cloud_streamed_remote")
+						return
+					}
+				}
+				h.logOutcome(ctx, acctID, run.BotID, run.ID, "streamRunEvents", "bot_offline")
+			} else {
+				h.logOutcome(ctx, acctID, run.BotID, run.ID, "streamRunEvents", "forward_error")
+			}
+			httpx.FromError(w, r, fwdErr)
 			return
 		}
-		fwdErr := h.forwarder.Forward(w, r.WithContext(ctx), deviceID)
-		if fwdErr == nil {
-			h.logOutcome(ctx, acctID, run.BotID, run.ID, "streamRunEvents", "forwarded")
-			return
+		if h.cloudExecutor != nil && h.cloudExecutor.IsCloudRun(ctx, acctID, run) {
+			if h.cloudExecutor.StreamRemoteSSE(w, r, acctID, run, sinceSeq) {
+				h.logOutcome(ctx, acctID, run.BotID, run.ID, "streamRunEvents", "cloud_streamed_remote")
+				return
+			}
 		}
-		if errors.Is(fwdErr, ports.ErrBotOffline) {
-			h.logOutcome(ctx, acctID, run.BotID, run.ID, "streamRunEvents", "bot_offline")
-		} else {
-			h.logOutcome(ctx, acctID, run.BotID, run.ID, "streamRunEvents", "forward_error")
-		}
-		httpx.FromError(w, r, fwdErr)
+		h.logOutcome(ctx, acctID, run.BotID, run.ID, "streamRunEvents", "bot_offline")
+		httpx.FromError(w, r, ports.ErrBotOffline)
 		return
 	}
 
