@@ -175,6 +175,10 @@ type Config struct {
 	// budget telemetry (and fallback SyncEventsCounter when unset).
 	Instruments *telemetry.Instruments
 
+	// ServiceName stamps the service attribute on usage.recorded and
+	// usage.budget.* logs (defaults to "hugo-cloud-hub").
+	ServiceName string
+
 	// SyncEventsCounter records hugo.sync.events with low-cardinality attribute
 	// type_class (zero entity IDs).
 	SyncEventsCounter telemetry.Int64Counter
@@ -213,6 +217,7 @@ type Ingestor struct {
 	logger            *slog.Logger
 	tracer            trace.Tracer
 	instruments       *telemetry.Instruments
+	serviceName       string
 	syncEventsCounter telemetry.Int64Counter
 	defaultMarkupBPS  int
 	computeHeartbeat  time.Duration
@@ -278,6 +283,10 @@ func New(cfg Config) (*Ingestor, error) {
 	if syncCounter == (telemetry.Int64Counter{}) && cfg.Instruments != nil {
 		syncCounter = cfg.Instruments.SyncEvents
 	}
+	serviceName := strings.TrimSpace(cfg.ServiceName)
+	if serviceName == "" {
+		serviceName = "hugo-cloud-hub"
+	}
 
 	return &Ingestor{
 		db:                cfg.DB,
@@ -290,6 +299,7 @@ func New(cfg Config) (*Ingestor, error) {
 		logger:            logger,
 		tracer:            tracer,
 		instruments:       cfg.Instruments,
+		serviceName:       serviceName,
 		syncEventsCounter: syncCounter,
 		defaultMarkupBPS:  defaultMarkupBPS,
 		computeHeartbeat:  heartbeat,
@@ -1156,6 +1166,7 @@ func WireApp(a *app.App) {
 		Logger:            a.Logger,
 		TracerProvider:    tracerProvider,
 		Instruments:       inst,
+		ServiceName:       a.Config.ServiceName,
 		SyncEventsCounter: syncCounter,
 		DefaultMarkupBPS:  defaultMarkupBPS,
 		ComputeHeartbeat:  heartbeat,

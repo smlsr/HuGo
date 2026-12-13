@@ -12,6 +12,7 @@ import (
 	"gorm.io/gorm/clause"
 
 	"github.com/hugo-ai/hugo/api/gen"
+	"github.com/hugo-ai/hugo/internal/routines/fire"
 	"github.com/hugo-ai/hugo/internal/store/approvals"
 	"github.com/hugo-ai/hugo/internal/store/bots"
 	"github.com/hugo-ai/hugo/internal/store/routines"
@@ -691,12 +692,11 @@ func projectApprovalAnsweredTx(tx *gorm.DB, acct string, env gen.EventEnvelope) 
 }
 
 func isFinalRoutineStatus(status string) bool {
-	switch strings.ToLower(strings.TrimSpace(status)) {
-	case "done", "failed", "cancelled", "interrupted", "skipped":
+	s := strings.ToLower(strings.TrimSpace(status))
+	if fire.RunStatus(s).IsTerminal() {
 		return true
-	default:
-		return false
 	}
+	return s == "interrupted"
 }
 
 func isNonInitialRoutineStatus(status string) bool {

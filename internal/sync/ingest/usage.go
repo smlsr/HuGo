@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,7 +20,12 @@ import (
 	"github.com/hugo-ai/hugo/pkg/ports"
 )
 
-const accountSweepPageSize = 500
+const (
+	accountSweepPageSize    = 500
+	lifecycleScanPageSize   = 100
+	maxLifecycleScanPages   = 10
+	lifecycleClockSkewSlack = 5 * time.Minute
+)
 
 // pendingUsageRecord pairs a CR-012 usage_ledger write with an optional
 // client-reported BYOK provider cost estimate used only when no global
@@ -30,6 +36,7 @@ type pendingUsageRecord struct {
 }
 
 type computeCursorPoint struct {
+	At         time.Time
 	End        time.Time
 	Transition string
 }
@@ -366,25 +373,77 @@ func (ing *Ingestor) projectComputerStateTx(
 	isHeartbeat := newState == "running" && prevState == "running"
 	isWake := newState == "running" && prevState != "running"
 
+	hb := ing.computeHeartbeat
+	if hb <= 0 {
+		hb = DefaultComputeHeartbeat
+	}
+
 	if isTerminalStop || isHeartbeat {
 		var existingPtr *computers.Computer
 		if found {
 			existingPtr = &existing
 		}
-		cursor, cErr := resolveComputeBillingCursorTx(tx, acct, computerID, existingPtr, txBilledEnd, env.DeviceID, env.Seq)
+		cursor, cErr := resolveComputeBillingCursorTx(tx, acct, computerID, existingPtr, hb, now, txBilledEnd, env.DeviceID, env.Seq)
 		if cErr != nil {
 			return cErr
 		}
-		winStart, _, secs := resolveComputeWindow(ev, cursor, at)
-		if secs > 0 {
-			transition := "heartbeat"
-			if isTerminalStop {
-				transition = "stop"
-			}
-			if rec, ok := buildComputeUsageRecord(acct, compView, winStart, secs, env, ev, transition); ok {
-				if err := ing.recordUsageItemTx(ctx, tx, acct, now, pendingUsageRecord{Record: rec}, txBilledEnd, post); err != nil {
-					return err
+		if isTerminalStop {
+			winStart, _, secs := resolveComputeWindow(ev, cursor, at, true)
+			if secs > 0 {
+				if rec, ok := buildComputeUsageRecord(acct, compView, winStart, secs, env, ev, "stop"); ok {
+					if err := ing.recordUsageItemTx(ctx, tx, acct, now, pendingUsageRecord{Record: rec}, txBilledEnd, post); err != nil {
+						return err
+					}
 				}
+			} else if txBilledEnd != nil {
+				// Record an intra-tx zero-second stop boundary so subsequent
+				// events in the same batch never bridge across this stop even
+				// when it lands on a heartbeat boundary or slightly before
+				// latestBilled.End due to clock skew.
+				prev := txBilledEnd[computerID]
+				stopEnd := at
+				if cursor.After(stopEnd) {
+					stopEnd = cursor
+				}
+				if prev.End.After(stopEnd) {
+					stopEnd = prev.End
+				}
+				txBilledEnd[computerID] = computeCursorPoint{
+					At:         at,
+					End:        stopEnd,
+					Transition: "stop",
+				}
+			}
+		} else if strings.TrimSpace(ev.WindowStart) != "" || ev.Seconds > 0 {
+			// Explicit window/seconds heartbeat: bill whole elapsed seconds
+			// without rounding sub-second intervals up past at.
+			winStart, _, secs := resolveComputeWindow(ev, cursor, at, false)
+			if secs > 0 {
+				if rec, ok := buildComputeUsageRecord(acct, compView, winStart, secs, env, ev, "heartbeat"); ok {
+					if err := ing.recordUsageItemTx(ctx, tx, acct, now, pendingUsageRecord{Record: rec}, txBilledEnd, post); err != nil {
+						return err
+					}
+				}
+			}
+		} else if !cursor.IsZero() {
+			// Implicit running -> running heartbeat: slice strictly into
+			// complete ComputeHeartbeat intervals matching MeterRunningComputers
+			// so sub-interval events leave remainder unbilled until the next
+			// full heartbeat or terminal stop and never collide on RFC3339 keys.
+			end := parseOptionalTime(ev.WindowEnd, at).UTC()
+			cur := cursor.UTC()
+			hbSecs := int64(hb / time.Second)
+			if hbSecs <= 0 {
+				hbSecs = 1
+			}
+			step := time.Duration(hbSecs) * time.Second
+			for !cur.Add(step).After(end) {
+				if rec, ok := buildComputeUsageRecord(acct, compView, cur, hbSecs, env, ev, "heartbeat"); ok {
+					if err := ing.recordUsageItemTx(ctx, tx, acct, now, pendingUsageRecord{Record: rec}, txBilledEnd, post); err != nil {
+						return err
+					}
+				}
+				cur = cur.Add(step)
 			}
 		}
 	}
@@ -450,11 +509,16 @@ func (ing *Ingestor) MeterRunningComputers(ctx context.Context, now time.Time) (
 		txBilledEnd := make(map[string]computeCursorPoint, len(rows))
 		for i := range rows {
 			comp := rows[i]
-			cursor, cErr := resolveComputeBillingCursorTx(tx, acct, comp.ID, &comp, txBilledEnd, "", 0)
+			cursor, cErr := resolveComputeBillingCursorTx(tx, acct, comp.ID, &comp, hb, now, txBilledEnd, "", 0)
 			if cErr != nil {
 				return cErr
 			}
-			if cursor.IsZero() || cursor.Add(hb).After(now) {
+			hbSecs := int64(hb / time.Second)
+			if hbSecs <= 0 {
+				hbSecs = 1
+			}
+			step := time.Duration(hbSecs) * time.Second
+			if cursor.IsZero() || cursor.Add(step).After(now) {
 				continue
 			}
 			size := strings.ToLower(strings.TrimSpace(comp.Size))
@@ -462,15 +526,14 @@ func (ing *Ingestor) MeterRunningComputers(ctx context.Context, now time.Time) (
 				size = defaultComputeSize(entitlements.NormalizeProvider(comp.Provider))
 			}
 			comp.Size = size
-			for !cursor.Add(hb).After(now) {
-				secs := int64(hb / time.Second)
-				if rec, ok := buildComputeUsageRecord(acct, comp, cursor, secs, gen.EventEnvelope{At: cursor.Add(hb)}, computerStatePayload{}, "heartbeat"); ok {
+			for !cursor.Add(step).After(now) {
+				if rec, ok := buildComputeUsageRecord(acct, comp, cursor, hbSecs, gen.EventEnvelope{At: cursor.Add(step)}, computerStatePayload{}, "heartbeat"); ok {
 					if err := ing.recordUsageItemTx(ctx, tx, acct, now, pendingUsageRecord{Record: rec}, txBilledEnd, &post); err != nil {
 						return err
 					}
 					emitted++
 				}
-				cursor = cursor.Add(hb)
+				cursor = cursor.Add(step)
 			}
 		}
 		return nil
@@ -580,14 +643,28 @@ func (ing *Ingestor) RunComputeHeartbeatLoop(ctx context.Context) error {
 
 // resolveComputeBillingCursorTx determines the start timestamp of the next
 // unbilled compute interval without mutating computers.last_active_at.
+//
+// Invariants:
+//   - Never bridge across stopped intervals, whether the stop/wake occurred via
+//     device_events (including zero-second or clock-skewed stops and wakes with
+//     heartbeat=true), usage_ledger stop rows, or DB-only lifecycle.Manager
+//     sleep/wake transitions where computers.last_active_at advances by >= hb.
+//   - Preserve in-session Wake() bumps (< hb past latestBilled.End) so live
+//     running companions never drop unbilled runtime.
 func resolveComputeBillingCursorTx(
 	tx *gorm.DB,
 	acct, computerID string,
 	comp *computers.Computer,
+	hb time.Duration,
+	now time.Time,
 	txBilledEnd map[string]computeCursorPoint,
 	excludeDeviceID string,
 	excludeSeq int64,
 ) (time.Time, error) {
+	if hb <= 0 {
+		hb = DefaultComputeHeartbeat
+	}
+
 	var latestBilled computeCursorPoint
 
 	var lastRow struct {
@@ -607,9 +684,11 @@ func resolveComputeBillingCursorTx(
 		if lastRow.Seconds != nil && *lastRow.Seconds > 0 {
 			secs = *lastRow.Seconds
 		}
-		end := lastRow.At.UTC().Add(time.Duration(secs) * time.Second)
+		start := lastRow.At.UTC()
+		end := start.Add(time.Duration(secs) * time.Second)
 		tags := unmarshalUsageTags(lastRow.Tags)
 		latestBilled = computeCursorPoint{
+			At:         start,
 			End:        end,
 			Transition: strings.ToLower(strings.TrimSpace(tags["transition"])),
 		}
@@ -623,15 +702,35 @@ func resolveComputeBillingCursorTx(
 		latestBilled = pt
 	}
 
+	// Compute a tight SQL lower bound on device_events.received_at while
+	// allowing clock skew around the latest billed window (and handling fixed
+	// test clocks where now < latestBilled.At).
+	var lowerBound time.Time
+	if !latestBilled.At.IsZero() {
+		ref := latestBilled.At
+		if !now.IsZero() && now.Before(ref) {
+			ref = now.UTC()
+		}
+		lowerBound = ref.Add(-lifecycleClockSkewSlack)
+	} else if comp != nil && !comp.CreatedAt.IsZero() {
+		ref := comp.CreatedAt.UTC()
+		if !now.IsZero() && now.Before(ref) {
+			ref = now.UTC()
+		}
+		lowerBound = ref.Add(-lifecycleClockSkewSlack)
+	}
+
 	lifecycleKind, lifecycleAt, err := findLatestComputerLifecycleEventTx(
-		tx, acct, computerID, latestBilled.End, excludeDeviceID, excludeSeq,
+		tx, acct, computerID, lowerBound, excludeDeviceID, excludeSeq,
 	)
 	if err != nil {
 		return time.Time{}, err
 	}
 
 	var compActive time.Time
+	compRunning := false
 	if comp != nil {
+		compRunning = strings.EqualFold(strings.TrimSpace(comp.State), "running")
 		if comp.LastActiveAt != nil && !comp.LastActiveAt.IsZero() {
 			compActive = comp.LastActiveAt.UTC()
 		} else if !comp.CreatedAt.IsZero() {
@@ -639,54 +738,85 @@ func resolveComputeBillingCursorTx(
 		}
 	}
 
+	// boundByCompActive advances the cursor to compActive when a companion's
+	// last_active_at jumped at least one heartbeat interval past base, which
+	// indicates a DB-only lifecycle.Manager stop+wake without device_events or
+	// a usage_ledger "stop" row, while preserving mid-interval Wake() touches.
+	boundByCompActive := func(base time.Time) time.Time {
+		if !compActive.IsZero() && !compActive.Before(base.Add(hb)) {
+			return compActive
+		}
+		return base
+	}
+
+	// postStopWakeCursor resolves a wake cursor after a recorded stop at stopAt.
+	postStopWakeCursor := func(stopAt time.Time) time.Time {
+		if !compActive.IsZero() && !compActive.Before(stopAt) && (compRunning || compActive.After(stopAt)) {
+			if !latestBilled.End.IsZero() && latestBilled.End.After(compActive) {
+				return latestBilled.End
+			}
+			return compActive
+		}
+		return time.Time{}
+	}
+
 	switch lifecycleKind {
 	case "start":
 		if !latestBilled.End.IsZero() && latestBilled.End.After(lifecycleAt) {
-			return latestBilled.End, nil
+			if latestBilled.Transition == "stop" {
+				return postStopWakeCursor(latestBilled.End), nil
+			}
+			return boundByCompActive(latestBilled.End), nil
 		}
-		return lifecycleAt, nil
+		return boundByCompActive(lifecycleAt), nil
 
 	case "stop":
-		if !latestBilled.End.IsZero() && latestBilled.End.After(lifecycleAt) {
-			return latestBilled.End, nil
+		// Only treat latestBilled as belonging to a post-stop session when its
+		// window START (At) is at or after lifecycleAt. Pre-stop windows whose
+		// End extends past a clock-skewed stop must never defeat the stop.
+		if !latestBilled.At.IsZero() && !latestBilled.At.Before(lifecycleAt) {
+			if latestBilled.Transition == "stop" {
+				return postStopWakeCursor(latestBilled.End), nil
+			}
+			return boundByCompActive(latestBilled.End), nil
 		}
-		if !compActive.IsZero() && !compActive.Before(lifecycleAt) {
-			return compActive, nil
-		}
-		return time.Time{}, nil
+		return postStopWakeCursor(lifecycleAt), nil
 
 	default:
-		if !latestBilled.End.IsZero() && latestBilled.Transition != "stop" {
-			return latestBilled.End, nil
-		}
-		if !compActive.IsZero() && (latestBilled.End.IsZero() || !compActive.Before(latestBilled.End)) {
+		if latestBilled.End.IsZero() {
 			return compActive, nil
 		}
-		return latestBilled.End, nil
+		if latestBilled.Transition == "stop" {
+			return postStopWakeCursor(latestBilled.End), nil
+		}
+		return boundByCompActive(latestBilled.End), nil
 	}
 }
 
 func findLatestComputerLifecycleEventTx(
 	tx *gorm.DB,
 	acct, computerID string,
-	since time.Time,
+	receivedSince time.Time,
 	excludeDeviceID string,
 	excludeSeq int64,
 ) (kind string, at time.Time, err error) {
-	const pageSize = 100
 	var (
-		hasCursor  bool
-		lastRecvAt time.Time
-		lastDevID  string
-		lastSeq    int64
-		bestKind   string
-		bestAt     time.Time
+		hasCursor   bool
+		lastRecvAt  time.Time
+		lastDevID   string
+		lastSeq     int64
+		bestKind    string
+		bestAt      time.Time
+		compIDBytes = []byte(computerID)
 	)
 
-	for {
+	for page := 0; page < maxLifecycleScanPages; page++ {
 		q := tx.Table("device_events").
 			Select("device_id, seq, payload, received_at").
 			Where("account_id = ? AND type = ?", acct, string(gen.EventTypeComputerState))
+		if !receivedSince.IsZero() {
+			q = q.Where("received_at >= ?", receivedSince)
+		}
 		if hasCursor {
 			q = q.Where(
 				"(received_at < ? OR (received_at = ? AND (device_id < ? OR (device_id = ? AND seq < ?))))",
@@ -694,7 +824,7 @@ func findLatestComputerLifecycleEventTx(
 			)
 		}
 		var rows []devices.DeviceEvent
-		if err := q.Order("received_at DESC, device_id DESC, seq DESC").Limit(pageSize).Find(&rows).Error; err != nil {
+		if err := q.Order("received_at DESC, device_id DESC, seq DESC").Limit(lifecycleScanPageSize).Find(&rows).Error; err != nil {
 			return "", time.Time{}, fmt.Errorf("lookup computer.state lifecycle events for %s: %w", computerID, err)
 		}
 		if len(rows) == 0 {
@@ -703,6 +833,9 @@ func findLatestComputerLifecycleEventTx(
 		for _, r := range rows {
 			devID := trimChar26(r.DeviceID)
 			if excludeDeviceID != "" && devID == excludeDeviceID && r.Seq == excludeSeq {
+				continue
+			}
+			if !bytes.Contains(r.Payload, compIDBytes) {
 				continue
 			}
 			var env gen.EventEnvelope
@@ -720,9 +853,6 @@ func findLatestComputerLifecycleEventTx(
 			if evAt.IsZero() {
 				evAt = r.ReceivedAt.UTC()
 			}
-			if !since.IsZero() && evAt.Before(since) {
-				continue
-			}
 			st := strings.ToLower(strings.TrimSpace(ev.State))
 			prev := strings.ToLower(strings.TrimSpace(ev.PreviousState))
 			var candKind string
@@ -730,7 +860,10 @@ func findLatestComputerLifecycleEventTx(
 			case "paused", "stopped", "gone":
 				candKind = "stop"
 			case "running":
-				if ev.Heartbeat || prev == "running" {
+				// Honor transitions from non-running states as start/wake even
+				// when heartbeat: true is set; skip only running->running or
+				// unset-previous-state heartbeats.
+				if prev == "running" || (prev == "" && ev.Heartbeat) {
 					continue
 				}
 				candKind = "start"
@@ -742,7 +875,10 @@ func findLatestComputerLifecycleEventTx(
 				bestAt = evAt
 			}
 		}
-		if len(rows) < pageSize {
+		// Rows are ordered descending by (received_at, device_id, seq); stop
+		// paging immediately once the latest matching lifecycle event for
+		// computerID has been found on this page.
+		if bestKind != "" || len(rows) < lifecycleScanPageSize {
 			break
 		}
 		tail := rows[len(rows)-1]
@@ -754,7 +890,7 @@ func findLatestComputerLifecycleEventTx(
 	return bestKind, bestAt, nil
 }
 
-func resolveComputeWindow(ev computerStatePayload, prevCursor, eventAt time.Time) (start, end time.Time, seconds int64) {
+func resolveComputeWindow(ev computerStatePayload, prevCursor, eventAt time.Time, allowSubSecondMin bool) (start, end time.Time, seconds int64) {
 	end = parseOptionalTime(ev.WindowEnd, eventAt).UTC()
 	if strings.TrimSpace(ev.WindowStart) != "" {
 		start = parseOptionalTime(ev.WindowStart, prevCursor).UTC()
@@ -771,7 +907,7 @@ func resolveComputeWindow(ev computerStatePayload, prevCursor, eventAt time.Time
 	} else if end.After(start) {
 		dur := end.Sub(start)
 		seconds = int64(dur / time.Second)
-		if seconds == 0 {
+		if seconds == 0 && allowSubSecondMin {
 			seconds = 1
 		}
 	}

@@ -81,17 +81,28 @@ func (ing *Ingestor) recordUsageItemTx(
 		}
 	}
 
-	if item.Record.Kind == ports.UsageKindComputer && item.Record.ComputerID != "" && item.Record.Seconds > 0 && txBilledEnd != nil {
-		end := item.Record.At.UTC().Add(time.Duration(item.Record.Seconds) * time.Second)
-		transition := ""
-		if item.Record.Tags != nil {
-			transition = strings.ToLower(strings.TrimSpace(item.Record.Tags["transition"]))
+	if item.Record.Kind == ports.UsageKindComputer && item.Record.ComputerID != "" && txBilledEnd != nil {
+		recAt := saved.At.UTC()
+		recSecs := saved.Seconds
+		recTags := saved.Tags
+		if recAt.IsZero() {
+			recAt = item.Record.At.UTC()
+			recSecs = item.Record.Seconds
+			recTags = item.Record.Tags
 		}
-		prev := txBilledEnd[item.Record.ComputerID]
-		if !end.Before(prev.End) {
-			txBilledEnd[item.Record.ComputerID] = computeCursorPoint{
-				End:        end,
-				Transition: transition,
+		if recSecs > 0 {
+			end := recAt.Add(time.Duration(recSecs) * time.Second)
+			transition := ""
+			if recTags != nil {
+				transition = strings.ToLower(strings.TrimSpace(recTags["transition"]))
+			}
+			prev := txBilledEnd[item.Record.ComputerID]
+			if !end.Before(prev.End) {
+				txBilledEnd[item.Record.ComputerID] = computeCursorPoint{
+					At:         recAt,
+					End:        end,
+					Transition: transition,
+				}
 			}
 		}
 	}
@@ -474,7 +485,7 @@ func (ing *Ingestor) emitUsageTelemetry(ctx context.Context, rec ports.UsageLedg
 			spanID = sc.SpanID().String()
 		}
 		ing.logger.LogAttrs(ctx, slog.LevelInfo, "usage.recorded",
-			slog.String("service", "hugo-cloud-hub"),
+			slog.String("service", ing.serviceName),
 			slog.String("version", buildinfo.FullVersion()),
 			slog.String("commit", buildinfo.ShortHash()),
 			slog.String("trace_id", traceID),
@@ -526,7 +537,7 @@ func (ing *Ingestor) emitBudgetEvent(ctx context.Context, evt ports.BudgetEvent)
 	}
 	if ing.logger != nil {
 		attrs := []slog.Attr{
-			slog.String("service", "hugo-cloud-hub"),
+			slog.String("service", ing.serviceName),
 			slog.String("version", buildinfo.FullVersion()),
 			slog.String("commit", buildinfo.ShortHash()),
 			slog.String("account_id", evt.AccountID),
