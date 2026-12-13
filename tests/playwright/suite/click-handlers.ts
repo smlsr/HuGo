@@ -755,6 +755,13 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
     await clickVisible(page, 'engine-add-key');
     await expect(page.getByTestId('engine-add-key-dialog')).toBeVisible();
   },
+  'S17:secret-info-trigger-<KEY>': async ({ page }) => {
+    const trigger = locateClickable(page, 'secret-info-trigger-<KEY>');
+    await expect(trigger).toBeVisible();
+    await trigger.click();
+    await expect(trigger).toHaveAttribute('aria-expanded', 'true');
+    await expect(page.locator('[data-testid^="secret-info-popover-"]').first()).toBeVisible();
+  },
   'S17:engine-google-mode-pick': async ({ page }) => {
     await selectNonCurrentOption(page, 'engine-google-mode-pick');
     await expect(page.getByTestId('engine-google-mode-status')).toBeVisible();
@@ -1441,6 +1448,11 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
     await clickVisible(page, 'platform-secret-create');
     await expect(page.getByTestId('platform-secret-create-form')).toBeVisible();
   },
+  'S41:platform-secret-set-<KEY>': async ({ page }) => {
+    await clickVisible(page, 'platform-secret-set-<KEY>');
+    await expect(page.getByTestId('platform-secret-create-form')).toBeVisible();
+    await expect(page.getByTestId('platform-secret-name-input')).not.toHaveValue('');
+  },
   'S41:platform-secret-rotate': async ({ page }) => {
     await clickVisible(page, 'platform-secret-rotate');
     await expect(page.getByTestId('platform-secret-rotate-form')).toBeVisible();
@@ -1455,6 +1467,13 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
   'S41:platform-secret-filter': async ({ page }) => {
     await fillAndVerify(page, 'platform-secret-filter', 'openai');
     await expect(page.getByTestId('platform-secret-list')).toContainText(/openai/i);
+  },
+  'S41:secret-info-trigger-<KEY>': async ({ page }) => {
+    const trigger = locateClickable(page, 'secret-info-trigger-<KEY>');
+    await expect(trigger).toBeVisible();
+    await trigger.click();
+    await expect(trigger).toHaveAttribute('aria-expanded', 'true');
+    await expect(page.locator('[data-testid^="secret-info-popover-"]').first()).toBeVisible();
   },
 
   // === S42 Platform OTel ===

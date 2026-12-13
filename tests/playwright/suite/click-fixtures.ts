@@ -3031,7 +3031,17 @@ async function installS41Fixture(page: Page): Promise<void> {
     if (url.includes('/rotate')) return json(route, { ...secrets[0], version: 2, rotated_at: FUTURE_ISO });
     if (url.includes('/revoke') || method === 'DELETE') return json(route, { ...secrets[0], status: 'revoked' });
     if (method === 'POST') return json(route, { id: 'psec_2', name: 'otel-export', provider: 'gcp', fingerprint: 'sha256:ef01', version: 1, status: 'active' }, 201);
-    return json(route, { items: secrets });
+    return json(route, {
+      items: secrets,
+      external_statuses: [
+        {
+          key: 'HUGO_GOOGLE_OIDC_CLIENT_SECRET',
+          configured: true,
+          source: 'gsm',
+          secret_ref: 'gsm:hugo-google-oidc-client-secret',
+        },
+      ],
+    });
   });
 }
 
