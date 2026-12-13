@@ -20,14 +20,14 @@ pnpm-workspace.yaml          JS/TS workspaces (`apps/web`, `apps/extension`, `pa
 turbo.json                   Turborepo task pipelines (`build`, `test`, `lint`)
 .github/CODEOWNERS           owners per top-level folder (`@smlsr` on `smlsr/HuGo`); `/HUGO/**` marked read-only
 cmd/README.md                one-line binary index and append-only `wire.go` rule
-cmd/{hugod,hugo-cloud,hugo-boxd,hugo,hugo-fakes,hugo-healthshim}/   binaries; wire.go is append-only
+cmd/{hugod,hugo-cloud,hugo-boxd,hugo,hugo-fakes,hugo-healthshim}/   binaries; wire.go and optional wire_<domain>.go registrars are append-only
 internal/                    agent, bot, engine, tools, mcp, skills, teach, browser, computer, box, boxproto, routines, policy,
                              plugins, memory, roster, store, sync, tunnel, cloud, auth, authz, secrets, seed, telemetry, buildinfo, httpx
 pkg/ports/                   every port interface, fakes and conformance suites
 api/openapi/                 hugo.v1.yaml, paths/<tag>.yaml, internal.yaml, .redocly.yaml (single source + Redocly ruleset)
 api/oapi-codegen.yaml        oapi-codegen v2 config (chi strict server, models, client, embedded spec)
 api/gen/                     server.gen.go (generated Go server/models/client), planned.go (501 planned-route router), events.gen.go (generated AsyncAPI events)
-api/asyncapi/events.v1.yaml  AsyncAPI 3.0.0 event catalog (40 events); scripts/events/gen.go generates Go, TS, and Dart event types
+api/asyncapi/events.v1.yaml  AsyncAPI 3.0.0 event catalog (41 events); scripts/events/gen.go generates Go, TS, and Dart event types
 db/migrations/               Postgres; db/migrations/bot/ SQLite
 config/casbin/               model.conf, policy.csv
 seed/manifests/              NNN-<entity>.yaml
@@ -46,7 +46,7 @@ plugins/                     first-party plugins
 docs/{spec,technical,user,runbooks,adr,ci,gates}/
 ```
 
-Append-only shared files: `cmd/*/wire.go`, `seed/manifests/000-index.yaml`, `config/casbin/policy.csv`, `scripts/specsync/map.yaml`, `scripts/ci/segments.yaml`, `scripts/secrets/manifest.yaml`, `docs/spec/**`. Conflicts in these are resolved by keeping both additions.
+Append-only shared files: `cmd/*/wire.go`, optional `cmd/*/wire_*.go`, `seed/manifests/000-index.yaml`, `config/casbin/policy.csv`, `scripts/specsync/map.yaml`, `scripts/ci/segments.yaml`, `scripts/secrets/manifest.yaml`, `docs/spec/**`. Conflicts in these are resolved by keeping both additions.
 
 ## Processes
 

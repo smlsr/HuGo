@@ -1,0 +1,28 @@
+version: 1
+start_url: https://hugo.localtest.me/fake/sites/crm
+steps:
+  - id: click-leads
+    do: click
+    find:
+      - role: link
+        name: Leads
+      - test_id: nav-leads
+      - css: '#nav-leads'
+    expect:
+      url_contains: /fake/sites/crm/leads
+      within_ms: 5000
+  - id: type-date-range
+    do: type
+    find:
+      - role: textbox
+        name: Date range
+      - test_id: crm-date-range
+      - css: '#date-range'
+    value: 2026-01-01 to 2026-01-31
+  - id: click-export
+    do: click
+    find:
+      - role: button
+        name: Export
+      - test_id: crm-export-btn
+      - css: '#export-btn'

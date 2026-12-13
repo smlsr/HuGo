@@ -1,0 +1,64 @@
+{
+  "id": "linear",
+  "rank": 9,
+  "display_name": "Linear",
+  "vendor_name": "Linear",
+  "category": "engineering",
+  "auth_method": "oauth21",
+  "protocol_version": "2025-03-26",
+  "status": "ok",
+  "sample_data": {
+    "team": "ENG",
+    "cycle": { "number": 18, "name": "Cycle 18", "progress": 0.72 },
+    "issues": [
+      { "identifier": "ENG-210", "title": "Wire Top-20 YAML catalog into hugod", "state": "In Progress" },
+      { "identifier": "ENG-211", "title": "Add offline fake integration doubles", "state": "Todo" }
+    ]
+  },
+  "tools": [
+    {
+      "name": "list_issues",
+      "title": "List Linear Issues",
+      "description": "Filter Linear issues by team, state, assignee, or cycle.",
+      "inputSchema": { "type": "object", "properties": { "team": { "type": "string" } } },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": true, "idempotentHint": true },
+      "policy_default": "allow",
+      "sample_result": { "issues": ["ENG-210", "ENG-211"] }
+    },
+    {
+      "name": "get_cycle",
+      "title": "Get Linear Cycle",
+      "description": "Read active or upcoming Linear sprint cycle progress and scope.",
+      "inputSchema": { "type": "object", "properties": { "team": { "type": "string" } } },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": true, "idempotentHint": true },
+      "policy_default": "allow",
+      "sample_result": { "number": 18, "name": "Cycle 18", "progress": 0.72 }
+    },
+    {
+      "name": "create_issue",
+      "title": "Create Linear Issue",
+      "description": "Create a new issue in a Linear team.",
+      "inputSchema": {
+        "type": "object",
+        "required": ["team", "title"],
+        "properties": { "team": { "type": "string" }, "title": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true, "idempotentHint": false },
+      "policy_default": "ask",
+      "sample_result": { "identifier": "ENG-212", "status": "created_offline" }
+    },
+    {
+      "name": "update_issue",
+      "title": "Update Linear Issue",
+      "description": "Update state, priority, or assignee on an existing Linear issue.",
+      "inputSchema": {
+        "type": "object",
+        "required": ["identifier"],
+        "properties": { "identifier": { "type": "string" }, "state": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true, "idempotentHint": false },
+      "policy_default": "ask",
+      "sample_result": { "identifier": "ENG-210", "state": "Done" }
+    }
+  ]
+}

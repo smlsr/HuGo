@@ -1,0 +1,80 @@
+{
+  "id": "microsoft-365",
+  "rank": 12,
+  "display_name": "Microsoft 365 (OneDrive / SharePoint / Excel / Word)",
+  "vendor_name": "Microsoft",
+  "category": "productivity",
+  "auth_method": "oauth21",
+  "protocol_version": "2025-03-26",
+  "status": "ok",
+  "sample_data": {
+    "site": "acme.sharepoint.test/sites/ops",
+    "files": [
+      { "id": "m365-xl-001", "name": "KPI_Scorecard.xlsx", "type": "workbook" },
+      { "id": "m365-wd-002", "name": "Security_Policy.docx", "type": "document" }
+    ]
+  },
+  "tools": [
+    {
+      "name": "list_files",
+      "title": "List OneDrive & SharePoint Files",
+      "description": "Search files across OneDrive and SharePoint document libraries.",
+      "inputSchema": { "type": "object", "properties": { "query": { "type": "string" } } },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": true, "idempotentHint": true },
+      "policy_default": "allow",
+      "sample_result": { "file_ids": ["m365-xl-001", "m365-wd-002"] }
+    },
+    {
+      "name": "read_workbook",
+      "title": "Read Excel Workbook",
+      "description": "Read worksheets and named ranges from an Excel workbook via Microsoft Graph.",
+      "inputSchema": {
+        "type": "object",
+        "required": ["item_id"],
+        "properties": { "item_id": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": true, "idempotentHint": true },
+      "policy_default": "allow",
+      "sample_result": { "item_id": "m365-xl-001", "sheets": ["Q4_KPIs", "Targets"] }
+    },
+    {
+      "name": "read_document",
+      "title": "Read Word Document",
+      "description": "Read document content and metadata from a SharePoint or OneDrive Word file.",
+      "inputSchema": {
+        "type": "object",
+        "required": ["item_id"],
+        "properties": { "item_id": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": true, "idempotentHint": true },
+      "policy_default": "allow",
+      "sample_result": { "item_id": "m365-wd-002", "title": "Security_Policy.docx" }
+    },
+    {
+      "name": "share_file",
+      "title": "Share File Link",
+      "description": "Create or grant sharing permissions on a OneDrive or SharePoint item (always asks).",
+      "inputSchema": {
+        "type": "object",
+        "required": ["item_id"],
+        "properties": { "item_id": { "type": "string" }, "scope": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true, "idempotentHint": false },
+      "policy_default": "ask",
+      "sample_result": { "item_id": "m365-wd-002", "status": "shared_offline" }
+    },
+    {
+      "name": "delete_file",
+      "title": "Delete File",
+      "description": "Delete an item from OneDrive or SharePoint (always asks).",
+      "inputSchema": {
+        "type": "object",
+        "required": ["item_id"],
+        "properties": { "item_id": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": true, "openWorldHint": true, "idempotentHint": false },
+      "policy_default": "ask",
+      "sample_result": { "item_id": "m365-wd-002", "status": "deleted_offline" }
+    }
+  ]
+}

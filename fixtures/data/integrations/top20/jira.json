@@ -1,0 +1,80 @@
+{
+  "id": "jira",
+  "rank": 7,
+  "display_name": "Jira Cloud",
+  "vendor_name": "Atlassian",
+  "category": "engineering",
+  "auth_method": "oauth21",
+  "protocol_version": "2025-03-26",
+  "status": "ok",
+  "sample_data": {
+    "site": "acme.atlassian.test",
+    "issues": [
+      { "key": "ACME-101", "summary": "Verify Top-20 offline connector fixtures", "status": "In Progress", "assignee": "owner@acme.test" },
+      { "key": "ACME-102", "summary": "Review Stripe approval guardrail", "status": "To Do", "assignee": "ops@acme.test" }
+    ]
+  },
+  "tools": [
+    {
+      "name": "search_issues",
+      "title": "Search Jira Issues",
+      "description": "Execute JQL queries to list matching Jira issues and sprint metadata.",
+      "inputSchema": { "type": "object", "properties": { "jql": { "type": "string" } } },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": true, "idempotentHint": true },
+      "policy_default": "allow",
+      "sample_result": { "total": 2, "keys": ["ACME-101", "ACME-102"] }
+    },
+    {
+      "name": "get_issue",
+      "title": "Get Jira Issue",
+      "description": "Retrieve full details, fields, and comments for a Jira issue key.",
+      "inputSchema": {
+        "type": "object",
+        "required": ["key"],
+        "properties": { "key": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": true, "idempotentHint": true },
+      "policy_default": "allow",
+      "sample_result": { "key": "ACME-101", "status": "In Progress", "summary": "Verify Top-20 offline connector fixtures" }
+    },
+    {
+      "name": "create_issue",
+      "title": "Create Jira Issue",
+      "description": "Create a new Jira issue in a target project.",
+      "inputSchema": {
+        "type": "object",
+        "required": ["project", "summary"],
+        "properties": { "project": { "type": "string" }, "summary": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true, "idempotentHint": false },
+      "policy_default": "ask",
+      "sample_result": { "key": "ACME-103", "status": "created_offline" }
+    },
+    {
+      "name": "transition_issue",
+      "title": "Transition Jira Issue",
+      "description": "Move a Jira issue to a new workflow status.",
+      "inputSchema": {
+        "type": "object",
+        "required": ["key", "status"],
+        "properties": { "key": { "type": "string" }, "status": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true, "idempotentHint": false },
+      "policy_default": "ask",
+      "sample_result": { "key": "ACME-101", "status": "Done" }
+    },
+    {
+      "name": "add_comment",
+      "title": "Comment on Jira Issue",
+      "description": "Post an external-visible or team comment on a Jira issue (always asks).",
+      "inputSchema": {
+        "type": "object",
+        "required": ["key", "body"],
+        "properties": { "key": { "type": "string" }, "body": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true, "idempotentHint": false },
+      "policy_default": "ask",
+      "sample_result": { "comment_id": "cmt-acme-001", "status": "posted_offline" }
+    }
+  ]
+}

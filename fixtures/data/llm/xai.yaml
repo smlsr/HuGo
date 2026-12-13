@@ -1,0 +1,101 @@
+# Additive xAI Grok fixture models and reasoning scripts shared by
+# pkg/ports/engine/fake and cmd/hugo-fakes/llm (CAP-ENG-GROK / D-050).
+models:
+  - id: grok-4
+    display_name: Grok 4
+    vision: true
+    tool_calls: true
+    context_window: 256000
+    input_per_mtok: 3.00
+    output_per_mtok: 15.00
+  - id: grok-4-fast-reasoning
+    display_name: Grok 4 Fast Reasoning
+    vision: true
+    tool_calls: true
+    context_window: 2000000
+    input_per_mtok: 0.20
+    output_per_mtok: 0.50
+  - id: grok-4-fast-non-reasoning
+    display_name: Grok 4 Fast Non-Reasoning
+    vision: true
+    tool_calls: true
+    context_window: 2000000
+    input_per_mtok: 0.20
+    output_per_mtok: 0.50
+  - id: grok-code-fast-1
+    display_name: Grok Code Fast 1
+    vision: false
+    tool_calls: true
+    context_window: 256000
+    input_per_mtok: 0.20
+    output_per_mtok: 1.50
+  - id: grok-3
+    display_name: Grok 3
+    vision: false
+    tool_calls: true
+    context_window: 131072
+    input_per_mtok: 3.00
+    output_per_mtok: 15.00
+  - id: grok-3-mini
+    display_name: Grok 3 Mini
+    vision: false
+    tool_calls: true
+    context_window: 131072
+    input_per_mtok: 0.30
+    output_per_mtok: 0.50
+  - id: grok-2-vision-1212
+    display_name: Grok 2 Vision (1212)
+    vision: true
+    tool_calls: true
+    context_window: 32768
+    input_per_mtok: 2.00
+    output_per_mtok: 10.00
+
+scripts:
+  - name: xai-reasoning-chat
+    match:
+      prompt: "hello grok"
+    steps:
+      - thinking: "Evaluating prompt with Grok reasoning trace."
+        text: "Hello from xAI Grok fixture."
+        deltas:
+          - "Hello "
+          - "from xAI "
+          - "Grok fixture."
+        stop_reason: end_turn
+        usage:
+          input_tokens: 120
+          output_tokens: 56
+          cache_read_tokens: 40
+          total_tokens: 176
+
+  - name: xai-reasoning-tool-call
+    match:
+      prompt: "grok run tool call"
+    steps:
+      - thinking: "Selecting echo tool before answering."
+        text: "Calling echo tool."
+        deltas:
+          - "Calling "
+          - "echo tool."
+        tool_calls:
+          - id: "call_xai_1"
+            name: "echo"
+            arguments: '{"text":"hello"}'
+        stop_reason: tool_use
+        usage:
+          input_tokens: 120
+          output_tokens: 56
+          cache_read_tokens: 40
+          total_tokens: 176
+      - thinking: "Summarizing tool output."
+        text: "Grok tool returned hello."
+        deltas:
+          - "Grok tool "
+          - "returned hello."
+        stop_reason: end_turn
+        usage:
+          input_tokens: 140
+          output_tokens: 42
+          cache_read_tokens: 80
+          total_tokens: 182

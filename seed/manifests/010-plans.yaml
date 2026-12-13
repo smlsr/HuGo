@@ -1,0 +1,54 @@
+# Subscription plan catalog with default entitlements (`API-ENTITLEMENTS`, docs/spec/SEED.md).
+# Loaded first in dependency order; idempotent natural-key upsert on `id`.
+version: 1
+name: 010-plans
+entity: plans
+natural_key: [id]
+records:
+  - id: free
+    name: Free
+    entitlements:
+      max_bots: 1
+      max_companions: 1
+      max_always_on: 0
+      allowed_sizes:
+        - small
+      allowed_providers:
+        - docker
+        - e2b
+      computer_hours_per_mo: 10
+      max_routines_per_bot: 50
+      inference_credit_usd: 5
+  - id: pro
+    name: Pro
+    entitlements:
+      max_bots: 10
+      max_companions: 3
+      max_always_on: 1
+      allowed_sizes:
+        - small
+        - standard
+      allowed_providers:
+        - docker
+        - e2b
+        - fly
+      computer_hours_per_mo: 100
+      max_routines_per_bot: 50
+      inference_credit_usd: 50
+  - id: team
+    name: Team
+    entitlements:
+      max_bots: 100
+      max_companions: 40
+      max_always_on: 10
+      allowed_sizes:
+        - small
+        - standard
+        - large
+      allowed_providers:
+        - docker
+        - e2b
+        - fly
+      computer_hours_per_mo: 1000
+      max_routines_per_bot: 50
+      inference_credit_usd: 500

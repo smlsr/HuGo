@@ -5,7 +5,7 @@ Rules for every coding agent in this repo. Cursor reads `.cursor/rules/hugo/*.md
 # HUGO core rules
 - Layout: `HUGO/` is the read-only build pack. Code lives at the repo root. The living spec is `docs/spec/`. Live contracts: `api/openapi/`, `api/asyncapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`.
 - `Implement <ID>`: find the ticket by `tempId` in `HUGO/tickets/HUGO_TICKETS.json`, read its `links`, then do exactly its numbered deliverables.
-- Change only files under the ticket's lock folders (`technicalDetails.services`) plus the paths it lists. Append-only shared files: `cmd/*/wire.go`, `seed/manifests/000-index.yaml`, `config/casbin/policy.csv`, `scripts/specsync/map.yaml`, `scripts/ci/segments.yaml`, `scripts/secrets/manifest.yaml`, `docs/spec/**`.
+- Change only files under the ticket's lock folders (`technicalDetails.services`) plus the paths it lists. Append-only shared files: `cmd/*/wire.go`, optional per-domain `cmd/*/wire_*.go`, `seed/manifests/000-index.yaml`, `config/casbin/policy.csv`, `scripts/specsync/map.yaml`, `scripts/ci/segments.yaml`, `scripts/secrets/manifest.yaml`, `docs/spec/**`.
 - One ticket = one branch `t/<ID>-<slug>` = one PR titled `[<ID>] <summary>` with trailer `Ticket: <ID>`.
 - Go 1.26.12, Chi, GORM, generated API types only. Depend on `pkg/ports` interfaces and test with their fakes.
 - Definition of done: test command and `make ci-local` green; Verify step run on `make up && make seed`; spec, docs and seed updated in the same PR; `RESULT.json` written (ticket, version, tests, verify, spec_updates, docs_updates, api_updates, seed_updates, follow_ups).

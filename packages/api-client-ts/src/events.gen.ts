@@ -6,10 +6,16 @@ export const EVENT_TYPES = [
   'audit.appended',
   'bot.activate',
   'bot.presence',
+  'browser.backend.failover',
+  'browser.backend.health',
+  'browser.route.selected',
   'computer.browser_restarted',
   'computer.state',
   'config.changed',
   'config.conflict',
+  'credential.revoked',
+  'credential.rotated',
+  'credential.used',
   'device.revoked',
   'fleet.drift',
   'lease.granted',
@@ -35,6 +41,7 @@ export const EVENT_TYPES = [
   'signin.requested',
   'skill.proposed',
   'skill.saved',
+  'skill.script.executed',
   'teach.drafted',
   'teach.started',
   'teach.stopped',
@@ -158,6 +165,57 @@ export interface BotPresenceEvent extends EventEnvelopeBase {
   data: BotPresenceData;
 }
 
+export interface BrowserBackendFailoverData {
+  bot_id: string;
+  from_backend: 'box-chromedp' | 'playwright-mcp' | 'playwright-persistent-mcp' | 'chrome-devtools-mcp' | 'browserbase-mcp' | 'kernel-mcp' | 'custom-mcp-browser';
+  to_backend: string;
+  reason: string;
+  attempt?: number;
+  offline_action?: 'queue_and_notify' | 'fail_host_offline' | 'fallback_cloud_stealth';
+  rule_id?: string;
+  site_origin?: string;
+  tier?: 'tier1_stateless' | 'tier2_local_portal' | 'tier3_cloud_stealth';
+}
+
+export interface BrowserBackendFailoverEvent extends EventEnvelopeBase {
+  readonly type: 'browser.backend.failover';
+  data: BrowserBackendFailoverData;
+}
+
+export interface BrowserBackendHealthData {
+  backend_id: string;
+  backend_kind: 'box-chromedp' | 'playwright-mcp' | 'playwright-persistent-mcp' | 'chrome-devtools-mcp' | 'browserbase-mcp' | 'kernel-mcp' | 'custom-mcp-browser';
+  health: 'unknown' | 'healthy' | 'degraded' | 'unhealthy' | 'disabled';
+  latency_ms?: number;
+  message?: string;
+  previous_health?: 'unknown' | 'healthy' | 'degraded' | 'unhealthy' | 'disabled';
+}
+
+export interface BrowserBackendHealthEvent extends EventEnvelopeBase {
+  readonly type: 'browser.backend.health';
+  data: BrowserBackendHealthData;
+}
+
+export interface BrowserRouteSelectedData {
+  bot_id: string;
+  backend_kind: 'box-chromedp' | 'playwright-mcp' | 'playwright-persistent-mcp' | 'chrome-devtools-mcp' | 'browserbase-mcp' | 'kernel-mcp' | 'custom-mcp-browser';
+  tier: 'tier1_stateless' | 'tier2_local_portal' | 'tier3_cloud_stealth';
+  routing_mode: 'auto' | 'local_only' | 'cloud_stateless' | 'cloud_stealth';
+  site_origin: string;
+  backend_id?: string;
+  locked?: boolean;
+  matched_scope?: 'org_locked_rule' | 'bot_rule' | 'org_rule' | 'bot_policy' | 'org_policy' | 'default';
+  offline_action?: 'queue_and_notify' | 'fail_host_offline' | 'fallback_cloud_stealth';
+  reason?: string;
+  rule_id?: string;
+  runs_on?: 'host' | 'computer' | 'cloud' | 'gateway';
+}
+
+export interface BrowserRouteSelectedEvent extends EventEnvelopeBase {
+  readonly type: 'browser.route.selected';
+  data: BrowserRouteSelectedData;
+}
+
 export interface ComputerBrowserRestartedData {
   computer_id: string;
   state: 'running' | 'restarting';
@@ -209,6 +267,56 @@ export interface ConfigConflictData {
 export interface ConfigConflictEvent extends EventEnvelopeBase {
   readonly type: 'config.conflict';
   data: ConfigConflictData;
+}
+
+export interface CredentialRevokedData {
+  credential_id: string;
+  name: string;
+  kind: 'login' | 'password' | 'api_token' | 'totp_seed' | 'header_bundle';
+  action: string;
+  actor?: string;
+  bot_id?: string;
+  revoked_at?: string;
+  target_origin?: string;
+}
+
+export interface CredentialRevokedEvent extends EventEnvelopeBase {
+  readonly type: 'credential.revoked';
+  data: CredentialRevokedData;
+}
+
+export interface CredentialRotatedData {
+  credential_id: string;
+  name: string;
+  kind: 'login' | 'password' | 'api_token' | 'totp_seed' | 'header_bundle';
+  action: string;
+  version: number;
+  key_version: string;
+  actor?: string;
+  bot_id?: string;
+  rotated_at?: string;
+  target_origin?: string;
+}
+
+export interface CredentialRotatedEvent extends EventEnvelopeBase {
+  readonly type: 'credential.rotated';
+  data: CredentialRotatedData;
+}
+
+export interface CredentialUsedData {
+  credential_id: string;
+  name: string;
+  kind: 'login' | 'password' | 'api_token' | 'totp_seed' | 'header_bundle';
+  bot_id: string;
+  target_origin: string;
+  action: string;
+  tool?: string;
+  used_at?: string;
+}
+
+export interface CredentialUsedEvent extends EventEnvelopeBase {
+  readonly type: 'credential.used';
+  data: CredentialUsedData;
 }
 
 export interface DeviceRevokedData {
@@ -539,6 +647,24 @@ export interface SkillSavedEvent extends EventEnvelopeBase {
   data: SkillSavedData;
 }
 
+export interface SkillScriptExecutedData {
+  skill_id: string;
+  script_path: string;
+  script_sha256: string;
+  runtime: 'python3' | 'bash';
+  exit_code: number;
+  duration_ms: number;
+  decision: 'allow' | 'ask' | 'deny';
+  output_sha?: string;
+  timed_out?: boolean;
+  truncated?: boolean;
+}
+
+export interface SkillScriptExecutedEvent extends EventEnvelopeBase {
+  readonly type: 'skill.script.executed';
+  data: SkillScriptExecutedData;
+}
+
 export interface TeachDraftedData {
   session_id: string;
   digest?: string;
@@ -627,10 +753,16 @@ export type HugoEvent =
   | AuditAppendedEvent
   | BotActivateEvent
   | BotPresenceEvent
+  | BrowserBackendFailoverEvent
+  | BrowserBackendHealthEvent
+  | BrowserRouteSelectedEvent
   | ComputerBrowserRestartedEvent
   | ComputerStateEvent
   | ConfigChangedEvent
   | ConfigConflictEvent
+  | CredentialRevokedEvent
+  | CredentialRotatedEvent
+  | CredentialUsedEvent
   | DeviceRevokedEvent
   | FleetDriftEvent
   | LeaseGrantedEvent
@@ -656,6 +788,7 @@ export type HugoEvent =
   | SigninRequestedEvent
   | SkillProposedEvent
   | SkillSavedEvent
+  | SkillScriptExecutedEvent
   | TeachDraftedEvent
   | TeachStartedEvent
   | TeachStoppedEvent
@@ -669,10 +802,16 @@ export interface EventDataByType {
   'audit.appended': AuditAppendedData;
   'bot.activate': BotActivateData;
   'bot.presence': BotPresenceData;
+  'browser.backend.failover': BrowserBackendFailoverData;
+  'browser.backend.health': BrowserBackendHealthData;
+  'browser.route.selected': BrowserRouteSelectedData;
   'computer.browser_restarted': ComputerBrowserRestartedData;
   'computer.state': ComputerStateData;
   'config.changed': ConfigChangedData;
   'config.conflict': ConfigConflictData;
+  'credential.revoked': CredentialRevokedData;
+  'credential.rotated': CredentialRotatedData;
+  'credential.used': CredentialUsedData;
   'device.revoked': DeviceRevokedData;
   'fleet.drift': FleetDriftData;
   'lease.granted': LeaseGrantedData;
@@ -698,6 +837,7 @@ export interface EventDataByType {
   'signin.requested': SigninRequestedData;
   'skill.proposed': SkillProposedData;
   'skill.saved': SkillSavedData;
+  'skill.script.executed': SkillScriptExecutedData;
   'teach.drafted': TeachDraftedData;
   'teach.started': TeachStartedData;
   'teach.stopped': TeachStoppedData;
@@ -726,6 +866,12 @@ export function matchHugoEvent<R>(event: HugoEvent, handlers: HugoEventHandlers<
       return handlers['bot.activate'](event);
     case 'bot.presence':
       return handlers['bot.presence'](event);
+    case 'browser.backend.failover':
+      return handlers['browser.backend.failover'](event);
+    case 'browser.backend.health':
+      return handlers['browser.backend.health'](event);
+    case 'browser.route.selected':
+      return handlers['browser.route.selected'](event);
     case 'computer.browser_restarted':
       return handlers['computer.browser_restarted'](event);
     case 'computer.state':
@@ -734,6 +880,12 @@ export function matchHugoEvent<R>(event: HugoEvent, handlers: HugoEventHandlers<
       return handlers['config.changed'](event);
     case 'config.conflict':
       return handlers['config.conflict'](event);
+    case 'credential.revoked':
+      return handlers['credential.revoked'](event);
+    case 'credential.rotated':
+      return handlers['credential.rotated'](event);
+    case 'credential.used':
+      return handlers['credential.used'](event);
     case 'device.revoked':
       return handlers['device.revoked'](event);
     case 'fleet.drift':
@@ -784,6 +936,8 @@ export function matchHugoEvent<R>(event: HugoEvent, handlers: HugoEventHandlers<
       return handlers['skill.proposed'](event);
     case 'skill.saved':
       return handlers['skill.saved'](event);
+    case 'skill.script.executed':
+      return handlers['skill.script.executed'](event);
     case 'teach.drafted':
       return handlers['teach.drafted'](event);
     case 'teach.started':

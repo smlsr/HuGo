@@ -1,0 +1,111 @@
+schema_version: 1
+rank: 15
+id: stripe
+slug: stripe
+vendor_name: Stripe
+display_name: Stripe
+category: billing
+description: Query Stripe customers, invoices, and subscriptions; payment, charge, and refund mutations always require human approval.
+providers:
+  - Stripe
+domain_patterns:
+  - stripe.com
+  - api.stripe.com
+  - mcp.stripe.com
+connector_kind: top20
+endpoint_url: https://mcp.stripe.com
+fake_endpoint_path: /fake/integrations/stripe
+transport: streamable_http
+default_runs_on: gateway
+auth_method: api_key
+trust_tier: verified_vendor
+official_docs_url: https://docs.stripe.com/mcp
+default_scopes:
+  - customers:read
+  - invoices:read
+  - subscriptions:read
+  - charges:write
+capabilities:
+  - list_customers
+  - list_invoices
+  - list_subscriptions
+  - create_charge
+  - create_refund
+required_secrets:
+  - name: STRIPE_API_KEY
+    label: Stripe Restricted API Key
+    help: Scoped Stripe restricted API key stored as a HuGo secret reference (never paste raw keys into config).
+    recommended_scheme: gsm
+    required: true
+    header: Authorization
+    header_prefix: "Bearer "
+tools:
+  - name: list_customers
+    title: List Customers
+    description: Search and list Stripe customer profiles.
+    policy: allow
+    action_kind: read
+    annotations:
+      readOnlyHint: true
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: true
+  - name: list_invoices
+    title: List Invoices
+    description: Read Stripe invoices, due dates, and settlement status.
+    policy: allow
+    action_kind: read
+    annotations:
+      readOnlyHint: true
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: true
+  - name: list_subscriptions
+    title: List Subscriptions
+    description: Inspect active, trialing, and canceled Stripe subscriptions.
+    policy: allow
+    action_kind: read
+    annotations:
+      readOnlyHint: true
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: true
+  - name: create_charge
+    title: Create Charge
+    description: Initiate a payment charge or collect funds on a customer account (always asks).
+    policy: ask
+    action_kind: pay
+    annotations:
+      readOnlyHint: false
+      destructiveHint: true
+      openWorldHint: true
+      idempotentHint: false
+  - name: create_refund
+    title: Create Refund
+    description: Issue a partial or full refund against a settled Stripe charge (always asks).
+    policy: ask
+    action_kind: pay
+    annotations:
+      readOnlyHint: false
+      destructiveHint: true
+      openWorldHint: true
+      idempotentHint: false
+policy_defaults:
+  list_customers: allow
+  list_invoices: allow
+  list_subscriptions: allow
+  create_charge: ask
+  create_refund: ask
+  pay: ask
+setup_card:
+  cta_label: Connect Stripe
+  test_id: integration-top20-connect-stripe
+  hint: Connect a Stripe restricted API key via HuGo's secret vault. Read queries run immediately; charges and refunds always require human approval.
+  auth_flow: api_key
+  fields:
+    - key: STRIPE_API_KEY
+      label: Stripe Restricted API Key Reference
+      input_kind: secret_ref
+      placeholder: gsm:STRIPE_API_KEY
+      required: true
+      help: Restricted Stripe API key stored as a HuGo secret reference.

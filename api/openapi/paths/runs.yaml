@@ -4,6 +4,7 @@
     tags:
     - runs
     summary: Get run
+    description: Fetch a single run from the cloud projection, enriched with optional CR-010 model selection metadata and CR-012 usage summary. Served from the cloud copy even when the bot is offline.
     x-audience: external
     x-status: implemented
     x-ticket: API-RUNS
@@ -17,8 +18,10 @@
     - name: runId
       in: path
       required: true
+      description: Run ULID.
       schema:
         type: string
+      example: 01J00000000000000000000051
     responses:
       '200':
         description: OK
@@ -31,7 +34,31 @@
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/Run'
-            example: {}
+            example:
+              id: 01J00000000000000000000051
+              bot_id: 01J00000000000000000000021
+              conversation_id: 01J00000000000000000000041
+              origin: user
+              status: done
+              fence: 1
+              selection_id: 01J00000000000000000000061
+              selection_mode: cloud
+              resolved_model: cloud:google/gemini-4-neon
+              reasoning_effort: medium
+              usage:
+                total_events: 2
+                total_tokens:
+                  input_tokens: 1200
+                  uncached_input_tokens: 1000
+                  cache_read_tokens: 200
+                  cache_write_tokens: 0
+                  output_tokens: 350
+                  reasoning_tokens: 150
+                  total_tokens: 1700
+                total_billed_micros: 4200
+                total_estimated_provider_micros: 0
+              started_at: '2026-04-01T12:00:00Z'
+              ended_at: '2026-04-01T12:00:04Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -56,6 +83,7 @@
     tags:
     - runs
     summary: Cancel run
+    description: Cancel an active or parked run. Forwarded live over the tunnel when the bot is online (200 OK); when the bot is offline, enqueues a durable ordered run.cancel command and returns 202 Accepted. Cancelling an already-cancelled run is idempotent (200 OK); cancelling another terminal run returns 409 Conflict.
     x-audience: external
     x-status: implemented
     x-ticket: API-RUNS
@@ -69,20 +97,24 @@
     - name: runId
       in: path
       required: true
+      description: Run ULID.
       schema:
         type: string
+      example: 01J00000000000000000000051
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
       required: true
+      description: Optional cancellation metadata object (`reason` string up to 500 characters, optional `force` boolean).
       content:
         application/json:
           schema:
             type: object
             additionalProperties: true
-          example: {}
+          example:
+            reason: cancelled_by_user
     responses:
       '200':
-        description: OK
+        description: Run cancelled synchronously or already cancelled.
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
@@ -92,7 +124,42 @@
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/Run'
-            example: {}
+            example:
+              id: 01J00000000000000000000051
+              bot_id: 01J00000000000000000000021
+              conversation_id: 01J00000000000000000000041
+              origin: user
+              status: cancelled
+              fence: 1
+              started_at: '2026-04-01T12:00:00Z'
+              ended_at: '2026-04-01T12:00:02Z'
+      '202':
+        description: Bot is offline; durable run.cancel command queued for delivery on reconnect.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          X-Hugo-Queued:
+            description: Indicates the cancellation command was durably queued while the bot was offline.
+            schema:
+              type: string
+          X-Hugo-Command-Id:
+            description: Composite command identifier (`<device_id>:<cseq>`) of the enqueued run.cancel command.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/Run'
+            example:
+              id: 01J00000000000000000000051
+              bot_id: 01J00000000000000000000021
+              conversation_id: 01J00000000000000000000041
+              origin: user
+              status: running
+              fence: 1
+              started_at: '2026-04-01T12:00:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -117,6 +184,7 @@
     tags:
     - runs
     summary: Stream run events
+    description: Stream Server-Sent Events for a run. Live runs forward to the active bot lease holder over the tunnel (returning 503 bot_offline when disconnected); terminal runs replay from the cloud synced event log even while the bot is offline. Initial run metadata carries CR-010 model selection fields when present.
     x-audience: external
     x-status: implemented
     x-ticket: API-RUNS
@@ -130,10 +198,96 @@
     - name: runId
       in: path
       required: true
+      description: Run ULID.
       schema:
         type: string
+      example: 01J00000000000000000000051
     - $ref: '../hugo.v1.yaml#/components/parameters/Cursor'
     - $ref: '../hugo.v1.yaml#/components/parameters/Limit'
+    - name: Last-Event-ID
+      in: header
+      required: false
+      description: Optional SSE resume sequence identifier; overrides the cursor query parameter when set.
+      schema:
+        type: string
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          text/event-stream:
+            schema:
+              type: string
+            example: |
+              id: 1
+              event: run.started
+              data: {"run_id":"01J00000000000000000000051","status":"running","selection_id":"01J00000000000000000000061","selection_mode":"cloud","resolved_model":"cloud:google/gemini-4-neon","reasoning_effort":"medium"}
+
+              id: 2
+              event: run.finished
+              data: {"run_id":"01J00000000000000000000051","status":"done"}
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/Run'
+            example:
+              id: 01J00000000000000000000051
+              bot_id: 01J00000000000000000000021
+              conversation_id: 01J00000000000000000000041
+              origin: user
+              status: done
+              fence: 1
+              selection_id: 01J00000000000000000000061
+              selection_mode: cloud
+              resolved_model: cloud:google/gemini-4-neon
+              reasoning_effort: medium
+              started_at: '2026-04-01T12:00:00Z'
+              ended_at: '2026-04-01T12:00:04Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/runs/{runId}/usage:
+  get:
+    operationId: getRunUsage
+    tags:
+    - runs
+    summary: Get run usage receipt
+    description: Return the CR-012 per-run itemized usage and cost receipt from the cloud usage meter, separating HUGO Cloud billed usage from BYOK, local, and platform-included events across the run and its sub-runs.
+    x-audience: external
+    x-status: implemented
+    x-ticket: API-RUNS
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: run
+      act: read
+    parameters:
+    - name: runId
+      in: path
+      required: true
+      description: Run ULID.
+      schema:
+        type: string
+      example: 01J00000000000000000000051
     responses:
       '200':
         description: OK
@@ -145,8 +299,125 @@
         content:
           application/json:
             schema:
-              $ref: '../hugo.v1.yaml#/components/schemas/Run'
-            example: {}
+              $ref: '../hugo.v1.yaml#/components/schemas/RunUsageReceipt'
+            example:
+              run_id: 01J00000000000000000000051
+              cloud_billed:
+                event_count: 1
+                tokens:
+                  input_tokens: 1200
+                  uncached_input_tokens: 1000
+                  cache_read_tokens: 200
+                  cache_write_tokens: 0
+                  output_tokens: 350
+                  reasoning_tokens: 150
+                  total_tokens: 1700
+                provider_cost_micros: 3500
+                markup_micros: 700
+                billed_cost_micros: 4200
+                estimated_provider_cost_micros: 0
+              byok:
+                event_count: 0
+                tokens:
+                  input_tokens: 0
+                  uncached_input_tokens: 0
+                  cache_read_tokens: 0
+                  cache_write_tokens: 0
+                  output_tokens: 0
+                  reasoning_tokens: 0
+                  total_tokens: 0
+                provider_cost_micros: 0
+                markup_micros: 0
+                billed_cost_micros: 0
+                estimated_provider_cost_micros: 0
+              local:
+                event_count: 0
+                tokens:
+                  input_tokens: 0
+                  uncached_input_tokens: 0
+                  cache_read_tokens: 0
+                  cache_write_tokens: 0
+                  output_tokens: 0
+                  reasoning_tokens: 0
+                  total_tokens: 0
+                provider_cost_micros: 0
+                markup_micros: 0
+                billed_cost_micros: 0
+                estimated_provider_cost_micros: 0
+              platform_included:
+                event_count: 1
+                tokens:
+                  input_tokens: 120
+                  uncached_input_tokens: 120
+                  cache_read_tokens: 0
+                  cache_write_tokens: 0
+                  output_tokens: 20
+                  reasoning_tokens: 0
+                  total_tokens: 140
+                provider_cost_micros: 0
+                markup_micros: 0
+                billed_cost_micros: 0
+                estimated_provider_cost_micros: 0
+              by_call_kind:
+                turn:
+                  event_count: 1
+                  tokens:
+                    input_tokens: 1200
+                    uncached_input_tokens: 1000
+                    cache_read_tokens: 200
+                    cache_write_tokens: 0
+                    output_tokens: 350
+                    reasoning_tokens: 150
+                    total_tokens: 1700
+                  provider_cost_micros: 3500
+                  markup_micros: 700
+                  billed_cost_micros: 4200
+                  estimated_provider_cost_micros: 0
+              total_events: 2
+              total_tokens:
+                input_tokens: 1320
+                uncached_input_tokens: 1120
+                cache_read_tokens: 200
+                cache_write_tokens: 0
+                output_tokens: 370
+                reasoning_tokens: 150
+                total_tokens: 1840
+              total_billed_micros: 4200
+              total_estimated_provider_micros: 0
+              items:
+              - id: 01J00000000000000000000071
+                at: '2026-04-01T12:00:03Z'
+                kind: llm
+                call_kind: turn
+                hosted_by: hugo_cloud
+                billing_mode: hugo_cloud
+                provider: google
+                model: gemini-4-neon
+                model_ref: cloud:google/gemini-4-neon
+                sku: google/gemini-4-neon
+                unit_kind: token
+                quantity: 1700
+                bot_id: 01J00000000000000000000021
+                conversation_id: 01J00000000000000000000041
+                run_id: 01J00000000000000000000051
+                root_run_id: 01J00000000000000000000051
+                step_index: 1
+                selection_id: 01J00000000000000000000061
+                tokens:
+                  input_tokens: 1200
+                  uncached_input_tokens: 1000
+                  cache_read_tokens: 200
+                  cache_write_tokens: 0
+                  output_tokens: 350
+                  reasoning_tokens: 150
+                  total_tokens: 1700
+                latency_ms: 820
+                outcome: ok
+                provider_cost_micros: 3500
+                markup_micros: 700
+                billed_cost_micros: 4200
+                estimated_provider_cost_micros: 0
+                rate_card_version: 2026-04-01
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':

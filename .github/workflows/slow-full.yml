@@ -108,6 +108,7 @@ jobs:
                   segs_json,
                   "--max-lanes",
                   "4",
+                  "--allow-infra-shards",
               ],
               stdout=subprocess.PIPE,
               stderr=subprocess.PIPE,
@@ -142,6 +143,7 @@ jobs:
       segments_csv: ${{ matrix.segments_csv }}
       kinds_csv: ${{ matrix.kinds_csv }}
       timeout_minutes: ${{ matrix.timeout_minutes }}
+      caller_event_name: slow-full
       base_ref: ${{ needs.plan-all.outputs.base_ref }}
       version: ${{ needs.version.outputs.version }}
       base_version: ${{ needs.version.outputs.base_version }}

@@ -1,0 +1,67 @@
+{
+  "id": "discord",
+  "rank": 17,
+  "display_name": "Discord",
+  "vendor_name": "Discord",
+  "category": "communication",
+  "auth_method": "api_key",
+  "protocol_version": "2025-03-26",
+  "status": "ok",
+  "sample_data": {
+    "guild_id": "100000000000000001",
+    "channels": [
+      { "id": "200000000000000001", "name": "community-help" },
+      { "id": "200000000000000002", "name": "release-notes" }
+    ]
+  },
+  "tools": [
+    {
+      "name": "list_channels",
+      "title": "List Discord Channels",
+      "description": "List accessible channels in an authorized Discord guild.",
+      "inputSchema": { "type": "object", "properties": {} },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": true, "idempotentHint": true },
+      "policy_default": "allow",
+      "sample_result": { "channels": ["200000000000000001", "200000000000000002"] }
+    },
+    {
+      "name": "read_messages",
+      "title": "Read Discord Messages",
+      "description": "Read recent messages from an authorized Discord text channel.",
+      "inputSchema": {
+        "type": "object",
+        "required": ["channel_id"],
+        "properties": { "channel_id": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": true, "idempotentHint": true },
+      "policy_default": "allow",
+      "sample_result": { "channel_id": "200000000000000001", "messages": ["Welcome to Acme Discord fixture channel."] }
+    },
+    {
+      "name": "send_message",
+      "title": "Send Discord Message",
+      "description": "Post a message into a Discord channel (always asks).",
+      "inputSchema": {
+        "type": "object",
+        "required": ["channel_id", "content"],
+        "properties": { "channel_id": { "type": "string" }, "content": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true, "idempotentHint": false },
+      "policy_default": "ask",
+      "sample_result": { "message_id": "300000000000000001", "status": "sent_offline" }
+    },
+    {
+      "name": "post_webhook",
+      "title": "Post Discord Webhook",
+      "description": "Dispatch a structured embed payload to a Discord channel webhook (always asks).",
+      "inputSchema": {
+        "type": "object",
+        "required": ["content"],
+        "properties": { "content": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true, "idempotentHint": false },
+      "policy_default": "ask",
+      "sample_result": { "delivered": true, "status": "sent_offline" }
+    }
+  ]
+}

@@ -830,10 +830,16 @@ class RunStreamState {
       case AuditAppendedEvent():
       case BotActivateEvent():
       case BotPresenceEvent():
+      case BrowserBackendFailoverEvent():
+      case BrowserBackendHealthEvent():
+      case BrowserRouteSelectedEvent():
       case ComputerBrowserRestartedEvent():
       case ComputerStateEvent():
       case ConfigChangedEvent():
       case ConfigConflictEvent():
+      case CredentialRevokedEvent():
+      case CredentialRotatedEvent():
+      case CredentialUsedEvent():
       case DeviceRevokedEvent():
       case FleetDriftEvent():
       case LeaseGrantedEvent():
@@ -850,6 +856,7 @@ class RunStreamState {
       case SigninRequestedEvent():
       case SkillProposedEvent():
       case SkillSavedEvent():
+      case SkillScriptExecutedEvent():
       case TeachDraftedEvent():
       case TeachStartedEvent():
       case TeachStoppedEvent():
