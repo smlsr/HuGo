@@ -69,10 +69,6 @@ function isEmptyBifrostState(
   cfg: PlatformBifrostConfig | undefined,
   providers: readonly PlatformBifrostProvider[],
 ): boolean {
-  const cfgRec = cfg as Record<string, unknown> | undefined;
-  if (cfgRec && (cfgRec.audit_id === null || cfgRec.version === 0) && providers.length === 0) {
-    return true;
-  }
   const statusEmpty =
     !status ||
     (!status.service &&
@@ -80,8 +76,12 @@ function isEmptyBifrostState(
       (status.active_provider_pools ?? []).length === 0 &&
       !status.google_backend_mode &&
       !status.reload_mode);
-  const configEmpty = !cfg || (!cfg.revision && !(cfg.config_text && cfg.config_text.trim()));
-  return providers.length === 0 && (statusEmpty ? configEmpty : !cfg?.revision && configEmpty);
+  const cfgRec = cfg as Record<string, unknown> | undefined;
+  const configEmpty =
+    !cfg ||
+    (cfgRec !== undefined && (cfgRec.audit_id === null || cfgRec.version === 0)) ||
+    (!cfg.revision && !(cfg.config_text && cfg.config_text.trim()) && !cfg.google_backend_mode);
+  return configEmpty && statusEmpty && providers.length === 0;
 }
 
 export function PlatformBifrostPage() {
@@ -208,26 +208,36 @@ export function PlatformBifrostPage() {
   const saveConfigMutation = useMutation({
     mutationFn: async (
       action: SaveConfigAction,
-    ): Promise<{ action: SaveConfigAction; saved: PlatformBifrostConfig }> => {
+    ): Promise<{
+      action: SaveConfigAction;
+      requestedMode: string | undefined;
+      saved: PlatformBifrostConfig;
+    }> => {
+      const payload = buildConfigBody(action);
       const { data, error, response } = await api.PUT('/api/v1/platform/bifrost/config', {
-        body: buildConfigBody(action),
+        body: payload,
       });
       if (error || !response.ok || !data) {
         throw new Error(extractError(error, 'Failed to save Bifrost config.'));
       }
-      return { action, saved: data };
+      return { action, requestedMode: payload.google_backend_mode, saved: data };
     },
-    onSuccess: ({ action, saved }) => {
+    onSuccess: ({ action, requestedMode, saved }) => {
       setDraftGoogleMode(null);
       if (action.kind === 'config') {
         setDraftConfigText(null);
       }
-      queryClient.setQueryData(BIFROST_CONFIG_KEY, saved);
+      const resolvedMode = saved.google_backend_mode ?? requestedMode ?? persistedGoogleMode;
+      queryClient.setQueryData(BIFROST_CONFIG_KEY, {
+        ...saved,
+        google_backend_mode: resolvedMode,
+      });
       setBanner({
         tone: 'ok',
-        text: `Saved Bifrost config (${googleModeLabel(saved.google_backend_mode ?? persistedGoogleMode)}, rev ${saved.revision ?? 'new'}).`,
+        text: `Saved Bifrost config (${googleModeLabel(resolvedMode)}, rev ${saved.revision ?? 'new'}).`,
       });
       void queryClient.invalidateQueries({ queryKey: BIFROST_STATUS_KEY });
+      void queryClient.invalidateQueries({ queryKey: BIFROST_PROVIDERS_KEY });
     },
     onError: (err) => {
       // Revert optimistic mode draft back to persisted server state on failure.

@@ -903,4 +903,134 @@ describe('CAP-PLAT-ADMIN-WEB S39-S43 Platform Admin Screens', () => {
       ev.unmount();
     }
   });
+
+  it('Bugbot R2b #1-#3: invalidates Bifrost providers on config save with requested-mode fallback and preserves live OTel/Bifrost telemetry when config revision is absent', async () => {
+    const user = userEvent.setup();
+
+    // #1: Switching google_backend_mode invalidates BIFROST_PROVIDERS_KEY and falls back to requested mode when PUT response omits google_backend_mode
+    let providersFetches = 0;
+    let currentMode: 'google_vertex' | 'google_ai_studio' = 'google_vertex';
+    const modeSwitchFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
+      const parsed = new URL(url, 'http://localhost');
+
+      if (parsed.pathname === '/api/v1/platform/bifrost/status') {
+        return new Response(
+          JSON.stringify({ service: 'hugo-bifrost', health: 'ok', google_backend_mode: currentMode }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (parsed.pathname === '/api/v1/platform/bifrost/config' && method === 'GET') {
+        return new Response(
+          JSON.stringify({ revision: 'bf-20', config_text: 'providers: {}', google_backend_mode: currentMode }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (parsed.pathname === '/api/v1/platform/bifrost/config' && method === 'PUT') {
+        const raw = input instanceof Request ? await input.text() : String(init?.body ?? '{}');
+        const body = JSON.parse(raw) as { google_backend_mode?: 'google_vertex' | 'google_ai_studio' };
+        currentMode = body.google_backend_mode ?? currentMode;
+        // Intentionally omit google_backend_mode in PUT response to verify fallback to requested mode
+        return new Response(
+          JSON.stringify({ revision: 'bf-21', config_text: 'providers: {}' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (parsed.pathname === '/api/v1/platform/bifrost/providers') {
+        providersFetches += 1;
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                provider_id: 'google',
+                provider: currentMode === 'google_ai_studio' ? 'gemini_ai_studio' : 'google_vertex',
+                credential_source: 'platform_managed',
+                health: 'ok',
+                fingerprint: currentMode === 'google_ai_studio' ? 'sha256:key1' : 'adc',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    };
+
+    const bfModeView = renderWithAuth({
+      permissions: ALL_PLATFORM_PERMS,
+      customFetch: modeSwitchFetch,
+      children: <PlatformBifrostPage />,
+    });
+    expect(await screen.findByText('google_vertex')).toBeInTheDocument();
+    expect(providersFetches).toBe(1);
+
+    await user.selectOptions(screen.getByTestId('bifrost-google-mode-pick'), 'google_ai_studio');
+    expect(await screen.findByTestId('bifrost-action-banner')).toHaveTextContent(
+      'Google AI Studio (API key)',
+    );
+    await waitFor(() => {
+      expect(providersFetches).toBeGreaterThanOrEqual(2);
+      expect(screen.getByText('gemini_ai_studio')).toBeInTheDocument();
+    });
+    bfModeView.unmount();
+
+    // #2: OTel live status telemetry NEVER triggers empty state when no config revision exists yet
+    const otelLiveNoRevView = renderWithAuth({
+      permissions: ALL_PLATFORM_PERMS,
+      customFetch: async (input) => {
+        const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+        if (url.includes('/otel/status')) {
+          return new Response(
+            JSON.stringify({
+              service: 'hugo-otel-collector',
+              health: 'ok',
+              exporter_mode: 'googlecloud',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(JSON.stringify({ audit_id: null, version: 0 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      },
+      children: <PlatformOtelPage />,
+    });
+    expect(await screen.findByTestId('otel-status-card')).toHaveTextContent('hugo-otel-collector');
+    expect(document.querySelector('[data-state="empty"]')).not.toBeInTheDocument();
+    otelLiveNoRevView.unmount();
+
+    // #3: Bifrost live status telemetry (or non-empty providers) NEVER triggers empty state when no config revision exists yet
+    const bfLiveNoRevView = renderWithAuth({
+      permissions: ALL_PLATFORM_PERMS,
+      customFetch: async (input) => {
+        const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+        if (url.includes('/bifrost/status')) {
+          return new Response(
+            JSON.stringify({
+              service: 'hugo-bifrost',
+              health: 'ok',
+              google_backend_mode: 'google_vertex',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.includes('/bifrost/providers')) {
+          return new Response(JSON.stringify({ items: [] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({ audit_id: null, version: 0 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      },
+      children: <PlatformBifrostPage />,
+    });
+    expect(await screen.findByTestId('bifrost-status-card')).toHaveTextContent('hugo-bifrost');
+    expect(document.querySelector('[data-state="empty"]')).not.toBeInTheDocument();
+    bfLiveNoRevView.unmount();
+  });
 });

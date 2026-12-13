@@ -44,14 +44,6 @@ function isEmptyOtelState(
   status: PlatformOtelStatus | undefined,
   cfg: PlatformOtelConfig | undefined,
 ): boolean {
-  if (!status && !cfg) {
-    return true;
-  }
-  const cfgRec = cfg as Record<string, unknown> | undefined;
-  if (cfgRec && (cfgRec.audit_id === null || cfgRec.version === 0)) {
-    return true;
-  }
-  const configEmpty = !cfg || (!cfg.revision && !(cfg.config_text && cfg.config_text.trim()));
   const statusEmpty =
     !status ||
     (!status.service &&
@@ -59,7 +51,15 @@ function isEmptyOtelState(
       !status.exporter_mode &&
       !status.project_id &&
       !status.reload_mode);
-  return configEmpty && (statusEmpty || !cfg?.revision);
+  const cfgRec = cfg as Record<string, unknown> | undefined;
+  const configEmpty =
+    !cfg ||
+    (cfgRec !== undefined && (cfgRec.audit_id === null || cfgRec.version === 0)) ||
+    (!cfg.revision &&
+      !(cfg.config_text && cfg.config_text.trim()) &&
+      !cfg.exporter_mode &&
+      !cfg.project_id);
+  return configEmpty && statusEmpty;
 }
 
 export function PlatformOtelPage() {
