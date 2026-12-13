@@ -29,6 +29,10 @@ services:
       SERVICE_NAME: hugo-bifrost
       UPSTREAM_URL: http://127.0.0.1:8081
       UPSTREAM_HEALTH_URL: http://127.0.0.1:8081/health
+      GOOGLE_GEMINI_BACKEND_MODE: ${GOOGLE_GEMINI_BACKEND_MODE:-google_vertex}
+      VERTEX_PROJECT_ID: ${VERTEX_PROJECT_ID:-hugo-517401}
+      VERTEX_REGION: ${VERTEX_REGION:-us-central1}
+      BIFROST_CONFIG_RELOAD_MODE: ${BIFROST_CONFIG_RELOAD_MODE:-reload_or_restart}
     expose:
       - "8080"
     volumes:

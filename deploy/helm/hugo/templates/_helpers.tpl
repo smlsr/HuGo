@@ -127,6 +127,10 @@ HUGO_SECRET_IDS_JSON: {{ toJson ($secrets.secretIds | default dict) | quote }}
 HUGO_SECRET_NAMES_JSON: {{ toJson ($secrets.secretNames | default dict) | quote }}
 INFERENCE_BIFROST_URL: {{ $bifrost.url | default "http://hugo-bifrost:8080" | quote }}
 INFERENCE_VK_HEADER: {{ $bifrost.vkHeader | default "x-bf-vk" | quote }}
+GOOGLE_GEMINI_BACKEND_MODE: {{ $bifrost.googleBackendMode | default "google_vertex" | quote }}
+VERTEX_PROJECT_ID: {{ $bifrost.vertexProjectId | default (.Values.global.gcpProjectId | default "hugo-517401") | quote }}
+VERTEX_REGION: {{ $bifrost.vertexRegion | default (.Values.global.region | default "us-central1") | quote }}
+BIFROST_CONFIG_RELOAD_MODE: {{ $bifrost.reloadMode | default "reload_or_restart" | quote }}
 KMS_KEY_DATA: {{ $data.kmsKeyDataId | default "" | quote }}
 KMS_KEY_TOKENS: {{ $data.kmsKeyTokensId | default "" | quote }}
 OTEL_EXPORTER_OTLP_ENDPOINT: {{ .Values.global.otlpEndpoint | default (printf "http://hugo-otel-collector.%s.svc.cluster.local:4317" $sysNs) | quote }}

@@ -359,6 +359,11 @@ func (m *Meter) persist(ctx context.Context, settleCredits bool, reservationMicr
 		return ports.UsageLedgerRecord{}, err
 	}
 
+	// Enforce strict plane separation between tenant BYOK and platform-managed inference.
+	if _, planeErr := ApplyCredentialSource(&rec); planeErr != nil {
+		return ports.UsageLedgerRecord{}, planeErr
+	}
+
 	// Defensive enforcement of the cloud vs BYOK/local billing separation invariant.
 	if !rec.HostedBy.IsCloudBilled() {
 		cost.BilledCostMicros = 0
@@ -613,6 +618,10 @@ func (m *Meter) emitUsageTelemetry(ctx context.Context, rec ports.UsageLedgerRec
 	if rec.Duplicate {
 		outcomeAttr = "duplicate"
 	}
+	credSource := strings.TrimSpace(rec.Tags["credential_source"])
+	if credSource == "" {
+		credSource = ResolveCredentialSource(rec.HostedBy)
+	}
 
 	if m.instruments != nil {
 		m.instruments.UsageEvents.Add(
@@ -621,6 +630,7 @@ func (m *Meter) emitUsageTelemetry(ctx context.Context, rec ports.UsageLedgerRec
 			attribute.String("kind", string(rec.Kind)),
 			attribute.String("call_kind", string(rec.CallKind)),
 			attribute.String("hosted_by", string(rec.HostedBy)),
+			attribute.String("credential_source", credSource),
 			attribute.String("provider", rec.Provider),
 			attribute.String("outcome", outcomeAttr),
 		)
@@ -660,6 +670,7 @@ func (m *Meter) emitUsageTelemetry(ctx context.Context, rec ports.UsageLedgerRec
 					attribute.String("provider", rec.Provider),
 					attribute.String("call_kind", string(rec.CallKind)),
 					attribute.String("hosted_by", string(rec.HostedBy)),
+					attribute.String("credential_source", credSource),
 					attribute.String("token_kind", tokenKind),
 				)
 			}
@@ -678,6 +689,7 @@ func (m *Meter) emitUsageTelemetry(ctx context.Context, rec ports.UsageLedgerRec
 					attribute.String("call_kind", string(rec.CallKind)),
 					attribute.String("provider", rec.Provider),
 					attribute.String("hosted_by", string(rec.HostedBy)),
+					attribute.String("credential_source", credSource),
 					attribute.String("outcome", string(rec.Outcome)),
 				)
 			}
@@ -737,6 +749,7 @@ func (m *Meter) emitUsageTelemetry(ctx context.Context, rec ports.UsageLedgerRec
 			slog.String("model_ref", rec.ModelRef),
 			slog.String("sku", rec.SKU),
 			slog.String("hosted_by", string(rec.HostedBy)),
+			slog.String("credential_source", credSource),
 			slog.Int64("input_tokens", rec.Tokens.InputTokens),
 			slog.Int64("uncached_input_tokens", rec.Tokens.UncachedInputTokens),
 			slog.Int64("cache_read_tokens", rec.Tokens.CacheReadTokens),

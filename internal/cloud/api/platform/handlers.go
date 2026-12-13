@@ -46,6 +46,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/cloud/fleet"
 	"github.com/hugo-ai/hugo/internal/httpx"
 	platformsvc "github.com/hugo-ai/hugo/internal/platform"
+	platformbifrost "github.com/hugo-ai/hugo/internal/platform/bifrost"
 	"github.com/hugo-ai/hugo/internal/store/approvals"
 	storebilling "github.com/hugo-ai/hugo/internal/store/billing"
 	"github.com/hugo-ai/hugo/internal/store/computers"
@@ -167,6 +168,7 @@ type Config struct {
 	Directory           ports.Repo[prodcapstore.KnownConnectorEntry]
 	Prices              ports.PriceCatalog
 	PlatformAdmin       *platformsvc.Service
+	PlatformBifrost     *platformbifrost.Service
 	Auditor             AuditAppender
 	Tx                  ports.Tx
 	Commands            ports.Commands
@@ -189,6 +191,7 @@ type Handler struct {
 	directory           ports.Repo[prodcapstore.KnownConnectorEntry]
 	prices              ports.PriceCatalog
 	platformAdmin       *platformsvc.Service
+	platformBifrost     *platformbifrost.Service
 	auditor             AuditAppender
 	commands            ports.Commands
 	forwarder           ports.Forwarder
@@ -225,6 +228,7 @@ func NewHandler(cfg Config) *Handler {
 		directory:           cfg.Directory,
 		prices:              cfg.Prices,
 		platformAdmin:       cfg.PlatformAdmin,
+		platformBifrost:     cfg.PlatformBifrost,
 		auditor:             cfg.Auditor,
 		commands:            cfg.Commands,
 		forwarder:           cfg.Forwarder,
@@ -3044,6 +3048,46 @@ func (s *platformServer) RevokePlatformSecret(w http.ResponseWriter, r *http.Req
 	s.handler.RevokePlatformSecret(w, r, secretId, params)
 }
 
+func (s *platformServer) GetPlatformBifrostStatus(w http.ResponseWriter, r *http.Request) {
+	s.handler.GetPlatformBifrostStatus(w, r)
+}
+
+func (s *platformServer) GetPlatformBifrostConfig(w http.ResponseWriter, r *http.Request) {
+	s.handler.GetPlatformBifrostConfig(w, r)
+}
+
+func (s *platformServer) PutPlatformBifrostConfig(w http.ResponseWriter, r *http.Request, params gen.PutPlatformBifrostConfigParams) {
+	s.handler.PutPlatformBifrostConfig(w, r, params)
+}
+
+func (s *platformServer) ValidatePlatformBifrostConfig(w http.ResponseWriter, r *http.Request) {
+	s.handler.ValidatePlatformBifrostConfig(w, r)
+}
+
+func (s *platformServer) ReloadPlatformBifrostConfig(w http.ResponseWriter, r *http.Request, params gen.ReloadPlatformBifrostConfigParams) {
+	s.handler.ReloadPlatformBifrostConfig(w, r, params)
+}
+
+func (s *platformServer) RestartPlatformBifrost(w http.ResponseWriter, r *http.Request, params gen.RestartPlatformBifrostParams) {
+	s.handler.RestartPlatformBifrost(w, r, params)
+}
+
+func (s *platformServer) ListPlatformBifrostProviders(w http.ResponseWriter, r *http.Request) {
+	s.handler.ListPlatformBifrostProviders(w, r)
+}
+
+func (s *platformServer) PutPlatformBifrostProviderSecret(w http.ResponseWriter, r *http.Request, providerId string, params gen.PutPlatformBifrostProviderSecretParams) {
+	s.handler.PutPlatformBifrostProviderSecret(w, r, providerId, params)
+}
+
+func (s *platformServer) RevokePlatformBifrostProviderSecret(w http.ResponseWriter, r *http.Request, providerId string, params gen.RevokePlatformBifrostProviderSecretParams) {
+	s.handler.RevokePlatformBifrostProviderSecret(w, r, providerId, params)
+}
+
+func (s *platformServer) TestPlatformBifrostProvider(w http.ResponseWriter, r *http.Request, providerId string) {
+	s.handler.TestPlatformBifrostProvider(w, r, providerId)
+}
+
 // WireApp registers the seven platform API handlers onto a hugo-cloud API App
 // from cmd/hugo-cloud/wire.go. Non-API roles are left untouched.
 func WireApp(a *app.App) {
@@ -3313,6 +3357,21 @@ func WireApp(a *app.App) {
 			}); err == nil {
 				cfg.PlatformAdmin = svc
 				a.Repos.Register(RepoKeyPlatformAdminService, svc)
+			}
+		}
+	}
+
+	if cfg.PlatformBifrost == nil && a.Repos != nil {
+		if raw, ok := a.Repos.Lookup(platformbifrost.RepoKeyPlatformBifrostService); ok {
+			if svc, ok := raw.(*platformbifrost.Service); ok && svc != nil {
+				cfg.PlatformBifrost = svc
+			}
+		}
+		if cfg.PlatformBifrost == nil && cfg.PlatformAdmin != nil {
+			mirrorFn := NewAuditMirrorFunc(cfg.PlatformAdmin.Store(), cfg.Auditor, a.Clock)
+			if svc, err := platformbifrost.NewFromApp(a, cfg.PlatformAdmin, platformbifrost.WithMirrorAudit(mirrorFn)); err == nil {
+				cfg.PlatformBifrost = svc
+				a.Repos.Register(platformbifrost.RepoKeyPlatformBifrostService, svc)
 			}
 		}
 	}

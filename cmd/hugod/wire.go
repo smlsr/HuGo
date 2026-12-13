@@ -18,6 +18,7 @@ import (
 	storageapi "github.com/hugo-ai/hugo/internal/cloud/api/storage"
 	tokenpolicyapi "github.com/hugo-ai/hugo/internal/cloud/api/tokenpolicy"
 	"github.com/hugo-ai/hugo/internal/engine/selection"
+	googleengine "github.com/hugo-ai/hugo/internal/engine/google"
 	"github.com/hugo-ai/hugo/internal/engine/xai"
 	integrationcatalog "github.com/hugo-ai/hugo/internal/integrations/catalog"
 	"github.com/hugo-ai/hugo/internal/research/gatherer"
@@ -64,6 +65,7 @@ func init() {
 	register(browsersignin.Wire)
 	register(xai.Wire)
 	register(selection.Wire)
+	register(googleengine.Wire)
 	register(integrationcatalog.WireHugod)
 	register(cachemanager.WireApp)
 	register(cloudaudit.WireHugod)

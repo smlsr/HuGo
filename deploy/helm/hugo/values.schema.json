@@ -454,7 +454,11 @@
       "type": "object",
       "properties": {
         "url": { "type": "string" },
-        "vkHeader": { "type": "string" }
+        "vkHeader": { "type": "string" },
+        "googleBackendMode": { "type": "string", "enum": ["google_vertex", "google_ai_studio"] },
+        "vertexProjectId": { "type": "string" },
+        "vertexRegion": { "type": "string" },
+        "reloadMode": { "type": "string", "enum": ["reload_or_restart", "reload_only", "supervised_restart"] }
       },
       "additionalProperties": true
     },

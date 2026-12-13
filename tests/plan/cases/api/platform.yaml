@@ -414,7 +414,7 @@ cases:
     method: POST
     path: /api/v1/platform/secrets/{secretId}/revoke
     path_params:
-      secretId: plat-sec-bifrost-xai
+      secretId: plat-sec-contract-revoke-1
     body:
       reason: contract test revoke
     allow:
@@ -477,4 +477,240 @@ cases:
     expected_json:
       code: validation_failed
       pointer: /drain_state
+    validate_schema: true
+
+  # --- CAP-PLAT-BIFROST-VERTEX (CR-014) matrix allow / deny / cross-tenant cases ---
+  - id: platform-get-bifrost-status
+    name: Get platform Bifrost runtime status and Vertex readiness (operator only)
+    operationId: getPlatformBifrostStatus
+    area: platform
+    tags: [platform, CAP-PLAT-BIFROST-VERTEX, CR-014, AC-1, AC-4]
+    method: GET
+    path: /api/v1/platform/bifrost/status
+    allow:
+      - operator
+    deny:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    cross_tenant: "n/a"
+
+  - id: platform-get-bifrost-config
+    name: Get active platform Bifrost routing and Gemini backend config (operator only)
+    operationId: getPlatformBifrostConfig
+    area: platform
+    tags: [platform, CAP-PLAT-BIFROST-VERTEX, CR-014, AC-1, AC-4]
+    method: GET
+    path: /api/v1/platform/bifrost/config
+    allow:
+      - operator
+    deny:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    cross_tenant: "n/a"
+
+  - id: platform-put-bifrost-config
+    name: Persist validated platform Bifrost config revision (operator only)
+    operationId: putPlatformBifrostConfig
+    area: platform
+    tags: [platform, CAP-PLAT-BIFROST-VERTEX, CR-014, AC-1, AC-3, AC-4]
+    method: PUT
+    path: /api/v1/platform/bifrost/config
+    body:
+      config_text: '{"providers":{"vertex":{"project_id":"hugo-517401","region":"us-central1"}}}'
+      google_backend_mode: google_vertex
+      default_vertex_project_id: hugo-517401
+      default_vertex_region: us-central1
+      reload_mode: reload_or_restart
+      reason: contract verification
+    allow:
+      - operator
+    deny:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    cross_tenant: "n/a"
+
+  - id: platform-validate-bifrost-config
+    name: Dry-run validate platform Bifrost config and plane invariants (operator only)
+    operationId: validatePlatformBifrostConfig
+    area: platform
+    tags: [platform, CAP-PLAT-BIFROST-VERTEX, CR-014, AC-1, AC-3]
+    method: POST
+    path: /api/v1/platform/bifrost/validate
+    body:
+      config_text: '{"providers":{"vertex":{"project_id":"hugo-517401","region":"us-central1"}}}'
+      google_backend_mode: google_vertex
+      default_vertex_project_id: hugo-517401
+      default_vertex_region: us-central1
+      reload_mode: reload_or_restart
+    allow:
+      - operator
+    deny:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    cross_tenant: "n/a"
+
+  - id: platform-reload-bifrost-config
+    name: Reload or supervised-restart platform Bifrost with /healthz verification (operator only)
+    operationId: reloadPlatformBifrostConfig
+    area: platform
+    tags: [platform, CAP-PLAT-BIFROST-VERTEX, CR-014, AC-4]
+    method: POST
+    path: /api/v1/platform/bifrost/reload
+    allow:
+      - operator
+    deny:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    cross_tenant: "n/a"
+
+  - id: platform-restart-bifrost
+    name: Supervised restart of platform Bifrost with /healthz verification (operator only)
+    operationId: restartPlatformBifrost
+    area: platform
+    tags: [platform, CAP-PLAT-BIFROST-VERTEX, CR-014, AC-4]
+    method: POST
+    path: /api/v1/platform/bifrost/restart
+    allow:
+      - operator
+    deny:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    cross_tenant: "n/a"
+
+  - id: platform-list-bifrost-providers
+    name: List platform-managed Bifrost upstream provider pools metadata only (operator only)
+    operationId: listPlatformBifrostProviders
+    area: platform
+    tags: [platform, CAP-PLAT-BIFROST-VERTEX, CR-014, AC-2, AC-3]
+    method: GET
+    path: /api/v1/platform/bifrost/providers
+    allow:
+      - operator
+    deny:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    cross_tenant: "n/a"
+
+  - id: platform-put-bifrost-provider-secret
+    name: Configure or rotate platform-managed Bifrost provider pool metadata only (operator only)
+    operationId: putPlatformBifrostProviderSecret
+    area: platform
+    tags: [platform, CAP-PLAT-BIFROST-VERTEX, CR-014, AC-1, AC-2, AC-3]
+    method: PUT
+    path: /api/v1/platform/bifrost/providers/{providerId}/secret
+    path_params:
+      providerId: google
+    body:
+      plane: platform_managed
+      google_backend_mode: google_vertex
+      vertex_project_id: hugo-517401
+      vertex_region: us-central1
+      reason: contract verification
+    allow:
+      - operator
+    deny:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    cross_tenant: "n/a"
+
+  - id: platform-revoke-bifrost-provider-secret
+    name: Revoke platform-managed Bifrost provider secret (operator only)
+    operationId: revokePlatformBifrostProviderSecret
+    area: platform
+    tags: [platform, CAP-PLAT-BIFROST-VERTEX, CR-014, AC-2]
+    method: POST
+    path: /api/v1/platform/bifrost/providers/{providerId}/revoke
+    path_params:
+      providerId: xai
+    allow:
+      - operator
+    deny:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    cross_tenant: "n/a"
+
+  - id: platform-test-bifrost-provider
+    name: Probe upstream connectivity for platform-managed Bifrost provider pool (operator only)
+    operationId: testPlatformBifrostProvider
+    area: platform
+    tags: [platform, CAP-PLAT-BIFROST-VERTEX, CR-014, AC-1, AC-2]
+    method: POST
+    path: /api/v1/platform/bifrost/providers/{providerId}/test
+    path_params:
+      providerId: google
+    allow:
+      - operator
+    deny:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    cross_tenant: "n/a"
+
+  # --- CAP-PLAT-BIFROST-VERTEX explicit plane-separation validation cases ---
+  - id: platform-bifrost-provider-secret-cross-plane-422
+    name: Reject tenant_byok plane on Bifrost provider secret update with 422
+    operationId: putPlatformBifrostProviderSecret
+    area: platform
+    tags: [platform, CAP-PLAT-BIFROST-VERTEX, CR-014, AC-3]
+    method: PUT
+    path: /api/v1/platform/bifrost/providers/{providerId}/secret
+    path_params:
+      providerId: openai
+    persona: operator@hugo.test
+    account: acme
+    body:
+      plane: tenant_byok
+      account_id: acct_acme
+      secret_ref: tenant-vault://acme/openai
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      pointer: /plane
+    validate_schema: true
+
+  - id: platform-bifrost-config-cross-plane-422
+    name: Reject tenant_byok credential_source in Bifrost config with 422
+    operationId: putPlatformBifrostConfig
+    area: platform
+    tags: [platform, CAP-PLAT-BIFROST-VERTEX, CR-014, AC-3]
+    method: PUT
+    path: /api/v1/platform/bifrost/config
+    persona: operator@hugo.test
+    account: acme
+    body:
+      config_text: '{"providers":{"vertex":{"project_id":"hugo-517401","region":"us-central1"}}}'
+      credential_source: tenant_byok
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      pointer: /plane
     validate_schema: true

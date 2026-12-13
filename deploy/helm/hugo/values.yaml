@@ -62,6 +62,10 @@ secrets:
 bifrost:
   url: "http://hugo-bifrost:8080"
   vkHeader: "x-bf-vk"
+  googleBackendMode: "google_vertex"
+  vertexProjectId: "hugo-517401"
+  vertexRegion: "us-central1"
+  reloadMode: "reload_or_restart"
 
 workloads:
   api:

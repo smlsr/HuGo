@@ -121,6 +121,9 @@ func (s *LocalUsageStore) RecordLocal(ctx context.Context, rec ports.UsageRecord
 	if rec.HostedBy.IsCloudBilled() {
 		return ports.UsageLedgerRecord{}, fmt.Errorf("%w: local_usage_events stores non-cloud (byok/local/platform_included) rows only", ports.ErrInvalidInput)
 	}
+	if _, planeErr := ApplyCredentialSource(&rec); planeErr != nil {
+		return ports.UsageLedgerRecord{}, planeErr
+	}
 	if err := rec.Validate(); err != nil {
 		return ports.UsageLedgerRecord{}, err
 	}
@@ -259,6 +262,10 @@ func (s *LocalUsageStore) emitLocalTelemetry(ctx context.Context, rec ports.Usag
 	if rec.Duplicate {
 		outcomeAttr = "duplicate"
 	}
+	credSource := strings.TrimSpace(rec.Tags["credential_source"])
+	if credSource == "" {
+		credSource = ResolveCredentialSource(rec.HostedBy)
+	}
 	if s.instruments != nil {
 		s.instruments.UsageEvents.Add(
 			ctx,
@@ -266,6 +273,7 @@ func (s *LocalUsageStore) emitLocalTelemetry(ctx context.Context, rec ports.Usag
 			attribute.String("kind", string(rec.Kind)),
 			attribute.String("call_kind", string(rec.CallKind)),
 			attribute.String("hosted_by", string(rec.HostedBy)),
+			attribute.String("credential_source", credSource),
 			attribute.String("provider", rec.Provider),
 			attribute.String("outcome", outcomeAttr),
 		)
@@ -299,6 +307,7 @@ func (s *LocalUsageStore) emitLocalTelemetry(ctx context.Context, rec ports.Usag
 						attribute.String("provider", rec.Provider),
 						attribute.String("call_kind", string(rec.CallKind)),
 						attribute.String("hosted_by", string(rec.HostedBy)),
+						attribute.String("credential_source", credSource),
 						attribute.String("token_kind", b.kind),
 					)
 				}
@@ -311,6 +320,7 @@ func (s *LocalUsageStore) emitLocalTelemetry(ctx context.Context, rec ports.Usag
 					attribute.String("call_kind", string(rec.CallKind)),
 					attribute.String("provider", rec.Provider),
 					attribute.String("hosted_by", string(rec.HostedBy)),
+					attribute.String("credential_source", credSource),
 					attribute.String("outcome", string(rec.Outcome)),
 				)
 			}
@@ -341,6 +351,7 @@ func (s *LocalUsageStore) emitLocalTelemetry(ctx context.Context, rec ports.Usag
 			slog.String("model_ref", rec.ModelRef),
 			slog.String("sku", rec.SKU),
 			slog.String("hosted_by", string(rec.HostedBy)),
+			slog.String("credential_source", credSource),
 			slog.Int64("input_tokens", rec.Tokens.InputTokens),
 			slog.Int64("uncached_input_tokens", rec.Tokens.UncachedInputTokens),
 			slog.Int64("cache_read_tokens", rec.Tokens.CacheReadTokens),
