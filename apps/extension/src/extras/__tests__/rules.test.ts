@@ -11,6 +11,7 @@ import { ExtensionApiClient } from '../../send/client.ts';
 import {
   PageRuleStore,
   matchPageRulePattern,
+  resolveExtrasTargetTab,
   watchThisPage,
   type PageRule,
 } from '../rules.ts';
@@ -184,5 +185,73 @@ describe('EXT-EXTRAS page rules and watch-this-page shortcut', () => {
         },
       },
     ]);
+  });
+
+  it('Bugbot R2 regression (#5): resolveExtrasTargetTab supports ?tabUrl/?tabId, skips extras.html itself, and surfaces restricted chrome:// URLs directly', async () => {
+    // 1. Explicit ?tabUrl=
+    const byUrl = await resolveExtrasTargetTab({
+      search: '?tabUrl=chrome%3A%2F%2Fsettings%2Fpasswords&tabTitle=Passwords',
+      selfUrl: 'chrome-extension://ext123/extras.html',
+    });
+    expect(byUrl).toEqual({
+      url: 'chrome://settings/passwords',
+      title: 'Passwords',
+    });
+
+    // 2. Explicit ?tabId=
+    const byId = await resolveExtrasTargetTab({
+      search: '?tabId=42',
+      selfUrl: 'chrome-extension://ext123/extras.html',
+      chromeTabs: {
+        async get(id) {
+          return id === 42
+            ? { id: 42, url: 'chrome://extensions', title: 'Extensions' }
+            : undefined;
+        },
+      },
+    });
+    expect(byId).toEqual({ url: 'chrome://extensions', title: 'Extensions' });
+
+    // 3. Current window active tab is restricted chrome:// — surface directly, do NOT fall through to other window!
+    let queriedNormalOtherWindow = false;
+    const restrictedCurrent = await resolveExtrasTargetTab({
+      search: '',
+      selfUrl: 'chrome-extension://ext123/extras.html',
+      chromeTabs: {
+        async query(q) {
+          if (q.currentWindow && q.active) {
+            return [{ id: 1, url: 'chrome://settings', title: 'Settings' }];
+          }
+          if (q.lastFocusedWindow) {
+            queriedNormalOtherWindow = true;
+            return [{ id: 9, url: 'https://example.com', title: 'Other Window' }];
+          }
+          return [];
+        },
+      },
+    });
+    expect(restrictedCurrent).toEqual({ url: 'chrome://settings', title: 'Settings' });
+    expect(queriedNormalOtherWindow).toBe(false);
+
+    // 4. Current window active tab IS chrome-extension://.../extras.html — skip itself and inspect same window's restricted tab
+    const selfActive = await resolveExtrasTargetTab({
+      search: '',
+      selfUrl: 'chrome-extension://ext123/extras.html',
+      chromeTabs: {
+        async query(q) {
+          if (q.currentWindow && q.active) {
+            return [{ id: 2, url: 'chrome-extension://ext123/extras.html', title: 'Extras' }];
+          }
+          if (q.currentWindow && !q.active) {
+            return [
+              { id: 2, url: 'chrome-extension://ext123/extras.html', title: 'Extras', lastAccessed: 200 },
+              { id: 3, url: 'chrome://flags', title: 'Experiments', lastAccessed: 150 },
+            ];
+          }
+          return [{ id: 9, url: 'https://other-window.example.com', title: 'Other' }];
+        },
+      },
+    });
+    expect(selfActive).toEqual({ url: 'chrome://flags', title: 'Experiments' });
   });
 });

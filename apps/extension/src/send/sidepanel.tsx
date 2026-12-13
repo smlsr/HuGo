@@ -88,7 +88,102 @@ function defaultOpenUrl(url: string): void {
   }
 }
 
-async function defaultGetActivePage(): Promise<ActivePageSnapshot | undefined> {
+/**
+ * Self-contained DOM extractor executed inside the active page via
+ * `chrome.scripting.executeScript({ func })` (zero external closure refs).
+ * Rejects selections intersecting editable or sensitive controls and strips
+ * all form/hidden/sensitive elements before reading fallback page text.
+ */
+export function extractSafeActivePageText(): string {
+  const sensitiveOrEditableSelector =
+    'input, textarea, select, [contenteditable], [data-sensitive="true"]';
+  const domStripSelector =
+    'input, textarea, select, [contenteditable], [hidden], [aria-hidden="true"], script, style, noscript, template, [data-sensitive="true"]';
+
+  const isEditableOrSensitiveNode = (node: Node | null): boolean => {
+    if (!node) return false;
+    const el =
+      node.nodeType === Node.ELEMENT_NODE
+        ? (node as Element)
+        : node.parentElement;
+    if (!el) return false;
+    if (el.closest(sensitiveOrEditableSelector)) return true;
+    return (el as HTMLElement).isContentEditable === true;
+  };
+
+  const sel = window.getSelection?.();
+  if (sel && sel.rangeCount > 0 && !sel.isCollapsed) {
+    let intersectsSensitive = isEditableOrSensitiveNode(document.activeElement);
+    const safeParts: string[] = [];
+    for (let i = 0; i < sel.rangeCount && !intersectsSensitive; i += 1) {
+      const range = sel.getRangeAt(i);
+      if (
+        isEditableOrSensitiveNode(range.startContainer) ||
+        isEditableOrSensitiveNode(range.endContainer) ||
+        isEditableOrSensitiveNode(range.commonAncestorContainer)
+      ) {
+        intersectsSensitive = true;
+        break;
+      }
+      const ancestorEl =
+        range.commonAncestorContainer.nodeType === Node.ELEMENT_NODE
+          ? (range.commonAncestorContainer as Element)
+          : range.commonAncestorContainer.parentElement;
+      if (ancestorEl) {
+        const candidates = ancestorEl.querySelectorAll(
+          sensitiveOrEditableSelector,
+        );
+        for (const cand of Array.from(candidates)) {
+          try {
+            if (
+              typeof range.intersectsNode === 'function' &&
+              range.intersectsNode(cand)
+            ) {
+              intersectsSensitive = true;
+              break;
+            }
+          } catch {
+            // Ignore range intersection errors on detached nodes.
+          }
+        }
+      }
+      if (intersectsSensitive) {
+        break;
+      }
+      const frag = range.cloneContents();
+      frag.querySelectorAll(domStripSelector).forEach((n) => n.remove());
+      const txt = (frag.textContent ?? '').replace(/\s+/g, ' ').trim();
+      if (txt) {
+        safeParts.push(txt);
+      }
+    }
+    if (!intersectsSensitive && safeParts.length > 0) {
+      return safeParts.join(' ').slice(0, 8000);
+    }
+    if (intersectsSensitive) {
+      return '';
+    }
+  }
+
+  const body = document.body;
+  if (
+    !body ||
+    body.matches(domStripSelector) ||
+    (body as HTMLElement).isContentEditable === true
+  ) {
+    return '';
+  }
+  const clone = body.cloneNode(true) as HTMLElement;
+  clone.querySelectorAll(domStripSelector).forEach((node) => node.remove());
+  return (clone.innerText || clone.textContent || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 8000);
+}
+
+export async function defaultGetActivePage(
+  extraBlockedDomains?: readonly string[],
+): Promise<ActivePageSnapshot | undefined> {
   if (typeof chrome === 'undefined' || !chrome.tabs?.query) {
     return undefined;
   }
@@ -100,29 +195,13 @@ async function defaultGetActivePage(): Promise<ActivePageSnapshot | undefined> {
   let text: string | undefined;
   if (
     active.id !== undefined &&
-    !evaluateSiteBlocklist(active.url).blocked &&
+    !evaluateSiteBlocklist(active.url, extraBlockedDomains).blocked &&
     typeof chrome.scripting?.executeScript === 'function'
   ) {
     try {
       const results = await chrome.scripting.executeScript({
         target: { tabId: active.id },
-        func: () => {
-          const sel = window.getSelection?.()?.toString()?.trim() ?? '';
-          if (sel) {
-            return sel.slice(0, 8000);
-          }
-          const clone = document.body?.cloneNode(true) as HTMLElement | null;
-          if (!clone) return '';
-          clone
-            .querySelectorAll(
-              'input[type="password"], [data-sensitive="true"], script, style, noscript',
-            )
-            .forEach((node) => node.remove());
-          return (clone.innerText || clone.textContent || '')
-            .replace(/\s+/g, ' ')
-            .trim()
-            .slice(0, 8000);
-        },
+        func: extractSafeActivePageText,
       });
       const first = results?.[0]?.result;
       if (typeof first === 'string' && first.trim() !== '') {
@@ -373,7 +452,7 @@ export function ExtensionSidePanelChat({
   initialBotId,
   initialActivities = [],
   extraBlockedDomains = [],
-  getActivePage = defaultGetActivePage,
+  getActivePage,
   onOpenUrl = defaultOpenUrl,
 }: SidePanelChatProps) {
   const [logger] = useState<ExtSendLogger>(
@@ -464,8 +543,24 @@ export function ExtensionSidePanelChat({
         const permRes = await api.getMyPermissions();
         if (permRes.ok) {
           setPermissions(permRes.data);
+        } else if (permRes.status === 403) {
+          setPermissions(null);
+        } else if (permRes.kind === 'offline') {
+          setPermissions(null);
+          setView({
+            kind: 'offline',
+            connection: botsRes.connection,
+            message: permRes.message,
+          });
+          return;
         } else {
           setPermissions(null);
+          setView({
+            kind: 'error',
+            connection: botsRes.connection,
+            message: permRes.message,
+          });
+          return;
         }
         if (botsRes.bots.length === 0) {
           setView({ kind: 'empty', connection: botsRes.connection });
@@ -527,7 +622,9 @@ export function ExtensionSidePanelChat({
   const handleUseThisPage = async () => {
     setPageRefusal(null);
     setSendError(null);
-    const page = await getActivePage();
+    const page = await (getActivePage
+      ? getActivePage()
+      : defaultGetActivePage(extraBlockedDomains));
     if (!page || !page.url) {
       const reason = 'No active web page is available to attach.';
       setPageRefusal(reason);

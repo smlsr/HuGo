@@ -9,7 +9,32 @@ import {
 } from '../core/permissions.ts';
 import { DEFAULT_CLOUD_BASE_URL } from '../core/storage.ts';
 import { evaluateSiteBlocklist } from '../send/blocklist.ts';
-import { hasCapability, type MyPermissions } from '../send/client.ts';
+import {
+  hasCapability,
+  type ExtensionApiClient,
+  type MyPermissions,
+} from '../send/client.ts';
+
+/**
+ * Loads effective Casbin permissions for `ExtensionTabConsentPage`.
+ * Only HTTP 403 maps to `null` (fail-closed missing permission); connectivity,
+ * unpaired, 401, and 5xx errors throw so the page renders `ext-consent-error`
+ * with `ext-consent-retry` instead of misreporting them as missing permission.
+ * Local `hugod` native HTTP 501 is already synthesized into local-owner
+ * capabilities by `ExtensionApiClient.getMyPermissions()`.
+ */
+export async function loadConsentPermissions(
+  api: Pick<ExtensionApiClient, 'getMyPermissions'>,
+): Promise<MyPermissions | null> {
+  const res = await api.getMyPermissions();
+  if (res.ok) {
+    return res.data;
+  }
+  if (res.status === 403) {
+    return null;
+  }
+  throw new Error(res.message);
+}
 import {
   type TabConsentGrant,
   type TabConsentManager,

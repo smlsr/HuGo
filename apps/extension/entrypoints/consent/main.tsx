@@ -11,6 +11,7 @@ import { ExtensionApiClient } from '../../src/send/index.ts';
 import {
   ExtensionTabConsentPage,
   TabConsentManager,
+  loadConsentPermissions,
   type PendingTabConsentRequest,
 } from '../../src/tab/index.ts';
 
@@ -59,10 +60,7 @@ if (root) {
         consent={consent}
         pendingRequest={pendingRequest}
         permissionsManager={permissionsManager}
-        loadPermissions={async () => {
-          const res = await api.getMyPermissions();
-          return res.ok ? res.data : null;
-        }}
+        loadPermissions={() => loadConsentPermissions(api)}
       />
     </StrictMode>,
   );

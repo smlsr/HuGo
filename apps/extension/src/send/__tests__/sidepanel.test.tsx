@@ -12,6 +12,8 @@ import {
   ExtensionApiClient,
   ExtensionSidePanelChat,
   MemorySendLogger,
+  defaultGetActivePage,
+  extractSafeActivePageText,
   type ActivePageSnapshot,
 } from '../index.ts';
 
@@ -395,5 +397,131 @@ describe('EXT-SEND ExtensionSidePanelChat UI', () => {
     const text = String(sentPayloads[0]?.text ?? '');
     expect(text).toContain('<untrusted_content source="page_snapshot">');
     expect(text).toContain('&lt;/untrusted_content');
+  });
+
+  it('Bugbot R2 regressions (#8, #11): native 501 enables sidepanel, 500 surfaces error, extraBlockedDomains skips executeScript, and DOM extractor strips editable/sensitive/hidden nodes', async () => {
+    // #8a: local hugod native 501 on /api/v1/me/permissions unlocks sidepanel chat
+    const hugod501Transport: NativeMessagingTransport = {
+      async send<T = unknown>(
+        _host: string,
+        msg: NativeHostRequest,
+      ): Promise<NativeHostResponse<T>> {
+        if (msg.type === 'ping') {
+          return { id: msg.id, ok: true, status: 200 } as NativeHostResponse<T>;
+        }
+        if (msg.path === '/api/v1/bots') {
+          return { id: msg.id, ok: true, status: 200, body: { items: SEEDED_BOTS } } as NativeHostResponse<T>;
+        }
+        if (msg.path === '/api/v1/me/permissions') {
+          return { id: msg.id, ok: false, status: 501, error: { code: 'not_implemented', message: 'Not implemented' } };
+        }
+        if (msg.path?.endsWith('/conversations')) {
+          return { id: msg.id, ok: true, status: 200, body: { items: [] } } as NativeHostResponse<T>;
+        }
+        return { id: msg.id, ok: true, status: 200, body: {} } as NativeHostResponse<T>;
+      },
+    };
+    const native501Api = new ExtensionApiClient({
+      storage: new InMemoryExtensionStorage(),
+      nativeTransport: hugod501Transport,
+    });
+    const { unmount: unmount501 } = render(<ExtensionSidePanelChat api={native501Api} />);
+    await screen.findByTestId('ext-sidepanel-ready');
+    expect(screen.queryByTestId('ext-permission-notice')).not.toBeInTheDocument();
+    expect(screen.getByTestId('ext-use-this-page')).not.toBeDisabled();
+    unmount501();
+
+    // #8b: 500 on /api/v1/me/permissions surfaces error state rather than silently masking as read-only
+    const err500Transport: NativeMessagingTransport = {
+      async send<T = unknown>(
+        _host: string,
+        msg: NativeHostRequest,
+      ): Promise<NativeHostResponse<T>> {
+        if (msg.type === 'ping') {
+          return { id: msg.id, ok: true, status: 200 } as NativeHostResponse<T>;
+        }
+        if (msg.path === '/api/v1/bots') {
+          return { id: msg.id, ok: true, status: 200, body: { items: SEEDED_BOTS } } as NativeHostResponse<T>;
+        }
+        if (msg.path === '/api/v1/me/permissions') {
+          return { id: msg.id, ok: false, status: 500, error: { code: 'internal_error', message: 'Permissions unavailable' } };
+        }
+        return { id: msg.id, ok: true, status: 200, body: {} } as NativeHostResponse<T>;
+      },
+    };
+    const err500Api = new ExtensionApiClient({
+      storage: new InMemoryExtensionStorage(),
+      nativeTransport: err500Transport,
+    });
+    const { unmount: unmount500 } = render(<ExtensionSidePanelChat api={err500Api} />);
+    const errBox = await screen.findByTestId('ext-sidepanel-error');
+    expect(errBox).toHaveTextContent(/Permissions unavailable/i);
+    unmount500();
+
+    // #11a: defaultGetActivePage checks extraBlockedDomains BEFORE calling chrome.scripting.executeScript
+    const executeScriptSpy = vi.fn(async () => [{ result: 'should not run' }]);
+    const prevChrome = (globalThis as Record<string, unknown>).chrome;
+    (globalThis as Record<string, unknown>).chrome = {
+      tabs: {
+        query: vi.fn(async () => [
+          { id: 12, url: 'https://payroll.corp.internal/salaries', title: 'Payroll' },
+        ]),
+      },
+      scripting: {
+        executeScript: executeScriptSpy,
+      },
+    };
+    try {
+      const snap = await defaultGetActivePage(['corp.internal']);
+      expect(snap?.url).toBe('https://payroll.corp.internal/salaries');
+      expect(snap?.text).toBeUndefined();
+      expect(executeScriptSpy).not.toHaveBeenCalled();
+    } finally {
+      if (prevChrome === undefined) {
+        delete (globalThis as Record<string, unknown>).chrome;
+      } else {
+        (globalThis as Record<string, unknown>).chrome = prevChrome;
+      }
+    }
+
+    // #11b: extractSafeActivePageText strips form/editable/hidden/sensitive/template elements & rejects sensitive selections
+    document.body.innerHTML = `
+      <main>
+        <p id="safe-p">Visible public CRM summary</p>
+        <input type="text" value="secret-input-val" />
+        <textarea>secret-textarea-val</textarea>
+        <select><option>secret-option-val</option></select>
+        <div contenteditable="true" id="ce">secret-editable-val</div>
+        <div data-sensitive="true" id="sens">secret-sensitive-val</div>
+        <div hidden>secret-hidden-val</div>
+        <div aria-hidden="true">secret-aria-hidden-val</div>
+        <template>secret-template-val</template>
+        <script>const secretScript = 1;</script>
+        <style>.secret-style { color: red; }</style>
+        <noscript>secret-noscript-val</noscript>
+      </main>
+    `;
+    window.getSelection?.()?.removeAllRanges();
+    const extracted = extractSafeActivePageText();
+    expect(extracted).toContain('Visible public CRM summary');
+    expect(extracted).not.toContain('secret-textarea-val');
+    expect(extracted).not.toContain('secret-option-val');
+    expect(extracted).not.toContain('secret-editable-val');
+    expect(extracted).not.toContain('secret-sensitive-val');
+    expect(extracted).not.toContain('secret-hidden-val');
+    expect(extracted).not.toContain('secret-aria-hidden-val');
+    expect(extracted).not.toContain('secret-template-val');
+    expect(extracted).not.toContain('secretScript');
+    expect(extracted).not.toContain('secret-style');
+    expect(extracted).not.toContain('secret-noscript-val');
+
+    // Selection intersecting [data-sensitive="true"] is rejected completely
+    const range = document.createRange();
+    range.selectNodeContents(document.getElementById('sens')!);
+    const sel = window.getSelection();
+    sel?.removeAllRanges();
+    sel?.addRange(range);
+    expect(extractSafeActivePageText()).toBe('');
+    sel?.removeAllRanges();
   });
 });

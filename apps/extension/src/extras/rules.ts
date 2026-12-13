@@ -426,3 +426,178 @@ export async function watchThisPage(
     };
   }
 }
+
+export interface ExtrasTabCandidate {
+  readonly id?: number;
+  readonly url?: string;
+  readonly title?: string;
+  readonly active?: boolean;
+  readonly lastAccessed?: number;
+}
+
+export interface ExtrasTabsApiLike {
+  get?(
+    tabId: number,
+    callback?: (tab: ExtrasTabCandidate | undefined) => void,
+  ): Promise<ExtrasTabCandidate | undefined> | void;
+  query?(
+    queryInfo: {
+      active?: boolean;
+      currentWindow?: boolean;
+      lastFocusedWindow?: boolean;
+      windowType?: 'normal';
+    },
+    callback?: (tabs: ExtrasTabCandidate[]) => void,
+  ): Promise<ExtrasTabCandidate[]> | void;
+}
+
+function isSelfExtrasExtensionUrl(
+  url: string | undefined,
+  selfUrl?: string,
+): boolean {
+  if (!url || !url.trim()) return true;
+  const trimmed = url.trim();
+  if (selfUrl && trimmed.split('#')[0] === selfUrl.trim().split('#')[0]) {
+    return true;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return (
+      parsed.protocol === 'chrome-extension:' &&
+      /(?:^|\/)extras\.html$/i.test(parsed.pathname)
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function getTabById(
+  chromeTabs: ExtrasTabsApiLike | undefined,
+  tabId: number,
+): Promise<ExtrasTabCandidate | undefined> {
+  if (!chromeTabs?.get) return undefined;
+  return new Promise<ExtrasTabCandidate | undefined>((resolve) => {
+    let settled = false;
+    const done = (tab: ExtrasTabCandidate | undefined) => {
+      if (settled) return;
+      settled = true;
+      resolve(tab);
+    };
+    try {
+      const ret = chromeTabs.get!(tabId, done);
+      if (ret && typeof (ret as Promise<ExtrasTabCandidate | undefined>).then === 'function') {
+        void (ret as Promise<ExtrasTabCandidate | undefined>).then(done, () =>
+          done(undefined),
+        );
+      }
+    } catch {
+      done(undefined);
+    }
+  });
+}
+
+async function queryTabs(
+  chromeTabs: ExtrasTabsApiLike | undefined,
+  queryInfo: {
+    active?: boolean;
+    currentWindow?: boolean;
+    lastFocusedWindow?: boolean;
+    windowType?: 'normal';
+  },
+): Promise<ExtrasTabCandidate[]> {
+  if (!chromeTabs?.query) return [];
+  return new Promise<ExtrasTabCandidate[]>((resolve) => {
+    let settled = false;
+    const done = (tabs: ExtrasTabCandidate[] | undefined) => {
+      if (settled) return;
+      settled = true;
+      resolve(Array.isArray(tabs) ? tabs : []);
+    };
+    try {
+      const ret = chromeTabs.query!(queryInfo, done);
+      if (ret && typeof (ret as Promise<ExtrasTabCandidate[]>).then === 'function') {
+        void (ret as Promise<ExtrasTabCandidate[]>).then(done, () => done([]));
+      }
+    } catch {
+      done([]);
+    }
+  });
+}
+
+/**
+ * Resolves the target tab for `extras.html`:
+ * 1. Honors explicit `?tabUrl=` or `?tabId=` query parameters.
+ * 2. Inspects the current window's active tab, skipping `chrome-extension://.../extras.html` itself.
+ * 3. Surfaces restricted-scheme tabs (e.g. `chrome://`) directly so blocklist refusals show
+ *    for the real target tab instead of falling through to an unrelated window's active tab.
+ */
+export async function resolveExtrasTargetTab(options: {
+  readonly search: string;
+  readonly selfUrl?: string;
+  readonly chromeTabs?: ExtrasTabsApiLike;
+}): Promise<{ readonly url: string; readonly title: string }> {
+  const params = new URLSearchParams(options.search);
+  const paramUrl = (params.get('tabUrl') ?? '').trim();
+  const paramTitle = (params.get('tabTitle') ?? '').trim();
+  if (paramUrl) {
+    return { url: paramUrl, title: paramTitle };
+  }
+
+  const tabIdRaw = (params.get('tabId') ?? '').trim();
+  if (tabIdRaw) {
+    const tabId = Number(tabIdRaw);
+    if (Number.isInteger(tabId) && tabId >= 0) {
+      const explicitTab = await getTabById(options.chromeTabs, tabId);
+      if (
+        explicitTab?.url &&
+        !isSelfExtrasExtensionUrl(explicitTab.url, options.selfUrl)
+      ) {
+        return {
+          url: explicitTab.url,
+          title: explicitTab.title ?? paramTitle,
+        };
+      }
+    }
+  }
+
+  const activeInCurrent = await queryTabs(options.chromeTabs, {
+    active: true,
+    currentWindow: true,
+  });
+  const activeTarget = activeInCurrent.find(
+    (t) => t.url && !isSelfExtrasExtensionUrl(t.url, options.selfUrl),
+  );
+  if (activeTarget?.url) {
+    return { url: activeTarget.url, title: activeTarget.title ?? '' };
+  }
+
+  // If the active tab in the current window is extras.html itself, pick the
+  // most recently accessed non-self tab in the SAME window (preserving restricted URLs).
+  const currentWindowTabs = await queryTabs(options.chromeTabs, {
+    currentWindow: true,
+  });
+  const currentCandidates = currentWindowTabs
+    .filter((t) => t.url && !isSelfExtrasExtensionUrl(t.url, options.selfUrl))
+    .sort((a, b) => (b.lastAccessed ?? 0) - (a.lastAccessed ?? 0));
+  if (currentCandidates[0]?.url) {
+    return {
+      url: currentCandidates[0].url,
+      title: currentCandidates[0].title ?? '',
+    };
+  }
+
+  // Standalone extras window with no other tabs: inspect the last-focused normal window's active tab.
+  const normalActive = await queryTabs(options.chromeTabs, {
+    active: true,
+    lastFocusedWindow: true,
+    windowType: 'normal',
+  });
+  const normalTarget = normalActive.find(
+    (t) => t.url && !isSelfExtrasExtensionUrl(t.url, options.selfUrl),
+  );
+  if (normalTarget?.url) {
+    return { url: normalTarget.url, title: normalTarget.title ?? '' };
+  }
+
+  return { url: '', title: '' };
+}

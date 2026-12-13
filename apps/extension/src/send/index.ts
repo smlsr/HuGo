@@ -10,6 +10,7 @@ export {
 } from './blocklist.ts';
 export {
   ExtensionApiClient,
+  LOCAL_NATIVE_OWNER_PERMISSIONS,
   generateIdempotencyKey,
   hasCapability,
   type ApiCallOutcome,
@@ -58,6 +59,8 @@ export {
 } from './menus.ts';
 export {
   ExtensionSidePanelChat,
+  defaultGetActivePage,
+  extractSafeActivePageText,
   type ActivePageSnapshot,
   type AttachedPageContext,
   type SidePanelActivityItem,

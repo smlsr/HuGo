@@ -436,12 +436,34 @@ export function redactTeachEvent(
       !NON_INPUT_TRIGGER_ROLES.has(out.target.role.trim().toLowerCase())
     ) {
       delete out.target.text;
-      if (
+      const safeMetaAria = meta?.aria_label
+        ? clamp(scrubTeachText(meta.aria_label), MAX_TARGET_NAME_LEN)
+        : '';
+      const safeMetaPlaceholder = meta?.placeholder
+        ? clamp(scrubTeachText(meta.placeholder), MAX_TARGET_NAME_LEN)
+        : '';
+      const safeFallback =
+        out.target.label || safeMetaAria || safeMetaPlaceholder || '';
+      const rawName = ev.target?.name ?? '';
+      const nameLeaksSecret =
+        looksLikeSecretValue(rawName) ||
         looksLikeSecretValue(out.target.name) ||
-        (ev.value && ev.value.length > 0 && out.target.name.includes(ev.value)) ||
-        (!out.target.label && !meta?.aria_label && !meta?.placeholder)
+        Boolean(
+          ev.value &&
+            ev.value.length > 0 &&
+            (rawName.includes(ev.value) || out.target.name.includes(ev.value)),
+        );
+      if (nameLeaksSecret) {
+        out.target.name = safeFallback;
+      } else if (
+        meta !== undefined &&
+        !out.target.label &&
+        !safeMetaAria &&
+        !safeMetaPlaceholder
       ) {
-        out.target.name = out.target.label || meta?.aria_label || meta?.placeholder || '';
+        out.target.name = '';
+      } else if (!out.target.name && safeFallback) {
+        out.target.name = safeFallback;
       }
     }
     if (ev.kind === 'key' && ev.key && ALLOWED_NAV_KEYS.has(ev.key)) {

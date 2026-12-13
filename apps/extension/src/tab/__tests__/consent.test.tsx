@@ -9,7 +9,9 @@ import {
   ExtensionTabConsentPage,
   MemoryTabLogger,
   TabConsentManager,
+  loadConsentPermissions,
 } from '../index.ts';
+import { ExtensionApiClient } from '../../send/index.ts';
 
 describe('EXT-TAB ExtensionTabConsentPage UI', () => {
   it('AC1 & AC3: grants per-site per-session consent on allow, lists active grant, and revokes immediately', async () => {
@@ -241,5 +243,99 @@ describe('EXT-TAB ExtensionTabConsentPage UI', () => {
     ]);
     expect(grantRes.ok).toBe(true);
     expect(await consent.listActiveGrants()).toHaveLength(0);
+  });
+
+  it('Bugbot R2 regressions (#3, #8): loadConsentPermissions propagates connectivity/unpaired/401/5xx errors into ext-consent-error+retry, maps 403 to null, and unlocks on local hugod native 501', async () => {
+    const consent = new TabConsentManager({
+      sessionStorage: new InMemoryExtensionStorage(),
+    });
+    const pending = {
+      url: 'https://hugo.localtest.me/fake/sites/crm',
+      tabId: 70,
+      botId: 'atlas',
+      botName: 'Atlas',
+      sessionId: 'sess-70',
+    };
+
+    // #3: unpaired / 5xx / 401 throw from loadConsentPermissions -> ext-consent-error + retry
+    const failingApi = new ExtensionApiClient({
+      storage: new InMemoryExtensionStorage(),
+      nativeTransport: {
+        async send(_host, msg) {
+          if (msg.type === 'ping') return { id: msg.id, ok: true, status: 200 };
+          return {
+            id: msg.id,
+            ok: false,
+            status: 503,
+            error: { code: 'unavailable', message: 'Backend down 503' },
+          };
+        },
+      },
+    });
+
+    const { unmount: unmountErr } = render(
+      <ExtensionTabConsentPage
+        consent={consent}
+        pendingRequest={pending}
+        loadPermissions={() => loadConsentPermissions(failingApi)}
+      />,
+    );
+    const errEl = await screen.findByTestId('ext-consent-error');
+    expect(errEl).toHaveTextContent(/Backend down 503/i);
+    expect(screen.getByTestId('ext-consent-retry')).toBeInTheDocument();
+    unmountErr();
+
+    // 403 still fails closed to missing computer:control permission notice
+    const forbiddenApi = new ExtensionApiClient({
+      storage: new InMemoryExtensionStorage(),
+      nativeTransport: {
+        async send(_host, msg) {
+          if (msg.type === 'ping') return { id: msg.id, ok: true, status: 200 };
+          return {
+            id: msg.id,
+            ok: false,
+            status: 403,
+            error: { code: 'forbidden', message: 'Forbidden' },
+          };
+        },
+      },
+    });
+    const { unmount: unmount403 } = render(
+      <ExtensionTabConsentPage
+        consent={consent}
+        pendingRequest={pending}
+        loadPermissions={() => loadConsentPermissions(forbiddenApi)}
+      />,
+    );
+    await screen.findByTestId('ext-consent-ready');
+    expect(screen.getByTestId('ext-consent-allow')).toBeDisabled();
+    expect(screen.getByTestId('ext-consent-permission-notice')).toBeInTheDocument();
+    unmount403();
+
+    // #8: local hugod native 501 synthesizes local-owner capabilities with computer:control
+    const native501Api = new ExtensionApiClient({
+      storage: new InMemoryExtensionStorage(),
+      nativeTransport: {
+        async send(_host, msg) {
+          if (msg.type === 'ping') return { id: msg.id, ok: true, status: 200 };
+          return {
+            id: msg.id,
+            ok: false,
+            status: 501,
+            error: { code: 'not_implemented', message: 'Not implemented on hugod' },
+          };
+        },
+      },
+    });
+    render(
+      <ExtensionTabConsentPage
+        consent={consent}
+        pendingRequest={pending}
+        loadPermissions={() => loadConsentPermissions(native501Api)}
+      />,
+    );
+    await screen.findByTestId('ext-consent-ready');
+    expect(screen.getByTestId('ext-consent-allow')).not.toBeDisabled();
+    expect(screen.queryByTestId('ext-consent-permission-notice')).not.toBeInTheDocument();
   });
 });

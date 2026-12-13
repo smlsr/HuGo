@@ -9,21 +9,42 @@ import {
 } from '../src/core/index.ts';
 import {
   ExtensionApiClient,
+  evaluateSiteBlocklist,
+  extractSafeActivePageText,
   handleContextMenuSend,
   registerSendContextMenus,
   type ActiveTabLike,
   type ContextMenuClickInfoLike,
   type ScreenshotCaptureApi,
 } from '../src/send/index.ts';
-import { TabConsentManager } from '../src/tab/index.ts';
+import {
+  TAB_CONSENT_STORAGE_KEY,
+  TabConsentManager,
+  type TabConsentGrant,
+} from '../src/tab/index.ts';
 import { ExtensionMcpOAuthHelper, PageRuleStore } from '../src/extras/index.ts';
 
 interface RuntimeSenderLike {
   readonly id?: string;
+  readonly url?: string;
   readonly tab?: {
     readonly id?: number;
     readonly url?: string;
   };
+}
+
+function parseStoredConsentGrants(raw: unknown): TabConsentGrant[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  return raw.filter(
+    (item): item is TabConsentGrant =>
+      Boolean(item) &&
+      typeof item === 'object' &&
+      typeof (item as TabConsentGrant).id === 'string' &&
+      typeof (item as TabConsentGrant).origin === 'string' &&
+      typeof (item as TabConsentGrant).tabId === 'number',
+  );
 }
 
 export default defineBackground(() => {
@@ -92,23 +113,82 @@ export default defineBackground(() => {
     }
   ).chrome;
 
+  let menuRefreshSeq = 0;
+  let menuWriteQueue: Promise<void> = Promise.resolve();
+
   const refreshContextMenus = (): void => {
     if (!chromeObj?.contextMenus) return;
+    const seq = ++menuRefreshSeq;
+    const menusApi = chromeObj.contextMenus;
     void connection
       .listBots()
-      .then((res) => registerSendContextMenus(chromeObj.contextMenus, res.bots))
-      .catch(() => registerSendContextMenus(chromeObj.contextMenus, []));
+      .then((res) => (res.kind === 'ok' ? res.bots : []))
+      .catch(() => [])
+      .then((bots) => {
+        if (seq !== menuRefreshSeq) {
+          return;
+        }
+        menuWriteQueue = menuWriteQueue.then(async () => {
+          if (seq !== menuRefreshSeq) {
+            return;
+          }
+          await registerSendContextMenus(menusApi, bots);
+        });
+        return menuWriteQueue;
+      });
+  };
+
+  const trackedConsentTabIds = new Set<number>();
+
+  const notifyConsentTabs = (
+    nextGrants: readonly TabConsentGrant[],
+    prevGrants: readonly TabConsentGrant[] = [],
+  ): void => {
+    const affectedTabIds = new Set<number>(trackedConsentTabIds);
+    for (const grant of prevGrants) {
+      affectedTabIds.add(grant.tabId);
+    }
+    for (const grant of nextGrants) {
+      affectedTabIds.add(grant.tabId);
+    }
+    trackedConsentTabIds.clear();
+    for (const grant of nextGrants) {
+      if (grant.active && !grant.revokedAt) {
+        trackedConsentTabIds.add(grant.tabId);
+      }
+    }
+    for (const tabId of affectedTabIds) {
+      const tabGrants = nextGrants.filter((g) => g.tabId === tabId);
+      void chromeObj?.tabs
+        ?.sendMessage?.(tabId, {
+          type: 'hugo.ext.tab.consents_updated',
+          grants: tabGrants,
+        })
+        ?.catch?.(() => {});
+    }
   };
 
   refreshContextMenus();
 
   chromeObj?.storage?.onChanged?.addListener?.((changes, areaName) => {
-    if (areaName !== 'local') return;
     if (
-      STORAGE_KEYS.pairedDevice in changes ||
-      STORAGE_KEYS.cloudBaseUrl in changes
+      areaName === 'local' &&
+      (STORAGE_KEYS.pairedDevice in changes ||
+        STORAGE_KEYS.cloudBaseUrl in changes)
     ) {
       refreshContextMenus();
+    }
+    if (
+      (areaName === 'session' || areaName === 'local') &&
+      TAB_CONSENT_STORAGE_KEY in changes
+    ) {
+      const change = changes[TAB_CONSENT_STORAGE_KEY] as
+        | { oldValue?: unknown; newValue?: unknown }
+        | undefined;
+      notifyConsentTabs(
+        parseStoredConsentGrants(change?.newValue),
+        parseStoredConsentGrants(change?.oldValue),
+      );
     }
   });
 
@@ -130,19 +210,7 @@ export default defineBackground(() => {
     try {
       const results = await chromeObj.scripting.executeScript({
         target: { tabId },
-        func: () => {
-          const clone = document.body?.cloneNode(true) as HTMLElement | null;
-          if (!clone) return '';
-          clone
-            .querySelectorAll(
-              'input[type="password"], [data-sensitive="true"], script, style, noscript',
-            )
-            .forEach((n) => n.remove());
-          return (clone.innerText || clone.textContent || '')
-            .replace(/\s+/g, ' ')
-            .trim()
-            .slice(0, 8000);
-        },
+        func: extractSafeActivePageText,
       });
       const first = results?.[0]?.result;
       return typeof first === 'string' ? first : '';
@@ -160,15 +228,7 @@ export default defineBackground(() => {
   });
 
   consents.subscribe((grants) => {
-    const tabIds = new Set(grants.map((g) => g.tabId));
-    for (const tabId of tabIds) {
-      void chromeObj?.tabs
-        ?.sendMessage?.(tabId, {
-          type: 'hugo.ext.tab.consents_updated',
-          grants,
-        })
-        ?.catch?.(() => {});
-    }
+    notifyConsentTabs(grants);
   });
 
   chromeObj?.runtime?.onMessage?.addListener?.((message, sender, sendResponse) => {
@@ -197,7 +257,31 @@ export default defineBackground(() => {
     if (req.type === 'hugo.ext.tab.check_consent') {
       const fromContentScript = Boolean(sender?.tab);
       const effectiveTabId = fromContentScript ? sender?.tab?.id : req.tabId;
-      const effectiveUrl = fromContentScript ? sender?.tab?.url : req.url;
+      const requestedUrl =
+        typeof req.url === 'string' && req.url.trim() !== ''
+          ? req.url.trim()
+          : undefined;
+      const effectiveUrl = requestedUrl ?? sender?.tab?.url ?? sender?.url;
+      if (effectiveUrl) {
+        const decision = evaluateSiteBlocklist(
+          effectiveUrl,
+          req.extraBlockedDomains,
+        );
+        if (decision.blocked || !decision.origin) {
+          sendResponse({
+            ok: true,
+            result: {
+              allowed: false,
+              code: 'blocked_site',
+              ...(decision.category ? { category: decision.category } : {}),
+              reason:
+                decision.reason ??
+                'Blocked by non-overridable site policy: tab access is refused.',
+            },
+          });
+          return false;
+        }
+      }
       if (
         typeof effectiveTabId !== 'number' ||
         !effectiveUrl ||

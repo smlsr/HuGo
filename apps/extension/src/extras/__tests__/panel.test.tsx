@@ -253,4 +253,43 @@ describe('EXT-EXTRAS panel UI states and interactions', () => {
     await user.click(screen.getByTestId('ext-watch-page'));
     await waitFor(() => expect(screen.getByTestId('ext-watch-created')).toBeTruthy());
   });
+
+  it('Bugbot R2 regression (#4): shows loading when botLoading=true and disables Teach/Watch/skill controls without falling back to atlas when botId is empty', async () => {
+    const { api, storage } = await buildApi({});
+    const ruleStore = new PageRuleStore({ storage, defaultRules: [CRM_RULE] });
+
+    // Loading bot state
+    const loadingView = render(
+      <ExtensionExtrasPanel
+        api={api}
+        botId=""
+        botLoading={true}
+        currentTabUrl="https://hugo.localtest.me/fake/sites/crm/leads"
+        ruleStore={ruleStore}
+      />,
+    );
+    expect(screen.getByTestId('ext-extras-loading')).toBeTruthy();
+    loadingView.unmount();
+
+    // Empty botId state: no 'atlas' default, shows ext-extras-no-bot, disables Teach/Watch/skill buttons
+    const anyBotRuleStore = new PageRuleStore({
+      storage,
+      defaultRules: [{ ...CRM_RULE, id: 'rule_any', botId: '' }],
+    });
+    render(
+      <ExtensionExtrasPanel
+        api={api}
+        botId="   "
+        currentTabUrl="https://hugo.localtest.me/fake/sites/crm/leads"
+        ruleStore={anyBotRuleStore}
+      />,
+    );
+    await waitFor(() => expect(screen.getByTestId('ext-extras-ready')).toBeTruthy());
+    expect(screen.getByTestId('ext-extras-no-bot')).toBeTruthy();
+    expect(screen.getByTestId('ext-extras-ready').textContent).not.toContain('Bot: atlas');
+    expect(screen.getByTestId('ext-teach-start')).toBeDisabled();
+    expect(screen.getByTestId('ext-teach-goal')).toBeDisabled();
+    expect(screen.getByTestId('ext-watch-page')).toBeDisabled();
+    expect(screen.getByTestId('ext-rule-run-rule_any')).toBeDisabled();
+  });
 });

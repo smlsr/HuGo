@@ -180,6 +180,32 @@ function decodeDataUrlToBytes(
   }
 }
 
+function encodeBytesToDataUrl(
+  bytes: Uint8Array,
+  contentType: string,
+): string {
+  const safeMime = /^image\/[a-z0-9.+-]+$/i.test(contentType.trim())
+    ? contentType.trim().toLowerCase()
+    : 'image/png';
+  let base64 = '';
+  const nodeBuffer = (
+    globalThis as {
+      Buffer?: { from(input: Uint8Array): { toString(encoding: string): string } };
+    }
+  ).Buffer;
+  if (nodeBuffer) {
+    base64 = nodeBuffer.from(bytes).toString('base64');
+  } else if (typeof btoa === 'function') {
+    const chunks: string[] = [];
+    const chunkSize = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      chunks.push(String.fromCharCode(...bytes.subarray(i, i + chunkSize)));
+    }
+    base64 = btoa(chunks.join(''));
+  }
+  return `data:${safeMime};base64,${base64}`;
+}
+
 async function computeSha256HexBytes(bytes: Uint8Array): Promise<string | undefined> {
   const subtle = globalThis.crypto?.subtle;
   if (!subtle) {
@@ -292,6 +318,7 @@ export function buildSendMessagePayload(
   request: SendToBotRequest,
   sanitizedSourceUrl: string,
   screenshotBlobSha?: string,
+  screenshotFallbackDataUrl?: string,
 ): {
   readonly text: string;
   readonly blocks: readonly SendMessageBlock[];
@@ -435,7 +462,14 @@ export function buildSendMessagePayload(
       if (screenshotBlobSha) {
         blocks.push({
           kind: 'image',
+          ref: screenshotBlobSha,
           blob_sha: screenshotBlobSha,
+          mime_type: mimeType,
+        });
+      } else if (screenshotFallbackDataUrl) {
+        blocks.push({
+          kind: 'image',
+          ref: screenshotFallbackDataUrl,
           mime_type: mimeType,
         });
       }
@@ -445,6 +479,9 @@ export function buildSendMessagePayload(
         ...(title ? { title } : {}),
         mime_type: mimeType,
         ...(screenshotBlobSha ? { blob_sha256: screenshotBlobSha } : {}),
+        ...(screenshotFallbackDataUrl
+          ? { data_url: screenshotFallbackDataUrl }
+          : {}),
         tainted: true,
       });
       break;
@@ -573,6 +610,7 @@ export async function sendToBot(
   const sanitizedSourceUrl = sanitizeSourceUrl(request.sourceUrl);
 
   let screenshotBlobSha: string | undefined;
+  let screenshotFallbackDataUrl: string | undefined;
   let resolvedScreenshotMime = request.screenshotMimeType || 'image/png';
   if (request.kind === 'screenshot') {
     const failScreenshot = (
@@ -647,61 +685,69 @@ export async function sendToBot(
       generateIdempotencyKey('ext-blob-init'),
     );
     if (!initRes.ok) {
-      return failScreenshot(
-        initRes.kind,
-        initRes.errorCode ?? 'blob_upload_init_failed',
-        initRes.message,
-        initRes.status,
-      );
-    }
-    const uploadData = initRes.data as
-      | {
-          readonly sha256?: string;
-          readonly exists?: boolean;
-          readonly upload_url?: string;
-          readonly upload_headers?: Record<string, string>;
+      if (initRes.transport === 'native' && initRes.status === 501) {
+        screenshotFallbackDataUrl = encodeBytesToDataUrl(
+          decoded.bytes,
+          decoded.contentType,
+        );
+      } else {
+        return failScreenshot(
+          initRes.kind,
+          initRes.errorCode ?? 'blob_upload_init_failed',
+          initRes.message,
+          initRes.status,
+        );
+      }
+    } else {
+      const uploadData = initRes.data as
+        | {
+            readonly sha256?: string;
+            readonly exists?: boolean;
+            readonly upload_url?: string;
+            readonly upload_headers?: Record<string, string>;
+          }
+        | undefined;
+      if (uploadData?.exists) {
+        screenshotBlobSha = uploadData.sha256 || sha;
+      } else if (uploadData?.upload_url) {
+        const putOk = await api.putBlobBytes(
+          uploadData.upload_url,
+          decoded.bytes,
+          decoded.contentType,
+          uploadData.upload_headers,
+        );
+        if (!putOk) {
+          return failScreenshot(
+            'error',
+            'blob_put_failed',
+            'Failed to upload screenshot bytes to signed storage URL.',
+          );
         }
-      | undefined;
-    if (uploadData?.exists) {
-      screenshotBlobSha = uploadData.sha256 || sha;
-    } else if (uploadData?.upload_url) {
-      const putOk = await api.putBlobBytes(
-        uploadData.upload_url,
-        decoded.bytes,
-        decoded.contentType,
-        uploadData.upload_headers,
-      );
-      if (!putOk) {
+        const finalRes = await api.createBlobUpload(
+          {
+            sha256: sha,
+            size: decoded.bytes.byteLength,
+            content_type: decoded.contentType,
+            finalize: true,
+          },
+          generateIdempotencyKey('ext-blob-finalize'),
+        );
+        if (!finalRes.ok) {
+          return failScreenshot(
+            finalRes.kind,
+            finalRes.errorCode ?? 'blob_finalize_failed',
+            finalRes.message,
+            finalRes.status,
+          );
+        }
+        screenshotBlobSha = finalRes.data?.sha256 || sha;
+      } else {
         return failScreenshot(
           'error',
-          'blob_put_failed',
-          'Failed to upload screenshot bytes to signed storage URL.',
+          'blob_upload_missing_url',
+          'Blob upload service did not return an upload URL or existing blob.',
         );
       }
-      const finalRes = await api.createBlobUpload(
-        {
-          sha256: sha,
-          size: decoded.bytes.byteLength,
-          content_type: decoded.contentType,
-          finalize: true,
-        },
-        generateIdempotencyKey('ext-blob-finalize'),
-      );
-      if (!finalRes.ok) {
-        return failScreenshot(
-          finalRes.kind,
-          finalRes.errorCode ?? 'blob_finalize_failed',
-          finalRes.message,
-          finalRes.status,
-        );
-      }
-      screenshotBlobSha = finalRes.data?.sha256 || sha;
-    } else {
-      return failScreenshot(
-        'error',
-        'blob_upload_missing_url',
-        'Blob upload service did not return an upload URL or existing blob.',
-      );
     }
   }
 
@@ -715,6 +761,7 @@ export async function sendToBot(
     effectiveRequest,
     sanitizedSourceUrl,
     screenshotBlobSha,
+    screenshotFallbackDataUrl,
   );
 
   let conversationId = (request.conversationId ?? '').trim();

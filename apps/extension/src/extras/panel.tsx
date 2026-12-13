@@ -31,6 +31,7 @@ export interface ExtensionExtrasPanelProps {
   api: ExtensionApiClient;
   botId: string;
   botName?: string;
+  botLoading?: boolean;
   accountId?: string;
   currentTabUrl: string;
   currentTabTitle?: string;
@@ -55,7 +56,8 @@ const defaultGetRecordedEvents = (): TeachRecorderEvent[] => [];
 export function ExtensionExtrasPanel({
   api,
   botId,
-  botName = 'atlas',
+  botName = '',
+  botLoading = false,
   accountId = '',
   currentTabUrl,
   currentTabTitle = '',
@@ -157,6 +159,13 @@ export function ExtensionExtrasPanel({
     void loadPanel();
   }, [loadPanel]);
 
+  const effectiveBotId = botId.trim();
+  const hasBot = effectiveBotId.length > 0;
+  const effectiveBotLabel =
+    botName.trim() ||
+    effectiveBotId ||
+    (botLoading ? 'Loading…' : 'No bot selected');
+
   const canTeach = hasCapability(permissions, 'teach', 'write');
   const canMcpOAuth = hasCapability(permissions, 'mcp_server', 'write');
   const canWatch = hasCapability(permissions, 'routine', 'write');
@@ -165,13 +174,13 @@ export function ExtensionExtrasPanel({
   const blockCheck = evaluateSiteBlocklist(currentTabUrl);
 
   const handleStartTeach = async () => {
-    if (!canTeach || teachBusy || blockCheck.blocked) return;
+    if (!hasBot || !canTeach || teachBusy || blockCheck.blocked) return;
     const goal = teachGoal.trim() || `Demonstrate task on ${currentTabTitle || currentTabUrl}`;
     setTeachBusy(true);
     setTeachFeedback('');
     try {
       const sess = await teachClientRef.current!.startSession({
-        botId,
+        botId: effectiveBotId,
         goal,
         startUrl: currentTabUrl,
         accountId,
@@ -205,7 +214,7 @@ export function ExtensionExtrasPanel({
         reason: 'completed',
         compile: true,
         accountId,
-        botId,
+        botId: effectiveBotId,
       });
       setActiveSession(stopped);
       if (stopped.draft?.name) {
@@ -223,7 +232,7 @@ export function ExtensionExtrasPanel({
   };
 
   const handleSaveDraft = async () => {
-    if (!activeSession?.id || teachBusy) return;
+    if (!hasBot || !activeSession?.id || teachBusy) return;
     const name = (draftName || activeSession.draft?.name || 'taught-skill').trim();
     setTeachBusy(true);
     setTeachFeedback('');
@@ -235,7 +244,7 @@ export function ExtensionExtrasPanel({
         skillMd: activeSession.draft?.skill_md,
         replayYaml: activeSession.draft?.replay_yaml,
         accountId,
-        botId,
+        botId: effectiveBotId,
       });
       setActiveSession(saved);
       setSavedSkillName(name);
@@ -248,16 +257,16 @@ export function ExtensionExtrasPanel({
   };
 
   const handleRunSavedSkill = async () => {
-    if (!savedSkillName || !canRunSkill || teachBusy) return;
+    if (!hasBot || !savedSkillName || !canRunSkill || teachBusy) return;
     setTeachBusy(true);
     setTeachFeedback('');
     try {
       await teachClientRef.current!.runSavedSkill({
-        botId,
+        botId: effectiveBotId,
         skillName: savedSkillName,
         accountId,
       });
-      setTeachFeedback(`Started skill "${savedSkillName}" on ${botName}.`);
+      setTeachFeedback(`Started skill "${savedSkillName}" on ${effectiveBotLabel}.`);
     } catch (err) {
       setTeachFeedback(err instanceof Error ? err.message : 'Failed to run saved skill.');
     } finally {
@@ -273,7 +282,7 @@ export function ExtensionExtrasPanel({
       const res: CompleteMcpOAuthResult = await oauthHelperRef.current!.completeMcpOAuth({
         serverId: server.id,
         accountId,
-        botId,
+        botId: effectiveBotId,
       });
       setServerStatuses((prev) => ({
         ...prev,
@@ -290,12 +299,13 @@ export function ExtensionExtrasPanel({
   };
 
   const handleRunRuleSkill = async (rule: PageRule) => {
-    if (!canRunSkill || runningRuleId) return;
+    const targetBotId = (rule.botId || effectiveBotId).trim();
+    if (!hasBot || !targetBotId || !canRunSkill || runningRuleId) return;
     setRunningRuleId(rule.id);
     setRuleFeedback('');
     try {
       await teachClientRef.current!.runSavedSkill({
-        botId: rule.botId || botId,
+        botId: targetBotId,
         skillName: rule.skillName,
         prompt: `Apply on ${currentTabUrl}`,
         accountId,
@@ -309,14 +319,14 @@ export function ExtensionExtrasPanel({
   };
 
   const handleWatchPage = async () => {
-    if (!canWatch || watchBusy) return;
+    if (!hasBot || !canWatch || watchBusy) return;
     setWatchBusy(true);
     setRuleFeedback('');
     try {
       const result = await watchThisPage(
         api,
         {
-          botId,
+          botId: effectiveBotId,
           url: currentTabUrl,
           title: currentTabTitle,
           accountId,
@@ -352,7 +362,7 @@ export function ExtensionExtrasPanel({
     </footer>
   );
 
-  if (panelState === 'loading') {
+  if (panelState === 'loading' || botLoading) {
     return (
       <section data-testid="ext-extras-loading" style={{ padding: '12px' }}>
         <p>Loading Teach, OAuth, and Page Rules...</p>
@@ -416,9 +426,25 @@ export function ExtensionExtrasPanel({
       <header>
         <h2 style={{ margin: 0, fontSize: '15px' }}>Teach, Connectors &amp; Page Rules</h2>
         <div style={{ fontSize: '12px', color: 'var(--hugo-text-muted, #64748b)' }}>
-          Bot: {botName} • Status: Ready
+          Bot: {effectiveBotLabel} • Status: {hasBot ? 'Ready' : 'No bot selected'}
         </div>
       </header>
+
+      {!hasBot && (
+        <div
+          role="status"
+          data-testid="ext-extras-no-bot"
+          style={{
+            padding: '8px',
+            borderRadius: '6px',
+            background: '#fefce8',
+            color: '#854d0e',
+            fontSize: '12px',
+          }}
+        >
+          Status: No bot available — connect to a workspace with at least one bot to use Teach, Watch, or skills.
+        </div>
+      )}
 
       {siteBlockedMessage && (
         <div
@@ -457,14 +483,14 @@ export function ExtensionExtrasPanel({
             placeholder="Describe what you are teaching..."
             value={teachGoal}
             onChange={(e) => setTeachGoal(e.target.value)}
-            disabled={teachBusy || activeSession?.status === 'recording'}
+            disabled={!hasBot || teachBusy || activeSession?.status === 'recording'}
           />
           <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
             {activeSession?.status !== 'recording' ? (
               <button
                 type="button"
                 data-testid="ext-teach-start"
-                disabled={teachBusy || blockCheck.blocked}
+                disabled={!hasBot || teachBusy || blockCheck.blocked}
                 onClick={() => void handleStartTeach()}
               >
                 {teachBusy ? 'Starting...' : 'Start recording'}
@@ -498,12 +524,12 @@ export function ExtensionExtrasPanel({
                 data-testid="ext-teach-draft-name"
                 value={draftName}
                 onChange={(e) => setDraftName(e.target.value)}
-                disabled={teachBusy}
+                disabled={!hasBot || teachBusy}
               />
               <button
                 type="button"
                 data-testid="ext-teach-save"
-                disabled={teachBusy}
+                disabled={!hasBot || teachBusy}
                 onClick={() => void handleSaveDraft()}
               >
                 Save draft
@@ -515,7 +541,7 @@ export function ExtensionExtrasPanel({
             <button
               type="button"
               data-testid="ext-teach-run-skill"
-              disabled={teachBusy}
+              disabled={!hasBot || teachBusy}
               onClick={() => void handleRunSavedSkill()}
             >
               Run skill "{savedSkillName}"
@@ -611,7 +637,7 @@ export function ExtensionExtrasPanel({
                 <button
                   type="button"
                   data-testid={`ext-rule-run-${rule.id}`}
-                  disabled={runningRuleId !== null}
+                  disabled={!hasBot || runningRuleId !== null}
                   onClick={() => void handleRunRuleSkill(rule)}
                 >
                   {runningRuleId === rule.id ? 'Running...' : 'Offer skill'}
@@ -625,7 +651,7 @@ export function ExtensionExtrasPanel({
           <button
             type="button"
             data-testid="ext-watch-page"
-            disabled={watchBusy || blockCheck.blocked}
+            disabled={!hasBot || watchBusy || blockCheck.blocked}
             onClick={() => void handleWatchPage()}
           >
             {watchBusy ? 'Creating watch...' : 'Watch this page'}

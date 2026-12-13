@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   InMemoryExtensionStorage,
+  writeCloudBaseUrl,
+  writePairedDevice,
   type NativeHostRequest,
   type NativeHostResponse,
   type NativeMessagingTransport,
@@ -496,10 +498,10 @@ describe('EXT-SEND context menus and sendToBot', () => {
     expect(putCalls).toHaveLength(1);
     expect(putCalls[0]?.byteLength).toBe(24);
     expect(putCalls[0]?.headers['x-amz-acl']).toBe('private');
-    // Image block carries blob_sha and drops any raw data URL
+    // Image block carries BOTH ref and blob_sha (#10) and drops any raw data URL on cloud/uploaded path
     const imgBlock = res.blocks.find((b) => b.kind === 'image');
     expect(imgBlock?.blob_sha).toMatch(/^[0-9a-f]{64}$/);
-    expect(imgBlock?.ref).toBeUndefined();
+    expect(imgBlock?.ref).toBe(imgBlock?.blob_sha);
     expect(res.attachments[0]?.data_url).toBeUndefined();
     // Native headers preserved for messageId/runId (#11)
     expect(res.messageId).toBe('msg_from_hdr');
@@ -522,5 +524,156 @@ describe('EXT-SEND context menus and sendToBot', () => {
     if (!failedShot.ok && failedShot.kind !== 'blocked') {
       expect(failedShot.errorCode).toBe('blob_put_failed');
     }
+  });
+
+  it('Bugbot R2 regressions (#8, #9, #10): local hugod native 501 synthesizes owner permissions & screenshot data-URL fallback while cloud stays strict, and listMessages reads ref or blob_sha', async () => {
+    const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB';
+    const nativeSentBodies: Array<Record<string, unknown>> = [];
+
+    const hugod501Transport: NativeMessagingTransport = {
+      async send<T = unknown>(
+        _hostName: string,
+        message: NativeHostRequest,
+      ): Promise<NativeHostResponse<T>> {
+        if (message.type === 'ping') {
+          return { id: message.id, ok: true, status: 200 } as NativeHostResponse<T>;
+        }
+        if (message.method === 'GET' && message.path === '/api/v1/me/permissions') {
+          return {
+            id: message.id,
+            ok: false,
+            status: 501,
+            error: { code: 'not_implemented', message: 'Not implemented on hugod' },
+          };
+        }
+        if (message.method === 'POST' && message.path === '/api/v1/blobs/uploads') {
+          return {
+            id: message.id,
+            ok: false,
+            status: 501,
+            error: { code: 'not_implemented', message: 'Blobs not implemented on hugod' },
+          };
+        }
+        if (message.method === 'POST' && message.path?.endsWith('/conversations')) {
+          return {
+            id: message.id,
+            ok: true,
+            status: 200,
+            body: { id: 'conv_local_1' } as unknown as T,
+          };
+        }
+        if (message.method === 'POST' && message.path?.endsWith('/messages')) {
+          nativeSentBodies.push((message.body ?? {}) as Record<string, unknown>);
+          return {
+            id: message.id,
+            ok: true,
+            status: 200,
+            body: { id: 'msg_local_1', run_id: 'run_local_1' } as unknown as T,
+          };
+        }
+        if (message.method === 'GET' && message.path?.endsWith('/messages')) {
+          return {
+            id: message.id,
+            ok: true,
+            status: 200,
+            body: {
+              items: [
+                {
+                  id: 'm1',
+                  role: 'user',
+                  blocks: [
+                    { kind: 'image', blob_sha: 'a'.repeat(64), mime_type: 'image/png' },
+                    { kind: 'image', ref: 'b'.repeat(64), mime_type: 'image/png' },
+                  ],
+                },
+              ],
+            } as unknown as T,
+          };
+        }
+        return { id: message.id, ok: true, status: 200, body: {} as unknown as T };
+      },
+    };
+
+    const localApi = new ExtensionApiClient({
+      storage: new InMemoryExtensionStorage(),
+      nativeTransport: hugod501Transport,
+    });
+
+    // #8: local hugod native 501 synthesizes local-owner capabilities
+    const perms = await localApi.getMyPermissions();
+    expect(perms.ok).toBe(true);
+    if (perms.ok) {
+      expect(hasCapability(perms.data, 'run', 'write')).toBe(true);
+      expect(hasCapability(perms.data, 'bot', 'read')).toBe(true);
+      expect(hasCapability(perms.data, 'computer', 'control')).toBe(true);
+      expect(hasCapability(perms.data, 'conversation', 'write')).toBe(true);
+    }
+
+    // #9: local hugod native 501 on /api/v1/blobs/uploads falls back cleanly to canonical data:image/png;base64,... ref
+    const localShot = await sendToBot(localApi, {
+      kind: 'screenshot',
+      botId: 'atlas',
+      sourceUrl: 'https://hugo.localtest.me/fake/sites/crm',
+      screenshotDataUrl: `data:image/png;base64,${pngBase64}`,
+    });
+    expect(localShot.ok).toBe(true);
+    if (localShot.ok) {
+      const img = localShot.blocks.find((b) => b.kind === 'image');
+      expect(img?.ref).toBe(`data:image/png;base64,${pngBase64}`);
+      expect(img?.mime_type).toBe('image/png');
+    }
+    expect(nativeSentBodies).toHaveLength(1);
+
+    // #10: normalizeMessageRecord reads block.ref || block.blob_sha
+    const msgs = await localApi.listMessages('conv_local_1');
+    expect(msgs.ok).toBe(true);
+    if (msgs.ok) {
+      expect(msgs.data[0]?.blocks[0]?.ref).toBe('a'.repeat(64));
+      expect(msgs.data[0]?.blocks[1]?.ref).toBe('b'.repeat(64));
+    }
+
+    // #8 & #9 on cloud: 501 on cloud MUST NOT synthesize permissions or fall back to data URL!
+    const cloudStorage = new InMemoryExtensionStorage();
+    await writeCloudBaseUrl(cloudStorage, 'https://hugo.localtest.me');
+    await writePairedDevice(cloudStorage, {
+      device_id: 'dev_1',
+      account_id: 'acc_1',
+      token_type: 'Bearer',
+      credential: 'tok_1',
+      cloud_base_url: 'https://hugo.localtest.me',
+      expires_at: '2099-01-01T00:00:00Z',
+      linked_at: '2026-12-13T00:00:00Z',
+    });
+    const cloudApi = new ExtensionApiClient({
+      storage: cloudStorage,
+      nativeTransport: {
+        async send() {
+          throw new Error('no native');
+        },
+      },
+      permissions: {
+        hasOriginPermission: async () => true,
+        requestOriginPermission: async () => true,
+      },
+      fetchFn: async () =>
+        new Response(JSON.stringify({ detail: 'not implemented' }), {
+          status: 501,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+    });
+
+    const cloudPerms = await cloudApi.getMyPermissions();
+    expect(cloudPerms.ok).toBe(false);
+    if (!cloudPerms.ok) {
+      expect(cloudPerms.status).toBe(501);
+    }
+
+    const cloudShot = await sendToBot(cloudApi, {
+      kind: 'screenshot',
+      botId: 'atlas',
+      sourceUrl: 'https://hugo.localtest.me/fake/sites/crm',
+      screenshotDataUrl: `data:image/png;base64,${pngBase64}`,
+    });
+    expect(cloudShot.ok).toBe(false);
   });
 });

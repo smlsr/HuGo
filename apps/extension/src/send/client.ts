@@ -92,6 +92,39 @@ export function generateIdempotencyKey(prefix = 'ext'): string {
 }
 
 /**
+ * Synthesized local-owner capabilities used ONLY when talking to local `hugod`
+ * over Chrome Native Messaging (`transport === 'native'`) and `GET /api/v1/me/permissions`
+ * returns HTTP 501 `not_implemented` (because local single-user `hugod` does not
+ * run the multi-tenant cloud permissions endpoint).
+ */
+export const LOCAL_NATIVE_OWNER_PERMISSIONS: MyPermissions = {
+  sub: 'user:local',
+  account_id: '',
+  domain: 'acct:local',
+  permissions: [
+    { obj: 'blob', act: 'read' },
+    { obj: 'blob', act: 'write' },
+    { obj: 'bot', act: 'read' },
+    { obj: 'bot', act: 'write' },
+    { obj: 'computer', act: 'control' },
+    { obj: 'computer', act: 'read' },
+    { obj: 'computer', act: 'write' },
+    { obj: 'conversation', act: 'read' },
+    { obj: 'conversation', act: 'write' },
+    { obj: 'mcp_server', act: 'read' },
+    { obj: 'mcp_server', act: 'write' },
+    { obj: 'routine', act: 'read' },
+    { obj: 'routine', act: 'write' },
+    { obj: 'run', act: 'read' },
+    { obj: 'run', act: 'write' },
+    { obj: 'skill', act: 'read' },
+    { obj: 'skill', act: 'write' },
+    { obj: 'teach', act: 'read' },
+    { obj: 'teach', act: 'write' },
+  ],
+};
+
+/**
  * Checks Casbin `(obj, act)` capability presence from `GET /api/v1/me/permissions`.
  * Never checks role names; fails closed (`false`) when permissions are unloaded
  * (`null`/`undefined`) or the capability pair is absent.
@@ -152,10 +185,16 @@ function normalizeMessageRecord(
         kind === 'tool_result' ||
         kind === 'thinking'
       ) {
+        const blockRef =
+          typeof b.ref === 'string' && b.ref.trim() !== ''
+            ? b.ref
+            : typeof b.blob_sha === 'string' && b.blob_sha.trim() !== ''
+              ? b.blob_sha
+              : undefined;
         blocks.push({
           kind,
           ...(typeof b.text === 'string' ? { text: b.text } : {}),
-          ...(typeof b.ref === 'string' ? { ref: b.ref } : {}),
+          ...(blockRef !== undefined ? { ref: blockRef } : {}),
           ...(typeof b.mime_type === 'string' ? { mime_type: b.mime_type } : {}),
         });
       }
@@ -521,10 +560,20 @@ export class ExtensionApiClient {
   }
 
   async getMyPermissions(): Promise<ApiCallOutcome<MyPermissions>> {
-    return this.request<MyPermissions>({
+    const res = await this.request<MyPermissions>({
       method: 'GET',
       path: '/api/v1/me/permissions',
     });
+    if (!res.ok && res.transport === 'native' && res.status === 501) {
+      return {
+        ok: true,
+        status: 200,
+        transport: 'native',
+        accountId: res.accountId,
+        data: LOCAL_NATIVE_OWNER_PERMISSIONS,
+      };
+    }
+    return res;
   }
 
   async listConversations(

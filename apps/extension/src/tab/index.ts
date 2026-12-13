@@ -10,6 +10,7 @@ export {
 } from './consent-store.ts';
 export {
   ExtensionTabConsentPage,
+  loadConsentPermissions,
   type PendingTabConsentRequest,
   type TabConsentPageProps,
 } from './consent.tsx';

@@ -21,6 +21,7 @@ import {
   redactTeachUrl,
   sanitizeTeachStartUrl,
   serializeEventsJsonl,
+  toCloudStopEvents,
   type TeachRecorderEvent,
 } from '../teach.ts';
 import type { ExtrasLogEntry } from '../logging.ts';
@@ -418,5 +419,39 @@ describe('EXT-EXTRAS teach recorder and compiler schema parity', () => {
     expect(jsonl).not.toContain('secret-during-protected');
     expect(jsonl).not.toContain('secret-after-protected');
     expect(events.some((e) => e.kind === 'input' && e.sensitive === true)).toBe(true);
+  });
+
+  it('Bugbot R2 regression (#7): scrubs/clamps meta.aria_label & meta.placeholder on sensitive fields and preserves safe target.name across re-redaction without meta', () => {
+    const longAria = `Account Password Bearer sk-123456789012345678901234 ${'x'.repeat(400)}`;
+    const firstPass = redactTeachEvent(
+      {
+        at: '2026-12-13T00:00:00Z',
+        kind: 'input',
+        target: {
+          role: 'textbox',
+          name: 'hunter2-secret',
+        },
+        value: 'hunter2-secret',
+      },
+      {
+        input_type: 'password',
+        aria_label: longAria,
+      },
+    );
+    expect(firstPass.sensitive).toBe(true);
+    expect(firstPass.value).toBeUndefined();
+    expect(firstPass.target?.name).toContain('Account Password');
+    expect(firstPass.target?.name).not.toContain('sk-123456789012345678901234');
+    expect(firstPass.target?.name).not.toContain('hunter2-secret');
+    expect(firstPass.target?.name.length).toBeLessThanOrEqual(256);
+
+    // Re-invoking redactTeachEvent without meta (via serializeEventsJsonl & toCloudStopEvents)
+    // must preserve the already-safe target.name instead of wiping it to ''.
+    const jsonl = serializeEventsJsonl([firstPass]);
+    const parsedLine = JSON.parse(jsonl.trim()) as { target?: { name?: string } };
+    expect(parsedLine.target?.name).toBe(firstPass.target?.name);
+
+    const stopEvents = toCloudStopEvents([firstPass]);
+    expect(stopEvents[0]?.target).toBe(firstPass.target?.name);
   });
 });
