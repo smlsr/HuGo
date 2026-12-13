@@ -213,7 +213,7 @@ func (s *Service) AdmitDetailed(ctx context.Context, in AdmitInput) (AdmitResult
 		return AdmitResult{}, err
 	}
 
-	// 1. Evaluate D-090 loop & volume guards read-only; commit quota ONLY when delivered or held.
+	// 1. Evaluate D-090 loop & volume guards: reserve quota atomically; release unless delivered or held.
 	scopeKind := "bot"
 	scopeID := bot.ID
 	if in.DMID != "" {
@@ -223,7 +223,7 @@ func (s *Service) AdmitDetailed(ctx context.Context, in AdmitInput) (AdmitResult
 		scopeKind = "root_run"
 		scopeID = in.RootID
 	}
-	commitGuard, err := s.guarder.Evaluate(ctx, guards.CheckInput{
+	reservation, err := s.guarder.Evaluate(ctx, guards.CheckInput{
 		AccountID:         targetAccountID,
 		FromBotID:         in.From.BotID,
 		ToBotID:           bot.ID,
@@ -243,6 +243,7 @@ func (s *Service) AdmitDetailed(ctx context.Context, in AdmitInput) (AdmitResult
 		s.recordDeliveryMetric(ctx, channel, "guard_tripped")
 		return AdmitResult{}, err
 	}
+	defer reservation.Release()
 
 	ttl := s.ttlInteractive
 	if in.Unattended {
@@ -283,18 +284,14 @@ func (s *Service) AdmitDetailed(ctx context.Context, in AdmitInput) (AdmitResult
 		s.recordDeliveryMetric(ctx, channel, "refused")
 		return AdmitResult{}, collab.ErrPeerRefused
 	case "deliver":
-		if commitGuard != nil {
-			commitGuard()
-		}
+		reservation.Commit()
 		s.recordDeliveryMetric(ctx, channel, "delivered")
 		return AdmitResult{
 			Decision: collab.GateDecision{Outcome: collab.GateDelivered},
 			Tainted:  true,
 		}, nil
 	case "hold":
-		if commitGuard != nil {
-			commitGuard()
-		}
+		reservation.Commit()
 		s.recordDeliveryMetric(ctx, channel, "held")
 		if outcome.Created && outcome.Request != nil {
 			s.emitRequestCreated(ctx, *outcome.Request)
@@ -554,6 +551,12 @@ func (s *Service) emitRequestCreated(ctx context.Context, row store.PeerRequestR
 	if payload, err := json.Marshal(evt); err == nil {
 		_ = s.bus.Publish(ctx, evt.Type(), payload)
 	}
+}
+
+// RebindRequestDM repoints peer_requests created against a tentative DM id that
+// lost an OpenOrGetDMWithID pair race to the canonical DM id.
+func (s *Service) RebindRequestDM(ctx context.Context, accountID, tentativeDMID, canonicalDMID string) error {
+	return s.store.RebindRequestDM(ctx, accountID, tentativeDMID, canonicalDMID)
 }
 
 func (s *Service) emitRequestDecided(ctx context.Context, row store.PeerRequestRow) {

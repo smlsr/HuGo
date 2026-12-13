@@ -292,10 +292,50 @@ func EffectiveHop(currentHop int, fromPerson bool) int {
 	return currentHop + 1
 }
 
-// Evaluate checks all D-090 delivery guards without charging rate, ping-pong, or
-// root-request quotas. Callers must invoke the returned commit function ONLY
-// after admission confirms the delivery is delivered or held (never on refusal).
-func (g *Guarder) Evaluate(ctx context.Context, in CheckInput) (func(), error) {
+// Reservation holds the quota atomically reserved by Evaluate. Commit keeps
+// the charge; Release returns it. Exactly one takes effect; later calls are no-ops.
+type Reservation struct {
+	once    sync.Once
+	commit  func()
+	release func()
+}
+
+// Commit finalizes the reserved quota.
+func (r *Reservation) Commit() {
+	if r != nil {
+		r.once.Do(func() {
+			if r.commit != nil {
+				r.commit()
+			}
+		})
+	}
+}
+
+// Release returns the reserved quota when delivery does not proceed.
+func (r *Reservation) Release() {
+	if r != nil {
+		r.once.Do(func() {
+			if r.release != nil {
+				r.release()
+			}
+		})
+	}
+}
+
+func removeOne(ts []time.Time, t time.Time) []time.Time {
+	for i, v := range ts {
+		if v.Equal(t) {
+			copy(ts[i:], ts[i+1:])
+			return ts[:len(ts)-1]
+		}
+	}
+	return ts
+}
+
+// Evaluate checks all D-090 delivery guards and atomically reserves rate,
+// ping-pong, and root-request quotas under g.mu so concurrent admissions cannot
+// overshoot limits. Callers must Commit on deliver/hold and Release on refuse/error.
+func (g *Guarder) Evaluate(ctx context.Context, in CheckInput) (*Reservation, error) {
 	now := g.clock.Now().UTC()
 
 	scopeKind := strings.TrimSpace(in.ScopeKind)
@@ -315,13 +355,12 @@ func (g *Guarder) Evaluate(ctx context.Context, in CheckInput) (func(), error) {
 
 	// Person messages reset hop and bypass bot-loop ceilings.
 	if in.FromPerson {
-		var once sync.Once
-		return func() {
-			once.Do(func() {
+		return &Reservation{
+			commit: func() {
 				if in.PairKey != "" || in.RootID != "" {
 					g.RecordToolSuccess(in.PairKey, in.RootID)
 				}
-			})
+			},
 		}, nil
 	}
 
@@ -346,7 +385,7 @@ func (g *Guarder) Evaluate(ctx context.Context, in CheckInput) (func(), error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	// 5. Per-bot hourly inbound rate limit (read-only check; commit charges quota).
+	// 5. Per-bot hourly inbound rate limit.
 	botID := strings.TrimSpace(in.ToBotID)
 	if botID != "" {
 		limit := in.MaxInboundPerHour
@@ -362,7 +401,7 @@ func (g *Guarder) Evaluate(ctx context.Context, in CheckInput) (func(), error) {
 		}
 	}
 
-	// 6. Ping-pong breaker (>6 DMs between a pair in 10m without tool success; read-only check).
+	// 6. Ping-pong breaker (>6 DMs between a pair in 10m without tool success).
 	pair := strings.TrimSpace(in.PairKey)
 	if in.Channel == "direct_message" && pair != "" {
 		cutoff := now.Add(-g.cfg.PingPongWindow)
@@ -374,7 +413,7 @@ func (g *Guarder) Evaluate(ctx context.Context, in CheckInput) (func(), error) {
 		}
 	}
 
-	// 7. Per-root request budget (read-only check).
+	// 7. Per-root request budget.
 	rootID := strings.TrimSpace(in.RootID)
 	if rootID != "" {
 		if rc, ok := g.roots[rootID]; ok && rc.requests >= g.cfg.MaxRootRequests {
@@ -383,39 +422,45 @@ func (g *Guarder) Evaluate(ctx context.Context, in CheckInput) (func(), error) {
 		}
 	}
 
-	var once sync.Once
-	commit := func() {
-		once.Do(func() {
-			commitNow := g.clock.Now().UTC()
+	// Reserve quota atomically under the same lock so concurrent callers cannot overshoot.
+	if botID != "" {
+		g.inboundByBot[botID] = append(g.inboundByBot[botID], now)
+	}
+	isDM := in.Channel == "direct_message" && pair != ""
+	if isDM {
+		g.pingPongByPair[pair] = append(g.pingPongByPair[pair], now)
+	}
+	if rootID != "" {
+		g.rootLocked(rootID).requests++
+	}
+
+	return &Reservation{
+		release: func() {
 			g.mu.Lock()
 			defer g.mu.Unlock()
 			if botID != "" {
-				ts := pruneOlderThan(g.inboundByBot[botID], commitNow.Add(-time.Hour))
-				g.inboundByBot[botID] = append(ts, commitNow)
+				g.inboundByBot[botID] = removeOne(g.inboundByBot[botID], now)
 			}
-			if in.Channel == "direct_message" && pair != "" {
-				ts := pruneOlderThan(g.pingPongByPair[pair], commitNow.Add(-g.cfg.PingPongWindow))
-				g.pingPongByPair[pair] = append(ts, commitNow)
+			if isDM {
+				g.pingPongByPair[pair] = removeOne(g.pingPongByPair[pair], now)
 			}
 			if rootID != "" {
-				rc := g.rootLocked(rootID)
-				rc.requests++
+				if rc := g.roots[rootID]; rc != nil && rc.requests > 0 {
+					rc.requests--
+				}
 			}
-		})
-	}
-	return commit, nil
+		},
+	}, nil
 }
 
 // CheckDelivery evaluates all D-090 delivery guards and immediately commits the
 // delivery quota when all checks pass.
 func (g *Guarder) CheckDelivery(ctx context.Context, in CheckInput) error {
-	commit, err := g.Evaluate(ctx, in)
+	r, err := g.Evaluate(ctx, in)
 	if err != nil {
 		return err
 	}
-	if commit != nil {
-		commit()
-	}
+	r.Commit()
 	return nil
 }
 

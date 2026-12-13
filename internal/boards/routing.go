@@ -98,10 +98,10 @@ func MemberMatchesTopic(m store.MemberRow, topic store.TopicRow) bool {
 	return true
 }
 
-// PlanRouting implements the deterministic CAP-BOT-ROOMS-05 routing order (D-091):
+// PlanRouting implements the deterministic CAP-BOT-ROOMS-05 routing order (D-092):
 //   - Exhaustive switch on OpenAPI `BoardBotWake` (`mentions_only` | `mentions_and_questions` | `digest` | `never`):
 //     `never` and `digest` suppress all real-time wakes.
-//   - Priority 1: Explicit mentions (`len(post.Mentions) > 0` short-circuits strictly to admitted mentions,
+//   - Priority 1: Explicit mentions (`len(post.Mentions) > 0` short-circuits strictly to candidate mentions,
 //     never falling through to priorities 2–5).
 //   - Priority 2: Reply-to post author (active non-muted/non-digest member with notify != none).
 //   - Priority 3: Awaiting question asker (active non-muted/non-digest member with notify != none).

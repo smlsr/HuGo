@@ -558,9 +558,9 @@ func SharedService(a *app.App) (*peer.Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	a.Repos.Register(RepoKeyService, svc)
 	a.Repos.Register(RepoKeyPeerGate, collab.PeerGate(svc))
 	approvalsapi.SetPeerApprovalHook(svc)
+	a.Repos.Register(RepoKeyService, svc)
 	return svc, nil
 }
 
@@ -598,12 +598,14 @@ func SharedHugodService(a *botapp.App) (*peer.Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	hugodPeerServices.Store(a, svc)
 	approvalsapi.SetPeerApprovalHook(svc)
 	a.AddCloseHook(func(context.Context) error {
+		hugodPeerMu.Lock()
+		defer hugodPeerMu.Unlock()
 		hugodPeerServices.Delete(a)
 		return nil
 	})
+	hugodPeerServices.Store(a, svc)
 	return svc, nil
 }
 

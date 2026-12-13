@@ -846,7 +846,7 @@ func AuthorizeHugod(a *botapp.App, w http.ResponseWriter, r *http.Request, obj, 
 		}
 		ctx = authzenforcer.WithPrincipal(ctx, authzenforcer.Principal{
 			Subject:   sub,
-			UserID:    ident.Actor,
+			UserID:    hugodUserID(ident.Actor),
 			AccountID: acctID,
 		})
 		return r.WithContext(ctx)
@@ -868,10 +868,22 @@ func AuthorizeHugod(a *botapp.App, w http.ResponseWriter, r *http.Request, obj, 
 	ctx = ports.WithAccount(ctx, acctID)
 	ctx = authzenforcer.WithPrincipal(ctx, authzenforcer.Principal{
 		Subject:   "role:owner",
-		UserID:    caller.Actor,
+		UserID:    hugodUserID(caller.Actor),
 		AccountID: acctID,
 	})
 	return r.WithContext(ctx)
+}
+
+// hugodUserID maps a hugod actor ("user:<ULID>", "local-owner", "bot:<id>") to Principal.UserID.
+func hugodUserID(actor string) string {
+	a := strings.TrimSpace(actor)
+	if strings.HasPrefix(a, authzenforcer.UserSubjectPrefix) {
+		return strings.TrimPrefix(a, authzenforcer.UserSubjectPrefix)
+	}
+	if strings.Contains(a, ":") {
+		return ""
+	}
+	return a
 }
 
 // WriteHugodAuthError maps localapi auth errors to RFC-9457 401 (with WWW-Authenticate) or 403.

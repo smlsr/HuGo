@@ -628,13 +628,27 @@ func (s *Service) UpdateBoardTopic(ctx context.Context, in UpdateTopicInput) (st
 		return store.TopicRow{}, ErrBoardArchived
 	}
 	adminOf := isAdminOf(board, in.AccountID, in.CallerIsAdmin)
+	asBot := strings.TrimSpace(in.AsBotID)
+	holderCandidate := false
+	if asBot != "" {
+		ok, err := s.store.IsActiveBotMember(ctx, board.AccountID, in.AccountID, board.ID, asBot)
+		if err != nil {
+			return store.TopicRow{}, err
+		}
+		holderCandidate = ok
+	}
 	updated, err := s.store.UpdateTopic(ctx, board.AccountID, board.ID, in.TopicID, in.ExpectedVersion, func(cur *store.TopicRow) error {
 		if cur.Locked {
 			return ErrTopicLocked
 		}
 		isAuthor := cur.AuthorAccountID == strings.TrimSpace(in.AccountID) && ((cur.AuthorKind == "user" && strings.TrimSpace(in.CallerUserID) != "" && cur.AuthorID == strings.TrimSpace(in.CallerUserID)) ||
-			((cur.AuthorKind == "bot" || cur.AuthorKind == "task") && strings.TrimSpace(in.AsBotID) != "" && cur.AuthorID == strings.TrimSpace(in.AsBotID)))
-		if !adminOf && !isAuthor {
+			((cur.AuthorKind == "bot" || cur.AuthorKind == "task") && asBot != "" && cur.AuthorID == asBot))
+		isHolder := holderCandidate && cur.Kind == "task" && cur.Holder != nil &&
+			cur.Holder.Kind == "bot" && cur.Holder.ID == asBot
+		if !adminOf && !isAuthor && !isHolder {
+			return ErrForbidden
+		}
+		if isHolder && !adminOf && !isAuthor && (in.Title != nil || in.Labels != nil || in.AcceptedPostID != nil) {
 			return ErrForbidden
 		}
 		if in.Title != nil {
@@ -955,6 +969,9 @@ func (s *Service) checkPostPermissionsAndPolicy(ctx context.Context, board store
 			case ports.PolicyOutcomeAllow:
 				// Allowed; preserve read_post_with_approval pending_moderation override if set.
 			case ports.PolicyOutcomeAsk:
+				if strings.TrimSpace(callerAccountID) != strings.TrimSpace(board.AccountID) {
+					return "", fmt.Errorf("%w: cross-account publish needs the caller account owner's approval", ErrPolicyDenied)
+				}
 				deliveryOverride = "pending_moderation"
 			default:
 				return "", ErrPolicyDenied
@@ -1068,8 +1085,8 @@ func (s *Service) admitWake(ctx context.Context, post store.PostRow, toEP collab
 func (s *Service) routeAndWake(ctx context.Context, board store.BoardRow, topic store.TopicRow, post store.PostRow, replyTo *store.PostRow) ([]string, []BoardWakeTarget) {
 	members, _ := s.store.ListActiveBotMembers(ctx, board.AccountID, board.ID, 500)
 
-	var heldReqIDs []string
-	var admittedMentions []BoardWakeTarget
+	var mentionCandidates []BoardWakeTarget
+	mentionEP := make(map[string]collab.Endpoint)
 	if len(post.Mentions) > 0 && s.resolver != nil {
 		callerCtx := ports.WithAccount(ctx, post.AuthorAccountID)
 		for _, mention := range post.Mentions {
@@ -1080,14 +1097,10 @@ func (s *Service) routeAndWake(ctx context.Context, board store.BoardRow, topic 
 			if toEP.BotID == post.AuthorID && toEP.AccountID == post.AuthorAccountID {
 				continue
 			}
-			ok, heldID := s.admitWake(ctx, post, toEP)
-			if heldID != "" {
-				heldReqIDs = append(heldReqIDs, heldID)
+			if _, dup := mentionEP[toEP.BotID]; !dup {
+				mentionEP[toEP.BotID] = toEP
 			}
-			if !ok {
-				continue
-			}
-			admittedMentions = append(admittedMentions, BoardWakeTarget{
+			mentionCandidates = append(mentionCandidates, BoardWakeTarget{
 				BoardID:   board.ID,
 				TopicID:   topic.ID,
 				PostID:    post.ID,
@@ -1102,22 +1115,24 @@ func (s *Service) routeAndWake(ctx context.Context, board store.BoardRow, topic 
 		}
 	}
 
-	planned := PlanRouting(ctx, board, topic, post, members, admittedMentions, replyTo, s.engagement)
+	planned := PlanRouting(ctx, board, topic, post, members, mentionCandidates, replyTo, s.engagement)
+	var heldReqIDs []string
 	woken := make([]BoardWakeTarget, 0, len(planned))
 	for _, t := range planned {
-		// Mention targets were already admitted above; gate all non-mention targets (priorities 2–5) too!
-		if t.Reason != "mention" {
-			ok, heldID := s.admitWake(ctx, post, collab.Endpoint{
+		ep, ok := mentionEP[t.BotID]
+		if t.Reason != "mention" || !ok {
+			ep = collab.Endpoint{
 				Address:   t.Address,
 				AccountID: t.AccountID,
 				BotID:     t.BotID,
-			})
-			if heldID != "" {
-				heldReqIDs = append(heldReqIDs, heldID)
 			}
-			if !ok {
-				continue
-			}
+		}
+		admitted, heldID := s.admitWake(ctx, post, ep)
+		if heldID != "" {
+			heldReqIDs = append(heldReqIDs, heldID)
+		}
+		if !admitted {
+			continue
 		}
 		woken = append(woken, t)
 		s.dispatchWake(ctx, t)

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/hugo-ai/hugo/internal/store/approvals"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
@@ -403,7 +404,7 @@ func (s *Store) loadBotTx(tx *gorm.DB, accountID, botID string, forUpdate bool) 
 		Select(botPeerSelectCols).
 		Where("account_id = ? AND id = ? AND deleted_at IS NULL", strings.TrimSpace(accountID), strings.TrimSpace(botID))
 	if forUpdate && s.dialect == DialectPostgres {
-		q = q.Set("gorm:query_option", "FOR NO KEY UPDATE")
+		q = q.Clauses(clause.Locking{Strength: "NO KEY UPDATE"})
 	}
 	var scan botPeerScan
 	if err := q.Take(&scan).Error; err != nil {
@@ -666,29 +667,8 @@ func (s *Store) EvaluateAdmission(ctx context.Context, in EvaluateAdmissionInput
 		if pendingErr == nil {
 			row := existingPending.toRow()
 			if !row.ExpiresAt.After(in.Now.UTC()) {
-				// Expire counts as deny; commit-safe with decided_at = row.ExpiresAt.
-				if err := tx.Table("peer_requests").
-					Where("account_id = ? AND id = ? AND status = 'pending'", strings.TrimSpace(in.TargetAccountID), row.ID).
-					Updates(map[string]any{
-						"status":     "expired",
-						"decision":   "deny",
-						"decided_at": row.ExpiresAt,
-					}).Error; err != nil {
-					return err
-				}
-				if err := markLinkedApprovalTx(tx, in.TargetAccountID, row.ApprovalID, "expired", "deny", "", row.ExpiresAt); err != nil {
-					return err
-				}
-				if _, err := AppendAuditEventTx(tx, (AuditRow{
-					AccountID: in.TargetAccountID,
-					Actor:     "system:expiry",
-					BotID:     bot.ID,
-					Action:    "peer.request.expire",
-					Kind:      "peer_request",
-					Target:    row.ID,
-					Outcome:   "expired",
-					At:        in.Now,
-				}).toApprovalAuditEvent()); err != nil {
+				// Expire counts as deny; fail closed on concurrent state transition so approval/audit side effects never run on stale rows.
+				if err := expirePendingTx(tx, in.TargetAccountID, bot.ID, row, in.Now); err != nil {
 					return err
 				}
 			} else {
@@ -967,7 +947,7 @@ func (s *Store) DecidePeerRequest(
 		reqQuery := tx.Table("peer_requests").
 			Where("account_id = ? AND id = ?", strings.TrimSpace(accountID), strings.TrimSpace(requestID))
 		if s.dialect == DialectPostgres {
-			reqQuery = reqQuery.Set("gorm:query_option", "FOR UPDATE")
+			reqQuery = reqQuery.Clauses(clause.Locking{Strength: "UPDATE"})
 		}
 		var scan reqScan
 		if err := reqQuery.Take(&scan).Error; err != nil {
@@ -1328,6 +1308,57 @@ func markLinkedApprovalTx(tx *gorm.DB, accountID, approvalID, status, answer, an
 			"answered_by": nullIfEmpty(answeredByUserID),
 			"answered_at": now.UTC(),
 		}).Error
+}
+
+// RebindRequestDM repoints peer_requests created against a tentative DM id that
+// lost the OpenOrGetDMWithID pair race to the canonical DM id.
+func (s *Store) RebindRequestDM(ctx context.Context, accountID, tentativeDMID, canonicalDMID string) error {
+	tentativeDMID = strings.TrimSpace(tentativeDMID)
+	canonicalDMID = strings.TrimSpace(canonicalDMID)
+	if tentativeDMID == "" || canonicalDMID == "" || tentativeDMID == canonicalDMID {
+		return nil
+	}
+	return s.withTenantTx(ctx, accountID, func(tx *gorm.DB) error {
+		return tx.Table("peer_requests").
+			Where("account_id = ? AND dm_id = ?", strings.TrimSpace(accountID), tentativeDMID).
+			Update("dm_id", canonicalDMID).Error
+	})
+}
+
+// expirePendingTx atomically transitions a stale pending peer_request to expired
+// inside tx, failing closed with ports.ErrConflict when another writer already
+// transitioned the row so linked approvals and audit events are never mutated.
+func expirePendingTx(tx *gorm.DB, targetAccountID, botID string, row PeerRequestRow, now time.Time) error {
+	acct := strings.TrimSpace(targetAccountID)
+	res := tx.Table("peer_requests").
+		Where("account_id = ? AND id = ? AND status = 'pending'", acct, row.ID).
+		Updates(map[string]any{
+			"status":     "expired",
+			"decision":   "deny",
+			"decided_at": row.ExpiresAt,
+		})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return fmt.Errorf("%w: peer request %s changed concurrently", ports.ErrConflict, row.ID)
+	}
+	if err := markLinkedApprovalTx(tx, acct, row.ApprovalID, "expired", "deny", "", row.ExpiresAt); err != nil {
+		return err
+	}
+	if _, err := AppendAuditEventTx(tx, (AuditRow{
+		AccountID: acct,
+		Actor:     "system:expiry",
+		BotID:     botID,
+		Action:    "peer.request.expire",
+		Kind:      "peer_request",
+		Target:    row.ID,
+		Outcome:   "expired",
+		At:        now,
+	}).toApprovalAuditEvent()); err != nil {
+		return err
+	}
+	return nil
 }
 
 func truncatePreview(s string, maxChars int) string {

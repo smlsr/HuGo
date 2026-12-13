@@ -249,6 +249,12 @@ func (s *Service) OpenDirectMessage(ctx context.Context, in OpenInput) (OpenResu
 		if dm.Status == "closed" {
 			return OpenResult{}, ErrDMClosed
 		}
+		if dm.ID != dmID && s.peerSvc != nil && admitRes.Request != nil {
+			if err := s.peerSvc.RebindRequestDM(acctCtx, toEP.AccountID, dmID, dm.ID); err != nil {
+				return OpenResult{}, err
+			}
+			admitRes.Request.DMID = dm.ID
+		}
 	}
 
 	savedMsg, updatedDM, err := s.store.AppendMessage(acctCtx, accountID, dm.ID, store.MessageRow{

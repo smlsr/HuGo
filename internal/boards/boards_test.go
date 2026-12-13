@@ -14,6 +14,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/boards"
 	"github.com/hugo-ai/hugo/internal/boards/threads"
 	"github.com/hugo-ai/hugo/internal/peer"
+	"github.com/hugo-ai/hugo/internal/peer/guards"
 	addrstore "github.com/hugo-ai/hugo/internal/store/addressing"
 	approvalsstore "github.com/hugo-ai/hugo/internal/store/approvals"
 	boardsstore "github.com/hugo-ai/hugo/internal/store/boards"
@@ -60,12 +61,16 @@ func (w *wakeRecorder) Snapshot() []boards.BoardWakeTarget {
 }
 
 type fakePolicy struct {
-	deny bool
-	seen []ports.ActionKind
+	deny    bool
+	outcome ports.PolicyOutcome
+	seen    []ports.ActionKind
 }
 
 func (p *fakePolicy) Decide(_ context.Context, req ports.PolicyRequest) (ports.PolicyDecision, error) {
 	p.seen = append(p.seen, req.Kind)
+	if p.outcome != "" {
+		return ports.PolicyDecision{Outcome: p.outcome, Reason: "test policy outcome"}, nil
+	}
 	if p.deny {
 		return ports.PolicyDecision{Outcome: ports.PolicyOutcomeDeny, Reason: "blocked by test policy"}, nil
 	}
@@ -417,10 +422,26 @@ func TestAC4_ROOMS05_PreModerationTaskClaimQuestionAndDiscoveryFlag(t *testing.T
 		t.Fatalf("ClaimTaskTopic failed: %+v, err=%v", claimed, err)
 	}
 	doneState := "done"
+	// Different non-holder bot cannot update the claimed task.
 	if _, err := bSvc.UpdateBoardTopic(ctx, boards.UpdateTopicInput{
-		AccountID: acctAcme, CallerUserID: userOwner, CallerIsAdmin: true, BoardID: modBoard.ID, TopicID: claimed.ID, State: &doneState,
-	}); err != nil {
-		t.Fatalf("transition working->done: %v", err)
+		AccountID: acctAcme, AsBotID: botAtlas, CallerIsAdmin: false, BoardID: modBoard.ID, TopicID: claimed.ID, State: &doneState,
+	}); !errors.Is(err, boards.ErrForbidden) {
+		t.Fatalf("non-holder bot update err = %v, want ErrForbidden", err)
+	}
+	// Active holder cannot change Title (only State and Result).
+	newTitle := "Hijacked title"
+	if _, err := bSvc.UpdateBoardTopic(ctx, boards.UpdateTopicInput{
+		AccountID: acctAcme, AsBotID: botScout, CallerIsAdmin: false, BoardID: modBoard.ID, TopicID: claimed.ID, Title: &newTitle,
+	}); !errors.Is(err, boards.ErrForbidden) {
+		t.Fatalf("holder title update err = %v, want ErrForbidden", err)
+	}
+	// Active holder can transition state and attach result without admin privileges.
+	taskResult := "All retention policies verified."
+	updatedTask, err := bSvc.UpdateBoardTopic(ctx, boards.UpdateTopicInput{
+		AccountID: acctAcme, AsBotID: botScout, CallerIsAdmin: false, BoardID: modBoard.ID, TopicID: claimed.ID, State: &doneState, Result: &taskResult,
+	})
+	if err != nil || updatedTask.State != "done" || updatedTask.Result != taskResult {
+		t.Fatalf("holder transition working->done: got %+v, err=%v", updatedTask, err)
 	}
 	workingState := "working"
 	if _, err := bSvc.UpdateBoardTopic(ctx, boards.UpdateTopicInput{
@@ -587,5 +608,255 @@ func TestAC6_PlanRoutingMentionsShortCircuitBotWakeAndTaint(t *testing.T) {
 	// Whereas BotWake = "mentions_and_questions" wakes subscribed_all active non-digest bots (@scout, NOT digest @atlas).
 	if wakes := boards.PlanRouting(ctx, board, topicNoDefault, postNoMentions, members, nil, nil, nil); len(wakes) != 1 || wakes[0].BotID != botScout {
 		t.Fatalf("BotWake=mentions_and_questions expected only @scout (excluding digest @atlas), got %+v", wakes)
+	}
+}
+
+func TestJoinBoard_ForeignArchivedReturnsNotFound(t *testing.T) {
+	bSvc, _, _, _, _ := setupBoardsStack(t, true, nil)
+	ctx := context.Background()
+
+	privBoard, err := bSvc.CreateBoard(ctx, boards.CreateBoardInput{
+		AccountID: acctAcme, CreatorUserID: userOwner, Name: "Acme Private", Slug: "acme-priv", Visibility: "account",
+	})
+	if err != nil {
+		t.Fatalf("CreateBoard private: %v", err)
+	}
+	pubBoard, err := bSvc.CreateBoard(ctx, boards.CreateBoardInput{
+		AccountID: acctAcme, CreatorUserID: userOwner, Name: "Acme Public Arch", Slug: "acme-pub-arch", Visibility: "public",
+	})
+	if err != nil {
+		t.Fatalf("CreateBoard public: %v", err)
+	}
+	archived := true
+	if _, err := bSvc.UpdateBoard(ctx, boards.UpdateBoardInput{
+		AccountID: acctAcme,
+		BoardID:   pubBoard.ID,
+		Actor:     "user:" + userOwner,
+		Archived:  &archived,
+	}); err != nil {
+		t.Fatalf("UpdateBoard archive: %v", err)
+	}
+
+	// 1. Foreign private board -> 404 (not 403).
+	if _, err := bSvc.JoinBoard(ctx, acctGlobex, userGlobex, privBoard.ID, "bot", botNova, "subscribed", "mentions", true); !errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("join foreign private board err = %v, want ErrNotFound", err)
+	}
+	// 2. Foreign archived public community board -> 404 (must NOT leak 409).
+	if _, err := bSvc.JoinBoard(ctx, acctGlobex, userGlobex, pubBoard.ID, "bot", botNova, "subscribed", "mentions", true); !errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("join foreign archived community board err = %v, want ErrNotFound", err)
+	}
+	// 3. Same-account archived board -> 409 ErrBoardArchived.
+	if _, err := bSvc.JoinBoard(ctx, acctAcme, userOwner, pubBoard.ID, "bot", botScout, "subscribed", "mentions", true); !errors.Is(err, boards.ErrBoardArchived) {
+		t.Fatalf("join same-account archived board err = %v, want ErrBoardArchived", err)
+	}
+}
+
+func TestListBoards_BotInviteVisibleWithNullMemberAccount(t *testing.T) {
+	bSvc, _, _, cs, _ := setupBoardsStack(t, true, nil)
+	ctx := context.Background()
+
+	invBoard, err := bSvc.CreateBoard(ctx, boards.CreateBoardInput{
+		AccountID: acctAcme, CreatorUserID: userOwner, Name: "Invite Null Acct", Slug: "invite-null-acct", Visibility: "invite",
+	})
+	if err != nil {
+		t.Fatalf("CreateBoard invite: %v", err)
+	}
+	if _, err := bSvc.JoinBoard(ctx, acctAcme, userOwner, invBoard.ID, "bot", botScout, "subscribed", "mentions", true); err != nil {
+		t.Fatalf("JoinBoard invite: %v", err)
+	}
+	// Simulate a legacy channel_members row where member_account_id is NULL.
+	if err := cs.DB().Exec(`UPDATE channel_members SET member_account_id = NULL WHERE channel_id = ? AND member_kind = 'bot' AND member_id = ?`, invBoard.ID, botScout).Error; err != nil {
+		t.Fatalf("null out member_account_id: %v", err)
+	}
+
+	listed, err := bSvc.ListBoards(ctx, acctAcme, "", boards.ListBoardsFilter{BotID: botScout}, false, 50)
+	if err != nil {
+		t.Fatalf("ListBoards(bot): %v", err)
+	}
+	found := false
+	for _, b := range listed {
+		if b.ID == invBoard.ID {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected invite board %s with NULL member_account_id to be visible to member bot, got %+v", invBoard.ID, listed)
+	}
+}
+
+func TestCreateBoardPost_CrossAccountPolicyAskFailsClosed(t *testing.T) {
+	pol := &fakePolicy{outcome: ports.PolicyOutcomeAsk}
+	bSvc, bStore, _, _, _ := setupBoardsStack(t, true, pol)
+	ctx := context.Background()
+
+	commBoard, err := bSvc.CreateBoard(ctx, boards.CreateBoardInput{
+		AccountID:     acctAcme,
+		CreatorUserID: userOwner,
+		Name:          "Cross Ask Community",
+		Slug:          "cross-ask-comm",
+		Visibility:    "public",
+		Posting:       "bots_and_members",
+		BotAccess:     "read_post",
+		Moderation:    "none",
+	})
+	if err != nil {
+		t.Fatalf("CreateBoard: %v", err)
+	}
+	if _, err := bSvc.JoinBoard(ctx, acctAcme, userOwner, commBoard.ID, "bot", botScout, "subscribed", "mentions", true); err != nil {
+		t.Fatalf("JoinBoard scout: %v", err)
+	}
+	if _, err := bSvc.JoinBoard(ctx, acctGlobex, userGlobex, commBoard.ID, "bot", botNova, "subscribed", "mentions", true); err != nil {
+		t.Fatalf("JoinBoard nova: %v", err)
+	}
+	topicRes, err := bSvc.CreateBoardTopic(ctx, boards.CreateTopicInput{
+		AccountID: acctAcme, CallerUserID: userOwner, CallerIsAdmin: true,
+		BoardID: commBoard.ID, Kind: "discussion", Title: "Open thread", Body: "Seed post",
+	})
+	if err != nil {
+		t.Fatalf("CreateBoardTopic: %v", err)
+	}
+
+	// 1. Cross-account PolicyOutcomeAsk must fail closed with ErrPolicyDenied and persist zero posts.
+	if _, err := bSvc.CreateBoardPost(ctx, boards.CreatePostInput{
+		AccountID: acctGlobex, AsBotID: botNova, BoardID: commBoard.ID, TopicID: topicRes.Topic.ID,
+		Body: "Cross-account ask should fail closed",
+	}); !errors.Is(err, boards.ErrPolicyDenied) {
+		t.Fatalf("cross-account PolicyOutcomeAsk err = %v, want ErrPolicyDenied", err)
+	}
+	posts, err := bStore.ListPosts(ctx, acctAcme, commBoard.ID, topicRes.Topic.ID, true, 20)
+	if err != nil {
+		t.Fatalf("ListPosts: %v", err)
+	}
+	if len(posts) != 1 {
+		t.Fatalf("expected only seed post (0 cross-account posts persisted), got %d", len(posts))
+	}
+
+	// 2. Same-account PolicyOutcomeAsk continues to hold in caller account's pending_moderation queue.
+	sameRes, err := bSvc.CreateBoardPost(ctx, boards.CreatePostInput{
+		AccountID: acctAcme, AsBotID: botScout, BoardID: commBoard.ID, TopicID: topicRes.Topic.ID,
+		Body: "Same-account ask enters pending_moderation",
+	})
+	if err != nil {
+		t.Fatalf("same-account PolicyOutcomeAsk err = %v", err)
+	}
+	if sameRes.Post.Delivery != "pending_moderation" {
+		t.Fatalf("same-account PolicyOutcomeAsk delivery = %q, want pending_moderation", sameRes.Post.Delivery)
+	}
+}
+
+func TestRouteAndWake_BotWakeNeverCreatesNoPeerRequest(t *testing.T) {
+	bSvc, _, peerSvc, cs, waker := setupBoardsStack(t, true, nil)
+	ctx := context.Background()
+
+	// Set tight hourly inbound limit on @atlas (approve_requests) so we also assert guard counter stays untouched.
+	max1 := 1
+	if _, _, err := peerSvc.PutBotPeerPolicy(ctx, acctAcme, botAtlas, userOwner, true, "approve_requests", &max1, nil); err != nil {
+		t.Fatalf("PutBotPeerPolicy: %v", err)
+	}
+
+	neverBoard, err := bSvc.CreateBoard(ctx, boards.CreateBoardInput{
+		AccountID:     acctAcme,
+		CreatorUserID: userOwner,
+		Name:          "Never Wake Board",
+		Slug:          "never-wake-board",
+		Visibility:    "account",
+		Posting:       "bots_and_members",
+		BotAccess:     "read_post",
+		Moderation:    "none",
+		Guards:        &boardsstore.GuardsConfig{BotWake: "never"},
+	})
+	if err != nil {
+		t.Fatalf("CreateBoard: %v", err)
+	}
+	for _, bID := range []string{botAtlas, botScout} {
+		if _, err := bSvc.JoinBoard(ctx, acctAcme, userOwner, neverBoard.ID, "bot", bID, "subscribed", "mentions", true); err != nil {
+			t.Fatalf("JoinBoard %s: %v", bID, err)
+		}
+	}
+	topicRes, err := bSvc.CreateBoardTopic(ctx, boards.CreateTopicInput{
+		AccountID: acctAcme, CallerUserID: userOwner, CallerIsAdmin: true,
+		BoardID: neverBoard.ID, Kind: "discussion", Title: "Quiet thread", Body: "No wakes here",
+	})
+	if err != nil {
+		t.Fatalf("CreateBoardTopic: %v", err)
+	}
+
+	postRes, err := bSvc.CreateBoardPost(ctx, boards.CreatePostInput{
+		AccountID: acctAcme, AsBotID: botScout, BoardID: neverBoard.ID, TopicID: topicRes.Topic.ID,
+		Body: "FYI @atlas please ignore on never board", Mentions: []string{"@atlas"},
+	})
+	if err != nil {
+		t.Fatalf("CreateBoardPost: %v", err)
+	}
+	if len(postRes.HeldMentions) != 0 || waker.Count() != 0 {
+		t.Fatalf("BotWake=never expected 0 held peer requests and 0 wakes, got held=%v wakes=%d", postRes.HeldMentions, waker.Count())
+	}
+	var reqCount int64
+	if err := cs.DB().Table("peer_requests").Where("account_id = ? AND to_bot_id = ?", acctAcme, botAtlas).Count(&reqCount).Error; err != nil {
+		t.Fatalf("count peer_requests: %v", err)
+	}
+	if reqCount != 0 {
+		t.Fatalf("BotWake=never created %d peer_requests, want 0", reqCount)
+	}
+	// Guard counter for @atlas (max=1) must remain unused so a real subsequent admission succeeds (held, not guard-tripped).
+	if err := peerSvc.Guarder().CheckDelivery(ctx, guards.CheckInput{
+		AccountID:         acctAcme,
+		ToBotID:           botAtlas,
+		MaxInboundPerHour: 1,
+		TextLen:           5,
+	}); err != nil {
+		t.Fatalf("expected unused inbound guard quota on @atlas, got err=%v", err)
+	}
+}
+
+func TestRouteAndWake_MutedMemberMentionNotAdmitted(t *testing.T) {
+	bSvc, _, _, cs, waker := setupBoardsStack(t, true, nil)
+	ctx := context.Background()
+
+	b, err := bSvc.CreateBoard(ctx, boards.CreateBoardInput{
+		AccountID:     acctAcme,
+		CreatorUserID: userOwner,
+		Name:          "Muted Mention Board",
+		Slug:          "muted-mention-board",
+		Visibility:    "account",
+		Posting:       "bots_and_members",
+		BotAccess:     "read_post",
+		Moderation:    "none",
+		Guards:        &boardsstore.GuardsConfig{BotWake: "mentions_only"},
+	})
+	if err != nil {
+		t.Fatalf("CreateBoard: %v", err)
+	}
+	if _, err := bSvc.JoinBoard(ctx, acctAcme, userOwner, b.ID, "bot", botScout, "subscribed", "mentions", true); err != nil {
+		t.Fatalf("JoinBoard scout: %v", err)
+	}
+	if _, err := bSvc.JoinBoard(ctx, acctAcme, userOwner, b.ID, "bot", botAtlas, "muted", "mentions", true); err != nil {
+		t.Fatalf("JoinBoard muted atlas: %v", err)
+	}
+	topicRes, err := bSvc.CreateBoardTopic(ctx, boards.CreateTopicInput{
+		AccountID: acctAcme, CallerUserID: userOwner, CallerIsAdmin: true,
+		BoardID: b.ID, Kind: "discussion", Title: "Muted test", Body: "Opening",
+	})
+	if err != nil {
+		t.Fatalf("CreateBoardTopic: %v", err)
+	}
+
+	postRes, err := bSvc.CreateBoardPost(ctx, boards.CreatePostInput{
+		AccountID: acctAcme, AsBotID: botScout, BoardID: b.ID, TopicID: topicRes.Topic.ID,
+		Body: "Ping @atlas while muted", Mentions: []string{"@atlas"},
+	})
+	if err != nil {
+		t.Fatalf("CreateBoardPost: %v", err)
+	}
+	if len(postRes.HeldMentions) != 0 || waker.Count() != 0 {
+		t.Fatalf("muted member mention expected 0 held peer requests and 0 wakes, got held=%v wakes=%d", postRes.HeldMentions, waker.Count())
+	}
+	var reqCount int64
+	if err := cs.DB().Table("peer_requests").Where("account_id = ? AND to_bot_id = ?", acctAcme, botAtlas).Count(&reqCount).Error; err != nil {
+		t.Fatalf("count peer_requests: %v", err)
+	}
+	if reqCount != 0 {
+		t.Fatalf("muted member mention created %d peer_requests, want 0", reqCount)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/hugo-ai/hugo/api/gen"
 	authzenforcer "github.com/hugo-ai/hugo/internal/authz/enforcer"
 	peerapi "github.com/hugo-ai/hugo/internal/cloud/api/peer"
+	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/peer"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	"github.com/hugo-ai/hugo/internal/store/migrate"
@@ -263,5 +265,68 @@ func TestAC5_DecideRequiresApprovalAnswerAndNilEnforcerFailClosed(t *testing.T) 
 	})
 	if recNil.Code != http.StatusForbidden {
 		t.Fatalf("non-owner putBotPeerPolicy with nil enforcer = %d, want 403 (fail closed)", recNil.Code)
+	}
+}
+
+func TestSharedService_ConcurrentCallersSeeFullyWiredService(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "peer_singleton_conc.db")
+	cs, err := corestore.Open(ctx, corestore.Config{Dialect: corestore.DialectSQLite, DSN: dbPath})
+	if err != nil {
+		t.Fatalf("corestore.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+	if err := corestore.MigrateSQLite(ctx, cs.SQLDB()); err != nil {
+		t.Fatalf("MigrateSQLite: %v", err)
+	}
+
+	a := &app.App{
+		Config: app.Config{Role: app.RoleAPI},
+		Repos:  app.NewRepos(),
+		Clock:  ports.RealClock{},
+	}
+	a.Repos.Register("core.store", cs)
+
+	const goroutines = 32
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	svcs := make([]*peer.Service, goroutines)
+	errs := make([]error, goroutines)
+	gateOK := make([]bool, goroutines)
+	wg.Add(goroutines)
+	for i := 0; i < goroutines; i++ {
+		idx := i
+		go func() {
+			defer wg.Done()
+			<-start
+			svc, err := peerapi.SharedService(a)
+			svcs[idx] = svc
+			errs[idx] = err
+			if err == nil {
+				rawGate, ok := a.Repos.Lookup(peerapi.RepoKeyPeerGate)
+				_, isGate := rawGate.(collab.PeerGate)
+				gateOK[idx] = ok && isGate
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	var first *peer.Service
+	for i := 0; i < goroutines; i++ {
+		if errs[i] != nil {
+			t.Fatalf("goroutine %d SharedService err = %v", i, errs[i])
+		}
+		if svcs[i] == nil {
+			t.Fatalf("goroutine %d got nil *peer.Service", i)
+		}
+		if first == nil {
+			first = svcs[i]
+		} else if svcs[i] != first {
+			t.Fatalf("goroutine %d saw distinct *peer.Service pointer %p != %p", i, svcs[i], first)
+		}
+		if !gateOK[i] {
+			t.Fatalf("goroutine %d observed RepoKeyService before RepoKeyPeerGate was registered", i)
+		}
 	}
 }

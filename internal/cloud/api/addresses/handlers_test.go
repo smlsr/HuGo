@@ -357,3 +357,101 @@ func TestAC6_HugodAuthorizeAndEnforcer(t *testing.T) {
 		t.Fatalf("AuthorizeHugod with ErrForbidden status = %d, want 403", rec5.Code)
 	}
 }
+
+func TestAuthorizeHugod_StripsUserPrefix(t *testing.T) {
+	ctx := context.Background()
+	bApp, err := botapp.New(ctx, botapp.Config{
+		DataDir:          t.TempDir(),
+		DisableTelemetry: true,
+		Registrars:       []func(*botapp.App) error{localapi.Wire},
+	})
+	if err != nil {
+		t.Fatalf("botapp.New: %v", err)
+	}
+	t.Cleanup(func() { _ = bApp.Close(context.Background()) })
+
+	cases := []struct {
+		name        string
+		useApp      bool
+		actor       string
+		transport   botapp.TransportKind
+		isOwner     bool
+		scopes      []string
+		wantSubject string
+		wantUserID  string
+	}{
+		{
+			name:        "tunnel user:<ULID> strips prefix",
+			useApp:      true,
+			actor:       "user:" + userOwner,
+			transport:   botapp.TransportTunnel,
+			isOwner:     false,
+			scopes:      []string{"bot:read"},
+			wantSubject: "user:" + userOwner,
+			wantUserID:  userOwner,
+		},
+		{
+			name:        "tunnel bot:<ULID> has empty UserID",
+			useApp:      true,
+			actor:       "bot:" + botAtlas,
+			transport:   botapp.TransportTunnel,
+			isOwner:     false,
+			scopes:      []string{"bot:read"},
+			wantSubject: "bot:" + botAtlas,
+			wantUserID:  "",
+		},
+		{
+			name:        "loopback local-owner keeps local-owner",
+			useApp:      false,
+			actor:       "local-owner",
+			transport:   botapp.TransportLoopback,
+			isOwner:     true,
+			wantSubject: "role:owner",
+			wantUserID:  "local-owner",
+		},
+		{
+			name:        "loopback user:<ULID> strips prefix",
+			useApp:      false,
+			actor:       "user:" + userOwner,
+			transport:   botapp.TransportLoopback,
+			isOwner:     true,
+			wantSubject: "role:owner",
+			wantUserID:  userOwner,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/addresses", nil)
+			var targetApp *botapp.App
+			if tc.useApp {
+				targetApp = bApp
+				req = req.WithContext(localapi.WithIdentity(req.Context(), localapi.Identity{
+					Actor:     tc.actor,
+					AccountID: acctAcme,
+					Transport: tc.transport,
+					IsOwner:   tc.isOwner,
+					Scopes:    tc.scopes,
+				}))
+			} else {
+				req = req.WithContext(botapp.WithCaller(req.Context(), botapp.CallerIdentity{
+					Transport: tc.transport,
+					IsOwner:   tc.isOwner,
+					Actor:     tc.actor,
+				}))
+			}
+			rec := httptest.NewRecorder()
+			out := addresses.AuthorizeHugod(targetApp, rec, req, "bot", "read")
+			if out == nil {
+				t.Fatalf("AuthorizeHugod returned nil (status=%d, body=%s)", rec.Code, rec.Body.String())
+			}
+			p, ok := authzenforcer.PrincipalFromContext(out.Context())
+			if !ok {
+				t.Fatalf("missing principal on authorized request")
+			}
+			if p.Subject != tc.wantSubject || p.UserID != tc.wantUserID {
+				t.Fatalf("principal = (Subject=%q, UserID=%q), want (%q, %q)", p.Subject, p.UserID, tc.wantSubject, tc.wantUserID)
+			}
+		})
+	}
+}

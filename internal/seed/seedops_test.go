@@ -82,6 +82,10 @@ const (
 	seedOpsDmsPeerRecords       = 16
 	seedOpsFullTotal            = seedCoreExpectedTotalRecords + seedOpsXAIRecords + seedBotsExpectedRecords + seedOpsExpectedRecords + seedOpsKnowledgeRecords + seedOpsStorageRecords + seedOpsVersionPolicyRecords + seedOpsBoardsRecords + seedOpsDmsPeerRecords
 	seedOpsFullChanged          = seedOpsFullTotal - seedOpsBoardsNoopUpdates
+	// 291 re-upserts accounts acme+globex (020-accounts); 292 re-upserts bots atlas, scout,
+	// ledger, relay, nova (110-bots). --reset deletes each row once.
+	seedOpsCrossManifestUpserts = 7
+	seedOpsFullDistinctRows     = seedOpsFullTotal - seedOpsCrossManifestUpserts
 )
 
 var seedOpsManifestFiles = []string{
@@ -1265,9 +1269,9 @@ func TestSEEDOPS_AC2_IdempotentSecondRunZeroChanges(t *testing.T) {
 		if err != nil {
 			t.Fatalf("pg Run --reset: %v", err)
 		}
-		if pgReset.RowsReset < seedOpsFullChanged || pgReset.RowsChanged != seedOpsFullChanged {
-			t.Fatalf("pg Run --reset = (reset=%d, changed=%d), want (>=[%d], %d)",
-				pgReset.RowsReset, pgReset.RowsChanged, seedOpsFullChanged, seedOpsFullChanged)
+		if pgReset.RowsReset < seedOpsFullDistinctRows || pgReset.RowsChanged != seedOpsFullChanged {
+			t.Fatalf("pg Run --reset = (reset=%d, changed=%d), want (>=%d, %d)",
+				pgReset.RowsReset, pgReset.RowsChanged, seedOpsFullDistinctRows, seedOpsFullChanged)
 		}
 		pgR3, err := pgRunner.Run(ctx, seed.RunOptions{})
 		if err != nil {

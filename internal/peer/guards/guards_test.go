@@ -167,3 +167,107 @@ func TestAC4_D090LoopAndVolumeGuards(t *testing.T) {
 		t.Fatalf("unexpected first guard event: topic=%q decoded=%+v", bus.events[0].Topic, decoded)
 	}
 }
+
+func TestGuarder_ConcurrentEvaluateNeverExceedsInboundLimit(t *testing.T) {
+	ctx := context.Background()
+	clk := &fakeClock{now: time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)}
+	g := guards.New(guards.Config{Clock: clk})
+
+	const (
+		limit      = 3
+		goroutines = 50
+	)
+	start := make(chan struct{})
+	var (
+		wg        sync.WaitGroup
+		mu        sync.Mutex
+		succeeded int
+	)
+	wg.Add(goroutines)
+	for i := 0; i < goroutines; i++ {
+		go func() {
+			defer wg.Done()
+			<-start
+			res, err := g.Evaluate(ctx, guards.CheckInput{
+				AccountID:         "acct-1",
+				ToBotID:           "bot-conc",
+				Channel:           "direct_message",
+				MaxInboundPerHour: limit,
+				TextLen:           8,
+			})
+			if err == nil {
+				res.Commit()
+				mu.Lock()
+				succeeded++
+				mu.Unlock()
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	if succeeded != limit {
+		t.Fatalf("concurrent Evaluate succeeded = %d, want exactly %d", succeeded, limit)
+	}
+	// A follow-up Evaluate must trip inbound_rate_limit immediately.
+	var trip *guards.TripError
+	if _, err := g.Evaluate(ctx, guards.CheckInput{
+		AccountID:         "acct-1",
+		ToBotID:           "bot-conc",
+		Channel:           "direct_message",
+		MaxInboundPerHour: limit,
+		TextLen:           8,
+	}); !errors.As(err, &trip) || trip.Guard != guards.GuardInboundRateLimit {
+		t.Fatalf("post-burst Evaluate err = %v, want TripError(inbound_rate_limit)", err)
+	}
+}
+
+func TestGuarder_ReleaseReturnsQuota(t *testing.T) {
+	ctx := context.Background()
+	clk := &fakeClock{now: time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)}
+	g := guards.New(guards.Config{
+		Clock:           clk,
+		MaxRootRequests: 2,
+		PingPongMaxDMs:  2,
+	})
+
+	in := guards.CheckInput{
+		AccountID:         "acct-1",
+		ToBotID:           "bot-rel",
+		Channel:           "direct_message",
+		PairKey:           "bot-a|bot-rel",
+		RootID:            "root-rel",
+		MaxInboundPerHour: 2,
+		TextLen:           5,
+	}
+	r1, err := g.Evaluate(ctx, in)
+	if err != nil {
+		t.Fatalf("Evaluate #1: %v", err)
+	}
+	r1.Commit()
+	r1.Release() // must be a no-op after Commit
+
+	r2, err := g.Evaluate(ctx, in)
+	if err != nil {
+		t.Fatalf("Evaluate #2: %v", err)
+	}
+	// At limit 2 while r2 is reserved, a 3rd Evaluate must trip.
+	var trip *guards.TripError
+	if _, err := g.Evaluate(ctx, in); !errors.As(err, &trip) || trip.Guard != guards.GuardInboundRateLimit {
+		t.Fatalf("Evaluate #3 while r2 reserved err = %v, want TripError(inbound_rate_limit)", err)
+	}
+
+	// Releasing r2 returns inbound, ping-pong, and root_requests slots.
+	r2.Release()
+	r2.Release() // idempotent
+	r3, err := g.Evaluate(ctx, in)
+	if err != nil {
+		t.Fatalf("Evaluate after Release failed: %v", err)
+	}
+	r3.Commit()
+
+	// Both slots are now committed (r1 + r3), so next call must trip.
+	if _, err := g.Evaluate(ctx, in); !errors.As(err, &trip) || trip.Guard != guards.GuardInboundRateLimit {
+		t.Fatalf("Evaluate after 2 committed slots err = %v, want TripError(inbound_rate_limit)", err)
+	}
+}

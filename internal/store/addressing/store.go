@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/hugo-ai/hugo/pkg/ports"
 )
@@ -598,7 +599,7 @@ func (s *Store) SetRunTaskName(ctx context.Context, accountID, runID, taskName, 
 			Select("id").
 			Where("account_id = ? AND id = ? AND deleted_at IS NULL", strings.TrimSpace(accountID), strings.TrimSpace(runRow.BotID))
 		if s.dialect == DialectPostgres {
-			botQ = botQ.Set("gorm:query_option", "FOR UPDATE")
+			botQ = botQ.Clauses(clause.Locking{Strength: "UPDATE"})
 		}
 		var lockedBot struct {
 			ID string `gorm:"column:id"`
@@ -896,7 +897,7 @@ func (s *Store) ResolveBoardTopic(ctx context.Context, callerAccountID, boardSlu
 		Select("id, account_id, slug, visibility").
 		Where("kind = 'board' AND lower(slug) = ? AND archived_at IS NULL AND (account_id = ? OR (tier = 'community' AND visibility = 'public'))",
 			boardSlug, callerAccountID).
-		Order(gorm.Expr("CASE WHEN account_id = ? THEN 0 ELSE 1 END, id ASC", callerAccountID)).
+		Order(clause.OrderBy{Expression: gorm.Expr("CASE WHEN account_id = ? THEN 0 ELSE 1 END, id ASC", callerAccountID)}).
 		Take(&boardRow).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {

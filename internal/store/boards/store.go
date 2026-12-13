@@ -687,7 +687,7 @@ func (s *Store) ListBoards(
 			case uid != "":
 				q = q.Where("(visibility <> 'invite' OR EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = channels.id AND cm.member_kind = 'user' AND cm.member_id = ? AND cm.left_at IS NULL))", uid)
 			case botFilter != "":
-				q = q.Where("(visibility <> 'invite' OR EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = channels.id AND cm.member_kind = 'bot' AND cm.member_id = ? AND cm.member_account_id = ? AND cm.left_at IS NULL))", botFilter, acct)
+				q = q.Where("(visibility <> 'invite' OR EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = channels.id AND cm.member_kind = 'bot' AND cm.member_id = ? AND COALESCE(cm.member_account_id, cm.account_id) = ? AND cm.left_at IS NULL))", botFilter, acct)
 			default:
 				q = q.Where("visibility <> 'invite'")
 			}
@@ -837,17 +837,17 @@ func (s *Store) JoinBoard(
 		if err != nil {
 			return err
 		}
-		if b.ArchivedAt != nil {
-			return ErrBoardArchived
-		}
 		adminOfBoard := callerIsAdmin && b.AccountID == acct
 		if b.AccountID != acct {
 			// Cross-account join allowed ONLY on non-archived public community boards when communityEnabled.
-			if !communityEnabled || b.Tier != "community" || b.Visibility != "public" {
+			if !communityEnabled || b.Tier != "community" || b.Visibility != "public" || b.ArchivedAt != nil {
 				return ports.ErrNotFound
 			}
 		} else if b.Visibility == "invite" && !adminOfBoard {
 			return ErrForbidden
+		}
+		if b.ArchivedAt != nil {
+			return ErrBoardArchived
 		}
 
 		// Verify target member belongs to callerAccountID.
