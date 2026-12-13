@@ -189,12 +189,26 @@ class ApiMemoryDataSource implements MemoryDataSource {
     String? path,
   }) async {
     try {
-      final resp = await _api
-          .getMemoryApi()
-          .listMemoryJournal(botId: botId, path: path);
-      return List<MemoryJournalEntry>.unmodifiable(
-        resp.data?.items ?? const <MemoryJournalEntry>[],
-      );
+      final all = <MemoryJournalEntry>[];
+      String? cursor;
+      final seenCursors = <String>{};
+      while (true) {
+        final resp = await _api.getMemoryApi().listMemoryJournal(
+              botId: botId,
+              path: path,
+              cursor: cursor,
+              limit: 200,
+            );
+        final page = resp.data;
+        if (page == null) break;
+        all.addAll(page.items);
+        final next = page.nextCursor;
+        if (next == null || next.isEmpty || !seenCursors.add(next)) {
+          break;
+        }
+        cursor = next;
+      }
+      return List<MemoryJournalEntry>.unmodifiable(all);
     } on DioException catch (err) {
       final apiErr = HugoApiException.fromDio(err);
       if (apiErr.statusCode == 403 || apiErr.statusCode == 404) {
@@ -330,6 +344,13 @@ final memoryDataSourceProvider = Provider<MemoryDataSource>(
   (ref) => ApiMemoryDataSource(ref.watch(hugoApiProvider)),
 );
 
+/// Active selection kind when viewing the `agent_knowledge` layer (which
+/// hosts both bot Markdown files and structured `agent_knowledge` entries).
+enum MemorySelectionKind {
+  markdownFile,
+  knowledgeEntry,
+}
+
 /// Immutable view state for `S18 Memory` (`/bots/:botId/memory`).
 @immutable
 class MemoryState {
@@ -337,6 +358,7 @@ class MemoryState {
     required this.botId,
     this.status = HugoScreenStatus.loading,
     this.activeLayer = KnowledgeLayer.agentKnowledge,
+    this.agentSelectionKind = MemorySelectionKind.markdownFile,
     this.memoryOn = true,
     this.botName,
     this.files = const <MemoryFile>[],
@@ -361,6 +383,7 @@ class MemoryState {
   final String botId;
   final HugoScreenStatus status;
   final KnowledgeLayer activeLayer;
+  final MemorySelectionKind agentSelectionKind;
   final bool memoryOn;
   final String? botName;
   final List<MemoryFile> files;
@@ -383,6 +406,19 @@ class MemoryState {
 
   bool get isAgentLayer => activeLayer == KnowledgeLayer.agentKnowledge;
   bool get isGlobalLayer => activeLayer == KnowledgeLayer.globalKnowledge;
+
+  bool get isEditingKnowledgeEntry {
+    if (!isAgentLayer) return true;
+    if (agentSelectionKind == MemorySelectionKind.knowledgeEntry &&
+        selectedKnowledgeEntry != null) {
+      return true;
+    }
+    return files.isEmpty && knowledgeEntries.isNotEmpty;
+  }
+
+  bool get isSelectedFileShared =>
+      !isEditingKnowledgeEntry &&
+      (selectedFile?.path.startsWith('shared/') ?? false);
 
   MemoryFile? get selectedFile {
     if (files.isEmpty) return null;
@@ -407,23 +443,31 @@ class MemoryState {
   }
 
   int get currentRev {
-    if (isAgentLayer) {
-      return selectedFile?.rev ?? 0;
+    if (isEditingKnowledgeEntry) {
+      return selectedKnowledgeEntry?.rev ?? 0;
     }
-    return selectedKnowledgeEntry?.rev ?? 0;
+    return selectedFile?.rev ?? 0;
   }
 
   bool get canUndoCurrent {
-    if (isAgentLayer) {
-      return memoryJournal.isNotEmpty;
+    if (isEditingKnowledgeEntry) {
+      return selectedKnowledgeEntry != null &&
+          (selectedKnowledgeEntry!.rev >= 1 || knowledgeRevisions.isNotEmpty);
     }
-    return selectedKnowledgeEntry != null &&
-        (selectedKnowledgeEntry!.rev > 1 || knowledgeRevisions.isNotEmpty);
+    if (isSelectedFileShared) return false;
+    final path = selectedFile?.path;
+    if (path == null) return false;
+    return latestUndoableJournalEntry(memoryJournal, path) != null;
   }
+
+  /// Set of `memory_journal` IDs already reverted by a compensating
+  /// `actor: undo:<journal_id>` row.
+  Set<String> get undoneJournalIds => collectUndoneJournalIds(memoryJournal);
 
   MemoryState copyWith({
     HugoScreenStatus? status,
     KnowledgeLayer? activeLayer,
+    MemorySelectionKind? agentSelectionKind,
     bool? memoryOn,
     String? botName,
     List<MemoryFile>? files,
@@ -454,6 +498,7 @@ class MemoryState {
       botId: botId,
       status: status ?? this.status,
       activeLayer: activeLayer ?? this.activeLayer,
+      agentSelectionKind: agentSelectionKind ?? this.agentSelectionKind,
       memoryOn: memoryOn ?? this.memoryOn,
       botName: botName ?? this.botName,
       files: files ?? this.files,
@@ -493,9 +538,15 @@ class MemoryController extends Notifier<MemoryState> {
 
   final String botId;
   int _loadGeneration = 0;
+  bool _hasLoadedData = false;
 
   @override
   MemoryState build() {
+    _loadGeneration += 1;
+    _hasLoadedData = false;
+    ref.watch(authStateProvider);
+    ref.watch(activeAccountIdProvider);
+
     ref.listen<ConnectivityStatus>(
       connectivityStatusProvider,
       (ConnectivityStatus? prev, ConnectivityStatus next) {
@@ -505,7 +556,15 @@ class MemoryController extends Notifier<MemoryState> {
           state = state.copyWith(status: HugoScreenStatus.offline);
         } else if (next == ConnectivityStatus.online &&
             state.status == HugoScreenStatus.offline) {
-          state = state.copyWith(status: HugoScreenStatus.ready);
+          if (_hasLoadedData) {
+            final isEmpty = state.isAgentLayer
+                ? state.files.isEmpty && state.knowledgeEntries.isEmpty
+                : state.knowledgeEntries.isEmpty;
+            state = state.copyWith(
+              status: isEmpty ? HugoScreenStatus.empty : HugoScreenStatus.ready,
+            );
+          }
+          unawaited(load());
         }
       },
     );
@@ -569,7 +628,7 @@ class MemoryController extends Notifier<MemoryState> {
         runId: event.runId ?? '',
       );
     } else if (event is KnowledgeUpdatedEvent) {
-      if (!state.isAgentLayer) {
+      if (state.isEditingKnowledgeEntry) {
         state = state.copyWith(
           bannerMessage: 'Knowledge layer updated — refresh to view latest.',
         );
@@ -600,7 +659,6 @@ class MemoryController extends Notifier<MemoryState> {
       final botFuture = dataSource.getBot(botId);
       final filesFuture = dataSource.listMemoryFiles(botId);
       final sharedFuture = dataSource.getSharedMemory();
-      final journalFuture = dataSource.listMemoryJournal(botId);
       final knowledgeFuture = dataSource.listKnowledgeEntries(
         layer: state.activeLayer,
         scopeId: state.activeLayer == KnowledgeLayer.agentKnowledge
@@ -612,7 +670,6 @@ class MemoryController extends Notifier<MemoryState> {
         botFuture,
         filesFuture,
         sharedFuture,
-        journalFuture,
         knowledgeFuture,
       ]);
       if (!ref.mounted || gen != _loadGeneration) return;
@@ -620,8 +677,6 @@ class MemoryController extends Notifier<MemoryState> {
       final bot = results[0] as Bot?;
       final botFiles = results[1]! as List<MemoryFile>;
       final shared = results[2] as MemoryFile?;
-      final journal = results[3]! as List<MemoryJournalEntry>;
-      final entries = results[4]! as List<KnowledgeEntry>;
 
       final allFiles = <MemoryFile>[
         ...botFiles,
@@ -629,6 +684,15 @@ class MemoryController extends Notifier<MemoryState> {
             !botFiles.any((MemoryFile f) => f.path == shared.path))
           shared,
       ];
+
+      // Bot Markdown writes mirror one-way into `agent_knowledge` with
+      // `key == path`. Exclude mirrored entries so they can never be edited
+      // via `putKnowledgeEntry` (which would desync `rev` and wedge writes).
+      final entries = _filterKnowledgeEntries(
+        rawEntries: results[3]! as List<KnowledgeEntry>,
+        layer: state.activeLayer,
+        markdownFiles: allFiles,
+      );
 
       final selectedPath = _resolveFilePath(allFiles, state.selectedFilePath);
       final selectedFile = selectedPath == null
@@ -640,19 +704,45 @@ class MemoryController extends Notifier<MemoryState> {
           ? null
           : entries.firstWhere((KnowledgeEntry e) => e.id == selectedKnowledgeId);
 
+      final nextAgentKind = allFiles.isEmpty && entries.isNotEmpty
+          ? MemorySelectionKind.knowledgeEntry
+          : (state.agentSelectionKind == MemorySelectionKind.knowledgeEntry &&
+                  selectedEntry != null
+              ? MemorySelectionKind.knowledgeEntry
+              : MemorySelectionKind.markdownFile);
+
+      // Shared memory paths (`shared/*`) are not indexed under bot journal
+      // routes and return HTTP 422 if queried via `listMemoryJournal`.
+      List<MemoryJournalEntry> journal = const <MemoryJournalEntry>[];
+      if (selectedFile != null && !selectedFile.path.startsWith('shared/')) {
+        journal = await dataSource.listMemoryJournal(
+          botId,
+          path: selectedFile.path,
+        );
+        if (!ref.mounted || gen != _loadGeneration) return;
+      }
+
       List<KnowledgeRevision> revisions = const <KnowledgeRevision>[];
       if (selectedEntry != null) {
         revisions = await dataSource.listKnowledgeRevisions(selectedEntry.id);
         if (!ref.mounted || gen != _loadGeneration) return;
       }
 
-      final isEmpty = state.isAgentLayer ? allFiles.isEmpty : entries.isEmpty;
-      final draft = state.isAgentLayer
-          ? (selectedFile?.content ?? '')
-          : (selectedEntry?.content ?? '');
+      final isEmpty = state.isAgentLayer
+          ? (allFiles.isEmpty && entries.isEmpty)
+          : entries.isEmpty;
+      final editingKnowledge = !state.isAgentLayer ||
+          nextAgentKind == MemorySelectionKind.knowledgeEntry;
+      final draft = editingKnowledge
+          ? (selectedEntry?.content ?? '')
+          : (selectedFile?.content ?? '');
+      final selectedIsShared = !editingKnowledge &&
+          (selectedFile?.path.startsWith('shared/') ?? false);
 
+      _hasLoadedData = true;
       state = state.copyWith(
         status: isEmpty ? HugoScreenStatus.empty : HugoScreenStatus.ready,
+        agentSelectionKind: nextAgentKind,
         memoryOn: bot?.memoryOn ?? state.memoryOn,
         botName: bot?.name ?? botId,
         files: allFiles,
@@ -663,6 +753,7 @@ class MemoryController extends Notifier<MemoryState> {
         clearSelectedKnowledgeId: selectedKnowledgeId == null,
         memoryJournal: journal,
         knowledgeRevisions: revisions,
+        journalOpen: selectedIsShared ? false : state.journalOpen,
         draftContent: draft,
         hasConflict: false,
         clearConflictMessage: true,
@@ -725,27 +816,99 @@ class MemoryController extends Notifier<MemoryState> {
       clearBannerMessage: true,
     );
 
+    final dataSource = ref.read(memoryDataSourceProvider);
     if (layer == KnowledgeLayer.agentKnowledge) {
-      final selectedFile = state.selectedFile;
-      state = state.copyWith(
-        status: state.files.isEmpty
-            ? HugoScreenStatus.empty
-            : HugoScreenStatus.ready,
-        draftContent: selectedFile?.content ?? '',
-        editorRevisionEpoch: state.editorRevisionEpoch + 1,
-      );
-      _emitLog(
-        level: 'info',
-        msg: 'switched memory layer',
-        outcome: 'memory_layer_${layer.value}',
-      );
+      try {
+        final rawEntries = await dataSource.listKnowledgeEntries(
+          layer: KnowledgeLayer.agentKnowledge,
+          scopeId: botId,
+        );
+        if (!ref.mounted || gen != _loadGeneration) return;
+        final entries = _filterKnowledgeEntries(
+          rawEntries: rawEntries,
+          layer: KnowledgeLayer.agentKnowledge,
+          markdownFiles: state.files,
+        );
+
+        final selectedFile = state.selectedFile;
+        final selectedKnowledgeId =
+            _resolveKnowledgeId(entries, state.selectedKnowledgeId);
+        final selectedEntry = selectedKnowledgeId == null
+            ? null
+            : entries
+                .firstWhere((KnowledgeEntry e) => e.id == selectedKnowledgeId);
+
+        List<MemoryJournalEntry> journal = const <MemoryJournalEntry>[];
+        if (selectedFile != null && !selectedFile.path.startsWith('shared/')) {
+          try {
+            journal = await dataSource.listMemoryJournal(
+              botId,
+              path: selectedFile.path,
+            );
+          } on HugoApiException {
+            journal = state.memoryJournal;
+          }
+          if (!ref.mounted || gen != _loadGeneration) return;
+        }
+
+        List<KnowledgeRevision> revisions = const <KnowledgeRevision>[];
+        if (selectedEntry != null) {
+          try {
+            revisions =
+                await dataSource.listKnowledgeRevisions(selectedEntry.id);
+          } on HugoApiException {
+            revisions = const <KnowledgeRevision>[];
+          }
+          if (!ref.mounted || gen != _loadGeneration) return;
+        }
+
+        final nextKind = state.files.isEmpty && entries.isNotEmpty
+            ? MemorySelectionKind.knowledgeEntry
+            : MemorySelectionKind.markdownFile;
+        final isEmpty = state.files.isEmpty && entries.isEmpty;
+        final editingKnowledge =
+            nextKind == MemorySelectionKind.knowledgeEntry;
+        final selectedIsShared = !editingKnowledge &&
+            (selectedFile?.path.startsWith('shared/') ?? false);
+
+        state = state.copyWith(
+          status: isEmpty ? HugoScreenStatus.empty : HugoScreenStatus.ready,
+          agentSelectionKind: nextKind,
+          knowledgeEntries: entries,
+          selectedKnowledgeId: selectedKnowledgeId,
+          clearSelectedKnowledgeId: selectedKnowledgeId == null,
+          memoryJournal: journal,
+          knowledgeRevisions: revisions,
+          journalOpen: selectedIsShared ? false : state.journalOpen,
+          draftContent: editingKnowledge
+              ? (selectedEntry?.content ?? '')
+              : (selectedFile?.content ?? ''),
+          editorRevisionEpoch: state.editorRevisionEpoch + 1,
+        );
+        _emitLog(
+          level: 'info',
+          msg: 'switched memory layer',
+          outcome: 'memory_layer_${layer.value}',
+        );
+      } on HugoApiException catch (err) {
+        if (!ref.mounted || gen != _loadGeneration) return;
+        state = state.copyWith(
+          status:
+              err.isOffline ? HugoScreenStatus.offline : HugoScreenStatus.error,
+          errorMessage: err.message,
+        );
+      }
       return;
     }
 
     try {
-      final dataSource = ref.read(memoryDataSourceProvider);
-      final entries = await dataSource.listKnowledgeEntries(layer: layer);
+      final rawEntries = await dataSource.listKnowledgeEntries(layer: layer);
       if (!ref.mounted || gen != _loadGeneration) return;
+      final entries = _filterKnowledgeEntries(
+        rawEntries: rawEntries,
+        layer: layer,
+        markdownFiles: state.files,
+      );
       final first = entries.isEmpty ? null : entries.first;
       final revisions = first == null
           ? const <KnowledgeRevision>[]
@@ -776,27 +939,49 @@ class MemoryController extends Notifier<MemoryState> {
     }
   }
 
-  void selectFile(String path) {
+  Future<void> selectFile(String path) async {
+    if (state.files.isEmpty) return;
     final file = state.files.firstWhere(
       (MemoryFile f) => f.path == path,
       orElse: () => state.files.first,
     );
+    final isShared = file.path.startsWith('shared/');
     state = state.copyWith(
+      agentSelectionKind: MemorySelectionKind.markdownFile,
       selectedFilePath: file.path,
+      memoryJournal: isShared ? const <MemoryJournalEntry>[] : state.memoryJournal,
+      journalOpen: isShared ? false : state.journalOpen,
       draftContent: file.content,
       hasConflict: false,
       clearConflictMessage: true,
       clearBannerMessage: true,
       editorRevisionEpoch: state.editorRevisionEpoch + 1,
     );
+    if (isShared) return;
+
+    try {
+      final journal = await ref
+          .read(memoryDataSourceProvider)
+          .listMemoryJournal(botId, path: file.path);
+      if (!ref.mounted ||
+          state.selectedFilePath != file.path ||
+          state.isEditingKnowledgeEntry) {
+        return;
+      }
+      state = state.copyWith(memoryJournal: journal);
+    } on HugoApiException {
+      // Non-fatal while switching selected memory file.
+    }
   }
 
   Future<void> selectKnowledgeEntry(String entryId) async {
+    if (state.knowledgeEntries.isEmpty) return;
     final entry = state.knowledgeEntries.firstWhere(
       (KnowledgeEntry e) => e.id == entryId,
       orElse: () => state.knowledgeEntries.first,
     );
     state = state.copyWith(
+      agentSelectionKind: MemorySelectionKind.knowledgeEntry,
       selectedKnowledgeId: entry.id,
       draftContent: entry.content,
       hasConflict: false,
@@ -808,7 +993,11 @@ class MemoryController extends Notifier<MemoryState> {
       final revs = await ref
           .read(memoryDataSourceProvider)
           .listKnowledgeRevisions(entry.id);
-      if (!ref.mounted) return;
+      if (!ref.mounted ||
+          state.selectedKnowledgeId != entry.id ||
+          !state.isEditingKnowledgeEntry) {
+        return;
+      }
       state = state.copyWith(knowledgeRevisions: revs);
     } on HugoApiException {
       // Non-fatal while switching selected knowledge entry.
@@ -820,24 +1009,34 @@ class MemoryController extends Notifier<MemoryState> {
   }
 
   Future<void> toggleJournal() async {
+    if (state.isSelectedFileShared) {
+      state = state.copyWith(journalOpen: false);
+      return;
+    }
+
     final nextOpen = !state.journalOpen;
     state = state.copyWith(journalOpen: nextOpen);
     if (!nextOpen) return;
 
     final dataSource = ref.read(memoryDataSourceProvider);
     try {
-      if (state.isAgentLayer) {
-        final journal = await dataSource.listMemoryJournal(
-          botId,
-          path: state.selectedFile?.path,
-        );
-        if (!ref.mounted) return;
-        state = state.copyWith(memoryJournal: journal);
-      } else if (state.selectedKnowledgeEntry != null) {
-        final revisions = await dataSource
-            .listKnowledgeRevisions(state.selectedKnowledgeEntry!.id);
-        if (!ref.mounted) return;
-        state = state.copyWith(knowledgeRevisions: revisions);
+      if (state.isEditingKnowledgeEntry) {
+        final entry = state.selectedKnowledgeEntry;
+        if (entry != null) {
+          final revisions = await dataSource.listKnowledgeRevisions(entry.id);
+          if (!ref.mounted) return;
+          state = state.copyWith(knowledgeRevisions: revisions);
+        }
+      } else {
+        final filePath = state.selectedFile?.path;
+        if (filePath != null && !filePath.startsWith('shared/')) {
+          final journal = await dataSource.listMemoryJournal(
+            botId,
+            path: filePath,
+          );
+          if (!ref.mounted) return;
+          state = state.copyWith(memoryJournal: journal);
+        }
       }
       _emitLog(
         level: 'info',
@@ -881,6 +1080,16 @@ class MemoryController extends Notifier<MemoryState> {
             ? 'Permission denied (403) while updating memory toggle.'
             : err.message,
       );
+    } catch (_) {
+      if (!ref.mounted) return;
+      state = state.copyWith(
+        isToggling: false,
+        bannerMessage: 'Unable to update memory toggle.',
+      );
+    } finally {
+      if (ref.mounted && state.isToggling) {
+        state = state.copyWith(isToggling: false);
+      }
     }
   }
 
@@ -910,14 +1119,15 @@ class MemoryController extends Notifier<MemoryState> {
 
     final dataSource = ref.read(memoryDataSourceProvider);
     try {
-      if (state.isAgentLayer) {
+      if (!state.isEditingKnowledgeEntry) {
         final target = state.selectedFile;
         if (target == null) {
           state = state.copyWith(isSaving: false);
           return false;
         }
+        final isShared = target.path.startsWith('shared/');
         final MemoryFile saved;
-        if (target.path.startsWith('shared/')) {
+        if (isShared) {
           saved = await dataSource.putSharedMemory(
             content: state.draftContent,
             baseRev: target.rev,
@@ -933,19 +1143,31 @@ class MemoryController extends Notifier<MemoryState> {
         if (!ref.mounted) return false;
 
         final updatedFiles = state.files
-            .map((MemoryFile f) => f.path == saved.path ? saved : f)
+            .map(
+              (MemoryFile f) =>
+                  (f.path == saved.path || f.path == target.path) ? saved : f,
+            )
             .toList(growable: false);
-        final refreshedJournal =
-            await dataSource.listMemoryJournal(botId, path: saved.path);
-        if (!ref.mounted) return false;
+
+        List<MemoryJournalEntry> nextJournal = const <MemoryJournalEntry>[];
+        if (!isShared && !saved.path.startsWith('shared/')) {
+          try {
+            final refreshed =
+                await dataSource.listMemoryJournal(botId, path: saved.path);
+            if (!ref.mounted) return false;
+            nextJournal =
+                refreshed.isNotEmpty ? refreshed : state.memoryJournal;
+          } on HugoApiException {
+            nextJournal = state.memoryJournal;
+          }
+        }
 
         state = state.copyWith(
           isSaving: false,
           files: updatedFiles,
           selectedFilePath: saved.path,
-          memoryJournal: refreshedJournal.isNotEmpty
-              ? refreshedJournal
-              : state.memoryJournal,
+          memoryJournal: nextJournal,
+          journalOpen: isShared ? false : state.journalOpen,
           draftContent: saved.content,
           editorRevisionEpoch: state.editorRevisionEpoch + 1,
           bannerMessage: 'Saved revision ${saved.rev}.',
@@ -962,11 +1184,24 @@ class MemoryController extends Notifier<MemoryState> {
           state = state.copyWith(isSaving: false);
           return false;
         }
+        // Guard against KnowledgeBridge desync: never edit a key mirrored from
+        // a bot Markdown file through `putKnowledgeEntry`.
+        if (state.activeLayer == KnowledgeLayer.agentKnowledge &&
+            state.files.any((MemoryFile f) => f.path == target.key)) {
+          state = state.copyWith(
+            isSaving: false,
+            bannerMessage:
+                '${target.key} is mirrored from Markdown memory — edit it as a Markdown file.',
+          );
+          return false;
+        }
         final saved = await dataSource.putKnowledgeEntry(
           PutKnowledgeEntryRequest(
             entryId: target.id,
             layer: state.activeLayer,
-            scopeId: target.scopeId,
+            scopeId: state.activeLayer == KnowledgeLayer.agentKnowledge
+                ? botId
+                : target.scopeId,
             key: target.key,
             title: target.title,
             content: state.draftContent,
@@ -979,7 +1214,12 @@ class MemoryController extends Notifier<MemoryState> {
         final updatedEntries = state.knowledgeEntries
             .map((KnowledgeEntry e) => e.id == saved.id ? saved : e)
             .toList(growable: false);
-        final revisions = await dataSource.listKnowledgeRevisions(saved.id);
+        List<KnowledgeRevision> revisions = state.knowledgeRevisions;
+        try {
+          revisions = await dataSource.listKnowledgeRevisions(saved.id);
+        } on HugoApiException {
+          // Preserve prior revisions if refresh transiently fails.
+        }
         if (!ref.mounted) return false;
 
         state = state.copyWith(
@@ -1022,11 +1262,39 @@ class MemoryController extends Notifier<MemoryState> {
             : err.message,
       );
       return false;
+    } catch (_) {
+      if (!ref.mounted) return false;
+      state = state.copyWith(
+        isSaving: false,
+        bannerMessage: 'Unable to save memory changes.',
+      );
+      return false;
+    } finally {
+      if (ref.mounted && state.isSaving) {
+        state = state.copyWith(isSaving: false);
+      }
     }
   }
 
-  Future<bool> undoLatest({String? journalId}) async {
+  Future<bool> undoLatest({
+    String? journalId,
+    bool hasGlobalAdmin = true,
+  }) async {
     if (state.isUndoing) return false;
+    if (state.isGlobalLayer && !hasGlobalAdmin) {
+      state = state.copyWith(
+        bannerMessage:
+            'Undoing Global knowledge requires knowledge:admin permission.',
+      );
+      return false;
+    }
+    if (!state.isEditingKnowledgeEntry && state.isSelectedFileShared) {
+      state = state.copyWith(
+        bannerMessage: 'Shared memory does not support journal undo.',
+      );
+      return false;
+    }
+
     state = state.copyWith(
       isUndoing: true,
       hasConflict: false,
@@ -1036,11 +1304,17 @@ class MemoryController extends Notifier<MemoryState> {
 
     final dataSource = ref.read(memoryDataSourceProvider);
     try {
-      if (state.isAgentLayer) {
+      if (!state.isEditingKnowledgeEntry) {
+        final selectedPath = state.selectedFile?.path;
+        if (selectedPath == null || selectedPath.startsWith('shared/')) {
+          state = state.copyWith(
+            isUndoing: false,
+            bannerMessage: 'No prior revision available to undo.',
+          );
+          return false;
+        }
         final targetJournalId = journalId ??
-            (state.memoryJournal.isNotEmpty
-                ? state.memoryJournal.last.id
-                : null);
+            latestUndoableJournalEntry(state.memoryJournal, selectedPath)?.id;
         if (targetJournalId == null) {
           state = state.copyWith(
             isUndoing: false,
@@ -1056,10 +1330,21 @@ class MemoryController extends Notifier<MemoryState> {
         final updatedFiles = state.files
             .map((MemoryFile f) => f.path == restored.path ? restored : f)
             .toList(growable: false);
+        List<MemoryJournalEntry> refreshedJournal = state.memoryJournal;
+        if (!restored.path.startsWith('shared/')) {
+          try {
+            refreshedJournal =
+                await dataSource.listMemoryJournal(botId, path: restored.path);
+          } on HugoApiException {
+            // Preserve existing journal entries on transient refresh error.
+          }
+          if (!ref.mounted) return false;
+        }
         state = state.copyWith(
           isUndoing: false,
           files: updatedFiles,
           selectedFilePath: restored.path,
+          memoryJournal: refreshedJournal,
           draftContent: restored.content,
           editorRevisionEpoch: state.editorRevisionEpoch + 1,
           bannerMessage:
@@ -1077,21 +1362,47 @@ class MemoryController extends Notifier<MemoryState> {
           state = state.copyWith(isUndoing: false);
           return false;
         }
+        final UndoKnowledgeEntryRequest request;
+        if (journalId != null && journalId.isNotEmpty) {
+          request = UndoKnowledgeEntryRequest(
+            revisionId: journalId,
+            expectedRev: entry.rev >= 1 ? entry.rev : null,
+          );
+        } else if (entry.rev > 1) {
+          request = UndoKnowledgeEntryRequest(
+            targetRev: entry.rev - 1,
+            expectedRev: entry.rev,
+          );
+        } else {
+          // On rev 1, omit `targetRev` and pass `archiveOnRev1: true` so the
+          // backend archives the creation rather than rejecting with 422.
+          request = UndoKnowledgeEntryRequest(
+            expectedRev: entry.rev >= 1 ? entry.rev : null,
+            archiveOnRev1: true,
+          );
+        }
+
         final restored = await dataSource.undoKnowledgeEntry(
           entry.id,
-          request: UndoKnowledgeEntryRequest(
-            revisionId: journalId,
-            expectedRev: entry.rev,
-          ),
+          request: request,
         );
         if (!ref.mounted) return false;
         final updatedEntries = state.knowledgeEntries
             .map((KnowledgeEntry e) => e.id == restored.id ? restored : e)
             .toList(growable: false);
+        List<KnowledgeRevision> refreshedRevisions = state.knowledgeRevisions;
+        try {
+          refreshedRevisions =
+              await dataSource.listKnowledgeRevisions(restored.id);
+        } on HugoApiException {
+          // Preserve existing revisions on transient refresh error.
+        }
+        if (!ref.mounted) return false;
         state = state.copyWith(
           isUndoing: false,
           knowledgeEntries: updatedEntries,
           selectedKnowledgeId: restored.id,
+          knowledgeRevisions: refreshedRevisions,
           draftContent: restored.content,
           editorRevisionEpoch: state.editorRevisionEpoch + 1,
           bannerMessage:
@@ -1114,6 +1425,17 @@ class MemoryController extends Notifier<MemoryState> {
             : err.message,
       );
       return false;
+    } catch (_) {
+      if (!ref.mounted) return false;
+      state = state.copyWith(
+        isUndoing: false,
+        bannerMessage: 'Unable to undo memory change.',
+      );
+      return false;
+    } finally {
+      if (ref.mounted && state.isUndoing) {
+        state = state.copyWith(isUndoing: false);
+      }
     }
   }
 
@@ -1135,6 +1457,63 @@ class MemoryController extends Notifier<MemoryState> {
     }
     return entries.first.id;
   }
+
+  static List<KnowledgeEntry> _filterKnowledgeEntries({
+    required List<KnowledgeEntry> rawEntries,
+    required KnowledgeLayer layer,
+    required List<MemoryFile> markdownFiles,
+  }) {
+    final mirroredPaths = layer == KnowledgeLayer.agentKnowledge
+        ? markdownFiles.map((MemoryFile f) => f.path).toSet()
+        : const <String>{};
+    return rawEntries
+        .where(
+          (KnowledgeEntry e) =>
+              e.status != KnowledgeStatus.archived &&
+              e.status != KnowledgeStatus.rejected &&
+              !mirroredPaths.contains(e.key),
+        )
+        .toList(growable: false);
+  }
+}
+
+/// Collects journal IDs that have already been undone by a compensating row
+/// whose `actor` is `undo:<journal_id>`.
+Set<String> collectUndoneJournalIds(List<MemoryJournalEntry> journal) {
+  final undone = <String>{};
+  for (final entry in journal) {
+    if (entry.actor.startsWith('undo:')) {
+      final referenced = entry.actor.substring(5).trim();
+      if (referenced.isNotEmpty) {
+        undone.add(referenced);
+      }
+    }
+  }
+  return undone;
+}
+
+/// Returns the newest undoable journal entry for [path], skipping compensating
+/// `undo:*` rows and rows already referenced by a later `undo:<id>`.
+MemoryJournalEntry? latestUndoableJournalEntry(
+  List<MemoryJournalEntry> journal,
+  String path,
+) {
+  final undoneIds = collectUndoneJournalIds(journal);
+  MemoryJournalEntry? latest;
+  for (final entry in journal) {
+    if (entry.path != path) continue;
+    if (entry.actor.startsWith('undo:')) continue;
+    if (undoneIds.contains(entry.id)) continue;
+    if (latest == null) {
+      latest = entry;
+      continue;
+    }
+    final cmpTime = entry.createdAt.compareTo(latest.createdAt);
+    if (cmpTime > 0 || (cmpTime == 0 && entry.id.compareTo(latest.id) >= 0)) {
+      latest = entry;
+    }
+  }
+  return latest;
 }
 
 final memoryControllerProvider = NotifierProvider.autoDispose

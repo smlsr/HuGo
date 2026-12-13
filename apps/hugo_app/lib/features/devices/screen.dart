@@ -93,6 +93,16 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
             ? Column(
                 mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
+                  if (state.bannerMessage != null &&
+                      state.bannerMessage!.isNotEmpty) ...<Widget>[
+                    SizedBox(
+                      width: 340,
+                      child: _DevicesFeedbackBanner(
+                        message: state.bannerMessage!,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                  ],
                   SizedBox(
                     width: 340,
                     child: HugoTextField(

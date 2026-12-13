@@ -32,9 +32,14 @@ class ModelsScreen extends ConsumerStatefulWidget {
 class _ModelsScreenState extends ConsumerState<ModelsScreen> {
   final TextEditingController _engineKeyController = TextEditingController();
   final TextEditingController _apiKeyNameController = TextEditingController();
+  ModelsController? _controller;
 
   @override
   void dispose() {
+    final ctrl = _controller;
+    if (ctrl != null) {
+      Future<void>.microtask(ctrl.dismissCreatedApiKey);
+    }
     _engineKeyController.dispose();
     _apiKeyNameController.dispose();
     super.dispose();
@@ -53,6 +58,7 @@ class _ModelsScreenState extends ConsumerState<ModelsScreen> {
   Widget build(BuildContext context) {
     final state = ref.watch(modelsControllerProvider);
     final controller = ref.read(modelsControllerProvider.notifier);
+    _controller = controller;
     final policy = ref.watch(modelsPolicyBannerProvider);
     final permissions = ref.watch(shellPermissionsProvider).maybeWhen(
           data: (ShellPermissions p) => p,
@@ -62,184 +68,197 @@ class _ModelsScreenState extends ConsumerState<ModelsScreen> {
     final canUseInference = permissions.can('inference', 'use');
     final canWriteCredentials = permissions.can('credential', 'write');
     final canAdminCredentials = permissions.can('credential', 'admin');
-    final canManageEngines = canUseInference || canWriteCredentials;
+    final canManageEngines = canWriteCredentials;
     final canAdminApiKeys = permissions.can('api_key', 'admin');
+    final canCreateApiKey = canAdminApiKeys && canUseInference;
+    final showProfilesTab = (permissions.can('model_profile', 'read') ||
+            permissions.can('model_policy', 'read')) &&
+        !policy.isAutoLockdown;
+    final allowLocalByok = policy.allowLocal && !policy.isAutoLockdown;
     final isOffline = state.status == HugoScreenStatus.offline;
+
+    Widget buildWorkspace({required bool showEmptyCatalogBanner}) {
+      return LayoutBuilder(
+        builder: (BuildContext context, BoxConstraints constraints) {
+          final isWide = constraints.maxWidth >= kShellWideBreakpoint;
+          final enginesSection = _EnginesSection(
+            state: state,
+            policy: policy,
+            keyController: _engineKeyController,
+            canManageEngines: canManageEngines,
+            canAdminCredentials: canAdminCredentials,
+            isOffline: isOffline,
+            onSelectProvider: controller.selectProvider,
+            onToggleGoogleMode: controller.toggleGoogleEngineMode,
+            onAddKey: () async {
+              final ok = await controller.addEngineKey(
+                provider: state.selectedProvider,
+                apiKeyValue: _engineKeyController.text,
+                canAdminCredentials: canAdminCredentials,
+              );
+              if (ok && mounted) {
+                _engineKeyController.clear();
+              }
+            },
+          );
+          final apiKeysSection = canAdminApiKeys
+              ? _ApiKeysSection(
+                  state: state,
+                  nameController: _apiKeyNameController,
+                  canCreateApiKey: canCreateApiKey,
+                  isOffline: isOffline,
+                  onSelectKey: controller.selectApiKey,
+                  onCreateKey: () async {
+                    final ok = await controller.createApiKey(
+                      name: _apiKeyNameController.text,
+                    );
+                    if (ok && mounted) {
+                      _apiKeyNameController.clear();
+                    }
+                  },
+                  onDismissOnce: controller.dismissCreatedApiKey,
+                  onRevokeSelected: () {
+                    final target = state.selectedApiKey;
+                    if (target != null) {
+                      controller.revokeApiKey(target.id);
+                    }
+                  },
+                )
+              : null;
+
+          final catalogWidget = showEmptyCatalogBanner
+              ? _EmptyCatalogCard(
+                  onRefresh: controller.load,
+                )
+              : _ModelCatalogSection(
+                  models: state.models,
+                  connectedProviders: state.connectedProviders,
+                  allowLocalByok: allowLocalByok,
+                );
+
+          return SingleChildScrollView(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                _ModelsHeader(
+                  formattedBalance: state.formattedBalance,
+                  showProfilesTab: showProfilesTab,
+                  onRefresh: controller.load,
+                  onOpenProfiles: _openProfiles,
+                  isSubmitting: state.isSubmitting,
+                ),
+                const SizedBox(height: 12),
+                _ModelPolicyBanner(policy: policy),
+                if (state.bannerMessage != null &&
+                    state.bannerMessage!.isNotEmpty) ...<Widget>[
+                  const SizedBox(height: 12),
+                  _ModelsFeedbackBanner(message: state.bannerMessage!),
+                ],
+                const SizedBox(height: 16),
+                if (isWide)
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Expanded(flex: 6, child: catalogWidget),
+                      const SizedBox(width: 16),
+                      Expanded(
+                        flex: 5,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: <Widget>[
+                            enginesSection,
+                            if (apiKeysSection != null) ...<Widget>[
+                              const SizedBox(height: 16),
+                              apiKeysSection,
+                            ],
+                          ],
+                        ),
+                      ),
+                    ],
+                  )
+                else
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      enginesSection,
+                      const SizedBox(height: 16),
+                      catalogWidget,
+                      if (apiKeysSection != null) ...<Widget>[
+                        const SizedBox(height: 16),
+                        apiKeysSection,
+                      ],
+                    ],
+                  ),
+              ],
+            ),
+          );
+        },
+      );
+    }
 
     return SizedBox.expand(
       key: const ValueKey<String>('models-page'),
-      child: HugoScreenStateView(
-        status: state.status,
-        title: 'No models available',
-        emptyMessage:
+      child: state.status == HugoScreenStatus.empty
+          ? KeyedSubtree(
+              key: const Key('screen-state-empty'),
+              child: buildWorkspace(showEmptyCatalogBanner: true),
+            )
+          : HugoScreenStateView(
+              status: state.status,
+              title: 'No models available',
+              emptyMessage:
+                  'Connect a model provider key or configure HUGO Inference to see available models.',
+              errorMessage:
+                  state.errorMessage ?? 'Unable to load models catalog.',
+              animateSkeleton: widget.animateSkeleton,
+              onRetry: controller.load,
+              readyChild: buildWorkspace(showEmptyCatalogBanner: false),
+            ),
+    );
+  }
+}
+
+class _EmptyCatalogCard extends StatelessWidget {
+  const _EmptyCatalogCard({required this.onRefresh});
+
+  final VoidCallback onRefresh;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.hugoTokens;
+    return Container(
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        color: tokens.surfaceCard,
+        borderRadius: BorderRadius.circular(tokens.radiusLg),
+        border: Border.all(color: tokens.fillBorder),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          HugoStatusPill(kind: HugoStatusKind.idle, label: 'Empty'),
+          const SizedBox(height: 10),
+          Text(
+            'No models available',
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+          const SizedBox(height: 6),
+          Text(
             'Connect a model provider key or configure HUGO Inference to see available models.',
-        errorMessage: state.errorMessage ?? 'Unable to load models catalog.',
-        animateSkeleton: widget.animateSkeleton,
-        onRetry: controller.load,
-        emptyAction: Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: <Widget>[
-            HugoButton(
-              key: const ValueKey<String>('models-profiles-tab'),
-              label: 'Model profiles & governance',
-              variant: HugoButtonVariant.secondary,
-              onPressed: _openProfiles,
+            style: TextStyle(
+              fontSize: tokens.typeBodySize,
+              color: tokens.inkSecondary,
             ),
-            HugoButton(
-              label: 'Refresh',
-              variant: HugoButtonVariant.secondary,
-              onPressed: controller.load,
-            ),
-          ],
-        ),
-        readyChild: LayoutBuilder(
-          builder: (BuildContext context, BoxConstraints constraints) {
-            final isWide = constraints.maxWidth >= kShellWideBreakpoint;
-            return SingleChildScrollView(
-              padding: const EdgeInsets.all(20),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  _ModelsHeader(
-                    formattedBalance: state.formattedBalance,
-                    onRefresh: controller.load,
-                    onOpenProfiles: _openProfiles,
-                    isSubmitting: state.isSubmitting,
-                  ),
-                  const SizedBox(height: 12),
-                  _ModelPolicyBanner(policy: policy),
-                  if (state.bannerMessage != null &&
-                      state.bannerMessage!.isNotEmpty) ...<Widget>[
-                    const SizedBox(height: 12),
-                    _ModelsFeedbackBanner(message: state.bannerMessage!),
-                  ],
-                  const SizedBox(height: 16),
-                  if (isWide)
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        Expanded(
-                          flex: 6,
-                          child: _ModelCatalogSection(
-                            models: state.models,
-                            connectedProviders: state.connectedProviders,
-                          ),
-                        ),
-                        const SizedBox(width: 16),
-                        Expanded(
-                          flex: 5,
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: <Widget>[
-                              _EnginesSection(
-                                state: state,
-                                policy: policy,
-                                keyController: _engineKeyController,
-                                canManageEngines: canManageEngines,
-                                isOffline: isOffline,
-                                onSelectProvider: controller.selectProvider,
-                                onToggleGoogleMode:
-                                    controller.toggleGoogleEngineMode,
-                                onAddKey: () async {
-                                  final ok = await controller.addEngineKey(
-                                    provider: state.selectedProvider,
-                                    apiKeyValue: _engineKeyController.text,
-                                    canAdminCredentials: canAdminCredentials,
-                                  );
-                                  if (ok && mounted) {
-                                    _engineKeyController.clear();
-                                  }
-                                },
-                              ),
-                              if (canAdminApiKeys) ...<Widget>[
-                                const SizedBox(height: 16),
-                                _ApiKeysSection(
-                                  state: state,
-                                  nameController: _apiKeyNameController,
-                                  isOffline: isOffline,
-                                  onSelectKey: controller.selectApiKey,
-                                  onCreateKey: () async {
-                                    final ok = await controller.createApiKey(
-                                      name: _apiKeyNameController.text,
-                                    );
-                                    if (ok && mounted) {
-                                      _apiKeyNameController.clear();
-                                    }
-                                  },
-                                  onDismissOnce: controller.dismissCreatedApiKey,
-                                  onRevokeSelected: () {
-                                    final target = state.selectedApiKey;
-                                    if (target != null) {
-                                      controller.revokeApiKey(target.id);
-                                    }
-                                  },
-                                ),
-                              ],
-                            ],
-                          ),
-                        ),
-                      ],
-                    )
-                  else
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: <Widget>[
-                        _EnginesSection(
-                          state: state,
-                          policy: policy,
-                          keyController: _engineKeyController,
-                          canManageEngines: canManageEngines,
-                          isOffline: isOffline,
-                          onSelectProvider: controller.selectProvider,
-                          onToggleGoogleMode: controller.toggleGoogleEngineMode,
-                          onAddKey: () async {
-                            final ok = await controller.addEngineKey(
-                              provider: state.selectedProvider,
-                              apiKeyValue: _engineKeyController.text,
-                              canAdminCredentials: canAdminCredentials,
-                            );
-                            if (ok && mounted) {
-                              _engineKeyController.clear();
-                            }
-                          },
-                        ),
-                        const SizedBox(height: 16),
-                        _ModelCatalogSection(
-                          models: state.models,
-                          connectedProviders: state.connectedProviders,
-                        ),
-                        if (canAdminApiKeys) ...<Widget>[
-                          const SizedBox(height: 16),
-                          _ApiKeysSection(
-                            state: state,
-                            nameController: _apiKeyNameController,
-                            isOffline: isOffline,
-                            onSelectKey: controller.selectApiKey,
-                            onCreateKey: () async {
-                              final ok = await controller.createApiKey(
-                                name: _apiKeyNameController.text,
-                              );
-                              if (ok && mounted) {
-                                _apiKeyNameController.clear();
-                              }
-                            },
-                            onDismissOnce: controller.dismissCreatedApiKey,
-                            onRevokeSelected: () {
-                              final target = state.selectedApiKey;
-                              if (target != null) {
-                                controller.revokeApiKey(target.id);
-                              }
-                            },
-                          ),
-                        ],
-                      ],
-                    ),
-                ],
-              ),
-            );
-          },
-        ),
+          ),
+          const SizedBox(height: 12),
+          HugoButton(
+            label: 'Refresh',
+            variant: HugoButtonVariant.secondary,
+            size: HugoButtonSize.sm,
+            onPressed: onRefresh,
+          ),
+        ],
       ),
     );
   }
@@ -248,12 +267,14 @@ class _ModelsScreenState extends ConsumerState<ModelsScreen> {
 class _ModelsHeader extends StatelessWidget {
   const _ModelsHeader({
     required this.formattedBalance,
+    required this.showProfilesTab,
     required this.onRefresh,
     required this.onOpenProfiles,
     required this.isSubmitting,
   });
 
   final String formattedBalance;
+  final bool showProfilesTab;
   final VoidCallback onRefresh;
   final VoidCallback onOpenProfiles;
   final bool isSubmitting;
@@ -288,14 +309,15 @@ class _ModelsHeader extends StatelessWidget {
           spacing: 8,
           runSpacing: 8,
           children: <Widget>[
-            HugoButton(
-              key: const ValueKey<String>('models-profiles-tab'),
-              label: 'Model profiles',
-              leadingIcon: Icons.tune,
-              variant: HugoButtonVariant.secondary,
-              size: HugoButtonSize.sm,
-              onPressed: onOpenProfiles,
-            ),
+            if (showProfilesTab)
+              HugoButton(
+                key: const ValueKey<String>('models-profiles-tab'),
+                label: 'Model profiles',
+                leadingIcon: Icons.tune,
+                variant: HugoButtonVariant.secondary,
+                size: HugoButtonSize.sm,
+                onPressed: onOpenProfiles,
+              ),
             HugoButton(
               label: 'Refresh',
               variant: HugoButtonVariant.secondary,
@@ -391,6 +413,7 @@ class _EnginesSection extends StatelessWidget {
     required this.policy,
     required this.keyController,
     required this.canManageEngines,
+    required this.canAdminCredentials,
     required this.isOffline,
     required this.onSelectProvider,
     required this.onToggleGoogleMode,
@@ -401,6 +424,7 @@ class _EnginesSection extends StatelessWidget {
   final EffectiveModelPolicyBanner policy;
   final TextEditingController keyController;
   final bool canManageEngines;
+  final bool canAdminCredentials;
   final bool isOffline;
   final ValueChanged<EngineProviderId> onSelectProvider;
   final VoidCallback onToggleGoogleMode;
@@ -411,6 +435,12 @@ class _EnginesSection extends StatelessWidget {
     final tokens = context.hugoTokens;
     final selected = state.selectedProvider;
     final localBlocked = !policy.allowLocal || policy.isAutoLockdown;
+    final existingCred = state.engineCredentials[selected];
+    final rotationBlockedByScope = existingCred != null &&
+        existingCred.scope == CredentialScope.account &&
+        !canAdminCredentials;
+    final keyActionDisabled =
+        state.isSubmitting || isOffline || localBlocked || rotationBlockedByScope;
 
     return Container(
       padding: const EdgeInsets.all(16),
@@ -468,18 +498,21 @@ class _EnginesSection extends StatelessWidget {
               controller: keyController,
               label: '${selected.displayName} API key (${selected.envHint})',
               hintText: 'Paste ${selected.envHint} secret',
+              helperText: rotationBlockedByScope
+                  ? 'Account-scoped credential requires credential:admin to rotate.'
+                  : null,
               obscureText: true,
-              enabled: !state.isSubmitting && !isOffline && !localBlocked,
+              enabled: !keyActionDisabled,
             ),
             const SizedBox(height: 10),
             HugoButton(
               key: const ValueKey<String>('engine-add-key'),
-              label: 'Connect ${selected.badge} key',
+              label: existingCred != null
+                  ? 'Rotate ${selected.badge} key'
+                  : 'Connect ${selected.badge} key',
               leadingIcon: Icons.vpn_key_outlined,
               loading: state.isSubmitting,
-              onPressed: state.isSubmitting || isOffline || localBlocked
-                  ? null
-                  : onAddKey,
+              onPressed: keyActionDisabled ? null : onAddKey,
             ),
           ],
         ],
@@ -566,10 +599,12 @@ class _ModelCatalogSection extends StatelessWidget {
   const _ModelCatalogSection({
     required this.models,
     required this.connectedProviders,
+    required this.allowLocalByok,
   });
 
   final List<InferenceModel> models;
   final Set<EngineProviderId> connectedProviders;
+  final bool allowLocalByok;
 
   @override
   Widget build(BuildContext context) {
@@ -603,10 +638,11 @@ class _ModelCatalogSection extends StatelessWidget {
             _ModelCatalogCard(model: model),
             const SizedBox(height: 10),
           ],
-          for (final provider in connectedProviders) ...<Widget>[
-            _LocalEngineCatalogCard(provider: provider),
-            const SizedBox(height: 10),
-          ],
+          if (allowLocalByok)
+            for (final provider in connectedProviders) ...<Widget>[
+              _LocalEngineCatalogCard(provider: provider),
+              const SizedBox(height: 10),
+            ],
         ],
       ),
     );
@@ -752,6 +788,7 @@ class _ApiKeysSection extends StatelessWidget {
   const _ApiKeysSection({
     required this.state,
     required this.nameController,
+    required this.canCreateApiKey,
     required this.isOffline,
     required this.onSelectKey,
     required this.onCreateKey,
@@ -761,6 +798,7 @@ class _ApiKeysSection extends StatelessWidget {
 
   final ModelsState state;
   final TextEditingController nameController;
+  final bool canCreateApiKey;
   final bool isOffline;
   final ValueChanged<String> onSelectKey;
   final VoidCallback onCreateKey;
@@ -772,6 +810,9 @@ class _ApiKeysSection extends StatelessWidget {
     final tokens = context.hugoTokens;
     final selected = state.selectedApiKey;
     final selectedRevoked = selected == null || selected.revokedAt != null;
+    final createdKey = state.lastCreatedApiKey;
+    final createdSecret = createdKey?.key;
+    final hasSecret = createdSecret != null && createdSecret.isNotEmpty;
 
     return Container(
       padding: const EdgeInsets.all(16),
@@ -788,14 +829,18 @@ class _ApiKeysSection extends StatelessWidget {
             style: Theme.of(context).textTheme.titleMedium,
           ),
           const SizedBox(height: 10),
-          if (state.lastCreatedApiKey != null) ...<Widget>[
+          if (createdKey != null) ...<Widget>[
             Container(
               key: const ValueKey<String>('apikey-once-banner'),
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
-                color: tokens.statusOkSurface,
+                color: hasSecret
+                    ? tokens.statusOkSurface
+                    : tokens.statusWarnSurface,
                 borderRadius: BorderRadius.circular(tokens.radiusMd),
-                border: Border.all(color: tokens.statusOk),
+                border: Border.all(
+                  color: hasSecret ? tokens.statusOk : tokens.statusWarn,
+                ),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -803,13 +848,15 @@ class _ApiKeysSection extends StatelessWidget {
                   Row(
                     children: <Widget>[
                       HugoStatusPill(
-                        kind: HugoStatusKind.ok,
-                        label: 'Shown once',
+                        kind: hasSecret
+                            ? HugoStatusKind.ok
+                            : HugoStatusKind.warn,
+                        label: hasSecret ? 'Shown once' : 'Secret unavailable',
                       ),
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
-                          state.lastCreatedApiKey!.name,
+                          createdKey.name,
                           style: Theme.of(context).textTheme.titleSmall,
                         ),
                       ),
@@ -817,7 +864,9 @@ class _ApiKeysSection extends StatelessWidget {
                   ),
                   const SizedBox(height: 6),
                   SelectableText(
-                    state.lastCreatedApiKey!.key ?? '(secret unavailable)',
+                    hasSecret
+                        ? createdSecret
+                        : 'Secret unavailable on replay — revoke and recreate this key.',
                     style: TextStyle(
                       fontSize: tokens.typeCaptionSize,
                       color: tokens.inkPrimary,
@@ -835,26 +884,29 @@ class _ApiKeysSection extends StatelessWidget {
             ),
             const SizedBox(height: 12),
           ],
-          HugoTextField(
-            key: const ValueKey<String>('apikey-name-input'),
-            controller: nameController,
-            label: 'New API key label',
-            hintText: 'e.g. CI inference key',
-            enabled: !state.isSubmitting && !isOffline,
-          ),
-          const SizedBox(height: 8),
+          if (canCreateApiKey) ...<Widget>[
+            HugoTextField(
+              key: const ValueKey<String>('apikey-name-input'),
+              controller: nameController,
+              label: 'New API key label',
+              hintText: 'e.g. CI inference key',
+              enabled: !state.isSubmitting && !isOffline,
+            ),
+            const SizedBox(height: 8),
+          ],
           Wrap(
             spacing: 8,
             runSpacing: 8,
             children: <Widget>[
-              HugoButton(
-                key: const ValueKey<String>('apikey-create'),
-                label: 'Create API key',
-                leadingIcon: Icons.add,
-                size: HugoButtonSize.sm,
-                loading: state.isSubmitting,
-                onPressed: state.isSubmitting || isOffline ? null : onCreateKey,
-              ),
+              if (canCreateApiKey)
+                HugoButton(
+                  key: const ValueKey<String>('apikey-create'),
+                  label: 'Create API key',
+                  leadingIcon: Icons.add,
+                  size: HugoButtonSize.sm,
+                  loading: state.isSubmitting,
+                  onPressed: state.isSubmitting || isOffline ? null : onCreateKey,
+                ),
               HugoButton(
                 key: const ValueKey<String>('apikey-revoke'),
                 label: 'Revoke selected',

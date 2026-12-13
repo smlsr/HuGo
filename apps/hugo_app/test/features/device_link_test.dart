@@ -66,6 +66,20 @@ class _OfflineConnectivity extends ConnectivityStatusController {
   ConnectivityStatus build() => ConnectivityStatus.offline;
 }
 
+Directory _locateAppDir() {
+  final current = Directory.current;
+  if (File('${current.path}/pubspec.yaml').existsSync() &&
+      Directory('${current.path}/lib/features').existsSync()) {
+    return current;
+  }
+  final nested = Directory('${current.path}/apps/hugo_app');
+  if (nested.existsSync() &&
+      Directory('${nested.path}/lib/features').existsSync()) {
+    return nested;
+  }
+  throw StateError('Could not locate apps/hugo_app from ${current.path}');
+}
+
 Widget _wrap({
   required _FakeDeviceLinkDataSource dataSource,
   required ShellPermissions permissions,
@@ -130,10 +144,20 @@ void main() {
     );
 
     testWidgets(
-      'FL-DEVICE-LINK AC2 renders 410/403 error with retry and offline state cleanly',
+      'FL-DEVICE-LINK AC2 renders 410 link_expired, 404, 422, 403 errors with retry and offline state cleanly',
       (WidgetTester tester) async {
         final expiredDs = _FakeDeviceLinkDataSource(
-          error: const HugoApiException(statusCode: 410, message: 'Gone'),
+          error: HugoApiException(
+            statusCode: 410,
+            message: 'Gone',
+            problem: Problem(
+              type: 'about:blank',
+              title: 'Link Expired',
+              status: 410,
+              code: 'link_expired',
+              detail: 'Gone',
+            ),
+          ),
         );
         await tester.pumpWidget(
           _wrap(
@@ -151,6 +175,14 @@ void main() {
         await tester.tap(find.byKey(const Key('screen-error-retry')));
         await tester.pumpAndSettle();
         expect(find.byKey(const Key('screen-state-ready')), findsOneWidget);
+
+        expiredDs.error = const HugoApiException(
+          statusCode: 404,
+          message: 'Not found',
+        );
+        await tester.tap(find.byKey(const Key('link-code-submit')));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('not found'), findsOneWidget);
 
         await tester.pumpWidget(
           _wrap(
@@ -179,15 +211,33 @@ void main() {
     );
 
     testWidgets(
-      'FL-DEVICE-LINK AC4 supports ?code= prefill, loading state, and QR-scan/manual mode toggling',
+      'FL-DEVICE-LINK AC4 supports ?code= prefill, didUpdateWidget code updates, clearing stale approval across visits, loading state, and QR-scan/manual mode toggling',
       (WidgetTester tester) async {
         final completer = Completer<DeviceLinkApproveResponse>();
         final ds = _FakeDeviceLinkDataSource(completer: completer);
+        final container = ProviderContainer(
+          overrides: [
+            buildInfoProvider.overrideWithValue(_testBuildInfo),
+            deviceLinkDataSourceProvider.overrideWithValue(ds),
+            shellPermissionsProvider.overrideWith(
+              (ref) async => _ownerPermissions(),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+
         await tester.pumpWidget(
-          _wrap(
-            dataSource: ds,
-            permissions: _ownerPermissions(),
-            initialCode: 'abcd-9012',
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp(
+              theme: HugoTheme.light(),
+              home: const Scaffold(
+                body: DeviceLinkScreen(
+                  initialCode: 'abcd-9012',
+                  animateSkeleton: false,
+                ),
+              ),
+            ),
           ),
         );
         await tester.pumpAndSettle();
@@ -210,6 +260,25 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.byKey(const Key('link-success-banner')), findsOneWidget);
 
+        // Navigating to /link?code=next-5678 updates input via didUpdateWidget and clears stale banner.
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp(
+              theme: HugoTheme.light(),
+              home: const Scaffold(
+                body: DeviceLinkScreen(
+                  initialCode: 'next-5678',
+                  animateSkeleton: false,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('NEXT-5678'), findsOneWidget);
+        expect(find.byKey(const Key('link-success-banner')), findsNothing);
+
         await tester.tap(find.byKey(const Key('link-qr-mode')));
         await tester.pumpAndSettle();
         expect(find.byKey(const Key('screen-state-empty')), findsOneWidget);
@@ -221,21 +290,41 @@ void main() {
     );
 
     testWidgets(
-      'FL-DEVICE-LINK AC5 satisfies static NFR invariants (zero role checks, hand-written DTOs, or cross-feature imports)',
+      'FL-DEVICE-LINK AC5 satisfies full static NFR-1 invariants',
       (WidgetTester tester) async {
-        final dir = Directory('${Directory.current.path}/lib/features/device_link');
+        final appDir = _locateAppDir();
+        final dir = Directory('${appDir.path}/lib/features/device_link');
+        expect(dir.existsSync(), isTrue);
         final files = dir
             .listSync(recursive: true)
             .whereType<File>()
-            .where((f) => f.path.endsWith('.dart'));
+            .where((f) => f.path.endsWith('.dart'))
+            .toList(growable: false);
         expect(files, isNotEmpty);
+
+        final forbiddenTelemetry = RegExp(
+          r'\b(datadog|dd_trace|statsd|prometheus|firebase_analytics|sentry_flutter|mixpanel)\b',
+          caseSensitive: false,
+        );
+        final forbiddenRoleCheck = RegExp(
+          r'''(\brole\s*(?:==|!=)\s*['"](?:owner|admin|member|viewer|auditor|operator)['"]|\b(?:isAdmin|isOwner|isOperator|isViewer|isMember)\b)''',
+          caseSensitive: false,
+        );
+        final forbiddenHandwrittenDto = RegExp(r'factory\s+\w+\.fromJson\s*\(');
+        final forbiddenHardcodedVersion = RegExp(
+          r'''['"]v?\d+\.\d+\.\d+\.\d+\.[0-9a-f]{7,}['"]''',
+        );
+        final forbiddenDirectHttp = RegExp(
+          r'\b(package:http/|HttpClient\s*\(|Dio\s*\()',
+        );
+
         for (final file in files) {
           final src = file.readAsStringSync();
-          expect(
-            RegExp(r'\b(role\s*==|\.role\b|isAdmin\b|isOwner\b)').hasMatch(src),
-            isFalse,
-          );
-          expect(RegExp(r'factory\s+\w+\.fromJson\s*\(').hasMatch(src), isFalse);
+          expect(forbiddenTelemetry.hasMatch(src), isFalse);
+          expect(forbiddenRoleCheck.hasMatch(src), isFalse);
+          expect(forbiddenHandwrittenDto.hasMatch(src), isFalse);
+          expect(forbiddenHardcodedVersion.hasMatch(src), isFalse);
+          expect(forbiddenDirectHttp.hasMatch(src), isFalse);
           expect(src.contains('../devices/'), isFalse);
           expect(src.contains('../companions/'), isFalse);
         }

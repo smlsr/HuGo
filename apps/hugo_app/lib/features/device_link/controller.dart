@@ -129,6 +129,9 @@ String normalizeLinkCode(String raw) {
 class DeviceLinkController extends Notifier<DeviceLinkState> {
   @override
   DeviceLinkState build() {
+    ref.watch(authStateProvider);
+    ref.watch(activeAccountIdProvider);
+
     ref.listen<ConnectivityStatus>(
       connectivityStatusProvider,
       (ConnectivityStatus? prev, ConnectivityStatus next) {
@@ -204,6 +207,27 @@ class DeviceLinkController extends Notifier<DeviceLinkState> {
       clearErrorMessage: true,
       clearErrorStatusCode: true,
       clearValidationError: true,
+    );
+  }
+
+  void clearApproval() {
+    if (!ref.mounted) return;
+    if (state.approvedResponse == null &&
+        state.approvedDeviceName == null &&
+        state.validationError == null &&
+        state.errorMessage == null &&
+        state.errorStatusCode == null) {
+      return;
+    }
+    final isOffline =
+        ref.read(connectivityStatusProvider) == ConnectivityStatus.offline;
+    state = state.copyWith(
+      status: isOffline ? HugoScreenStatus.offline : HugoScreenStatus.ready,
+      clearApprovedResponse: true,
+      clearApprovedDeviceName: true,
+      clearValidationError: true,
+      clearErrorMessage: true,
+      clearErrorStatusCode: true,
     );
   }
 
@@ -291,6 +315,12 @@ class DeviceLinkController extends Notifier<DeviceLinkState> {
             'Link code expired — generate a fresh code on your device and try again.';
       } else if (err.statusCode == 409) {
         message = 'This link code has already been approved or consumed.';
+      } else if (err.statusCode == 404) {
+        message =
+            'Link code not found — verify the code displayed on your device.';
+      } else if (err.statusCode == 422) {
+        message =
+            'Invalid link code format — enter the 8-character XXXX-XXXX code.';
       } else {
         message = err.message;
       }
@@ -315,11 +345,15 @@ class DeviceLinkController extends Notifier<DeviceLinkState> {
         errorMessage: 'Unable to approve this device link.',
       );
       return false;
+    } finally {
+      if (ref.mounted && state.isSubmitting) {
+        state = state.copyWith(isSubmitting: false);
+      }
     }
   }
 }
 
 final deviceLinkControllerProvider =
-    NotifierProvider<DeviceLinkController, DeviceLinkState>(
+    NotifierProvider.autoDispose<DeviceLinkController, DeviceLinkState>(
   DeviceLinkController.new,
 );

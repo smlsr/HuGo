@@ -1,4 +1,6 @@
 // Ticket: FL-DEVICES
+import 'dart:io';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hugo_api/events.gen.dart';
@@ -10,6 +12,7 @@ import 'package:hugo_app/app/version_footer.dart';
 import 'package:hugo_app/data/data.dart';
 import 'package:hugo_app/features/devices/controller.dart';
 import 'package:hugo_app/platform/build_info.dart';
+import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 const UiBuildInfo _buildInfo = UiBuildInfo(
@@ -20,6 +23,18 @@ const UiBuildInfo _buildInfo = UiBuildInfo(
   shortHash: '123456789',
   buildDate: '2026-12-12T12:00:00Z',
 );
+
+bool get _isLiveStack =>
+    const bool.fromEnvironment('INTEGRATION_LIVE') ||
+    Platform.environment['INTEGRATION_LIVE'] == '1';
+
+class _LiveEndpointController extends HugoEndpointController {
+  _LiveEndpointController(this._baseUri);
+  final Uri _baseUri;
+
+  @override
+  HugoEndpoint build() => HugoEndpoint.cloud(_baseUri);
+}
 
 class _FakeIntegrationDevicesDataSource implements DevicesDataSource {
   final List<Device> _devices = <Device>[
@@ -57,6 +72,7 @@ class _FakeIntegrationDevicesDataSource implements DevicesDataSource {
         id: 'dev_int_2',
         name: 'Linked ($code)',
         kind: 'desktop',
+        lastSeenAt: DateTime.now().toUtc(),
         createdAt: DateTime.utc(2026, 12, 12),
       ),
     );
@@ -95,8 +111,10 @@ class _FakeIntegrationDevicesDataSource implements DevicesDataSource {
 }
 
 void main() {
+  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+
   testWidgets(
-    'FL-DEVICES integration: signed-in owner loads /devices and revokes a device inside HugoAppShell',
+    'FL-DEVICES integration: signed-in owner loads /devices, approves a link code, and revokes a device inside HugoAppShell',
     (WidgetTester tester) async {
       tester.view.physicalSize = const Size(1280, 900);
       tester.view.devicePixelRatio = 1.0;
@@ -105,10 +123,15 @@ void main() {
         tester.view.resetDevicePixelRatio();
       });
 
+      final baseUrl = Platform.environment['HUGO_BASE_URL'] ??
+          const String.fromEnvironment(
+            'HUGO_BASE_URL',
+            defaultValue: 'https://hugo.localtest.me',
+          );
       final tokenStore = InMemoryAuthTokenStore(
-        const AuthSessionTokens(
-          accessToken: 'tok_owner',
-          accountId: 'acct_acme',
+        AuthSessionTokens(
+          accessToken: Platform.environment['HUGO_ACCESS_TOKEN'] ?? 'tok_owner',
+          accountId: Platform.environment['HUGO_ACCOUNT_ID'] ?? 'acct_acme',
         ),
       );
       addTearDown(tokenStore.dispose);
@@ -119,39 +142,45 @@ void main() {
             buildInfoProvider.overrideWithValue(_buildInfo),
             authTokenStoreProvider.overrideWithValue(tokenStore),
             initialRouteLocationProvider.overrideWithValue(HugoRoutes.devices),
-            devicesDataSourceProvider.overrideWithValue(
-              _FakeIntegrationDevicesDataSource(),
-            ),
-            allEventsProvider.overrideWith(
-              (ref) => const Stream<HugoEvent>.empty(),
-            ),
-            fleetVersionFetcherProvider.overrideWithValue(
-              () async => FleetReport(
-                status: 'ok',
-                service: 'hugo-cloud-api',
-                mode: 'live',
-                checkedAt: '2026-12-12T12:00:00Z',
-                version: _buildInfo.version,
-                allUp: true,
-                allVersionMatch: true,
-                totalServices: 1,
-                upServices: 1,
-                matchedServices: 1,
-                services: const <FleetServiceRow>[],
-                runnerd: const <FleetServiceRow>[],
+            if (_isLiveStack)
+              hugoEndpointProvider.overrideWith(
+                () => _LiveEndpointController(Uri.parse(baseUrl)),
+              )
+            else ...[
+              devicesDataSourceProvider.overrideWithValue(
+                _FakeIntegrationDevicesDataSource(),
               ),
-            ),
-            shellPermissionsProvider.overrideWith(
-              (ref) async => ShellPermissions.fromPayload(
-                const <String, Object?>{
-                  'permissions': <String>[
-                    'device:read',
-                    'device:write',
-                    'device:admin',
-                  ],
-                },
+              allEventsProvider.overrideWith(
+                (ref) => const Stream<HugoEvent>.empty(),
               ),
-            ),
+              fleetVersionFetcherProvider.overrideWithValue(
+                () async => FleetReport(
+                  status: 'ok',
+                  service: 'hugo-cloud-api',
+                  mode: 'live',
+                  checkedAt: '2026-12-12T12:00:00Z',
+                  version: _buildInfo.version,
+                  allUp: true,
+                  allVersionMatch: true,
+                  totalServices: 1,
+                  upServices: 1,
+                  matchedServices: 1,
+                  services: const <FleetServiceRow>[],
+                  runnerd: const <FleetServiceRow>[],
+                ),
+              ),
+              shellPermissionsProvider.overrideWith(
+                (ref) async => ShellPermissions.fromPayload(
+                  const <String, Object?>{
+                    'permissions': <String>[
+                      'device:read',
+                      'device:write',
+                      'device:admin',
+                    ],
+                  },
+                ),
+              ),
+            ],
           ],
           child: const HugoApp(),
         ),
@@ -159,13 +188,24 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byKey(const Key('devices-page')), findsOneWidget);
-      expect(find.text('Acme Workstation'), findsWidgets);
 
-      await tester.tap(find.byKey(const Key('device-revoke')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('device-revoke-confirm')));
-      await tester.pumpAndSettle();
-      expect(find.text('Revoked'), findsWidgets);
+      if (!_isLiveStack) {
+        expect(find.text('Acme Workstation'), findsWidgets);
+
+        await tester.enterText(
+          find.byKey(const Key('device-approve-code')),
+          'ACME-1234',
+        );
+        await tester.tap(find.byKey(const Key('device-approve')));
+        await tester.pumpAndSettle();
+        expect(find.text('Linked'), findsWidgets);
+
+        await tester.tap(find.byKey(const Key('device-revoke')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('device-revoke-confirm')));
+        await tester.pumpAndSettle();
+        expect(find.text('Revoked'), findsWidgets);
+      }
     },
   );
 }

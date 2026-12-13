@@ -38,6 +38,30 @@ class _DeviceLinkScreenState extends ConsumerState<DeviceLinkScreen> {
           ? normalizeLinkCode(widget.initialCode!)
           : '',
     );
+    Future<void>.microtask(() {
+      if (mounted) {
+        ref.read(deviceLinkControllerProvider.notifier).clearApproval();
+      }
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant DeviceLinkScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialCode != widget.initialCode) {
+      final normalized = widget.initialCode != null
+          ? normalizeLinkCode(widget.initialCode!)
+          : '';
+      _codeController.value = TextEditingValue(
+        text: normalized,
+        selection: TextSelection.collapsed(offset: normalized.length),
+      );
+      Future<void>.microtask(() {
+        if (mounted) {
+          ref.read(deviceLinkControllerProvider.notifier).clearApproval();
+        }
+      });
+    }
   }
 
   @override

@@ -87,7 +87,8 @@ final modelsPolicyBannerProvider = Provider<EffectiveModelPolicyBanner>(
 
 /// Data-source contract backing `S17 Models and inference` (`/models`) strictly
 /// with generated `hugo_api` types (`InferenceModel`, `ApiKey`, `ApiKeyCreated`,
-/// `CreateApiKeyRequest`, `Credential`, `CreateCredentialRequest`).
+/// `CreateApiKeyRequest`, `Credential`, `CreateCredentialRequest`,
+/// `RotateCredentialRequest`).
 abstract interface class ModelsDataSource {
   Future<List<InferenceModel>> listInferenceModels();
   Future<Map<String, Object?>?> getBalance();
@@ -105,6 +106,11 @@ abstract interface class ModelsDataSource {
     CreateCredentialRequest request, {
     String? idempotencyKey,
   });
+  Future<Credential> rotateEngineCredential(
+    String credentialId,
+    RotateCredentialRequest request, {
+    String? idempotencyKey,
+  });
 }
 
 class ApiModelsDataSource implements ModelsDataSource {
@@ -115,10 +121,24 @@ class ApiModelsDataSource implements ModelsDataSource {
   @override
   Future<List<InferenceModel>> listInferenceModels() async {
     try {
-      final resp = await _api.getInferenceApi().listInferenceModels();
-      return List<InferenceModel>.unmodifiable(
-        resp.data?.items ?? const <InferenceModel>[],
-      );
+      final all = <InferenceModel>[];
+      String? cursor;
+      final seenCursors = <String>{};
+      while (true) {
+        final resp = await _api.getInferenceApi().listInferenceModels(
+              cursor: cursor,
+              limit: 200,
+            );
+        final page = resp.data;
+        if (page == null) break;
+        all.addAll(page.items);
+        final next = page.nextCursor;
+        if (next == null || next.isEmpty || !seenCursors.add(next)) {
+          break;
+        }
+        cursor = next;
+      }
+      return List<InferenceModel>.unmodifiable(all);
     } on DioException catch (err) {
       throw HugoApiException.fromDio(err);
     }
@@ -131,7 +151,11 @@ class ApiModelsDataSource implements ModelsDataSource {
       return resp.data;
     } on DioException catch (err) {
       final apiErr = HugoApiException.fromDio(err);
-      if (apiErr.statusCode == 403 || apiErr.statusCode == 404) {
+      // `GET /api/v1/billing/balance` is `x-status: planned` (501) until
+      // INFER-CREDITS lands, and `billing:read` returns 403 for non-admins.
+      if (apiErr.statusCode == 403 ||
+          apiErr.statusCode == 404 ||
+          apiErr.statusCode == 501) {
         return null;
       }
       throw apiErr;
@@ -190,12 +214,25 @@ class ApiModelsDataSource implements ModelsDataSource {
   @override
   Future<List<Credential>> listEngineCredentials() async {
     try {
-      final resp = await _api
-          .getCredentialsApi()
-          .listCredentials(kind: CredentialKind.apiToken);
-      return List<Credential>.unmodifiable(
-        resp.data?.items ?? const <Credential>[],
-      );
+      final all = <Credential>[];
+      String? cursor;
+      final seenCursors = <String>{};
+      while (true) {
+        final resp = await _api.getCredentialsApi().listCredentials(
+              kind: CredentialKind.apiToken,
+              cursor: cursor,
+              limit: 200,
+            );
+        final page = resp.data;
+        if (page == null) break;
+        all.addAll(page.items);
+        final next = page.nextCursor;
+        if (next == null || next.isEmpty || !seenCursors.add(next)) {
+          break;
+        }
+        cursor = next;
+      }
+      return List<Credential>.unmodifiable(all);
     } on DioException catch (err) {
       final apiErr = HugoApiException.fromDio(err);
       if (apiErr.statusCode == 403 || apiErr.statusCode == 404) {
@@ -224,6 +261,75 @@ class ApiModelsDataSource implements ModelsDataSource {
       throw HugoApiException.fromDio(err);
     }
   }
+
+  @override
+  Future<Credential> rotateEngineCredential(
+    String credentialId,
+    RotateCredentialRequest request, {
+    String? idempotencyKey,
+  }) async {
+    try {
+      final resp = await _api.getCredentialsApi().rotateCredential(
+            credentialId: credentialId,
+            rotateCredentialRequest: request,
+            idempotencyKey: resolveIdempotencyKey(idempotencyKey),
+          );
+      final cred = resp.data;
+      if (cred == null) {
+        throw const HugoApiException(message: 'Empty credential response');
+      }
+      return cred;
+    } on DioException catch (err) {
+      throw HugoApiException.fromDio(err);
+    }
+  }
+}
+
+/// Isolated balance payload formatter so upgrading `GET /api/v1/billing/balance`
+/// from an open map to the typed `Balance` schema (`INFER-CREDITS`) touches one
+/// boundary.
+String formatBalancePayload(Map<String, Object?>? map) {
+  if (map == null || map.isEmpty) return 'Unavailable';
+  final rawCurrency = map['currency'];
+  final currency =
+      (rawCurrency is String && rawCurrency.trim().isNotEmpty)
+          ? rawCurrency.trim().toUpperCase()
+          : 'USD';
+
+  final availableMicros = map['available_micros'];
+  final balanceMicros = map['balance_micros'];
+  final reservedMicros = map['reserved_micros'];
+
+  if (availableMicros is num) {
+    final avail = availableMicros < 0 ? 0.0 : availableMicros / 1000000.0;
+    if (reservedMicros is num && reservedMicros > 0) {
+      final res = reservedMicros / 1000000.0;
+      return '\$${avail.toStringAsFixed(2)} $currency '
+          '(\$${res.toStringAsFixed(2)} reserved)';
+    }
+    return '\$${avail.toStringAsFixed(2)} $currency';
+  }
+
+  if (balanceMicros is num) {
+    final reserved = reservedMicros is num ? reservedMicros.toDouble() : 0.0;
+    final netMicros = balanceMicros.toDouble() - reserved;
+    final avail = netMicros < 0 ? 0.0 : netMicros / 1000000.0;
+    if (reserved > 0) {
+      final res = reserved / 1000000.0;
+      return '\$${avail.toStringAsFixed(2)} $currency '
+          '(\$${res.toStringAsFixed(2)} reserved)';
+    }
+    return '\$${avail.toStringAsFixed(2)} $currency';
+  }
+
+  final raw = map['balance'];
+  if (raw is num) {
+    return '\$${raw.toDouble().toStringAsFixed(2)} $currency';
+  }
+  if (raw is String && raw.isNotEmpty) {
+    return raw;
+  }
+  return 'Unavailable';
 }
 
 final modelsDataSourceProvider = Provider<ModelsDataSource>(
@@ -240,6 +346,7 @@ class ModelsState {
     this.apiKeys = const <ApiKey>[],
     this.selectedApiKeyId,
     this.connectedProviders = const <EngineProviderId>{},
+    this.engineCredentials = const <EngineProviderId, Credential>{},
     this.selectedProvider = EngineProviderId.xai,
     this.googleMode = GoogleEngineMode.googleVertex,
     this.lastCreatedApiKey,
@@ -255,6 +362,7 @@ class ModelsState {
   final List<ApiKey> apiKeys;
   final String? selectedApiKeyId;
   final Set<EngineProviderId> connectedProviders;
+  final Map<EngineProviderId, Credential> engineCredentials;
   final EngineProviderId selectedProvider;
   final GoogleEngineMode googleMode;
   final ApiKeyCreated? lastCreatedApiKey;
@@ -277,21 +385,7 @@ class ModelsState {
     return apiKeys.first;
   }
 
-  String get formattedBalance {
-    final map = balance;
-    if (map == null || map.isEmpty) return 'Unavailable';
-    final raw = map['balance_usd'] ??
-        map['credit_usd'] ??
-        map['available_usd'] ??
-        map['balance'];
-    if (raw is num) {
-      return '\$${raw.toDouble().toStringAsFixed(2)} USD';
-    }
-    if (raw is String && raw.isNotEmpty) {
-      return raw;
-    }
-    return '\$0.00 USD';
-  }
+  String get formattedBalance => formatBalancePayload(balance);
 
   ModelsState copyWith({
     HugoScreenStatus? status,
@@ -302,6 +396,7 @@ class ModelsState {
     String? selectedApiKeyId,
     bool clearSelectedApiKeyId = false,
     Set<EngineProviderId>? connectedProviders,
+    Map<EngineProviderId, Credential>? engineCredentials,
     EngineProviderId? selectedProvider,
     GoogleEngineMode? googleMode,
     ApiKeyCreated? lastCreatedApiKey,
@@ -323,6 +418,7 @@ class ModelsState {
           ? null
           : (selectedApiKeyId ?? this.selectedApiKeyId),
       connectedProviders: connectedProviders ?? this.connectedProviders,
+      engineCredentials: engineCredentials ?? this.engineCredentials,
       selectedProvider: selectedProvider ?? this.selectedProvider,
       googleMode: googleMode ?? this.googleMode,
       lastCreatedApiKey: clearLastCreatedApiKey
@@ -343,9 +439,15 @@ class ModelsState {
 /// Riverpod controller for `FL-MODELS` (`S17`, `/models`).
 class ModelsController extends Notifier<ModelsState> {
   int _loadGeneration = 0;
+  bool _hasLoadedData = false;
 
   @override
   ModelsState build() {
+    _loadGeneration += 1;
+    _hasLoadedData = false;
+    ref.watch(authStateProvider);
+    ref.watch(activeAccountIdProvider);
+
     ref.listen<ConnectivityStatus>(
       connectivityStatusProvider,
       (ConnectivityStatus? prev, ConnectivityStatus next) {
@@ -355,11 +457,15 @@ class ModelsController extends Notifier<ModelsState> {
           state = state.copyWith(status: HugoScreenStatus.offline);
         } else if (next == ConnectivityStatus.online &&
             state.status == HugoScreenStatus.offline) {
-          state = state.copyWith(
-            status: state.models.isEmpty && state.apiKeys.isEmpty
-                ? HugoScreenStatus.empty
-                : HugoScreenStatus.ready,
-          );
+          if (_hasLoadedData) {
+            final isEmpty = state.models.isEmpty &&
+                state.apiKeys.isEmpty &&
+                state.connectedProviders.isEmpty;
+            state = state.copyWith(
+              status: isEmpty ? HugoScreenStatus.empty : HugoScreenStatus.ready,
+            );
+          }
+          unawaited(load());
         }
       },
     );
@@ -401,9 +507,12 @@ class ModelsController extends Notifier<ModelsState> {
     if (previousModels.isEmpty) {
       state = state.copyWith(
         status: HugoScreenStatus.loading,
+        clearLastCreatedApiKey: true,
         clearErrorMessage: true,
         clearErrorStatusCode: true,
       );
+    } else if (state.lastCreatedApiKey != null) {
+      state = state.copyWith(clearLastCreatedApiKey: true);
     }
 
     if (ref.read(connectivityStatusProvider) == ConnectivityStatus.offline) {
@@ -426,29 +535,38 @@ class ModelsController extends Notifier<ModelsState> {
       final apiKeys = results[2]! as List<ApiKey>;
       final creds = results[3]! as List<Credential>;
 
-      final connected = <EngineProviderId>{...state.connectedProviders};
+      // Rebuild connected providers strictly from active vault credentials
+      // matching exact `engine:<provider>` names (never stale state or substrings).
+      final credentialsByProvider = <EngineProviderId, Credential>{};
       for (final cred in creds) {
         if (cred.revokedAt != null) continue;
-        final lower = cred.name.toLowerCase();
         for (final provider in EngineProviderId.values) {
-          if (lower.contains(provider.id) ||
-              lower.contains(provider.envHint.toLowerCase())) {
-            connected.add(provider);
+          if (cred.name == 'engine:${provider.id}') {
+            credentialsByProvider[provider] = cred;
+            break;
           }
         }
       }
+      final connected =
+          Set<EngineProviderId>.unmodifiable(credentialsByProvider.keys);
 
       final isEmpty = models.isEmpty && apiKeys.isEmpty && connected.isEmpty;
       final selectedKeyId = _resolveSelectedKeyId(apiKeys, state.selectedApiKeyId);
 
+      _hasLoadedData = true;
       state = state.copyWith(
         status: isEmpty ? HugoScreenStatus.empty : HugoScreenStatus.ready,
         models: models,
         balance: balance,
+        clearBalance: balance == null,
         apiKeys: apiKeys,
         selectedApiKeyId: selectedKeyId,
         clearSelectedApiKeyId: selectedKeyId == null,
-        connectedProviders: Set<EngineProviderId>.unmodifiable(connected),
+        connectedProviders: connected,
+        engineCredentials: Map<EngineProviderId, Credential>.unmodifiable(
+          credentialsByProvider,
+        ),
+        clearLastCreatedApiKey: true,
         clearErrorMessage: true,
         clearErrorStatusCode: true,
       );
@@ -537,46 +655,107 @@ class ModelsController extends Notifier<ModelsState> {
       return false;
     }
 
+    final existing = state.engineCredentials[provider];
+    if (existing != null &&
+        existing.scope == CredentialScope.account &&
+        !canAdminCredentials) {
+      state = state.copyWith(
+        bannerMessage:
+            'Rotating account-scoped ${provider.displayName} credentials requires credential:admin permission.',
+      );
+      _emitLog(
+        level: 'warn',
+        msg: 'account-scoped engine rotation denied by permissions',
+        outcome: 'engine_rotate_denied_${provider.id}',
+      );
+      return false;
+    }
+
     state = state.copyWith(isSubmitting: true, clearBannerMessage: true);
     try {
-      await ref.read(modelsDataSourceProvider).saveEngineCredential(
-            CreateCredentialRequest(
-              name: 'engine:${provider.id}',
-              scope: canAdminCredentials
-                  ? CredentialScope.account
-                  : CredentialScope.user,
-              kind: CredentialKind.apiToken,
-              payload: <String, String>{provider.envHint: trimmed},
-            ),
-          );
+      final dataSource = ref.read(modelsDataSourceProvider);
+      final Credential saved;
+      if (existing != null) {
+        saved = await dataSource.rotateEngineCredential(
+          existing.id,
+          RotateCredentialRequest(
+            expectedVersion: existing.version,
+            payload: <String, String>{'token': trimmed},
+          ),
+        );
+      } else {
+        saved = await dataSource.saveEngineCredential(
+          CreateCredentialRequest(
+            name: 'engine:${provider.id}',
+            scope: canAdminCredentials
+                ? CredentialScope.account
+                : CredentialScope.user,
+            kind: CredentialKind.apiToken,
+            payload: <String, String>{'token': trimmed},
+          ),
+        );
+      }
       if (!ref.mounted) return false;
-      final nextConnected = <EngineProviderId>{
-        ...state.connectedProviders,
-        provider,
+      final nextCredentials = <EngineProviderId, Credential>{
+        ...state.engineCredentials,
+        provider: saved,
       };
+      final nextConnected =
+          Set<EngineProviderId>.unmodifiable(nextCredentials.keys);
       state = state.copyWith(
         isSubmitting: false,
         status: HugoScreenStatus.ready,
-        connectedProviders: Set<EngineProviderId>.unmodifiable(nextConnected),
-        bannerMessage: '${provider.displayName} engine connected.',
+        connectedProviders: nextConnected,
+        engineCredentials:
+            Map<EngineProviderId, Credential>.unmodifiable(nextCredentials),
+        bannerMessage: existing != null
+            ? '${provider.displayName} engine key rotated.'
+            : '${provider.displayName} engine connected.',
       );
       // Never log the key value.
       _emitLog(
         level: 'info',
-        msg: 'provider engine connected',
-        outcome: 'engine_connected_${provider.id}',
+        msg: existing != null
+            ? 'provider engine rotated'
+            : 'provider engine connected',
+        outcome: existing != null
+            ? 'engine_rotated_${provider.id}'
+            : 'engine_connected_${provider.id}',
       );
       return true;
     } on HugoApiException catch (err) {
       if (!ref.mounted) return false;
+      final String message;
+      if (err.statusCode == 403) {
+        message = 'Permission denied (403) while connecting engine.';
+      } else if (err.statusCode == 409 && existing == null) {
+        // Unique index `(account_id, name)` spans user-scoped credentials that
+        // non-admins cannot list or rotate.
+        message =
+            '${provider.displayName} is already configured by another member — ask an admin to rotate or replace it.';
+      } else if (err.statusCode == 409 && existing != null) {
+        message =
+            '${provider.displayName} credential was modified or revoked — refresh and try again.';
+      } else {
+        message = err.message;
+      }
       state = state.copyWith(
         isSubmitting: false,
         status: err.isOffline ? HugoScreenStatus.offline : state.status,
-        bannerMessage: err.statusCode == 403
-            ? 'Permission denied (403) while connecting engine.'
-            : err.message,
+        bannerMessage: message,
       );
       return false;
+    } catch (_) {
+      if (!ref.mounted) return false;
+      state = state.copyWith(
+        isSubmitting: false,
+        bannerMessage: 'Unable to save ${provider.displayName} engine key.',
+      );
+      return false;
+    } finally {
+      if (ref.mounted && state.isSubmitting) {
+        state = state.copyWith(isSubmitting: false);
+      }
     }
   }
 
@@ -611,14 +790,16 @@ class ModelsController extends Notifier<ModelsState> {
         ...state.apiKeys.where((ApiKey k) => k.id != listedEntry.id),
       ];
 
+      final hasSecret = created.key != null && created.key!.isNotEmpty;
       state = state.copyWith(
         isSubmitting: false,
         status: HugoScreenStatus.ready,
         apiKeys: nextKeys,
         selectedApiKeyId: listedEntry.id,
         lastCreatedApiKey: created,
-        bannerMessage:
-            'API key created — copy it now; it will not be shown again.',
+        bannerMessage: hasSecret
+            ? 'API key created — copy it now; it will not be shown again.'
+            : 'API key secret unavailable on replay — revoke and recreate this key.',
       );
       // Never log the plaintext API key secret.
       _emitLog(
@@ -637,16 +818,33 @@ class ModelsController extends Notifier<ModelsState> {
             : err.message,
       );
       return false;
+    } catch (_) {
+      if (!ref.mounted) return false;
+      state = state.copyWith(
+        isSubmitting: false,
+        bannerMessage: 'Unable to create API key.',
+      );
+      return false;
+    } finally {
+      if (ref.mounted && state.isSubmitting) {
+        state = state.copyWith(isSubmitting: false);
+      }
     }
   }
 
   void dismissCreatedApiKey() {
+    if (!ref.mounted) return;
+    if (state.lastCreatedApiKey == null) return;
     state = state.copyWith(clearLastCreatedApiKey: true);
   }
 
   Future<void> revokeApiKey(String keyId) async {
     if (state.isSubmitting) return;
-    state = state.copyWith(isSubmitting: true, clearBannerMessage: true);
+    state = state.copyWith(
+      isSubmitting: true,
+      clearLastCreatedApiKey: true,
+      clearBannerMessage: true,
+    );
     try {
       await ref.read(modelsDataSourceProvider).revokeApiKey(keyId);
       if (!ref.mounted) return;
@@ -659,6 +857,7 @@ class ModelsController extends Notifier<ModelsState> {
       state = state.copyWith(
         isSubmitting: false,
         apiKeys: updatedKeys,
+        clearLastCreatedApiKey: true,
         bannerMessage: 'API key revoked.',
       );
       _emitLog(
@@ -675,6 +874,16 @@ class ModelsController extends Notifier<ModelsState> {
             ? 'Permission denied (403) while revoking API key.'
             : err.message,
       );
+    } catch (_) {
+      if (!ref.mounted) return;
+      state = state.copyWith(
+        isSubmitting: false,
+        bannerMessage: 'Unable to revoke API key.',
+      );
+    } finally {
+      if (ref.mounted && state.isSubmitting) {
+        state = state.copyWith(isSubmitting: false);
+      }
     }
   }
 
@@ -691,6 +900,6 @@ class ModelsController extends Notifier<ModelsState> {
 }
 
 final modelsControllerProvider =
-    NotifierProvider<ModelsController, ModelsState>(
+    NotifierProvider.autoDispose<ModelsController, ModelsState>(
   ModelsController.new,
 );

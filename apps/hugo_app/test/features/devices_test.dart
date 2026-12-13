@@ -69,6 +69,7 @@ class _FakeDevicesDataSource implements DevicesDataSource {
     List<ReauthRequest>? reauthRequests,
     this.loadError,
     this.loadCompleter,
+    this.autoPollAfterApprove = true,
   })  : _devices = List<Device>.from(initial ?? <Device>[]),
         _reauthRequests =
             List<ReauthRequest>.from(reauthRequests ?? <ReauthRequest>[]);
@@ -76,8 +77,11 @@ class _FakeDevicesDataSource implements DevicesDataSource {
   final List<Device> _devices;
   final List<ReauthRequest> _reauthRequests;
   Object? loadError;
+  Object? approveError;
   Completer<List<Device>>? loadCompleter;
+  bool autoPollAfterApprove;
 
+  int listCalls = 0;
   int approveCalls = 0;
   int revokeCalls = 0;
   int reauthApproveCalls = 0;
@@ -85,6 +89,7 @@ class _FakeDevicesDataSource implements DevicesDataSource {
 
   @override
   Future<List<Device>> listDevices() async {
+    listCalls++;
     if (loadCompleter != null) return loadCompleter!.future;
     if (loadError != null) throw loadError!;
     return List<Device>.unmodifiable(_devices);
@@ -104,17 +109,20 @@ class _FakeDevicesDataSource implements DevicesDataSource {
     String? idempotencyKey,
   }) async {
     approveCalls++;
+    if (approveError != null) throw approveError!;
     final code = request.userCode ?? '';
     lastApprovedCode = code;
-    final linked = Device(
-      id: 'dev_linked_$approveCalls',
-      kind: request.kind ?? 'desktop',
-      name: request.name ?? 'Linked Device ($code)',
-      lastSeenAt: DateTime.now().toUtc(),
-      createdAt: DateTime.utc(2026, 12, 12, 13),
-      tokenClass: TokenClass.TokenClassCompanionDaemon,
-    );
-    _devices.insert(0, linked);
+    if (autoPollAfterApprove) {
+      final linked = Device(
+        id: 'dev_linked_$approveCalls',
+        kind: request.kind ?? 'desktop',
+        name: request.name ?? 'Linked Device ($code)',
+        lastSeenAt: DateTime.now().toUtc(),
+        createdAt: DateTime.utc(2026, 12, 12, 13),
+        tokenClass: TokenClass.TokenClassCompanionDaemon,
+      );
+      _devices.insert(0, linked);
+    }
     return DeviceLinkApproveResponse(
       status: DeviceLinkApproveResponseStatusEnum.approved,
       userCode: code,
@@ -166,6 +174,20 @@ class _OfflineConnectivity extends ConnectivityStatusController {
   ConnectivityStatus build() => ConnectivityStatus.offline;
 }
 
+Directory _locateAppDir() {
+  final current = Directory.current;
+  if (File('${current.path}/pubspec.yaml').existsSync() &&
+      Directory('${current.path}/lib/features').existsSync()) {
+    return current;
+  }
+  final nested = Directory('${current.path}/apps/hugo_app');
+  if (nested.existsSync() &&
+      Directory('${nested.path}/lib/features').existsSync()) {
+    return nested;
+  }
+  throw StateError('Could not locate apps/hugo_app from ${current.path}');
+}
+
 Widget _wrap({
   required _FakeDevicesDataSource dataSource,
   required ShellPermissions permissions,
@@ -198,7 +220,7 @@ Widget _wrap({
 void main() {
   group('FL-DEVICES (S16 Devices)', () {
     testWidgets(
-      'FL-DEVICES AC1 activating device-approve links device and lists it as Linked',
+      'FL-DEVICES AC1 activating device-approve reloads real linked devices and never synthesizes fake linked-<code_id> rows before pollDeviceLink',
       (WidgetTester tester) async {
         tester.view.physicalSize = const Size(1280, 900);
         tester.view.devicePixelRatio = 1.0;
@@ -207,11 +229,55 @@ void main() {
           tester.view.resetDevicePixelRatio();
         });
 
-        final ds = _FakeDevicesDataSource(
+        // Case 1: Remote device has not polled yet -> confirmation banner only, no synthetic row.
+        final pendingDs = _FakeDevicesDataSource(
           initial: <Device>[_sampleDevice()],
+          autoPollAfterApprove: false,
         );
         await tester.pumpWidget(
-          _wrap(dataSource: ds, permissions: _ownerPermissions()),
+          _wrap(dataSource: pendingDs, permissions: _ownerPermissions()),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const Key('device-approve-code')),
+          'WAIT-1234',
+        );
+        await tester.tap(find.byKey(const Key('device-approve')));
+        await tester.pumpAndSettle();
+
+        expect(pendingDs.approveCalls, equals(1));
+        expect(find.byKey(const Key('device-row-linked-WAIT-1234')), findsNothing);
+        expect(find.byKey(const Key('devices-feedback-banner')), findsOneWidget);
+        expect(find.textContaining('waiting for the device'), findsOneWidget);
+
+        // Case 2: Expired code (410 link_expired) renders helpful inline error.
+        pendingDs.approveError = HugoApiException(
+          statusCode: 410,
+          message: 'Expired',
+          problem: Problem(
+            type: 'about:blank',
+            title: 'Link Expired',
+            status: 410,
+            code: 'link_expired',
+            detail: 'Expired',
+          ),
+        );
+        await tester.enterText(
+          find.byKey(const Key('device-approve-code')),
+          'EXPD-9999',
+        );
+        await tester.tap(find.byKey(const Key('device-approve')));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('Link code expired'), findsOneWidget);
+
+        // Case 3: Remote device completed poll -> real device appears as Linked.
+        final polledDs = _FakeDevicesDataSource(
+          initial: <Device>[_sampleDevice()],
+          autoPollAfterApprove: true,
+        );
+        await tester.pumpWidget(
+          _wrap(dataSource: polledDs, permissions: _ownerPermissions()),
         );
         await tester.pumpAndSettle();
 
@@ -222,8 +288,9 @@ void main() {
         await tester.tap(find.byKey(const Key('device-approve')));
         await tester.pumpAndSettle();
 
-        expect(ds.approveCalls, equals(1));
-        expect(ds.lastApprovedCode, equals('HUGO-7788'));
+        expect(polledDs.approveCalls, equals(1));
+        expect(polledDs.lastApprovedCode, equals('HUGO-7788'));
+        expect(find.byKey(const Key('device-row-dev_linked_1')), findsOneWidget);
         expect(find.text('Linked'), findsWidgets);
       },
     );
@@ -257,7 +324,7 @@ void main() {
     );
 
     testWidgets(
-      'FL-DEVICES AC3 renders error with retry recovery and offline fallback without unhandled exceptions',
+      'FL-DEVICES AC3 renders error with retry recovery and offline fallback with online auto-reload',
       (WidgetTester tester) async {
         tester.view.physicalSize = const Size(1280, 900);
         tester.view.devicePixelRatio = 1.0;
@@ -285,17 +352,45 @@ void main() {
         expect(find.byKey(const Key('screen-state-ready')), findsOneWidget);
         expect(find.textContaining('companion_daemon'), findsWidgets);
 
-        await tester.pumpWidget(
-          _wrap(
-            dataSource: _FakeDevicesDataSource(
-              initial: <Device>[_sampleDevice()],
+        final offlineDs = _FakeDevicesDataSource(
+          initial: <Device>[_sampleDevice()],
+        );
+        final container = ProviderContainer(
+          overrides: [
+            buildInfoProvider.overrideWithValue(_testBuildInfo),
+            devicesDataSourceProvider.overrideWithValue(offlineDs),
+            shellPermissionsProvider.overrideWith(
+              (ref) async => _ownerPermissions(),
             ),
-            permissions: _ownerPermissions(),
-            initialConnectivity: ConnectivityStatus.offline,
+            allEventsProvider.overrideWith(
+              (ref) => const Stream<HugoEvent>.empty(),
+            ),
+            connectivityStatusProvider.overrideWith(_OfflineConnectivity.new),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp(
+              theme: HugoTheme.light(),
+              home: const Scaffold(
+                body: DevicesScreen(animateSkeleton: false),
+              ),
+            ),
           ),
         );
         await tester.pumpAndSettle();
         expect(find.byKey(const Key('screen-state-offline')), findsOneWidget);
+        expect(offlineDs.listCalls, equals(0));
+
+        container
+            .read(connectivityStatusProvider.notifier)
+            .setStatus(ConnectivityStatus.online);
+        await tester.pumpAndSettle();
+        expect(offlineDs.listCalls, greaterThanOrEqualTo(1));
+        expect(find.byKey(const Key('screen-state-ready')), findsOneWidget);
       },
     );
 
@@ -395,10 +490,13 @@ void main() {
     );
 
     testWidgets(
-      'FL-DEVICES AC6 renders loading and empty states cleanly and satisfies static NFR invariants',
+      'FL-DEVICES AC6 renders loading and empty states cleanly and satisfies full static NFR-1 invariants',
       (WidgetTester tester) async {
         final completer = Completer<List<Device>>();
-        final loadingDs = _FakeDevicesDataSource(loadCompleter: completer);
+        final loadingDs = _FakeDevicesDataSource(
+          loadCompleter: completer,
+          autoPollAfterApprove: false,
+        );
         await tester.pumpWidget(
           _wrap(dataSource: loadingDs, permissions: _ownerPermissions()),
         );
@@ -411,18 +509,49 @@ void main() {
         expect(find.byKey(const Key('screen-state-empty')), findsOneWidget);
         expect(find.byKey(const Key('device-approve')), findsOneWidget);
 
-        final dir = Directory('${Directory.current.path}/lib/features/devices');
+        // Approving while empty before remote poll surfaces confirmation banner cleanly.
+        await tester.enterText(
+          find.byKey(const Key('device-approve-code')),
+          'INIT-4455',
+        );
+        await tester.tap(find.byKey(const Key('device-approve')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('devices-feedback-banner')), findsOneWidget);
+        expect(find.byKey(const Key('device-row-linked-INIT-4455')), findsNothing);
+
+        final appDir = _locateAppDir();
+        final dir = Directory('${appDir.path}/lib/features/devices');
+        expect(dir.existsSync(), isTrue);
         final files = dir
             .listSync(recursive: true)
             .whereType<File>()
-            .where((f) => f.path.endsWith('.dart'));
+            .where((f) => f.path.endsWith('.dart'))
+            .toList(growable: false);
+        expect(files, isNotEmpty);
+
+        final forbiddenTelemetry = RegExp(
+          r'\b(datadog|dd_trace|statsd|prometheus|firebase_analytics|sentry_flutter|mixpanel)\b',
+          caseSensitive: false,
+        );
+        final forbiddenRoleCheck = RegExp(
+          r'''(\brole\s*(?:==|!=)\s*['"](?:owner|admin|member|viewer|auditor|operator)['"]|\b(?:isAdmin|isOwner|isOperator|isViewer|isMember)\b)''',
+          caseSensitive: false,
+        );
+        final forbiddenHandwrittenDto = RegExp(r'factory\s+\w+\.fromJson\s*\(');
+        final forbiddenHardcodedVersion = RegExp(
+          r'''['"]v?\d+\.\d+\.\d+\.\d+\.[0-9a-f]{7,}['"]''',
+        );
+        final forbiddenDirectHttp = RegExp(
+          r'\b(package:http/|HttpClient\s*\(|Dio\s*\()',
+        );
+
         for (final file in files) {
           final src = file.readAsStringSync();
-          expect(
-            RegExp(r'\b(role\s*==|\.role\b|isAdmin\b|isOwner\b)').hasMatch(src),
-            isFalse,
-          );
-          expect(RegExp(r'factory\s+\w+\.fromJson\s*\(').hasMatch(src), isFalse);
+          expect(forbiddenTelemetry.hasMatch(src), isFalse);
+          expect(forbiddenRoleCheck.hasMatch(src), isFalse);
+          expect(forbiddenHandwrittenDto.hasMatch(src), isFalse);
+          expect(forbiddenHardcodedVersion.hasMatch(src), isFalse);
+          expect(forbiddenDirectHttp.hasMatch(src), isFalse);
           expect(src.contains('../companions/'), isFalse);
           expect(src.contains('../models/'), isFalse);
           expect(src.contains('../memory/'), isFalse);

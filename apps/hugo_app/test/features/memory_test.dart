@@ -57,6 +57,7 @@ ShellPermissions _viewerPermissions() => ShellPermissions.fromPayload(
 class _FakeMemoryDataSource implements MemoryDataSource {
   _FakeMemoryDataSource({
     List<MemoryFile>? files,
+    this.sharedMemory,
     List<MemoryJournalEntry>? journal,
     Map<KnowledgeLayer, List<KnowledgeEntry>>? knowledge,
     this.loadError,
@@ -71,13 +72,30 @@ class _FakeMemoryDataSource implements MemoryDataSource {
                   rev: 3,
                   updatedAt: DateTime.utc(2026, 12, 12, 10),
                 ),
+                MemoryFile(
+                  botId: 'bot_atlas',
+                  path: 'SOUL.md',
+                  content: '# Soul\nBe concise.',
+                  rev: 1,
+                  updatedAt: DateTime.utc(2026, 12, 12, 9),
+                ),
               ],
         ),
         _journal = List<MemoryJournalEntry>.from(
           journal ??
               <MemoryJournalEntry>[
                 MemoryJournalEntry(
-                  id: 'jnl_1',
+                  id: '01J00000000000000000000001',
+                  botId: 'bot_atlas',
+                  path: 'MEMORY.md',
+                  before: 'Old note.',
+                  after: 'Cite issues.',
+                  runId: 'run_87',
+                  actor: 'bot:atlas',
+                  createdAt: DateTime.utc(2026, 12, 12, 9),
+                ),
+                MemoryJournalEntry(
+                  id: '01J00000000000000000000002',
                   botId: 'bot_atlas',
                   path: 'MEMORY.md',
                   before: 'Cite issues.',
@@ -91,6 +109,36 @@ class _FakeMemoryDataSource implements MemoryDataSource {
         _knowledge = Map<KnowledgeLayer, List<KnowledgeEntry>>.from(
           knowledge ??
               <KnowledgeLayer, List<KnowledgeEntry>>{
+                KnowledgeLayer.agentKnowledge: <KnowledgeEntry>[
+                  // Mirrored key matching MEMORY.md MUST be filtered out so
+                  // putKnowledgeEntry can never wedge the Markdown file.
+                  KnowledgeEntry(
+                    id: 'kn_mirrored_memory_md',
+                    layer: KnowledgeLayer.agentKnowledge,
+                    scopeId: 'bot_atlas',
+                    key: 'MEMORY.md',
+                    title: 'Mirrored MEMORY.md',
+                    content: '# Mirrored',
+                    status: KnowledgeStatus.active,
+                    rev: 3,
+                    updatedBy: 'bot:atlas',
+                    updatedAt: DateTime.utc(2026, 12, 12, 10),
+                    createdAt: DateTime.utc(2026, 12, 12, 8),
+                  ),
+                  KnowledgeEntry(
+                    id: 'kn_agent_custom_1',
+                    layer: KnowledgeLayer.agentKnowledge,
+                    scopeId: 'bot_atlas',
+                    key: 'playbook/triage',
+                    title: 'Triage playbook',
+                    content: '# Agent Structured\nTriage P0s first.',
+                    status: KnowledgeStatus.active,
+                    rev: 2,
+                    updatedBy: 'owner@acme.test',
+                    updatedAt: DateTime.utc(2026, 12, 12, 10),
+                    createdAt: DateTime.utc(2026, 12, 12, 8),
+                  ),
+                ],
                 KnowledgeLayer.taskKnowledge: <KnowledgeEntry>[
                   KnowledgeEntry(
                     id: 'kn_task_1',
@@ -126,6 +174,7 @@ class _FakeMemoryDataSource implements MemoryDataSource {
         );
 
   final List<MemoryFile> _files;
+  MemoryFile? sharedMemory;
   final List<MemoryJournalEntry> _journal;
   final Map<KnowledgeLayer, List<KnowledgeEntry>> _knowledge;
   Object? loadError;
@@ -133,9 +182,15 @@ class _FakeMemoryDataSource implements MemoryDataSource {
   Completer<List<MemoryFile>>? loadCompleter;
   bool memoryOn = true;
 
+  int listCalls = 0;
   int saveCalls = 0;
   int undoCalls = 0;
   int toggleCalls = 0;
+  int revisionListCalls = 0;
+  final List<String?> journalPathsRequested = <String?>[];
+  String? lastMemoryUndoJournalId;
+  UndoKnowledgeEntryRequest? lastKnowledgeUndoRequest;
+  PutKnowledgeEntryRequest? lastKnowledgePutRequest;
 
   @override
   Future<Bot?> getBot(String botId) async => Bot(
@@ -157,6 +212,7 @@ class _FakeMemoryDataSource implements MemoryDataSource {
 
   @override
   Future<List<MemoryFile>> listMemoryFiles(String botId) async {
+    listCalls++;
     if (loadCompleter != null) return loadCompleter!.future;
     if (loadError != null) throw loadError!;
     return List<MemoryFile>.unmodifiable(_files);
@@ -210,16 +266,33 @@ class _FakeMemoryDataSource implements MemoryDataSource {
     String? idempotencyKey,
   }) async {
     undoCalls++;
+    lastMemoryUndoJournalId = journalId;
+    final entry = _journal.firstWhere(
+      (e) => e.id == journalId,
+      orElse: () => _journal.last,
+    );
     final restored = MemoryFile(
       botId: botId,
-      path: 'MEMORY.md',
+      path: entry.path,
       content: '# Agent Memory\nRestored previous memory.',
       rev: 4,
       updatedAt: DateTime.utc(2026, 12, 12, 12, 1),
     );
-    if (_files.isNotEmpty) {
-      _files[0] = restored;
+    final idx = _files.indexWhere((f) => f.path == entry.path);
+    if (idx >= 0) {
+      _files[idx] = restored;
     }
+    _journal.add(
+      MemoryJournalEntry(
+        id: '01J0000000000000000000099$undoCalls',
+        botId: botId,
+        path: entry.path,
+        before: entry.after,
+        after: restored.content,
+        actor: 'undo:$journalId',
+        createdAt: DateTime.utc(2026, 12, 12, 12, 1 + undoCalls),
+      ),
+    );
     return restored;
   }
 
@@ -227,11 +300,22 @@ class _FakeMemoryDataSource implements MemoryDataSource {
   Future<List<MemoryJournalEntry>> listMemoryJournal(
     String botId, {
     String? path,
-  }) async =>
-      List<MemoryJournalEntry>.unmodifiable(_journal);
+  }) async {
+    journalPathsRequested.add(path);
+    if (path != null && path.startsWith('shared/')) {
+      throw const HugoApiException(
+        statusCode: 422,
+        message: 'shared memory paths are not indexed under bot journal routes',
+      );
+    }
+    final filtered = path == null
+        ? _journal
+        : _journal.where((e) => e.path == path).toList(growable: false);
+    return List<MemoryJournalEntry>.unmodifiable(filtered);
+  }
 
   @override
-  Future<MemoryFile?> getSharedMemory() async => null;
+  Future<MemoryFile?> getSharedMemory() async => sharedMemory;
 
   @override
   Future<MemoryFile> putSharedMemory({
@@ -241,13 +325,15 @@ class _FakeMemoryDataSource implements MemoryDataSource {
   }) async {
     saveCalls++;
     if (saveError != null) throw saveError!;
-    return MemoryFile(
+    final updated = MemoryFile(
       botId: 'acct_acme',
       path: 'shared/MEMORY.md',
       content: content,
       rev: baseRev + 1,
       updatedAt: DateTime.utc(2026, 12, 12, 12),
     );
+    sharedMemory = updated;
+    return updated;
   }
 
   @override
@@ -265,6 +351,7 @@ class _FakeMemoryDataSource implements MemoryDataSource {
     String? idempotencyKey,
   }) async {
     saveCalls++;
+    lastKnowledgePutRequest = request;
     if (saveError != null) throw saveError!;
     final list = _knowledge.putIfAbsent(request.layer, () => <KnowledgeEntry>[]);
     final idx = list.indexWhere((e) => e.key == request.key);
@@ -293,23 +380,25 @@ class _FakeMemoryDataSource implements MemoryDataSource {
   @override
   Future<List<KnowledgeRevision>> listKnowledgeRevisions(
     String entryId,
-  ) async =>
-      <KnowledgeRevision>[
-        KnowledgeRevision(
-          id: 'rev_1',
-          entryId: entryId,
-          layer: KnowledgeLayer.taskKnowledge,
-          scopeId: 'task_release',
-          key: 'runbook',
-          rev: 2,
-          before: 'Old checklist',
-          after: 'Run flutter test before PR.',
-          summary: 'Updated checklist',
-          runId: 'run_90',
-          actor: 'owner@acme.test',
-          createdAt: DateTime.utc(2026, 12, 12, 9),
-        ),
-      ];
+  ) async {
+    revisionListCalls++;
+    return <KnowledgeRevision>[
+      KnowledgeRevision(
+        id: 'rev_1',
+        entryId: entryId,
+        layer: KnowledgeLayer.taskKnowledge,
+        scopeId: 'task_release',
+        key: 'runbook',
+        rev: 2,
+        before: 'Old checklist',
+        after: 'Run flutter test before PR.',
+        summary: 'Updated checklist',
+        runId: 'run_90',
+        actor: 'owner@acme.test',
+        createdAt: DateTime.utc(2026, 12, 12, 9),
+      ),
+    ];
+  }
 
   @override
   Future<KnowledgeEntry> undoKnowledgeEntry(
@@ -318,16 +407,44 @@ class _FakeMemoryDataSource implements MemoryDataSource {
     String? idempotencyKey,
   }) async {
     undoCalls++;
-    final existing = _knowledge.values
-        .expand((v) => v)
-        .firstWhere((e) => e.id == entryId);
-    return existing.copyWith(rev: existing.rev + 1);
+    lastKnowledgeUndoRequest = request;
+    final list = _knowledge.values.firstWhere(
+      (items) => items.any((e) => e.id == entryId),
+    );
+    final idx = list.indexWhere((e) => e.id == entryId);
+    final existing = list[idx];
+    final updated = request.archiveOnRev1 == true
+        ? existing.copyWith(
+            rev: existing.rev + 1,
+            content: '',
+            status: KnowledgeStatus.archived,
+          )
+        : existing.copyWith(
+            rev: existing.rev + 1,
+            content: 'Restored to rev ${request.targetRev ?? 1}',
+          );
+    list[idx] = updated;
+    return updated;
   }
 }
 
 class _OfflineConnectivity extends ConnectivityStatusController {
   @override
   ConnectivityStatus build() => ConnectivityStatus.offline;
+}
+
+Directory _locateAppDir() {
+  final current = Directory.current;
+  if (File('${current.path}/pubspec.yaml').existsSync() &&
+      Directory('${current.path}/lib/features').existsSync()) {
+    return current;
+  }
+  final nested = Directory('${current.path}/apps/hugo_app');
+  if (nested.existsSync() &&
+      Directory('${nested.path}/lib/features').existsSync()) {
+    return nested;
+  }
+  throw StateError('Could not locate apps/hugo_app from ${current.path}');
 }
 
 Widget _wrap({
@@ -362,7 +479,7 @@ Widget _wrap({
 void main() {
   group('FL-MEMORY (S18 Memory & Multi-layer Knowledge)', () {
     testWidgets(
-      'FL-MEMORY AC1 activating memory-save persists a new revision and displays 409 conflict banner on concurrent write',
+      'FL-MEMORY AC1 activating memory-save persists a new revision, displays 409 conflict banner, and updates shared/MEMORY.md without 422 journal calls',
       (WidgetTester tester) async {
         tester.view.physicalSize = const Size(1280, 900);
         tester.view.devicePixelRatio = 1.0;
@@ -371,7 +488,15 @@ void main() {
           tester.view.resetDevicePixelRatio();
         });
 
-        final ds = _FakeMemoryDataSource();
+        final ds = _FakeMemoryDataSource(
+          sharedMemory: MemoryFile(
+            botId: 'acct_acme',
+            path: 'shared/MEMORY.md',
+            content: '# Shared\nOrg wide note.',
+            rev: 1,
+            updatedAt: DateTime.utc(2026, 12, 12, 8),
+          ),
+        );
         await tester.pumpWidget(
           _wrap(dataSource: ds, permissions: _ownerPermissions()),
         );
@@ -403,11 +528,31 @@ void main() {
         await tester.tap(find.byKey(const Key('memory-conflict-reload')));
         await tester.pumpAndSettle();
         expect(find.byKey(const Key('memory-conflict-banner')), findsNothing);
+
+        // Select shared/MEMORY.md: journal & undo must be skipped/disabled, save updates rev cleanly.
+        await tester.tap(find.byKey(const Key('memory-file-shared/MEMORY.md')));
+        await tester.pumpAndSettle();
+        expect(
+          ds.journalPathsRequested.any((p) => p != null && p.startsWith('shared/')),
+          isFalse,
+        );
+        await tester.enterText(
+          find.byKey(const Key('memory-editor')),
+          '# Shared\nUpdated shared note.',
+        );
+        await tester.pump();
+        await tester.tap(find.byKey(const Key('memory-save')));
+        await tester.pumpAndSettle();
+        expect(find.text('rev 2'), findsWidgets);
+        expect(
+          ds.journalPathsRequested.any((p) => p != null && p.startsWith('shared/')),
+          isFalse,
+        );
       },
     );
 
     testWidgets(
-      'FL-MEMORY AC2 activating memory-undo restores previous memory revision',
+      'FL-MEMORY AC2 activating memory-undo restores previous revision, skips undo:* rows on second undo, and sends targetRev/archiveOnRev1 on knowledge layers',
       (WidgetTester tester) async {
         tester.view.physicalSize = const Size(1280, 900);
         tester.view.devicePixelRatio = 1.0;
@@ -422,18 +567,47 @@ void main() {
         );
         await tester.pumpAndSettle();
 
+        // Initial load passes path filter to listMemoryJournal.
+        expect(ds.journalPathsRequested.first, equals('MEMORY.md'));
+
+        // First undo reverts latest non-undo entry (`...00002`).
         await tester.tap(find.byKey(const Key('memory-undo')));
         await tester.pumpAndSettle();
         expect(ds.undoCalls, equals(1));
+        expect(ds.lastMemoryUndoJournalId, equals('01J00000000000000000000002'));
         expect(
           find.textContaining('Restored previous memory.'),
           findsOneWidget,
         );
+
+        // Second undo skips `undo:...00002` and `...00002`, reverting `...00001` instead of redoing!
+        await tester.tap(find.byKey(const Key('memory-undo')));
+        await tester.pumpAndSettle();
+        expect(ds.undoCalls, equals(2));
+        expect(ds.lastMemoryUndoJournalId, equals('01J00000000000000000000001'));
+
+        // Task knowledge rev == 2 undo passes targetRev = 1 and refreshes revisions.
+        await tester.tap(find.byKey(const Key('memory-layer-task_knowledge')));
+        await tester.pumpAndSettle();
+        final revsBeforeTaskUndo = ds.revisionListCalls;
+        await tester.tap(find.byKey(const Key('memory-undo')));
+        await tester.pumpAndSettle();
+        expect(ds.lastKnowledgeUndoRequest?.targetRev, equals(1));
+        expect(ds.lastKnowledgeUndoRequest?.expectedRev, equals(2));
+        expect(ds.revisionListCalls, greaterThan(revsBeforeTaskUndo));
+
+        // Global knowledge rev == 1 undo passes archiveOnRev1: true and omits targetRev.
+        await tester.tap(find.byKey(const Key('memory-layer-global_knowledge')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('memory-undo')));
+        await tester.pumpAndSettle();
+        expect(ds.lastKnowledgeUndoRequest?.archiveOnRev1, isTrue);
+        expect(ds.lastKnowledgeUndoRequest?.targetRev, isNull);
       },
     );
 
     testWidgets(
-      'FL-MEMORY AC3 renders 403/500 error with retry recovery and offline state cleanly',
+      'FL-MEMORY AC3 renders 403/500 error with retry recovery and offline fallback with online auto-reload',
       (WidgetTester tester) async {
         tester.view.physicalSize = const Size(1280, 900);
         tester.view.devicePixelRatio = 1.0;
@@ -456,15 +630,43 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.byKey(const Key('screen-state-ready')), findsOneWidget);
 
+        final offlineDs = _FakeMemoryDataSource();
+        final container = ProviderContainer(
+          overrides: [
+            buildInfoProvider.overrideWithValue(_testBuildInfo),
+            memoryDataSourceProvider.overrideWithValue(offlineDs),
+            shellPermissionsProvider.overrideWith(
+              (ref) async => _ownerPermissions(),
+            ),
+            allEventsProvider.overrideWith(
+              (ref) => const Stream<HugoEvent>.empty(),
+            ),
+            connectivityStatusProvider.overrideWith(_OfflineConnectivity.new),
+          ],
+        );
+        addTearDown(container.dispose);
+
         await tester.pumpWidget(
-          _wrap(
-            dataSource: _FakeMemoryDataSource(),
-            permissions: _ownerPermissions(),
-            initialConnectivity: ConnectivityStatus.offline,
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp(
+              theme: HugoTheme.light(),
+              home: const Scaffold(
+                body: MemoryScreen(botId: 'bot_atlas', animateSkeleton: false),
+              ),
+            ),
           ),
         );
         await tester.pumpAndSettle();
         expect(find.byKey(const Key('screen-state-offline')), findsOneWidget);
+        expect(offlineDs.listCalls, equals(0));
+
+        container
+            .read(connectivityStatusProvider.notifier)
+            .setStatus(ConnectivityStatus.online);
+        await tester.pumpAndSettle();
+        expect(offlineDs.listCalls, greaterThanOrEqualTo(1));
+        expect(find.byKey(const Key('screen-state-ready')), findsOneWidget);
       },
     );
 
@@ -509,7 +711,7 @@ void main() {
     );
 
     testWidgets(
-      'FL-MEMORY AC5 switches multi-layer tabs, opens learning journal with run provenance, toggles memory, and handles MemoryChangedEvent',
+      'FL-MEMORY AC5 exercises memory-layer-tab, structured agent_knowledge (excluding mirrored keys), learning journal, memory-toggle UI change, and MemoryChangedEvent UI conflict banner',
       (WidgetTester tester) async {
         tester.view.physicalSize = const Size(1280, 900);
         tester.view.devicePixelRatio = 1.0;
@@ -533,6 +735,27 @@ void main() {
         );
         await tester.pumpAndSettle();
 
+        expect(find.byKey(const Key('memory-layer-tab')), findsOneWidget);
+
+        // Mirrored agent_knowledge entry (`MEMORY.md`) is excluded; non-mirrored entry renders & edits with scopeId == botId.
+        expect(
+          find.byKey(const Key('knowledge-entry-kn_mirrored_memory_md')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const Key('knowledge-entry-kn_agent_custom_1')),
+          findsOneWidget,
+        );
+        await tester.tap(
+          find.byKey(const Key('knowledge-entry-kn_agent_custom_1')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.textContaining('Triage P0s first.'), findsOneWidget);
+        await tester.tap(find.byKey(const Key('memory-save')));
+        await tester.pumpAndSettle();
+        expect(ds.lastKnowledgePutRequest?.scopeId, equals('bot_atlas'));
+
+        // Switch layers via memory-layer-tab items.
         await tester.tap(find.byKey(const Key('memory-layer-task_knowledge')));
         await tester.pumpAndSettle();
         expect(
@@ -547,10 +770,15 @@ void main() {
         expect(find.byKey(const Key('memory-journal-panel')), findsOneWidget);
         expect(find.textContaining('run_88'), findsOneWidget);
 
+        // Toggle memory switch and assert visible pill + banner state change.
+        expect(find.text('Memory On'), findsOneWidget);
         await tester.tap(find.byKey(const Key('memory-toggle')));
         await tester.pumpAndSettle();
         expect(ds.toggleCalls, equals(1));
+        expect(find.text('Memory Off'), findsOneWidget);
+        expect(find.text('Bot memory paused.'), findsOneWidget);
 
+        // Emit live MemoryChangedEvent and assert visible conflict banner appears.
         eventsController.add(
           MemoryChangedEvent(
             accountId: 'acct_acme',
@@ -563,6 +791,8 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
+        expect(find.byKey(const Key('memory-conflict-banner')), findsOneWidget);
+        expect(find.textContaining('New revision (5)'), findsOneWidget);
 
         expect(
           logger.records.any((r) => r.event == kMemoryLogEvent),
@@ -572,7 +802,7 @@ void main() {
     );
 
     testWidgets(
-      'FL-MEMORY AC6 renders loading and empty states cleanly and satisfies static NFR invariants',
+      'FL-MEMORY AC6 renders loading and empty states cleanly and satisfies full static NFR-1 invariants',
       (WidgetTester tester) async {
         final completer = Completer<List<MemoryFile>>();
         final emptyDs = _FakeMemoryDataSource(
@@ -592,18 +822,39 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.byKey(const Key('screen-state-empty')), findsOneWidget);
 
-        final dir = Directory('${Directory.current.path}/lib/features/memory');
+        final appDir = _locateAppDir();
+        final dir = Directory('${appDir.path}/lib/features/memory');
+        expect(dir.existsSync(), isTrue);
         final files = dir
             .listSync(recursive: true)
             .whereType<File>()
-            .where((f) => f.path.endsWith('.dart'));
+            .where((f) => f.path.endsWith('.dart'))
+            .toList(growable: false);
+        expect(files, isNotEmpty);
+
+        final forbiddenTelemetry = RegExp(
+          r'\b(datadog|dd_trace|statsd|prometheus|firebase_analytics|sentry_flutter|mixpanel)\b',
+          caseSensitive: false,
+        );
+        final forbiddenRoleCheck = RegExp(
+          r'''(\brole\s*(?:==|!=)\s*['"](?:owner|admin|member|viewer|auditor|operator)['"]|\b(?:isAdmin|isOwner|isOperator|isViewer|isMember)\b)''',
+          caseSensitive: false,
+        );
+        final forbiddenHandwrittenDto = RegExp(r'factory\s+\w+\.fromJson\s*\(');
+        final forbiddenHardcodedVersion = RegExp(
+          r'''['"]v?\d+\.\d+\.\d+\.\d+\.[0-9a-f]{7,}['"]''',
+        );
+        final forbiddenDirectHttp = RegExp(
+          r'\b(package:http/|HttpClient\s*\(|Dio\s*\()',
+        );
+
         for (final file in files) {
           final src = file.readAsStringSync();
-          expect(
-            RegExp(r'\b(role\s*==|\.role\b|isAdmin\b|isOwner\b)').hasMatch(src),
-            isFalse,
-          );
-          expect(RegExp(r'factory\s+\w+\.fromJson\s*\(').hasMatch(src), isFalse);
+          expect(forbiddenTelemetry.hasMatch(src), isFalse);
+          expect(forbiddenRoleCheck.hasMatch(src), isFalse);
+          expect(forbiddenHandwrittenDto.hasMatch(src), isFalse);
+          expect(forbiddenHardcodedVersion.hasMatch(src), isFalse);
+          expect(forbiddenDirectHttp.hasMatch(src), isFalse);
           expect(src.contains('../models/'), isFalse);
           expect(src.contains('../devices/'), isFalse);
         }

@@ -67,13 +67,12 @@ class _MemoryScreenState extends ConsumerState<MemoryScreen> {
     // Enforce D-043: members (knowledge:write without knowledge:admin) cannot
     // edit global_knowledge directly.
     final bool canEditActiveLayer;
-    switch (state.activeLayer) {
-      case KnowledgeLayer.agentKnowledge:
-        canEditActiveLayer = canWriteMemory;
-      case KnowledgeLayer.taskKnowledge:
-        canEditActiveLayer = canWriteKnowledge;
-      case KnowledgeLayer.globalKnowledge:
-        canEditActiveLayer = canAdminKnowledge;
+    if (state.isGlobalLayer) {
+      canEditActiveLayer = canAdminKnowledge;
+    } else if (state.isEditingKnowledgeEntry) {
+      canEditActiveLayer = canWriteKnowledge;
+    } else {
+      canEditActiveLayer = canWriteMemory;
     }
 
     final isOffline = state.status == HugoScreenStatus.offline;
@@ -279,7 +278,9 @@ class _MemoryScreenState extends ConsumerState<MemoryScreen> {
                             onSave: () => controller.saveDraft(
                               hasGlobalAdmin: canAdminKnowledge,
                             ),
-                            onUndo: () => controller.undoLatest(),
+                            onUndo: () => controller.undoLatest(
+                              hasGlobalAdmin: canAdminKnowledge,
+                            ),
                           ),
                         ),
                       ],
@@ -303,7 +304,9 @@ class _MemoryScreenState extends ConsumerState<MemoryScreen> {
                           onSave: () => controller.saveDraft(
                             hasGlobalAdmin: canAdminKnowledge,
                           ),
-                          onUndo: () => controller.undoLatest(),
+                          onUndo: () => controller.undoLatest(
+                            hasGlobalAdmin: canAdminKnowledge,
+                          ),
                         ),
                       ],
                     ),
@@ -313,8 +316,10 @@ class _MemoryScreenState extends ConsumerState<MemoryScreen> {
                       state: state,
                       canUndo: canEditActiveLayer && !isOffline,
                       isUndoing: state.isUndoing,
-                      onUndoRevision: (String id) =>
-                          controller.undoLatest(journalId: id),
+                      onUndoRevision: (String id) => controller.undoLatest(
+                        journalId: id,
+                        hasGlobalAdmin: canAdminKnowledge,
+                      ),
                     ),
                   ],
                 ],
@@ -413,7 +418,7 @@ class _MemoryHeader extends StatelessWidget {
               leadingIcon: Icons.history,
               variant: HugoButtonVariant.secondary,
               size: HugoButtonSize.sm,
-              onPressed: onToggleJournal,
+              onPressed: state.isSelectedFileShared ? null : onToggleJournal,
             ),
           ],
         ),
@@ -435,6 +440,7 @@ class _MemorySidebarList extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final tokens = context.hugoTokens;
     if (state.isAgentLayer) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -445,7 +451,8 @@ class _MemorySidebarList extends StatelessWidget {
               key: ValueKey<String>('memory-file-${state.files[i].path}'),
               title: state.files[i].path,
               subtitle: 'rev ${state.files[i].rev}',
-              selected: state.files[i].path == state.selectedFile?.path,
+              selected: !state.isEditingKnowledgeEntry &&
+                  state.files[i].path == state.selectedFile?.path,
               trailing: HugoStatusPill(
                 kind: state.files[i].path.startsWith('shared/')
                     ? HugoStatusKind.info
@@ -456,6 +463,34 @@ class _MemorySidebarList extends StatelessWidget {
               ),
               onTap: () => onSelectFile(state.files[i].path),
             ),
+          ],
+          if (state.knowledgeEntries.isNotEmpty) ...<Widget>[
+            if (state.files.isNotEmpty) const SizedBox(height: 14),
+            Text(
+              'Structured agent knowledge',
+              style: TextStyle(
+                fontSize: tokens.typeCaptionSize,
+                color: tokens.inkSecondary,
+              ),
+            ),
+            const SizedBox(height: 8),
+            for (var i = 0; i < state.knowledgeEntries.length; i++) ...<Widget>[
+              if (i > 0) const SizedBox(height: 8),
+              HugoListRow(
+                key: ValueKey<String>(
+                  'knowledge-entry-${state.knowledgeEntries[i].id}',
+                ),
+                title: state.knowledgeEntries[i].title,
+                subtitle:
+                    '${state.knowledgeEntries[i].key} · rev ${state.knowledgeEntries[i].rev}',
+                selected: state.isEditingKnowledgeEntry &&
+                    state.knowledgeEntries[i].id ==
+                        state.selectedKnowledgeEntry?.id,
+                trailing:
+                    _knowledgeStatusPill(state.knowledgeEntries[i].status),
+                onTap: () => onSelectEntry(state.knowledgeEntries[i].id),
+              ),
+            ],
           ],
         ],
       );
@@ -506,9 +541,9 @@ class _MemoryEditorCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = context.hugoTokens;
-    final title = state.isAgentLayer
-        ? (state.selectedFile?.path ?? 'MEMORY.md')
-        : (state.selectedKnowledgeEntry?.title ?? state.activeLayer.value);
+    final title = state.isEditingKnowledgeEntry
+        ? (state.selectedKnowledgeEntry?.title ?? state.activeLayer.value)
+        : (state.selectedFile?.path ?? 'MEMORY.md');
 
     return Container(
       padding: const EdgeInsets.all(16),
@@ -630,7 +665,7 @@ class _LearningChangelogPanel extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 10),
-          if (state.isAgentLayer) ...<Widget>[
+          if (!state.isEditingKnowledgeEntry) ...<Widget>[
             if (state.memoryJournal.isEmpty)
               Text(
                 'No learning revisions recorded for this bot yet.',
@@ -647,7 +682,9 @@ class _LearningChangelogPanel extends StatelessWidget {
                   runId: entry.runId,
                   before: entry.before,
                   after: entry.after,
-                  canUndo: canUndo,
+                  canUndo: canUndo &&
+                      !entry.actor.startsWith('undo:') &&
+                      !state.undoneJournalIds.contains(entry.id),
                   isUndoing: isUndoing,
                   onUndo: () => onUndoRevision(entry.id),
                 ),

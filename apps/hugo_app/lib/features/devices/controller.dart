@@ -236,9 +236,15 @@ class DevicesState {
 /// Riverpod controller for `FL-DEVICES` (`S16`, `/devices`).
 class DevicesController extends Notifier<DevicesState> {
   int _loadGeneration = 0;
+  bool _hasLoadedData = false;
 
   @override
   DevicesState build() {
+    _loadGeneration += 1;
+    _hasLoadedData = false;
+    ref.watch(authStateProvider);
+    ref.watch(activeAccountIdProvider);
+
     ref.listen<ConnectivityStatus>(
       connectivityStatusProvider,
       (ConnectivityStatus? prev, ConnectivityStatus next) {
@@ -248,11 +254,14 @@ class DevicesController extends Notifier<DevicesState> {
           state = state.copyWith(status: HugoScreenStatus.offline);
         } else if (next == ConnectivityStatus.online &&
             state.status == HugoScreenStatus.offline) {
-          state = state.copyWith(
-            status: state.devices.isEmpty
-                ? HugoScreenStatus.empty
-                : HugoScreenStatus.ready,
-          );
+          if (_hasLoadedData) {
+            state = state.copyWith(
+              status: state.devices.isEmpty
+                  ? HugoScreenStatus.empty
+                  : HugoScreenStatus.ready,
+            );
+          }
+          unawaited(load());
         }
       },
     );
@@ -352,6 +361,7 @@ class DevicesController extends Notifier<DevicesState> {
       if (!ref.mounted || gen != _loadGeneration) return;
       final selectedId = _resolveSelectedId(devices, state.selectedDeviceId);
 
+      _hasLoadedData = true;
       state = state.copyWith(
         status:
             devices.isEmpty ? HugoScreenStatus.empty : HugoScreenStatus.ready,
@@ -446,7 +456,12 @@ class DevicesController extends Notifier<DevicesState> {
       );
       if (!ref.mounted) return false;
 
-      // Refresh linked devices so the approved device appears immediately.
+      // Reload real devices; the Device record is created by the backend only
+      // once the remote device completes `POST /api/v1/devices/link/poll`.
+      final previousIds = state.devices
+          .map((Device d) => d.id)
+          .whereType<String>()
+          .toSet();
       List<Device> devices = state.devices;
       try {
         devices = await dataSource.listDevices();
@@ -455,30 +470,31 @@ class DevicesController extends Notifier<DevicesState> {
       }
       if (!ref.mounted) return false;
 
-      // If the device has not finished polling yet, represent the approved
-      // entry visibly so the user sees it listed as linked.
+      Device? newlyLinked;
+      for (final d in devices) {
+        if (d.id != null && !previousIds.contains(d.id)) {
+          newlyLinked = d;
+          break;
+        }
+      }
+      final selectedId = newlyLinked?.id ??
+          _resolveSelectedId(devices, state.selectedDeviceId);
       final trimmedName = deviceName?.trim();
-      final effectiveDevices = devices.isNotEmpty && devices.length > state.devices.length
-          ? devices
-          : <Device>[
-              Device(
-                id: 'linked-${resp.userCode}',
-                name: (trimmedName != null && trimmedName.isNotEmpty)
-                    ? trimmedName
-                    : 'Linked device (${resp.userCode})',
-                kind: kind ?? 'desktop',
-                createdAt: DateTime.now().toUtc(),
-                expiresAt: resp.expiresAt,
-              ),
-              ...devices,
-            ];
+      final label = (trimmedName != null && trimmedName.isNotEmpty)
+          ? '$trimmedName (${resp.userCode})'
+          : 'Code ${resp.userCode}';
+      final banner = newlyLinked != null
+          ? 'Device linked and approved ($label).'
+          : '$label approved — waiting for the device to finish connecting.';
 
       state = state.copyWith(
         isSubmitting: false,
-        status: HugoScreenStatus.ready,
-        devices: effectiveDevices,
-        selectedDeviceId: effectiveDevices.first.id,
-        bannerMessage: 'Device linked and approved.',
+        status:
+            devices.isEmpty ? HugoScreenStatus.empty : HugoScreenStatus.ready,
+        devices: devices,
+        selectedDeviceId: selectedId,
+        clearSelectedDeviceId: selectedId == null,
+        bannerMessage: banner,
       );
       _emitLog(
         level: 'info',
@@ -493,6 +509,10 @@ class DevicesController extends Notifier<DevicesState> {
         msg = 'Link code expired — request a fresh code on the device.';
       } else if (err.statusCode == 409) {
         msg = 'This link code has already been approved.';
+      } else if (err.statusCode == 404) {
+        msg = 'Link code not found — check the code displayed on your device.';
+      } else if (err.statusCode == 422) {
+        msg = 'Invalid link code format — enter the 8-character XXXX-XXXX code.';
       } else if (err.statusCode == 403) {
         msg = 'Permission denied (403) while approving device link.';
       } else {
@@ -509,6 +529,17 @@ class DevicesController extends Notifier<DevicesState> {
         outcome: 'device_approve_error_${err.statusCode ?? 'unknown'}',
       );
       return false;
+    } catch (_) {
+      if (!ref.mounted) return false;
+      state = state.copyWith(
+        isSubmitting: false,
+        approveError: 'Unable to approve device link.',
+      );
+      return false;
+    } finally {
+      if (ref.mounted && state.isSubmitting) {
+        state = state.copyWith(isSubmitting: false);
+      }
     }
   }
 
@@ -546,6 +577,16 @@ class DevicesController extends Notifier<DevicesState> {
             ? 'Permission denied (403) while revoking device.'
             : err.message,
       );
+    } catch (_) {
+      if (!ref.mounted) return;
+      state = state.copyWith(
+        isSubmitting: false,
+        bannerMessage: 'Unable to revoke device.',
+      );
+    } finally {
+      if (ref.mounted && state.isSubmitting) {
+        state = state.copyWith(isSubmitting: false);
+      }
     }
   }
 
@@ -585,6 +626,16 @@ class DevicesController extends Notifier<DevicesState> {
         isSubmitting: false,
         bannerMessage: err.message,
       );
+    } catch (_) {
+      if (!ref.mounted) return;
+      state = state.copyWith(
+        isSubmitting: false,
+        bannerMessage: 'Unable to submit re-authorization decision.',
+      );
+    } finally {
+      if (ref.mounted && state.isSubmitting) {
+        state = state.copyWith(isSubmitting: false);
+      }
     }
   }
 
@@ -598,6 +649,6 @@ class DevicesController extends Notifier<DevicesState> {
 }
 
 final devicesControllerProvider =
-    NotifierProvider<DevicesController, DevicesState>(
+    NotifierProvider.autoDispose<DevicesController, DevicesState>(
   DevicesController.new,
 );

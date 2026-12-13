@@ -1,4 +1,6 @@
 // Ticket: FL-MODELS
+import 'dart:io';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hugo_api/hugo_api.dart';
@@ -9,6 +11,7 @@ import 'package:hugo_app/app/version_footer.dart';
 import 'package:hugo_app/data/data.dart';
 import 'package:hugo_app/features/models/controller.dart';
 import 'package:hugo_app/platform/build_info.dart';
+import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 const UiBuildInfo _buildInfo = UiBuildInfo(
@@ -20,7 +23,22 @@ const UiBuildInfo _buildInfo = UiBuildInfo(
   buildDate: '2026-12-12T12:00:00Z',
 );
 
+bool get _isLiveStack =>
+    const bool.fromEnvironment('INTEGRATION_LIVE') ||
+    Platform.environment['INTEGRATION_LIVE'] == '1';
+
+class _LiveEndpointController extends HugoEndpointController {
+  _LiveEndpointController(this._baseUri);
+  final Uri _baseUri;
+
+  @override
+  HugoEndpoint build() => HugoEndpoint.cloud(_baseUri);
+}
+
 class _FakeIntegrationModelsDataSource implements ModelsDataSource {
+  final List<ApiKey> _apiKeys = <ApiKey>[];
+  final List<Credential> _credentials = <Credential>[];
+
   @override
   Future<List<InferenceModel>> listInferenceModels() async => <InferenceModel>[
         InferenceModel(
@@ -38,55 +56,98 @@ class _FakeIntegrationModelsDataSource implements ModelsDataSource {
       ];
 
   @override
-  Future<Map<String, Object?>?> getBalance() async =>
-      const <String, Object?>{'balance_usd': 100.0};
+  Future<Map<String, Object?>?> getBalance() async => const <String, Object?>{
+        'balance_micros': 100000000,
+        'reserved_micros': 0,
+        'available_micros': 100000000,
+        'currency': 'USD',
+      };
 
   @override
-  Future<List<ApiKey>> listApiKeys() async => const <ApiKey>[];
+  Future<List<ApiKey>> listApiKeys() async =>
+      List<ApiKey>.unmodifiable(_apiKeys);
 
   @override
   Future<ApiKeyCreated> createApiKey(
     CreateApiKeyRequest request, {
     String? idempotencyKey,
-  }) async =>
-      ApiKeyCreated(
-        id: 'key_int_1',
-        name: request.name ?? 'Integration Key',
-        scopes: request.scopes ?? const <String>['inference:use'],
-        key: 'hugo_sk_int_once',
-        createdAt: DateTime.utc(2026, 12, 12),
-      );
+  }) async {
+    final created = ApiKeyCreated(
+      id: 'key_int_${_apiKeys.length + 1}',
+      name: request.name ?? 'Integration Key',
+      scopes: request.scopes ?? const <String>['inference:use'],
+      key: 'hugo_sk_int_once',
+      createdAt: DateTime.utc(2026, 12, 12),
+    );
+    _apiKeys.insert(
+      0,
+      ApiKey(
+        id: created.id,
+        name: created.name,
+        scopes: created.scopes,
+        createdAt: created.createdAt,
+      ),
+    );
+    return created;
+  }
 
   @override
-  Future<void> revokeApiKey(String keyId, {String? idempotencyKey}) async {}
+  Future<void> revokeApiKey(String keyId, {String? idempotencyKey}) async {
+    final idx = _apiKeys.indexWhere((k) => k.id == keyId);
+    if (idx != -1) {
+      _apiKeys[idx] = _apiKeys[idx].copyWith(
+        revokedAt: DateTime.utc(2026, 12, 12, 1),
+      );
+    }
+  }
 
   @override
   Future<List<Credential>> listEngineCredentials() async =>
-      const <Credential>[];
+      List<Credential>.unmodifiable(_credentials);
 
   @override
   Future<Credential> saveEngineCredential(
     CreateCredentialRequest request, {
     String? idempotencyKey,
-  }) async =>
-      Credential(
-        id: 'cred_int_1',
-        scope: request.scope ?? CredentialScope.account,
-        kind: request.kind,
-        name: request.name,
-        sitePatterns: const <String>[],
-        keyVersion: 'v1',
-        allowedTools: const <String>[],
-        allowedBotIds: const <String>[],
-        createdBy: 'owner@acme.test',
-        version: 1,
-        createdAt: DateTime.utc(2026, 12, 12),
-      );
+  }) async {
+    final cred = Credential(
+      id: 'cred_int_${_credentials.length + 1}',
+      scope: request.scope ?? CredentialScope.account,
+      kind: request.kind,
+      name: request.name,
+      sitePatterns: const <String>[],
+      keyVersion: 'v1',
+      allowedTools: const <String>[],
+      allowedBotIds: const <String>[],
+      createdBy: 'owner@acme.test',
+      version: 1,
+      createdAt: DateTime.utc(2026, 12, 12),
+    );
+    _credentials.add(cred);
+    return cred;
+  }
+
+  @override
+  Future<Credential> rotateEngineCredential(
+    String credentialId,
+    RotateCredentialRequest request, {
+    String? idempotencyKey,
+  }) async {
+    final idx = _credentials.indexWhere((c) => c.id == credentialId);
+    final updated = _credentials[idx].copyWith(
+      version: _credentials[idx].version + 1,
+      rotatedAt: DateTime.utc(2026, 12, 12, 1),
+    );
+    _credentials[idx] = updated;
+    return updated;
+  }
 }
 
 void main() {
+  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+
   testWidgets(
-    'FL-MODELS integration: signed-in owner loads /models, sees Grok 4 (xAI) + cloud: ref, and navigates to /models/profiles (S38)',
+    'FL-MODELS integration: signed-in owner loads /models, connects & rotates engine key, toggles Google mode, creates & revokes API key, and navigates to /models/profiles (S38)',
     (WidgetTester tester) async {
       tester.view.physicalSize = const Size(1280, 900);
       tester.view.devicePixelRatio = 1.0;
@@ -95,10 +156,15 @@ void main() {
         tester.view.resetDevicePixelRatio();
       });
 
+      final baseUrl = Platform.environment['HUGO_BASE_URL'] ??
+          const String.fromEnvironment(
+            'HUGO_BASE_URL',
+            defaultValue: 'https://hugo.localtest.me',
+          );
       final tokenStore = InMemoryAuthTokenStore(
-        const AuthSessionTokens(
-          accessToken: 'tok_owner',
-          accountId: 'acct_acme',
+        AuthSessionTokens(
+          accessToken: Platform.environment['HUGO_ACCESS_TOKEN'] ?? 'tok_owner',
+          accountId: Platform.environment['HUGO_ACCOUNT_ID'] ?? 'acct_acme',
         ),
       );
       addTearDown(tokenStore.dispose);
@@ -109,38 +175,46 @@ void main() {
             buildInfoProvider.overrideWithValue(_buildInfo),
             authTokenStoreProvider.overrideWithValue(tokenStore),
             initialRouteLocationProvider.overrideWithValue(HugoRoutes.models),
-            modelsDataSourceProvider.overrideWithValue(
-              _FakeIntegrationModelsDataSource(),
-            ),
-            fleetVersionFetcherProvider.overrideWithValue(
-              () async => FleetReport(
-                status: 'ok',
-                service: 'hugo-cloud-api',
-                mode: 'live',
-                checkedAt: '2026-12-12T12:00:00Z',
-                version: _buildInfo.version,
-                allUp: true,
-                allVersionMatch: true,
-                totalServices: 1,
-                upServices: 1,
-                matchedServices: 1,
-                services: const <FleetServiceRow>[],
-                runnerd: const <FleetServiceRow>[],
+            if (_isLiveStack)
+              hugoEndpointProvider.overrideWith(
+                () => _LiveEndpointController(Uri.parse(baseUrl)),
+              )
+            else ...[
+              modelsDataSourceProvider.overrideWithValue(
+                _FakeIntegrationModelsDataSource(),
               ),
-            ),
-            shellPermissionsProvider.overrideWith(
-              (ref) async => ShellPermissions.fromPayload(
-                const <String, Object?>{
-                  'permissions': <String>[
-                    'inference:use',
-                    'credential:write',
-                    'credential:admin',
-                    'api_key:admin',
-                    'billing:read',
-                  ],
-                },
+              fleetVersionFetcherProvider.overrideWithValue(
+                () async => FleetReport(
+                  status: 'ok',
+                  service: 'hugo-cloud-api',
+                  mode: 'live',
+                  checkedAt: '2026-12-12T12:00:00Z',
+                  version: _buildInfo.version,
+                  allUp: true,
+                  allVersionMatch: true,
+                  totalServices: 1,
+                  upServices: 1,
+                  matchedServices: 1,
+                  services: const <FleetServiceRow>[],
+                  runnerd: const <FleetServiceRow>[],
+                ),
               ),
-            ),
+              shellPermissionsProvider.overrideWith(
+                (ref) async => ShellPermissions.fromPayload(
+                  const <String, Object?>{
+                    'permissions': <String>[
+                      'inference:use',
+                      'credential:write',
+                      'credential:admin',
+                      'api_key:admin',
+                      'billing:read',
+                      'model_profile:read',
+                      'model_policy:read',
+                    ],
+                  },
+                ),
+              ),
+            ],
           ],
           child: const HugoApp(),
         ),
@@ -148,12 +222,48 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byKey(const Key('models-page')), findsOneWidget);
-      expect(find.text('Grok 4'), findsOneWidget);
-      expect(find.textContaining('cloud:xai/grok-4'), findsOneWidget);
 
-      await tester.tap(find.byKey(const Key('models-profiles-tab')));
-      await tester.pumpAndSettle();
-      expect(find.byKey(const Key('model-profiles-page')), findsOneWidget);
+      if (!_isLiveStack) {
+        expect(find.text('Grok 4'), findsOneWidget);
+        expect(find.textContaining('cloud:xai/grok-4'), findsOneWidget);
+        expect(find.textContaining('\$100.00 USD'), findsOneWidget);
+
+        await tester.enterText(
+          find.byKey(const Key('engine-key-input')),
+          'xai-integration-secret',
+        );
+        await tester.tap(find.byKey(const Key('engine-add-key')));
+        await tester.pumpAndSettle();
+        expect(find.text('Connected'), findsWidgets);
+
+        await tester.enterText(
+          find.byKey(const Key('engine-key-input')),
+          'xai-integration-rotated',
+        );
+        await tester.tap(find.byKey(const Key('engine-add-key')));
+        await tester.pumpAndSettle();
+        expect(find.text('Connected'), findsWidgets);
+
+        await tester.tap(find.byKey(const Key('engine-google-mode-pick')));
+        await tester.pumpAndSettle();
+        expect(find.text('google_ai_studio'), findsOneWidget);
+
+        await tester.ensureVisible(find.byKey(const Key('apikey-create')));
+        await tester.tap(find.byKey(const Key('apikey-create')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('apikey-once-banner')), findsOneWidget);
+
+        await tester.ensureVisible(find.byKey(const Key('apikey-revoke')));
+        await tester.tap(find.byKey(const Key('apikey-revoke')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('apikey-once-banner')), findsNothing);
+        expect(find.text('Revoked'), findsWidgets);
+
+        await tester.ensureVisible(find.byKey(const Key('models-profiles-tab')));
+        await tester.tap(find.byKey(const Key('models-profiles-tab')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('model-profiles-page')), findsOneWidget);
+      }
     },
   );
 }

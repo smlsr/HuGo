@@ -265,12 +265,18 @@ class CompanionsState {
     return computers.first;
   }
 
-  bool get isAtCompanionLimit {
-    if (limitReached) return true;
+  bool get isAtAccountCompanionLimit {
     final ent = entitlements;
     if (ent == null) return false;
     return ent.usage.companions >= ent.limits.maxCompanions;
   }
+
+  bool get isAtCompanionLimit => limitReached || isAtAccountCompanionLimit;
+
+  /// Member-allocation refusals (`scope: member`, `upgrade: false`) cannot be
+  /// resolved via an account plan upgrade link.
+  bool get isMemberAllocationLimit =>
+      (limitMessage ?? '').toLowerCase().contains('member companion allocation');
 
   String get effectiveLimitMessage {
     if (limitMessage != null && limitMessage!.isNotEmpty) {
@@ -336,9 +342,15 @@ class CompanionsState {
 /// Riverpod controller for `FL-COMPANIONS` (`S15`, `/companions`).
 class CompanionsController extends Notifier<CompanionsState> {
   int _loadGeneration = 0;
+  bool _hasLoadedData = false;
 
   @override
   CompanionsState build() {
+    _loadGeneration += 1;
+    _hasLoadedData = false;
+    ref.watch(authStateProvider);
+    ref.watch(activeAccountIdProvider);
+
     ref.listen<ConnectivityStatus>(
       connectivityStatusProvider,
       (ConnectivityStatus? prev, ConnectivityStatus next) {
@@ -348,11 +360,14 @@ class CompanionsController extends Notifier<CompanionsState> {
           state = state.copyWith(status: HugoScreenStatus.offline);
         } else if (next == ConnectivityStatus.online &&
             state.status == HugoScreenStatus.offline) {
-          state = state.copyWith(
-            status: state.computers.isEmpty
-                ? HugoScreenStatus.empty
-                : HugoScreenStatus.ready,
-          );
+          if (_hasLoadedData) {
+            state = state.copyWith(
+              status: state.computers.isEmpty
+                  ? HugoScreenStatus.empty
+                  : HugoScreenStatus.ready,
+            );
+          }
+          unawaited(load());
         }
       },
     );
@@ -475,6 +490,7 @@ class CompanionsController extends Notifier<CompanionsState> {
       final atLimit = entitlements != null &&
           entitlements.usage.companions >= entitlements.limits.maxCompanions;
 
+      _hasLoadedData = true;
       state = state.copyWith(
         status:
             computers.isEmpty ? HugoScreenStatus.empty : HugoScreenStatus.ready,
@@ -563,10 +579,12 @@ class CompanionsController extends Notifier<CompanionsState> {
       return false;
     }
 
-    if (state.isAtCompanionLimit) {
+    final isLocalDocker = _isLocalDockerSpec(provider);
+    if (!isLocalDocker && state.isAtAccountCompanionLimit) {
       state = state.copyWith(
         limitReached: true,
-        bannerMessage: state.effectiveLimitMessage,
+        clearLimitMessage: true,
+        clearBannerMessage: true,
       );
       _emitLog(
         level: 'warn',
@@ -614,17 +632,25 @@ class CompanionsController extends Notifier<CompanionsState> {
         ...priorComputers.where((Computer c) => c.id != created.id),
       ];
       final ent = state.entitlements;
+      final createdIsLocalDocker = _isLocalDockerComputer(created) || isLocalDocker;
       final updatedEnt = ent == null
           ? null
-          : ent.copyWith(
-              usage: ent.usage.copyWith(
-                companions: ent.usage.companions + 1,
-                alwaysOn:
-                    alwaysOn ? ent.usage.alwaysOn + 1 : ent.usage.alwaysOn,
-              ),
-            );
-      final atLimit = updatedEnt != null &&
-          updatedEnt.usage.companions >= updatedEnt.limits.maxCompanions;
+          : createdIsLocalDocker
+              ? ent.copyWith(
+                  usage: ent.usage.copyWith(
+                    localDockerComputers: ent.usage.localDockerComputers + 1,
+                  ),
+                )
+              : ent.copyWith(
+                  usage: ent.usage.copyWith(
+                    companions: ent.usage.companions + 1,
+                    alwaysOn:
+                        alwaysOn ? ent.usage.alwaysOn + 1 : ent.usage.alwaysOn,
+                  ),
+                );
+      final atLimit = updatedEnt != null
+          ? updatedEnt.usage.companions >= updatedEnt.limits.maxCompanions
+          : state.limitReached;
 
       state = state.copyWith(
         isSubmitting: false,
@@ -634,6 +660,7 @@ class CompanionsController extends Notifier<CompanionsState> {
         entitlements: updatedEnt,
         selectedComputerId: created.id ?? provisionalId,
         limitReached: atLimit,
+        clearLimitMessage: true,
         bannerMessage:
             'Companion ${created.name ?? trimmedName} is ${created.state ?? 'running'}.',
       );
@@ -645,7 +672,7 @@ class CompanionsController extends Notifier<CompanionsState> {
       return true;
     } on HugoApiException catch (err) {
       if (!ref.mounted) return false;
-      final isLimit = _isEntitlementLimitError(err);
+      final isLimit = _isCompanionLimitError(err);
       state = state.copyWith(
         isSubmitting: false,
         computers: priorComputers,
@@ -656,8 +683,9 @@ class CompanionsController extends Notifier<CompanionsState> {
         clearSelectedComputerId: priorComputers.isEmpty,
         limitReached: isLimit ? true : state.limitReached,
         limitMessage: isLimit ? err.message : state.limitMessage,
+        clearBannerMessage: isLimit,
         bannerMessage: isLimit
-            ? err.message
+            ? null
             : (err.statusCode == 403
                 ? 'Permission denied (403) while creating companion.'
                 : err.message),
@@ -670,6 +698,23 @@ class CompanionsController extends Notifier<CompanionsState> {
             : 'companion_create_error_${err.statusCode ?? 'unknown'}',
       );
       return false;
+    } catch (_) {
+      if (!ref.mounted) return false;
+      state = state.copyWith(
+        isSubmitting: false,
+        computers: priorComputers,
+        status: priorComputers.isEmpty
+            ? HugoScreenStatus.empty
+            : HugoScreenStatus.ready,
+        selectedComputerId: _resolveSelectedId(priorComputers, null),
+        clearSelectedComputerId: priorComputers.isEmpty,
+        bannerMessage: 'Unable to create companion computer.',
+      );
+      return false;
+    } finally {
+      if (ref.mounted && state.isSubmitting) {
+        state = state.copyWith(isSubmitting: false);
+      }
     }
   }
 
@@ -709,6 +754,20 @@ class CompanionsController extends Notifier<CompanionsState> {
             ? 'Permission denied (403) while waking companion.'
             : err.message,
       );
+    } catch (_) {
+      if (!ref.mounted) return;
+      state = state.copyWith(
+        isSubmitting: false,
+        clearPendingComputerId: true,
+        bannerMessage: 'Unable to wake companion computer.',
+      );
+    } finally {
+      if (ref.mounted && state.isSubmitting) {
+        state = state.copyWith(
+          isSubmitting: false,
+          clearPendingComputerId: true,
+        );
+      }
     }
   }
 
@@ -749,6 +808,20 @@ class CompanionsController extends Notifier<CompanionsState> {
             ? 'Permission denied (403) while sleeping companion.'
             : err.message,
       );
+    } catch (_) {
+      if (!ref.mounted) return;
+      state = state.copyWith(
+        isSubmitting: false,
+        clearPendingComputerId: true,
+        bannerMessage: 'Unable to sleep companion computer.',
+      );
+    } finally {
+      if (ref.mounted && state.isSubmitting) {
+        state = state.copyWith(
+          isSubmitting: false,
+          clearPendingComputerId: true,
+        );
+      }
     }
   }
 
@@ -781,7 +854,7 @@ class CompanionsController extends Notifier<CompanionsState> {
       );
     } on HugoApiException catch (err) {
       if (!ref.mounted) return;
-      final isLimit = _isEntitlementLimitError(err);
+      final isLimit = _isCompanionLimitError(err);
       state = state.copyWith(
         isSubmitting: false,
         clearPendingComputerId: true,
@@ -789,6 +862,20 @@ class CompanionsController extends Notifier<CompanionsState> {
         limitMessage: isLimit ? err.message : state.limitMessage,
         bannerMessage: err.message,
       );
+    } catch (_) {
+      if (!ref.mounted) return;
+      state = state.copyWith(
+        isSubmitting: false,
+        clearPendingComputerId: true,
+        bannerMessage: 'Unable to update companion computer.',
+      );
+    } finally {
+      if (ref.mounted && state.isSubmitting) {
+        state = state.copyWith(
+          isSubmitting: false,
+          clearPendingComputerId: true,
+        );
+      }
     }
   }
 
@@ -800,21 +887,43 @@ class CompanionsController extends Notifier<CompanionsState> {
       clearBannerMessage: true,
     );
     try {
+      Computer? removedTarget;
+      for (final c in state.computers) {
+        if (c.id == computerId) {
+          removedTarget = c;
+          break;
+        }
+      }
+
       await ref.read(companionsDataSourceProvider).deleteComputer(computerId);
       if (!ref.mounted) return;
       final remaining = state.computers
           .where((Computer c) => c.id != computerId)
           .toList(growable: false);
+      final wasLocalDocker =
+          removedTarget != null && _isLocalDockerComputer(removedTarget);
+      final wasAlwaysOn = removedTarget?.alwaysOn == true;
       final ent = state.entitlements;
       final updatedEnt = ent == null
           ? null
-          : ent.copyWith(
-              usage: ent.usage.copyWith(
-                companions: ent.usage.companions > 0
-                    ? ent.usage.companions - 1
-                    : 0,
-              ),
-            );
+          : wasLocalDocker
+              ? ent.copyWith(
+                  usage: ent.usage.copyWith(
+                    localDockerComputers: ent.usage.localDockerComputers > 0
+                        ? ent.usage.localDockerComputers - 1
+                        : 0,
+                  ),
+                )
+              : ent.copyWith(
+                  usage: ent.usage.copyWith(
+                    companions: ent.usage.companions > 0
+                        ? ent.usage.companions - 1
+                        : 0,
+                    alwaysOn: wasAlwaysOn && ent.usage.alwaysOn > 0
+                        ? ent.usage.alwaysOn - 1
+                        : ent.usage.alwaysOn,
+                  ),
+                );
       final atLimit = updatedEnt != null &&
           updatedEnt.usage.companions >= updatedEnt.limits.maxCompanions;
 
@@ -847,6 +956,20 @@ class CompanionsController extends Notifier<CompanionsState> {
             ? 'Permission denied (403) while destroying companion.'
             : err.message,
       );
+    } catch (_) {
+      if (!ref.mounted) return;
+      state = state.copyWith(
+        isSubmitting: false,
+        clearPendingComputerId: true,
+        bannerMessage: 'Unable to destroy companion computer.',
+      );
+    } finally {
+      if (ref.mounted && state.isSubmitting) {
+        state = state.copyWith(
+          isSubmitting: false,
+          clearPendingComputerId: true,
+        );
+      }
     }
   }
 
@@ -858,20 +981,22 @@ class CompanionsController extends Notifier<CompanionsState> {
     return items.first.id;
   }
 
-  static bool _isEntitlementLimitError(HugoApiException err) {
-    final code = (err.code ?? '').toLowerCase();
-    final msg = err.message.toLowerCase();
-    return err.statusCode == 402 ||
-        code.contains('limit') ||
-        code.contains('entitlement') ||
-        code.contains('quota') ||
-        msg.contains('limit') ||
-        msg.contains('quota') ||
-        msg.contains('plan');
+  static bool _isLocalDockerSpec(String? provider, [String? computerRole]) {
+    final p = (provider ?? '').trim().toLowerCase();
+    final r = (computerRole ?? '').trim().toLowerCase();
+    return p == 'docker' || r == 'host';
+  }
+
+  static bool _isLocalDockerComputer(Computer computer) =>
+      _isLocalDockerSpec(computer.provider, computer.role);
+
+  static bool _isCompanionLimitError(HugoApiException err) {
+    final code = (err.code ?? '').trim().toLowerCase();
+    return code == 'companion_limit';
   }
 }
 
 final companionsControllerProvider =
-    NotifierProvider<CompanionsController, CompanionsState>(
+    NotifierProvider.autoDispose<CompanionsController, CompanionsState>(
   CompanionsController.new,
 );

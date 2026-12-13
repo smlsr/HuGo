@@ -8,6 +8,7 @@ import '../../app/auth_state.dart';
 import '../../app/router.dart';
 import '../../app/screen_state.dart';
 import '../../app/shell.dart';
+import '../../data/api_provider.dart';
 import 'controller.dart';
 
 /// `S15 Companions` (`/companions`) — create, wake, sleep, resize, and destroy
@@ -71,6 +72,16 @@ class _CompanionsScreenState extends ConsumerState<CompanionsScreen> {
     }
   }
 
+  String? _resolvePlanPortalUrl() {
+    final endpoint = ref.read(hugoEndpointProvider);
+    if (!endpoint.isLocal &&
+        endpoint.baseUri.hasScheme &&
+        endpoint.baseUri.host.isNotEmpty) {
+      return endpoint.baseUri.resolve('/portal/plan').toString();
+    }
+    return null;
+  }
+
   void _openPlanLink() {
     setState(() {
       _planLinkNoticeShown = true;
@@ -80,7 +91,7 @@ class _CompanionsScreenState extends ConsumerState<CompanionsScreen> {
       callback();
       return;
     }
-    GoRouter.maybeOf(context)?.go('/portal/plan');
+    GoRouter.maybeOf(context)?.go(HugoRoutes.settings);
   }
 
   @override
@@ -95,6 +106,12 @@ class _CompanionsScreenState extends ConsumerState<CompanionsScreen> {
     final canWrite = permissions.can('computer', 'write');
     final canAdmin = permissions.can('computer', 'admin');
     final tokens = context.hugoTokens;
+
+    final allowedProviders = _resolveAllowedProviders(state.entitlements);
+    final allowedSizes = _resolveAllowedSizes(state.entitlements);
+    final effectiveProvider =
+        _reconcileProvider(_selectedProvider, allowedProviders);
+    final effectiveSize = _reconcileSize(_selectedSize, allowedSizes);
 
     final emptyAction = canWrite
         ? HugoButton(
@@ -141,6 +158,8 @@ class _CompanionsScreenState extends ConsumerState<CompanionsScreen> {
                     _CompanionLimitBanner(
                       message: state.effectiveLimitMessage,
                       planLinkNoticeShown: _planLinkNoticeShown,
+                      showUpgradeLink: !state.isMemberAllocationLimit,
+                      planPortalUrl: _resolvePlanPortalUrl(),
                       onOpenPlans: _openPlanLink,
                     ),
                   ],
@@ -157,10 +176,11 @@ class _CompanionsScreenState extends ConsumerState<CompanionsScreen> {
                     _CreateCompanionCard(
                       nameController: _nameController,
                       regionController: _regionController,
-                      selectedProvider: _selectedProvider,
-                      selectedSize: _selectedSize,
+                      allowedProviders: allowedProviders,
+                      allowedSizes: allowedSizes,
+                      selectedProvider: effectiveProvider,
+                      selectedSize: effectiveSize,
                       alwaysOn: _alwaysOn,
-                      entitlements: state.entitlements,
                       isSubmitting: state.isSubmitting,
                       onProviderChanged: (String v) =>
                           setState(() => _selectedProvider = v),
@@ -172,8 +192,8 @@ class _CompanionsScreenState extends ConsumerState<CompanionsScreen> {
                       onSubmit: () async {
                         final ok = await controller.createCompanion(
                           name: _nameController.text,
-                          provider: _selectedProvider,
-                          size: _selectedSize,
+                          provider: effectiveProvider,
+                          size: effectiveSize,
                           region: _regionController.text,
                           alwaysOn: _alwaysOn,
                         );
@@ -217,6 +237,7 @@ class _CompanionsScreenState extends ConsumerState<CompanionsScreen> {
                           flex: 6,
                           child: _CompanionDetailCard(
                             computer: state.selectedComputer!,
+                            allowedSizes: allowedSizes,
                             canWrite: canWrite,
                             canAdmin: canAdmin,
                             isSubmitting: state.isSubmitting,
@@ -248,6 +269,7 @@ class _CompanionsScreenState extends ConsumerState<CompanionsScreen> {
                         const SizedBox(height: 16),
                         _CompanionDetailCard(
                           computer: state.selectedComputer!,
+                          allowedSizes: allowedSizes,
                           canWrite: canWrite,
                           canAdmin: canAdmin,
                           isSubmitting: state.isSubmitting,
@@ -400,16 +422,23 @@ class _CompanionLimitBanner extends StatelessWidget {
   const _CompanionLimitBanner({
     required this.message,
     required this.planLinkNoticeShown,
+    required this.showUpgradeLink,
+    required this.planPortalUrl,
     required this.onOpenPlans,
   });
 
   final String message;
   final bool planLinkNoticeShown;
+  final bool showUpgradeLink;
+  final String? planPortalUrl;
   final VoidCallback onOpenPlans;
 
   @override
   Widget build(BuildContext context) {
     final tokens = context.hugoTokens;
+    final portalHint = planPortalUrl != null
+        ? 'Manage plan at $planPortalUrl or in Settings (/settings)'
+        : 'Manage plan in Settings (/settings)';
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
@@ -434,9 +463,7 @@ class _CompanionLimitBanner extends StatelessWidget {
               ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 460),
                 child: Text(
-                  planLinkNoticeShown
-                      ? '$message (Plan options: /portal/plan)'
-                      : message,
+                  planLinkNoticeShown ? '$message ($portalHint)' : message,
                   style: TextStyle(
                     fontSize: tokens.typeBodySize,
                     color: tokens.inkPrimary,
@@ -445,13 +472,14 @@ class _CompanionLimitBanner extends StatelessWidget {
               ),
             ],
           ),
-          HugoButton(
-            key: const ValueKey<String>('companion-limit'),
-            label: 'Upgrade plan',
-            variant: HugoButtonVariant.secondary,
-            size: HugoButtonSize.sm,
-            onPressed: onOpenPlans,
-          ),
+          if (showUpgradeLink)
+            HugoButton(
+              key: const ValueKey<String>('companion-limit'),
+              label: 'Upgrade plan',
+              variant: HugoButtonVariant.secondary,
+              size: HugoButtonSize.sm,
+              onPressed: onOpenPlans,
+            ),
         ],
       ),
     );
@@ -488,10 +516,11 @@ class _CreateCompanionCard extends StatelessWidget {
   const _CreateCompanionCard({
     required this.nameController,
     required this.regionController,
+    required this.allowedProviders,
+    required this.allowedSizes,
     required this.selectedProvider,
     required this.selectedSize,
     required this.alwaysOn,
-    required this.entitlements,
     required this.isSubmitting,
     required this.onProviderChanged,
     required this.onSizeChanged,
@@ -502,10 +531,11 @@ class _CreateCompanionCard extends StatelessWidget {
 
   final TextEditingController nameController;
   final TextEditingController regionController;
+  final List<String> allowedProviders;
+  final List<String> allowedSizes;
   final String selectedProvider;
   final String selectedSize;
   final bool alwaysOn;
-  final Entitlements? entitlements;
   final bool isSubmitting;
   final ValueChanged<String> onProviderChanged;
   final ValueChanged<String> onSizeChanged;
@@ -516,14 +546,6 @@ class _CreateCompanionCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = context.hugoTokens;
-    final allowedProviders = entitlements?.limits.allowedProviders
-            .map((EntitlementLimitsAllowedProvidersEnum e) => e.value)
-            .toList(growable: false) ??
-        const <String>['e2b', 'fly', 'docker'];
-    final allowedSizes = entitlements?.limits.allowedSizes
-            .map((EntitlementLimitsAllowedSizesEnum e) => e.value)
-            .toList(growable: false) ??
-        const <String>['small', 'standard', 'large'];
 
     return Container(
       key: const ValueKey<String>('companion-create-form'),
@@ -683,6 +705,7 @@ class _CompanionList extends StatelessWidget {
 class _CompanionDetailCard extends StatelessWidget {
   const _CompanionDetailCard({
     required this.computer,
+    required this.allowedSizes,
     required this.canWrite,
     required this.canAdmin,
     required this.isSubmitting,
@@ -694,6 +717,7 @@ class _CompanionDetailCard extends StatelessWidget {
   });
 
   final Computer computer;
+  final List<String> allowedSizes;
   final bool canWrite;
   final bool canAdmin;
   final bool isSubmitting;
@@ -810,7 +834,7 @@ class _CompanionDetailCard extends StatelessWidget {
               spacing: 8,
               runSpacing: 8,
               children: <Widget>[
-                for (final size in const <String>['small', 'standard', 'large'])
+                for (final size in allowedSizes)
                   HugoChip(
                     key: ValueKey<String>('companion-resize-$size'),
                     label: size,
@@ -827,6 +851,39 @@ class _CompanionDetailCard extends StatelessWidget {
   }
 }
 
+List<String> _resolveAllowedProviders(Entitlements? entitlements) {
+  final raw = entitlements?.limits.allowedProviders
+      .map((EntitlementLimitsAllowedProvidersEnum e) => e.value)
+      .where((String p) => p.toLowerCase() != 'host')
+      .toList(growable: false);
+  if (raw != null && raw.isNotEmpty) return raw;
+  return const <String>['e2b', 'fly', 'docker'];
+}
+
+List<String> _resolveAllowedSizes(Entitlements? entitlements) {
+  final raw = entitlements?.limits.allowedSizes
+      .map((EntitlementLimitsAllowedSizesEnum e) => e.value)
+      .toList(growable: false);
+  if (raw != null && raw.isNotEmpty) return raw;
+  return const <String>['small', 'standard', 'large'];
+}
+
+String _reconcileProvider(String selected, List<String> allowed) {
+  if (allowed.contains(selected)) return selected;
+  for (final provider in allowed) {
+    if (provider.toLowerCase() != 'docker') {
+      return provider;
+    }
+  }
+  return allowed.first;
+}
+
+String _reconcileSize(String selected, List<String> allowed) {
+  if (allowed.contains(selected)) return selected;
+  if (allowed.contains('standard')) return 'standard';
+  return allowed.first;
+}
+
 HugoStatusPill _computerStatusPill(String? rawState) {
   switch ((rawState ?? 'stopped').toLowerCase()) {
     case 'running':
@@ -839,8 +896,6 @@ HugoStatusPill _computerStatusPill(String? rawState) {
       return HugoStatusPill(kind: HugoStatusKind.error, label: 'Error');
     case 'gone':
       return HugoStatusPill(kind: HugoStatusKind.idle, label: 'Gone');
-    case 'sleeping':
-      return HugoStatusPill(kind: HugoStatusKind.idle, label: 'Sleeping');
     case 'stopped':
     default:
       return HugoStatusPill(kind: HugoStatusKind.idle, label: 'Stopped');
