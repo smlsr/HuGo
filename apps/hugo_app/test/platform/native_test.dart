@@ -1,0 +1,191 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:hugo_api/hugo_api.dart';
+import 'package:hugo_attention/hugo_attention.dart';
+import 'package:hugo_app/data/repos/repo_result.dart';
+import 'package:hugo_app/platform/native/native.dart';
+
+void main() {
+  group('PKG-NATIVE Desktop Native Integrations', () {
+    // AC1: Given an OS approval notification, when the user clicks Allow,
+    // then POST /api/v1/approvals/{id}/answer is called with allow_once.
+    test('AC1: OS approval notification Allow calls answerApproval with allow_once and Idempotency-Key', () async {
+      final adapter = FakeHugoDesktopNotificationAdapter();
+      final calls = <(String, String, String, String?)>[];
+      final navigated = <String>[];
+
+      final ctrl = HugoDesktopNotificationsController(
+        adapter: adapter,
+        deviceId: '01JDESK0000000000000000001',
+        onNavigate: navigated.add,
+        answerApprovalFn: (id, decision, {required idempotencyKey, answeringDeviceId}) async {
+          calls.add((id, decision, idempotencyKey, answeringDeviceId));
+        },
+      );
+
+      await ctrl.presentApprovalRequest(
+        approvalId: '01JAPP00000000000000000042',
+        botName: 'Atlas',
+        summary: 'Deploy release artifact to staging',
+        iconUrl: 'https://cdn.hugo.ai/icons/atlas.png',
+        imageUrl: 'https://cdn.hugo.ai/previews/staging.png',
+        metadata: const <String, String>{'bot_slug': 'atlas'},
+      );
+      expect(adapter.shown, hasLength(1));
+      expect(adapter.shown.single.actions.map((a) => a.id), <String>['allow_once', 'deny']);
+      expect(adapter.shown.single.iconUrl, 'https://cdn.hugo.ai/icons/atlas.png');
+
+      final handled = await ctrl.handleAction(
+        notificationId: 'approval:01JAPP00000000000000000042',
+        actionId: 'allow_once',
+      );
+      expect(handled, isTrue);
+      expect(calls, hasLength(1));
+      expect(calls.single.$1, '01JAPP00000000000000000042');
+      expect(calls.single.$2, 'allow_once');
+      expect(calls.single.$3, 'desktop-notif:01JAPP00000000000000000042:allow_once');
+      expect(calls.single.$4, '01JDESK0000000000000000001');
+      expect(adapter.dismissed, contains('approval:01JAPP00000000000000000042'));
+    });
+
+    // AC2: Given a hugo:// link for a bot in another account, when opened,
+    // then the app shows Not Found (404) without leaking tenant existence.
+    testWidgets('AC2: cross-account hugo:// bot link resolves to Not Found view', (tester) async {
+      final resolver = HugoDeepLinkResolver(
+        lookupBot: (botId) async {
+          if (botId == '01JBOTATLAS_ACME') {
+            return Bot(id: botId, name: 'Atlas');
+          }
+          // Cross-tenant 404 from cloud API.
+          throw const HugoApiException(message: 'Not found', statusCode: 404);
+        },
+      );
+
+      final owned = await resolver.resolve('hugo://bots/01JBOTATLAS_ACME/c/01JCONV1');
+      expect(owned.isNotFound, isFalse);
+      expect(owned.route, '/bots/01JBOTATLAS_ACME/c/01JCONV1');
+
+      final crossAccount = await resolver.resolve('hugo://bots/01JBOT_GLOBEX_SECRET');
+      expect(crossAccount.isNotFound, isTrue);
+      expect(crossAccount.route, '/not-found');
+
+      // Traversal / malicious schemes are rejected safely.
+      final traversal = await resolver.resolve('hugo://bots/../../etc/passwd');
+      expect(traversal.isNotFound, isTrue);
+      final badScheme = await resolver.resolve('javascript:alert(1)');
+      expect(badScheme.isNotFound, isTrue);
+
+      var returnedHome = false;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: HugoDeepLinkNotFoundView(
+            onReturnHome: () => returnedHome = true,
+          ),
+        ),
+      );
+      expect(find.byKey(const Key('deeplink-not-found-view')), findsOneWidget);
+      expect(find.text('Not found'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('deeplink-not-found-home-btn')));
+      await tester.pump();
+      expect(returnedHome, isTrue);
+    });
+
+    // AC3: Global summon shortcut & file drag-and-drop into chat attachments.
+    test('AC3: global hotkey summon and drag-and-drop file validation', () async {
+      final hotkeyAdapter = FakeHugoHotkeyAdapter();
+      var summoned = false;
+      final hotkeyCtrl = HugoGlobalHotkeyController(
+        adapter: hotkeyAdapter,
+        onSummonComposer: () => summoned = true,
+      );
+
+      await hotkeyCtrl.register(HugoHotkeyChord.defaultMacOS);
+      expect(hotkeyCtrl.isRegistered, isTrue);
+      expect(hotkeyAdapter.registered[HugoGlobalHotkeyController.summonShortcutId]?.displayLabel, 'Cmd+Shift+H');
+
+      await hotkeyCtrl.handleTriggered(HugoGlobalHotkeyController.summonShortcutId);
+      expect(hotkeyAdapter.summonCount, 1);
+      expect(summoned, isTrue);
+
+      await hotkeyCtrl.unregister();
+      expect(hotkeyCtrl.isRegistered, isFalse);
+
+      // File drag-and-drop validation.
+      const dropCtrl = HugoFileDropController(maxFileBytes: 1024 * 1024);
+      final result = dropCtrl.validateDrop(const <HugoDroppedFile>[
+        HugoDroppedFile(name: 'report.pdf', path: '/tmp/report.pdf', sizeBytes: 4096, mimeType: 'application/pdf'),
+        HugoDroppedFile(name: 'huge.bin', path: '/tmp/huge.bin', sizeBytes: 2 * 1024 * 1024, mimeType: 'application/octet-stream'),
+        HugoDroppedFile(name: '', path: '/tmp/empty', sizeBytes: 10, mimeType: 'text/plain'),
+      ]);
+      expect(result.accepted, hasLength(1));
+      expect(result.accepted.single.name, 'report.pdf');
+      expect(result.rejectedReasons, hasLength(2));
+    });
+
+    // AC_CR009_1: Tray/menu-bar icon transitions deterministically across all
+    // 5 AttentionState values with PNG+SVG assets, text labels (never color-alone),
+    // and click-to-jump directly to the pending attention item.
+    test('AC_CR009_1: 5-state desktop tray attention transitions, badges, text labels, and click-to-jump', () async {
+      final adapter = FakeHugoTrayAdapter();
+      final navigated = <String>[];
+      final tray = HugoDesktopTrayController(
+        adapter: adapter,
+        platform: TrayPlatform.macos,
+        onNavigate: navigated.add,
+      );
+
+      // 1. Idle (Ready)
+      final idle = await tray.updateFromSignals(const AttentionSignals(online: true));
+      expect(idle.snapshot.state, AttentionState.idle);
+      expect(idle.statusLabel, 'Ready');
+      expect(idle.iconPngBytes.sublist(0, 8), <int>[137, 80, 78, 71, 13, 10, 26, 10]);
+      expect(idle.iconSvg, contains('aria-label="Ready"'));
+
+      // 2. Working (run.started)
+      final working = await tray.applyStreamEvent(
+        const AttentionStreamEvent(type: 'run.started', runId: 'r1', botId: 'atlas'),
+      );
+      expect(working.snapshot.state, AttentionState.working);
+      expect(working.statusLabel, 'Working (1)');
+
+      // 3. Attention Needed (approval.requested)
+      final attention = await tray.applyStreamEvent(
+        const AttentionStreamEvent(
+          type: 'approval.requested',
+          botId: 'atlas',
+          conversationId: 'c1',
+          data: <String, Object?>{'approval_id': 'app-1'},
+        ),
+      );
+      expect(attention.snapshot.state, AttentionState.attentionNeeded);
+      expect(attention.statusLabel, 'Needs input (1)');
+      expect(attention.menuItems.any((m) => m.id == 'jump_attention' && m.route == '/approvals'), isTrue);
+
+      final clickedRoute = await tray.handleTrayClick();
+      expect(clickedRoute, '/approvals');
+      expect(adapter.showWindowCalls, 1);
+      expect(navigated.last, '/approvals');
+
+      // 4. Urgent (run.failed outranks attention_needed!)
+      final urgent = await tray.applyStreamEvent(
+        const AttentionStreamEvent(
+          type: 'run.failed',
+          runId: 'r1',
+          botId: 'atlas',
+          conversationId: 'c1',
+        ),
+      );
+      expect(urgent.snapshot.state, AttentionState.urgent);
+      expect(urgent.statusLabel, 'Urgent (1)');
+      final urgentClick = await tray.handleTrayClick();
+      expect(urgentClick, '/bots/atlas/c/c1');
+
+      // 5. Offline (disconnected with no active/pending items)
+      final offline = await tray.updateFromSignals(const AttentionSignals(online: false));
+      expect(offline.snapshot.state, AttentionState.offline);
+      expect(offline.statusLabel, 'Offline');
+      expect(offline.tooltip, contains('Offline'));
+    });
+  });
+}

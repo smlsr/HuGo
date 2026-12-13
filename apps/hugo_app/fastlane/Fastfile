@@ -1,0 +1,81 @@
+# Fastlane store automation for HUGO Mobile (iOS App Store Connect & Android Google Play).
+# All version metadata is stamped strictly from repo root `VERSION` + `scripts/buildinfo.sh --json`
+# per docs/spec/VERSIONING.md (never hard-coded).
+
+require "json"
+require "open3"
+
+default_platform(:ios)
+
+def load_hugo_buildinfo
+  repo_root = File.expand_path("../../..", __dir__)
+  script = File.join(repo_root, "scripts", "buildinfo.sh")
+  stdout, stderr, status = Open3.capture3("bash", script, "--json")
+  UI.user_error!("scripts/buildinfo.sh --json failed: #{stderr}") unless status.success?
+  info = JSON.parse(stdout)
+  version = info.fetch("version")
+  if version.to_s.split(".").length != 5
+    UI.user_error!("Expected 5-part version from buildinfo.sh, got: #{version.inspect}")
+  end
+  info
+end
+
+def flutter_dart_defines(info)
+  [
+    "--dart-define=HUGO_VERSION=#{info.fetch('version')}",
+    "--dart-define=HUGO_BASE_VERSION=#{info.fetch('baseVersion')}",
+    "--dart-define=HUGO_BUILD=#{info.fetch('build')}",
+    "--dart-define=HUGO_COMMIT=#{info.fetch('commit')}",
+    "--dart-define=HUGO_SHORT_HASH=#{info.fetch('shortHash')}",
+    "--dart-define=HUGO_BUILD_DATE=#{info.fetch('buildDate')}"
+  ]
+end
+
+platform :ios do
+  desc "Build signed HUGO iOS .ipa stamped with 5-part buildinfo version"
+  lane :build_ipa do
+    info = load_hugo_buildinfo
+    defines = flutter_dart_defines(info)
+    sh(
+      "flutter", "build", "ipa", "--release",
+      "--build-name=#{info.fetch('baseVersion')}",
+      "--build-number=#{info.fetch('build')}",
+      *defines
+    )
+  end
+
+  desc "Upload signed iOS .ipa to TestFlight (never runs automatically on PR/main)"
+  lane :beta do
+    build_ipa
+    upload_to_testflight(
+      skip_waiting_for_build_processing: true,
+      ipa: ENV["HUGO_IPA_PATH"] || "build/ios/ipa/hugo_app.ipa"
+    )
+  end
+end
+
+platform :android do
+  desc "Build signed HUGO Android .aab stamped with 5-part buildinfo version"
+  lane :build_aab do
+    info = load_hugo_buildinfo
+    defines = flutter_dart_defines(info)
+    sh(
+      "flutter", "build", "appbundle", "--release",
+      "--build-name=#{info.fetch('baseVersion')}",
+      "--build-number=#{info.fetch('build')}",
+      *defines
+    )
+  end
+
+  desc "Upload signed Android .aab to Google Play internal track"
+  lane :internal do
+    build_aab
+    upload_to_play_store(
+      track: ENV["GOOGLE_PLAY_TRACK"] || "internal",
+      aab: ENV["HUGO_AAB_PATH"] || "build/app/outputs/bundle/release/app-release.aab",
+      skip_upload_metadata: true,
+      skip_upload_images: true,
+      skip_upload_screenshots: true
+    )
+  end
+end

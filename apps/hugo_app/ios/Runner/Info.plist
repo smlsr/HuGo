@@ -26,6 +26,27 @@
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>ai.hugo.app.deeplink</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>hugo</string>
+			</array>
+		</dict>
+	</array>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Use Face ID to unlock the HUGO Credential Vault.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Use the microphone to speak directly to your HUGO bots.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Use speech recognition for Voice-to-Bot dictation in HUGO.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

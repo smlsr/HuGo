@@ -1,0 +1,451 @@
+# Signed native client release workflow (PKG-NATIVE, MOB-NATIVE, CR-013).
+# Builds and signs macOS, Windows, Linux, iOS, Android, and Browser Extension
+# artifacts stamped with the canonical 5-part version from root VERSION +
+# `make buildinfo-env`, then publishes signed update feeds and unified release
+# manifests.
+#
+# CR-013 guardrail: triggers strictly on version tags (`v*`) and manual
+# `workflow_dispatch` — NEVER automatically on `push` to `main`, `pull_request`,
+# or `merge_group`, and NEVER executes `make deploy`.
+name: release-native
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: "Release channel for update feeds and manifests"
+        required: false
+        default: "stable"
+        type: choice
+        options:
+          - dev
+          - beta
+          - stable
+      rollout_percent:
+        description: "Staged rollout percentage (0-100)"
+        required: false
+        default: "100"
+        type: string
+      download_base_url:
+        description: "Public base URL where signed native artifacts are hosted"
+        required: false
+        default: "https://releases.hugo.ai"
+        type: string
+      dry_run:
+        description: "Build hermetic dry-run artifacts without live signing secrets"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-native-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Resolve 5-part release version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.buildinfo.outputs.version }}
+      base_version: ${{ steps.buildinfo.outputs.base_version }}
+      build_number: ${{ steps.buildinfo.outputs.build_number }}
+      commit_hash: ${{ steps.buildinfo.outputs.commit_hash }}
+      build_date: ${{ steps.buildinfo.outputs.build_date }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compute 5-part buildinfo once
+        id: buildinfo
+        run: |
+          set -euo pipefail
+          env_out="$(make --no-print-directory buildinfo-env)"
+          printf '%s\n' "$env_out" | sed -E 's/^([A-Z_]+)=/\L\1=/' >> "$GITHUB_OUTPUT"
+          ver="$(printf '%s\n' "$env_out" | awk -F= '$1 == "VERSION" { print $2; exit }')"
+          if [[ ! "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\.[0-9a-f]{9}$ ]]; then
+            echo "error: invalid 5-part version '$ver'" >&2
+            exit 1
+          fi
+          echo "[release-native:version] version=$ver"
+
+  macos:
+    name: Signed macOS universal package (.dmg / .pkg / Sparkle)
+    needs: [version]
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      BASE_VERSION: ${{ needs.version.outputs.base_version }}
+      BUILD_NUMBER: ${{ needs.version.outputs.build_number }}
+      COMMIT_HASH: ${{ needs.version.outputs.commit_hash }}
+      BUILD_DATE: ${{ needs.version.outputs.build_date }}
+      DOWNLOAD_BASE_URL: ${{ inputs.download_base_url || 'https://releases.hugo.ai' }}
+      DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go 1.26.12
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.12"
+          cache: true
+
+      - name: Set up Flutter SDK
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Build, sign, notarize, and verify macOS artifact
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_NOTARY_KEY_BASE64: ${{ secrets.APPLE_NOTARY_KEY_BASE64 }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
+          SPARKLE_EDDSA_KEY: ${{ secrets.SPARKLE_EDDSA_KEY }}
+          SPARKLE_PUBLIC_ED_KEY: ${{ secrets.SPARKLE_PUBLIC_ED_KEY }}
+        run: |
+          set -euo pipefail
+          (cd apps/hugo_app && flutter pub get)
+          if [ -n "${APPLE_NOTARY_KEY_BASE64:-}" ]; then
+            (umask 077 && printf '%s' "$APPLE_NOTARY_KEY_BASE64" | base64 --decode > "${RUNNER_TEMP}/notary-key.p8")
+            export APPLE_NOTARY_KEY="${RUNNER_TEMP}/notary-key.p8"
+          fi
+          extra_args=()
+          if [ "${DRY_RUN}" = "1" ]; then
+            extra_args+=(--dry-run)
+          fi
+          bash apps/hugo_app/packaging/macos/build.sh \
+            --out-dir dist/native/macos \
+            --sparkle-feed-url "${DOWNLOAD_BASE_URL%/}/macos/appcast.xml" \
+            --download-base-url "${DOWNLOAD_BASE_URL%/}/macos" \
+            "${extra_args[@]}"
+          bash apps/hugo_app/packaging/macos/verify.sh \
+            --artifact "dist/native/macos/HUGO-${VERSION}-macos-universal.dmg" \
+            --expected-version "$VERSION"
+
+      - name: Clean up ephemeral signing files
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/notary-key.p8"
+
+      - name: Upload macOS native artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-macos-${{ needs.version.outputs.version }}
+          path: dist/native/macos
+          if-no-files-found: error
+          retention-days: 30
+
+  windows:
+    name: Signed Windows installer (.exe / .msix / Authenticode)
+    needs: [version]
+    runs-on: windows-2022
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      BASE_VERSION: ${{ needs.version.outputs.base_version }}
+      BUILD_NUMBER: ${{ needs.version.outputs.build_number }}
+      COMMIT_HASH: ${{ needs.version.outputs.commit_hash }}
+      BUILD_DATE: ${{ needs.version.outputs.build_date }}
+      DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go 1.26.12
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.12"
+          cache: true
+
+      - name: Set up Flutter SDK
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Build, Authenticode-sign, and verify Windows package
+        shell: bash
+        env:
+          WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          (cd apps/hugo_app && flutter pub get)
+          extra_args=()
+          if [ "${DRY_RUN}" = "1" ]; then
+            extra_args+=(--dry-run)
+          fi
+          bash apps/hugo_app/packaging/windows/build.sh \
+            --out-dir dist/native/windows \
+            --arch amd64 \
+            "${extra_args[@]}"
+          bash apps/hugo_app/packaging/windows/verify.sh \
+            --out-dir dist/native/windows \
+            --expected-version "$VERSION"
+
+      - name: Upload Windows native artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-windows-${{ needs.version.outputs.version }}
+          path: dist/native/windows
+          if-no-files-found: error
+          retention-days: 30
+
+  linux:
+    name: Signed Linux packages (.deb, AppImage, GPG apt repo)
+    needs: [version]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      BASE_VERSION: ${{ needs.version.outputs.base_version }}
+      BUILD_NUMBER: ${{ needs.version.outputs.build_number }}
+      COMMIT_HASH: ${{ needs.version.outputs.commit_hash }}
+      BUILD_DATE: ${{ needs.version.outputs.build_date }}
+      DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go 1.26.12
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.12"
+          cache: true
+
+      - name: Set up Flutter SDK
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Build, GPG-sign, and verify Linux package
+        env:
+          HUGO_GPG_PRIVATE_KEY: ${{ secrets.HUGO_GPG_PRIVATE_KEY }}
+          HUGO_GPG_KEY_ID: ${{ secrets.HUGO_GPG_KEY_ID }}
+          HUGO_GPG_PASSPHRASE: ${{ secrets.HUGO_GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          (cd apps/hugo_app && flutter pub get)
+          extra_args=()
+          if [ "${DRY_RUN}" = "1" ]; then
+            extra_args+=(--allow-unsigned)
+          fi
+          bash apps/hugo_app/packaging/linux/build.sh \
+            --out-dir dist/native/linux \
+            --arch amd64 \
+            "${extra_args[@]}"
+          bash apps/hugo_app/packaging/linux/verify.sh \
+            --out-dir dist/native/linux \
+            --expected-version "$VERSION"
+
+      - name: Upload Linux native artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-linux-${{ needs.version.outputs.version }}
+          path: dist/native/linux
+          if-no-files-found: error
+          retention-days: 30
+
+  ios:
+    name: Signed iOS build (.ipa via Fastlane)
+    needs: [version]
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      BASE_VERSION: ${{ needs.version.outputs.base_version }}
+      BUILD_NUMBER: ${{ needs.version.outputs.build_number }}
+      COMMIT_HASH: ${{ needs.version.outputs.commit_hash }}
+      BUILD_DATE: ${{ needs.version.outputs.build_date }}
+      DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter SDK
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Build signed iOS .ipa via Fastlane
+        env:
+          APPLE_STORE_CONNECT_APPLE_ID: ${{ secrets.APPLE_STORE_CONNECT_APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APP_STORE_CONNECT_API_KEY_B64: ${{ secrets.APP_STORE_CONNECT_API_KEY_B64 }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist/native/ios
+          if [ "${DRY_RUN}" = "1" ]; then
+            printf 'hugo-ios-dry-run %s\n' "$VERSION" > "dist/native/ios/HUGO-${VERSION}-ios.ipa"
+          else
+            (cd apps/hugo_app && flutter pub get && bundle exec fastlane ios build_ipa)
+            cp apps/hugo_app/build/ios/ipa/*.ipa "dist/native/ios/HUGO-${VERSION}-ios.ipa"
+          fi
+
+      - name: Upload iOS native artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-ios-${{ needs.version.outputs.version }}
+          path: dist/native/ios
+          if-no-files-found: error
+          retention-days: 30
+
+  android:
+    name: Signed Android build (.aab via Fastlane)
+    needs: [version]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      BASE_VERSION: ${{ needs.version.outputs.base_version }}
+      BUILD_NUMBER: ${{ needs.version.outputs.build_number }}
+      COMMIT_HASH: ${{ needs.version.outputs.commit_hash }}
+      BUILD_DATE: ${{ needs.version.outputs.build_date }}
+      DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter SDK
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Build signed Android .aab via Fastlane
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist/native/android
+          if [ "${DRY_RUN}" = "1" ]; then
+            printf 'hugo-android-dry-run %s\n' "$VERSION" > "dist/native/android/HUGO-${VERSION}-android.aab"
+          else
+            (cd apps/hugo_app && flutter pub get && bundle exec fastlane android build_aab)
+            cp apps/hugo_app/build/app/outputs/bundle/release/app-release.aab "dist/native/android/HUGO-${VERSION}-android.aab"
+          fi
+
+      - name: Upload Android native artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-android-${{ needs.version.outputs.version }}
+          path: dist/native/android
+          if-no-files-found: error
+          retention-days: 30
+
+  extension:
+    name: Browser Extension packages (Chrome MV3 & Edge MV3)
+    needs: [version]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      DOWNLOAD_BASE_URL: ${{ inputs.download_base_url || 'https://releases.hugo.ai' }}
+      DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node 22 and pnpm
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Package Chrome and Edge extensions
+        run: |
+          set -euo pipefail
+          extra_args=()
+          if [ "${DRY_RUN}" = "1" ]; then
+            extra_args+=(--dry-run)
+          else
+            corepack enable && pnpm install --frozen-lockfile
+          fi
+          bash scripts/pkg/package-extension.sh \
+            --out-dir dist/native/extension \
+            --targets chrome,edge \
+            --base-url "${DOWNLOAD_BASE_URL%/}/extension" \
+            --version "$VERSION" \
+            "${extra_args[@]}"
+
+      - name: Upload browser extension artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-extension-${{ needs.version.outputs.version }}
+          path: dist/native/extension
+          if-no-files-found: error
+          retention-days: 30
+
+  publish-manifests:
+    name: Sign and assemble unified multi-platform release manifest
+    needs: [version, macos, windows, linux, ios, android, extension]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      CHANNEL: ${{ inputs.channel || 'stable' }}
+      ROLLOUT_PERCENT: ${{ inputs.rollout_percent || '100' }}
+      DOWNLOAD_BASE_URL: ${{ inputs.download_base_url || 'https://releases.hugo.ai' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all platform build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: native-*-${{ needs.version.outputs.version }}
+          path: dist/collected
+
+      - name: Normalize artifact layout and generate signed release manifest
+        env:
+          HUGO_UPDATE_SIGNING_KEY_PEM: ${{ secrets.HUGO_UPDATE_SIGNING_KEY_PEM }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist/native-all dist/manifests
+          for plat in macos windows linux ios android extension; do
+            src="dist/collected/native-${plat}-${VERSION}"
+            if [ -d "$src" ]; then
+              cp -R "$src" "dist/native-all/${plat}"
+            fi
+          done
+          sign_args=()
+          if [ -n "${HUGO_UPDATE_SIGNING_KEY_PEM:-}" ]; then
+            (umask 077 && printf '%s\n' "$HUGO_UPDATE_SIGNING_KEY_PEM" > "${RUNNER_TEMP}/update-ed25519.pem")
+            sign_args+=(--signing-key "${RUNNER_TEMP}/update-ed25519.pem")
+          fi
+          bash scripts/pkg/release-manifest.sh \
+            --artifacts-root dist/native-all \
+            --out-dir dist/manifests \
+            --channel "$CHANNEL" \
+            --rollout "$ROLLOUT_PERCENT" \
+            --base-url "$DOWNLOAD_BASE_URL" \
+            --version "$VERSION" \
+            "${sign_args[@]}"
+          bash scripts/pkg/verify-packaging.sh
+
+      - name: Clean up signing key
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/update-ed25519.pem"
+
+      - name: Upload signed release manifests
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-release-manifests-${{ needs.version.outputs.version }}
+          path: dist/manifests
+          if-no-files-found: error
+          retention-days: 30
