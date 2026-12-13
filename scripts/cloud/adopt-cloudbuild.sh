@@ -158,12 +158,16 @@ if [ "$NEED_SA_CHECK" -eq 1 ]; then
   fi
 fi
 
+IMPORT_BLOCK_FILE="${ENV_DIR}/zz_adopt_cloudbuild_import.tf"
+rm -f "$IMPORT_BLOCK_FILE"
+
 # Exit cleanly without touching Terraform state if neither resource pre-exists in GCP.
 if [ "$BUCKET_EXISTS" -eq 0 ] && [ "$SA_EXISTS" -eq 0 ]; then
   exit 0
 fi
 
 export TF_VAR_project_id="${TF_VAR_project_id:-$PROJECT_ID}"
+
 STATE_LIST="$("$TF_BIN" -chdir="$ENV_DIR" state list 2>/dev/null || true)"
 
 in_state() {
@@ -171,16 +175,53 @@ in_state() {
   printf '%s\n' "$STATE_LIST" | grep -Fxq "$addr"
 }
 
+# Terraform's legacy `terraform import` CLI validates every root provider block up front and fails
+# when `provider "kubernetes"` references an uncreated GKE cluster (`module.gke.cluster_endpoint`).
+# Before GKE exists in state, emit Terraform 1.5+ declarative `import {}` blocks so the immediately
+# following `terraform plan`/`terraform apply` adopts pre-bootstrapped resources in one clean pass.
+USE_IMPORT_BLOCKS=0
+if grep -qE '^[[:space:]]*provider[[:space:]]+"kubernetes"' "${ENV_DIR}/main.tf" && ! in_state 'module.gke.google_container_cluster.main'; then
+  USE_IMPORT_BLOCKS=1
+fi
+
+append_import_block() {
+  local addr="$1"
+  local resource_id="$2"
+  if [ ! -f "$IMPORT_BLOCK_FILE" ]; then
+    cat > "$IMPORT_BLOCK_FILE" <<'EOF'
+# Generated automatically by scripts/cloud/adopt-cloudbuild.sh for pre-GKE initial apply adoption.
+# Removed automatically once the imported resources are present in Terraform state.
+EOF
+  fi
+  cat >> "$IMPORT_BLOCK_FILE" <<EOF
+
+import {
+  to = ${addr}
+  id = "${resource_id}"
+}
+EOF
+}
+
 if [ "$BUCKET_EXISTS" -eq 1 ]; then
   if ! in_state 'module.cloudbuild.google_storage_bucket.ci_cache[0]' && ! in_state 'module.cloudbuild.google_storage_bucket.ci_cache'; then
-    printf '[adopt-cloudbuild] importing pre-existing bucket gs://%s into module.cloudbuild.google_storage_bucket.ci_cache[0]\n' "$BUCKET_NAME"
-    "$TF_BIN" -chdir="$ENV_DIR" import -input=false 'module.cloudbuild.google_storage_bucket.ci_cache[0]' "$BUCKET_NAME"
+    if [ "$USE_IMPORT_BLOCKS" -eq 1 ]; then
+      printf '[adopt-cloudbuild] staging declarative import for pre-existing bucket gs://%s -> module.cloudbuild.google_storage_bucket.ci_cache[0]\n' "$BUCKET_NAME"
+      append_import_block 'module.cloudbuild.google_storage_bucket.ci_cache[0]' "$BUCKET_NAME"
+    else
+      printf '[adopt-cloudbuild] importing pre-existing bucket gs://%s into module.cloudbuild.google_storage_bucket.ci_cache[0]\n' "$BUCKET_NAME"
+      "$TF_BIN" -chdir="$ENV_DIR" import -input=false 'module.cloudbuild.google_storage_bucket.ci_cache[0]' "$BUCKET_NAME"
+    fi
   fi
 fi
 
 if [ "$SA_EXISTS" -eq 1 ]; then
   if ! in_state 'module.cloudbuild.google_service_account.worker[0]' && ! in_state 'module.cloudbuild.google_service_account.worker'; then
-    printf '[adopt-cloudbuild] importing pre-existing worker SA %s into module.cloudbuild.google_service_account.worker[0]\n' "$WORKER_SA_EMAIL"
-    "$TF_BIN" -chdir="$ENV_DIR" import -input=false 'module.cloudbuild.google_service_account.worker[0]' "projects/${PROJECT_ID}/serviceAccounts/${WORKER_SA_EMAIL}"
+    if [ "$USE_IMPORT_BLOCKS" -eq 1 ]; then
+      printf '[adopt-cloudbuild] staging declarative import for pre-existing worker SA %s -> module.cloudbuild.google_service_account.worker[0]\n' "$WORKER_SA_EMAIL"
+      append_import_block 'module.cloudbuild.google_service_account.worker[0]' "projects/${PROJECT_ID}/serviceAccounts/${WORKER_SA_EMAIL}"
+    else
+      printf '[adopt-cloudbuild] importing pre-existing worker SA %s into module.cloudbuild.google_service_account.worker[0]\n' "$WORKER_SA_EMAIL"
+      "$TF_BIN" -chdir="$ENV_DIR" import -input=false 'module.cloudbuild.google_service_account.worker[0]' "projects/${PROJECT_ID}/serviceAccounts/${WORKER_SA_EMAIL}"
+    fi
   fi
 fi

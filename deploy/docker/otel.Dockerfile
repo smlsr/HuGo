@@ -4,16 +4,20 @@ ARG BASE_VERSION
 ARG BUILD_NUMBER
 ARG COMMIT_HASH
 ARG BUILD_DATE
+ARG TARGETOS=linux
+ARG TARGETARCH
 
 WORKDIR /src
 COPY VERSION go.mod go.sum* ./
 COPY scripts/buildinfo.sh ./scripts/buildinfo.sh
 COPY internal/buildinfo ./internal/buildinfo
 COPY cmd/hugo-healthshim ./cmd/hugo-healthshim
+COPY HUGO/reference/ssokit/ssokit ./HUGO/reference/ssokit/ssokit
 
 RUN chmod +x ./scripts/buildinfo.sh \
  && test "$(./scripts/buildinfo.sh --version)" = "$VERSION" \
- && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w $(./scripts/buildinfo.sh --ldflags)" -o /out/hugo-healthshim ./cmd/hugo-healthshim
+ && GOTOOLCHAIN=local CGO_ENABLED=0 GOOS="${TARGETOS:-linux}" GOARCH="${TARGETARCH:-$(go env GOARCH)}" \
+      go build -trimpath -ldflags "-s -w $(./scripts/buildinfo.sh --ldflags)" -o /out/hugo-healthshim ./cmd/hugo-healthshim
 
 FROM otel/opentelemetry-collector-contrib:0.123.0 AS collector
 
