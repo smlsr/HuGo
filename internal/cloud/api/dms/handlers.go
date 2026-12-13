@@ -322,6 +322,10 @@ func toGenMessage(m dmsstore.MessageRow) gen.DirectMessageEntry {
 	tainted := m.Tainted
 	txt := m.Text
 	creAt := m.CreatedAt
+	delivery := m.Delivery
+	if delivery == "held" {
+		delivery = string(gen.PeerDeliveryPendingApproval)
+	}
 	out := gen.DirectMessageEntry{
 		Id:           m.ID,
 		DmId:         m.DMID,
@@ -329,7 +333,7 @@ func toGenMessage(m dmsstore.MessageRow) gen.DirectMessageEntry {
 		Text:         &txt,
 		Hop:          &hop,
 		Tainted:      &tainted,
-		Delivery:     gen.PeerDelivery(m.Delivery),
+		Delivery:     gen.PeerDelivery(delivery),
 		ArtifactRefs: toGenArtifactRefs(m.ArtifactRefs),
 		CreatedAt:    &creAt,
 	}

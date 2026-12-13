@@ -614,7 +614,7 @@
                     reply: resume
                     hop: 1
                     tainted: true
-                    delivery: held
+                    delivery: pending_approval
                     created_at: '2026-12-12T14:00:00Z'
                   peer_request:
                     id: 01J0000000000000000000PR01
@@ -731,7 +731,7 @@
     - dms
     summary: List messages in a DM
     description: |
-      Lists messages, data and artifact references in a DM, oldest first. Held messages show `delivery: held`.
+      Lists messages, data and artifact references in a DM, oldest first. Held messages show `delivery: pending_approval`.
     x-audience: external
     x-status: implemented
     x-ticket: CAP-BOT-ROOMS-03
@@ -899,7 +899,7 @@
                     reply: none
                     hop: 2
                     tainted: true
-                    delivery: delivered
+                    delivery: pending_approval
                     created_at: '2026-12-12T14:00:00Z'
                   delivery: pending_approval
                   peer_request:

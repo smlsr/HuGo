@@ -117,7 +117,7 @@ class DirectMessageEntry {
   )
 
 
-  final Object? data;
+  final Map<String, Object?>? data;
 
 
 

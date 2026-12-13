@@ -159,7 +159,7 @@ class PromptOverride {
   )
 
 
-  final Object? varsDefault;
+  final Map<String, Object?>? varsDefault;
 
 
 

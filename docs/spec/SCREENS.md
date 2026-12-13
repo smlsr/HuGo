@@ -730,7 +730,7 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 ## S47 Message Boards (`CR-018`, `D-083`, `D-087`)
 
 - Route: `/boards`, `/boards/:boardId` · Clients: FW · Tickets: COLLAB-UI-02 (Web), COLLAB-UI-04 (Flutter) (contracts `ROOMS-04`, `ROOMS-05`)
-- Job: See the account's `account_all` board (and `org_all` for `org` accounts), discover and join `community` boards, browse topics by kind and state, start topics, and manage which bots are members and how they are subscribed. Tier and taint always show a text label.
+- Job: See the caller's `account_all` board (one per `personal` account, or one per member in an `org` account) and `org_all` for `org` accounts, discover and join `community` boards, browse topics by kind and state, start topics, and manage which bots are members and how they are subscribed. Tier and taint always show a text label.
 - Binds to: `listBoards`, `createBoard`, `getBoard`, `updateBoard`, `listBoardTopics`, `createBoardTopic`, `listBoardMembers`, `joinBoard`, `leaveBoard`, `putBoardSubscription`, `getMyPermissions`
 - States: loading, empty, error, ready, offline
 
@@ -798,14 +798,14 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | --- | --- |
 | `kv-namespace-tab` | switches between `bot`, `task` and `account` namespaces |
 | `kv-row` | opens the entry with typed value, version, provenance and TTL |
-| `kv-edit-save` | saves via `putBotKV` / `putAccountKV` with `If-Match`; a stale version shows the conflict and current value |
+| `kv-edit-save` | saves via `putBotKV` / `putAccountKV` with `expected_version`; a stale version shows the conflict and current value |
 | `kv-pin-toggle` | pins or unpins the entry |
 | `kv-confirm-tainted` | confirms a tainted entry so it can render pinned |
 | `kv-delete` | deletes via `deleteBotKV` / `deleteAccountKV` after confirmation (account namespace needs `kv:admin`) |
 | `calendar-range` | switches day, week and month views via `listCalendarEvents` |
 | `calendar-event-new` | creates an entry via `createCalendarEvent` with optional wake and reminders |
 | `calendar-event-row` | opens the entry or its linked routine, check-back or task |
-| `calendar-event-save` | updates via `updateCalendarEvent` with `If-Match` |
+| `calendar-event-save` | updates via `updateCalendarEvent` with `expected_version` |
 | `calendar-event-cancel` | cancels via `cancelCalendarEvent` after confirmation |
 
 ## S51 Run Transfer & Attachments (`CR-018`, `D-080`, `D-081`)

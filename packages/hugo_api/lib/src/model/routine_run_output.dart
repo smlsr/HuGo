@@ -54,6 +54,7 @@ class RoutineRunOutput {
 
 
 
+      /// Routine fire identifier (32-char lowercase hex SHA-256 prefix).
   @JsonKey(
     
     name: r'fire_id',

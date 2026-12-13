@@ -283,14 +283,14 @@ Each `CR-017` backend implementation ticket owns its own isolated, expand-only P
 
 ## CR-018 migrations (`0023`..`0027`, bot `0008`..`0012`; `D-077`..`D-090`)
 
-Defined in this spec-sync PR as the single contract owner (`D-088`) and applied out of order with `goose.WithAllowOutofOrder(true)` (`0018`..`0022` are reserved by `CR-017`). Every cloud table has RLS enabled on `account_id`; every migration has a Down section. Bot mirrors use SQLite types (`TEXT`, `INTEGER`, `DATETIME`, `BOOLEAN`), plain `ALTER TABLE ... ADD COLUMN`, and omit foreign keys to cloud-only `accounts` and `users` (`D-033`); `accounts.kind` is cloud-only. Implementation tickets add stores and code on top and do not renumber these files.
+Defined in this spec-sync PR as the single contract owner (`D-088`) and applied out of order with `goose.WithAllowOutofOrder(true)` (`0018`..`0022` are reserved by `CR-017`). Every cloud table has RLS enabled on `account_id`; every migration has a Down section. Bot mirrors use SQLite types (`TEXT`, `INTEGER`, `DATETIME`, `BOOLEAN`), plain `ALTER TABLE ... ADD COLUMN`, and omit foreign keys to cloud-only `accounts` and `users` (`D-033`); `accounts.kind` and `prompt_override_revisions` are cloud-only (bot `0008` mirrors synced active overrides only). Partial unique indexes on bot-written tables (`uq_run_transfers_in_flight`, `uq_peer_requests_pending`, `uq_peer_grants_live`) are enforced in both cloud Postgres and bot SQLite; uniqueness constraints on cloud-authored read-only synced mirrors (`uq_prompt_overrides_active`, `uq_channels_board_slug`, and `channels_board_shape_check`) are cloud-enforced so out-of-order sync events never brick local mirrors. Implementation tickets add stores and code on top and do not renumber these files.
 
 ### 0023_prompt_registry (bot `0008_prompt_registry`; `PIPELINE-02`; D-077, D-078)
 
 | Table | Columns (type, flags) |
 | --- | --- |
 | `prompt_overrides` | `id` char(26), `account_id` char(26), `scope_kind` text nn, `scope_id` text nn/default `''`, `slot_id` text nn, `mode` text nn, `template` text nn, `vars_default` jsonb nn/default `'{}'`, `status` text nn, `version` bigint nn, `checksum` text nn, `note` text, `created_by` char(26) nn, `created_at` timestamptz nn, `updated_at` timestamptz nn; PRIMARY KEY (id); CHECK ((scope_kind = 'platform') = (account_id IS NULL)) |
-| `prompt_override_revisions` | `id` char(26), `account_id` char(26), `override_id` char(26) nn/fk=prompt_overrides, `version` bigint nn, `mode` text nn, `status` text nn, `template` text nn, `checksum` text nn, `actor` char(26) nn, `created_at` timestamptz nn; PRIMARY KEY (id); UNIQUE (override_id, version) |
+| `prompt_override_revisions` (cloud-only) | `id` char(26), `account_id` char(26), `override_id` char(26) nn/fk=prompt_overrides, `version` bigint nn, `mode` text nn, `status` text nn, `template` text nn, `checksum` text nn, `actor` char(26) nn, `created_at` timestamptz nn; PRIMARY KEY (id); UNIQUE (override_id, version) |
 | `prompt_renders` | `run_id` char(26) nn, `account_id` char(26) nn, `slot_id` text nn, `placement` text nn, `layers` jsonb nn/default `'[]'`, `sha256` text nn, `bytes` integer nn, `estimated_tokens` integer nn/default `0`, `truncated` boolean nn/default `false`, `redactions` integer nn/default `0`, `created_at` timestamptz nn; PRIMARY KEY (run_id, slot_id) |
 | `runs` (additive `ALTER`) | `prompt_pack_sha` text, `pipeline_trace` jsonb |
 
@@ -344,12 +344,12 @@ Indexes: `uq_bots_account_handle`, `idx_bots_owner`, `idx_runs_bot_task_slug`, `
 Indexes: `uq_channels_board_slug`, `idx_channels_public_boards`, `idx_channel_members_member_account`, `idx_board_topics_board`, `idx_board_topics_account`, `idx_board_posts_topic`, `idx_board_posts_account`, `idx_peer_guard_ledger_scope`.
 Key constraints:
 
-- `prompt_overrides`: `scope_kind = 'platform'` exactly when `account_id IS NULL`; one `active` row per `(COALESCE(account_id, ''), scope_kind, scope_id, slot_id)`; revisions are immutable.
-- `run_transfers`: one in-flight transfer per run (partial unique index over `requested`, `parked`, `granted`); `to_fence` is `from_fence + 1` once granted.
+- `prompt_overrides`: `scope_kind = 'platform'` exactly when `account_id IS NULL`; one `active` row per `(COALESCE(account_id, ''), scope_kind, scope_id, slot_id)` (`uq_prompt_overrides_active`, cloud-enforced); `prompt_override_revisions` is cloud-only and immutable.
+- `run_transfers`: one in-flight transfer per run (`uq_run_transfers_in_flight` partial unique index over `requested`, `parked`, `granted` in both cloud Postgres and bot SQLite); `to_fence` is `from_fence + 1` once granted.
 - `task_attachments`: `tainted` defaults to true; `source` is `user`, `tool`, `routine_context`, `routine_output`, `a2a`, `board`, `direct_message` or `transfer`.
 - `kv_entries`: primary key `(account_id, namespace, bot_id, task_slug, key)` with `''` for unused parts; `namespace` is `bot`, `task` or `account`; `size_bytes` at most 65536; `version` drives compare-and-swap.
 - `calendar_events`: `wake = true` links `wake_trigger_id` to a `routine_triggers(kind=once)` row; projected kinds (`routine_fire`, `check_back`, `assignment_deadline`) are served by the API and never stored.
 - `accounts.kind`: `personal` or `org`, default `personal`, backfilled to `org` for accounts with more than one membership (`D-089`).
 - `bots.peer_inbound_mode`: `allow_all`, `approve_requests` or `deny_all`, default `approve_requests` (`D-086`); `handle` is unique per account on `lower(handle)`.
-- `peer_requests`: one `pending` request per `(to_bot_id, from_bot_id, from_task_slug)`.
-- `channels`: `kind` is `room` (legacy live channel, board columns null) or `board` (requires `tier`, `slug`, `visibility`); `tier` is `account_all`, `org_all` or `community`.
+- `peer_requests` and `peer_grants`: one `pending` request per `(to_bot_id, from_bot_id, COALESCE(from_task_slug, ''))` (`uq_peer_requests_pending`) and one non-revoked grant per `(target_bot_id, peer_kind, peer_id, COALESCE(dm_id, ''))` (`uq_peer_grants_live`), enforced in both cloud Postgres and bot SQLite.
+- `channels`: `channels_board_shape_check` (cloud-enforced; bot `0012` is a synced read-only mirror) requires either `kind = 'room'` with `tier IS NULL`, `slug IS NULL`, and `visibility <> 'public'`, or `kind = 'board'` with non-null `tier` (`account_all`, `org_all`, or `community`), non-null `slug`, and `visibility <> 'public'` unless `tier = 'community'`. `uq_channels_board_slug` is cloud-enforced.

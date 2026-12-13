@@ -27,7 +27,7 @@ abstract class _$BoardPostCWProxy {
 
   BoardPost body(String body);
 
-  BoardPost data(Object? data);
+  BoardPost data(Map<String, Object?>? data);
 
   BoardPost mentions(List<String>? mentions);
 
@@ -56,7 +56,7 @@ abstract class _$BoardPostCWProxy {
     String? authorAccountId,
     String? authorAddress,
     String body,
-    Object? data,
+    Map<String, Object?>? data,
     List<String>? mentions,
     List<Attachment>? attachments,
     bool? tainted,
@@ -106,7 +106,7 @@ class _$BoardPostCWProxyImpl implements _$BoardPostCWProxy {
   BoardPost body(String body) => this(body: body);
 
   @override
-  BoardPost data(Object? data) => this(data: data);
+  BoardPost data(Map<String, Object?>? data) => this(data: data);
 
   @override
   BoardPost mentions(List<String>? mentions) => this(mentions: mentions);
@@ -193,7 +193,7 @@ class _$BoardPostCWProxyImpl implements _$BoardPostCWProxy {
       data: data == const $CopyWithPlaceholder()
           ? _value.data
           // ignore: cast_nullable_to_non_nullable
-          : data as Object?,
+          : data as Map<String, Object?>?,
       mentions: mentions == const $CopyWithPlaceholder()
           ? _value.mentions
           // ignore: cast_nullable_to_non_nullable
@@ -260,7 +260,7 @@ BoardPost _$BoardPostFromJson(Map<String, dynamic> json) => $checkedCreate(
       ),
       authorAddress: $checkedConvert('author_address', (v) => v as String?),
       body: $checkedConvert('body', (v) => v as String),
-      data: $checkedConvert('data', (v) => v),
+      data: $checkedConvert('data', (v) => v as Map<String, dynamic>?),
       mentions: $checkedConvert(
         'mentions',
         (v) => (v as List<dynamic>?)?.map((e) => e as String).toList(),

@@ -331,7 +331,7 @@ _responseData = rawData == null ? null : deserialize<BotIdentity, BotIdentity>(r
   /// Returns a [Future] containing a [Response] with a [AddressResolution] as data
   /// Throws [DioException] if API call or serialization fails
   Future<Response<AddressResolution>> resolveAddress({ 
-    String? address,
+    required String address,
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
     Map<String, dynamic>? extra,
@@ -363,7 +363,7 @@ _responseData = rawData == null ? null : deserialize<BotIdentity, BotIdentity>(r
     );
 
     final _queryParameters = <String, dynamic>{
-      if (address != null) r'address': address,
+      r'address': address,
     };
 
     final _response = await _dio.request<Object>(

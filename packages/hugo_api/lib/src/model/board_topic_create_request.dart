@@ -123,7 +123,7 @@ class BoardTopicCreateRequest {
   )
 
 
-  final Object? data;
+  final Map<String, Object?>? data;
 
 
 

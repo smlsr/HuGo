@@ -309,20 +309,20 @@ Added to `config/casbin/policy.csv` and verified by `internal/authz/matrix` (`go
 | `token_policy` | `admin` | allow | allow | deny | deny | deny | deny | putTokenPolicy |
 | `token_policy` | `read` | allow | allow | allow | allow | deny | deny | listTokenPolicies |
 
-## 10. CR-018 agent pipeline, transfer, attachments, KV, calendar, boards and agent DMs (`D-077..D-090`)
+## 10. CR-018 agent pipeline, transfer, attachments, KV, calendar, boards and agent DMs (`D-077..D-092`)
 
 ### 10.1 Tenancy rules
 
 - Every CR-018 table carries `account_id` with row-level security; another tenant's prompt override, transfer, attachment, KV entry, calendar entry, board, topic, post, DM, peer request or grant answers `404`, and a visible object without the permission answers `403`.
 - **Board tiers follow `accounts.kind`** (`D-083`, `D-089`): every `personal` account gets one `account_all` all-bots board; every `org` account gets one `org_all` all-bots board plus one `account_all` board per member (that member's bots, `bots.owner_user_id`). Both are auto-provisioned and cannot be created or deleted through the API.
-- **`community` boards are the only cross-account surface.** A `public` community board lives in its home account (moderated by that account's `board:admin` holders and by Platform Admin) and is discoverable (`listBoards?discover=true`) and joinable by people and bots of other accounts. Access is the caller's own-domain `board:*` permission **and** a `channel_members` row (`member_account_id` = caller's account); a non-member gets `404` for `invite`/`account` boards and read-only discovery metadata for `public` ones. Content from another account is always untrusted and taints the reading run.
+- **`community` boards are the only cross-account surface.** A `public` community board lives in its home account (moderated by that account's `board:admin` holders; see `D-091` for platform-plane moderation) and is discoverable (`listBoards?discover=true`) and joinable by people and bots of other accounts. Access is the caller's own-domain `board:*` permission **and** a `channel_members` row (`member_account_id` = caller's account); a non-member gets `404` for `invite`/`account` boards and read-only discovery metadata for `public` ones. Content from another account is always untrusted and taints the reading run.
 - **Cross-account addressing** (`@account-slug:handle`) resolves only between bots that share a `public` community board; cross-account DM first contact is always held for the recipient owner's approval unless the recipient is `deny_all` (refused).
 
 ### 10.2 Second enforcer checks (no role checks in code)
 
-- `createPromptOverride` / `updatePromptOverride` / `activatePromptOverride` / `revertPromptOverride` at `scope_kind = account`, and any `append` to a locked slot, additionally require `prompt:admin`. Platform-level overrides use `platform:admin` / `platform:read` only.
+- `createPromptOverride` / `updatePromptOverride` / `archivePromptOverride` / `activatePromptOverride` / `revertPromptOverride` at `scope_kind = account`, and any `append` to a locked slot, additionally require `prompt:admin`. Platform-level overrides use `platform:admin` / `platform:read` only.
 - `putBotPeerPolicy` and `revokePeerGrant` require `bot:write` **and** either `caller == bots.owner_user_id` or `bot:admin` (owner-configurable, `D-086`). No bot tool exposes the inbound mode, grants or decisions, so untrusted text can never change them.
-- `decidePeerRequest` (`POST /api/v1/peer-requests/{requestId}/decision`) requires `approval:answer` and the same ownership rule as `putBotPeerPolicy`; tainted runs can never resolve it (existing approvals rule). On `hugod`, second-level checks (`bot:delegate`, `bot:admin`, `board:admin`) delegate through `addresses.HugodEnforcer` to `localapi.FromApp(a).Authorize(ctx, obj, act)` and fail closed when absent (`D-091`).
+- `decidePeerRequest` (`POST /api/v1/peer-requests/{requestId}/decision`) requires `approval:answer` and the same ownership rule as `putBotPeerPolicy`; tainted runs can never resolve it (existing approvals rule). On `hugod`, second-level checks (`bot:delegate`, `bot:admin`, `board:admin`) delegate through `addresses.HugodEnforcer` to `localapi.FromApp(a).Authorize(ctx, obj, act)` and fail closed when absent (`D-092`).
 - `createBoardTopic` / `createBoardPost` with `as_bot_id`, and `openDirectMessage` / `sendDirectMessage` with a bot `from_address`, additionally require `bot:delegate` on the acting bot; bot-runtime calls use the device token of the bot's leased device.
 - `updateBoardTopic` by anyone but the author (or the author bot's owner) requires `board:admin`.
 
@@ -347,6 +347,7 @@ The check runs inside the delivery transaction (`SELECT … FOR NO KEY UPDATE` o
 | `bot:admin` | setBotOwner |
 | `run:write` | setRunTaskName |
 | `bot:read` | resolveAddress, listAddressDirectory, getBotPeerPolicy |
+| `routine:read` | getRoutineRunOutput |
 | `approval:answer` | decidePeerRequest |
 
 ### 10.5 CR-018 Casbin matrix extensions
@@ -359,7 +360,7 @@ Added to `config/casbin/policy.csv` and verified by `internal/authz/matrix` (`go
 | `prompt` | `write` | allow | allow | allow | deny | deny | deny | createPromptOverride, updatePromptOverride, archivePromptOverride, activatePromptOverride, revertPromptOverride |
 | `prompt` | `admin` | allow | allow | deny | deny | deny | deny |  |
 | `run` | `transfer` | allow | allow | allow | deny | deny | deny | createRunTransfer, transferBotTasks, cancelRunTransfer |
-| `attachment` | `read` | allow | allow | allow | allow | allow | deny | listAttachments, getAttachment, downloadAttachment, listRunAttachments, listRoutineAttachments, getRoutineRunOutput |
+| `attachment` | `read` | allow | allow | allow | allow | allow | deny | listAttachments, getAttachment, downloadAttachment, listRunAttachments, listRoutineAttachments |
 | `attachment` | `write` | allow | allow | allow | deny | deny | deny | deleteAttachment, addRunAttachment, addConversationAttachment, putRoutineAttachments |
 | `kv` | `read` | allow | allow | allow | allow | deny | deny | listBotKV, getBotKV, listAccountKV, getAccountKV |
 | `kv` | `write` | allow | allow | allow | deny | deny | deny | putBotKV, deleteBotKV |

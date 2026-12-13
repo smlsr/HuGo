@@ -22,12 +22,21 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'channels_board_shape_check') THEN
     ALTER TABLE channels ADD CONSTRAINT channels_board_shape_check CHECK (
       kind IN ('room', 'board')
-      AND (kind = 'room' OR (tier IN ('account_all', 'org_all', 'community') AND slug IS NOT NULL))
       AND visibility IN ('account', 'invite', 'public')
       AND posting IN ('members', 'bots_and_members', 'moderators')
       AND bot_access IN ('none', 'read', 'read_post_with_approval', 'read_post')
       AND moderation IN ('none', 'pre', 'post')
-      AND (visibility <> 'public' OR tier = 'community'));
+      AND (
+        (kind = 'room' AND tier IS NULL AND slug IS NULL AND visibility <> 'public')
+        OR (
+          kind = 'board'
+          AND tier IS NOT NULL
+          AND tier IN ('account_all', 'org_all', 'community')
+          AND slug IS NOT NULL
+          AND (visibility <> 'public' OR tier = 'community')
+        )
+      )
+    );
   END IF;
 END
 $$;

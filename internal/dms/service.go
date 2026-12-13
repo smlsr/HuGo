@@ -563,12 +563,13 @@ func (s *Service) admitPeerDelivery(
 		})
 	}
 	dec, err := s.peerGate.Admit(ctx, collab.PeerDelivery{
-		From:    fromEP,
-		To:      toEP,
-		Channel: "direct_message",
-		Intent:  intent,
-		Preview: text,
-		Hop:     hop,
+		From:             fromEP,
+		To:               toEP,
+		Channel:          "direct_message",
+		Intent:           intent,
+		Preview:          text,
+		Hop:              hop,
+		SenderUnattended: unattended,
 	})
 	if err != nil {
 		return peer.AdmitResult{}, err

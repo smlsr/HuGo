@@ -287,7 +287,7 @@ var (
 		"grantId":      "01J0000000000000000000PG01",
 		"key":          "report.last_sent_at",
 		"memberKind":   "bot",
-		"overrideId":   "01J0000000000000000000PO01",
+		"overrideId":   "01J0000000000000000000P001",
 		"postId":       "01J0000000000000000000PS01",
 		"slotId":       "turn.clock",
 		"topicId":      "01J0000000000000000000TP01",
@@ -1340,6 +1340,8 @@ func synthesizeString(schema *openapi3.Schema) string {
 		switch {
 		case strings.Contains(schema.Pattern, "0-9A-HJKMNP-TV-Z") && strings.Contains(schema.Pattern, "{26}"):
 			val = "01J00000000000000000000001"
+		case strings.Contains(schema.Pattern, "[0-9a-f]") && strings.Contains(schema.Pattern, "{32}"):
+			val = strings.Repeat("0", 31) + "1"
 		case strings.Contains(schema.Pattern, "[0-9a-f]") && strings.Contains(schema.Pattern, "{40}"):
 			val = "0000000000000000000000000000000000000001"
 		case strings.Contains(schema.Pattern, "[0-9a-f]") && strings.Contains(schema.Pattern, "{64}"):

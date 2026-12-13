@@ -103,11 +103,24 @@ type KVSnapshot interface {
 	Pinned(ctx context.Context, botID, taskSlug string, maxBytes int) (KVPinned, error)
 }
 
+// TimezoneSource names which link of the timezone chain supplied
+// LocalClock.Timezone (matches OpenAPI CalendarNow.timezone_source, D-079).
+type TimezoneSource string
+
+const (
+	TimezoneSourceOverride    TimezoneSource = "override"
+	TimezoneSourceTask        TimezoneSource = "task"
+	TimezoneSourceBot         TimezoneSource = "bot"
+	TimezoneSourceUserProfile TimezoneSource = "user_profile"
+	TimezoneSourceAccount     TimezoneSource = "account"
+	TimezoneSourceDefault     TimezoneSource = "default"
+)
+
 // LocalClock is what turn.clock renders.
 type LocalClock struct {
 	Now            time.Time
 	Timezone       string
-	TimezoneSource string // task, bot, user, account or utc
+	TimezoneSource TimezoneSource
 	UTCOffset      string
 	Weekday        string
 }
@@ -200,6 +213,9 @@ type PeerDelivery struct {
 	Intent  string
 	Preview string
 	Hop     int
+	// SenderUnattended is true when the sending run is unattended (30m approval
+	// card expiry instead of 24h, D-086).
+	SenderUnattended bool
 }
 
 // GateOutcome is the result of PeerGate.Admit.
@@ -207,7 +223,10 @@ type GateOutcome string
 
 const (
 	GateDelivered GateOutcome = "delivered"
-	GateHeld      GateOutcome = "held_peer_policy"
+	// GateHeld indicates the delivery is held pending owner approval. Callers map
+	// GateHeld to HTTP 202 with PeerDelivery=pending_approval on DMs and to
+	// BoardPostDelivery=held_peer_policy on board posts.
+	GateHeld GateOutcome = "held_peer_policy"
 )
 
 // GateDecision tells the caller whether to deliver now or wait for the owner.

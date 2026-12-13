@@ -432,10 +432,7 @@ func (h *Handler) ResolveAddress(w http.ResponseWriter, r *http.Request, params 
 		h.writeAuthProblem(w, r, status, code, detail)
 		return
 	}
-	rawAddr := ""
-	if params.Address != nil {
-		rawAddr = *params.Address
-	}
+	rawAddr := params.Address
 	if strings.TrimSpace(rawAddr) == "" {
 		rawAddr = r.URL.Query().Get("address")
 	}

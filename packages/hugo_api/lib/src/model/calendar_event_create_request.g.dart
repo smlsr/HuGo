@@ -7,7 +7,7 @@ part of 'calendar_event_create_request.dart';
 // **************************************************************************
 
 abstract class _$CalendarEventCreateRequestCWProxy {
-  CalendarEventCreateRequest kind(CalendarEventKind kind);
+  CalendarEventCreateRequest kind(CalendarEventWritableKind kind);
 
   CalendarEventCreateRequest title(String title);
 
@@ -44,7 +44,7 @@ abstract class _$CalendarEventCreateRequestCWProxy {
   /// CalendarEventCreateRequest(...).copyWith(id: 12, name: "My name")
   /// ````
   CalendarEventCreateRequest call({
-    CalendarEventKind kind,
+    CalendarEventWritableKind kind,
     String title,
     String? notes,
     String? botId,
@@ -69,7 +69,8 @@ class _$CalendarEventCreateRequestCWProxyImpl
   final CalendarEventCreateRequest _value;
 
   @override
-  CalendarEventCreateRequest kind(CalendarEventKind kind) => this(kind: kind);
+  CalendarEventCreateRequest kind(CalendarEventWritableKind kind) =>
+      this(kind: kind);
 
   @override
   CalendarEventCreateRequest title(String title) => this(title: title);
@@ -145,7 +146,7 @@ class _$CalendarEventCreateRequestCWProxyImpl
       kind: kind == const $CopyWithPlaceholder()
           ? _value.kind
           // ignore: cast_nullable_to_non_nullable
-          : kind as CalendarEventKind,
+          : kind as CalendarEventWritableKind,
       title: title == const $CopyWithPlaceholder()
           ? _value.title
           // ignore: cast_nullable_to_non_nullable
@@ -223,7 +224,7 @@ CalendarEventCreateRequest _$CalendarEventCreateRequestFromJson(
     final val = CalendarEventCreateRequest(
       kind: $checkedConvert(
         'kind',
-        (v) => $enumDecode(_$CalendarEventKindEnumMap, v),
+        (v) => $enumDecode(_$CalendarEventWritableKindEnumMap, v),
       ),
       title: $checkedConvert('title', (v) => v as String),
       notes: $checkedConvert('notes', (v) => v as String?),
@@ -273,7 +274,7 @@ CalendarEventCreateRequest _$CalendarEventCreateRequestFromJson(
 Map<String, dynamic> _$CalendarEventCreateRequestToJson(
   CalendarEventCreateRequest instance,
 ) => <String, dynamic>{
-  'kind': _$CalendarEventKindEnumMap[instance.kind]!,
+  'kind': _$CalendarEventWritableKindEnumMap[instance.kind]!,
   'title': instance.title,
   'notes': ?instance.notes,
   'bot_id': ?instance.botId,
@@ -289,13 +290,10 @@ Map<String, dynamic> _$CalendarEventCreateRequestToJson(
   'linked_assignment_id': ?instance.linkedAssignmentId,
 };
 
-const _$CalendarEventKindEnumMap = {
-  CalendarEventKind.event: 'event',
-  CalendarEventKind.milestone: 'milestone',
-  CalendarEventKind.deadline: 'deadline',
-  CalendarEventKind.reminder: 'reminder',
-  CalendarEventKind.block: 'block',
-  CalendarEventKind.routineFire: 'routine_fire',
-  CalendarEventKind.checkBack: 'check_back',
-  CalendarEventKind.assignmentDeadline: 'assignment_deadline',
+const _$CalendarEventWritableKindEnumMap = {
+  CalendarEventWritableKind.event: 'event',
+  CalendarEventWritableKind.milestone: 'milestone',
+  CalendarEventWritableKind.deadline: 'deadline',
+  CalendarEventWritableKind.reminder: 'reminder',
+  CalendarEventWritableKind.block: 'block',
 };

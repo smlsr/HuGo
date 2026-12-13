@@ -11,7 +11,7 @@ abstract class _$PromptOverrideUpdateRequestCWProxy {
 
   PromptOverrideUpdateRequest template(String template);
 
-  PromptOverrideUpdateRequest varsDefault(Object? varsDefault);
+  PromptOverrideUpdateRequest varsDefault(Map<String, Object?>? varsDefault);
 
   PromptOverrideUpdateRequest note(String? note);
 
@@ -26,7 +26,7 @@ abstract class _$PromptOverrideUpdateRequestCWProxy {
   PromptOverrideUpdateRequest call({
     PromptMergeMode? mode,
     String template,
-    Object? varsDefault,
+    Map<String, Object?>? varsDefault,
     String? note,
     int? expectedVersion,
   });
@@ -47,7 +47,7 @@ class _$PromptOverrideUpdateRequestCWProxyImpl
       this(template: template);
 
   @override
-  PromptOverrideUpdateRequest varsDefault(Object? varsDefault) =>
+  PromptOverrideUpdateRequest varsDefault(Map<String, Object?>? varsDefault) =>
       this(varsDefault: varsDefault);
 
   @override
@@ -83,7 +83,7 @@ class _$PromptOverrideUpdateRequestCWProxyImpl
       varsDefault: varsDefault == const $CopyWithPlaceholder()
           ? _value.varsDefault
           // ignore: cast_nullable_to_non_nullable
-          : varsDefault as Object?,
+          : varsDefault as Map<String, Object?>?,
       note: note == const $CopyWithPlaceholder()
           ? _value.note
           // ignore: cast_nullable_to_non_nullable
@@ -120,7 +120,10 @@ PromptOverrideUpdateRequest _$PromptOverrideUpdateRequestFromJson(
         (v) => $enumDecodeNullable(_$PromptMergeModeEnumMap, v),
       ),
       template: $checkedConvert('template', (v) => v as String),
-      varsDefault: $checkedConvert('vars_default', (v) => v),
+      varsDefault: $checkedConvert(
+        'vars_default',
+        (v) => v as Map<String, dynamic>?,
+      ),
       note: $checkedConvert('note', (v) => v as String?),
       expectedVersion: $checkedConvert(
         'expected_version',

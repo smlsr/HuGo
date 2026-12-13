@@ -8433,6 +8433,7 @@ components:
             $ref: '#/components/schemas/PromptSlotVar'
         output_schema:
           type: object
+          additionalProperties: true
           description: 'Side-call slots: strict JSON Schema of the output (one repair, then fail closed).'
     PromptSlotList:
       type: object
@@ -8478,6 +8479,7 @@ components:
           maxLength: 16384
         vars_default:
           type: object
+          additionalProperties: true
         version:
           type: integer
           format: int64
@@ -8530,6 +8532,7 @@ components:
           maxLength: 16384
         vars_default:
           type: object
+          additionalProperties: true
         note:
           type: string
           maxLength: 500
@@ -8546,6 +8549,7 @@ components:
           maxLength: 16384
         vars_default:
           type: object
+          additionalProperties: true
         note:
           type: string
           maxLength: 500
@@ -8694,6 +8698,7 @@ components:
           description: Simulated now (defaults to server now).
         sample_vars:
           type: object
+          additionalProperties: true
         draft_override_ids:
           type: array
           items:
@@ -9075,7 +9080,8 @@ components:
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
         routine_fire_id:
           type: string
-          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          pattern: ^[0-9a-f]{32}$
+          description: Routine fire identifier (32-char lowercase hex SHA-256 prefix).
         board_post_id:
           type: string
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
@@ -9211,7 +9217,8 @@ components:
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
         fire_id:
           type: string
-          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          pattern: ^[0-9a-f]{32}$
+          description: Routine fire identifier (32-char lowercase hex SHA-256 prefix).
         run_id:
           type: string
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
@@ -9377,6 +9384,15 @@ components:
       - routine_fire
       - check_back
       - assignment_deadline
+    CalendarEventWritableKind:
+      type: string
+      description: Native writable calendar entry kind (excludes read-only projected `routine_fire`, `check_back`, and `assignment_deadline`).
+      enum:
+      - event
+      - milestone
+      - deadline
+      - reminder
+      - block
     CalendarEventStatus:
       type: string
       description: Entry status.
@@ -9506,7 +9522,7 @@ components:
       - starts_at
       properties:
         kind:
-          $ref: '#/components/schemas/CalendarEventKind'
+          $ref: '#/components/schemas/CalendarEventWritableKind'
         title:
           type: string
           maxLength: 200
@@ -9996,6 +10012,7 @@ components:
           maxItems: 20
         data:
           type: object
+          additionalProperties: true
           description: Structured data shared with the post.
         for_bot_id:
           type: string
@@ -10109,6 +10126,7 @@ components:
           type: string
         data:
           type: object
+          additionalProperties: true
         mentions:
           type: array
           items:
@@ -10163,6 +10181,7 @@ components:
           maxItems: 20
         data:
           type: object
+          additionalProperties: true
         as_bot_id:
           type: string
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
@@ -10264,6 +10283,34 @@ components:
             $ref: '#/components/schemas/BoardMember'
         next_cursor:
           type: string
+    BoardJoinPending:
+      type: object
+      description: Board join request held pending owner approval (`peer_requests` with `channel = board_join`).
+      required:
+      - status
+      - board_id
+      - member_kind
+      - member_id
+      - peer_request_id
+      properties:
+        status:
+          type: string
+          description: Held join status.
+          enum:
+          - pending_approval
+        board_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        member_kind:
+          $ref: '#/components/schemas/BoardMemberKind'
+        member_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        peer_request_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        peer_request:
+          $ref: '#/components/schemas/PeerRequest'
     BoardJoinRequest:
       type: object
       description: Join a board.
@@ -10351,11 +10398,10 @@ components:
       - none
     PeerDelivery:
       type: string
-      description: Delivery outcome of an inbound peer message.
+      description: Delivery outcome of an inbound peer DM message (`pending_approval` when held for owner approval; board posts use `BoardPostDelivery` with `held_peer_policy`).
       enum:
       - delivered
       - pending_approval
-      - held
       - refused
     DirectMessage:
       type: object
@@ -10427,6 +10473,7 @@ components:
           maxLength: 8000
         data:
           type: object
+          additionalProperties: true
         artifact_refs:
           type: array
           items:
@@ -10572,6 +10619,7 @@ components:
           type: string
         data:
           type: object
+          additionalProperties: true
         artifact_refs:
           type: array
           items:
@@ -10631,6 +10679,7 @@ components:
           maxLength: 8000
         data:
           type: object
+          additionalProperties: true
         artifact_refs:
           type: array
           items:

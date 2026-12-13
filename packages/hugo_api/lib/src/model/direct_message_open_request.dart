@@ -94,7 +94,7 @@ class DirectMessageOpenRequest {
   )
 
 
-  final Object? data;
+  final Map<String, Object?>? data;
 
 
 

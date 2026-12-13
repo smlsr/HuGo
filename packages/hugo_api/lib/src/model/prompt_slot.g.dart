@@ -29,7 +29,7 @@ abstract class _$PromptSlotCWProxy {
 
   PromptSlot vars(List<PromptSlotVar>? vars);
 
-  PromptSlot outputSchema(Object? outputSchema);
+  PromptSlot outputSchema(Map<String, Object?>? outputSchema);
 
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `PromptSlot(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
   ///
@@ -49,7 +49,7 @@ abstract class _$PromptSlotCWProxy {
     int? maxBytes,
     String? defaultTemplate,
     List<PromptSlotVar>? vars,
-    Object? outputSchema,
+    Map<String, Object?>? outputSchema,
   });
 }
 
@@ -95,7 +95,7 @@ class _$PromptSlotCWProxyImpl implements _$PromptSlotCWProxy {
   PromptSlot vars(List<PromptSlotVar>? vars) => this(vars: vars);
 
   @override
-  PromptSlot outputSchema(Object? outputSchema) =>
+  PromptSlot outputSchema(Map<String, Object?>? outputSchema) =>
       this(outputSchema: outputSchema);
 
   @override
@@ -167,7 +167,7 @@ class _$PromptSlotCWProxyImpl implements _$PromptSlotCWProxy {
       outputSchema: outputSchema == const $CopyWithPlaceholder()
           ? _value.outputSchema
           // ignore: cast_nullable_to_non_nullable
-          : outputSchema as Object?,
+          : outputSchema as Map<String, Object?>?,
     );
   }
 }
@@ -231,7 +231,10 @@ PromptSlot _$PromptSlotFromJson(Map<String, dynamic> json) => $checkedCreate(
             ?.map((e) => PromptSlotVar.fromJson(e as Map<String, dynamic>))
             .toList(),
       ),
-      outputSchema: $checkedConvert('output_schema', (v) => v),
+      outputSchema: $checkedConvert(
+        'output_schema',
+        (v) => v as Map<String, dynamic>?,
+      ),
     );
     return val;
   },

@@ -183,7 +183,7 @@ func (s *Service) Admit(ctx context.Context, d collab.PeerDelivery) (collab.Gate
 		Preview:    d.Preview,
 		Hop:        d.Hop,
 		TextLen:    len(d.Preview),
-		Unattended: true,
+		Unattended: d.SenderUnattended,
 	})
 	if err != nil {
 		return collab.GateDecision{}, err

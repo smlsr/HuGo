@@ -468,7 +468,7 @@ _responseData = rawData == null ? null : deserialize<Attachment, Attachment>(raw
   ///
   /// Parameters:
   /// * [routineId] - Routine ULID.
-  /// * [fireId] - Routine fire ULID.
+  /// * [fireId] - Routine fire identifier (32-char lowercase hex SHA-256 prefix).
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
   /// * [extras] - Can be used to add flags to the request
@@ -554,7 +554,7 @@ _responseData = rawData == null ? null : deserialize<RoutineRunOutput, RoutineRu
   /// * [botId] - Bot ULID.
   /// * [runId] - Filter by run ULID.
   /// * [routineId] - Routine ULID scope.
-  /// * [routineFireId] - Filter by routine fire ULID.
+  /// * [routineFireId] - Filter by routine fire identifier (32-char lowercase hex).
   /// * [assignmentId] - Filter by assignment ULID.
   /// * [boardId] - Board ULID scope.
   /// * [dmId] - Filter by direct-message conversation ULID.
