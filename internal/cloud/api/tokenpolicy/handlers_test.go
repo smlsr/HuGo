@@ -1321,3 +1321,62 @@ func TestContractPlan_TokenPoliciesYAML(t *testing.T) {
 		t.Fatalf("token-policies.yaml contract run failed (%d/%d passed)", res.PassCnt, res.Total)
 	}
 }
+
+func TestAC3_CreateReauthErrorMappingNeverLeaks500Or410(t *testing.T) {
+	h := newAPIHarness(t)
+
+	handler, err := NewHandler(Config{
+		Service:    h.svc,
+		Authorizer: h.enf,
+		Clock:      func() time.Time { return h.now },
+	})
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+
+	// Handler.writeError must map storetp.ErrDuplicateIdemKey to 409 Conflict (never 500).
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/reauth/requests", nil)
+	rec := httptest.NewRecorder()
+	handler.writeError(rec, req, storetp.ErrDuplicateIdemKey)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("writeError(ErrDuplicateIdemKey): want 409, got %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	// End-to-end: replaying an Idempotency-Key after the prior pending request expired
+	// returns 201 with a fresh request_id (never undeclared 410 or 500).
+	runID := "01J00000000000000000000623"
+	proof := authtp.SignDeviceReauthProof(h.devicePriv, gen.TokenClassCompanionDaemon, h.deviceID, runID, "token_expired")
+	body := gen.ReauthRequestCreateRequest{
+		TokenClass:  gen.TokenClassCompanionDaemon,
+		DeviceId:    &h.deviceID,
+		ParkedRunId: &runID,
+		Reason:      "token_expired",
+		Proof:       &proof,
+	}
+	rec1 := h.doWithHeaders(t, http.MethodPost, "/api/v1/auth/reauth/requests", body, "", "", map[string]string{
+		httpx.HeaderIdempotencyKey: "http-expired-retry-key",
+	})
+	if rec1.Code != http.StatusCreated {
+		t.Fatalf("first create: want 201, got %d (%s)", rec1.Code, rec1.Body.String())
+	}
+	var first gen.ReauthRequestCreateResponse
+	if err := json.Unmarshal(rec1.Body.Bytes(), &first); err != nil {
+		t.Fatalf("decode first create: %v", err)
+	}
+
+	// Advance clock past expiry while row remains status='pending' in DB.
+	h.now = h.now.Add(20 * time.Minute)
+	rec2 := h.doWithHeaders(t, http.MethodPost, "/api/v1/auth/reauth/requests", body, "", "", map[string]string{
+		httpx.HeaderIdempotencyKey: "http-expired-retry-key",
+	})
+	if rec2.Code != http.StatusCreated {
+		t.Fatalf("retry after expiry: want 201 (never 410/500), got %d (%s)", rec2.Code, rec2.Body.String())
+	}
+	var second gen.ReauthRequestCreateResponse
+	if err := json.Unmarshal(rec2.Body.Bytes(), &second); err != nil {
+		t.Fatalf("decode second create: %v", err)
+	}
+	if second.RequestId == first.RequestId {
+		t.Fatalf("expected fresh request_id after expiry, got same %s", second.RequestId)
+	}
+}

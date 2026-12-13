@@ -70,6 +70,7 @@ type ReauthCaller struct {
 	DeviceID     string
 	DeviceName   string
 	ProofSubject string
+	ProofMode    string
 }
 
 // AuditAppender records immutable hash-chained audit rows.
@@ -658,13 +659,14 @@ func (s *Service) CreateReauthRequest(
 	var idemHashPtr *string
 	if trimmedKey := strings.TrimSpace(idemKey); trimmedKey != "" {
 		idemHash = storetp.HashSecret(
-			caller.AccountID + "|" + caller.ProofSubject + "|POST|" + reauthCreatePath + "|" + trimmedKey,
+			caller.AccountID + "|" + caller.UserID + "|" + caller.ProofSubject + "|" + caller.ProofMode + "|POST|" + reauthCreatePath + "|" + trimmedKey,
 		)
 		idemHashPtr = &idemHash
 	}
 
 	rotateExisting := func(existing storetp.ReauthRequest) (gen.ReauthRequestCreateResponse, error) {
-		if existing.TokenClass != string(req.TokenClass) ||
+		if existing.UserID != caller.UserID ||
+			existing.TokenClass != string(req.TokenClass) ||
 			ptrStr(existing.DeviceID) != caller.DeviceID ||
 			ptrStr(existing.RunID) != parkedRunID ||
 			existing.Reason != reason {
@@ -695,22 +697,6 @@ func (s *Service) CreateReauthRequest(
 		}, nil
 	}
 
-	if idemHash != "" {
-		existing, findErr := s.store.Reauth.FindPendingByIdempotencyHash(ctx, caller.AccountID, idemHash, now)
-		if findErr == nil {
-			return rotateExisting(existing)
-		}
-		if !errors.Is(findErr, ports.ErrNotFound) {
-			return gen.ReauthRequestCreateResponse{}, findErr
-		}
-	}
-
-	pollSecret, err := generatePrefixedSecret(pollSecretPrefix)
-	if err != nil {
-		return gen.ReauthRequestCreateResponse{}, err
-	}
-	expiresAt := now.Add(s.reauthTTL)
-
 	var devPtr *string
 	if caller.DeviceID != "" {
 		d := caller.DeviceID
@@ -722,27 +708,79 @@ func (s *Service) CreateReauthRequest(
 		runPtr = &r
 	}
 
-	created, err := s.store.Reauth.Create(ctx, storetp.ReauthRequest{
-		AccountID:       caller.AccountID,
-		UserID:          caller.UserID,
-		TokenClass:      string(req.TokenClass),
-		DeviceID:        devPtr,
-		RunID:           runPtr,
-		ChallengeHash:   storetp.HashSecret(pollSecret),
-		IdempotencyHash: idemHashPtr,
-		Reason:          reason,
-		Status:          storetp.ReauthStatusPending,
-		ExpiresAt:       expiresAt,
-		CreatedAt:       now,
-	})
-	if err != nil {
-		if idemHash != "" && errors.Is(err, storetp.ErrDuplicateIdemKey) {
+	var (
+		created    storetp.ReauthRequest
+		pollSecret string
+		expiresAt  time.Time
+	)
+	const maxIdemAttempts = 2
+	for attempt := 0; attempt < maxIdemAttempts; attempt++ {
+		if idemHash != "" {
 			existing, findErr := s.store.Reauth.FindPendingByIdempotencyHash(ctx, caller.AccountID, idemHash, now)
 			if findErr == nil {
-				return rotateExisting(existing)
+				rotatedResp, rotErr := rotateExisting(existing)
+				if rotErr == nil {
+					return rotatedResp, nil
+				}
+				if errors.Is(rotErr, storetp.ErrExpired) || errors.Is(rotErr, storetp.ErrConflict) || errors.Is(rotErr, ports.ErrNotFound) {
+					// Competing pending row expired or was decided right before rotation;
+					// fall through to create a fresh pending request now that the slot is free.
+				} else {
+					return gen.ReauthRequestCreateResponse{}, rotErr
+				}
+			} else if !errors.Is(findErr, ports.ErrNotFound) {
+				return gen.ReauthRequestCreateResponse{}, findErr
 			}
 		}
-		return gen.ReauthRequestCreateResponse{}, err
+
+		var secErr error
+		pollSecret, secErr = generatePrefixedSecret(pollSecretPrefix)
+		if secErr != nil {
+			return gen.ReauthRequestCreateResponse{}, secErr
+		}
+		expiresAt = now.Add(s.reauthTTL)
+
+		var createErr error
+		created, createErr = s.store.Reauth.Create(ctx, storetp.ReauthRequest{
+			AccountID:       caller.AccountID,
+			UserID:          caller.UserID,
+			TokenClass:      string(req.TokenClass),
+			DeviceID:        devPtr,
+			RunID:           runPtr,
+			ChallengeHash:   storetp.HashSecret(pollSecret),
+			IdempotencyHash: idemHashPtr,
+			Reason:          reason,
+			Status:          storetp.ReauthStatusPending,
+			ExpiresAt:       expiresAt,
+			CreatedAt:       now,
+		})
+		if createErr == nil {
+			break
+		}
+		if idemHash != "" && errors.Is(createErr, storetp.ErrDuplicateIdemKey) {
+			existing, findErr := s.store.Reauth.FindPendingByIdempotencyHash(ctx, caller.AccountID, idemHash, now)
+			if findErr == nil {
+				rotatedResp, rotErr := rotateExisting(existing)
+				if rotErr == nil {
+					return rotatedResp, nil
+				}
+				if errors.Is(rotErr, storetp.ErrExpired) || errors.Is(rotErr, storetp.ErrConflict) || errors.Is(rotErr, ports.ErrNotFound) {
+					if attempt+1 < maxIdemAttempts {
+						continue
+					}
+					return gen.ReauthRequestCreateResponse{}, storetp.ErrConflict
+				}
+				return gen.ReauthRequestCreateResponse{}, rotErr
+			}
+			if errors.Is(findErr, ports.ErrNotFound) {
+				if attempt+1 < maxIdemAttempts {
+					continue
+				}
+				return gen.ReauthRequestCreateResponse{}, storetp.ErrConflict
+			}
+			return gen.ReauthRequestCreateResponse{}, findErr
+		}
+		return gen.ReauthRequestCreateResponse{}, createErr
 	}
 
 	approveURL := s.baseURL + reauthApprovePath + created.ID
@@ -1055,23 +1093,34 @@ func (s *Service) VerifyReauthCaller(
 
 		accountID := devRow.AccountID
 		var userID string
+		proofMode := "device_crypto"
 		if deviceCryptoOK {
 			if req.SessionId != nil && strings.TrimSpace(*req.SessionId) != "" {
-				uid, ok := s.lookupDeviceSessionUser(ctx, accountID, deviceID, strings.TrimSpace(*req.SessionId))
+				uid, ok, lookupErr := s.lookupDeviceSessionUser(ctx, accountID, deviceID, strings.TrimSpace(*req.SessionId))
+				if lookupErr != nil {
+					return ReauthCaller{}, lookupErr
+				}
 				if !ok {
 					return ReauthCaller{}, storetp.ErrInvalidCredentials
 				}
 				userID = uid
-			} else if uid, ok := s.lookupNewestDeviceSessionUser(ctx, accountID, deviceID); ok {
-				userID = uid
 			} else {
-				userID = s.resolveAccountOwnerUser(ctx, s.coreDB, accountID)
+				uid, ok, lookupErr := s.lookupNewestDeviceSessionUser(ctx, accountID, deviceID)
+				if lookupErr != nil {
+					return ReauthCaller{}, lookupErr
+				}
+				if ok {
+					userID = uid
+				} else {
+					userID = s.resolveAccountOwnerUser(ctx, s.coreDB, accountID)
+				}
 			}
 			if userID == "" {
 				return ReauthCaller{}, storetp.ErrInvalidCredentials
 			}
 		} else {
 			// A3. User session JWT (expired exp allowed) bound to this device and account.
+			proofMode = "device_session"
 			sessAcct, sessUser, err := s.verifySessionJWTProof(ctx, s.coreDB, proof, req.SessionId, deviceID)
 			if err != nil || sessAcct != accountID {
 				return ReauthCaller{}, storetp.ErrInvalidCredentials
@@ -1088,6 +1137,7 @@ func (s *Service) VerifyReauthCaller(
 			DeviceID:     deviceID,
 			DeviceName:   devRow.Name,
 			ProofSubject: "device:" + deviceID,
+			ProofMode:    proofMode,
 		}, nil
 	}
 
@@ -1112,6 +1162,7 @@ func (s *Service) VerifyReauthCaller(
 		AccountID:    accountID,
 		UserID:       userID,
 		ProofSubject: "user:" + userID,
+		ProofMode:    "user_session",
 	}, nil
 }
 
@@ -1404,35 +1455,43 @@ func (s *Service) lookupDeviceName(ctx context.Context, accountID, deviceID stri
 	return row.Name
 }
 
-func (s *Service) lookupDeviceSessionUser(ctx context.Context, accountID, deviceID, sessionID string) (string, bool) {
+func (s *Service) lookupDeviceSessionUser(ctx context.Context, accountID, deviceID, sessionID string) (string, bool, error) {
 	var row struct {
 		UserID string `gorm:"column:user_id"`
 	}
-	if err := s.coreDB.WithContext(ctx).
+	err := s.coreDB.WithContext(ctx).
 		Table("sessions").
 		Select("user_id").
 		Where("id = ? AND account_id = ? AND device_id = ? AND revoked_at IS NULL", sessionID, accountID, deviceID).
-		Take(&row).Error; err != nil {
-		return "", false
+		Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("auth/tokenpolicy: lookup device session user: %w", err)
 	}
 	uid := strings.TrimSpace(row.UserID)
-	return uid, uid != ""
+	return uid, uid != "", nil
 }
 
-func (s *Service) lookupNewestDeviceSessionUser(ctx context.Context, accountID, deviceID string) (string, bool) {
+func (s *Service) lookupNewestDeviceSessionUser(ctx context.Context, accountID, deviceID string) (string, bool, error) {
 	var row struct {
 		UserID string `gorm:"column:user_id"`
 	}
-	if err := s.coreDB.WithContext(ctx).
+	err := s.coreDB.WithContext(ctx).
 		Table("sessions").
 		Select("user_id").
 		Where("account_id = ? AND device_id = ? AND revoked_at IS NULL", accountID, deviceID).
-		Order("created_at DESC, id DESC").
-		Take(&row).Error; err != nil {
-		return "", false
+		Order("id DESC").
+		Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("auth/tokenpolicy: lookup newest device session user: %w", err)
 	}
 	uid := strings.TrimSpace(row.UserID)
-	return uid, uid != ""
+	return uid, uid != "", nil
 }
 
 func (s *Service) resolveAccountOwnerUser(ctx context.Context, db *gorm.DB, accountID string) string {

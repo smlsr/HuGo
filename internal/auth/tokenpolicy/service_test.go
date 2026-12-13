@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -736,5 +737,438 @@ func TestCompanionAndSubagentReauthEndToEnd(t *testing.T) {
 		PollSecret: &created.PollSecret,
 	}); !errors.Is(err, storetp.ErrInvalidCredentials) {
 		t.Fatalf("expected ErrInvalidCredentials on replay, got %v", err)
+	}
+}
+
+func TestAC3_ReauthDeviceProofResolvesActiveMemberSessionNotOwner(t *testing.T) {
+	f := newTestFixture(t)
+	ctx := context.Background()
+
+	// Seed two non-owner active members in the same account.
+	member1ID := "01J00000000000000000000002"
+	member2ID := "01J00000000000000000000003"
+	dn1 := "Member One"
+	dn2 := "Member Two"
+	if err := f.db.Create(&corestore.User{ID: member1ID, Email: "member1@acme.test", DisplayName: &dn1, AuthType: "sso", Status: "active", CreatedAt: f.now}).Error; err != nil {
+		t.Fatalf("seed member1: %v", err)
+	}
+	if err := f.db.Create(&corestore.Membership{ID: "01J00000000000000000000013", AccountID: f.accountID, UserID: member1ID, CreatedAt: f.now}).Error; err != nil {
+		t.Fatalf("seed member1 membership: %v", err)
+	}
+	if err := f.db.Create(&corestore.User{ID: member2ID, Email: "member2@acme.test", DisplayName: &dn2, AuthType: "sso", Status: "active", CreatedAt: f.now}).Error; err != nil {
+		t.Fatalf("seed member2: %v", err)
+	}
+	if err := f.db.Create(&corestore.Membership{ID: "01J00000000000000000000014", AccountID: f.accountID, UserID: member2ID, CreatedAt: f.now}).Error; err != nil {
+		t.Fatalf("seed member2 membership: %v", err)
+	}
+
+	// Issue an older device-bound session for member1, then a newer one for member2.
+	sess1, err := f.svc.IssueClassSession(ctx, SessionIssueInput{
+		AccountID:   f.accountID,
+		AccountSlug: "acme",
+		UserID:      member1ID,
+		Email:       "member1@acme.test",
+		DisplayName: dn1,
+		TokenClass:  gen.TokenClassCompanionDaemon,
+		DeviceID:    f.deviceID,
+	})
+	if err != nil {
+		t.Fatalf("issue member1 session: %v", err)
+	}
+	f.now = f.now.Add(1 * time.Minute)
+	sess2, err := f.svc.IssueClassSession(ctx, SessionIssueInput{
+		AccountID:   f.accountID,
+		AccountSlug: "acme",
+		UserID:      member2ID,
+		Email:       "member2@acme.test",
+		DisplayName: dn2,
+		TokenClass:  gen.TokenClassCompanionDaemon,
+		DeviceID:    f.deviceID,
+	})
+	if err != nil {
+		t.Fatalf("issue member2 session: %v", err)
+	}
+
+	// Path A1 (Ed25519 signature, session_id omitted): must resolve newest active device session user (member2), NOT owner.
+	runID := "01J00000000000000000000620"
+	sigProof := SignDeviceReauthProof(f.devicePriv, gen.TokenClassCompanionDaemon, f.deviceID, runID, "token_expired")
+	callerA1, err := f.svc.VerifyReauthCaller(ctx, gen.ReauthRequestCreateRequest{
+		TokenClass:  gen.TokenClassCompanionDaemon,
+		DeviceId:    &f.deviceID,
+		ParkedRunId: &runID,
+		Reason:      "token_expired",
+		Proof:       &sigProof,
+	}, runID, "token_expired")
+	if err != nil {
+		t.Fatalf("VerifyReauthCaller A1: %v", err)
+	}
+	if callerA1.UserID != member2ID {
+		t.Fatalf("Path A1 without session_id: want newest active member %s, got %s (owner=%s)", member2ID, callerA1.UserID, f.userID)
+	}
+
+	// Path A2 (DeviceCredentialClaims JWT, session_id omitted): must also resolve member2, NOT owner.
+	pkSum := sha256.Sum256(f.devicePub)
+	devJWT := signArbitraryJWT(t, f.svc.privKey, authdevices.DeviceCredentialClaims{
+		Issuer:    f.svc.issuer,
+		Subject:   "device:" + f.deviceID,
+		Audience:  authdevices.DeviceCredentialAudience,
+		TokenUse:  authdevices.TokenUseDevice,
+		DeviceID:  f.deviceID,
+		AccountID: f.accountID,
+		PKSHA256:  hex.EncodeToString(pkSum[:]),
+		IssuedAt:  f.now.Add(-time.Hour).Unix(),
+		ExpiresAt: f.now.Add(-time.Minute).Unix(),
+	})
+	callerA2, err := f.svc.VerifyReauthCaller(ctx, gen.ReauthRequestCreateRequest{
+		TokenClass:  gen.TokenClassCompanionDaemon,
+		DeviceId:    &f.deviceID,
+		ParkedRunId: &runID,
+		Reason:      "token_expired",
+		Proof:       &devJWT,
+	}, runID, "token_expired")
+	if err != nil {
+		t.Fatalf("VerifyReauthCaller A2: %v", err)
+	}
+	if callerA2.UserID != member2ID {
+		t.Fatalf("Path A2 without session_id: want newest active member %s, got %s", member2ID, callerA2.UserID)
+	}
+
+	// CreateReauthRequest must attribute the request to member2 (owner cannot list or approve it).
+	created, err := f.svc.CreateReauthRequest(ctx, gen.ReauthRequestCreateRequest{
+		TokenClass:  gen.TokenClassCompanionDaemon,
+		DeviceId:    &f.deviceID,
+		ParkedRunId: &runID,
+		Reason:      "token_expired",
+		Proof:       &sigProof,
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateReauthRequest: %v", err)
+	}
+	ownerList, err := f.svc.ListReauthRequests(ctx, f.accountID, f.userID, "", 50)
+	if err != nil {
+		t.Fatalf("ListReauthRequests owner: %v", err)
+	}
+	if len(ownerList.Items) != 0 {
+		t.Fatalf("expected 0 pending requests for owner, got %d", len(ownerList.Items))
+	}
+	member2List, err := f.svc.ListReauthRequests(ctx, f.accountID, member2ID, "", 50)
+	if err != nil {
+		t.Fatalf("ListReauthRequests member2: %v", err)
+	}
+	if len(member2List.Items) != 1 || member2List.Items[0].Id != created.RequestId {
+		t.Fatalf("expected request %s attributed to member2, got %+v", created.RequestId, member2List.Items)
+	}
+	if _, err := f.svc.ApproveReauthRequest(ctx, f.accountID, f.userID, created.RequestId, gen.ReauthRequestApproveRequest{
+		Decision: gen.ReauthDecisionApprove,
+	}); !errors.Is(err, storetp.ErrCrossTenant) {
+		t.Fatalf("owner must not approve member2's reauth request: want ErrCrossTenant, got %v", err)
+	}
+	if _, err := f.svc.ApproveReauthRequest(ctx, f.accountID, member2ID, created.RequestId, gen.ReauthRequestApproveRequest{
+		Decision: gen.ReauthDecisionApprove,
+	}); err != nil {
+		t.Fatalf("member2 approve own reauth request: %v", err)
+	}
+	polled, err := f.svc.PollReauthRequest(ctx, created.RequestId, gen.ReauthRequestPollRequest{PollSecret: &created.PollSecret})
+	if err != nil {
+		t.Fatalf("poll member2 approved request: %v", err)
+	}
+	if polled.Session == nil || ptrStr(polled.Session.UserId) != member2ID {
+		t.Fatalf("expected minted session for member2 (%s), got %+v", member2ID, polled.Session)
+	}
+
+	// Revoking both member sessions falls back cleanly to the account owner.
+	revAt := f.now
+	if err := f.db.Table("sessions").Where("id IN ?", []string{*sess1.SessionId, *sess2.SessionId, *polled.Session.SessionId}).Update("revoked_at", revAt).Error; err != nil {
+		t.Fatalf("revoke device sessions: %v", err)
+	}
+	callerFallback, err := f.svc.VerifyReauthCaller(ctx, gen.ReauthRequestCreateRequest{
+		TokenClass:  gen.TokenClassCompanionDaemon,
+		DeviceId:    &f.deviceID,
+		ParkedRunId: &runID,
+		Reason:      "token_expired",
+		Proof:       &sigProof,
+	}, runID, "token_expired")
+	if err != nil {
+		t.Fatalf("VerifyReauthCaller owner fallback: %v", err)
+	}
+	if callerFallback.UserID != f.userID {
+		t.Fatalf("when no non-revoked device session exists, want owner %s, got %s", f.userID, callerFallback.UserID)
+	}
+
+	// Real DB error on sessions table must propagate instead of silently falling back to owner.
+	if err := f.db.Exec("DROP TABLE sessions").Error; err != nil {
+		t.Fatalf("drop sessions table: %v", err)
+	}
+	if _, err := f.svc.VerifyReauthCaller(ctx, gen.ReauthRequestCreateRequest{
+		TokenClass:  gen.TokenClassCompanionDaemon,
+		DeviceId:    &f.deviceID,
+		ParkedRunId: &runID,
+		Reason:      "token_expired",
+		Proof:       &sigProof,
+	}, runID, "token_expired"); err == nil || errors.Is(err, storetp.ErrInvalidCredentials) {
+		t.Fatalf("expected propagated DB error when sessions table fails, got %v", err)
+	}
+}
+
+func TestAC3_CreateReauthDeviceIdempotencyIsolatedPerUser(t *testing.T) {
+	f := newTestFixture(t)
+	ctx := context.Background()
+
+	// Seed User B on the same account sharing f.deviceID.
+	userBID := "01J00000000000000000000002"
+	dnB := "Member B"
+	if err := f.db.Create(&corestore.User{ID: userBID, Email: "memberb@acme.test", DisplayName: &dnB, AuthType: "sso", Status: "active", CreatedAt: f.now}).Error; err != nil {
+		t.Fatalf("seed userB: %v", err)
+	}
+	if err := f.db.Create(&corestore.Membership{ID: "01J00000000000000000000015", AccountID: f.accountID, UserID: userBID, CreatedAt: f.now}).Error; err != nil {
+		t.Fatalf("seed userB membership: %v", err)
+	}
+
+	sessA, err := f.svc.IssueClassSession(ctx, SessionIssueInput{
+		AccountID:   f.accountID,
+		AccountSlug: "acme",
+		UserID:      f.userID,
+		Email:       "owner@acme.test",
+		DisplayName: "Owner Acme",
+		TokenClass:  gen.TokenClassCompanionDaemon,
+		DeviceID:    f.deviceID,
+	})
+	if err != nil {
+		t.Fatalf("issue sessA: %v", err)
+	}
+	sessB, err := f.svc.IssueClassSession(ctx, SessionIssueInput{
+		AccountID:   f.accountID,
+		AccountSlug: "acme",
+		UserID:      userBID,
+		Email:       "memberb@acme.test",
+		DisplayName: dnB,
+		TokenClass:  gen.TokenClassCompanionDaemon,
+		DeviceID:    f.deviceID,
+	})
+	if err != nil {
+		t.Fatalf("issue sessB: %v", err)
+	}
+
+	runID := "01J00000000000000000000621"
+	sharedKey := "shared-device-idem-key"
+
+	// User A initiates a device reauth request via Path A3 (user session JWT).
+	proofA := ptrStr(sessA.AccessToken)
+	respA, err := f.svc.CreateReauthRequest(ctx, gen.ReauthRequestCreateRequest{
+		TokenClass:  gen.TokenClassCompanionDaemon,
+		DeviceId:    &f.deviceID,
+		ParkedRunId: &runID,
+		Reason:      "token_expired",
+		Proof:       &proofA,
+	}, sharedKey)
+	if err != nil {
+		t.Fatalf("User A CreateReauthRequest: %v", err)
+	}
+
+	// User B on the SAME device reuses the EXACT same Idempotency-Key.
+	// User B must NOT rotate or hijack User A's pending request.
+	proofB := ptrStr(sessB.AccessToken)
+	respB, err := f.svc.CreateReauthRequest(ctx, gen.ReauthRequestCreateRequest{
+		TokenClass:  gen.TokenClassCompanionDaemon,
+		DeviceId:    &f.deviceID,
+		ParkedRunId: &runID,
+		Reason:      "token_expired",
+		Proof:       &proofB,
+	}, sharedKey)
+	if err != nil {
+		t.Fatalf("User B CreateReauthRequest: %v", err)
+	}
+	if respB.RequestId == respA.RequestId {
+		t.Fatalf("cross-user hijack: User B collided with User A's pending request %s", respA.RequestId)
+	}
+
+	// User A's original poll_secret must still work (was not invalidated by User B).
+	pollA, err := f.svc.PollReauthRequest(ctx, respA.RequestId, gen.ReauthRequestPollRequest{PollSecret: &respA.PollSecret})
+	if err != nil {
+		t.Fatalf("User A original poll_secret must still be valid: %v", err)
+	}
+	if pollA.Status != gen.ReauthStatusPending {
+		t.Fatalf("expected User A request still pending, got %s", pollA.Status)
+	}
+
+	// User B must not see User A's request and approving User B's request mints ONLY User B's session.
+	listB, err := f.svc.ListReauthRequests(ctx, f.accountID, userBID, "", 50)
+	if err != nil {
+		t.Fatalf("ListReauthRequests userB: %v", err)
+	}
+	if len(listB.Items) != 1 || listB.Items[0].Id != respB.RequestId {
+		t.Fatalf("expected userB to see only %s, got %+v", respB.RequestId, listB.Items)
+	}
+	if _, err := f.svc.ApproveReauthRequest(ctx, f.accountID, userBID, respB.RequestId, gen.ReauthRequestApproveRequest{
+		Decision: gen.ReauthDecisionApprove,
+	}); err != nil {
+		t.Fatalf("userB approve own request: %v", err)
+	}
+	polledB, err := f.svc.PollReauthRequest(ctx, respB.RequestId, gen.ReauthRequestPollRequest{PollSecret: &respB.PollSecret})
+	if err != nil {
+		t.Fatalf("poll userB request: %v", err)
+	}
+	if polledB.Session == nil || ptrStr(polledB.Session.UserId) != userBID {
+		t.Fatalf("expected session minted for userB (%s), got %+v", userBID, polledB.Session)
+	}
+
+	// Defense-in-depth: even if a pending row already exists with User B's exact
+	// idempotency_hash but owned by User A, rotateExisting must reject with
+	// ErrIdempotencyKeyReuse (409) without rotating challenge_hash.
+	collisionKey := "defense-in-depth-collision-key"
+	userBHash := storetp.HashSecret(
+		f.accountID + "|" + userBID + "|device:" + f.deviceID + "|device_session|POST|" + reauthCreatePath + "|" + collisionKey,
+	)
+	origSecret := "rps_untouched_user_a_secret"
+	origHash := storetp.HashSecret(origSecret)
+	devIDCopy := f.deviceID
+	runIDCopy := runID
+	seededA, err := f.store.Reauth.Create(ctx, storetp.ReauthRequest{
+		AccountID:       f.accountID,
+		UserID:          f.userID,
+		TokenClass:      string(gen.TokenClassCompanionDaemon),
+		DeviceID:        &devIDCopy,
+		RunID:           &runIDCopy,
+		ChallengeHash:   origHash,
+		IdempotencyHash: &userBHash,
+		Reason:          "token_expired",
+		Status:          storetp.ReauthStatusPending,
+		ExpiresAt:       f.now.Add(15 * time.Minute),
+		CreatedAt:       f.now,
+	})
+	if err != nil {
+		t.Fatalf("seed collision row: %v", err)
+	}
+	if _, err := f.svc.CreateReauthRequest(ctx, gen.ReauthRequestCreateRequest{
+		TokenClass:  gen.TokenClassCompanionDaemon,
+		DeviceId:    &f.deviceID,
+		ParkedRunId: &runID,
+		Reason:      "token_expired",
+		Proof:       &proofB,
+	}, collisionKey); !errors.Is(err, ErrIdempotencyKeyReuse) {
+		t.Fatalf("defense-in-depth user mismatch: want ErrIdempotencyKeyReuse, got %v", err)
+	}
+	reloaded, err := f.store.Reauth.GetByID(ctx, seededA.ID)
+	if err != nil {
+		t.Fatalf("reload collision row: %v", err)
+	}
+	if reloaded.ChallengeHash != origHash {
+		t.Fatalf("User A's challenge_hash was mutated on cross-user collision")
+	}
+}
+
+func TestAC3_CreateReauthIdempotencyRaceAndExpiryTransitions(t *testing.T) {
+	f := newTestFixture(t)
+	ctx := context.Background()
+
+	runID := "01J00000000000000000000622"
+	proof := SignDeviceReauthProof(f.devicePriv, gen.TokenClassCompanionDaemon, f.deviceID, runID, "token_expired")
+	req := gen.ReauthRequestCreateRequest{
+		TokenClass:  gen.TokenClassCompanionDaemon,
+		DeviceId:    &f.deviceID,
+		ParkedRunId: &runID,
+		Reason:      "token_expired",
+		Proof:       &proof,
+	}
+
+	// 1. Expired pending row: CreateReauthRequest with same Idempotency-Key expires
+	// the stale row and creates a fresh pending request (never leaks 410 or 500).
+	r1, err := f.svc.CreateReauthRequest(ctx, req, "expiry-slot-key")
+	if err != nil {
+		t.Fatalf("initial CreateReauthRequest: %v", err)
+	}
+	f.now = f.now.Add(20 * time.Minute)
+	r2, err := f.svc.CreateReauthRequest(ctx, req, "expiry-slot-key")
+	if err != nil {
+		t.Fatalf("CreateReauthRequest after expiry: %v", err)
+	}
+	if r2.RequestId == r1.RequestId {
+		t.Fatalf("expected fresh request ID after stale row expired, got same %s", r2.RequestId)
+	}
+	staleRow, err := f.store.Reauth.GetByID(ctx, r1.RequestId)
+	if err != nil {
+		t.Fatalf("reload stale row: %v", err)
+	}
+	if staleRow.Status != storetp.ReauthStatusExpired {
+		t.Fatalf("expected stale row marked expired, got %s", staleRow.Status)
+	}
+
+	// 2. RotateChallenge on an expired status='pending' row marks it expired so the
+	// partial unique index slot is immediately freed for a fresh Create.
+	slotHash := storetp.HashSecret("direct-rotate-expired-slot")
+	devCopy := f.deviceID
+	expiredPending, err := f.store.Reauth.Create(ctx, storetp.ReauthRequest{
+		AccountID:       f.accountID,
+		UserID:          f.userID,
+		TokenClass:      string(gen.TokenClassCompanionDaemon),
+		DeviceID:        &devCopy,
+		ChallengeHash:   storetp.HashSecret("secret-1"),
+		IdempotencyHash: &slotHash,
+		Reason:          "token_expired",
+		Status:          storetp.ReauthStatusPending,
+		ExpiresAt:       f.now.Add(-1 * time.Second),
+		CreatedAt:       f.now.Add(-16 * time.Minute),
+	})
+	if err != nil {
+		t.Fatalf("seed expired pending row: %v", err)
+	}
+	if _, err := f.store.Reauth.RotateChallenge(ctx, expiredPending.ID, f.accountID, storetp.HashSecret("secret-2"), f.now); !errors.Is(err, storetp.ErrExpired) {
+		t.Fatalf("RotateChallenge on expired pending row: want ErrExpired, got %v", err)
+	}
+	if _, err := f.store.Reauth.Create(ctx, storetp.ReauthRequest{
+		AccountID:       f.accountID,
+		UserID:          f.userID,
+		TokenClass:      string(gen.TokenClassCompanionDaemon),
+		DeviceID:        &devCopy,
+		ChallengeHash:   storetp.HashSecret("secret-3"),
+		IdempotencyHash: &slotHash,
+		Reason:          "token_expired",
+		Status:          storetp.ReauthStatusPending,
+		ExpiresAt:       f.now.Add(15 * time.Minute),
+		CreatedAt:       f.now,
+	}); err != nil {
+		t.Fatalf("expected partial unique slot freed after RotateChallenge expired row, got %v", err)
+	}
+
+	// 3. Concurrent CreateReauthRequest with identical Idempotency-Key and concurrent
+	// approval must never leak ErrDuplicateIdemKey or ErrExpired.
+	const workers = 6
+	errCh := make(chan error, workers)
+	idCh := make(chan string, workers)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			resp, callErr := f.svc.CreateReauthRequest(ctx, req, "concurrent-race-key")
+			if callErr != nil {
+				errCh <- callErr
+				return
+			}
+			idCh <- resp.RequestId
+		}()
+	}
+	// Approve whichever pending request lands first mid-flight.
+	var approveWg sync.WaitGroup
+	approveWg.Add(1)
+	go func() {
+		defer approveWg.Done()
+		if id, ok := <-idCh; ok && id != "" {
+			_, _ = f.svc.ApproveReauthRequest(ctx, f.accountID, f.userID, id, gen.ReauthRequestApproveRequest{
+				Decision: gen.ReauthDecisionApprove,
+			})
+		}
+	}()
+	wg.Wait()
+	close(idCh)
+	approveWg.Wait()
+	close(errCh)
+	for callErr := range errCh {
+		if errors.Is(callErr, storetp.ErrDuplicateIdemKey) || errors.Is(callErr, storetp.ErrExpired) {
+			t.Fatalf("CreateReauthRequest leaked raw race error: %v", callErr)
+		}
+		if !errors.Is(callErr, storetp.ErrConflict) {
+			t.Fatalf("unexpected concurrent CreateReauthRequest error: %v", callErr)
+		}
 	}
 }

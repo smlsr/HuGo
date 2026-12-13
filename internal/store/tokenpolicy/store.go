@@ -497,7 +497,10 @@ func (r *ReauthRequestRepo) RotateChallenge(
 		now = r.store.clock().UTC()
 	}
 
-	var rotated ReauthRequest
+	var (
+		rotated ReauthRequest
+		expired bool
+	)
 	err := r.store.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		q := tx.Where("id = ? AND account_id = ?", id, accountID)
 		if r.store.isPG {
@@ -511,7 +514,15 @@ func (r *ReauthRequestRepo) RotateChallenge(
 			return err
 		}
 		if row.Status == ReauthStatusExpired || !now.Before(row.ExpiresAt) {
-			return ErrExpired
+			if row.Status == ReauthStatusPending {
+				if expErr := tx.Model(&ReauthRequest{}).
+					Where("id = ? AND account_id = ? AND status = ?", row.ID, accountID, ReauthStatusPending).
+					Update("status", ReauthStatusExpired).Error; expErr != nil {
+					return expErr
+				}
+			}
+			expired = true
+			return nil
 		}
 		if row.Status != ReauthStatusPending {
 			return ErrConflict
@@ -532,6 +543,9 @@ func (r *ReauthRequestRepo) RotateChallenge(
 	})
 	if err != nil {
 		return ReauthRequest{}, err
+	}
+	if expired {
+		return ReauthRequest{}, ErrExpired
 	}
 	return rotated, nil
 }
@@ -593,7 +607,10 @@ func (r *ReauthRequestRepo) Decide(
 		now = r.store.clock().UTC()
 	}
 
-	var updated ReauthRequest
+	var (
+		updated ReauthRequest
+		expired bool
+	)
 	err := r.store.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		q := tx.Where("id = ?", requestID)
 		if r.store.isPG {
@@ -617,7 +634,8 @@ func (r *ReauthRequestRepo) Decide(
 					return expErr
 				}
 			}
-			return ErrExpired
+			expired = true
+			return nil
 		}
 		if row.Status != ReauthStatusPending {
 			return ErrConflict
@@ -644,6 +662,9 @@ func (r *ReauthRequestRepo) Decide(
 	})
 	if err != nil {
 		return ReauthRequest{}, err
+	}
+	if expired {
+		return ReauthRequest{}, ErrExpired
 	}
 	return updated, nil
 }

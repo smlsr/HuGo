@@ -222,6 +222,10 @@ func (h *Handler) CreateReauthRequest(w http.ResponseWriter, r *http.Request, _ 
 	}
 	resp, err := h.svc.CreateReauthRequest(r.Context(), req, idemKey)
 	if err != nil {
+		if errors.Is(err, storetp.ErrExpired) || errors.Is(err, storetp.ErrDuplicateIdemKey) {
+			httpx.ErrorContext(w, r.Context(), http.StatusConflict, httpx.CodeConflict, errors.New("reauth request idempotency conflict"))
+			return
+		}
 		h.writeError(w, r, err)
 		return
 	}
@@ -457,7 +461,7 @@ func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) 
 		httpx.ErrorContext(w, r.Context(), http.StatusGone, CodeReauthExpired, errors.New("reauth request expired"))
 	case errors.Is(err, authtp.ErrIdempotencyKeyReuse):
 		httpx.ErrorContext(w, r.Context(), http.StatusConflict, httpx.CodeIdempotencyKeyReuse, errors.New("idempotency key reused with different request payload"))
-	case errors.Is(err, storetp.ErrConflict), errors.Is(err, ports.ErrConflict):
+	case errors.Is(err, storetp.ErrConflict), errors.Is(err, storetp.ErrDuplicateIdemKey), errors.Is(err, ports.ErrConflict):
 		httpx.ErrorContext(w, r.Context(), http.StatusConflict, httpx.CodeConflict, errors.New("reauth request already decided"))
 	case errors.Is(err, ports.ErrMissingAccount):
 		httpx.ErrorContext(w, r.Context(), http.StatusUnauthorized, httpx.CodeInvalidCredentials, errors.New("invalid credentials"))
