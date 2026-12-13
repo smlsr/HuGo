@@ -3199,6 +3199,15 @@ func (s *companionPersistingEventSink) Append(ctx context.Context, req eventlog.
 		return env, err
 	}
 
+	// Check caller context cancellation BEFORE post-terminal suppression or
+	// SQLite mirroring so an unwinding loop.Runner with a cancelled run ctx
+	// always receives ctx.Err() (halting appendEventOrFail before tool dispatch
+	// and preventing a suppressed MessageCreatedEvent from falling through to
+	// StatusDone).
+	if err := ctx.Err(); err != nil {
+		return gen.EventEnvelope{}, err
+	}
+
 	// Serialize run-scoped non-terminal events against terminal claims and
 	// suppress EVERY run-scoped non-terminal event (run.started, run.delta,
 	// message.created, tool.started, tool.finished, approval.*, question.*,
@@ -3207,16 +3216,12 @@ func (s *companionPersistingEventSink) Append(ctx context.Context, req eventlog.
 	if suppressedRunID, canSuppress := extractSuppressibleNonTerminalRunID(req); canSuppress && suppressedRunID != "" {
 		unlock := act.lockRun(suppressedRunID)
 		defer unlock()
+		if err := ctx.Err(); err != nil {
+			return gen.EventEnvelope{}, err
+		}
 		if act.isRunFinalized(suppressedRunID) {
 			return gen.EventEnvelope{}, nil
 		}
-	}
-
-	// Check caller context cancellation BEFORE mirroring non-terminal state to
-	// SQLite so cancelled runs never persist uncommitted assistant messages or
-	// run status transitions.
-	if err := ctx.Err(); err != nil {
-		return gen.EventEnvelope{}, err
 	}
 
 	var undo nonTerminalMirrorUndo

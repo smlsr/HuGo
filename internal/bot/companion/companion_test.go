@@ -4724,3 +4724,189 @@ func TestR3_3_RejectedAssistantMessageRolledBackFromSQLite(t *testing.T) {
 		}
 	})
 }
+
+type blockingAuditRecorder struct {
+	onRecord func(ctx context.Context, entry loop.AuditEntry)
+}
+
+func (b *blockingAuditRecorder) Record(ctx context.Context, entry loop.AuditEntry) (string, error) {
+	if b.onRecord != nil {
+		b.onRecord(ctx, entry)
+	}
+	return "aud-r4-" + entry.CallID, nil
+}
+
+// TestR4_1_SuppressedPostTerminalAppendPropagatesCancelledContext verifies
+// Bugbot Round 4 Finding #1 (MEDIUM): when CancelTrackedRun times out and
+// finalizes a run as cancelled while loop.Runner is unwinding with a cancelled
+// run ctx, suppressed non-terminal Append calls (e.g. AuditAppendedEvent,
+// ToolStartedEvent, MessageCreatedEvent) MUST return ctx.Err() instead of nil
+// so Runner.handleToolCall halts BEFORE r.tools.Dispatch and never executes
+// side-effecting tools on an already-cancelled run.
+func TestR4_1_SuppressedPostTerminalAppendPropagatesCancelledContext(t *testing.T) {
+	ctx := ports.WithAccount(context.Background(), testAccountAcme)
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 22, 30, 0, 0, time.UTC))
+
+	dir := filepath.Join(t.TempDir(), "r4-1")
+	store, err := app.OpenSQLiteStore(ctx, filepath.Join(dir, "hugod.db"), nil)
+	if err != nil {
+		t.Fatalf("OpenSQLiteStore: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	evLog, err := eventlog.New(ctx, store.DB(), eventlog.Config{Clock: clk})
+	if err != nil {
+		t.Fatalf("eventlog.New: %v", err)
+	}
+
+	const convID = "conv-r4-1"
+	auditEntered := make(chan struct{})
+	releaseAudit := make(chan struct{})
+	var toolDispatched atomic.Int64
+
+	drv := &scriptedDriver{
+		steps: []func(ctx context.Context, req ports.TurnRequest) (*ports.Message, error){
+			func(_ context.Context, req ports.TurnRequest) (*ports.Message, error) {
+				return &ports.Message{
+					Role:  ports.RoleAssistant,
+					Model: req.Model,
+					Blocks: []ports.ContentBlock{
+						ports.ToolCallBlock(ports.ToolCall{
+							ID:        "tc-r4-side-effect",
+							Name:      "box__side_effect",
+							Arguments: json.RawMessage(`{}`),
+						}),
+					},
+					Usage: ports.TokenUsage{InputTokens: 15, OutputTokens: 8, TotalTokens: 23},
+				}, nil
+			},
+		},
+	}
+	engReg := engregistry.New(engregistry.WithClock(clk))
+	if err := engReg.RegisterDriver("scripted", drv); err != nil {
+		t.Fatalf("RegisterDriver: %v", err)
+	}
+
+	act, err := companion.NewActivator(companion.ActivatorConfig{
+		DeviceID:          "dev-r4-1",
+		AccountID:         testAccountAcme,
+		DataDir:           filepath.Join(dir, "memory"),
+		CancelWaitTimeout: 40 * time.Millisecond,
+		Audit: &blockingAuditRecorder{
+			onRecord: func(_ context.Context, _ loop.AuditEntry) {
+				close(auditEntered)
+				// Block past CancelWaitTimeout so CancelTrackedRun cancels runCtx AND
+				// claims a.finalized[runID]=cancelled before recordAuditAndEmit calls
+				// r.appendEventOrFail(ctx, run, AuditAppendedEvent).
+				<-releaseAudit
+			},
+		},
+		Puller: companion.CloudStatePullerFunc(func(_ context.Context, req companion.PullRequest) (companion.BotSnapshot, error) {
+			return companion.BotSnapshot{
+				Bot: app.BotRecord{
+					ID:           req.BotID,
+					AccountID:    req.AccountID,
+					Name:         "Atlas",
+					ApprovalMode: "full",
+					MemoryOn:     true,
+					ModelsJSON:   `{"main":{"engine":"scripted","model":"r1a1"}}`,
+					Version:      1,
+				},
+				Conversations: []app.ConversationRecord{{
+					ID:        convID,
+					AccountID: req.AccountID,
+					BotID:     req.BotID,
+					Kind:      "direct",
+					Title:     "R4 cancel ctx propagation",
+				}},
+			}, nil
+		}),
+		BaseTools: func(_ context.Context, _ string, reg *loop.ToolRegistry) error {
+			return reg.Register("box__side_effect", func(_ context.Context, _ loop.ToolContext) (loop.ToolResult, error) {
+				toolDispatched.Add(1)
+				return loop.ToolResult{Content: "side effect ran!"}, nil
+			}, &ports.ToolAnnotations{ReadOnlyHint: false}, loop.WithActionKind(ports.ActionKindExec))
+		},
+		Store:    store,
+		Events:   evLog,
+		Registry: engReg,
+		Clock:    clk,
+	})
+	if err != nil {
+		t.Fatalf("NewActivator: %v", err)
+	}
+	defer func() { _ = act.Close(ctx) }()
+
+	p, _ := json.Marshal(gen.BotActivateEvent{BotID: testBotAtlas, DeviceID: "dev-r4-1", Fence: 3})
+	if res, err := act.ApplyActivate(ctx, ports.Command{AccountID: testAccountAcme, Type: companion.CommandTypeBotActivate, Payload: p}); err != nil || res.Rejected {
+		t.Fatalf("ApplyActivate: res=%+v err=%v", res, err)
+	}
+
+	convRec, err := store.Repos().Conversations.Get(ctx, convID)
+	if err != nil {
+		t.Fatalf("Conversations.Get: %v", err)
+	}
+	runID, _, err := act.EnqueueConversationMessage(ctx, testAccountAcme, convRec, []gen.EventMessageBlock{{Kind: "text", Text: "Trigger side effect"}}, "user", "")
+	if err != nil {
+		t.Fatalf("EnqueueConversationMessage: %v", err)
+	}
+
+	select {
+	case <-auditEntered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for pre-dispatch audit.Record")
+	}
+
+	// CancelTrackedRun cancels runCtx, times out after 40ms, and claims StatusCancelled.
+	cancelledRec, err := act.CancelTrackedRun(ctx, testAccountAcme, runID, "owner@acme.test", "user_abort")
+	if err != nil {
+		t.Fatalf("CancelTrackedRun: %v", err)
+	}
+	if cancelledRec.Status != string(loop.StatusCancelled) {
+		t.Fatalf("CancelTrackedRun status = %q, want cancelled", cancelledRec.Status)
+	}
+
+	// Unblock audit.Record: recordAuditAndEmit calls appendEventOrFail(AuditAppendedEvent)
+	// with cancelled runCtx -> MUST receive context.Canceled and halt BEFORE r.tools.Dispatch!
+	close(releaseAudit)
+	if err := act.Close(ctx); err != nil {
+		t.Fatalf("act.Close: %v", err)
+	}
+
+	if got := toolDispatched.Load(); got != 0 {
+		t.Fatalf("side-effecting tool dispatched %d times after run cancellation, want 0", got)
+	}
+
+	finalRec, err := store.Repos().Runs.Get(ctx, runID)
+	if err != nil {
+		t.Fatalf("Runs.Get: %v", err)
+	}
+	if finalRec.Status != string(loop.StatusCancelled) {
+		t.Fatalf("Runs.Status = %q, want cancelled", finalRec.Status)
+	}
+
+	evs, err := evLog.ListAfter(ctx, eventlog.ListFilter{BotID: testBotAtlas, Limit: 100})
+	if err != nil {
+		t.Fatalf("evLog.ListAfter: %v", err)
+	}
+	var cancelSeq int64
+	var cancelCount int
+	for _, ev := range evs {
+		if ev.RunID != runID {
+			continue
+		}
+		if ev.Type == "run.cancelled" {
+			cancelCount++
+			if cancelSeq == 0 {
+				cancelSeq = ev.Seq
+			}
+			continue
+		}
+		if cancelSeq > 0 && ev.Seq > cancelSeq {
+			t.Fatalf("unexpected post-cancel event %s@seq=%d after run.cancelled@%d", ev.Type, ev.Seq, cancelSeq)
+		}
+	}
+	if cancelCount != 1 {
+		t.Fatalf("run.cancelled count = %d, want 1", cancelCount)
+	}
+}

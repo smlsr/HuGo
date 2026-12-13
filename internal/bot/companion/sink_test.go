@@ -129,6 +129,31 @@ func TestR3_SinkSuppressesAllRunScopedEventsAfterTerminalClaim(t *testing.T) {
 	if got := inner.Count(); got != 1 {
 		t.Fatalf("inner sink count after unrelated run event = %d, want 1", got)
 	}
+
+	// Bugbot R4: when ctx is cancelled on a finalized run, non-terminal Append
+	// MUST propagate ctx.Err() instead of swallowing it as nil (while still
+	// suppressing inner.Append and SQLite mirroring).
+	cancelledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	for _, ev := range []gen.HugoEvent{
+		gen.AuditAppendedEvent{ID: "aud-cancel", Action: "box__side_effect", Outcome: "allowed"},
+		gen.ToolStartedEvent{CallID: "c-cancel", Tool: "box__side_effect", Kind: "exec", Summary: "s", Decision: "allow"},
+		gen.MessageCreatedEvent{ID: "msg-cancel", Role: "assistant", RunID: runID, ConversationID: "conv-1"},
+		gen.RunStartedEvent{RunID: runID, Status: "running"},
+		gen.RunDeltaEvent{RunID: runID, Kind: "text", Text: "cancelled delta"},
+	} {
+		if _, err := sink.Append(cancelledCtx, eventlog.AppendRequest{
+			BotID:          "atlas",
+			ConversationID: "conv-1",
+			RunID:          runID,
+			Event:          ev,
+		}); !errors.Is(err, context.Canceled) {
+			t.Fatalf("Append(%T) on finalized run with cancelled ctx returned err=%v, want context.Canceled", ev, err)
+		}
+	}
+	if got := inner.Count(); got != 1 {
+		t.Fatalf("inner sink received events on cancelled finalized run: got %d, want 1", got)
+	}
 }
 
 func TestR3_SinkChecksCtxBeforeMirroringAndRollsBackRejectedMessage(t *testing.T) {
