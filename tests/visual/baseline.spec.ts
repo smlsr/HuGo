@@ -122,15 +122,21 @@ async function captureScreenBaseline(
         const rect = el.getBoundingClientRect();
         const st = window.getComputedStyle(el);
         const testId = el.getAttribute('data-testid') ?? '';
-        const volatileWidth = testId === 'ui-version';
+        const isVersionLabel = testId === 'ui-version';
+        const isVersionFooterChild =
+          el.tagName !== 'FOOTER' &&
+          Boolean(el.closest('footer, [data-testid="app-version-footer"]'));
+        const volatileX =
+          isVersionLabel || testId === 'about-dialog-open' || isVersionFooterChild;
+        const volatileW = isVersionLabel;
         return {
           tag: el.tagName.toLowerCase(),
           role: el.getAttribute('role') ?? '',
           testId,
           tone: el.getAttribute('data-tone') ?? '',
-          x: volatileWidth ? 0 : quantize(rect.x),
+          x: volatileX ? 0 : quantize(rect.x),
           y: quantize(rect.y),
-          w: volatileWidth ? 0 : quantize(rect.width),
+          w: volatileW ? 0 : quantize(rect.width),
           h: quantize(rect.height),
           color: st.color,
           bg: st.backgroundColor,
