@@ -34,6 +34,7 @@ import {
   useTestModelProfileMutation,
   useUpdateModelProfileMutation,
   type AccountModelPolicy,
+  type AccountModelPolicyBundle,
   type ModelCostTier,
   type ModelGovernanceLiveEvent,
   type ModelLockMode,
@@ -208,6 +209,10 @@ export function ModelProfilesScreen({
   const [overrideBotIdDraft, setOverrideBotIdDraft] = useState<string>('');
   const [overrideRoleDraft, setOverrideRoleDraft] = useState<string>('');
   const [policyDraftDirty, setPolicyDraftDirty] = useState<boolean>(false);
+  const [hydratedPolicySnapshot, setHydratedPolicySnapshot] = useState<{
+    scopeKey: string;
+    policy?: AccountModelPolicy;
+  } | null>(null);
   const hydratedPolicyKeyRef = useRef<string | null>(null);
 
   const [notice, setNotice] = useState<string | null>(null);
@@ -292,27 +297,31 @@ export function ModelProfilesScreen({
     ? `${targetPolicyScopeKey}::${targetExisting.id}@${targetExisting.version}:${targetExisting.updated_at}`
     : `${targetPolicyScopeKey}::new`;
 
-  const applyPolicyDraft = useCallback((policy: AccountModelPolicy | undefined) => {
-    if (!policy) {
-      setLockModeDraft('unrestricted');
-      setLockedProfileIdDraft('');
-      setAllowLocalDraft(true);
-      setAllowCustomTextDraft(true);
-      setMaxEffortDraft('max');
-      setMaxCostTierDraft('unlimited');
-      setDefaultCloudModelDraft('');
-      setAllowedCloudModelsDraft('');
-      return;
-    }
-    setLockModeDraft(policy.lock_mode);
-    setLockedProfileIdDraft(policy.locked_profile_id ?? '');
-    setAllowLocalDraft(policy.allow_local_byok);
-    setAllowCustomTextDraft(policy.allow_custom_profile_text);
-    setMaxEffortDraft(policy.max_reasoning_effort);
-    setMaxCostTierDraft(policy.max_cost_tier);
-    setDefaultCloudModelDraft(policy.default_cloud_model ?? '');
-    setAllowedCloudModelsDraft((policy.allowed_cloud_models ?? []).join(', '));
-  }, []);
+  const applyPolicyDraft = useCallback(
+    (policy: AccountModelPolicy | undefined, scopeKey: string) => {
+      setHydratedPolicySnapshot({ scopeKey, policy });
+      if (!policy) {
+        setLockModeDraft('unrestricted');
+        setLockedProfileIdDraft('');
+        setAllowLocalDraft(true);
+        setAllowCustomTextDraft(true);
+        setMaxEffortDraft('max');
+        setMaxCostTierDraft('unlimited');
+        setDefaultCloudModelDraft('');
+        setAllowedCloudModelsDraft('');
+        return;
+      }
+      setLockModeDraft(policy.lock_mode);
+      setLockedProfileIdDraft(policy.locked_profile_id ?? '');
+      setAllowLocalDraft(policy.allow_local_byok);
+      setAllowCustomTextDraft(policy.allow_custom_profile_text);
+      setMaxEffortDraft(policy.max_reasoning_effort);
+      setMaxCostTierDraft(policy.max_cost_tier);
+      setDefaultCloudModelDraft(policy.default_cloud_model ?? '');
+      setAllowedCloudModelsDraft((policy.allowed_cloud_models ?? []).join(', '));
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!policyBundleQuery.data || policyDraftDirty) {
@@ -322,14 +331,27 @@ export function ModelProfilesScreen({
       return;
     }
     hydratedPolicyKeyRef.current = targetPolicyHydrationKey;
-    applyPolicyDraft(targetExisting);
+    applyPolicyDraft(targetExisting, targetPolicyScopeKey);
   }, [
     policyBundleQuery.data,
     policyDraftDirty,
     targetExisting,
+    targetPolicyScopeKey,
     targetPolicyHydrationKey,
     applyPolicyDraft,
   ]);
+
+  const effectiveBasePolicy: AccountModelPolicy | undefined =
+    hydratedPolicySnapshot && hydratedPolicySnapshot.scopeKey === targetPolicyScopeKey
+      ? hydratedPolicySnapshot.policy
+      : targetExisting;
+  const expectedPolicyVersion: number | undefined = effectiveBasePolicy
+    ? effectiveBasePolicy.version
+    : hydratedPolicySnapshot &&
+        hydratedPolicySnapshot.scopeKey === targetPolicyScopeKey &&
+        targetExisting
+      ? 0
+      : undefined;
 
   const resolvedActiveTab: 'profiles' | 'governance' = useMemo(() => {
     if (activeTab === 'profiles' && !canReadProfiles && canReadPolicy) {
@@ -612,24 +634,49 @@ export function ModelProfilesScreen({
         ...(cleanBotId ? { bot_id: cleanBotId } : {}),
         ...(cleanRole ? { role_name: cleanRole } : {}),
         lock_mode: lockModeDraft,
-        allowed_modes: resolveCompatibleAllowedModes(lockModeDraft, targetExisting),
+        allowed_modes: resolveCompatibleAllowedModes(lockModeDraft, effectiveBasePolicy),
         ...(effectiveLockedProfileId ? { locked_profile_id: effectiveLockedProfileId } : {}),
         ...(effectiveDefaultCloudModel ? { default_cloud_model: effectiveDefaultCloudModel } : {}),
         ...(parsedAllowlist.length > 0 ? { allowed_cloud_models: parsedAllowlist } : {}),
-        ...(targetExisting?.allowed_local_providers &&
-        targetExisting.allowed_local_providers.length > 0
-          ? { allowed_local_providers: [...targetExisting.allowed_local_providers] }
+        ...(effectiveBasePolicy?.allowed_local_providers &&
+        effectiveBasePolicy.allowed_local_providers.length > 0
+          ? { allowed_local_providers: [...effectiveBasePolicy.allowed_local_providers] }
           : {}),
         allow_local_byok: effectiveAllowLocal,
         allow_custom_profile_text: effectiveAllowCustomText,
         max_reasoning_effort: maxEffortDraft,
         max_cost_tier: maxCostTierDraft,
-        ...(targetExisting ? { version: targetExisting.version } : {}),
+        ...(expectedPolicyVersion !== undefined ? { version: expectedPolicyVersion } : {}),
       });
+      queryClient.setQueryData<AccountModelPolicyBundle>(
+        modelProfilesKeys.policyBundle(),
+        (prev) => {
+          const prevItems = prev?.items ?? [];
+          const matchesSavedScope = (item: AccountModelPolicy) =>
+            item.id === saved.id ||
+            ((item.bot_id ?? '') === (saved.bot_id ?? '') &&
+              (item.role_name ?? '').toLowerCase() === (saved.role_name ?? '').toLowerCase());
+          const nextItems = prevItems.some(matchesSavedScope)
+            ? prevItems.map((item) => (matchesSavedScope(item) ? saved : item))
+            : [...prevItems, saved];
+          const isSavedDefault = !saved.bot_id && !saved.role_name;
+          return {
+            default_policy: isSavedDefault ? saved : prev?.default_policy,
+            items: nextItems,
+          };
+        },
+      );
       setOverrideBotIdDraft('');
       setOverrideRoleDraft('');
       setPolicyDraftDirty(false);
-      hydratedPolicyKeyRef.current = null;
+      if (isDefaultPolicyScope) {
+        const defaultScopeKey = '::';
+        hydratedPolicyKeyRef.current = `${defaultScopeKey}::${saved.id}@${saved.version}:${saved.updated_at}`;
+        applyPolicyDraft(saved, defaultScopeKey);
+      } else {
+        setHydratedPolicySnapshot(null);
+        hydratedPolicyKeyRef.current = null;
+      }
       setNotice(
         `Saved governance policy (${lockModeDisplay(saved.lock_mode).label}, v${saved.version}).`,
       );
@@ -724,6 +771,7 @@ export function ModelProfilesScreen({
             onClick={() => {
               setConflictMessage(null);
               setPolicyDraftDirty(false);
+              setHydratedPolicySnapshot(null);
               hydratedPolicyKeyRef.current = null;
               void queryClient.invalidateQueries({ queryKey: modelProfilesKeys.all });
             }}
@@ -1406,10 +1454,10 @@ export function ModelProfilesScreen({
 
                       <CardFooter className="px-0 pb-0 justify-between">
                         <span className="text-xs" style={{ color: 'var(--hugo-ink-muted)' }}>
-                          {targetExisting
+                          {effectiveBasePolicy
                             ? isDefaultPolicyScope
-                              ? `Current default version: v${targetExisting.version}`
-                              : `Editing override version: v${targetExisting.version}`
+                              ? `Current default version: v${effectiveBasePolicy.version}`
+                              : `Editing override version: v${effectiveBasePolicy.version}`
                             : isDefaultPolicyScope
                               ? 'No default policy persisted yet'
                               : 'New scoped override (not persisted yet)'}
@@ -1472,12 +1520,13 @@ export function ModelProfilesScreen({
                                   onClick={() => {
                                     const nextBotId = ov.bot_id ?? '';
                                     const nextRole = ov.role_name ?? '';
-                                    const nextKey = `${nextBotId.trim()}::${nextRole.trim().toLowerCase()}::${ov.id}@${ov.version}:${ov.updated_at}`;
+                                    const nextScopeKey = `${nextBotId.trim()}::${nextRole.trim().toLowerCase()}`;
+                                    const nextKey = `${nextScopeKey}::${ov.id}@${ov.version}:${ov.updated_at}`;
                                     setOverrideBotIdDraft(nextBotId);
                                     setOverrideRoleDraft(nextRole);
                                     setPolicyDraftDirty(false);
                                     hydratedPolicyKeyRef.current = nextKey;
-                                    applyPolicyDraft(ov);
+                                    applyPolicyDraft(ov, nextScopeKey);
                                   }}
                                 >
                                   Edit

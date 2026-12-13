@@ -699,6 +699,7 @@ describe('S38 Model Profiles & Governance (CAP-MDL-WEB)', () => {
     const user = userEvent.setup();
     const putBodies: Array<Record<string, unknown>> = [];
     let policyFetchCount = 0;
+    let serverDefaultVersion = 1;
     const listenerRef: { current: ((ev: ModelGovernanceLiveEvent) => void) | null } = {
       current: null,
     };
@@ -739,14 +740,14 @@ describe('S38 Model Profiles & Governance (CAP-MDL-WEB)', () => {
           return jsonResponse({
             default_policy: {
               ...SAMPLE_POLICY_BUNDLE.default_policy!,
-              version: policyFetchCount,
-              updated_at: `2026-12-10T14:0${policyFetchCount}:00Z`,
+              version: serverDefaultVersion,
+              updated_at: `2026-12-10T14:0${serverDefaultVersion}:00Z`,
             },
             items: [
               {
                 ...SAMPLE_POLICY_BUNDLE.default_policy!,
-                version: policyFetchCount,
-                updated_at: `2026-12-10T14:0${policyFetchCount}:00Z`,
+                version: serverDefaultVersion,
+                updated_at: `2026-12-10T14:0${serverDefaultVersion}:00Z`,
               },
               existingOverride,
             ],
@@ -758,6 +759,12 @@ describe('S38 Model Profiles & Governance (CAP-MDL-WEB)', () => {
         if (req.method === 'PUT' && url.pathname === '/api/v1/model-policy') {
           const body = (await req.json()) as Record<string, unknown>;
           putBodies.push(body);
+          if (!body.bot_id && !body.role_name && body.version !== serverDefaultVersion) {
+            return jsonResponse(
+              { detail: `Policy version conflict: expected v${serverDefaultVersion}.` },
+              409,
+            );
+          }
           return jsonResponse({
             id: 'pol-new-ov',
             ...body,
@@ -773,7 +780,52 @@ describe('S38 Model Profiles & Governance (CAP-MDL-WEB)', () => {
       expect(screen.getByTestId('policy-lock-mode-pick')).toBeInTheDocument();
     });
 
-    // Configure strict restrictions BEFORE typing an override target
+    // 1) Dirty draft on default policy (hydrated from v1): background refetch advances server to v2.
+    // Draft values survive AND saving still sends hydrated base version: 1 so server returns 409.
+    await user.selectOptions(screen.getByTestId('policy-lock-mode-pick'), 'curated');
+    await user.selectOptions(screen.getByTestId('policy-max-cost-select'), 'economy');
+
+    const beforeRefetch = policyFetchCount;
+    serverDefaultVersion = 2;
+    listenerRef.current?.({
+      account_id: 'acme',
+      device_id: 'dev1',
+      seq: 77,
+      fence: 1,
+      at: '2026-12-10T14:09:00Z',
+      type: 'model.policy.changed',
+      data: {
+        policy_id: 'pol-default',
+        lock_mode: 'unrestricted',
+        version: 2,
+        op: 'upserted',
+      },
+    });
+    await waitFor(() => expect(policyFetchCount).toBeGreaterThan(beforeRefetch));
+
+    expect(screen.getByTestId('policy-lock-mode-pick')).toHaveValue('curated');
+    expect(screen.getByTestId('policy-max-cost-select')).toHaveValue('economy');
+
+    await user.click(screen.getByTestId('policy-save'));
+    await waitFor(() => expect(putBodies).toHaveLength(1));
+    expect(putBodies[0]).toMatchObject({
+      lock_mode: 'curated',
+      max_cost_tier: 'economy',
+      version: 1,
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('model-version-conflict')).toHaveTextContent(
+        'Policy version conflict: expected v2.',
+      );
+    });
+
+    // Reload latest clears dirty state and hydrates v2 cleanly
+    await user.click(screen.getByRole('button', { name: 'Reload latest' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('policy-lock-mode-pick')).toHaveValue('unrestricted');
+    });
+
+    // 2) Configure strict restrictions BEFORE typing a new override target — restrictions survive keystrokes
     await user.selectOptions(screen.getByTestId('policy-lock-mode-pick'), 'cloud_auto_only');
     await user.selectOptions(screen.getByTestId('policy-max-effort-select'), 'low');
     await user.selectOptions(screen.getByTestId('policy-max-cost-select'), 'economy');
@@ -786,7 +838,6 @@ describe('S38 Model Profiles & Governance (CAP-MDL-WEB)', () => {
       'cloud:openai/gpt-5-mini',
     );
 
-    // Type a brand-new override bot ID and role — restrictions must NOT be wiped on keystrokes
     await user.type(screen.getByTestId('policy-override-bot-input'), '01J0CUSTOMBOT0000000000099');
     await user.type(screen.getByTestId('policy-override-role-input'), 'member');
 
@@ -800,35 +851,10 @@ describe('S38 Model Profiles & Governance (CAP-MDL-WEB)', () => {
       'cloud:openai/gpt-5-mini',
     );
 
-    // Trigger a background refetch via model.policy.changed — dirty draft must survive intact
-    const beforeRefetch = policyFetchCount;
-    listenerRef.current?.({
-      account_id: 'acme',
-      device_id: 'dev1',
-      seq: 77,
-      fence: 1,
-      at: '2026-12-10T14:09:00Z',
-      type: 'model.policy.changed',
-      data: {
-        policy_id: 'pol-default',
-        lock_mode: 'unrestricted',
-        version: beforeRefetch + 1,
-        op: 'upserted',
-      },
-    });
-    await waitFor(() => expect(policyFetchCount).toBeGreaterThan(beforeRefetch));
-
-    expect(screen.getByTestId('policy-lock-mode-pick')).toHaveValue('cloud_auto_only');
-    expect(screen.getByTestId('policy-max-effort-select')).toHaveValue('low');
-    expect(screen.getByTestId('policy-max-cost-select')).toHaveValue('economy');
-    expect(screen.getByTestId('policy-default-cloud-model-input')).toHaveValue(
-      'cloud:openai/gpt-5-mini',
-    );
-
-    // Saving submits all configured restrictions under the new override target
+    // Saving submits all configured restrictions under the new override target without default's version
     await user.click(screen.getByTestId('policy-save'));
-    await waitFor(() => expect(putBodies).toHaveLength(1));
-    expect(putBodies[0]).toMatchObject({
+    await waitFor(() => expect(putBodies).toHaveLength(2));
+    expect(putBodies[1]).toMatchObject({
       bot_id: '01J0CUSTOMBOT0000000000099',
       role_name: 'member',
       lock_mode: 'cloud_auto_only',
@@ -840,9 +866,9 @@ describe('S38 Model Profiles & Governance (CAP-MDL-WEB)', () => {
       allow_local_byok: false,
       allow_custom_profile_text: false,
     });
-    expect(putBodies[0]?.version).toBeUndefined();
+    expect(putBodies[1]?.version).toBeUndefined();
 
-    // Explicit scope switch via Edit button loads that override's persisted config
+    // 3) Explicit scope switch via Edit button loads that override's persisted config
     await user.click(screen.getByTestId('policy-override-edit-pol-role-viewer'));
     expect(screen.getByTestId('policy-override-role-input')).toHaveValue('viewer');
     expect(screen.getByTestId('policy-lock-mode-pick')).toHaveValue('curated');
