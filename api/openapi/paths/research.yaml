@@ -1,0 +1,502 @@
+/api/v1/research/bundles:
+  get:
+    operationId: listResearchBundles
+    tags:
+    - research
+    summary: List research bundles
+    description: |
+      Returns a cursor-paginated list of tenant-scoped deep-research bundles
+      created under Special Research Mode (`CR-009`, `D-054`). Supports optional
+      filtering by `bot_id` and `status`. Enforced by Casbin
+      (`x-authz: {obj: research, act: read}`).
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-RESEARCH-API
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: research
+      act: read
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/Cursor'
+    - $ref: '../hugo.v1.yaml#/components/parameters/Limit'
+    - name: bot_id
+      in: query
+      required: false
+      description: Optional bot ULID filter.
+      schema:
+        type: string
+        pattern: ^[0-9A-Z]{26}$
+    - name: status
+      in: query
+      required: false
+      description: Optional research bundle status filter.
+      schema:
+        $ref: '../hugo.v1.yaml#/components/schemas/ResearchStatus'
+    responses:
+      '200':
+        description: Paginated list of research bundles for the caller's tenant.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Link:
+            description: RFC 8288 pagination link (`rel="next"`) when more items exist.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/ResearchBundleList'
+            example:
+              items:
+              - id: 01J0RBND000000000000000001
+                bot_id: 01J0ATLS000000000000000001
+                conversation_id: 01J0CONV000000000000000001
+                run_id: 01J0RUN0000000000000000001
+                title: Q4 Competitive Landscape
+                query: Compare enterprise agent orchestration platforms on Q4 revenue, pricing, security compliance, and latency benchmarks.
+                status: done
+                sub_questions:
+                - What are the reported Q4 revenue figures and market share estimates for leading enterprise agent orchestrators?
+                contradictions: []
+                artifact_blob_sha: sha256:6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b
+                artifact_format: md
+                storage_tier: cloud
+                source_count: 8
+                note_count: 8
+                created_at: '2026-12-10T14:00:00Z'
+                updated_at: '2026-12-10T14:04:12Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+  post:
+    operationId: createResearchBundle
+    tags:
+    - research
+    summary: Create and dispatch a research bundle
+    description: |
+      Creates a tenant-scoped deep-research bundle, writes an immutable policy
+      and audit row before commit, and dispatches execution to the active bot
+      companion (or local gatherer / command queue when offline). Supports
+      principal-scoped `Idempotency-Key` replay with `409 Conflict` on payload
+      mismatch. Enforced by Casbin (`x-authz: {obj: research, act: write}`).
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-RESEARCH-API
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: research
+      act: write
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      description: Research bundle creation request payload.
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/CreateResearchBundleRequest'
+          example:
+            bot_id: 01J0ATLS000000000000000001
+            title: Q4 Competitive Landscape
+            query: Compare enterprise agent orchestration platforms on Q4 revenue, pricing, security compliance, and latency benchmarks.
+            artifact_format: md
+            storage_tier: cloud
+    responses:
+      '201':
+        description: Research bundle created and dispatched.
+        headers:
+          Location:
+            description: Canonical URI of the created research bundle.
+            schema:
+              type: string
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Idempotency-Replayed:
+            description: Set to `true` when serving a replayed idempotent response.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/ResearchBundleDetail'
+            example:
+              id: 01J0RBND000000000000000001
+              bot_id: 01J0ATLS000000000000000001
+              title: Q4 Competitive Landscape
+              query: Compare enterprise agent orchestration platforms on Q4 revenue, pricing, security compliance, and latency benchmarks.
+              status: decomposing
+              sub_questions:
+              - What are the reported Q4 revenue figures and market share estimates for leading enterprise agent orchestrators?
+              contradictions: []
+              artifact_format: md
+              storage_tier: cloud
+              dispatch_mode: local
+              sources: []
+              notes: []
+              created_at: '2026-12-10T14:00:00Z'
+              updated_at: '2026-12-10T14:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/research/bundles/{id}:
+  get:
+    operationId: getResearchBundle
+    tags:
+    - research
+    summary: Inspect a research bundle
+    description: |
+      Returns a tenant-scoped research bundle including decomposed
+      sub-questions, tainted source ledger (`gatherer_sources`), extracted
+      structured notes (`gatherer_notes`), detected contradictions, and optional
+      short-lived signed Cloud artifact download URL. Cross-tenant or missing
+      IDs always return `404 not_found` without leaking existence. Enforced by
+      Casbin (`x-authz: {obj: research, act: read}`).
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-RESEARCH-API
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: research
+      act: read
+    parameters:
+    - name: id
+      in: path
+      required: true
+      description: Research bundle ULID.
+      schema:
+        type: string
+      example: 01J0RBND000000000000000001
+    responses:
+      '200':
+        description: Research bundle detail including sub-questions, source ledger, notes, and contradictions.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store` so signed artifact URLs are never cached by intermediaries.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/ResearchBundleDetail'
+            example:
+              id: 01J0RBND000000000000000001
+              bot_id: 01J0ATLS000000000000000001
+              conversation_id: 01J0CONV000000000000000001
+              run_id: 01J0RUN0000000000000000001
+              title: Q4 Competitive Landscape
+              query: Compare enterprise agent orchestration platforms on Q4 revenue, pricing, security compliance, and latency benchmarks.
+              status: done
+              sub_questions:
+              - What are the reported Q4 revenue figures and market share estimates for leading enterprise agent orchestrators?
+              contradictions:
+              - topic: Q4 Revenue
+                claim_a: Competitor Alpha Q4 revenue reached $120M per press release.
+                source_a: Competitor Alpha Q4 Press Release
+                claim_b: Independent analyst filing estimates Competitor Alpha Q4 revenue at $85M.
+                source_b: Gartner/Analyst Q4 Market Filing
+                resolution: Unresolved figure discrepancy ($120M vs $85M); verify against audited annual filing.
+              artifact_blob_sha: sha256:6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b
+              artifact_format: md
+              storage_tier: cloud
+              source_count: 1
+              note_count: 1
+              sources:
+              - id: 01J0GSRC000000000000000001
+                bundle_id: 01J0RBND000000000000000001
+                source_kind: web
+                uri: https://news.competitor-alpha.example/q4-results
+                title: Competitor Alpha Q4 Press Release
+                snapshot_blob_sha: sha256:1111111111111111111111111111111111111111111111111111111111111111
+                content_hash: '1111111111111111111111111111111111111111111111111111111111111111'
+                tainted: true
+                fetched_at: '2026-12-10T14:01:02Z'
+              notes:
+              - id: 01J0GNOT000000000000000001
+                bundle_id: 01J0RBND000000000000000001
+                source_id: 01J0GSRC000000000000000001
+                sub_question_idx: 0
+                claim: 'Q4 Revenue: Competitor Alpha reported $120M in Q4 revenue.'
+                excerpt: Competitor Alpha Q4 press release states $120M quarterly revenue across enterprise accounts.
+                confidence: high
+                created_at: '2026-12-10T14:02:01Z'
+              created_at: '2026-12-10T14:00:00Z'
+              updated_at: '2026-12-10T14:04:12Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+  delete:
+    operationId: cancelResearchBundle
+    tags:
+    - research
+    summary: Cancel an active research bundle
+    description: |
+      Cancels an active tenant-scoped research bundle, writes an immutable
+      policy and audit row before commit, forwards cancellation to the active
+      bot companion (or enqueues a cancel command when offline), and marks the
+      bundle status `failed`. Cross-tenant or missing IDs always return
+      `404 not_found` without leaking existence. Enforced by Casbin
+      (`x-authz: {obj: research, act: write}`).
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-RESEARCH-API
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: research
+      act: write
+    parameters:
+    - name: id
+      in: path
+      required: true
+      description: Research bundle ULID.
+      schema:
+        type: string
+      example: 01J0RBND000000000000000001
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    responses:
+      '200':
+        description: Research bundle canceled.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Idempotency-Replayed:
+            description: Set to `true` when serving a replayed idempotent response.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/ResearchBundle'
+            example:
+              id: 01J0RBND000000000000000001
+              bot_id: 01J0ATLS000000000000000001
+              title: Q4 Competitive Landscape
+              query: Compare enterprise agent orchestration platforms on Q4 revenue, pricing, security compliance, and latency benchmarks.
+              status: failed
+              sub_questions:
+              - What are the reported Q4 revenue figures and market share estimates for leading enterprise agent orchestrators?
+              contradictions: []
+              artifact_format: md
+              storage_tier: cloud
+              created_at: '2026-12-10T14:00:00Z'
+              updated_at: '2026-12-10T14:05:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/research/bundles/{id}/export:
+  get:
+    operationId: exportResearchArtifact
+    tags:
+    - research
+    summary: Export compiled research artifact
+    description: |
+      Streams the compiled cited research deliverable for a tenant-scoped bundle
+      in Markdown (`md`), HTML (`html`), or PDF (`pdf`) format. When
+      `redirect=true` and a Cloud signed download URL is available for the
+      persisted artifact blob, responds with `302 Found` and a short-lived
+      pre-signed `Location` header. Cross-tenant or missing IDs always return
+      `404 not_found` without leaking existence. Enforced by Casbin
+      (`x-authz: {obj: research, act: read}`).
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-RESEARCH-API
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: research
+      act: read
+    parameters:
+    - name: id
+      in: path
+      required: true
+      description: Research bundle ULID.
+      schema:
+        type: string
+      example: 01J0RBND000000000000000001
+    - name: format
+      in: query
+      required: false
+      description: Target deliverable format (`md`, `html`, or `pdf`). Defaults to `md`.
+      schema:
+        $ref: '../hugo.v1.yaml#/components/schemas/ResearchArtifactFormat'
+    - name: redirect
+      in: query
+      required: false
+      description: When `true` and a pre-signed Cloud artifact URL is available, respond with `302 Found` redirecting to the signed URL.
+      schema:
+        type: boolean
+    responses:
+      '200':
+        description: Compiled cited research deliverable streamed in the requested format.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Content-Disposition:
+            description: Suggested attachment filename for the exported deliverable.
+            schema:
+              type: string
+          X-Hugo-Artifact-Sha256:
+            description: Lowercase hex SHA-256 digest of the exported deliverable bytes.
+            schema:
+              type: string
+          Cache-Control:
+            description: Always `no-store` so exported deliverables are never cached by intermediaries.
+            schema:
+              type: string
+        content:
+          text/markdown:
+            schema:
+              type: string
+            example: |
+              # Q4 Competitive Landscape
+
+              ## Executive Summary
+              Compiled research bundle with inline citations [1].
+          text/html:
+            schema:
+              type: string
+            example: '<!doctype html><html><body><h1>Q4 Competitive Landscape</h1></body></html>'
+          application/pdf:
+            schema:
+              type: string
+              format: binary
+            example: '%PDF-1.4'
+      '302':
+        description: Redirects to a short-lived pre-signed Cloud artifact download URL.
+        headers:
+          Location:
+            required: true
+            description: Short-lived pre-signed HTTP GET URL for direct artifact download from Cloud object storage.
+            schema:
+              type: string
+              format: uri
+          Cache-Control:
+            description: Always `no-store` so signed redirect URLs are never cached by intermediaries.
+            schema:
+              type: string
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'

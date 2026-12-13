@@ -7,9 +7,12 @@ import 'package:hugo_api/src/model/bot.dart';
 import 'package:hugo_api/src/model/channel.dart';
 import 'package:hugo_api/src/model/computer.dart';
 import 'package:hugo_api/src/model/conversation.dart';
+import 'package:hugo_api/src/model/create_research_bundle_request.dart';
 import 'package:hugo_api/src/model/device.dart';
 import 'package:hugo_api/src/model/fleet_report.dart';
 import 'package:hugo_api/src/model/fleet_service_row.dart';
+import 'package:hugo_api/src/model/gatherer_note.dart';
+import 'package:hugo_api/src/model/gatherer_source.dart';
 import 'package:hugo_api/src/model/health_info.dart';
 import 'package:hugo_api/src/model/list_api_keys200_response.dart';
 import 'package:hugo_api/src/model/list_approvals200_response.dart';
@@ -44,6 +47,10 @@ import 'package:hugo_api/src/model/policy_rule.dart';
 import 'package:hugo_api/src/model/problem.dart';
 import 'package:hugo_api/src/model/push_token.dart';
 import 'package:hugo_api/src/model/registry_plugin.dart';
+import 'package:hugo_api/src/model/research_bundle.dart';
+import 'package:hugo_api/src/model/research_bundle_detail.dart';
+import 'package:hugo_api/src/model/research_bundle_list.dart';
+import 'package:hugo_api/src/model/research_contradiction.dart';
 import 'package:hugo_api/src/model/routine.dart';
 import 'package:hugo_api/src/model/run.dart';
 import 'package:hugo_api/src/model/search_registry200_response.dart';
@@ -100,12 +107,18 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return Computer.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Conversation':
           return Conversation.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'CreateResearchBundleRequest':
+          return CreateResearchBundleRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Device':
           return Device.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'FleetReport':
           return FleetReport.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'FleetServiceRow':
           return FleetServiceRow.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'GathererNote':
+          return GathererNote.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'GathererSource':
+          return GathererSource.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'HealthInfo':
           return HealthInfo.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListApiKeys200Response':
@@ -174,6 +187,26 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return PushToken.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'RegistryPlugin':
           return RegistryPlugin.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ResearchArtifactFormat':
+          
+          
+        case 'ResearchBundle':
+          return ResearchBundle.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ResearchBundleDetail':
+          return ResearchBundleDetail.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ResearchBundleList':
+          return ResearchBundleList.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ResearchContradiction':
+          return ResearchContradiction.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ResearchNoteConfidence':
+          
+          
+        case 'ResearchSourceKind':
+          
+          
+        case 'ResearchStatus':
+          
+          
         case 'Routine':
           return Routine.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Run':

@@ -43,6 +43,7 @@ tags:
 - name: health
 - name: platform
 - name: tunnel
+- name: research
 paths:
   /api/v1/auth/sso/start:
     $ref: paths/auth.yaml#/~1api~1v1~1auth~1sso~1start
@@ -302,6 +303,12 @@ paths:
     $ref: paths/scim.yaml#/~1scim~1v2~1Groups
   /scim/v2/Groups/{id}:
     $ref: paths/scim.yaml#/~1scim~1v2~1Groups~1{id}
+  /api/v1/research/bundles:
+    $ref: paths/research.yaml#/~1api~1v1~1research~1bundles
+  /api/v1/research/bundles/{id}:
+    $ref: paths/research.yaml#/~1api~1v1~1research~1bundles~1{id}
+  /api/v1/research/bundles/{id}/export:
+    $ref: paths/research.yaml#/~1api~1v1~1research~1bundles~1{id}~1export
 components:
   securitySchemes:
     session:
@@ -1331,3 +1338,319 @@ components:
       type: object
       description: 'Tunnel: fields are completed by the owning ticket before code (rule 18).'
       additionalProperties: true
+    ResearchStatus:
+      type: string
+      description: Lifecycle status of a Special Research Mode gatherer bundle (`CR-009`, `D-054`).
+      enum:
+      - decomposing
+      - gathering
+      - synthesizing
+      - done
+      - failed
+    ResearchArtifactFormat:
+      type: string
+      description: Export format for a compiled cited research deliverable.
+      enum:
+      - md
+      - html
+      - pdf
+    ResearchSourceKind:
+      type: string
+      description: Read-only evidence source channel collected by the Research Gatherer.
+      enum:
+      - web
+      - mcp
+      - mail
+      - doc
+      - file
+    ResearchNoteConfidence:
+      type: string
+      description: Extraction confidence level for a structured gatherer note.
+      enum:
+      - high
+      - medium
+      - low
+    ResearchContradiction:
+      type: object
+      description: Cross-source discrepancy flagged by the Research Gatherer contradiction checker.
+      required:
+      - topic
+      - claim_a
+      - source_a
+      - claim_b
+      - source_b
+      properties:
+        topic:
+          type: string
+        claim_a:
+          type: string
+        source_a:
+          type: string
+        claim_b:
+          type: string
+        source_b:
+          type: string
+        resolution:
+          type: string
+    GathererSource:
+      type: object
+      description: Off-context tainted evidence snapshot persisted in `gatherer_sources`.
+      required:
+      - id
+      - bundle_id
+      - source_kind
+      - uri
+      - tainted
+      - fetched_at
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-Z]{26}$
+        bundle_id:
+          type: string
+          pattern: ^[0-9A-Z]{26}$
+        source_kind:
+          $ref: '#/components/schemas/ResearchSourceKind'
+        uri:
+          type: string
+        title:
+          type: string
+        snapshot_blob_sha:
+          type: string
+        content_hash:
+          type: string
+        tainted:
+          type: boolean
+          description: Always `true` for untrusted evidence ingested by the Research Gatherer.
+        fetched_at:
+          type: string
+          format: date-time
+    GathererNote:
+      type: object
+      description: Structured extracted claim persisted in `gatherer_notes`.
+      required:
+      - id
+      - bundle_id
+      - sub_question_idx
+      - claim
+      - excerpt
+      - confidence
+      - created_at
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-Z]{26}$
+        bundle_id:
+          type: string
+          pattern: ^[0-9A-Z]{26}$
+        source_id:
+          type: string
+          pattern: ^[0-9A-Z]{26}$
+        sub_question_idx:
+          type: integer
+          minimum: 0
+        claim:
+          type: string
+        excerpt:
+          type: string
+        confidence:
+          $ref: '#/components/schemas/ResearchNoteConfidence'
+        created_at:
+          type: string
+          format: date-time
+    ResearchBundle:
+      type: object
+      description: Summary projection of `research_bundles` (tenant column never returned).
+      required:
+      - id
+      - bot_id
+      - title
+      - query
+      - status
+      - sub_questions
+      - contradictions
+      - artifact_format
+      - storage_tier
+      - created_at
+      - updated_at
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-Z]{26}$
+        bot_id:
+          type: string
+          pattern: ^[0-9A-Z]{26}$
+        conversation_id:
+          type: string
+          pattern: ^[0-9A-Z]{26}$
+        run_id:
+          type: string
+          pattern: ^[0-9A-Z]{26}$
+        title:
+          type: string
+        query:
+          type: string
+        status:
+          $ref: '#/components/schemas/ResearchStatus'
+        sub_questions:
+          type: array
+          items:
+            type: string
+        contradictions:
+          type: array
+          items:
+            $ref: '#/components/schemas/ResearchContradiction'
+        artifact_blob_sha:
+          type: string
+        artifact_format:
+          $ref: '#/components/schemas/ResearchArtifactFormat'
+        storage_tier:
+          $ref: '#/components/schemas/StorageTier'
+        source_count:
+          type: integer
+          minimum: 0
+        note_count:
+          type: integer
+          minimum: 0
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    ResearchBundleDetail:
+      type: object
+      description: Full inspection view of a research bundle including source ledger, structured notes, contradictions, and optional signed Cloud export URL.
+      required:
+      - id
+      - bot_id
+      - title
+      - query
+      - status
+      - sub_questions
+      - contradictions
+      - artifact_format
+      - storage_tier
+      - sources
+      - notes
+      - created_at
+      - updated_at
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-Z]{26}$
+        bot_id:
+          type: string
+          pattern: ^[0-9A-Z]{26}$
+        conversation_id:
+          type: string
+          pattern: ^[0-9A-Z]{26}$
+        run_id:
+          type: string
+          pattern: ^[0-9A-Z]{26}$
+        title:
+          type: string
+        query:
+          type: string
+        status:
+          $ref: '#/components/schemas/ResearchStatus'
+        sub_questions:
+          type: array
+          items:
+            type: string
+        contradictions:
+          type: array
+          items:
+            $ref: '#/components/schemas/ResearchContradiction'
+        artifact_blob_sha:
+          type: string
+        artifact_format:
+          $ref: '#/components/schemas/ResearchArtifactFormat'
+        storage_tier:
+          $ref: '#/components/schemas/StorageTier'
+        source_count:
+          type: integer
+          minimum: 0
+        note_count:
+          type: integer
+          minimum: 0
+        dispatch_mode:
+          type: string
+          description: Indicates how execution was dispatched (`forwarded` to active companion, `queued` for offline companion, or `local` cloud gatherer).
+          enum:
+          - forwarded
+          - queued
+          - local
+        export_url:
+          type: string
+          format: uri
+          description: Optional short-lived pre-signed Cloud GET URL for the persisted deliverable blob.
+        export_expires_at:
+          type: string
+          format: date-time
+          description: UTC expiry timestamp of `export_url`.
+        sources:
+          type: array
+          items:
+            $ref: '#/components/schemas/GathererSource'
+        notes:
+          type: array
+          items:
+            $ref: '#/components/schemas/GathererNote'
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    ResearchBundleList:
+      type: object
+      description: Cursor-paginated list of research bundles.
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ResearchBundle'
+        next_cursor:
+          type: string
+    CreateResearchBundleRequest:
+      type: object
+      description: Payload to launch a Special Research Mode gatherer bundle.
+      required:
+      - bot_id
+      - title
+      - query
+      properties:
+        bot_id:
+          type: string
+          pattern: ^[0-9A-Z]{26}$
+        title:
+          type: string
+          minLength: 1
+          maxLength: 256
+        query:
+          type: string
+          minLength: 1
+          maxLength: 4096
+        conversation_id:
+          type: string
+          pattern: ^[0-9A-Z]{26}$
+        run_id:
+          type: string
+          pattern: ^[0-9A-Z]{26}$
+        device_id:
+          type: string
+          pattern: ^[0-9A-Z]{26}$
+        sub_questions:
+          type: array
+          maxItems: 8
+          items:
+            type: string
+            minLength: 1
+            maxLength: 512
+        artifact_format:
+          $ref: '#/components/schemas/ResearchArtifactFormat'
+        storage_tier:
+          $ref: '#/components/schemas/StorageTier'

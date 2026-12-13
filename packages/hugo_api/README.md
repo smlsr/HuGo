@@ -193,6 +193,11 @@ Class | Method | HTTP request | Description
 [*RegistryApi*](doc/RegistryApi.md) | [**publishPlugin**](doc/RegistryApi.md#publishplugin) | **POST** /api/v1/registry/publish | Publish plugin
 [*RegistryApi*](doc/RegistryApi.md) | [**revokeRegistryVersion**](doc/RegistryApi.md#revokeregistryversion) | **POST** /api/v1/registry/plugins/{name}/versions/{version}/revoke | Revoke registry version
 [*RegistryApi*](doc/RegistryApi.md) | [**searchRegistry**](doc/RegistryApi.md#searchregistry) | **GET** /api/v1/registry/plugins | Search registry
+[*ResearchApi*](doc/ResearchApi.md) | [**cancelResearchBundle**](doc/ResearchApi.md#cancelresearchbundle) | **DELETE** /api/v1/research/bundles/{id} | Cancel an active research bundle
+[*ResearchApi*](doc/ResearchApi.md) | [**createResearchBundle**](doc/ResearchApi.md#createresearchbundle) | **POST** /api/v1/research/bundles | Create and dispatch a research bundle
+[*ResearchApi*](doc/ResearchApi.md) | [**exportResearchArtifact**](doc/ResearchApi.md#exportresearchartifact) | **GET** /api/v1/research/bundles/{id}/export | Export compiled research artifact
+[*ResearchApi*](doc/ResearchApi.md) | [**getResearchBundle**](doc/ResearchApi.md#getresearchbundle) | **GET** /api/v1/research/bundles/{id} | Inspect a research bundle
+[*ResearchApi*](doc/ResearchApi.md) | [**listResearchBundles**](doc/ResearchApi.md#listresearchbundles) | **GET** /api/v1/research/bundles | List research bundles
 [*RoutinesApi*](doc/RoutinesApi.md) | [**createRoutine**](doc/RoutinesApi.md#createroutine) | **POST** /api/v1/bots/{botId}/routines | Create routine
 [*RoutinesApi*](doc/RoutinesApi.md) | [**deleteRoutine**](doc/RoutinesApi.md#deleteroutine) | **DELETE** /api/v1/routines/{routineId} | Delete routine
 [*RoutinesApi*](doc/RoutinesApi.md) | [**getRoutine**](doc/RoutinesApi.md#getroutine) | **GET** /api/v1/routines/{routineId} | Get routine
@@ -243,9 +248,12 @@ Class | Method | HTTP request | Description
  - [Channel](doc/Channel.md)
  - [Computer](doc/Computer.md)
  - [Conversation](doc/Conversation.md)
+ - [CreateResearchBundleRequest](doc/CreateResearchBundleRequest.md)
  - [Device](doc/Device.md)
  - [FleetReport](doc/FleetReport.md)
  - [FleetServiceRow](doc/FleetServiceRow.md)
+ - [GathererNote](doc/GathererNote.md)
+ - [GathererSource](doc/GathererSource.md)
  - [HealthInfo](doc/HealthInfo.md)
  - [ListApiKeys200Response](doc/ListApiKeys200Response.md)
  - [ListApprovals200Response](doc/ListApprovals200Response.md)
@@ -280,6 +288,14 @@ Class | Method | HTTP request | Description
  - [Problem](doc/Problem.md)
  - [PushToken](doc/PushToken.md)
  - [RegistryPlugin](doc/RegistryPlugin.md)
+ - [ResearchArtifactFormat](doc/ResearchArtifactFormat.md)
+ - [ResearchBundle](doc/ResearchBundle.md)
+ - [ResearchBundleDetail](doc/ResearchBundleDetail.md)
+ - [ResearchBundleList](doc/ResearchBundleList.md)
+ - [ResearchContradiction](doc/ResearchContradiction.md)
+ - [ResearchNoteConfidence](doc/ResearchNoteConfidence.md)
+ - [ResearchSourceKind](doc/ResearchSourceKind.md)
+ - [ResearchStatus](doc/ResearchStatus.md)
  - [Routine](doc/Routine.md)
  - [Run](doc/Run.md)
  - [SearchRegistry200Response](doc/SearchRegistry200Response.md)
