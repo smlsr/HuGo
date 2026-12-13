@@ -369,7 +369,7 @@ jobs:
       - plan
     if: needs.plan.result == 'success' && needs.plan.outputs.has_segments == 'true' && needs.plan.outputs.ci_backend == 'cloudbuild'
     runs-on: ubuntu-latest
-    timeout-minutes: 65
+    timeout-minutes: 75
     permissions:
       contents: read
     env:

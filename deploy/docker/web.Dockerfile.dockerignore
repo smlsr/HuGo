@@ -19,5 +19,13 @@ apps/web/playwright-report
 apps/web/playwright-report/**
 apps/web/test-results
 apps/web/test-results/**
+!packages/tokens
+!packages/tokens/**
+packages/tokens/node_modules
+packages/tokens/node_modules/**
+!packages/api-client-ts
+!packages/api-client-ts/**
+packages/api-client-ts/node_modules
+packages/api-client-ts/node_modules/**
 !.git
 !.git/**

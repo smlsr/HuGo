@@ -11,11 +11,15 @@ COPY VERSION pnpm-workspace.yaml pnpm-lock.yaml ./
 COPY scripts/buildinfo.sh ./scripts/buildinfo.sh
 COPY tooling/buildinfo.mjs ./tooling/buildinfo.mjs
 COPY apps/web/package.json ./apps/web/package.json
+COPY packages/tokens/package.json ./packages/tokens/package.json
+COPY packages/api-client-ts/package.json ./packages/api-client-ts/package.json
 
 RUN --mount=type=cache,id=hugo-pnpm-store,target=/root/.local/share/pnpm/store \
     chmod +x ./scripts/buildinfo.sh \
  && pnpm install --frozen-lockfile --store-dir /root/.local/share/pnpm/store --filter web...
 
+COPY packages/tokens ./packages/tokens
+COPY packages/api-client-ts ./packages/api-client-ts
 COPY apps/web/index.html apps/web/tsconfig.json apps/web/vite.config.ts ./apps/web/
 COPY apps/web/public ./apps/web/public
 COPY apps/web/src ./apps/web/src
@@ -48,6 +52,7 @@ RUN git config --global --add safe.directory '*' \
  && . /out/buildinfo.env \
  && set +a \
  && scripts/buildinfo.sh --json >/out/buildinfo.json \
+ && pnpm --filter @hugo/tokens build \
  && pnpm --filter web build \
  && cp -R apps/web/dist /out/dist \
  && rm -rf /src/.git

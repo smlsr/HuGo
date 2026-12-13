@@ -1,4 +1,4 @@
-.PHONY: deploy rollback cloud-seed cloud-up cloud-down
+.PHONY: deploy rollback cloud-seed cloud-up cloud-down dev-deploy
 
 deploy: ## Deploy release REL=<build|hash|version|latest> to ENV=<env> with tier-parity and smoke verification
 	@set -euo pipefail; \
@@ -184,6 +184,8 @@ cloud-up: ## Stand up ENV=<env> end to end: tf-apply, kube, secrets, vertex, dep
 			echo "error: terraform env directory not found: $${env_dir}" >&2; \
 			exit 2; \
 		fi; \
+		rm -f "$${env_dir}/zz_adopt_cloudbuild_import.tf" "$${env_dir}/zz_adopt_data_secrets_import.tf"; \
+		trap 'rm -f "$${env_dir}/zz_adopt_cloudbuild_import.tf" "$${env_dir}/zz_adopt_data_secrets_import.tf"' EXIT; \
 		if ! command -v "$${tf_bin}" >/dev/null 2>&1; then \
 			echo "error: $${tf_bin} not found on PATH; install Terraform >= 1.7.0 and retry" >&2; \
 			exit 1; \
@@ -209,6 +211,9 @@ cloud-up: ## Stand up ENV=<env> end to end: tf-apply, kube, secrets, vertex, dep
 		if [ -z "$${tf_plan_file}" ] && [ -f scripts/cloud/adopt-cloudbuild.sh ]; then \
 			bash scripts/cloud/adopt-cloudbuild.sh --dir "$${env_dir}" --project "$${project}" --tf-bin "$${tf_bin}" --gcloud-bin "$${gcloud_bin}"; \
 		fi; \
+		if [ -z "$${tf_plan_file}" ] && [ -f scripts/cloud/adopt-data-secrets.sh ]; then \
+			bash scripts/cloud/adopt-data-secrets.sh --dir "$${env_dir}" --project "$${project}" --env "$${env_name}" --tf-bin "$${tf_bin}" --gcloud-bin "$${gcloud_bin}"; \
+		fi; \
 		apply_args=(apply -input=false); \
 		if [ -n "$${tf_plan_file}" ]; then \
 			case "$${tf_plan_file}" in \
@@ -220,6 +225,7 @@ cloud-up: ## Stand up ENV=<env> end to end: tf-apply, kube, secrets, vertex, dep
 			apply_args+=(-auto-approve); \
 		fi; \
 		"$${tf_bin}" -chdir="$${env_dir}" "$${apply_args[@]}"; \
+		rm -f "$${env_dir}/zz_adopt_cloudbuild_import.tf" "$${env_dir}/zz_adopt_data_secrets_import.tf"; \
 	else \
 		$(MAKE) --no-print-directory tf-apply ENV="$${env_name}" $${scope_vars[@]+"$${scope_vars[@]}"}; \
 	fi; \
@@ -353,6 +359,9 @@ cloud-down: ## Tear down Helm release and Terraform infrastructure for ENV=<env>
 		echo "error: terraform env directory not found: $${env_dir}" >&2; \
 		exit 2; \
 	fi; \
+	tmp_kc=""; \
+	rm -f "$${env_dir}/zz_adopt_cloudbuild_import.tf" "$${env_dir}/zz_adopt_data_secrets_import.tf"; \
+	trap 'rm -f "$${tmp_kc:-}" "$${env_dir}/zz_adopt_cloudbuild_import.tf" "$${env_dir}/zz_adopt_data_secrets_import.tf"' EXIT; \
 	if ! command -v "$${tf_bin}" >/dev/null 2>&1; then \
 		echo "error: $${tf_bin} not found on PATH; install Terraform >= 1.7.0 and retry" >&2; \
 		exit 1; \
@@ -518,3 +527,6 @@ cloud-down: ## Tear down Helm release and Terraform infrastructure for ENV=<env>
 		fi; \
 		rm -f "$${desc_err}"; \
 	fi
+
+dev-deploy: ## Turnkey resumable GCP dev bring-up: tfstate, tf-apply, images, deploy, seed, TLS wait, ready, Playwright
+	@bash scripts/cloud/dev-deploy.sh
