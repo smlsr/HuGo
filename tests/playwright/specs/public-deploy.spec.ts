@@ -376,11 +376,32 @@ test.describe('CR-021: Public cloud dev deployment and live verification', () =>
     const page = await context.newPage();
     const pageErrors: string[] = [];
     const consoleErrors: string[] = [];
+    let postLogin = false;
     page.on('pageerror', (err) => pageErrors.push(err.message));
     page.on('console', (msg) => {
-      if (msg.type() === 'error') {
-        consoleErrors.push(msg.text());
+      if (msg.type() !== 'error') {
+        return;
       }
+      const text = msg.text();
+      const locUrl = msg.location()?.url || '';
+      if (
+        !postLogin &&
+        /status of 401\b/i.test(text) &&
+        (locUrl === '' ||
+          locUrl.includes('/api/v1/me') ||
+          locUrl.includes('/api/v1/auth/refresh'))
+      ) {
+        return;
+      }
+      // Browser WebSocket cannot attach Authorization: Bearer headers (G-077);
+      // S02 Roster falls back cleanly to 15s REST polling on /api/v1/events 401.
+      if (
+        /WebSocket connection to '[^']*\/api\/v1\/events[^']*' failed/i.test(text) &&
+        /(HTTP Authentication failed|Unexpected response code: 401)/i.test(text)
+      ) {
+        return;
+      }
+      consoleErrors.push(text);
     });
 
     try {
@@ -414,6 +435,7 @@ test.describe('CR-021: Public cloud dev deployment and live verification', () =>
         submitBtn.click(),
       ]);
       expect(loginResp.status()).toBe(200);
+      postLogin = true;
 
       await expect(page.getByTestId('screen-login')).toHaveCount(0);
       await expect(page.getByTestId('shell-header')).toBeVisible();

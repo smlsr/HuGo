@@ -515,6 +515,12 @@ assert_contains "AC3 phase (f) polls PROVISIONING then ACTIVE" "$OUT_LOG" "state
 assert_contains "AC3 phase (f) detects ACTIVE + HTTP 200" "$OUT_LOG" "state=ACTIVE https_healthz=200"
 assert_contains "AC3 phase (f) provisions Bifrost VK and passes to cloud_ready" "$CALL_LOG" "READY env=dev base=https://hugoai.smldev.net no_imp=1 blobs=UNSET plugins=UNSET bifrost=http://127.0.0.1:18081 vk_len=17"
 assert_contains "AC3 phase (g) runs Playwright with dev-token, admin password, real Google client_id, and strict TLS" "$CALL_LOG" "PNPM auth=dev-token ignore=0 env=dev base=https://hugoai.smldev.net expected_ver=${TEST_VER} key_len=64 admin_pw_len=32 google_cid=358682625795-mat97iqmpfq3lq790re44ic8l42v4c6d.apps.googleusercontent.com"
+assert_contains "AC3 phase (g) scopes Playwright to chromium by default" "$CALL_LOG" "--project=chromium specs/public-deploy.spec.ts"
+if [ -s "${TEST_SECRETS_DIR}/hugo-bootstrap-admin-password" ]; then
+  ok "AC3 phase (e) mirrors hugo-admin-password into hugo-bootstrap-admin-password"
+else
+  bad "AC3 phase (e) mirrors hugo-admin-password into hugo-bootstrap-admin-password"
+fi
 assert_not_contains "AC3 signing key never printed to stdout/stderr" "$OUT_LOG" "$TEST_SECRET_VALUE"
 assert_not_contains "AC3 admin password never printed to stdout/stderr" "$OUT_LOG" "$(cat "${TEST_SECRETS_DIR}/hugo-admin-password")"
 assert_not_contains "AC3 Bifrost admin key never passed on curl argv" "$CALL_LOG" "fake-bifrost-admin-key-never-log"

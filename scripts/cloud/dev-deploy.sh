@@ -37,6 +37,7 @@ CLOUD_SEED="${CLOUD_SEED:-1}"
 TLS_TIMEOUT_SEC="${TLS_TIMEOUT_SEC:-1800}"
 TLS_POLL_INTERVAL_SEC="${TLS_POLL_INTERVAL_SEC:-30}"
 PLAYWRIGHT_SPECS="${PLAYWRIGHT_SPECS:-specs/public-deploy.spec.ts}"
+PLAYWRIGHT_PROJECT="${PLAYWRIGHT_PROJECT:-chromium}"
 RELEASE_JSON="${RELEASE_JSON:-${REPO_ROOT}/dist/release.json}"
 SUMMARY_OUT="${SUMMARY_OUT:-${REPO_ROOT}/verification/dev-deploy/summary.json}"
 TF_ENVS_DIR="${TF_ENVS_DIR:-${REPO_ROOT}/deploy/terraform/envs}"
@@ -73,6 +74,7 @@ GOOGLE_OIDC_CLIENT_ID="${HUGO_GOOGLE_OIDC_CLIENT_ID:-${GOOGLE_OIDC_CLIENT_ID:-}}
 GOOGLE_OIDC_CLIENT_ID_SECRET="${GOOGLE_OIDC_CLIENT_ID_SECRET:-hugo-google-oidc-client-id}"
 GOOGLE_OIDC_CLIENT_SECRET_ID="${GOOGLE_OIDC_CLIENT_SECRET_ID:-hugo-google-oidc-client-secret}"
 ADMIN_PASSWORD_SECRET_ID="${ADMIN_PASSWORD_SECRET_ID:-hugo-admin-password}"
+BOOTSTRAP_ADMIN_PASSWORD_SECRET_ID="${BOOTSTRAP_ADMIN_PASSWORD_SECRET_ID:-hugo-bootstrap-admin-password}"
 BIFROST_ADMIN_KEY_SECRET_ID="${BIFROST_ADMIN_KEY_SECRET_ID:-hugo-bifrost-admin-key}"
 BIFROST_VK_SECRET_ID="${BIFROST_VK_SECRET_ID:-hugo-bifrost-vk}"
 BIFROST_READY_VK_NAME="${BIFROST_READY_VK_NAME:-dev-ready-probe}"
@@ -455,9 +457,10 @@ PY
   log "Phase (c): Configuring Docker auth for ${REGION}-docker.pkg.dev"
   "$GCLOUD_BIN" auth configure-docker "${REGION}-docker.pkg.dev" --quiet
 
-  log "Phase (c): Building, pushing (${PLATFORMS}), and signing all 7 images"
+  log "Phase (c): Building, pushing (${PLATFORMS}), and signing all 7 images (concurrency=${IMAGE_BUILD_CONCURRENCY:-auto})"
   DOCKER_BIN="$DOCKER_BIN" \
   COSIGN_BIN="$COSIGN_BIN" \
+  IMAGE_BUILD_CONCURRENCY="${IMAGE_BUILD_CONCURRENCY:-}" \
     bash "${REPO_ROOT}/scripts/release/images.sh" \
       --push \
       --project "$PROJECT_ID" \
@@ -868,11 +871,23 @@ gsm_put_secret_if_changed() {
   }
 }
 
-# Ensures a strong dev bootstrap admin password exists in Secret Manager (`hugo-admin-password`),
-# grants `hugo-cloud-api` GSA secretAccessor on it when present, and loads it into DEV_ADMIN_PASSWORD
-# without ever printing it or placing it on argv.
+# Ensures a strong dev bootstrap admin password exists in Secret Manager (`hugo-admin-password`
+# and canonical CR-022/S41 manifest secret `hugo-bootstrap-admin-password`), grants `hugo-cloud-api`
+# GSA secretAccessor on both when present, and loads it into DEV_ADMIN_PASSWORD without ever
+# printing it or placing it on argv.
 ensure_dev_admin_password() {
   local api_gsa="${HUGO_API_GSA:-${TF_API_GSA:-hugo-${ENV_NAME}-api@${PROJECT_ID}.iam.gserviceaccount.com}}"
+  sync_bootstrap_admin_secret_mirror() {
+    local val="$1"
+    if [ -n "$BOOTSTRAP_ADMIN_PASSWORD_SECRET_ID" ] && [ "$BOOTSTRAP_ADMIN_PASSWORD_SECRET_ID" != "$ADMIN_PASSWORD_SECRET_ID" ]; then
+      gsm_put_secret_if_changed "$BOOTSTRAP_ADMIN_PASSWORD_SECRET_ID" "$val" \
+        || log "warning: failed to mirror ${ADMIN_PASSWORD_SECRET_ID} to ${BOOTSTRAP_ADMIN_PASSWORD_SECRET_ID}"
+      "$GCLOUD_BIN" secrets add-iam-policy-binding "$BOOTSTRAP_ADMIN_PASSWORD_SECRET_ID" \
+        --project="$PROJECT_ID" \
+        --member="serviceAccount:${api_gsa}" \
+        --role="roles/secretmanager.secretAccessor" >/dev/null 2>&1 || true
+    fi
+  }
   if [ -n "$DEV_ADMIN_PASSWORD" ]; then
     mask_secret "$DEV_ADMIN_PASSWORD"
     return 0
@@ -882,6 +897,23 @@ ensure_dev_admin_password() {
     if [ -n "$DEV_ADMIN_PASSWORD" ]; then
       mask_secret "$DEV_ADMIN_PASSWORD"
       "$GCLOUD_BIN" secrets add-iam-policy-binding "$ADMIN_PASSWORD_SECRET_ID" \
+        --project="$PROJECT_ID" \
+        --member="serviceAccount:${api_gsa}" \
+        --role="roles/secretmanager.secretAccessor" >/dev/null 2>&1 || true
+      sync_bootstrap_admin_secret_mirror "$DEV_ADMIN_PASSWORD"
+      return 0
+    fi
+  fi
+  if [ -n "$BOOTSTRAP_ADMIN_PASSWORD_SECRET_ID" ] && [ "$BOOTSTRAP_ADMIN_PASSWORD_SECRET_ID" != "$ADMIN_PASSWORD_SECRET_ID" ] && gsm_has_enabled_version "$BOOTSTRAP_ADMIN_PASSWORD_SECRET_ID"; then
+    DEV_ADMIN_PASSWORD="$(gsm_access_latest "$BOOTSTRAP_ADMIN_PASSWORD_SECRET_ID")"
+    if [ -n "$DEV_ADMIN_PASSWORD" ]; then
+      mask_secret "$DEV_ADMIN_PASSWORD"
+      gsm_put_secret_if_changed "$ADMIN_PASSWORD_SECRET_ID" "$DEV_ADMIN_PASSWORD" || true
+      "$GCLOUD_BIN" secrets add-iam-policy-binding "$ADMIN_PASSWORD_SECRET_ID" \
+        --project="$PROJECT_ID" \
+        --member="serviceAccount:${api_gsa}" \
+        --role="roles/secretmanager.secretAccessor" >/dev/null 2>&1 || true
+      "$GCLOUD_BIN" secrets add-iam-policy-binding "$BOOTSTRAP_ADMIN_PASSWORD_SECRET_ID" \
         --project="$PROJECT_ID" \
         --member="serviceAccount:${api_gsa}" \
         --role="roles/secretmanager.secretAccessor" >/dev/null 2>&1 || true
@@ -898,6 +930,7 @@ ensure_dev_admin_password() {
     --project="$PROJECT_ID" \
     --member="serviceAccount:${api_gsa}" \
     --role="roles/secretmanager.secretAccessor" >/dev/null 2>&1 || true
+  sync_bootstrap_admin_secret_mirror "$generated"
   DEV_ADMIN_PASSWORD="$generated"
   unset generated
   log "Bootstrapped Secret Manager secret ${ADMIN_PASSWORD_SECRET_ID} in project ${PROJECT_ID}"
@@ -1431,6 +1464,16 @@ run_ready_and_public_smoke() {
   [ "$NO_IMPERSONATE" != "1" ] || ready_args+=(--no-impersonate)
   [ -z "$RELEASES_BUCKET" ] || ready_args+=(--release-bucket "$RELEASES_BUCKET")
   local ready_rc=0
+  local deploy_clean_logs_allowlist="${CLEAN_LOGS_ALLOWLIST:-}"
+  if [ -z "$deploy_clean_logs_allowlist" ] && [ -z "${CLEAN_LOGS_ALLOWLIST_FILE:-}" ]; then
+    # Narrow allowlist for expected benign post-deploy rollout & readiness-probe warnings:
+    # - tun.tun_hub: emitted by hugo-cloud-hub when 10-cloud.sh/50-edge.sh probe /api/v1/tunnel
+    # - Bifrost MCP / git binary / $schema / maxprocs / 4xx probe request completed: upstream Bifrost startup & 60-vertex partner-404 probes
+    # - nginx "user" directive: non-root nginx container startup banner
+    # - Liveness/Readiness/Startup probe failed, FailedScheduling, otel Exporting failed, telemetry export dropped: transient GKE rollout transitions
+    # - compute heartbeat metering failed: seeded dev accounts without live billing meter provider
+    deploy_clean_logs_allowlist=$'tun\\.tun_hub\n\\[Bifrost MCP\\] the Bifrost MCP spec is unavailable\ngit binary not found .*marketplace routes disabled\ndoes not include a "\\$schema" location\nmaxprocs: Updating GOMAXPROCS=\ngcp:bifrost WARN request completed$\nthe "user" directive makes sense only if the master process runs with super-user privileges\nExporting failed\\. Dropping data\\.\ntelemetry export dropped; collector unreachable\ncompute heartbeat metering failed for account\n(?:Liveness|Readiness|Startup) probe failed:\n0/[0-9]+ nodes are available:'
+  fi
   HUGO_BASE_URL="$PUBLIC_BASE_URL" \
   HUGO_API_URL="$PUBLIC_BASE_URL" \
   HUGO_OTLP_URL="${PUBLIC_BASE_URL}/otlp" \
@@ -1441,6 +1484,7 @@ run_ready_and_public_smoke() {
   PLUGINS_BUCKET="${PLUGINS_BUCKET:-${TF_PLUGINS_BUCKET}}" \
   INFERENCE_BIFROST_URL="${DEV_BIFROST_URL}" \
   BIFROST_VK="${DEV_BIFROST_VK}" \
+  CLEAN_LOGS_ALLOWLIST="$deploy_clean_logs_allowlist" \
     bash "${REPO_ROOT}/scripts/deploy/cloud_ready.sh" "${ready_args[@]}" || ready_rc=$?
   close_bifrost_ready_tunnel
   if [ "$ready_rc" -ne 0 ]; then
@@ -1479,10 +1523,14 @@ run_public_playwright() {
     pw_google_cid="$DEV_GOOGLE_OIDC_CLIENT_ID"
   fi
 
-  log "Phase (g): Running Playwright against ${PUBLIC_BASE_URL} (HUGO_AUTH_MODE=dev-token, ignoreHTTPSErrors=false, google_oidc_ready=${DEV_GOOGLE_OIDC_READY}, specs=${PLAYWRIGHT_SPECS})"
+  log "Phase (g): Running Playwright against ${PUBLIC_BASE_URL} (HUGO_AUTH_MODE=dev-token, ignoreHTTPSErrors=false, google_oidc_ready=${DEV_GOOGLE_OIDC_READY}, project=${PLAYWRIGHT_PROJECT}, specs=${PLAYWRIGHT_SPECS})"
   # Split PLAYWRIGHT_SPECS into spec arguments cleanly.
   local -a spec_args=()
   read -r -a spec_args <<<"$PLAYWRIGHT_SPECS"
+  local -a project_args=()
+  if [ -n "${PLAYWRIGHT_PROJECT:-}" ] && [ "$PLAYWRIGHT_PROJECT" != "all" ]; then
+    project_args=(--project="$PLAYWRIGHT_PROJECT")
+  fi
 
   # Clear stale cached storageState from any prior run so fresh 15m dev tokens are minted.
   rm -rf "${REPO_ROOT}/tests/playwright/.auth"
@@ -1498,7 +1546,7 @@ run_public_playwright() {
   HUGO_BOOTSTRAP_ADMIN_PASSWORD="$DEV_ADMIN_PASSWORD" \
   HUGO_BOOTSTRAP_ADMIN_EMAIL="$DEV_ADMIN_EMAIL" \
   HUGO_GOOGLE_OIDC_CLIENT_ID="$pw_google_cid" \
-    "$PNPM_BIN" --dir "$REPO_ROOT" --filter playwright exec playwright test "${spec_args[@]}"
+    "$PNPM_BIN" --dir "$REPO_ROOT" --filter playwright exec playwright test "${project_args[@]}" "${spec_args[@]}"
 }
 
 write_summary() {

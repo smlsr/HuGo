@@ -724,11 +724,12 @@ EOF
   assert_contains "$img_err" "VERSION mismatch" "images.sh mismatch error"
   assert_eq "$(wc -l < "$state/docker.log" | tr -d '[:space:]')" "0" "docker not called on VERSION mismatch"
 
-  # 6. If a live Docker daemon is reachable on this host, also exercise real `docker build` AC-2
-  #    and verify `/usr/local/bin/${BIN} --version` inside the built distroless container.
-  if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+  # 6. If a live Docker daemon with BuildKit (`docker buildx`) is reachable on this host,
+  #    also exercise real `docker build` AC-2 and verify `/usr/local/bin/${BIN} --version`
+  #    inside the built distroless container (go.Dockerfile uses BuildKit `$BUILDPLATFORM` + cache mounts).
+  if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 && docker buildx version >/dev/null 2>&1; then
     set +e
-    docker build -f "$GO_DOCKERFILE" \
+    DOCKER_BUILDKIT=1 docker build -f "$GO_DOCKERFILE" \
       --build-arg BIN=hugo-cloud \
       --build-arg VERSION="9.9.9.9.deadbeef0" \
       --build-arg BUILD_NUMBER=184 \
@@ -742,7 +743,7 @@ EOF
     fi
 
     local test_tag="hugo-test-bin-path:${want_ver}"
-    docker build -f "$GO_DOCKERFILE" \
+    DOCKER_BUILDKIT=1 docker build -f "$GO_DOCKERFILE" \
       --build-arg BIN=hugo-cloud \
       --build-arg VERSION="$want_ver" \
       --build-arg BASE_VERSION="$base_ver" \
