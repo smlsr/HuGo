@@ -74,6 +74,16 @@ clickables:
   testid: attach-file
   expect: uploads and attaches
   persona: owner@acme.test
+- screen: S03
+  route: /bots/:botId/c/:conversationId
+  testid: model-selector-pill
+  expect: switches active model selection or shows read-only CLOUD (Managed) lock under cloud_auto_only
+  persona: owner@acme.test
+- screen: S03
+  route: /bots/:botId/c/:conversationId
+  testid: run-usage-receipt
+  expect: expands per-run token and cost usage receipt
+  persona: owner@acme.test
 - screen: S04
   route: /bots/:botId/c/:conversationId#card
   testid: approval-allow-once
@@ -118,6 +128,16 @@ clickables:
   route: /bots/:botId/panel
   testid: bot-export
   expect: downloads the export file
+  persona: owner@acme.test
+- screen: S05
+  route: /bots/:botId/panel
+  testid: bot-selection-default
+  expect: saves the bot default model selection policy
+  persona: owner@acme.test
+- screen: S05
+  route: /bots/:botId/panel
+  testid: bot-browser-routing
+  expect: navigates to /browser-backends?bot=:botId for per-bot browser routing
   persona: owner@acme.test
 - screen: S06
   route: /bots/new

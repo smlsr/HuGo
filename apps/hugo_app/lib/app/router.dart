@@ -3,6 +3,11 @@ import 'package:go_router/go_router.dart';
 import 'package:hugo_ui/hugo_ui.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../features/bot_panel/screen.dart';
+import '../features/chat/screen.dart';
+import '../features/create_bot/screen.dart';
+import '../features/login/screen.dart';
+import '../features/roster/screen.dart';
 import '../platform/build_info.dart';
 import 'auth_state.dart';
 import 'logging.dart';
@@ -34,6 +39,7 @@ abstract final class HugoRoutes {
   static const String health = '/health'; // S21
   static const String settings = '/settings'; // S22
   static const String link = '/link'; // S30
+  static const String browserBackends = '/browser-backends'; // S34
 
   static String chatPath(
     String botId,
@@ -65,6 +71,11 @@ abstract final class HugoRoutes {
 
   static String channelPath(String channelId) =>
       '/channels/${Uri.encodeComponent(channelId)}';
+
+  static String browserBackendsPath({String? botId}) {
+    if (botId == null || botId.isEmpty) return browserBackends;
+    return '$browserBackends?bot=${Uri.encodeQueryComponent(botId)}';
+  }
 }
 
 /// Returns `true` strictly for public routes accessible without a session:
@@ -153,6 +164,7 @@ class HugoScreenRegistry {
     this.healthBuilder,
     this.settingsBuilder,
     this.linkBuilder,
+    this.browserBackendsBuilder,
   });
 
   final ScreenBuilder? loginBuilder;
@@ -177,6 +189,7 @@ class HugoScreenRegistry {
   final ScreenBuilder? healthBuilder;
   final ScreenBuilder? settingsBuilder;
   final ScreenBuilder? linkBuilder;
+  final ScreenBuilder? browserBackendsBuilder;
 }
 
 final hugoScreenRegistryProvider = Provider<HugoScreenRegistry>(
@@ -228,7 +241,10 @@ final hugoRouterProvider = Provider<GoRouter>((ref) {
           final custom = registry.loginBuilder?.call(context, state);
           return Scaffold(
             body: SafeArea(
-              child: custom ?? const _LoginPlaceholderView(),
+              child: custom ??
+                  LoginScreen(
+                    returnTo: state.uri.queryParameters['return_to'],
+                  ),
             ),
             bottomNavigationBar: const VersionFooter(),
           );
@@ -254,19 +270,13 @@ final hugoRouterProvider = Provider<GoRouter>((ref) {
             path: HugoRoutes.roster,
             builder: (BuildContext context, GoRouterState state) =>
                 registry.rosterBuilder?.call(context, state) ??
-                const _RosterPlaceholderView(),
+                const RosterScreen(),
           ),
           GoRoute(
             path: HugoRoutes.newBot,
             builder: (BuildContext context, GoRouterState state) =>
                 registry.newBotBuilder?.call(context, state) ??
-                const HugoShellPlaceholderScreen(
-                  screenKey: Key('new-bot-page'),
-                  screenId: 'S06',
-                  title: 'Create a bot',
-                  subtitle:
-                      'Describe a job, start from a template, or import a bot.',
-                ),
+                const CreateBotScreen(),
           ),
           GoRoute(
             path: HugoRoutes.chat,
@@ -275,11 +285,9 @@ final hugoRouterProvider = Provider<GoRouter>((ref) {
               final conversationId =
                   state.pathParameters['conversationId'] ?? '';
               return registry.chatBuilder?.call(context, state) ??
-                  HugoShellPlaceholderScreen(
-                    screenKey: const Key('chat-page'),
-                    screenId: 'S03',
-                    title: 'Chat · $botId',
-                    subtitle: 'Conversation $conversationId',
+                  ChatScreen(
+                    botId: botId,
+                    conversationId: conversationId,
                   );
             },
           ),
@@ -288,13 +296,7 @@ final hugoRouterProvider = Provider<GoRouter>((ref) {
             builder: (BuildContext context, GoRouterState state) {
               final botId = state.pathParameters['botId'] ?? '';
               return registry.botPanelBuilder?.call(context, state) ??
-                  HugoShellPlaceholderScreen(
-                    screenKey: const Key('bot-panel-page'),
-                    screenId: 'S05',
-                    title: 'Bot panel · $botId',
-                    subtitle:
-                        'Configure computer, routines, skills, memory, tools, model, and approval mode.',
-                  );
+                  BotPanelScreen(botId: botId);
             },
           ),
           GoRoute(
@@ -494,6 +496,22 @@ final hugoRouterProvider = Provider<GoRouter>((ref) {
                       'Approve a device or extension by entering its code or scanning a QR.',
                 ),
           ),
+          GoRoute(
+            path: HugoRoutes.browserBackends,
+            builder: (BuildContext context, GoRouterState state) {
+              final botId = state.uri.queryParameters['bot'];
+              return registry.browserBackendsBuilder?.call(context, state) ??
+                  HugoShellPlaceholderScreen(
+                    screenKey: const Key('browser-backends-page'),
+                    screenId: 'S34',
+                    title: botId != null && botId.isNotEmpty
+                        ? 'Browser backends · $botId'
+                        : 'Browser backends',
+                    subtitle:
+                        'Configure Companion Chrome, Stealth MCP, and Local Extension browser routing.',
+                  );
+            },
+          ),
         ],
       ),
     ],
@@ -527,74 +545,6 @@ class _PublicOrShellHealthHost extends ConsumerWidget {
     return Scaffold(
       body: SafeArea(child: child),
       bottomNavigationBar: const VersionFooter(),
-    );
-  }
-}
-
-class _LoginPlaceholderView extends StatelessWidget {
-  const _LoginPlaceholderView();
-
-  @override
-  Widget build(BuildContext context) {
-    final tokens = context.hugoTokens;
-    return Center(
-      key: const Key('login-page'),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 400),
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              Text(
-                'Sign in to HUGO',
-                style: Theme.of(context).textTheme.headlineSmall,
-              ),
-              const SizedBox(height: 8),
-              Text(
-                'Pick an identity provider to sign in with SSO.',
-                style: TextStyle(
-                  fontSize: tokens.typeBodySize,
-                  color: tokens.inkSecondary,
-                ),
-              ),
-              const SizedBox(height: 20),
-              HugoButton(
-                key: const Key('login-sso'),
-                label: 'Continue with SSO',
-                onPressed: () {},
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _RosterPlaceholderView extends StatelessWidget {
-  const _RosterPlaceholderView();
-
-  @override
-  Widget build(BuildContext context) {
-    return HugoShellPlaceholderScreen(
-      screenKey: const Key('roster-page'),
-      screenId: 'S02',
-      title: 'Roster',
-      subtitle: 'Your bots and channels with live presence and status.',
-      actions: <Widget>[
-        PermissionGate(
-          obj: 'bot',
-          act: 'write',
-          child: HugoButton(
-            key: const Key('roster-new-bot'),
-            label: 'New bot',
-            leadingIcon: Icons.add,
-            onPressed: () => GoRouter.maybeOf(context)?.go(HugoRoutes.newBot),
-          ),
-        ),
-      ],
     );
   }
 }
