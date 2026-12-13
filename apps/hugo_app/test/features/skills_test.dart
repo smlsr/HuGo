@@ -61,6 +61,8 @@ class _FakeSkillsGateway implements SkillsGateway {
   SkillImportRequest? lastImportCommitReq;
   SkillRollbackRequest? lastRollbackReq;
   SkillFilePutRequest? lastPutFileReq;
+  Future<SkillFileContent> Function(String skillId, String path)?
+      customGetSkillFile;
 
   final Map<String, Set<String>> attachmentsBySkill = <String, Set<String>>{};
 
@@ -241,6 +243,9 @@ class _FakeSkillsGateway implements SkillsGateway {
     String path, {
     int? revision,
   }) async {
+    if (customGetSkillFile != null) {
+      return customGetSkillFile!(skillId, path);
+    }
     final entry = (files[skillId] ?? const <SkillFile>[]).firstWhere(
       (f) => f.path == path,
       orElse: () => SkillFile(
@@ -851,6 +856,8 @@ void main() {
           ],
         );
         addTearDown(container.dispose);
+        final sub = container.listen(skillsControllerProvider, (_, _) {});
+        addTearDown(sub.close);
 
         final ctrl = container.read(skillsControllerProvider.notifier);
         await ctrl.load();
@@ -911,6 +918,9 @@ void main() {
           ],
         );
         addTearDown(offlineContainer.dispose);
+        final offlineSub =
+            offlineContainer.listen(skillsControllerProvider, (_, _) {});
+        addTearDown(offlineSub.close);
         final offlineCtrl =
             offlineContainer.read(skillsControllerProvider.notifier);
         await offlineCtrl.load();
@@ -944,6 +954,124 @@ void main() {
               .map((s) => s.id),
           contains('sk_reloaded'),
         );
+      },
+    );
+
+    testWidgets(
+      'FL-SKILLS R2 regressions (F2): switching files clears content, drops stale getSkillFile, gates script approval on loaded matching content, and surfaces file load error',
+      (WidgetTester tester) async {
+        await tester.binding.setSurfaceSize(const Size(1280, 960));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final slowFirst = Completer<SkillFileContent>();
+        final slowSecond = Completer<SkillFileContent>();
+        var failBroken = false;
+
+        final gw = _FakeSkillsGateway(
+          skills: <Skill>[
+            Skill(
+              id: 'sk_race',
+              name: 'script-skill',
+              revision: 1,
+              enabled: true,
+            ),
+          ],
+          files: <String, List<SkillFile>>{
+            'sk_race': <SkillFile>[
+              SkillFile(
+                skillId: 'sk_race',
+                revision: 1,
+                path: 'SKILL.md',
+                contentType: 'text/markdown',
+                sizeBytes: 12,
+                sha256: 'sha_md',
+              ),
+              SkillFile(
+                skillId: 'sk_race',
+                revision: 1,
+                path: 'scripts/run.py',
+                contentType: 'text/x-python',
+                sizeBytes: 24,
+                sha256: 'sha_py',
+              ),
+              SkillFile(
+                skillId: 'sk_race',
+                revision: 1,
+                path: 'scripts/broken.py',
+                contentType: 'text/x-python',
+                sizeBytes: 24,
+                sha256: 'sha_broken',
+              ),
+            ],
+          },
+        )..customGetSkillFile = (String skillId, String path) {
+            if (path == 'SKILL.md') return slowFirst.future;
+            if (path == 'scripts/run.py') return slowSecond.future;
+            if (path == 'scripts/broken.py' && failBroken) {
+              return Future<SkillFileContent>.error(
+                const HugoApiException(
+                  message: 'File corrupted',
+                  statusCode: 500,
+                ),
+              );
+            }
+            return Future<SkillFileContent>.value(
+              SkillFileContent(
+                skillId: skillId,
+                revision: 1,
+                path: path,
+                content: 'ok',
+                sha256: 'sha_ok',
+              ),
+            );
+          };
+
+        await tester.pumpWidget(_wrapSkills(gateway: gw));
+        await tester.pump();
+        await tester.pump();
+
+        // While scripts/run.py is selected and still loading, content is cleared and approve button is gated off.
+        await tester.tap(find.byKey(const Key('skill-file-row-scripts/run.py')));
+        await tester.pump();
+        expect(find.byKey(const Key('skill-script-approve')), findsNothing);
+
+        // Stale SKILL.md response completing after switching to scripts/run.py must be dropped.
+        slowFirst.complete(
+          SkillFileContent(
+            skillId: 'sk_race',
+            revision: 1,
+            path: 'SKILL.md',
+            content: 'STALE MARKDOWN BODY',
+            sha256: 'sha_md',
+          ),
+        );
+        await tester.pump();
+        expect(find.text('STALE MARKDOWN BODY'), findsNothing);
+        expect(find.byKey(const Key('skill-script-approve')), findsNothing);
+
+        // Matching scripts/run.py completion renders content and unlocks script approval.
+        slowSecond.complete(
+          SkillFileContent(
+            skillId: 'sk_race',
+            revision: 1,
+            path: 'scripts/run.py',
+            content: 'print("verified script")',
+            sha256: 'sha_py',
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('print("verified script")'), findsOneWidget);
+        expect(find.byKey(const Key('skill-script-approve')), findsOneWidget);
+
+        // Failing getSkillFile clears previous content, hides approve button, and surfaces error.
+        failBroken = true;
+        await tester.tap(
+          find.byKey(const Key('skill-file-row-scripts/broken.py')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('print("verified script")'), findsNothing);
+        expect(find.byKey(const Key('skill-script-approve')), findsNothing);
+        expect(find.textContaining('Unable to load scripts/broken.py'), findsOneWidget);
       },
     );
   });

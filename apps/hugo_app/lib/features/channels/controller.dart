@@ -329,15 +329,12 @@ class ChannelController extends Notifier<ChannelState> {
       (ConnectivityStatus? prev, ConnectivityStatus next) {
         if (!ref.mounted) return;
         if (next == ConnectivityStatus.offline &&
-            state.status == HugoScreenStatus.ready) {
+            (state.status == HugoScreenStatus.ready ||
+                state.status == HugoScreenStatus.empty)) {
           state = state.copyWith(status: HugoScreenStatus.offline);
         } else if (next == ConnectivityStatus.online &&
             state.status == HugoScreenStatus.offline) {
-          state = state.copyWith(
-            status: state.channel == null
-                ? HugoScreenStatus.empty
-                : HugoScreenStatus.ready,
-          );
+          unawaited(load());
         }
       },
     );
@@ -607,6 +604,8 @@ class ChannelController extends Notifier<ChannelState> {
     final text = rawText.trim();
     if (text.isEmpty || state.isBusy) return false;
 
+    final priorIds = <String>{for (final m in state.messages) m.id};
+
     state = state.copyWith(
       busyAction: 'send',
       clearError: true,
@@ -640,12 +639,25 @@ class ChannelController extends Notifier<ChannelState> {
       }
 
       if (!ref.mounted) return false;
-      if (nextMessages.isEmpty || !nextMessages.any((m) => m.text == text)) {
-        final msgId =
-            result.messageId ?? 'msg_${DateTime.now().microsecondsSinceEpoch}';
+      final base = nextMessages.isNotEmpty ? nextMessages : state.messages;
+      final sentId = result.messageId;
+      final present = (sentId != null && sentId.isNotEmpty)
+          ? base.any((m) => m.id == sentId)
+          : base.any(
+              (m) =>
+                  !priorIds.contains(m.id) &&
+                  m.role == HugoMessageRole.user &&
+                  m.text == text,
+            );
+      if (present) {
+        nextMessages = List<HugoChatMessage>.unmodifiable(base);
+      } else {
+        final msgId = (sentId != null && sentId.isNotEmpty)
+            ? sentId
+            : 'msg_${DateTime.now().microsecondsSinceEpoch}';
         final routedBot = _resolveTargetBotName(mentions);
         final appended = <HugoChatMessage>[
-          ...state.messages,
+          ...base,
           HugoChatMessage(
             id: msgId,
             role: HugoMessageRole.user,

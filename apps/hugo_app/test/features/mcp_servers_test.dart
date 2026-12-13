@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hugo_api/hugo_api.dart';
 import 'package:hugo_app/app/auth_state.dart';
 import 'package:hugo_app/app/logging.dart';
+import 'package:hugo_app/app/screen_state.dart';
 import 'package:hugo_app/data/repos/repo_result.dart';
 import 'package:hugo_app/features/mcp_servers/controller.dart';
 import 'package:hugo_app/features/mcp_servers/screen.dart';
@@ -45,6 +46,12 @@ class _FakeMcpServersGateway implements McpServersGateway {
   Map<String, Object?>? lastCreateBody;
   McpParseResponse? customParseResponse;
   Future<List<McpTool>> Function(String serverId)? customListTools;
+  Future<McpTestResult> Function(String serverId)? customTestServer;
+  Future<McpServer> Function(
+    String serverId,
+    String toolName,
+    McpToolPolicyEnum policy,
+  )? customPutToolPolicy;
 
   @override
   Future<List<McpServer>> listServers() async {
@@ -139,6 +146,7 @@ class _FakeMcpServersGateway implements McpServersGateway {
     String? idempotencyKey,
   }) async {
     testCalls++;
+    if (customTestServer != null) return customTestServer!(serverId);
     final tools = toolsByServer[serverId] ??
         <McpTool>[
           McpTool(name: 'issues.list', policy: McpToolPolicyEnum.allow),
@@ -172,6 +180,9 @@ class _FakeMcpServersGateway implements McpServersGateway {
     String? idempotencyKey,
   }) async {
     policyCalls++;
+    if (customPutToolPolicy != null) {
+      return customPutToolPolicy!(serverId, toolName, policy);
+    }
     final list = toolsByServer[serverId] ?? <McpTool>[];
     for (var i = 0; i < list.length; i++) {
       if (list[i].name == toolName) {
@@ -678,6 +689,8 @@ void main() {
           ],
         );
         addTearDown(container.dispose);
+        final sub = container.listen(mcpServersControllerProvider, (_, _) {});
+        addTearDown(sub.close);
 
         final ctrl = container.read(mcpServersControllerProvider.notifier);
         unawaited(ctrl.selectServer('srv_a'));
@@ -690,6 +703,205 @@ void main() {
         final current = container.read(mcpServersControllerProvider);
         expect(current.selectedServerId, 'srv_b');
         expect(current.tools.map((t) => t.name), <String>['beta.tool']);
+      },
+    );
+
+    testWidgets(
+      'FL-MCP R2 regressions (F1, F5, F8): env key removal after reparse does not throw, stale test/policy does not overwrite newly selected server, and offline-to-online reloads',
+      (WidgetTester tester) async {
+        await tester.binding.setSurfaceSize(const Size(1280, 960));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        // F1: reparse removing an env key (and replacing draft sharing a key) never uses a disposed controller or leaks secrets.
+        final parseGw = _FakeMcpServersGateway(servers: const <McpServer>[])
+          ..customParseResponse = McpParseResponse(
+            kind: 'json',
+            drafts: <McpParseDraft>[
+              McpParseDraft(
+                name: 'srv-one',
+                transport: 'stdio',
+                command: 'npx srv-one',
+                envKeys: const <String>['API_KEY', 'OLD_KEY'],
+              ),
+            ],
+          );
+
+        await tester.pumpWidget(_wrapMcp(gateway: parseGw));
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const Key('mcp-paste-input')),
+          '{"mcpServers":{"srv-one":{}}}',
+        );
+        await tester.tap(find.byKey(const Key('mcp-paste-add')));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const Key('mcp-draft-env-API_KEY')),
+          'vault:secret_one',
+        );
+        await tester.enterText(
+          find.byKey(const Key('mcp-draft-env-OLD_KEY')),
+          'vault:old_secret',
+        );
+
+        parseGw.customParseResponse = McpParseResponse(
+          kind: 'json',
+          drafts: <McpParseDraft>[
+            McpParseDraft(
+              name: 'srv-two',
+              transport: 'stdio',
+              command: 'npx srv-two',
+              envKeys: const <String>['API_KEY'],
+            ),
+          ],
+        );
+        await tester.tap(find.byKey(const Key('mcp-paste-add')));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.byKey(const Key('mcp-draft-env-OLD_KEY')), findsNothing);
+        expect(find.text('vault:secret_one'), findsNothing);
+
+        // F5: stale testServer and setToolPolicy results do not overwrite newly selected server,
+        // still clear busyAction, and still merge server health by id.
+        final slowTestA = Completer<McpTestResult>();
+        final slowPolicyA = Completer<McpServer>();
+        final raceGw = _FakeMcpServersGateway(
+          servers: <McpServer>[
+            McpServer(
+              id: 'srv_a',
+              name: 'alpha',
+              transport: 'http',
+              url: 'https://a.acme.test',
+              health: 'unknown',
+            ),
+            McpServer(
+              id: 'srv_b',
+              name: 'beta',
+              transport: 'http',
+              url: 'https://b.acme.test',
+              health: 'healthy',
+            ),
+          ],
+          toolsByServer: <String, List<McpTool>>{
+            'srv_a': <McpTool>[
+              McpTool(name: 'alpha.read', policy: McpToolPolicyEnum.allow),
+            ],
+            'srv_b': <McpTool>[
+              McpTool(name: 'beta.read', policy: McpToolPolicyEnum.ask),
+            ],
+          },
+        );
+        raceGw.customTestServer = (String id) => slowTestA.future;
+        raceGw.customPutToolPolicy = (
+          String id,
+          String toolName,
+          McpToolPolicyEnum policy,
+        ) =>
+            slowPolicyA.future;
+
+        final container = ProviderContainer(
+          overrides: [
+            mcpServersGatewayProvider.overrideWithValue(raceGw),
+            connectivityStatusProvider.overrideWith(
+              () => _FixedConnectivityController(ConnectivityStatus.online),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+        final sub = container.listen(mcpServersControllerProvider, (_, _) {});
+        addTearDown(sub.close);
+
+        final ctrl = container.read(mcpServersControllerProvider.notifier);
+        await ctrl.load();
+        await ctrl.selectServer('srv_a');
+
+        final testFut = ctrl.testSelectedServer();
+        await ctrl.selectServer('srv_b');
+        slowTestA.complete(
+          McpTestResult(
+            serverId: 'srv_a',
+            ok: true,
+            health: 'healthy',
+            toolCount: 1,
+            tools: <McpTool>[
+              McpTool(name: 'alpha.stale', policy: McpToolPolicyEnum.allow),
+            ],
+            latencyMs: 25,
+          ),
+        );
+        await testFut;
+
+        var st = container.read(mcpServersControllerProvider);
+        expect(st.selectedServerId, 'srv_b');
+        expect(st.busyAction, isNull);
+        expect(st.tools.map((t) => t.name), <String>['beta.read']);
+        expect(st.lastTestResult, isNull);
+        expect(st.feedbackMessage, isNull);
+        expect(
+          st.servers.firstWhere((s) => s.id == 'srv_a').health,
+          'healthy',
+        );
+
+        // Stale setToolPolicy rejection also clears busyAction without showing srv_a's error under srv_b.
+        await ctrl.selectServer('srv_a');
+        final policyFut = ctrl.setToolPolicy('alpha.read', McpToolPolicyEnum.block);
+        await ctrl.selectServer('srv_b');
+        slowPolicyA.completeError(
+          const HugoApiException(message: 'alpha failure', statusCode: 500),
+        );
+        await policyFut;
+        st = container.read(mcpServersControllerProvider);
+        expect(st.selectedServerId, 'srv_b');
+        expect(st.busyAction, isNull);
+        expect(st.errorMessage, isNull);
+        expect(st.tools.map((t) => t.name), <String>['beta.read']);
+
+        // F8: offline at open then online reloads servers.
+        final offlineGw = _FakeMcpServersGateway(loadOffline: true);
+        final offContainer = ProviderContainer(
+          overrides: [
+            mcpServersGatewayProvider.overrideWithValue(offlineGw),
+          ],
+        );
+        addTearDown(offContainer.dispose);
+        final offSub =
+            offContainer.listen(mcpServersControllerProvider, (_, _) {});
+        addTearDown(offSub.close);
+
+        offContainer
+            .read(connectivityStatusProvider.notifier)
+            .setStatus(ConnectivityStatus.offline);
+        await offContainer.read(mcpServersControllerProvider.notifier).load();
+        expect(
+          offContainer.read(mcpServersControllerProvider).status,
+          HugoScreenStatus.offline,
+        );
+
+        offlineGw.loadOffline = false;
+        offlineGw.servers.add(
+          McpServer(
+            id: 'srv_reloaded',
+            name: 'reloaded',
+            transport: 'http',
+            url: 'https://r.acme.test',
+          ),
+        );
+        offContainer
+            .read(connectivityStatusProvider.notifier)
+            .setStatus(ConnectivityStatus.online);
+        await tester.pump();
+        await tester.pump();
+        expect(
+          offContainer.read(mcpServersControllerProvider).status,
+          HugoScreenStatus.ready,
+        );
+        expect(
+          offContainer
+              .read(mcpServersControllerProvider)
+              .servers
+              .map((s) => s.id),
+          contains('srv_reloaded'),
+        );
       },
     );
   });

@@ -229,15 +229,18 @@ Map<String, Object?> buildSnakeCasePermissionSnapshot(Object? rawPermissions) {
 
 /// Extracts human-readable [HugoPluginPermission] rows from a plugin's
 /// `permissions` or persisted `consent` payload (supporting both snake_case
-/// backend keys and camelCase registry keys, and flagging escalated entries not
-/// present in [baselineNames]).
+/// backend keys and camelCase registry keys). When [baselineNames] is non-null
+/// (an update diff, even if the installed plugin previously consented to zero
+/// permissions), any permission not in [baselineNames] is flagged `isNew`.
 List<HugoPluginPermission> extractPluginPermissions(
   Object? rawPermissions, {
-  Set<String> baselineNames = const <String>{},
+  Set<String>? baselineNames,
 }) {
   if (rawPermissions is! Map) return const <HugoPluginPermission>[];
   final out = <HugoPluginPermission>[];
   final map = Map<String, Object?>.from(rawPermissions);
+  bool isNewPermission(String name) =>
+      baselineNames != null && !baselineNames.contains(name);
 
   final actions = map['action_kinds'] ?? map['actionKinds'];
   if (actions is List) {
@@ -249,7 +252,7 @@ List<HugoPluginPermission> extractPluginPermissions(
         HugoPluginPermission(
           name: name,
           description: 'Allows plugin tools to perform "$value" actions.',
-          isNew: baselineNames.isNotEmpty && !baselineNames.contains(name),
+          isNew: isNewPermission(name),
         ),
       );
     }
@@ -265,7 +268,7 @@ List<HugoPluginPermission> extractPluginPermissions(
         HugoPluginPermission(
           name: name,
           description: 'Network or browser access to $value.',
-          isNew: baselineNames.isNotEmpty && !baselineNames.contains(name),
+          isNew: isNewPermission(name),
         ),
       );
     }
@@ -284,7 +287,7 @@ List<HugoPluginPermission> extractPluginPermissions(
           HugoPluginPermission(
             name: name,
             description: 'Requests user-configured secret "$label".',
-            isNew: baselineNames.isNotEmpty && !baselineNames.contains(name),
+            isNew: isNewPermission(name),
           ),
         );
       } else {
@@ -295,7 +298,7 @@ List<HugoPluginPermission> extractPluginPermissions(
           HugoPluginPermission(
             name: name,
             description: 'Requests configured secret "$value".',
-            isNew: baselineNames.isNotEmpty && !baselineNames.contains(name),
+            isNew: isNewPermission(name),
           ),
         );
       }
@@ -316,7 +319,7 @@ List<HugoPluginPermission> extractPluginPermissions(
         HugoPluginPermission(
           name: name,
           description: 'Launches local stdio MCP server "$value".',
-          isNew: baselineNames.isNotEmpty && !baselineNames.contains(name),
+          isNew: isNewPermission(name),
         ),
       );
     }
@@ -340,7 +343,7 @@ List<HugoPluginPermission> extractPluginPermissions(
         HugoPluginPermission(
           name: name,
           description: 'Executes skill script $skill/$script@$shortSha.',
-          isNew: baselineNames.isNotEmpty && !baselineNames.contains(name),
+          isNew: isNewPermission(name),
         ),
       );
     }
@@ -474,15 +477,12 @@ class PluginsController extends Notifier<PluginsState> {
       (ConnectivityStatus? prev, ConnectivityStatus next) {
         if (!ref.mounted) return;
         if (next == ConnectivityStatus.offline &&
-            state.status == HugoScreenStatus.ready) {
+            (state.status == HugoScreenStatus.ready ||
+                state.status == HugoScreenStatus.empty)) {
           state = state.copyWith(status: HugoScreenStatus.offline);
         } else if (next == ConnectivityStatus.online &&
             state.status == HugoScreenStatus.offline) {
-          state = state.copyWith(
-            status: (state.installed.isEmpty && state.registryResults.isEmpty)
-                ? HugoScreenStatus.empty
-                : HugoScreenStatus.ready,
-          );
+          unawaited(load());
         }
       },
     );
@@ -640,11 +640,13 @@ class PluginsController extends Notifier<PluginsState> {
         );
         return;
       }
-      final sig = summary?.signature ?? detail.signature ?? plugin.signature;
-      final sigOk =
-          detail.verified == true ||
-          plugin.verified == true ||
-          (sig != null && sig.trim().isNotEmpty);
+      final sig = _targetSignature(
+        detail,
+        summary,
+        targetVersion,
+        fallback: plugin,
+      );
+      final sigOk = _signatureOk(sig);
 
       state = state.copyWith(
         pendingConsent: PendingPluginConsent(
@@ -669,6 +671,22 @@ class PluginsController extends Notifier<PluginsState> {
       );
     }
   }
+
+  String? _targetSignature(
+    RegistryPlugin detail,
+    RegistryVersionSummary? summary,
+    String targetVersion, {
+    RegistryPlugin? fallback,
+  }) {
+    if (summary != null) return summary.signature;
+    if (detail.version == targetVersion) return detail.signature;
+    if (fallback != null && fallback.version == targetVersion) {
+      return fallback.signature;
+    }
+    return null;
+  }
+
+  bool _signatureOk(String? sig) => sig != null && sig.trim().isNotEmpty;
 
   Future<RegistryPlugin> _fetchRegistryDetailForInstalled(
     PluginsGateway gateway,
@@ -753,11 +771,8 @@ class PluginsController extends Notifier<PluginsState> {
         rawPerms,
         baselineNames: baseline,
       );
-      final sig = summary?.signature ?? detail.signature;
-      final sigOk =
-          detail.verified == true ||
-          installed.signatureOk == true ||
-          (sig != null && sig.trim().isNotEmpty);
+      final sig = _targetSignature(detail, summary, targetVersion);
+      final sigOk = _signatureOk(sig);
 
       state = state.copyWith(
         pendingConsent: PendingPluginConsent(

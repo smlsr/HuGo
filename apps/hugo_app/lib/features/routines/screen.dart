@@ -30,6 +30,33 @@ class _RoutinesScreenState extends ConsumerState<RoutinesScreen> {
       TextEditingController();
   final Map<String, TextEditingController> _triggerCronControllers =
       <String, TextEditingController>{};
+  final List<TextEditingController> _retiredControllers =
+      <TextEditingController>[];
+
+  @override
+  void initState() {
+    super.initState();
+    ref.listenManual<RoutinesState>(
+      routinesControllerProvider,
+      (_, RoutinesState next) => _syncFromState(next),
+      fireImmediately: true,
+    );
+  }
+
+  void _retire(TextEditingController controller) {
+    _retiredControllers.add(controller);
+  }
+
+  void _disposeRetiredAfterFrame() {
+    if (_retiredControllers.isEmpty) return;
+    final batch = List<TextEditingController>.of(_retiredControllers);
+    _retiredControllers.clear();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      for (final ctrl in batch) {
+        ctrl.dispose();
+      }
+    });
+  }
 
   @override
   void dispose() {
@@ -39,6 +66,10 @@ class _RoutinesScreenState extends ConsumerState<RoutinesScreen> {
     for (final ctrl in _triggerCronControllers.values) {
       ctrl.dispose();
     }
+    for (final ctrl in _retiredControllers) {
+      ctrl.dispose();
+    }
+    _retiredControllers.clear();
     super.dispose();
   }
 
@@ -46,6 +77,12 @@ class _RoutinesScreenState extends ConsumerState<RoutinesScreen> {
     final id = trigger.id?.trim();
     if (id != null && id.isNotEmpty) return id;
     return 'row_$index';
+  }
+
+  void _syncFromState(RoutinesState state) {
+    if (state.editorOpen) {
+      _syncEditorControllers(state);
+    }
   }
 
   void _syncEditorControllers(RoutinesState state) {
@@ -75,22 +112,20 @@ class _RoutinesScreenState extends ConsumerState<RoutinesScreen> {
         .where((k) => !activeKeys.contains(k))
         .toList();
     for (final stale in staleKeys) {
-      _triggerCronControllers.remove(stale)?.dispose();
+      final removed = _triggerCronControllers.remove(stale);
+      if (removed != null) _retire(removed);
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    _disposeRetiredAfterFrame();
     final state = ref.watch(routinesControllerProvider);
     final controller = ref.read(routinesControllerProvider.notifier);
     final perms = ref
         .watch(shellPermissionsProvider)
         .maybeWhen(data: (p) => p, orElse: ShellPermissions.empty);
     final canWrite = perms.can('routine', 'write');
-
-    if (state.editorOpen) {
-      _syncEditorControllers(state);
-    }
 
     final effectiveStatus =
         state.editorOpen && state.status == HugoScreenStatus.empty

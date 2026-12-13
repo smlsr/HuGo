@@ -18,6 +18,7 @@ class _SeededPluginsGateway implements PluginsGateway {
       description: 'CRM plugin',
       verified: true,
       digest: 'sha256:crm100',
+      signature: 'sig_crm_sync',
       permissions: const <String, Object?>{
         'actionKinds': <String>['crm.read'],
       },

@@ -42,9 +42,44 @@ class _McpServersScreenState extends ConsumerState<McpServersScreen> {
       <String, TextEditingController>{};
   final Map<String, TextEditingController> _headerControllers =
       <String, TextEditingController>{};
+  final List<TextEditingController> _retiredControllers =
+      <TextEditingController>[];
 
   String? _syncedDraftSignature;
   String? _syncedDomainServerId;
+
+  @override
+  void initState() {
+    super.initState();
+    ref.listenManual<McpServersState>(
+      mcpServersControllerProvider,
+      (_, McpServersState next) => _syncFromState(next),
+      fireImmediately: true,
+    );
+  }
+
+  void _retire(TextEditingController controller) {
+    _retiredControllers.add(controller);
+  }
+
+  void _retireAll(Map<String, TextEditingController> controllers) {
+    if (controllers.isEmpty) return;
+    for (final ctrl in controllers.values) {
+      _retire(ctrl);
+    }
+    controllers.clear();
+  }
+
+  void _disposeRetiredAfterFrame() {
+    if (_retiredControllers.isEmpty) return;
+    final batch = List<TextEditingController>.of(_retiredControllers);
+    _retiredControllers.clear();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      for (final ctrl in batch) {
+        ctrl.dispose();
+      }
+    });
+  }
 
   @override
   void dispose() {
@@ -60,12 +95,29 @@ class _McpServersScreenState extends ConsumerState<McpServersScreen> {
     for (final ctrl in _headerControllers.values) {
       ctrl.dispose();
     }
+    for (final ctrl in _retiredControllers) {
+      ctrl.dispose();
+    }
+    _retiredControllers.clear();
     super.dispose();
+  }
+
+  void _syncFromState(McpServersState state) {
+    _syncDraftFields(
+      state.parsedDrafts.isNotEmpty ? state.parsedDrafts.first : null,
+    );
+    _syncDomainField(state.selectedServer);
   }
 
   void _syncDraftFields(McpParseDraft? draft) {
     if (draft == null) {
-      _syncedDraftSignature = null;
+      if (_syncedDraftSignature != null ||
+          _envControllers.isNotEmpty ||
+          _headerControllers.isNotEmpty) {
+        _syncedDraftSignature = null;
+        _retireAll(_envControllers);
+        _retireAll(_headerControllers);
+      }
       return;
     }
     final envKeys = draft.envKeys ?? const <String>[];
@@ -79,21 +131,13 @@ class _McpServersScreenState extends ConsumerState<McpServersScreen> {
     _draftUrlController.text = draft.url ?? '';
     _draftCommandController.text = draft.command ?? '';
 
-    _syncDynamicControllers(_envControllers, envKeys);
-    _syncDynamicControllers(_headerControllers, headerKeys);
-  }
-
-  void _syncDynamicControllers(
-    Map<String, TextEditingController> controllers,
-    List<String> keys,
-  ) {
-    final desired = keys.toSet();
-    final stale = controllers.keys.where((k) => !desired.contains(k)).toList();
-    for (final key in stale) {
-      controllers.remove(key)?.dispose();
+    _retireAll(_envControllers);
+    for (final key in envKeys) {
+      _envControllers[key] = TextEditingController();
     }
-    for (final key in keys) {
-      controllers.putIfAbsent(key, TextEditingController.new);
+    _retireAll(_headerControllers);
+    for (final key in headerKeys) {
+      _headerControllers[key] = TextEditingController();
     }
   }
 
@@ -106,6 +150,7 @@ class _McpServersScreenState extends ConsumerState<McpServersScreen> {
 
   @override
   Widget build(BuildContext context) {
+    _disposeRetiredAfterFrame();
     final state = ref.watch(mcpServersControllerProvider);
     final controller = ref.read(mcpServersControllerProvider.notifier);
     final perms = ref
@@ -113,11 +158,6 @@ class _McpServersScreenState extends ConsumerState<McpServersScreen> {
         .maybeWhen(data: (p) => p, orElse: ShellPermissions.empty);
     final canWriteMcp = perms.can('mcp_server', 'write');
     final canAdminIntegrationPolicy = perms.can('integration_policy', 'admin');
-
-    _syncDraftFields(
-      state.parsedDrafts.isNotEmpty ? state.parsedDrafts.first : null,
-    );
-    _syncDomainField(state.selectedServer);
 
     final effectiveStatus = state.status == HugoScreenStatus.empty &&
             (state.parsedDrafts.isNotEmpty ||
@@ -436,7 +476,10 @@ class _McpServersScreenState extends ConsumerState<McpServersScreen> {
                       const SizedBox(height: 8),
                       HugoTextField(
                         key: Key('mcp-draft-env-$envKey'),
-                        controller: _envControllers[envKey],
+                        controller: _envControllers.putIfAbsent(
+                          envKey,
+                          TextEditingController.new,
+                        ),
                         label: 'Environment secret ref: $envKey',
                         hintText: 'vault:$envKey or secret:$envKey',
                       ),
@@ -445,7 +488,10 @@ class _McpServersScreenState extends ConsumerState<McpServersScreen> {
                       const SizedBox(height: 8),
                       HugoTextField(
                         key: Key('mcp-draft-header-$headerKey'),
-                        controller: _headerControllers[headerKey],
+                        controller: _headerControllers.putIfAbsent(
+                          headerKey,
+                          TextEditingController.new,
+                        ),
                         label: 'HTTP header secret ref: $headerKey',
                         hintText: 'Bearer vault:$headerKey',
                       ),

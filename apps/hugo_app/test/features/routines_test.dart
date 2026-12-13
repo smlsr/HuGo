@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hugo_api/hugo_api.dart';
 import 'package:hugo_app/app/auth_state.dart';
 import 'package:hugo_app/app/logging.dart';
+import 'package:hugo_app/app/screen_state.dart';
 import 'package:hugo_app/data/repos/repo_result.dart';
 import 'package:hugo_app/features/routines/controller.dart';
 import 'package:hugo_app/features/routines/screen.dart';
@@ -43,6 +44,9 @@ class _FakeRoutinesGateway implements RoutinesGateway {
   int rotateCalls = 0;
   Map<String, Object?>? lastUpdateBody;
   bool webhook501 = false;
+  Future<List<Routine>> Function(String routineId)? customListRoutineRuns;
+  Future<RoutineRunStepsPage> Function(String routineId, String fireId)?
+      customListRoutineRunSteps;
 
   @override
   Future<List<Bot>> listBots() async {
@@ -159,6 +163,9 @@ class _FakeRoutinesGateway implements RoutinesGateway {
 
   @override
   Future<List<Routine>> listRoutineRuns(String routineId) async {
+    if (customListRoutineRuns != null) {
+      return customListRoutineRuns!(routineId);
+    }
     return List<Routine>.unmodifiable(
       runsByRoutine[routineId] ?? const <Routine>[],
     );
@@ -169,6 +176,9 @@ class _FakeRoutinesGateway implements RoutinesGateway {
     String routineId,
     String fireId,
   ) async {
+    if (customListRoutineRunSteps != null) {
+      return customListRoutineRunSteps!(routineId, fireId);
+    }
     return stepsByFire[fireId] ??
         RoutineRunStepsPage(
           fireId: fireId,
@@ -837,6 +847,193 @@ void main() {
         final savedTriggers =
             gw.lastUpdateBody?['triggers'] as List<dynamic>? ?? const <dynamic>[];
         expect((savedTriggers.first as Map)['id'], '01ARZ3NDEKTSV4RRFFQ69G5FAW');
+      },
+    );
+
+    testWidgets(
+      'FL-ROUTINES R2 regressions (F1, F7, F8): trigger removal never disposes active controller, switching routines never shows previous step timeline, and offline-to-online reloads',
+      (WidgetTester tester) async {
+        await tester.binding.setSurfaceSize(const Size(1280, 960));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        // F1: removing a trigger row while its TextField has been edited does not throw a disposed-controller error.
+        final trigGw = _FakeRoutinesGateway(
+          routines: <Routine>[
+            Routine(
+              id: 'rtn_trig',
+              botId: 'bot_atlas',
+              name: 'Multi Trigger',
+              instruction: 'Check',
+              enabled: true,
+              triggers: <RoutineTrigger>[
+                RoutineTrigger(
+                  id: 'trg_a',
+                  kind: RoutineTriggerKindEnum.schedule,
+                  spec: const <String, Object?>{'cron': '0 8 * * *'},
+                ),
+                RoutineTrigger(
+                  id: 'trg_b',
+                  kind: RoutineTriggerKindEnum.schedule,
+                  spec: const <String, Object?>{'cron': '0 18 * * *'},
+                ),
+              ],
+            ),
+          ],
+        );
+        await tester.pumpWidget(_wrapRoutines(gateway: trigGw));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('routine-edit')));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const Key('trigger-cron-0')),
+          '30 9 * * *',
+        );
+        await tester.ensureVisible(find.byKey(const Key('trigger-remove-0')));
+        await tester.tap(find.byKey(const Key('trigger-remove-0')));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.text('0 18 * * *'), findsOneWidget);
+
+        // F7: switching from DAG routine A (with fire_a steps) to routine B (with Completer-delayed runs/steps)
+        // clears selectedFireId and never leaks routine A's step timeline into routine B.
+        final slowStepsA = Completer<RoutineRunStepsPage>();
+        final raceGw = _FakeRoutinesGateway(
+          routines: <Routine>[
+            Routine(
+              id: 'rtn_a',
+              botId: 'bot_atlas',
+              name: 'DAG A',
+              enabled: true,
+              workflowMode: RoutineWorkflowModeEnum.dag,
+            ),
+            Routine(
+              id: 'rtn_b',
+              botId: 'bot_atlas',
+              name: 'Single B',
+              enabled: true,
+              workflowMode: RoutineWorkflowModeEnum.single,
+            ),
+          ],
+          runsByRoutine: <String, List<Routine>>{
+            'rtn_a': <Routine>[
+              Routine(id: 'run_a1', fireId: 'fire_a1', routineId: 'rtn_a'),
+            ],
+            'rtn_b': const <Routine>[],
+          },
+        )..customListRoutineRunSteps = (String routineId, String fireId) {
+            if (routineId == 'rtn_a') return slowStepsA.future;
+            return Future<RoutineRunStepsPage>.value(
+              RoutineRunStepsPage(
+                fireId: fireId,
+                routineId: routineId,
+                workflowMode: RoutineRunStepsPageWorkflowModeEnum.single,
+                items: const <RoutineStepRun>[],
+              ),
+            );
+          };
+
+        final raceContainer = ProviderContainer(
+          overrides: [
+            routinesGatewayProvider.overrideWithValue(raceGw),
+            connectivityStatusProvider.overrideWith(
+              () => _FixedConnectivityController(ConnectivityStatus.online),
+            ),
+          ],
+        );
+        addTearDown(raceContainer.dispose);
+        final raceSub =
+            raceContainer.listen(routinesControllerProvider, (_, _) {});
+        addTearDown(raceSub.close);
+
+        final raceCtrl =
+            raceContainer.read(routinesControllerProvider.notifier);
+        final loadFut = raceCtrl.load();
+        await tester.pump();
+        // Switch to rtn_b while rtn_a's listRoutineRunSteps is still in flight.
+        await raceCtrl.selectRoutine('rtn_b');
+        expect(
+          raceContainer.read(routinesControllerProvider).selectedFireId,
+          isNull,
+        );
+        expect(
+          raceContainer.read(routinesControllerProvider).selectedStepRuns,
+          isNull,
+        );
+
+        // Now complete rtn_a's slow steps: must NOT set selectedFireId or leak into rtn_b's selectedStepRuns.
+        slowStepsA.complete(
+          RoutineRunStepsPage(
+            fireId: 'fire_a1',
+            routineId: 'rtn_a',
+            workflowMode: RoutineRunStepsPageWorkflowModeEnum.dag,
+            items: <RoutineStepRun>[
+              RoutineStepRun(
+                id: 'sr_a1',
+                fireId: 'fire_a1',
+                routineId: 'rtn_a',
+                stepId: 's_a1',
+                stepKey: 'step_1',
+                title: 'Routine A Step',
+                status: RoutineStepRunStatusEnum.done,
+                attempt: 1,
+              ),
+            ],
+          ),
+        );
+        await loadFut;
+        final afterState = raceContainer.read(routinesControllerProvider);
+        expect(afterState.selectedRoutine?.id, 'rtn_b');
+        expect(afterState.selectedFireId, isNull);
+        expect(afterState.selectedStepRuns, isNull);
+
+        // F8: offline at open then online reloads bots & routines instead of stranding on empty.
+        final offlineGw = _FakeRoutinesGateway(
+          loadOffline: true,
+          routines: <Routine>[
+            Routine(
+              id: 'rtn_reloaded',
+              botId: 'bot_atlas',
+              name: 'Reloaded Routine',
+              enabled: true,
+            ),
+          ],
+        );
+        final offContainer = ProviderContainer(
+          overrides: [
+            routinesGatewayProvider.overrideWithValue(offlineGw),
+          ],
+        );
+        addTearDown(offContainer.dispose);
+        final offSub =
+            offContainer.listen(routinesControllerProvider, (_, _) {});
+        addTearDown(offSub.close);
+
+        offContainer
+            .read(connectivityStatusProvider.notifier)
+            .setStatus(ConnectivityStatus.offline);
+        await offContainer.read(routinesControllerProvider.notifier).load();
+        expect(
+          offContainer.read(routinesControllerProvider).status,
+          HugoScreenStatus.offline,
+        );
+
+        offlineGw.loadOffline = false;
+        offContainer
+            .read(connectivityStatusProvider.notifier)
+            .setStatus(ConnectivityStatus.online);
+        await tester.pump();
+        await tester.pump();
+        expect(
+          offContainer.read(routinesControllerProvider).status,
+          HugoScreenStatus.ready,
+        );
+        expect(
+          offContainer
+              .read(routinesControllerProvider)
+              .routines
+              .map((r) => r.id),
+          contains('rtn_reloaded'),
+        );
       },
     );
   });

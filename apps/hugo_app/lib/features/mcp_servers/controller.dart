@@ -381,15 +381,12 @@ class McpServersController extends Notifier<McpServersState> {
       (ConnectivityStatus? prev, ConnectivityStatus next) {
         if (!ref.mounted) return;
         if (next == ConnectivityStatus.offline &&
-            state.status == HugoScreenStatus.ready) {
+            (state.status == HugoScreenStatus.ready ||
+                state.status == HugoScreenStatus.empty)) {
           state = state.copyWith(status: HugoScreenStatus.offline);
         } else if (next == ConnectivityStatus.online &&
             state.status == HugoScreenStatus.offline) {
-          state = state.copyWith(
-            status: state.servers.isEmpty
-                ? HugoScreenStatus.empty
-                : HugoScreenStatus.ready,
-          );
+          unawaited(load());
         }
       },
     );
@@ -631,6 +628,7 @@ class McpServersController extends Notifier<McpServersState> {
             idempotencyKey: resolveIdempotencyKey(null),
           );
       if (!ref.mounted) return;
+      final stillSelected = state.selectedServerId == serverId;
 
       final nextTools = result.tools ?? state.tools;
       final count = result.toolCount ?? nextTools.length;
@@ -642,12 +640,14 @@ class McpServersController extends Notifier<McpServersState> {
 
       state = state.copyWith(
         servers: updatedServers,
-        tools: nextTools,
-        lastTestResult: result,
+        tools: stillSelected ? nextTools : null,
+        lastTestResult: stillSelected ? result : null,
         clearBusy: true,
-        feedbackMessage: result.ok
-            ? 'Connected: $count tools'
-            : 'Test failed (${result.health}): ${result.detail ?? result.policyReason ?? 'connection error'}',
+        feedbackMessage: stillSelected
+            ? (result.ok
+                ? 'Connected: $count tools'
+                : 'Test failed (${result.health}): ${result.detail ?? result.policyReason ?? 'connection error'}')
+            : null,
       );
       _log(
         result.ok ? 'mcp_server_test_ok' : 'mcp_server_test_failed',
@@ -656,9 +656,10 @@ class McpServersController extends Notifier<McpServersState> {
       );
     } catch (err) {
       if (!ref.mounted) return;
+      final stillSelected = state.selectedServerId == serverId;
       state = state.copyWith(
         clearBusy: true,
-        errorMessage: _formatError(err),
+        errorMessage: stillSelected ? _formatError(err) : null,
       );
     }
   }
@@ -684,18 +685,21 @@ class McpServersController extends Notifier<McpServersState> {
         await ref.read(mcpOAuthLauncherProvider)(uri);
       }
       if (!ref.mounted) return;
+      final stillSelected = state.selectedServerId == serverId;
       state = state.copyWith(
-        lastOAuthStart: oauth,
+        lastOAuthStart: stillSelected ? oauth : null,
         clearBusy: true,
-        feedbackMessage:
-            'OAuth sign-in started (${oauth.callbackMode.value}).',
+        feedbackMessage: stillSelected
+            ? 'OAuth sign-in started (${oauth.callbackMode.value}).'
+            : null,
       );
       _log('mcp_oauth_started', msg: 'started mcp oauth flow');
     } catch (err) {
       if (!ref.mounted) return;
+      final stillSelected = state.selectedServerId == serverId;
       state = state.copyWith(
         clearBusy: true,
-        errorMessage: _formatError(err),
+        errorMessage: stillSelected ? _formatError(err) : null,
       );
     }
   }
@@ -721,21 +725,25 @@ class McpServersController extends Notifier<McpServersState> {
             idempotencyKey: resolveIdempotencyKey(null),
           );
       if (!ref.mounted) return;
+      final stillSelected = state.selectedServerId == serverId;
       state = state.copyWith(
         servers: state.servers
             .map((s) => s.id == updated.id ? updated : s)
             .toList(growable: false),
         clearBusy: true,
-        feedbackMessage: nextEnabled
-            ? 'Enabled "${updated.name ?? serverId}".'
-            : 'Disabled "${updated.name ?? serverId}".',
+        feedbackMessage: stillSelected
+            ? (nextEnabled
+                ? 'Enabled "${updated.name ?? serverId}".'
+                : 'Disabled "${updated.name ?? serverId}".')
+            : null,
       );
       _log('mcp_server_toggled', msg: 'mcp server enabled state updated');
     } catch (err) {
       if (!ref.mounted) return;
+      final stillSelected = state.selectedServerId == serverId;
       state = state.copyWith(
         clearBusy: true,
-        errorMessage: _formatError(err),
+        errorMessage: stillSelected ? _formatError(err) : null,
       );
     }
   }
@@ -761,25 +769,31 @@ class McpServersController extends Notifier<McpServersState> {
                 idempotencyKey: resolveIdempotencyKey(null),
               );
       if (!ref.mounted) return;
-      final updatedTools = state.tools
-          .map(
-            (t) => t.name == toolName ? t.copyWith(policy: policy) : t,
-          )
-          .toList(growable: false);
+      final stillSelected = state.selectedServerId == serverId;
+      final updatedTools = stillSelected
+          ? state.tools
+              .map(
+                (t) => t.name == toolName ? t.copyWith(policy: policy) : t,
+              )
+              .toList(growable: false)
+          : null;
       state = state.copyWith(
         servers: state.servers
             .map((s) => s.id == updatedServer.id ? updatedServer : s)
             .toList(growable: false),
         tools: updatedTools,
         clearBusy: true,
-        feedbackMessage: 'Policy for "$toolName" set to ${policy.value}.',
+        feedbackMessage: stillSelected
+            ? 'Policy for "$toolName" set to ${policy.value}.'
+            : null,
       );
       _log('mcp_tool_policy_updated', msg: 'mcp tool policy updated');
     } catch (err) {
       if (!ref.mounted) return;
+      final stillSelected = state.selectedServerId == serverId;
       state = state.copyWith(
         clearBusy: true,
-        errorMessage: _formatError(err),
+        errorMessage: stillSelected ? _formatError(err) : null,
       );
     }
   }

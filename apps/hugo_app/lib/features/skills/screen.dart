@@ -29,6 +29,16 @@ class _SkillsScreenState extends ConsumerState<SkillsScreen> {
   final TextEditingController _importUrlController = TextEditingController();
 
   @override
+  void initState() {
+    super.initState();
+    ref.listenManual<SkillsState>(
+      skillsControllerProvider,
+      (_, SkillsState next) => _syncControllers(next),
+      fireImmediately: true,
+    );
+  }
+
+  @override
   void dispose() {
     _skillMdController.dispose();
     _filePathController.dispose();
@@ -62,8 +72,6 @@ class _SkillsScreenState extends ConsumerState<SkillsScreen> {
         .maybeWhen(data: (p) => p, orElse: ShellPermissions.empty);
     final canWrite = perms.can('skill', 'write');
     final canApproveScript = perms.can('skill', 'admin');
-
-    _syncControllers(state);
 
     final effectiveStatus = (state.editorOpen || state.importOpen) &&
             state.status == HugoScreenStatus.empty
@@ -617,10 +625,10 @@ class _SkillsScreenState extends ConsumerState<SkillsScreen> {
                             ),
                         ],
                       ),
-                      if (state.selectedFileContent?.content != null) ...<Widget>[
+                      if (state.selectedFileContentForView?.content != null) ...<Widget>[
                         const SizedBox(height: 8),
                         Text(
-                          state.selectedFileContent!.content!,
+                          state.selectedFileContentForView!.content!,
                           style: TextStyle(
                             fontFamily:
                                 tokens.typeFontMono.split(',').first.trim(),
@@ -636,7 +644,8 @@ class _SkillsScreenState extends ConsumerState<SkillsScreen> {
                         children: <Widget>[
                           if (isScriptFile &&
                               !isScriptApproved &&
-                              canApproveScript)
+                              canApproveScript &&
+                              state.selectedFileContentForView != null)
                             HugoButton(
                               key: const Key('skill-script-approve'),
                               label: 'Approve script digest',

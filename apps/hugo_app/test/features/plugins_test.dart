@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hugo_api/hugo_api.dart';
 import 'package:hugo_app/app/auth_state.dart';
 import 'package:hugo_app/app/logging.dart';
+import 'package:hugo_app/app/screen_state.dart';
 import 'package:hugo_app/data/repos/repo_result.dart';
 import 'package:hugo_app/features/plugins/controller.dart';
 import 'package:hugo_app/features/plugins/screen.dart';
@@ -208,6 +209,7 @@ void main() {
               description: 'Sync deals with CRM',
               verified: true,
               digest: 'sha256:crm120',
+              signature: 'sig_crm_sync',
               permissions: const <String, Object?>{
                 'actionKinds': <String>['crm.read'],
                 'sites': <String>['crm.acme.test'],
@@ -299,6 +301,7 @@ void main() {
               description: 'CRM sync v2 with write permissions',
               verified: true,
               digest: 'sha256:crm200',
+              signature: 'sig_crm_sync_v2',
               permissions: const <String, Object?>{
                 'actionKinds': <String>['crm.read', 'crm.write'],
               },
@@ -422,6 +425,7 @@ void main() {
               description: 'Verify pack',
               verified: true,
               digest: 'sha256:verify200',
+              signature: 'sig_verify_pack',
               permissions: const <String, Object?>{
                 'actionKinds': <String>['net.read', 'net.write'],
               },
@@ -508,6 +512,7 @@ void main() {
               latestVersion: '2.0.0',
               verified: true,
               digest: 'sha256:crm200',
+              signature: 'sig_crm_sync_v2',
               permissions: const <String, Object?>{
                 'actionKinds': <String>['crm.read', 'crm.write'],
                 'stdioServers': <Map<String, Object?>>[
@@ -580,6 +585,121 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.byKey(const Key('registry-search-input')), findsOneWidget);
         expect(find.byKey(const Key('screen-state-empty')), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'FL-PLUGINS R2 regressions (F3, F4, F8): zero-permission update marks all permissions New, unsigned update target sends signature_ok false, and offline-to-online reloads',
+      (WidgetTester tester) async {
+        await tester.binding.setSurfaceSize(const Size(1280, 960));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        // F3 + F4: installed plugin had zero consented permissions and signatureOk=true,
+        // while target v2.0.0 is verified=true (DNS only) with signature=null and adds 2 permissions.
+        final gw = _FakePluginsGateway(
+          installed: <PluginInstall>[
+            PluginInstall(
+              name: 'crm-sync',
+              version: '1.0.0',
+              publisher: 'acme',
+              digest: 'sha256:crm100',
+              signatureOk: true,
+              consent: const <String, Object?>{
+                'granted': true,
+              },
+            ),
+          ],
+          registry: <RegistryPlugin>[
+            RegistryPlugin(
+              name: 'acme/crm-sync',
+              namespace: 'acme',
+              version: '1.0.0',
+              latestVersion: '2.0.0',
+              verified: true,
+              digest: 'sha256:crm100',
+              signature: 'sig_old_v1',
+              versions: <RegistryVersionSummary>[
+                RegistryVersionSummary(
+                  version: '2.0.0',
+                  digest: 'sha256:crm200',
+                  blobSha: 'sha256:crm200',
+                  priceMicros: 0,
+                  revoked: false,
+                  publishedAt: DateTime.utc(2026, 12, 12),
+                  signature: null,
+                  permissions: const <String, Object?>{
+                    'actionKinds': <String>['crm.write'],
+                    'sites': <String>['api.crm.test'],
+                  },
+                ),
+              ],
+            ),
+          ],
+        );
+
+        await tester.pumpWidget(_wrapPlugins(gateway: gw));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('plugin-update')));
+        await tester.pumpAndSettle();
+
+        // F3: both permissions newly added from a zero-permission baseline must be badged New.
+        expect(find.byKey(const Key('install-card')), findsOneWidget);
+        expect(find.text('New'), findsNWidgets(2));
+        expect(find.text('action:crm.write'), findsOneWidget);
+        expect(find.text('site:api.crm.test'), findsOneWidget);
+
+        // F4: unsigned target version must send signature_ok: false despite installed.signatureOk & detail.verified.
+        await tester.tap(find.byKey(const Key('install-consent')));
+        await tester.pumpAndSettle();
+        expect(gw.updateCalls, 1);
+        expect(gw.lastUpdateBody?['signature_ok'], isFalse);
+
+        // F8: offline at open then online automatically reloads instead of stranding on empty.
+        final offlineGw = _FakePluginsGateway(loadOffline: true);
+        final container = ProviderContainer(
+          overrides: [
+            pluginsGatewayProvider.overrideWithValue(offlineGw),
+          ],
+        );
+        addTearDown(container.dispose);
+        final sub = container.listen(pluginsControllerProvider, (_, _) {});
+        addTearDown(sub.close);
+
+        container
+            .read(connectivityStatusProvider.notifier)
+            .setStatus(ConnectivityStatus.offline);
+        final ctrl = container.read(pluginsControllerProvider.notifier);
+        await ctrl.load();
+        expect(
+          container.read(pluginsControllerProvider).status,
+          HugoScreenStatus.offline,
+        );
+
+        offlineGw.loadOffline = false;
+        offlineGw.installed.add(
+          PluginInstall(
+            name: 'acme/reloaded',
+            version: '1.0.0',
+            signatureOk: true,
+          ),
+        );
+        container
+            .read(connectivityStatusProvider.notifier)
+            .setStatus(ConnectivityStatus.online);
+        await tester.pump();
+        await tester.pump();
+        expect(
+          container.read(pluginsControllerProvider).status,
+          HugoScreenStatus.ready,
+        );
+        expect(
+          container
+              .read(pluginsControllerProvider)
+              .installed
+              .map((p) => p.name),
+          contains('acme/reloaded'),
+        );
       },
     );
   });

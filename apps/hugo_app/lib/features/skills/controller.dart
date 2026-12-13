@@ -463,6 +463,15 @@ class SkillsState {
     return selectedFiles.isNotEmpty ? selectedFiles.first : null;
   }
 
+  SkillFileContent? get selectedFileContentForView {
+    final content = selectedFileContent;
+    final file = selectedFile;
+    if (content == null || file == null) return null;
+    return content.skillId == selectedSkill?.id && content.path == file.path
+        ? content
+        : null;
+  }
+
   Set<String> attachedBotsFor(String skillId) =>
       attachedBotsBySkillId[skillId] ?? const <String>{};
 
@@ -678,6 +687,9 @@ class SkillsController extends Notifier<SkillsState> {
     await _loadSkillDetails(skillId);
   }
 
+  bool _isCurrentFile(String skillId, String path) =>
+      state.selectedSkill?.id == skillId && state.selectedFilePath == path;
+
   Future<void> _loadSkillDetails(String skillId) async {
     final gateway = ref.read(skillsGatewayProvider);
     try {
@@ -695,6 +707,15 @@ class SkillsController extends Notifier<SkillsState> {
             ..[skillId] = revisions;
       final nextFiles = Map<String, List<SkillFile>>.from(state.filesBySkillId)
         ..[skillId] = files;
+
+      if (state.selectedSkill?.id != skillId) {
+        state = state.copyWith(
+          revisionsBySkillId: nextRevs,
+          filesBySkillId: nextFiles,
+        );
+        return;
+      }
+
       final initialPath = files.isNotEmpty ? files.first.path : null;
 
       state = state.copyWith(
@@ -702,6 +723,7 @@ class SkillsController extends Notifier<SkillsState> {
         filesBySkillId: nextFiles,
         selectedFilePath: initialPath,
         clearSelectedFile: initialPath == null,
+        clearSelectedFileContent: true,
       );
 
       if (initialPath != null && initialPath.isNotEmpty) {
@@ -713,20 +735,25 @@ class SkillsController extends Notifier<SkillsState> {
   }
 
   Future<void> openFile(String skillId, String path) async {
+    if (state.selectedSkill?.id != skillId) return;
     state = state.copyWith(
       selectedFilePath: path,
+      clearSelectedFileContent: true,
       clearError: true,
     );
     try {
       final content =
           await ref.read(skillsGatewayProvider).getSkillFile(skillId, path);
-      if (!ref.mounted) return;
+      if (!ref.mounted || !_isCurrentFile(skillId, path)) return;
       state = state.copyWith(
         selectedFilePath: path,
         selectedFileContent: content,
       );
-    } catch (_) {
-      // Keep tree metadata visible even if file body cannot be decoded.
+    } catch (err) {
+      if (!ref.mounted || !_isCurrentFile(skillId, path)) return;
+      state = state.copyWith(
+        errorMessage: 'Unable to load $path: ${_formatError(err)}',
+      );
     }
   }
 

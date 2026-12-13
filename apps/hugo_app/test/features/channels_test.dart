@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hugo_api/hugo_api.dart';
 import 'package:hugo_app/app/auth_state.dart';
 import 'package:hugo_app/app/logging.dart';
+import 'package:hugo_app/app/screen_state.dart';
 import 'package:hugo_app/data/repos/repo_result.dart';
 import 'package:hugo_app/features/channels/controller.dart';
 import 'package:hugo_app/features/channels/screen.dart';
@@ -443,6 +444,158 @@ void main() {
 
         expect(gw.lastMembersBody?['version'], 7);
         expect(gw.lastMembersBody?['lead_bot_id'], 'bot_scout');
+      },
+    );
+
+    testWidgets(
+      'FL-CHANNELS R2 regressions (F6, F8): identical text sent twice appends twice, refetched list with messageId is not duplicated, and offline-to-online reloads',
+      (WidgetTester tester) async {
+        await tester.binding.setSurfaceSize(const Size(1280, 960));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        // F6 part 1: sending identical text twice when refetch returns empty appends both user messages.
+        final emptyGw = _FakeChannelsGateway();
+        final emptyContainer = ProviderContainer(
+          overrides: [
+            channelsGatewayProvider.overrideWithValue(emptyGw),
+            connectivityStatusProvider.overrideWith(
+              () => _FixedConnectivityController(ConnectivityStatus.online),
+            ),
+          ],
+        );
+        addTearDown(emptyContainer.dispose);
+        final emptySub = emptyContainer.listen(
+          channelControllerProvider('ch_ops'),
+          (_, _) {},
+        );
+        addTearDown(emptySub.close);
+        final emptyCtrl =
+            emptyContainer.read(channelControllerProvider('ch_ops').notifier);
+        await emptyCtrl.load();
+        await emptyCtrl.sendMessage('ping');
+        await emptyCtrl.sendMessage('ping');
+        expect(
+          emptyContainer
+              .read(channelControllerProvider('ch_ops'))
+              .messages
+              .where((m) => m.role == HugoMessageRole.user && m.text == 'ping')
+              .length,
+          2,
+        );
+
+        // F6 part 2: sending identical text when refetch lags preserves remote arrivals and appends new message.
+        final staleGw = _FakeChannelsGateway(
+          messages: <HugoChatMessage>[
+            const HugoChatMessage(
+              id: 'msg_prior',
+              role: HugoMessageRole.user,
+              senderName: 'You',
+              text: 'ping',
+            ),
+          ],
+        );
+        final container = ProviderContainer(
+          overrides: [
+            channelsGatewayProvider.overrideWithValue(staleGw),
+            connectivityStatusProvider.overrideWith(
+              () => _FixedConnectivityController(ConnectivityStatus.online),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+        final sub = container.listen(
+          channelControllerProvider('ch_ops'),
+          (_, _) {},
+        );
+        addTearDown(sub.close);
+
+        final ctrl = container.read(channelControllerProvider('ch_ops').notifier);
+        await ctrl.load();
+
+        // First send of 'ping' — refetched list only has msg_prior (not msg_ch_1), so it must append onto base!
+        await ctrl.sendMessage('ping');
+        // Second send of 'ping' — refetched list still lacks msg_ch_2, and we also simulate remote arrival.
+        staleGw.messages.add(
+          const HugoChatMessage(
+            id: 'msg_remote_peer',
+            role: HugoMessageRole.assistant,
+            senderName: 'scout',
+            text: 'remote update',
+          ),
+        );
+        await ctrl.sendMessage('ping');
+
+        final afterStale = container.read(channelControllerProvider('ch_ops'));
+        expect(
+          afterStale.messages.where((m) => m.id == 'msg_remote_peer').length,
+          1,
+        );
+        expect(
+          afterStale.messages.where((m) => m.id == 'msg_ch_2').length,
+          1,
+        );
+        expect(
+          afterStale.messages
+              .where((m) => m.role == HugoMessageRole.user && m.text == 'ping')
+              .length,
+          2,
+        );
+
+        // F6 part 2: when refetched list already contains result.messageId, it is NOT duplicated.
+        staleGw.messages.add(
+          const HugoChatMessage(
+            id: 'msg_ch_3',
+            role: HugoMessageRole.user,
+            senderName: 'You',
+            text: 'ping',
+          ),
+        );
+        await ctrl.sendMessage('ping');
+        final afterDedup = container.read(channelControllerProvider('ch_ops'));
+        expect(
+          afterDedup.messages.where((m) => m.id == 'msg_ch_3').length,
+          1,
+        );
+
+        // F8: offline at open then online reloads channel.
+        final offlineGw = _FakeChannelsGateway(loadOffline: true);
+        final offContainer = ProviderContainer(
+          overrides: [
+            channelsGatewayProvider.overrideWithValue(offlineGw),
+          ],
+        );
+        addTearDown(offContainer.dispose);
+        final offSub = offContainer.listen(
+          channelControllerProvider('ch_ops'),
+          (_, _) {},
+        );
+        addTearDown(offSub.close);
+
+        offContainer
+            .read(connectivityStatusProvider.notifier)
+            .setStatus(ConnectivityStatus.offline);
+        await offContainer
+            .read(channelControllerProvider('ch_ops').notifier)
+            .load();
+        expect(
+          offContainer.read(channelControllerProvider('ch_ops')).status,
+          HugoScreenStatus.offline,
+        );
+
+        offlineGw.loadOffline = false;
+        offContainer
+            .read(connectivityStatusProvider.notifier)
+            .setStatus(ConnectivityStatus.online);
+        await tester.pump();
+        await tester.pump();
+        expect(
+          offContainer.read(channelControllerProvider('ch_ops')).status,
+          HugoScreenStatus.ready,
+        );
+        expect(
+          offContainer.read(channelControllerProvider('ch_ops')).channel?.id,
+          'ch_ops',
+        );
       },
     );
   });

@@ -855,8 +855,14 @@ class RoutinesState {
   }
 
   RoutineRunStepsPage? get selectedStepRuns {
+    final owned = <String>{
+      for (final run in selectedRuns)
+        if (run.fireId != null && run.fireId!.isNotEmpty) run.fireId!,
+    };
     final fireId = selectedFireId;
-    if (fireId != null && stepRunsByFireId.containsKey(fireId)) {
+    if (fireId != null &&
+        owned.contains(fireId) &&
+        stepRunsByFireId.containsKey(fireId)) {
       return stepRunsByFireId[fireId];
     }
     for (final run in selectedRuns) {
@@ -975,15 +981,12 @@ class RoutinesController extends Notifier<RoutinesState> {
       (ConnectivityStatus? prev, ConnectivityStatus next) {
         if (!ref.mounted) return;
         if (next == ConnectivityStatus.offline &&
-            state.status == HugoScreenStatus.ready) {
+            (state.status == HugoScreenStatus.ready ||
+                state.status == HugoScreenStatus.empty)) {
           state = state.copyWith(status: HugoScreenStatus.offline);
         } else if (next == ConnectivityStatus.online &&
             state.status == HugoScreenStatus.offline) {
-          state = state.copyWith(
-            status: state.routines.isEmpty
-                ? HugoScreenStatus.empty
-                : HugoScreenStatus.ready,
-          );
+          unawaited(load());
         }
       },
     );
@@ -1048,6 +1051,7 @@ class RoutinesController extends Notifier<RoutinesState> {
         routines: routines,
         selectedRoutineId: selectedId,
         clearSelectedRoutine: selectedId == null,
+        clearSelectedFire: selectedId != state.selectedRoutineId,
       );
 
       _log(
@@ -1080,6 +1084,8 @@ class RoutinesController extends Notifier<RoutinesState> {
     if (botId.isEmpty || botId == state.selectedBotId) return;
     state = state.copyWith(
       selectedBotId: botId,
+      clearSelectedRoutine: true,
+      clearSelectedFire: true,
       clearOneTimeSecret: true,
       briefingOpen: false,
     );
@@ -1091,6 +1097,7 @@ class RoutinesController extends Notifier<RoutinesState> {
     final clearSecret = state.oneTimeSecretRoutineId != routineId;
     state = state.copyWith(
       selectedRoutineId: routineId,
+      clearSelectedFire: true,
       clearOneTimeSecret: clearSecret,
       briefingOpen: false,
       clearError: true,
@@ -1105,6 +1112,11 @@ class RoutinesController extends Notifier<RoutinesState> {
       if (!ref.mounted) return;
       final nextRuns = Map<String, List<Routine>>.from(state.runsByRoutineId)
         ..[routineId] = runs;
+
+      if (state.selectedRoutine?.id != routineId) {
+        state = state.copyWith(runsByRoutineId: nextRuns);
+        return;
+      }
 
       String? firstFireId;
       for (final run in runs) {
@@ -1155,6 +1167,7 @@ class RoutinesController extends Notifier<RoutinesState> {
         }
       }
 
+      if (!ref.mounted || state.selectedRoutine?.id != routineId) return;
       if (firstFireId != null &&
           routine?.workflowMode == RoutineWorkflowModeEnum.dag) {
         await loadStepRuns(routineId, firstFireId);
@@ -1172,13 +1185,16 @@ class RoutinesController extends Notifier<RoutinesState> {
       final nextSteps =
           Map<String, RoutineRunStepsPage>.from(state.stepRunsByFireId)
             ..[fireId] = page;
+      final stillSelected = state.selectedRoutine?.id == routineId;
       state = state.copyWith(
         stepRunsByFireId: nextSteps,
-        selectedFireId: fireId,
+        selectedFireId: stillSelected ? fireId : null,
       );
     } catch (err) {
       if (!ref.mounted) return;
-      state = state.copyWith(errorMessage: _formatError(err));
+      if (state.selectedRoutine?.id == routineId) {
+        state = state.copyWith(errorMessage: _formatError(err));
+      }
     }
   }
 
@@ -1398,7 +1414,12 @@ class RoutinesController extends Notifier<RoutinesState> {
     if (routine == null || routine.id == null) return;
     state = state.copyWith(briefingOpen: true, clearError: true);
 
-    String? fireId = state.selectedFireId;
+    final ownedFireIds = <String>{
+      for (final run in state.selectedRuns)
+        if (run.fireId != null && run.fireId!.isNotEmpty) run.fireId!,
+    };
+    String? fireId =
+        ownedFireIds.contains(state.selectedFireId) ? state.selectedFireId : null;
     if (fireId == null || fireId.isEmpty) {
       for (final run in state.selectedRuns) {
         if (run.fireId != null && run.fireId!.isNotEmpty) {
@@ -1515,6 +1536,7 @@ class RoutinesController extends Notifier<RoutinesState> {
         status: HugoScreenStatus.ready,
         routines: List<Routine>.unmodifiable(updatedList),
         selectedRoutineId: saved.id,
+        clearSelectedFire: state.selectedRoutine?.id != saved.id,
         editorOpen: false,
         dagPreviewOpen: false,
         clearEditingRoutine: true,
