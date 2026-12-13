@@ -15,6 +15,7 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hkdf"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -26,6 +27,7 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -96,8 +98,15 @@ const (
 	sealedSecretVersionPrefix = "v1:"
 	envWebhookSealingKey      = "HUGO_WEBHOOK_SEALING_KEY"
 	secretWebhookSealingKey   = "WEBHOOK_SEALING_KEY"
+	secretKMSKeyData          = "KMS_KEY_DATA"
+	secretSessionSigningKey   = "SESSION_SIGNING_KEY"
 	envInboundMailSecret      = "MAIL_INBOUND_SECRET"
+	envBaseURL                = "HUGO_BASE_URL"
 	envPublicBaseURL          = "HUGO_PUBLIC_BASE_URL"
+	sealerHKDFSalt            = "hugo:rtn_webhook:sealer:salt:v1"
+	sealerPurposeDirect       = "hugo:rtn_webhook:sealing_key:v1"
+	sealerPurposeFromKMS      = "hugo:rtn_webhook:sealing_key_from_kms:v1"
+	sealerPurposeFromSession  = "hugo:rtn_webhook:sealing_key_from_session:v1"
 )
 
 // ErrNotSealed indicates a stored secret_hash value is not in the v1 sealed
@@ -235,12 +244,89 @@ type deliveryReceipt struct {
 // (`v1:<sha256_hex>:<base64url(nonce||ciphertext)>`) so secrets are never stored
 // in plaintext yet can be recovered for HMAC-SHA256 signature verification.
 type SecretSealer struct {
-	aead cipher.AEAD
+	aead          cipher.AEAD
+	fallbackAEADs []cipher.AEAD
 }
 
-// NewSecretSealer derives a 32-byte AES-256-GCM key from masterKey. When
-// masterKey is empty, a fresh cryptographically random 32-byte key is generated.
+// NewSecretSealer derives a 32-byte AES-256-GCM key from masterKey via HKDF-SHA256.
+// When masterKey is empty, a fresh cryptographically random 32-byte key is generated.
 func NewSecretSealer(masterKey []byte) (*SecretSealer, error) {
+	return newSecretSealerWithPurpose(masterKey, sealerPurposeDirect)
+}
+
+func newSecretSealerWithPurpose(masterKey []byte, purpose string) (*SecretSealer, error) {
+	aead, err := deriveSealerAEAD(masterKey, purpose)
+	if err != nil {
+		return nil, err
+	}
+	return &SecretSealer{aead: aead}, nil
+}
+
+func newSecretSealerFromKeyRing(rawMaterial, purpose string) (*SecretSealer, error) {
+	trimmed := strings.TrimSpace(rawMaterial)
+	if trimmed == "" {
+		return nil, fmt.Errorf("%w: empty sealing key material", ports.ErrInvalidInput)
+	}
+	entries := parseSealerKeyMaterial(trimmed)
+	if len(entries) == 0 {
+		return nil, fmt.Errorf("%w: empty sealing key material", ports.ErrInvalidInput)
+	}
+	primary, err := deriveSealerAEAD(entries[0], purpose)
+	if err != nil {
+		return nil, err
+	}
+	fallbacks := make([]cipher.AEAD, 0, len(entries)-1)
+	for _, entry := range entries[1:] {
+		fb, fbErr := deriveSealerAEAD(entry, purpose)
+		if fbErr != nil {
+			return nil, fbErr
+		}
+		fallbacks = append(fallbacks, fb)
+	}
+	return &SecretSealer{
+		aead:          primary,
+		fallbackAEADs: fallbacks,
+	}, nil
+}
+
+func parseSealerKeyMaterial(trimmed string) [][]byte {
+	// Match internal/vault's KMS_KEY_DATA multi-key ring format ("v2=<k2>,v1=<k1>")
+	// without mistaking trailing base64 '=' padding for a version=key pair.
+	if strings.Contains(trimmed, "=") && !isBase64PaddingOnly(trimmed) {
+		parts := strings.Split(trimmed, ",")
+		out := make([][]byte, 0, len(parts))
+		for _, part := range parts {
+			part = strings.TrimSpace(part)
+			if part == "" {
+				continue
+			}
+			ver, mat, ok := strings.Cut(part, "=")
+			if !ok || strings.TrimSpace(ver) == "" || strings.TrimSpace(mat) == "" {
+				return [][]byte{[]byte(trimmed)}
+			}
+			out = append(out, []byte(strings.TrimSpace(mat)))
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	return [][]byte{[]byte(trimmed)}
+}
+
+func isBase64PaddingOnly(s string) bool {
+	idx := strings.IndexByte(s, '=')
+	if idx < 0 {
+		return false
+	}
+	for i := idx; i < len(s); i++ {
+		if s[i] != '=' {
+			return false
+		}
+	}
+	return true
+}
+
+func deriveSealerAEAD(masterKey []byte, purpose string) (cipher.AEAD, error) {
 	var rawKey []byte
 	if len(masterKey) == 0 {
 		rawKey = make([]byte, 32)
@@ -248,8 +334,14 @@ func NewSecretSealer(masterKey []byte) (*SecretSealer, error) {
 			return nil, fmt.Errorf("routines/ingress: generate sealing key: %w", err)
 		}
 	} else {
-		sum := sha256.Sum256(append([]byte("hugo:rtn_webhook:sealing_key:v1|"), masterKey...))
-		rawKey = sum[:]
+		if purpose == "" {
+			purpose = sealerPurposeDirect
+		}
+		derived, err := hkdf.Key(sha256.New, masterKey, []byte(sealerHKDFSalt), purpose, 32)
+		if err != nil {
+			return nil, fmt.Errorf("routines/ingress: derive sealing key: %w", err)
+		}
+		rawKey = derived
 	}
 	block, err := aes.NewCipher(rawKey)
 	if err != nil {
@@ -259,7 +351,7 @@ func NewSecretSealer(masterKey []byte) (*SecretSealer, error) {
 	if err != nil {
 		return nil, fmt.Errorf("routines/ingress: init gcm: %w", err)
 	}
-	return &SecretSealer{aead: aead}, nil
+	return aead, nil
 }
 
 func secretAAD(accountID, endpointID, routineID string) []byte {
@@ -306,11 +398,24 @@ func (s *SecretSealer) Unseal(accountID, endpointID, routineID, stored string) (
 	if err != nil || len(raw) <= s.aead.NonceSize() {
 		return "", ErrSecretCorrupt
 	}
+	aad := secretAAD(accountID, endpointID, routineID)
 	nonce := raw[:s.aead.NonceSize()]
 	ct := raw[s.aead.NonceSize():]
-	pt, err := s.aead.Open(nil, nonce, ct, secretAAD(accountID, endpointID, routineID))
+	pt, err := s.aead.Open(nil, nonce, ct, aad)
 	if err != nil {
-		return "", ErrSecretCorrupt
+		for _, fb := range s.fallbackAEADs {
+			if len(raw) <= fb.NonceSize() {
+				continue
+			}
+			if cand, fbErr := fb.Open(nil, raw[:fb.NonceSize()], raw[fb.NonceSize():], aad); fbErr == nil {
+				pt = cand
+				err = nil
+				break
+			}
+		}
+		if err != nil {
+			return "", ErrSecretCorrupt
+		}
 	}
 	actualDigest := sha256.Sum256(pt)
 	if !hmac.Equal(actualDigest[:], expectedDigest) {
@@ -693,7 +798,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		secretResolver: cfg.SecretResolver,
 		dedupeRepo:     dedupeRepo,
 		rotateIdem:     rotateMW,
-		baseURL:        strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/"),
+		baseURL:        sanitizeBaseURL(cfg.BaseURL),
 		maxBodyBytes:   maxBody,
 		dedupeTTL:      dedupeTTL,
 		rateLimiter:    newEndpointRateLimiter(cfg.UnverifiedRateLimit, cfg.UnverifiedRateWindow, clk),
@@ -795,11 +900,14 @@ func (h *Handler) RotateRoutineWebhook(w http.ResponseWriter, r *http.Request, r
 			return
 		}
 		if h.rotateIdem != nil {
-			rScoped := rWithTenant.Clone(ctx)
-			rScoped.Header.Set(httpx.HeaderIdempotencyKey, scopeIdempotencyKey(ctx, routineId, strings.TrimSpace(rawKey)))
+			reqForIdem := rWithTenant
+			if reqForIdem.Header.Get(httpx.HeaderIdempotencyKey) == "" {
+				reqForIdem = rWithTenant.Clone(ctx)
+				reqForIdem.Header.Set(httpx.HeaderIdempotencyKey, strings.TrimSpace(rawKey))
+			}
 			h.rotateIdem.Middleware(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
 				h.handleRotateRoutineWebhook(rw, req, acct, routineId)
-			})).ServeHTTP(w, rScoped)
+			})).ServeHTTP(w, reqForIdem)
 			return
 		}
 	}
@@ -1016,7 +1124,31 @@ func (h *Handler) ReceiveWebhook(w http.ResponseWriter, r *http.Request, endpoin
 	unlock := h.lockDelivery(ep.AccountID + "|" + dedupeKey)
 	defer unlock()
 
-	if existingReceipt, found := h.lookupDeliveryReceipt(tenantCtx, dedupeKey); found {
+	now := h.clock.Now().UTC()
+	scheduledAt := resolveDeliveryScheduledAt(r, time.Time{}, now, h.dedupeTTL)
+
+	claimStatus, existingReceipt, claimErr := h.claimDelivery(tenantCtx, ep.ID, dedupeKey, scheduledAt, now)
+	if claimErr != nil {
+		h.logOutcome(tenantCtx, ep.AccountID, routine.BotID, "", "webhook_dedupe_error")
+		httpx.FromError(w, r.WithContext(tenantCtx), claimErr)
+		return
+	}
+	if claimStatus == deliveryClaimDuplicate {
+		if existingReceipt.EventID == "" {
+			existingReceipt.EventID = eventID
+		}
+		if existingReceipt.CreatedAt.IsZero() {
+			existingReceipt.CreatedAt = scheduledAt
+		}
+		if existingReceipt.FireID == "" {
+			if trig, tErr := h.resolveWebhookTrigger(tenantCtx, ep, routine); tErr == nil {
+				existingReceipt.FireID = fire.FireID(routine.ID, trig.ID, existingReceipt.CreatedAt, eventID)
+			}
+		}
+		if existingReceipt.BlobSHA == "" {
+			sum := sha256.Sum256(body)
+			existingReceipt.BlobSHA = hex.EncodeToString(sum[:])
+		}
 		dispatched := false
 		duplicate := true
 		status := "duplicate"
@@ -1038,6 +1170,13 @@ func (h *Handler) ReceiveWebhook(w http.ResponseWriter, r *http.Request, endpoin
 		_ = httpx.WriteJSON(w, http.StatusOK, resp)
 		return
 	}
+
+	completed := false
+	defer func() {
+		if !completed {
+			h.releaseDelivery(tenantCtx, ep.ID, dedupeKey)
+		}
+	}()
 
 	contentType := normalizeMediaType(r.Header.Get("Content-Type"), "application/octet-stream")
 	blobInfo, err := h.storeBlob(tenantCtx, ep.AccountID, body, contentType)
@@ -1074,11 +1213,10 @@ func (h *Handler) ReceiveWebhook(w http.ResponseWriter, r *http.Request, endpoin
 		return
 	}
 
-	now := h.clock.Now().UTC()
 	res, err := h.dispatcher.Fire(tenantCtx, cloud.DispatchRequest{
 		Routine:     toFireRoutine(routine),
 		Trigger:     trigger,
-		ScheduledAt: now,
+		ScheduledAt: scheduledAt,
 		EventID:     eventID,
 		Payload:     payloadBytes,
 	})
@@ -1088,6 +1226,7 @@ func (h *Handler) ReceiveWebhook(w http.ResponseWriter, r *http.Request, endpoin
 		return
 	}
 
+	completed = true
 	receipt := deliveryReceipt{
 		ID:        ep.ID,
 		RoutineID: routine.ID,
@@ -1095,9 +1234,9 @@ func (h *Handler) ReceiveWebhook(w http.ResponseWriter, r *http.Request, endpoin
 		EventID:   eventID,
 		FireID:    res.FireID,
 		BlobSHA:   blobInfo.SHA256,
-		CreatedAt: now,
+		CreatedAt: scheduledAt,
 	}
-	h.saveDeliveryReceipt(tenantCtx, dedupeKey, receipt)
+	h.completeDelivery(tenantCtx, ep.ID, dedupeKey, receipt)
 
 	duplicate := !res.Claimed
 	dispatched := res.Claimed
@@ -1124,7 +1263,7 @@ func (h *Handler) ReceiveWebhook(w http.ResponseWriter, r *http.Request, endpoin
 		Dispatched: &dispatched,
 		Duplicate:  &duplicate,
 		Status:     strPtr(status),
-		CreatedAt:  &now,
+		CreatedAt:  &scheduledAt,
 	}
 
 	stampResponseHeaders(w)
@@ -1261,21 +1400,221 @@ func (h *Handler) resolveWebhookTrigger(ctx context.Context, ep storeroutines.We
 
 func (h *Handler) endpointURL(r *http.Request, endpointID string) string {
 	base := h.baseURL
-	if base == "" && r != nil && strings.TrimSpace(r.Host) != "" {
-		scheme := "https"
-		if r.TLS == nil {
-			if proto := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")); proto != "" {
-				scheme = proto
-			} else if strings.HasPrefix(r.Host, "127.0.0.1") || strings.HasPrefix(r.Host, "localhost") || strings.HasPrefix(r.Host, "[::1]") {
-				scheme = "http"
+	if base == "" && r != nil {
+		host := strings.TrimSpace(r.Host)
+		if isValidRequestHost(host) {
+			scheme := "https"
+			if r.TLS == nil {
+				if proto, ok := sanitizeForwardedProto(r.Header.Get("X-Forwarded-Proto")); ok {
+					scheme = proto
+				} else if isLoopbackHost(host) {
+					scheme = "http"
+				}
 			}
+			base = scheme + "://" + host
 		}
-		base = scheme + "://" + strings.TrimSpace(r.Host)
 	}
 	if base == "" {
 		base = DefaultBaseURL
 	}
 	return base + "/api/v1/hooks/" + url.PathEscape(endpointID)
+}
+
+func resolveBaseURL(a *app.App) string {
+	if a != nil {
+		if base := sanitizeBaseURL(a.Config.BaseURL); base != "" {
+			if base == DefaultBaseURL && strings.TrimSpace(os.Getenv(envBaseURL)) == "" {
+				if pub := sanitizeBaseURL(os.Getenv(envPublicBaseURL)); pub != "" {
+					return pub
+				}
+			}
+			return base
+		}
+	}
+	if base := sanitizeBaseURL(os.Getenv(envBaseURL)); base != "" {
+		return base
+	}
+	return sanitizeBaseURL(os.Getenv(envPublicBaseURL))
+}
+
+func isPublicKMSResourceName(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if strings.HasPrefix(strings.ToLower(trimmed), "gcpkms://") {
+		return true
+	}
+	parts := strings.Split(trimmed, "/")
+	if len(parts) != 8 && len(parts) != 10 {
+		return false
+	}
+	return parts[0] == "projects" &&
+		parts[2] == "locations" &&
+		parts[4] == "keyRings" &&
+		parts[6] == "cryptoKeys" &&
+		(len(parts) == 8 || parts[8] == "cryptoKeyVersions")
+}
+
+func sanitizeBaseURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u == nil {
+		return ""
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return ""
+	}
+	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return ""
+	}
+	host := strings.TrimSpace(u.Host)
+	if !isValidRequestHost(host) {
+		return ""
+	}
+	cleanPath := strings.TrimRight(u.EscapedPath(), "/")
+	if strings.Contains(cleanPath, "..") {
+		return ""
+	}
+	return scheme + "://" + host + cleanPath
+}
+
+func sanitizeForwardedProto(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", false
+	}
+	first, _, _ := strings.Cut(trimmed, ",")
+	token := strings.ToLower(strings.TrimSpace(first))
+	if token == "https" || token == "http" {
+		return token, true
+	}
+	return "", false
+}
+
+func isValidRequestHost(rawHost string) bool {
+	host := strings.TrimSpace(rawHost)
+	if host == "" || len(host) > 255 {
+		return false
+	}
+	for i := 0; i < len(host); i++ {
+		c := host[i]
+		if c <= 0x20 || c >= 0x7f {
+			return false
+		}
+		switch c {
+		case '/', '\\', '?', '#', '@', ',', ';', '"', '\'', '<', '>', '`':
+			return false
+		}
+	}
+
+	hostname := host
+	if strings.HasPrefix(host, "[") {
+		if strings.HasSuffix(host, "]") {
+			ip := strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+			return net.ParseIP(ip) != nil
+		}
+		h, p, err := net.SplitHostPort(host)
+		if err != nil || !isValidPort(p) {
+			return false
+		}
+		return net.ParseIP(h) != nil
+	}
+	if strings.Contains(host, ":") {
+		h, p, err := net.SplitHostPort(host)
+		if err != nil || !isValidPort(p) {
+			return false
+		}
+		hostname = h
+	}
+	if hostname == "" {
+		return false
+	}
+	if ip := net.ParseIP(hostname); ip != nil {
+		return true
+	}
+	if strings.HasPrefix(hostname, ".") || strings.HasSuffix(hostname, ".") {
+		return false
+	}
+	for _, label := range strings.Split(hostname, ".") {
+		if len(label) == 0 || len(label) > 63 {
+			return false
+		}
+		if label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+			if !isAlphaNum && c != '-' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func isValidPort(raw string) bool {
+	if raw == "" || len(raw) > 5 {
+		return false
+	}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] < '0' || raw[i] > '9' {
+			return false
+		}
+	}
+	n, err := strconv.Atoi(raw)
+	return err == nil && n >= 1 && n <= 65535
+}
+
+func isLoopbackHost(host string) bool {
+	hostname := host
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		hostname = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+	} else if h, _, err := net.SplitHostPort(host); err == nil {
+		hostname = h
+	}
+	if strings.EqualFold(hostname, "localhost") {
+		return true
+	}
+	if ip := net.ParseIP(hostname); ip != nil {
+		return ip.IsLoopback()
+	}
+	return false
+}
+
+func (h *Handler) claimDelivery(ctx context.Context, scopeID, dedupeKey string, scheduledAt, now time.Time) (deliveryClaimStatus, deliveryReceipt, error) {
+	if h.dedupeRepo == nil {
+		return deliveryClaimAcquired, deliveryReceipt{}, nil
+	}
+	if claimer, ok := h.dedupeRepo.(deliveryDedupeClaimer); ok {
+		return claimer.ClaimDelivery(ctx, scopeID, dedupeKey, scheduledAt, now, h.dedupeTTL)
+	}
+	if existing, found := h.lookupDeliveryReceipt(ctx, dedupeKey); found {
+		return deliveryClaimDuplicate, existing, nil
+	}
+	return deliveryClaimAcquired, deliveryReceipt{}, nil
+}
+
+func (h *Handler) completeDelivery(ctx context.Context, scopeID, dedupeKey string, receipt deliveryReceipt) {
+	if h.dedupeRepo == nil {
+		return
+	}
+	if claimer, ok := h.dedupeRepo.(deliveryDedupeClaimer); ok {
+		_ = claimer.CompleteDelivery(ctx, scopeID, dedupeKey, receipt, h.dedupeTTL)
+		return
+	}
+	h.saveDeliveryReceipt(ctx, dedupeKey, receipt)
+}
+
+func (h *Handler) releaseDelivery(ctx context.Context, scopeID, dedupeKey string) {
+	if h.dedupeRepo == nil {
+		return
+	}
+	if claimer, ok := h.dedupeRepo.(deliveryDedupeClaimer); ok {
+		_ = claimer.ReleaseDelivery(ctx, scopeID, dedupeKey)
+	}
 }
 
 func (h *Handler) lookupDeliveryReceipt(ctx context.Context, dedupeKey string) (deliveryReceipt, bool) {
@@ -1453,15 +1792,6 @@ func isValidIdempotencyKey(raw string) bool {
 		}
 	}
 	return true
-}
-
-func scopeIdempotencyKey(ctx context.Context, routineID, rawKey string) string {
-	subject := "anon"
-	if p, ok := authzenforcer.PrincipalFromContext(ctx); ok && strings.TrimSpace(p.Subject) != "" {
-		subject = strings.TrimSpace(p.Subject)
-	}
-	sum := sha256.Sum256([]byte("rotate|" + subject + "|" + routineID + "|" + rawKey))
-	return hex.EncodeToString(sum[:])
 }
 
 func toFireRoutine(r storeroutines.Routine) fire.Routine {
@@ -1825,6 +2155,9 @@ func WireApp(a *app.App) {
 	}
 
 	sealer := resolveSealer(a)
+	if sealer == nil {
+		return
+	}
 	mailVerifier := resolveMailVerifier(a)
 
 	var botAddrResolver BotAddressResolver
@@ -1844,6 +2177,8 @@ func WireApp(a *app.App) {
 		}
 	}
 
+	dedupeRepo := resolveDeliveryDedupe(a, core)
+
 	h, err := NewHandler(Config{
 		Routines:              rtnStore.Routines(),
 		Triggers:              rtnStore.Triggers(),
@@ -1857,8 +2192,9 @@ func WireApp(a *app.App) {
 		Dispatcher:            dispatcher,
 		Sealer:                sealer,
 		SecretResolver:        secretResolver,
+		DeliveryDedupeRepo:    dedupeRepo,
 		RotateIdempotencyRepo: a.Repos.Idempotency,
-		BaseURL:               strings.TrimSpace(os.Getenv(envPublicBaseURL)),
+		BaseURL:               resolveBaseURL(a),
 		Clock:                 a.Clock,
 		Logger:                a.Logger,
 	})
@@ -1949,18 +2285,55 @@ func resolveSealer(a *app.App) *SecretSealer {
 			return s
 		}
 	}
-	var key []byte
-	if a.Secrets != nil {
-		if v, err := a.Secrets.Get(context.Background(), secretWebhookSealingKey); err == nil && strings.TrimSpace(v) != "" {
-			key = []byte(strings.TrimSpace(v))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	var (
+		sealer *SecretSealer
+		err    error
+	)
+	switch {
+	case func() bool {
+		if v := resolveAppSecret(ctx, a, secretWebhookSealingKey, envWebhookSealingKey); v != "" {
+			sealer, err = newSecretSealerFromKeyRing(v, sealerPurposeDirect)
+			return true
 		}
-	}
-	if len(key) == 0 {
-		if v := strings.TrimSpace(os.Getenv(envWebhookSealingKey)); v != "" {
-			key = []byte(v)
+		return false
+	}():
+	case func() bool {
+		if v := resolveAppSecret(ctx, a, secretKMSKeyData); v != "" && !isPublicKMSResourceName(v) {
+			sealer, err = newSecretSealerFromKeyRing(v, sealerPurposeFromKMS)
+			return true
 		}
+		return false
+	}():
+	case func() bool {
+		if v := resolveAppSecret(ctx, a, secretSessionSigningKey); v != "" {
+			sealer, err = newSecretSealerFromKeyRing(v, sealerPurposeFromSession)
+			return true
+		}
+		return false
+	}():
+	default:
+		env := strings.ToLower(strings.TrimSpace(a.Config.Env))
+		if env != "" && env != "local" && env != "test" {
+			logWireFailure(a.Logger, "wire_sealer_missing_key")
+			a.AddReadinessCheck("routines.webhook_sealer", func(context.Context) error {
+				return errors.New("routines/ingress: webhook sealing key unavailable (configure WEBHOOK_SEALING_KEY or KMS_KEY_DATA)")
+			})
+			return nil
+		}
+		if a.Logger != nil {
+			a.Logger.Warn(LogEvent,
+				slog.String("account_id", ""),
+				slog.String("bot_id", ""),
+				slog.String("run_id", ""),
+				slog.String("outcome", "wire_sealer_ephemeral_fallback"),
+			)
+		}
+		sealer, err = NewSecretSealer(nil)
 	}
-	sealer, err := NewSecretSealer(key)
 	if err != nil {
 		logWireFailure(a.Logger, "wire_sealer_failed")
 		return nil
@@ -1975,15 +2348,10 @@ func resolveMailVerifier(a *app.App) ports.InboundMailVerifier {
 			return v
 		}
 	}
-	var secret string
-	if a.Secrets != nil {
-		if v, err := a.Secrets.Get(context.Background(), envInboundMailSecret); err == nil && strings.TrimSpace(v) != "" {
-			secret = strings.TrimSpace(v)
-		}
-	}
-	if secret == "" {
-		secret = strings.TrimSpace(os.Getenv(envInboundMailSecret))
-	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	secret := resolveAppSecret(ctx, a, envInboundMailSecret)
 	v := NewHMACInboundMailVerifier(secret)
 	a.Repos.Register("mail.inbound_verifier", v)
 	return v

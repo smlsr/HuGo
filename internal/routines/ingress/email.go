@@ -1,6 +1,7 @@
 package ingress
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -152,13 +153,52 @@ func (h *Handler) ReceiveInboundEmail(w http.ResponseWriter, r *http.Request, pa
 	unlock := h.lockDelivery(target.AccountID + "|" + dedupeKey)
 	defer unlock()
 
-	if existingReceipt, found := h.lookupDeliveryReceipt(tenantCtx, dedupeKey); found {
+	now := h.clock.Now().UTC()
+	scheduledAt := resolveDeliveryScheduledAt(r, verified.ReceivedAt, now, h.dedupeTTL)
+
+	claimStatus, existingReceipt, claimErr := h.claimDelivery(tenantCtx, target.BotID, dedupeKey, scheduledAt, now)
+	if claimErr != nil {
+		h.logOutcome(tenantCtx, target.AccountID, target.BotID, "", "email_dedupe_error")
+		httpx.FromError(w, r.WithContext(tenantCtx), claimErr)
+		return
+	}
+	if claimStatus == deliveryClaimDuplicate {
+		if existingReceipt.EventID == "" {
+			existingReceipt.EventID = eventID
+		}
+		if existingReceipt.CreatedAt.IsZero() {
+			existingReceipt.CreatedAt = scheduledAt
+		}
+		if existingReceipt.BlobSHA == "" {
+			sum := sha256.Sum256(body)
+			existingReceipt.BlobSHA = hex.EncodeToString(sum[:])
+		}
+		if len(existingReceipt.AttachmentSHAs) == 0 && len(verified.Attachments) > 0 {
+			attSHAs := make([]string, 0, len(verified.Attachments))
+			for _, att := range verified.Attachments {
+				s := sha256.Sum256(att.Content)
+				attSHAs = append(attSHAs, hex.EncodeToString(s[:]))
+			}
+			existingReceipt.AttachmentSHAs = attSHAs
+		}
+		if existingReceipt.FireID == "" {
+			if matches, mErr := h.findMatchingEmailTriggers(tenantCtx, target.BotID, verified); mErr == nil {
+				for _, m := range matches {
+					fid := fire.FireID(m.routine.ID, m.trigger.ID, existingReceipt.CreatedAt, eventID)
+					existingReceipt.FireIDs = append(existingReceipt.FireIDs, fid)
+					if existingReceipt.RoutineID == "" {
+						existingReceipt.RoutineID = m.routine.ID
+						existingReceipt.FireID = fid
+					}
+				}
+			}
+		}
 		dispatched := false
 		duplicate := true
 		status := "duplicate"
 		createdAt := existingReceipt.CreatedAt.UTC()
 		resp := gen.WebhookEndpoint{
-			Id:             strPtr(existingReceipt.ID),
+			Id:             strPtrNonEmpty(existingReceipt.ID),
 			RoutineId:      strPtrNonEmpty(existingReceipt.RoutineID),
 			BotId:          strPtr(target.BotID),
 			EventId:        strPtr(existingReceipt.EventID),
@@ -176,6 +216,14 @@ func (h *Handler) ReceiveInboundEmail(w http.ResponseWriter, r *http.Request, pa
 		_ = httpx.WriteJSON(w, http.StatusOK, resp)
 		return
 	}
+
+	completed := false
+	anyClaimed := false
+	defer func() {
+		if !completed && !anyClaimed {
+			h.releaseDelivery(tenantCtx, target.BotID, dedupeKey)
+		}
+	}()
 
 	// Store raw email payload as a content-addressed blob.
 	rawCT := normalizeMediaType(r.Header.Get("Content-Type"), "application/json")
@@ -199,7 +247,6 @@ func (h *Handler) ReceiveInboundEmail(w http.ResponseWriter, r *http.Request, pa
 		attachmentSHAs = append(attachmentSHAs, attBlob.SHA256)
 	}
 
-	now := h.clock.Now().UTC()
 	receivedAt := now
 	if !verified.ReceivedAt.IsZero() {
 		receivedAt = verified.ReceivedAt.UTC()
@@ -270,7 +317,6 @@ func (h *Handler) ReceiveInboundEmail(w http.ResponseWriter, r *http.Request, pa
 		fireIDs           []string
 		primaryRoutineID  string
 		primaryFireID     string
-		anyClaimed        bool
 		anyDispatched     bool
 		anyDuplicate      bool
 		firstActiveStatus fire.RunStatus
@@ -280,7 +326,7 @@ func (h *Handler) ReceiveInboundEmail(w http.ResponseWriter, r *http.Request, pa
 		res, fireErr := h.dispatcher.Fire(tenantCtx, cloud.DispatchRequest{
 			Routine:     toFireRoutine(m.routine),
 			Trigger:     toFireTrigger(m.trigger),
-			ScheduledAt: now,
+			ScheduledAt: scheduledAt,
 			EventID:     eventID,
 			Payload:     payloadBytes,
 		})
@@ -328,6 +374,7 @@ func (h *Handler) ReceiveInboundEmail(w http.ResponseWriter, r *http.Request, pa
 		outcome = "email_duplicate"
 	}
 
+	completed = true
 	receipt := deliveryReceipt{
 		ID:             emailID,
 		RoutineID:      primaryRoutineID,
@@ -337,9 +384,9 @@ func (h *Handler) ReceiveInboundEmail(w http.ResponseWriter, r *http.Request, pa
 		FireIDs:        fireIDs,
 		BlobSHA:        bodyBlob.SHA256,
 		AttachmentSHAs: attachmentSHAs,
-		CreatedAt:      now,
+		CreatedAt:      scheduledAt,
 	}
-	h.saveDeliveryReceipt(tenantCtx, dedupeKey, receipt)
+	h.completeDelivery(tenantCtx, target.BotID, dedupeKey, receipt)
 
 	resp := gen.WebhookEndpoint{
 		Id:             strPtr(emailID),
@@ -353,7 +400,7 @@ func (h *Handler) ReceiveInboundEmail(w http.ResponseWriter, r *http.Request, pa
 		Dispatched:     &dispatched,
 		Duplicate:      &duplicate,
 		Status:         strPtr(status),
-		CreatedAt:      &now,
+		CreatedAt:      &scheduledAt,
 	}
 
 	stampResponseHeaders(w)
@@ -423,22 +470,80 @@ func (h *Handler) findMatchingEmailTriggers(ctx context.Context, botID string, m
 }
 
 func emailTriggerMatches(specRaw storeroutines.JSONB, msg ports.InboundMail) bool {
-	if len(specRaw) == 0 {
+	trimmedSpec := bytes.TrimSpace(specRaw)
+	if len(trimmedSpec) == 0 {
 		return true
 	}
 	var spec emailTriggerSpec
-	if err := json.Unmarshal(specRaw, &spec); err != nil {
-		return true
+	if err := json.Unmarshal(trimmedSpec, &spec); err != nil {
+		// Fail closed on corrupt/unparseable trigger specifications.
+		return false
 	}
 	if fromFilter := strings.ToLower(strings.TrimSpace(spec.From)); fromFilter != "" {
-		fromAddr := strings.ToLower(extractEmailAddress(msg.From))
-		if fromAddr != fromFilter && !strings.HasSuffix(fromAddr, "@"+strings.TrimPrefix(fromFilter, "@")) {
+		_, senderDomain, senderFull, senderOK := parseStrictEmailAddress(msg.From)
+		if !senderOK {
 			return false
+		}
+		if strings.HasPrefix(fromFilter, "@") || !strings.Contains(fromFilter, "@") {
+			wantDomain := strings.TrimSpace(strings.TrimPrefix(fromFilter, "@"))
+			if !isValidEmailDomain(wantDomain) || senderDomain != wantDomain {
+				return false
+			}
+		} else {
+			_, _, filterFull, filterOK := parseStrictEmailAddress(fromFilter)
+			if !filterOK || senderFull != filterFull {
+				return false
+			}
 		}
 	}
 	if subjFilter := strings.ToLower(strings.TrimSpace(spec.SubjectContains)); subjFilter != "" {
 		if !strings.Contains(strings.ToLower(msg.Subject), subjFilter) {
 			return false
+		}
+	}
+	return true
+}
+
+func parseStrictEmailAddress(raw string) (local, domain, full string, ok bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", "", "", false
+	}
+	parsed, err := mail.ParseAddress(trimmed)
+	if err != nil || parsed == nil {
+		return "", "", "", false
+	}
+	addr := strings.ToLower(strings.TrimSpace(parsed.Address))
+	if addr == "" || strings.ContainsAny(addr, " \t\r\n<>") {
+		return "", "", "", false
+	}
+	localPart, domainPart, hasAt := strings.Cut(addr, "@")
+	if !hasAt || localPart == "" || !isValidEmailDomain(domainPart) {
+		return "", "", "", false
+	}
+	return localPart, domainPart, localPart + "@" + domainPart, true
+}
+
+func isValidEmailDomain(domain string) bool {
+	if domain == "" || len(domain) > 253 || strings.ContainsAny(domain, " \t\r\n@<>/?#,;\"'`\\") {
+		return false
+	}
+	if strings.HasPrefix(domain, ".") || strings.HasSuffix(domain, ".") {
+		return false
+	}
+	for _, label := range strings.Split(domain, ".") {
+		if len(label) == 0 || len(label) > 63 {
+			return false
+		}
+		if label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			isAlphaNum := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+			if !isAlphaNum && c != '-' {
+				return false
+			}
 		}
 	}
 	return true
