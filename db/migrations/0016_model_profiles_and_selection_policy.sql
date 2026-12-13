@@ -30,7 +30,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_model_profiles_active_slug
   ON model_profiles (
     account_id,
     scope,
-    COALESCE(bot_id, ''),
+    (COALESCE(bot_id, '')),
     (CASE WHEN scope = 'user' THEN owner_user_id ELSE '' END),
     slug
   )
