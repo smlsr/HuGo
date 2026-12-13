@@ -159,11 +159,13 @@ func NewStoreDeviceResolver(
 //   - host / local: only accepts a bot_leases row whose Device.Kind is not
 //     companion (never routing a host/local bot to a stale companion failover lease).
 //   - companion / computer: only accepts a bot_leases row whose Device.Kind is
-//     companion (and, when bot.ComputerID is set, matches the bound computer's
-//     device); stale/mismatched leases fall through to bot.ComputerID.
+//     companion (and, when bot.ComputerID is set, matches a live, non-gone,
+//     non-host bound companion computer); stale/mismatched leases fall through
+//     to bot.ComputerID.
 //   - hybrid / host_with_failover: prefers a live (ExpiresAt > now) non-revoked
-//     lease on any valid device; if expired or absent, resolves bot.ComputerID
-//     if bound, else falls back to the bot's non-revoked matching lease.
+//     eligible lease (companion leases require a matching bound bot.ComputerID);
+//     if expired or absent, resolves bot.ComputerID if bound, else falls back to
+//     an eligible non-revoked lease.
 func (r *StoreDeviceResolver) ResolveDevice(ctx context.Context, accountID, botID string) (string, error) {
 	if r == nil || r.devices == nil {
 		return "", nil
@@ -201,20 +203,10 @@ func (r *StoreDeviceResolver) ResolveDevice(ctx context.Context, accountID, botI
 		return "", nil
 
 	case "companion", "computer":
-		hasComputerBinding := bot.ComputerID != nil && strings.TrimSpace(*bot.ComputerID) != ""
 		compDev, hasComp := r.boundComputerDevice(acctCtx, acct, bot)
-
 		leaseDev, _, hasLease := r.leaseDevice(acctCtx, acct, botID)
-		if hasLease && strings.EqualFold(strings.TrimSpace(leaseDev.Kind), devices.DeviceKindCompanion) {
-			if !hasComputerBinding {
-				return leaseDev.ID, nil
-			}
-			if hasComp && leaseDev.ID == compDev.ID {
-				return leaseDev.ID, nil
-			}
-			if r.computers == nil {
-				return leaseDev.ID, nil
-			}
+		if hasLease && r.isCompatibleCompanionLease(bot, leaseDev, compDev, hasComp, false) {
+			return leaseDev.ID, nil
 		}
 		if hasComp {
 			return compDev.ID, nil
@@ -222,14 +214,23 @@ func (r *StoreDeviceResolver) ResolveDevice(ctx context.Context, accountID, botI
 		return "", nil
 
 	case "hybrid", "host_with_failover":
+		compDev, hasComp := r.boundComputerDevice(acctCtx, acct, bot)
 		leaseDev, leaseLive, hasLease := r.leaseDevice(acctCtx, acct, botID)
-		if hasLease && leaseLive && devices.IsValidDeviceKind(leaseDev.Kind) {
+		leaseEligible := false
+		if hasLease && devices.IsValidDeviceKind(leaseDev.Kind) {
+			if strings.EqualFold(strings.TrimSpace(leaseDev.Kind), devices.DeviceKindCompanion) {
+				leaseEligible = r.isCompatibleCompanionLease(bot, leaseDev, compDev, hasComp, true)
+			} else {
+				leaseEligible = true
+			}
+		}
+		if leaseEligible && leaseLive {
 			return leaseDev.ID, nil
 		}
-		if compDev, hasComp := r.boundComputerDevice(acctCtx, acct, bot); hasComp {
+		if hasComp {
 			return compDev.ID, nil
 		}
-		if hasLease && devices.IsValidDeviceKind(leaseDev.Kind) {
+		if leaseEligible {
 			return leaseDev.ID, nil
 		}
 		return "", nil
@@ -237,6 +238,26 @@ func (r *StoreDeviceResolver) ResolveDevice(ctx context.Context, accountID, botI
 	default:
 		return "", nil
 	}
+}
+
+func (r *StoreDeviceResolver) isCompatibleCompanionLease(
+	bot storebots.Bot,
+	leaseDev devices.Device,
+	compDev devices.Device,
+	hasComp bool,
+	requireBinding bool,
+) bool {
+	if !strings.EqualFold(strings.TrimSpace(leaseDev.Kind), devices.DeviceKindCompanion) {
+		return false
+	}
+	hasComputerBinding := bot.ComputerID != nil && strings.TrimSpace(*bot.ComputerID) != ""
+	if !hasComputerBinding {
+		return !requireBinding
+	}
+	if r.computers == nil {
+		return true
+	}
+	return hasComp && leaseDev.ID == compDev.ID
 }
 
 func (r *StoreDeviceResolver) leaseDevice(acctCtx context.Context, acct, botID string) (devices.Device, bool, bool) {
@@ -270,10 +291,23 @@ func (r *StoreDeviceResolver) boundComputerDevice(acctCtx context.Context, acct 
 	if comp.AccountID != "" && comp.AccountID != acct {
 		return devices.Device{}, false
 	}
+	if strings.EqualFold(strings.TrimSpace(comp.State), string(ports.StateGone)) {
+		return devices.Device{}, false
+	}
+	if strings.EqualFold(strings.TrimSpace(comp.Role), "host") {
+		return devices.Device{}, false
+	}
 	if comp.DeviceID == nil || strings.TrimSpace(*comp.DeviceID) == "" {
 		return devices.Device{}, false
 	}
-	return r.activeDevice(acctCtx, acct, *comp.DeviceID)
+	dev, ok := r.activeDevice(acctCtx, acct, *comp.DeviceID)
+	if !ok {
+		return devices.Device{}, false
+	}
+	if !strings.EqualFold(strings.TrimSpace(dev.Kind), devices.DeviceKindCompanion) {
+		return devices.Device{}, false
+	}
+	return dev, true
 }
 
 func (r *StoreDeviceResolver) activeDevice(acctCtx context.Context, acct, rawDeviceID string) (devices.Device, bool) {
