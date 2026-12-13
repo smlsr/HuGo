@@ -34,7 +34,7 @@
 | --- | --- | --- | --- |
 | `270-platform-admin.yaml` | platform personas (`operator@hugo.test` compatibility verification persona and `platform-admin@hugo.test` user-facing Platform Admin alias), canonical `casbin_rule` `g` grants (`role:operator` in `*`), `platform_admins` records, `platform_maintenance` baseline (`default`), `platform_config_revisions` (`maintenance` v1), and hash-chained immutable `platform_admin_audit` bootstrap rows | `CAP-PLAT-ADMIN-STORE-API` | Shipped (`000-index.yaml`) |
 | `271-platform-secrets.yaml` | metadata-only `platform_managed` `platform_secrets` & `platform_secret_versions` refs for Bifrost providers (`openai`, `anthropic`, `xai`, `google_ai_studio`, `google_vertex` ADC) and OTel collector (`depends_on: [270-platform-admin]`; never plaintext secret values) | `CAP-PLAT-ADMIN-STORE-API` | Shipped (`000-index.yaml`) |
-| `272-platform-observability.yaml` | seeded OTel / Bifrost config revisions, health snapshots, and clean-log allowlist fixtures for verification | `CAP-PLAT-OTEL-SUPERVISOR` / `CAP-CLEAN-LOG-SWEEP` | Planned |
+| `272-platform-observability.yaml` | initial active `otel` revision (`revision: 1`, `status: active`) in `platform_config_revisions` targeting managed GCP project `hugo-517401` with `sighup_then_restart` supervision and local file-export parity (zero plaintext secrets) | `CAP-PLAT-OTEL-SUPERVISOR` | Shipped (`000-index.yaml`) |
 
 ### Planned CR-003 capability seed manifests (`D-041`..`D-044`)
 

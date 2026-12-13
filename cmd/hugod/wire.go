@@ -9,6 +9,7 @@ import (
 	cloudaudit "github.com/hugo-ai/hugo/internal/cloud/api/audit"
 	"github.com/hugo-ai/hugo/internal/engine/xai"
 	integrationcatalog "github.com/hugo-ai/hugo/internal/integrations/catalog"
+	platformotel "github.com/hugo-ai/hugo/internal/platform/otel"
 	"github.com/hugo-ai/hugo/internal/store/modelprofiles"
 )
 
@@ -46,4 +47,5 @@ func init() {
 	register(xai.Wire)
 	register(integrationcatalog.WireHugod)
 	register(cloudaudit.WireHugod)
+	register(platformotel.WireHugod)
 }

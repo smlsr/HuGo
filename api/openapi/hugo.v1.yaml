@@ -4563,6 +4563,53 @@ components:
         reason:
           type: string
           maxLength: 500
+    PlatformOtelValidationError:
+      type: object
+      required:
+      - code
+      - path
+      - message
+      properties:
+        code:
+          type: string
+          description: Deterministic machine-readable validation error code.
+        path:
+          type: string
+          description: YAML or JSON field path that failed validation.
+        message:
+          type: string
+          description: Sanitized human-readable explanation (never echoes secret values).
+    PlatformOtelRevisionSummary:
+      type: object
+      properties:
+        id:
+          type: string
+        revision:
+          type: string
+          description: Revision identifier (e.g. otel-r1).
+        revision_number:
+          type: integer
+          format: int64
+        digest:
+          type: string
+          description: SHA-256 digest of the collector configuration text.
+        status:
+          type: string
+          description: Revision status (`draft`, `validated`, `active`, `rolled_back`, `failed`).
+        exporter_mode:
+          type: string
+        project_id:
+          type: string
+        summary:
+          type: string
+        created_by:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        applied_at:
+          type: string
+          format: date-time
     PlatformConfigValidationResult:
       type: object
       properties:
@@ -4572,6 +4619,16 @@ components:
           type: array
           items:
             type: string
+        errors:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlatformOtelValidationError'
+        digest:
+          type: string
+        exporter_mode:
+          type: string
+        project_id:
+          type: string
     PlatformOtelStatus:
       type: object
       properties:
@@ -4585,6 +4642,40 @@ components:
           type: string
         reload_mode:
           type: string
+        active_revision:
+          type: string
+        revision_number:
+          type: integer
+          format: int64
+        config_digest:
+          type: string
+        last_action:
+          type: string
+        last_action_mode:
+          type: string
+        last_action_outcome:
+          type: string
+        last_action_at:
+          type: string
+          format: date-time
+        health_checked_at:
+          type: string
+          format: date-time
+        restart_count:
+          type: integer
+          format: int64
+        rolled_back:
+          type: boolean
+        rollback_revision:
+          type: string
+        audit_id:
+          type: string
+        error:
+          type: string
+        revisions:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlatformOtelRevisionSummary'
     PlatformOtelConfig:
       type: object
       properties:
@@ -4596,6 +4687,34 @@ components:
           type: string
         project_id:
           type: string
+        revision_number:
+          type: integer
+          format: int64
+        digest:
+          type: string
+        status:
+          type: string
+        reload_mode:
+          type: string
+        summary:
+          type: string
+        reason:
+          type: string
+          maxLength: 500
+        updated_by:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
+        applied_at:
+          type: string
+          format: date-time
+        audit_id:
+          type: string
+        revisions:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlatformOtelRevisionSummary'
     PlatformBifrostStatus:
       type: object
       properties:

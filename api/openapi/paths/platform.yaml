@@ -1431,9 +1431,17 @@
     tags:
     - platform
     summary: Get Platform OTel Collector status
+    description: |
+      Returns the current Platform OpenTelemetry Collector runtime status,
+      live `/healthz` verification result, active revision metadata, exporter
+      mode, GCP project ID (default `hugo-517401` in managed cloud mode), reload
+      mode, restart count, last reload/restart outcome, and recent revision
+      history. Never returns or logs secret values.
+
+      - Enforced strictly by Casbin (`x-authz: {obj: platform_otel, act: read}`).
     x-audience: internal
-    x-status: planned
-    x-ticket: CR-014
+    x-status: implemented
+    x-ticket: CAP-PLAT-OTEL-SUPERVISOR
     security:
     - session: []
     - apiKey: []
@@ -1443,6 +1451,19 @@
     responses:
       '200':
         description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
         content:
           application/json:
             schema:
@@ -1453,21 +1474,43 @@
               exporter_mode: googlecloud
               project_id: hugo-517401
               reload_mode: sighup_then_restart
+              active_revision: otel-r1
+              revision_number: 1
+              config_digest: sha256:6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b
+              last_action: bootstrap
+              last_action_mode: none
+              last_action_outcome: ok
+              restart_count: 0
+              rolled_back: false
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
         $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
       '403':
         $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
       '500':
         $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
 /api/v1/platform/otel/config:
   get:
     operationId: getPlatformOtelConfig
     tags:
     - platform
     summary: Get Platform OTel Collector config
+    description: |
+      Returns the current persisted Platform OpenTelemetry Collector configuration
+      revision, exporter mode, GCP project ID, digest, metadata, and recent
+      revision history. Never includes plaintext secrets.
+
+      - Enforced strictly by Casbin (`x-authz: {obj: platform_otel, act: read}`).
     x-audience: internal
-    x-status: planned
-    x-ticket: CR-014
+    x-status: implemented
+    x-ticket: CAP-PLAT-OTEL-SUPERVISOR
     security:
     - session: []
     - apiKey: []
@@ -1477,35 +1520,70 @@
     responses:
       '200':
         description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/PlatformOtelConfig'
             example:
-              revision: otel-r7
-              config_text: "exporters:\n  googlecloud: {}"
+              revision: otel-r1
+              revision_number: 1
+              status: active
               exporter_mode: googlecloud
               project_id: hugo-517401
+              reload_mode: sighup_then_restart
+              config_text: "extensions:\n  health_check:\n    endpoint: 0.0.0.0:13133\nreceivers:\n  otlp:\n    protocols:\n      grpc:\n        endpoint: 0.0.0.0:4317\n      http:\n        endpoint: 0.0.0.0:4318\nexporters:\n  googlecloud:\n    project: hugo-517401\nservice:\n  extensions: [health_check]\n  pipelines:\n    traces:\n      receivers: [otlp]\n      exporters: [googlecloud]\n    metrics:\n      receivers: [otlp]\n      exporters: [googlecloud]\n    logs:\n      receivers: [otlp]\n      exporters: [googlecloud]\n"
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
         $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
       '403':
         $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
       '500':
         $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
   put:
     operationId: putPlatformOtelConfig
     tags:
     - platform
     summary: Put Platform OTel Collector config
+    description: |
+      Deterministically validates and persists a new Platform OpenTelemetry
+      Collector configuration revision in `platform_config_revisions`
+      (`component = 'otel'`) with an immutable `platform_admin_audit` record
+      written before mutation. Invalid YAML, missing required collector sections,
+      invalid GCP project IDs, or embedded plaintext secrets are rejected with
+      `422` without mutating the active revision.
+
+      - Enforced strictly by Casbin (`x-authz: {obj: platform_otel, act: write}`).
     x-audience: internal
-    x-status: planned
-    x-ticket: CR-014
+    x-status: implemented
+    x-ticket: CAP-PLAT-OTEL-SUPERVISOR
     security:
     - session: []
     - apiKey: []
     x-authz:
       obj: platform_otel
       act: write
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
       required: true
       content:
@@ -1513,37 +1591,73 @@
           schema:
             $ref: '../hugo.v1.yaml#/components/schemas/PlatformOtelConfig'
           example:
-            revision: otel-r8
-            config_text: "exporters:\n  googlecloud: {}"
             exporter_mode: googlecloud
             project_id: hugo-517401
+            reload_mode: sighup_then_restart
+            reason: update collector exporter config
+            config_text: "extensions:\n  health_check:\n    endpoint: 0.0.0.0:13133\nreceivers:\n  otlp:\n    protocols:\n      grpc:\n        endpoint: 0.0.0.0:4317\n      http:\n        endpoint: 0.0.0.0:4318\nexporters:\n  googlecloud:\n    project: hugo-517401\nservice:\n  extensions: [health_check]\n  pipelines:\n    traces:\n      receivers: [otlp]\n      exporters: [googlecloud]\n    metrics:\n      receivers: [otlp]\n      exporters: [googlecloud]\n    logs:\n      receivers: [otlp]\n      exporters: [googlecloud]\n"
     responses:
       '200':
         description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/PlatformOtelConfig'
             example:
-              revision: otel-r8
-              config_text: "exporters:\n  googlecloud: {}"
+              revision: otel-r2
+              revision_number: 2
+              status: validated
               exporter_mode: googlecloud
               project_id: hugo-517401
+              reload_mode: sighup_then_restart
+              config_text: "extensions:\n  health_check:\n    endpoint: 0.0.0.0:13133\nreceivers:\n  otlp:\n    protocols:\n      grpc:\n        endpoint: 0.0.0.0:4317\n      http:\n        endpoint: 0.0.0.0:4318\nexporters:\n  googlecloud:\n    project: hugo-517401\nservice:\n  extensions: [health_check]\n  pipelines:\n    traces:\n      receivers: [otlp]\n      exporters: [googlecloud]\n    metrics:\n      receivers: [otlp]\n      exporters: [googlecloud]\n    logs:\n      receivers: [otlp]\n      exporters: [googlecloud]\n"
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
         $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
       '403':
         $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
       '500':
         $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
 /api/v1/platform/otel/validate:
   post:
     operationId: validatePlatformOtelConfig
     tags:
     - platform
     summary: Validate Platform OTel Collector config
+    description: |
+      Performs deterministic validation of a candidate Platform OpenTelemetry
+      Collector configuration without mutating the active revision, collector
+      config file, or running process. Rejects malformed YAML, missing required
+      sections (`health_check`, `otlp`, `exporters`, `service.pipelines`),
+      invalid exporter/project settings, and embedded plaintext secrets. Never
+      echoes or logs secret values.
+
+      - Enforced strictly by Casbin (`x-authz: {obj: platform_otel, act: write}`).
     x-audience: internal
-    x-status: planned
-    x-ticket: CR-014
+    x-status: implemented
+    x-ticket: CAP-PLAT-OTEL-SUPERVISOR
     security:
     - session: []
     - apiKey: []
@@ -1557,10 +1671,25 @@
           schema:
             $ref: '../hugo.v1.yaml#/components/schemas/PlatformOtelConfig'
           example:
-            config_text: "exporters:\n  googlecloud: {}"
+            exporter_mode: googlecloud
+            project_id: hugo-517401
+            config_text: "extensions:\n  health_check:\n    endpoint: 0.0.0.0:13133\nreceivers:\n  otlp:\n    protocols:\n      grpc:\n        endpoint: 0.0.0.0:4317\n      http:\n        endpoint: 0.0.0.0:4318\nexporters:\n  googlecloud:\n    project: hugo-517401\nservice:\n  extensions: [health_check]\n  pipelines:\n    traces:\n      receivers: [otlp]\n      exporters: [googlecloud]\n    metrics:\n      receivers: [otlp]\n      exporters: [googlecloud]\n    logs:\n      receivers: [otlp]\n      exporters: [googlecloud]\n"
     responses:
       '200':
         description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
         content:
           application/json:
             schema:
@@ -1569,30 +1698,65 @@
               ok: true
               messages:
               - config accepted
+              exporter_mode: googlecloud
+              project_id: hugo-517401
+              digest: sha256:6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
         $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
       '403':
         $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
       '500':
         $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
 /api/v1/platform/otel/reload:
   post:
     operationId: reloadPlatformOtelConfig
     tags:
     - platform
     summary: Reload Platform OTel Collector config
+    description: |
+      Atomically writes the latest validated Platform OpenTelemetry Collector
+      configuration (`tmp` + `fsync` + `rename`), attempts hot reload (`SIGHUP`
+      or reload hook) first, falls back to a supervised restart if hot reload
+      fails or is unsupported, and verifies post-action collector `/healthz`
+      before reporting `health: ok`. If `/healthz` remains unhealthy, rolls back
+      to the prior known-good configuration and fails closed with `503`.
+
+      - Enforced strictly by Casbin (`x-authz: {obj: platform_otel, act: admin}`).
     x-audience: internal
-    x-status: planned
-    x-ticket: CR-014
+    x-status: implemented
+    x-ticket: CAP-PLAT-OTEL-SUPERVISOR
     security:
     - session: []
     - apiKey: []
     x-authz:
       obj: platform_otel
       act: admin
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     responses:
       '200':
         description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
         content:
           application/json:
             schema:
@@ -1603,30 +1767,69 @@
               exporter_mode: googlecloud
               project_id: hugo-517401
               reload_mode: sighup_then_restart
+              active_revision: otel-r2
+              revision_number: 2
+              last_action: reload
+              last_action_mode: sighup
+              last_action_outcome: ok
+              restart_count: 0
+              rolled_back: false
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
         $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
       '403':
         $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
       '500':
         $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
 /api/v1/platform/otel/restart:
   post:
     operationId: restartPlatformOtel
     tags:
     - platform
     summary: Restart Platform OTel Collector
+    description: |
+      Performs a supervised restart of the Platform OpenTelemetry Collector
+      process, writes an immutable `platform_admin_audit` record before the
+      restart, and verifies post-action `/healthz` before reporting `health: ok`.
+      Fails closed with `503` if the collector fails to become healthy.
+
+      - Enforced strictly by Casbin (`x-authz: {obj: platform_otel, act: admin}`).
     x-audience: internal
-    x-status: planned
-    x-ticket: CR-014
+    x-status: implemented
+    x-ticket: CAP-PLAT-OTEL-SUPERVISOR
     security:
     - session: []
     - apiKey: []
     x-authz:
       obj: platform_otel
       act: admin
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     responses:
       '200':
         description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
         content:
           application/json:
             schema:
@@ -1637,12 +1840,27 @@
               exporter_mode: googlecloud
               project_id: hugo-517401
               reload_mode: supervised_restart
+              active_revision: otel-r2
+              revision_number: 2
+              last_action: restart
+              last_action_mode: supervised_restart
+              last_action_outcome: ok
+              restart_count: 1
+              rolled_back: false
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
         $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
       '403':
         $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
       '500':
         $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
 /api/v1/platform/bifrost/status:
   get:
     operationId: getPlatformBifrostStatus

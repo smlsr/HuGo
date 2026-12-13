@@ -84,12 +84,18 @@ spec:
               value: "http://127.0.0.1:13133/"
             - name: OTEL_CONFIG_PATH
               value: "/etc/hugo/otel/collector.cloud.yaml"
+            - name: OTEL_RUNTIME_CONFIG_PATH
+              value: "/var/lib/hugo/otel/runtime/collector.yaml"
+            - name: OTEL_PID_FILE
+              value: "/var/lib/hugo/otel/otelcol.pid"
+            - name: OTEL_CONFIG_RELOAD_MODE
+              value: {{ .Values.otel.reloadMode | default "sighup_then_restart" | quote }}
             - name: OTEL_OUTPUT_DIR
               value: "/var/lib/hugo/otel"
-            {{- if .Values.otel.gcpProjectId }}
             - name: GOOGLE_CLOUD_PROJECT
-              value: {{ .Values.otel.gcpProjectId | quote }}
-            {{- end }}
+              value: {{ .Values.otel.gcpProjectId | default .Values.global.gcpProjectId | default "hugo-517401" | quote }}
+            - name: OTEL_GCP_PROJECT_ID
+              value: {{ .Values.otel.gcpProjectId | default .Values.global.gcpProjectId | default "hugo-517401" | quote }}
           readinessProbe:
             httpGet:
               path: /healthz

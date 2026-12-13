@@ -1,0 +1,84 @@
+# CR-014 Platform OpenTelemetry Collector baseline configuration revision
+# (`CAP-PLAT-OTEL-SUPERVISOR`).
+#
+# Seeds the initial active `otel` revision in `platform_config_revisions`
+# targeting managed Google Cloud Logging, Cloud Trace, and Cloud Monitoring on
+# GCP project `hugo-517401` with reload mode `sighup_then_restart`, while local
+# Compose / CI continues using offline JSONL file exporters. Contains ZERO
+# plaintext secrets.
+version: 1
+name: 272-platform-observability
+sections:
+  - entity: platform_config_revisions
+    natural_key: [component, revision]
+    records:
+      - id: 01JPLATCFGREV0000000000002
+        component: otel
+        revision: 1
+        digest: sha256:e7dca58593e39ba4046258740447be8cb9633261d8dd8956e6fae63d4aa6714e
+        storage_ref: deploy/helm/hugo/otel/collector.cloud.yaml
+        summary: Initial Platform OTel Collector baseline targeting GCP project hugo-517401
+        status: active
+        metadata:
+          service: hugo-otel-collector
+          exporter_mode: googlecloud
+          project_id: hugo-517401
+          reload_mode: sighup_then_restart
+          local_exporter_mode: file
+          config_text: |
+            extensions:
+              health_check:
+                endpoint: 127.0.0.1:13133
+
+            receivers:
+              otlp:
+                protocols:
+                  grpc:
+                    endpoint: 0.0.0.0:4317
+                  http:
+                    endpoint: 0.0.0.0:4318
+
+            processors:
+              memory_limiter:
+                check_interval: 1s
+                limit_percentage: 75
+                spike_limit_percentage: 15
+              batch:
+                send_batch_size: 1024
+                timeout: 5s
+
+            exporters:
+              googlecloud:
+                project: hugo-517401
+                log:
+                  default_log_name: hugo-otel
+                metric:
+                  prefix: custom.googleapis.com/hugo
+              googlemanagedprometheus:
+                project: hugo-517401
+
+            service:
+              extensions: [health_check]
+              telemetry:
+                logs:
+                  encoding: json
+              pipelines:
+                traces:
+                  receivers: [otlp]
+                  processors: [memory_limiter, batch]
+                  exporters: [googlecloud]
+                metrics/googlecloud:
+                  receivers: [otlp]
+                  processors: [memory_limiter, batch]
+                  exporters: [googlecloud]
+                metrics/gmp:
+                  receivers: [otlp]
+                  processors: [memory_limiter, batch]
+                  exporters: [googlemanagedprometheus]
+                logs:
+                  receivers: [otlp]
+                  processors: [memory_limiter, batch]
+                  exporters: [googlecloud]
+        created_by: seed
+        created_at: "2026-12-12T00:00:00Z"
+        applied_at: "2026-12-12T00:00:00Z"

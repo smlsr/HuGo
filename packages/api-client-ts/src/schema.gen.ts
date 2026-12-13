@@ -3420,7 +3420,16 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get Platform OTel Collector status */
+        /**
+         * Get Platform OTel Collector status
+         * @description Returns the current Platform OpenTelemetry Collector runtime status,
+         *     live `/healthz` verification result, active revision metadata, exporter
+         *     mode, GCP project ID (default `hugo-517401` in managed cloud mode), reload
+         *     mode, restart count, last reload/restart outcome, and recent revision
+         *     history. Never returns or logs secret values.
+         *
+         *     - Enforced strictly by Casbin (`x-authz: {obj: platform_otel, act: read}`).
+         */
         get: operations["getPlatformOtelStatus"];
         put?: never;
         post?: never;
@@ -3437,9 +3446,26 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get Platform OTel Collector config */
+        /**
+         * Get Platform OTel Collector config
+         * @description Returns the current persisted Platform OpenTelemetry Collector configuration
+         *     revision, exporter mode, GCP project ID, digest, metadata, and recent
+         *     revision history. Never includes plaintext secrets.
+         *
+         *     - Enforced strictly by Casbin (`x-authz: {obj: platform_otel, act: read}`).
+         */
         get: operations["getPlatformOtelConfig"];
-        /** Put Platform OTel Collector config */
+        /**
+         * Put Platform OTel Collector config
+         * @description Deterministically validates and persists a new Platform OpenTelemetry
+         *     Collector configuration revision in `platform_config_revisions`
+         *     (`component = 'otel'`) with an immutable `platform_admin_audit` record
+         *     written before mutation. Invalid YAML, missing required collector sections,
+         *     invalid GCP project IDs, or embedded plaintext secrets are rejected with
+         *     `422` without mutating the active revision.
+         *
+         *     - Enforced strictly by Casbin (`x-authz: {obj: platform_otel, act: write}`).
+         */
         put: operations["putPlatformOtelConfig"];
         post?: never;
         delete?: never;
@@ -3457,7 +3483,17 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Validate Platform OTel Collector config */
+        /**
+         * Validate Platform OTel Collector config
+         * @description Performs deterministic validation of a candidate Platform OpenTelemetry
+         *     Collector configuration without mutating the active revision, collector
+         *     config file, or running process. Rejects malformed YAML, missing required
+         *     sections (`health_check`, `otlp`, `exporters`, `service.pipelines`),
+         *     invalid exporter/project settings, and embedded plaintext secrets. Never
+         *     echoes or logs secret values.
+         *
+         *     - Enforced strictly by Casbin (`x-authz: {obj: platform_otel, act: write}`).
+         */
         post: operations["validatePlatformOtelConfig"];
         delete?: never;
         options?: never;
@@ -3474,7 +3510,17 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Reload Platform OTel Collector config */
+        /**
+         * Reload Platform OTel Collector config
+         * @description Atomically writes the latest validated Platform OpenTelemetry Collector
+         *     configuration (`tmp` + `fsync` + `rename`), attempts hot reload (`SIGHUP`
+         *     or reload hook) first, falls back to a supervised restart if hot reload
+         *     fails or is unsupported, and verifies post-action collector `/healthz`
+         *     before reporting `health: ok`. If `/healthz` remains unhealthy, rolls back
+         *     to the prior known-good configuration and fails closed with `503`.
+         *
+         *     - Enforced strictly by Casbin (`x-authz: {obj: platform_otel, act: admin}`).
+         */
         post: operations["reloadPlatformOtelConfig"];
         delete?: never;
         options?: never;
@@ -3491,7 +3537,15 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Restart Platform OTel Collector */
+        /**
+         * Restart Platform OTel Collector
+         * @description Performs a supervised restart of the Platform OpenTelemetry Collector
+         *     process, writes an immutable `platform_admin_audit` record before the
+         *     restart, and verifies post-action `/healthz` before reporting `health: ok`.
+         *     Fails closed with `503` if the collector fails to become healthy.
+         *
+         *     - Enforced strictly by Casbin (`x-authz: {obj: platform_otel, act: admin}`).
+         */
         post: operations["restartPlatformOtel"];
         delete?: never;
         options?: never;
@@ -5980,9 +6034,40 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        PlatformOtelValidationError: {
+            /** @description Deterministic machine-readable validation error code. */
+            code: string;
+            /** @description YAML or JSON field path that failed validation. */
+            path: string;
+            /** @description Sanitized human-readable explanation (never echoes secret values). */
+            message: string;
+        };
+        PlatformOtelRevisionSummary: {
+            id?: string;
+            /** @description Revision identifier (e.g. otel-r1). */
+            revision?: string;
+            /** Format: int64 */
+            revision_number?: number;
+            /** @description SHA-256 digest of the collector configuration text. */
+            digest?: string;
+            /** @description Revision status (`draft`, `validated`, `active`, `rolled_back`, `failed`). */
+            status?: string;
+            exporter_mode?: string;
+            project_id?: string;
+            summary?: string;
+            created_by?: string;
+            /** Format: date-time */
+            created_at?: string;
+            /** Format: date-time */
+            applied_at?: string;
+        };
         PlatformConfigValidationResult: {
             ok?: boolean;
             messages?: string[];
+            errors?: components["schemas"]["PlatformOtelValidationError"][];
+            digest?: string;
+            exporter_mode?: string;
+            project_id?: string;
         };
         PlatformOtelStatus: {
             service?: string;
@@ -5990,12 +6075,44 @@ export interface components {
             exporter_mode?: string;
             project_id?: string;
             reload_mode?: string;
+            active_revision?: string;
+            /** Format: int64 */
+            revision_number?: number;
+            config_digest?: string;
+            last_action?: string;
+            last_action_mode?: string;
+            last_action_outcome?: string;
+            /** Format: date-time */
+            last_action_at?: string;
+            /** Format: date-time */
+            health_checked_at?: string;
+            /** Format: int64 */
+            restart_count?: number;
+            rolled_back?: boolean;
+            rollback_revision?: string;
+            audit_id?: string;
+            error?: string;
+            revisions?: components["schemas"]["PlatformOtelRevisionSummary"][];
         };
         PlatformOtelConfig: {
             revision?: string;
             config_text?: string;
             exporter_mode?: string;
             project_id?: string;
+            /** Format: int64 */
+            revision_number?: number;
+            digest?: string;
+            status?: string;
+            reload_mode?: string;
+            summary?: string;
+            reason?: string;
+            updated_by?: string;
+            /** Format: date-time */
+            updated_at?: string;
+            /** Format: date-time */
+            applied_at?: string;
+            audit_id?: string;
+            revisions?: components["schemas"]["PlatformOtelRevisionSummary"][];
         };
         PlatformBifrostStatus: {
             service?: string;
@@ -15585,6 +15702,12 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -15594,15 +15717,27 @@ export interface operations {
                      *       "health": "ok",
                      *       "exporter_mode": "googlecloud",
                      *       "project_id": "hugo-517401",
-                     *       "reload_mode": "sighup_then_restart"
+                     *       "reload_mode": "sighup_then_restart",
+                     *       "active_revision": "otel-r1",
+                     *       "revision_number": 1,
+                     *       "config_digest": "sha256:6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b",
+                     *       "last_action": "bootstrap",
+                     *       "last_action_mode": "none",
+                     *       "last_action_outcome": "ok",
+                     *       "restart_count": 0,
+                     *       "rolled_back": false
                      *     }
                      */
                     "application/json": components["schemas"]["PlatformOtelStatus"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
         };
     };
     getPlatformOtelConfig: {
@@ -15617,29 +15752,44 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     /**
                      * @example {
-                     *       "revision": "otel-r7",
-                     *       "config_text": "exporters:\n  googlecloud: {}",
+                     *       "revision": "otel-r1",
+                     *       "revision_number": 1,
+                     *       "status": "active",
                      *       "exporter_mode": "googlecloud",
-                     *       "project_id": "hugo-517401"
+                     *       "project_id": "hugo-517401",
+                     *       "reload_mode": "sighup_then_restart",
+                     *       "config_text": "extensions:\n  health_check:\n    endpoint: 0.0.0.0:13133\nreceivers:\n  otlp:\n    protocols:\n      grpc:\n        endpoint: 0.0.0.0:4317\n      http:\n        endpoint: 0.0.0.0:4318\nexporters:\n  googlecloud:\n    project: hugo-517401\nservice:\n  extensions: [health_check]\n  pipelines:\n    traces:\n      receivers: [otlp]\n      exporters: [googlecloud]\n    metrics:\n      receivers: [otlp]\n      exporters: [googlecloud]\n    logs:\n      receivers: [otlp]\n      exporters: [googlecloud]\n"
                      *     }
                      */
                     "application/json": components["schemas"]["PlatformOtelConfig"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
         };
     };
     putPlatformOtelConfig: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -15647,10 +15797,11 @@ export interface operations {
             content: {
                 /**
                  * @example {
-                 *       "revision": "otel-r8",
-                 *       "config_text": "exporters:\n  googlecloud: {}",
                  *       "exporter_mode": "googlecloud",
-                 *       "project_id": "hugo-517401"
+                 *       "project_id": "hugo-517401",
+                 *       "reload_mode": "sighup_then_restart",
+                 *       "reason": "update collector exporter config",
+                 *       "config_text": "extensions:\n  health_check:\n    endpoint: 0.0.0.0:13133\nreceivers:\n  otlp:\n    protocols:\n      grpc:\n        endpoint: 0.0.0.0:4317\n      http:\n        endpoint: 0.0.0.0:4318\nexporters:\n  googlecloud:\n    project: hugo-517401\nservice:\n  extensions: [health_check]\n  pipelines:\n    traces:\n      receivers: [otlp]\n      exporters: [googlecloud]\n    metrics:\n      receivers: [otlp]\n      exporters: [googlecloud]\n    logs:\n      receivers: [otlp]\n      exporters: [googlecloud]\n"
                  *     }
                  */
                 "application/json": components["schemas"]["PlatformOtelConfig"];
@@ -15660,23 +15811,37 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     /**
                      * @example {
-                     *       "revision": "otel-r8",
-                     *       "config_text": "exporters:\n  googlecloud: {}",
+                     *       "revision": "otel-r2",
+                     *       "revision_number": 2,
+                     *       "status": "validated",
                      *       "exporter_mode": "googlecloud",
-                     *       "project_id": "hugo-517401"
+                     *       "project_id": "hugo-517401",
+                     *       "reload_mode": "sighup_then_restart",
+                     *       "config_text": "extensions:\n  health_check:\n    endpoint: 0.0.0.0:13133\nreceivers:\n  otlp:\n    protocols:\n      grpc:\n        endpoint: 0.0.0.0:4317\n      http:\n        endpoint: 0.0.0.0:4318\nexporters:\n  googlecloud:\n    project: hugo-517401\nservice:\n  extensions: [health_check]\n  pipelines:\n    traces:\n      receivers: [otlp]\n      exporters: [googlecloud]\n    metrics:\n      receivers: [otlp]\n      exporters: [googlecloud]\n    logs:\n      receivers: [otlp]\n      exporters: [googlecloud]\n"
                      *     }
                      */
                     "application/json": components["schemas"]["PlatformOtelConfig"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
         };
     };
     validatePlatformOtelConfig: {
@@ -15690,7 +15855,9 @@ export interface operations {
             content: {
                 /**
                  * @example {
-                 *       "config_text": "exporters:\n  googlecloud: {}"
+                 *       "exporter_mode": "googlecloud",
+                 *       "project_id": "hugo-517401",
+                 *       "config_text": "extensions:\n  health_check:\n    endpoint: 0.0.0.0:13133\nreceivers:\n  otlp:\n    protocols:\n      grpc:\n        endpoint: 0.0.0.0:4317\n      http:\n        endpoint: 0.0.0.0:4318\nexporters:\n  googlecloud:\n    project: hugo-517401\nservice:\n  extensions: [health_check]\n  pipelines:\n    traces:\n      receivers: [otlp]\n      exporters: [googlecloud]\n    metrics:\n      receivers: [otlp]\n      exporters: [googlecloud]\n    logs:\n      receivers: [otlp]\n      exporters: [googlecloud]\n"
                  *     }
                  */
                 "application/json": components["schemas"]["PlatformOtelConfig"];
@@ -15700,6 +15867,12 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -15708,21 +15881,30 @@ export interface operations {
                      *       "ok": true,
                      *       "messages": [
                      *         "config accepted"
-                     *       ]
+                     *       ],
+                     *       "exporter_mode": "googlecloud",
+                     *       "project_id": "hugo-517401",
+                     *       "digest": "sha256:6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b"
                      *     }
                      */
                     "application/json": components["schemas"]["PlatformConfigValidationResult"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
         };
     };
     reloadPlatformOtelConfig: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -15731,6 +15913,12 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -15740,21 +15928,35 @@ export interface operations {
                      *       "health": "ok",
                      *       "exporter_mode": "googlecloud",
                      *       "project_id": "hugo-517401",
-                     *       "reload_mode": "sighup_then_restart"
+                     *       "reload_mode": "sighup_then_restart",
+                     *       "active_revision": "otel-r2",
+                     *       "revision_number": 2,
+                     *       "last_action": "reload",
+                     *       "last_action_mode": "sighup",
+                     *       "last_action_outcome": "ok",
+                     *       "restart_count": 0,
+                     *       "rolled_back": false
                      *     }
                      */
                     "application/json": components["schemas"]["PlatformOtelStatus"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
         };
     };
     restartPlatformOtel: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -15763,6 +15965,12 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -15772,15 +15980,26 @@ export interface operations {
                      *       "health": "ok",
                      *       "exporter_mode": "googlecloud",
                      *       "project_id": "hugo-517401",
-                     *       "reload_mode": "supervised_restart"
+                     *       "reload_mode": "supervised_restart",
+                     *       "active_revision": "otel-r2",
+                     *       "revision_number": 2,
+                     *       "last_action": "restart",
+                     *       "last_action_mode": "supervised_restart",
+                     *       "last_action_outcome": "ok",
+                     *       "restart_count": 1,
+                     *       "rolled_back": false
                      *     }
                      */
                     "application/json": components["schemas"]["PlatformOtelStatus"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
         };
     };
     getPlatformBifrostStatus: {

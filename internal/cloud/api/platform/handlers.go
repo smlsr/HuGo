@@ -29,6 +29,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"sort"
 	"strconv"
@@ -46,6 +47,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/cloud/fleet"
 	"github.com/hugo-ai/hugo/internal/httpx"
 	platformsvc "github.com/hugo-ai/hugo/internal/platform"
+	platformotel "github.com/hugo-ai/hugo/internal/platform/otel"
 	"github.com/hugo-ai/hugo/internal/store/approvals"
 	storebilling "github.com/hugo-ai/hugo/internal/store/billing"
 	"github.com/hugo-ai/hugo/internal/store/computers"
@@ -74,6 +76,7 @@ const (
 	RepoKeyPriceCatalog         = "billing.price_catalog"
 	RepoKeyAuditChain           = "approvals.audit_chain"
 	RepoKeyPlatformAdminService = "platform.admin_service"
+	RepoKeyPlatformOtelService  = "platform.otel_service"
 
 	maxPlanIDLen        = 64
 	maxPlanNameLen      = 128
@@ -167,6 +170,7 @@ type Config struct {
 	Directory           ports.Repo[prodcapstore.KnownConnectorEntry]
 	Prices              ports.PriceCatalog
 	PlatformAdmin       *platformsvc.Service
+	PlatformOtel        *platformotel.Service
 	Auditor             AuditAppender
 	Tx                  ports.Tx
 	Commands            ports.Commands
@@ -189,6 +193,7 @@ type Handler struct {
 	directory           ports.Repo[prodcapstore.KnownConnectorEntry]
 	prices              ports.PriceCatalog
 	platformAdmin       *platformsvc.Service
+	platformOtel        *platformotel.Service
 	auditor             AuditAppender
 	commands            ports.Commands
 	forwarder           ports.Forwarder
@@ -225,6 +230,7 @@ func NewHandler(cfg Config) *Handler {
 		directory:           cfg.Directory,
 		prices:              cfg.Prices,
 		platformAdmin:       cfg.PlatformAdmin,
+		platformOtel:        cfg.PlatformOtel,
 		auditor:             cfg.Auditor,
 		commands:            cfg.Commands,
 		forwarder:           cfg.Forwarder,
@@ -3044,6 +3050,30 @@ func (s *platformServer) RevokePlatformSecret(w http.ResponseWriter, r *http.Req
 	s.handler.RevokePlatformSecret(w, r, secretId, params)
 }
 
+func (s *platformServer) GetPlatformOtelStatus(w http.ResponseWriter, r *http.Request) {
+	s.handler.GetPlatformOtelStatus(w, r)
+}
+
+func (s *platformServer) GetPlatformOtelConfig(w http.ResponseWriter, r *http.Request) {
+	s.handler.GetPlatformOtelConfig(w, r)
+}
+
+func (s *platformServer) PutPlatformOtelConfig(w http.ResponseWriter, r *http.Request, params gen.PutPlatformOtelConfigParams) {
+	s.handler.PutPlatformOtelConfig(w, r, params)
+}
+
+func (s *platformServer) ValidatePlatformOtelConfig(w http.ResponseWriter, r *http.Request) {
+	s.handler.ValidatePlatformOtelConfig(w, r)
+}
+
+func (s *platformServer) ReloadPlatformOtelConfig(w http.ResponseWriter, r *http.Request, params gen.ReloadPlatformOtelConfigParams) {
+	s.handler.ReloadPlatformOtelConfig(w, r, params)
+}
+
+func (s *platformServer) RestartPlatformOtel(w http.ResponseWriter, r *http.Request, params gen.RestartPlatformOtelParams) {
+	s.handler.RestartPlatformOtel(w, r, params)
+}
+
 // WireApp registers the seven platform API handlers onto a hugo-cloud API App
 // from cmd/hugo-cloud/wire.go. Non-API roles are left untouched.
 func WireApp(a *app.App) {
@@ -3313,6 +3343,40 @@ func WireApp(a *app.App) {
 			}); err == nil {
 				cfg.PlatformAdmin = svc
 				a.Repos.Register(RepoKeyPlatformAdminService, svc)
+			}
+
+			if rawOtel, ok := a.Repos.Lookup(RepoKeyPlatformOtelService); ok {
+				if otelSvc, ok := rawOtel.(*platformotel.Service); ok && otelSvc != nil {
+					cfg.PlatformOtel = otelSvc
+				}
+			}
+			if cfg.PlatformOtel == nil {
+				var otelMirror platformotel.AuditMirrorFunc
+				if mirrorFn != nil {
+					otelMirror = func(ctx context.Context, actor, action, target string, meta map[string]any) {
+						_ = mirrorFn(ctx, platformadmin.PlatformAdminAudit{
+							Actor:        actor,
+							Action:       action,
+							ResourceType: "platform_otel",
+							ResourceID:   target,
+							Outcome:      "allow",
+							Metadata:     platformadmin.JSONMap(meta),
+						})
+					}
+				}
+				otelSvc := platformotel.NewService(platformotel.Config{
+					Store:            paStore,
+					MirrorAudit:      otelMirror,
+					ConfigPath:       strings.TrimSpace(os.Getenv("OTEL_RUNTIME_CONFIG_PATH")),
+					PIDFile:          strings.TrimSpace(os.Getenv("OTEL_PID_FILE")),
+					HealthzURL:       strings.TrimSpace(os.Getenv("OTEL_HEALTHZ_URL")),
+					ReloadMode:       strings.TrimSpace(os.Getenv("OTEL_CONFIG_RELOAD_MODE")),
+					DefaultProjectID: strings.TrimSpace(os.Getenv("OTEL_GCP_PROJECT_ID")),
+					Clock:            a.Clock,
+					Logger:           a.Logger,
+				})
+				cfg.PlatformOtel = otelSvc
+				a.Repos.Register(RepoKeyPlatformOtelService, otelSvc)
 			}
 		}
 	}

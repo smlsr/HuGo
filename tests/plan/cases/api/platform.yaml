@@ -461,3 +461,190 @@ cases:
       code: validation_failed
       pointer: /drain_state
     validate_schema: true
+
+  # --- CAP-PLAT-OTEL-SUPERVISOR contract cases (CR-014) ---
+  - id: platform-get-otel-status
+    name: Get Platform OTel Collector status (operator only, cross-tenant 404)
+    operationId: getPlatformOtelStatus
+    area: platform
+    tags: [platform, CAP-PLAT-OTEL-SUPERVISOR, CR-014, AC-1, AC-3]
+    method: GET
+    path: /api/v1/platform/otel/status
+    allow:
+      - operator
+    deny:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    cross_tenant: "404"
+
+  - id: platform-get-otel-config
+    name: Get Platform OTel Collector config (operator only, cross-tenant 404)
+    operationId: getPlatformOtelConfig
+    area: platform
+    tags: [platform, CAP-PLAT-OTEL-SUPERVISOR, CR-014, AC-1, AC-3]
+    method: GET
+    path: /api/v1/platform/otel/config
+    allow:
+      - operator
+    deny:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    cross_tenant: "404"
+
+  - id: platform-validate-otel-config
+    name: Validate Platform OTel Collector config (operator only, cross-tenant 404)
+    operationId: validatePlatformOtelConfig
+    area: platform
+    tags: [platform, CAP-PLAT-OTEL-SUPERVISOR, CR-014, AC-2]
+    method: POST
+    path: /api/v1/platform/otel/validate
+    body:
+      exporter_mode: googlecloud
+      project_id: hugo-517401
+      config_text: |
+        extensions:
+          health_check:
+            endpoint: 127.0.0.1:13133
+        receivers:
+          otlp:
+            protocols:
+              grpc:
+                endpoint: 0.0.0.0:4317
+              http:
+                endpoint: 0.0.0.0:4318
+        exporters:
+          googlecloud:
+            project: hugo-517401
+        service:
+          extensions: [health_check]
+          pipelines:
+            traces:
+              receivers: [otlp]
+              exporters: [googlecloud]
+    allow:
+      - operator
+    deny:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    cross_tenant: "404"
+
+  - id: platform-put-otel-config
+    name: Put Platform OTel Collector config (operator only, cross-tenant 404)
+    operationId: putPlatformOtelConfig
+    area: platform
+    tags: [platform, CAP-PLAT-OTEL-SUPERVISOR, CR-014, AC-1, AC-3]
+    method: PUT
+    path: /api/v1/platform/otel/config
+    body:
+      exporter_mode: googlecloud
+      project_id: hugo-517401
+      reload_mode: sighup_then_restart
+      reason: contract harness update
+      config_text: |
+        extensions:
+          health_check:
+            endpoint: 127.0.0.1:13133
+        receivers:
+          otlp:
+            protocols:
+              grpc:
+                endpoint: 0.0.0.0:4317
+              http:
+                endpoint: 0.0.0.0:4318
+        exporters:
+          googlecloud:
+            project: hugo-517401
+        service:
+          extensions: [health_check]
+          pipelines:
+            traces:
+              receivers: [otlp]
+              exporters: [googlecloud]
+    allow:
+      - operator
+    deny:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    cross_tenant: "404"
+
+  - id: platform-reload-otel-config
+    name: Reload Platform OTel Collector config (operator only, cross-tenant 404)
+    operationId: reloadPlatformOtelConfig
+    area: platform
+    tags: [platform, CAP-PLAT-OTEL-SUPERVISOR, CR-014, AC-1, AC-4]
+    method: POST
+    path: /api/v1/platform/otel/reload
+    allow:
+      - operator
+    deny:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    cross_tenant: "404"
+
+  - id: platform-restart-otel
+    name: Restart Platform OTel Collector (operator only, cross-tenant 404)
+    operationId: restartPlatformOtel
+    area: platform
+    tags: [platform, CAP-PLAT-OTEL-SUPERVISOR, CR-014, AC-1, AC-4]
+    method: POST
+    path: /api/v1/platform/otel/restart
+    allow:
+      - operator
+    deny:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    cross_tenant: "404"
+
+  - id: platform-validate-otel-config-invalid-deterministic
+    name: Validate invalid Platform OTel Collector config returns deterministic ok=false without mutation
+    operationId: validatePlatformOtelConfig
+    area: platform
+    tags: [platform, CAP-PLAT-OTEL-SUPERVISOR, CR-014, AC-2]
+    method: POST
+    path: /api/v1/platform/otel/validate
+    persona: operator@hugo.test
+    account: acme
+    body:
+      exporter_mode: googlecloud
+      project_id: hugo-517401
+      config_text: "exporters:\n  debug: {}\n"
+    expected_status: 200
+    expected_json:
+      ok: false
+    validate_schema: true
+
+  - id: platform-put-otel-config-invalid-422
+    name: Put invalid Platform OTel Collector config returns 422 with pointer without mutating active revision
+    operationId: putPlatformOtelConfig
+    area: platform
+    tags: [platform, CAP-PLAT-OTEL-SUPERVISOR, CR-014, AC-2]
+    method: PUT
+    path: /api/v1/platform/otel/config
+    persona: operator@hugo.test
+    account: acme
+    body:
+      exporter_mode: googlecloud
+      project_id: INVALID_PROJECT!!
+      config_text: "exporters:\n  debug: {}\n"
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+    validate_schema: true

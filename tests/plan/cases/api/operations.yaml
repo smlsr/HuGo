@@ -1505,6 +1505,31 @@ cases:
 - operationId: putPlatformOtelConfig
   method: PUT
   path: /api/v1/platform/otel/config
+  body:
+    exporter_mode: googlecloud
+    project_id: hugo-517401
+    reload_mode: sighup_then_restart
+    reason: contract harness update
+    config_text: |
+      extensions:
+        health_check:
+          endpoint: 127.0.0.1:13133
+      receivers:
+        otlp:
+          protocols:
+            grpc:
+              endpoint: 0.0.0.0:4317
+            http:
+              endpoint: 0.0.0.0:4318
+      exporters:
+        googlecloud:
+          project: hugo-517401
+      service:
+        extensions: [health_check]
+        pipelines:
+          traces:
+            receivers: [otlp]
+            exporters: [googlecloud]
   allow: *id012
   deny:
   - owner
@@ -1516,6 +1541,29 @@ cases:
 - operationId: validatePlatformOtelConfig
   method: POST
   path: /api/v1/platform/otel/validate
+  body:
+    exporter_mode: googlecloud
+    project_id: hugo-517401
+    config_text: |
+      extensions:
+        health_check:
+          endpoint: 127.0.0.1:13133
+      receivers:
+        otlp:
+          protocols:
+            grpc:
+              endpoint: 0.0.0.0:4317
+            http:
+              endpoint: 0.0.0.0:4318
+      exporters:
+        googlecloud:
+          project: hugo-517401
+      service:
+        extensions: [health_check]
+        pipelines:
+          traces:
+            receivers: [otlp]
+            exporters: [googlecloud]
   allow: *id012
   deny:
   - owner
