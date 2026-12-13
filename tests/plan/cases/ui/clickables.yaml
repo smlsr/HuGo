@@ -639,3 +639,173 @@ clickables:
   testid: token-policy-save
   expect: saves class policy via putTokenPolicy and shows confirmation
   persona: owner@acme.test
+- screen: S35
+  route: /research
+  testid: research-new-btn
+  expect: opens the Special Research Mode launch dialog
+  persona: owner@acme.test
+- screen: S35
+  route: /research
+  testid: research-new-run
+  expect: creates and dispatches a research bundle via createResearchBundle
+  persona: owner@acme.test
+- screen: S35
+  route: /research
+  testid: research-bundle-row
+  expect: selects a research bundle and loads its sub-questions, tainted sources, notes, and contradictions
+  persona: owner@acme.test
+- screen: S35
+  route: /research
+  testid: research-source-inspect
+  expect: opens the read-only tainted source snapshot metadata panel
+  persona: owner@acme.test
+- screen: S35
+  route: /research
+  testid: research-export-md
+  expect: exports the compiled cited research deliverable in Markdown format
+  persona: owner@acme.test
+- screen: S35
+  route: /research
+  testid: research-export-html
+  expect: exports the compiled cited research deliverable in HTML format
+  persona: owner@acme.test
+- screen: S35
+  route: /research
+  testid: research-export-pdf
+  expect: exports the compiled cited research deliverable in PDF format
+  persona: owner@acme.test
+- screen: S35
+  route: /research
+  testid: research-cancel-btn
+  expect: cancels an active research bundle via cancelResearchBundle
+  persona: owner@acme.test
+- screen: S36
+  route: /storage
+  testid: storage-tier-default-select
+  expect: selects default storage tier (cloud or host)
+  persona: owner@acme.test
+- screen: S36
+  route: /storage
+  testid: storage-cache-cap-input
+  expect: edits the per-device local cache quota cap in GB
+  persona: owner@acme.test
+- screen: S36
+  route: /storage
+  testid: storage-cache-save-btn
+  expect: persists storage tier and quota cap via putStoragePolicy
+  persona: owner@acme.test
+- screen: S36
+  route: /storage
+  testid: storage-category-filter-artifacts
+  expect: filters tiered storage objects to the artifacts category
+  persona: owner@acme.test
+- screen: S36
+  route: /storage
+  testid: storage-object-pin
+  expect: toggles object pin protection via pinStorageObject or unpinStorageObject
+  persona: owner@acme.test
+- screen: S36
+  route: /storage
+  testid: storage-clear-cache-btn
+  expect: clears safe managed local cache categories while keeping browser_auth_profiles protected
+  persona: owner@acme.test
+- screen: S36
+  route: /storage
+  testid: storage-clear-category
+  expect: clears only the currently filtered safe cache category
+  persona: owner@acme.test
+- screen: S37
+  route: /integrations
+  testid: integration-top20-card
+  expect: displays Top-20 connector card metadata and trust tier
+  persona: owner@acme.test
+- screen: S37
+  route: /integrations
+  testid: integration-connect-btn
+  expect: opens guided connector onboarding dialog with vault references or OAuth PKCE
+  persona: owner@acme.test
+- screen: S37
+  route: /integrations
+  testid: integration-top20-connect
+  expect: registers the selected connector and starts OAuth when applicable
+  persona: owner@acme.test
+- screen: S37
+  route: /integrations
+  testid: integration-discover-input
+  expect: enters a domain to probe for digital connector candidates
+  persona: owner@acme.test
+- screen: S37
+  route: /integrations
+  testid: integration-discover-btn
+  expect: probes domain candidates via discoverDomainIntegrations without auto-installing
+  persona: owner@acme.test
+- screen: S37
+  route: /integrations
+  testid: integration-consent-approve
+  expect: records explicit approval for a discovered integration candidate
+  persona: owner@acme.test
+- screen: S37
+  route: /integrations
+  testid: integration-consent-force-browser
+  expect: denies the digital connector candidate and sets Force Browser policy for the domain
+  persona: owner@acme.test
+- screen: S37
+  route: /integrations
+  testid: integration-policy-mode
+  expect: updates per-domain routing mode via putDomainRoutingPolicy
+  persona: owner@acme.test
+- screen: S37
+  route: /integrations
+  testid: integration-policy-force-browser
+  expect: creates or updates a Force Browser routing policy for the entered domain
+  persona: owner@acme.test
+- screen: S38
+  route: /models/profiles
+  testid: profile-new
+  expect: starts creating a new natural-language model profile
+  persona: owner@acme.test
+- screen: S38
+  route: /models/profiles
+  testid: profile-scope-pick
+  expect: selects model profile ownership scope (user, bot, or account)
+  persona: owner@acme.test
+- screen: S38
+  route: /models/profiles
+  testid: profile-save
+  expect: saves profile via createModelProfile or updateModelProfile with optimistic version check
+  persona: owner@acme.test
+- screen: S38
+  route: /models/profiles
+  testid: profile-delete
+  expect: deletes the selected model profile via deleteModelProfile
+  persona: owner@acme.test
+- screen: S38
+  route: /models/profiles
+  testid: profile-test-run
+  expect: dry-runs the profile against a sample prompt via testModelProfile
+  persona: owner@acme.test
+- screen: S38
+  route: /portal/model-governance
+  testid: policy-lock-mode-pick
+  expect: selects account model governance lock mode
+  persona: owner@acme.test
+- screen: S38
+  route: /portal/model-governance
+  testid: policy-locked-profile-pick
+  expect: picks the mandatory org account profile when lock mode is profile_locked
+  persona: owner@acme.test
+- screen: S38
+  route: /portal/model-governance
+  testid: policy-allow-local-toggle
+  expect: toggles whether local and BYOK models are allowed by org policy
+  persona: owner@acme.test
+- screen: S38
+  route: /portal/model-governance
+  testid: policy-allow-custom-toggle
+  expect: toggles whether users can author custom natural-language profile text
+  persona: owner@acme.test
+- screen: S38
+  route: /portal/model-governance
+  testid: policy-save
+  expect: saves account model governance policy via putAccountModelPolicy
+  persona: owner@acme.test

@@ -78,6 +78,10 @@ import {
 } from '../routes/auth-app-complete';
 import { PortalTokenPoliciesPage } from '../routes/portal-token-policies';
 import { SettingsProfileScreen } from '../routes/settings-profile';
+import { ResearchScreen } from '../routes/research/route';
+import { StorageScreen } from '../routes/storage/route';
+import { IntegrationsScreen } from '../routes/integrations/route';
+import { ModelProfilesScreen } from '../routes/model-profiles/route';
 
 export {
   SHELL_NAV_ITEMS,
@@ -90,6 +94,74 @@ export {
 } from './routes';
 
 export type ScreenOverrides = Partial<Record<ScreenId, ComponentType>>;
+
+function renderDefaultProtectedScreen(def: ScreenRouteDefinition) {
+  if (def.id === 'S35') {
+    return <ResearchScreen />;
+  }
+  if (def.id === 'S36') {
+    return <StorageScreen />;
+  }
+  if (def.id === 'S37') {
+    return <IntegrationsScreen />;
+  }
+  if (def.id === 'S38') {
+    return <ModelProfilesScreen initialTab="profiles" />;
+  }
+  return <ShellScreenView definition={def} />;
+}
+
+interface CapabilityNavItem {
+  readonly id: string;
+  readonly label: string;
+  readonly to: string;
+  readonly section: NavSection;
+  readonly testId: string;
+  readonly requiredPermissions: readonly { readonly obj: string; readonly act: string }[];
+}
+
+const CAPABILITY_NAV_ITEMS: readonly CapabilityNavItem[] = [
+  {
+    id: 'S35',
+    label: 'Research',
+    to: '/research',
+    section: 'workspace',
+    testId: 'nav-research',
+    requiredPermissions: [{ obj: 'research', act: 'read' }],
+  },
+  {
+    id: 'S36',
+    label: 'Storage',
+    to: '/storage',
+    section: 'workspace',
+    testId: 'nav-storage',
+    requiredPermissions: [{ obj: 'storage', act: 'read' }],
+  },
+  {
+    id: 'S37',
+    label: 'Integrations',
+    to: '/integrations',
+    section: 'workspace',
+    testId: 'nav-integrations',
+    requiredPermissions: [{ obj: 'integration_policy', act: 'read' }],
+  },
+  {
+    id: 'S38',
+    label: 'Model Profiles',
+    to: '/models/profiles',
+    section: 'workspace',
+    testId: 'nav-model-profiles',
+    requiredPermissions: [{ obj: 'model_profile', act: 'read' }],
+  },
+  {
+    id: 'S38-gov',
+    label: 'Model Governance',
+    to: '/portal/model-governance',
+    section: 'portal',
+    testId: 'nav-model-governance',
+    requiredPermissions: [{ obj: 'model_policy', act: 'admin' }],
+  },
+] as const;
 
 export interface AppRouterContext {
   auth: AuthController;
@@ -380,7 +452,7 @@ export function ShellScreenView({
 function CommandPalette({
   items,
 }: {
-  items: readonly ShellNavItem[];
+  items: readonly (ShellNavItem | CapabilityNavItem)[];
 }) {
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
@@ -488,7 +560,7 @@ function ProtectedShellLayout({ initialTheme = 'dark' }: { initialTheme?: ShellT
 
   const permittedNavItems = useMemo(
     () =>
-      SHELL_NAV_ITEMS.filter((item) =>
+      [...SHELL_NAV_ITEMS, ...CAPABILITY_NAV_ITEMS].filter((item) =>
         auth.hasAnyPermission(item.requiredPermissions),
       ),
     [auth],
@@ -769,7 +841,7 @@ export function createAppRouter({
             </PermissionGate>
           );
         }
-        return <ShellScreenView definition={def} />;
+        return renderDefaultProtectedScreen(def);
       },
     }),
   );
@@ -827,10 +899,25 @@ export function createAppRouter({
     },
   });
 
+  // S38 Org Model Governance portal route alias.
+  const modelGovernanceRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/portal/model-governance',
+    component: () => {
+      const Custom = screens?.S38;
+      return Custom ? <Custom /> : <ModelProfilesScreen initialTab="governance" />;
+    },
+  });
+
   const routeTree = rootRoute.addChildren([
     loginRoute,
     healthRoute,
-    protectedLayoutRoute.addChildren([...protectedRoutes, adminHealthRoute, authAppCompleteRoute]),
+    protectedLayoutRoute.addChildren([
+      ...protectedRoutes,
+      adminHealthRoute,
+      authAppCompleteRoute,
+      modelGovernanceRoute,
+    ]),
   ]);
 
   return createRouter({

@@ -528,25 +528,27 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `routing-rule-save` | saves policy and rules with optimistic `version` check |
 | `routing-preview-run` | simulates URL + host online/offline state and shows winning tier, backend, and fallback action |
 
-## S35 Research Gatherer (planned — `CR-009`, `D-054`; `S34` reserved by `CR-007`)
+## S35 Research Gatherer (`CR-009`, `D-054`; `S34` reserved by `CR-007`)
 
-- Route: `/research` · Clients: FW · Tickets: CAP-RESEARCH-FL, CAP-RESEARCH-WEB
+- Route: `/research` · Clients: FW · Tickets: CAP-RESEARCH-FL, CAP-RESEARCH-WEB (`apps/web/src/routes/research/`)
 - Job: Launch deep multi-source Research Mode runs, inspect sub-questions, source tree, citations, and contradiction cross-checks, and export compiled Markdown/HTML/PDF deliverables.
-- Binds to: `listResearchBundles`, `getResearchBundle`, `createResearchBundle`, `cancelResearchBundle`, `exportResearchArtifact`
+- Binds to: `listResearchBundles`, `getResearchBundle`, `createResearchBundle`, `cancelResearchBundle`, `exportResearchArtifact`, `research.bundle.updated`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
 | --- | --- |
-| `research-new-btn` | opens new research bundle dialog / launches Research Mode run |
-| `research-bundle-row-<id>` | opens research bundle detail (sub-questions, sources, citations, contradictions) |
+| `research-new-btn` | opens new research bundle dialog |
+| `research-new-run` | submits and dispatches a new Special Research Mode bundle |
+| `research-bundle-row-<id>` | opens research bundle detail (sub-questions, tainted sources, citations, contradictions) |
+| `research-source-inspect-<id>` / `research-source-inspect` | opens the read-only tainted source snapshot metadata panel |
 | `research-export-md` | downloads compiled Markdown deliverable |
 | `research-export-html` | downloads compiled HTML deliverable |
 | `research-export-pdf` | downloads compiled PDF deliverable |
 | `research-cancel-btn` | cancels an active Gatherer run |
 
-## S36 Storage & Local Cache (planned — `CR-009`, `D-057`)
+## S36 Storage & Local Cache (`CR-009`, `D-057`)
 
-- Route: `/storage` · Clients: FW · Tickets: CAP-STORAGE-UI
+- Route: `/storage` · Clients: FW · Tickets: CAP-CACHE-FL, CAP-CACHE-WEB (`apps/web/src/routes/storage/`)
 - Job: Inspect Cloud vs. Host vs. Local Cache usage per device across all 6 categories, adjust default tier and local cache cap, pin/unpin individual objects, and run safe `Clear Cache` without touching protected `browser_auth_profiles`.
 - Binds to: `getStorageSummary`, `listStorageObjects`, `putStoragePolicy`, `pinStorageObject`, `unpinStorageObject`, `clearLocalCache`
 - States: loading, empty, error, ready, offline
@@ -555,27 +557,30 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | --- | --- |
 | `storage-tier-default-select` | selects default storage tier (`cloud` / `host`) for device |
 | `storage-cache-cap-input` | configures device local cache cap (GB) |
-| `storage-cache-save-btn` | saves storage tier and cache cap policy |
-| `storage-category-filter-<cat>` | filters cached objects by category (`artifacts\|recordings\|browser_cache\|skill_venvs\|offline_db\|logs_temp`) |
-| `storage-object-pin-<sha>` | pins or unpins an individual cached object against LRU eviction |
+| `storage-cache-save-btn` | saves storage tier and cache cap policy (`storage:admin`) |
+| `storage-category-filter-<cat>` | filters cached objects by category (`all\|artifacts\|recordings\|browser_cache\|skill_venvs\|offline_db\|logs_temp`) |
+| `storage-clear-category` | opens safe clear confirmation for the currently filtered cache category (`storage:write`) |
+| `storage-object-pin-<sha>` | pins or unpins an individual cached object against LRU eviction (`storage:write`) |
 | `storage-clear-cache-btn` | clears evictable unpinned cache after confirmation (never deletes `browser_auth_profiles` or pinned items) |
 
-## S37 Top 20 Integrations & Discovery Policies (planned — `CR-009`, `D-053`, `D-058`)
+## S37 Top 20 Integrations & Discovery Policies (`CR-009`, `D-053`, `D-058`)
 
-- Route: `/integrations` · Clients: FW · Tickets: CAP-INTEGRATIONS-UI
+- Route: `/integrations` · Clients: FW · Tickets: CAP-INTEGRATIONS-FL, CAP-INTEGRATIONS-WEB (`apps/web/src/routes/integrations/`)
 - Job: Connect baked-in Top 20 HuGo default integrations with 1-click setup cards, run multi-protocol domain discovery (Cloud Directory, DNS/Poppy, `.well-known`), approve or deny discovered digital/MCP connectors, and configure per-domain routing policies including explicit `force_browser` overrides (`CR-007` Browser MCP).
-- Binds to: `listTop20Integrations`, `listKnownDirectory`, `listDomainPolicies`, `discoverDomainIntegrations`, `decideDiscoveredIntegration`, `putDomainRoutingPolicy`
+- Binds to: `listTop20Integrations`, `listKnownDirectory`, `listDomainPolicies`, `discoverDomainIntegrations`, `decideDiscoveredIntegration`, `putDomainRoutingPolicy`, `createMcpServer`, `startMcpOAuth`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
 | --- | --- |
-| `integration-top20-card-<id>` | opens 1-click setup drawer for a Top 20 default connector |
-| `integration-connect-btn-<id>` | starts OAuth 2.1 / API key connection flow |
+| `integration-top20-card-<id>` | displays Top 20 default connector card metadata and trust tier |
+| `integration-connect-btn-<id>` | opens guided vault-pointer / OAuth PKCE onboarding dialog for the connector |
+| `integration-top20-connect` | registers the selected Top 20 connector and initiates OAuth PKCE when applicable (`mcp_server:write`) |
 | `integration-discover-input` | accepts a domain to scan via Cloud Directory + DNS/Poppy + `.well-known` |
-| `integration-discover-btn` | triggers on-demand multi-protocol discovery scan |
-| `integration-consent-approve-<id>` | approves discovered digital/MCP connector (`owner`/`admin`, `policy.Decide` + audit) |
+| `integration-discover-btn` | triggers on-demand multi-protocol discovery scan without auto-installing (`integration_policy:write`) |
+| `integration-consent-approve-<id>` | approves discovered digital/MCP connector (`integration_policy:write`, `policy.Decide` + audit) |
 | `integration-consent-force-browser-<domain>` | denies digital connector and pins domain to `force_browser` (`CR-007` Browser MCP) |
-| `integration-policy-mode-<domain>` | updates per-domain routing mode (`digital_preferred\|ask_on_discover\|force_browser\|digital_only`) |
+| `integration-policy-mode-<domain>` | updates per-domain routing mode (`digital_preferred\|ask_on_discover\|force_browser\|digital_only`, `integration_policy:admin`) |
+| `integration-policy-digital` / `integration-policy-ask` / `integration-policy-force-browser` | quick-adds a per-domain routing policy in the selected mode (`integration_policy:admin`) |
 
 ## S38 Model Profiles & Governance (`CR-010`, `D-068`, `D-069`)
 
