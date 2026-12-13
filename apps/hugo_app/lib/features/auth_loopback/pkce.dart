@@ -25,6 +25,18 @@ class PkcePair {
   final String challenge;
 }
 
+/// Parsed query parameters from an OS-delivered `hugo://auth/callback?code=...&state=...` URI.
+@immutable
+class DeepLinkCallback {
+  const DeepLinkCallback({
+    required this.code,
+    required this.state,
+  });
+
+  final String code;
+  final String state;
+}
+
 /// Generates a 256-bit cryptographically random PKCE S256 verifier/challenge pair.
 PkcePair generatePkcePair([Random? rng]) {
   final random = rng ?? Random.secure();
@@ -78,15 +90,48 @@ bool validateLoopbackCallbackUri(Uri uri) {
   return uri.path == kLoopbackCallbackPath;
 }
 
-/// Validates that [uri] is strictly `hugo://auth/callback` with no query or fragment.
-bool validateDeepLinkCallbackUri(Uri uri) {
+/// Validates the base deep-link registration URI (`hugo://auth/callback` with
+/// no query, fragment, userinfo, or port) sent during `startAppAuthHandoff`.
+bool validateDeepLinkBaseUri(Uri uri) {
   return uri.toString() == kDeepLinkCallbackUrl &&
       uri.scheme == 'hugo' &&
       uri.host.toLowerCase() == 'auth' &&
       uri.path == '/callback' &&
       uri.userInfo.isEmpty &&
+      !uri.hasPort &&
       !uri.hasQuery &&
       !uri.hasFragment;
+}
+
+/// Parses an OS-delivered mobile callback `hugo://auth/callback?code=...&state=...`.
+/// Returns `null` when scheme/host/path/port/fragment are invalid or when query
+/// parameters contain anything other than a single non-empty `code` and `state`.
+DeepLinkCallback? parseDeepLinkCallback(Uri uri) {
+  if (uri.scheme != 'hugo' ||
+      uri.host.toLowerCase() != 'auth' ||
+      uri.path != '/callback' ||
+      uri.userInfo.isNotEmpty ||
+      uri.hasPort ||
+      uri.hasFragment) {
+    return null;
+  }
+  final params = uri.queryParametersAll;
+  if (params.length != 2 ||
+      !params.containsKey('code') ||
+      !params.containsKey('state')) {
+    return null;
+  }
+  final codes = params['code']!;
+  final states = params['state']!;
+  if (codes.length != 1 || states.length != 1) {
+    return null;
+  }
+  final code = codes.first.trim();
+  final state = states.first.trim();
+  if (code.isEmpty || state.isEmpty) {
+    return null;
+  }
+  return DeepLinkCallback(code: code, state: state);
 }
 
 /// Returns canonical `<scheme>://<host>[:<port>]` origin for strict CORS matching.

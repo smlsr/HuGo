@@ -34,11 +34,13 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `login-google` | redirects through `ssokit` Google/Gmail OIDC (`idp=google`), signing into an existing verified-email account or JIT-creating a personal account (`CR-017`) |
 | `login-account-pick` | selects an account and opens the roster |
 | `login-error-retry` | returns to the provider list |
-| `app-auth-status` | live status region on `/auth/app-complete` showing `"Signed in — you can return to HuGo"`, manual fallback guidance, or explicit refusal/error (`CR-017`, `CAP-AUTH-WEB-LOOPBACK`) |
+| `app-auth-status` | live status region on `/auth/app-complete` showing `"Signed in — you can return to HuGo"`, `"Opening HuGo app…"`, manual fallback guidance, or explicit refusal/error (`CR-017`, `CAP-AUTH-WEB-LOOPBACK`) |
 | `app-auth-retry-post` | retries the `POST http://127.0.0.1:<port>/auth/callback` handoff from `/auth/app-complete` (`CR-017`, `CAP-AUTH-WEB-LOOPBACK`) |
-| `app-auth-manual-code` | displays the one-time `HUGO-XXXX-XXXX` fallback code on `/auth/app-complete` when loopback POST is unreachable (`CR-017`, `CAP-AUTH-WEB-LOOPBACK`) |
+| `app-auth-open-app` | triggers `hugo://auth/callback?code=...&state=...` for `deep_link` handoffs on `/auth/app-complete` (`CR-017`, `CAP-AUTH-WEB-LOOPBACK`) |
+| `app-auth-manual-code` | displays the one-time `HUGO-XXXX-XXXX` fallback code on `/auth/app-complete` when loopback POST is unreachable or as a deep-link backup (`CR-017`, `CAP-AUTH-WEB-LOOPBACK`) |
 | `app-auth-copy-code` | copies the one-time manual fallback code on `/auth/app-complete` and displays `"Copied"` confirmation (`CR-017`, `CAP-AUTH-WEB-LOOPBACK`) |
 | `app-auth-return-web` | returns from `/auth/app-complete` to the HuGo web workspace (`/`) (`CR-017`, `CAP-AUTH-WEB-LOOPBACK`) |
+| `auth_loopback_copy_login_url` | copies the browser sign-in URL (`auth_loopback_login_url`) on Flutter `AuthLoopbackScreen` when launching the system browser fails (also supports explicit `cancelled` phase state alongside loading, empty, error, ready, offline) (`CR-017`, `CAP-AUTH-WEB-LOOPBACK`) |
 
 ## S02 Roster
 

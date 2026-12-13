@@ -13,9 +13,19 @@ import {
 } from '../../components/ui';
 import { useApiClient } from '../../app/api';
 import { useOnlineStatus, usePermissions } from '../../app/auth';
-import { postToLoopback, validateClientCallbackUrl } from './validate';
+import { takePendingHandoff } from './pendingHandoff';
+import {
+  DEEP_LINK_CALLBACK_URL,
+  postToLoopback,
+  validateClientCallbackUrl,
+} from './validate';
 
 type CompleteResponse = components['schemas']['AppAuthHandoffCompleteResponse'];
+
+type CompleteOutcome =
+  | { readonly kind: 'ok'; readonly data: CompleteResponse }
+  | { readonly kind: 'err'; readonly detail: string }
+  | { readonly kind: 'net' };
 
 type DeliveryPhase =
   | 'idle'
@@ -32,6 +42,8 @@ export interface AuthAppCompletePageProps {
   accountId?: string;
   /** Injectable fetch function for the browser-to-loopback POST (defaults to `globalThis.fetch`). */
   loopbackFetch?: typeof fetch;
+  /** Injectable launcher for mobile `hugo://auth/callback?code=...&state=...` deep links. */
+  openDeepLink?: (url: string) => void;
   /** Injectable clipboard writer (defaults to `navigator.clipboard.writeText`). */
   writeClipboard?: (text: string) => Promise<void>;
   /** Navigation handler for the "Return to HuGo Web" button. */
@@ -43,6 +55,19 @@ function defaultWriteClipboard(text: string): Promise<void> {
     return navigator.clipboard.writeText(text);
   }
   return Promise.reject(new Error('Clipboard API unavailable'));
+}
+
+function defaultOpenDeepLink(url: string): void {
+  if (typeof window !== 'undefined') {
+    window.location.assign(url);
+  }
+}
+
+function buildDeepLinkUrl(exchangeCode: string, stateKey: string): string {
+  const url = new URL(DEEP_LINK_CALLBACK_URL);
+  url.searchParams.set('code', exchangeCode);
+  url.searchParams.set('state', stateKey);
+  return url.toString();
 }
 
 function statusPillForPhase(
@@ -76,6 +101,7 @@ export function AuthAppCompletePage({
   handoffId,
   accountId,
   loopbackFetch = fetch,
+  openDeepLink = defaultOpenDeepLink,
   writeClipboard = defaultWriteClipboard,
   onReturnWeb,
 }: AuthAppCompletePageProps) {
@@ -90,11 +116,22 @@ export function AuthAppCompletePage({
     normalizedHandoffId ? 'completing' : 'idle',
   );
   const [completion, setCompletion] = useState<CompleteResponse | null>(null);
+  const [deepLinkTarget, setDeepLinkTarget] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [deliveryNotice, setDeliveryNotice] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
-  const startedHandoffRef = useRef<string | null>(null);
+  // Share one single-use completion promise across React StrictMode remounts
+  // and guard delivery once handled so online/permission flips never re-POST.
+  const inflightRef = useRef<{ id: string; promise: Promise<CompleteOutcome> } | null>(
+    null,
+  );
+  const handledRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    // Clear any pending handoff persisted before login once the completion screen mounts.
+    takePendingHandoff();
+  }, []);
 
   const deliverToLoopback = useCallback(
     async (data: CompleteResponse) => {
@@ -117,9 +154,12 @@ export function AuthAppCompletePage({
       }
 
       if (data.callback_mode === 'deep_link') {
+        const launchUrl = buildDeepLinkUrl(data.exchange_code, data.state_key);
+        setDeepLinkTarget(launchUrl);
+        openDeepLink(launchUrl);
         setPhase('delivered');
         setDeliveryNotice(
-          'Signed in — you can return to HuGo. If the mobile app did not reopen automatically, enter the one-time code below.',
+          'Signed in — you can return to HuGo. If the mobile app did not reopen automatically, tap Open HuGo app or enter the one-time code below.',
         );
         return;
       }
@@ -145,7 +185,7 @@ export function AuthAppCompletePage({
         );
       }
     },
-    [loopbackFetch],
+    [loopbackFetch, openDeepLink],
   );
 
   useEffect(() => {
@@ -156,45 +196,64 @@ export function AuthAppCompletePage({
     if (!online || !permissionsLoaded || !canComplete) {
       return;
     }
-    if (startedHandoffRef.current === normalizedHandoffId) {
+    if (handledRef.current === normalizedHandoffId) {
       return;
     }
-    startedHandoffRef.current = normalizedHandoffId;
+
+    if (inflightRef.current?.id !== normalizedHandoffId) {
+      const promise: Promise<CompleteOutcome> = api
+        .POST('/api/v1/auth/app/handoffs/{handoffId}/complete', {
+          params: { path: { handoffId: normalizedHandoffId } },
+          body: accountId ? { account_id: accountId } : {},
+        })
+        .then(
+          (res): CompleteOutcome => {
+            if (res.error || !res.data) {
+              const problem = res.error as { detail?: string; code?: string } | undefined;
+              return {
+                kind: 'err',
+                detail:
+                  problem?.detail ??
+                  'This app sign-in request has expired or was already used. Start sign-in again from the HuGo app.',
+              };
+            }
+            return { kind: 'ok', data: res.data };
+          },
+          (): CompleteOutcome => ({ kind: 'net' }),
+        );
+      inflightRef.current = { id: normalizedHandoffId, promise };
+    }
 
     let cancelled = false;
     setPhase('completing');
     setErrorMessage(null);
 
-    void (async () => {
-      try {
-        const res = await api.POST(
-          '/api/v1/auth/app/handoffs/{handoffId}/complete',
-          {
-            params: { path: { handoffId: normalizedHandoffId } },
-            body: accountId ? { account_id: accountId } : {},
-          },
-        );
-        if (cancelled) {
-          return;
-        }
-        if (res.error || !res.data) {
-          const problem = res.error as { detail?: string; code?: string } | undefined;
+    void inflightRef.current.promise.then(async (outcome) => {
+      if (cancelled || handledRef.current === normalizedHandoffId) {
+        return;
+      }
+      handledRef.current = normalizedHandoffId;
+      switch (outcome.kind) {
+        case 'ok':
+          setCompletion(outcome.data);
+          await deliverToLoopback(outcome.data);
+          break;
+        case 'err':
+          setPhase('error');
+          setErrorMessage(outcome.detail);
+          break;
+        case 'net':
           setPhase('error');
           setErrorMessage(
-            problem?.detail ??
-              'This app sign-in request has expired or was already used. Start sign-in again from the HuGo app.',
+            'Could not complete app sign-in. Check your connection and try again.',
           );
-          return;
-        }
-        setCompletion(res.data);
-        await deliverToLoopback(res.data);
-      } catch {
-        if (!cancelled) {
-          setPhase('error');
-          setErrorMessage('Could not complete app sign-in. Check your connection and try again.');
+          break;
+        default: {
+          const _exhaustive: never = outcome;
+          return _exhaustive;
         }
       }
-    })();
+    });
 
     return () => {
       cancelled = true;
@@ -214,6 +273,13 @@ export function AuthAppCompletePage({
       return;
     }
     void deliverToLoopback(completion);
+  };
+
+  const handleOpenApp = () => {
+    if (!deepLinkTarget) {
+      return;
+    }
+    openDeepLink(deepLinkTarget);
   };
 
   const handleCopyCode = () => {
@@ -345,6 +411,16 @@ export function AuthAppCompletePage({
                       {completion.manual_code}
                     </code>
                     <div className="flex flex-wrap items-center gap-2">
+                      {completion.callback_mode === 'deep_link' && deepLinkTarget && (
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          data-testid="app-auth-open-app"
+                          onClick={handleOpenApp}
+                        >
+                          Open HuGo app
+                        </Button>
+                      )}
                       <Button
                         variant="outline"
                         size="sm"

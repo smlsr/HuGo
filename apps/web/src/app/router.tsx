@@ -69,7 +69,12 @@ import {
   type ShellTheme,
 } from './routes';
 import { VersionFooter, fetchFleetHealthFromApi } from './VersionFooter';
-import { AuthAppCompletePage } from '../routes/auth-app-complete';
+import {
+  AuthAppCompletePage,
+  isValidHandoffId,
+  rememberPendingHandoff,
+  takePendingHandoff,
+} from '../routes/auth-app-complete';
 
 export {
   SHELL_NAV_ITEMS,
@@ -649,11 +654,12 @@ export function createAppRouter({
     getParentRoute: () => rootRoute,
     path: '/login',
     validateSearch: (search: Record<string, unknown>): { redirect?: string; handoff?: string } => {
-      const handoff =
-        typeof search.handoff === 'string' && search.handoff.trim() !== ''
-          ? search.handoff.trim()
-          : undefined;
-      const safe = sanitizeRedirectPath(search.redirect);
+      const handoff = isValidHandoffId(search.handoff)
+        ? search.handoff.trim()
+        : undefined;
+      const safe =
+        sanitizeRedirectPath(search.redirect) ??
+        (handoff ? `/auth/app-complete?handoff=${handoff}` : undefined);
       return {
         ...(safe ? { redirect: safe } : {}),
         ...(handoff ? { handoff } : {}),
@@ -661,8 +667,10 @@ export function createAppRouter({
     },
     beforeLoad: async ({ context, search }) => {
       if (search.handoff) {
+        rememberPendingHandoff(search.handoff);
         const state = await context.auth.ensureLoaded();
         if (state.status === 'authenticated') {
+          takePendingHandoff();
           throw redirect({
             to: '/auth/app-complete',
             search: { handoff: search.handoff },
@@ -697,6 +705,15 @@ export function createAppRouter({
           to: '/login',
           search: safeRedirect ? { redirect: safeRedirect } : {},
         });
+      }
+      if (state.status === 'authenticated' && location.pathname !== '/auth/app-complete') {
+        const pendingHandoff = takePendingHandoff();
+        if (pendingHandoff) {
+          throw redirect({
+            to: '/auth/app-complete',
+            search: { handoff: pendingHandoff },
+          });
+        }
       }
     },
     component: () => <ProtectedShellLayout initialTheme={initialTheme} />,

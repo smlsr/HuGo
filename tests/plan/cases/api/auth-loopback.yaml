@@ -88,6 +88,40 @@ cases:
       code: forbidden
       status: 403
 
+  - id: CAP-AUTH-WEB-LOOPBACK-AC2-start-deep-link
+    name: startAppAuthHandoff accepts hugo://auth/callback for mobile deep_link handoffs
+    operationId: startAppAuthHandoff
+    area: auth
+    tags: [auth, CAP-AUTH-WEB-LOOPBACK, AC2]
+    method: POST
+    path: /api/v1/auth/app/handoffs
+    persona: anonymous
+    body:
+      client_kind: mobile_ios
+      callback_mode: deep_link
+      callback_url: hugo://auth/callback
+      code_challenge: E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM
+      code_challenge_method: S256
+      state_key: st_contract_test_state_key_mobile
+      token_class: interactive_app
+    expected_status: 201
+
+  - id: CAP-AUTH-WEB-LOOPBACK-AC3-complete-override-cross-tenant-404
+    name: completeAppAuthHandoff returns 404 when account_id override targets a foreign tenant
+    operationId: completeAppAuthHandoff
+    area: auth
+    tags: [auth, CAP-AUTH-WEB-LOOPBACK, AC3]
+    method: POST
+    path: /api/v1/auth/app/handoffs/01J00000000000000000000999/complete
+    persona: owner@acme.test
+    account: acme
+    body:
+      account_id: 01J00000000000000000000020
+    expected_status: 404
+    expected_json:
+      code: not_found
+      status: 404
+
   - id: CAP-AUTH-WEB-LOOPBACK-AC3-exchange-uniform-refusal
     name: exchangeAppAuthHandoff returns uniform 401 invalid_credentials for invalid/replayed handoff
     operationId: exchangeAppAuthHandoff

@@ -60,8 +60,13 @@ type HandlerConfig struct {
 	EnforcerResolver EnforcerResolver
 	Auditor          enforcer.AuditRecorder
 	RateLimiter      *httpx.RateLimiter
-	Clock            ports.Clock
-	Logger           *slog.Logger
+	// TrustedProxies optionally lists reverse-proxy CIDRs from which
+	// X-Forwarded-For is consulted right-to-left for client IP. When empty
+	// (default), only r.RemoteAddr (httpx.ClientIP) is used so callers cannot
+	// spoof X-Forwarded-For to bypass per-IP rate limits.
+	TrustedProxies []*net.IPNet
+	Clock          ports.Clock
+	Logger         *slog.Logger
 }
 
 // Handler serves `startAppAuthHandoff`, `completeAppAuthHandoff`, and
@@ -73,8 +78,45 @@ type Handler struct {
 	enforcerResolver EnforcerResolver
 	auditor          enforcer.AuditRecorder
 	limiter          *httpx.RateLimiter
+	trustedProxies   []*net.IPNet
 	clock            ports.Clock
 	logger           *slog.Logger
+}
+
+// ParseTrustedProxies parses a comma-separated list of IP addresses or CIDRs
+// (for example `10.0.0.0/8,127.0.0.1`). Malformed entries are ignored so
+// misconfiguration fails closed toward r.RemoteAddr.
+func ParseTrustedProxies(raw string) []*net.IPNet {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	var out []*net.IPNet
+	for _, entry := range strings.Split(raw, ",") {
+		cand := strings.TrimSpace(entry)
+		if cand == "" {
+			continue
+		}
+		if strings.Contains(cand, "/") {
+			_, ipNet, err := net.ParseCIDR(cand)
+			if err == nil && ipNet != nil {
+				out = append(out, ipNet)
+			}
+			continue
+		}
+		ip := net.ParseIP(cand)
+		if ip == nil {
+			continue
+		}
+		bits := 32
+		if ip.To4() == nil {
+			bits = 128
+		} else {
+			ip = ip.To4()
+		}
+		out = append(out, &net.IPNet{IP: ip, Mask: net.CIDRMask(bits, bits)})
+	}
+	return out
 }
 
 // NewHandler constructs a Handler from cfg.
@@ -109,6 +151,7 @@ func NewHandler(cfg HandlerConfig) (*Handler, error) {
 		enforcerResolver: cfg.EnforcerResolver,
 		auditor:          cfg.Auditor,
 		limiter:          limiter,
+		trustedProxies:   append([]*net.IPNet(nil), cfg.TrustedProxies...),
 		clock:            clk,
 		logger:           logger,
 	}, nil
@@ -172,22 +215,59 @@ func (h *Handler) CompleteAppAuthHandoff(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
+	var body gen.AppAuthHandoffCompleteRequest
+	if !decodeJSONBody(w, r, &body, false) {
+		return
+	}
+
+	userID := strings.TrimSpace(principal.UserID)
+	if userID == "" && strings.HasPrefix(principal.Subject, "user:") {
+		userID = strings.TrimPrefix(principal.Subject, "user:")
+	}
+
+	caller := loopback.CallerIdentity{
+		UserID:      userID,
+		AccountID:   principal.AccountID,
+		AccountSlug: principal.AccountSlug,
+		Email:       principal.Email,
+		DisplayName: principal.DisplayName,
+	}
+
 	authz, concreteEnf := h.resolveAuthorizer()
 	if authz == nil {
 		writeServiceUnavailable(w, r)
 		return
 	}
 
-	allowed, enfErr := authz.Enforce(ctx, principal.Subject, principal.Domain(), AuthzObj, AuthzActWrite)
+	target, resolveErr := h.service.ResolveTargetAccount(ctx, caller, body.AccountId)
+	if resolveErr != nil {
+		switch {
+		case errors.Is(resolveErr, loopback.ErrCrossTenantAccount):
+			enforcer.RejectCrossTenant(w, r, principal, AuthzObj, AuthzActWrite, h.auditor, concreteEnf, h.logger)
+		case errors.Is(resolveErr, loopback.ErrInvalidCredentials):
+			writeUniformAuthRefusal(w, r)
+		default:
+			h.logOutcome(ctx, slog.LevelError, principal.AccountID, "http_complete_resolve_account_error")
+			httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, httpx.Problem{
+				Status: http.StatusInternalServerError,
+				Code:   httpx.CodeInternal,
+				Detail: "failed to complete app auth handoff",
+			})
+		}
+		return
+	}
+
+	targetDomain := enforcer.DomainForAccount(target.AccountID)
+	allowed, enfErr := authz.Enforce(ctx, principal.Subject, targetDomain, AuthzObj, AuthzActWrite)
 	if enfErr != nil {
-		h.logOutcome(ctx, slog.LevelError, principal.AccountID, "http_complete_authz_error")
+		h.logOutcome(ctx, slog.LevelError, target.AccountID, "http_complete_authz_error")
 		writeServiceUnavailable(w, r)
 		return
 	}
 	if !allowed {
 		h.recordRefusalAudit(ctx, enforcer.RefusalAuditEvent{
 			At:        h.clock.Now().UTC(),
-			AccountID: principal.AccountID,
+			AccountID: target.AccountID,
 			Actor:     principal.Subject,
 			Obj:       AuthzObj,
 			Act:       AuthzActWrite,
@@ -205,23 +285,16 @@ func (h *Handler) CompleteAppAuthHandoff(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	var body gen.AppAuthHandoffCompleteRequest
-	if !decodeJSONBody(w, r, &body, false) {
-		return
+	targetCaller := loopback.CallerIdentity{
+		UserID:      target.UserID,
+		AccountID:   target.AccountID,
+		AccountSlug: target.AccountSlug,
+		Email:       target.Email,
+		DisplayName: target.DisplayName,
 	}
+	body.AccountId = nil
 
-	userID := strings.TrimSpace(principal.UserID)
-	if userID == "" && strings.HasPrefix(principal.Subject, "user:") {
-		userID = strings.TrimPrefix(principal.Subject, "user:")
-	}
-
-	resp, err := h.service.Complete(ctx, handoffId, loopback.CallerIdentity{
-		UserID:      userID,
-		AccountID:   principal.AccountID,
-		AccountSlug: principal.AccountSlug,
-		Email:       principal.Email,
-		DisplayName: principal.DisplayName,
-	}, body)
+	resp, err := h.service.Complete(ctx, handoffId, targetCaller, body)
 	if err != nil {
 		switch {
 		case errors.Is(err, loopback.ErrCrossTenantAccount):
@@ -305,7 +378,7 @@ func (h *Handler) allowPublicRate(w http.ResponseWriter, r *http.Request) bool {
 	if h == nil || h.limiter == nil {
 		return true
 	}
-	key := clientRateKey(r)
+	key := "ip:" + h.clientIP(r)
 	allowed, _, retryAfter := h.limiter.Allow(key)
 	if allowed {
 		return true
@@ -323,26 +396,48 @@ func (h *Handler) allowPublicRate(w http.ResponseWriter, r *http.Request) bool {
 	return false
 }
 
-func clientRateKey(r *http.Request) string {
-	if r == nil {
-		return "unknown"
+// clientIP extracts the caller IP safely. When TrustedProxies is empty
+// (default), it delegates strictly to httpx.ClientIP (r.RemoteAddr) so spoofed
+// X-Forwarded-For headers cannot bypass per-IP rate limiting. When
+// TrustedProxies is configured and r.RemoteAddr belongs to a trusted proxy, it
+// walks all X-Forwarded-For lines right-to-left and returns the rightmost
+// untrusted IP (matching internal/cloud/fleet/handler.go).
+func (h *Handler) clientIP(r *http.Request) string {
+	remote := httpx.ClientIP(r)
+	if r == nil || len(h.trustedProxies) == 0 {
+		return remote
 	}
-	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-		if idx := strings.IndexByte(xff, ','); idx >= 0 {
-			xff = strings.TrimSpace(xff[:idx])
+	remoteIP := net.ParseIP(remote)
+	if remoteIP == nil || !h.isTrustedProxy(remoteIP) {
+		return remote
+	}
+	lines := r.Header.Values("X-Forwarded-For")
+	for li := len(lines) - 1; li >= 0; li-- {
+		parts := strings.Split(lines[li], ",")
+		for i := len(parts) - 1; i >= 0; i-- {
+			cand := strings.TrimSpace(parts[i])
+			if cand == "" {
+				continue
+			}
+			ip := net.ParseIP(cand)
+			if ip == nil {
+				return remote
+			}
+			if !h.isTrustedProxy(ip) {
+				return ip.String()
+			}
 		}
-		if xff != "" {
-			return "ip:" + xff
+	}
+	return remote
+}
+
+func (h *Handler) isTrustedProxy(ip net.IP) bool {
+	for _, cidr := range h.trustedProxies {
+		if cidr != nil && cidr.Contains(ip) {
+			return true
 		}
 	}
-	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
-	if err == nil && host != "" {
-		return "ip:" + host
-	}
-	if ra := strings.TrimSpace(r.RemoteAddr); ra != "" {
-		return "ip:" + ra
-	}
-	return "unknown"
+	return false
 }
 
 func (h *Handler) resolveAuthorizer() (Authorizer, *enforcer.Enforcer) {

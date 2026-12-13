@@ -34,6 +34,12 @@ const (
 	// HandoffKeyHeader is the optional custom header checked alongside body.state_key.
 	HandoffKeyHeader = "X-Hugo-Handoff-Key"
 
+	// DefaultSessionTokenRef matches cmd/hugo/core.SessionTokenSecretRef.
+	DefaultSessionTokenRef = "keychain:hugo/session_token"
+
+	// DefaultRefreshTokenRef matches cmd/hugo/core.RefreshTokenSecretRef.
+	DefaultRefreshTokenRef = "keychain:hugo/refresh_token"
+
 	maxCallbackBodyBytes = 16 * 1024
 )
 
@@ -228,8 +234,11 @@ type Config struct {
 	// Secrets stores the resulting session credentials without writing tokens to stdout.
 	Secrets ports.Secrets
 
-	// SecretNamespace is the account/profile key prefix in ports.Secrets (default: "cli.session").
-	SecretNamespace string
+	// SessionTokenRef is the ports.Secrets ref for the access token (default: DefaultSessionTokenRef).
+	SessionTokenRef string
+
+	// RefreshTokenRef is the ports.Secrets ref for the refresh token (default: DefaultRefreshTokenRef).
+	RefreshTokenRef string
 
 	// DeviceName is an optional human label passed to `startAppAuthHandoff`.
 	DeviceName string
@@ -372,7 +381,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		return nil, err
 	}
 
-	if err := persistSession(runCtx, cfg.Secrets, cfg.SecretNamespace, sess); err != nil {
+	if err := persistSession(runCtx, cfg.Secrets, cfg.SessionTokenRef, cfg.RefreshTokenRef, sess); err != nil {
 		return nil, err
 	}
 
@@ -492,34 +501,26 @@ func postJSON(ctx context.Context, client *http.Client, endpoint string, body an
 	return json.Unmarshal(respBody, dst)
 }
 
-func persistSession(ctx context.Context, secrets ports.Secrets, namespace string, sess gen.Session) error {
-	ns := strings.TrimSpace(namespace)
-	if ns == "" {
-		ns = "keychain:cli.session"
+func persistSession(ctx context.Context, secrets ports.Secrets, sessionRef, refreshRef string, sess gen.Session) error {
+	sRef := strings.TrimSpace(sessionRef)
+	if sRef == "" {
+		sRef = DefaultSessionTokenRef
 	}
-	if !strings.Contains(ns, ":") {
-		ns = "keychain:" + ns
+	rRef := strings.TrimSpace(refreshRef)
+	if rRef == "" {
+		rRef = DefaultRefreshTokenRef
 	}
 	if sess.AccessToken != nil && *sess.AccessToken != "" {
-		if err := secrets.Put(ctx, ns+".access_token", *sess.AccessToken); err != nil {
+		if err := secrets.Put(ctx, sRef, *sess.AccessToken); err != nil {
 			return err
 		}
 	}
 	if sess.RefreshToken != nil && *sess.RefreshToken != "" {
-		if err := secrets.Put(ctx, ns+".refresh_token", *sess.RefreshToken); err != nil {
+		if err := secrets.Put(ctx, rRef, *sess.RefreshToken); err != nil {
 			return err
 		}
 	}
-	meta, err := json.Marshal(map[string]any{
-		"account_id":  sess.AccountId,
-		"user_id":     sess.UserId,
-		"token_class": sess.TokenClass,
-		"expires_at":  sess.ExpiresAt,
-	})
-	if err != nil {
-		return err
-	}
-	return secrets.Put(ctx, ns+".meta", string(meta))
+	return nil
 }
 
 func canonicalOrigin(rawURL string) (string, error) {
@@ -527,10 +528,34 @@ func canonicalOrigin(rawURL string) (string, error) {
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return "", fmt.Errorf("%w: invalid cloud origin URL", ports.ErrInvalidInput)
 	}
-	if u.Scheme != "http" && u.Scheme != "https" {
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
 		return "", fmt.Errorf("%w: cloud origin scheme must be http or https", ports.ErrInvalidInput)
 	}
-	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host), nil
+	if u.User != nil {
+		return "", fmt.Errorf("%w: cloud origin must not include userinfo", ports.ErrInvalidInput)
+	}
+	if u.Path != "" && u.Path != "/" {
+		return "", fmt.Errorf("%w: cloud origin must not include a path", ports.ErrInvalidInput)
+	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		return "", fmt.Errorf("%w: cloud origin must not include query or fragment", ports.ErrInvalidInput)
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "" {
+		return "", fmt.Errorf("%w: invalid cloud origin host", ports.ErrInvalidInput)
+	}
+	port := u.Port()
+	if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+		port = ""
+	}
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if port != "" {
+		host += ":" + port
+	}
+	return scheme + "://" + host, nil
 }
 
 func constantTimeEqual(a, b string) bool {

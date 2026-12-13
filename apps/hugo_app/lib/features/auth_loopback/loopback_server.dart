@@ -39,6 +39,7 @@ class LoopbackAuthServer {
       Completer<LoopbackCallbackPayload?>();
 
   String? _expectedHandoffId;
+  bool _accepted = false;
   bool _closed = false;
 
   /// Binds an ephemeral local TCP port on `127.0.0.1`.
@@ -71,7 +72,8 @@ class LoopbackAuthServer {
     _expectedHandoffId = handoffId.trim();
   }
 
-  /// Future resolving when one valid callback POST arrives, or `null` if closed first.
+  /// Future resolving when one valid callback POST arrives and its HTTP 200
+  /// response has been flushed and closed, or `null` if closed first.
   Future<LoopbackCallbackPayload?> get onCallback => _completer.future;
 
   Future<void> close() async {
@@ -188,23 +190,28 @@ class LoopbackAuthServer {
       handoffId = expectedId;
     }
 
-    if (_completer.isCompleted) {
+    if (_accepted) {
       response.statusCode = HttpStatus.conflict;
       await response.close();
       return;
     }
+    _accepted = true;
 
-    _completer.complete(
-      LoopbackCallbackPayload(
-        handoffId: handoffId,
-        exchangeCode: exchangeCode,
-        stateKey: stateKey,
-      ),
+    final payload = LoopbackCallbackPayload(
+      handoffId: handoffId,
+      exchangeCode: exchangeCode,
+      stateKey: stateKey,
     );
 
     response.statusCode = HttpStatus.ok;
     response.headers.contentType = ContentType.json;
     response.write('{"status":"received"}');
     await response.close();
+
+    // Signal completion only after the 200 response has flushed and closed so
+    // immediate server shutdown never RSTs the browser's fetch().
+    if (!_completer.isCompleted) {
+      _completer.complete(payload);
+    }
   }
 }

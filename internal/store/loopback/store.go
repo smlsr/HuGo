@@ -390,6 +390,7 @@ func (s *Store) ConsumeAtomic(
 			Updates(map[string]any{
 				"status":      StatusConsumed,
 				"consumed_at": now,
+				"state_key":   "",
 			})
 		if res.Error != nil {
 			return res.Error

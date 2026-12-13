@@ -1,18 +1,21 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hugo_api/hugo_api.dart';
 import 'package:hugo_app/data/api_provider.dart';
 import 'package:hugo_app/features/auth_loopback/auth_loopback.dart';
+import 'package:material_ui/material_ui.dart';
 
 class _FakeAuthApi extends AuthApi {
-  _FakeAuthApi() : super(Dio());
+  _FakeAuthApi({this.exchangeGate}) : super(Dio());
 
+  final Completer<void>? exchangeGate;
   AppAuthHandoffStartRequest? lastStartRequest;
   AppAuthHandoffExchangeRequest? lastExchangeRequest;
+  int exchangeCalls = 0;
 
   @override
   Future<Response<AppAuthHandoffStartResponse>> startAppAuthHandoff({
@@ -34,8 +37,8 @@ class _FakeAuthApi extends AuthApi {
         handoffId: handoffId,
         loginUrl: 'https://hugo.localtest.me/login?handoff=$handoffId',
         callbackMode: appAuthHandoffStartRequest.callbackMode,
-        expiresIn: 300,
-        expiresAt: DateTime.utc(2026, 12, 12, 12, 5),
+        expiresIn: 600,
+        expiresAt: DateTime.utc(2026, 12, 12, 12, 10),
       ),
     );
   }
@@ -51,7 +54,11 @@ class _FakeAuthApi extends AuthApi {
     ProgressCallback? onSendProgress,
     ProgressCallback? onReceiveProgress,
   }) async {
+    exchangeCalls++;
     lastExchangeRequest = appAuthHandoffExchangeRequest;
+    if (exchangeGate != null) {
+      await exchangeGate!.future;
+    }
     final expectedChallenge = computeS256Challenge(
       appAuthHandoffExchangeRequest.codeVerifier,
     );
@@ -90,7 +97,7 @@ class _FakeAuthApi extends AuthApi {
 class _RealLoopbackHttpOverrides extends HttpOverrides {}
 
 void main() {
-  test('AC1: loopback POST delivers exchange_code, enforces exact-origin CORS, and persists session', () async {
+  test('AC1: loopback POST flushes 200 response cleanly before shutdown, enforces exact-origin CORS, and persists session', () async {
     await HttpOverrides.runWithHttpOverrides(() async {
       final authApi = _FakeAuthApi();
       final tokenStore = InMemoryAuthTokenStore();
@@ -133,9 +140,10 @@ void main() {
         'state_key': startReq.stateKey,
       }));
       final resp = await req.close();
-      await resp.drain<void>();
+      final bodyText = await utf8.decoder.bind(resp).join();
 
       expect(resp.statusCode, HttpStatus.ok);
+      expect(bodyText, '{"status":"received"}');
       expect(
         resp.headers.value('access-control-allow-origin'),
         'https://hugo.localtest.me',
@@ -192,11 +200,158 @@ void main() {
     expect(saved?.accessToken, 'eyJ.fake.interactive.app.token');
   });
 
-  test('AC3: loopback listener refuses GET, wrong Origin, and external callback URIs', () async {
+  test('AC2 (deep_link): parseDeepLinkCallback accepts valid OS callback and rejects malformed URIs', () async {
+    final authApi = _FakeAuthApi();
+    final tokenStore = InMemoryAuthTokenStore();
+    final controller = AuthLoopbackController(
+      authApi: authApi,
+      tokenStore: tokenStore,
+      cloudBaseUri: Uri.parse('https://hugo.localtest.me'),
+      launchBrowser: (_) async => true,
+    );
+    addTearDown(controller.dispose);
+
+    await controller.startSignIn(
+      clientKind: AppAuthClientKind.AppAuthClientKindMobileIos,
+      callbackMode: AppAuthCallbackMode.AppAuthCallbackModeDeepLink,
+    );
+    final stateKey = authApi.lastStartRequest!.stateKey;
+
+    await controller.handleDeepLinkUri(
+      Uri.parse('hugo://auth/callback?code=exc_mobile_ok&state=$stateKey'),
+    );
+    expect(controller.state.phase, AuthLoopbackPhase.signedIn);
+    expect(authApi.lastExchangeRequest?.exchangeCode, 'exc_mobile_ok');
+
+    // Deep-link base URI vs callback query parser edge cases.
+    expect(validateDeepLinkBaseUri(Uri.parse('hugo://auth/callback')), isTrue);
+    expect(validateDeepLinkBaseUri(Uri.parse('hugo://auth/callback?code=a&state=b')), isFalse);
+
+    final valid = parseDeepLinkCallback(Uri.parse('hugo://auth/callback?code=abc&state=xyz'));
+    expect(valid?.code, 'abc');
+    expect(valid?.state, 'xyz');
+
+    expect(parseDeepLinkCallback(Uri.parse('hugo://auth/callback?code=abc&state=xyz#frag')), isNull);
+    expect(parseDeepLinkCallback(Uri.parse('hugo://other/callback?code=abc&state=xyz')), isNull);
+    expect(parseDeepLinkCallback(Uri.parse('hugo://auth/wrong?code=abc&state=xyz')), isNull);
+    expect(parseDeepLinkCallback(Uri.parse('hugo://auth/callback?code=abc&state=xyz&extra=1')), isNull);
+    expect(parseDeepLinkCallback(Uri.parse('hugo://auth/callback?code=a&code=b&state=xyz')), isNull);
+    expect(parseDeepLinkCallback(Uri.parse('hugo://auth/callback?code=abc')), isNull);
+    expect(parseDeepLinkCallback(Uri.parse('hugo://auth/callback?state=xyz')), isNull);
+  });
+
+  testWidgets('AC2 (browser launch failure): throw or false keeps waitingBrowser, loopback server open, and exposes link copy + manual input', (tester) async {
+    String? copiedLink;
+    final authApi = _FakeAuthApi();
+    final tokenStore = InMemoryAuthTokenStore();
+    final controller = AuthLoopbackController(
+      authApi: authApi,
+      tokenStore: tokenStore,
+      cloudBaseUri: Uri.parse('https://hugo.localtest.me'),
+      launchBrowser: (_) async => throw Exception('xdg-open failed'),
+    );
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AuthLoopbackScreen(
+          controller: controller,
+          onCopyLoginUrl: (u) async {
+            copiedLink = u;
+          },
+        ),
+      ),
+    );
+
+    await tester.runAsync(() async {
+      await controller.startSignIn();
+    });
+    await tester.pumpAndSettle();
+
+    expect(controller.state.phase, AuthLoopbackPhase.waitingBrowser);
+    expect(controller.state.browserLaunchFailed, isTrue);
+    expect(controller.state.callbackUri, isNotNull);
+    expect(find.byKey(const Key('auth_loopback_login_url')), findsOneWidget);
+    expect(find.byKey(const Key('auth_loopback_manual_code_input')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('auth_loopback_copy_login_url')));
+    await tester.pumpAndSettle();
+    expect(copiedLink, contains('/login?handoff='));
+
+    // Also verify launchBrowser returning false (not throwing) preserves waitingBrowser + fallback link.
+    final falseController = AuthLoopbackController(
+      authApi: _FakeAuthApi(),
+      tokenStore: InMemoryAuthTokenStore(),
+      cloudBaseUri: Uri.parse('https://hugo.localtest.me'),
+      launchBrowser: (_) async => false,
+    );
+    addTearDown(falseController.dispose);
+    await tester.runAsync(() async {
+      await falseController.startSignIn();
+    });
+    expect(falseController.state.phase, AuthLoopbackPhase.waitingBrowser);
+    expect(falseController.state.browserLaunchFailed, isTrue);
+    expect(falseController.state.callbackUri, isNotNull);
+  });
+
+  test('AC3 (lifecycle): dispose during in-flight exchange does not throw; cancel transitions to cancelled and ignores late POST', () async {
+    await HttpOverrides.runWithHttpOverrides(() async {
+      final gate = Completer<void>();
+      final authApi = _FakeAuthApi(exchangeGate: gate);
+      final tokenStore = InMemoryAuthTokenStore();
+
+      // 1. Dispose during in-flight exchange: zero throw and zero notifications after dispose.
+      final c1 = AuthLoopbackController(
+        authApi: authApi,
+        tokenStore: tokenStore,
+        cloudBaseUri: Uri.parse('https://hugo.localtest.me'),
+        launchBrowser: (_) async => true,
+      );
+      await c1.startSignIn(
+        callbackMode: AppAuthCallbackMode.AppAuthCallbackModeManualCode,
+      );
+      var notificationsAfterDispose = 0;
+      var disposed = false;
+      c1.addListener(() {
+        if (disposed) {
+          notificationsAfterDispose++;
+        }
+      });
+
+      final inflight = c1.submitManualCode('HUGO-DISP-0001');
+      disposed = true;
+      c1.dispose();
+      gate.complete();
+      await inflight;
+      expect(notificationsAfterDispose, 0);
+
+      // 2. Cancel closes loopback server, sets phase = cancelled, and prevents exchange.
+      final authApi2 = _FakeAuthApi();
+      final c2 = AuthLoopbackController(
+        authApi: authApi2,
+        tokenStore: tokenStore,
+        cloudBaseUri: Uri.parse('https://hugo.localtest.me'),
+        launchBrowser: (_) async => true,
+      );
+      addTearDown(c2.dispose);
+
+      await c2.startSignIn();
+      final cbUri = c2.state.callbackUri!;
+      await c2.cancel();
+      expect(c2.state.phase, AuthLoopbackPhase.cancelled);
+
+      final client = HttpClient();
+      addTearDown(client.close);
+      await expectLater(client.postUrl(cbUri), throwsA(isA<SocketException>()));
+      expect(authApi2.exchangeCalls, 0);
+    }, _RealLoopbackHttpOverrides());
+  });
+
+  test('AC3: loopback listener refuses GET, wrong Origin, external callback URIs, and canonicalOrigin strips default ports', () async {
     await HttpOverrides.runWithHttpOverrides(() async {
       final stateKey = generateStateKey();
       final server = await LoopbackAuthServer.bind(
-        cloudBaseUri: Uri.parse('https://hugo.localtest.me'),
+        cloudBaseUri: Uri.parse('https://hugo.localtest.me:443'),
         stateKey: stateKey,
       );
       addTearDown(server.close);
@@ -222,7 +377,11 @@ void main() {
       expect(badOriginResp.statusCode, HttpStatus.forbidden);
       expect(badOriginResp.headers.value('access-control-allow-origin'), isNull);
 
-      // URI validator strictly allows 127.0.0.1 / [::1] and rejects localhost / external hosts.
+      // URI & origin validators.
+      expect(canonicalOrigin(Uri.parse('https://hugo.localtest.me:443')), 'https://hugo.localtest.me');
+      expect(canonicalOrigin(Uri.parse('http://hugo.localtest.me:80')), 'http://hugo.localtest.me');
+      expect(canonicalOrigin(Uri.parse('https://hugo.localtest.me:8443')), 'https://hugo.localtest.me:8443');
+
       expect(
         validateLoopbackCallbackUri(Uri.parse('http://127.0.0.1:49215/auth/callback')),
         isTrue,
@@ -237,14 +396,6 @@ void main() {
       );
       expect(
         validateLoopbackCallbackUri(Uri.parse('https://evil.example/auth/callback')),
-        isFalse,
-      );
-      expect(
-        validateDeepLinkCallbackUri(Uri.parse('hugo://auth/callback')),
-        isTrue,
-      );
-      expect(
-        validateDeepLinkCallbackUri(Uri.parse('hugo://auth/callback?token=leak')),
         isFalse,
       );
     }, _RealLoopbackHttpOverrides());

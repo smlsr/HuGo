@@ -1,17 +1,21 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'auth_loopback_controller.dart';
 
 /// Web-login-first app authentication screen supporting browser loopback POST
-/// handoff and one-time manual code fallback across all five UI states
-/// (`idle`/empty, `loading`, `ready`/signedIn, `error`, `offline`).
+/// handoff, browser-launch fallback link copy, cancellation, and one-time
+/// manual code entry across all UI states (`idle`/empty, `loading`,
+/// `ready`/signedIn, `cancelled`, `error`, `offline`).
 class AuthLoopbackScreen extends StatefulWidget {
   const AuthLoopbackScreen({
     super.key,
     required this.controller,
+    this.onCopyLoginUrl,
   });
 
   final AuthLoopbackController controller;
+  final Future<void> Function(String url)? onCopyLoginUrl;
 
   @override
   State<AuthLoopbackScreen> createState() => _AuthLoopbackScreenState();
@@ -19,6 +23,7 @@ class AuthLoopbackScreen extends StatefulWidget {
 
 class _AuthLoopbackScreenState extends State<AuthLoopbackScreen> {
   final TextEditingController _manualCodeController = TextEditingController();
+  bool _loginUrlCopied = false;
 
   @override
   void dispose() {
@@ -38,10 +43,29 @@ class _AuthLoopbackScreenState extends State<AuthLoopbackScreen> {
         return 'Finishing sign-in…';
       case AuthLoopbackPhase.signedIn:
         return 'Signed in to HuGo';
+      case AuthLoopbackPhase.cancelled:
+        return 'Sign-in cancelled';
       case AuthLoopbackPhase.error:
         return 'Sign-in failed';
       case AuthLoopbackPhase.offline:
         return 'Offline — reconnect to sign in';
+    }
+  }
+
+  Future<void> _copyLoginUrl(String url) async {
+    try {
+      if (widget.onCopyLoginUrl != null) {
+        await widget.onCopyLoginUrl!(url);
+      } else {
+        await Clipboard.setData(ClipboardData(text: url));
+      }
+      if (mounted) {
+        setState(() {
+          _loginUrlCopied = true;
+        });
+      }
+    } catch (_) {
+      // Clipboard unavailable in headless environments.
     }
   }
 
@@ -58,6 +82,9 @@ class _AuthLoopbackScreenState extends State<AuthLoopbackScreen> {
             state.phase == AuthLoopbackPhase.waitingBrowser ||
                 (state.phase == AuthLoopbackPhase.error &&
                     state.handoffId != null);
+        final showFallbackLoginLink = state.browserLaunchFailed &&
+            state.loginUri != null &&
+            state.phase == AuthLoopbackPhase.waitingBrowser;
 
         return Scaffold(
           body: Center(
@@ -93,9 +120,32 @@ class _AuthLoopbackScreenState extends State<AuthLoopbackScreen> {
                         key: const Key('auth_loopback_sign_in_button'),
                         onPressed: isOffline
                             ? null
-                            : () => widget.controller.startSignIn(),
+                            : () {
+                                setState(() {
+                                  _loginUrlCopied = false;
+                                });
+                                widget.controller.startSignIn();
+                              },
                         child: const Text('Sign in in browser'),
                       ),
+                    if (showFallbackLoginLink) ...[
+                      const SizedBox(height: 12),
+                      const Text('Open this link in a browser'),
+                      const SizedBox(height: 4),
+                      SelectableText(
+                        state.loginUri!.toString(),
+                        key: const Key('auth_loopback_login_url'),
+                      ),
+                      const SizedBox(height: 8),
+                      OutlinedButton(
+                        key: const Key('auth_loopback_copy_login_url'),
+                        onPressed: () =>
+                            _copyLoginUrl(state.loginUri!.toString()),
+                        child: Text(
+                          _loginUrlCopied ? 'Link copied' : 'Copy sign-in link',
+                        ),
+                      ),
+                    ],
                     if (showManualInput) ...[
                       const SizedBox(height: 16),
                       TextField(

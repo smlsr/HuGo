@@ -17,6 +17,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/hugo-ai/hugo/api/gen"
+	clicore "github.com/hugo-ai/hugo/cmd/hugo/core"
 	"github.com/hugo-ai/hugo/internal/auth/loopback"
 	authweb "github.com/hugo-ai/hugo/internal/auth/web"
 	"github.com/hugo-ai/hugo/internal/authz/enforcer"
@@ -221,9 +222,12 @@ func TestAC1CLILoopbackPostAndSessionPersist(t *testing.T) {
 		t.Fatalf("unexpected result: %+v", res)
 	}
 
-	tok, err := secrets.Get(context.Background(), "keychain:cli.session.access_token")
+	tok, err := secrets.Get(context.Background(), clicore.SessionTokenSecretRef)
 	if err != nil || len(tok) == 0 {
-		t.Fatalf("expected access_token persisted in ports.Secrets: err=%v", err)
+		t.Fatalf("expected access_token persisted under %s: err=%v", clicore.SessionTokenSecretRef, err)
+	}
+	if _, err := secrets.Get(context.Background(), clicore.RefreshTokenSecretRef); err != nil {
+		t.Fatalf("expected refresh_token persisted under %s: err=%v", clicore.RefreshTokenSecretRef, err)
 	}
 	if strings.Contains(out.String(), tok) {
 		t.Fatalf("access token must never be printed to CLI stdout")
@@ -258,8 +262,8 @@ func TestAC2CLIManualCodeFallback(t *testing.T) {
 	if !res.UsedManual {
 		t.Fatalf("expected UsedManual = true")
 	}
-	if _, err := secrets.Get(context.Background(), "keychain:cli.session.access_token"); err != nil {
-		t.Fatalf("expected access_token persisted in ports.Secrets: %v", err)
+	if _, err := secrets.Get(context.Background(), clicore.SessionTokenSecretRef); err != nil {
+		t.Fatalf("expected access_token persisted under %s: %v", clicore.SessionTokenSecretRef, err)
 	}
 }
 
@@ -309,5 +313,50 @@ func TestAC3CLIRefusesWildcardCORSAndBadOrigin(t *testing.T) {
 	}
 	if got := optResp.Header.Get("Access-Control-Allow-Origin"); got != "https://hugo.localtest.me" {
 		t.Fatalf("OPTIONS ACAO = %q, want exact origin", got)
+	}
+}
+
+func TestCLISecretRefsMatchCore(t *testing.T) {
+	if DefaultSessionTokenRef != clicore.SessionTokenSecretRef {
+		t.Fatalf("DefaultSessionTokenRef = %q, want %q", DefaultSessionTokenRef, clicore.SessionTokenSecretRef)
+	}
+	if DefaultRefreshTokenRef != clicore.RefreshTokenSecretRef {
+		t.Fatalf("DefaultRefreshTokenRef = %q, want %q", DefaultRefreshTokenRef, clicore.RefreshTokenSecretRef)
+	}
+}
+
+func TestCanonicalOriginNormalization(t *testing.T) {
+	cases := []struct {
+		in      string
+		want    string
+		wantErr bool
+	}{
+		{in: "https://hugo.localtest.me:443", want: "https://hugo.localtest.me"},
+		{in: "https://HUGO.LocalTest.ME:443/", want: "https://hugo.localtest.me"},
+		{in: "http://hugo.localtest.me:80", want: "http://hugo.localtest.me"},
+		{in: "https://hugo.localtest.me:8443", want: "https://hugo.localtest.me:8443"},
+		{in: "http://[::1]:80", want: "http://[::1]"},
+		{in: "http://[::1]:8080", want: "http://[::1]:8080"},
+		{in: "https://user:pass@hugo.localtest.me", wantErr: true},
+		{in: "https://hugo.localtest.me/extra", wantErr: true},
+		{in: "https://hugo.localtest.me?q=1", wantErr: true},
+		{in: "https://hugo.localtest.me#frag", wantErr: true},
+		{in: "ftp://hugo.localtest.me", wantErr: true},
+	}
+	for _, tc := range cases {
+		got, err := canonicalOrigin(tc.in)
+		if tc.wantErr {
+			if err == nil {
+				t.Errorf("canonicalOrigin(%q) = %q, want error", tc.in, got)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("canonicalOrigin(%q) unexpected err: %v", tc.in, err)
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("canonicalOrigin(%q) = %q, want %q", tc.in, got, tc.want)
+		}
 	}
 }

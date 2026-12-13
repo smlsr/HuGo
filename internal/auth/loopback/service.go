@@ -213,6 +213,65 @@ func (s *Service) Start(ctx context.Context, req gen.AppAuthHandoffStartRequest)
 	}, nil
 }
 
+// ResolveTargetAccount resolves the tenant account for a handoff completion.
+// When requested is nil/empty or matches caller.AccountID, it returns the
+// caller's home account identity. When requested names a different account, it
+// verifies an active membership for caller.UserID and returns
+// ErrCrossTenantAccount when the user is not an active member (so callers fail
+// closed with 404 before evaluating Casbin in the target domain).
+func (s *Service) ResolveTargetAccount(
+	ctx context.Context,
+	caller CallerIdentity,
+	requested *string,
+) (authweb.AccountIdentity, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	userID := strings.TrimSpace(caller.UserID)
+	homeAccountID := strings.TrimSpace(caller.AccountID)
+	if userID == "" || homeAccountID == "" {
+		return authweb.AccountIdentity{}, ErrInvalidCredentials
+	}
+	if requested == nil || strings.TrimSpace(*requested) == "" {
+		return authweb.AccountIdentity{
+			AccountID:   homeAccountID,
+			AccountSlug: strings.TrimSpace(caller.AccountSlug),
+			UserID:      userID,
+			Email:       strings.TrimSpace(caller.Email),
+			DisplayName: strings.TrimSpace(caller.DisplayName),
+		}, nil
+	}
+	requestedAcct := strings.TrimSpace(*requested)
+	if requestedAcct == homeAccountID {
+		return authweb.AccountIdentity{
+			AccountID:   homeAccountID,
+			AccountSlug: strings.TrimSpace(caller.AccountSlug),
+			UserID:      userID,
+			Email:       strings.TrimSpace(caller.Email),
+			DisplayName: strings.TrimSpace(caller.DisplayName),
+		}, nil
+	}
+	if s.accounts == nil {
+		s.logEvent(ctx, slog.LevelWarn, caller.AccountID, "complete_cross_tenant_denied")
+		return authweb.AccountIdentity{}, ErrCrossTenantAccount
+	}
+	ident, ok, err := s.accounts.ResolveActiveMembership(ctx, userID, requestedAcct)
+	if err != nil {
+		return authweb.AccountIdentity{}, err
+	}
+	if !ok {
+		s.logEvent(ctx, slog.LevelWarn, caller.AccountID, "complete_cross_tenant_denied")
+		return authweb.AccountIdentity{}, ErrCrossTenantAccount
+	}
+	if strings.TrimSpace(ident.AccountID) == "" {
+		ident.AccountID = requestedAcct
+	}
+	if strings.TrimSpace(ident.UserID) == "" {
+		ident.UserID = userID
+	}
+	return ident, nil
+}
+
 // Complete binds a pending handoff to the authenticated browser caller's
 // account and mints a single-use 120-second `exchange_code` and `manual_code`.
 // Only SHA-256 hashes of those codes are persisted; raw session tokens are
@@ -230,27 +289,12 @@ func (s *Service) Complete(
 	if handoffID == "" {
 		return gen.AppAuthHandoffCompleteResponse{}, ports.ErrNotFound
 	}
-	userID := strings.TrimSpace(caller.UserID)
-	targetAccountID := strings.TrimSpace(caller.AccountID)
-	if req.AccountId != nil && strings.TrimSpace(*req.AccountId) != "" {
-		requestedAcct := strings.TrimSpace(*req.AccountId)
-		if requestedAcct != targetAccountID {
-			if s.accounts == nil {
-				s.logEvent(ctx, slog.LevelWarn, caller.AccountID, "complete_cross_tenant_denied")
-				return gen.AppAuthHandoffCompleteResponse{}, ErrCrossTenantAccount
-			}
-			_, ok, err := s.accounts.ResolveActiveMembership(ctx, userID, requestedAcct)
-			if err != nil {
-				return gen.AppAuthHandoffCompleteResponse{}, err
-			}
-			if !ok {
-				s.logEvent(ctx, slog.LevelWarn, caller.AccountID, "complete_cross_tenant_denied")
-				return gen.AppAuthHandoffCompleteResponse{}, ErrCrossTenantAccount
-			}
-			targetAccountID = requestedAcct
-		}
+	target, err := s.ResolveTargetAccount(ctx, caller, req.AccountId)
+	if err != nil {
+		return gen.AppAuthHandoffCompleteResponse{}, err
 	}
-
+	userID := strings.TrimSpace(target.UserID)
+	targetAccountID := strings.TrimSpace(target.AccountID)
 	if userID == "" || targetAccountID == "" {
 		return gen.AppAuthHandoffCompleteResponse{}, ErrInvalidCredentials
 	}

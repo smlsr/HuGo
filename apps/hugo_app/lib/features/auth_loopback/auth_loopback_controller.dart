@@ -14,6 +14,7 @@ enum AuthLoopbackPhase {
   waitingBrowser,
   exchanging,
   signedIn,
+  cancelled,
   error,
   offline,
 }
@@ -28,6 +29,7 @@ class AuthLoopbackState {
     this.callbackUri,
     this.accountId,
     this.errorMessage,
+    this.browserLaunchFailed = false,
   });
 
   final AuthLoopbackPhase phase;
@@ -36,6 +38,7 @@ class AuthLoopbackState {
   final Uri? callbackUri;
   final String? accountId;
   final String? errorMessage;
+  final bool browserLaunchFailed;
 
   AuthLoopbackState copyWith({
     AuthLoopbackPhase? phase,
@@ -44,6 +47,7 @@ class AuthLoopbackState {
     Uri? callbackUri,
     String? accountId,
     String? errorMessage,
+    bool? browserLaunchFailed,
     bool clearError = false,
   }) {
     return AuthLoopbackState(
@@ -53,6 +57,7 @@ class AuthLoopbackState {
       callbackUri: callbackUri ?? this.callbackUri,
       accountId: accountId ?? this.accountId,
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
+      browserLaunchFailed: browserLaunchFailed ?? this.browserLaunchFailed,
     );
   }
 }
@@ -86,6 +91,8 @@ class AuthLoopbackController extends ChangeNotifier {
   PkcePair? _pkce;
   String? _stateKey;
   String? _handoffId;
+  bool _disposed = false;
+  int _attempt = 0;
 
   /// Updates connectivity state (for example when the device goes offline).
   void setOnline(bool online) {
@@ -105,10 +112,14 @@ class AuthLoopbackController extends ChangeNotifier {
         AppAuthCallbackMode.AppAuthCallbackModeLoopbackPost,
     String? deviceName,
   }) async {
-    if (_state.phase == AuthLoopbackPhase.offline) {
+    if (_disposed || _state.phase == AuthLoopbackPhase.offline) {
       return;
     }
+    final attempt = ++_attempt;
     await _closeServer();
+    if (_disposed || attempt != _attempt) {
+      return;
+    }
 
     _setState(
       const AuthLoopbackState(phase: AuthLoopbackPhase.starting),
@@ -128,13 +139,22 @@ class AuthLoopbackController extends ChangeNotifier {
           cloudBaseUri: cloudBaseUri,
           stateKey: stateKey,
         );
+        if (_disposed || attempt != _attempt) {
+          await server.close();
+          return;
+        }
         _server = server;
         callbackUri = server.callbackUri;
       } catch (_) {
         effectiveMode = AppAuthCallbackMode.AppAuthCallbackModeManualCode;
       }
     } else if (callbackMode == AppAuthCallbackMode.AppAuthCallbackModeDeepLink) {
-      callbackUri = Uri.parse(kDeepLinkCallbackUrl);
+      final base = Uri.parse(kDeepLinkCallbackUrl);
+      if (validateDeepLinkBaseUri(base)) {
+        callbackUri = base;
+      } else {
+        effectiveMode = AppAuthCallbackMode.AppAuthCallbackModeManualCode;
+      }
     }
 
     try {
@@ -151,6 +171,9 @@ class AuthLoopbackController extends ChangeNotifier {
           deviceName: deviceName,
         ),
       );
+      if (_disposed || attempt != _attempt) {
+        return;
+      }
       final data = response.data;
       if (data == null) {
         await _closeServer();
@@ -176,9 +199,26 @@ class AuthLoopbackController extends ChangeNotifier {
         ),
       );
 
-      unawaited(_listenForLoopback());
-      await launchBrowser(loginUri);
+      unawaited(_listenForLoopback(attempt));
+
+      bool launched;
+      try {
+        launched = await launchBrowser(loginUri);
+      } catch (_) {
+        launched = false;
+      }
+      if (_disposed || attempt != _attempt) {
+        return;
+      }
+      // Keep the loopback server open and expose the login URL + manual code
+      // fallback if launching the system browser failed or threw.
+      if (!launched && _state.phase == AuthLoopbackPhase.waitingBrowser) {
+        _setState(_state.copyWith(browserLaunchFailed: true));
+      }
     } catch (_) {
+      if (_disposed || attempt != _attempt) {
+        return;
+      }
       await _closeServer();
       _setState(
         const AuthLoopbackState(
@@ -189,28 +229,34 @@ class AuthLoopbackController extends ChangeNotifier {
     }
   }
 
-  Future<void> _listenForLoopback() async {
+  Future<void> _listenForLoopback(int attempt) async {
     final server = _server;
     if (server == null) {
       return;
     }
     final payload = await server.onCallback;
-    if (payload == null) {
+    if (payload == null || _disposed || attempt != _attempt) {
       return;
     }
     await _closeServer();
-    await _exchangeCode(payload.exchangeCode);
+    if (_disposed || attempt != _attempt) {
+      return;
+    }
+    await _exchangeCode(payload.exchangeCode, attempt);
   }
 
-  /// Handles mobile `hugo://auth/callback` delivery once the OS returns control.
-  Future<void> handleDeepLinkCallback({
-    required Uri callbackUri,
-    required String exchangeCode,
-    required String stateKey,
-  }) async {
-    if (!validateDeepLinkCallbackUri(callbackUri) ||
-        _stateKey == null ||
-        !constantTimeStringEquals(stateKey, _stateKey!)) {
+  /// Handles an OS-delivered mobile deep-link callback
+  /// (`hugo://auth/callback?code=...&state=...`).
+  Future<void> handleDeepLinkUri(Uri uri) async {
+    if (_disposed) {
+      return;
+    }
+    final attempt = _attempt;
+    final parsed = parseDeepLinkCallback(uri);
+    final expectedState = _stateKey;
+    if (parsed == null ||
+        expectedState == null ||
+        !constantTimeStringEquals(parsed.state, expectedState)) {
       _setState(
         _state.copyWith(
           phase: AuthLoopbackPhase.error,
@@ -219,11 +265,15 @@ class AuthLoopbackController extends ChangeNotifier {
       );
       return;
     }
-    await _exchangeCode(exchangeCode);
+    await _exchangeCode(parsed.code, attempt);
   }
 
   /// Exchanges a user-pasted one-time manual fallback code (`HUGO-XXXX-XXXX`).
   Future<void> submitManualCode(String rawCode) async {
+    if (_disposed) {
+      return;
+    }
+    final attempt = _attempt;
     final code = rawCode.trim();
     if (code.isEmpty) {
       _setState(
@@ -235,10 +285,13 @@ class AuthLoopbackController extends ChangeNotifier {
       return;
     }
     await _closeServer();
-    await _exchangeCode(code);
+    if (_disposed || attempt != _attempt) {
+      return;
+    }
+    await _exchangeCode(code, attempt);
   }
 
-  Future<void> _exchangeCode(String exchangeCode) async {
+  Future<void> _exchangeCode(String exchangeCode, int attempt) async {
     final handoffId = _handoffId;
     final pkce = _pkce;
     final stateKey = _stateKey;
@@ -263,6 +316,9 @@ class AuthLoopbackController extends ChangeNotifier {
           stateKey: stateKey,
         ),
       );
+      if (_disposed || attempt != _attempt) {
+        return;
+      }
       final session = response.data;
       final accessToken = session?.accessToken;
       if (session == null || accessToken == null || accessToken.isEmpty) {
@@ -284,6 +340,9 @@ class AuthLoopbackController extends ChangeNotifier {
           sessionId: session.sessionId,
         ),
       );
+      if (_disposed || attempt != _attempt) {
+        return;
+      }
 
       _setState(
         _state.copyWith(
@@ -293,6 +352,9 @@ class AuthLoopbackController extends ChangeNotifier {
         ),
       );
     } catch (_) {
+      if (_disposed || attempt != _attempt) {
+        return;
+      }
       _setState(
         _state.copyWith(
           phase: AuthLoopbackPhase.error,
@@ -302,9 +364,18 @@ class AuthLoopbackController extends ChangeNotifier {
     }
   }
 
+  /// Cancels any active sign-in attempt, closes the ephemeral loopback server,
+  /// clears in-memory handoff secrets, and transitions to [AuthLoopbackPhase.cancelled].
   Future<void> cancel() async {
+    _attempt++;
+    _pkce = null;
+    _stateKey = null;
+    _handoffId = null;
     await _closeServer();
-    _setState(const AuthLoopbackState(phase: AuthLoopbackPhase.idle));
+    if (_disposed) {
+      return;
+    }
+    _setState(const AuthLoopbackState(phase: AuthLoopbackPhase.cancelled));
   }
 
   Future<void> _closeServer() async {
@@ -316,12 +387,17 @@ class AuthLoopbackController extends ChangeNotifier {
   }
 
   void _setState(AuthLoopbackState next) {
+    if (_disposed) {
+      return;
+    }
     _state = next;
     notifyListeners();
   }
 
   @override
   void dispose() {
+    _disposed = true;
+    _attempt++;
     unawaited(_closeServer());
     super.dispose();
   }

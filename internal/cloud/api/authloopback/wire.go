@@ -3,11 +3,12 @@ package authloopback
 import (
 	"context"
 	"log/slog"
+	"os"
+	"strings"
 
 	"github.com/hugo-ai/hugo/internal/auth/loopback"
 	authweb "github.com/hugo-ai/hugo/internal/auth/web"
 	"github.com/hugo-ai/hugo/internal/authz/enforcer"
-	botapp "github.com/hugo-ai/hugo/internal/bot/app"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/store/approvals"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
@@ -113,10 +114,16 @@ func WireApp(a *app.App) {
 		auditor = enforcer.NewAuditChainAdapter(appStore.AuditChain())
 	}
 
+	trustedRaw := strings.TrimSpace(os.Getenv("TRUSTED_PROXIES"))
+	if trustedRaw == "" {
+		trustedRaw = strings.TrimSpace(os.Getenv("HUGO_TRUSTED_PROXIES"))
+	}
+
 	handler, err := NewHandler(HandlerConfig{
 		Service:          svc,
 		EnforcerResolver: appEnforcerResolver(a),
 		Auditor:          auditor,
+		TrustedProxies:   ParseTrustedProxies(trustedRaw),
 		Clock:            a.Clock,
 		Logger:           a.Logger,
 	})
@@ -136,24 +143,6 @@ func WireApp(a *app.App) {
 		a.APIMiddlewares = append(a.APIMiddlewares, srv.resolveMiddleware)
 	}
 	a.Server = srv
-}
-
-// WireHugod wires local loopback auth-handoff capabilities onto `hugod` from
-// `cmd/hugod/wire.go`. App auth handoffs themselves are served by `hugo-cloud`,
-// so `hugod` records structured readiness without opening any non-loopback ports.
-func WireHugod(a *botapp.App) error {
-	if a == nil {
-		return nil
-	}
-	if a.Logger != nil {
-		a.Logger.LogAttrs(context.Background(), slog.LevelInfo, loopback.LogEventName,
-			slog.String("account_id", ""),
-			slog.String("bot_id", ""),
-			slog.String("run_id", ""),
-			slog.String("outcome", "hugod_loopback_wired"),
-		)
-	}
-	return nil
 }
 
 func logWireError(logger *slog.Logger, outcome string) {

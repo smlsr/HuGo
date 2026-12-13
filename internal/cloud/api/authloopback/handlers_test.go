@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -599,5 +600,309 @@ func TestAC4OpenAPIAndServerComposition(t *testing.T) {
 	}
 	if !gen.IsPublicOperation("exchangeAppAuthHandoff") {
 		t.Fatalf("exchangeAppAuthHandoff should be public in authz.gen.go")
+	}
+}
+
+type domainAwareAuthorizer struct {
+	mu      sync.Mutex
+	allowed map[string]bool
+	calls   []string
+}
+
+func (a *domainAwareAuthorizer) Enforce(_ context.Context, _ string, dom, _, _ string) (bool, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.calls = append(a.calls, dom)
+	return a.allowed[dom], nil
+}
+
+func newRateLimitedHandler(t *testing.T, trustedProxies []*net.IPNet, limit int) (*Handler, *loopback.Service) {
+	t.Helper()
+	ctx := context.Background()
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := fakes.NewFakeClock(now)
+
+	dbPath := filepath.Join(t.TempDir(), "ratelimit_test.db")
+	cs, err := corestore.Open(ctx, corestore.Config{Dialect: corestore.DialectSQLite, DSN: dbPath})
+	if err != nil {
+		t.Fatalf("corestore.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+	if err := cs.Migrate(ctx); err != nil {
+		t.Fatalf("corestore.Migrate: %v", err)
+	}
+	ls, err := storeloopback.NewStore(cs.DB(), corestore.DialectSQLite, storeloopback.WithClock(clk))
+	if err != nil {
+		t.Fatalf("storeloopback: %v", err)
+	}
+	if err := ls.MigrateSQLite(ctx); err != nil {
+		t.Fatalf("MigrateSQLite: %v", err)
+	}
+	sessions, err := authweb.NewSessionService(authweb.SessionConfig{
+		DB:     cs.DB(),
+		Env:    "local",
+		Issuer: "https://hugo.localtest.me",
+		Clock:  clk,
+		Logger: slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatalf("NewSessionService: %v", err)
+	}
+	svc, err := loopback.NewService(loopback.Config{
+		Store:           ls,
+		Sessions:        sessions,
+		AccountResolver: loopback.NewGORMAccountResolver(cs.DB()),
+		BaseURL:         "https://hugo.localtest.me",
+		Clock:           clk,
+		Logger:          slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	h, err := NewHandler(HandlerConfig{
+		Service:        svc,
+		TrustedProxies: trustedProxies,
+		RateLimiter: httpx.NewRateLimiter(httpx.RateLimitConfig{
+			Requests: limit,
+			Window:   time.Minute,
+			Clock:    clk,
+		}),
+		Clock:  clk,
+		Logger: slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+	return h, svc
+}
+
+func TestAC_RateLimit_SpoofedXFFIgnored(t *testing.T) {
+	h, _ := newRateLimitedHandler(t, nil, DefaultRateRequests)
+	_, challenge, _ := loopback.GeneratePKCE()
+
+	for i := 0; i < DefaultRateRequests+1; i++ {
+		stateKey, _ := loopback.GenerateStateKey()
+		body, _ := json.Marshal(map[string]any{
+			"client_kind":           "desktop",
+			"callback_mode":         "loopback_post",
+			"callback_url":          "http://127.0.0.1:49215/auth/callback",
+			"code_challenge":        challenge,
+			"code_challenge_method": "S256",
+			"state_key":             stateKey,
+		})
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/app/handoffs", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.RemoteAddr = "198.51.100.77:54321"
+		req.Header.Set("X-Forwarded-For", fmt.Sprintf("203.0.113.%d", i+1))
+		rec := httptest.NewRecorder()
+		h.StartAppAuthHandoff(rec, req, gen.StartAppAuthHandoffParams{})
+		if i < DefaultRateRequests {
+			if rec.Code != http.StatusCreated {
+				t.Fatalf("request %d status = %d, want 201", i+1, rec.Code)
+			}
+		} else if rec.Code != http.StatusTooManyRequests {
+			t.Fatalf("request %d with spoofed XFF status = %d, want 429", i+1, rec.Code)
+		}
+	}
+}
+
+func TestAC_RateLimit_TrustedProxyRightmost(t *testing.T) {
+	proxies := ParseTrustedProxies("10.0.0.0/8, 127.0.0.1")
+	if len(proxies) != 2 {
+		t.Fatalf("ParseTrustedProxies returned %d entries, want 2", len(proxies))
+	}
+	h, _ := newRateLimitedHandler(t, proxies, 2)
+	_, challenge, _ := loopback.GeneratePKCE()
+
+	send := func(xff string) int {
+		stateKey, _ := loopback.GenerateStateKey()
+		body, _ := json.Marshal(map[string]any{
+			"client_kind":           "desktop",
+			"callback_mode":         "loopback_post",
+			"callback_url":          "http://127.0.0.1:49215/auth/callback",
+			"code_challenge":        challenge,
+			"code_challenge_method": "S256",
+			"state_key":             stateKey,
+		})
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/app/handoffs", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.RemoteAddr = "10.0.1.5:44321"
+		req.Header.Add("X-Forwarded-For", xff)
+		rec := httptest.NewRecorder()
+		h.StartAppAuthHandoff(rec, req, gen.StartAppAuthHandoffParams{})
+		return rec.Code
+	}
+
+	// Changing spoofed leftmost IP while real rightmost untrusted IP stays 203.0.113.9 must share one bucket!
+	if code := send("198.51.100.1, 203.0.113.9"); code != http.StatusCreated {
+		t.Fatalf("req 1 = %d, want 201", code)
+	}
+	if code := send("198.51.100.2, 203.0.113.9, 10.0.2.8"); code != http.StatusCreated {
+		t.Fatalf("req 2 = %d, want 201", code)
+	}
+	if code := send("198.51.100.3, 203.0.113.9"); code != http.StatusTooManyRequests {
+		t.Fatalf("req 3 from same rightmost client IP = %d, want 429", code)
+	}
+	// A different real client behind the same trusted proxy still has its own bucket.
+	if code := send("198.51.100.3, 203.0.113.10"); code != http.StatusCreated {
+		t.Fatalf("other real client IP = %d, want 201", code)
+	}
+}
+
+func TestAC_OverrideAccountEnforcesCasbinInTargetDomain(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := fakes.NewFakeClock(now)
+
+	const memberTargetAccountID = "01J00000000000000000000030"
+	const nonMemberAccountID = "01J00000000000000000000040"
+
+	dbPath := filepath.Join(t.TempDir(), "override_authz_test.db")
+	cs, err := corestore.Open(ctx, corestore.Config{Dialect: corestore.DialectSQLite, DSN: dbPath})
+	if err != nil {
+		t.Fatalf("corestore.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+	if err := cs.Migrate(ctx); err != nil {
+		t.Fatalf("corestore.Migrate: %v", err)
+	}
+	ls, err := storeloopback.NewStore(cs.DB(), corestore.DialectSQLite, storeloopback.WithClock(clk))
+	if err != nil {
+		t.Fatalf("storeloopback: %v", err)
+	}
+	if err := ls.MigrateSQLite(ctx); err != nil {
+		t.Fatalf("MigrateSQLite: %v", err)
+	}
+
+	dn := "Owner Acme"
+	for _, acct := range []corestore.Account{
+		{ID: acmeAccountID, Name: "Acme", Slug: "acme", PlanID: "pro", CreatedAt: now},
+		{ID: memberTargetAccountID, Name: "Beta", Slug: "beta", PlanID: "pro", CreatedAt: now},
+		{ID: nonMemberAccountID, Name: "Foreign", Slug: "foreign", PlanID: "pro", CreatedAt: now},
+	} {
+		_ = cs.Accounts().Put(ctx, acct)
+	}
+	_ = cs.Users().Put(ctx, corestore.User{ID: ownerUserID, Email: "owner@acme.test", DisplayName: &dn, AuthType: "sso", Status: "active", CreatedAt: now})
+	// User is member of acme (home) AND beta (memberTarget), but NOT foreign (nonMember).
+	_ = cs.Memberships().Put(ports.WithAccount(ctx, acmeAccountID), corestore.Membership{
+		ID: "01J00000000000000000000060", AccountID: acmeAccountID, UserID: ownerUserID, CreatedAt: now,
+	})
+	_ = cs.Memberships().Put(ports.WithAccount(ctx, memberTargetAccountID), corestore.Membership{
+		ID: "01J00000000000000000000061", AccountID: memberTargetAccountID, UserID: ownerUserID, CreatedAt: now,
+	})
+
+	sessions, err := authweb.NewSessionService(authweb.SessionConfig{
+		DB:     cs.DB(),
+		Env:    "local",
+		Issuer: "https://hugo.localtest.me",
+		Clock:  clk,
+		Logger: slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatalf("NewSessionService: %v", err)
+	}
+	svc, err := loopback.NewService(loopback.Config{
+		Store:           ls,
+		Sessions:        sessions,
+		AccountResolver: loopback.NewGORMAccountResolver(cs.DB()),
+		BaseURL:         "https://hugo.localtest.me",
+		Clock:           clk,
+		Logger:          slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	authz := &domainAwareAuthorizer{
+		allowed: map[string]bool{
+			enforcer.DomainForAccount(acmeAccountID):         true,
+			enforcer.DomainForAccount(memberTargetAccountID): false,
+		},
+	}
+	auditor := enforcer.NewMemoryAuditRecorder()
+	handler, err := NewHandler(HandlerConfig{
+		Service:     svc,
+		Authorizer:  authz,
+		Auditor:     auditor,
+		RateLimiter: httpx.NewRateLimiter(httpx.RateLimitConfig{Requests: 1000, Window: time.Minute, Clock: clk}),
+		Clock:       clk,
+		Logger:      slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+
+	startHandoff := func() string {
+		_, ch, _ := loopback.GeneratePKCE()
+		sk, _ := loopback.GenerateStateKey()
+		cb := "http://127.0.0.1:49215/auth/callback"
+		resp, err := svc.Start(ctx, gen.AppAuthHandoffStartRequest{
+			ClientKind:          gen.AppAuthClientKindDesktop,
+			CallbackMode:        gen.AppAuthCallbackModeLoopbackPost,
+			CallbackUrl:         &cb,
+			CodeChallenge:       ch,
+			CodeChallengeMethod: gen.S256,
+			StateKey:            sk,
+		})
+		if err != nil {
+			t.Fatalf("svc.Start: %v", err)
+		}
+		return resp.HandoffId
+	}
+
+	callComplete := func(handoffID string, acctOverride string) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(map[string]any{"account_id": acctOverride})
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/app/handoffs/"+handoffID+"/complete", bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		p := enforcer.Principal{
+			Subject:     enforcer.SubjectForUser(ownerUserID),
+			UserID:      ownerUserID,
+			AccountID:   acmeAccountID,
+			AccountSlug: "acme",
+			Email:       "owner@acme.test",
+			DisplayName: dn,
+		}
+		req = req.WithContext(enforcer.WithPrincipal(req.Context(), p))
+		rec := httptest.NewRecorder()
+		handler.CompleteAppAuthHandoff(rec, req, handoffID, gen.CompleteAppAuthHandoffParams{})
+		return rec
+	}
+
+	// 1. Non-member override -> 404, cross-tenant audit written, Enforce NEVER called with foreign domain.
+	h1 := startHandoff()
+	recForeign := callComplete(h1, nonMemberAccountID)
+	if recForeign.Code != http.StatusNotFound {
+		t.Fatalf("non-member override status = %d, want 404; body=%s", recForeign.Code, recForeign.Body.String())
+	}
+	if len(authz.calls) != 0 {
+		t.Fatalf("Enforce must not be called for non-member foreign account, got calls=%v", authz.calls)
+	}
+	events := auditor.Events()
+	if len(events) != 1 || events[0].Reason != "cross_tenant" || events[0].Status != http.StatusNotFound {
+		t.Fatalf("expected cross_tenant audit row, got %+v", events)
+	}
+
+	// 2. Member override where home allows self:write but target denies self:write -> 403 + target refusal audit!
+	recDenied := callComplete(h1, memberTargetAccountID)
+	if recDenied.Code != http.StatusForbidden {
+		t.Fatalf("target-denied override status = %d, want 403; body=%s", recDenied.Code, recDenied.Body.String())
+	}
+	events = auditor.Events()
+	if len(events) != 2 || events[1].AccountID != memberTargetAccountID || events[1].Status != http.StatusForbidden {
+		t.Fatalf("expected 403 audit row scoped to target account %s, got %+v", memberTargetAccountID, events)
+	}
+
+	// 3. Member override where target allows self:write -> 200 and persisted row bound to target account!
+	authz.allowed[enforcer.DomainForAccount(memberTargetAccountID)] = true
+	recAllowed := callComplete(h1, memberTargetAccountID)
+	if recAllowed.Code != http.StatusOK {
+		t.Fatalf("target-allowed override status = %d, want 200; body=%s", recAllowed.Code, recAllowed.Body.String())
+	}
+	row, err := ls.Get(ctx, h1)
+	if err != nil {
+		t.Fatalf("ls.Get: %v", err)
+	}
+	if row.AccountID == nil || *row.AccountID != memberTargetAccountID {
+		t.Fatalf("row.AccountID = %v, want %s", row.AccountID, memberTargetAccountID)
 	}
 }
