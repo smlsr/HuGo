@@ -91,6 +91,15 @@ export function DevicesRoute() {
     () => (reauthQuery.data ?? []).filter((req) => req.status === 'pending'),
     [reauthQuery.data],
   );
+  const deviceNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const d of devicesQuery.data ?? []) {
+      if (d.id && d.name) {
+        map.set(d.id, d.name);
+      }
+    }
+    return map;
+  }, [devicesQuery.data]);
 
   if (permissionsLoaded && !canRead) {
     return (
@@ -171,16 +180,6 @@ export function DevicesRoute() {
       setReauthPendingId(null);
     }
   };
-
-  const deviceNameById = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const d of devices) {
-      if (d.id && d.name) {
-        map.set(d.id, d.name);
-      }
-    }
-    return map;
-  }, [devices]);
 
   const renderDeviceList = () => (
     <div className="space-y-3" data-testid="devices-list">

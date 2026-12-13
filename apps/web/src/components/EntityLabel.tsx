@@ -100,12 +100,13 @@ export function EntityLabel({
   testId = 'entity-label',
   nested = false,
 }: EntityLabelProps) {
-  const [pinned, setPinned] = useState(false);
+  const [pinnedId, setPinnedId] = useState<string | null>(null);
   const [hovered, setHovered] = useState(false);
   const wrapRef = useRef<HTMLSpanElement>(null);
   const tooltipId = useId();
 
   const cleanId = id.trim();
+  const pinned = pinnedId !== null && pinnedId === cleanId;
   const cleanDisplay = displayName?.trim() ?? '';
   const hasUsableDisplay =
     cleanDisplay.length > 0 && (cleanDisplay !== cleanId || !isOpaqueEntityId(cleanId));
@@ -121,13 +122,13 @@ export function EntityLabel({
     const handleOutside = (event: Event) => {
       const target = event.target;
       if (wrapRef.current && target instanceof Node && !wrapRef.current.contains(target)) {
-        setPinned(false);
+        setPinnedId(null);
       }
     };
 
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key === 'Escape') {
-        setPinned(false);
+        setPinnedId(null);
       }
     };
 
@@ -154,14 +155,14 @@ export function EntityLabel({
     if (nested) {
       event.preventDefault();
     }
-    setPinned((prev) => !prev);
+    setPinnedId((prev) => (prev === cleanId ? null : cleanId));
   };
 
   const handleKeyToggle = (event: KeyboardEvent<HTMLElement>) => {
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
       event.stopPropagation();
-      setPinned((prev) => !prev);
+      setPinnedId((prev) => (prev === cleanId ? null : cleanId));
     }
   };
 

@@ -68,6 +68,32 @@ describe('CR-032 EntityLabel & Control Padding', () => {
     expect(label).toHaveAttribute('data-id-pinned', 'false');
   });
 
+  it('AC1: resets pinned state automatically when entity id prop changes', async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(
+      <EntityLabel
+        id="bot_01J0ATLAS000000000000001"
+        displayName="Atlas Ops Bot"
+        testId="reused-entity"
+      />,
+    );
+
+    const el = screen.getByTestId('reused-entity');
+    await user.click(el);
+    expect(el).toHaveAttribute('data-id-pinned', 'true');
+    expect(el).toHaveTextContent('bot_01J0ATLAS000000000000001');
+
+    rerender(
+      <EntityLabel
+        id="bot_01J0SCOUT000000000000002"
+        displayName="Scout Bot"
+        testId="reused-entity"
+      />,
+    );
+    expect(el).toHaveAttribute('data-id-pinned', 'false');
+    expect(el).toHaveTextContent('Scout Bot');
+  });
+
   it('AC1: formats clean friendly fallback when displayName is missing or identical to a UUID/opaque ID, and supports nested mode inside clickable buttons', async () => {
     const user = userEvent.setup();
     const outerClick = vi.fn();
