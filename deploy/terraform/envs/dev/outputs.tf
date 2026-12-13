@@ -326,6 +326,16 @@ output "edge_static_ip_address" {
   value       = module.edge.static_ip_address
 }
 
+output "edge_static_ip_managed" {
+  description = "Whether Terraform owns hugo-dev-edge-ip (false means read-only data source immune to terraform destroy)."
+  value       = module.edge.static_ip_managed
+}
+
+output "edge_expected_static_ip" {
+  description = "Effective pinned global static IPv4 address verified for dev (automatically 34.160.60.200 for hugo-517401 unless explicitly overridden)."
+  value       = local.effective_edge_expected_static_ip
+}
+
 output "edge_dns_zone_name" {
   description = "Cloud DNS managed zone name hosting dev edge records (null in external DNS mode)."
   value       = module.edge.dns_zone_name

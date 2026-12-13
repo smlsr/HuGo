@@ -41,20 +41,47 @@ locals {
     var.create_dns_zone ? google_dns_managed_zone.env[0].name_servers : data.google_dns_managed_zone.existing[0].name_servers
   )
 
+  static_ip_name    = var.manage_static_ip ? google_compute_global_address.edge[0].name : data.google_compute_global_address.existing[0].name
+  static_ip_address = var.manage_static_ip ? google_compute_global_address.edge[0].address : data.google_compute_global_address.existing[0].address
+
   required_dns_records = [
     for host in local.unique_hosts : {
       type  = "A"
       name  = host
-      value = google_compute_global_address.edge.address
+      value = local.static_ip_address
       ttl   = var.dns_ttl
     }
   ]
 }
 
 # Global external static IPv4 address referenced by the GKE Gateway (gke-l7-global-external-managed).
-# scripts/cloud/provision-edge-ip.sh may reserve it before Terraform runs; scripts/cloud/adopt-edge.sh
-# imports it so the published address never changes.
+# By default (`manage_static_ip = false`, CR-020), scripts/cloud/provision-edge-ip.sh owns idempotent
+# reservation (describe before create) and Terraform reads the existing address via a read-only data
+# source so `terraform destroy`, `make cloud-down`, and cluster re-creates can never delete or
+# reprovision the published DNS IP. Set `manage_static_ip = true` only when an ephemeral environment
+# explicitly opts into Terraform-managed IP lifecycle.
+data "google_compute_global_address" "existing" {
+  count = var.manage_static_ip ? 0 : 1
+
+  project = var.project_id
+  name    = "${local.name_prefix}-edge-ip"
+
+  lifecycle {
+    precondition {
+      condition     = length(var.enabled_services) == 0 || contains(var.enabled_services, "compute.googleapis.com")
+      error_message = "Foundation must enable compute.googleapis.com before reading the global edge IP address."
+    }
+
+    postcondition {
+      condition     = trimspace(var.expected_static_ip_address) == "" || self.address == trimspace(var.expected_static_ip_address)
+      error_message = "Global edge IP ${self.name} resolved to ${self.address}, which does not match pinned expected_static_ip_address (${var.expected_static_ip_address}); refusing to drift DNS."
+    }
+  }
+}
+
 resource "google_compute_global_address" "edge" {
+  count = var.manage_static_ip ? 1 : 0
+
   project      = var.project_id
   name         = "${local.name_prefix}-edge-ip"
   description  = "Global external IPv4 address for the HUGO ${var.env} GKE Gateway."
@@ -68,6 +95,11 @@ resource "google_compute_global_address" "edge" {
     precondition {
       condition     = length(var.enabled_services) == 0 || contains(var.enabled_services, "compute.googleapis.com")
       error_message = "Foundation must enable compute.googleapis.com before reserving the global edge IP address."
+    }
+
+    postcondition {
+      condition     = trimspace(var.expected_static_ip_address) == "" || self.address == trimspace(var.expected_static_ip_address)
+      error_message = "Global edge IP ${self.name} resolved to ${self.address}, which does not match pinned expected_static_ip_address (${var.expected_static_ip_address}); refusing to drift DNS."
     }
   }
 }
@@ -120,7 +152,7 @@ resource "google_dns_record_set" "hosts" {
   name         = "${each.key}."
   type         = "A"
   ttl          = var.dns_ttl
-  rrdatas      = [google_compute_global_address.edge.address]
+  rrdatas      = [local.static_ip_address]
 }
 
 # DNS authorizations exist only in Cloud DNS mode. In external DNS mode the managed certificate
