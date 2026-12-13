@@ -1245,6 +1245,192 @@ void main() {
       },
     );
 
+    test(
+      'FL-LOGIN AC3 cancelling an in-flight exchange does not block a new startLoopbackHandoff or its callback/manual exchange, and slow cancelLoopbackHandoff close does not clobber a newer sign-in',
+      () async {
+        final tokenStore = InMemoryAuthTokenStore();
+        addTearDown(tokenStore.dispose);
+        final gateway = _FakeLoginAuthGateway(tokenStore);
+        final launchedUris = <Uri>[];
+        final slowCloseGate = Completer<void>();
+        var bindCount = 0;
+
+        final container = ProviderContainer(
+          overrides: [
+            loginAuthGatewayProvider.overrideWithValue(gateway),
+            authTokenStoreProvider.overrideWithValue(tokenStore),
+            loginAutoLoadProvidersProvider.overrideWithValue(false),
+            loginLoopbackHandoffEnabledProvider.overrideWithValue(true),
+            loginLoopbackServerBinderProvider.overrideWithValue(
+              ({
+                required Uri cloudBaseUri,
+                required String state,
+                required String handoffKey,
+              }) async {
+                bindCount++;
+                final real = await LoopbackAuthServer.bind(
+                  cloudBaseUri: cloudBaseUri,
+                  state: state,
+                  handoffKey: handoffKey,
+                );
+                if (bindCount == 3) {
+                  return _DelayedCloseLoopbackServer(real, slowCloseGate);
+                }
+                return real;
+              },
+            ),
+            loginBrowserLauncherProvider.overrideWithValue((Uri uri) async {
+              launchedUris.add(uri);
+              return true;
+            }),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        final ctrl = container.read(loginControllerProvider.notifier);
+
+        // 1. Abandon an in-flight exchange via cancelLoopbackHandoff, then
+        // immediately start a new handoff and complete it via loopback POST
+        // while the stale exchange is STILL unresolved.
+        expect(await ctrl.startLoopbackHandoff(idp: 'okta'), isTrue);
+        final staleExchangeGate = Completer<Session>();
+        gateway.onExchangeAppAuthHandoff = (AppAuthHandoffExchangeRequest req) {
+          if (req.exchangeCode == 'EXCH-STALE-1') {
+            return staleExchangeGate.future;
+          }
+          return Future<Session>.value(
+            Session(
+              sessionId: 'sess_fresh_2',
+              accessToken: 'tok_fresh_2',
+              refreshToken: 'ref_fresh_2',
+              accountId: 'acct_acme',
+            ),
+          );
+        };
+
+        final staleFuture = ctrl.exchangeHandoffCode('EXCH-STALE-1');
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        await ctrl.cancelLoopbackHandoff();
+
+        // New handoff started while stale exchange is still in flight MUST
+        // accept its loopback callback and complete sign-in immediately.
+        expect(await ctrl.startLoopbackHandoff(idp: 'google'), isTrue);
+        final req2 = gateway.handoffStartRequests.last;
+        final key2 = Uri.splitQueryString(
+          launchedUris.last.fragment,
+        )['handoff_key']!;
+        final resp2 = await _rawLoopbackHttp(
+          port: req2.loopbackPort!,
+          method: 'POST',
+          path: kLoopbackCallbackPath,
+          headers: <String, String>{
+            'Origin': 'https://hugo.localtest.me',
+            'Content-Type': 'application/json',
+            kHandoffKeyHeader: key2,
+          },
+          body: jsonEncode(<String, Object?>{
+            'handoff_id': 'hoff_1',
+            'exchange_code': 'EXCH-FRESH-2',
+            'state': req2.state,
+          }),
+        );
+        expect(resp2, startsWith('HTTP/1.1 200'));
+
+        for (var i = 0;
+            i < 40 &&
+                !gateway.handoffExchangeRequests.any(
+                  (AppAuthHandoffExchangeRequest r) =>
+                      r.exchangeCode == 'EXCH-FRESH-2',
+                );
+            i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        for (var i = 0;
+            i < 40 && container.read(loginControllerProvider).busy;
+            i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        expect(
+          gateway.handoffExchangeRequests.map(
+            (AppAuthHandoffExchangeRequest r) => r.exchangeCode,
+          ),
+          equals(<String>['EXCH-STALE-1', 'EXCH-FRESH-2']),
+        );
+        expect(container.read(loginControllerProvider).signedInMe, isNotNull);
+        expect(
+          container.read(loginControllerProvider).status,
+          equals(HugoScreenStatus.ready),
+        );
+
+        // Late failure of the abandoned stale exchange MUST NOT clobber state.
+        staleExchangeGate.completeError(
+          const HugoApiException(statusCode: 500, message: 'stale error'),
+        );
+        expect(await staleFuture, isFalse);
+        expect(
+          container.read(loginControllerProvider).status,
+          equals(HugoScreenStatus.ready),
+        );
+        expect(container.read(loginControllerProvider).errorMessage, isNull);
+        expect(container.read(loginControllerProvider).signedInMe, isNotNull);
+
+        // 2. Starting a new handoff while cancelLoopbackHandoff's server.close()
+        // is still awaiting MUST NOT be clobbered once close() finishes.
+        expect(await ctrl.startLoopbackHandoff(idp: 'okta'), isTrue);
+        final cancelFuture = ctrl.cancelLoopbackHandoff();
+
+        // Start attempt 4 immediately while attempt 3's close() is pending.
+        expect(await ctrl.startLoopbackHandoff(idp: 'google'), isTrue);
+        final req4 = gateway.handoffStartRequests.last;
+        final handoff4 = container.read(loginControllerProvider).handoff;
+        expect(handoff4, isNotNull);
+        expect(handoff4!.loopbackPort, equals(req4.loopbackPort));
+
+        // Finish the delayed close from attempt 3 -> attempt 4 state MUST remain intact!
+        slowCloseGate.complete();
+        await cancelFuture;
+
+        final stateAfterClose = container.read(loginControllerProvider);
+        expect(stateAfterClose.handoff, isNotNull);
+        expect(stateAfterClose.handoff!.loopbackPort, equals(req4.loopbackPort));
+        expect(stateAfterClose.noticeMessage, isNotNull);
+
+        // Attempt 4's loopback server MUST still be open and exchange cleanly.
+        final key4 = Uri.splitQueryString(
+          launchedUris.last.fragment,
+        )['handoff_key']!;
+        final resp4 = await _rawLoopbackHttp(
+          port: req4.loopbackPort!,
+          method: 'POST',
+          path: kLoopbackCallbackPath,
+          headers: <String, String>{
+            'Origin': 'https://hugo.localtest.me',
+            'Content-Type': 'application/json',
+            kHandoffKeyHeader: key4,
+          },
+          body: jsonEncode(<String, Object?>{
+            'handoff_id': 'hoff_1',
+            'exchange_code': 'EXCH-FRESH-4',
+            'state': req4.state,
+          }),
+        );
+        expect(resp4, startsWith('HTTP/1.1 200'));
+        for (var i = 0;
+            i < 40 &&
+                !gateway.handoffExchangeRequests.any(
+                  (AppAuthHandoffExchangeRequest r) =>
+                      r.exchangeCode == 'EXCH-FRESH-4',
+                );
+            i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        expect(
+          gateway.handoffExchangeRequests.last.exchangeCode,
+          equals('EXCH-FRESH-4'),
+        );
+      },
+    );
+
     testWidgets(
       'FL-LOGIN AC1 Google-only providers hide fake login-sso button and 501 loopback handoff degrades gracefully',
       (WidgetTester tester) async {
@@ -1362,4 +1548,27 @@ class _UnsafeToStringUri implements Uri {
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _DelayedCloseLoopbackServer implements LoopbackAuthServer {
+  _DelayedCloseLoopbackServer(this._inner, this._closeGate);
+
+  final LoopbackAuthServer _inner;
+  final Completer<void> _closeGate;
+
+  @override
+  Uri get callbackUri => _inner.callbackUri;
+
+  @override
+  Future<LoopbackCallbackPayload?> get onCallback => _inner.onCallback;
+
+  @override
+  void setExpectedHandoffId(String handoffId) =>
+      _inner.setExpectedHandoffId(handoffId);
+
+  @override
+  Future<void> close() async {
+    await _closeGate.future;
+    await _inner.close();
+  }
 }

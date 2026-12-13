@@ -579,8 +579,8 @@ final loginNonProdTokenEnabledProvider = Provider<bool>(
 class LoginController extends Notifier<LoginState> {
   LoopbackAuthServer? _loopbackServer;
   int _handoffGeneration = 0;
-  bool _exchangeInFlight = false;
-  bool _retryingLoopback = false;
+  int? _exchangeGeneration;
+  int? _retryingGeneration;
 
   @override
   LoginState build() {
@@ -916,7 +916,11 @@ class LoginController extends Notifier<LoginState> {
     if (payload == null || !_isCurrent(generation)) {
       return;
     }
-    await _exchange(payload.exchangeCode, generation: generation);
+    await _exchange(
+      payload.exchangeCode,
+      generation: generation,
+      server: server,
+    );
   }
 
   /// Records a completed handoff payload (for `/auth/app-complete` manual
@@ -954,9 +958,11 @@ class LoginController extends Notifier<LoginState> {
   /// (`app-complete-retry-loopback`).
   Future<bool> retryLoopbackDelivery() async {
     final handoff = state.handoff;
-    if (handoff == null || state.busy || _retryingLoopback) return false;
     final generation = _handoffGeneration;
-    _retryingLoopback = true;
+    if (handoff == null || state.busy || _retryingGeneration == generation) {
+      return false;
+    }
+    _retryingGeneration = generation;
     state = state.copyWith(clearError: true, clearNotice: true);
     final retryFn = ref.read(loginLoopbackRetryProvider);
     try {
@@ -978,7 +984,9 @@ class LoginController extends Notifier<LoginState> {
       );
       return false;
     } finally {
-      _retryingLoopback = false;
+      if (_retryingGeneration == generation) {
+        _retryingGeneration = null;
+      }
     }
   }
 
@@ -992,29 +1000,49 @@ class LoginController extends Notifier<LoginState> {
   /// Cancels any active browser loopback handoff and tears down its listener.
   Future<void> cancelLoopbackHandoff() async {
     _handoffGeneration++;
-    await _closeLoopbackServer();
-    if (!ref.mounted) return;
-    state = state.copyWith(
-      busy: false,
-      clearHandoff: true,
-      clearNotice: true,
-    );
+    final active = _loopbackServer;
+    _loopbackServer = null;
+    if (ref.mounted) {
+      state = state.copyWith(
+        busy: false,
+        clearHandoff: true,
+        clearNotice: true,
+      );
+    }
+    if (active != null) {
+      await active.close();
+    }
   }
 
   /// Exchanges a one-time manual code or loopback `exchange_code` for a
   /// [Session] (`exchangeAppAuthHandoff`).
   Future<bool> exchangeHandoffCode(String code) async {
     final trimmed = code.trim();
-    if (trimmed.isEmpty || state.handoff == null || state.busy) return false;
-    final generation = _invalidateActiveHandoff();
+    final handoff = state.handoff;
+    if (trimmed.isEmpty || handoff == null || state.busy) return false;
+    if (handoff.codeVerifier.trim().isEmpty ||
+        handoff.handoffKey.trim().isEmpty) {
+      state = state.copyWith(
+        busy: false,
+        status: HugoScreenStatus.error,
+        errorMessage: 'Start sign-in again to complete browser handoff.',
+      );
+      return false;
+    }
+    final priorServer = _loopbackServer;
+    final generation = ++_handoffGeneration;
+    unawaited(_releaseServer(priorServer));
     return _exchange(trimmed, generation: generation);
   }
 
   Future<bool> _exchange(
     String code, {
     required int generation,
+    LoopbackAuthServer? server,
   }) async {
-    if (!_isCurrent(generation) || _exchangeInFlight || state.busy) {
+    if (!_isCurrent(generation) ||
+        _exchangeGeneration == generation ||
+        state.busy) {
       return false;
     }
     final trimmed = code.trim();
@@ -1029,9 +1057,11 @@ class LoginController extends Notifier<LoginState> {
       );
       return false;
     }
-    _exchangeInFlight = true;
+    _exchangeGeneration = generation;
     state = state.copyWith(busy: true, clearError: true, clearNotice: true);
-    unawaited(_closeLoopbackServer());
+    if (server != null) {
+      unawaited(_releaseServer(server));
+    }
 
     final gateway = ref.read(loginAuthGatewayProvider);
     try {
@@ -1059,7 +1089,9 @@ class LoginController extends Notifier<LoginState> {
       );
       return false;
     } finally {
-      _exchangeInFlight = false;
+      if (_exchangeGeneration == generation) {
+        _exchangeGeneration = null;
+      }
     }
   }
 
