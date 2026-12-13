@@ -181,7 +181,12 @@ func isUsableBootstrapPassword(raw string) (string, bool) {
 	if trimmed == "" {
 		return "", false
 	}
-	if strings.HasPrefix(strings.ToLower(trimmed), "__generate") {
+	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(lower, "__generate") {
+		return "", false
+	}
+	switch lower {
+	case "placeholder", "changeme", "replace-me", "todo":
 		return "", false
 	}
 	return trimmed, true

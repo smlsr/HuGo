@@ -172,11 +172,13 @@ func TestAC3_BootstrapSecretPrecedenceMatchesCredsScript(t *testing.T) {
 	}
 
 	// Placeholder primary falls back cleanly to legacy hugo-admin-password.
-	if err := sec.Put(ctx, "gsm:hugo-bootstrap-admin-password", "__GENERATE__"); err != nil {
-		t.Fatalf("sec.Put placeholder: %v", err)
-	}
-	gotFallback := seed.ResolveBootstrapAdminPassword(ctx, seed.RunOptions{Env: "dev", Secrets: sec})
-	if gotFallback != "LegacyAdminPass!2026" {
-		t.Fatalf("ResolveBootstrapAdminPassword placeholder fallback = %q, want legacy password", gotFallback)
+	for _, placeholder := range []string{"__GENERATE__", "changeme", "placeholder", "replace-me", "todo"} {
+		if err := sec.Put(ctx, "gsm:hugo-bootstrap-admin-password", placeholder); err != nil {
+			t.Fatalf("sec.Put placeholder %q: %v", placeholder, err)
+		}
+		gotFallback := seed.ResolveBootstrapAdminPassword(ctx, seed.RunOptions{Env: "dev", Secrets: sec})
+		if gotFallback != "LegacyAdminPass!2026" {
+			t.Fatalf("ResolveBootstrapAdminPassword(%q) = %q, want legacy password", placeholder, gotFallback)
+		}
 	}
 }

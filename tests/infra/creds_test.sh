@@ -67,7 +67,7 @@ cmd="$*"
 if [ -n "${MOCK_LOG:-}" ]; then
   printf 'ENV_IMP=%s ARGS=%s\n' "${CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT:-}" "$cmd" >> "$MOCK_LOG"
 fi
-if [[ "$cmd" == *"auth list"* ]]; then
+if [[ "$cmd" == *"config get-value account"* ]] || [[ "$cmd" == *"auth list"* ]]; then
   echo "${MOCK_ACTIVE_ACCOUNT:-hugo-installer@demo-proj.iam.gserviceaccount.com}"
   exit 0
 fi
@@ -80,6 +80,10 @@ if [[ "$cmd" == *"secrets versions access latest"* ]]; then
     if [ "${MOCK_MODE:-primary}" = "placeholder_primary" ]; then
       printf '  __GENERATE__  \n'
       exit 0
+    fi
+    if [ "${MOCK_MODE:-primary}" = "perm_denied" ]; then
+      echo "ERROR: (gcloud.secrets.versions.access) PERMISSION_DENIED: caller lacks secretmanager.versions.access" >&2
+      exit 1
     fi
   fi
   if [[ "$cmd" == *"--secret=hugo-admin-password"* ]]; then
@@ -95,11 +99,15 @@ exit 0
 EOF
 chmod +x "$TMP/bin/gcloud-mock"
 
-out_cloud_primary="$(MOCK_MODE=primary bash scripts/cloud/creds.sh --env dev --tf-dir "$TMP/tf-envs/dev" --site-domain hugoai.smldev.net --gcloud-bin "$TMP/bin/gcloud-mock")"
+# Self-impersonation guard: when active gcloud account already matches target SA, omit --impersonate-service-account.
+: > "$TMP/self-imp.log"
+out_cloud_primary="$(MOCK_MODE=primary MOCK_ACTIVE_ACCOUNT="hugo-installer@demo-proj.iam.gserviceaccount.com" MOCK_LOG="$TMP/self-imp.log" \
+  bash scripts/cloud/creds.sh --env dev --tf-dir "$TMP/tf-envs/dev" --site-domain hugoai.smldev.net --gcloud-bin "$TMP/bin/gcloud-mock")"
 assert_contains "$out_cloud_primary" "https://hugoai.smldev.net/login" "AC2: cloud creds prints login URL"
 assert_contains "$out_cloud_primary" "admin@hugoai.smldev.net" "AC2: cloud creds prints bootstrap email"
 assert_contains "$out_cloud_primary" "MintedBootstrapPass!9988" "AC2: cloud creds fetches hugo-bootstrap-admin-password"
 assert_contains "$out_cloud_primary" "GSM Secret : hugo-bootstrap-admin-password" "AC2: cloud creds reports GSM secret id"
+assert_not_contains "$(cat "$TMP/self-imp.log")" "--impersonate-service-account" "AC2: self-impersonation guard skips --impersonate-service-account when active account equals target SA"
 
 out_cloud_fallback="$(MOCK_MODE=fallback bash scripts/cloud/creds.sh --env dev --tf-dir "$TMP/tf-envs/dev" --site-domain hugoai.smldev.net --gcloud-bin "$TMP/bin/gcloud-mock")"
 assert_contains "$out_cloud_fallback" "LegacyAdminPass!7766" "AC2: cloud creds falls back to hugo-admin-password"
@@ -109,13 +117,25 @@ out_cloud_placeholder="$(MOCK_MODE=placeholder_primary bash scripts/cloud/creds.
 assert_contains "$out_cloud_placeholder" "LegacyAdminPass!7766" "AC2: cloud creds skips __GENERATE__ placeholder and falls back"
 assert_contains "$out_cloud_placeholder" "GSM Secret : hugo-admin-password" "AC2: cloud creds reports fallback after placeholder"
 
-# Explicit --project override must ignore foreign backend.hcl SA and target the override project's installer SA.
+# Explicit --project override must ignore foreign backend.hcl SA and foreign TF_DIR site_domain.
+printf 'site_domain = "foreign.example.com"\n' > "$TMP/tf-envs/dev/terraform.tfvars"
 : > "$TMP/foreign-proj.log"
-MOCK_MODE=primary MOCK_ACTIVE_ACCOUNT="operator@example.com" MOCK_LOG="$TMP/foreign-proj.log" \
-  bash scripts/cloud/creds.sh --env dev --project other-proj --tf-dir "$TMP/tf-envs/dev" --site-domain hugoai.smldev.net --gcloud-bin "$TMP/bin/gcloud-mock" >/dev/null
+out_foreign="$(MOCK_MODE=primary MOCK_ACTIVE_ACCOUNT="operator@example.com" MOCK_LOG="$TMP/foreign-proj.log" \
+  bash scripts/cloud/creds.sh --env dev --project other-proj --tf-dir "$TMP/tf-envs/dev" --gcloud-bin "$TMP/bin/gcloud-mock")"
 foreign_log="$(cat "$TMP/foreign-proj.log")"
 assert_contains "$foreign_log" "--impersonate-service-account=hugo-installer@other-proj.iam.gserviceaccount.com" "AC2: explicit --project ignores foreign backend.hcl SA"
 assert_not_contains "$foreign_log" "demo-proj" "AC2: explicit --project never impersonates foreign backend.hcl project SA"
+assert_not_contains "$out_foreign" "foreign.example.com" "AC2: explicit --project does not read site_domain from foreign TF_DIR"
+
+# PERMISSION_DENIED on primary secret fails immediately without being hidden by fallback NOT_FOUND.
+rc=0
+MOCK_MODE=perm_denied bash scripts/cloud/creds.sh --env dev --tf-dir "$TMP/tf-envs/dev" --site-domain hugoai.smldev.net --gcloud-bin "$TMP/bin/gcloud-mock" >/dev/null 2>"$TMP/perm.err" || rc=$?
+if [ "$rc" -eq 1 ]; then
+  pass "AC2: cloud creds fails closed on primary PERMISSION_DENIED"
+else
+  fail "AC2: expected exit 1 on PERMISSION_DENIED, got $rc"
+fi
+assert_contains "$(cat "$TMP/perm.err")" "PERMISSION_DENIED" "AC2: primary PERMISSION_DENIED error is preserved and not hidden by fallback NOT_FOUND"
 
 # Ambient CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT must be scrubbed under --no-impersonate.
 : > "$TMP/no-imp.log"

@@ -62,18 +62,25 @@ if [ -z "$TF_DIR_VAL" ]; then
   TF_DIR_VAL="${TF_ENVS_DIR_VAL}/${ENV_NAME}"
 fi
 
-# Resolve project and installer SA from backend.hcl when present; ignore any
-# backend.hcl SA belonging to a different project than the resolved PROJECT_ID.
+# Never allow ambient impersonation env vars to bypass --no-impersonate,
+# the self-impersonation guard, or leak into site_domain.sh / terraform output.
+unset CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT GOOGLE_IMPERSONATE_SERVICE_ACCOUNT
+
+# Resolve project and installer SA from backend.hcl when present; track
+# backend_project so explicit --project overrides never read foreign TF_DIR metadata.
 backend_sa=""
+backend_project=""
 if [ -r "${TF_DIR_VAL}/backend.hcl" ]; then
   while IFS= read -r line || [ -n "$line" ]; do
     line="${line%$'\r'}"
     if [[ "$line" =~ ^[[:space:]]*bucket[[:space:]]*=[[:space:]]*\"([a-z][a-z0-9-]{4,28}[a-z0-9])-hugo-tfstate\"[[:space:]]*$ ]]; then
+      backend_project="${BASH_REMATCH[1]}"
       [ -n "$PROJECT_ID" ] || PROJECT_ID="${BASH_REMATCH[1]}"
     elif [[ "$line" =~ ^[[:space:]]*impersonate_service_account[[:space:]]*=[[:space:]]*\"([^\"]+)\"[[:space:]]*$ ]]; then
       backend_sa="${BASH_REMATCH[1]}"
-      if [ -z "$PROJECT_ID" ] && [[ "$backend_sa" =~ ^hugo-installer@([a-z][a-z0-9-]{4,28}[a-z0-9])\.iam\.gserviceaccount\.com$ ]]; then
-        PROJECT_ID="${BASH_REMATCH[1]}"
+      if [[ "$backend_sa" =~ ^[^@]+@([a-z][a-z0-9-]{4,28}[a-z0-9])\.iam\.gserviceaccount\.com$ ]]; then
+        [ -n "$backend_project" ] || backend_project="${BASH_REMATCH[1]}"
+        [ -n "$PROJECT_ID" ] || PROJECT_ID="${BASH_REMATCH[1]}"
       fi
     fi
   done < "${TF_DIR_VAL}/backend.hcl"
@@ -103,8 +110,7 @@ if [ -n "${GCP_SA:-}" ]; then
     printf '%s' "$GCP_SA" > "$sa_key"
   fi
   chmod 0600 "$sa_key"
-  env -u CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT -u GOOGLE_IMPERSONATE_SERVICE_ACCOUNT \
-    "$GCLOUD_BIN_VAL" auth activate-service-account --key-file="$sa_key" >/dev/null 2>"${TMP_DIR}/auth.err" || {
+  "$GCLOUD_BIN_VAL" auth activate-service-account --key-file="$sa_key" >/dev/null 2>"${TMP_DIR}/auth.err" || {
     echo "error: failed to activate GCP_SA service account" >&2
     if [ -r "${REPO_ROOT}/scripts/deploy/redact.py" ]; then
       python3 "${REPO_ROOT}/scripts/deploy/redact.py" < "${TMP_DIR}/auth.err" >&2 || true
@@ -114,28 +120,29 @@ if [ -n "${GCP_SA:-}" ]; then
 fi
 
 if [ -z "$PROJECT_ID" ]; then
-  PROJECT_ID="$(env -u CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT -u GOOGLE_IMPERSONATE_SERVICE_ACCOUNT \
-    "$GCLOUD_BIN_VAL" config get-value project 2>/dev/null | tr -d '[:space:]' || true)"
+  PROJECT_ID="$("$GCLOUD_BIN_VAL" config get-value project 2>/dev/null | tr -d '[:space:]' || true)"
 fi
 if [ -z "$PROJECT_ID" ] || [ "$PROJECT_ID" = "(unset)" ]; then
   echo "error: could not determine GCP project; pass PROJECT=<gcp-project-id>" >&2
   exit 2
 fi
 
-# Drop backend.hcl SA when it belongs to a different project than PROJECT_ID.
+# Detect when TF_DIR belongs to a different project than the resolved PROJECT_ID.
+tf_dir_foreign=0
+if [ -n "$backend_project" ] && [ "$backend_project" != "$PROJECT_ID" ]; then
+  tf_dir_foreign=1
+fi
 if [ -n "$backend_sa" ] && [[ "$backend_sa" != *"@${PROJECT_ID}.iam.gserviceaccount.com" ]]; then
   backend_sa=""
+  tf_dir_foreign=1
 fi
 
 if [ -z "$SITE_DOMAIN_VAL" ]; then
-  if [ -r "${REPO_ROOT}/scripts/cloud/site_domain.sh" ] && [ -d "$TF_DIR_VAL" ]; then
+  if [ "$tf_dir_foreign" = "0" ] && [ -r "${REPO_ROOT}/scripts/cloud/site_domain.sh" ] && [ -d "$TF_DIR_VAL" ]; then
     SITE_DOMAIN_VAL="$(bash "${REPO_ROOT}/scripts/cloud/site_domain.sh" --dir "$TF_DIR_VAL" 2>/dev/null | tr -d '[:space:]' || true)"
   fi
   SITE_DOMAIN_VAL="${SITE_DOMAIN_VAL:-hugoai.smldev.net}"
 fi
-
-# Never allow ambient impersonation env vars to bypass --no-impersonate or the self-impersonation guard.
-unset CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT GOOGLE_IMPERSONATE_SERVICE_ACCOUNT
 
 # Resolve impersonation safely via shared self-impersonation guard.
 gcloud_extra=()
@@ -167,6 +174,12 @@ is_usable_password() {
   return 0
 }
 
+is_auth_or_perm_error() {
+  grep -qiE \
+    '(^|[^[:alnum:]_])(PERMISSION_DENIED|UNAUTHENTICATED|FAILED_PRECONDITION)([^[:alnum:]_]|$)|does not have permission|Reauthentication (required|failed)|not logged in|invalid_grant|(HTTP([[:space:]]+(status|code))?|status|code)[[:space:]:=]+(401|403)([^[:alnum:]_]|$)' \
+    <<< "$1"
+}
+
 candidates=()
 if [ -n "$SECRET_ID_EXPLICIT" ]; then
   candidates+=("$SECRET_ID_EXPLICIT")
@@ -177,12 +190,28 @@ fi
 
 found_secret_id=""
 found_password=""
+: > "${TMP_DIR}/access.err"
 for sid in "${candidates[@]}"; do
+  sid_err="${TMP_DIR}/access-${sid}.err"
+  : > "$sid_err"
+  rc=0
   raw_val="$("$GCLOUD_BIN_VAL" secrets versions access latest \
     --secret="$sid" \
     --project="$PROJECT_ID" \
     ${gcloud_extra[@]+"${gcloud_extra[@]}"} \
-    2>"${TMP_DIR}/access.err" || true)"
+    2>"$sid_err")" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    err_text="$(cat "$sid_err")"
+    printf '[%s] %s\n' "$sid" "$err_text" >> "${TMP_DIR}/access.err"
+    if is_auth_or_perm_error "$err_text"; then
+      echo "error: failed to access GCP Secret Manager secret '${sid}' in project '${PROJECT_ID}'" >&2
+      if [ -r "${REPO_ROOT}/scripts/deploy/redact.py" ]; then
+        python3 "${REPO_ROOT}/scripts/deploy/redact.py" < "$sid_err" >&2 || true
+      fi
+      exit 1
+    fi
+    continue
+  fi
   val="$(printf '%s' "$raw_val" | python3 -c 'import sys; sys.stdout.write(sys.stdin.read().strip())')"
   if is_usable_password "$val"; then
     found_secret_id="$sid"
