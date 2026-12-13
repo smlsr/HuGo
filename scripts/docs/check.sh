@@ -333,6 +333,116 @@ else:
 #    Fails closed when any $ref file is missing, unresolvable, or yields zero HTTP methods.
 VALID_HTTP_METHODS = {"get", "post", "put", "patch", "delete", "head", "options"}
 openapi_routes: dict[str, set[str]] = {}
+
+
+def _unquote_yaml_scalar(raw: str) -> str:
+    s = raw.strip()
+    if len(s) >= 2 and ((s[0] == "'" and s[-1] == "'") or (s[0] == '"' and s[-1] == '"')):
+        return s[1:-1]
+    return s
+
+
+def _strip_yaml_comment(line: str) -> str:
+    in_single = False
+    in_double = False
+    for i, ch in enumerate(line):
+        if ch == "'" and not in_double:
+            in_single = not in_single
+        elif ch == '"' and not in_single:
+            in_double = not in_double
+        elif ch == "#" and not in_single and not in_double:
+            if i == 0 or line[i - 1].isspace():
+                return line[:i]
+    return line
+
+
+def _parse_yaml_mapping_two_levels(text: str, section: str | None = None) -> dict[str, dict[str, object]]:
+    """Minimal stdlib YAML parser for OpenAPI `paths:` blocks and `paths/*.yaml` files.
+
+    Handles both block-scalar skipping (`|`/`>`) and 2-level mappings so GitHub Actions
+    runners without PyYAML still resolve every `$ref` target and HTTP method fail-closed.
+    """
+    lines = text.splitlines()
+    start_idx = 0
+    base_indent = 0
+    if section is not None:
+        found = False
+        for idx, raw_line in enumerate(lines):
+            stripped = _strip_yaml_comment(raw_line).strip()
+            if stripped == f"{section}:" and (len(raw_line) - len(raw_line.lstrip(" "))) == 0:
+                start_idx = idx + 1
+                base_indent = -1  # determined from first child under section
+                found = True
+                break
+        if not found:
+            return {}
+
+    result: dict[str, dict[str, object]] = {}
+    current_key: str | None = None
+    child_indent: int | None = None
+    block_scalar_indent: int | None = None
+
+    for raw_line in lines[start_idx:]:
+        if not raw_line.strip():
+            continue
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+        if block_scalar_indent is not None:
+            if indent > block_scalar_indent:
+                continue
+            block_scalar_indent = None
+
+        cleaned = _strip_yaml_comment(raw_line).rstrip()
+        if not cleaned.strip():
+            continue
+
+        if section is not None and indent == 0:
+            break
+
+        if base_indent == -1:
+            base_indent = indent
+
+        if indent == base_indent:
+            body = cleaned.lstrip(" ")
+            if body.startswith("- ") or ":" not in body:
+                current_key = None
+                continue
+            k, _, rest = body.partition(":")
+            # For routes containing colons (e.g. `/api/v1/x/{id}:test:`), split on the trailing colon.
+            if body.endswith(":"):
+                k, rest = body[:-1], ""
+            current_key = _unquote_yaml_scalar(k)
+            result.setdefault(current_key, {})
+            child_indent = None
+            rest_s = rest.strip()
+            if rest_s in ("|", "|-", "|+", ">", ">-", ">+"):
+                block_scalar_indent = indent
+            continue
+
+        if current_key is not None and indent > base_indent:
+            if child_indent is None:
+                child_indent = indent
+            if indent != child_indent:
+                continue
+            body = cleaned.lstrip(" ")
+            if body.startswith("- ") or ":" not in body:
+                continue
+            if body.endswith(":"):
+                ck, crest = body[:-1], ""
+            else:
+                ck, _, crest = body.partition(":")
+            ck_clean = _unquote_yaml_scalar(ck)
+            crest_s = crest.strip()
+            if crest_s in ("|", "|-", "|+", ">", ">-", ">+"):
+                block_scalar_indent = indent
+                result[current_key][ck_clean] = ""
+            elif crest_s:
+                result[current_key][ck_clean] = _unquote_yaml_scalar(crest_s)
+            else:
+                result[current_key][ck_clean] = {}
+
+    return result
+
+
 if not openapi_path.is_file():
     errors.append(f"OpenAPI spec file not found: {openapi_path}")
 else:
@@ -344,51 +454,56 @@ else:
     if yaml is not None:
         spec_obj = yaml.safe_load(openapi_path.read_text(encoding="utf-8")) or {}
         paths_map = spec_obj.get("paths") or {}
-        loaded_path_files: dict[Path, object] = {}
-        for route, entry in paths_map.items():
-            if not isinstance(route, str):
-                continue
-            methods: set[str] = set()
-            if isinstance(entry, dict) and "$ref" in entry:
-                raw_ref = str(entry["$ref"])
-                ref_file, _, ref_ptr = raw_ref.partition("#")
-                target_file = (openapi_path.parent / ref_file).resolve() if ref_file else openapi_path
-                if not target_file.is_file():
-                    errors.append(f"broken OpenAPI $ref for route `{route}`: target file `{ref_file}` does not exist")
-                    openapi_routes[route] = methods
-                    continue
-                if target_file not in loaded_path_files:
-                    loaded_path_files[target_file] = yaml.safe_load(target_file.read_text(encoding="utf-8"))
-                doc = loaded_path_files[target_file]
-                if not isinstance(doc, dict):
-                    errors.append(f"broken OpenAPI $ref for route `{route}`: `{ref_file}` is not a YAML mapping")
-                    openapi_routes[route] = methods
-                    continue
-                op_map: object = doc
-                if ref_ptr:
-                    for seg in ref_ptr.lstrip("/").split("/"):
-                        key = seg.replace("~1", "/").replace("~0", "~")
-                        if isinstance(op_map, dict) and key in op_map:
-                            op_map = op_map[key]
-                        else:
-                            op_map = None
-                            break
-                if not isinstance(op_map, dict):
-                    errors.append(f"broken OpenAPI $ref pointer for route `{route}`: `{raw_ref}` could not be resolved")
-                    openapi_routes[route] = methods
-                    continue
-                for mname in op_map:
-                    if str(mname).lower() in VALID_HTTP_METHODS:
-                        methods.add(str(mname).upper())
-            elif isinstance(entry, dict):
-                for mname in entry:
-                    if str(mname).lower() in VALID_HTTP_METHODS:
-                        methods.add(str(mname).upper())
-            if not methods:
-                errors.append(f"OpenAPI route `{route}` resolved zero HTTP methods in {openapi_path.name}")
-            openapi_routes[route] = methods
     else:
-        errors.append("PyYAML (python3-yaml) is required to parse OpenAPI $ref targets and validate HTTP methods fail-closed")
+        paths_map = _parse_yaml_mapping_two_levels(openapi_path.read_text(encoding="utf-8"), section="paths")
+
+    loaded_path_files: dict[Path, object] = {}
+    for route, entry in paths_map.items():
+        if not isinstance(route, str):
+            continue
+        methods: set[str] = set()
+        if isinstance(entry, dict) and "$ref" in entry:
+            raw_ref = str(entry["$ref"])
+            ref_file, _, ref_ptr = raw_ref.partition("#")
+            target_file = (openapi_path.parent / ref_file).resolve() if ref_file else openapi_path
+            if not target_file.is_file():
+                errors.append(f"broken OpenAPI $ref for route `{route}`: target file `{ref_file}` does not exist")
+                openapi_routes[route] = methods
+                continue
+            if target_file not in loaded_path_files:
+                raw_target_text = target_file.read_text(encoding="utf-8")
+                if yaml is not None:
+                    loaded_path_files[target_file] = yaml.safe_load(raw_target_text)
+                else:
+                    loaded_path_files[target_file] = _parse_yaml_mapping_two_levels(raw_target_text, section=None)
+            doc = loaded_path_files[target_file]
+            if not isinstance(doc, dict):
+                errors.append(f"broken OpenAPI $ref for route `{route}`: `{ref_file}` is not a YAML mapping")
+                openapi_routes[route] = methods
+                continue
+            op_map: object = doc
+            if ref_ptr:
+                for seg in ref_ptr.lstrip("/").split("/"):
+                    key = seg.replace("~1", "/").replace("~0", "~")
+                    if isinstance(op_map, dict) and key in op_map:
+                        op_map = op_map[key]
+                    else:
+                        op_map = None
+                        break
+            if not isinstance(op_map, dict):
+                errors.append(f"broken OpenAPI $ref pointer for route `{route}`: `{raw_ref}` could not be resolved")
+                openapi_routes[route] = methods
+                continue
+            for mname in op_map:
+                if str(mname).lower() in VALID_HTTP_METHODS:
+                    methods.add(str(mname).upper())
+        elif isinstance(entry, dict):
+            for mname in entry:
+                if str(mname).lower() in VALID_HTTP_METHODS:
+                    methods.add(str(mname).upper())
+        if not methods:
+            errors.append(f"OpenAPI route `{route}` resolved zero HTTP methods in {openapi_path.name}")
+        openapi_routes[route] = methods
 
 
 # 4. Collect valid top-level `hugo` CLI subcommands from cmd/hugo/
