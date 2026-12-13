@@ -115,7 +115,11 @@ cases:
     default_idle_expiry_seconds: 3600
     min_access_ttl_seconds: 60
     max_access_ttl_seconds: 3600
+    min_max_lifetime_sec: 300
     max_lifetime_ceiling_seconds: 604800
+    min_idle_expiry_sec: 60
+    max_idle_expiry_sec: 86400
+    reauth_grace_sec: 300
   expected_status: 200
   description: Platform operator updates subagent_worker hard bounds with immutable audit trail (matching seeded defaults).
 

@@ -1528,11 +1528,15 @@ func TestBugbot_EndToEndCloudWireAppRouterAndCommandAckDrain(t *testing.T) {
 	apiRouter.Post("/api/v1/conversations/{conversationId}/messages", func(w http.ResponseWriter, _ *http.Request) {
 		t.Error("fallback conversation handler should not run; Queue.Middleware should forward or enqueue")
 	})
-	// GET /api/v1/computers/{computerId}/terminal is currently x-status: planned
-	// in api/openapi/, so Queue.Middleware must pass it straight through to
-	// gen.PlannedMiddleware (501 + X-Ticket) unless explicitly marked via MarkOperation.
+	// GET /api/v1/computers/{computerId}/terminal is implemented (live-only),
+	// so Queue.Middleware returns 503 bot_offline when the bot is offline;
+	// GET /api/v1/platform/otel/status is x-status: planned (CR-014), so
+	// Queue.Middleware passes it straight through to PlannedMiddleware (501 + X-Ticket).
 	apiRouter.Get("/api/v1/computers/{computerId}/terminal", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("X-Ticket", "API-COMPUTERS")
+		t.Error("offline live-only terminal route should return 503 bot_offline")
+	})
+	apiRouter.Get("/api/v1/platform/otel/status", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Ticket", "CR-014")
 		w.WriteHeader(http.StatusNotImplemented)
 	})
 	qWired := offline.QueueFromApp(cloudApp)
@@ -1594,11 +1598,19 @@ func TestBugbot_EndToEndCloudWireAppRouterAndCommandAckDrain(t *testing.T) {
 	}
 
 	// Planned route must pass through Queue.Middleware to PlannedMiddleware (501 + X-Ticket).
-	plannedTermReq := httptest.NewRequest(http.MethodGet, "/api/v1/computers/"+compAcme+"/terminal", nil).WithContext(acmeOwnerCtx())
-	plannedTermRec := httptest.NewRecorder()
-	apiRouter.ServeHTTP(plannedTermRec, plannedTermReq)
-	if plannedTermRec.Code != http.StatusNotImplemented || plannedTermRec.Header().Get("X-Ticket") == "" {
-		t.Fatalf("planned terminal status = %d X-Ticket=%q, want 501 with X-Ticket", plannedTermRec.Code, plannedTermRec.Header().Get("X-Ticket"))
+	plannedOtelReq := httptest.NewRequest(http.MethodGet, "/api/v1/platform/otel/status", nil).WithContext(acmeOwnerCtx())
+	plannedOtelRec := httptest.NewRecorder()
+	apiRouter.ServeHTTP(plannedOtelRec, plannedOtelReq)
+	if plannedOtelRec.Code != http.StatusNotImplemented || plannedOtelRec.Header().Get("X-Ticket") == "" {
+		t.Fatalf("planned otel status = %d X-Ticket=%q, want 501 with X-Ticket", plannedOtelRec.Code, plannedOtelRec.Header().Get("X-Ticket"))
+	}
+
+	// Implemented live-only route returns 503 bot_offline directly on apiRouter when target is disconnected.
+	liveTermReq := httptest.NewRequest(http.MethodGet, "/api/v1/computers/"+compAcme+"/terminal", nil).WithContext(acmeOwnerCtx())
+	liveTermRec := httptest.NewRecorder()
+	apiRouter.ServeHTTP(liveTermRec, liveTermReq)
+	if liveTermRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("offline implemented terminal status = %d, want 503 (body=%s)", liveTermRec.Code, liveTermRec.Body.String())
 	}
 
 	// Explicitly marked live route returns 503 bot_offline when target is disconnected.
@@ -2571,21 +2583,17 @@ func TestRound2_Issue1_PlannedRoutesAndCloudServerHandlersNeverHijacked(t *testi
 
 	router := cloudApp.Router
 
-	// 1. Every x-status: planned route in operationRegistry MUST reach
-	//    gen.PlannedMiddleware and return 501 not_implemented + X-Ticket.
+	// 1. Every x-status: planned route MUST reach gen.PlannedMiddleware and return
+	//    501 not_implemented + X-Ticket, while implemented bot-served routes in
+	//    operationRegistry queue (202) or return 503 bot_offline when disconnected.
 	plannedCases := []struct {
 		name   string
 		method string
 		path   string
 		body   string
 	}{
-		{"sendChannelMessage", http.MethodPost, "/api/v1/channels/01J000000000000000CHN0ACME/messages", `{"text":"hi"}`},
-		{"openComputerTerminal", http.MethodGet, "/api/v1/computers/" + compAcme + "/terminal", ""},
-		{"updateRoutine", http.MethodPatch, "/api/v1/routines/01J000000000000000RTN0ACME", `{"enabled":false}`},
-		{"updateMcpServer", http.MethodPatch, "/api/v1/mcp/servers/01J000000000000000MCP0ACME", `{"enabled":false}`},
-		{"testMcpServer", http.MethodPost, "/api/v1/mcp/servers/01J000000000000000MCP0ACME/test", `{}`},
-		{"stopTeachSession", http.MethodPost, "/api/v1/teach/sessions/01J000000000000000TCH0ACME/stop", `{}`},
-		{"takeOverSignIn", http.MethodPost, "/api/v1/sign-in-requests/01J000000000000000SGN0ACME/take-over", `{}`},
+		{"getPlatformOtelStatus", http.MethodGet, "/api/v1/platform/otel/status", ""},
+		{"reloadPlatformBifrost", http.MethodPost, "/api/v1/platform/bifrost/reload", `{}`},
 	}
 	for _, tc := range plannedCases {
 		t.Run("planned_"+tc.name, func(t *testing.T) {
@@ -2604,6 +2612,38 @@ func TestRound2_Issue1_PlannedRoutesAndCloudServerHandlersNeverHijacked(t *testi
 			}
 			if ticket := rec.Header().Get("X-Ticket"); ticket == "" {
 				t.Fatalf("planned %s %s missing X-Ticket header (body=%s)", tc.method, tc.path, rec.Body.String())
+			}
+		})
+	}
+	implementedOfflineCases := []struct {
+		name       string
+		method     string
+		path       string
+		body       string
+		wantStatus int
+	}{
+		{"sendChannelMessage", http.MethodPost, "/api/v1/channels/01J000000000000000CHN0ACME/messages", `{"text":"hi"}`, http.StatusAccepted},
+		{"openComputerTerminal", http.MethodGet, "/api/v1/computers/" + compAcme + "/terminal", "", http.StatusServiceUnavailable},
+		{"updateRoutine", http.MethodPatch, "/api/v1/routines/01J000000000000000RTN0ACME", `{"enabled":false}`, http.StatusAccepted},
+		{"updateMcpServer", http.MethodPatch, "/api/v1/mcp/servers/01J000000000000000MCP0ACME", `{"enabled":false}`, http.StatusAccepted},
+		{"testMcpServer", http.MethodPost, "/api/v1/mcp/servers/01J000000000000000MCP0ACME/test", `{}`, http.StatusServiceUnavailable},
+		{"stopTeachSession", http.MethodPost, "/api/v1/teach/sessions/01J000000000000000TCH0ACME/stop", `{}`, http.StatusServiceUnavailable},
+		{"takeOverSignIn", http.MethodPost, "/api/v1/sign-in-requests/01J000000000000000SGN0ACME/take-over", `{}`, http.StatusServiceUnavailable},
+	}
+	for _, tc := range implementedOfflineCases {
+		t.Run("implemented_offline_"+tc.name, func(t *testing.T) {
+			var bodyReader io.Reader
+			if tc.body != "" {
+				bodyReader = strings.NewReader(tc.body)
+			}
+			req := httptest.NewRequest(tc.method, tc.path, bodyReader)
+			if tc.body != "" {
+				req.Header.Set("Content-Type", "application/json")
+			}
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("implemented offline %s %s status = %d, want %d (body=%s)", tc.method, tc.path, rec.Code, tc.wantStatus, rec.Body.String())
 			}
 		})
 	}

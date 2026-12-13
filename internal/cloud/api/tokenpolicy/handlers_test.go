@@ -621,15 +621,15 @@ func TestAC2_PlatformRoutesPassRealMiddleware(t *testing.T) {
 		}
 	})
 
-	t.Run("operator_granted_only_in_star_documents_enforcer_gap_G047", func(t *testing.T) {
+	t.Run("operator_granted_only_in_star_succeeds_via_platform_wildcard", func(t *testing.T) {
 		r := mountWithRealMiddleware(t, false)
 
 		reqGet := httptest.NewRequest(http.MethodGet, "/api/v1/platform/token-policies", nil)
 		reqGet.Header.Set("X-Test-Caller", "operator")
 		rrGet := httptest.NewRecorder()
 		r.ServeHTTP(rrGet, reqGet)
-		if rrGet.Code != http.StatusForbidden {
-			t.Fatalf("expected middleware to return 403 when operator lacks acct:<platform> grouping (G-047), got %d", rrGet.Code)
+		if rrGet.Code != http.StatusOK {
+			t.Fatalf("expected middleware to allow operator granted in * via platformWildcard (G-047 resolved), got %d (%s)", rrGet.Code, rrGet.Body.String())
 		}
 	})
 }

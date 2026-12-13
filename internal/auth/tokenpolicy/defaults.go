@@ -183,15 +183,45 @@ func ValidatePlatformPut(
 	}
 
 	minMaxLife := existing.MinMaxLifetimeSec
+	if req.MinMaxLifetimeSec > 0 {
+		minMaxLife = req.MinMaxLifetimeSec
+	}
 	if minMaxLife < 300 {
 		minMaxLife = 300
 	}
+	if minMaxLife > req.MaxLifetimeCeilingSeconds {
+		return storetp.PlatformTokenPolicy{}, &ValidationError{
+			Pointer: "/min_max_lifetime_sec",
+			Message: "min_max_lifetime_sec must not exceed max_lifetime_ceiling_seconds",
+		}
+	}
 	minIdle := existing.MinIdleExpirySec
+	if req.MinIdleExpirySec > 0 {
+		minIdle = req.MinIdleExpirySec
+	}
 	if minIdle < 60 {
 		minIdle = 60
 	}
 	maxIdle := req.MaxLifetimeCeilingSeconds
+	if req.MaxIdleExpirySec > 0 {
+		maxIdle = req.MaxIdleExpirySec
+	}
+	if maxIdle < minIdle {
+		return storetp.PlatformTokenPolicy{}, &ValidationError{
+			Pointer: "/max_idle_expiry_sec",
+			Message: "max_idle_expiry_sec must be greater than or equal to min_idle_expiry_sec",
+		}
+	}
+	if maxIdle > req.MaxLifetimeCeilingSeconds {
+		return storetp.PlatformTokenPolicy{}, &ValidationError{
+			Pointer: "/max_idle_expiry_sec",
+			Message: "max_idle_expiry_sec must not exceed max_lifetime_ceiling_seconds",
+		}
+	}
 	reauthGrace := existing.ReauthGraceSec
+	if req.ReauthGraceSec > 0 {
+		reauthGrace = req.ReauthGraceSec
+	}
 	if reauthGrace < 0 {
 		reauthGrace = 0
 	}
@@ -324,21 +354,55 @@ func EffectiveTokenPolicy(tenant *storetp.TokenPolicy, platform storetp.Platform
 	notifyBefore = clampInt64(notifyBefore, 0, accessTTL)
 
 	minAccess := platform.MinAccessTTLSec
+	maxAccess := platform.MaxAccessTTLSec
+	minMaxLife := platform.MinMaxLifetimeSec
+	if minMaxLife < 300 {
+		minMaxLife = 300
+	}
 	maxCeiling := platform.MaxMaxLifetimeSec
+	minIdle := platform.MinIdleExpirySec
+	if minIdle < 60 {
+		minIdle = 60
+	}
+	maxIdle := platform.MaxIdleExpirySec
+	if maxIdle < minIdle {
+		maxIdle = maxCeiling
+	}
 	return gen.TokenPolicy{
 		TokenClass:                  gen.TokenClass(platform.TokenClass),
 		AccessTtlSeconds:            accessTTL,
 		MaxLifetimeSeconds:          maxLife,
 		IdleExpirySeconds:           idleExp,
 		ReauthNotifyBeforeSeconds:   notifyBefore,
+		ReauthGraceSec:              notifyBefore,
 		PlatformMinAccessTtlSeconds: &minAccess,
+		PlatformMaxAccessTtlSeconds: &maxAccess,
+		MinMaxLifetimeSec:           &minMaxLife,
 		PlatformMaxLifetimeSeconds:  &maxCeiling,
+		MinIdleExpirySec:            &minIdle,
+		MaxIdleExpirySec:            &maxIdle,
 		UpdatedAt:                   updatedAt.UTC(),
 	}
 }
 
 // ToGenPlatformPolicy converts a store PlatformTokenPolicy into its OpenAPI DTO.
 func ToGenPlatformPolicy(p storetp.PlatformTokenPolicy) gen.PlatformTokenPolicy {
+	minMaxLife := p.MinMaxLifetimeSec
+	if minMaxLife < 300 {
+		minMaxLife = 300
+	}
+	minIdle := p.MinIdleExpirySec
+	if minIdle < 60 {
+		minIdle = 60
+	}
+	maxIdle := p.MaxIdleExpirySec
+	if maxIdle < minIdle {
+		maxIdle = p.MaxMaxLifetimeSec
+	}
+	reauthGrace := p.ReauthGraceSec
+	if reauthGrace < 0 {
+		reauthGrace = 0
+	}
 	return gen.PlatformTokenPolicy{
 		TokenClass:                gen.TokenClass(p.TokenClass),
 		DefaultAccessTtlSeconds:   p.DefaultAccessTTLSec,
@@ -346,7 +410,11 @@ func ToGenPlatformPolicy(p storetp.PlatformTokenPolicy) gen.PlatformTokenPolicy 
 		DefaultIdleExpirySeconds:  p.DefaultIdleExpirySec,
 		MinAccessTtlSeconds:       p.MinAccessTTLSec,
 		MaxAccessTtlSeconds:       p.MaxAccessTTLSec,
+		MinMaxLifetimeSec:         minMaxLife,
 		MaxLifetimeCeilingSeconds: p.MaxMaxLifetimeSec,
+		MinIdleExpirySec:          minIdle,
+		MaxIdleExpirySec:          maxIdle,
+		ReauthGraceSec:            reauthGrace,
 		UpdatedAt:                 p.UpdatedAt.UTC(),
 	}
 }

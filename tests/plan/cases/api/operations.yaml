@@ -2275,6 +2275,17 @@ cases:
   - member
   - viewer
   - approver
+  body:
+    default_access_ttl_seconds: 900
+    default_max_lifetime_seconds: 86400
+    default_idle_expiry_seconds: 3600
+    min_access_ttl_seconds: 60
+    max_access_ttl_seconds: 3600
+    min_max_lifetime_sec: 300
+    max_lifetime_ceiling_seconds: 604800
+    min_idle_expiry_sec: 60
+    max_idle_expiry_sec: 86400
+    reauth_grace_sec: 300
   cross_tenant: n/a
 - operationId: sendNotification
   method: POST
@@ -2620,6 +2631,171 @@ cases:
 - operationId: deleteBotBrowserRouting
   method: DELETE
   path: /api/v1/bots/{botId}/browser-routing
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: selectInferenceModel
+  method: POST
+  path: /api/v1/inference/select
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: evictStagedSelection
+  method: DELETE
+  path: /api/v1/inference/selections/{selectionId}
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: listSelectableModels
+  method: GET
+  path: /api/v1/models/catalog
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: n/a
+- operationId: listModelProfiles
+  method: GET
+  path: /api/v1/model-profiles
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: n/a
+- operationId: createModelProfile
+  method: POST
+  path: /api/v1/model-profiles
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: getModelProfile
+  method: GET
+  path: /api/v1/model-profiles/{profileId}
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: updateModelProfile
+  method: PATCH
+  path: /api/v1/model-profiles/{profileId}
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: deleteModelProfile
+  method: DELETE
+  path: /api/v1/model-profiles/{profileId}
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: testModelProfile
+  method: POST
+  path: /api/v1/model-profiles:test
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: n/a
+- operationId: getAccountModelPolicy
+  method: GET
+  path: /api/v1/model-policy
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: n/a
+- operationId: putAccountModelPolicy
+  method: PUT
+  path: /api/v1/model-policy
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: deleteAccountModelPolicyOverride
+  method: DELETE
+  path: /api/v1/model-policy/overrides/{overrideId}
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: getEffectiveModelPolicy
+  method: GET
+  path: /api/v1/model-policy/effective
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: n/a
+- operationId: selectRunModel
+  method: POST
+  path: /api/v1/bots/{botId}/runs/select
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: createConversationRun
+  method: POST
+  path: /api/v1/bots/{botId}/conversations/{conversationId}/runs
   allow:
   - owner
   - admin
