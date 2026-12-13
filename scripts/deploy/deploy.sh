@@ -1044,11 +1044,19 @@ if [ "$MODE" = "seed" ]; then
     seed_suffix="$(python3 -c 'import secrets; print(secrets.token_hex(4))')"
     seed_pod="hugo-cloud-seed-${seed_suffix}"
     seed_secret="hugo-seed-env-${seed_suffix}"
+    seed_cleaned=0
     cleanup_seed_resources() {
+      if [ "$seed_cleaned" = "1" ]; then
+        return 0
+      fi
+      seed_cleaned=1
       "$KUBECTL_BIN" -n "$NAMESPACE" delete pod "$seed_pod" --ignore-not-found=true --wait=false >/dev/null 2>&1 || true
       "$KUBECTL_BIN" -n "$NAMESPACE" delete secret "$seed_secret" --ignore-not-found=true --wait=false >/dev/null 2>&1 || true
+      rm -rf "$work_dir"
     }
-    trap 'cleanup_seed_resources; rm -rf "$work_dir"' EXIT
+    trap 'cleanup_seed_resources' EXIT
+    trap 'cleanup_seed_resources; exit 130' INT
+    trap 'cleanup_seed_resources; exit 143' TERM
 
     if ! "$KUBECTL_BIN" -n "$NAMESPACE" get deployment hugo-cloud-api -o json >"$work_dir/api-deploy.json" 2>"$work_dir/seed.err"; then
       echo "error: failed to inspect ${NAMESPACE}/deploy/hugo-cloud-api for seed pod template:" >&2
@@ -1056,7 +1064,9 @@ if [ "$MODE" = "seed" ]; then
       exit 1
     fi
 
-    if ! python3 - "$NAMESPACE" "$seed_secret" <<'PY' | "$KUBECTL_BIN" -n "$NAMESPACE" apply -f - >/dev/null 2>"$work_dir/seed.err"
+    # Use `kubectl create -f -` (never `apply` or `--save-config`) so cleartext
+    # stringData is never copied into `kubectl.kubernetes.io/last-applied-configuration`.
+    if ! python3 - "$NAMESPACE" "$seed_secret" <<'PY' | "$KUBECTL_BIN" -n "$NAMESPACE" create -f - >/dev/null 2>"$work_dir/seed.err"
 import json, os, sys
 ns, secret_name = sys.argv[1], sys.argv[2]
 data = {}
@@ -1083,7 +1093,7 @@ PY
       exit 1
     fi
 
-    if ! python3 - "$work_dir/api-deploy.json" "$NAMESPACE" "$seed_pod" "$seed_secret" "$ENV_NAME" <<'PY' | "$KUBECTL_BIN" -n "$NAMESPACE" apply -f - >/dev/null 2>"$work_dir/seed.err"
+    if ! python3 - "$work_dir/api-deploy.json" "$NAMESPACE" "$seed_pod" "$seed_secret" "$ENV_NAME" <<'PY' | "$KUBECTL_BIN" -n "$NAMESPACE" create -f - >/dev/null 2>"$work_dir/seed.err"
 import copy, json, os, sys
 deploy_path, ns, pod_name, secret_name, env_name = sys.argv[1:6]
 deploy = json.load(open(deploy_path, encoding="utf-8"))

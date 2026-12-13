@@ -48,6 +48,7 @@ export interface IdpUser {
 
 export type AuthFlowMode =
   | 'oidc-sso'
+  | 'password-login'
   | 'oidc-id-token-exchange'
   | 'fake-idp-pkce-dev-token'
   | 'dev-token';
@@ -421,6 +422,11 @@ function readValidCachedAuthMode(
     const nowSec = Math.floor(Date.now() / 1000);
     const skewSec = 60;
 
+    const refreshCookie = state.cookies?.find((c) => c.name === 'hugo_refresh');
+    if (refreshCookie && refreshCookie.expires > 0 && refreshCookie.expires <= nowSec + skewSec) {
+      return null;
+    }
+
     const sessionCookie = state.cookies?.find((c) => c.name === 'hugo_session');
     if (sessionCookie && sessionCookie.expires > 0 && sessionCookie.expires <= nowSec + skewSec) {
       return null;
@@ -443,16 +449,24 @@ function readValidCachedAuthMode(
     const authMode = storedPersona.mode;
     if (
       authMode !== 'oidc-sso' &&
+      authMode !== 'password-login' &&
       authMode !== 'oidc-id-token-exchange' &&
       authMode !== 'fake-idp-pkce-dev-token' &&
       authMode !== 'dev-token'
     ) {
       return requestedMode === 'dev-token' ? null : 'fake-idp-pkce-dev-token';
     }
-    if (requestedMode === 'dev-token' && authMode !== 'dev-token') {
+    if (
+      requestedMode === 'dev-token' &&
+      authMode !== 'dev-token' &&
+      authMode !== 'password-login'
+    ) {
       return null;
     }
-    if (requestedMode === 'fake-idp' && authMode === 'dev-token') {
+    if (
+      requestedMode === 'fake-idp' &&
+      (authMode === 'dev-token' || authMode === 'password-login')
+    ) {
       return null;
     }
     return authMode;
@@ -485,6 +499,7 @@ export function readStoredSessionToken(
     }
     const mode: AuthFlowMode | null =
       rawMode === 'oidc-sso' ||
+      rawMode === 'password-login' ||
       rawMode === 'oidc-id-token-exchange' ||
       rawMode === 'fake-idp-pkce-dev-token' ||
       rawMode === 'dev-token'
@@ -497,23 +512,20 @@ export function readStoredSessionToken(
 }
 
 /**
- * Attaches a strictly same-origin request interceptor that injects
- * `Authorization: Bearer <token>` on `/api/*` and `/scim/*` calls when a
- * persona storage state carries a dev-token or token-exchange session (the
- * web SPA keeps bearer tokens in memory-only `tokenStore`, so direct
- * navigation into a pre-seeded storageState needs the header attached).
+ * Attaches a strictly same-origin request interceptor on `context` that:
+ * 1. Injects `Authorization: Bearer <token>` on `/api/*` and `/scim/*` calls
+ *    when no `authorization` header is already present.
+ * 2. Fulfills same-origin `POST /api/v1/auth/refresh` with `{ access_token }`
+ *    so `dev-token` sessions (which have no server-issued `HttpOnly`
+ *    `hugo_refresh` cookie) never hit an unexpected `401` redirect to `/login`.
  */
-export async function attachDevTokenAuthRoute(
+export async function attachBearerAuthRoute(
   context: BrowserContext,
   baseURL: string,
-  storageStatePath: string,
-): Promise<string | null> {
-  const stored = readStoredSessionToken(storageStatePath, baseURL);
-  if (!stored || stored.mode === 'oidc-sso') {
-    return null;
-  }
+  token: string,
+): Promise<void> {
   const baseOrigin = new URL(baseURL).origin;
-  const bearerHeader = `Bearer ${stored.token}`;
+  const bearerHeader = `Bearer ${token}`;
   await context.route('**/*', async (route) => {
     const req = route.request();
     let reqUrl: URL;
@@ -523,9 +535,27 @@ export async function attachDevTokenAuthRoute(
       await route.continue();
       return;
     }
+    if (reqUrl.origin !== baseOrigin) {
+      await route.continue();
+      return;
+    }
+    if (req.method().toUpperCase() === 'POST' && reqUrl.pathname === '/api/v1/auth/refresh') {
+      await route.fulfill({
+        status: 200,
+        headers: {
+          'content-type': 'application/json',
+          'cache-control': 'no-store',
+        },
+        body: JSON.stringify({
+          access_token: token,
+          token_type: 'Bearer',
+          expires_in: 15 * 60,
+        }),
+      });
+      return;
+    }
     const isSameOriginApi =
-      reqUrl.origin === baseOrigin &&
-      (reqUrl.pathname.startsWith('/api/') || reqUrl.pathname.startsWith('/scim/'));
+      reqUrl.pathname.startsWith('/api/') || reqUrl.pathname.startsWith('/scim/');
     if (!isSameOriginApi) {
       await route.continue();
       return;
@@ -542,6 +572,29 @@ export async function attachDevTokenAuthRoute(
       },
     });
   });
+}
+
+/**
+ * Attaches `attachBearerAuthRoute` when a persona storage state carries a
+ * `dev-token` or token-exchange session. Cookie-backed `oidc-sso` and
+ * `password-login` storage states carry a real `HttpOnly` `hugo_refresh`
+ * cookie and authenticate natively without route interception.
+ *
+ * NOTE: Neither the Go API nor the React SPA reads `hugo_session` cookies or
+ * `localStorage['hugo.auth.session']`. In `dev-token` mode, always open
+ * contexts via `newPersonaContext` / `personaPage` (or call
+ * `attachDevTokenAuthRoute`) rather than raw `browser.newContext({ storageState })`.
+ */
+export async function attachDevTokenAuthRoute(
+  context: BrowserContext,
+  baseURL: string,
+  storageStatePath: string,
+): Promise<string | null> {
+  const stored = readStoredSessionToken(storageStatePath, baseURL);
+  if (!stored || stored.mode === 'oidc-sso' || stored.mode === 'password-login') {
+    return null;
+  }
+  await attachBearerAuthRoute(context, baseURL, stored.token);
   return stored.token;
 }
 
@@ -582,11 +635,78 @@ function resolveHugoCliCommand(): { cmd: string; prefixArgs: string[] } {
   return { cmd: process.env.GO?.trim() || 'go', prefixArgs: ['run', './cmd/hugo'] };
 }
 
+function readMatchingEnvBearerToken(persona: IdpUser): string | null {
+  const raw = process.env.HUGO_DEV_BEARER_TOKEN?.trim() || '';
+  if (!raw) {
+    return null;
+  }
+  const parts = raw.split('.');
+  if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) {
+    throw new Error('HUGO_DEV_BEARER_TOKEN is set but is not a valid 3-part JWT');
+  }
+  try {
+    const payload = decodeJwtSegment<{ email?: string; exp?: number }>(parts[1]);
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (typeof payload.exp === 'number' && payload.exp <= nowSec + 30) {
+      return null;
+    }
+    if (
+      typeof payload.email === 'string' &&
+      payload.email.trim() !== '' &&
+      payload.email.trim().toLowerCase() !== persona.email.toLowerCase()
+    ) {
+      return null;
+    }
+    return raw;
+  } catch {
+    return null;
+  }
+}
+
+function resolvePasswordLoginCredentials(
+  persona: IdpUser,
+): { identifier: string; password: string; source: 'test-password' | 'bootstrap-admin' } | null {
+  const testPassword = process.env.HUGO_TEST_PASSWORD?.trim() || '';
+  if (testPassword) {
+    return {
+      identifier: persona.email,
+      password: testPassword,
+      source: 'test-password',
+    };
+  }
+  const adminPassword = process.env.HUGO_BOOTSTRAP_ADMIN_PASSWORD?.trim() || '';
+  if (!adminPassword) {
+    return null;
+  }
+  const adminEmail = (process.env.HUGO_BOOTSTRAP_ADMIN_EMAIL ?? '').trim().toLowerCase();
+  const adminIdentifier = (process.env.HUGO_BOOTSTRAP_ADMIN_IDENTIFIER ?? 'admin')
+    .trim()
+    .toLowerCase();
+  const personaEmail = persona.email.trim().toLowerCase();
+  const personaUsername = persona.preferredUsername.trim().toLowerCase();
+  const matchesBootstrapAdmin =
+    (adminEmail !== '' && personaEmail === adminEmail) ||
+    (adminIdentifier !== '' &&
+      (personaEmail === adminIdentifier || personaUsername === adminIdentifier));
+  if (!matchesBootstrapAdmin) {
+    return null;
+  }
+  return {
+    identifier: adminEmail || adminIdentifier || persona.email,
+    password: adminPassword,
+    source: 'bootstrap-admin',
+  };
+}
+
 function mintDevSessionToken(persona: IdpUser, baseURL: string): string {
   if (!isDevTokenEnvAllowed()) {
     throw new Error(
       `Refusing dev-token minting in HUGO_ENV="${process.env.HUGO_ENV ?? ''}" (allowed only in local, ci, dev)`,
     );
+  }
+  const envBearer = readMatchingEnvBearerToken(persona);
+  if (envBearer) {
+    return envBearer;
   }
   const { cmd, prefixArgs } = resolveHugoCliCommand();
   const env: NodeJS.ProcessEnv = {
@@ -678,6 +798,23 @@ function isUsableUrl(raw: string | undefined): raw is string {
  * with `{auth_type: 'sso', idp, id_token, nonce, account}`, and falls back to
  * `hugo dev token` when AUTH-LOGIN-CHOOSER is not yet wired.
  */
+/**
+ * Builds a persona storage state when running in `dev-token` mode (or when
+ * `/fake/idp` is absent in `auto` mode).
+ *
+ * 1. If password credentials matching `persona` are provided
+ *    (`HUGO_TEST_PASSWORD`, or `HUGO_BOOTSTRAP_ADMIN_PASSWORD` when `persona`
+ *    is the bootstrap admin), authenticates via `POST /api/v1/auth/password/login`
+ *    so the real `HttpOnly` `hugo_refresh` cookie is captured in `storageState`
+ *    and works in standard `browser.newContext({ storageState })` contexts.
+ * 2. Otherwise (`HUGO_DEV_BEARER_TOKEN` or `hugo dev token`), attaches
+ *    `attachBearerAuthRoute` BEFORE `page.goto` so `/api/*` carries
+ *    `Authorization: Bearer <token>` and `POST /api/v1/auth/refresh` never
+ *    returns a `401` redirecting to `/login`. Callers opening `dev-token`
+ *    storage states MUST use `newPersonaContext` / `personaPage` (or
+ *    `attachDevTokenAuthRoute`) because neither Go nor the SPA reads
+ *    `localStorage['hugo.auth.session']` directly.
+ */
 async function ensureDevTokenStorageState(
   persona: IdpUser,
   options: {
@@ -689,26 +826,104 @@ async function ensureDevTokenStorageState(
 ): Promise<SignInResult> {
   const { browser, baseURL, ignoreHTTPSErrors, statePath } = options;
   const returnTo = `${baseURL}/`;
+  const parsedBase = new URL(baseURL);
+
+  const passwordCreds = resolvePasswordLoginCredentials(persona);
+  if (passwordCreds) {
+    const pwContext = await browser.newContext({
+      baseURL,
+      ignoreHTTPSErrors,
+    });
+    try {
+      const loginResp = await pwContext.request.post(
+        `${baseURL}/api/v1/auth/password/login`,
+        {
+          headers: {
+            Origin: parsedBase.origin,
+            'Content-Type': 'application/json',
+          },
+          data: {
+            identifier: passwordCreds.identifier,
+            password: passwordCreds.password,
+          },
+        },
+      );
+      if (loginResp.status() === 200) {
+        // Seed localStorage on a static same-origin endpoint (`/healthz`) so the
+        // React SPA does not fire an in-flight `POST /api/v1/auth/refresh` that
+        // races with `storageState()` and rotates `hugo_refresh` after capture.
+        const page = await pwContext.newPage();
+        const navResp = await page.goto(`${baseURL}/healthz`, {
+          waitUntil: 'domcontentloaded',
+        });
+        if (!navResp || navResp.status() >= 400) {
+          throw new Error(
+            `Opening ${baseURL}/healthz after password login failed with HTTP ${navResp ? navResp.status() : 'no-response'}`,
+          );
+        }
+        const cookies = await pwContext.cookies([
+          parsedBase.origin,
+          `${parsedBase.origin}/api/v1/auth/refresh`,
+        ]);
+        const refreshCookie = cookies.find((c) => c.name === 'hugo_refresh');
+        const defaultExp = Math.floor(Date.now() / 1000) + 15 * 60;
+        const expiresSec =
+          refreshCookie && refreshCookie.expires > Math.floor(Date.now() / 1000) + 60
+            ? Math.floor(refreshCookie.expires)
+            : defaultExp;
+        const personaMeta: StoredPersonaMeta = {
+          sub: persona.sub,
+          email: persona.email,
+          name: persona.name,
+          account: persona.account,
+          role: persona.role,
+          groups: persona.groups,
+          issuer: baseURL,
+          exp: expiresSec,
+          mode: 'password-login',
+        };
+        await page.evaluate(
+          ({ meta }) => {
+            window.localStorage.setItem('hugo.auth.persona', JSON.stringify(meta));
+            window.localStorage.setItem('hugo.auth.mode', meta.mode);
+          },
+          { meta: personaMeta },
+        );
+        const state = await pwContext.storageState();
+        writeFileAtomically(statePath, JSON.stringify(state, null, 2));
+        return {
+          persona,
+          storageStatePath: statePath,
+          mode: 'password-login',
+          authMode: 'password-login',
+          reused: false,
+          url: returnTo,
+        };
+      }
+      const canFallbackToDevToken =
+        isBackendUnavailableStatus(loginResp.status()) ||
+        (passwordCreds.source === 'test-password' &&
+          loginResp.status() === 401 &&
+          isDevTokenEnvAllowed());
+      if (!canFallbackToDevToken) {
+        const detail = await readSanitizedErrorDetail(loginResp);
+        throw new Error(
+          `Password login failed for ${persona.email}: HTTP ${loginResp.status()}${detail}`,
+        );
+      }
+    } finally {
+      await pwContext.close();
+    }
+  }
+
   const sessionToken = mintDevSessionToken(persona, baseURL);
   const context = await browser.newContext({
     baseURL,
     ignoreHTTPSErrors,
   });
   try {
-    const parsedBase = new URL(baseURL);
     const expiresSec = Math.floor(Date.now() / 1000) + 15 * 60;
-    await context.addCookies([
-      {
-        name: 'hugo_session',
-        value: sessionToken,
-        domain: parsedBase.hostname,
-        path: '/',
-        httpOnly: true,
-        secure: parsedBase.protocol === 'https:',
-        sameSite: 'Lax',
-        expires: expiresSec,
-      },
-    ]);
+    await attachBearerAuthRoute(context, baseURL, sessionToken);
 
     const page = await context.newPage();
     const navResp = await page.goto(returnTo, { waitUntil: 'domcontentloaded' });
@@ -878,8 +1093,13 @@ export async function ensurePersonaStorageState(
           }
         }
 
-        const cookies = await context.cookies(origin);
-        const sessionCookie = cookies.find((c) => c.name === 'hugo_session');
+        const cookies = await context.cookies([
+          origin,
+          `${origin}/api/v1/auth/refresh`,
+        ]);
+        const sessionCookie = cookies.find(
+          (c) => c.name === 'hugo_refresh' || c.name === 'hugo_session',
+        );
         const defaultExp = Math.floor(Date.now() / 1000) + 15 * 60;
         const expiresSec =
           sessionCookie && sessionCookie.expires > Math.floor(Date.now() / 1000) + 60

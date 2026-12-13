@@ -1079,13 +1079,17 @@ case " $* " in
 JSON
     exit 0
     ;;
-  *" apply -f - "*)
+  *" apply "*|*" --save-config "*)
+    echo "error: forbidden kubectl apply/--save-config for ephemeral seed secret: $*" >&2
+    exit 99
+    ;;
+  *" create -f - "*)
     cat >> "$SEED_APPLIED"
     printf '\n' >> "$SEED_APPLIED"
     exit 0
     ;;
   *" get pod "*" -o jsonpath="*"phase"*)
-    printf 'Succeeded'
+    printf '%s' "${SEED_TEST_POD_PHASE:-Succeeded}"
     exit 0
     ;;
   *" logs "*)
@@ -1108,6 +1112,9 @@ SEED_POD_POLL_INTERVAL_SEC="0" \
   bash "${ROOT_DIR}/scripts/deploy/deploy.sh" \
     --seed --env dev --no-impersonate --tf-outputs "${DIAG_DIR}/tf-outputs.json" >"${SEED_TEST_DIR}/seed.out" 2>&1; then
   assert_not_contains "AC9 bootstrap admin password never passed on kubectl argv" "$SEED_KLOG" "$SEED_PW"
+  assert_not_contains "AC9 never uses kubectl apply for ephemeral seed secret/pod" "$SEED_KLOG" " apply "
+  assert_not_contains "AC9 never passes --save-config for ephemeral seed secret" "$SEED_KLOG" "--save-config"
+  assert_contains "AC9 creates ephemeral seed resources via kubectl create -f -" "$SEED_KLOG" " create -f -"
   assert_contains "AC9 ephemeral seed pod is cleaned up" "$SEED_KLOG" "delete pod hugo-cloud-seed-"
   assert_contains "AC9 ephemeral seed secret is cleaned up" "$SEED_KLOG" "delete secret hugo-seed-env-"
   if python3 - "$SEED_APPLIED" "$SEED_PW" <<'PY'; then
@@ -1133,6 +1140,38 @@ else
   cat "${SEED_TEST_DIR}/seed.out" >&2
   bad "AC9 deploy.sh --seed ephemeral pod path failed"
 fi
+
+# AC9b: deploy.sh --seed traps INT and TERM and deletes ephemeral Pod + Secret on SIGTERM
+assert_contains "AC9b deploy.sh traps INT for seed resource cleanup" "${ROOT_DIR}/scripts/deploy/deploy.sh" "trap 'cleanup_seed_resources; exit 130' INT"
+assert_contains "AC9b deploy.sh traps TERM for seed resource cleanup" "${ROOT_DIR}/scripts/deploy/deploy.sh" "trap 'cleanup_seed_resources; exit 143' TERM"
+SEED_TERM_KLOG="${SEED_TEST_DIR}/kubectl-term.log"
+SEED_TERM_APPLIED="${SEED_TEST_DIR}/applied-term.ndjson"
+: > "$SEED_TERM_KLOG"
+: > "$SEED_TERM_APPLIED"
+SEED_KLOG="$SEED_TERM_KLOG" \
+SEED_APPLIED="$SEED_TERM_APPLIED" \
+SEED_TEST_POD_PHASE="Running" \
+KUBECTL_BIN="${SEED_TEST_DIR}/bin/kubectl" \
+HUGO_BOOTSTRAP_ADMIN_PASSWORD="$SEED_PW" \
+HUGO_BOOTSTRAP_ADMIN_EMAIL="admin@hugoai.smldev.net" \
+SEED_POD_POLL_INTERVAL_SEC="1" \
+  bash "${ROOT_DIR}/scripts/deploy/deploy.sh" \
+    --seed --env dev --no-impersonate --tf-outputs "${DIAG_DIR}/tf-outputs.json" >"${SEED_TEST_DIR}/seed-term.out" 2>&1 &
+seed_bg_pid=$!
+for _ in $(seq 1 50); do
+  if grep -q "get pod hugo-cloud-seed-" "$SEED_TERM_KLOG" 2>/dev/null; then
+    break
+  fi
+  sleep 0.1
+done
+kill -TERM "$seed_bg_pid" 2>/dev/null || true
+set +e
+wait "$seed_bg_pid"
+rc_ac9b=$?
+set -e
+assert_eq "AC9b SIGTERM exits cleanly with 143" "$rc_ac9b" "143"
+assert_contains "AC9b SIGTERM cleans up ephemeral seed pod" "$SEED_TERM_KLOG" "delete pod hugo-cloud-seed-"
+assert_contains "AC9b SIGTERM cleans up ephemeral seed secret" "$SEED_TERM_KLOG" "delete secret hugo-seed-env-"
 
 # ---------------------------------------------------------------------------
 # AC10: cloud_ready.sh passes blobs/plugins TF outputs & 60-vertex.sh falls back to Secret Manager

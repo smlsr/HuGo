@@ -1,4 +1,5 @@
 // Change-Request: CR-021
+import type { Page } from '@playwright/test';
 import {
   annotateCase,
   expect,
@@ -8,6 +9,82 @@ import {
 import { resolveBaseURL, shouldIgnoreHTTPSErrors } from '../playwright.config.js';
 
 const FIVE_PART_VERSION_RE = /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\.[0-9a-zA-Z._-]+$/;
+
+/**
+ * Navigates to `/login` and waits until `GET /api/v1/auth/providers` has
+ * settled, loading skeletons have disappeared, and at least one settled login
+ * control or empty state has rendered before any negative assertions run.
+ */
+async function waitForLoginPageSettled(
+  page: Page,
+  targetBaseURL: string,
+): Promise<void> {
+  const providersRespPromise = page
+    .waitForResponse(
+      (resp) =>
+        resp.url().includes('/api/v1/auth/providers') &&
+        resp.request().method() === 'GET',
+      { timeout: 15_000 },
+    )
+    .catch(() => null);
+
+  const navResp = await page.goto(`${targetBaseURL}/login`, {
+    waitUntil: 'domcontentloaded',
+  });
+  expect(navResp?.status() ?? 0).toBe(200);
+  const loginRoot = page.getByTestId('screen-login');
+  await expect(loginRoot).toBeVisible();
+  await expect(page.getByTestId('ui-version')).toBeVisible();
+  await providersRespPromise;
+
+  await expect(
+    loginRoot.locator('[data-state="loading"], [aria-busy="true"]'),
+  ).toHaveCount(0);
+  const settledControl = loginRoot
+    .getByTestId('login-google')
+    .or(loginRoot.getByTestId('login-password-submit'))
+    .or(loginRoot.getByTestId('login-identifier-input'))
+    .or(loginRoot.getByTestId('login-email'))
+    .or(loginRoot.getByTestId('login-sso'))
+    .or(loginRoot.locator('[data-state="empty"]'));
+  await expect(settledControl.first()).toBeVisible();
+}
+
+/**
+ * Resolves a bearer access token for direct `page.request` calls.
+ * In `dev-token` mode, reads the stored token from persona storage state.
+ * In cookie-backed `oidc-sso` / `password-login` modes, exchanges the active
+ * HttpOnly `hugo_refresh` cookie via `POST /api/v1/auth/refresh` (with valid
+ * `Origin`) so `page.request` keeps the rotated refresh cookie in its jar.
+ */
+async function resolveAccessToken(
+  page: Page,
+  storageStatePath: string,
+  targetBaseURL: string,
+): Promise<string> {
+  const stored = readStoredSessionToken(storageStatePath, targetBaseURL);
+  if (stored?.token) {
+    return stored.token;
+  }
+  const origin = new URL(targetBaseURL).origin;
+  const refreshResp = await page.request.post(`${targetBaseURL}/api/v1/auth/refresh`, {
+    headers: {
+      Origin: origin,
+      'Content-Type': 'application/json',
+    },
+    data: {},
+  });
+  expect(refreshResp.status()).toBe(200);
+  const refreshBody = (await refreshResp.json()) as {
+    access_token?: string;
+    accessToken?: string;
+    token?: string;
+  };
+  const accessToken =
+    refreshBody.access_token || refreshBody.accessToken || refreshBody.token || '';
+  expect(accessToken).toBeTruthy();
+  return accessToken;
+}
 
 test.describe('CR-021: Public cloud dev deployment and live verification', () => {
   test('CR-021 AC1: public HTTPS TLS, /healthz, /api/v1/healthz, /api/v1/public/platform-status, and stamped X-Hugo-Version', async ({
@@ -98,33 +175,19 @@ test.describe('CR-021: Public cloud dev deployment and live verification', () =>
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
     try {
-      const navResp = await page.goto(`${targetBaseURL}/login`, {
-        waitUntil: 'domcontentloaded',
-      });
-      expect(navResp?.status() ?? 0).toBe(200);
-      await expect(page.getByTestId('screen-login')).toBeVisible();
-      await expect(page.getByTestId('ui-version')).toBeVisible();
+      await waitForLoginPageSettled(page, targetBaseURL);
 
       if (!isLocalTarget) {
         await expect(page.getByTestId('login-fake')).toHaveCount(0);
-        await expect(
-          page.getByRole('button', { name: /continue with fake|fake idp/i }),
-        ).toHaveCount(0);
-        await expect(
-          page.getByRole('link', { name: /continue with fake|fake idp/i }),
-        ).toHaveCount(0);
+        await expect(page.getByRole('button', { name: /fake/i })).toHaveCount(0);
+        await expect(page.getByRole('link', { name: /fake/i })).toHaveCount(0);
         await expect(
           page.locator('a[href*="hugo-web-google"]'),
         ).toHaveCount(0);
       }
 
       if (expectGoogleOIDC) {
-        const googleControl = page
-          .getByTestId('login-google')
-          .or(page.getByTestId('login-sso'))
-          .or(page.getByRole('button', { name: /continue with google/i }))
-          .or(page.getByRole('link', { name: /continue with google/i }));
-        await expect(googleControl.first()).toBeVisible();
+        await expect(page.getByTestId('login-google')).toBeVisible();
       } else {
         await expect(page.getByTestId('login-google')).toHaveCount(0);
         await expect(
@@ -218,12 +281,13 @@ test.describe('CR-021: Public cloud dev deployment and live verification', () =>
       const pageErrors: string[] = [];
       page.on('pageerror', (err) => pageErrors.push(err.message));
 
-      const stored = readStoredSessionToken(personaStorageState, targetBaseURL);
-      const meHeaders = stored?.token
-        ? { Authorization: `Bearer ${stored.token}` }
-        : undefined;
+      const accessToken = await resolveAccessToken(
+        page,
+        personaStorageState,
+        targetBaseURL,
+      );
       const meResp = await page.request.get(`${targetBaseURL}/api/v1/me`, {
-        headers: meHeaders,
+        headers: { Authorization: `Bearer ${accessToken}` },
       });
       expect(meResp.status()).toBe(200);
       const me = (await meResp.json()) as { email?: string };
@@ -319,17 +383,12 @@ test.describe('CR-021: Public cloud dev deployment and live verification', () =>
     });
 
     try {
-      const navResp = await page.goto(`${targetBaseURL}/login`, {
-        waitUntil: 'domcontentloaded',
-      });
-      expect(navResp?.status() ?? 0).toBe(200);
-      await expect(page.getByTestId('screen-login')).toBeVisible();
+      await waitForLoginPageSettled(page, targetBaseURL);
 
       if (!isLocalTarget) {
         await expect(page.getByTestId('login-fake')).toHaveCount(0);
-        await expect(
-          page.getByRole('button', { name: /continue with fake|fake idp/i }),
-        ).toHaveCount(0);
+        await expect(page.getByRole('button', { name: /fake/i })).toHaveCount(0);
+        await expect(page.getByRole('link', { name: /fake/i })).toHaveCount(0);
         await expect(
           page.locator('a[href*="hugo-web-google"]'),
         ).toHaveCount(0);
@@ -363,11 +422,34 @@ test.describe('CR-021: Public cloud dev deployment and live verification', () =>
 
       const loginJson = (await loginResp.json().catch(() => null)) as {
         access_token?: string;
+        accessToken?: string;
         token?: string;
       } | null;
-      const loginToken = loginJson?.access_token || loginJson?.token || '';
+      let loginToken =
+        loginJson?.access_token || loginJson?.accessToken || loginJson?.token || '';
+      if (!loginToken) {
+        const refreshResp = await page.request.post(
+          `${targetBaseURL}/api/v1/auth/refresh`,
+          {
+            headers: {
+              Origin: new URL(targetBaseURL).origin,
+              'Content-Type': 'application/json',
+            },
+            data: {},
+          },
+        );
+        expect(refreshResp.status()).toBe(200);
+        const refreshJson = (await refreshResp.json()) as {
+          access_token?: string;
+          accessToken?: string;
+          token?: string;
+        };
+        loginToken =
+          refreshJson.access_token || refreshJson.accessToken || refreshJson.token || '';
+      }
+      expect(loginToken).toBeTruthy();
       const meResp = await page.request.get(`${targetBaseURL}/api/v1/me`, {
-        headers: loginToken ? { Authorization: `Bearer ${loginToken}` } : undefined,
+        headers: { Authorization: `Bearer ${loginToken}` },
       });
       expect(meResp.status()).toBe(200);
 
