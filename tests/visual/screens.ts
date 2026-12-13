@@ -715,6 +715,10 @@ function cookieDomainMatchesHost(cookieDomain: string, targetHost: string): bool
   return host === raw;
 }
 
+function isAuthenticatedSessionCookieName(name: unknown): boolean {
+  return name === 'hugo_refresh' || name === 'hugo_session';
+}
+
 export function isValidCachedStorageState(
   statePath: string,
   baseURL: string,
@@ -745,6 +749,9 @@ export function isValidCachedStorageState(
     }
     const minValidUntilMs = Date.now() + 60_000;
     const hasValidCookie = raw.cookies.some((cookie) => {
+      if (!isAuthenticatedSessionCookieName(cookie.name)) {
+        return false;
+      }
       if (typeof cookie.domain !== 'string' || !cookieDomainMatchesHost(cookie.domain, targetHost)) {
         return false;
       }
@@ -894,17 +901,22 @@ export async function openVisualPersonaContext(
         `SSO sign-in for ${persona} failed at ${startUrl}: HTTP ${resp ? resp.status() : 'no-response'}`,
       );
     }
-    // Include both `/` (`hugo_session`) and `/api/v1/auth` (`hugo_refresh` HttpOnly cookie).
+    // Include both `/` (`hugo_session`) and `/api/v1/auth` (`hugo_refresh` HttpOnly cookie),
+    // excluding unauthenticated flow cookies such as `hugo_chooser`.
     const minValidUntilMs = Date.now() + 60_000;
     const authCookies = (await ctx.cookies([cleanBase, `${cleanBase}/api/v1/auth`])).filter(
       (cookie) =>
+        isAuthenticatedSessionCookieName(cookie.name) &&
         cookieDomainMatchesHost(cookie.domain, targetHost) &&
         cookie.value.length > 0 &&
         (cookie.expires === -1 || cookie.expires * 1000 > minValidUntilMs),
     );
-    if (authCookies.length === 0) {
+    const primaryCookie =
+      authCookies.find((c) => c.name === 'hugo_refresh') ??
+      authCookies.find((c) => c.name === 'hugo_session');
+    if (!primaryCookie) {
       throw new Error(
-        `SSO sign-in for ${persona} completed at ${loginPage.url()} without setting valid session/refresh cookies on ${cleanBase}`,
+        `SSO sign-in for ${persona} completed at ${loginPage.url()} without setting valid hugo_refresh or hugo_session cookies on ${cleanBase}`,
       );
     }
     let landedOrigin = '';
@@ -921,12 +933,9 @@ export async function openVisualPersonaContext(
         );
       }
     }
-    const primaryCookie =
-      authCookies.find((c) => c.name === 'hugo_refresh' || c.name === 'hugo_session') ??
-      authCookies[0];
     const nowSec = Math.floor(Date.now() / 1000);
     const expiresSec =
-      primaryCookie && primaryCookie.expires > nowSec + 60
+      primaryCookie.expires > nowSec + 60
         ? Math.floor(primaryCookie.expires)
         : nowSec + 15 * 60;
     await loginPage.evaluate(

@@ -121,14 +121,16 @@ async function captureScreenBaseline(
       ).map((el) => {
         const rect = el.getBoundingClientRect();
         const st = window.getComputedStyle(el);
+        const testId = el.getAttribute('data-testid') ?? '';
+        const volatileWidth = testId === 'ui-version';
         return {
           tag: el.tagName.toLowerCase(),
           role: el.getAttribute('role') ?? '',
-          testId: el.getAttribute('data-testid') ?? '',
+          testId,
           tone: el.getAttribute('data-tone') ?? '',
-          x: quantize(rect.x),
+          x: volatileWidth ? 0 : quantize(rect.x),
           y: quantize(rect.y),
-          w: quantize(rect.width),
+          w: volatileWidth ? 0 : quantize(rect.width),
           h: quantize(rect.height),
           color: st.color,
           bg: st.backgroundColor,
