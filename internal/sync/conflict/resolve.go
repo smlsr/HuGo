@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -19,6 +20,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
+	"gorm.io/gorm"
 
 	"github.com/hugo-ai/hugo/api/gen"
 	botapp "github.com/hugo-ai/hugo/internal/bot/app"
@@ -141,6 +143,7 @@ type ResolverConfig struct {
 	Commands       ports.Commands
 	CommandsLookup func() ports.Commands
 	Devices        DeviceLister
+	DevicesLookup  func() DeviceLister
 	Idempotency    IdempotencyStore
 	IdempotencyTTL time.Duration
 	Tx             ports.Tx
@@ -154,13 +157,14 @@ type ResolverConfig struct {
 // Resolver atomically applies a person's conflict resolution (`mine`, `theirs`,
 // or `merged`) as a new version (`cloud_version + 1`), enqueues `config.apply`
 // commands so all devices converge, emits `config.changed` on ports.Bus, and
-// guarantees idempotency via `Idempotency-Key`.
+// guarantees idempotency and failure recovery via `Idempotency-Key`.
 type Resolver struct {
 	configs        ConfigStore
 	conflicts      ConflictStore
 	commands       ports.Commands
 	commandsLookup func() ports.Commands
 	devices        DeviceLister
+	devicesLookup  func() DeviceLister
 	idempotency    IdempotencyStore
 	idempotencyTTL time.Duration
 	tx             ports.Tx
@@ -210,6 +214,7 @@ func NewResolver(cfg ResolverConfig) (*Resolver, error) {
 		commands:       cfg.Commands,
 		commandsLookup: cfg.CommandsLookup,
 		devices:        cfg.Devices,
+		devicesLookup:  cfg.DevicesLookup,
 		idempotency:    idem,
 		idempotencyTTL: ttl,
 		tx:             cfg.Tx,
@@ -229,6 +234,16 @@ func (r *Resolver) resolveCommands() ports.Commands {
 	}
 	if r.commandsLookup != nil {
 		return r.commandsLookup()
+	}
+	return nil
+}
+
+func (r *Resolver) resolveDevices() DeviceLister {
+	if r.devices != nil {
+		return r.devices
+	}
+	if r.devicesLookup != nil {
+		return r.devicesLookup()
 	}
 	return nil
 }
@@ -268,10 +283,16 @@ func (r *Resolver) lockIdem(acct, key string) *sync.Mutex {
 }
 
 // Resolve atomically applies the person's choice (`mine`, `theirs`, or
-// `merged`) for req.CardID as version `cloud_version + 1`, enqueues
-// `config.apply` convergence commands to every target device, publishes
-// `config.changed` on ports.Bus, and records the result under
+// `merged`) for req.CardID as version `cloud_version + 1`, persists durable
+// delivery progress (`CommandCSeqs`, `SkippedDevices`, `EventPublished`),
+// enqueues `config.apply` convergence commands to every active target device,
+// publishes `config.changed` on ports.Bus, and records the result under
 // req.IdempotencyKey when supplied.
+//
+// If a post-commit `cmds.Enqueue` fails transiently, retrying with the same
+// `Idempotency-Key` and identical payload resumes delivery ONLY for devices
+// that have not yet received a command, persists updated `CommandCSeqs`,
+// emits `config.changed`, and writes the idempotency record cleanly.
 func (r *Resolver) Resolve(ctx context.Context, req ResolveRequest) (ResolveResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -332,11 +353,24 @@ func (r *Resolver) Resolve(ctx context.Context, req ResolveRequest) (ResolveResu
 		span.SetStatus(codes.Error, "card lookup failed")
 		return ResolveResult{}, err
 	}
+
+	// If the card is already marked resolved, check whether this is a retry
+	// carrying the SAME Idempotency-Key (for example recovering from an earlier
+	// post-commit cmds.Enqueue failure).
 	if card.Status == CardStatusResolved {
-		logConflictEvent(ctx, r.logger, slog.LevelInfo, acct, card.BotID, "", "already_resolved",
-			slog.String("object_type", string(card.ObjectType)),
-		)
-		return ResolveResult{}, ErrAlreadyResolved
+		if normReq.IdempotencyKey == "" || card.Resolution == nil || card.Resolution.IdempotencyKey != normReq.IdempotencyKey {
+			logConflictEvent(ctx, r.logger, slog.LevelInfo, acct, card.BotID, "", "already_resolved",
+				slog.String("object_type", string(card.ObjectType)),
+			)
+			return ResolveResult{}, ErrAlreadyResolved
+		}
+		if card.Resolution.RequestHash != "" && card.Resolution.RequestHash != reqHash {
+			logConflictEvent(ctx, r.logger, slog.LevelWarn, acct, card.BotID, "", "idempotency_conflict",
+				slog.String("choice", string(normReq.Choice)),
+			)
+			return ResolveResult{}, ErrIdempotencyKeyReuse
+		}
+		return r.resumeResolvedDelivery(ctx, span, acct, card, normReq, reqHash)
 	}
 
 	var (
@@ -369,34 +403,9 @@ func (r *Resolver) Resolve(ctx context.Context, req ResolveRequest) (ResolveResu
 	actor := firstNonEmpty(normReq.Actor, "user")
 
 	var (
-		resolvedCard    ConflictCard
-		nextObj         ConfigObject
-		enqueued        []ports.Command
-		rawApplyPayload json.RawMessage
+		resolvedCard ConflictCard
+		nextObj      ConfigObject
 	)
-
-	if r.resolveCommands() != nil && len(targetDevices) > 0 {
-		applyPayload := ConfigApplyCommandPayload{
-			CardID:      card.ID,
-			ObjectType:  card.ObjectType,
-			ObjectID:    card.ObjectID,
-			Field:       card.Field,
-			BaseVersion: card.CloudVersion,
-			Version:     nextVersion,
-			Text:        resolvedText,
-			Snapshot:    cloneRawMessage(resolvedSnapshot),
-			Choice:      normReq.Choice,
-			ResolvedBy:  actor,
-			ResolvedAt:  now,
-		}
-		var mErr error
-		rawApplyPayload, mErr = json.Marshal(applyPayload)
-		if mErr != nil {
-			span.RecordError(mErr)
-			span.SetStatus(codes.Error, mErr.Error())
-			return ResolveResult{}, fmt.Errorf("sync/conflict: marshal %s payload: %w", CommandTypeConfigApply, mErr)
-		}
-	}
 
 	runTx := func(txCtx context.Context) error {
 		nextObj = ConfigObject{
@@ -417,6 +426,9 @@ func (r *Resolver) Resolve(ctx context.Context, req ResolveRequest) (ResolveResu
 			}
 			return err
 		}
+		if savedObj, gErr := r.configs.GetConfig(txCtx, card.ObjectType, card.ObjectID); gErr == nil {
+			nextObj = savedObj
+		}
 
 		resolution := Resolution{
 			Choice:           normReq.Choice,
@@ -425,6 +437,10 @@ func (r *Resolver) Resolve(ctx context.Context, req ResolveRequest) (ResolveResu
 			ResolvedSnapshot: cloneRawMessage(resolvedSnapshot),
 			ResolvedBy:       actor,
 			IdempotencyKey:   normReq.IdempotencyKey,
+			RequestHash:      reqHash,
+			TargetDeviceIDs:  cloneStrings(targetDevices),
+			CommandCSeqs:     make(map[string]int64),
+			EventPublished:   false,
 			ResolvedAt:       now,
 		}
 		updatedCard, rErr := r.conflicts.ResolveCardIfOpen(txCtx, card.ID, resolution)
@@ -450,82 +466,261 @@ func (r *Resolver) Resolve(ctx context.Context, req ResolveRequest) (ResolveResu
 		return ResolveResult{}, err
 	}
 
-	// Enqueue convergence commands outside r.tx so stores using separate DB
-	// transaction contexts (e.g. bots.Store + devices.CommandRepo on
-	// single-connection SQLite) never deadlock.
-	if cmds := r.resolveCommands(); cmds != nil && len(targetDevices) > 0 {
-		cseqs := make(map[string]int64, len(targetDevices))
-		enqueued = make([]ports.Command, 0, len(targetDevices))
+	return r.completePostCommitDelivery(ctx, span, acct, resolvedCard, nextObj, targetDevices, normReq.IdempotencyKey, reqHash, false)
+}
+
+func (r *Resolver) resumeResolvedDelivery(
+	ctx context.Context,
+	span trace.Span,
+	acct string,
+	card ConflictCard,
+	normReq ResolveRequest,
+	reqHash string,
+) (ResolveResult, error) {
+	res := card.Resolution
+	nextObj := ConfigObject{
+		AccountID:  acct,
+		ObjectType: card.ObjectType,
+		ID:         card.ObjectID,
+		Field:      card.Field,
+		Version:    res.ResolvedVersion,
+		Text:       res.ResolvedText,
+		ClearText:  res.ClearText,
+		Snapshot:   cloneRawMessage(res.ResolvedSnapshot),
+		UpdatedBy:  res.ResolvedBy,
+		UpdatedAt:  res.ResolvedAt,
+	}
+	if savedObj, gErr := r.configs.GetConfig(ctx, card.ObjectType, card.ObjectID); gErr == nil && savedObj.Version == res.ResolvedVersion {
+		nextObj = savedObj
+	}
+
+	targetDevices := cloneStrings(res.TargetDeviceIDs)
+	if len(targetDevices) == 0 {
+		var err error
+		targetDevices, err = r.collectTargetDevices(ctx, card.DeviceID, normReq.TargetDeviceIDs)
+		if err != nil {
+			return ResolveResult{}, err
+		}
+	}
+
+	allDelivered := res.EventPublished
+	if allDelivered && r.resolveCommands() != nil {
+		skipped := toStringSet(res.SkippedDevices)
 		for _, devID := range targetDevices {
+			if _, isSkipped := skipped[devID]; isSkipped {
+				continue
+			}
+			if res.CommandCSeqs[devID] <= 0 {
+				allDelivered = false
+				break
+			}
+		}
+	}
+
+	return r.completePostCommitDelivery(ctx, span, acct, card, nextObj, targetDevices, normReq.IdempotencyKey, reqHash, allDelivered)
+}
+
+func (r *Resolver) completePostCommitDelivery(
+	ctx context.Context,
+	span trace.Span,
+	acct string,
+	resolvedCard ConflictCard,
+	nextObj ConfigObject,
+	targetDevices []string,
+	idempotencyKey string,
+	reqHash string,
+	alreadyComplete bool,
+) (ResolveResult, error) {
+	resMeta := resolvedCard.Resolution
+	if resMeta == nil {
+		return ResolveResult{}, fmt.Errorf("%w: resolved card missing resolution metadata", ports.ErrConflict)
+	}
+	now := resMeta.ResolvedAt.UTC()
+	if now.IsZero() {
+		now = r.clock.Now().UTC().Truncate(time.Microsecond)
+	}
+
+	cseqs := make(map[string]int64, len(resMeta.CommandCSeqs)+len(targetDevices))
+	for k, v := range resMeta.CommandCSeqs {
+		if v > 0 {
+			cseqs[k] = v
+		}
+	}
+	skippedSet := toStringSet(resMeta.SkippedDevices)
+	var skippedList []string
+	for d := range skippedSet {
+		skippedList = append(skippedList, d)
+	}
+	sort.Strings(skippedList)
+
+	var enqueued []ports.Command
+
+	if cmds := r.resolveCommands(); cmds != nil && len(targetDevices) > 0 {
+		applyPayload := ConfigApplyCommandPayload{
+			CardID:      resolvedCard.ID,
+			ObjectType:  resolvedCard.ObjectType,
+			ObjectID:    resolvedCard.ObjectID,
+			Field:       resolvedCard.Field,
+			BaseVersion: resolvedCard.CloudVersion,
+			Version:     resMeta.ResolvedVersion,
+			Text:        resMeta.ResolvedText,
+			ClearText:   resMeta.ClearText,
+			Snapshot:    cloneRawMessage(resMeta.ResolvedSnapshot),
+			Choice:      resMeta.Choice,
+			ResolvedBy:  resMeta.ResolvedBy,
+			ResolvedAt:  now,
+		}
+		rawApplyPayload, mErr := json.Marshal(applyPayload)
+		if mErr != nil {
+			span.RecordError(mErr)
+			span.SetStatus(codes.Error, mErr.Error())
+			return ResolveResult{}, fmt.Errorf("sync/conflict: marshal %s payload: %w", CommandTypeConfigApply, mErr)
+		}
+
+		for _, devID := range targetDevices {
+			if cseqs[devID] > 0 {
+				continue
+			}
+			if _, isSkipped := skippedSet[devID]; isSkipped {
+				continue
+			}
 			cmd, eErr := cmds.Enqueue(ctx, devID, CommandTypeConfigApply, rawApplyPayload)
 			if eErr != nil {
+				if errors.Is(eErr, ports.ErrNotFound) {
+					// Device was concurrently deleted/revoked after pre-check;
+					// mark skipped and continue delivering to active devices.
+					skippedSet[devID] = struct{}{}
+					skippedList = append(skippedList, devID)
+					sort.Strings(skippedList)
+					logConflictEvent(ctx, r.logger, slog.LevelWarn, acct, resolvedCard.BotID, "", "enqueue_device_gone",
+						slog.String("object_type", string(resolvedCard.ObjectType)),
+					)
+					continue
+				}
+				// Persist any progress achieved before this failure so a retry
+				// with the same Idempotency-Key never double-enqueues prior devices.
+				_, _ = r.conflicts.UpdateResolutionProgress(ctx, resolvedCard.ID, cseqs, skippedList, resMeta.EventPublished)
 				span.RecordError(eErr)
 				span.SetStatus(codes.Error, eErr.Error())
-				logConflictEvent(ctx, r.logger, slog.LevelWarn, acct, card.BotID, "", "enqueue_error",
-					slog.String("object_type", string(card.ObjectType)),
+				logConflictEvent(ctx, r.logger, slog.LevelWarn, acct, resolvedCard.BotID, "", "enqueue_error",
+					slog.String("object_type", string(resolvedCard.ObjectType)),
 				)
 				return ResolveResult{}, fmt.Errorf("sync/conflict: enqueue %s for device %s: %w", CommandTypeConfigApply, devID, eErr)
 			}
 			cseqs[devID] = cmd.CSeq
 			enqueued = append(enqueued, cmd)
 		}
-		if resolvedCard.Resolution != nil {
-			resolvedCard.Resolution.CommandCSeqs = cseqs
+	}
+
+	published := resMeta.EventPublished
+	if !published {
+		if bus := r.resolveBus(); bus != nil {
+			env, encErr := buildEventEnvelope(acct, "", resolvedCard.BotID, "", now, gen.ConfigChangedEvent{
+				ObjectType:  string(resolvedCard.ObjectType),
+				ID:          resolvedCard.ObjectID,
+				Version:     resMeta.ResolvedVersion,
+				BaseVersion: resolvedCard.CloudVersion,
+				Operation:   "update",
+				ChangedBy:   resMeta.ResolvedBy,
+			})
+			if encErr == nil {
+				if pubErr := publishEnvelope(ctx, bus, env); pubErr != nil {
+					logConflictEvent(ctx, r.logger, slog.LevelWarn, acct, resolvedCard.BotID, "", "publish_error")
+				} else {
+					published = true
+				}
+			}
+		} else {
+			published = true
 		}
 	}
 
-	res := ResolveResult{
-		Card:     cloneConflictCard(resolvedCard),
-		Object:   cloneConfigObject(nextObj),
-		Version:  nextVersion,
-		Commands: clonePortCommands(enqueued),
-		Replayed: false,
+	updatedCard, pErr := r.conflicts.UpdateResolutionProgress(ctx, resolvedCard.ID, cseqs, skippedList, published)
+	if pErr == nil {
+		resolvedCard = updatedCard
+	} else {
+		mergeResolutionProgress(resolvedCard.Resolution, cseqs, skippedList, published)
 	}
 
-	if normReq.IdempotencyKey != "" {
+	out := ResolveResult{
+		Card:     cloneConflictCard(resolvedCard),
+		Object:   cloneConfigObject(nextObj),
+		Version:  resMeta.ResolvedVersion,
+		Commands: clonePortCommands(enqueued),
+		Replayed: alreadyComplete,
+	}
+
+	if idempotencyKey != "" {
 		rec := ResolveIdempotencyRecord{
 			AccountID:   acct,
-			Key:         normReq.IdempotencyKey,
+			Key:         idempotencyKey,
 			RequestHash: reqHash,
-			Result:      cloneResolveResult(res),
+			Result:      cloneResolveResult(out),
 			CreatedAt:   now,
 			ExpiresAt:   now.Add(r.idempotencyTTL),
 		}
 		if pErr := r.idempotency.Put(ctx, rec); pErr != nil {
-			logConflictEvent(ctx, r.logger, slog.LevelWarn, acct, card.BotID, "", "idempotency_persist_error")
-		}
-	}
-
-	if bus := r.resolveBus(); bus != nil {
-		env, encErr := buildEventEnvelope(acct, "", card.BotID, "", now, gen.ConfigChangedEvent{
-			ObjectType:  string(card.ObjectType),
-			ID:          card.ObjectID,
-			Version:     nextVersion,
-			BaseVersion: card.CloudVersion,
-			Operation:   "update",
-			ChangedBy:   actor,
-		})
-		if encErr == nil {
-			if pubErr := publishEnvelope(ctx, bus, env); pubErr != nil {
-				logConflictEvent(ctx, r.logger, slog.LevelWarn, acct, card.BotID, "", "publish_error")
-			}
+			logConflictEvent(ctx, r.logger, slog.LevelWarn, acct, resolvedCard.BotID, "", "idempotency_persist_error")
 		}
 	}
 
 	span.SetAttributes(
-		attribute.Int64("conflict.resolved_version", nextVersion),
+		attribute.Int64("conflict.resolved_version", resMeta.ResolvedVersion),
 		attribute.Int("conflict.target_devices", len(targetDevices)),
 	)
-	logConflictEvent(ctx, r.logger, slog.LevelInfo, acct, card.BotID, "", "resolved",
-		slog.String("object_type", string(card.ObjectType)),
-		slog.String("choice", string(normReq.Choice)),
-		slog.Int64("resolved_version", nextVersion),
+	outcome := "resolved"
+	if alreadyComplete {
+		outcome = "resolved_replay"
+	}
+	logConflictEvent(ctx, r.logger, slog.LevelInfo, acct, resolvedCard.BotID, "", outcome,
+		slog.String("object_type", string(resolvedCard.ObjectType)),
+		slog.String("choice", string(resMeta.Choice)),
+		slog.Int64("resolved_version", resMeta.ResolvedVersion),
 		slog.Int("target_devices", len(targetDevices)),
 	)
-	return res, nil
+	return out, nil
 }
 
+// collectTargetDevices validates explicit TargetDeviceIDs against active tenant
+// devices (failing pre-commit with ports.ErrNotFound for missing, revoked, or
+// cross-tenant IDs when a DeviceLister is configured) and gracefully skips a
+// deleted/revoked originating device so remaining active devices still converge.
 func (r *Resolver) collectTargetDevices(ctx context.Context, originDeviceID string, explicit []string) ([]string, error) {
+	devLister := r.resolveDevices()
+	if devLister != nil {
+		active, err := devLister.ListActiveDeviceIDs(ctx)
+		if err != nil {
+			return nil, err
+		}
+		activeSet := toStringSet(active)
+		for _, id := range explicit {
+			trimmed := strings.TrimSpace(id)
+			if trimmed == "" {
+				continue
+			}
+			if _, ok := activeSet[trimmed]; !ok {
+				return nil, ports.ErrNotFound
+			}
+		}
+		seen := make(map[string]struct{}, len(active))
+		for _, id := range active {
+			if trimmed := strings.TrimSpace(id); trimmed != "" {
+				seen[trimmed] = struct{}{}
+			}
+		}
+		if origin := strings.TrimSpace(originDeviceID); origin != "" {
+			if _, ok := activeSet[origin]; ok {
+				seen[origin] = struct{}{}
+			}
+		}
+		out := make([]string, 0, len(seen))
+		for id := range seen {
+			out = append(out, id)
+		}
+		sort.Strings(out)
+		return out, nil
+	}
+
 	seen := make(map[string]struct{})
 	add := func(id string) {
 		if trimmed := strings.TrimSpace(id); trimmed != "" {
@@ -535,15 +730,6 @@ func (r *Resolver) collectTargetDevices(ctx context.Context, originDeviceID stri
 	add(originDeviceID)
 	for _, id := range explicit {
 		add(id)
-	}
-	if r.devices != nil {
-		active, err := r.devices.ListActiveDeviceIDs(ctx)
-		if err != nil {
-			return nil, err
-		}
-		for _, id := range active {
-			add(id)
-		}
 	}
 	out := make([]string, 0, len(seen))
 	for id := range seen {
@@ -591,8 +777,13 @@ func normalizeResolveRequest(req ResolveRequest) (ResolveRequest, error) {
 		seen := make(map[string]struct{}, len(req.TargetDeviceIDs))
 		for _, id := range req.TargetDeviceIDs {
 			trimmed := strings.TrimSpace(id)
-			if trimmed == "" {
-				continue
+			if trimmed == "" || len(trimmed) > 128 {
+				return ResolveRequest{}, fmt.Errorf("%w: target device id must be 1..128 printable chars", ports.ErrInvalidInput)
+			}
+			for i := 0; i < len(trimmed); i++ {
+				if trimmed[i] < 0x21 || trimmed[i] > 0x7e {
+					return ResolveRequest{}, fmt.Errorf("%w: target device id contains invalid character", ports.ErrInvalidInput)
+				}
 			}
 			if _, ok := seen[trimmed]; ok {
 				continue
@@ -632,6 +823,25 @@ func hashResolveRequest(req ResolveRequest) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+func cloneStrings(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]string, len(in))
+	copy(out, in)
+	return out
+}
+
+func toStringSet(in []string) map[string]struct{} {
+	out := make(map[string]struct{}, len(in))
+	for _, s := range in {
+		if trimmed := strings.TrimSpace(s); trimmed != "" {
+			out[trimmed] = struct{}{}
+		}
+	}
+	return out
+}
+
 func clonePortCommands(in []ports.Command) []ports.Command {
 	if len(in) == 0 {
 		return nil
@@ -655,6 +865,760 @@ func cloneResolveResult(in ResolveResult) ResolveResult {
 func cloneResolveIdempotencyRecord(in ResolveIdempotencyRecord) ResolveIdempotencyRecord {
 	in.Result = cloneResolveResult(in.Result)
 	return in
+}
+
+// --- Bot-side durable SQLite stores (hugod) ---
+
+// SQLiteBotConflictStore persists conflict cards and applied source markers in
+// hugod's local SQLite database using database/sql so conflict cards survive
+// restarts and are visible to local APIs.
+type SQLiteBotConflictStore struct {
+	db      *sql.DB
+	clock   ports.Clock
+	writeMu sync.Mutex
+}
+
+var _ ConflictStore = (*SQLiteBotConflictStore)(nil)
+
+// NewSQLiteBotConflictStore creates a SQLiteBotConflictStore and idempotently
+// ensures its local SQLite tables exist.
+func NewSQLiteBotConflictStore(ctx context.Context, db *sql.DB, clock ports.Clock) (*SQLiteBotConflictStore, error) {
+	if db == nil {
+		return nil, fmt.Errorf("%w: sqlite db is required", ports.ErrInvalidInput)
+	}
+	if clock == nil {
+		clock = ports.RealClock{}
+	}
+	s := &SQLiteBotConflictStore{db: db, clock: clock}
+	if err := s.EnsureSchema(ctx); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// EnsureSchema idempotently creates hugod's local sync conflict and config tables.
+func (s *SQLiteBotConflictStore) EnsureSchema(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	for _, stmt := range conflictSchemaDDL() {
+		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("sync/conflict: ensure bot sqlite schema: %w", err)
+		}
+	}
+	return nil
+}
+
+func (s *SQLiteBotConflictStore) GetCard(ctx context.Context, cardID string) (ConflictCard, error) {
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return ConflictCard{}, err
+	}
+	cardID = strings.TrimSpace(cardID)
+	if cardID == "" {
+		return ConflictCard{}, ports.ErrNotFound
+	}
+	var row sqlConflictCardRow
+	err = s.db.QueryRowContext(ctx, `
+		SELECT id, account_id, device_id, bot_id, object_type, object_id, field,
+		       base_version, local_version, cloud_version, local_text, cloud_text,
+		       local_snapshot, cloud_snapshot, source_seq, command_cseq, summary,
+		       status, resolution_json, created_at, resolved_at
+		FROM sync_conflict_cards
+		WHERE account_id = ? AND id = ?
+	`, acct, cardID).Scan(
+		&row.ID, &row.AccountID, &row.DeviceID, &row.BotID, &row.ObjectType, &row.ObjectID, &row.Field,
+		&row.BaseVersion, &row.LocalVersion, &row.CloudVersion, &row.LocalText, &row.CloudText,
+		&row.LocalSnapshot, &row.CloudSnapshot, &row.SourceSeq, &row.CommandCSeq, &row.Summary,
+		&row.Status, &row.ResolutionJSON, &row.CreatedAt, &row.ResolvedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ConflictCard{}, ports.ErrNotFound
+	}
+	if err != nil {
+		return ConflictCard{}, fmt.Errorf("sync/conflict: bot sqlite get card: %w", err)
+	}
+	return conflictCardFromSQLRow(row)
+}
+
+func (s *SQLiteBotConflictStore) FindBySource(ctx context.Context, deviceID string, seq int64, objectType ObjectType, objectID string) (ConflictCard, bool, error) {
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return ConflictCard{}, false, err
+	}
+	if seq <= 0 {
+		return ConflictCard{}, false, nil
+	}
+	var row sqlConflictCardRow
+	err = s.db.QueryRowContext(ctx, `
+		SELECT id, account_id, device_id, bot_id, object_type, object_id, field,
+		       base_version, local_version, cloud_version, local_text, cloud_text,
+		       local_snapshot, cloud_snapshot, source_seq, command_cseq, summary,
+		       status, resolution_json, created_at, resolved_at
+		FROM sync_conflict_cards
+		WHERE account_id = ? AND device_id = ? AND source_seq = ? AND object_type = ? AND object_id = ?
+		ORDER BY created_at ASC, id ASC
+		LIMIT 1
+	`, acct, strings.TrimSpace(deviceID), seq, strings.TrimSpace(string(objectType)), strings.TrimSpace(objectID)).Scan(
+		&row.ID, &row.AccountID, &row.DeviceID, &row.BotID, &row.ObjectType, &row.ObjectID, &row.Field,
+		&row.BaseVersion, &row.LocalVersion, &row.CloudVersion, &row.LocalText, &row.CloudText,
+		&row.LocalSnapshot, &row.CloudSnapshot, &row.SourceSeq, &row.CommandCSeq, &row.Summary,
+		&row.Status, &row.ResolutionJSON, &row.CreatedAt, &row.ResolvedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ConflictCard{}, false, nil
+	}
+	if err != nil {
+		return ConflictCard{}, false, fmt.Errorf("sync/conflict: bot sqlite find card by source: %w", err)
+	}
+	card, err := conflictCardFromSQLRow(row)
+	if err != nil {
+		return ConflictCard{}, false, err
+	}
+	return card, true, nil
+}
+
+func (s *SQLiteBotConflictStore) ListCards(ctx context.Context, filter CardFilter) ([]ConflictCard, error) {
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var (
+		clauses = []string{"account_id = ?"}
+		args    = []any{acct}
+	)
+	if filter.Status != "" {
+		clauses = append(clauses, "status = ?")
+		args = append(args, string(filter.Status))
+	}
+	if filter.ObjectType != "" {
+		clauses = append(clauses, "object_type = ?")
+		args = append(args, string(filter.ObjectType))
+	}
+	if filter.ObjectID != "" {
+		clauses = append(clauses, "object_id = ?")
+		args = append(args, strings.TrimSpace(filter.ObjectID))
+	}
+	if filter.DeviceID != "" {
+		clauses = append(clauses, "device_id = ?")
+		args = append(args, strings.TrimSpace(filter.DeviceID))
+	}
+	query := `
+		SELECT id, account_id, device_id, bot_id, object_type, object_id, field,
+		       base_version, local_version, cloud_version, local_text, cloud_text,
+		       local_snapshot, cloud_snapshot, source_seq, command_cseq, summary,
+		       status, resolution_json, created_at, resolved_at
+		FROM sync_conflict_cards
+		WHERE ` + strings.Join(clauses, " AND ") + `
+		ORDER BY created_at ASC, id ASC`
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("sync/conflict: bot sqlite list cards: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := make([]ConflictCard, 0)
+	for rows.Next() {
+		var row sqlConflictCardRow
+		if err := rows.Scan(
+			&row.ID, &row.AccountID, &row.DeviceID, &row.BotID, &row.ObjectType, &row.ObjectID, &row.Field,
+			&row.BaseVersion, &row.LocalVersion, &row.CloudVersion, &row.LocalText, &row.CloudText,
+			&row.LocalSnapshot, &row.CloudSnapshot, &row.SourceSeq, &row.CommandCSeq, &row.Summary,
+			&row.Status, &row.ResolutionJSON, &row.CreatedAt, &row.ResolvedAt,
+		); err != nil {
+			return nil, fmt.Errorf("sync/conflict: bot sqlite scan card: %w", err)
+		}
+		card, cErr := conflictCardFromSQLRow(row)
+		if cErr != nil {
+			return nil, cErr
+		}
+		out = append(out, card)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *SQLiteBotConflictStore) PutCard(ctx context.Context, card ConflictCard) error {
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return err
+	}
+	card.ID = strings.TrimSpace(card.ID)
+	if card.ID == "" {
+		return fmt.Errorf("%w: card id is required", ports.ErrInvalidInput)
+	}
+	card.AccountID = acct
+	row, err := sqlRowFromConflictCard(card)
+	if err != nil {
+		return err
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err = s.db.ExecContext(ctx, `
+		INSERT OR IGNORE INTO sync_conflict_cards (
+			id, account_id, device_id, bot_id, object_type, object_id, field,
+			base_version, local_version, cloud_version, local_text, cloud_text,
+			local_snapshot, cloud_snapshot, source_seq, command_cseq, summary,
+			status, resolution_json, created_at, resolved_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`,
+		row.ID, row.AccountID, row.DeviceID, row.BotID, row.ObjectType, row.ObjectID, row.Field,
+		row.BaseVersion, row.LocalVersion, row.CloudVersion, row.LocalText, row.CloudText,
+		row.LocalSnapshot, row.CloudSnapshot, row.SourceSeq, row.CommandCSeq, row.Summary,
+		row.Status, row.ResolutionJSON, row.CreatedAt, row.ResolvedAt,
+	)
+	if err != nil {
+		return fmt.Errorf("sync/conflict: bot sqlite put card: %w", err)
+	}
+	return nil
+}
+
+func (s *SQLiteBotConflictStore) UpdateCardCommandCSeq(ctx context.Context, cardID string, cseq int64) error {
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return err
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE sync_conflict_cards SET command_cseq = ? WHERE account_id = ? AND id = ?
+	`, cseq, acct, strings.TrimSpace(cardID))
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ports.ErrNotFound
+	}
+	return nil
+}
+
+func (s *SQLiteBotConflictStore) ResolveCardIfOpen(ctx context.Context, cardID string, res Resolution) (ConflictCard, error) {
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return ConflictCard{}, err
+	}
+	cardID = strings.TrimSpace(cardID)
+	resCopy := cloneResolution(res)
+	resolvedAt := resCopy.ResolvedAt.UTC()
+	if resolvedAt.IsZero() {
+		resolvedAt = s.clock.Now().UTC()
+		resCopy.ResolvedAt = resolvedAt
+	}
+	resJSON, err := json.Marshal(resCopy)
+	if err != nil {
+		return ConflictCard{}, fmt.Errorf("sync/conflict: marshal bot resolution: %w", err)
+	}
+
+	s.writeMu.Lock()
+	execRes, execErr := s.db.ExecContext(ctx, `
+		UPDATE sync_conflict_cards
+		SET status = ?, resolution_json = ?, resolved_at = ?
+		WHERE account_id = ? AND id = ? AND status = ?
+	`, string(CardStatusResolved), string(resJSON), resolvedAt.Format(time.RFC3339Nano), acct, cardID, string(CardStatusOpen))
+	s.writeMu.Unlock()
+	if execErr != nil {
+		return ConflictCard{}, execErr
+	}
+	if n, _ := execRes.RowsAffected(); n == 0 {
+		if _, gErr := s.GetCard(ctx, cardID); errors.Is(gErr, ports.ErrNotFound) {
+			return ConflictCard{}, ports.ErrNotFound
+		}
+		return ConflictCard{}, ErrAlreadyResolved
+	}
+	return s.GetCard(ctx, cardID)
+}
+
+func (s *SQLiteBotConflictStore) UpdateResolutionProgress(
+	ctx context.Context,
+	cardID string,
+	commandCSeqs map[string]int64,
+	skippedDevices []string,
+	eventPublished bool,
+) (ConflictCard, error) {
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return ConflictCard{}, err
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	card, err := s.GetCard(ctx, cardID)
+	if err != nil {
+		return ConflictCard{}, err
+	}
+	if card.Resolution == nil {
+		return ConflictCard{}, fmt.Errorf("%w: conflict card has no resolution", ports.ErrConflict)
+	}
+	mergeResolutionProgress(card.Resolution, commandCSeqs, skippedDevices, eventPublished)
+	resJSON, err := json.Marshal(card.Resolution)
+	if err != nil {
+		return ConflictCard{}, err
+	}
+	if _, err := s.db.ExecContext(ctx, `
+		UPDATE sync_conflict_cards SET resolution_json = ? WHERE account_id = ? AND id = ?
+	`, string(resJSON), acct, strings.TrimSpace(cardID)); err != nil {
+		return ConflictCard{}, err
+	}
+	return card, nil
+}
+
+func (s *SQLiteBotConflictStore) RecordAppliedSource(ctx context.Context, deviceID string, seq int64, objectType ObjectType, objectID string, appliedVersion int64) error {
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return err
+	}
+	if seq <= 0 {
+		return nil
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err = s.db.ExecContext(ctx, `
+		INSERT OR IGNORE INTO sync_applied_events (
+			account_id, device_id, source_seq, object_type, object_id, applied_version, applied_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?)
+	`, acct, strings.TrimSpace(deviceID), seq, strings.TrimSpace(string(objectType)), strings.TrimSpace(objectID), appliedVersion, s.clock.Now().UTC().Format(time.RFC3339Nano))
+	return err
+}
+
+func (s *SQLiteBotConflictStore) FindAppliedSource(ctx context.Context, deviceID string, seq int64, objectType ObjectType, objectID string) (int64, bool, error) {
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return 0, false, err
+	}
+	if seq <= 0 {
+		return 0, false, nil
+	}
+	var ver int64
+	err = s.db.QueryRowContext(ctx, `
+		SELECT applied_version
+		FROM sync_applied_events
+		WHERE account_id = ? AND device_id = ? AND source_seq = ? AND object_type = ? AND object_id = ?
+	`, acct, strings.TrimSpace(deviceID), seq, strings.TrimSpace(string(objectType)), strings.TrimSpace(objectID)).Scan(&ver)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	return ver, true, nil
+}
+
+// SQLiteBotConfigStore binds hugod's bot config storage directly to
+// botapp.App's SQLite `bots` repository (`a.Repos.Bots`) and durable
+// `sync_config_objects` table on `a.Store.DB()` so resolved configs converge
+// durably across local API reads, agent runs, and daemon restarts.
+type SQLiteBotConfigStore struct {
+	botsRepo   ports.BotRepo[botapp.BotRecord]
+	db         *sql.DB
+	tx         ports.Tx
+	clock      ports.Clock
+	memOther   *MemoryConfigStore
+	mu         sync.Mutex
+	schemaInit bool
+}
+
+func (s *SQLiteBotConfigStore) ensureGenericTable(ctx context.Context) error {
+	if s.db == nil || s.schemaInit {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	_, err := s.db.ExecContext(ctx, `
+		CREATE TABLE IF NOT EXISTS sync_config_objects (
+			account_id  TEXT NOT NULL,
+			object_type TEXT NOT NULL,
+			id          TEXT NOT NULL,
+			field       TEXT NOT NULL DEFAULT '',
+			version     BIGINT NOT NULL,
+			text        TEXT NOT NULL DEFAULT '',
+			snapshot    TEXT NOT NULL DEFAULT '',
+			updated_by  TEXT NOT NULL DEFAULT '',
+			updated_at  TEXT NOT NULL,
+			PRIMARY KEY (account_id, object_type, id)
+		)`)
+	if err != nil {
+		return fmt.Errorf("sync/conflict: ensure bot config table: %w", err)
+	}
+	s.schemaInit = true
+	return nil
+}
+
+var (
+	_ ConfigStore           = (*SQLiteBotConfigStore)(nil)
+	_ ConvergingConfigStore = (*SQLiteBotConfigStore)(nil)
+)
+
+// NewSQLiteBotConfigStore constructs a hugod-backed ConfigStore wired to
+// botsRepo and optionally sqlDB (for non-bot config objects).
+func NewSQLiteBotConfigStore(
+	botsRepo ports.BotRepo[botapp.BotRecord],
+	sqlDB *sql.DB,
+	tx ports.Tx,
+	clock ports.Clock,
+) *SQLiteBotConfigStore {
+	if clock == nil {
+		clock = ports.RealClock{}
+	}
+	return &SQLiteBotConfigStore{
+		botsRepo: botsRepo,
+		db:       sqlDB,
+		tx:       tx,
+		clock:    clock,
+		memOther: NewMemoryConfigStore(),
+	}
+}
+
+func (s *SQLiteBotConfigStore) getGenericLocked(ctx context.Context, acct string, objectType ObjectType, id string) (ConfigObject, error) {
+	if err := s.ensureGenericTable(ctx); err != nil {
+		return ConfigObject{}, err
+	}
+	var row sqlConfigObjectRow
+	qErr := s.db.QueryRowContext(ctx, `
+		SELECT account_id, object_type, id, field, version, text, snapshot, updated_by, updated_at
+		FROM sync_config_objects
+		WHERE account_id = ? AND object_type = ? AND id = ?
+	`, acct, string(objectType), id).Scan(
+		&row.AccountID, &row.ObjectType, &row.ID, &row.Field, &row.Version,
+		&row.Text, &row.Snapshot, &row.UpdatedBy, &row.UpdatedAt,
+	)
+	if errors.Is(qErr, sql.ErrNoRows) {
+		return ConfigObject{}, ports.ErrNotFound
+	}
+	if qErr != nil {
+		return ConfigObject{}, fmt.Errorf("sync/conflict: bot sqlite get config: %w", qErr)
+	}
+	return configObjectFromSQLRow(row), nil
+}
+
+func (s *SQLiteBotConfigStore) GetConfig(ctx context.Context, objectType ObjectType, id string) (ConfigObject, error) {
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return ConfigObject{}, err
+	}
+	id = strings.TrimSpace(id)
+	objectType = ObjectType(strings.TrimSpace(string(objectType)))
+	if id == "" || objectType == "" {
+		return ConfigObject{}, ports.ErrNotFound
+	}
+	if objectType == ObjectTypeBot && s.botsRepo != nil {
+		rec, gErr := s.botsRepo.Get(ctx, id)
+		if gErr != nil {
+			return ConfigObject{}, gErr
+		}
+		return botRecordToConfigObject(rec), nil
+	}
+	if s.db == nil {
+		return s.memOther.GetConfig(ctx, objectType, id)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.getGenericLocked(ctx, acct, objectType, id)
+}
+
+func (s *SQLiteBotConfigStore) PutConfigIfVersion(ctx context.Context, obj ConfigObject, baseVersion int64) error {
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return err
+	}
+	if baseVersion < 0 {
+		return fmt.Errorf("%w: negative baseVersion", ports.ErrInvalidInput)
+	}
+	obj.AccountID = acct
+	obj.ID = strings.TrimSpace(obj.ID)
+	obj.ObjectType = ObjectType(strings.TrimSpace(string(obj.ObjectType)))
+	if obj.ID == "" || obj.ObjectType == "" {
+		return fmt.Errorf("%w: object_type and id are required", ports.ErrInvalidInput)
+	}
+	snap, err := normalizeOptionalJSON(obj.Snapshot)
+	if err != nil {
+		return err
+	}
+	obj.Snapshot = snap
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if obj.ObjectType == ObjectTypeBot && s.botsRepo != nil {
+		run := func(txCtx context.Context) error {
+			existing, gErr := s.botsRepo.Get(txCtx, obj.ID)
+			if baseVersion == 0 {
+				if gErr == nil {
+					return ports.ErrConflict
+				}
+				if !errors.Is(gErr, ports.ErrNotFound) {
+					return gErr
+				}
+				now := obj.UpdatedAt.UTC()
+				if now.IsZero() {
+					now = s.clock.Now().UTC()
+				}
+				rec := botapp.BotRecord{
+					ID:           obj.ID,
+					AccountID:    acct,
+					Name:         obj.ID,
+					Instructions: obj.Text,
+					ModelsJSON:   "{}",
+					Placement:    "host",
+					ApprovalMode: "balanced",
+					MemoryOn:     true,
+					Version:      max(obj.Version, 1),
+					CreatedAt:    now,
+				}
+				applyBotRecordConfig(&rec, obj, false)
+				return s.botsRepo.Put(txCtx, rec)
+			}
+			if gErr != nil {
+				return gErr
+			}
+			if existing.Version != baseVersion {
+				return ports.ErrConflict
+			}
+			applyBotRecordConfig(&existing, obj, true)
+			if obj.Version > baseVersion {
+				existing.Version = obj.Version
+			} else {
+				existing.Version = baseVersion + 1
+			}
+			return s.botsRepo.Put(txCtx, existing)
+		}
+		if s.tx != nil {
+			return s.tx.InTx(ctx, run)
+		}
+		return run(ctx)
+	}
+
+	if s.db == nil {
+		return s.memOther.PutConfigIfVersion(ctx, obj, baseVersion)
+	}
+	if err := s.ensureGenericTable(ctx); err != nil {
+		return err
+	}
+
+	now := obj.UpdatedAt.UTC()
+	if now.IsZero() {
+		now = s.clock.Now().UTC()
+	}
+	if baseVersion == 0 {
+		ver := max(obj.Version, 1)
+		res, execErr := s.db.ExecContext(ctx, `
+			INSERT OR IGNORE INTO sync_config_objects (
+				account_id, object_type, id, field, version, text, snapshot, updated_by, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`, acct, string(obj.ObjectType), obj.ID, obj.Field, ver, obj.Text, string(obj.Snapshot), obj.UpdatedBy, now.Format(time.RFC3339Nano))
+		if execErr != nil {
+			return execErr
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ports.ErrConflict
+		}
+		return nil
+	}
+
+	cur, gErr := s.getGenericLocked(ctx, acct, obj.ObjectType, obj.ID)
+	if gErr != nil {
+		return gErr
+	}
+	if cur.Version != baseVersion {
+		return ports.ErrConflict
+	}
+	nextVersion := obj.Version
+	if nextVersion <= baseVersion {
+		nextVersion = baseVersion + 1
+	}
+	textVal := obj.Text
+	if textVal == "" && !obj.ClearText && len(obj.Snapshot) > 0 {
+		textVal = cur.Text
+	}
+	res, execErr := s.db.ExecContext(ctx, `
+		UPDATE sync_config_objects
+		SET field = ?, version = ?, text = ?, snapshot = ?, updated_by = ?, updated_at = ?
+		WHERE account_id = ? AND object_type = ? AND id = ? AND version = ?
+	`, firstNonEmpty(obj.Field, cur.Field), nextVersion, textVal, string(obj.Snapshot), obj.UpdatedBy, now.Format(time.RFC3339Nano),
+		acct, string(obj.ObjectType), obj.ID, baseVersion)
+	if execErr != nil {
+		return execErr
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ports.ErrConflict
+	}
+	return nil
+}
+
+// ApplyResolvedConfig durably converges hugod's SQLite `bots` row (or
+// `sync_config_objects` row) onto a higher cloud-resolved version.
+func (s *SQLiteBotConfigStore) ApplyResolvedConfig(ctx context.Context, obj ConfigObject) (bool, error) {
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return false, err
+	}
+	obj.AccountID = acct
+	obj.ID = strings.TrimSpace(obj.ID)
+	obj.ObjectType = ObjectType(strings.TrimSpace(string(obj.ObjectType)))
+	if obj.ID == "" || obj.ObjectType == "" || obj.Version <= 0 {
+		return false, fmt.Errorf("%w: object_type, id, and positive version are required", ports.ErrInvalidInput)
+	}
+	snap, err := normalizeOptionalJSON(obj.Snapshot)
+	if err != nil {
+		return false, err
+	}
+	obj.Snapshot = snap
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if obj.ObjectType == ObjectTypeBot && s.botsRepo != nil {
+		var applied bool
+		run := func(txCtx context.Context) error {
+			existing, gErr := s.botsRepo.Get(txCtx, obj.ID)
+			if errors.Is(gErr, ports.ErrNotFound) {
+				now := obj.UpdatedAt.UTC()
+				if now.IsZero() {
+					now = s.clock.Now().UTC()
+				}
+				rec := botapp.BotRecord{
+					ID:           obj.ID,
+					AccountID:    acct,
+					Name:         obj.ID,
+					Instructions: obj.Text,
+					ModelsJSON:   "{}",
+					Placement:    "host",
+					ApprovalMode: "balanced",
+					MemoryOn:     true,
+					Version:      obj.Version,
+					CreatedAt:    now,
+				}
+				applyBotRecordConfig(&rec, obj, false)
+				if err := s.botsRepo.Put(txCtx, rec); err != nil {
+					return err
+				}
+				applied = true
+				return nil
+			}
+			if gErr != nil {
+				return gErr
+			}
+			if existing.Version >= obj.Version {
+				return nil
+			}
+			applyBotRecordConfig(&existing, obj, true)
+			existing.Version = obj.Version
+			if err := s.botsRepo.Put(txCtx, existing); err != nil {
+				return err
+			}
+			applied = true
+			return nil
+		}
+		if s.tx != nil {
+			if err := s.tx.InTx(ctx, run); err != nil {
+				return false, err
+			}
+			return applied, nil
+		}
+		if err := run(ctx); err != nil {
+			return false, err
+		}
+		return applied, nil
+	}
+
+	if s.db == nil {
+		return s.memOther.ApplyResolvedConfig(ctx, obj)
+	}
+	if err := s.ensureGenericTable(ctx); err != nil {
+		return false, err
+	}
+
+	cur, gErr := s.getGenericLocked(ctx, acct, obj.ObjectType, obj.ID)
+	now := obj.UpdatedAt.UTC()
+	if now.IsZero() {
+		now = s.clock.Now().UTC()
+	}
+	if errors.Is(gErr, ports.ErrNotFound) {
+		_, err := s.db.ExecContext(ctx, `
+			INSERT INTO sync_config_objects (
+				account_id, object_type, id, field, version, text, snapshot, updated_by, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`, acct, string(obj.ObjectType), obj.ID, obj.Field, obj.Version, obj.Text, string(obj.Snapshot), obj.UpdatedBy, now.Format(time.RFC3339Nano))
+		if err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	if gErr != nil {
+		return false, gErr
+	}
+	if cur.Version >= obj.Version {
+		return false, nil
+	}
+	textVal := obj.Text
+	if textVal == "" && !obj.ClearText && len(obj.Snapshot) > 0 {
+		textVal = cur.Text
+	}
+	_, err = s.db.ExecContext(ctx, `
+		UPDATE sync_config_objects
+		SET field = ?, version = ?, text = ?, snapshot = ?, updated_by = ?, updated_at = ?
+		WHERE account_id = ? AND object_type = ? AND id = ? AND version < ?
+	`, firstNonEmpty(obj.Field, cur.Field), obj.Version, textVal, string(obj.Snapshot), obj.UpdatedBy, now.Format(time.RFC3339Nano),
+		acct, string(obj.ObjectType), obj.ID, obj.Version)
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func botRecordToConfigObject(rec botapp.BotRecord) ConfigObject {
+	snap, _ := json.Marshal(map[string]any{
+		"name":          rec.Name,
+		"instructions":  rec.Instructions,
+		"placement":     rec.Placement,
+		"approval_mode": rec.ApprovalMode,
+		"memory_on":     rec.MemoryOn,
+	})
+	return ConfigObject{
+		AccountID:  rec.AccountID,
+		ObjectType: ObjectTypeBot,
+		ID:         rec.ID,
+		Field:      "instructions",
+		Version:    rec.Version,
+		Text:       rec.Instructions,
+		Snapshot:   snap,
+		UpdatedAt:  rec.CreatedAt,
+	}
+}
+
+func applyBotRecordConfig(rec *botapp.BotRecord, obj ConfigObject, preserveExistingInstructions bool) {
+	if rec == nil {
+		return
+	}
+	fields, hasSnap := parseBotSnapshotPatch(obj.Snapshot)
+	switch {
+	case obj.Text != "":
+		rec.Instructions = obj.Text
+	case obj.ClearText:
+		rec.Instructions = ""
+	case hasSnap && fields.Instructions != nil:
+		rec.Instructions = *fields.Instructions
+	case !preserveExistingInstructions:
+		rec.Instructions = obj.Text
+	}
+	if !hasSnap {
+		return
+	}
+	if fields.Name != nil && strings.TrimSpace(*fields.Name) != "" {
+		rec.Name = strings.TrimSpace(*fields.Name)
+	}
+	if fields.Placement != nil && strings.TrimSpace(*fields.Placement) != "" {
+		rec.Placement = strings.TrimSpace(*fields.Placement)
+	}
+	if fields.ApprovalMode != nil && strings.TrimSpace(*fields.ApprovalMode) != "" {
+		rec.ApprovalMode = strings.TrimSpace(*fields.ApprovalMode)
+	}
+	if fields.MemoryOn != nil {
+		rec.MemoryOn = *fields.MemoryOn
+	}
 }
 
 // --- Bot-side command appliers for device convergence ---
@@ -838,6 +1802,7 @@ func (a *botConflictApplier) applyResolvedConfig(ctx context.Context, cmd ports.
 		Field:      strings.TrimSpace(payload.Field),
 		Version:    payload.Version,
 		Text:       payload.Text,
+		ClearText:  payload.ClearText,
 		Snapshot:   cloneRawMessage(payload.Snapshot),
 		UpdatedBy:  strings.TrimSpace(payload.ResolvedBy),
 		UpdatedAt:  resolvedAt,
@@ -874,6 +1839,7 @@ func (a *botConflictApplier) applyResolvedConfig(ctx context.Context, cmd ports.
 			Choice:           payload.Choice,
 			ResolvedVersion:  payload.Version,
 			ResolvedText:     payload.Text,
+			ClearText:        payload.ClearText,
 			ResolvedSnapshot: cloneRawMessage(payload.Snapshot),
 			ResolvedBy:       payload.ResolvedBy,
 			ResolvedAt:       resolvedAt,
@@ -902,6 +1868,159 @@ func (a *botConflictApplier) applyResolvedConfig(ctx context.Context, cmd ports.
 	return ports.CommandResult{Data: ackData}, nil
 }
 
+// --- Lazy unified cloud store adapter (zero eager DB I/O at WireCloud) ---
+
+type lazyCloudStore struct {
+	dbLookup func() *gorm.DB
+	clock    ports.Clock
+
+	mu         sync.Mutex
+	sqlDB      *gorm.DB
+	sqlStore   *SQLStore
+	memConfigs *MemoryConfigStore
+	memCards   *MemoryConflictStore
+	memIdem    *MemoryIdempotencyStore
+}
+
+func newLazyCloudStore(dbLookup func() *gorm.DB, clock ports.Clock) *lazyCloudStore {
+	if clock == nil {
+		clock = ports.RealClock{}
+	}
+	return &lazyCloudStore{
+		dbLookup:   dbLookup,
+		clock:      clock,
+		memConfigs: NewMemoryConfigStore(),
+		memCards:   NewMemoryConflictStore(),
+		memIdem:    NewMemoryIdempotencyStore(clock),
+	}
+}
+
+func (l *lazyCloudStore) sql() *SQLStore {
+	if l == nil || l.dbLookup == nil {
+		return nil
+	}
+	db := l.dbLookup()
+	if db == nil {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.sqlStore != nil && l.sqlDB == db {
+		return l.sqlStore
+	}
+	s, err := NewSQLStore(db, l.clock)
+	if err != nil {
+		return nil
+	}
+	l.sqlDB = db
+	l.sqlStore = s
+	return s
+}
+
+func (l *lazyCloudStore) InTx(ctx context.Context, fn func(ctx context.Context) error) error {
+	if s := l.sql(); s != nil {
+		return s.InTx(ctx, fn)
+	}
+	return fn(ctx)
+}
+
+func (l *lazyCloudStore) GetConfig(ctx context.Context, objectType ObjectType, id string) (ConfigObject, error) {
+	if s := l.sql(); s != nil {
+		return s.GetConfig(ctx, objectType, id)
+	}
+	return l.memConfigs.GetConfig(ctx, objectType, id)
+}
+
+func (l *lazyCloudStore) PutConfigIfVersion(ctx context.Context, obj ConfigObject, baseVersion int64) error {
+	if s := l.sql(); s != nil {
+		return s.PutConfigIfVersion(ctx, obj, baseVersion)
+	}
+	return l.memConfigs.PutConfigIfVersion(ctx, obj, baseVersion)
+}
+
+func (l *lazyCloudStore) GetCard(ctx context.Context, cardID string) (ConflictCard, error) {
+	if s := l.sql(); s != nil {
+		return s.GetCard(ctx, cardID)
+	}
+	return l.memCards.GetCard(ctx, cardID)
+}
+
+func (l *lazyCloudStore) FindBySource(ctx context.Context, deviceID string, seq int64, objectType ObjectType, objectID string) (ConflictCard, bool, error) {
+	if s := l.sql(); s != nil {
+		return s.FindBySource(ctx, deviceID, seq, objectType, objectID)
+	}
+	return l.memCards.FindBySource(ctx, deviceID, seq, objectType, objectID)
+}
+
+func (l *lazyCloudStore) ListCards(ctx context.Context, filter CardFilter) ([]ConflictCard, error) {
+	if s := l.sql(); s != nil {
+		return s.ListCards(ctx, filter)
+	}
+	return l.memCards.ListCards(ctx, filter)
+}
+
+func (l *lazyCloudStore) PutCard(ctx context.Context, card ConflictCard) error {
+	if s := l.sql(); s != nil {
+		return s.PutCard(ctx, card)
+	}
+	return l.memCards.PutCard(ctx, card)
+}
+
+func (l *lazyCloudStore) UpdateCardCommandCSeq(ctx context.Context, cardID string, cseq int64) error {
+	if s := l.sql(); s != nil {
+		return s.UpdateCardCommandCSeq(ctx, cardID, cseq)
+	}
+	return l.memCards.UpdateCardCommandCSeq(ctx, cardID, cseq)
+}
+
+func (l *lazyCloudStore) ResolveCardIfOpen(ctx context.Context, cardID string, res Resolution) (ConflictCard, error) {
+	if s := l.sql(); s != nil {
+		return s.ResolveCardIfOpen(ctx, cardID, res)
+	}
+	return l.memCards.ResolveCardIfOpen(ctx, cardID, res)
+}
+
+func (l *lazyCloudStore) UpdateResolutionProgress(
+	ctx context.Context,
+	cardID string,
+	commandCSeqs map[string]int64,
+	skippedDevices []string,
+	eventPublished bool,
+) (ConflictCard, error) {
+	if s := l.sql(); s != nil {
+		return s.UpdateResolutionProgress(ctx, cardID, commandCSeqs, skippedDevices, eventPublished)
+	}
+	return l.memCards.UpdateResolutionProgress(ctx, cardID, commandCSeqs, skippedDevices, eventPublished)
+}
+
+func (l *lazyCloudStore) RecordAppliedSource(ctx context.Context, deviceID string, seq int64, objectType ObjectType, objectID string, appliedVersion int64) error {
+	if s := l.sql(); s != nil {
+		return s.RecordAppliedSource(ctx, deviceID, seq, objectType, objectID, appliedVersion)
+	}
+	return l.memCards.RecordAppliedSource(ctx, deviceID, seq, objectType, objectID, appliedVersion)
+}
+
+func (l *lazyCloudStore) FindAppliedSource(ctx context.Context, deviceID string, seq int64, objectType ObjectType, objectID string) (int64, bool, error) {
+	if s := l.sql(); s != nil {
+		return s.FindAppliedSource(ctx, deviceID, seq, objectType, objectID)
+	}
+	return l.memCards.FindAppliedSource(ctx, deviceID, seq, objectType, objectID)
+}
+
+func (l *lazyCloudStore) Get(ctx context.Context, key string) (ResolveIdempotencyRecord, bool, error) {
+	if s := l.sql(); s != nil {
+		return s.Get(ctx, key)
+	}
+	return l.memIdem.Get(ctx, key)
+}
+
+func (l *lazyCloudStore) Put(ctx context.Context, rec ResolveIdempotencyRecord) error {
+	if s := l.sql(); s != nil {
+		return s.Put(ctx, rec)
+	}
+	return l.memIdem.Put(ctx, rec)
+}
+
 // --- Composition root wiring (hugo-cloud and hugod) ---
 
 // ResolverFromApp returns the *Resolver wired onto hugo-cloud's App, or nil.
@@ -919,46 +2038,38 @@ func ResolverFromApp(a *cloudapp.App) *Resolver {
 
 // WireCloud wires SYNC-CONFLICT's Detector and Resolver into hugo-cloud's
 // composition root (called from cmd/hugo-cloud/wire.go after
-// synccommands.WireCloud). It performs no eager DB I/O at startup.
+// synccommands.WireCloud).
+//
+// It binds ConfigStore, ConflictStore, IdempotencyStore, and Tx onto one shared
+// SQLStore over the app's *gorm.DB (resolved lazily with zero eager DB I/O at
+// startup) so RoleHub and RoleAPI share persistent conflict/idempotency state
+// and execute config CAS + conflict resolution inside one unified transaction
+// without PostgreSQL split-commits or SQLite single-connection deadlocks.
+// On RoleHub, it unconditionally registers Detector.RunBusSubscriber so late
+// a.Bus wiring is honored at runtime.
 func WireCloud(a *cloudapp.App) {
 	if a == nil {
 		return
 	}
 
-	var (
-		configStore ConfigStore
-		devLister   DeviceLister
-	)
-	if a.Repos != nil {
+	lookupDB := func() *gorm.DB {
+		if a.Repos == nil {
+			return nil
+		}
 		if rawBots, ok := a.Repos.Lookup("bots.store"); ok {
-			if bs, ok := rawBots.(*bots.Store); ok && bs != nil && bs.Bots() != nil {
-				configStore = NewBotRepoConfigStore(bs.Bots())
+			if bs, ok := rawBots.(*bots.Store); ok && bs != nil && bs.DB() != nil {
+				return bs.DB()
 			}
 		}
-		if configStore == nil {
-			if rawCore, ok := a.Repos.Lookup("core.store"); ok {
-				if cs, ok := rawCore.(*corestore.Store); ok && cs != nil && cs.DB() != nil {
-					dialect := bots.DialectPostgres
-					if cs.Dialect() == corestore.DialectSQLite {
-						dialect = bots.DialectSQLite
-					}
-					if bs, err := bots.New(cs.DB(), dialect, bots.WithClock(a.Clock), bots.WithLogger(a.Logger)); err == nil && bs.Bots() != nil {
-						configStore = NewBotRepoConfigStore(bs.Bots())
-					}
-				}
+		if rawCore, ok := a.Repos.Lookup("core.store"); ok {
+			if cs, ok := rawCore.(*corestore.Store); ok && cs != nil && cs.DB() != nil {
+				return cs.DB()
 			}
 		}
-		if rawDev, ok := a.Repos.Lookup("devices.store"); ok {
-			if ds, ok := rawDev.(*devices.Store); ok && ds != nil && ds.Devices != nil {
-				devLister = NewDeviceRepoLister(ds.Devices)
-			}
-		}
-	}
-	if configStore == nil {
-		configStore = NewMemoryConfigStore()
+		return nil
 	}
 
-	conflictStore := NewMemoryConflictStore()
+	cloudStore := newLazyCloudStore(lookupDB, a.Clock)
 
 	var tp trace.TracerProvider
 	if a.Telemetry != nil {
@@ -974,13 +2085,26 @@ func WireCloud(a *cloudapp.App) {
 		}
 		return nil
 	}
+	devicesLookup := func() DeviceLister {
+		if a.Repos != nil {
+			if rawDev, ok := a.Repos.Lookup("devices.store"); ok {
+				if ds, ok := rawDev.(*devices.Store); ok && ds != nil && ds.Devices != nil {
+					return NewDeviceRepoLister(ds.Devices)
+				}
+			}
+		}
+		if s := cloudStore.sql(); s != nil {
+			return s
+		}
+		return nil
+	}
 	busLookup := func() ports.Bus { return a.Bus }
 
 	detector, err := NewDetector(DetectorConfig{
-		Configs:        configStore,
-		Conflicts:      conflictStore,
+		Configs:        cloudStore,
+		Conflicts:      cloudStore,
 		CommandsLookup: commandsLookup,
-		Tx:             a.Tx,
+		Tx:             cloudStore,
 		BusLookup:      busLookup,
 		Clock:          a.Clock,
 		Logger:         a.Logger,
@@ -994,11 +2118,12 @@ func WireCloud(a *cloudapp.App) {
 	}
 
 	resolver, err := NewResolver(ResolverConfig{
-		Configs:        configStore,
-		Conflicts:      conflictStore,
+		Configs:        cloudStore,
+		Conflicts:      cloudStore,
 		CommandsLookup: commandsLookup,
-		Devices:        devLister,
-		Tx:             a.Tx,
+		DevicesLookup:  devicesLookup,
+		Idempotency:    cloudStore,
+		Tx:             cloudStore,
 		BusLookup:      busLookup,
 		Clock:          a.Clock,
 		Logger:         a.Logger,
@@ -1016,23 +2141,107 @@ func WireCloud(a *cloudapp.App) {
 		a.Repos.Register(RepoNameResolver, resolver)
 	}
 
-	if a.Config.Role == cloudapp.RoleHub && a.Bus != nil {
+	// Register RoleHub runner unconditionally; RunBusSubscriber resolves a.Bus
+	// lazily at runtime so registrars populating a.Bus after WireCloud work.
+	if a.Config.Role == cloudapp.RoleHub {
 		a.AddRoleRunner(cloudapp.RoleHub, detector.RunBusSubscriber)
 	}
 }
 
+type botConflictBinding struct {
+	configs   ConfigStore
+	conflicts ConflictStore
+}
+
+var (
+	botConflictMu       sync.RWMutex
+	botConflictBindings = make(map[*botapp.App]*botConflictBinding)
+)
+
+// BotConfigStoreFromApp returns the durable bot-side ConfigStore wired onto
+// hugod's App, or nil if absent.
+func BotConfigStoreFromApp(a *botapp.App) ConfigStore {
+	if a == nil {
+		return nil
+	}
+	botConflictMu.RLock()
+	defer botConflictMu.RUnlock()
+	if b := botConflictBindings[a]; b != nil {
+		return b.configs
+	}
+	return nil
+}
+
+// BotConflictStoreFromApp returns the durable bot-side ConflictStore wired onto
+// hugod's App, or nil if absent.
+func BotConflictStoreFromApp(a *botapp.App) ConflictStore {
+	if a == nil {
+		return nil
+	}
+	botConflictMu.RLock()
+	defer botConflictMu.RUnlock()
+	if b := botConflictBindings[a]; b != nil {
+		return b.conflicts
+	}
+	return nil
+}
+
 // WireBot registers SYNC-CONFLICT's bot-side `config_conflict` and
 // `config.apply` appliers onto hugod's ports.Appliers registry (called from
-// cmd/hugod/wire.go after synccommands.WireBot).
+// cmd/hugod/wire.go after synccommands.WireBot), binding directly to hugod's
+// initialized SQLite store (`a.Store` / `a.Repos.Bots`) so conflict cards and
+// resolved bot configs persist durably across local API reads, agent runs, and
+// restarts.
 func WireBot(a *botapp.App) error {
 	if a == nil || a.Appliers == nil {
 		return nil
 	}
-	return RegisterBotAppliers(a.Appliers, BotApplierConfig{
-		Configs:   NewMemoryConfigStore(),
-		Conflicts: NewMemoryConflictStore(),
+
+	var (
+		configs   ConfigStore
+		conflicts ConflictStore
+		sqlDB     *sql.DB
+	)
+	if a.Store != nil && a.Store.DB() != nil {
+		sqlDB = a.Store.DB()
+		sqlConf, err := NewSQLiteBotConflictStore(context.Background(), sqlDB, a.Clock)
+		if err != nil {
+			return fmt.Errorf("sync/conflict: wire bot sqlite conflict store: %w", err)
+		}
+		conflicts = sqlConf
+	} else {
+		conflicts = NewMemoryConflictStore()
+	}
+
+	if a.Repos.Bots != nil || sqlDB != nil {
+		configs = NewSQLiteBotConfigStore(a.Repos.Bots, sqlDB, a.Tx, a.Clock)
+	} else {
+		configs = NewMemoryConfigStore()
+	}
+
+	if err := RegisterBotAppliers(a.Appliers, BotApplierConfig{
+		Configs:   configs,
+		Conflicts: conflicts,
 		Bus:       a.Bus,
 		Clock:     a.Clock,
 		Logger:    a.Logger,
+	}); err != nil {
+		return err
+	}
+
+	botConflictMu.Lock()
+	botConflictBindings[a] = &botConflictBinding{
+		configs:   configs,
+		conflicts: conflicts,
+	}
+	botConflictMu.Unlock()
+
+	a.AddCloseHook(func(context.Context) error {
+		botConflictMu.Lock()
+		delete(botConflictBindings, a)
+		botConflictMu.Unlock()
+		return nil
 	})
+
+	return nil
 }
