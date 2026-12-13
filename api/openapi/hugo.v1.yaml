@@ -696,6 +696,17 @@ components:
             title: Validation failed
             status: 0
             code: validation_failed
+    PayloadTooLarge:
+      description: Payload too large
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Payload too large
+            status: 413
+            code: payload_too_large
     RateLimited:
       description: Rate limited
       content:
@@ -6202,17 +6213,61 @@ components:
           description: Whether taint escalation applied during evaluation.
     WebhookEndpoint:
       type: object
-      description: Projection of table `webhook_endpoints` (secret and tenant columns never returned).
+      description: Projection of table `webhook_endpoints` plus ingress delivery receipt fields (tenant columns and stored secret hashes are never returned; plaintext `secret` is returned once only by `rotateRoutineWebhook`).
       properties:
         id:
           type: string
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Webhook endpoint ULID (or inbound email ULID for `receiveInboundEmail`).
         routine_id:
           type: string
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Owning routine ULID (primary triggered routine ULID on `receiveInboundEmail`).
         created_at:
           type: string
           format: date-time
+          description: UTC timestamp when the endpoint was created or the ingress delivery was accepted.
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Target bot ULID resolved for the routine or inbound email address.
+        url:
+          type: string
+          description: Webhook ingress URL (`POST /api/v1/hooks/{endpointId}`) returned by `getRoutineWebhook` and `rotateRoutineWebhook`.
+        signature_header:
+          type: string
+          description: HTTP header name used to carry the HMAC-SHA256 request signature (`X-Hugo-Signature`).
+        secret:
+          type: string
+          description: Newly generated plaintext HMAC signing secret returned once only on `rotateRoutineWebhook` and never on `getRoutineWebhook` or ingress receipts.
+        event_id:
+          type: string
+          description: Deterministic event identifier derived from `Idempotency-Key`, delivery/message header, or payload SHA-256 hash.
+        fire_id:
+          type: string
+          description: Deterministic 32-character lowercase hex routine fire ID claimed for this delivery.
+        fire_ids:
+          type: array
+          items:
+            type: string
+          description: All deterministic routine fire IDs claimed when an inbound email matches one or more routines.
+        blob_sha:
+          type: string
+          description: Lowercase 64-character hex SHA-256 digest of the stored raw webhook body or inbound email payload blob.
+        attachment_shas:
+          type: array
+          items:
+            type: string
+          description: Lowercase 64-character hex SHA-256 digests of stored inbound email attachment blobs.
+        dispatched:
+          type: boolean
+          description: True when a new routine fire was claimed and dispatched (or queued pending); false on replayed deliveries.
+        duplicate:
+          type: boolean
+          description: True when the delivery matched a previously processed `event_id`/`fire_id` and was deduplicated without dispatching a second run.
+        status:
+          type: string
+          description: Delivery or routine run status (`dispatched`, `pending`, `duplicate`, `accepted`, `skipped_late`).
     PushToken:
       type: object
       description: Projection of table `push_tokens` (secret registration token and tenant `account_id` columns are never returned).

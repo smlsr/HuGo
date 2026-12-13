@@ -328,8 +328,8 @@ func TestAC1_OpenAPISyncSeededDocAndPlannedRouter(t *testing.T) {
 		method string
 		target string
 	}{
-		{http.MethodPost, "/api/v1/routines/01J00000000000000000000000/webhook:rotate"},
-		{http.MethodGet, "/api/v1/billing/balance"},
+		{http.MethodGet, "/api/v1/platform/maintenance"},
+		{http.MethodGet, "/api/v1/platform/admins"},
 	}
 	for _, p := range probes {
 		req := httptest.NewRequest(p.method, p.target, nil)

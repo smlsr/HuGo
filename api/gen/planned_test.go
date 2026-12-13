@@ -104,11 +104,11 @@ func TestPlannedRouterReturns501ProblemJSON(t *testing.T) {
 			wantTicketID: "CAP-USER-PROFILE",
 		},
 		{
-			name:         "colon_action_webhook_rotate",
+			name:         "routine_run_now",
 			method:       http.MethodPost,
-			target:       "/api/v1/routines/01J00000000000000000000000/webhook:rotate",
-			wantOpID:     "RotateRoutineWebhook",
-			wantTicketID: "RTN-WEBHOOK",
+			target:       "/api/v1/routines/01J00000000000000000000000/run",
+			wantOpID:     "RunRoutineNow",
+			wantTicketID: "API-ROUTINES",
 		},
 		{
 			name:         "billing_balance",

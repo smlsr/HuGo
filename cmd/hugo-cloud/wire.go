@@ -60,6 +60,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/inference/stage"
 	integrationcatalog "github.com/hugo-ai/hugo/internal/integrations/catalog"
 	"github.com/hugo-ai/hugo/internal/mfa"
+	"github.com/hugo-ai/hugo/internal/routines/ingress"
 	"github.com/hugo-ai/hugo/internal/seed"
 	"github.com/hugo-ai/hugo/internal/store/capabilities"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
@@ -173,4 +174,5 @@ func init() {
 	register(notificationsapi.WireApp)
 	register(authtoken.WireApp)
 	register(browserbackendsapi.WireApp)
+	register(ingress.WireApp)
 }
