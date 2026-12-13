@@ -29,7 +29,8 @@ import (
 
 const (
 	// HeaderTimestamp is the canonical optional provider delivery timestamp
-	// header used to derive deterministic cross-minute fire windows.
+	// header preserved in untrusted event metadata and used for minute-bucketed
+	// fallback deduplication when no explicit delivery ID header is present.
 	HeaderTimestamp = "X-Hugo-Timestamp"
 
 	// HeaderWebhookTimestamp is an alternate sender delivery timestamp header.
@@ -37,17 +38,36 @@ const (
 
 	ingressDedupeItemKeyPrefix = "__ingress_dedupe__:"
 	redisDedupeKeyPrefix       = "hugo:rtn:dedupe:"
-	maxTimestampFutureSkew     = 5 * time.Minute
+	deliveryFinalizeTimeout    = 5 * time.Second
 	redisIOTimeout             = 2 * time.Second
 )
 
-// --- Secret Resolution Helpers (Bugbot R1-1 & R1-2) ---
+func detachedPersistContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithTimeout(context.WithoutCancel(ctx), deliveryFinalizeTimeout)
+}
+
+// --- Secret Resolution Helpers (Bugbot R1-1, R1-2, R2-3) ---
+
+// isUnreplacedPlaceholder reports whether val contains an unreplaced
+// `__GENERATE*__` config template sentinel (such as `__GENERATE_HEX32__` or
+// `__GENERATE_ED25519__` from config/local.env.example).
+func isUnreplacedPlaceholder(val string) bool {
+	trimmed := strings.TrimSpace(val)
+	if trimmed == "" {
+		return false
+	}
+	return strings.Contains(strings.ToUpper(trimmed), "__GENERATE")
+}
 
 // resolveAppSecret resolves a named secret from a.Config.SecretIDs (if mapped,
 // normalizing bare secret IDs to "gsm:<id>"), then "env:<key>" through
 // a.Secrets, and finally os.Getenv(key). It never passes a bare schemeless
-// key to a.Secrets.Get, and never treats an unexpanded "gsm:"/"keychain:"/"env:"
-// reference string as literal secret material.
+// key to a.Secrets.Get, never treats an unexpanded "gsm:"/"keychain:"/"env:"
+// reference string as literal secret material, and rejects unreplaced
+// "__GENERATE*__" placeholders across every resolution path.
 func resolveAppSecret(ctx context.Context, a *app.App, keys ...string) string {
 	if ctx == nil {
 		ctx = context.Background()
@@ -68,11 +88,12 @@ func resolveAppSecret(ctx context.Context, a *app.App, keys ...string) string {
 		// 1. Mapped SecretIDs entry (e.g. HUGO_SECRET_IDS_JSON -> gsm:<id> or env:<id>).
 		if secrets != nil && len(secretIDs) > 0 {
 			if mapped, ok := lookupMappedSecretID(secretIDs, key); ok {
-				ref, ok := normalizeSecretRef(mapped, ports.SecretSchemeGSM)
-				if ok {
-					if val, err := secrets.Get(ctx, ref); err == nil {
-						if resolved := expandSecretValue(ctx, secrets, val); resolved != "" {
-							return resolved
+				if !isUnreplacedPlaceholder(mapped) {
+					if ref, ok := normalizeSecretRef(mapped, ports.SecretSchemeGSM); ok {
+						if val, err := secrets.Get(ctx, ref); err == nil {
+							if resolved := expandSecretValue(ctx, secrets, val); resolved != "" {
+								return resolved
+							}
 						}
 					}
 				}
@@ -80,16 +101,31 @@ func resolveAppSecret(ctx context.Context, a *app.App, keys ...string) string {
 		}
 
 		// 2. Explicit schemed env:<key> lookup through ports.Secrets.
+		// If secrets.Get returns an explicit non-ErrNotFound refusal (such as
+		// a validation/placeholder error) or a placeholder value, fail closed
+		// for this key instead of falling through to os.Getenv.
 		if secrets != nil {
-			if val, err := secrets.Get(ctx, string(ports.SecretSchemeEnv)+":"+key); err == nil {
+			val, err := secrets.Get(ctx, string(ports.SecretSchemeEnv)+":"+key)
+			if err == nil {
+				if isUnreplacedPlaceholder(val) {
+					continue
+				}
 				if resolved := expandSecretValue(ctx, secrets, val); resolved != "" {
 					return resolved
 				}
+				continue
+			}
+			if !errors.Is(err, ports.ErrNotFound) {
+				continue
 			}
 		}
 
-		// 3. Process environment fallback (expanding gsm:/keychain:/env: refs if present).
+		// 3. Process environment fallback (rejecting __GENERATE*__ placeholders
+		// and expanding gsm:/keychain:/env: refs if present).
 		if raw := strings.TrimSpace(os.Getenv(key)); raw != "" {
+			if isUnreplacedPlaceholder(raw) {
+				continue
+			}
 			if resolved := expandSecretValue(ctx, secrets, raw); resolved != "" {
 				return resolved
 			}
@@ -114,7 +150,7 @@ func lookupMappedSecretID(secretIDs map[string]string, key string) (string, bool
 
 func expandSecretValue(ctx context.Context, secrets ports.Secrets, raw string) string {
 	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
+	if trimmed == "" || isUnreplacedPlaceholder(trimmed) {
 		return ""
 	}
 	scheme, hasScheme := detectSecretScheme(trimmed)
@@ -133,7 +169,7 @@ func expandSecretValue(ctx context.Context, secrets ports.Secrets, raw string) s
 		return ""
 	}
 	resolved = strings.TrimSpace(resolved)
-	if resolved == "" {
+	if resolved == "" || isUnreplacedPlaceholder(resolved) {
 		return ""
 	}
 	// Never treat an unexpanded nested secret reference as literal key material.
@@ -180,21 +216,17 @@ func normalizeSecretRef(raw string, defaultScheme ports.SecretScheme) (string, b
 	return ref, true
 }
 
-// --- Deterministic Delivery Timestamp Derivation (Bugbot R1-3) ---
+// --- Provider Timestamp Metadata Extraction (Bugbot R2-1) ---
 
-// resolveDeliveryScheduledAt derives a deterministic ScheduledAt timestamp from
-// a provider-supplied delivery timestamp (inbound email received_at or
-// X-Hugo-Timestamp / X-Webhook-Timestamp) when present and within the allowed
-// lateness window, falling back to now.UTC().
-func resolveDeliveryScheduledAt(r *http.Request, providerTime, now time.Time, maxLateness time.Duration) time.Time {
-	nowUTC := now.UTC()
-	if maxLateness <= 0 {
-		maxLateness = DefaultDedupeTTL
-	}
+// extractProviderTimestamp parses an optional provider-supplied timestamp
+// (inbound email received_at or X-Hugo-Timestamp / X-Webhook-Timestamp) for
+// preservation in event metadata and minute-bucketed fallback deduplication
+// when no delivery/message ID header exists. It is NEVER used as ScheduledAt
+// so delayed webhook/email deliveries are not falsely dropped as skipped_late.
+func extractProviderTimestamp(r *http.Request, providerTime time.Time) *time.Time {
 	if !providerTime.IsZero() {
-		if ts, ok := validateDeliveryTimestamp(providerTime.UTC(), nowUTC, maxLateness); ok {
-			return ts
-		}
+		ts := providerTime.UTC()
+		return &ts
 	}
 	if r != nil {
 		for _, hdr := range []string{HeaderTimestamp, HeaderWebhookTimestamp} {
@@ -203,13 +235,12 @@ func resolveDeliveryScheduledAt(r *http.Request, providerTime, now time.Time, ma
 				continue
 			}
 			if parsed, ok := parseDeliveryTimestamp(raw); ok {
-				if ts, valid := validateDeliveryTimestamp(parsed, nowUTC, maxLateness); valid {
-					return ts
-				}
+				ts := parsed.UTC()
+				return &ts
 			}
 		}
 	}
-	return nowUTC
+	return nil
 }
 
 func parseDeliveryTimestamp(raw string) (time.Time, bool) {
@@ -225,17 +256,7 @@ func parseDeliveryTimestamp(raw string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-func validateDeliveryTimestamp(ts, now time.Time, maxLateness time.Duration) (time.Time, bool) {
-	if ts.After(now.Add(maxTimestampFutureSkew)) {
-		return time.Time{}, false
-	}
-	if now.Sub(ts) > maxLateness {
-		return time.Time{}, false
-	}
-	return ts.UTC(), true
-}
-
-// --- Cross-Pod & Cross-Restart Delivery Deduplication (Bugbot R1-3) ---
+// --- Cross-Pod & Cross-Restart Delivery Deduplication (Bugbot R1-3, R2-2, R2-6) ---
 
 type deliveryClaimStatus int
 
@@ -245,7 +266,7 @@ const (
 )
 
 type deliveryDedupeClaimer interface {
-	ClaimDelivery(ctx context.Context, scopeID, dedupeKey string, seenAt, now time.Time, ttl time.Duration) (deliveryClaimStatus, deliveryReceipt, error)
+	ClaimDelivery(ctx context.Context, scopeID, dedupeKey string, now time.Time, ttl time.Duration) (deliveryClaimStatus, deliveryReceipt, error)
 	CompleteDelivery(ctx context.Context, scopeID, dedupeKey string, receipt deliveryReceipt, ttl time.Duration) error
 	ReleaseDelivery(ctx context.Context, scopeID, dedupeKey string) error
 }
@@ -317,10 +338,11 @@ var (
 	_ deliveryDedupeClaimer               = (*layeredDeliveryDedupe)(nil)
 )
 
-func (d *layeredDeliveryDedupe) ClaimDelivery(ctx context.Context, scopeID, dedupeKey string, seenAt, now time.Time, ttl time.Duration) (deliveryClaimStatus, deliveryReceipt, error) {
+func (d *layeredDeliveryDedupe) ClaimDelivery(ctx context.Context, scopeID, dedupeKey string, now time.Time, ttl time.Duration) (deliveryClaimStatus, deliveryReceipt, error) {
+	nowUTC := now.UTC()
 	redisAcquired := false
 	if d.redis != nil {
-		status, rec, err := d.redis.ClaimDelivery(ctx, scopeID, dedupeKey, seenAt, now, ttl)
+		status, rec, err := d.redis.ClaimDelivery(ctx, scopeID, dedupeKey, nowUTC, ttl)
 		if err == nil {
 			if status == deliveryClaimDuplicate {
 				return deliveryClaimDuplicate, rec, nil
@@ -335,21 +357,25 @@ func (d *layeredDeliveryDedupe) ClaimDelivery(ctx context.Context, scopeID, dedu
 	}
 
 	if d.sql != nil {
-		status, rec, err := d.sql.ClaimDelivery(ctx, scopeID, dedupeKey, seenAt, now, ttl)
+		status, rec, err := d.sql.ClaimDelivery(ctx, scopeID, dedupeKey, nowUTC, ttl)
 		if err != nil {
 			if redisAcquired && d.redis != nil {
-				_ = d.redis.ReleaseDelivery(ctx, scopeID, dedupeKey)
+				releaseCtx, cancel := detachedPersistContext(ctx)
+				_ = d.redis.ReleaseDelivery(releaseCtx, scopeID, dedupeKey)
+				cancel()
 			}
 			return deliveryClaimAcquired, deliveryReceipt{}, err
 		}
 		if status == deliveryClaimDuplicate {
 			if d.mem != nil {
-				if memRec, ok := readReceiptFromRepo(ctx, d.mem, dedupeKey, now); ok {
+				if memRec, ok := readReceiptFromRepo(ctx, d.mem, dedupeKey, nowUTC); ok {
 					rec = memRec
 				}
 			}
 			if redisAcquired && d.redis != nil {
-				_ = d.redis.CompleteDelivery(ctx, scopeID, dedupeKey, rec, ttl)
+				persistCtx, cancel := detachedPersistContext(ctx)
+				_ = d.redis.CompleteDelivery(persistCtx, scopeID, dedupeKey, rec, ttl)
+				cancel()
 			}
 			return deliveryClaimDuplicate, rec, nil
 		}
@@ -521,7 +547,7 @@ func scopeFromDedupeKey(dedupeKey string) string {
 	return dedupeKey
 }
 
-func (s *sqlDeliveryDedupe) ClaimDelivery(ctx context.Context, scopeID, dedupeKey string, seenAt, now time.Time, ttl time.Duration) (deliveryClaimStatus, deliveryReceipt, error) {
+func (s *sqlDeliveryDedupe) ClaimDelivery(ctx context.Context, scopeID, dedupeKey string, now time.Time, ttl time.Duration) (deliveryClaimStatus, deliveryReceipt, error) {
 	acct, err := ports.RequireAccount(ctx)
 	if err != nil {
 		return deliveryClaimAcquired, deliveryReceipt{}, err
@@ -529,7 +555,9 @@ func (s *sqlDeliveryDedupe) ClaimDelivery(ctx context.Context, scopeID, dedupeKe
 	if ttl <= 0 {
 		ttl = DefaultDedupeTTL
 	}
-	seenUTC := seenAt.UTC()
+	// Always persist actual ingestion wall-clock time (nowUTC) in routine_items.seen_at
+	// so TTL evaluation (nowUTC.Sub(existingSeen) < ttl) never expires prematurely on
+	// delayed provider timestamps.
 	nowUTC := now.UTC()
 	routineKey := ingressScopeRoutineID(acct, scopeID)
 	itemKey := ingressItemKey(dedupeKey)
@@ -555,10 +583,10 @@ func (s *sqlDeliveryDedupe) ClaimDelivery(ctx context.Context, scopeID, dedupeKe
 	var seenParam any
 	if s.isPostgres {
 		insertSQL = `INSERT INTO routine_items (routine_id, item_key, account_id, seen_at) VALUES ($1, $2, $3, $4) ON CONFLICT (routine_id, item_key) DO NOTHING`
-		seenParam = seenUTC
+		seenParam = nowUTC
 	} else {
 		insertSQL = `INSERT INTO routine_items (routine_id, item_key, account_id, seen_at) VALUES (?, ?, ?, ?) ON CONFLICT (routine_id, item_key) DO NOTHING`
-		seenParam = seenUTC.Format(time.RFC3339Nano)
+		seenParam = nowUTC.Format(time.RFC3339Nano)
 	}
 
 	res, err := tx.ExecContext(ctx, insertSQL, routineKey, itemKey, acct, seenParam)
@@ -579,7 +607,9 @@ func (s *sqlDeliveryDedupe) ClaimDelivery(ctx context.Context, scopeID, dedupeKe
 	if s.isPostgres {
 		selectSQL = `SELECT seen_at FROM routine_items WHERE routine_id = $1 AND item_key = $2 AND account_id = $3`
 	} else {
-		selectSQL = `SELECT seen_at FROM routine_items WHERE routine_id = ? AND item_key = ? AND account_id = ?`
+		// CAST(seen_at AS TEXT) preserves the exact serialized timestamp stored in
+		// SQLite's DATETIME column so the expired CAS UPDATE matches verbatim.
+		selectSQL = `SELECT CAST(seen_at AS TEXT) FROM routine_items WHERE routine_id = ? AND item_key = ? AND account_id = ?`
 	}
 
 	var rawSeen any
@@ -598,7 +628,7 @@ func (s *sqlDeliveryDedupe) ClaimDelivery(ctx context.Context, scopeID, dedupeKe
 				committed = true
 				return deliveryClaimAcquired, deliveryReceipt{}, nil
 			}
-			return deliveryClaimDuplicate, deliveryReceipt{CreatedAt: seenUTC}, nil
+			return deliveryClaimDuplicate, deliveryReceipt{CreatedAt: nowUTC}, nil
 		}
 		return deliveryClaimAcquired, deliveryReceipt{}, err
 	}
@@ -623,7 +653,7 @@ func (s *sqlDeliveryDedupe) ClaimDelivery(ctx context.Context, scopeID, dedupeKe
 		updateSQL = `UPDATE routine_items SET seen_at = $1 WHERE routine_id = $2 AND item_key = $3 AND account_id = $4 AND seen_at = $5`
 		oldParam = existingSeen.UTC()
 	} else {
-		updateSQL = `UPDATE routine_items SET seen_at = ? WHERE routine_id = ? AND item_key = ? AND account_id = ? AND seen_at = ?`
+		updateSQL = `UPDATE routine_items SET seen_at = ? WHERE routine_id = ? AND item_key = ? AND account_id = ? AND CAST(seen_at AS TEXT) = ?`
 		oldParam = rawSeen
 	}
 
@@ -739,15 +769,12 @@ func (s *sqlDeliveryDedupe) List(_ context.Context, _ ports.ListOpts) (ports.Pag
 }
 
 func (s *sqlDeliveryDedupe) Put(ctx context.Context, item httpx.IdempotencyRecord) error {
-	seenAt := item.CreatedAt.UTC()
-	if seenAt.IsZero() {
-		seenAt = s.clock.Now().UTC()
-	}
+	nowUTC := s.clock.Now().UTC()
 	ttl := DefaultDedupeTTL
-	if !item.ExpiresAt.IsZero() && item.ExpiresAt.After(seenAt) {
-		ttl = item.ExpiresAt.Sub(seenAt)
+	if !item.ExpiresAt.IsZero() && item.ExpiresAt.After(nowUTC) {
+		ttl = item.ExpiresAt.Sub(nowUTC)
 	}
-	_, _, err := s.ClaimDelivery(ctx, scopeFromDedupeKey(item.ID), item.ID, seenAt, s.clock.Now().UTC(), ttl)
+	_, _, err := s.ClaimDelivery(ctx, scopeFromDedupeKey(item.ID), item.ID, nowUTC, ttl)
 	return err
 }
 
@@ -864,7 +891,7 @@ func (r *redisDeliveryDedupe) fullKey(acct, dedupeKey string) string {
 	return redisDedupeKeyPrefix + acct + ":" + dedupeKey
 }
 
-func (r *redisDeliveryDedupe) ClaimDelivery(ctx context.Context, _ string, dedupeKey string, seenAt, _ time.Time, ttl time.Duration) (deliveryClaimStatus, deliveryReceipt, error) {
+func (r *redisDeliveryDedupe) ClaimDelivery(ctx context.Context, _ string, dedupeKey string, now time.Time, ttl time.Duration) (deliveryClaimStatus, deliveryReceipt, error) {
 	acct, err := ports.RequireAccount(ctx)
 	if err != nil {
 		return deliveryClaimAcquired, deliveryReceipt{}, err
@@ -873,7 +900,7 @@ func (r *redisDeliveryDedupe) ClaimDelivery(ctx context.Context, _ string, dedup
 		ttl = DefaultDedupeTTL
 	}
 	ttlMS := strconv.FormatInt(max(ttl.Milliseconds(), 1000), 10)
-	placeholder, _ := json.Marshal(deliveryReceipt{CreatedAt: seenAt.UTC()})
+	placeholder, _ := json.Marshal(deliveryReceipt{CreatedAt: now.UTC()})
 	key := r.fullKey(acct, dedupeKey)
 
 	var status deliveryClaimStatus

@@ -206,21 +206,22 @@ type blobMetaPutIfAbsent interface {
 // webhook and inbound email triggers. Every field is explicitly marked
 // untrusted (`taint.SourceWebhook` / `taint.SourceEmail`) per DOMAIN-FLOWS.md F2.
 type UntrustedIngressPayload struct {
-	Kind           string       `json:"kind"`
-	Source         taint.Source `json:"source"`
-	Untrusted      bool         `json:"untrusted"`
-	TaintRequired  bool         `json:"taint_required"`
-	EventID        string       `json:"event_id"`
-	BlobSHA        string       `json:"blob_sha"`
-	ContentType    string       `json:"content_type,omitempty"`
-	EndpointID     string       `json:"endpoint_id,omitempty"`
-	InboundEmailID string       `json:"inbound_email_id,omitempty"`
-	From           string       `json:"from,omitempty"`
-	To             string       `json:"to,omitempty"`
-	Subject        string       `json:"subject,omitempty"`
-	AttachmentSHAs []string     `json:"attachment_shas,omitempty"`
-	WrappedContent string       `json:"wrapped_content"`
-	Truncated      bool         `json:"truncated,omitempty"`
+	Kind              string       `json:"kind"`
+	Source            taint.Source `json:"source"`
+	Untrusted         bool         `json:"untrusted"`
+	TaintRequired     bool         `json:"taint_required"`
+	EventID           string       `json:"event_id"`
+	BlobSHA           string       `json:"blob_sha"`
+	ContentType       string       `json:"content_type,omitempty"`
+	EndpointID        string       `json:"endpoint_id,omitempty"`
+	InboundEmailID    string       `json:"inbound_email_id,omitempty"`
+	From              string       `json:"from,omitempty"`
+	To                string       `json:"to,omitempty"`
+	Subject           string       `json:"subject,omitempty"`
+	ProviderTimestamp *time.Time   `json:"provider_timestamp,omitempty"`
+	AttachmentSHAs    []string     `json:"attachment_shas,omitempty"`
+	WrappedContent    string       `json:"wrapped_content"`
+	Truncated         bool         `json:"truncated,omitempty"`
 }
 
 // deliveryReceipt caches the result of a verified webhook or email delivery so
@@ -290,10 +291,28 @@ func newSecretSealerFromKeyRing(rawMaterial, purpose string) (*SecretSealer, err
 }
 
 func parseSealerKeyMaterial(trimmed string) [][]byte {
-	// Match internal/vault's KMS_KEY_DATA multi-key ring format ("v2=<k2>,v1=<k1>")
-	// without mistaking trailing base64 '=' padding for a version=key pair.
-	if strings.Contains(trimmed, "=") && !isBase64PaddingOnly(trimmed) {
-		parts := strings.Split(trimmed, ",")
+	// Never split PEM blocks or multi-line secrets (such as PKCS#8 private keys
+	// whose base64 body contains '=' padding before -----END PRIVATE KEY-----).
+	if strings.ContainsAny(trimmed, "\r\n") || strings.Contains(trimmed, "-----BEGIN ") {
+		return [][]byte{[]byte(trimmed)}
+	}
+
+	raw := trimmed
+	explicitKeyring := false
+	if strings.HasPrefix(raw, "keyring:") {
+		explicitKeyring = true
+		raw = strings.TrimSpace(strings.TrimPrefix(raw, "keyring:"))
+		if raw == "" {
+			return [][]byte{[]byte(trimmed)}
+		}
+	}
+
+	// Only parse `ver=material` ring syntax when explicitly prefixed with
+	// `keyring:`, comma-separated (`v2=...,v1=...`), or a single entry whose
+	// version prefix is a clean 1..32 char ASCII [A-Za-z0-9._-] token and
+	// whose '=' is not trailing base64 padding.
+	if strings.Contains(raw, "=") && (explicitKeyring || strings.Contains(raw, ",") || !isBase64PaddingOnly(raw)) {
+		parts := strings.Split(raw, ",")
 		out := make([][]byte, 0, len(parts))
 		for _, part := range parts {
 			part = strings.TrimSpace(part)
@@ -301,16 +320,44 @@ func parseSealerKeyMaterial(trimmed string) [][]byte {
 				continue
 			}
 			ver, mat, ok := strings.Cut(part, "=")
-			if !ok || strings.TrimSpace(ver) == "" || strings.TrimSpace(mat) == "" {
+			ver = strings.TrimSpace(ver)
+			mat = strings.TrimSpace(mat)
+			if !ok || !isValidKeyVersionToken(ver) || mat == "" || isOnlyPaddingEquals(mat) {
 				return [][]byte{[]byte(trimmed)}
 			}
-			out = append(out, []byte(strings.TrimSpace(mat)))
+			out = append(out, []byte(mat))
 		}
 		if len(out) > 0 {
 			return out
 		}
 	}
 	return [][]byte{[]byte(trimmed)}
+}
+
+func isValidKeyVersionToken(ver string) bool {
+	if len(ver) == 0 || len(ver) > 32 {
+		return false
+	}
+	for i := 0; i < len(ver); i++ {
+		c := ver[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if !isAlphaNum && c != '.' && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func isOnlyPaddingEquals(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] != '=' {
+			return false
+		}
+	}
+	return true
 }
 
 func isBase64PaddingOnly(s string) bool {
@@ -1078,8 +1125,12 @@ func (h *Handler) ReceiveWebhook(w http.ResponseWriter, r *http.Request, endpoin
 
 	tenantCtx := ports.WithAccount(ctx, ep.AccountID)
 
+	// Extract optional provider timestamp for payload metadata and minute-bucketed
+	// fallback deduplication when no Idempotency-Key / X-Hugo-Delivery header exists.
+	providerTS := extractProviderTimestamp(r, time.Time{})
+
 	// Derive event_id from Idempotency-Key, X-Hugo-Delivery, or body SHA-256 hash.
-	eventID, problem := deriveWebhookEventID(r, params.IdempotencyKey, body)
+	eventID, problem := deriveWebhookEventID(r, params.IdempotencyKey, body, providerTS)
 	if problem != nil {
 		problem.TraceID = httpx.TraceIDFromContext(ctx)
 		httpx.WriteProblem(w, *problem)
@@ -1124,10 +1175,11 @@ func (h *Handler) ReceiveWebhook(w http.ResponseWriter, r *http.Request, endpoin
 	unlock := h.lockDelivery(ep.AccountID + "|" + dedupeKey)
 	defer unlock()
 
+	// Always pass actual ingestion time as ScheduledAt so event-driven webhooks
+	// carrying older provider timestamps are never dropped as skipped_late.
 	now := h.clock.Now().UTC()
-	scheduledAt := resolveDeliveryScheduledAt(r, time.Time{}, now, h.dedupeTTL)
 
-	claimStatus, existingReceipt, claimErr := h.claimDelivery(tenantCtx, ep.ID, dedupeKey, scheduledAt, now)
+	claimStatus, existingReceipt, claimErr := h.claimDelivery(tenantCtx, ep.ID, dedupeKey, now)
 	if claimErr != nil {
 		h.logOutcome(tenantCtx, ep.AccountID, routine.BotID, "", "webhook_dedupe_error")
 		httpx.FromError(w, r.WithContext(tenantCtx), claimErr)
@@ -1138,7 +1190,7 @@ func (h *Handler) ReceiveWebhook(w http.ResponseWriter, r *http.Request, endpoin
 			existingReceipt.EventID = eventID
 		}
 		if existingReceipt.CreatedAt.IsZero() {
-			existingReceipt.CreatedAt = scheduledAt
+			existingReceipt.CreatedAt = now
 		}
 		if existingReceipt.FireID == "" {
 			if trig, tErr := h.resolveWebhookTrigger(tenantCtx, ep, routine); tErr == nil {
@@ -1195,16 +1247,17 @@ func (h *Handler) ReceiveWebhook(w http.ResponseWriter, r *http.Request, endpoin
 
 	wrapped, truncated := WrapUntrustedContent(taint.SourceWebhook, body, defaultMaxInlineBodyBytes)
 	payloadDoc := UntrustedIngressPayload{
-		Kind:           "webhook",
-		Source:         taint.SourceWebhook,
-		Untrusted:      true,
-		TaintRequired:  true,
-		EventID:        eventID,
-		BlobSHA:        blobInfo.SHA256,
-		ContentType:    contentType,
-		EndpointID:     ep.ID,
-		WrappedContent: wrapped,
-		Truncated:      truncated,
+		Kind:              "webhook",
+		Source:            taint.SourceWebhook,
+		Untrusted:         true,
+		TaintRequired:     true,
+		EventID:           eventID,
+		BlobSHA:           blobInfo.SHA256,
+		ContentType:       contentType,
+		EndpointID:        ep.ID,
+		ProviderTimestamp: providerTS,
+		WrappedContent:    wrapped,
+		Truncated:         truncated,
 	}
 	payloadBytes, err := json.Marshal(payloadDoc)
 	if err != nil {
@@ -1216,7 +1269,7 @@ func (h *Handler) ReceiveWebhook(w http.ResponseWriter, r *http.Request, endpoin
 	res, err := h.dispatcher.Fire(tenantCtx, cloud.DispatchRequest{
 		Routine:     toFireRoutine(routine),
 		Trigger:     trigger,
-		ScheduledAt: scheduledAt,
+		ScheduledAt: now,
 		EventID:     eventID,
 		Payload:     payloadBytes,
 	})
@@ -1234,7 +1287,7 @@ func (h *Handler) ReceiveWebhook(w http.ResponseWriter, r *http.Request, endpoin
 		EventID:   eventID,
 		FireID:    res.FireID,
 		BlobSHA:   blobInfo.SHA256,
-		CreatedAt: scheduledAt,
+		CreatedAt: now,
 	}
 	h.completeDelivery(tenantCtx, ep.ID, dedupeKey, receipt)
 
@@ -1263,7 +1316,7 @@ func (h *Handler) ReceiveWebhook(w http.ResponseWriter, r *http.Request, endpoin
 		Dispatched: &dispatched,
 		Duplicate:  &duplicate,
 		Status:     strPtr(status),
-		CreatedAt:  &scheduledAt,
+		CreatedAt:  &now,
 	}
 
 	stampResponseHeaders(w)
@@ -1584,12 +1637,12 @@ func isLoopbackHost(host string) bool {
 	return false
 }
 
-func (h *Handler) claimDelivery(ctx context.Context, scopeID, dedupeKey string, scheduledAt, now time.Time) (deliveryClaimStatus, deliveryReceipt, error) {
+func (h *Handler) claimDelivery(ctx context.Context, scopeID, dedupeKey string, now time.Time) (deliveryClaimStatus, deliveryReceipt, error) {
 	if h.dedupeRepo == nil {
 		return deliveryClaimAcquired, deliveryReceipt{}, nil
 	}
 	if claimer, ok := h.dedupeRepo.(deliveryDedupeClaimer); ok {
-		return claimer.ClaimDelivery(ctx, scopeID, dedupeKey, scheduledAt, now, h.dedupeTTL)
+		return claimer.ClaimDelivery(ctx, scopeID, dedupeKey, now, h.dedupeTTL)
 	}
 	if existing, found := h.lookupDeliveryReceipt(ctx, dedupeKey); found {
 		return deliveryClaimDuplicate, existing, nil
@@ -1601,20 +1654,26 @@ func (h *Handler) completeDelivery(ctx context.Context, scopeID, dedupeKey strin
 	if h.dedupeRepo == nil {
 		return
 	}
+	persistCtx, cancel := detachedPersistContext(ctx)
+	defer cancel()
 	if claimer, ok := h.dedupeRepo.(deliveryDedupeClaimer); ok {
-		_ = claimer.CompleteDelivery(ctx, scopeID, dedupeKey, receipt, h.dedupeTTL)
+		_ = claimer.CompleteDelivery(persistCtx, scopeID, dedupeKey, receipt, h.dedupeTTL)
 		return
 	}
-	h.saveDeliveryReceipt(ctx, dedupeKey, receipt)
+	h.saveDeliveryReceipt(persistCtx, dedupeKey, receipt)
 }
 
 func (h *Handler) releaseDelivery(ctx context.Context, scopeID, dedupeKey string) {
 	if h.dedupeRepo == nil {
 		return
 	}
+	releaseCtx, cancel := detachedPersistContext(ctx)
+	defer cancel()
 	if claimer, ok := h.dedupeRepo.(deliveryDedupeClaimer); ok {
-		_ = claimer.ReleaseDelivery(ctx, scopeID, dedupeKey)
+		_ = claimer.ReleaseDelivery(releaseCtx, scopeID, dedupeKey)
+		return
 	}
+	_ = h.dedupeRepo.Delete(releaseCtx, dedupeKey)
 }
 
 func (h *Handler) lookupDeliveryReceipt(ctx context.Context, dedupeKey string) (deliveryReceipt, bool) {
@@ -1720,7 +1779,7 @@ func (h *Handler) logOutcome(ctx context.Context, accountID, botID, runID, outco
 	)
 }
 
-func deriveWebhookEventID(r *http.Request, paramIdemKey *gen.IdempotencyKey, body []byte) (string, *httpx.Problem) {
+func deriveWebhookEventID(r *http.Request, paramIdemKey *gen.IdempotencyKey, body []byte, providerTS *time.Time) (string, *httpx.Problem) {
 	rawIdem := ""
 	if r != nil {
 		rawIdem = r.Header.Get(httpx.HeaderIdempotencyKey)
@@ -1747,6 +1806,9 @@ func deriveWebhookEventID(r *http.Request, paramIdemKey *gen.IdempotencyKey, bod
 		}
 	}
 	sum := sha256.Sum256(body)
+	if providerTS != nil && !providerTS.IsZero() {
+		return "sha256:" + hex.EncodeToString(sum[:]) + ":ts:" + providerTS.UTC().Truncate(time.Minute).Format("20060102T1504Z"), nil
+	}
 	return "sha256:" + hex.EncodeToString(sum[:]), nil
 }
 

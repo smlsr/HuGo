@@ -141,7 +141,8 @@ func (h *Handler) ReceiveInboundEmail(w http.ResponseWriter, r *http.Request, pa
 
 	tenantCtx := ports.WithAccount(ctx, target.AccountID)
 
-	eventID, problem := deriveEmailEventID(r, params.IdempotencyKey, verified.MessageID, body)
+	providerTS := extractProviderTimestamp(r, verified.ReceivedAt)
+	eventID, problem := deriveEmailEventID(r, params.IdempotencyKey, verified.MessageID, body, providerTS)
 	if problem != nil {
 		problem.TraceID = httpx.TraceIDFromContext(ctx)
 		httpx.WriteProblem(w, *problem)
@@ -149,81 +150,137 @@ func (h *Handler) ReceiveInboundEmail(w http.ResponseWriter, r *http.Request, pa
 	}
 
 	// Serialize concurrent duplicate deliveries for the same (account, bot, event_id).
-	dedupeKey := "email:" + target.BotID + ":" + eventID
-	unlock := h.lockDelivery(target.AccountID + "|" + dedupeKey)
+	msgDedupeKey := "email:" + target.BotID + ":" + eventID
+	unlock := h.lockDelivery(target.AccountID + "|" + msgDedupeKey)
 	defer unlock()
 
+	// Always pass actual ingestion wall-clock time as ScheduledAt so delayed
+	// inbound emails carrying older provider timestamps are never dropped as
+	// skipped_late by cloud.Dispatcher.
 	now := h.clock.Now().UTC()
-	scheduledAt := resolveDeliveryScheduledAt(r, verified.ReceivedAt, now, h.dedupeTTL)
 
-	claimStatus, existingReceipt, claimErr := h.claimDelivery(tenantCtx, target.BotID, dedupeKey, scheduledAt, now)
-	if claimErr != nil {
-		h.logOutcome(tenantCtx, target.AccountID, target.BotID, "", "email_dedupe_error")
-		httpx.FromError(w, r.WithContext(tenantCtx), claimErr)
+	matches, err := h.findMatchingEmailTriggers(tenantCtx, target.BotID, verified)
+	if err != nil {
+		h.logOutcome(tenantCtx, target.AccountID, target.BotID, "", "email_trigger_lookup_error")
+		httpx.FromError(w, r.WithContext(tenantCtx), err)
 		return
 	}
-	if claimStatus == deliveryClaimDuplicate {
-		if existingReceipt.EventID == "" {
-			existingReceipt.EventID = eventID
+
+	emailID := deterministicInboundEmailID(target.AccountID, target.BotID, eventID)
+
+	// When no routine matches this email, deduplicate at the message level so
+	// repeated deliveries do not create duplicate receipts.
+	if len(matches) == 0 {
+		claimStatus, existingReceipt, claimErr := h.claimDelivery(tenantCtx, target.BotID, msgDedupeKey, now)
+		if claimErr != nil {
+			h.logOutcome(tenantCtx, target.AccountID, target.BotID, "", "email_dedupe_error")
+			httpx.FromError(w, r.WithContext(tenantCtx), claimErr)
+			return
 		}
-		if existingReceipt.CreatedAt.IsZero() {
-			existingReceipt.CreatedAt = scheduledAt
-		}
-		if existingReceipt.BlobSHA == "" {
-			sum := sha256.Sum256(body)
-			existingReceipt.BlobSHA = hex.EncodeToString(sum[:])
-		}
-		if len(existingReceipt.AttachmentSHAs) == 0 && len(verified.Attachments) > 0 {
-			attSHAs := make([]string, 0, len(verified.Attachments))
-			for _, att := range verified.Attachments {
-				s := sha256.Sum256(att.Content)
-				attSHAs = append(attSHAs, hex.EncodeToString(s[:]))
+		if claimStatus == deliveryClaimDuplicate {
+			if existingReceipt.ID == "" {
+				existingReceipt.ID = emailID
 			}
-			existingReceipt.AttachmentSHAs = attSHAs
-		}
-		if existingReceipt.FireID == "" {
-			if matches, mErr := h.findMatchingEmailTriggers(tenantCtx, target.BotID, verified); mErr == nil {
-				for _, m := range matches {
-					fid := fire.FireID(m.routine.ID, m.trigger.ID, existingReceipt.CreatedAt, eventID)
-					existingReceipt.FireIDs = append(existingReceipt.FireIDs, fid)
-					if existingReceipt.RoutineID == "" {
-						existingReceipt.RoutineID = m.routine.ID
-						existingReceipt.FireID = fid
-					}
+			if existingReceipt.EventID == "" {
+				existingReceipt.EventID = eventID
+			}
+			if existingReceipt.CreatedAt.IsZero() {
+				existingReceipt.CreatedAt = now
+			}
+			if existingReceipt.BlobSHA == "" {
+				sum := sha256.Sum256(body)
+				existingReceipt.BlobSHA = hex.EncodeToString(sum[:])
+			}
+			if len(existingReceipt.AttachmentSHAs) == 0 && len(verified.Attachments) > 0 {
+				attSHAs := make([]string, 0, len(verified.Attachments))
+				for _, att := range verified.Attachments {
+					s := sha256.Sum256(att.Content)
+					attSHAs = append(attSHAs, hex.EncodeToString(s[:]))
 				}
+				existingReceipt.AttachmentSHAs = attSHAs
 			}
+			dispatched := false
+			duplicate := true
+			status := "duplicate"
+			createdAt := existingReceipt.CreatedAt.UTC()
+			resp := gen.WebhookEndpoint{
+				Id:             strPtrNonEmpty(existingReceipt.ID),
+				BotId:          strPtr(target.BotID),
+				EventId:        strPtr(existingReceipt.EventID),
+				BlobSha:        strPtrNonEmpty(existingReceipt.BlobSHA),
+				AttachmentShas: slicePtr(existingReceipt.AttachmentSHAs),
+				Dispatched:     &dispatched,
+				Duplicate:      &duplicate,
+				Status:         strPtr(status),
+				CreatedAt:      &createdAt,
+			}
+			stampResponseHeaders(w)
+			h.logOutcome(tenantCtx, target.AccountID, target.BotID, "", "email_duplicate")
+			_ = httpx.WriteJSON(w, http.StatusOK, resp)
+			return
 		}
+
+		completed := false
+		defer func() {
+			if !completed {
+				h.releaseDelivery(tenantCtx, target.BotID, msgDedupeKey)
+			}
+		}()
+
+		rawCT := normalizeMediaType(r.Header.Get("Content-Type"), "application/json")
+		bodyBlob, err := h.storeBlob(tenantCtx, target.AccountID, body, rawCT)
+		if err != nil {
+			h.logOutcome(tenantCtx, target.AccountID, target.BotID, "", "email_blob_error")
+			httpx.FromError(w, r.WithContext(tenantCtx), err)
+			return
+		}
+		attachmentSHAs := make([]string, 0, len(verified.Attachments))
+		for _, att := range verified.Attachments {
+			attCT := normalizeMediaType(att.ContentType, "application/octet-stream")
+			attBlob, attErr := h.storeBlob(tenantCtx, target.AccountID, att.Content, attCT)
+			if attErr != nil {
+				h.logOutcome(tenantCtx, target.AccountID, target.BotID, "", "email_attachment_blob_error")
+				httpx.FromError(w, r.WithContext(tenantCtx), attErr)
+				return
+			}
+			attachmentSHAs = append(attachmentSHAs, attBlob.SHA256)
+		}
+		if err := h.ensureInboundEmailRow(tenantCtx, emailID, target, verified, bodyBlob.SHA256, now); err != nil {
+			h.logOutcome(tenantCtx, target.AccountID, target.BotID, "", "email_store_error")
+			httpx.FromError(w, r.WithContext(tenantCtx), err)
+			return
+		}
+
+		completed = true
+		receipt := deliveryReceipt{
+			ID:             emailID,
+			BotID:          target.BotID,
+			EventID:        eventID,
+			BlobSHA:        bodyBlob.SHA256,
+			AttachmentSHAs: attachmentSHAs,
+			CreatedAt:      now,
+		}
+		h.completeDelivery(tenantCtx, target.BotID, msgDedupeKey, receipt)
+
 		dispatched := false
-		duplicate := true
-		status := "duplicate"
-		createdAt := existingReceipt.CreatedAt.UTC()
+		duplicate := false
+		status := "accepted"
 		resp := gen.WebhookEndpoint{
-			Id:             strPtrNonEmpty(existingReceipt.ID),
-			RoutineId:      strPtrNonEmpty(existingReceipt.RoutineID),
+			Id:             strPtr(emailID),
 			BotId:          strPtr(target.BotID),
-			EventId:        strPtr(existingReceipt.EventID),
-			FireId:         strPtrNonEmpty(existingReceipt.FireID),
-			FireIds:        slicePtrNonEmpty(existingReceipt.FireIDs),
-			BlobSha:        strPtrNonEmpty(existingReceipt.BlobSHA),
-			AttachmentShas: slicePtr(existingReceipt.AttachmentSHAs),
+			EventId:        strPtr(eventID),
+			BlobSha:        strPtr(bodyBlob.SHA256),
+			AttachmentShas: slicePtr(attachmentSHAs),
 			Dispatched:     &dispatched,
 			Duplicate:      &duplicate,
 			Status:         strPtr(status),
-			CreatedAt:      &createdAt,
+			CreatedAt:      &now,
 		}
 		stampResponseHeaders(w)
-		h.logOutcome(tenantCtx, target.AccountID, target.BotID, existingReceipt.FireID, "email_duplicate")
+		h.logOutcome(tenantCtx, target.AccountID, target.BotID, "", "email_accepted")
 		_ = httpx.WriteJSON(w, http.StatusOK, resp)
 		return
 	}
-
-	completed := false
-	anyClaimed := false
-	defer func() {
-		if !completed && !anyClaimed {
-			h.releaseDelivery(tenantCtx, target.BotID, dedupeKey)
-		}
-	}()
 
 	// Store raw email payload as a content-addressed blob.
 	rawCT := normalizeMediaType(r.Header.Get("Content-Type"), "application/json")
@@ -247,40 +304,15 @@ func (h *Handler) ReceiveInboundEmail(w http.ResponseWriter, r *http.Request, pa
 		attachmentSHAs = append(attachmentSHAs, attBlob.SHA256)
 	}
 
-	receivedAt := now
-	if !verified.ReceivedAt.IsZero() {
-		receivedAt = verified.ReceivedAt.UTC()
-	}
-	fromAddr := strings.TrimSpace(verified.From)
-	if fromAddr == "" {
-		fromAddr = "unknown@invalid"
-	}
-	var subjectPtr *string
-	if subj := strings.TrimSpace(verified.Subject); subj != "" {
-		subjectPtr = &subj
-	}
-
-	emailID := storeroutines.NewULID()
-	emailRow := storeroutines.InboundEmail{
-		ID:         emailID,
-		AccountID:  target.AccountID,
-		BotID:      target.BotID,
-		FromAddr:   fromAddr,
-		Subject:    subjectPtr,
-		BlobSHA:    bodyBlob.SHA256,
-		ReceivedAt: receivedAt,
-	}
-	if err := h.inboundEmails.Put(tenantCtx, emailRow); err != nil {
+	if err := h.ensureInboundEmailRow(tenantCtx, emailID, target, verified, bodyBlob.SHA256, now); err != nil {
 		h.logOutcome(tenantCtx, target.AccountID, target.BotID, "", "email_store_error")
 		httpx.FromError(w, r.WithContext(tenantCtx), err)
 		return
 	}
 
-	matches, err := h.findMatchingEmailTriggers(tenantCtx, target.BotID, verified)
-	if err != nil {
-		h.logOutcome(tenantCtx, target.AccountID, target.BotID, "", "email_trigger_lookup_error")
-		httpx.FromError(w, r.WithContext(tenantCtx), err)
-		return
+	fromAddr := strings.TrimSpace(verified.From)
+	if fromAddr == "" {
+		fromAddr = "unknown@invalid"
 	}
 
 	inlineText := buildInboundEmailInlineText(verified)
@@ -291,20 +323,21 @@ func (h *Handler) ReceiveInboundEmail(w http.ResponseWriter, r *http.Request, pa
 	}
 
 	payloadDoc := UntrustedIngressPayload{
-		Kind:           "email",
-		Source:         taint.SourceEmail,
-		Untrusted:      true,
-		TaintRequired:  true,
-		EventID:        eventID,
-		BlobSHA:        bodyBlob.SHA256,
-		ContentType:    rawCT,
-		InboundEmailID: emailID,
-		From:           fromAddr,
-		To:             toSummary,
-		Subject:        verified.Subject,
-		AttachmentSHAs: attachmentSHAs,
-		WrappedContent: wrapped,
-		Truncated:      truncated,
+		Kind:              "email",
+		Source:            taint.SourceEmail,
+		Untrusted:         true,
+		TaintRequired:     true,
+		EventID:           eventID,
+		BlobSHA:           bodyBlob.SHA256,
+		ContentType:       rawCT,
+		InboundEmailID:    emailID,
+		From:              fromAddr,
+		To:                toSummary,
+		Subject:           verified.Subject,
+		ProviderTimestamp: providerTS,
+		AttachmentSHAs:    attachmentSHAs,
+		WrappedContent:    wrapped,
+		Truncated:         truncated,
 	}
 	payloadBytes, err := json.Marshal(payloadDoc)
 	if err != nil {
@@ -317,30 +350,82 @@ func (h *Handler) ReceiveInboundEmail(w http.ResponseWriter, r *http.Request, pa
 		fireIDs           []string
 		primaryRoutineID  string
 		primaryFireID     string
+		anyClaimed        bool
 		anyDispatched     bool
 		anyDuplicate      bool
 		firstActiveStatus fire.RunStatus
+		firstCreatedAt    time.Time
 	)
 
+	// Deduplicate inbound email deliveries per (routine.ID, trigger.ID, msgDedupeKey)
+	// so that if Routine 1 succeeds and Routine 2 fails transiently, Routine 1 stays
+	// completed while Routine 2's claim is released and executes cleanly on retry.
 	for _, m := range matches {
+		routineDedupeKey := msgDedupeKey + ":r:" + m.routine.ID + ":" + m.trigger.ID
+		claimStatus, existingRoutineRec, claimErr := h.claimDelivery(tenantCtx, m.routine.ID, routineDedupeKey, now)
+		if claimErr != nil {
+			h.logOutcome(tenantCtx, target.AccountID, target.BotID, "", "email_dedupe_error")
+			httpx.FromError(w, r.WithContext(tenantCtx), claimErr)
+			return
+		}
+		if claimStatus == deliveryClaimDuplicate {
+			dupCreatedAt := existingRoutineRec.CreatedAt.UTC()
+			if dupCreatedAt.IsZero() {
+				dupCreatedAt = now
+			}
+			dupFireID := existingRoutineRec.FireID
+			if dupFireID == "" {
+				dupFireID = fire.FireID(m.routine.ID, m.trigger.ID, dupCreatedAt, eventID)
+			}
+			if dupFireID != "" {
+				fireIDs = append(fireIDs, dupFireID)
+			}
+			if primaryRoutineID == "" {
+				primaryRoutineID = m.routine.ID
+				primaryFireID = dupFireID
+			}
+			if firstCreatedAt.IsZero() {
+				firstCreatedAt = dupCreatedAt
+			}
+			anyDuplicate = true
+			continue
+		}
+
 		res, fireErr := h.dispatcher.Fire(tenantCtx, cloud.DispatchRequest{
 			Routine:     toFireRoutine(m.routine),
 			Trigger:     toFireTrigger(m.trigger),
-			ScheduledAt: scheduledAt,
+			ScheduledAt: now,
 			EventID:     eventID,
 			Payload:     payloadBytes,
 		})
 		if fireErr != nil {
+			h.releaseDelivery(tenantCtx, m.routine.ID, routineDedupeKey)
 			h.logOutcome(tenantCtx, target.AccountID, target.BotID, "", "email_dispatch_error")
 			httpx.FromError(w, r.WithContext(tenantCtx), fireErr)
 			return
 		}
+
+		routineReceipt := deliveryReceipt{
+			ID:             emailID,
+			RoutineID:      m.routine.ID,
+			BotID:          target.BotID,
+			EventID:        eventID,
+			FireID:         res.FireID,
+			BlobSHA:        bodyBlob.SHA256,
+			AttachmentSHAs: attachmentSHAs,
+			CreatedAt:      now,
+		}
+		h.completeDelivery(tenantCtx, m.routine.ID, routineDedupeKey, routineReceipt)
+
 		if res.FireID != "" {
 			fireIDs = append(fireIDs, res.FireID)
 		}
 		if primaryRoutineID == "" {
 			primaryRoutineID = m.routine.ID
 			primaryFireID = res.FireID
+		}
+		if firstCreatedAt.IsZero() {
+			firstCreatedAt = now
 		}
 		if res.Claimed {
 			anyClaimed = true
@@ -374,19 +459,10 @@ func (h *Handler) ReceiveInboundEmail(w http.ResponseWriter, r *http.Request, pa
 		outcome = "email_duplicate"
 	}
 
-	completed = true
-	receipt := deliveryReceipt{
-		ID:             emailID,
-		RoutineID:      primaryRoutineID,
-		BotID:          target.BotID,
-		EventID:        eventID,
-		FireID:         primaryFireID,
-		FireIDs:        fireIDs,
-		BlobSHA:        bodyBlob.SHA256,
-		AttachmentSHAs: attachmentSHAs,
-		CreatedAt:      scheduledAt,
+	respCreatedAt := now
+	if duplicate && !firstCreatedAt.IsZero() {
+		respCreatedAt = firstCreatedAt.UTC()
 	}
-	h.completeDelivery(tenantCtx, target.BotID, dedupeKey, receipt)
 
 	resp := gen.WebhookEndpoint{
 		Id:             strPtr(emailID),
@@ -400,12 +476,53 @@ func (h *Handler) ReceiveInboundEmail(w http.ResponseWriter, r *http.Request, pa
 		Dispatched:     &dispatched,
 		Duplicate:      &duplicate,
 		Status:         strPtr(status),
-		CreatedAt:      &scheduledAt,
+		CreatedAt:      &respCreatedAt,
 	}
 
 	stampResponseHeaders(w)
 	h.logOutcome(tenantCtx, target.AccountID, target.BotID, primaryFireID, outcome)
 	_ = httpx.WriteJSON(w, http.StatusOK, resp)
+}
+
+const crockfordBase32Alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+func deterministicInboundEmailID(accountID, botID, eventID string) string {
+	sum := sha256.Sum256([]byte("hugo:inbound_email_id:v1|" + accountID + "|" + botID + "|" + eventID))
+	var out [26]byte
+	for i := range out {
+		out[i] = crockfordBase32Alphabet[sum[i]&31]
+	}
+	return string(out[:])
+}
+
+func (h *Handler) ensureInboundEmailRow(ctx context.Context, emailID string, target BotTarget, verified ports.InboundMail, blobSHA string, now time.Time) error {
+	if _, err := h.inboundEmails.Get(ctx, emailID); err == nil {
+		return nil
+	} else if !errors.Is(err, ports.ErrNotFound) {
+		return err
+	}
+
+	receivedAt := now.UTC()
+	if !verified.ReceivedAt.IsZero() {
+		receivedAt = verified.ReceivedAt.UTC()
+	}
+	fromAddr := strings.TrimSpace(verified.From)
+	if fromAddr == "" {
+		fromAddr = "unknown@invalid"
+	}
+	var subjectPtr *string
+	if subj := strings.TrimSpace(verified.Subject); subj != "" {
+		subjectPtr = &subj
+	}
+	return h.inboundEmails.Put(ctx, storeroutines.InboundEmail{
+		ID:         emailID,
+		AccountID:  target.AccountID,
+		BotID:      target.BotID,
+		FromAddr:   fromAddr,
+		Subject:    subjectPtr,
+		BlobSHA:    blobSHA,
+		ReceivedAt: receivedAt,
+	})
 }
 
 type emailRoutineMatch struct {
@@ -549,7 +666,7 @@ func isValidEmailDomain(domain string) bool {
 	return true
 }
 
-func deriveEmailEventID(r *http.Request, paramIdemKey *gen.IdempotencyKey, messageID string, body []byte) (string, *httpx.Problem) {
+func deriveEmailEventID(r *http.Request, paramIdemKey *gen.IdempotencyKey, messageID string, body []byte, providerTS *time.Time) (string, *httpx.Problem) {
 	rawIdem := ""
 	if r != nil {
 		rawIdem = r.Header.Get(httpx.HeaderIdempotencyKey)
@@ -579,6 +696,9 @@ func deriveEmailEventID(r *http.Request, paramIdemKey *gen.IdempotencyKey, messa
 		return "msgid-sha256:" + hex.EncodeToString(sum[:]), nil
 	}
 	sum := sha256.Sum256(body)
+	if providerTS != nil && !providerTS.IsZero() {
+		return "sha256:" + hex.EncodeToString(sum[:]) + ":ts:" + providerTS.UTC().Truncate(time.Minute).Format("20060102T1504Z"), nil
+	}
 	return "sha256:" + hex.EncodeToString(sum[:]), nil
 }
 

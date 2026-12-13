@@ -781,90 +781,75 @@ func TestBugbotR1_3_CrossMinuteRetriesDeduplicatedAcrossPodsAndRestarts(t *testi
 		}
 	})
 
-	t.Run("provider_timestamp_header_produces_deterministic_fire_id_across_minutes", func(t *testing.T) {
-		fx := setupIngressFixture(t)
-		body := []byte(`{"event":"ts-header-determinism"}`)
-		providerTS := fx.clock.Now().UTC().Format(time.RFC3339)
+	t.Run("provider_timestamp_header_produces_deterministic_fallback_event_id_and_metadata", func(t *testing.T) {
+		fixedNow := time.Now().UTC().Truncate(time.Minute).Add(10 * time.Second)
+		db := openSeededCloudDB(t, fixedNow)
+		clk := corefakes.NewFakeClock(fixedNow)
+		sharedCmds := &recordingCommands{}
+		ownerTok := mintToken(t, "owner@acme.test", "acme")
+		sec := newStrictSchemedSecrets(map[string]string{
+			"env:SESSION_SIGNING_KEY": testSigningKeyHex,
+			"env:KMS_KEY_DATA":        "shared-kms-key-ts-fallback-0123456789",
+		})
 
-		rec1 := doReq(t, fx.router, http.MethodPost, "/api/v1/hooks/"+acmeWebhookEpID, body, map[string]string{
+		podA := bootWiredCloudPod(t, db, app.Config{Role: app.RoleAPI, Env: "local"}, clk, sec, sharedCmds)
+		rotRec := doReq(t, podA.Router, http.MethodPost, "/api/v1/routines/"+acmeWebhookRoutine+"/webhook:rotate", []byte(`{}`), map[string]string{
+			"Authorization": "Bearer " + ownerTok,
+		})
+		if rotRec.Code != http.StatusOK {
+			t.Fatalf("podA rotate status=%d body=%s", rotRec.Code, rotRec.Body.String())
+		}
+		var ep gen.WebhookEndpoint
+		_ = json.Unmarshal(rotRec.Body.Bytes(), &ep)
+
+		// Without Idempotency-Key / X-Hugo-Delivery, X-Hugo-Timestamp produces a
+		// deterministic minute-bucketed fallback event_id and deduplicates across
+		// restarts via durable SQL dedupe while ScheduledAt remains ingestion now.
+		body := []byte(`{"event":"ts-header-determinism"}`)
+		providerTS := fixedNow.Add(-2 * time.Hour).Format(time.RFC3339)
+
+		rec1 := doReq(t, podA.Router, http.MethodPost, "/api/v1/hooks/"+*ep.Id, body, map[string]string{
 			"Content-Type":          "application/json",
-			"Idempotency-Key":       "ts-det-1",
 			ingress.HeaderTimestamp: providerTS,
-			ingress.HeaderSignature: ingress.SignPayload(initialWebhookSec, body),
+			ingress.HeaderSignature: ingress.SignPayload(*ep.Secret, body),
 		})
 		if rec1.Code != http.StatusOK {
 			t.Fatalf("first status=%d body=%s", rec1.Code, rec1.Body.String())
 		}
 		var r1 gen.WebhookEndpoint
 		_ = json.Unmarshal(rec1.Body.Bytes(), &r1)
-		wantFireID := fire.FireID(acmeWebhookRoutine, acmeWebhookTrigID, fx.clock.Now().UTC(), "ts-det-1")
-		if r1.FireId == nil || *r1.FireId != wantFireID {
-			t.Fatalf("fire_id=%v, want %s", r1.FireId, wantFireID)
+		if r1.Dispatched == nil || !*r1.Dispatched || r1.Duplicate == nil || *r1.Duplicate {
+			t.Fatalf("first delivery want dispatched=true duplicate=false, got %+v", r1)
+		}
+		if r1.EventId == nil || !strings.Contains(*r1.EventId, ":ts:") {
+			t.Fatalf("expected minute-bucketed fallback event_id, got %v", r1.EventId)
+		}
+		if len(sharedCmds.All()) != 1 {
+			t.Fatalf("commands after first delivery = %d, want 1", len(sharedCmds.All()))
 		}
 
-		// Even on a brand-new handler with an empty dedupe cache 12 minutes later,
-		// the same X-Hugo-Timestamp derives the exact same fire_id and ClaimFire
-		// in routine_runs deduplicates it atomically!
-		fx.clock.Advance(12 * time.Minute)
-		freshDisp, err := cloud.NewDispatcher(cloud.DispatcherConfig{
-			Runs: &testRunStore{repo: fx.rtnStore.Runs()},
-			Leases: cloud.LeaseResolverFunc(func(callCtx context.Context, botID string) (cloud.LeaseHolder, error) {
-				l, err := fx.devStore.BotLeases.Get(callCtx, botID)
-				if err != nil {
-					return cloud.LeaseHolder{}, cloud.ErrNoLeaseHolder
-				}
-				return cloud.LeaseHolder{
-					BotID:     l.BotID,
-					AccountID: l.AccountID,
-					DeviceID:  l.DeviceID,
-					Fence:     l.Fence,
-					ExpiresAt: l.ExpiresAt,
-					Reachable: true,
-				}, nil
-			}),
-			Commands: fx.cmds,
-			Bus:      fx.bus,
-			Clock:    fx.clock,
+		// 12 minutes later on a fresh Pod B over the same DB, retrying the same
+		// payload + X-Hugo-Timestamp returns duplicate=true with the same fire_id.
+		clk.Advance(12 * time.Minute)
+		podB := bootWiredCloudPod(t, db, app.Config{Role: app.RoleAPI, Env: "local"}, clk, sec, sharedCmds)
+		rec2 := doReq(t, podB.Router, http.MethodPost, "/api/v1/hooks/"+*ep.Id, body, map[string]string{
+			"Content-Type":          "application/json",
+			ingress.HeaderTimestamp: providerTS,
+			ingress.HeaderSignature: ingress.SignPayload(*ep.Secret, body),
 		})
-		if err != nil {
-			t.Fatalf("fresh NewDispatcher: %v", err)
-		}
-		freshHandler, err := ingress.NewHandler(ingress.Config{
-			Routines:       fx.rtnStore.Routines(),
-			Triggers:       fx.rtnStore.Triggers(),
-			Webhooks:       fx.rtnStore.Webhooks(),
-			EndpointLookup: ingress.NewStoreEndpointLookup(fx.core.Accounts(), fx.rtnStore.Webhooks()),
-			InboundEmails:  fx.rtnStore.InboundEmails(),
-			MailVerifier:   ingress.NewHMACInboundMailVerifier(testInboundSecret),
-			BotAddresses:   ingress.NewStoreBotAddressResolver(fx.core.Accounts(), fx.botStore.Bots()),
-			Blobs:          fx.blobs,
-			Dispatcher:     freshDisp,
-			Sealer:         fx.sealer,
-			Clock:          fx.clock,
-		})
-		if err != nil {
-			t.Fatalf("fresh NewHandler: %v", err)
-		}
-		freshRec := httptest.NewRecorder()
-		freshReq := httptest.NewRequest(http.MethodPost, "/api/v1/hooks/"+acmeWebhookEpID, bytes.NewReader(body))
-		freshReq.Header.Set("Content-Type", "application/json")
-		freshReq.Header.Set("Idempotency-Key", "ts-det-1")
-		freshReq.Header.Set(ingress.HeaderTimestamp, providerTS)
-		freshReq.Header.Set(ingress.HeaderSignature, ingress.SignPayload(initialWebhookSec, body))
-		freshHandler.ReceiveWebhook(freshRec, freshReq, acmeWebhookEpID, gen.ReceiveWebhookParams{})
-		if freshRec.Code != http.StatusOK {
-			t.Fatalf("fresh handler retry status=%d body=%s", freshRec.Code, freshRec.Body.String())
+		if rec2.Code != http.StatusOK {
+			t.Fatalf("podB retry status=%d body=%s", rec2.Code, rec2.Body.String())
 		}
 		var r2 gen.WebhookEndpoint
-		_ = json.Unmarshal(freshRec.Body.Bytes(), &r2)
+		_ = json.Unmarshal(rec2.Body.Bytes(), &r2)
 		if r2.Duplicate == nil || !*r2.Duplicate || r2.Dispatched == nil || *r2.Dispatched {
-			t.Fatalf("expected ClaimFire duplicate=true dispatched=false, got %+v", r2)
+			t.Fatalf("expected durable duplicate=true dispatched=false, got %+v", r2)
 		}
-		if r2.FireId == nil || *r2.FireId != wantFireID {
-			t.Fatalf("fresh retry fire_id=%v, want %s", r2.FireId, wantFireID)
+		if r2.FireId == nil || r1.FireId == nil || *r2.FireId != *r1.FireId {
+			t.Fatalf("podB retry fire_id=%v, want %v", r2.FireId, r1.FireId)
 		}
-		if len(fx.cmds.All()) != 1 {
-			t.Fatalf("commands=%d, want 1", len(fx.cmds.All()))
+		if len(sharedCmds.All()) != 1 {
+			t.Fatalf("commands=%d, want 1", len(sharedCmds.All()))
 		}
 	})
 
