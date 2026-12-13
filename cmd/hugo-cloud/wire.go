@@ -72,6 +72,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/store/platformadmin"
 	prodcapstore "github.com/hugo-ai/hugo/internal/store/prodcap"
 	synccommands "github.com/hugo-ai/hugo/internal/sync/commands"
+	syncconflict "github.com/hugo-ai/hugo/internal/sync/conflict"
 	syncingest "github.com/hugo-ai/hugo/internal/sync/ingest"
 	tunnelforward "github.com/hugo-ai/hugo/internal/tunnel/forward"
 	tunnelhub "github.com/hugo-ai/hugo/internal/tunnel/hub"
@@ -145,6 +146,7 @@ func init() {
 	register(tunnelforward.WireApp)
 	register(syncingest.WireApp)
 	register(synccommands.WireHub)
+	register(syncconflict.WireCloud)
 	register(skillsapi.WireCloud)
 	register(selector.WireApp)
 	register(conversationsapi.WireApp)

@@ -25,6 +25,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/store/modelprofiles"
 	synccommands "github.com/hugo-ai/hugo/internal/sync/commands"
 	syncoutbox "github.com/hugo-ai/hugo/internal/sync/outbox"
+	syncconflict "github.com/hugo-ai/hugo/internal/sync/conflict"
 	teachsession "github.com/hugo-ai/hugo/internal/teach/session"
 	tunnelclient "github.com/hugo-ai/hugo/internal/tunnel/client"
 )
@@ -80,4 +81,5 @@ func init() {
 	register(tokenpolicyapi.WireHugod)
 	register(notificationsapi.WireHugod)
 	register(browserbackendsapi.WireHugod)
+	register(syncconflict.WireBot)
 }
