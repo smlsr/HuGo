@@ -19,16 +19,29 @@ const String liveStackBaseUrl = String.fromEnvironment(
 );
 
 /// Bearer token minted via `hugo dev token --user owner@acme.test --account acme`
-/// for live-stack runs while `/api/v1/auth/login` remains `501 planned` on main.
+/// for live-stack runs.
 const String liveStackBearerToken = String.fromEnvironment(
   'HUGO_BEARER_TOKEN',
   defaultValue: '',
 );
 
-/// Seeded tenant account slug/ID for live-stack runs (`owner@acme.test` / `acme`).
-const String liveStackAccountId = String.fromEnvironment(
+/// Seeded tenant account ULID (`seed/manifests/020-accounts.yaml`: `acme`).
+const String seedAccountId = String.fromEnvironment(
   'HUGO_ACCOUNT_ID',
-  defaultValue: 'acme',
+  defaultValue: '01J0000000000000000000ACME',
+);
+
+/// Seeded primary bot ULID (`seed/manifests/110-bots.yaml`: `atlas`).
+const String seedBotId = String.fromEnvironment(
+  'HUGO_BOT_ID',
+  defaultValue: '01J0SEED0000000000000B0T01',
+);
+
+/// Seeded primary conversation ULID (`seed/manifests/120-conversations.yaml`:
+/// `Weekly CRM lead export`).
+const String seedConversationId = String.fromEnvironment(
+  'HUGO_CONVERSATION_ID',
+  defaultValue: '01J0SEED000000000000C0NV01',
 );
 
 /// Ensures [IntegrationTestWidgetsFlutterBinding] is initialized when invoked
@@ -80,21 +93,59 @@ class _FixedEndpointController extends HugoEndpointController {
 }
 
 /// Seeds an [InMemoryAuthTokenStore] for live-stack or hermetic runs.
+/// Fails fast when `INTEGRATION_LIVE=true` is run without `HUGO_BEARER_TOKEN`.
 InMemoryAuthTokenStore createIntegrationTokenStore({bool signedIn = true}) {
   if (!signedIn) {
     return InMemoryAuthTokenStore();
   }
-  final token = isLiveStackIntegration && liveStackBearerToken.isNotEmpty
-      ? liveStackBearerToken
-      : 'tok_owner_acme';
-  final accountId = isLiveStackIntegration ? liveStackAccountId : 'acct_acme';
+  if (isLiveStackIntegration) {
+    if (liveStackBearerToken.isEmpty) {
+      throw StateError(
+        'INTEGRATION_LIVE=true requires --dart-define=HUGO_BEARER_TOKEN '
+        '(hugo dev token --user owner@acme.test --account acme).',
+      );
+    }
+    return InMemoryAuthTokenStore(
+      AuthSessionTokens(
+        accessToken: liveStackBearerToken,
+        accountId: seedAccountId,
+      ),
+    );
+  }
   return InMemoryAuthTokenStore(
-    AuthSessionTokens(
-      accessToken: token,
+    const AuthSessionTokens(
+      accessToken: 'tok_owner_acme',
       refreshToken: 'ref_owner_acme',
-      accountId: accountId,
+      accountId: seedAccountId,
     ),
   );
+}
+
+/// Pumps frames in bounded increments until [finder] matches at least one
+/// widget, avoiding bare `pumpAndSettle()` timeouts against live realtime
+/// streams or animations.
+Future<void> pumpUntilFound(
+  WidgetTester tester,
+  Finder finder, {
+  Duration timeout = const Duration(seconds: 20),
+  Duration step = const Duration(milliseconds: 100),
+}) async {
+  final deadline = DateTime.now().add(timeout);
+  while (DateTime.now().isBefore(deadline)) {
+    await tester.pump(step);
+    if (finder.evaluate().isNotEmpty) {
+      return;
+    }
+  }
+  expect(finder, findsWidgets);
+}
+
+/// Asserts that the current screen settled into `ready` (never `error` or
+/// `offline`).
+void expectScreenReady(WidgetTester tester) {
+  expect(find.byKey(const Key('screen-state-ready')), findsOneWidget);
+  expect(find.byKey(const Key('screen-state-error')), findsNothing);
+  expect(find.byKey(const Key('screen-state-offline')), findsNothing);
 }
 
 /// Configures a consistent desktop viewport for integration widget tests.

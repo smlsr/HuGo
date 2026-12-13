@@ -13,6 +13,7 @@ import 'package:hugo_app/app/router.dart';
 import 'package:hugo_app/app/version_footer.dart';
 import 'package:hugo_app/data/data.dart';
 import 'package:hugo_app/platform/build_info.dart';
+import 'package:hugo_chat/hugo_chat.dart';
 
 import 'live_harness.dart';
 
@@ -21,8 +22,8 @@ class _ChatIntegrationAdapter implements HttpClientAdapter {
   final List<String?> sentIdempotencyKeys = <String?>[];
   final List<Map<String, Object?>> messages = <Map<String, Object?>>[
     <String, Object?>{
-      'id': 'msg_seed_welcome',
-      'conversation_id': 'conv_1',
+      'id': '01J0SEED0000000000000MSG01',
+      'conversation_id': seedConversationId,
       'role': 'assistant',
       'blocks': <Map<String, Object?>>[
         <String, Object?>{'kind': 'text', 'text': 'Atlas ready for instructions.'},
@@ -38,7 +39,7 @@ class _ChatIntegrationAdapter implements HttpClientAdapter {
     Future<void>? cancelFuture,
   ) async {
     if (options.method == 'POST' &&
-        options.path == '/api/v1/conversations/conv_1/messages') {
+        options.path == '/api/v1/conversations/$seedConversationId/messages') {
       final raw = options.data is Map
           ? Map<String, Object?>.from(options.data as Map)
           : (options.data is String
@@ -49,15 +50,15 @@ class _ChatIntegrationAdapter implements HttpClientAdapter {
       sentMessageBodies.add(raw);
       sentIdempotencyKeys.add(options.headers['Idempotency-Key']?.toString());
       messages.add(<String, Object?>{
-        'id': 'msg_user_1',
-        'conversation_id': 'conv_1',
+        'id': '01J0SEED0000000000000MSG02',
+        'conversation_id': seedConversationId,
         'role': 'user',
         'blocks': raw['blocks'] ?? const <Object?>[],
         'created_at': '2026-12-12T12:00:01Z',
       });
       messages.add(<String, Object?>{
-        'id': 'msg_assistant_1',
-        'conversation_id': 'conv_1',
+        'id': '01J0SEED0000000000000MSG03',
+        'conversation_id': seedConversationId,
         'role': 'assistant',
         'blocks': <Map<String, Object?>>[
           <String, Object?>{'kind': 'text', 'text': 'Atlas received: Hello atlas'},
@@ -66,35 +67,35 @@ class _ChatIntegrationAdapter implements HttpClientAdapter {
       });
       return ResponseBody.fromString(
         jsonEncode(<String, Object?>{
-          'id': 'conv_1',
-          'bot_id': 'bot_atlas',
-          'title': 'Hello atlas',
+          'id': seedConversationId,
+          'bot_id': seedBotId,
+          'title': 'Weekly CRM lead export',
         }),
         200,
         headers: <String, List<String>>{
           Headers.contentTypeHeader: <String>[Headers.jsonContentType],
-          'X-Hugo-Message-Id': <String>['msg_user_1'],
+          'X-Hugo-Message-Id': <String>['01J0SEED0000000000000MSG02'],
         },
       );
     }
 
     final Object payload;
-    if (options.path == '/api/v1/conversations/conv_1/messages') {
+    if (options.path == '/api/v1/conversations/$seedConversationId/messages') {
       payload = <String, Object?>{'items': messages};
-    } else if (options.path == '/api/v1/bots/bot_atlas') {
+    } else if (options.path == '/api/v1/bots/$seedBotId') {
       payload = <String, Object?>{
-        'id': 'bot_atlas',
+        'id': seedBotId,
         'name': 'atlas',
         'approval_mode': 'ask',
-        'placement': 'host',
+        'placement': 'local',
       };
-    } else if (options.path == '/api/v1/bots/bot_atlas/conversations') {
+    } else if (options.path == '/api/v1/bots/$seedBotId/conversations') {
       payload = <String, Object?>{
         'items': <Map<String, Object?>>[
           <String, Object?>{
-            'id': 'conv_1',
-            'bot_id': 'bot_atlas',
-            'title': 'Atlas Chat',
+            'id': seedConversationId,
+            'bot_id': seedBotId,
+            'title': 'Weekly CRM lead export',
           },
         ],
       };
@@ -121,7 +122,7 @@ void main() {
   ensureIntegrationBinding();
 
   testWidgets(
-    'FL-CHAT integration: owner@acme.test opens /bots/bot_atlas/c/conv_1, sends message with CR-010 selection, and sees transcript update',
+    'FL-CHAT integration: owner@acme.test opens /bots/$seedBotId/c/$seedConversationId, sends message with CR-010 selection, and sees transcript update',
     (WidgetTester tester) async {
       configureIntegrationViewport(tester);
 
@@ -130,19 +131,26 @@ void main() {
       final cacheDb = HugoCacheDb.inMemory();
       addTearDown(cacheDb.close);
 
+      final chatLocation = HugoRoutes.chatPath(seedBotId, seedConversationId);
+
       if (isLiveStackIntegration) {
         await tester.pumpWidget(
           ProviderScope(
             overrides: buildLiveStackOverrides(
-              initialLocation: '/bots/bot_atlas/c/conv_1',
+              initialLocation: chatLocation,
               tokenStore: tokenStore,
               cacheDb: cacheDb,
             ).cast(),
             child: const HugoApp(),
           ),
         );
-        await tester.pumpAndSettle();
+        await pumpUntilFound(
+          tester,
+          find.byType(HugoMessageBubble),
+        );
         expect(find.byKey(const Key('chat-page')), findsOneWidget);
+        expectScreenReady(tester);
+        expect(find.byType(HugoMessageBubble), findsAtLeastNWidgets(1));
         return;
       }
 
@@ -165,9 +173,7 @@ void main() {
                 buildDate: '2026-12-12T12:00:00Z',
               ),
             ),
-            initialRouteLocationProvider.overrideWithValue(
-              '/bots/bot_atlas/c/conv_1',
-            ),
+            initialRouteLocationProvider.overrideWithValue(chatLocation),
             authTokenStoreProvider.overrideWithValue(tokenStore),
             hugoCacheDbProvider.overrideWithValue(cacheDb),
             hugoApiProvider.overrideWithValue(createHugoApiClient(dio)),
@@ -210,6 +216,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byKey(const Key('chat-page')), findsOneWidget);
+      expectScreenReady(tester);
       expect(find.text('Atlas ready for instructions.'), findsOneWidget);
 
       await tester.enterText(
@@ -220,8 +227,6 @@ void main() {
       await tester.tap(find.byKey(const Key('composer-send')));
       await tester.pumpAndSettle();
 
-      // Finding #13: assert POST payload, CR-010 `selection` key, blocks,
-      // Idempotency-Key, and rendered message in the transcript.
       expect(adapter.sentMessageBodies, hasLength(1));
       final sent = adapter.sentMessageBodies.single;
       expect(sent['text'], 'Hello atlas');

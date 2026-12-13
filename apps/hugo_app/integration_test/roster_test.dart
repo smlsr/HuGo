@@ -31,34 +31,34 @@ class _RosterAdapter implements HttpClientAdapter {
       payload = <String, Object?>{
         'items': <Map<String, Object?>>[
           <String, Object?>{
-            'id': 'bot_atlas',
+            'id': seedBotId,
             'name': 'atlas',
-            'placement': 'host',
+            'placement': 'local',
             'approval_mode': 'ask',
           },
         ],
       };
-    } else if (options.path == '/api/v1/bots/bot_atlas') {
+    } else if (options.path == '/api/v1/bots/$seedBotId') {
       payload = <String, Object?>{
-        'id': 'bot_atlas',
+        'id': seedBotId,
         'name': 'atlas',
-        'placement': 'host',
+        'placement': 'local',
         'approval_mode': 'ask',
       };
     } else if (options.path == '/api/v1/channels') {
       payload = <String, Object?>{'items': <Object?>[]};
-    } else if (options.path == '/api/v1/bots/bot_atlas/conversations') {
+    } else if (options.path == '/api/v1/bots/$seedBotId/conversations') {
       payload = <String, Object?>{
         'items': <Map<String, Object?>>[
           <String, Object?>{
-            'id': 'conv_01JATLAS0000000000000001',
-            'bot_id': 'bot_atlas',
-            'title': 'Atlas primary',
+            'id': seedConversationId,
+            'bot_id': seedBotId,
+            'title': 'Weekly CRM lead export',
           },
         ],
       };
     } else if (options.path ==
-        '/api/v1/conversations/conv_01JATLAS0000000000000001/messages') {
+        '/api/v1/conversations/$seedConversationId/messages') {
       payload = <String, Object?>{'items': <Object?>[]};
     } else if (options.path == '/api/v1/models') {
       payload = <String, Object?>{'items': <Object?>[]};
@@ -102,8 +102,13 @@ void main() {
             child: const HugoApp(),
           ),
         );
-        await tester.pumpAndSettle();
+        await pumpUntilFound(
+          tester,
+          find.byKey(const Key('roster-row-$seedBotId')),
+        );
         expect(find.byKey(const Key('roster-page')), findsOneWidget);
+        expectScreenReady(tester);
+        expect(find.byKey(const Key('roster-row-$seedBotId')), findsOneWidget);
         return;
       }
 
@@ -164,6 +169,8 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      expectScreenReady(tester);
+      expect(find.byKey(const Key('roster-row-$seedBotId')), findsOneWidget);
       expect(find.byKey(const Key('roster-row')), findsOneWidget);
       expect(adapter.requestedPaths, contains('GET /api/v1/bots'));
 
@@ -174,7 +181,7 @@ void main() {
       expect(
         adapter.requestedPaths,
         contains(
-          'GET /api/v1/conversations/conv_01JATLAS0000000000000001/messages',
+          'GET /api/v1/conversations/$seedConversationId/messages',
         ),
       );
       expect(

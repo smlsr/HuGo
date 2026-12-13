@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
@@ -80,11 +81,21 @@ final chatFilePickerProvider = Provider<ChatFilePicker>(
       ),
 );
 
-/// Default 2nd-step byte uploader routed through [hugoDioProvider] with
-/// `extra: {'secure': []}` so `HugoAuthInterceptor` does not attach a Bearer
-/// token to presigned object-storage URLs.
+/// Default 2nd-step byte uploader using a dedicated, unauthenticated [Dio]
+/// instance (zero auth interceptors, zero local-socket pinning, no redirects)
+/// so presigned object-storage URLs never receive `Authorization: Bearer` even
+/// on a `401` retry and signed `Content-Type` headers are preserved verbatim.
 final chatBlobByteUploaderProvider = Provider<ChatBlobByteUploader>((ref) {
-  final dio = ref.watch(hugoDioProvider);
+  final dio = Dio(
+    BaseOptions(
+      connectTimeout: const Duration(seconds: 15),
+      sendTimeout: const Duration(minutes: 2),
+      receiveTimeout: const Duration(seconds: 30),
+      followRedirects: false,
+      responseType: ResponseType.plain,
+    ),
+  );
+  ref.onDispose(() => dio.close(force: true));
   return ({
     required Uri uploadUrl,
     required String method,
@@ -92,20 +103,32 @@ final chatBlobByteUploaderProvider = Provider<ChatBlobByteUploader>((ref) {
     required List<int> bytes,
     required String contentType,
   }) async {
-    final normalizedHeaders = <String, Object?>{
-      ...headers,
-      if (!headers.keys.any((String k) => k.toLowerCase() == 'content-type'))
-        'Content-Type': contentType,
+    final scheme = uploadUrl.scheme.toLowerCase();
+    if (!uploadUrl.isAbsolute ||
+        uploadUrl.host.isEmpty ||
+        (scheme != 'https' && scheme != 'http')) {
+      throw const HugoApiException(
+        message: 'Blob upload URL must be an absolute presigned URL.',
+      );
+    }
+    final payload = bytes is Uint8List ? bytes : Uint8List.fromList(bytes);
+    final hasCt =
+        headers.keys.any((String k) => k.toLowerCase() == 'content-type');
+    final reqHeaders = <String, Object?>{
+      for (final entry in headers.entries)
+        if (entry.key.toLowerCase() != 'authorization' &&
+            entry.key.toLowerCase() != 'content-length')
+          entry.key: entry.value,
+      if (!hasCt) Headers.contentTypeHeader: contentType,
+      Headers.contentLengthHeader: payload.length,
     };
     try {
-      await dio.requestUri<Object?>(
+      await dio.requestUri<String>(
         uploadUrl,
-        data: bytes,
+        data: payload,
         options: Options(
           method: method.isEmpty ? 'PUT' : method.toUpperCase(),
-          headers: normalizedHeaders,
-          contentType: contentType,
-          extra: const <String, Object?>{'secure': <Object>[]},
+          headers: reqHeaders,
         ),
       );
     } on DioException catch (err) {
@@ -335,6 +358,14 @@ final chatUseLiveSessionProvider = Provider<bool>(
   (ref) => HttpOverrides.current == null,
 );
 
+@immutable
+class _PendingSend {
+  const _PendingSend(this.signature, this.baselineIds);
+
+  final String signature;
+  final Set<String> baselineIds;
+}
+
 /// Riverpod controller powering `S03` Chat (`FL-CHAT`).
 class ChatController extends Notifier<ChatScreenState> {
   ChatController(this.routeKey);
@@ -343,6 +374,8 @@ class ChatController extends Notifier<ChatScreenState> {
   StreamSubscription<CachedSnapshot<Bot?>>? _botSub;
   StreamSubscription<CachedSnapshot<List<Conversation>>>? _convSub;
   StreamSubscription<CachedSnapshot<List<ChatMessageItem>>>? _msgSub;
+  final Map<String, _PendingSend> _pendingSends = <String, _PendingSend>{};
+  int _optimisticSeq = 0;
 
   @override
   ChatScreenState build() {
@@ -353,6 +386,7 @@ class ChatController extends Notifier<ChatScreenState> {
       _botSub = null;
       _convSub = null;
       _msgSub = null;
+      _pendingSends.clear();
     });
 
     final lockMode = ref.watch(chatModelLockModeProvider);
@@ -521,9 +555,10 @@ class ChatController extends Notifier<ChatScreenState> {
     state = _stateFromAsync(reconciled, base: state);
   }
 
-  /// Evicts optimistic `local_*` user bubbles once a matching persisted server
-  /// message has arrived via `watchMessages` or `MessageCreatedEvent`, while
-  /// preserving unmatched pending optimistic bubbles.
+  /// Evicts an optimistic `local_*` user bubble only once a *new* persisted
+  /// user message (not present in that send's pre-send `baselineIds`) arrives
+  /// with a matching signature, preventing earlier duplicate messages in
+  /// history from prematurely dropping newly sent bubbles.
   RunStreamState _reconcileOptimisticMessages(RunStreamState incoming) {
     final pendingOptimistic = <ChatMessageItem>[
       for (final msg in state.stream.messages)
@@ -535,34 +570,47 @@ class ChatController extends Notifier<ChatScreenState> {
         ? incoming.messages
         : <ChatMessageItem>[...incoming.messages, ...pendingOptimistic];
 
-    final persistedSignatures = <String, int>{};
-    for (final msg in combined) {
-      if (!_isOptimisticUserMessage(msg) &&
-          msg.role.toLowerCase() == 'user') {
-        final sig = _messageMatchSignature(msg);
-        persistedSignatures[sig] = (persistedSignatures[sig] ?? 0) + 1;
-      }
-    }
-    if (persistedSignatures.isEmpty && pendingOptimistic.isEmpty) {
+    final persistedUserMessages = <ChatMessageItem>[
+      for (final msg in combined)
+        if (!_isOptimisticUserMessage(msg) &&
+            msg.role.toLowerCase() == 'user')
+          msg,
+    ];
+    final optimisticInOrder = <ChatMessageItem>[
+      for (final msg in combined)
+        if (_isOptimisticUserMessage(msg)) msg,
+    ]..sort((ChatMessageItem a, ChatMessageItem b) =>
+        a.createdAt.compareTo(b.createdAt));
+
+    if (optimisticInOrder.isEmpty && pendingOptimistic.isEmpty) {
       return incoming;
     }
 
-    final remainingCounts = Map<String, int>.from(persistedSignatures);
-    final deduped = <ChatMessageItem>[];
-    var changed = pendingOptimistic.isNotEmpty;
-    for (final msg in combined) {
-      if (_isOptimisticUserMessage(msg)) {
-        final sig = _messageMatchSignature(msg);
-        final available = remainingCounts[sig] ?? 0;
-        if (available > 0) {
-          remainingCounts[sig] = available - 1;
-          changed = true;
-          continue;
+    final claimedPersistedIds = <String>{};
+    final droppedOptimisticIds = <String>{};
+    for (final opt in optimisticInOrder) {
+      final pending = _pendingSends[opt.id];
+      if (pending == null) continue;
+      for (final persisted in persistedUserMessages) {
+        if (claimedPersistedIds.contains(persisted.id)) continue;
+        if (pending.baselineIds.contains(persisted.id)) continue;
+        if (_messageMatchSignature(persisted) == pending.signature) {
+          claimedPersistedIds.add(persisted.id);
+          droppedOptimisticIds.add(opt.id);
+          _pendingSends.remove(opt.id);
+          break;
         }
       }
-      deduped.add(msg);
     }
+
+    final changed =
+        pendingOptimistic.isNotEmpty || droppedOptimisticIds.isNotEmpty;
     if (!changed) return incoming;
+
+    final deduped = <ChatMessageItem>[
+      for (final msg in combined)
+        if (!droppedOptimisticIds.contains(msg.id)) msg,
+    ];
 
     return RunStreamState(
       conversationId: incoming.conversationId,
@@ -686,6 +734,14 @@ class ChatController extends Notifier<ChatScreenState> {
       'selection': ?selectionPayload,
     };
 
+    // Capture persisted message IDs before the network await so a server echo
+    // arriving over WebSocket while `sendMessage` is in flight still reconciles
+    // immediately without flashing a duplicate bubble.
+    final baselineIds = <String>{
+      for (final msg in state.stream.messages)
+        if (!_isOptimisticUserMessage(msg)) msg.id,
+    };
+
     try {
       await ref
           .read(conversationRepositoryProvider)
@@ -695,7 +751,7 @@ class ChatController extends Notifier<ChatScreenState> {
       // Optimistically show the user message immediately if the stream has not
       // emitted the server echo yet.
       final optimistic = ChatMessageItem(
-        id: 'local_${DateTime.now().microsecondsSinceEpoch}',
+        id: 'local_${DateTime.now().microsecondsSinceEpoch}_${++_optimisticSeq}',
         conversationId: routeKey.conversationId,
         role: 'user',
         blocks: <EventMessageBlock>[
@@ -710,7 +766,13 @@ class ChatController extends Notifier<ChatScreenState> {
         ],
         createdAt: DateTime.now().toUtc(),
       );
-      final merged = state.stream.mergeMessages(<ChatMessageItem>[optimistic]);
+      _pendingSends[optimistic.id] = _PendingSend(
+        _messageMatchSignature(optimistic),
+        baselineIds,
+      );
+      final merged = _reconcileOptimisticMessages(
+        state.stream.mergeMessages(<ChatMessageItem>[optimistic]),
+      );
       state = state.copyWith(
         status: merged.isOffline
             ? HugoScreenStatus.offline
@@ -891,8 +953,16 @@ class ChatController extends Notifier<ChatScreenState> {
             message: 'Blob upload URL was not provided by the server.',
           );
         }
-        final endpoint = ref.read(hugoEndpointProvider);
-        final targetUri = endpoint.baseUri.resolveUri(Uri.parse(rawUploadUrl));
+        final targetUri = Uri.tryParse(rawUploadUrl);
+        final targetScheme = targetUri?.scheme.toLowerCase();
+        if (targetUri == null ||
+            !targetUri.isAbsolute ||
+            targetUri.host.isEmpty ||
+            (targetScheme != 'https' && targetScheme != 'http')) {
+          throw const HugoApiException(
+            message: 'Blob upload URL must be an absolute presigned URL.',
+          );
+        }
         final uploader = ref.read(chatBlobByteUploaderProvider);
         await uploader(
           uploadUrl: targetUri,
@@ -934,6 +1004,13 @@ class ChatController extends Notifier<ChatScreenState> {
       state = state.copyWith(
         busyAction: false,
         actionError: _formatError(err),
+      );
+      return false;
+    } catch (_) {
+      if (!ref.mounted) return false;
+      state = state.copyWith(
+        busyAction: false,
+        actionError: 'Unable to attach file.',
       );
       return false;
     }

@@ -705,5 +705,137 @@ void main() {
         }
       },
     );
+
+    test(
+      'FL-BOT-PANEL AC3 saveDefaultSelection prefers explicit profileText over stored profileId, falls back to stored profileId when profileText is empty, and rejects both explicit profileId and profileText',
+      () async {
+        final patchBodies = <Map<String, Object?>>[];
+        final adapter = _FakeHttpAdapter((RequestOptions req) {
+          if (req.method == 'GET' && req.path == '/api/v1/bots/bot_atlas') {
+            return _jsonResponse(<String, Object?>{
+              'id': 'bot_atlas',
+              'name': 'Atlas',
+              'version': 5,
+              'approval_mode': 'ask',
+              'placement': 'host',
+              'default_selection': <String, Object?>{
+                'mode': 'profile',
+                'profile_id': 'P1',
+              },
+            });
+          }
+          if (req.method == 'PATCH' && req.path == '/api/v1/bots/bot_atlas') {
+            final map = req.data is Map
+                ? Map<String, Object?>.from(req.data as Map)
+                : Map<String, Object?>.from(
+                    jsonDecode(req.data as String) as Map,
+                  );
+            patchBodies.add(map);
+            return _jsonResponse(<String, Object?>{
+              'id': 'bot_atlas',
+              'name': 'Atlas',
+              'version': 6,
+              'approval_mode': 'ask',
+              'placement': 'host',
+              'default_selection': map['default_selection'],
+            });
+          }
+          return _jsonResponse(const <String, Object?>{'items': <Object?>[]});
+        });
+        final cacheDb = HugoCacheDb.inMemory();
+        addTearDown(cacheDb.close);
+
+        final container = ProviderContainer(
+          overrides: [
+            hugoApiProvider.overrideWithValue(_fakeHugoApi(adapter)),
+            hugoCacheDbProvider.overrideWithValue(cacheDb),
+            botPanelAutoLoadProvider.overrideWithValue(false),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        final ctrl = container.read(botPanelControllerProvider('bot_atlas').notifier);
+        await ctrl.refresh();
+        for (var i = 0;
+            i < 40 &&
+                container
+                        .read(botPanelControllerProvider('bot_atlas'))
+                        .bot
+                        ?.defaultSelection
+                        ?.profileId !=
+                    'P1';
+            i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        expect(
+          container
+              .read(botPanelControllerProvider('bot_atlas'))
+              .bot
+              ?.defaultSelection
+              ?.profileId,
+          equals('P1'),
+        );
+
+        // 1. Explicit profileText MUST beat stored profile_id: 'P1' and omit profile_id.
+        final okText = await ctrl.saveDefaultSelection(
+          ModelSelectionModeEnum.profile,
+          profileText: 'prefer cheap',
+        );
+        expect(okText, isTrue);
+        expect(patchBodies, hasLength(1));
+        final firstSel =
+            patchBodies.first['default_selection'] as Map<String, Object?>;
+        expect(firstSel['mode'], equals('profile'));
+        expect(firstSel['profile_text'], equals('prefer cheap'));
+        expect(firstSel.containsKey('profile_id'), isFalse);
+
+        // 2. Reload stored profile_id: 'P1'; saving with empty profileText
+        // falls back to stored profile_id: 'P1'.
+        await ctrl.refresh();
+        for (var i = 0;
+            i < 40 &&
+                container
+                        .read(botPanelControllerProvider('bot_atlas'))
+                        .bot
+                        ?.defaultSelection
+                        ?.profileId !=
+                    'P1';
+            i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        expect(
+          container
+              .read(botPanelControllerProvider('bot_atlas'))
+              .bot
+              ?.defaultSelection
+              ?.profileId,
+          equals('P1'),
+        );
+        final okFallback = await ctrl.saveDefaultSelection(
+          ModelSelectionModeEnum.profile,
+          profileText: '   ',
+        );
+        expect(okFallback, isTrue);
+        expect(patchBodies, hasLength(2));
+        final secondSel =
+            patchBodies.last['default_selection'] as Map<String, Object?>;
+        expect(secondSel['mode'], equals('profile'));
+        expect(secondSel['profile_id'], equals('P1'));
+        expect(secondSel.containsKey('profile_text'), isFalse);
+
+        // 3. Providing BOTH explicit profileId and profileText fails with error.
+        final okBoth = await ctrl.saveDefaultSelection(
+          ModelSelectionModeEnum.profile,
+          profileId: 'P2',
+          profileText: 'also text',
+        );
+        expect(okBoth, isFalse);
+        expect(patchBodies, hasLength(2));
+        expect(
+          container.read(botPanelControllerProvider('bot_atlas')).actionError,
+          contains('not both'),
+        );
+      },
+    );
   });
 }

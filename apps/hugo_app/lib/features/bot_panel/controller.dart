@@ -529,27 +529,45 @@ class BotPanelController extends Notifier<BotPanelState> {
       case ModelSelectionModeEnum.cloud:
         selectionPayload = const <String, Object?>{'mode': 'cloud'};
       case ModelSelectionModeEnum.profile:
-        final cleanId =
-            (profileId ?? state.bot?.defaultSelection?.profileId ?? '').trim();
-        final cleanText =
-            (profileText ?? state.bot?.defaultSelection?.profileText ?? '')
-                .trim();
-        if (cleanId.isEmpty && cleanText.isEmpty) {
+        final explicitId = profileId?.trim() ?? '';
+        final explicitText = profileText?.trim() ?? '';
+        if (explicitId.isNotEmpty && explicitText.isNotEmpty) {
+          state = state.copyWith(
+            actionError:
+                'Choose a saved profile or profile text, not both.',
+          );
+          return false;
+        }
+        final stored = state.bot?.defaultSelection;
+        final storedId = stored?.profileId?.trim() ?? '';
+        final storedText = stored?.profileText?.trim() ?? '';
+        if (explicitText.isNotEmpty) {
+          selectionPayload = <String, Object?>{
+            'mode': 'profile',
+            'profile_text': explicitText,
+          };
+        } else if (explicitId.isNotEmpty) {
+          selectionPayload = <String, Object?>{
+            'mode': 'profile',
+            'profile_id': explicitId,
+          };
+        } else if (storedId.isNotEmpty) {
+          selectionPayload = <String, Object?>{
+            'mode': 'profile',
+            'profile_id': storedId,
+          };
+        } else if (storedText.isNotEmpty) {
+          selectionPayload = <String, Object?>{
+            'mode': 'profile',
+            'profile_text': storedText,
+          };
+        } else {
           state = state.copyWith(
             actionError:
                 'Profile mode requires a profile ID or profile preference text.',
           );
           return false;
         }
-        selectionPayload = cleanId.isNotEmpty
-            ? <String, Object?>{
-                'mode': 'profile',
-                'profile_id': cleanId,
-              }
-            : <String, Object?>{
-                'mode': 'profile',
-                'profile_text': cleanText,
-              };
       case ModelSelectionModeEnum.manual:
         final candidate = (modelRef ??
                 state.bot?.defaultSelection?.modelRef ??

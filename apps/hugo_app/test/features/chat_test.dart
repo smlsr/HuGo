@@ -1,4 +1,5 @@
 // Ticket: FL-CHAT
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -60,7 +61,7 @@ ResponseBody _jsonResponse(Object payload, {int status = 200}) {
   );
 }
 
-HugoApi _fakeHugoApi(_FakeHttpAdapter adapter) {
+HugoApi _fakeHugoApi(HttpClientAdapter adapter) {
   final dio = Dio(BaseOptions(baseUrl: 'https://hugo.localtest.me'))
     ..httpClientAdapter = adapter;
   return createHugoApiClient(dio);
@@ -807,7 +808,10 @@ void main() {
         );
         final forbiddenVersion = RegExp(r'''['"]0\.1\.0(\.\d+)?['"]''');
         final forbiddenRawHttp = RegExp(
-          r'''package:http/|\bHttpClient\s*\(|\bDio\s*\(''',
+          r'''package:http/|\bHttpClient\s*\(''',
+        );
+        final forbiddenApiDio = RegExp(
+          r'''\bdio\.\w+\([^)]*/api/v1/''',
         );
         final forbiddenDto = RegExp(r'factory\s+\w+\.fromJson\s*\(');
         final crossFeature = RegExp(
@@ -819,6 +823,7 @@ void main() {
           expect(forbiddenRole.hasMatch(src), isFalse, reason: file.path);
           expect(forbiddenVersion.hasMatch(src), isFalse, reason: file.path);
           expect(forbiddenRawHttp.hasMatch(src), isFalse, reason: file.path);
+          expect(forbiddenApiDio.hasMatch(src), isFalse, reason: file.path);
           expect(forbiddenDto.hasMatch(src), isFalse, reason: file.path);
           expect(crossFeature.hasMatch(src), isFalse, reason: file.path);
         }
@@ -982,5 +987,347 @@ void main() {
         expect(find.byKey(const Key('run-cancel')), findsNothing);
       },
     );
+
+    test(
+      'FL-CHAT AC2 chatBlobByteUploaderProvider uploads exact binary Uint8List bytes via unauthenticated Dio without Authorization, preserves signed Content-Type, handles 401 once, and rejects relative upload URLs',
+      () => HttpOverrides.runWithHttpOverrides(() async {
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+
+        final received =
+            <({String path, Map<String, String> headers, List<int> bytes})>[];
+        server.listen((HttpRequest req) async {
+          final body = await req.fold<List<int>>(
+            <int>[],
+            (List<int> acc, List<int> chunk) => acc..addAll(chunk),
+          );
+          final hdrs = <String, String>{};
+          req.headers.forEach((String name, List<String> values) {
+            hdrs[name.toLowerCase()] = values.join(', ');
+          });
+          received.add((path: req.uri.path, headers: hdrs, bytes: body));
+          req.response.statusCode =
+              req.uri.path == '/blob/denied' ? HttpStatus.unauthorized : HttpStatus.ok;
+          await req.response.close();
+        });
+
+        final tokenStore = InMemoryAuthTokenStore(
+          const AuthSessionTokens(
+            accessToken: 'secret-hugo-jwt',
+            refreshToken: 'secret-hugo-refresh',
+            accountId: '01J0000000000000000000ACME',
+          ),
+        );
+        addTearDown(tokenStore.dispose);
+
+        final container = ProviderContainer(
+          overrides: [
+            authTokenStoreProvider.overrideWithValue(tokenStore),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        final uploader = container.read(chatBlobByteUploaderProvider);
+        final binaryPayload = <int>[0, 255, 10, 13];
+
+        // 1. Exact binary bytes, stripped Authorization, preserved signed Content-Type.
+        await uploader(
+          uploadUrl: Uri.parse('http://127.0.0.1:${server.port}/blob/ok'),
+          method: 'PUT',
+          bytes: binaryPayload,
+          contentType: 'application/octet-stream',
+          headers: const <String, String>{
+            'Authorization': 'Bearer should-be-stripped',
+            'Content-Type': 'application/octet-stream; charset=binary',
+            'X-Goog-Meta-Test': 'ok',
+          },
+        );
+        expect(received, hasLength(1));
+        expect(received.single.path, equals('/blob/ok'));
+        expect(received.single.bytes, equals(binaryPayload));
+        expect(received.single.headers['authorization'], isNull);
+        expect(
+          received.single.headers['content-type'],
+          equals('application/octet-stream; charset=binary'),
+        );
+        expect(received.single.headers['x-goog-meta-test'], equals('ok'));
+        expect(received.single.headers['content-length'], equals('4'));
+
+        // 2. 401 from presigned blob host fails immediately with zero auth retry.
+        await expectLater(
+          uploader(
+            uploadUrl: Uri.parse('http://127.0.0.1:${server.port}/blob/denied'),
+            method: 'PUT',
+            bytes: binaryPayload,
+            contentType: 'application/octet-stream',
+            headers: const <String, String>{},
+          ),
+          throwsA(
+            isA<HugoApiException>().having(
+              (HugoApiException e) => e.statusCode,
+              'statusCode',
+              401,
+            ),
+          ),
+        );
+        expect(received, hasLength(2));
+        expect(received.last.path, equals('/blob/denied'));
+        expect(received.last.bytes, equals(binaryPayload));
+        expect(received.last.headers['authorization'], isNull);
+
+        // 3. Relative uploadUrl is rejected outright (never resolved against cloud API).
+        await expectLater(
+          uploader(
+            uploadUrl: Uri.parse('/api/v1/blobs/relative-upload'),
+            method: 'PUT',
+            bytes: binaryPayload,
+            contentType: 'application/octet-stream',
+            headers: const <String, String>{},
+          ),
+          throwsA(isA<HugoApiException>()),
+        );
+
+        // 4. attachFile rejects relative upload_url without calling uploader.
+        var uploaderCalled = false;
+        final cacheDb = HugoCacheDb.inMemory();
+        addTearDown(cacheDb.close);
+        final relAdapter = _FakeHttpAdapter((RequestOptions req) {
+          if (req.method == 'POST' && req.path == '/api/v1/blobs/uploads') {
+            return _jsonResponse(<String, Object?>{
+              'sha256': 'a' * 64,
+              'size': 4,
+              'content_type': 'application/octet-stream',
+              'created_at': '2026-12-12T12:00:00Z',
+              'exists': false,
+              'upload_url': '/relative/evil-path',
+              'upload_method': 'PUT',
+              'upload_headers': <String, String>{},
+            });
+          }
+          return _jsonResponse(const <String, Object?>{'items': <Object?>[]});
+        });
+        final relContainer = ProviderContainer(
+          overrides: [
+            hugoApiProvider.overrideWithValue(_fakeHugoApi(relAdapter)),
+            hugoCacheDbProvider.overrideWithValue(cacheDb),
+            chatAutoLoadProvider.overrideWithValue(false),
+            chatFilePickerProvider.overrideWithValue(
+              () async => ChatPickedFile(
+                name: 'secret.bin',
+                contentType: 'application/octet-stream',
+                bytes: binaryPayload,
+              ),
+            ),
+            chatBlobByteUploaderProvider.overrideWithValue(
+              ({
+                required Uri uploadUrl,
+                required String method,
+                required Map<String, String> headers,
+                required List<int> bytes,
+                required String contentType,
+              }) async {
+                uploaderCalled = true;
+              },
+            ),
+          ],
+        );
+        addTearDown(relContainer.dispose);
+        const routeKey = ChatRouteKey(
+          botId: 'bot_atlas',
+          conversationId: 'conv_1',
+        );
+        final ctrl = relContainer.read(chatControllerProvider(routeKey).notifier);
+        final ok = await ctrl.attachFile();
+        expect(ok, isFalse);
+        expect(uploaderCalled, isFalse);
+        expect(
+          relContainer.read(chatControllerProvider(routeKey)).actionError,
+          contains('absolute presigned URL'),
+        );
+      }, _RealHttpOverrides()),
+    );
+
+    test(
+      'FL-CHAT AC1 optimistic message reconciliation preserves duplicate text sends against pre-existing history and handles echo-during-await race',
+      () async {
+        final cacheDb = HugoCacheDb.inMemory();
+        addTearDown(cacheDb.close);
+
+        Completer<void>? racePostGate;
+        var postCount = 0;
+
+        final adapter = _AsyncHttpAdapter((RequestOptions req) async {
+          if (req.method == 'GET' &&
+              req.path == '/api/v1/conversations/conv_1/messages') {
+            return _jsonResponse(<String, Object?>{
+              'items': <Map<String, Object?>>[
+                <String, Object?>{
+                  'id': 'm1',
+                  'conversation_id': 'conv_1',
+                  'role': 'user',
+                  'blocks': <Map<String, Object?>>[
+                    <String, Object?>{'kind': 'text', 'text': 'ok'},
+                  ],
+                  'created_at': '2026-12-12T12:00:00Z',
+                },
+              ],
+            });
+          }
+          if (req.method == 'POST' &&
+              req.path == '/api/v1/conversations/conv_1/messages') {
+            postCount++;
+            if (postCount == 2 && racePostGate != null) {
+              await racePostGate.future;
+            }
+            return _jsonResponse(<String, Object?>{'id': 'conv_1'});
+          }
+          if (req.path == '/api/v1/bots/bot_atlas') {
+            return _jsonResponse(<String, Object?>{
+              'id': 'bot_atlas',
+              'name': 'Atlas',
+              'approval_mode': 'ask',
+            });
+          }
+          return _jsonResponse(const <String, Object?>{'items': <Object?>[]});
+        });
+
+        final container = ProviderContainer(
+          overrides: [
+            hugoApiProvider.overrideWithValue(_fakeHugoApi(adapter)),
+            hugoCacheDbProvider.overrideWithValue(cacheDb),
+            chatAutoLoadProvider.overrideWithValue(true),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        const routeKey = ChatRouteKey(
+          botId: 'bot_atlas',
+          conversationId: 'conv_1',
+        );
+        final ctrl = container.read(chatControllerProvider(routeKey).notifier);
+        for (var i = 0;
+            i < 40 &&
+                container
+                    .read(chatControllerProvider(routeKey))
+                    .stream
+                    .messages
+                    .isEmpty;
+            i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        expect(
+          container.read(chatControllerProvider(routeKey)).stream.messages.map(
+                (ChatMessageItem m) => m.id,
+              ),
+          equals(<String>['m1']),
+        );
+
+        // 1. Send duplicate "ok" after existing persisted "ok" (m1).
+        final ok1 = await ctrl.sendMessage('ok', const <HugoAttachment>[]);
+        expect(ok1, isTrue);
+
+        // Stream event that does NOT include a new persisted "ok" must keep
+        // the optimistic bubble (never falsely evicted by pre-existing m1).
+        ctrl.applyEvent(
+          RunStartedEvent(
+            accountId: 'acct_acme',
+            deviceId: 'dev_1',
+            seq: 1,
+            fence: 1,
+            at: DateTime.utc(2026, 12, 12, 12, 1),
+            botId: 'bot_atlas',
+            runId: 'run_dup_1',
+            conversationId: 'conv_1',
+            data: const RunStartedData(runId: 'run_dup_1', status: 'running'),
+          ),
+        );
+        final afterRunStart =
+            container.read(chatControllerProvider(routeKey)).stream.messages;
+        expect(afterRunStart, hasLength(2));
+        expect(afterRunStart.first.id, equals('m1'));
+        expect(afterRunStart.last.id, startsWith('local_'));
+
+        // Once the server echoes m2 ("ok"), the optimistic bubble drops leaving
+        // both persisted m1 and m2.
+        ctrl.applyEvent(
+          MessageCreatedEvent(
+            accountId: 'acct_acme',
+            deviceId: 'dev_1',
+            seq: 2,
+            fence: 1,
+            at: DateTime.utc(2026, 12, 12, 12, 1, 1),
+            botId: 'bot_atlas',
+            conversationId: 'conv_1',
+            data: const MessageCreatedData(
+              id: 'm2',
+              conversationId: 'conv_1',
+              role: 'user',
+              blocks: <EventMessageBlock>[
+                EventMessageBlock(kind: 'text', text: 'ok'),
+              ],
+            ),
+          ),
+        );
+        final afterEcho =
+            container.read(chatControllerProvider(routeKey)).stream.messages;
+        expect(
+          afterEcho.map((ChatMessageItem m) => m.id),
+          equals(<String>['m1', 'm2']),
+        );
+
+        // 2. Echo-during-await race: m3 arrives BEFORE POST resolves.
+        racePostGate = Completer<void>();
+        final raceSend = ctrl.sendMessage('race-msg', const <HugoAttachment>[]);
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+
+        ctrl.applyEvent(
+          MessageCreatedEvent(
+            accountId: 'acct_acme',
+            deviceId: 'dev_1',
+            seq: 3,
+            fence: 1,
+            at: DateTime.utc(2026, 12, 12, 12, 2),
+            botId: 'bot_atlas',
+            conversationId: 'conv_1',
+            data: const MessageCreatedData(
+              id: 'm3',
+              conversationId: 'conv_1',
+              role: 'user',
+              blocks: <EventMessageBlock>[
+                EventMessageBlock(kind: 'text', text: 'race-msg'),
+              ],
+            ),
+          ),
+        );
+        racePostGate.complete();
+        expect(await raceSend, isTrue);
+
+        final afterRace =
+            container.read(chatControllerProvider(routeKey)).stream.messages;
+        expect(
+          afterRace.map((ChatMessageItem m) => m.id),
+          equals(<String>['m1', 'm2', 'm3']),
+        );
+      },
+    );
   });
+}
+
+class _RealHttpOverrides extends HttpOverrides {}
+
+class _AsyncHttpAdapter implements HttpClientAdapter {
+  _AsyncHttpAdapter(this._handler);
+
+  final Future<ResponseBody> Function(RequestOptions options) _handler;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) =>
+      _handler(options);
+
+  @override
+  void close({bool force = false}) {}
 }

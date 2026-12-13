@@ -12,7 +12,9 @@ import '../../app/auth_state.dart';
 import '../../app/screen_state.dart';
 import '../../data/data.dart';
 import '../../platform/build_info.dart';
-import 'pkce.dart';
+import '../auth_loopback/loopback_server.dart';
+import '../auth_loopback/pkce.dart';
+import 'browser_urls.dart';
 
 /// Outcome of an authentication step: an active [Session], a HTTP 202
 /// multi-account [ChooserChallenge] (`AUTH-LOGIN-CHOOSER`), or an external
@@ -143,9 +145,10 @@ abstract interface class LoginAuthGateway {
 }
 
 /// Callback that binds an ephemeral loopback callback server on `127.0.0.1:0`.
-typedef LoginLoopbackServerBinder = Future<LoopbackHandoffServer> Function({
+typedef LoginLoopbackServerBinder = Future<LoopbackAuthServer> Function({
   required Uri cloudBaseUri,
-  required String expectedState,
+  required String state,
+  required String handoffKey,
 });
 
 /// Production gateway wired strictly to generated [HugoApi] and
@@ -237,7 +240,9 @@ class ApiLoginAuthGateway implements LoginAuthGateway {
   ) async {
     try {
       final resp = await _authApi.login(
-        requestBody: requestBody,
+        loginRequest: LoginRequest.fromJson(
+          Map<String, dynamic>.from(requestBody),
+        ),
         idempotencyKey: resolveIdempotencyKey(null),
         validateStatus: _acceptNonChooser2xx,
       );
@@ -508,31 +513,44 @@ final loginAuthGatewayProvider = Provider<LoginAuthGateway>((ref) {
   );
 });
 
+final RegExp _unsafeBrowserUrlChars = RegExp(r'[\s"<>^`{|}]');
+
+/// Resolves the OS-specific non-shell command vector for opening [uri] in the
+/// system browser without invoking `cmd.exe` or a POSIX shell.
+@visibleForTesting
+List<String>? systemBrowserCommand(Uri uri, {required String os}) {
+  final scheme = uri.scheme.toLowerCase();
+  if ((scheme != 'https' && scheme != 'http') || uri.host.isEmpty) {
+    return null;
+  }
+  final url = uri.toString();
+  if (_unsafeBrowserUrlChars.hasMatch(url)) {
+    return null;
+  }
+  return switch (os) {
+    'macos' => <String>['open', url],
+    'linux' => <String>['xdg-open', url],
+    'windows' => <String>['rundll32', 'url.dll,FileProtocolHandler', url],
+    _ => null,
+  };
+}
+
 Future<bool> defaultSystemBrowserLauncher(Uri uri) async {
   // Never spawn an external OS browser inside headless flutter_test runs.
   if (HttpOverrides.current != null) return true;
-  final scheme = uri.scheme.toLowerCase();
-  if (scheme != 'https' && scheme != 'http') return false;
+  final cmd = systemBrowserCommand(uri, os: Platform.operatingSystem);
+  if (cmd == null || cmd.isEmpty) return false;
   try {
-    if (Platform.isMacOS) {
-      await Process.start('open', <String>[uri.toString()]);
-      return true;
-    }
-    if (Platform.isLinux) {
-      await Process.start('xdg-open', <String>[uri.toString()]);
-      return true;
-    }
-    if (Platform.isWindows) {
-      await Process.start(
-        'cmd',
-        <String>['/c', 'start', '', uri.toString()],
-      );
-      return true;
-    }
+    await Process.start(
+      cmd.first,
+      cmd.sublist(1),
+      runInShell: false,
+      mode: ProcessStartMode.detached,
+    );
+    return true;
   } catch (_) {
     return false;
   }
-  return false;
 }
 
 final loginBrowserLauncherProvider = Provider<LoginBrowserLauncher>(
@@ -540,12 +558,11 @@ final loginBrowserLauncherProvider = Provider<LoginBrowserLauncher>(
 );
 
 final loginLoopbackServerBinderProvider = Provider<LoginLoopbackServerBinder>(
-  (ref) => LoopbackHandoffServer.bind,
+  (ref) => LoopbackAuthServer.bind,
 );
 
 /// Feature gate for CR-017 browser loopback handoff (`CAP-AUTH-WEB-LOOPBACK`).
-/// Even when enabled, `501 not_implemented` from a backend where the capability
-/// has not yet landed degrades gracefully to standard SSO / fallback guidance.
+/// Even when enabled, HTTP `501` degrades gracefully to direct SSO guidance.
 final loginLoopbackHandoffEnabledProvider = Provider<bool>((ref) => true);
 
 final loginLoopbackRetryProvider = Provider<LoginLoopbackRetry>(
@@ -560,7 +577,7 @@ final loginNonProdTokenEnabledProvider = Provider<bool>(
 
 /// Riverpod controller powering `S01` Sign in (`FL-LOGIN`).
 class LoginController extends Notifier<LoginState> {
-  LoopbackHandoffServer? _loopbackServer;
+  LoopbackAuthServer? _loopbackServer;
   int _handoffGeneration = 0;
 
   @override
@@ -580,6 +597,17 @@ class LoginController extends Notifier<LoginState> {
       return LoginState.initial().copyWith(status: HugoScreenStatus.offline);
     }
     return LoginState.initial();
+  }
+
+  bool _isCurrent(int generation) =>
+      ref.mounted && generation == _handoffGeneration;
+
+  Future<void> _releaseServer(LoopbackAuthServer? server) async {
+    if (server == null) return;
+    if (identical(_loopbackServer, server)) {
+      _loopbackServer = null;
+    }
+    await server.close();
   }
 
   Future<void> _closeLoopbackServer() async {
@@ -721,8 +749,9 @@ class LoginController extends Notifier<LoginState> {
   }
 
   /// Initiates a CR-017 PKCE S256 web-login app handoff (`startAppAuthHandoff`),
-  /// binding an ephemeral `127.0.0.1:0` loopback HTTP receiver when
-  /// [callbackMode] is `loopback_post`, validating `state_key`/`state` and
+  /// binding an ephemeral `127.0.0.1:0` loopback HTTP receiver via
+  /// `features/auth_loopback` [LoopbackAuthServer] when [callbackMode] is
+  /// `loopback_post`, validating `X-Hugo-Handoff-Key`, `state`, and
   /// `handoff_id`, and passing [idp] to the browser login URL.
   Future<bool> startLoopbackHandoff({
     String? idp,
@@ -742,18 +771,17 @@ class LoginController extends Notifier<LoginState> {
 
     final generation = ++_handoffGeneration;
     await _closeLoopbackServer();
-    if (!ref.mounted || generation != _handoffGeneration) return false;
+    if (!_isCurrent(generation)) return false;
 
     final gateway = ref.read(loginAuthGatewayProvider);
     final launcher = ref.read(loginBrowserLauncherProvider);
     final endpoint = ref.read(hugoEndpointProvider);
     final buildInfo = ref.read(buildInfoProvider);
-    final pkce = generateLoginPkcePair();
-    final correlationState = generateLoginState();
-    final handoffKey = generateHandoffKey();
-    final handoffKeyHash = computeHandoffKeyHash(handoffKey);
+    final pkce = generatePkcePair();
+    final correlationState = generateStateKey();
+    final keyPair = generateHandoffKeyPair();
 
-    LoopbackHandoffServer? server;
+    LoopbackAuthServer? server;
     int? boundPort;
     String? callbackUrl;
     var effectiveMode = callbackMode;
@@ -763,16 +791,21 @@ class LoginController extends Notifier<LoginState> {
         final binder = ref.read(loginLoopbackServerBinderProvider);
         server = await binder(
           cloudBaseUri: endpoint.baseUri,
-          expectedState: correlationState,
+          state: correlationState,
+          handoffKey: keyPair.key,
         );
-        if (!ref.mounted || generation != _handoffGeneration) {
-          await server.close();
+        if (!_isCurrent(generation)) {
+          await _releaseServer(server);
           return false;
         }
         _loopbackServer = server;
-        boundPort = server.port;
+        boundPort = server.callbackUri.port;
         callbackUrl = server.callbackUri.toString();
       } catch (_) {
+        if (!_isCurrent(generation)) {
+          await _releaseServer(server);
+          return false;
+        }
         effectiveMode = AppAuthCallbackMode.AppAuthCallbackModeManualCode;
       }
     } else if (callbackMode == AppAuthCallbackMode.AppAuthCallbackModeDeepLink) {
@@ -793,24 +826,24 @@ class LoginController extends Notifier<LoginState> {
           codeChallengeMethod:
               AppAuthHandoffStartRequestCodeChallengeMethodEnum.S256,
           state: correlationState,
-          handoffKeyHash: handoffKeyHash,
+          handoffKeyHash: keyPair.hash,
           appVersion: buildInfo.version,
         ),
       );
-      if (!ref.mounted || generation != _handoffGeneration) {
-        await _closeLoopbackServer();
+      if (!_isCurrent(generation)) {
+        await _releaseServer(server);
         return false;
       }
       server?.setExpectedHandoffId(resp.handoffId);
 
       final authorizeUri = buildAuthorizeUriWithFragment(
         resp.authorizeUrl,
-        handoffKey,
+        keyPair.key,
         idp: idp,
       );
       final launched = await launcher(authorizeUri);
-      if (!ref.mounted || generation != _handoffGeneration) {
-        await _closeLoopbackServer();
+      if (!_isCurrent(generation)) {
+        await _releaseServer(server);
         return false;
       }
       final session = LoginHandoffSession(
@@ -819,7 +852,7 @@ class LoginController extends Notifier<LoginState> {
         callbackMode: resp.callbackMode,
         codeVerifier: pkce.verifier,
         state: correlationState,
-        handoffKey: handoffKey,
+        handoffKey: keyPair.key,
         expiresAt: resp.expiresAt,
         loopbackPort: boundPort,
         callbackUrl: callbackUrl,
@@ -839,34 +872,42 @@ class LoginController extends Notifier<LoginState> {
       }
       return true;
     } on HugoApiException catch (err) {
-      await _closeLoopbackServer();
-      if (!ref.mounted) return false;
+      await _releaseServer(server);
+      if (!_isCurrent(generation)) return false;
       if (err.statusCode == 501) {
         state = state.copyWith(
           busy: false,
           status: HugoScreenStatus.ready,
           clearError: true,
           noticeMessage:
-              'Browser loopback handoff is not enabled on this server yet (501). Use direct SSO sign-in.',
+              'Browser loopback handoff is not enabled on this server (501). Use direct SSO sign-in.',
         );
         return false;
       }
       _recordFailure(err, outcome: 'login_handoff_start_failed');
       return false;
+    } catch (_) {
+      await _releaseServer(server);
+      if (!_isCurrent(generation)) return false;
+      state = state.copyWith(
+        busy: false,
+        status: HugoScreenStatus.error,
+        errorMessage: 'Browser sign-in could not be started. Retry or use SSO.',
+      );
+      return false;
     }
   }
 
   Future<void> _awaitLoopbackCallback(
-    LoopbackHandoffServer server,
+    LoopbackAuthServer server,
     int generation,
   ) async {
     final payload = await server.onCallback;
-    if (payload == null || !ref.mounted || generation != _handoffGeneration) {
+    await _releaseServer(server);
+    if (payload == null || !_isCurrent(generation)) {
       return;
     }
-    await _closeLoopbackServer();
-    if (!ref.mounted || generation != _handoffGeneration) return;
-    await exchangeHandoffCode(payload.exchangeCode);
+    await _exchange(payload.exchangeCode, generation: generation);
   }
 
   /// Records a completed handoff payload (for `/auth/app-complete` manual
@@ -940,9 +981,27 @@ class LoginController extends Notifier<LoginState> {
   /// Exchanges a one-time manual code or loopback `exchange_code` for a
   /// [Session] (`exchangeAppAuthHandoff`).
   Future<bool> exchangeHandoffCode(String code) async {
+    if (state.busy) return false;
+    return _exchange(code, generation: _handoffGeneration);
+  }
+
+  Future<bool> _exchange(
+    String code, {
+    required int generation,
+  }) async {
+    if (!_isCurrent(generation)) return false;
     final trimmed = code.trim();
     final handoff = state.handoff;
-    if (trimmed.isEmpty || handoff == null || state.busy) return false;
+    if (trimmed.isEmpty || handoff == null) return false;
+    if (handoff.codeVerifier.trim().isEmpty ||
+        handoff.handoffKey.trim().isEmpty) {
+      state = state.copyWith(
+        busy: false,
+        status: HugoScreenStatus.error,
+        errorMessage: 'Start sign-in again to complete browser handoff.',
+      );
+      return false;
+    }
     state = state.copyWith(busy: true, clearError: true, clearNotice: true);
 
     final gateway = ref.read(loginAuthGatewayProvider);
@@ -956,11 +1015,19 @@ class LoginController extends Notifier<LoginState> {
           handoffKey: handoff.handoffKey,
         ),
       );
-      if (!ref.mounted) return false;
-      return await _finalizeSession(session);
+      if (!_isCurrent(generation)) return false;
+      return await _finalizeSession(session, expectedGeneration: generation);
     } on HugoApiException catch (err) {
-      if (!ref.mounted) return false;
+      if (!_isCurrent(generation)) return false;
       _recordFailure(err, outcome: 'login_handoff_exchange_failed');
+      return false;
+    } catch (_) {
+      if (!_isCurrent(generation)) return false;
+      state = state.copyWith(
+        busy: false,
+        status: HugoScreenStatus.error,
+        errorMessage: 'Sign-in exchange failed. Start sign-in again.',
+      );
       return false;
     }
   }
@@ -999,6 +1066,7 @@ class LoginController extends Notifier<LoginState> {
     final gateway = ref.read(loginAuthGatewayProvider);
     try {
       final outcome = await gateway.loginWithToken(<String, Object?>{
+        'auth_type': 'test',
         'token': trimmed,
         if (accountSlug != null && accountSlug.trim().isNotEmpty)
           'account_slug': accountSlug.trim(),
@@ -1035,6 +1103,8 @@ class LoginController extends Notifier<LoginState> {
 
   /// Resets an error state back to the provider list (`login-error-retry`).
   void retryFromError() {
+    _handoffGeneration++;
+    unawaited(_closeLoopbackServer());
     state = state.copyWith(
       status: state.providers.isEmpty
           ? HugoScreenStatus.empty
@@ -1093,7 +1163,10 @@ class LoginController extends Notifier<LoginState> {
     }
   }
 
-  Future<bool> _finalizeSession(Session session) async {
+  Future<bool> _finalizeSession(
+    Session session, {
+    int? expectedGeneration,
+  }) async {
     final gateway = ref.read(loginAuthGatewayProvider);
     Me? me;
     try {
@@ -1102,6 +1175,9 @@ class LoginController extends Notifier<LoginState> {
       me = null;
     }
     if (!ref.mounted) return false;
+    if (expectedGeneration != null && !_isCurrent(expectedGeneration)) {
+      return false;
+    }
     final accountId = me?.accountId ?? session.accountId ?? '';
     final userId = me?.userId ?? session.userId;
     final displayName =

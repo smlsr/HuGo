@@ -25,7 +25,7 @@ class _BotPanelAdapter implements HttpClientAdapter {
     Stream<Uint8List>? requestStream,
     Future<void>? cancelFuture,
   ) async {
-    if (options.method == 'PATCH' && options.path == '/api/v1/bots/bot_atlas') {
+    if (options.method == 'PATCH' && options.path == '/api/v1/bots/$seedBotId') {
       final raw = options.data is Map
           ? Map<String, Object?>.from(options.data as Map)
           : (options.data is String
@@ -36,11 +36,11 @@ class _BotPanelAdapter implements HttpClientAdapter {
       patchBodies.add(raw);
       return ResponseBody.fromString(
         jsonEncode(<String, Object?>{
-          'id': 'bot_atlas',
+          'id': seedBotId,
           'name': 'atlas',
           'version': 4,
           'approval_mode': raw['approval_mode'] ?? 'ask',
-          'placement': 'host',
+          'placement': 'local',
           'models': raw['models'] ??
               <String, Object?>{
                 'main': 'cloud:xai/grok-4',
@@ -58,13 +58,13 @@ class _BotPanelAdapter implements HttpClientAdapter {
     }
 
     final Object payload;
-    if (options.path == '/api/v1/bots/bot_atlas') {
+    if (options.path == '/api/v1/bots/$seedBotId') {
       payload = <String, Object?>{
-        'id': 'bot_atlas',
+        'id': seedBotId,
         'name': 'atlas',
         'version': 3,
         'approval_mode': 'ask',
-        'placement': 'host',
+        'placement': 'local',
         'models': <String, Object?>{
           'main': 'cloud:xai/grok-4',
           'upkeep': <String, Object?>{
@@ -73,7 +73,7 @@ class _BotPanelAdapter implements HttpClientAdapter {
           },
         },
       };
-    } else if (options.path == '/api/v1/bots/bot_atlas/grants') {
+    } else if (options.path == '/api/v1/bots/$seedBotId/grants') {
       payload = <String, Object?>{'grants': <Object?>[]};
     } else if (options.path == '/api/v1/models') {
       payload = <String, Object?>{'items': <Object?>[]};
@@ -98,7 +98,7 @@ void main() {
   ensureIntegrationBinding();
 
   testWidgets(
-    'FL-BOT-PANEL integration: owner@acme.test loads real bot panel, updates approval mode with base_version, and opens /browser-backends?bot=bot_atlas',
+    'FL-BOT-PANEL integration: owner@acme.test loads real bot panel, updates approval mode with base_version, and opens /browser-backends?bot=$seedBotId',
     (WidgetTester tester) async {
       configureIntegrationViewport(tester);
 
@@ -107,19 +107,26 @@ void main() {
       final cacheDb = HugoCacheDb.inMemory();
       addTearDown(cacheDb.close);
 
+      final panelLocation = HugoRoutes.botPanelPath(seedBotId);
+
       if (isLiveStackIntegration) {
         await tester.pumpWidget(
           ProviderScope(
             overrides: buildLiveStackOverrides(
-              initialLocation: '/bots/bot_atlas/panel',
+              initialLocation: panelLocation,
               tokenStore: tokenStore,
               cacheDb: cacheDb,
             ).cast(),
             child: const HugoApp(),
           ),
         );
-        await tester.pumpAndSettle();
+        await pumpUntilFound(
+          tester,
+          find.byKey(const Key('screen-state-ready')),
+        );
         expect(find.byKey(const Key('bot-panel-page')), findsOneWidget);
+        expectScreenReady(tester);
+        expect(find.textContaining('atlas'), findsWidgets);
         return;
       }
 
@@ -140,9 +147,7 @@ void main() {
                 buildDate: '2026-12-12T12:00:00Z',
               ),
             ),
-            initialRouteLocationProvider.overrideWithValue(
-              '/bots/bot_atlas/panel',
-            ),
+            initialRouteLocationProvider.overrideWithValue(panelLocation),
             authTokenStoreProvider.overrideWithValue(tokenStore),
             hugoCacheDbProvider.overrideWithValue(cacheDb),
             hugoApiProvider.overrideWithValue(createHugoApiClient(dio)),
@@ -174,6 +179,9 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+
+      expectScreenReady(tester);
+      expect(find.textContaining('atlas'), findsWidgets);
 
       await tester.tap(find.byKey(const Key('bot-mode-pick')));
       await tester.pumpAndSettle();

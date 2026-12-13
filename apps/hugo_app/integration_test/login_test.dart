@@ -38,7 +38,7 @@ class _SeedOwnerLoginGateway implements LoginAuthGateway {
       const AuthSessionTokens(
         accessToken: 'tok_owner_acme',
         refreshToken: 'ref_owner_acme',
-        accountId: 'acct_acme',
+        accountId: seedAccountId,
       ),
     );
     return LoginSessionOutcome(
@@ -46,7 +46,7 @@ class _SeedOwnerLoginGateway implements LoginAuthGateway {
         sessionId: 'sess_owner',
         accessToken: 'tok_owner_acme',
         refreshToken: 'ref_owner_acme',
-        accountId: 'acct_acme',
+        accountId: seedAccountId,
       ),
     );
   }
@@ -82,8 +82,8 @@ class _SeedOwnerLoginGateway implements LoginAuthGateway {
         userId: 'usr_owner',
         sub: 'sub_owner',
         email: 'owner@acme.test',
-        accountId: 'acct_acme',
-        acct: 'acct_acme',
+        accountId: seedAccountId,
+        acct: seedAccountId,
         domain: 'acme.test',
         displayName: 'Acme Owner',
       );
@@ -122,7 +122,7 @@ class _SeedOwnerLoginGateway implements LoginAuthGateway {
         sessionId: 'sess_owner',
         accessToken: 'tok_owner_acme',
         refreshToken: 'ref_owner_acme',
-        accountId: 'acct_acme',
+        accountId: seedAccountId,
       );
 }
 
@@ -137,9 +137,9 @@ class _LoginRosterAdapter implements HttpClientAdapter {
       '/api/v1/bots' => <String, Object?>{
           'items': <Map<String, Object?>>[
             <String, Object?>{
-              'id': 'bot_atlas',
+              'id': seedBotId,
               'name': 'atlas',
-              'placement': 'host',
+              'placement': 'local',
               'approval_mode': 'ask',
             },
           ],
@@ -169,7 +169,7 @@ void main() {
       configureIntegrationViewport(tester);
 
       final tokenStore = createIntegrationTokenStore(
-        signedIn: isLiveStackIntegration && liveStackBearerToken.isNotEmpty,
+        signedIn: isLiveStackIntegration,
       );
       addTearDown(tokenStore.dispose);
       final cacheDb = HugoCacheDb.inMemory();
@@ -186,12 +186,13 @@ void main() {
             child: const HugoApp(),
           ),
         );
-        await tester.pumpAndSettle();
-        if (liveStackBearerToken.isNotEmpty) {
-          expect(find.byKey(const Key('roster-page')), findsOneWidget);
-        } else {
-          expect(find.byKey(const Key('login-page')), findsOneWidget);
-        }
+        await pumpUntilFound(
+          tester,
+          find.byKey(const Key('roster-row-$seedBotId')),
+        );
+        expect(find.byKey(const Key('roster-page')), findsOneWidget);
+        expectScreenReady(tester);
+        expect(find.byKey(const Key('roster-row-$seedBotId')), findsOneWidget);
         return;
       }
 
@@ -259,7 +260,8 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byKey(const Key('roster-page')), findsOneWidget);
-      expect(find.byKey(const Key('roster-row-bot_atlas')), findsOneWidget);
+      expectScreenReady(tester);
+      expect(find.byKey(const Key('roster-row-$seedBotId')), findsOneWidget);
     },
   );
 }

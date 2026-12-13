@@ -1,4 +1,5 @@
 // Ticket: FL-LOGIN
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -9,8 +10,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hugo_api/hugo_api.dart';
 import 'package:hugo_app/app/screen_state.dart';
 import 'package:hugo_app/data/data.dart';
+import 'package:hugo_app/features/auth_loopback/loopback_server.dart';
+import 'package:hugo_app/features/auth_loopback/pkce.dart';
+import 'package:hugo_app/features/login/browser_urls.dart';
 import 'package:hugo_app/features/login/controller.dart';
-import 'package:hugo_app/features/login/pkce.dart';
 import 'package:hugo_app/features/login/screen.dart';
 import 'package:hugo_ui/hugo_ui.dart';
 import 'package:material_ui/material_ui.dart';
@@ -114,6 +117,9 @@ class _FakeLoginAuthGateway implements LoginAuthGateway {
       <AppAuthHandoffExchangeRequest>[];
   int meCalls = 0;
   Object? nextHandoffStartError;
+  Future<AppAuthHandoffStartResponse> Function(
+    AppAuthHandoffStartRequest request,
+  )? onStartAppAuthHandoff;
 
   Future<void> _persistSession(Session s) async {
     if (s.accessToken != null && s.accessToken!.isNotEmpty) {
@@ -230,6 +236,10 @@ class _FakeLoginAuthGateway implements LoginAuthGateway {
     AppAuthHandoffStartRequest request,
   ) async {
     handoffStartRequests.add(request);
+    final custom = onStartAppAuthHandoff;
+    if (custom != null) {
+      return custom(request);
+    }
     if (nextHandoffStartError != null) throw nextHandoffStartError!;
     return nextHandoffStart ??
         AppAuthHandoffStartResponse(
@@ -454,19 +464,19 @@ void main() {
         expect(launchedUris.first.fragment, startsWith('handoff_key='));
 
         // Verify PKCE and loopback URL invariants directly.
-        final pair = generateLoginPkcePair();
+        final pair = generatePkcePair();
         expect(
-          computeLoginS256Challenge(pair.verifier),
+          computeS256Challenge(pair.verifier),
           equals(pair.challenge),
         );
         expect(
-          isValidLoopbackCallbackUri(
+          validateLoopbackCallbackUri(
             Uri.parse('http://127.0.0.1:${startReq.loopbackPort}/auth/callback'),
           ),
           isTrue,
         );
         expect(
-          isValidLoopbackCallbackUri(Uri.parse('https://evil.example/cb')),
+          validateLoopbackCallbackUri(Uri.parse('https://evil.example/cb')),
           isFalse,
         );
 
@@ -715,30 +725,58 @@ void main() {
     );
 
     test(
-      'FL-LOGIN AC3 LoopbackHandoffServer binds ephemeral 127.0.0.1:0, enforces exact-origin CORS + state_key, and exchanges code',
+      'FL-LOGIN AC3 LoginController.startLoopbackHandoff uses shared LoopbackAuthServer with exact-origin CORS, X-Hugo-Handoff-Key header, and exchanges code',
       () async {
-        final server = await LoopbackHandoffServer.bind(
-          cloudBaseUri: Uri.parse('https://hugo.localtest.me'),
-          expectedState: 'st_expected_123',
-        );
-        addTearDown(server.close);
-        server.setExpectedHandoffId('hoff_live_1');
+        final tokenStore = InMemoryAuthTokenStore();
+        addTearDown(tokenStore.dispose);
+        final gateway = _FakeLoginAuthGateway(tokenStore);
+        final launchedUris = <Uri>[];
 
-        expect(server.port, greaterThan(0));
-        expect(server.port, isNot(43123));
+        final container = ProviderContainer(
+          overrides: [
+            loginAuthGatewayProvider.overrideWithValue(gateway),
+            authTokenStoreProvider.overrideWithValue(tokenStore),
+            loginAutoLoadProvidersProvider.overrideWithValue(false),
+            loginLoopbackHandoffEnabledProvider.overrideWithValue(true),
+            loginBrowserLauncherProvider.overrideWithValue((Uri uri) async {
+              launchedUris.add(uri);
+              return true;
+            }),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        final ctrl = container.read(loginControllerProvider.notifier);
+        final started = await ctrl.startLoopbackHandoff(idp: 'okta');
+        expect(started, isTrue);
+
+        expect(gateway.handoffStartRequests, hasLength(1));
+        final startReq = gateway.handoffStartRequests.single;
+        final port = startReq.loopbackPort!;
+        expect(port, greaterThan(0));
+        expect(port, isNot(43123));
+
+        expect(launchedUris, hasLength(1));
+        final launched = launchedUris.single;
+        expect(launched.queryParameters.containsKey('handoff_key'), isFalse);
+        final handoffKey = Uri.splitQueryString(launched.fragment)['handoff_key'];
+        expect(handoffKey, isNotNull);
+        expect(handoffKey, isNotEmpty);
+        expect(sha256Hex(handoffKey!), equals(startReq.handoffKeyHash));
 
         // Disallowed origin rejected with 403.
         final badOrigin = await _rawLoopbackHttp(
-          port: server.port,
+          port: port,
           method: 'OPTIONS',
           path: kLoopbackCallbackPath,
           headers: const <String, String>{'Origin': 'https://evil.example'},
         );
         expect(badOrigin, startsWith('HTTP/1.1 403'));
 
-        // Exact origin OPTIONS succeeds with exact ACAO (never *).
+        // Exact origin OPTIONS succeeds with exact ACAO (never *) and allows
+        // X-Hugo-Handoff-Key.
         final preflight = await _rawLoopbackHttp(
-          port: server.port,
+          port: port,
           method: 'OPTIONS',
           path: kLoopbackCallbackPath,
           headers: const <String, String>{'Origin': 'https://hugo.localtest.me'},
@@ -748,10 +786,14 @@ void main() {
           preflight.toLowerCase(),
           contains('access-control-allow-origin: https://hugo.localtest.me'),
         );
+        expect(
+          preflight.toLowerCase(),
+          contains('x-hugo-handoff-key'),
+        );
 
-        // Wrong state_key rejected with 403.
-        final badState = await _rawLoopbackHttp(
-          port: server.port,
+        // Missing X-Hugo-Handoff-Key header rejected with 403.
+        final missingHeader = await _rawLoopbackHttp(
+          port: port,
           method: 'POST',
           path: kLoopbackCallbackPath,
           headers: const <String, String>{
@@ -759,35 +801,281 @@ void main() {
             'Content-Type': 'application/json',
           },
           body: jsonEncode(<String, Object?>{
+            'handoff_id': 'hoff_1',
             'exchange_code': 'EXCH-1',
-            'state_key': 'wrong_state',
-            'handoff_id': 'hoff_live_1',
+            'state': startReq.state,
           }),
         );
-        expect(badState, startsWith('HTTP/1.1 403'));
+        expect(missingHeader, startsWith('HTTP/1.1 403'));
 
-        // Valid POST returns 200 {"status":"received"} and completes onCallback.
-        final okResp = await _rawLoopbackHttp(
-          port: server.port,
+        // Wrong X-Hugo-Handoff-Key header rejected with 403.
+        final wrongHeader = await _rawLoopbackHttp(
+          port: port,
           method: 'POST',
           path: kLoopbackCallbackPath,
           headers: const <String, String>{
             'Origin': 'https://hugo.localtest.me',
             'Content-Type': 'application/json',
+            kHandoffKeyHeader: 'hk_wrong_key',
           },
           body: jsonEncode(<String, Object?>{
+            'handoff_id': 'hoff_1',
+            'exchange_code': 'EXCH-1',
+            'state': startReq.state,
+          }),
+        );
+        expect(wrongHeader, startsWith('HTTP/1.1 403'));
+
+        // Legacy state_key-only body (missing `state`) rejected with 403.
+        final stateKeyOnly = await _rawLoopbackHttp(
+          port: port,
+          method: 'POST',
+          path: kLoopbackCallbackPath,
+          headers: <String, String>{
+            'Origin': 'https://hugo.localtest.me',
+            'Content-Type': 'application/json',
+            kHandoffKeyHeader: handoffKey,
+          },
+          body: jsonEncode(<String, Object?>{
+            'handoff_id': 'hoff_1',
+            'exchange_code': 'EXCH-1',
+            'state_key': startReq.state,
+          }),
+        );
+        expect(stateKeyOnly, startsWith('HTTP/1.1 403'));
+
+        // Valid POST returns 200 {"status":"received"} and triggers exchange.
+        final okResp = await _rawLoopbackHttp(
+          port: port,
+          method: 'POST',
+          path: kLoopbackCallbackPath,
+          headers: <String, String>{
+            'Origin': 'https://hugo.localtest.me',
+            'Content-Type': 'application/json',
+            kHandoffKeyHeader: handoffKey,
+          },
+          body: jsonEncode(<String, Object?>{
+            'handoff_id': 'hoff_1',
             'exchange_code': 'EXCH-OK',
-            'state_key': 'st_expected_123',
-            'handoff_id': 'hoff_live_1',
+            'state': startReq.state,
           }),
         );
         expect(okResp, startsWith('HTTP/1.1 200'));
         expect(okResp, contains('{"status":"received"}'));
 
-        final payload = await server.onCallback;
-        expect(payload, isNotNull);
-        expect(payload!.exchangeCode, equals('EXCH-OK'));
-        expect(payload.state, equals('st_expected_123'));
+        for (var i = 0; i < 40 && gateway.handoffExchangeRequests.isEmpty; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        expect(gateway.handoffExchangeRequests, hasLength(1));
+        final exch = gateway.handoffExchangeRequests.single;
+        expect(exch.handoffId, equals('hoff_1'));
+        expect(exch.exchangeCode, equals('EXCH-OK'));
+        expect(exch.state, equals(startReq.state));
+        expect(exch.handoffKey, equals(handoffKey));
+        expect(
+          computeS256Challenge(exch.codeVerifier),
+          equals(startReq.codeChallenge),
+        );
+        expect(container.read(loginControllerProvider).signedInMe, isNotNull);
+      },
+    );
+
+    test(
+      'FL-LOGIN AC3 systemBrowserCommand launches Windows URLs via rundll32 without cmd /c shell injection and replaces fragment cleanly',
+      () {
+        final uri = Uri.parse(
+          'https://hugo.localtest.me/login?a=1&b=2#handoff_key=hk_x',
+        );
+        final winCmd = systemBrowserCommand(uri, os: 'windows');
+        expect(
+          winCmd,
+          equals(<String>[
+            'rundll32',
+            'url.dll,FileProtocolHandler',
+            'https://hugo.localtest.me/login?a=1&b=2#handoff_key=hk_x',
+          ]),
+        );
+        expect(winCmd!.first.toLowerCase(), isNot(equals('cmd')));
+        expect(winCmd.map((String s) => s.toLowerCase()), isNot(contains('/c')));
+
+        expect(
+          systemBrowserCommand(uri, os: 'macos'),
+          equals(<String>['open', uri.toString()]),
+        );
+        expect(
+          systemBrowserCommand(uri, os: 'linux'),
+          equals(<String>['xdg-open', uri.toString()]),
+        );
+
+        // Rejects non-http(s), empty host, and shell metacharacters.
+        expect(
+          systemBrowserCommand(Uri.parse('javascript:alert(1)'), os: 'windows'),
+          isNull,
+        );
+        expect(
+          systemBrowserCommand(Uri.parse('file:///etc/passwd'), os: 'linux'),
+          isNull,
+        );
+        expect(
+          systemBrowserCommand(Uri(scheme: 'https', host: ''), os: 'windows'),
+          isNull,
+        );
+        expect(
+          systemBrowserCommand(
+            _UnsafeToStringUri('https://hugo.localtest.me/login?a=1|calc'),
+            os: 'windows',
+          ),
+          isNull,
+        );
+
+        // buildAuthorizeUriWithFragment replaces existing fragment cleanly.
+        final built = buildAuthorizeUriWithFragment(
+          'https://hugo.localtest.me/login?h=1#existing=keep',
+          'hk_secret_1',
+        );
+        expect(built.fragment, equals('handoff_key=hk_secret_1'));
+        expect(built.toString(), isNot(contains('&handoff_key=')));
+      },
+    );
+
+    test(
+      'FL-LOGIN AC3 concurrent startLoopbackHandoff attempts preserve attempt 2 server, ignore stale attempt 1 errors, and refuse attachCompletedHandoff without PKCE secrets',
+      () async {
+        final tokenStore = InMemoryAuthTokenStore();
+        addTearDown(tokenStore.dispose);
+        final gateway = _FakeLoginAuthGateway(tokenStore);
+        final attempt1Gate = Completer<AppAuthHandoffStartResponse>();
+        final launchedUris = <Uri>[];
+        final boundServers = <LoopbackAuthServer>[];
+
+        var callCount = 0;
+        gateway.onStartAppAuthHandoff = (AppAuthHandoffStartRequest req) {
+          callCount++;
+          if (callCount == 1) {
+            return attempt1Gate.future;
+          }
+          return Future<AppAuthHandoffStartResponse>.value(
+            AppAuthHandoffStartResponse(
+              handoffId: 'hoff_attempt_2',
+              authorizeUrl:
+                  'https://hugo.localtest.me/login?handoff=hoff_attempt_2&state=${req.state}',
+              callbackMode: req.callbackMode,
+              expiresIn: 300,
+              expiresAt: DateTime.utc(2026, 12, 12, 12, 10),
+            ),
+          );
+        };
+
+        final container = ProviderContainer(
+          overrides: [
+            loginAuthGatewayProvider.overrideWithValue(gateway),
+            authTokenStoreProvider.overrideWithValue(tokenStore),
+            loginAutoLoadProvidersProvider.overrideWithValue(false),
+            loginLoopbackHandoffEnabledProvider.overrideWithValue(true),
+            loginLoopbackServerBinderProvider.overrideWithValue(
+              ({
+                required Uri cloudBaseUri,
+                required String state,
+                required String handoffKey,
+              }) async {
+                final s = await LoopbackAuthServer.bind(
+                  cloudBaseUri: cloudBaseUri,
+                  state: state,
+                  handoffKey: handoffKey,
+                );
+                boundServers.add(s);
+                return s;
+              },
+            ),
+            loginBrowserLauncherProvider.overrideWithValue((Uri uri) async {
+              launchedUris.add(uri);
+              return true;
+            }),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        final ctrl = container.read(loginControllerProvider.notifier);
+
+        // Start attempt 1 (blocks on startAppAuthHandoff) then immediately
+        // start attempt 2 before attempt 1 settles.
+        final attempt1Future = ctrl.startLoopbackHandoff(idp: 'okta');
+        while (boundServers.isEmpty) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+        final attempt2Ok = await ctrl.startLoopbackHandoff(idp: 'google');
+        expect(attempt2Ok, isTrue);
+        expect(boundServers, hasLength(2));
+
+        // Now fail stale attempt 1 — attempt 2's server and state MUST survive.
+        attempt1Gate.completeError(
+          const HugoApiException(statusCode: 500, message: 'stale attempt 1'),
+        );
+        expect(await attempt1Future, isFalse);
+        expect(await boundServers.first.onCallback, isNull);
+        expect(
+          container.read(loginControllerProvider).status,
+          equals(HugoScreenStatus.ready),
+        );
+
+        // Attempt 2's server MUST still be open and complete sign-in!
+        final req2 = gateway.handoffStartRequests[1];
+        final key2 =
+            Uri.splitQueryString(launchedUris.single.fragment)['handoff_key']!;
+        final resp = await _rawLoopbackHttp(
+          port: req2.loopbackPort!,
+          method: 'POST',
+          path: kLoopbackCallbackPath,
+          headers: <String, String>{
+            'Origin': 'https://hugo.localtest.me',
+            'Content-Type': 'application/json',
+            kHandoffKeyHeader: key2,
+          },
+          body: jsonEncode(<String, Object?>{
+            'handoff_id': 'hoff_attempt_2',
+            'exchange_code': 'EXCH-2',
+            'state': req2.state,
+          }),
+        );
+        expect(resp, startsWith('HTTP/1.1 200'));
+        for (var i = 0; i < 40 && gateway.handoffExchangeRequests.isEmpty; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        expect(gateway.handoffExchangeRequests, hasLength(1));
+        expect(
+          gateway.handoffExchangeRequests.single.handoffId,
+          equals('hoff_attempt_2'),
+        );
+        expect(container.read(loginControllerProvider).signedInMe, isNotNull);
+
+        // attachCompletedHandoff on a fresh controller without local PKCE/key
+        // refuses exchange upfront instead of sending empty secrets.
+        final freshContainer = ProviderContainer(
+          overrides: [
+            loginAuthGatewayProvider.overrideWithValue(gateway),
+            authTokenStoreProvider.overrideWithValue(tokenStore),
+            loginAutoLoadProvidersProvider.overrideWithValue(false),
+          ],
+        );
+        addTearDown(freshContainer.dispose);
+        final freshCtrl = freshContainer.read(loginControllerProvider.notifier);
+        freshCtrl.attachCompletedHandoff(
+          AppAuthHandoffCompleteResponse(
+            handoffId: 'hoff_orphan',
+            callbackMode: AppAuthCallbackMode.AppAuthCallbackModeLoopbackPost,
+            exchangeCode: 'EXCH-ORPHAN',
+            manualCode: 'EXCH-ORPHAN',
+            state: 'st_orphan',
+            expiresAt: DateTime.utc(2026, 12, 12, 12, 10),
+          ),
+        );
+        final orphanOk = await freshCtrl.exchangeHandoffCode('EXCH-ORPHAN');
+        expect(orphanOk, isFalse);
+        expect(gateway.handoffExchangeRequests, hasLength(1));
+        expect(
+          freshContainer.read(loginControllerProvider).errorMessage,
+          contains('Start sign-in again'),
+        );
       },
     );
 
@@ -817,10 +1105,12 @@ void main() {
               loginLoopbackServerBinderProvider.overrideWithValue(
                 ({
                   required Uri cloudBaseUri,
-                  required String expectedState,
-                }) => LoopbackHandoffServer.bind(
+                  required String state,
+                  required String handoffKey,
+                }) => LoopbackAuthServer.bind(
                   cloudBaseUri: cloudBaseUri,
-                  expectedState: expectedState,
+                  state: state,
+                  handoffKey: handoffKey,
                 ),
               ),
             ],
@@ -887,4 +1177,23 @@ void main() {
       },
     );
   });
+}
+
+class _UnsafeToStringUri implements Uri {
+  _UnsafeToStringUri(this._raw);
+
+  final String _raw;
+  final Uri _delegate = Uri.parse('https://hugo.localtest.me/login');
+
+  @override
+  String get scheme => _delegate.scheme;
+
+  @override
+  String get host => _delegate.host;
+
+  @override
+  String toString() => _raw;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

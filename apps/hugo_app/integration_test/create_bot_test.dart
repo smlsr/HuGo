@@ -16,6 +16,9 @@ import 'package:hugo_app/platform/build_info.dart';
 
 import 'live_harness.dart';
 
+const String _createdBotId = '01J0NEW00000000000000B0T99';
+const String _createdConvId = '01J0NEW0000000000000C0NV99';
+
 class _CreateBotAdapter implements HttpClientAdapter {
   final List<Map<String, Object?>> createdBots = <Map<String, Object?>>[];
 
@@ -36,7 +39,7 @@ class _CreateBotAdapter implements HttpClientAdapter {
       createdBots.add(raw);
       return ResponseBody.fromString(
         jsonEncode(<String, Object?>{
-          'id': 'bot_created_it',
+          'id': _createdBotId,
           'name': raw['name'] ?? 'Daily Triage',
           'approval_mode': raw['approval_mode'] ?? 'ask',
           'placement': raw['placement'] ?? 'host',
@@ -48,11 +51,11 @@ class _CreateBotAdapter implements HttpClientAdapter {
       );
     }
     if (options.method == 'POST' &&
-        options.path == '/api/v1/bots/bot_created_it/conversations') {
+        options.path == '/api/v1/bots/$_createdBotId/conversations') {
       return ResponseBody.fromString(
         jsonEncode(<String, Object?>{
-          'id': 'conv_welcome_it',
-          'bot_id': 'bot_created_it',
+          'id': _createdConvId,
+          'bot_id': _createdBotId,
           'title': 'Welcome',
         }),
         200,
@@ -73,15 +76,15 @@ class _CreateBotAdapter implements HttpClientAdapter {
           },
         ],
       };
-    } else if (options.path == '/api/v1/bots/bot_created_it') {
+    } else if (options.path == '/api/v1/bots/$_createdBotId') {
       payload = <String, Object?>{
-        'id': 'bot_created_it',
+        'id': _createdBotId,
         'name': 'Daily Triage',
         'approval_mode': 'ask',
         'placement': 'host',
       };
-    } else if (options.path == '/api/v1/bots/bot_created_it/conversations' ||
-        options.path == '/api/v1/conversations/conv_welcome_it/messages' ||
+    } else if (options.path == '/api/v1/bots/$_createdBotId/conversations' ||
+        options.path == '/api/v1/conversations/$_createdConvId/messages' ||
         options.path == '/api/v1/models') {
       payload = <String, Object?>{'items': <Object?>[]};
     } else {
@@ -125,8 +128,13 @@ void main() {
             child: const HugoApp(),
           ),
         );
-        await tester.pumpAndSettle();
+        await pumpUntilFound(
+          tester,
+          find.byKey(const Key('newbot-describe-input')),
+        );
         expect(find.byKey(const Key('new-bot-page')), findsOneWidget);
+        expectScreenReady(tester);
+        expect(find.byKey(const Key('newbot-describe-input')), findsOneWidget);
         return;
       }
 
@@ -187,6 +195,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byKey(const Key('new-bot-page')), findsOneWidget);
+      expectScreenReady(tester);
       expect(find.byKey(const Key('newbot-template')), findsOneWidget);
 
       await tester.enterText(
