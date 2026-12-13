@@ -373,6 +373,7 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `settings-logout` | returns to sign in |
 | `settings-push-toggle` | push registered or removed for this human endpoint |
 | `about-dialog-open` | opens the About HuGo dialog showing stamped 5-part `VERSION`, build number, commit hash, build date, and fleet parity (`CR-017`) |
+| `settings-about-open` | opens the About HuGo dialog (`about-dialog`) from Settings |
 
 ## S23 Billing and usage
 

@@ -1305,3 +1305,8 @@ clickables:
   testid: policy-save
   expect: saves account model governance policy via putAccountModelPolicy
   persona: owner@acme.test
+- screen: S22
+  route: /settings
+  testid: settings-about-open
+  expect: opens the About HuGo dialog (about-dialog) from Settings
+  persona: owner@acme.test

@@ -59,6 +59,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/cloud/mcpgateway"
 	cloudoffline "github.com/hugo-ai/hugo/internal/cloud/offline"
 	"github.com/hugo-ai/hugo/internal/cloud/placement"
+	cloudpush "github.com/hugo-ai/hugo/internal/cloud/push"
 	"github.com/hugo-ai/hugo/internal/cloud/registry"
 	"github.com/hugo-ai/hugo/internal/cloud/versiongate"
 	"github.com/hugo-ai/hugo/internal/inference/selector"
@@ -177,6 +178,7 @@ func init() {
 	register(publicapi.WireApp)
 	register(computersapi.WireApp)
 	register(versiongate.WireApp)
+	register(cloudpush.WireApp) // must precede notificationsapi.WireApp (reads push.provider at wire time)
 	register(placement.WireApp)
 	register(profileapi.WireApp)
 	register(googlejitauth.WireApp)

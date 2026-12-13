@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="ask_atlas"
+        android:enabled="true"
+        android:shortcutShortLabel="@string/shortcut_ask_atlas_short"
+        android:shortcutLongLabel="@string/shortcut_ask_atlas_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="hugo://bots/atlas/panel"
+            android:targetPackage="ai.hugo.hugo_app"
+            android:targetClass="ai.hugo.hugo_app.MainActivity" />
+        <categories android:name="android.shortcut.conversation" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="open_approvals"
+        android:enabled="true"
+        android:shortcutShortLabel="@string/shortcut_approvals_short"
+        android:shortcutLongLabel="@string/shortcut_approvals_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="hugo://approvals"
+            android:targetPackage="ai.hugo.hugo_app"
+            android:targetClass="ai.hugo.hugo_app.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="voice_to_bot"
+        android:enabled="true"
+        android:shortcutShortLabel="@string/shortcut_voice_short"
+        android:shortcutLongLabel="@string/shortcut_voice_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="hugo://voice/atlas"
+            android:targetPackage="ai.hugo.hugo_app"
+            android:targetClass="ai.hugo.hugo_app.MainActivity" />
+    </shortcut>
+</shortcuts>
