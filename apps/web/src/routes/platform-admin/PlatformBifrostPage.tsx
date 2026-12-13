@@ -10,6 +10,7 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
+  EntityLabel,
   Input,
   ScreenState,
   StatusPill,
@@ -547,7 +548,7 @@ export function PlatformBifrostPage() {
                     setDraftGoogleMode(nextMode);
                     saveConfigMutation.mutate({ kind: 'mode', mode: nextMode });
                   }}
-                  className="hugo-focus-ring border px-2.5 py-2 text-sm"
+                  className="hugo-focus-ring border px-3.5 py-2 text-sm"
                   style={{
                     backgroundColor: 'var(--hugo-surface-panel)',
                     borderColor: 'var(--hugo-fill-border-strong)',
@@ -598,7 +599,13 @@ export function PlatformBifrostPage() {
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
-                        <div className="text-sm font-semibold">{prov.provider ?? pid}</div>
+                        <div className="text-sm font-semibold">
+                          <EntityLabel
+                            id={pid}
+                            displayName={prov.provider}
+                            fallbackLabel="Provider"
+                          />
+                        </div>
                         <div className="text-xs" style={{ color: 'var(--hugo-ink-secondary)' }}>
                           Source: {prov.credential_source ?? 'platform_managed'} · Fingerprint:{' '}
                           <span className="font-mono">{prov.fingerprint ?? 'masked'}</span> ·

@@ -33,3 +33,9 @@ export {
 export { StatusPill, type StatusPillProps, type StatusTone } from './StatusPill';
 export { Switch, type SwitchProps } from './Switch';
 export { TabsList, TabsPanel, TabsRoot, TabsTab } from './Tabs';
+export {
+  EntityLabel,
+  formatFriendlyEntityFallback,
+  isOpaqueEntityId,
+  type EntityLabelProps,
+} from '../EntityLabel';

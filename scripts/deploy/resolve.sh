@@ -636,14 +636,17 @@ redact_stderr() {
 is_not_found_err() {
   local file="$1" uri="${2:-}" bucket_uri="${3:-}"
   python3 - "$file" "$uri" "$bucket_uri" <<'PY'
-import re, sys
+import re, sys, urllib.parse
 err = open(sys.argv[1], encoding="utf-8", errors="replace").read()
 for token in (sys.argv[2], sys.argv[3]):
     if token:
         err = err.replace(token, "<uri>")
+        if token.startswith("gs://") and "/" in token[5:]:
+            b, obj = token[5:].split("/", 1)
+            err = err.replace(f"gs://{b}/{urllib.parse.quote(obj, safe='')}", "<uri>")
 if re.search(r"The specified bucket does not exist|No such bucket", err, re.I):
     sys.exit(1)
-if re.search(r"matched no objects|No URLs matched|HTTPError 404|status[=: ]*404|NotFoundException|The specified key does not exist", err, re.I):
+if re.search(r"matched no objects|No URLs matched|HTTPError 404|status[=: ]*404|not found[: ]*404|\b404\b[^0-9]*not found|NotFoundException|The specified key does not exist", err, re.I):
     sys.exit(0)
 sys.exit(1)
 PY

@@ -2368,3 +2368,31 @@ func TestWireAppRegistersHandlerOnCloudApp(t *testing.T) {
 		t.Fatalf("ResolveBotDevice(globex, atlas) = (%q, %v, %v), want (\"\", false, nil)", crossDev, crossFound, crossErr)
 	}
 }
+
+// TestWireAppSkipsNonAPIRolesWithoutWarning verifies G-076: scheduler and
+// worker roles (which use Postgres but do not mount authz.enforcer) skip
+// conversations.WireApp cleanly without emitting an enforcer_missing warning.
+func TestWireAppSkipsNonAPIRolesWithoutWarning(t *testing.T) {
+	ctx := context.Background()
+	for _, role := range []app.Role{app.RoleScheduler, app.RoleWorker, app.RoleHub} {
+		t.Run(string(role), func(t *testing.T) {
+			var buf bytes.Buffer
+			logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			a, err := app.New(ctx, app.Config{Role: role}, app.WithRegistrations(func(a *app.App) {
+				a.Logger = logger
+				conversations.WireApp(a)
+			}))
+			if err != nil {
+				t.Fatalf("app.New(%s): %v", role, err)
+			}
+			t.Cleanup(func() { _ = a.Close(ctx) })
+
+			if _, ok := a.Repos.Lookup("api.conversations"); ok {
+				t.Fatalf("role %s: expected conversations.WireApp to skip non-API role", role)
+			}
+			if strings.Contains(buf.String(), "enforcer_missing") || strings.Contains(buf.String(), `"WARN"`) {
+				t.Fatalf("role %s: unexpected warning from conversations.WireApp: %s", role, buf.String())
+			}
+		})
+	}
+}

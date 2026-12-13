@@ -15,6 +15,7 @@ import {
   DialogClose,
   DialogContent,
   DialogRoot,
+  EntityLabel,
   Input,
   ScreenState,
   StatusPill,
@@ -529,7 +530,7 @@ export function BillingRoute({
               data-testid="billing-topup-amount"
               value={topUpUsd}
               onChange={(e) => setTopUpUsd(Number(e.target.value))}
-              className="hugo-focus-ring border px-2.5 py-2 text-xs"
+              className="hugo-focus-ring border px-3.5 py-2 text-xs"
               style={{
                 backgroundColor: 'var(--hugo-fill-control)',
                 borderColor: 'var(--hugo-fill-border-strong)',
@@ -869,7 +870,9 @@ export function BillingRoute({
                             className="border-b"
                             style={{ borderColor: 'var(--hugo-fill-border)' }}
                           >
-                            <td className="px-2.5 py-2 font-mono font-medium">{grp.key}</td>
+                            <td className="px-2.5 py-2 font-medium">
+                              <EntityLabel id={grp.key} displayName={grp.key} />
+                            </td>
                             <td className="px-2.5 py-2">
                               <StatusPill tone={badge.tone} label={badge.label} />
                             </td>

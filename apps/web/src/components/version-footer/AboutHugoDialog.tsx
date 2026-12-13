@@ -221,7 +221,7 @@ export function AboutHugoDialog({
                 <span
                   data-testid="about-dialog-parity"
                   role="status"
-                  className="inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-semibold"
+                  className="inline-flex items-center rounded-full border px-3 py-1 text-xs font-semibold"
                   style={parityPillStyle(parity)}
                 >
                   {parity}
@@ -236,7 +236,7 @@ export function AboutHugoDialog({
                 type="button"
                 data-testid="about-version-copy"
                 onClick={() => void handleCopy()}
-                className="hugo-focus-ring hugo-transition cursor-pointer border px-3 py-1.5 text-xs font-medium"
+                className="hugo-focus-ring hugo-transition cursor-pointer border px-3.5 py-1.5 text-xs font-medium"
                 style={{
                   borderColor: 'var(--hugo-fill-border-strong, #334155)',
                   backgroundColor: 'var(--hugo-fill-control, #1e293b)',

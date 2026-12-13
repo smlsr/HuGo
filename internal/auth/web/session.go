@@ -693,7 +693,7 @@ func (h *Handler) RefreshSession(w http.ResponseWriter, r *http.Request, params 
 		return
 	}
 	if rawRefresh == "" {
-		h.logEvent(ctx, slog.LevelWarn, "", "refresh_missing_token")
+		h.logEvent(ctx, slog.LevelInfo, "", "refresh_missing_token")
 		writeUniformAuthRefusal(w, r)
 		return
 	}
@@ -706,7 +706,7 @@ func (h *Handler) RefreshSession(w http.ResponseWriter, r *http.Request, params 
 			clearRefreshCookie(w, r)
 			writeUniformAuthRefusal(w, r)
 		case errors.Is(err, ErrInvalidRefresh):
-			h.logEvent(ctx, slog.LevelWarn, "", "refresh_invalid")
+			h.logEvent(ctx, slog.LevelInfo, "", "refresh_invalid")
 			clearRefreshCookie(w, r)
 			writeUniformAuthRefusal(w, r)
 		default:

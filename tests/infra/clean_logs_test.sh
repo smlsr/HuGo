@@ -599,6 +599,53 @@ PY
     return
   fi
 
+  # 5. GKE fluentbit stamps stderr lines severity=ERROR; honor explicit non-problem structured text levels
+  #    (e.g. nginx [notice] graceful shutdown) while still failing real [error] stderr lines.
+  local fluentbit_notice_json="${TMP_DIR}/gcp_fluentbit_notice.json"
+  local fluentbit_error_json="${TMP_DIR}/gcp_fluentbit_error.json"
+  cat >"$fluentbit_notice_json" <<'JSON'
+[
+  {
+    "severity": "ERROR",
+    "resource": {"labels": {"namespace_name": "hugo", "container_name": "hugo-web"}},
+    "textPayload": "2026/12/13 18:00:00 [notice] 1#1: signal 15 (SIGTERM) received, exiting"
+  }
+]
+JSON
+  cat >"$fluentbit_error_json" <<'JSON'
+[
+  {
+    "severity": "ERROR",
+    "resource": {"labels": {"namespace_name": "hugo", "container_name": "hugo-web"}},
+    "textPayload": "2026/12/13 18:00:00 [error] 1#1: upstream timed out"
+  }
+]
+JSON
+  if ! GCLOUD_BIN="$MOCK_GCLOUD_BIN" \
+    MOCK_GCLOUD_JSON_FILE="$fluentbit_notice_json" \
+    MOCK_GCLOUD_ARGS_OUT="$args_clean" \
+    READY_SKIP_GCLOUD_CONFIG=1 \
+    NO_IMPERSONATE=1 \
+    CLEAN_LOGS_ALLOWLIST= \
+    CLEAN_LOGS_ALLOWLIST_FILE= \
+      python3 "$CHECKER" --env dev --project hugo-dev-test --since-seconds 600 --json >/dev/null; then
+    fail_test "$tname" "nginx [notice] textPayload stamped severity=ERROR by fluentbit should be skipped"
+    return
+  fi
+  local fb_rc=0
+  GCLOUD_BIN="$MOCK_GCLOUD_BIN" \
+    MOCK_GCLOUD_JSON_FILE="$fluentbit_error_json" \
+    MOCK_GCLOUD_ARGS_OUT="$args_dirty" \
+    READY_SKIP_GCLOUD_CONFIG=1 \
+    NO_IMPERSONATE=1 \
+    CLEAN_LOGS_ALLOWLIST= \
+    CLEAN_LOGS_ALLOWLIST_FILE= \
+      python3 "$CHECKER" --env dev --project hugo-dev-test --since-seconds 600 --json >/dev/null || fb_rc=$?
+  if [ "$fb_rc" -ne 1 ]; then
+    fail_test "$tname" "nginx [error] textPayload stamped severity=ERROR must still fail (got rc=$fb_rc)"
+    return
+  fi
+
   pass_test "$tname"
 }
 

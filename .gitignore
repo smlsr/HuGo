@@ -73,6 +73,8 @@ crash.*.log
 deploy/terraform/envs/*/backend.hcl
 deploy/terraform/envs/*/terraform.tfvars
 deploy/terraform/envs/*/*.auto.tfvars
+deploy/terraform/envs/*/zz_adopt_cloudbuild_import.tf
+deploy/terraform/envs/*/zz_adopt_data_secrets_import.tf
 
 # Editor/IDE
 # .idea/

@@ -10,6 +10,7 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
+  EntityLabel,
   Input,
   ScreenState,
   StatusPill,
@@ -553,7 +554,7 @@ export function KnowledgePage({ mode = 'workspace' }: KnowledgePageProps) {
             value={layerFilter}
             disabled={!canRead || !online}
             onChange={(event) => setLayerFilter(event.target.value as LayerFilter)}
-            className="hugo-focus-ring border px-2.5 py-1.5 text-sm"
+            className="hugo-focus-ring border px-3.5 py-1.5 text-sm"
             style={{
               backgroundColor: 'var(--hugo-surface-panel)',
               borderColor: 'var(--hugo-fill-border-strong)',
@@ -674,7 +675,7 @@ export function KnowledgePage({ mode = 'workspace' }: KnowledgePageProps) {
                   <CardTitle>{activeEntry.title}</CardTitle>
                   <CardDescription>
                     {layerLabel(activeEntry.layer)} · {activeEntry.key} · rev {activeEntry.rev} ·
-                    Updated by {activeEntry.updated_by}
+                    Updated by <EntityLabel id={activeEntry.updated_by} />
                   </CardDescription>
                 </div>
                 <StatusPill

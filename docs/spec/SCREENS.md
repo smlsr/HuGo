@@ -1000,3 +1000,14 @@ Present across every Web screen, Flutter Desktop/Mobile app, Browser Extension p
 | `ext-watch-page` | sanitizes the current tab URL, enforces blocklist and 5m..24h bounds, and creates a `watch` routine (`source: url`, `Idempotency-Key`) |
 | `ext-extras-retry` | reloads permissions and page rules from `error` or `offline` state |
 | `ui-version` | renders stamped 5-part extension version from `tooling/buildinfo.mjs` |
+
+## Shared Entity Display Names & Control Padding (`CR-032`)
+
+Applied across Web screens (`apps/web/src/components/EntityLabel.tsx`, `apps/web/src/components/ui/`, and `apps/web/src/index.css`):
+
+| Primitive / Surface | Clickable / element (`data-testid`) | Behavior & Spacing Contract |
+| --- | --- | --- |
+| `<EntityLabel />` (`apps/web/src/components/EntityLabel.tsx`) | `entity-label` (or caller-supplied `testId`), `data-entity-id="<id>"`, `data-id-pinned="true\|false"` | Renders the human-readable `displayName` by default while preserving `id` as the record key and `data-entity-id`. Hover reveals `ID: <id>` via native `title` and an accessible `role="tooltip"` badge; clicking pins the monospace ID without triggering parent row navigation; clicking again, clicking outside (`pointerdown`/`mousedown`), or pressing `Escape` reverts cleanly to `displayName`. |
+| `<Button />` (`apps/web/src/components/ui/Button.tsx`) & base `<button>` | all action buttons (including `routine-pause`, `routine-run-now`, `routine-delete-*`) | Enforces symmetric horizontal padding via defined `--hugo-control-padding-x-{sm,md,lg}` tokens (`sm`: `6px 14px`, `md`: `8px 16px`, `lg`: `10px 20px`, `white-space: nowrap`) so text never crowds rounded borders. |
+| `<Input />` (`apps/web/src/components/ui/Input.tsx`), `<select>`, `<textarea>` | all text inputs, search bars, and dropdowns | Enforces `box-sizing: border-box`, `min-height: 36px` (for single-line inputs/selects), and symmetric `padding-inline: 14px` (`--hugo-input-padding-x`) so characters never touch oval/rounded left borders. |
+| `<StatusPill />` (`apps/web/src/components/ui/StatusPill.tsx`) & pill badges | all status pills and metadata chips | Enforces `display: inline-flex; align-items: center; gap: 6px; line-height: 1.35` and symmetric `padding: 4px 12px` (`--hugo-pill-padding-y` / `--hugo-pill-padding-x`). |

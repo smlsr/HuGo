@@ -10,6 +10,7 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
+  EntityLabel,
   Input,
   ScreenState,
   SecretInfoPopover,
@@ -757,7 +758,7 @@ export function PlatformSecretsPage() {
                                 <SecretInfoPopover info={entry} />
                                 {entry.vaultSecretName && (
                                   <span
-                                    className="border px-1.5 py-0.5 font-mono text-[11px]"
+                                    className="border px-2.5 py-0.5 font-mono text-[11px]"
                                     style={{
                                       borderColor: 'var(--hugo-fill-border)',
                                       backgroundColor: 'var(--hugo-fill-subtle)',
@@ -921,7 +922,13 @@ export function PlatformSecretsPage() {
                   <Card key={secId} data-testid={`platform-secret-row-${secId}`}>
                     <CardHeader className="flex flex-wrap flex-row items-center justify-between gap-2">
                       <div>
-                        <CardTitle>{sec.name ?? secId}</CardTitle>
+                        <CardTitle>
+                          <EntityLabel
+                            id={secId}
+                            displayName={sec.name}
+                            fallbackLabel="Platform Secret"
+                          />
+                        </CardTitle>
                         <CardDescription>
                           Provider: {sec.provider ?? 'platform'} · Fingerprint:{' '}
                           <span className="font-mono">{sec.fingerprint ?? 'masked'}</span> ·

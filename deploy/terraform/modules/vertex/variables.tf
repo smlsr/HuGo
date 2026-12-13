@@ -48,7 +48,7 @@ variable "quota_project_id" {
   default     = null
 
   validation {
-    condition     = var.quota_project_id == null || can(regex("^[a-z][a-z0-9-]{4,28}[a-z0-9]$", var.quota_project_id))
+    condition     = var.quota_project_id == null ? true : can(regex("^[a-z][a-z0-9-]{4,28}[a-z0-9]$", var.quota_project_id))
     error_message = "quota_project_id must be null or a valid GCP project ID (6-30 lowercase letters, digits, and hyphens)."
   }
 }

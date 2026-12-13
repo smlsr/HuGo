@@ -18,6 +18,7 @@ import {
   CardFooter,
   CardHeader,
   CardTitle,
+  EntityLabel,
   Input,
   ScreenState,
   StatusPill,
@@ -647,8 +648,8 @@ export function ApprovalCardsScreen({
         <div>
           <h1 className="m-0 text-xl font-semibold">Approval &amp; question cards</h1>
           <p className="mt-1 text-sm" style={{ color: 'var(--hugo-ink-secondary)' }}>
-            Bot <span className="font-mono">{botId}</span> · Conversation{' '}
-            <span className="font-mono">{conversationId}</span>
+            Bot: <EntityLabel id={botId} /> · Conversation:{' '}
+            <EntityLabel id={conversationId} />
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
