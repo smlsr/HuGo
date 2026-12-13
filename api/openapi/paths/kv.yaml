@@ -7,7 +7,7 @@
     description: |
       Lists key-value entries in the bot's `bot` namespace or, with `namespace=task&task_slug=`, one named task's namespace (`D-082`). Expired TTL entries are hidden unless `include_expired`.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-MEM-KV-CALENDAR-01
     security:
     - session: []
@@ -117,7 +117,7 @@
     description: |
       Reads one entry from the bot's `bot` namespace or, with `namespace=task&task_slug=`, one named task's namespace. Expired entries answer `404`.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-MEM-KV-CALENDAR-01
     security:
     - session: []
@@ -209,7 +209,7 @@
     description: |
       Creates or replaces one entry in the bot's `bot` namespace or, with `namespace=task&task_slug=`, one named task's namespace. `expected_version: 0` = create-only; a stale version answers `409 conflict` with the current version. Values are typed JSON up to 64 KiB; keys up to 128 characters; at most 1000 keys per bot; secrets are rejected with `422 secret_value_rejected`. A person write clears `tainted`.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-MEM-KV-CALENDAR-01
     security:
     - session: []
@@ -325,7 +325,7 @@
     description: |
       Deletes one entry from the bot's `bot` namespace or, with `namespace=task&task_slug=`, one named task's namespace.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-MEM-KV-CALENDAR-01
     security:
     - session: []
@@ -397,7 +397,7 @@
     description: |
       Lists key-value entries in the account-wide shared namespace every bot in the account can read (`D-082`). Expired TTL entries are hidden unless `include_expired`.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-MEM-KV-CALENDAR-01
     security:
     - session: []
@@ -483,7 +483,7 @@
     description: |
       Reads one entry from the account-wide shared namespace every bot in the account can read. Expired entries answer `404`.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-MEM-KV-CALENDAR-01
     security:
     - session: []
@@ -553,7 +553,7 @@
     description: |
       Creates or replaces one entry in the account-wide shared namespace every bot in the account can read. `expected_version: 0` = create-only; a stale version answers `409 conflict` with the current version. Values are typed JSON up to 64 KiB; keys up to 128 characters; at most 1000 keys per bot; secrets are rejected with `422 secret_value_rejected`. A person write clears `tainted`.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-MEM-KV-CALENDAR-01
     security:
     - session: []
@@ -647,7 +647,7 @@
     description: |
       Deletes one entry from the account-wide shared namespace every bot in the account can read.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-MEM-KV-CALENDAR-01
     security:
     - session: []

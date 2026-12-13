@@ -7,7 +7,7 @@
     description: |
       Returns the facts the `turn.clock` and `turn.calendar` slots inject (`D-079`): now, resolved timezone and its source, UTC offset, local date and time, day of week, ISO week, business-day flags and the upcoming agenda (native entries plus projected routine fires, check-backs and assignment deadlines).
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-MEM-KV-CALENDAR-02
     security:
     - session: []
@@ -112,7 +112,7 @@
     description: |
       Lists native entries and (by default) projected items in a window, recurrences expanded, optionally for one bot.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-MEM-KV-CALENDAR-02
     security:
     - session: []
@@ -243,7 +243,7 @@
     description: |
       Creates a native `event`, `milestone`, `deadline`, `reminder` or `block`. `wake: true` creates a `once` routine trigger so the bot is woken at `starts_at` (the `check_back` tool is `calendar_create(kind=reminder, wake=true)`).
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-MEM-KV-CALENDAR-02
     security:
     - session: []
@@ -337,7 +337,7 @@
     description: |
       Returns one native calendar entry.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-MEM-KV-CALENDAR-02
     security:
     - session: []
@@ -413,7 +413,7 @@
     description: |
       Updates a native entry with optimistic concurrency. Projected and mirrored entries are read-only (`409`).
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-MEM-KV-CALENDAR-02
     security:
     - session: []
@@ -508,7 +508,7 @@
     description: |
       Cancels a native entry, its future occurrences, pending reminders and its wake trigger.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-MEM-KV-CALENDAR-02
     security:
     - session: []

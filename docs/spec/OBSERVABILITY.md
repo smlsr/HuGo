@@ -59,6 +59,8 @@ Devices export through the tunnel to the cloud collector; a user switch turns de
 | `hugo.inference.stage.ops` | counter | 1 | op (put/consume/evict/expired/miss) | inference dashboard |
 | `hugo.inference.selections` | counter | 1 | mode (cloud/profile/manual), provider_scope (cloud/local), decision_source (direct/router_fast/fallback_heuristic), outcome (ok/policy_denied/error) | inference dashboard |
 | `hugo.inference.selector.duration` | histogram | ms | mode, decision_source | inference dashboard |
+| `hugo.kv.ops` | counter | 1 | op (get/set/delete/list/expire), outcome (ok/conflict/too_large/denied) | overview |
+| `hugo.calendar.wakes` | counter | 1 | kind, late (true/false) | routines dashboard |
 
 Cardinality budget: no attribute may carry an id (account, bot, run, user). Ids go in spans and logs only.
 
@@ -80,8 +82,7 @@ Each owning ticket moves its rows into the instrument catalog above when it emit
 - `hugo.run.sentinels` (counter; `sentinel` = `none`, `silent`, `needs_input`, `failure`, `origin`) — `PIPELINE-05`.
 - `hugo.transfer.events` (counter; `mode`, `status`) and `hugo.transfer.duration` (histogram, s; `mode`) — `XFER-02`.
 - `hugo.attachments.bytes` (counter, By; `direction`, `source`) — `XFER-01`.
-- `hugo.kv.ops` (counter; `op` = `get`, `set`, `delete`, `list`, `expire`, `outcome` = `ok`, `conflict`, `too_large`, `denied`) — `KVC-01`.
-- `hugo.calendar.wakes` (counter; `kind`, `late` = true or false) — `KVC-02`.
+- `hugo.kv.ops` and `hugo.calendar.wakes` (`KVC-01`, `KVC-02`) are promoted into `## Instrument catalog` above and wired in `internal/telemetry/instruments.go`.
 - `hugo.peer.deliveries` (counter; `channel` = `direct_message`, `board`, `assignment`, `outcome` = `delivered`, `held`, `refused`) and `hugo.peer.requests.decided` (counter; `decision`) — `ROOMS-02`.
 - `hugo.peer.guard.tripped` (counter; `guard`) — `ROOMS-02`.
 - `hugo.board.posts` (counter; `tier`, `kind`, `delivery`) — `ROOMS-04`.

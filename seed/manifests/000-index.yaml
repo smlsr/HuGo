@@ -81,3 +81,6 @@ manifests:
   - file: 265-client-version-policy.yaml
     owner: CAP-UPDATE-GATE
     description: Default client_version_policies rows for all 7 platforms aligned to root VERSION (D-051).
+  - file: 293-kv-calendar.yaml
+    owner: CAP-MEM-KV-CALENDAR
+    description: Atlas America/New_York timezone, pinned/task/account/tainted/TTL KV entries, native calendar events, reminders, and Globex cross-tenant samples (D-079, D-082).

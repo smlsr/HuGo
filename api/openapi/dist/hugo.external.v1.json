@@ -22501,7 +22501,7 @@
           "kv"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       }
     },
     "/api/v1/bots/{botId}/kv/{key}": {
@@ -22604,7 +22604,7 @@
           "kv"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       },
       "get": {
         "description": "Reads one entry from the bot's `bot` namespace or, with `namespace=task\u0026task_slug=`, one named task's namespace. Expired entries answer `404`.\n",
@@ -22730,7 +22730,7 @@
           "kv"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       },
       "put": {
         "description": "Creates or replaces one entry in the bot's `bot` namespace or, with `namespace=task\u0026task_slug=`, one named task's namespace. `expected_version: 0` = create-only; a stale version answers `409 conflict` with the current version. Values are typed JSON up to 64 KiB; keys up to 128 characters; at most 1000 keys per bot; secrets are rejected with `422 secret_value_rejected`. A person write clears `tainted`.\n",
@@ -22893,7 +22893,7 @@
           "kv"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       }
     },
     "/api/v1/bots/{botId}/memory": {
@@ -25185,7 +25185,7 @@
           "calendar"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       },
       "post": {
         "description": "Creates a native `event`, `milestone`, `deadline`, `reminder` or `block`. `wake: true` creates a `once` routine trigger so the bot is woken at `starts_at` (the `check_back` tool is `calendar_create(kind=reminder, wake=true)`).\n",
@@ -25313,7 +25313,7 @@
           "calendar"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       }
     },
     "/api/v1/calendar/events/{eventId}": {
@@ -25417,7 +25417,7 @@
           "calendar"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       },
       "patch": {
         "description": "Updates a native entry with optimistic concurrency. Projected and mirrored entries are read-only (`409`).\n",
@@ -25548,7 +25548,7 @@
           "calendar"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       }
     },
     "/api/v1/calendar/events/{eventId}/cancel": {
@@ -25680,7 +25680,7 @@
           "calendar"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       }
     },
     "/api/v1/calendar/now": {
@@ -25820,7 +25820,7 @@
           "calendar"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       }
     },
     "/api/v1/channels": {
@@ -34623,7 +34623,7 @@
           "kv"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       }
     },
     "/api/v1/kv/{key}": {
@@ -34696,7 +34696,7 @@
           "kv"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       },
       "get": {
         "description": "Reads one entry from the account-wide shared namespace every bot in the account can read. Expired entries answer `404`.\n",
@@ -34791,7 +34791,7 @@
           "kv"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       },
       "put": {
         "description": "Creates or replaces one entry in the account-wide shared namespace every bot in the account can read. `expected_version: 0` = create-only; a stale version answers `409 conflict` with the current version. Values are typed JSON up to 64 KiB; keys up to 128 characters; at most 1000 keys per bot; secrets are rejected with `422 secret_value_rejected`. A person write clears `tainted`.\n",
@@ -34923,7 +34923,7 @@
           "kv"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       }
     },
     "/api/v1/mcp/gateway": {
