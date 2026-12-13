@@ -7,6 +7,7 @@ export interface SecretInfoDetails {
   readonly requirement: string;
   readonly howToObtain: string;
   readonly gsmSecretId?: string;
+  readonly vaultSecretName?: string;
 }
 
 export interface SecretInfoPopoverProps {
@@ -39,15 +40,17 @@ export function SecretInfoPopover({
     };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
         setOpen(false);
         triggerRef.current?.focus();
       }
     };
     document.addEventListener('mousedown', handlePointerDown);
-    document.addEventListener('keydown', handleKeyDown);
+    document.addEventListener('keydown', handleKeyDown, true);
     return () => {
       document.removeEventListener('mousedown', handlePointerDown);
-      document.removeEventListener('keydown', handleKeyDown);
+      document.removeEventListener('keydown', handleKeyDown, true);
     };
   }, [open]);
 
@@ -148,6 +151,15 @@ export function SecretInfoPopover({
               </dt>
               <dd className="m-0 mt-0.5 leading-relaxed">{info.howToObtain}</dd>
             </div>
+
+            {info.vaultSecretName !== undefined && (
+              <div>
+                <dt className="font-semibold" style={{ color: 'var(--hugo-ink-secondary)' }}>
+                  KMS vault secret name
+                </dt>
+                <dd className="m-0 mt-0.5 font-mono text-[11px]">{info.vaultSecretName}</dd>
+              </div>
+            )}
 
             {info.gsmSecretId !== undefined && (
               <div>

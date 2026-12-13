@@ -181,7 +181,7 @@ func NewService(cfg Config) (*Service, error) {
 }
 
 // SetOnSecretMutated registers an optional post-commit callback invoked with
-// non-secret metadata whenever a platform secret is created or rotated.
+// non-secret metadata whenever a platform secret is created, rotated, or revoked.
 func (s *Service) SetOnSecretMutated(fn func(ctx context.Context, secret platformadmin.PlatformSecret)) {
 	if s == nil {
 		return
@@ -1700,6 +1700,7 @@ func (s *Service) RevokeSecretWithInput(ctx context.Context, in RevokeSecretInpu
 		slog.String("plane", out.Secret.Plane),
 		slog.String("fingerprint", out.Secret.Fingerprint),
 	)
+	s.notifySecretMutated(ctx, out.Secret)
 	return out, nil
 }
 

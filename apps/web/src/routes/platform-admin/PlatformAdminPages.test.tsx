@@ -1235,4 +1235,170 @@ describe('CAP-PLAT-ADMIN-WEB S39-S43 Platform Admin Screens', () => {
 
     view.unmount();
   });
+
+  it('CR-023: handles pending_ref rows accurately, submits canonical Bifrost vault names, and clears stale service on custom secrets', async () => {
+    const user = userEvent.setup();
+    const capturedPosts: Array<Record<string, unknown>> = [];
+
+    const secrets: Array<{
+      id: string;
+      name: string;
+      plane: string;
+      provider: string;
+      service: string;
+      fingerprint: string;
+      version: string;
+      rotated_at: string | null;
+      health: string;
+    }> = [
+      {
+        id: 'plat-sec-bifrost-gemini-aistudio',
+        name: 'bifrost/google_ai_studio/api_key',
+        plane: 'platform_managed',
+        provider: 'google_ai_studio',
+        service: 'bifrost',
+        fingerprint: 'sha256:ref-bifrost-google-ai-studio-v1',
+        version: '1',
+        rotated_at: null,
+        health: 'pending_ref',
+      },
+      {
+        id: 'plat-sec-bifrost-xai',
+        name: 'bifrost/xai/api_key',
+        plane: 'platform_managed',
+        provider: 'xai',
+        service: 'bifrost',
+        fingerprint: 'sha256:ref-bifrost-xai-v1',
+        version: '1',
+        rotated_at: null,
+        health: 'pending_ref',
+      },
+    ];
+
+    const externalStatuses = [
+      {
+        key: 'GEMINI_API_KEY',
+        configured: true,
+        source: 'gsm',
+        secret_ref: 'gsm:hugo-gemini-api-key',
+      },
+      {
+        key: 'XAI_API_KEY',
+        configured: false,
+        source: 'none',
+      },
+    ];
+
+    const customFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
+      const parsed = new URL(url, 'http://localhost');
+
+      if (parsed.pathname === '/api/v1/platform/secrets' && method === 'GET') {
+        return new Response(
+          JSON.stringify({ items: secrets, external_statuses: externalStatuses }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (parsed.pathname === '/api/v1/platform/secrets' && method === 'POST') {
+        const raw = input instanceof Request ? await input.text() : String(init?.body ?? '{}');
+        const body = JSON.parse(raw) as Record<string, unknown>;
+        capturedPosts.push(body);
+        const created = {
+          id: `ps_${capturedPosts.length}`,
+          name: String(body.name ?? ''),
+          plane: 'platform_managed',
+          provider: String(body.provider ?? ''),
+          service: String(body.service ?? 'bifrost'),
+          fingerprint: `sha256:saved${capturedPosts.length}`,
+          version: '2',
+          rotated_at: '2026-12-13T11:30:00Z',
+          health: 'ok',
+        };
+        const idx = secrets.findIndex((s) => s.name === created.name);
+        if (idx >= 0) {
+          secrets[idx] = created;
+        } else {
+          secrets.push(created);
+        }
+        return new Response(JSON.stringify(created), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ detail: 'not found' }), { status: 404 });
+    };
+
+    const view = renderWithAuth({
+      permissions: ALL_PLATFORM_PERMS,
+      customFetch,
+      children: <PlatformSecretsPage />,
+    });
+
+    expect(await screen.findByTestId('platform-secrets-catalog')).toBeInTheDocument();
+
+    // Finding #5: seeded pending_ref without external fallback shows Pending (not Configured)
+    // and is excluded from totalKnownConfigured (only GEMINI_API_KEY via external GSM counts = 1 / 20).
+    expect(screen.getByTestId('platform-secret-status-XAI_API_KEY')).toHaveTextContent('Pending');
+    expect(screen.getByTestId('platform-secret-status-GEMINI_API_KEY')).toHaveTextContent('External / GSM');
+    expect(screen.getByText('1 / 20 configured')).toBeInTheDocument();
+    expect(screen.getByTestId('platform-secret-row-plat-sec-bifrost-gemini-aistudio')).not.toHaveTextContent(
+      'active KMS vault value overrides at runtime',
+    );
+    expect(screen.getByTestId('platform-secret-row-plat-sec-bifrost-gemini-aistudio')).toHaveTextContent(
+      'KMS row is pending a sealed value',
+    );
+
+    // Finding #2: clicking Set on XAI_API_KEY pre-fills canonical S43 Bifrost vault name
+    // `bifrost/xai/api_key` with service `bifrost` and displays vault path in card & popover.
+    await user.click(screen.getByTestId('secret-info-trigger-XAI_API_KEY'));
+    expect(screen.getByTestId('secret-info-popover-XAI_API_KEY')).toHaveTextContent('bifrost/xai/api_key');
+    await user.keyboard('{Escape}');
+
+    await user.click(screen.getByTestId('platform-secret-set-XAI_API_KEY'));
+    expect(screen.getByTestId('platform-secret-name-input')).toHaveValue('bifrost/xai/api_key');
+    expect(screen.getByTestId('platform-secret-provider-input')).toHaveValue('xai');
+    await user.type(screen.getByTestId('platform-secret-value-input'), 'xai-test-key-never-leak');
+    await user.click(screen.getByTestId('platform-secret-submit'));
+
+    expect(await screen.findByTestId('platform-secret-banner')).toHaveTextContent('bifrost/xai/api_key');
+    expect(capturedPosts[0]).toMatchObject({
+      name: 'bifrost/xai/api_key',
+      provider: 'xai',
+      service: 'bifrost',
+    });
+
+    // Finding #6: clicking Set on a hugo-cloud known secret, then editing name to a custom secret
+    // clears hidden service so stale `hugo-cloud` is not sent for custom secrets.
+    await user.click(screen.getByTestId('platform-secret-set-KERNEL_API_KEY'));
+    expect(screen.getByTestId('platform-secret-name-input')).toHaveValue('KERNEL_API_KEY');
+    const nameInput = screen.getByTestId('platform-secret-name-input');
+    await user.clear(nameInput);
+    await user.type(nameInput, 'MY_CUSTOM_API_KEY');
+    await user.type(screen.getByTestId('platform-secret-value-input'), 'custom-secret-val-1');
+    await user.click(screen.getByTestId('platform-secret-submit'));
+
+    await waitFor(() => {
+      expect(capturedPosts).toHaveLength(2);
+    });
+    expect(capturedPosts[1]?.name).toBe('MY_CUSTOM_API_KEY');
+    expect(capturedPosts[1]?.service).toBeUndefined();
+
+    // Also verify Cancel + Create button clears stale service state.
+    await user.click(screen.getByTestId('platform-secret-set-FLY_API_TOKEN'));
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    await user.click(screen.getByTestId('platform-secret-create'));
+    expect(screen.getByTestId('platform-secret-name-input')).toHaveValue('');
+    await user.type(screen.getByTestId('platform-secret-name-input'), 'ANOTHER_CUSTOM_KEY');
+    await user.type(screen.getByTestId('platform-secret-value-input'), 'custom-secret-val-2');
+    await user.click(screen.getByTestId('platform-secret-submit'));
+
+    await waitFor(() => {
+      expect(capturedPosts).toHaveLength(3);
+    });
+    expect(capturedPosts[2]?.name).toBe('ANOTHER_CUSTOM_KEY');
+    expect(capturedPosts[2]?.service).toBeUndefined();
+
+    view.unmount();
+  });
 });

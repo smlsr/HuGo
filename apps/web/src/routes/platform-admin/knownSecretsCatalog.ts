@@ -22,6 +22,7 @@ export interface KnownSecretEntry extends SecretInfoDetails {
   readonly category: KnownSecretCategory;
   readonly provider: string;
   readonly service: string;
+  readonly vaultSecretName?: string;
   readonly aliases?: readonly string[];
 }
 
@@ -77,6 +78,7 @@ export const KNOWN_PLATFORM_SECRETS: readonly KnownSecretEntry[] = [
     category: 'AI & Bifrost Routing',
     provider: 'google_ai_studio',
     service: 'bifrost',
+    vaultSecretName: 'bifrost/google_ai_studio/api_key',
     aliases: ['bifrost/google_ai_studio/api_key'],
     gsmSecretId: 'hugo-gemini-api-key',
     summary:
@@ -84,7 +86,7 @@ export const KNOWN_PLATFORM_SECRETS: readonly KnownSecretEntry[] = [
     consumers: ['hugo-bifrost', 'hugo-cloud-api'],
     requirement: 'Optional in cloud (not required in default google_vertex ADC mode)',
     howToObtain:
-      'Create or rotate an API key in Google AI Studio (aistudio.google.com/apikey) and save it here or from S43 Platform Bifrost.',
+      'Create or rotate an API key in Google AI Studio (aistudio.google.com/apikey) and save it here or from S43 Platform Bifrost (stored under bifrost/google_ai_studio/api_key).',
   },
   {
     key: 'XAI_API_KEY',
@@ -92,6 +94,7 @@ export const KNOWN_PLATFORM_SECRETS: readonly KnownSecretEntry[] = [
     category: 'AI & Bifrost Routing',
     provider: 'xai',
     service: 'bifrost',
+    vaultSecretName: 'bifrost/xai/api_key',
     aliases: ['bifrost/xai/api_key'],
     gsmSecretId: 'hugo-xai-api-key',
     summary:
@@ -99,7 +102,7 @@ export const KNOWN_PLATFORM_SECRETS: readonly KnownSecretEntry[] = [
     consumers: ['hugo-bifrost', 'hugo-cloud-api'],
     requirement: 'Optional in cloud (required to serve platform-hosted Grok models)',
     howToObtain:
-      'Create or rotate an API key in the xAI Console (console.x.ai) and save it here or from S43 Platform Bifrost.',
+      'Create or rotate an API key in the xAI Console (console.x.ai) and save it here or from S43 Platform Bifrost (stored under bifrost/xai/api_key).',
   },
   {
     key: 'BIFROST_ADMIN_KEY',
@@ -321,6 +324,10 @@ export const KNOWN_PLATFORM_SECRETS: readonly KnownSecretEntry[] = [
   },
 ];
 
+export function canonicalVaultSecretName(entry: KnownSecretEntry): string {
+  return entry.vaultSecretName ?? entry.key;
+}
+
 export function findKnownPlatformSecret(name: string): KnownSecretEntry | undefined {
   const trimmed = name.trim();
   if (!trimmed) {
@@ -330,6 +337,7 @@ export function findKnownPlatformSecret(name: string): KnownSecretEntry | undefi
   return KNOWN_PLATFORM_SECRETS.find(
     (entry) =>
       entry.key.toLowerCase() === lower ||
+      entry.vaultSecretName?.toLowerCase() === lower ||
       (entry.aliases ?? []).some((alias) => alias.toLowerCase() === lower),
   );
 }

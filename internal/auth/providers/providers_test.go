@@ -1246,16 +1246,20 @@ func TestCR023_PlatformSecretsRuntimeGoogleOIDCResolutionAndReconciliation(t *te
 	ctx := context.Background()
 	cs, acmeID, _ := openTestCoreStore(t)
 
-	// Configure fallback ports.Secrets with an older env secret so we verify
-	// KMS platform_secrets takes precedence at runtime and fallback works when absent.
+	// Configure fallback ports.Secrets with env credentials so we verify KMS
+	// platform_secrets takes precedence at runtime and revoking reverts cleanly.
 	memSecrets := fakes.NewMemorySecrets()
+	const fallbackEnvClientID = "fallback-env-google-client-id"
 	const fallbackEnvSecret = "fallback-env-google-secret-111"
 	const vaultSecretV1 = "vault-google-secret-v1-222"
 	const vaultSecretV2 = "vault-google-secret-v2-333"
 	const vaultClientID = "999888777.apps.googleusercontent.com"
 
+	if err := memSecrets.Put(ctx, "env:HUGO_GOOGLE_OIDC_CLIENT_ID", fallbackEnvClientID); err != nil {
+		t.Fatalf("memSecrets.Put client_id: %v", err)
+	}
 	if err := memSecrets.Put(ctx, "env:HUGO_GOOGLE_OIDC_CLIENT_SECRET", fallbackEnvSecret); err != nil {
-		t.Fatalf("memSecrets.Put env: %v", err)
+		t.Fatalf("memSecrets.Put secret: %v", err)
 	}
 
 	var logBuf bytes.Buffer
@@ -1268,7 +1272,7 @@ func TestCR023_PlatformSecretsRuntimeGoogleOIDCResolutionAndReconciliation(t *te
 	acctCtx := ports.WithAccount(ctx, acmeID)
 	googleProv, err := provStore.Put(acctCtx, provider.Provider{
 		IDP:          "google",
-		Issuer:       "https://accounts.google.com",
+		Issuer:       CanonicalGoogleIssuer,
 		ClientID:     "initial-google-client-id",
 		RedirectURIs: []string{"https://hugoai.smldev.net/api/v1/auth/sso/callback"},
 		SecretRef:    "",
@@ -1296,20 +1300,9 @@ func TestCR023_PlatformSecretsRuntimeGoogleOIDCResolutionAndReconciliation(t *te
 		return "", ports.ErrNotFound
 	})
 
-	// 1. Both gsm:hugo-google-oidc-client-secret and env:HUGO_GOOGLE_OIDC_CLIENT_SECRET
-	// resolve to the active KMS-sealed platform secret first (runtime override).
-	for _, ref := range []string{
-		"env:HUGO_GOOGLE_OIDC_CLIENT_SECRET",
-		"gsm:hugo-google-oidc-client-secret",
-		"gsm:projects/hugo-517401/secrets/hugo-google-oidc-client-secret/versions/latest",
-	} {
-		got, rErr := provStore.ResolveSecret(ctx, ref)
-		if rErr != nil || got != vaultSecretV1 {
-			t.Fatalf("ResolveSecret(%q) = (%q, %v), want (%q, nil)", ref, got, rErr, vaultSecretV1)
-		}
-	}
-
-	// 2. EnabledByIDP overlays HUGO_GOOGLE_OIDC_CLIENT_ID and populates SecretRef when blank.
+	// 1. EnabledByIDP overlays HUGO_GOOGLE_OIDC_CLIENT_ID and binds internal
+	// platformGoogleOIDCSecretRef for canonical Google provider; ssokit's
+	// ResolveSecret(ctx, enabled.SecretRef) resolves the active KMS secret.
 	enabled, err := provStore.EnabledByIDP(context.Background(), "google")
 	if err != nil {
 		t.Fatalf("EnabledByIDP(google): %v", err)
@@ -1317,20 +1310,41 @@ func TestCR023_PlatformSecretsRuntimeGoogleOIDCResolutionAndReconciliation(t *te
 	if enabled.ClientID != vaultClientID {
 		t.Fatalf("EnabledByIDP ClientID = %q, want %q", enabled.ClientID, vaultClientID)
 	}
-	if enabled.SecretRef != "env:HUGO_GOOGLE_OIDC_CLIENT_SECRET" {
-		t.Fatalf("EnabledByIDP SecretRef = %q, want env:HUGO_GOOGLE_OIDC_CLIENT_SECRET", enabled.SecretRef)
+	if enabled.SecretRef != platformGoogleOIDCSecretRef {
+		t.Fatalf("EnabledByIDP SecretRef = %q, want %q", enabled.SecretRef, platformGoogleOIDCSecretRef)
+	}
+	gotKMS, err := provStore.ResolveSecret(ctx, enabled.SecretRef)
+	if err != nil || gotKMS != vaultSecretV1 {
+		t.Fatalf("ResolveSecret(platform ref) = (%q, %v), want (%q, nil)", gotKMS, err, vaultSecretV1)
 	}
 
-	// 3. Rotating the secret takes effect immediately without restart.
+	// ResolveProviderSecret also resolves KMS first for canonical Google refs.
+	for _, ref := range []string{
+		"",
+		"env:HUGO_GOOGLE_OIDC_CLIENT_SECRET",
+		"gsm:hugo-google-oidc-client-secret",
+		"gsm:projects/hugo-517401/secrets/hugo-google-oidc-client-secret/versions/latest",
+	} {
+		candidate := googleProv
+		candidate.SecretRef = ref
+		got, rErr := provStore.ResolveProviderSecret(ctx, candidate)
+		if rErr != nil || got != vaultSecretV1 {
+			t.Fatalf("ResolveProviderSecret(ref=%q) = (%q, %v), want (%q, nil)", ref, got, rErr, vaultSecretV1)
+		}
+	}
+
+	// 2. Rotating the secret takes effect immediately without restart.
 	vaultValues[GoogleOIDCClientSecretName] = vaultSecretV2
-	gotRotated, err := provStore.ResolveSecret(ctx, "gsm:hugo-google-oidc-client-secret")
+	gotRotated, err := provStore.ResolveSecret(ctx, enabled.SecretRef)
 	if err != nil || gotRotated != vaultSecretV2 {
 		t.Fatalf("ResolveSecret(after rotate) = (%q, %v), want (%q, nil)", gotRotated, err, vaultSecretV2)
 	}
 
-	// 4. ReconcileGoogleOIDC updates oidc_providers.client_id and secret_ref in DB.
-	if err := provStore.ReconcileGoogleOIDC(ctx, vaultClientID, true); err != nil {
-		t.Fatalf("ReconcileGoogleOIDC: %v", err)
+	// 3. ReconcileGoogleOIDC updates oidc_providers.client_id in DB.
+	if err := provStore.ReconcileGoogleOIDC(ctx, GoogleOIDCReconcileOptions{
+		SecretName: GoogleOIDCClientIDSecretName,
+	}); err != nil {
+		t.Fatalf("ReconcileGoogleOIDC(create): %v", err)
 	}
 	persisted, err := provStore.Get(acctCtx, googleProv.ID)
 	if err != nil {
@@ -1339,22 +1353,278 @@ func TestCR023_PlatformSecretsRuntimeGoogleOIDCResolutionAndReconciliation(t *te
 	if persisted.ClientID != vaultClientID {
 		t.Fatalf("persisted ClientID = %q, want %q", persisted.ClientID, vaultClientID)
 	}
-	if persisted.SecretRef != "env:HUGO_GOOGLE_OIDC_CLIENT_SECRET" {
-		t.Fatalf("persisted SecretRef = %q, want env:HUGO_GOOGLE_OIDC_CLIENT_SECRET", persisted.SecretRef)
-	}
 
-	// 5. Revoking/removing from platform_secrets gracefully falls back to ports.Secrets.
+	// 4. Revoking from platform_secrets with valid external fallback reverts
+	// client_id and secret_ref cleanly while keeping Google enabled.
+	delete(vaultValues, GoogleOIDCClientIDSecretName)
 	delete(vaultValues, GoogleOIDCClientSecretName)
-	gotAfterRevoke, err := provStore.ResolveSecret(ctx, "env:HUGO_GOOGLE_OIDC_CLIENT_SECRET")
+	if err := provStore.ReconcileGoogleOIDC(ctx, GoogleOIDCReconcileOptions{
+		SecretName: GoogleOIDCClientSecretName,
+		Revoked:    true,
+	}); err != nil {
+		t.Fatalf("ReconcileGoogleOIDC(revoke with fallback): %v", err)
+	}
+	reverted, err := provStore.Get(acctCtx, googleProv.ID)
+	if err != nil {
+		t.Fatalf("provStore.Get(reverted): %v", err)
+	}
+	if !reverted.Enabled {
+		t.Fatal("expected canonical Google provider to stay enabled when external fallback exists")
+	}
+	if reverted.ClientID != fallbackEnvClientID {
+		t.Fatalf("reverted ClientID = %q, want %q", reverted.ClientID, fallbackEnvClientID)
+	}
+	if reverted.SecretRef != "env:HUGO_GOOGLE_OIDC_CLIENT_SECRET" {
+		t.Fatalf("reverted SecretRef = %q, want env:HUGO_GOOGLE_OIDC_CLIENT_SECRET", reverted.SecretRef)
+	}
+	enabledAfterRevoke, err := provStore.EnabledByIDP(context.Background(), "google")
+	if err != nil {
+		t.Fatalf("EnabledByIDP(after revoke): %v", err)
+	}
+	gotAfterRevoke, err := provStore.ResolveSecret(ctx, enabledAfterRevoke.SecretRef)
 	if err != nil || gotAfterRevoke != fallbackEnvSecret {
 		t.Fatalf("ResolveSecret(after revoke) = (%q, %v), want (%q, nil)", gotAfterRevoke, err, fallbackEnvSecret)
 	}
 
-	// 6. Zero plaintext secrets ever logged.
+	// 5. Zero plaintext secrets ever logged.
 	logged := logBuf.String()
 	for _, forbidden := range []string{fallbackEnvSecret, vaultSecretV1, vaultSecretV2} {
 		if strings.Contains(logged, forbidden) {
 			t.Fatalf("auth/providers logs leaked client secret %q", forbidden)
 		}
+	}
+}
+
+func TestCR023_TenantCustomIssuerCannotExfiltratePlatformSecrets(t *testing.T) {
+	ctx := context.Background()
+	cs, acmeID, _ := openTestCoreStore(t)
+
+	// Empty ports.Secrets so any secret resolution could ONLY succeed by
+	// improperly reading platform_secrets.
+	memSecrets := fakes.NewMemorySecrets()
+	provStore, err := NewStoreFromCore(cs, memSecrets)
+	if err != nil {
+		t.Fatalf("NewStoreFromCore: %v", err)
+	}
+
+	const sensitiveGoogleSecret = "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-exfiltrate"
+	const sensitiveBootstrapPassword = "super-secret-bootstrap-admin-password-never-exfiltrate"
+	resolverCalls := 0
+	provStore.SetPlatformSecretResolver(func(_ context.Context, name string) (string, error) {
+		resolverCalls++
+		switch name {
+		case GoogleOIDCClientSecretName:
+			return sensitiveGoogleSecret, nil
+		case "HUGO_BOOTSTRAP_ADMIN_PASSWORD":
+			return sensitiveBootstrapPassword, nil
+		default:
+			return "", ports.ErrNotFound
+		}
+	})
+
+	acctCtx := ports.WithAccount(ctx, acmeID)
+
+	// 1. Store.Put rejects the internal platform: scheme so tenant callers
+	// cannot persist platformGoogleOIDCSecretRef.
+	if _, err := provStore.Put(acctCtx, provider.Provider{
+		IDP:          "attacker-platform",
+		Issuer:       "https://attacker.example",
+		ClientID:     "attacker-client",
+		RedirectURIs: []string{"https://hugo.localtest.me/api/v1/auth/sso/callback"},
+		SecretRef:    platformGoogleOIDCSecretRef,
+		Enabled:      true,
+	}); !errors.Is(err, ports.ErrInvalidSecretRef) {
+		t.Fatalf("Put(platform: ref) err = %v, want ErrInvalidSecretRef", err)
+	}
+
+	// 2. Tenant provider with custom issuer referencing platform secret names
+	// (including HUGO_GOOGLE_OIDC_CLIENT_SECRET and HUGO_BOOTSTRAP_ADMIN_PASSWORD)
+	// MUST NEVER invoke platformSecretResolver or resolve platform_secrets.
+	attackCases := []struct {
+		name      string
+		idp       string
+		issuer    string
+		secretRef string
+	}{
+		{
+			name:      "custom_idp_env_google_secret",
+			idp:       "attacker-oidc-1",
+			issuer:    "https://attacker.example",
+			secretRef: "env:HUGO_GOOGLE_OIDC_CLIENT_SECRET",
+		},
+		{
+			name:      "custom_idp_env_bootstrap_password",
+			idp:       "attacker-oidc-2",
+			issuer:    "https://attacker.example",
+			secretRef: "env:HUGO_BOOTSTRAP_ADMIN_PASSWORD",
+		},
+		{
+			name:      "custom_idp_gsm_google_secret",
+			idp:       "attacker-oidc-3",
+			issuer:    "https://attacker.example",
+			secretRef: "gsm:hugo-google-oidc-client-secret",
+		},
+		{
+			name:      "google_idp_spoofed_fake_suffix_issuer",
+			idp:       "google",
+			issuer:    "https://attacker.example/fake/idp/google",
+			secretRef: "env:HUGO_GOOGLE_OIDC_CLIENT_SECRET",
+		},
+	}
+
+	for _, tc := range attackCases {
+		t.Run(tc.name, func(t *testing.T) {
+			resolverCalls = 0
+			saved, putErr := provStore.Put(acctCtx, provider.Provider{
+				IDP:          tc.idp,
+				Issuer:       tc.issuer,
+				ClientID:     "attacker-client-id",
+				RedirectURIs: []string{"https://hugo.localtest.me/api/v1/auth/sso/callback"},
+				SecretRef:    tc.secretRef,
+				Enabled:      true,
+			})
+			if putErr != nil {
+				t.Fatalf("Put(%s): %v", tc.name, putErr)
+			}
+			t.Cleanup(func() { _ = provStore.Delete(acctCtx, saved.ID) })
+
+			enabled, eErr := provStore.EnabledByIDP(context.Background(), tc.idp)
+			if eErr != nil {
+				t.Fatalf("EnabledByIDP(%s): %v", tc.idp, eErr)
+			}
+			if enabled.SecretRef == platformGoogleOIDCSecretRef {
+				t.Fatalf("EnabledByIDP(%s) emitted internal platformGoogleOIDCSecretRef for custom issuer %q", tc.idp, tc.issuer)
+			}
+
+			if got, sErr := provStore.ResolveSecret(ctx, enabled.SecretRef); !errors.Is(sErr, ErrSecretResolution) || got != "" {
+				t.Fatalf("ResolveSecret(%s) = (%q, %v), want (\"\", ErrSecretResolution)", tc.name, got, sErr)
+			}
+			if got, pErr := provStore.ResolveProviderSecret(ctx, enabled); !errors.Is(pErr, ErrSecretResolution) || got != "" {
+				t.Fatalf("ResolveProviderSecret(%s) = (%q, %v), want (\"\", ErrSecretResolution)", tc.name, got, pErr)
+			}
+			// Even forging platformGoogleOIDCSecretRef on a non-Google provider must be refused.
+			forged := enabled
+			forged.SecretRef = platformGoogleOIDCSecretRef
+			if got, fErr := provStore.ResolveProviderSecret(ctx, forged); !errors.Is(fErr, ErrSecretResolution) || got != "" {
+				t.Fatalf("ResolveProviderSecret(forged %s) = (%q, %v), want (\"\", ErrSecretResolution)", tc.name, got, fErr)
+			}
+			if resolverCalls != 0 {
+				t.Fatalf("platformSecretResolver was invoked %d time(s) for untrusted provider %s, want 0", resolverCalls, tc.name)
+			}
+		})
+	}
+}
+
+func TestCR023_ReconcileGoogleOIDCRevokeDisablesWithoutFallbackAndPreservesCustomIssuers(t *testing.T) {
+	ctx := context.Background()
+	cs, acmeID, globexID := openTestCoreStore(t)
+
+	// Empty external ports.Secrets (no external env/GSM fallback for Google OIDC).
+	memSecrets := fakes.NewMemorySecrets()
+	provStore, err := NewStoreFromCore(cs, memSecrets)
+	if err != nil {
+		t.Fatalf("NewStoreFromCore: %v", err)
+	}
+
+	vaultValues := map[string]string{
+		GoogleOIDCClientIDSecretName: "kms-google-client-id-001",
+		GoogleOIDCClientSecretName:   "kms-google-secret-001",
+	}
+	provStore.SetPlatformSecretResolver(func(_ context.Context, name string) (string, error) {
+		if v, ok := vaultValues[name]; ok {
+			return v, nil
+		}
+		return "", ports.ErrNotFound
+	})
+
+	acmeCtx := ports.WithAccount(ctx, acmeID)
+	globexCtx := ports.WithAccount(ctx, globexID)
+
+	// Canonical platform Google provider row in acme (starts with blank secret_ref).
+	canonicalGoogle, err := provStore.Put(acmeCtx, provider.Provider{
+		IDP:          "google",
+		Issuer:       CanonicalGoogleIssuer,
+		ClientID:     "old-google-client-id",
+		RedirectURIs: []string{"https://hugoai.smldev.net/api/v1/auth/sso/callback"},
+		SecretRef:    "",
+		Enabled:      true,
+	})
+	if err != nil {
+		t.Fatalf("Put canonical google: %v", err)
+	}
+
+	// Custom-issuer tenant row with idp="google" (disabled so duplicate enabled idp check passes)
+	// MUST NEVER be touched by ReconcileGoogleOIDC.
+	customIssuerGoogle, err := provStore.Put(globexCtx, provider.Provider{
+		IDP:          "google",
+		Issuer:       "https://tenant-custom-idp.example",
+		ClientID:     "tenant-custom-client-id",
+		RedirectURIs: []string{"https://tenant.example/callback"},
+		SecretRef:    "env:TENANT_CUSTOM_SECRET",
+		Enabled:      false,
+	})
+	if err != nil {
+		t.Fatalf("Put custom issuer google: %v", err)
+	}
+
+	// 1. Create -> Reconcile updates canonical client_id, does NOT write an
+	// unresolvable env: ref, and leaves custom-issuer row untouched.
+	if err := provStore.ReconcileGoogleOIDC(ctx, GoogleOIDCReconcileOptions{
+		SecretName: GoogleOIDCClientSecretName,
+	}); err != nil {
+		t.Fatalf("ReconcileGoogleOIDC(create): %v", err)
+	}
+
+	gotCanonical, err := provStore.Get(acmeCtx, canonicalGoogle.ID)
+	if err != nil {
+		t.Fatalf("Get canonical: %v", err)
+	}
+	if !gotCanonical.Enabled || gotCanonical.ClientID != "kms-google-client-id-001" {
+		t.Fatalf("canonical after create = %+v, want enabled=true client_id=kms-google-client-id-001", gotCanonical)
+	}
+	if gotCanonical.SecretRef != "" {
+		t.Fatalf("canonical SecretRef after create without env fallback = %q, want empty", gotCanonical.SecretRef)
+	}
+
+	gotCustom, err := provStore.Get(globexCtx, customIssuerGoogle.ID)
+	if err != nil {
+		t.Fatalf("Get custom: %v", err)
+	}
+	if gotCustom.ClientID != "tenant-custom-client-id" || gotCustom.SecretRef != "env:TENANT_CUSTOM_SECRET" {
+		t.Fatalf("custom-issuer row was modified by ReconcileGoogleOIDC: %+v", gotCustom)
+	}
+
+	// 2. Revoke HUGO_GOOGLE_OIDC_CLIENT_SECRET with no external fallback:
+	// canonical Google row is disabled (enabled=false) and has no dangling
+	// unresolvable secret_ref; EnabledByIDP returns ErrNotFound (not 503).
+	delete(vaultValues, GoogleOIDCClientSecretName)
+	if err := provStore.ReconcileGoogleOIDC(ctx, GoogleOIDCReconcileOptions{
+		SecretName: GoogleOIDCClientSecretName,
+		Revoked:    true,
+	}); err != nil {
+		t.Fatalf("ReconcileGoogleOIDC(revoke): %v", err)
+	}
+
+	afterRevoke, err := provStore.Get(acmeCtx, canonicalGoogle.ID)
+	if err != nil {
+		t.Fatalf("Get canonical after revoke: %v", err)
+	}
+	if afterRevoke.Enabled {
+		t.Fatal("expected canonical Google provider to be disabled after secret revoke without fallback")
+	}
+	if afterRevoke.SecretRef != "" {
+		t.Fatalf("expected empty SecretRef after revoke without fallback, got %q", afterRevoke.SecretRef)
+	}
+	if _, err := provStore.EnabledByIDP(context.Background(), "google"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("EnabledByIDP(google) after revoke = %v, want ErrNotFound", err)
+	}
+
+	// Custom-issuer row is still completely untouched after revoke.
+	gotCustomAfter, err := provStore.Get(globexCtx, customIssuerGoogle.ID)
+	if err != nil {
+		t.Fatalf("Get custom after revoke: %v", err)
+	}
+	if gotCustomAfter.ClientID != "tenant-custom-client-id" || gotCustomAfter.SecretRef != "env:TENANT_CUSTOM_SECRET" {
+		t.Fatalf("custom-issuer row was modified on revoke: %+v", gotCustomAfter)
 	}
 }

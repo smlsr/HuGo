@@ -43,10 +43,16 @@ func TestCR023_ResolveSecretByNameAndMutationHook(t *testing.T) {
 	ctx := context.Background()
 	svc, _, _ := newTestService(t)
 
-	var mutatedNames []string
+	var mutatedEvents []struct {
+		name   string
+		status string
+	}
 	var leakedCipher bool
 	svc.SetOnSecretMutated(func(_ context.Context, sec platformadmin.PlatformSecret) {
-		mutatedNames = append(mutatedNames, sec.Name)
+		mutatedEvents = append(mutatedEvents, struct {
+			name   string
+			status string
+		}{name: sec.Name, status: sec.Status})
 		if len(sec.Ciphertext) > 0 || len(sec.DEKWrapped) > 0 {
 			leakedCipher = true
 		}
@@ -92,8 +98,10 @@ func TestCR023_ResolveSecretByNameAndMutationHook(t *testing.T) {
 		t.Fatalf("ResolveSecretByName(rotated) = %q, want %q", gotAfterRotate, rotatedSecret)
 	}
 
-	if len(mutatedNames) != 2 || mutatedNames[0] != "HUGO_GOOGLE_OIDC_CLIENT_SECRET" || mutatedNames[1] != "HUGO_GOOGLE_OIDC_CLIENT_SECRET" {
-		t.Fatalf("unexpected mutatedNames = %v", mutatedNames)
+	if len(mutatedEvents) != 2 ||
+		mutatedEvents[0].name != "HUGO_GOOGLE_OIDC_CLIENT_SECRET" ||
+		mutatedEvents[1].name != "HUGO_GOOGLE_OIDC_CLIENT_SECRET" {
+		t.Fatalf("unexpected mutatedEvents before revoke = %+v", mutatedEvents)
 	}
 	if leakedCipher {
 		t.Fatal("OnSecretMutated received non-empty ciphertext or wrapped DEK")
@@ -101,6 +109,14 @@ func TestCR023_ResolveSecretByNameAndMutationHook(t *testing.T) {
 
 	if _, err := svc.RevokeSecret(ctx, "operator@hugo.test", created.Secret.ID, "rotate off"); err != nil {
 		t.Fatalf("RevokeSecret: %v", err)
+	}
+	if len(mutatedEvents) != 3 ||
+		mutatedEvents[2].name != "HUGO_GOOGLE_OIDC_CLIENT_SECRET" ||
+		mutatedEvents[2].status != platformadmin.SecretStatusRevoked {
+		t.Fatalf("OnSecretMutated not fired on revoke: got %+v", mutatedEvents)
+	}
+	if leakedCipher {
+		t.Fatal("OnSecretMutated received non-empty ciphertext or wrapped DEK after revoke")
 	}
 	if _, err := svc.ResolveSecretByName(ctx, "HUGO_GOOGLE_OIDC_CLIENT_SECRET"); !errors.Is(err, ErrAlreadyRevoked) {
 		t.Fatalf("ResolveSecretByName(revoked) err = %v, want ErrAlreadyRevoked", err)

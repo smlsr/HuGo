@@ -20,6 +20,7 @@ import {
 import {
   KNOWN_PLATFORM_SECRETS,
   KNOWN_SECRET_CATEGORIES,
+  canonicalVaultSecretName,
   findKnownPlatformSecret,
   type KnownSecretEntry,
 } from './knownSecretsCatalog';
@@ -57,10 +58,24 @@ function isSecretRevoked(sec: PlatformSecretMetadata | undefined): boolean {
   return sec.version === 'revoked' || sec.health === 'revoked';
 }
 
+function isSecretPendingRef(sec: PlatformSecretMetadata | undefined): boolean {
+  return sec?.health === 'pending_ref';
+}
+
+function isSecretActiveKMS(sec: PlatformSecretMetadata | undefined): boolean {
+  return sec !== undefined && !isSecretRevoked(sec) && !isSecretPendingRef(sec);
+}
+
 function matchStoredSecretForEntry(
   entry: KnownSecretEntry,
   secrets: readonly PlatformSecretMetadata[],
 ): PlatformSecretMetadata | undefined {
+  if (entry.vaultSecretName) {
+    const byVaultName = secrets.find((s) => (s.name ?? '') === entry.vaultSecretName);
+    if (byVaultName) {
+      return byVaultName;
+    }
+  }
   const exact = secrets.find((s) => (s.name ?? '') === entry.key);
   if (exact) {
     return exact;
@@ -106,6 +121,9 @@ export function PlatformSecretsPage() {
   useEffect(() => {
     if (!showCreateForm || !canWrite || !online) {
       setSecretValueInput('');
+      if (!showCreateForm) {
+        setService('');
+      }
     }
   }, [showCreateForm, canWrite, online]);
 
@@ -257,6 +275,7 @@ export function PlatformSecretsPage() {
       }
       return (
         entry.key.toLowerCase().includes(normalizedQuery) ||
+        (entry.vaultSecretName ?? '').toLowerCase().includes(normalizedQuery) ||
         entry.category.toLowerCase().includes(normalizedQuery) ||
         entry.provider.toLowerCase().includes(normalizedQuery) ||
         entry.service.toLowerCase().includes(normalizedQuery) ||
@@ -331,7 +350,7 @@ export function PlatformSecretsPage() {
     setRotateValueInput('');
     setRotatingSecretId(null);
     setSecretValueInput('');
-    setSecretName(entry.key);
+    setSecretName(canonicalVaultSecretName(entry));
     setProvider(entry.provider);
     setService(entry.service);
     setShowCreateForm(true);
@@ -346,9 +365,10 @@ export function PlatformSecretsPage() {
     }
     const entry = KNOWN_PLATFORM_SECRETS.find((item) => item.key === selectedKey);
     if (!entry) {
+      setService('');
       return;
     }
-    setSecretName(entry.key);
+    setSecretName(canonicalVaultSecretName(entry));
     setProvider(entry.provider);
     setService(entry.service);
   };
@@ -393,8 +413,7 @@ export function PlatformSecretsPage() {
   const totalKnownConfigured = useMemo(
     () =>
       catalogBindings.filter(
-        ({ stored, external }) =>
-          (stored !== undefined && !isSecretRevoked(stored)) || Boolean(external?.configured),
+        ({ stored, external }) => isSecretActiveKMS(stored) || Boolean(external?.configured),
       ).length,
     [catalogBindings],
   );
@@ -484,6 +503,8 @@ export function PlatformSecretsPage() {
               disabled={!online}
               onClick={() => {
                 setSecretValueInput('');
+                setService('');
+                setSecretName('');
                 setShowCreateForm((prev) => !prev);
               }}
             >
@@ -523,15 +544,19 @@ export function PlatformSecretsPage() {
               className="grid gap-3 md:grid-cols-2"
               onSubmit={(event) => {
                 event.preventDefault();
-                if (!secretName.trim() || !secretValueInput) {
+                const trimmedName = secretName.trim();
+                if (!trimmedName || !secretValueInput) {
                   return;
                 }
+                const matched = findKnownPlatformSecret(trimmedName);
+                const submittedName = matched ? canonicalVaultSecretName(matched) : trimmedName;
+                const submittedService = matched ? matched.service : service.trim() || undefined;
                 const payload = secretValueInput;
                 setSecretValueInput('');
                 createMutation.mutate({
-                  name: secretName.trim(),
+                  name: submittedName,
                   provider: provider.trim(),
-                  service: service.trim() || undefined,
+                  service: submittedService,
                   secretValue: payload,
                 });
               }}
@@ -592,6 +617,8 @@ export function PlatformSecretsPage() {
                     if (matched) {
                       setProvider(matched.provider);
                       setService(matched.service);
+                    } else {
+                      setService('');
                     }
                   }}
                 />
@@ -629,6 +656,8 @@ export function PlatformSecretsPage() {
                   variant="ghost"
                   onClick={() => {
                     setSecretValueInput('');
+                    setSecretName('');
+                    setService('');
                     setShowCreateForm(false);
                   }}
                 >
@@ -689,7 +718,8 @@ export function PlatformSecretsPage() {
                     {rows.map(({ entry, stored, external }) => {
                       const secId = stored ? (stored.id ?? stored.name ?? entry.key) : null;
                       const revoked = isSecretRevoked(stored);
-                      const hasActiveKMS = stored !== undefined && !revoked;
+                      const pendingRef = isSecretPendingRef(stored);
+                      const hasActiveKMS = isSecretActiveKMS(stored);
                       const hasExternal = Boolean(external?.configured);
 
                       let statusTone: StatusTone = 'idle';
@@ -706,6 +736,9 @@ export function PlatformSecretsPage() {
                       } else if (hasExternal && external?.source === 'env') {
                         statusTone = 'info';
                         statusLabel = 'External / Env';
+                      } else if (pendingRef) {
+                        statusTone = 'warn';
+                        statusLabel = 'Pending';
                       }
 
                       return (
@@ -722,6 +755,19 @@ export function PlatformSecretsPage() {
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <CardTitle className="font-mono text-sm">{entry.key}</CardTitle>
                                 <SecretInfoPopover info={entry} />
+                                {entry.vaultSecretName && (
+                                  <span
+                                    className="border px-1.5 py-0.5 font-mono text-[11px]"
+                                    style={{
+                                      borderColor: 'var(--hugo-fill-border)',
+                                      backgroundColor: 'var(--hugo-fill-subtle)',
+                                      borderRadius: 'var(--hugo-radius-sm)',
+                                      color: 'var(--hugo-ink-secondary)',
+                                    }}
+                                  >
+                                    {entry.vaultSecretName}
+                                  </span>
+                                )}
                               </div>
                               <CardDescription>{entry.summary}</CardDescription>
                             </div>
@@ -752,10 +798,23 @@ export function PlatformSecretsPage() {
                                   · Version: {stored.version ?? '1'} · Rotated at:{' '}
                                   {stored.rotated_at ?? 'not rotated yet'}
                                 </div>
-                                {hasExternal && external?.secret_ref && (
+                                {hasActiveKMS && hasExternal && external?.secret_ref && (
                                   <div>
                                     External fallback detected ({external.secret_ref}); active KMS
                                     vault value overrides at runtime.
+                                  </div>
+                                )}
+                                {pendingRef && !hasExternal && (
+                                  <div>
+                                    Pending KMS secret value (metadata placeholder only; set a value
+                                    to activate).
+                                  </div>
+                                )}
+                                {pendingRef && hasExternal && external?.secret_ref && (
+                                  <div>
+                                    KMS row is pending a sealed value; external source (
+                                    <span className="font-mono">{external.secret_ref}</span>) is
+                                    active.
                                   </div>
                                 )}
                               </div>
@@ -857,6 +916,7 @@ export function PlatformSecretsPage() {
               {filteredCustomSecrets.map((sec) => {
                 const secId = sec.id ?? sec.name ?? 'secret';
                 const revoked = isSecretRevoked(sec);
+                const pendingRef = isSecretPendingRef(sec);
                 return (
                   <Card key={secId} data-testid={`platform-secret-row-${secId}`}>
                     <CardHeader className="flex flex-wrap flex-row items-center justify-between gap-2">
@@ -871,8 +931,8 @@ export function PlatformSecretsPage() {
                       <div className="flex flex-wrap items-center gap-1.5">
                         <StatusPill tone="info" label={sec.plane ?? 'platform_managed'} />
                         <StatusPill
-                          tone={revoked ? 'error' : 'ok'}
-                          label={revoked ? 'Revoked' : (sec.health ?? 'Active')}
+                          tone={revoked ? 'error' : pendingRef ? 'warn' : 'ok'}
+                          label={revoked ? 'Revoked' : pendingRef ? 'Pending' : (sec.health ?? 'Active')}
                         />
                       </div>
                     </CardHeader>

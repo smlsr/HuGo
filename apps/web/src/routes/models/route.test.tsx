@@ -699,12 +699,33 @@ describe('WEB-MODELS (S17) /models', () => {
     expect(screen.queryByTestId('secret-info-popover-XAI_API_KEY')).not.toBeInTheDocument();
     expect(xaiTrigger).toHaveAttribute('aria-expanded', 'false');
 
-    // Open connect dialog and verify dialog (i) trigger works for selected provider.
+    // Open connect dialog and verify dialog (i) trigger works for selected provider
+    // and pressing Escape closes ONLY the popover without dismissing the parent modal
+    // or propagating Escape to ancestor dialog listeners.
     await user.click(screen.getByTestId('engine-connect-xai'));
+    const dialogEl = await screen.findByTestId('engine-add-key-dialog');
+    const ancestorEscapes: string[] = [];
+    const onDialogKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        ancestorEscapes.push('escape-bubbled');
+      }
+    };
+    dialogEl.addEventListener('keydown', onDialogKeyDown);
+
     const dialogTrigger = await screen.findByTestId('engine-dialog-secret-info-trigger-XAI_API_KEY');
     await user.click(dialogTrigger);
     expect(screen.getByTestId('engine-dialog-secret-info-popover-XAI_API_KEY')).toHaveTextContent(
       'console.x.ai',
     );
+
+    await user.keyboard('{Escape}');
+    expect(
+      screen.queryByTestId('engine-dialog-secret-info-popover-XAI_API_KEY'),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId('engine-add-key-dialog')).toBeInTheDocument();
+    expect(dialogTrigger).toHaveFocus();
+    expect(ancestorEscapes).toEqual([]);
+
+    dialogEl.removeEventListener('keydown', onDialogKeyDown);
   });
 });

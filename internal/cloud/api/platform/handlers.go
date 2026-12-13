@@ -3378,11 +3378,12 @@ func WireApp(a *app.App) {
 			}
 			syncer := platformsvc.NewStoreGrantSyncer(paStore, notifier, a.Clock)
 			mirrorFn := NewAuditMirrorFunc(paStore, cfg.Auditor, a.Clock)
+			secretIDs := platformsvc.ParseSecretIDsJSON(os.Getenv("HUGO_SECRET_IDS_JSON"))
 			if svc, err := platformsvc.NewService(platformsvc.Config{
 				Store:       paStore,
 				Cipher:      cipher,
 				Secrets:     a.Secrets,
-				SecretIDs:   platformsvc.ParseSecretIDsJSON(os.Getenv("HUGO_SECRET_IDS_JSON")),
+				SecretIDs:   secretIDs,
 				GrantSyncer: syncer,
 				MirrorAudit: mirrorFn,
 				Clock:       a.Clock,
@@ -3395,12 +3396,12 @@ func WireApp(a *app.App) {
 						provStore.SetPlatformSecretResolver(svc.ResolveSecretByName)
 						svc.SetOnSecretMutated(func(ctx context.Context, sec platformadmin.PlatformSecret) {
 							switch sec.Name {
-							case authproviders.GoogleOIDCClientIDSecretName:
-								if cid, rErr := svc.ResolveSecretByName(ctx, authproviders.GoogleOIDCClientIDSecretName); rErr == nil && strings.TrimSpace(cid) != "" {
-									_ = provStore.ReconcileGoogleOIDC(ctx, cid, false)
-								}
-							case authproviders.GoogleOIDCClientSecretName:
-								_ = provStore.ReconcileGoogleOIDC(ctx, "", true)
+							case authproviders.GoogleOIDCClientIDSecretName, authproviders.GoogleOIDCClientSecretName:
+								_ = provStore.ReconcileGoogleOIDC(ctx, authproviders.GoogleOIDCReconcileOptions{
+									SecretName: sec.Name,
+									Revoked:    sec.Status == platformadmin.SecretStatusRevoked,
+									SecretIDs:  secretIDs,
+								})
 							}
 						})
 					}
