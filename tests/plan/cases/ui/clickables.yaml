@@ -249,6 +249,31 @@ clickables:
   testid: webhook-rotate
   expect: new secret shown once
   persona: owner@acme.test
+- screen: S11
+  route: /routines
+  testid: routine-workflow-mode-dag
+  expect: switches routine editor to multi-step DAG mode
+  persona: owner@acme.test
+- screen: S11
+  route: /routines
+  testid: routine-step-add
+  expect: adds a DAG step row
+  persona: owner@acme.test
+- screen: S11
+  route: /routines
+  testid: routine-step-depends
+  expect: updates DAG step dependency edges
+  persona: owner@acme.test
+- screen: S11
+  route: /routines
+  testid: routine-dag-preview
+  expect: displays parallel topological execution waves
+  persona: owner@acme.test
+- screen: S11
+  route: /routines
+  testid: routine-briefing-open
+  expect: opens consolidated Morning Briefing drawer
+  persona: owner@acme.test
 - screen: S12
   route: /skills
   testid: skill-new
@@ -268,6 +293,26 @@ clickables:
   route: /skills
   testid: skill-import
   expect: preview then added
+  persona: owner@acme.test
+- screen: S12
+  route: /skills
+  testid: skill-file-add
+  expect: adds or uploads a file under scripts/, references/, or assets/ and bumps revision
+  persona: owner@acme.test
+- screen: S12
+  route: /skills
+  testid: skill-file-delete
+  expect: removes the file and bumps revision
+  persona: owner@acme.test
+- screen: S12
+  route: /skills
+  testid: skill-script-approve
+  expect: records digest-pinned consent for the script SHA-256
+  persona: owner@acme.test
+- screen: S12
+  route: /skills
+  testid: skill-bot-attach
+  expect: attaches or detaches the skill on the selected bot
   persona: owner@acme.test
 - screen: S13
   route: /plugins
@@ -318,6 +363,16 @@ clickables:
   route: /mcp
   testid: mcp-toggle
   expect: server on or off
+  persona: owner@acme.test
+- screen: S14
+  route: /mcp
+  testid: mcp-deny-force-browser
+  expect: saves force_browser domain routing policy denying MCP connector
+  persona: owner@acme.test
+- screen: S14
+  route: /mcp
+  testid: mcp-open-integrations-hub
+  expect: navigates to /integrations hub (S37)
   persona: owner@acme.test
 - screen: S15
   route: /companions

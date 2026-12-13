@@ -4,6 +4,7 @@ import {
   useRef,
   useState,
   type ComponentType,
+  type ReactNode,
 } from 'react';
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import {
@@ -69,6 +70,47 @@ import {
   type ShellTheme,
 } from './routes';
 import { VersionFooter, fetchFleetHealthFromApi } from './VersionFooter';
+import { ChannelRouterEntry } from '../routes/channels/route';
+import { McpServersRoute } from '../routes/mcp-servers/route';
+import { PluginsRoute } from '../routes/plugins/route';
+import { RoutinesRoute } from '../routes/routines/route';
+import { SkillsRoute } from '../routes/skills/route';
+
+const DEFAULT_SCREENS: ScreenOverrides = {
+  S11: RoutinesRoute,
+  S12: SkillsRoute,
+  S13: PluginsRoute,
+  S14: McpServersRoute,
+  S19: ChannelRouterEntry,
+};
+
+function DefaultProtectedScreen({
+  definition,
+  children,
+}: {
+  definition: ScreenRouteDefinition;
+  children: ReactNode;
+}) {
+  const { permissionsLoaded, hasAnyPermission } = usePermissions();
+  const permitted =
+    definition.requiredPermissions.length === 0 ||
+    hasAnyPermission(definition.requiredPermissions);
+
+  if (permissionsLoaded && !permitted) {
+    return (
+      <section data-testid={definition.testId} className="space-y-4">
+        <div data-testid="shell-forbidden">
+          <ScreenState
+            state="error"
+            errorMessage="You do not have permission to view this screen."
+          />
+        </div>
+      </section>
+    );
+  }
+
+  return <>{children}</>;
+}
 
 export {
   SHELL_NAV_ITEMS,
@@ -689,7 +731,18 @@ export function createAppRouter({
       path: def.path,
       component: () => {
         const Custom = screens?.[def.id];
-        return Custom ? <Custom /> : <ShellScreenView definition={def} />;
+        if (Custom) {
+          return <Custom />;
+        }
+        const DefaultScreen = DEFAULT_SCREENS[def.id];
+        if (DefaultScreen) {
+          return (
+            <DefaultProtectedScreen definition={def}>
+              <DefaultScreen />
+            </DefaultProtectedScreen>
+          );
+        }
+        return <ShellScreenView definition={def} />;
       },
     }),
   );
