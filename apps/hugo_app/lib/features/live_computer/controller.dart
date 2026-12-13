@@ -1034,6 +1034,9 @@ class LiveComputerController extends Notifier<LiveComputerState> {
     }
     final handBackGen = ++_takeOverGen;
     _takeOverFuture = null;
+    if (cancelledInFlightTakeover) {
+      state = state.copyWith(busySignIn: false);
+    }
     final session = _session;
     try {
       await session?.handBack();
@@ -1043,7 +1046,6 @@ class LiveComputerController extends Notifier<LiveComputerState> {
       if (!ref.mounted || handBackGen != _takeOverGen) return;
       state = state.copyWith(
         takenOver: false,
-        busySignIn: cancelledInFlightTakeover ? false : state.busySignIn,
         clearActiveLiveView: true,
         clearActionError: true,
         signInNotice: 'Control handed back to bot.',
@@ -1057,7 +1059,6 @@ class LiveComputerController extends Notifier<LiveComputerState> {
     } catch (error) {
       if (!ref.mounted || handBackGen != _takeOverGen) return;
       state = state.copyWith(
-        busySignIn: cancelledInFlightTakeover ? false : state.busySignIn,
         actionError: _describeError(error),
       );
     }

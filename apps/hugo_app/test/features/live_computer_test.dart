@@ -19,6 +19,9 @@ import 'package:hugo_ui/hugo_ui.dart';
 import 'package:material_ui/material_ui.dart';
 
 class _FakeLiveScreenSession implements LiveScreenSession {
+  _FakeLiveScreenSession({this.onHandBack});
+
+  final Future<void> Function(int callNumber)? onHandBack;
   final StreamController<HugoLiveFrame> controller =
       StreamController<HugoLiveFrame>.broadcast();
   int takeOverCalls = 0;
@@ -42,6 +45,10 @@ class _FakeLiveScreenSession implements LiveScreenSession {
   @override
   Future<void> handBack() async {
     handBackCalls += 1;
+    final hook = onHandBack;
+    if (hook != null) {
+      await hook(handBackCalls);
+    }
   }
 
   @override
@@ -1074,6 +1081,189 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 10));
       expect(fakeSession.handBackCalls, handBacksAfterEvent);
       expect(container.read(liveComputerControllerProvider('comp_1')).takenOver, isTrue);
+    },
+  );
+
+  test(
+    'FL-LIVE-COMPUTER handBack clears busySignIn synchronously before await so concurrent second handBack or SigninFinishedEvent never leaves busySignIn stuck true (R5 #1)',
+    () async {
+      // Case A: concurrent second handBack() arrives while first handBack()'s
+      // session.handBack() is pending after cancelling an in-flight takeOver().
+      {
+        final restGate = Completer<void>();
+        final firstHandBackGate = Completer<void>();
+        final fakeSession = _FakeLiveScreenSession(
+          onHandBack: (int call) async {
+            if (call == 1) {
+              await firstHandBackGate.future;
+            }
+          },
+        );
+
+        final adapter = _FakeHttpAdapter((RequestOptions options) async {
+          if (options.path == '/api/v1/computers/comp_1') {
+            return _jsonResponse(<String, Object?>{'id': 'comp_1', 'state': 'running'});
+          }
+          if (options.path == '/api/v1/sign-in-requests') {
+            return _jsonResponse(<String, Object?>{
+              'items': <Map<String, Object?>>[
+                <String, Object?>{
+                  'id': 'signin_r5a',
+                  'computer_id': 'comp_1',
+                  'site': 'portal.acme.test',
+                  'status': 'pending',
+                },
+              ],
+            });
+          }
+          if (options.path == '/api/v1/sign-in-requests/signin_r5a/take-over') {
+            await restGate.future;
+            return _jsonResponse(<String, Object?>{
+              'id': 'signin_r5a',
+              'computer_id': 'comp_1',
+              'site': 'portal.acme.test',
+              'status': 'taken_over',
+            });
+          }
+          return _jsonResponse(<String, Object?>{});
+        });
+
+        final container = ProviderContainer(
+          overrides: [
+            hugoApiProvider.overrideWithValue(_buildFakeApi(adapter)),
+            shellPermissionsProvider.overrideWith((_) async => _ownerPerms()),
+            allEventsProvider.overrideWith((_) => const Stream<HugoEvent>.empty()),
+            liveScreenSessionFactoryProvider.overrideWithValue((_, _) => fakeSession),
+          ],
+        );
+        addTearDown(container.dispose);
+        final sub = container.listen(liveComputerControllerProvider('comp_1'), (_, _) {});
+        addTearDown(sub.close);
+
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        final ctrl = container.read(liveComputerControllerProvider('comp_1').notifier);
+
+        final takeOverFuture = ctrl.takeOver();
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        expect(container.read(liveComputerControllerProvider('comp_1')).busySignIn, isTrue);
+
+        // First handBack cancels in-flight takeover and blocks on session.handBack().
+        final firstHandBack = ctrl.handBack();
+        expect(container.read(liveComputerControllerProvider('comp_1')).busySignIn, isFalse);
+
+        // Concurrent second handBack invalidates firstHandBack's generation while still pending.
+        await ctrl.handBack();
+        expect(container.read(liveComputerControllerProvider('comp_1')).busySignIn, isFalse);
+
+        firstHandBackGate.complete();
+        await firstHandBack;
+        restGate.complete();
+        await takeOverFuture;
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+
+        final finalState = container.read(liveComputerControllerProvider('comp_1'));
+        expect(finalState.busySignIn, isFalse);
+        expect(finalState.takenOver, isFalse);
+      }
+
+      // Case B: SigninFinishedEvent arrives while handBack()'s session.handBack()
+      // is pending after cancelling an in-flight takeOver().
+      {
+        final eventController = StreamController<HugoEvent>.broadcast();
+        addTearDown(eventController.close);
+        final restGate = Completer<void>();
+        final firstHandBackGate = Completer<void>();
+        final fakeSession = _FakeLiveScreenSession(
+          onHandBack: (int call) async {
+            if (call == 1) {
+              await firstHandBackGate.future;
+            }
+          },
+        );
+
+        final adapter = _FakeHttpAdapter((RequestOptions options) async {
+          if (options.path == '/api/v1/computers/comp_1') {
+            return _jsonResponse(<String, Object?>{'id': 'comp_1', 'state': 'running'});
+          }
+          if (options.path == '/api/v1/sign-in-requests') {
+            return _jsonResponse(<String, Object?>{
+              'items': <Map<String, Object?>>[
+                <String, Object?>{
+                  'id': 'signin_r5b',
+                  'computer_id': 'comp_1',
+                  'site': 'portal.acme.test',
+                  'status': 'pending',
+                },
+              ],
+            });
+          }
+          if (options.path == '/api/v1/sign-in-requests/signin_r5b/take-over') {
+            await restGate.future;
+            return _jsonResponse(<String, Object?>{
+              'id': 'signin_r5b',
+              'computer_id': 'comp_1',
+              'site': 'portal.acme.test',
+              'status': 'taken_over',
+            });
+          }
+          return _jsonResponse(<String, Object?>{});
+        });
+
+        final container = ProviderContainer(
+          overrides: [
+            hugoApiProvider.overrideWithValue(_buildFakeApi(adapter)),
+            shellPermissionsProvider.overrideWith((_) async => _ownerPerms()),
+            allEventsProvider.overrideWith((_) => eventController.stream),
+            liveScreenSessionFactoryProvider.overrideWithValue((_, _) => fakeSession),
+          ],
+        );
+        addTearDown(container.dispose);
+        final sub = container.listen(liveComputerControllerProvider('comp_1'), (_, _) {});
+        addTearDown(sub.close);
+
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        final ctrl = container.read(liveComputerControllerProvider('comp_1').notifier);
+
+        final takeOverFuture = ctrl.takeOver();
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        expect(container.read(liveComputerControllerProvider('comp_1')).busySignIn, isTrue);
+
+        // First handBack cancels in-flight takeover and blocks on session.handBack().
+        final firstHandBack = ctrl.handBack();
+        expect(container.read(liveComputerControllerProvider('comp_1')).busySignIn, isFalse);
+
+        // SigninFinishedEvent arrives while session.handBack() is still pending.
+        eventController.add(
+          SigninFinishedEvent(
+            accountId: 'acct_acme',
+            deviceId: 'dev_host',
+            seq: 20,
+            fence: 1,
+            at: DateTime.utc(2026, 12, 12, 12, 5),
+            data: const SigninFinishedData(
+              requestId: 'signin_r5b',
+              site: 'portal.acme.test',
+              status: 'completed',
+            ),
+          ),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        expect(container.read(liveComputerControllerProvider('comp_1')).busySignIn, isFalse);
+
+        firstHandBackGate.complete();
+        await firstHandBack;
+        restGate.complete();
+        await takeOverFuture;
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+
+        final finalState = container.read(liveComputerControllerProvider('comp_1'));
+        expect(finalState.busySignIn, isFalse);
+        expect(finalState.takenOver, isFalse);
+
+        // Subsequent takeover must not be blocked by stale busySignIn.
+        await ctrl.takeOver();
+        expect(container.read(liveComputerControllerProvider('comp_1')).takenOver, isTrue);
+      }
     },
   );
 
