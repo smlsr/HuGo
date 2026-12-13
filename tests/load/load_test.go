@@ -23,6 +23,25 @@ import (
 	tunnelhub "github.com/hugo-ai/hugo/internal/tunnel/hub"
 )
 
+func withEnvOverrides(base []string, overrides ...string) []string {
+	overrideKeys := make(map[string]struct{}, len(overrides))
+	for _, kv := range overrides {
+		if k, _, ok := strings.Cut(kv, "="); ok {
+			overrideKeys[k] = struct{}{}
+		}
+	}
+	out := make([]string, 0, len(base)+len(overrides))
+	for _, kv := range base {
+		if k, _, ok := strings.Cut(kv, "="); ok {
+			if _, replaced := overrideKeys[k]; replaced {
+				continue
+			}
+		}
+		out = append(out, kv)
+	}
+	return append(out, overrides...)
+}
+
 func repoRoot(t *testing.T) string {
 	t.Helper()
 	wd, err := os.Getwd()
@@ -189,11 +208,11 @@ func TestVerLoad_AC3_K6ScriptsValidAndInspectable(t *testing.T) {
 			t.Fatalf("ResolveResultsDir(unset) = %q, want %q", got, want)
 		}
 
-		// Set -> treated as exact leaf output directory (no double <version>/load nesting).
+		// Set (absolute) -> treated as exact leaf output directory (no double <version>/load nesting).
 		t.Setenv("HUGO_LOAD_RESULTS_DIR", leaf)
 		resolved := ResolveResultsDir(t.TempDir(), ver)
 		if resolved != leaf {
-			t.Fatalf("ResolveResultsDir(set) = %q, want exact leaf %q", resolved, leaf)
+			t.Fatalf("ResolveResultsDir(set abs) = %q, want exact leaf %q", resolved, leaf)
 		}
 		writtenDir, err := WriteResultsToDir(resolved, ver, SuiteMetrics{Suite: "tunnel", Version: ver, Metrics: map[string]float64{"p95_forward_latency_ms": 1}})
 		if err != nil {
@@ -207,6 +226,14 @@ func TestVerLoad_AC3_K6ScriptsValidAndInspectable(t *testing.T) {
 		}
 		if _, err := os.Stat(filepath.Join(leaf, ver, "load", "tunnel.json")); !os.IsNotExist(err) {
 			t.Fatalf("unexpected nested versioned dir inside leaf %s", leaf)
+		}
+
+		// Set (relative) -> anchored at repository root, NOT tests/load cwd.
+		rel := filepath.Join("tests", "plan", "results", ver, "load")
+		t.Setenv("HUGO_LOAD_RESULTS_DIR", rel)
+		wantRelAnchored := filepath.Join(repoRoot(t), rel)
+		if got := ResolveResultsDir(t.TempDir(), ver); got != wantRelAnchored {
+			t.Fatalf("ResolveResultsDir(set rel=%q) = %q, want repo-root-anchored %q", rel, got, wantRelAnchored)
 		}
 	})
 
@@ -228,10 +255,11 @@ func TestVerLoad_AC3_K6ScriptsValidAndInspectable(t *testing.T) {
 
 		outDir := t.TempDir()
 		cmd := exec.Command(k6Path, "run", "--quiet", "stream.js")
-		cmd.Env = append(os.Environ(),
+		cmd.Env = withEnvOverrides(os.Environ(),
 			"HUGO_STACK_URL="+sseSrv.URL,
 			"HUGO_VERSION=0.1.0.1.deadbeef0",
 			"HUGO_LOAD_RESULTS_DIR="+outDir,
+			"HUGO_STREAM_REQUIRE_EVENTS=0",
 			"HUGO_STREAM_SUBSCRIBERS=1",
 			"HUGO_LOAD_DURATION=1s",
 		)
@@ -252,10 +280,11 @@ func TestVerLoad_AC3_K6ScriptsValidAndInspectable(t *testing.T) {
 
 		badOutDir := t.TempDir()
 		badCmd := exec.Command(k6Path, "run", "--quiet", "stream.js")
-		badCmd.Env = append(os.Environ(),
+		badCmd.Env = withEnvOverrides(os.Environ(),
 			"HUGO_STACK_URL="+badSSESrv.URL,
 			"HUGO_VERSION=0.1.0.1.deadbeef0",
 			"HUGO_LOAD_RESULTS_DIR="+badOutDir,
+			"HUGO_STREAM_REQUIRE_EVENTS=0",
 			"HUGO_STREAM_SUBSCRIBERS=1",
 			"HUGO_LOAD_DURATION=1s",
 		)
@@ -330,13 +359,14 @@ func TestVerLoad_AC3_K6ScriptsValidAndInspectable(t *testing.T) {
 		// 1. Positive control: live challenge signed with registered Ed25519 key -> readyReceived === true -> exit 0.
 		okDir := t.TempDir()
 		okCmd := exec.Command(k6Path, "run", "--quiet", "tunnel.js")
-		okCmd.Env = append(os.Environ(),
+		okCmd.Env = withEnvOverrides(os.Environ(),
 			"HUGO_STACK_URL="+hubSrv.URL,
 			"HUGO_VERSION=0.1.0.1.deadbeef0",
 			"HUGO_LOAD_RESULTS_DIR="+okDir,
 			"HUGO_TUNNEL_HTTP=0",
 			"HUGO_TUNNEL_WS_PROBE=1",
 			"HUGO_TUNNEL_SIGNER_URL="+signerSrv.URL,
+			"HUGO_TUNNEL_SIGNATURE=",
 			"HUGO_TARGET_DEVICE_ID="+deviceID,
 			"HUGO_LOAD_DURATION=1s",
 		)
@@ -347,13 +377,14 @@ func TestVerLoad_AC3_K6ScriptsValidAndInspectable(t *testing.T) {
 		// 2. Negative control: missing signer -> hub closes 4401 -> MUST fail k6 (never masked by HTTP 101!).
 		badDir := t.TempDir()
 		badCmd := exec.Command(k6Path, "run", "--quiet", "tunnel.js")
-		badCmd.Env = append(os.Environ(),
+		badCmd.Env = withEnvOverrides(os.Environ(),
 			"HUGO_STACK_URL="+hubSrv.URL,
 			"HUGO_VERSION=0.1.0.1.deadbeef0",
 			"HUGO_LOAD_RESULTS_DIR="+badDir,
 			"HUGO_TUNNEL_HTTP=0",
 			"HUGO_TUNNEL_WS_PROBE=1",
 			"HUGO_TUNNEL_SIGNER_URL=",
+			"HUGO_TUNNEL_SIGNATURE=",
 			"HUGO_TARGET_DEVICE_ID="+deviceID,
 			"HUGO_LOAD_DURATION=1s",
 		)

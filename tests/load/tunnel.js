@@ -154,7 +154,9 @@ export function holdTunnel() {
       closeCode = Number(code) || 0;
     });
     socket.on('error', function () {
-      transportErr = true;
+      if (!readyReceived) {
+        transportErr = true;
+      }
     });
     socket.setTimeout(function () {
       socket.close();

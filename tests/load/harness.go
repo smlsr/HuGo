@@ -241,14 +241,41 @@ func EvaluateThresholds(cfg HermeticSpecs, tunnelRes, streamRes, inferRes SuiteM
 	return nil
 }
 
-// WriteVersionedResults writes tunnel.json, stream.json, inference.json, and summary.json
-// under `<baseDir>/<version>/load/` and returns the directory path.
+// findRepoRoot walks upward from the current working directory until it
+// locates go.mod, returning the repository root directory (or "" if outside a
+// Go module).
+func findRepoRoot() string {
+	dir, err := os.Getwd()
+	if err != nil {
+		return ""
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+		dir = parent
+	}
+}
+
 // ResolveResultsDir returns the canonical leaf output directory for load
 // results, matching make/verify/suites.mk and tests/load/*.js:
-//   - When HUGO_LOAD_RESULTS_DIR is set, returns that exact leaf directory.
+//   - When HUGO_LOAD_RESULTS_DIR is set and absolute, returns that exact leaf directory.
+//   - When HUGO_LOAD_RESULTS_DIR is set and relative, anchors it to the repository
+//     root (so `go test ./tests/load/...`, whose cwd is tests/load, matches repo-root
+//     relative paths passed from Make or the CLI).
 //   - Otherwise returns <defaultBaseDir>/<version>/load.
 func ResolveResultsDir(defaultBaseDir, version string) string {
 	if envDir := strings.TrimSpace(os.Getenv("HUGO_LOAD_RESULTS_DIR")); envDir != "" {
+		if filepath.IsAbs(envDir) {
+			return filepath.Clean(envDir)
+		}
+		if root := findRepoRoot(); root != "" {
+			return filepath.Clean(filepath.Join(root, envDir))
+		}
 		return filepath.Clean(envDir)
 	}
 	return filepath.Join(defaultBaseDir, version, "load")

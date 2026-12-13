@@ -292,6 +292,10 @@ func bootRealCloudIsolationEnv(t *testing.T, cat *SeededAcmeCatalog) *cloudIsola
 	if err != nil {
 		t.Fatalf("notificationsstore.OpenGORM: %v", err)
 	}
+	tpStore, err := storetp.OpenGORM(ctx, cStore.DB(), func() time.Time { return clk.Now().UTC() })
+	if err != nil {
+		t.Fatalf("storetp.OpenGORM: %v", err)
+	}
 	stagedStore := modelselectfake.NewStagedPromptStore(clk)
 	billStore, err := storebilling.New(storebilling.DialectSQLite, cStore.DB())
 	if err != nil {
@@ -305,7 +309,7 @@ func bootRealCloudIsolationEnv(t *testing.T, cat *SeededAcmeCatalog) *cloudIsola
 	// Seed accounts, users, memberships, Casbin policy.csv + grouping rows, and
 	// real Acme resource rows across every table so cross-tenant 404 is proven
 	// against genuinely existing Acme records (never missing rows).
-	seedIsolationSQLiteData(t, ctx, now, cStore, bStore, dStore, appStore, rStore, capStore, mcpStore, pStore, compStore, mpStore, brwStore, notifStore, stagedStore, cat)
+	seedIsolationSQLiteData(t, ctx, now, cStore, bStore, dStore, appStore, rStore, capStore, mcpStore, pStore, compStore, mpStore, brwStore, notifStore, tpStore, stagedStore, cat)
 
 	bus := fakes.NewMemoryBus(clk)
 	auditor := authzenforcer.NewMemoryAuditRecorder()
@@ -540,6 +544,7 @@ func seedIsolationSQLiteData(
 	mpStore *modelprofiles.Store,
 	brwStore *brwstore.Store,
 	notifStore *notificationsstore.SQLStore,
+	tpStore *storetp.Store,
 	stagedStore *modelselectfake.StagedPromptStore,
 	cat *SeededAcmeCatalog,
 ) {
@@ -1014,6 +1019,41 @@ func seedIsolationSQLiteData(
 		ExpiresAt:       now.Add(15 * time.Minute),
 	}, 15*time.Minute); err != nil {
 		t.Fatalf("seed acme staged_prompt: %v", err)
+	}
+	if err := mpStore.Receipts().Put(acmeCtx, modelselect.SelectionReceipt{
+		SelectionID:     cat.ParamIDs["selectionId"],
+		AccountID:       AccountAcmeID,
+		BotID:           cat.ParamIDs["botId"],
+		ConversationID:  cat.ParamIDs["conversationId"],
+		ActorUserID:     UserAcmeOwnerID,
+		ModeRequested:   modelselect.SelectionModeCloud,
+		ResolvedTarget:  "cloud:google/gemini-4-neon",
+		ProviderScope:   modelselect.ProviderScopeCloud,
+		ReasoningEffort: modelselect.ReasoningEffortAuto,
+		Complexity:      modelselect.ComplexityMedium,
+		DecisionSource:  modelselect.DecisionSourceDirect,
+		RationaleShort:  "seeded acme isolation selection receipt",
+		RouterLatencyMS: 1,
+		CreatedAt:       now,
+	}); err != nil {
+		t.Fatalf("seed acme selection_receipt: %v", err)
+	}
+
+	// Seed real pending Acme headless reauth_request so approveReauthRequest
+	// exercises storetp.ErrCrossTenant rather than gorm.ErrRecordNotFound.
+	if _, err := tpStore.Reauth.Create(acmeCtx, storetp.ReauthRequest{
+		ID:            cat.ParamIDs["requestId"],
+		AccountID:     AccountAcmeID,
+		UserID:        UserAcmeOwnerID,
+		TokenClass:    storetp.ClassCompanionDaemon,
+		DeviceID:      strPtr(cat.ParamIDs["deviceId"]),
+		ChallengeHash: storetp.HashSecret("acme-isolation-reauth-poll-secret"),
+		Reason:        "seeded acme isolation reauth request",
+		Status:        storetp.ReauthStatusPending,
+		ExpiresAt:     now.Add(15 * time.Minute),
+		CreatedAt:     now,
+	}); err != nil {
+		t.Fatalf("seed acme reauth_request: %v", err)
 	}
 
 	// Seed real Acme CR-007 browser backend.

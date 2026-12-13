@@ -306,6 +306,21 @@ func TestVerIsolation_AC1_CrossTenant404AndZeroLeakage(t *testing.T) {
 		t.Fatalf("CheckPathIDCoverage failed: %v", err)
 	}
 
+	// Positive post-checks on mutating tenant-owned endpoints: prove the seeded
+	// Acme SelectionReceipt/StagedPrompt and pending ReauthRequest genuinely
+	// existed (so Globex's 404 was non-vacuous) AND remained untouched after
+	// Globex's cross-tenant probes.
+	evictPath := "/api/v1/inference/selections/" + cat.ParamIDs["selectionId"]
+	if rec := doWithBearer(router, acmeOwnerTok, http.MethodDelete, evictPath, nil); rec.Code != http.StatusNoContent && rec.Code != http.StatusOK {
+		t.Fatalf("positive Acme owner check evictStagedSelection (DELETE %s) failed: status=%d want=204|200 body=%s",
+			evictPath, rec.Code, rec.Body.String())
+	}
+	reauthPath := "/api/v1/auth/reauth/requests/" + cat.ParamIDs["requestId"] + "/approve"
+	if rec := doWithBearer(router, acmeOwnerTok, http.MethodPost, reauthPath, []byte(`{"decision":"approve"}`)); rec.Code != http.StatusOK {
+		t.Fatalf("positive Acme owner check approveReauthRequest (POST %s) failed: status=%d want=200 body=%s",
+			reauthPath, rec.Code, rec.Body.String())
+	}
+
 	// 1b. Live-stack mode: when HUGO_STACK_URL + HUGO_GLOBEX_TOKEN are set, execute
 	//     cross-tenant probes across every GET path-ID operation against the live ingress!
 	if stackURL := strings.TrimRight(strings.TrimSpace(os.Getenv("HUGO_STACK_URL")), "/"); stackURL != "" {
