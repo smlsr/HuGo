@@ -873,8 +873,33 @@ run_one_segment() {
           [ -n "$pkg" ] && std_pkgs+=("$pkg")
         done < "$std_pkgs_file"
 
-        printf '=== [%s:unit shard %s/%s] go test -json (%d -race, %d standard; event=%s) ===\n' \
-          "$SEGMENT" "$SHARD_INDEX" "$SHARD_TOTAL" "${#race_pkgs[@]}" "${#std_pkgs[@]}" "${CI_EVENT_NAME:-pull_request}"
+        local go_test_timeout="${CLOUDBUILD_GO_TEST_TIMEOUT:-15m}"
+        if [[ ! "$go_test_timeout" =~ ^[1-9][0-9]*(s|m|h)$ ]]; then
+          go_test_timeout="15m"
+        fi
+        local race_p="${CLOUDBUILD_GO_RACE_P:-}"
+        if [[ ! "$race_p" =~ ^[1-9][0-9]*$ ]]; then
+          race_p=""
+        fi
+        if [ -z "$race_p" ]; then
+          local avail_cpus="${GOMAXPROCS:-${TOTAL_CPUS:-4}}"
+          if [[ "$avail_cpus" =~ ^[1-9][0-9]*$ ]]; then
+            if [ "$avail_cpus" -le 2 ]; then
+              race_p="$avail_cpus"
+            else
+              race_p=$(( avail_cpus / 3 ))
+              [ "$race_p" -lt 2 ] && race_p=2
+              [ "$race_p" -gt 6 ] && race_p=6
+            fi
+          fi
+        fi
+        local race_flags=(-race -timeout "$go_test_timeout")
+        if [ -n "$race_p" ]; then
+          race_flags+=(-p "$race_p" -parallel "$race_p")
+        fi
+
+        printf '=== [%s:unit shard %s/%s] go test -json (%d -race [p=%s timeout=%s], %d standard; event=%s) ===\n' \
+          "$SEGMENT" "$SHARD_INDEX" "$SHARD_TOTAL" "${#race_pkgs[@]}" "${race_p:-default}" "$go_test_timeout" "${#std_pkgs[@]}" "${CI_EVENT_NAME:-pull_request}"
         local go_json_log="${LANE_DIR}/${SEGMENT}-shard-${SHARD_INDEX}.jsonl"
         : > "$go_json_log"
         local unit_rc=0
@@ -884,14 +909,14 @@ run_one_segment() {
         fi
         if [ "${#race_pkgs[@]}" -gt 0 ]; then
           set +e
-          "${nice_cmd[@]+"${nice_cmd[@]}"}" go test -race -json "${race_pkgs[@]}" >> "$go_json_log"
+          "${nice_cmd[@]+"${nice_cmd[@]}"}" go test "${race_flags[@]}" -json "${race_pkgs[@]}" >> "$go_json_log"
           unit_rc=$?
           set -e
         fi
         if [ "${#std_pkgs[@]}" -gt 0 ]; then
           local std_rc=0
           set +e
-          "${nice_cmd[@]+"${nice_cmd[@]}"}" go test -json "${std_pkgs[@]}" >> "$go_json_log"
+          "${nice_cmd[@]+"${nice_cmd[@]}"}" go test -timeout "$go_test_timeout" -json "${std_pkgs[@]}" >> "$go_json_log"
           std_rc=$?
           set -e
           if [ "$unit_rc" -eq 0 ] && [ "$std_rc" -ne 0 ]; then

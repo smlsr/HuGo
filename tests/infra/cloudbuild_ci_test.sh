@@ -908,6 +908,24 @@ assert sum(alloc) == 32 and all(c >= 2 for c in alloc), f"bad 32-vCPU partition:
 assert alloc == [13, 7, 7, 5], f"expected [13, 7, 7, 5] for go/clients/openapi/infra, got {alloc}"
 PYEOF
 
+  # Verify cloudbuild-worker.sh caps go test -race package/subtest concurrency and sets 15m timeout.
+  local race_check_script
+  race_check_script="$(sed -n '/local go_test_timeout=/,/race_flags+=(-p "\$race_p" -parallel "\$race_p")/p' "$WORKER_SH")"
+  [ -n "$race_check_script" ] || fail "could not extract go test -race flag builder from cloudbuild-worker.sh"
+  local got_flags
+  got_flags="$(env -u CLOUDBUILD_GO_RACE_P -u CLOUDBUILD_GO_TEST_TIMEOUT -u GOMAXPROCS -u TOTAL_CPUS \
+    bash -c 'run_case() { '"$race_check_script"$'\nfi\nprintf "%s\n" "${race_flags[*]}"; }; GOMAXPROCS=13 run_case; GOMAXPROCS=32 run_case; GOMAXPROCS=1 run_case; CLOUDBUILD_GO_RACE_P=3 CLOUDBUILD_GO_TEST_TIMEOUT=20m GOMAXPROCS=13 run_case; CLOUDBUILD_GO_RACE_P=0 CLOUDBUILD_GO_TEST_TIMEOUT=bogus GOMAXPROCS=13 run_case')"
+  local expected_flags
+  expected_flags="$(printf '%s\n' \
+    "-race -timeout 15m -p 4 -parallel 4" \
+    "-race -timeout 15m -p 6 -parallel 6" \
+    "-race -timeout 15m -p 1 -parallel 1" \
+    "-race -timeout 20m -p 3 -parallel 3" \
+    "-race -timeout 15m -p 4 -parallel 4")"
+  if [ "$got_flags" != "$expected_flags" ]; then
+    fail "unexpected go test -race flags:\nGOT:\n${got_flags}\nWANT:\n${expected_flags}"
+  fi
+
   # Fail-closed test: failing segment causes non-zero exit AND uploads sanitized JUnit XML + summary.
   local plan_fail="${work}/plan-fail.json"
   sed 's/ac3-pass/ac3-fail/g' "$plan_pass" > "$plan_fail"
