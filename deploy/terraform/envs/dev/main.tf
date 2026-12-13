@@ -102,14 +102,18 @@ module "observability" {
 module "edge" {
   source = "../../modules/edge"
 
-  project_id             = var.project_id
-  env                    = "dev"
-  domain                 = var.edge_domain
-  enabled_services       = module.foundation.enabled_services
-  create_dns_zone        = var.edge_create_dns_zone
-  existing_dns_zone_name = var.edge_existing_dns_zone_name
-  dns_ttl                = var.edge_dns_ttl
-  labels                 = var.labels
+  project_id                  = var.project_id
+  env                         = "dev"
+  site_domain                 = var.site_domain
+  host_overrides              = var.edge_host_overrides
+  enabled_services            = module.foundation.enabled_services
+  manage_dns_zone             = var.edge_manage_dns_zone
+  create_dns_zone             = var.edge_create_dns_zone
+  existing_dns_zone_name      = var.edge_existing_dns_zone_name
+  dns_ttl                     = var.edge_dns_ttl
+  enable_cloud_armor          = var.edge_enable_cloud_armor
+  armor_rate_limit_per_minute = var.edge_armor_rate_limit_per_minute
+  labels                      = var.labels
 }
 
 module "vertex" {

@@ -43,6 +43,8 @@ Options:
   --namespace <ns>               Kubernetes namespace (default: hugo, or from Terraform outputs)
   --api-url <url>                Override API base URL for tier-parity (/api/v1/healthz?all=true)
   --web-url <url>                Override Web base URL for smoke suite
+  --site-domain <host>           Public site hostname (or SITE_DOMAIN); must equal Terraform's site_domain
+                                 output (run `make set-domain ENV=<env> SITE_DOMAIN=<host>` to change it)
   --parity-timeout <sec>         Tier-parity timeout in seconds (default: 600 = 10 minutes)
   --parity-interval <sec>        Tier-parity poll interval in seconds (default: 5)
   --helm-timeout <duration>      Helm wait/rollback timeout (default: 10m)
@@ -77,6 +79,7 @@ RELEASE_NAME="${HELM_RELEASE:-hugo}"
 NAMESPACE="${NAMESPACE:-}"
 API_URL="${API_URL:-}"
 WEB_URL="${WEB_URL:-}"
+SITE_DOMAIN="${SITE_DOMAIN:-}"
 PARITY_TIMEOUT_SEC="${PARITY_TIMEOUT_SEC:-600}"
 PARITY_POLL_INTERVAL_SEC="${PARITY_POLL_INTERVAL_SEC:-5}"
 HELM_TIMEOUT="${HELM_TIMEOUT:-10m}"
@@ -246,6 +249,16 @@ while [ $# -gt 0 ]; do
       ;;
     --web-url=*)
       WEB_URL="${1#--web-url=}"
+      shift
+      ;;
+    --site-domain)
+      [ $# -ge 2 ] && [ -n "$2" ] || { echo "error: --site-domain requires a value" >&2; usage; exit 2; }
+      SITE_DOMAIN="$2"
+      shift 2
+      ;;
+    --site-domain=*)
+      SITE_DOMAIN="${1#--site-domain=}"
+      [ -n "$SITE_DOMAIN" ] || { echo "error: --site-domain requires a value" >&2; usage; exit 2; }
       shift
       ;;
     --parity-timeout)
@@ -1095,6 +1108,10 @@ if isinstance(wi, dict):
         if isinstance(sys_val, str) and sys_val.strip():
             sys_ns = sys_val.strip()
 
+site_domain = unwrap("site_domain", "")
+if not isinstance(site_domain, str):
+    site_domain = ""
+site_domain = site_domain.strip()
 edge_domain = unwrap("edge_domain", "")
 if not isinstance(edge_domain, str) or not edge_domain.strip():
     edge_domain = f"{env_name}.hugo.example.com"
@@ -1107,9 +1124,9 @@ if isinstance(edge_hosts, dict):
     if isinstance(edge_hosts.get("app"), str) and edge_hosts["app"].strip():
         app_host = edge_hosts["app"].strip()
 if not api_host:
-    api_host = f"api.{edge_domain}"
+    api_host = site_domain or f"api.{edge_domain}"
 if not app_host:
-    app_host = f"app.{edge_domain}"
+    app_host = site_domain or f"app.{edge_domain}"
 
 proj = unwrap("project_id", "")
 if not isinstance(proj, str):
@@ -1128,12 +1145,13 @@ for field in (
     f"https://{app_host}",
     proj,
     reg,
+    site_domain,
     "__END__",
 ):
     print(clean_line(field))
 PY
 )"
-tf_ns="" tf_sys_ns="" tf_api_url="" tf_web_url="" tf_project_id="" tf_region=""
+tf_ns="" tf_sys_ns="" tf_api_url="" tf_web_url="" tf_project_id="" tf_region="" tf_site_domain=""
 {
   IFS= read -r tf_ns || true
   IFS= read -r tf_sys_ns || true
@@ -1141,7 +1159,26 @@ tf_ns="" tf_sys_ns="" tf_api_url="" tf_web_url="" tf_project_id="" tf_region=""
   IFS= read -r tf_web_url || true
   IFS= read -r tf_project_id || true
   IFS= read -r tf_region || true
+  IFS= read -r tf_site_domain || true
 } <<<"$coords"
+[ "$tf_site_domain" != "__END__" ] || tf_site_domain=""
+
+# CR-019: the edge certificate and Gateway hosts come from Terraform's site_domain, so a deploy
+# may only restate it; renaming goes through `make set-domain` (Terraform first, then Helm).
+if [ -n "$SITE_DOMAIN" ]; then
+  if [[ ! "$SITE_DOMAIN" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$ ]]; then
+    echo "error: invalid SITE_DOMAIN '$SITE_DOMAIN' (expected a lowercase DNS hostname such as hugoai.smldev.net)" >&2
+    exit 2
+  fi
+  if [ -n "$tf_site_domain" ] && [ "$SITE_DOMAIN" != "$tf_site_domain" ]; then
+    echo "error: SITE_DOMAIN '$SITE_DOMAIN' differs from Terraform site_domain '$tf_site_domain' for ENV=$ENV_NAME; run 'make set-domain ENV=$ENV_NAME SITE_DOMAIN=$SITE_DOMAIN' to move the certificate, load balancer and Helm release together" >&2
+    exit 2
+  fi
+  if [ -z "$tf_site_domain" ]; then
+    tf_api_url="https://${SITE_DOMAIN}"
+    tf_web_url="https://${SITE_DOMAIN}"
+  fi
+fi
 
 NAMESPACE="${NAMESPACE:-$tf_ns}"
 SYS_NAMESPACE="${SYS_NAMESPACE:-$tf_sys_ns}"
@@ -1161,6 +1198,9 @@ values_args=(
 )
 if [ -n "$BIFROST_IMAGE" ]; then
   values_args+=(--bifrost-image "$BIFROST_IMAGE")
+fi
+if [ -n "$SITE_DOMAIN" ]; then
+  values_args+=(--site-domain "$SITE_DOMAIN")
 fi
 bash "${REPO_ROOT}/scripts/cloud/values.sh" "${values_args[@]}"
 # values.sh takes the app namespace from Terraform; --namespace must reach the chart too, or

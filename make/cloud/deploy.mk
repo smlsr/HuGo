@@ -5,7 +5,7 @@ deploy: ## Deploy release REL=<build|hash|version|latest> to ENV=<env> with tier
 	env_name="$${ENV:-}"; \
 	rel_val="$${REL:-}"; \
 	if [ -z "$${env_name}" ] || [ -z "$${rel_val}" ]; then \
-		echo "usage: make deploy ENV=<env> REL=<build number|short hash|5-part version|latest> [PROJECT=<gcp-project-id>] [REGION=<region>] [RELEASE_BUCKET=<bucket>] [TF_DIR=<dir>|TF_ENVS_DIR=<dir>] [DRY_RUN=0|1]" >&2; \
+		echo "usage: make deploy ENV=<env> REL=<build number|short hash|5-part version|latest> [PROJECT=<gcp-project-id>] [REGION=<region>] [RELEASE_BUCKET=<bucket>] [SITE_DOMAIN=<host>] [TF_DIR=<dir>|TF_ENVS_DIR=<dir>] [DRY_RUN=0|1]" >&2; \
 		exit 2; \
 	fi; \
 	args=(--env "$${env_name}" --rel "$${rel_val}"); \
@@ -20,6 +20,7 @@ deploy: ## Deploy release REL=<build|hash|version|latest> to ENV=<env> with tier
 	if [ -n "$${NAMESPACE:-}" ]; then args+=(--namespace "$${NAMESPACE}"); fi; \
 	if [ -n "$${API_URL:-}" ]; then args+=(--api-url "$${API_URL}"); fi; \
 	if [ -n "$${WEB_URL:-}" ]; then args+=(--web-url "$${WEB_URL}"); fi; \
+	if [ -n "$${SITE_DOMAIN:-}" ]; then args+=(--site-domain "$${SITE_DOMAIN}"); fi; \
 	if [ -n "$${PARITY_TIMEOUT_SEC:-}" ]; then args+=(--parity-timeout "$${PARITY_TIMEOUT_SEC}"); fi; \
 	if [ -n "$${PARITY_POLL_INTERVAL_SEC:-}" ]; then args+=(--parity-interval "$${PARITY_POLL_INTERVAL_SEC}"); fi; \
 	if [ -n "$${HELM_TIMEOUT:-}" ]; then args+=(--helm-timeout "$${HELM_TIMEOUT}"); fi; \
@@ -95,7 +96,7 @@ cloud-up: ## Stand up ENV=<env> end to end: tf-apply, kube, secrets, vertex, dep
 	tf_skip_init="$${TF_SKIP_INIT:-0}"; \
 	tf_plan_file="$${TF_PLAN_FILE:-}"; \
 	if [ -z "$${env_name}" ]; then \
-		echo "usage: make cloud-up ENV=<env> [PROJECT=<gcp-project-id>] [REGION=us-central1] [REL=latest]" >&2; \
+		echo "usage: make cloud-up ENV=<env> [PROJECT=<gcp-project-id>] [REGION=us-central1] [REL=latest] [SITE_DOMAIN=<host>]" >&2; \
 		exit 2; \
 	fi; \
 	if [[ ! "$${env_name}" =~ ^[a-z0-9-]+$$ ]]; then \
@@ -190,6 +191,16 @@ cloud-up: ## Stand up ENV=<env> end to end: tf-apply, kube, secrets, vertex, dep
 				"-backend-config=bucket=$${expected_bucket}" \
 				"-backend-config=prefix=$${expected_prefix}"; \
 		fi; \
+		if [ -z "$${tf_plan_file}" ]; then \
+			site_domain="$$(bash scripts/cloud/site_domain.sh --dir "$${env_dir}" --tf-bin "$${tf_bin}")"; \
+			if [ -n "$${site_domain}" ]; then \
+				export TF_VAR_site_domain="$${site_domain}"; \
+				echo "cloud-up: site_domain=$${site_domain}"; \
+			fi; \
+			if [ -f scripts/cloud/adopt-edge.sh ]; then \
+				bash scripts/cloud/adopt-edge.sh --dir "$${env_dir}" --project "$${project}" --env "$${env_name}" --tf-bin "$${tf_bin}" --gcloud-bin "$${gcloud_bin}"; \
+			fi; \
+		fi; \
 		if [ -z "$${tf_plan_file}" ] && [ -f scripts/cloud/adopt-cloudbuild.sh ]; then \
 			bash scripts/cloud/adopt-cloudbuild.sh --dir "$${env_dir}" --project "$${project}" --tf-bin "$${tf_bin}" --gcloud-bin "$${gcloud_bin}"; \
 		fi; \
@@ -270,7 +281,7 @@ cloud-up: ## Stand up ENV=<env> end to end: tf-apply, kube, secrets, vertex, dep
 		bash scripts/deploy/cloud_ready.sh "$${ready_args[@]}"; \
 	fi
 
-cloud-down: ## Tear down Helm release and Terraform infrastructure for ENV=<env>
+cloud-down: ## Tear down Helm release and Terraform infrastructure for ENV=<env> (keeps the edge IP unless RELEASE_EDGE_IP=1)
 	@set -euo pipefail; \
 	env_name="$${ENV:-}"; \
 	explicit_project="$${PROJECT:-}"; \
@@ -282,7 +293,7 @@ cloud-down: ## Tear down Helm release and Terraform infrastructure for ENV=<env>
 	namespace="$${NAMESPACE:-hugo}"; \
 	tf_auto_approve="$${TF_AUTO_APPROVE:-1}"; \
 	if [ -z "$${env_name}" ]; then \
-		echo "usage: make cloud-down ENV=<env> [PROJECT=<gcp-project-id>] [REGION=<region>] [TF_AUTO_APPROVE=1|0]" >&2; \
+		echo "usage: make cloud-down ENV=<env> [PROJECT=<gcp-project-id>] [REGION=<region>] [TF_AUTO_APPROVE=1|0] [RELEASE_EDGE_IP=0|1]" >&2; \
 		exit 2; \
 	fi; \
 	if [[ ! "$${env_name}" =~ ^[a-z0-9-]+$$ ]]; then \
@@ -400,6 +411,13 @@ cloud-down: ## Tear down Helm release and Terraform infrastructure for ENV=<env>
 			); \
 		fi; \
 		"$${tf_bin}" -chdir="$${env_dir}" "$${init_args[@]}"; \
+	fi; \
+	site_domain="$$(bash scripts/cloud/site_domain.sh --dir "$${env_dir}" --tf-bin "$${tf_bin}")"; \
+	if [ -n "$${site_domain}" ]; then export TF_VAR_site_domain="$${site_domain}"; fi; \
+	edge_ip_addr="module.edge.google_compute_global_address.edge"; \
+	if [ "$${RELEASE_EDGE_IP:-0}" != "1" ] && "$${tf_bin}" -chdir="$${env_dir}" state list 2>/dev/null | grep -Fxq "$${edge_ip_addr}"; then \
+		echo "cloud-down: keeping static IP hugo-$${env_name}-edge-ip so the published DNS A record stays valid (RELEASE_EDGE_IP=1 releases it)"; \
+		"$${tf_bin}" -chdir="$${env_dir}" state rm "$${edge_ip_addr}" >/dev/null; \
 	fi; \
 	destroy_args=(destroy -input=false); \
 	if [ "$${tf_auto_approve}" = "1" ]; then destroy_args+=(-auto-approve); fi; \

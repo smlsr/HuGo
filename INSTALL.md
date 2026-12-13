@@ -1,0 +1,147 @@
+# Install HuGo
+
+Every step below is a script or a `make` target; nothing is clicked in a console except at your DNS provider and the Google OAuth client screen, which HuGo does not control. The reference for each target is [`docs/spec/INSTALL.md`](docs/spec/INSTALL.md) and [`docs/spec/INFRA.md`](docs/spec/INFRA.md); domain and credential decisions are `CR-019` / `D-078` in [`docs/spec/`](docs/spec/).
+
+- [1. Local stack](#1-local-stack)
+- [2. Google Cloud: one-time bootstrap](#2-google-cloud-one-time-bootstrap)
+- [3. Get the public IP and publish the DNS record](#3-get-the-public-ip-and-publish-the-dns-record)
+- [4. Sign-in credentials](#4-sign-in-credentials)
+- [5. Stand up the environment](#5-stand-up-the-environment)
+- [6. Deploy releases](#6-deploy-releases)
+- [7. Change the site domain](#7-change-the-site-domain)
+- [8. Operators and admins](#8-operators-and-admins)
+- [9. Tear down](#9-tear-down)
+- [10. Troubleshooting](#10-troubleshooting)
+
+## 1. Local stack
+
+```bash
+make up && make seed && make verify
+```
+
+Open `https://hugo.localtest.me` and sign in as `owner@acme.test` through the fake IdP (personas: [`docs/spec/SEED.md`](docs/spec/SEED.md)). `make ready` re-runs the reachability checks and `make doctor` explains any failure. The local hostname is fixed; `SITE_DOMAIN` only applies to cloud environments.
+
+## 2. Google Cloud: one-time bootstrap
+
+Tools: `gcloud`, `terraform` (latest 1.x), `helm`, `kubectl` with `gke-gcloud-auth-plugin`, `python3`. Sign in with `gcloud auth login` and `gcloud auth application-default login` as a project owner, then:
+
+```bash
+make cloud-init PROJECT=hugo-517401 REGION=us-central1
+```
+
+This creates the `hugo-installer` service account, the Terraform state bucket `hugo-517401-hugo-tfstate`, GitHub Workload Identity Federation and `deploy/terraform/envs/dev/backend.hcl`. It is idempotent; a second run changes nothing. No service-account keys are created.
+
+## 3. Get the public IP and publish the DNS record
+
+The public site hostname is one variable, `SITE_DOMAIN`, defaulting to `hugoai.smldev.net`. DNS stays with your provider: HuGo needs exactly one `A` record and no Cloud DNS zone.
+
+Reserve the static IPv4 address `hugo-dev-edge-ip` and print the record, from your machine:
+
+```bash
+make cloud-ip ENV=dev PROJECT=hugo-517401 SITE_DOMAIN=hugoai.smldev.net OPERATOR_EMAIL=you@example.com
+```
+
+or from GitHub Actions with the `GCP_SA` repository secret (Actions → **edge-ip** → Run workflow, or):
+
+```bash
+gh workflow run edge-ip.yml -f env=dev -f site_domain=hugoai.smldev.net -f operator_email=you@example.com
+```
+
+Both print, and the workflow writes to its job summary:
+
+```text
+EDGE_IP=<ip>
+DNS_RECORD=A hugoai.smldev.net <ip> 300
+```
+
+Create that record at your DNS provider: name `hugoai.smldev.net`, type `A`, value `<ip>`, TTL `300`. The address is reserved, so it does not change when you redeploy, change the domain or run `make cloud-down`. Re-running either command is safe and prints the same IP.
+
+The TLS certificate is Google-managed and is authorized by the load balancer, so it becomes `ACTIVE` only after the name resolves to this IP (usually 15–60 minutes after DNS propagates).
+
+## 4. Sign-in credentials
+
+HuGo has no passwords. People sign in with Google (or an enterprise IdP) through OIDC, so the only credential to set up is a Google OAuth client:
+
+1. In the Google Cloud console for `hugo-517401`, create an OAuth client of type **Web application** with:
+   - Authorized JavaScript origin: `https://hugoai.smldev.net`
+   - Authorized redirect URI: `https://hugoai.smldev.net/api/v1/auth/sso/callback`
+2. Store its client secret in the Secret Manager secret that step 3 created (the value is read from stdin and never echoed):
+
+   ```bash
+   gcloud secrets versions add hugo-dev-google-oidc-client-secret --data-file=- --project=hugo-517401
+   ```
+
+3. Read back the non-secret bootstrap settings at any time:
+
+   ```bash
+   gcloud secrets versions access latest --secret=hugo-dev-bootstrap-operator --project=hugo-517401
+   ```
+
+   It holds the site domain, edge IP, redirect URI, JavaScript origin and the bootstrap operator e-mail from `OPERATOR_EMAIL`.
+
+## 5. Stand up the environment
+
+```bash
+make cloud-up ENV=dev PROJECT=hugo-517401 SITE_DOMAIN=hugoai.smldev.net
+```
+
+This runs Terraform (network, GKE, Cloud SQL, Redis, buckets, Vertex AI, the edge load balancer with the certificate, the certificate map and the Cloud Armor policy `hugo-dev-edge-armor`), adopts the IP from step 3, loads secrets, deploys the latest release with Helm, seeds demo data (dev only) and runs the readiness checks. The domain is stored in Terraform state, so later `make cloud-up`, `make tf-plan` and `make tf-apply` runs keep it without `SITE_DOMAIN`.
+
+Check it:
+
+```bash
+make ready ENV=dev
+curl -sI https://hugoai.smldev.net/healthz
+```
+
+Terraform outputs for scripts and dashboards: `edge_public_ip`, `site_domain`, `public_base_url`, `required_dns_records` (`terraform -chdir=deploy/terraform/envs/dev output required_dns_records`).
+
+## 6. Deploy releases
+
+```bash
+make deploy ENV=dev REL=<build number | short hash | 5-part version | latest>
+```
+
+Every deploy renders the public URL (`HUGO_BASE_URL`), the API URL, the portal URL, CORS origins, the app loopback origin and the OIDC callback from the site domain in one `helm upgrade`. Passing `SITE_DOMAIN=` is optional; a value that differs from the domain Terraform issued the certificate for stops the deploy (exit 2) and tells you to use `make set-domain`. Roll back with `make rollback ENV=dev`.
+
+## 7. Change the site domain
+
+The IP stays the same; only the name changes. For a new name `new.example.com`:
+
+1. Publish `new.example.com  A  <ip>` at your DNS provider (`make cloud-ip ENV=dev PROJECT=hugo-517401 SITE_DOMAIN=new.example.com` prints it). Keep the old record until the new name serves traffic.
+2. Add the new origin `https://new.example.com` and redirect URI `https://new.example.com/api/v1/auth/sso/callback` to the Google OAuth client.
+3. Run one command:
+
+   ```bash
+   make set-domain ENV=dev PROJECT=hugo-517401 SITE_DOMAIN=new.example.com DNS_WAIT_SEC=1800
+   ```
+
+   It refreshes the bootstrap settings, re-issues the certificate and load balancer hosts with Terraform, redeploys the release with the new URLs, CORS origins and OIDC callback, then waits for DNS and runs `make ready`. The old name stops serving when the apply finishes and the new name serves once its certificate is `ACTIVE`, which needs the record from step 1; publishing it first keeps that gap to the certificate issuance time. Without `DNS_WAIT_SEC` it prints the `make ready ENV=dev` command to run later. `REL=<release>` pins the release it redeploys (default `latest`); `DRY_RUN=1` prints every step without running it.
+4. Remove the old DNS record and the old OAuth redirect URI.
+
+To split app, API or OTLP onto their own hostnames instead of one, add for example `edge_host_overrides = { api = "api.example.com" }` to `deploy/terraform/envs/dev/terraform.tfvars` and run `make cloud-up ENV=dev`; each extra host needs its own `A` record to the same IP (`required_dns_records` lists them) and its own OAuth origin if browsers use it.
+
+## 8. Operators and admins
+
+- **Platform Admin** is the `operator` role in the platform domain `*` (see [`docs/spec/AUTH-TENANCY.md`](docs/spec/AUTH-TENANCY.md) §2 and §10). In `ENV=dev`, `make cloud-up` seeds the demo personas, including `operator@hugo.test`, which sign in through the fake IdP.
+- **First real admin:** `make cloud-ip OPERATOR_EMAIL=...` (or the workflow's `operator_email` input) records the bootstrap operator e-mail in `hugo-<env>-bootstrap-operator`. Granting `operator` to that e-mail automatically on its first verified Google sign-in is not built yet; it is tracked as gap `G-054` in [`docs/spec/GAP-REPORT.md`](docs/spec/GAP-REPORT.md).
+- **Add or remove admins:** a Platform Admin grants or revokes `operator` for another signed-in user through the Platform Admin console and API (`CAP-PLAT-ADMIN-STORE-API`); every change is authorized by Casbin and audited.
+- **Rotate the Google client secret:** create a new secret on the OAuth client, then `gcloud secrets versions add hugo-dev-google-oidc-client-secret --data-file=- --project=hugo-517401`, and disable the old version with `gcloud secrets versions disable <n> --secret=hugo-dev-google-oidc-client-secret --project=hugo-517401`.
+
+## 9. Tear down
+
+```bash
+make cloud-down ENV=dev PROJECT=hugo-517401
+```
+
+The Helm release and all Terraform resources are destroyed except the static IP, which is kept so your DNS record stays valid for the next `make cloud-up`. Add `RELEASE_EDGE_IP=1` to release it as well. `ENV=prod` also needs `CONFIRM_DESTROY_PROD=YES`.
+
+## 10. Troubleshooting
+
+| Symptom | Cause and fix |
+| --- | --- |
+| `make ready` reports `edge-tls` `PROVISIONING` | The certificate waits for the `A` record. Check `dig +short hugoai.smldev.net` returns the IP from step 3, then wait and re-run `make ready ENV=dev`. |
+| `make deploy` exits 2 with `differs from Terraform site_domain` | The deploy named another domain than the certificate. Use `make set-domain ENV=dev SITE_DOMAIN=<host>`. |
+| Google sign-in shows `redirect_uri_mismatch` | Add `https://<site_domain>/api/v1/auth/sso/callback` to the OAuth client (step 4). |
+| `HTTP 429` from the site | The Cloud Armor throttle (1200 requests per minute per client IP) fired. Raise `TF_VAR_edge_armor_rate_limit_per_minute` and re-run `make cloud-up`. |
+| `make cloud-ip` or the `edge-ip` workflow fails with `PERMISSION_DENIED` | The caller (your account, or the `GCP_SA` service account for the workflow) needs `roles/serviceusage.serviceUsageAdmin`, `roles/compute.networkAdmin` and `roles/secretmanager.admin` (or project owner) on `hugo-517401`. |

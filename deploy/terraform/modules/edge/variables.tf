@@ -1,5 +1,5 @@
 variable "project_id" {
-  description = "GCP project ID where HUGO edge resources (global static IP, Cloud DNS, Certificate Manager) are provisioned."
+  description = "GCP project ID where HUGO edge resources (global static IP, Certificate Manager, Cloud Armor, optional Cloud DNS) are provisioned."
   type        = string
 
   validation {
@@ -18,13 +18,30 @@ variable "env" {
   }
 }
 
-variable "domain" {
-  description = "Base DNS domain for the environment edge zone (hosts app.<domain>, api.<domain>, and otlp.<domain> are created under this domain)."
+variable "site_domain" {
+  description = "Public site hostname (for example hugoai.smldev.net). Web UI, /api/, /scim/, the hub tunnel and OTLP all serve on https://<site_domain>; changing it is the only edit a domain rename needs."
   type        = string
 
   validation {
-    condition     = can(regex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$", var.domain))
-    error_message = "domain must be a valid lowercase DNS domain without a leading or trailing dot (for example dev.hugo.example.com)."
+    condition     = can(regex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$", var.site_domain))
+    error_message = "site_domain must be a valid lowercase DNS hostname without a scheme, port, or leading/trailing dot (for example hugoai.smldev.net)."
+  }
+}
+
+variable "host_overrides" {
+  description = "Optional dedicated hostnames per role (keys app, api, otlp). Empty or missing keys serve on site_domain."
+  type        = map(string)
+  default     = {}
+
+  validation {
+    condition = alltrue([
+      for k, v in var.host_overrides :
+      contains(["app", "api", "otlp"], k) && (
+        trimspace(v) == "" ||
+        can(regex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$", trimspace(v)))
+      )
+    ])
+    error_message = "host_overrides keys must be app, api, or otlp and values must be empty or valid lowercase DNS hostnames."
   }
 }
 
@@ -34,14 +51,26 @@ variable "enabled_services" {
   default     = []
 }
 
+variable "manage_dns_zone" {
+  description = "Whether Terraform manages DNS in Google Cloud DNS (A records plus Certificate Manager DNS authorizations). False (default) is external DNS mode: the operator publishes output.required_dns_records and the certificate uses load balancer authorization."
+  type        = bool
+  default     = false
+}
+
 variable "create_dns_zone" {
-  description = "Whether to create a new public Cloud DNS managed zone for var.domain. When false, looks up var.existing_dns_zone_name."
+  description = "When manage_dns_zone is true: create a new public Cloud DNS managed zone for dns_zone_domain (true) or look up existing_dns_zone_name (false)."
   type        = bool
   default     = true
 }
 
+variable "dns_zone_domain" {
+  description = "When manage_dns_zone and create_dns_zone are true: DNS name of the zone to create. Defaults to site_domain."
+  type        = string
+  default     = ""
+}
+
 variable "existing_dns_zone_name" {
-  description = "Name of an existing Cloud DNS managed zone to reuse when create_dns_zone is false."
+  description = "Name of an existing Cloud DNS managed zone to reuse when manage_dns_zone is true and create_dns_zone is false."
   type        = string
   default     = ""
 
@@ -52,7 +81,7 @@ variable "existing_dns_zone_name" {
 }
 
 variable "dns_ttl" {
-  description = "TTL in seconds for public A records and DNS authorization CNAME records."
+  description = "TTL in seconds for A records and DNS authorization CNAME records (also reported in required_dns_records for external DNS)."
   type        = number
   default     = 300
 
@@ -63,13 +92,30 @@ variable "dns_ttl" {
 }
 
 variable "certificate_scope" {
-  description = "Certificate Manager scope for the managed edge TLS certificate (DEFAULT is required for global external GKE Gateway certificate maps)."
+  description = "Certificate Manager scope for the managed edge TLS certificate (DEFAULT is required for global external GKE Gateway certificate maps and for load balancer authorization)."
   type        = string
   default     = "DEFAULT"
 
   validation {
     condition     = contains(["DEFAULT", "EDGE_CACHE", "ALL_REGIONS"], var.certificate_scope)
     error_message = "certificate_scope must be DEFAULT, EDGE_CACHE, or ALL_REGIONS."
+  }
+}
+
+variable "enable_cloud_armor" {
+  description = "Whether to create the Cloud Armor edge security policy hugo-<env>-edge-armor attached to Gateway backends."
+  type        = bool
+  default     = true
+}
+
+variable "armor_rate_limit_per_minute" {
+  description = "Requests per minute allowed per client IP before Cloud Armor answers 429."
+  type        = number
+  default     = 1200
+
+  validation {
+    condition     = var.armor_rate_limit_per_minute >= 1 && floor(var.armor_rate_limit_per_minute) == var.armor_rate_limit_per_minute
+    error_message = "armor_rate_limit_per_minute must be a positive integer."
   }
 }
 

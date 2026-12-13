@@ -28,7 +28,7 @@ mock_provider "google" {
       id = "projects/demo-hugo-proj/locations/global/dnsAuthorizations/mock-auth"
       dns_resource_record = [
         {
-          name = "_acme-challenge.dev.hugo.example.com."
+          name = "_acme-challenge.hugoai.smldev.net."
           type = "CNAME"
           data = "mock.authorize.certificatemanager.goog."
         }
@@ -44,12 +44,12 @@ mock_provider "google" {
 }
 
 variables {
-  project_id = "demo-hugo-proj"
-  env        = "dev"
-  domain     = "dev.hugo.example.com"
+  project_id  = "demo-hugo-proj"
+  env         = "dev"
+  site_domain = "hugoai.smldev.net"
 }
 
-run "AC1_edge_provisions_static_ip_dns_and_certificate_manager" {
+run "AC1_external_dns_single_host_static_ip_lb_certificate_and_armor" {
   command = apply
 
   assert {
@@ -58,51 +58,58 @@ run "AC1_edge_provisions_static_ip_dns_and_certificate_manager" {
   }
 
   assert {
-    condition     = length(google_dns_managed_zone.env) == 1 && google_dns_managed_zone.env[0].name == "hugo-dev-zone" && google_dns_managed_zone.env[0].dns_name == "dev.hugo.example.com." && google_dns_managed_zone.env[0].force_destroy == true
-    error_message = "Expected public Cloud DNS managed zone hugo-dev-zone with force_destroy = true in dev."
-  }
-
-  assert {
     condition = (
-      google_dns_record_set.hosts["app"].name == "app.dev.hugo.example.com." &&
-      google_dns_record_set.hosts["api"].name == "api.dev.hugo.example.com." &&
-      google_dns_record_set.hosts["otlp"].name == "otlp.dev.hugo.example.com." &&
-      google_dns_record_set.hosts["app"].type == "A" &&
-      google_dns_record_set.hosts["app"].rrdatas[0] == "34.111.222.10"
+      length(google_dns_managed_zone.env) == 0 &&
+      length(data.google_dns_managed_zone.existing) == 0 &&
+      length(google_dns_record_set.hosts) == 0 &&
+      length(google_dns_record_set.cert_auth) == 0 &&
+      length(google_certificate_manager_dns_authorization.hosts) == 0
     )
-    error_message = "Expected A records for app., api., and otlp. pointing to the edge static IP."
-  }
-
-  assert {
-    condition = (
-      length(google_certificate_manager_dns_authorization.hosts) == 3 &&
-      length(google_dns_record_set.cert_auth) == 3 &&
-      can(regex("^hugo-dev-dns-auth-app-[0-9a-f]{8}$", google_certificate_manager_dns_authorization.hosts["app"].name))
-    )
-    error_message = "Expected 3 hash-suffixed Certificate Manager DNS authorizations and matching DNS authorization records."
+    error_message = "External DNS mode (manage_dns_zone = false default) must not create or look up any Cloud DNS zone, record, or DNS authorization."
   }
 
   assert {
     condition = (
       can(regex("^hugo-dev-edge-cert-[0-9a-f]{8}$", google_certificate_manager_certificate.edge.name)) &&
       google_certificate_manager_certificate.edge.scope == "DEFAULT" &&
-      length(google_certificate_manager_certificate.edge.managed[0].domains) == 3 &&
-      contains(google_certificate_manager_certificate.edge.managed[0].domains, "app.dev.hugo.example.com") &&
-      contains(google_certificate_manager_certificate.edge.managed[0].domains, "api.dev.hugo.example.com") &&
-      contains(google_certificate_manager_certificate.edge.managed[0].domains, "otlp.dev.hugo.example.com")
+      google_certificate_manager_certificate.edge.managed[0].domains == tolist(["hugoai.smldev.net"]) &&
+      google_certificate_manager_certificate.edge.managed[0].dns_authorizations == null
     )
-    error_message = "Expected managed hash-suffixed Certificate Manager certificate covering app, api, and otlp SANs."
+    error_message = "Expected a load-balancer-authorized managed certificate covering exactly hugoai.smldev.net."
   }
 
   assert {
     condition = (
       google_certificate_manager_certificate_map.edge.name == "hugo-dev-cert-map" &&
-      length(google_certificate_manager_certificate_map_entry.hosts) == 3 &&
-      google_certificate_manager_certificate_map_entry.hosts["app"].hostname == "app.dev.hugo.example.com" &&
-      google_certificate_manager_certificate_map_entry.hosts["api"].hostname == "api.dev.hugo.example.com" &&
-      google_certificate_manager_certificate_map_entry.hosts["otlp"].hostname == "otlp.dev.hugo.example.com"
+      length(google_certificate_manager_certificate_map_entry.hosts) == 1 &&
+      google_certificate_manager_certificate_map_entry.hosts["hugoai.smldev.net"].hostname == "hugoai.smldev.net"
     )
-    error_message = "Expected Certificate Manager map hugo-dev-cert-map with entries for app, api, and otlp."
+    error_message = "Expected certificate map hugo-dev-cert-map with one entry for the site domain."
+  }
+
+  assert {
+    condition = (
+      length(google_compute_security_policy.edge) == 1 &&
+      google_compute_security_policy.edge[0].name == "hugo-dev-edge-armor" &&
+      google_compute_security_policy.edge[0].type == "CLOUD_ARMOR" &&
+      output.security_policy_name == "hugo-dev-edge-armor"
+    )
+    error_message = "Expected Cloud Armor edge policy hugo-dev-edge-armor."
+  }
+
+  assert {
+    condition = (
+      output.edge_public_ip == "34.111.222.10" &&
+      output.site_domain == "hugoai.smldev.net" &&
+      output.public_base_url == "https://hugoai.smldev.net" &&
+      output.dns_mode == "external" &&
+      output.dns_zone_name == null &&
+      length(output.dns_zone_name_servers) == 0 &&
+      output.required_dns_records == [{ type = "A", name = "hugoai.smldev.net", value = "34.111.222.10", ttl = 300 }] &&
+      output.hosts == { app = "hugoai.smldev.net", api = "hugoai.smldev.net", otlp = "hugoai.smldev.net" } &&
+      output.domain == "hugoai.smldev.net"
+    )
+    error_message = "Expected edge outputs to publish the IP, site domain, base URL, and exactly one required A record."
   }
 
   assert {
@@ -116,21 +123,21 @@ run "AC1_edge_provisions_static_ip_dns_and_certificate_manager" {
   }
 }
 
-run "AC1_domain_change_produces_collision_free_replacement_names" {
+run "AC1_site_domain_rename_changes_only_hostname_resources" {
   command = plan
 
   variables {
-    domain = "dev2.hugo.example.com"
+    site_domain = "hugo.example.org"
   }
 
   assert {
     condition = (
-      output.certificate_name != run.AC1_edge_provisions_static_ip_dns_and_certificate_manager.certificate_name &&
-      output.dns_authorization_names["app"] != run.AC1_edge_provisions_static_ip_dns_and_certificate_manager.dns_authorization_names["app"] &&
-      output.dns_authorization_names["api"] != run.AC1_edge_provisions_static_ip_dns_and_certificate_manager.dns_authorization_names["api"] &&
-      output.dns_authorization_names["otlp"] != run.AC1_edge_provisions_static_ip_dns_and_certificate_manager.dns_authorization_names["otlp"]
+      output.certificate_name != run.AC1_external_dns_single_host_static_ip_lb_certificate_and_armor.certificate_name &&
+      google_compute_global_address.edge.name == "hugo-dev-edge-ip" &&
+      google_certificate_manager_certificate.edge.managed[0].domains == tolist(["hugo.example.org"]) &&
+      output.public_base_url == "https://hugo.example.org"
     )
-    error_message = "Expected domain change to generate distinct certificate and DNS authorization names so create_before_destroy avoids 409 AlreadyExists."
+    error_message = "Expected a site_domain rename to keep the static IP name and issue a new collision-free certificate for the new hostname."
   }
 }
 
@@ -138,21 +145,71 @@ run "AC1_scope_change_produces_collision_free_certificate_name" {
   command = plan
 
   variables {
+    manage_dns_zone   = true
     certificate_scope = "ALL_REGIONS"
   }
 
   assert {
-    condition     = output.certificate_name != run.AC1_edge_provisions_static_ip_dns_and_certificate_manager.certificate_name
+    condition     = output.certificate_name != run.AC1_external_dns_single_host_static_ip_lb_certificate_and_armor.certificate_name
     error_message = "Expected certificate_scope change to generate a distinct certificate name so create_before_destroy avoids 409 AlreadyExists."
   }
 }
 
-run "AC1_edge_supports_existing_dns_zone_and_prod_protection" {
+run "AC1_host_overrides_split_hosts" {
+  command = plan
+
+  variables {
+    host_overrides = {
+      api  = "api.hugoai.smldev.net"
+      otlp = "otlp.hugoai.smldev.net"
+    }
+  }
+
+  assert {
+    condition = (
+      output.hosts["app"] == "hugoai.smldev.net" &&
+      output.hosts["api"] == "api.hugoai.smldev.net" &&
+      output.hosts["otlp"] == "otlp.hugoai.smldev.net" &&
+      length(google_certificate_manager_certificate_map_entry.hosts) == 3 &&
+      length(google_certificate_manager_certificate.edge.managed[0].domains) == 3 &&
+      length(output.required_dns_records) == 3
+    )
+    error_message = "Expected host overrides to add dedicated hostnames to the certificate, map entries, and required DNS records."
+  }
+}
+
+run "AC1_cloud_dns_mode_creates_zone_records_and_dns_authorizations" {
+  command = apply
+
+  variables {
+    manage_dns_zone = true
+  }
+
+  assert {
+    condition = (
+      length(google_dns_managed_zone.env) == 1 &&
+      google_dns_managed_zone.env[0].name == "hugo-dev-zone" &&
+      google_dns_managed_zone.env[0].dns_name == "hugoai.smldev.net." &&
+      google_dns_managed_zone.env[0].force_destroy == true &&
+      google_dns_record_set.hosts["hugoai.smldev.net"].name == "hugoai.smldev.net." &&
+      google_dns_record_set.hosts["hugoai.smldev.net"].type == "A" &&
+      google_dns_record_set.hosts["hugoai.smldev.net"].rrdatas[0] == "34.111.222.10" &&
+      length(google_certificate_manager_dns_authorization.hosts) == 1 &&
+      can(regex("^hugo-dev-dns-auth-[0-9a-f]{8}$", google_certificate_manager_dns_authorization.hosts["hugoai.smldev.net"].name)) &&
+      length(google_dns_record_set.cert_auth) == 1 &&
+      length(google_certificate_manager_certificate.edge.managed[0].dns_authorizations) == 1 &&
+      output.dns_mode == "cloud-dns"
+    )
+    error_message = "Expected manage_dns_zone = true to create the zone, the A record, and a DNS-authorized certificate."
+  }
+}
+
+run "AC1_cloud_dns_mode_reuses_existing_zone_with_prod_protection" {
   command = plan
 
   variables {
     env                    = "prod"
-    domain                 = "hugo.example.com"
+    manage_dns_zone        = true
     create_dns_zone        = false
     existing_dns_zone_name = "corp-hugo-zone"
   }
@@ -163,22 +220,50 @@ run "AC1_edge_supports_existing_dns_zone_and_prod_protection" {
   }
 }
 
-run "AC2_invalid_domain_rejected" {
+run "AC1_cloud_armor_can_be_disabled" {
   command = plan
 
   variables {
-    domain = "not_a_valid_domain."
+    enable_cloud_armor = false
+  }
+
+  assert {
+    condition     = length(google_compute_security_policy.edge) == 0 && output.security_policy_name == ""
+    error_message = "Expected enable_cloud_armor = false to skip the Cloud Armor policy."
+  }
+}
+
+run "AC2_invalid_site_domain_rejected" {
+  command = plan
+
+  variables {
+    site_domain = "https://Hugo.example.com/"
   }
 
   expect_failures = [
-    var.domain,
+    var.site_domain,
   ]
 }
 
-run "AC2_missing_existing_zone_name_when_create_dns_zone_false_fails" {
+run "AC2_invalid_host_override_rejected" {
   command = plan
 
   variables {
+    host_overrides = {
+      web = "web.hugoai.smldev.net"
+    }
+  }
+
+  expect_failures = [
+    var.host_overrides,
+  ]
+}
+
+run "AC2_missing_existing_zone_name_in_cloud_dns_mode_fails" {
+  command = plan
+
+  variables {
+    manage_dns_zone        = true
     create_dns_zone        = false
     existing_dns_zone_name = ""
   }

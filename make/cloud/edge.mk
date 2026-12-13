@@ -1,0 +1,23 @@
+.PHONY: cloud-ip set-domain
+
+cloud-ip: ## Reserve or read the edge static IPv4 for ENV=<env> and print the DNS A record for SITE_DOMAIN=<host>
+	@set -euo pipefail; \
+	args=(--env "$${ENV:-dev}" --site-domain "$${SITE_DOMAIN:-hugoai.smldev.net}"); \
+	if [ -n "$${PROJECT:-}" ]; then args+=(--project "$${PROJECT}"); fi; \
+	if [ -n "$${OPERATOR_EMAIL:-}" ]; then args+=(--operator-email "$${OPERATOR_EMAIL}"); fi; \
+	if [ "$${DRY_RUN:-0}" = "1" ]; then args+=(--dry-run); fi; \
+	bash scripts/cloud/provision-edge-ip.sh "$${args[@]}"
+
+set-domain: ## Move ENV=<env> to SITE_DOMAIN=<host>: certificate, load balancer hosts, Helm URLs/CORS/OIDC, then readiness
+	@set -euo pipefail; \
+	args=(--env "$${ENV:-}" --site-domain "$${SITE_DOMAIN:-}"); \
+	if [ -z "$${ENV:-}" ] || [ -z "$${SITE_DOMAIN:-}" ]; then \
+		echo "usage: make set-domain ENV=<env> SITE_DOMAIN=<host> [PROJECT=<gcp-project-id>] [REGION=<region>] [REL=latest] [DNS_WAIT_SEC=0] [DRY_RUN=0|1]" >&2; \
+		exit 2; \
+	fi; \
+	if [ -n "$${PROJECT:-}" ]; then args+=(--project "$${PROJECT}"); fi; \
+	if [ -n "$${REGION:-}" ]; then args+=(--region "$${REGION}"); fi; \
+	if [ -n "$${REL:-}" ]; then args+=(--rel "$${REL}"); fi; \
+	if [ -n "$${DNS_WAIT_SEC:-}" ]; then args+=(--wait-dns "$${DNS_WAIT_SEC}"); fi; \
+	if [ "$${DRY_RUN:-0}" = "1" ]; then args+=(--dry-run); fi; \
+	bash scripts/deploy/set-domain.sh --make-bin "$(MAKE)" "$${args[@]}"

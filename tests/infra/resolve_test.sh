@@ -1504,6 +1504,31 @@ assert seen.get("namespaces.app") == '"hugo-canary"', seen
 assert seen.get("namespaces.system") == '"hugo-system"', seen
 PY
 
+  # CR-019: --site-domain may only restate Terraform's site_domain; a rename goes through
+  # `make set-domain`, so a mismatch exits 2 before Helm runs.
+  python3 - "$tmp/tf-outputs.json" "$tmp/tf-outputs-site.json" <<'PY'
+import json, sys
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+doc["site_domain"] = {"sensitive": False, "value": "hugoai.smldev.net"}
+doc["edge_hosts"] = {"sensitive": False, "value": {"app": "hugoai.smldev.net", "api": "hugoai.smldev.net", "otlp": "hugoai.smldev.net"}}
+json.dump(doc, open(sys.argv[2], "w", encoding="utf-8"))
+PY
+  local site_rc=0
+  : >"$state/helm.log"
+  MOCK_HELM_STATE_DIR="$state" HELM_BIN="$tmp/bin/helm" KUBECTL_BIN="$tmp/bin/kubectl" \
+    bash scripts/deploy/deploy.sh --env dev --rel 190 --local-dir "$mirror" --tf-outputs "$tmp/tf-outputs-site.json" \
+      --site-domain other.example.org --dry-run >"$tmp/site-mismatch.out" 2>&1 || site_rc=$?
+  [ "$site_rc" -eq 2 ] || { echo "AC1 site-domain mismatch expected exit 2, got $site_rc: $(cat "$tmp/site-mismatch.out")" >&2; return 1; }
+  grep -Fq "run 'make set-domain ENV=dev SITE_DOMAIN=other.example.org'" "$tmp/site-mismatch.out"
+  ! grep -q '^upgrade ' "$state/helm.log" || { echo "helm ran after a site-domain mismatch" >&2; return 1; }
+  : >"$state/helm.log"
+  MOCK_HELM_STATE_DIR="$state" HELM_BIN="$tmp/bin/helm" KUBECTL_BIN="$tmp/bin/kubectl" \
+    bash scripts/deploy/deploy.sh --env dev --rel 190 --local-dir "$mirror" --tf-outputs "$tmp/tf-outputs-site.json" \
+      --site-domain=hugoai.smldev.net --dry-run >"$tmp/site-match.out" 2>&1 \
+    || { echo "AC1 matching --site-domain failed: $(cat "$tmp/site-match.out")" >&2; return 1; }
+  grep -Eq '^ +siteDomain: "?hugoai\.smldev\.net"?$' "$state/values-dry-run.yaml" \
+    || { echo "global.siteDomain missing from rendered values: $(cat "$state/values-dry-run.yaml")" >&2; return 1; }
+
   # Without a top-level project_id in the Terraform outputs, the guard still knows the target
   # project from values.yaml's global.gcpProjectId.
   python3 - "$tmp/tf-outputs.json" "$tmp/tf-outputs-noproj.json" <<'PY'
