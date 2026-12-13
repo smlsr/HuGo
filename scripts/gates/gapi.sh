@@ -186,41 +186,81 @@ read_env_file_key() {
   local env_file="$1"
   local target_key="$2"
   [ -f "$env_file" ] || return 1
-  local line key val
-  while IFS= read -r line || [ -n "$line" ]; do
-    line="${line%$'\r'}"
-    line="${line#"${line%%[![:space:]]*}"}"
-    case "$line" in
-      ""|\#*) continue ;;
-    esac
-    if [[ "$line" == export[[:space:]]* ]]; then
-      line="${line#export}"
-      line="${line#"${line%%[![:space:]]*}"}"
-    fi
-    case "$line" in
-      *=*) ;;
-      *) continue ;;
-    esac
-    key="${line%%=*}"
-    key="${key%"${key##*[![:space:]]}"}"
-    if [ "$key" != "$target_key" ]; then
-      continue
-    fi
-    val="${line#*=}"
-    val="${val#"${val%%[![:space:]]*}"}"
-    val="${val%"${val##*[![:space:]]}"}"
-    if [ "${#val}" -ge 2 ]; then
-      case "$val" in
-        \"*\") val="${val#\"}"; val="${val%\"}" ;;
-        \'*\') val="${val#\'}"; val="${val%\'}" ;;
-      esac
-    fi
-    if [ -n "$val" ]; then
-      printf '%s' "$val"
-      return 0
-    fi
-  done <"$env_file"
-  return 1
+  python3 - "$env_file" "$target_key" <<'PY'
+import sys
+
+env_path, target_key = sys.argv[1], sys.argv[2]
+
+def is_placeholder(val: str) -> bool:
+    return val.startswith("__GENERATE") and val.endswith("__")
+
+def parse_env_value(raw: str):
+    has_leading_space = len(raw) > 0 and raw[0] in (" ", "\t")
+    raw = raw.strip()
+    if raw == "":
+        return ""
+    if has_leading_space and raw.startswith("#"):
+        return ""
+    if raw[0] == "'":
+        end = raw.find("'", 1)
+        if end < 0:
+            return None
+        trailing = raw[end + 1:].strip()
+        if trailing != "" and not trailing.startswith("#"):
+            return None
+        return raw[1:end]
+    if raw[0] == '"':
+        out = []
+        escaped = False
+        for i in range(1, len(raw)):
+            c = raw[i]
+            if escaped:
+                out.append({"n": "\n", "r": "\r", "t": "\t", "\\": "\\", '"': '"'}.get(c, "\\" + c))
+                escaped = False
+                continue
+            if c == "\\":
+                escaped = True
+                continue
+            if c == '"':
+                trailing = raw[i + 1:].strip()
+                if trailing != "" and not trailing.startswith("#"):
+                    return None
+                return "".join(out)
+            out.append(c)
+        return None
+    for i in range(1, len(raw)):
+        if raw[i] == "#" and raw[i - 1] in (" ", "\t"):
+            return raw[:i].strip()
+    return raw
+
+values = {}
+with open(env_path, "r", encoding="utf-8-sig", errors="replace") as fh:
+    for raw_line in fh:
+        line = raw_line.strip()
+        if line == "" or line.startswith("#"):
+            continue
+        if line.startswith("export ") or line.startswith("export\t"):
+            line = line[6:].strip()
+        if "=" not in line:
+            continue
+        key, raw_val = line.split("=", 1)
+        key = key.strip()
+        if not key:
+            continue
+        val = parse_env_value(raw_val)
+        if val is None:
+            continue
+        if val == "" or is_placeholder(val):
+            values.pop(key, None)
+            continue
+        values[key] = val
+
+result = values.get(target_key, "")
+if result:
+    sys.stdout.write(result)
+    sys.exit(0)
+sys.exit(1)
+PY
 }
 
 # Resolve default BASE_URL after --env and --work-dir are parsed:

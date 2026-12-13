@@ -534,16 +534,18 @@ PY
     return
   fi
 
-  # 3c: ENV + config/<env>.env HUGO_BASE_URL resolution (without --base-url / HUGO_BASE_URL).
+  # 3c: ENV + config/<env>.env HUGO_BASE_URL resolution (ParseEnvFile semantics:
+  # last assignment wins, inline # comments stripped, matching quotes stripped, __GENERATE*__ ignored).
   local env_work="${dir}/env-work"
   mkdir -p "${env_work}/config"
   cat >"${env_work}/config/ci.env" <<EOF
-# CI ingress URL + matching signing key in config/ci.env
-HUGO_BASE_URL="http://127.0.0.1:${port}"
+# First value overridden by last assignment; inline comment stripped.
+HUGO_BASE_URL="http://127.0.0.1:1" # stale first assignment
+HUGO_BASE_URL=http://127.0.0.1:${port} # active CI ingress URL
 SESSION_SIGNING_KEY=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 EOF
   cat >"${env_work}/config/dev.env" <<EOF
-export HUGO_BASE_URL='http://127.0.0.1:${port}'
+export HUGO_BASE_URL='http://127.0.0.1:${port}' # quoted dev ingress URL
 SESSION_SIGNING_KEY=fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210
 EOF
 
@@ -600,6 +602,34 @@ doc = json.load(open(sys.argv[1], encoding="utf-8"))
 assert doc["ok"] is True and doc["env"] == "dev" and doc["baseUrl"] == sys.argv[2], doc
 PY
     fail_test "$tname" "3d: expected env=dev and baseUrl from config/dev.env in G-API.json"
+    return
+  fi
+
+  # 3e: __GENERATE*__ placeholder in config/<env>.env is ignored (falls back to default URL).
+  cat >"${env_work}/config/ci.env" <<'EOF'
+HUGO_BASE_URL="http://127.0.0.1:9999"
+HUGO_BASE_URL=__GENERATE_BASE_URL__
+EOF
+  local stub_gapi="${dir}/stub-gapi-args"
+  cat >"$stub_gapi" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$@"
+STUB
+  chmod +x "$stub_gapi"
+  local resolved_args=""
+  resolved_args="$(
+    env -u HUGO_ENV -u HUGO_BASE_URL -u GAPI_BASE_URL \
+      ENV=ci \
+      GAPI_BIN="$stub_gapi" \
+      GAPI_MAKE_BIN="$ok_make" \
+      bash "$GAPI_SCRIPT" \
+        --spec "$spec" \
+        --cases-dir "$cases" \
+        --work-dir "$env_work" \
+        --out "${dir}/G-API-placeholder.json"
+  )"
+  if ! printf '%s\n' "$resolved_args" | grep -qx 'https://hugo.localtest.me'; then
+    fail_test "$tname" "3e: expected __GENERATE*__ placeholder to be ignored and fall back to https://hugo.localtest.me, got: ${resolved_args}"
     return
   fi
 

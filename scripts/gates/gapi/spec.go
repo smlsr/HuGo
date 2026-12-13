@@ -15,6 +15,12 @@ import (
 
 var pathParamRe = regexp.MustCompile(`\{[^}]+\}`)
 
+type colonActionKey struct {
+	prefix        string
+	pos           int
+	totalSegments int
+}
+
 type routePattern struct {
 	method             string
 	template           string
@@ -35,6 +41,7 @@ type specIndex struct {
 
 func newSpecIndex(doc *openapi3.T) *specIndex {
 	opsMap := apigen.OperationsFromSpec(doc)
+	colonActionPos := collectColonActionPositions(opsMap)
 	idx := &specIndex{
 		all:          make([]apigen.PlannedOperation, 0, len(opsMap)),
 		byOpID:       make(map[string]apigen.PlannedOperation, len(opsMap)),
@@ -47,7 +54,7 @@ func newSpecIndex(doc *openapi3.T) *specIndex {
 		if id := strings.ToLower(strings.TrimSpace(op.OperationID)); id != "" {
 			idx.byOpID[id] = op
 		}
-		if rp, ok := compileRoutePattern(op); ok {
+		if rp, ok := compileRoutePattern(op, colonActionPos); ok {
 			idx.routes = append(idx.routes, rp)
 		}
 	}
@@ -81,44 +88,105 @@ func newSpecIndex(doc *openapi3.T) *specIndex {
 	return idx
 }
 
-func compileRoutePattern(op apigen.PlannedOperation) (routePattern, bool) {
+func splitTemplateSegments(tmpl string) []string {
+	trimmed := strings.Trim(strings.TrimSpace(tmpl), "/")
+	if trimmed == "" {
+		return nil
+	}
+	return strings.Split(trimmed, "/")
+}
+
+func normalizedSegmentPrefix(segs []string) string {
+	if len(segs) == 0 {
+		return ""
+	}
+	parts := make([]string, len(segs))
+	for i, seg := range segs {
+		parts[i] = pathParamRe.ReplaceAllString(seg, "{}")
+	}
+	return strings.Join(parts, "/")
+}
+
+// collectColonActionPositions records every (normalized static prefix, segment index)
+// where a registered OpenAPI template has a {param}:action suffix, so only {param}
+// segments that share that prefix/position exclude ':' from matching.
+func collectColonActionPositions(ops map[apigen.OperationKey]apigen.PlannedOperation) map[colonActionKey]bool {
+	out := make(map[colonActionKey]bool)
+	for _, op := range ops {
+		segs := splitTemplateSegments(op.Path)
+		for i, seg := range segs {
+			if !strings.Contains(seg, "{") {
+				continue
+			}
+			if stripped := pathParamRe.ReplaceAllString(seg, ""); strings.Contains(stripped, ":") {
+				out[colonActionKey{
+					prefix:        normalizedSegmentPrefix(segs[:i]),
+					pos:           i,
+					totalSegments: len(segs),
+				}] = true
+			}
+		}
+	}
+	return out
+}
+
+func compileRoutePattern(op apigen.PlannedOperation, colonActionPos map[colonActionKey]bool) (routePattern, bool) {
 	tmpl := strings.TrimSpace(op.Path)
 	if tmpl == "" {
 		return routePattern{}, false
 	}
+	segs := splitTemplateSegments(tmpl)
 	var b strings.Builder
 	b.WriteString("^")
-	last := 0
 	literalChars := 0
-	for _, loc := range pathParamRe.FindAllStringIndex(tmpl, -1) {
-		lit := tmpl[last:loc[0]]
-		literalChars += len(lit)
-		b.WriteString(regexp.QuoteMeta(lit))
-		// Exclude ':' from {param} matches so bare /{param} never shadows /{param}:action siblings.
-		b.WriteString(`[^/:]+`)
-		last = loc[1]
-	}
-	tail := tmpl[last:]
-	literalChars += len(tail)
-	b.WriteString(regexp.QuoteMeta(tail))
-	b.WriteString("$")
-	re, err := regexp.Compile(b.String())
-	if err != nil {
-		return routePattern{}, false
-	}
-	segs := strings.Split(strings.Trim(tmpl, "/"), "/")
 	staticCount := 0
 	semiStaticCount := 0
-	for _, seg := range segs {
-		if seg == "" {
-			continue
+
+	if strings.HasPrefix(tmpl, "/") {
+		b.WriteByte('/')
+		literalChars++
+	}
+	for i, seg := range segs {
+		if i > 0 {
+			b.WriteByte('/')
+			literalChars++
 		}
 		if !strings.Contains(seg, "{") {
 			staticCount++
-		} else if stripped := pathParamRe.ReplaceAllString(seg, ""); stripped != "" {
-			// Segment combines {param} with literal text such as :archive or :export.
+			literalChars += len(seg)
+			b.WriteString(regexp.QuoteMeta(seg))
+			continue
+		}
+		if stripped := pathParamRe.ReplaceAllString(seg, ""); stripped != "" {
 			semiStaticCount++
 		}
+		// Only restrict {param} to [^/:]+ when a registered sibling template shares
+		// this prefix and defines a :action suffix at this exact segment position.
+		paramExpr := `[^/]+`
+		if colonActionPos[colonActionKey{prefix: normalizedSegmentPrefix(segs[:i]), pos: i, totalSegments: len(segs)}] {
+			paramExpr = `[^/:]+`
+		}
+		last := 0
+		for _, loc := range pathParamRe.FindAllStringIndex(seg, -1) {
+			lit := seg[last:loc[0]]
+			literalChars += len(lit)
+			b.WriteString(regexp.QuoteMeta(lit))
+			b.WriteString(paramExpr)
+			last = loc[1]
+		}
+		tail := seg[last:]
+		literalChars += len(tail)
+		b.WriteString(regexp.QuoteMeta(tail))
+	}
+	if len(tmpl) > 1 && strings.HasSuffix(tmpl, "/") {
+		b.WriteByte('/')
+		literalChars++
+	}
+	b.WriteString("$")
+
+	re, err := regexp.Compile(b.String())
+	if err != nil {
+		return routePattern{}, false
 	}
 	return routePattern{
 		method:             strings.ToUpper(strings.TrimSpace(op.Method)),
@@ -175,6 +243,9 @@ func extractURLPath(raw string) string {
 	u, err := url.Parse(trimmed)
 	if err != nil {
 		return ""
+	}
+	if ep := u.EscapedPath(); ep != "" {
+		return ep
 	}
 	return u.Path
 }

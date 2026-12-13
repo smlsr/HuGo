@@ -655,6 +655,119 @@ func TestAC4_RedactionNoSecretOrEmailLeakOnAuthRefusal(t *testing.T) {
 		t.Errorf("expected SCIM filter %%22 delimiters preserved around redacted email, got %q", scimOut)
 	}
 
+	// Deterministic email scrubbing across raw '%', %40, %2540 (double-encoded), and %2e/%252e domains
+	// without leaking any leading prefix.
+	emailCases := []struct {
+		name   string
+		in     string
+		want   string
+		forbid []string
+	}{
+		{
+			name:   "double-encoded percent-2540 and percent-252e with SCIM quotes",
+			in:     `GET /redirect?next=%2Fscim%2Fv2%2FUsers%3Ffilter%3DuserName%2B%2522owner%2540acme%252Etest%2522`,
+			want:   `%2522<redacted-email>%2522`,
+			forbid: []string{"owner", "acme", "%2540"},
+		},
+		{
+			name:   "encoded percent in local-part and percent-2e domain",
+			in:     `GET /users?email=alice%25tag%40sub%2Eacme%2Etest&ok=1`,
+			want:   `email=<redacted-email>&ok=1`,
+			forbid: []string{"alice", "tag", "acme", "%40"},
+		},
+		{
+			name:   "literal percent in local-part",
+			in:     `denied for alice%ops@acme.test on /bots`,
+			want:   `denied for <redacted-email> on /bots`,
+			forbid: []string{"alice", "ops", "acme.test"},
+		},
+		{
+			name:   "raw at-sign inside percent-22 SCIM quotes",
+			in:     `filter=userName+eq+%22owner@acme.test%22`,
+			want:   `filter=userName+eq+%22<redacted-email>%22`,
+			forbid: []string{"owner", "acme.test"},
+		},
+	}
+	for _, tc := range emailCases {
+		t.Run("emails/"+tc.name, func(t *testing.T) {
+			got := RedactDiagnostic(403, tc.in)
+			if !strings.Contains(got, tc.want) {
+				t.Errorf("RedactDiagnostic(403, %q) = %q, want substring %q", tc.in, got, tc.want)
+			}
+			for _, bad := range tc.forbid {
+				if strings.Contains(got, bad) {
+					t.Errorf("RedactDiagnostic(403, %q) leaked %q in %q", tc.in, bad, got)
+				}
+			}
+		})
+	}
+
+	// Deterministic JSON redaction (objects, arrays, nested escaped JSON, Go-quoted JSON)
+	// plus KV escaped quotes, empty ""/'' values, and arbitrary Authorization schemes.
+	t.Run("json_objects_arrays_nested_escaped_and_kv_edge_cases", func(t *testing.T) {
+		jsonIn := `{"FCM_CREDENTIALS":{"client_email":"svc@proj.iam","private_key":"secret-priv"},"tokens":["tok_one","tok_two"],"nested":"{\"APNS_KEY\":\"nested_apns\",\"credentials\":{\"raw\":\"deep_secret\"},\"safe\":\"ok\"}","password":"p@ss\"word","ok":true,"empty_secret":null}`
+		gotJSON := Redact(jsonIn)
+		for _, bad := range []string{"svc@proj.iam", "secret-priv", "tok_one", "tok_two", "nested_apns", "deep_secret", `p@ss\"word`, "p@ss"} {
+			if strings.Contains(gotJSON, bad) {
+				t.Errorf("JSON Redact leaked %q in %q", bad, gotJSON)
+			}
+		}
+		var parsed map[string]any
+		if err := json.Unmarshal([]byte(gotJSON), &parsed); err != nil {
+			t.Fatalf("expected valid JSON after Redact, got err=%v raw=%q", err, gotJSON)
+		}
+		for _, k := range []string{"FCM_CREDENTIALS", "tokens", "password"} {
+			if parsed[k] != "[REDACTED]" {
+				t.Errorf("expected parsed[%q] == \"[REDACTED]\", got %#v", k, parsed[k])
+			}
+		}
+		if parsed["ok"] != true || parsed["empty_secret"] != nil {
+			t.Errorf("expected ok=true and empty_secret=null preserved, got %#v", parsed)
+		}
+		nestedStr, _ := parsed["nested"].(string)
+		if !strings.Contains(nestedStr, `"APNS_KEY":"[REDACTED]"`) || !strings.Contains(nestedStr, `"credentials":"[REDACTED]"`) || !strings.Contains(nestedStr, `"safe":"ok"`) {
+			t.Errorf("expected nested escaped JSON deterministically redacted, got %q", nestedStr)
+		}
+
+		// Embedded Go-quoted escaped JSON and secret-key JSON assignment in diagnostic text.
+		embeddedIn := `err detail="{\"api_key\":\"embedded_api_secret\"}" FCM_CREDENTIALS={"client_id":"cid_secret","project_id":"proj_secret"} safe=visible`
+		gotEmbedded := Redact(embeddedIn)
+		for _, bad := range []string{"embedded_api_secret", "cid_secret", "proj_secret"} {
+			if strings.Contains(gotEmbedded, bad) {
+				t.Errorf("embedded JSON Redact leaked %q in %q", bad, gotEmbedded)
+			}
+		}
+		if !strings.Contains(gotEmbedded, "safe=visible") {
+			t.Errorf("expected safe=visible preserved in %q", gotEmbedded)
+		}
+
+		// KV fallback: escaped quotes inside values, empty "" / '' / unquoted values must NOT eat the next key.
+		kvIn := `password="foo\"bar" next_a=keep_a secret="" next_b=keep_b token='' next_c=keep_c api_key= next_d=keep_d`
+		gotKV := Redact(kvIn)
+		for _, bad := range []string{"foo", "bar"} {
+			if strings.Contains(gotKV, bad) {
+				t.Errorf("KV Redact leaked %q in %q", bad, gotKV)
+			}
+		}
+		for _, keep := range []string{"next_a=keep_a", "next_b=keep_b", "next_c=keep_c", "next_d=keep_d"} {
+			if !strings.Contains(gotKV, keep) {
+				t.Errorf("KV Redact unexpectedly ate %q in %q", keep, gotKV)
+			}
+		}
+
+		// Authorization / Proxy-Authorization headers redact entire value regardless of scheme.
+		hdrIn := "GET /api/v1/bots HTTP/1.1\nAuthorization: AWS4-HMAC-SHA256 Credential=AKIA1234567890ABCDEF/20261212/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=deadbeef999\nProxy-Authorization: Digest username=\"Mufasa\", realm=\"test\", response=\"digestsecret777\"\nAuthorization: CustomScheme opaque-custom-secret\nX-Request-Id: req-keep-123"
+		gotHdr := Redact(hdrIn)
+		for _, bad := range []string{"AWS4-HMAC-SHA256", "deadbeef999", "Mufasa", "digestsecret777", "CustomScheme", "opaque-custom-secret"} {
+			if strings.Contains(gotHdr, bad) {
+				t.Errorf("Authorization header Redact leaked %q in %q", bad, gotHdr)
+			}
+		}
+		if !strings.Contains(gotHdr, "X-Request-Id: req-keep-123") {
+			t.Errorf("expected subsequent header X-Request-Id preserved, got %q", gotHdr)
+		}
+	})
+
 	// End-to-end check: when a cross-tenant case returns 403 instead of 404,
 	// gates/G-API.json must NOT contain the user's email address anywhere.
 	root := repoRootForTest(t)
@@ -922,6 +1035,42 @@ paths:
             application/json:
               schema:
                 type: object
+  /api/v1/catalog/{connectorId}:
+    get:
+      operationId: getCatalogConnector
+      x-status: implemented
+      x-ticket: DISCOVERY-CATALOG
+      parameters:
+        - name: connectorId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+  /api/v1/models/{modelId}:
+    get:
+      operationId: getModel
+      x-status: implemented
+      x-ticket: INFER-MODELS
+      parameters:
+        - name: modelId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
 `
 	specPath := filepath.Join(dir, "spec.yaml")
 	if err := os.WriteFile(specPath, []byte(specYAML), 0o644); err != nil {
@@ -944,6 +1093,10 @@ paths:
 		{"POST", "https://hugo.localtest.me/api/v1/bots/bot_1:archive", "archiveBot", "BOT-LIFECYCLE"},
 		{"GET", "https://hugo.localtest.me/api/v1/bots/bot_1", "getBot", "BOT-API"},
 		{"POST", "https://hugo.localtest.me/api/v1/bots/bot_1", "updateBot", "BOT-API"},
+		// Routes WITHOUT a :action sibling at that segment position allow colon-containing IDs.
+		{"GET", "https://hugo.localtest.me/api/v1/catalog/catalog:slack", "getCatalogConnector", "DISCOVERY-CATALOG"},
+		{"GET", "https://hugo.localtest.me/api/v1/models/cloud:openai", "getModel", "INFER-MODELS"},
+		{"GET", "https://hugo.localtest.me/api/v1/models/cloud:openai%2Fgpt-4o", "getModel", "INFER-MODELS"},
 	}
 	for _, tc := range checks {
 		got, ok := idx.lookup("", tc.method, "", tc.rawURL)
@@ -985,6 +1138,16 @@ paths:
   - id: post-export-bare-501
     method: POST
     path: /api/v1/bots/bot_1:export
+    persona: owner@acme.test
+    expected_status: 200
+  - id: get-catalog-colon-id
+    method: GET
+    path: /api/v1/catalog/catalog:slack
+    persona: owner@acme.test
+    expected_status: 200
+  - id: get-model-colon-id
+    method: GET
+    path: /api/v1/models/cloud:openai%2Fgpt-4o
     persona: owner@acme.test
     expected_status: 200
 `
