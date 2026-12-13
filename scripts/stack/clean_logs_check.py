@@ -1379,6 +1379,14 @@ def collect_gcp_records(
         if not severity:
             continue
         json_payload = entry.get("jsonPayload")
+        text_payload = str(entry.get("textPayload", "")).strip()
+        # GKE fluentbit stamps every container stderr line with severity=ERROR even when the
+        # emitted structured text explicitly declares a non-problem level (e.g. nginx [notice]
+        # graceful worker shutdown during a rolling update). Honor explicit non-problem levels.
+        if not isinstance(json_payload, dict) and text_payload:
+            structured_sev, structured_explicit = _classify_structured_text_line(text_payload)
+            if structured_explicit and not structured_sev:
+                continue
         message = ""
         if isinstance(json_payload, dict):
             for key in ("message", "msg", "detail", "body"):
@@ -1387,7 +1395,7 @@ def collect_gcp_records(
                     message = value.strip()
                     break
         if not message:
-            message = str(entry.get("textPayload", "")).strip() or json.dumps(entry, sort_keys=True)
+            message = text_payload or json.dumps(entry, sort_keys=True)
         records.append(Record(source=_cloud_entry_source(entry), severity=severity, message=message, raw=message))
     return records, scanned
 

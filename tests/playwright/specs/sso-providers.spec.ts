@@ -4,6 +4,7 @@ import {
   expect,
   getPersona,
   installPersonaBearerAuth,
+  newPersonaContext,
   readStorageStateAccessToken,
   test,
 } from '../fixtures/personas.js';
@@ -29,10 +30,9 @@ test.describe('WEB-SSO-PROVIDERS (S26 /portal/sso)', () => {
       area: 'web',
     });
 
-    const context = await browser.newContext({
+    const context = await newPersonaContext(browser, signIn.storageStatePath, {
       baseURL: targetBaseURL,
       ignoreHTTPSErrors: shouldIgnoreHTTPSErrors(),
-      storageState: signIn.storageStatePath,
     });
     await installPersonaBearerAuth(
       context,
@@ -87,10 +87,9 @@ test.describe('WEB-SSO-PROVIDERS (S26 /portal/sso)', () => {
       area: 'web',
     });
 
-    const context = await browser.newContext({
+    const context = await newPersonaContext(browser, signIn.storageStatePath, {
       baseURL: targetBaseURL,
       ignoreHTTPSErrors: shouldIgnoreHTTPSErrors(),
-      storageState: signIn.storageStatePath,
     });
     await installPersonaBearerAuth(
       context,

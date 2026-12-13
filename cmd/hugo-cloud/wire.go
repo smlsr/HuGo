@@ -124,12 +124,12 @@ func init() {
 	register(mcpskills.WireCloud)
 	register(modelprofiles.WireCloud)
 	register(corestore.WireApp)
+	register(wireCloudPolicy) // must precede vault, browserrouter, mfa, credentials, selector, research, modelprofiles
 	register(authproviders.WireApp)
 	register(provideradmin.WireApp)
 	register(authweb.WireApp)
 	register(authzload.WireApp)
 	register(capabilities.WireCloud)
-	register(wirePolicyAndAudit)
 	register(vault.WireCloud)
 	register(browserrouter.WireCloud)
 	register(prodcapstore.WireCloud)

@@ -4,66 +4,91 @@ import (
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	policyaudit "github.com/hugo-ai/hugo/internal/policy/audit"
 	policyengine "github.com/hugo-ai/hugo/internal/policy/engine"
-	approvalsstore "github.com/hugo-ai/hugo/internal/store/approvals"
+	"github.com/hugo-ai/hugo/internal/store/approvals"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 )
 
-func wirePolicyAndAudit(a *app.App) {
-	if a == nil || a.Repos == nil {
+// wireCloudPolicy registers the fail-closed cloud policy engine and (when
+// Postgres/core.store is active) the hash-chained audit recorder before
+// downstream capability modules (vault, browserrouter, mfa, credentials,
+// selector, research, modelprofiles) run.
+func wireCloudPolicy(a *app.App) {
+	if a == nil {
 		return
 	}
-	if a.Config.Role != app.RoleAPI && a.Config.Role != app.RoleWorker {
-		return
-	}
 
-	var appStore *approvalsstore.Store
-	if raw, ok := a.Repos.Lookup("approvals.store"); ok {
-		if existing, ok := raw.(*approvalsstore.Store); ok && existing != nil {
-			appStore = existing
-		}
-	}
-	if appStore == nil {
-		rawCore, ok := a.Repos.Lookup("core.store")
-		if !ok {
-			return
-		}
-		cs, ok := rawCore.(*corestore.Store)
-		if !ok || cs == nil || cs.DB() == nil {
-			return
-		}
-		opened, err := approvalsstore.OpenGORM(cs.DB(),
-			approvalsstore.WithLogger(a.Logger),
-			approvalsstore.WithClock(a.Clock),
-		)
-		if err != nil {
-			return
-		}
-		appStore = opened
-		a.Repos.Register("approvals.store", appStore)
-	}
+	var auditWriter policyengine.AuditWriter
 
-	chain := appStore.AuditChain()
-	a.Repos.Register("approvals.audit_chain", chain)
+	if a.Repos != nil {
+		if rawRec, ok := a.Repos.Lookup("policy.audit_recorder"); ok {
+			if rec, ok := rawRec.(*policyaudit.Recorder); ok && rec != nil {
+				auditWriter = rec
+			}
+		}
 
-	var auditOpts []policyaudit.Option
-	if a.Clock != nil {
-		auditOpts = append(auditOpts, policyaudit.WithClock(a.Clock))
+		if auditWriter == nil {
+			var chain policyaudit.Chain
+			if rawChain, ok := a.Repos.Lookup("approvals.audit_chain"); ok {
+				if c, ok := rawChain.(policyaudit.Chain); ok && c != nil {
+					chain = c
+				}
+			}
+
+			if chain == nil {
+				var appStore *approvals.Store
+				if rawStore, ok := a.Repos.Lookup("approvals.store"); ok {
+					if existing, ok := rawStore.(*approvals.Store); ok && existing != nil {
+						appStore = existing
+					}
+				}
+				if appStore == nil {
+					if rawCore, ok := a.Repos.Lookup("core.store"); ok {
+						if cs, ok := rawCore.(*corestore.Store); ok && cs != nil && cs.DB() != nil {
+							var appOpts []approvals.Option
+							if a.Logger != nil {
+								appOpts = append(appOpts, approvals.WithLogger(a.Logger))
+							}
+							if a.Clock != nil {
+								appOpts = append(appOpts, approvals.WithClock(a.Clock))
+							}
+							if opened, err := approvals.OpenGORM(cs.DB(), appOpts...); err == nil {
+								appStore = opened
+								a.Repos.Register("approvals.store", appStore)
+							}
+						}
+					}
+				}
+				if appStore != nil {
+					chain = appStore.AuditChain()
+					a.Repos.Register("approvals.audit_chain", chain)
+				}
+			}
+
+			if chain != nil {
+				var recOpts []policyaudit.Option
+				if a.Clock != nil {
+					recOpts = append(recOpts, policyaudit.WithClock(a.Clock))
+				}
+				if a.Logger != nil {
+					recOpts = append(recOpts, policyaudit.WithLogger(a.Logger))
+				}
+				rec := policyaudit.New(chain, recOpts...)
+				a.Repos.Register("policy.audit_recorder", rec)
+				auditWriter = rec
+			}
+		}
 	}
-	if a.Logger != nil {
-		auditOpts = append(auditOpts, policyaudit.WithLogger(a.Logger))
-	}
-	rec := policyaudit.New(chain, auditOpts...)
-	a.Repos.Register("policy.audit_recorder", rec)
 
 	if a.Policy == nil {
-		engOpts := []policyengine.Option{
-			policyengine.WithAuditWriter(rec),
+		var engOpts []policyengine.Option
+		if a.Telemetry != nil {
+			engOpts = append(engOpts, policyengine.WithTelemetry(a.Telemetry))
 		}
 		if a.Logger != nil {
 			engOpts = append(engOpts, policyengine.WithLogger(a.Logger))
 		}
-		if a.Telemetry != nil {
-			engOpts = append(engOpts, policyengine.WithTelemetry(a.Telemetry))
+		if auditWriter != nil {
+			engOpts = append(engOpts, policyengine.WithAuditWriter(auditWriter))
 		}
 		a.Policy = policyengine.New(engOpts...)
 	}

@@ -49,7 +49,7 @@ func (h *Handler) SsoCallback(w http.ResponseWriter, r *http.Request, params gen
 		if state != "" {
 			_ = h.consumeReturnTarget(r, state)
 		}
-		h.logEvent(ctx, slog.LevelWarn, "", "callback_idp_error")
+		h.logEvent(ctx, slog.LevelInfo, "", "callback_idp_error")
 		writeUniformAuthRefusal(w, r)
 		return
 	}
