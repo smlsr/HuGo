@@ -18828,7 +18828,7 @@ paths:
       tags:
         - prompts
       x-audience: external
-      x-status: planned
+      x-status: implemented
     post:
       description: |
         Creates a `draft` override for one slot at one level. `account`-level drafts and appends to locked slots also need `prompt:admin` (second enforcer check). Templates are Go `text/template` with `missingkey=error`, the allowlisted function map and only the slot's variables; unknown variables, raw untrusted variables, secrets, `replace`/`disable` on locked slots, and renders over the slot's `max_bytes` fail with `422 validation_failed`.
@@ -18908,7 +18908,7 @@ paths:
       tags:
         - prompts
       x-audience: external
-      x-status: planned
+      x-status: implemented
   /api/v1/prompt-overrides/{overrideId}:
     delete:
       description: |
@@ -18954,7 +18954,7 @@ paths:
       tags:
         - prompts
       x-audience: external
-      x-status: planned
+      x-status: implemented
     get:
       description: |
         Returns one override.
@@ -19019,7 +19019,7 @@ paths:
       tags:
         - prompts
       x-audience: external
-      x-status: planned
+      x-status: implemented
     patch:
       description: |
         Edits a `draft` override (active overrides change only through a new draft and activate).
@@ -19103,7 +19103,7 @@ paths:
       tags:
         - prompts
       x-audience: external
-      x-status: planned
+      x-status: implemented
   /api/v1/prompt-overrides/{overrideId}/activate:
     post:
       description: |
@@ -19174,7 +19174,7 @@ paths:
       tags:
         - prompts
       x-audience: external
-      x-status: planned
+      x-status: implemented
   /api/v1/prompt-overrides/{overrideId}/revert:
     post:
       description: |
@@ -19257,7 +19257,7 @@ paths:
       tags:
         - prompts
       x-audience: external
-      x-status: planned
+      x-status: implemented
   /api/v1/prompt-overrides/{overrideId}/revisions:
     get:
       description: |
@@ -19322,7 +19322,7 @@ paths:
       tags:
         - prompts
       x-audience: external
-      x-status: planned
+      x-status: implemented
   /api/v1/prompt-preview:
     post:
       description: |
@@ -19415,7 +19415,7 @@ paths:
       tags:
         - prompts
       x-audience: external
-      x-status: planned
+      x-status: implemented
   /api/v1/prompt-slots:
     get:
       description: |
@@ -19541,7 +19541,7 @@ paths:
       tags:
         - prompts
       x-audience: external
-      x-status: planned
+      x-status: implemented
   /api/v1/prompt-slots/{slotId}/effective:
     get:
       description: |
@@ -19646,7 +19646,7 @@ paths:
       tags:
         - prompts
       x-audience: external
-      x-status: planned
+      x-status: implemented
   /api/v1/public/openapi.json:
     get:
       description: |
@@ -22348,7 +22348,7 @@ paths:
       tags:
         - prompts
       x-audience: external
-      x-status: planned
+      x-status: implemented
   /api/v1/runs/{runId}/task-name:
     put:
       description: |

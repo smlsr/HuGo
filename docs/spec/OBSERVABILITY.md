@@ -59,6 +59,11 @@ Devices export through the tunnel to the cloud collector; a user switch turns de
 | `hugo.inference.stage.ops` | counter | 1 | op (put/consume/evict/expired/miss) | inference dashboard |
 | `hugo.inference.selections` | counter | 1 | mode (cloud/profile/manual), provider_scope (cloud/local), decision_source (direct/router_fast/fallback_heuristic), outcome (ok/policy_denied/error) | inference dashboard |
 | `hugo.inference.selector.duration` | histogram | ms | mode, decision_source | inference dashboard |
+| `hugo.pipeline.stage.duration` | histogram | ms | stage (admit/route/precheck/hydrate/assemble/act/compact/settle/deliver/learn), outcome (ok/skipped/fallback/repaired/failed/circuit_open/budget_exhausted) | inference dashboard |
+| `hugo.pipeline.side_calls` | counter | 1 | caller (autoreview/router/engagement/precheck/compaction/learning/selector), outcome (ok/skipped/fallback/repaired/failed/circuit_open/budget_exhausted) | inference dashboard |
+| `hugo.prompt.pack.bytes` | histogram | By | placement (system_stable/system_volatile/user_prefix/user_suffix/side_system/side_user) | inference dashboard |
+| `hugo.prompt.overrides.active` | gauge | 1 | scope_kind (platform/account/bot/channel/board/routine/task) | inference dashboard |
+| `hugo.run.sentinels` | counter | 1 | sentinel (none/silent/needs_input/failure), origin | overview |
 
 Cardinality budget: no attribute may carry an id (account, bot, run, user). Ids go in spans and logs only.
 
@@ -74,10 +79,8 @@ Structured `slog` usage log event (`usage.recorded`, emitted in-process by `hugo
 
 Each owning ticket moves its rows into the instrument catalog above when it emits them, so the catalog stays 1:1 with code. Attributes never carry ids, handles, addresses, slot text, KV keys or values, or message content.
 
-- `hugo.pipeline.stage.duration` (histogram, ms; `stage` = `admit` .. `learn`, `outcome` = `PipelineOutcome`) — `PIPELINE-03`.
-- `hugo.pipeline.side_calls` (counter; `caller` = `autoreview`, `router`, `engagement`, `precheck`, `compaction`, `learning`, `selector`, `outcome`) — `PIPELINE-05`.
-- `hugo.prompt.pack.bytes` (histogram, By; `placement`) and `hugo.prompt.overrides.active` (gauge; `scope_kind`) — `PIPELINE-04`, `PIPELINE-02`.
-- `hugo.run.sentinels` (counter; `sentinel` = `none`, `silent`, `needs_input`, `failure`, `origin`) — `PIPELINE-05`.
+Promoted by `CAP-AGENT-PIPELINE`: `hugo.pipeline.stage.duration`, `hugo.pipeline.side_calls`, `hugo.prompt.pack.bytes`, `hugo.prompt.overrides.active`, and `hugo.run.sentinels` are now in `## Instrument catalog` above and wired in `internal/telemetry/instruments.go`.
+
 - `hugo.transfer.events` (counter; `mode`, `status`) and `hugo.transfer.duration` (histogram, s; `mode`) — `XFER-02`.
 - `hugo.attachments.bytes` (counter, By; `direction`, `source`) — `XFER-01`.
 - `hugo.kv.ops` (counter; `op` = `get`, `set`, `delete`, `list`, `expire`, `outcome` = `ok`, `conflict`, `too_large`, `denied`) — `KVC-01`.

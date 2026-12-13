@@ -11,6 +11,8 @@ import (
 	cachemanager "github.com/hugo-ai/hugo/internal/cache/manager"
 	cloudaudit "github.com/hugo-ai/hugo/internal/cloud/api/audit"
 	computersapi "github.com/hugo-ai/hugo/internal/cloud/api/computers"
+	promptpackapi "github.com/hugo-ai/hugo/internal/cloud/api/promptpack"
+	promptsapi "github.com/hugo-ai/hugo/internal/cloud/api/prompts"
 	storageapi "github.com/hugo-ai/hugo/internal/cloud/api/storage"
 	"github.com/hugo-ai/hugo/internal/engine/selection"
 	"github.com/hugo-ai/hugo/internal/engine/xai"
@@ -66,4 +68,6 @@ func init() {
 	register(synccommands.WireBot)
 	register(localroutines.Wire)
 	register(selfupdate.Wire)
+	register(promptsapi.WireHugod)
+	register(promptpackapi.WireHugod)
 }

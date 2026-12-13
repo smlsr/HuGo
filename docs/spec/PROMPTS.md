@@ -2,7 +2,7 @@
 
 The staged agent prompt pipeline and prompt registry (`CR-018`, `D-077`..`D-079`). Every prompt HuGo sends to a model is a **slot** from a code-defined catalog. Slots are rendered in a fixed order into fixed placements, can be overridden per scope, and are fingerprinted on every run. Nothing in this page changes behavior on its own: the current Go-const prompts become the slot defaults verbatim (`PIPELINE-01`), so golden tests show identical output until an override is saved.
 
-Owner lane: `CAP-AGENT-PIPELINE` (`PIPELINE-01`..`PIPELINE-06`). Contracts: `api/openapi/paths/prompts.yaml` (planned operations), `db/migrations/0023_prompt_registry.sql`, `db/migrations/bot/0008_prompt_registry.sql`, `pkg/ports/collab.PromptResolver`. Reference audit: the CR-018 reference-agent findings (OpenMausBot, Rakazo, OpenBot, Hermes, open-duet, Clearwatch, Forge), summarized in `DECISIONS.md` `D-077`..`D-090`.
+Owner lane: `CAP-AGENT-PIPELINE` (`PIPELINE-01`..`PIPELINE-06`, implemented). Contracts: `api/openapi/paths/prompts.yaml` (all 14 operations `x-status: implemented`), `db/migrations/0023_prompt_registry.sql`, `db/migrations/bot/0008_prompt_registry.sql`, `pkg/ports/collab.PromptResolver`, `internal/agent/prompts/**`, `internal/agent/pipeline/**`, `internal/store/prompts/**`, `internal/store/promptrenders/**`, `internal/cloud/api/prompts/**`, `internal/cloud/api/promptpack/**`. Reference audit: the CR-018 reference-agent findings (OpenMausBot, Rakazo, OpenBot, Hermes, open-duet, Clearwatch, Forge), summarized in `DECISIONS.md` `D-077`..`D-090`.
 
 ## 1. Pipeline stages
 

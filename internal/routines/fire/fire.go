@@ -241,15 +241,17 @@ func (t Trigger) Validate() error {
 // RoutineRun is the shared domain record persisted via ports.FireClaimer
 // to enforce at-most-once execution per deterministic FireID.
 type RoutineRun struct {
-	FireID      string    `json:"fire_id"`
-	AccountID   string    `json:"account_id"`
-	RoutineID   string    `json:"routine_id"`
-	TriggerID   string    `json:"trigger_id"`
-	ScheduledAt time.Time `json:"scheduled_at"`
-	Status      RunStatus `json:"status"`
-	RunID       *string   `json:"run_id,omitempty"`
-	DeviceID    *string   `json:"device_id,omitempty"`
-	CreatedAt   time.Time `json:"created_at"`
+	FireID        string    `json:"fire_id"`
+	AccountID     string    `json:"account_id"`
+	RoutineID     string    `json:"routine_id"`
+	TriggerID     string    `json:"trigger_id"`
+	ScheduledAt   time.Time `json:"scheduled_at"`
+	Status        RunStatus `json:"status"`
+	RunID         *string   `json:"run_id,omitempty"`
+	DeviceID      *string   `json:"device_id,omitempty"`
+	ReplySentinel string    `json:"reply_sentinel,omitempty"`
+	OutputSummary *string   `json:"output_summary,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
 }
 
 // Clone returns an independent defensive copy of r.
@@ -257,6 +259,7 @@ func (r RoutineRun) Clone() RoutineRun {
 	out := r
 	out.RunID = cloneStringPtr(r.RunID)
 	out.DeviceID = cloneStringPtr(r.DeviceID)
+	out.OutputSummary = cloneStringPtr(r.OutputSummary)
 	return out
 }
 

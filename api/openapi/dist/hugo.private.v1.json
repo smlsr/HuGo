@@ -43002,7 +43002,7 @@
           "act": "read",
           "obj": "platform"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-AGENT-PIPELINE-02"
       }
     },
@@ -43130,7 +43130,7 @@
           "act": "admin",
           "obj": "platform"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-AGENT-PIPELINE-02"
       }
     },
@@ -44810,7 +44810,7 @@
           "act": "read",
           "obj": "prompt"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-AGENT-PIPELINE-02"
       },
       "post": {
@@ -44929,7 +44929,7 @@
           "act": "write",
           "obj": "prompt"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-AGENT-PIPELINE-02"
       }
     },
@@ -45006,7 +45006,7 @@
           "act": "write",
           "obj": "prompt"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-AGENT-PIPELINE-02"
       },
       "get": {
@@ -45103,7 +45103,7 @@
           "act": "read",
           "obj": "prompt"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-AGENT-PIPELINE-02"
       },
       "patch": {
@@ -45229,7 +45229,7 @@
           "act": "write",
           "obj": "prompt"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-AGENT-PIPELINE-02"
       }
     },
@@ -45337,7 +45337,7 @@
           "act": "write",
           "obj": "prompt"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-AGENT-PIPELINE-02"
       }
     },
@@ -45464,7 +45464,7 @@
           "act": "write",
           "obj": "prompt"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-AGENT-PIPELINE-02"
       }
     },
@@ -45569,7 +45569,7 @@
           "act": "read",
           "obj": "prompt"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-AGENT-PIPELINE-02"
       }
     },
@@ -45709,7 +45709,7 @@
           "act": "read",
           "obj": "prompt"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-AGENT-PIPELINE-04"
       }
     },
@@ -45884,7 +45884,7 @@
           "act": "read",
           "obj": "prompt"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-AGENT-PIPELINE-02"
       }
     },
@@ -46041,7 +46041,7 @@
           "act": "read",
           "obj": "prompt"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-AGENT-PIPELINE-02"
       }
     },
@@ -49864,7 +49864,7 @@
           "act": "read",
           "obj": "run"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-AGENT-PIPELINE-04"
       }
     },

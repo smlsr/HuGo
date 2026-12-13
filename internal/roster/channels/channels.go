@@ -26,6 +26,7 @@ import (
 
 	"github.com/hugo-ai/hugo/internal/agent/contextasm"
 	"github.com/hugo-ai/hugo/internal/agent/loop"
+	"github.com/hugo-ai/hugo/internal/agent/pipeline/hydrate"
 	"github.com/hugo-ai/hugo/internal/engine/registry"
 	"github.com/hugo-ai/hugo/internal/store/bots"
 	"github.com/hugo-ai/hugo/internal/telemetry"
@@ -184,6 +185,9 @@ type LoopBotRunner struct {
 	Exec          loop.Executor
 	DefaultModels registry.ModelRoles
 	MaxSteps      int
+	// Hydrator optionally hydrates memory, skills, and collaboration snapshots
+	// onto each channel bot turn before Exec.Execute (CAP-AGENT-PIPELINE-03).
+	Hydrator *hydrate.Hydrator
 }
 
 // RunBotTurn executes one channel bot turn through the HUGO run loop.
@@ -220,6 +224,15 @@ func (r *LoopBotRunner) RunBotTurn(ctx context.Context, in BotTurnInput) (BotTur
 		Metadata: map[string]string{
 			"channel_id": in.Channel.Channel.ID,
 		},
+	}
+
+	if r.Hydrator != nil {
+		if _, err := r.Hydrator.Hydrate(ctx, run, hydrate.Options{
+			ConversationID: in.ConversationID,
+			ChannelID:      in.Channel.Channel.ID,
+		}); err != nil {
+			return BotTurnOutput{}, err
+		}
 	}
 
 	res, err := r.Exec.Execute(ctx, run)
