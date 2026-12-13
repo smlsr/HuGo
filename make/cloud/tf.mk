@@ -40,22 +40,27 @@ tf-init: ## Initialize Terraform for ENV impersonating hugo-installer
 	backend_file="$${env_dir}/backend.hcl"; \
 	project="$${explicit_project}"; \
 	impersonate_sa=""; \
+	expected_bucket=""; \
+	expected_prefix="hugo/$${env_name}"; \
 	if [ -n "$${project}" ]; then \
 		if [[ ! "$${project}" =~ ^[a-z][a-z0-9-]{4,28}[a-z0-9]$$ ]]; then \
 			echo "error: invalid PROJECT '$${project}' (must match ^[a-z][a-z0-9-]{4,28}[a-z0-9]$$)" >&2; \
 			exit 2; \
 		fi; \
 		impersonate_sa="hugo-installer@$${project}.iam.gserviceaccount.com"; \
+		expected_bucket="$${project}-hugo-tfstate"; \
 	elif [ -r "$${backend_file}" ]; then \
 		while IFS= read -r line || [ -n "$${line}" ]; do \
 			line="$${line%$$'\r'}"; \
 			if [[ "$${line}" =~ ^[[:space:]]*impersonate_service_account[[:space:]]*=[[:space:]]*\"([^\"]+)\"[[:space:]]*$$ ]]; then \
 				impersonate_sa="$${BASH_REMATCH[1]}"; \
 			elif [[ "$${line}" =~ ^[[:space:]]*bucket[[:space:]]*=[[:space:]]*\"([^\"]+)\"[[:space:]]*$$ ]]; then \
-				bucket_val="$${BASH_REMATCH[1]}"; \
-				if [ -z "$${project}" ] && [[ "$${bucket_val}" =~ ^([a-z][a-z0-9-]{4,28}[a-z0-9])-hugo-tfstate$$ ]]; then \
+				expected_bucket="$${BASH_REMATCH[1]}"; \
+				if [ -z "$${project}" ] && [[ "$${expected_bucket}" =~ ^([a-z][a-z0-9-]{4,28}[a-z0-9])-hugo-tfstate$$ ]]; then \
 					project="$${BASH_REMATCH[1]}"; \
 				fi; \
+			elif [[ "$${line}" =~ ^[[:space:]]*prefix[[:space:]]*=[[:space:]]*\"([^\"]+)\"[[:space:]]*$$ ]]; then \
+				expected_prefix="$${BASH_REMATCH[1]}"; \
 			fi; \
 		done < "$${backend_file}"; \
 		if [ -z "$${project}" ] && [[ "$${impersonate_sa}" =~ ^hugo-installer@([a-z][a-z0-9-]{4,28}[a-z0-9])\.iam\.gserviceaccount\.com$$ ]]; then \
@@ -63,6 +68,9 @@ tf-init: ## Initialize Terraform for ENV impersonating hugo-installer
 		fi; \
 		if [ -z "$${impersonate_sa}" ] && [ -n "$${project}" ]; then \
 			impersonate_sa="hugo-installer@$${project}.iam.gserviceaccount.com"; \
+		fi; \
+		if [ -z "$${expected_bucket}" ] && [ -n "$${project}" ]; then \
+			expected_bucket="$${project}-hugo-tfstate"; \
 		fi; \
 	fi; \
 	if [ -z "$${project}" ]; then \
@@ -87,8 +95,8 @@ tf-init: ## Initialize Terraform for ENV impersonating hugo-installer
 	if [ "$${no_impersonate}" = "1" ]; then \
 		unset GOOGLE_IMPERSONATE_SERVICE_ACCOUNT CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT; \
 		init_args+=( \
-			"-backend-config=bucket=$${project}-hugo-tfstate" \
-			"-backend-config=prefix=hugo/$${env_name}" \
+			"-backend-config=bucket=$${expected_bucket}" \
+			"-backend-config=prefix=$${expected_prefix}" \
 		); \
 	else \
 		export GOOGLE_IMPERSONATE_SERVICE_ACCOUNT="$${impersonate_sa}"; \
@@ -96,8 +104,8 @@ tf-init: ## Initialize Terraform for ENV impersonating hugo-installer
 			init_args+=(-backend-config=backend.hcl); \
 		else \
 			init_args+=( \
-				"-backend-config=bucket=$${project}-hugo-tfstate" \
-				"-backend-config=prefix=hugo/$${env_name}" \
+				"-backend-config=bucket=$${expected_bucket}" \
+				"-backend-config=prefix=$${expected_prefix}" \
 				"-backend-config=impersonate_service_account=$${impersonate_sa}" \
 			); \
 		fi; \

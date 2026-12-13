@@ -33,7 +33,7 @@ assert_eq() {
   if [ "$got" = "$want" ]; then
     ok "$label"
   else
-    bad "$label (got=${got!r} want=${want!r})"
+    bad "$label (got='${got}' want='${want}')"
   fi
 }
 
@@ -103,6 +103,24 @@ TEST_TF_LOG="$TF_LOG" TEST_GCLOUD_LOG="$GCLOUD_LOG" \
 
 assert_contains "AC1 tf-init unsets GOOGLE_IMPERSONATE_SERVICE_ACCOUNT" "$TF_LOG" "IMP=UNSET ARGS=-chdir=${FAKE_ENVS}/dev init"
 assert_not_contains "AC1 tf-init omits impersonate_service_account backend-config" "$TF_LOG" "impersonate_service_account"
+
+# Custom bucket/prefix in backend.hcl must be honored by tf-init when NO_IMPERSONATE=1 and PROJECT is omitted.
+CUSTOM_ENVS="${TMP_DIR}/custom-envs"
+mkdir -p "${CUSTOM_ENVS}/dev"
+cat > "${CUSTOM_ENVS}/dev/backend.hcl" <<'EOF'
+bucket                      = "custom-shared-tfstate"
+prefix                      = "custom/prefix/dev"
+impersonate_service_account = "hugo-installer@hugo-517401.iam.gserviceaccount.com"
+EOF
+: > "$TF_LOG"
+TEST_TF_LOG="$TF_LOG" TEST_GCLOUD_LOG="$GCLOUD_LOG" \
+  HUGO_TF_SKIP_ADOPT=1 \
+  make --no-print-directory -C "$ROOT_DIR" tf-init \
+    ENV=dev REGION=us-central1 NO_IMPERSONATE=1 \
+    TF_ENVS_DIR="$CUSTOM_ENVS" TF_BIN="${FAKE_BIN}/terraform" GCLOUD_BIN="${FAKE_BIN}/gcloud"
+assert_contains "AC1 tf-init parses custom bucket from backend.hcl under NO_IMPERSONATE=1" "$TF_LOG" "-backend-config=bucket=custom-shared-tfstate"
+assert_contains "AC1 tf-init parses custom prefix from backend.hcl under NO_IMPERSONATE=1" "$TF_LOG" "-backend-config=prefix=custom/prefix/dev"
+assert_not_contains "AC1 tf-init custom backend.hcl omits impersonate_service_account" "$TF_LOG" "impersonate_service_account"
 
 : > "$TF_LOG"
 TEST_TF_LOG="$TF_LOG" TEST_GCLOUD_LOG="$GCLOUD_LOG" \
@@ -209,6 +227,12 @@ if [ "${1:-}" = "secrets" ] && [ "${2:-}" = "versions" ] && [ "${3:-}" = "access
   printf '%s' "${TEST_SECRET_VALUE}"
   exit 0
 fi
+if [ "${1:-}" = "secrets" ] && [ "${2:-}" = "versions" ] && [ "${3:-}" = "list" ]; then
+  if [ -n "${TEST_GOOGLE_SECRET_VER:-}" ]; then
+    printf '%s\n' "${TEST_GOOGLE_SECRET_VER}"
+  fi
+  exit 0
+fi
 exit 0
 EOF
 chmod +x "${STUB_BIN}/gcloud"
@@ -251,15 +275,39 @@ chmod +x "${STUB_BIN}/make"
 cat > "${STUB_BIN}/curl" <<'EOF'
 #!/usr/bin/env bash
 printf 'CURL %s\n' "$*" >> "${TEST_CALL_LOG}"
+method="GET"
 hdr=""
 body=""
+data_arg=""
+url=""
 while [ $# -gt 0 ]; do
   case "$1" in
+    -X) method="$2"; shift 2 ;;
     -D) hdr="$2"; shift 2 ;;
     -o) body="$2"; shift 2 ;;
-    *) shift ;;
+    --data) data_arg="$2"; shift 2 ;;
+    -K|-H|-w|--max-time) shift 2 ;;
+    -*) shift ;;
+    *) url="$1"; shift ;;
   esac
 done
+if [[ "$url" == *"/api/v1/oidc-providers"* ]]; then
+  if [ "$method" = "PATCH" ]; then
+    if [[ "$data_arg" == @* ]]; then
+      cp "${data_arg#@}" "${TEST_OIDC_PATCH_LOG}"
+    fi
+    if [ -n "$body" ] && [ "$body" != "/dev/null" ]; then
+      printf '{"id":"01J00000000000000000000281","idp":"google"}\n' > "$body"
+    fi
+    printf '200'
+    exit 0
+  fi
+  if [ -n "$body" ] && [ "$body" != "/dev/null" ]; then
+    printf '{"items":[{"id":"01J00000000000000000000281","idp":"google","issuer":"https://accounts.google.com","client_id":"preserved-custom-client.apps.googleusercontent.com"}]}\n' > "$body"
+  fi
+  printf '200'
+  exit 0
+fi
 n="$(cat "${TEST_TLS_COUNT_FILE}")"
 if [ "$n" -le 1 ]; then
   printf '000'
@@ -278,15 +326,19 @@ chmod +x "${STUB_BIN}/curl"
 
 cat > "${STUB_BIN}/pnpm" <<'EOF'
 #!/usr/bin/env bash
-printf 'PNPM auth=%s ignore=%s env=%s base=%s key_len=%d %s\n' \
+printf 'PNPM auth=%s ignore=%s env=%s base=%s expected_ver=%s key_len=%d %s\n' \
   "${HUGO_AUTH_MODE:-}" "${PLAYWRIGHT_IGNORE_HTTPS_ERRORS:-}" "${HUGO_ENV:-}" \
-  "${PLAYWRIGHT_BASE_URL:-}" "${#SESSION_SIGNING_KEY}" "$*" >> "${TEST_CALL_LOG}"
+  "${PLAYWRIGHT_BASE_URL:-}" "${EXPECTED_VERSION:-UNSET}" "${#SESSION_SIGNING_KEY}" "$*" >> "${TEST_CALL_LOG}"
 exit 0
 EOF
 chmod +x "${STUB_BIN}/pnpm"
 
 cat > "${STUB_BIN}/hugo" <<'EOF'
 #!/usr/bin/env bash
+if [ "${1:-}" = "dev" ] && [ "${2:-}" = "token" ]; then
+  printf 'eyJhbGciOiJFZERTQSJ9.eyJzdWIiOiJvd25lckBhY21lLnRlc3QifQ.fakesig-never-log\n'
+  exit 0
+fi
 exit 0
 EOF
 chmod +x "${STUB_BIN}/hugo"
@@ -302,13 +354,18 @@ TEST_VER="$(BUILDINFO_ROOT="$ROOT_DIR" bash "${ROOT_DIR}/scripts/buildinfo.sh" -
 OUT_LOG="${TMP_DIR}/run.out"
 SUMMARY_FILE="${TMP_DIR}/summary.json"
 REL_OUT="${TMP_DIR}/release.json"
+OIDC_PATCH_LOG="${TMP_DIR}/oidc-patch.json"
+rm -f "$OIDC_PATCH_LOG"
 
 if ! TEST_CALL_LOG="$CALL_LOG" \
 TEST_TLS_COUNT_FILE="$TLS_COUNT_FILE" \
 TEST_BUCKET_CREATED_FILE="$BUCKET_CREATED_FILE" \
 TEST_GCS_DIR="$INDEXED_DIR" \
 TEST_SECRET_VALUE="$TEST_SECRET_VALUE" \
+TEST_GOOGLE_SECRET_VER="1" \
+TEST_OIDC_PATCH_LOG="$OIDC_PATCH_LOG" \
 TEST_EXPECTED_VER="$TEST_VER" \
+CLOUD_OIDC_API_URL="http://127.0.0.1:18080" \
 READY_SCRIPT="${STUB_BIN}/ready-ok.sh" \
 SECRETS_BOOTSTRAP_SCRIPT="${STUB_BIN}/ready-ok.sh" \
 RELEASE_JSON="$REL_OUT" \
@@ -337,12 +394,31 @@ assert_contains "AC3 phase (b) runs tf-apply with dns=false ap=false" "$CALL_LOG
 assert_contains "AC3 phase (c) builds hugo-otel-collector image" "$CALL_LOG" "otel.Dockerfile"
 assert_contains "AC3 phase (d) deploys with SKIP_PUBLIC_SMOKE=1" "$CALL_LOG" "SKIP_PUBLIC_SMOKE=1"
 assert_contains "AC3 phase (e) runs cloud-seed ENV=dev" "$CALL_LOG" "cloud-seed ENV=dev"
+assert_contains "AC3 phase (e) reconciles cloud Google OIDC provider" "$OUT_LOG" "Reconciled cloud Google OIDC provider 01J00000000000000000000281"
 assert_contains "AC3 phase (f) polls PROVISIONING then ACTIVE" "$OUT_LOG" "state=PROVISIONING"
 assert_contains "AC3 phase (f) detects ACTIVE + HTTP 200" "$OUT_LOG" "state=ACTIVE https_healthz=200"
 assert_contains "AC3 phase (f) runs cloud_ready" "$CALL_LOG" "READY env=dev base=https://hugoai.smldev.net no_imp=1"
-assert_contains "AC3 phase (g) runs Playwright with dev-token and strict TLS" "$CALL_LOG" "PNPM auth=dev-token ignore=0 env=dev base=https://hugoai.smldev.net key_len=64"
+assert_contains "AC3 phase (g) runs Playwright with dev-token and strict TLS" "$CALL_LOG" "PNPM auth=dev-token ignore=0 env=dev base=https://hugoai.smldev.net expected_ver=${TEST_VER} key_len=64"
 assert_not_contains "AC3 signing key never printed to stdout/stderr" "$OUT_LOG" "$TEST_SECRET_VALUE"
+assert_not_contains "AC3 bearer token never passed on curl argv" "$CALL_LOG" "fakesig-never-log"
 assert_not_contains "AC3 signing key never written to summary.json" "$SUMMARY_FILE" "$TEST_SECRET_VALUE"
+
+if python3 - "$OIDC_PATCH_LOG" <<'PY'; then
+import json, sys
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+assert doc["issuer"] == "https://accounts.google.com", doc
+assert doc["client_id"] == "preserved-custom-client.apps.googleusercontent.com", doc
+assert doc["secret_ref"] == "gsm:hugo-google-oidc-client-secret", doc
+assert doc["redirect_uris"] == [
+    "https://hugoai.smldev.net/api/v1/auth/sso/callback",
+    "https://hugoai.smldev.net/",
+], doc
+assert doc["enabled"] is True, doc
+PY
+  ok "AC3 phase (e) PATCHes Google OIDC to accounts.google.com preserving custom client_id and gsm secret_ref"
+else
+  bad "AC3 phase (e) PATCHes Google OIDC to accounts.google.com preserving custom client_id and gsm secret_ref"
+fi
 
 # Verify release.json carries all 7 images with real digests
 if python3 - "$REL_OUT" <<'PY'; then
@@ -388,6 +464,69 @@ HUGO_BIN="${STUB_BIN}/hugo" \
 
 assert_contains "AC4 reuses already-indexed complete 7-image release" "$OUT_LOG" "Reusing already-indexed complete 7-image release"
 assert_not_contains "AC4 skips redundant docker buildx on commit resume" "$CALL_LOG" "DOCKER"
+
+# AC4b: SKIP_TF=1 on fresh runner runs tf-init to resolve hash-suffixed cert; SKIP_IMAGES=1 omits non-5-part EXPECTED_VERSION when unresolved
+: > "$CALL_LOG"
+EMPTY_GCS_DIR="${TMP_DIR}/empty-gcs"
+mkdir -p "$EMPTY_GCS_DIR"
+TEST_CALL_LOG="$CALL_LOG" \
+TEST_TLS_COUNT_FILE="$TLS_COUNT_FILE" \
+TEST_BUCKET_CREATED_FILE="$BUCKET_CREATED_FILE" \
+TEST_GCS_DIR="$EMPTY_GCS_DIR" \
+TEST_SECRET_VALUE="$TEST_SECRET_VALUE" \
+TEST_EXPECTED_VER="$TEST_VER" \
+READY_SCRIPT="${STUB_BIN}/ready-ok.sh" \
+SECRETS_BOOTSTRAP_SCRIPT="${STUB_BIN}/ready-ok.sh" \
+RELEASE_JSON="$REL_OUT" \
+SUMMARY_OUT="$SUMMARY_FILE" \
+TF_ENVS_DIR="$FAKE_ENVS" \
+GCLOUD_BIN="${STUB_BIN}/gcloud" \
+TF_BIN="${FAKE_BIN}/terraform" \
+MAKE_BIN="${STUB_BIN}/make" \
+CURL_BIN="${STUB_BIN}/curl" \
+PNPM_BIN="${STUB_BIN}/pnpm" \
+DOCKER_BIN="${STUB_BIN}/docker" \
+COSIGN_BIN="${STUB_BIN}/cosign" \
+HUGO_BIN="${STUB_BIN}/hugo" \
+REL="latest" \
+  bash "${ROOT_DIR}/scripts/cloud/dev-deploy.sh" \
+    --skip-tf --skip-images --skip-deploy --skip-seed --skip-ready >"$OUT_LOG" 2>&1
+assert_contains "AC4b SKIP_TF=1 initializes tf backend on fresh runner" "$CALL_LOG" "tf-init ENV=dev"
+assert_contains "AC4b SKIP_TF=1 polls hash-suffixed cert from tf outputs" "$OUT_LOG" "cert=hugo-dev-edge-cert-abc123"
+assert_contains "AC4b SKIP_IMAGES=1 omits non-5-part EXPECTED_VERSION" "$CALL_LOG" "expected_ver=UNSET"
+
+# AC4c: Existing incomplete/corrupt by-hash pointer fails fast instead of colliding in index.sh
+: > "$CALL_LOG"
+BROKEN_GCS_DIR="${TMP_DIR}/broken-gcs"
+mkdir -p "${BROKEN_GCS_DIR}/releases/by-hash" "${BROKEN_GCS_DIR}/releases/${TEST_VER}"
+TEST_SHORT_HASH="${TEST_VER##*.}"
+printf '{"release":"releases/%s/release.json"}\n' "$TEST_VER" > "${BROKEN_GCS_DIR}/releases/by-hash/${TEST_SHORT_HASH}"
+printf '{"version":"%s","images":{"hugo-cloud":"us-central1-docker.pkg.dev/p/hugo/hugo-cloud@sha256:%s"}}\n' "$TEST_VER" "$TEST_SECRET_VALUE" \
+  > "${BROKEN_GCS_DIR}/releases/${TEST_VER}/release.json"
+set +e
+TEST_CALL_LOG="$CALL_LOG" \
+TEST_TLS_COUNT_FILE="$TLS_COUNT_FILE" \
+TEST_BUCKET_CREATED_FILE="$BUCKET_CREATED_FILE" \
+TEST_GCS_DIR="$BROKEN_GCS_DIR" \
+TEST_SECRET_VALUE="$TEST_SECRET_VALUE" \
+RELEASE_JSON="$REL_OUT" \
+SUMMARY_OUT="$SUMMARY_FILE" \
+TF_ENVS_DIR="$FAKE_ENVS" \
+GCLOUD_BIN="${STUB_BIN}/gcloud" \
+TF_BIN="${FAKE_BIN}/terraform" \
+MAKE_BIN="${STUB_BIN}/make" \
+CURL_BIN="${STUB_BIN}/curl" \
+PNPM_BIN="${STUB_BIN}/pnpm" \
+DOCKER_BIN="${STUB_BIN}/docker" \
+COSIGN_BIN="${STUB_BIN}/cosign" \
+HUGO_BIN="${STUB_BIN}/hugo" \
+  bash "${ROOT_DIR}/scripts/cloud/dev-deploy.sh" \
+    --skip-tf --skip-deploy --skip-seed --skip-tls-wait --skip-ready --skip-playwright >"$OUT_LOG" 2>&1
+rc_broken=$?
+set -e
+assert_eq "AC4c incomplete existing by-hash pointer fails fast" "$rc_broken" "1"
+assert_contains "AC4c explains immutable by-hash collision clearly" "$OUT_LOG" "refusing to rebuild into an immutable by-hash collision"
+assert_not_contains "AC4c does not invoke docker buildx on broken by-hash" "$CALL_LOG" "DOCKER"
 
 # ---------------------------------------------------------------------------
 # AC5: .github/workflows/dev-deploy.yml contract and injection safety

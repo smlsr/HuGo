@@ -178,6 +178,7 @@ test.describe('CR-021: Public cloud dev deployment and live verification', () =>
         waitUntil: 'domcontentloaded',
       });
       expect(homeNav?.status() ?? 0).toBeLessThan(400);
+      await expect(page.getByTestId('screen-roster')).toBeVisible();
       await expect(page.getByTestId('ui-version')).toBeVisible();
       await expect(page.getByTestId('screen-login')).toHaveCount(0);
 
