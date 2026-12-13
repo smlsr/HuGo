@@ -64,14 +64,11 @@ gcloud_check() {
   "$GCLOUD_BIN" "$@" >/dev/null 2>&1
 }
 
-SECRET_KEY="HUGO_GOOGLE_OIDC_CLIENT_SECRET"
-SECRET_ID="hugo-google-oidc-client-secret"
-ADDR="module.data.google_secret_manager_secret.manifest[\"${SECRET_KEY}\"]"
-RESOURCE_ID="projects/${PROJECT_ID}/secrets/${SECRET_ID}"
-
-if ! gcloud_check secrets describe "$SECRET_ID" --project="$PROJECT_ID" --format="value(name)"; then
-  exit 0
-fi
+CANDIDATE_SECRETS=(
+  "HUGO_GOOGLE_OIDC_CLIENT_SECRET:hugo-google-oidc-client-secret"
+  "HUGO_GOOGLE_OIDC_CLIENT_ID:hugo-google-oidc-client-id"
+  "HUGO_BOOTSTRAP_ADMIN_PASSWORD:hugo-bootstrap-admin-password"
+)
 
 export TF_VAR_project_id="${TF_VAR_project_id:-$PROJECT_ID}"
 
@@ -82,31 +79,48 @@ in_state() {
   printf '%s\n' "$STATE_LIST" | grep -Fxq "$addr"
 }
 
-if in_state "$ADDR"; then
-  exit 0
-fi
-
 # Terraform's legacy `terraform import` CLI validates every root provider block up front and fails
 # when `provider "kubernetes"` references an uncreated GKE cluster (`module.gke.cluster_endpoint`).
-# Before GKE exists in state, emit a Terraform 1.5+ declarative `import {}` block so the immediately
-# following `terraform plan`/`terraform apply` adopts the pre-created secret in one clean pass.
+# Before GKE exists in state, emit Terraform 1.5+ declarative `import {}` blocks so the immediately
+# following `terraform plan`/`terraform apply` adopts pre-created secrets in one clean pass.
 USE_IMPORT_BLOCKS=0
 if grep -qE '^[[:space:]]*provider[[:space:]]+"kubernetes"' "${ENV_DIR}/main.tf" && ! in_state 'module.gke.google_container_cluster.main'; then
   USE_IMPORT_BLOCKS=1
 fi
 
-if [ "$USE_IMPORT_BLOCKS" -eq 1 ]; then
-  printf '[adopt-data-secrets] staging declarative import for pre-existing secret %s -> %s\n' "$SECRET_ID" "$ADDR"
-  cat > "$IMPORT_BLOCK_FILE" <<EOF
+staged_header=0
+for pair in "${CANDIDATE_SECRETS[@]}"; do
+  SECRET_KEY="${pair%%:*}"
+  SECRET_ID="${pair#*:}"
+  ADDR="module.data.google_secret_manager_secret.manifest[\"${SECRET_KEY}\"]"
+  RESOURCE_ID="projects/${PROJECT_ID}/secrets/${SECRET_ID}"
+
+  if in_state "$ADDR"; then
+    continue
+  fi
+
+  if ! gcloud_check secrets describe "$SECRET_ID" --project="$PROJECT_ID" --format="value(name)"; then
+    continue
+  fi
+
+  if [ "$USE_IMPORT_BLOCKS" -eq 1 ]; then
+    printf '[adopt-data-secrets] staging declarative import for pre-existing secret %s -> %s\n' "$SECRET_ID" "$ADDR"
+    if [ "$staged_header" -eq 0 ]; then
+      cat > "$IMPORT_BLOCK_FILE" <<'EOF'
 # Generated automatically by scripts/cloud/adopt-data-secrets.sh for pre-GKE initial apply adoption.
-# Removed automatically once the imported secret is present in Terraform state.
+# Removed automatically once the imported secrets are present in Terraform state.
+EOF
+      staged_header=1
+    fi
+    cat >> "$IMPORT_BLOCK_FILE" <<EOF
 
 import {
   to = ${ADDR}
   id = "${RESOURCE_ID}"
 }
 EOF
-else
-  printf '[adopt-data-secrets] importing pre-existing secret %s into %s\n' "$SECRET_ID" "$ADDR"
-  "$TF_BIN" -chdir="$ENV_DIR" import -input=false "$ADDR" "$RESOURCE_ID"
-fi
+  else
+    printf '[adopt-data-secrets] importing pre-existing secret %s into %s\n' "$SECRET_ID" "$ADDR"
+    "$TF_BIN" -chdir="$ENV_DIR" import -input=false "$ADDR" "$RESOURCE_ID"
+  fi
+done
