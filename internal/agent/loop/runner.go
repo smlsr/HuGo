@@ -1042,6 +1042,9 @@ func (r *Runner) handleToolCall(
 		Origin:         origin,
 		Call:           call,
 		Decision:       decision,
+		PolicyApproved: true,
+		Mode:           mode,
+		Tainted:        tc.Tainted(),
 	})
 	durMs := r.clock.Now().UTC().Sub(toolStart).Milliseconds()
 	if durMs < 0 {

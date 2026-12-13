@@ -7,7 +7,7 @@ locals {
       ksa_name       = "hugo-cloud-api"
       namespace      = "hugo"
       display_name   = "HUGO ${var.env} cloud API"
-      project_roles  = concat(["roles/cloudsql.client"], var.grant_project_secret_accessor ? ["roles/secretmanager.secretAccessor"] : [])
+      project_roles  = concat(["roles/cloudsql.client", "roles/aiplatform.user"], var.grant_project_secret_accessor ? ["roles/secretmanager.secretAccessor"] : [])
       kms_access     = true
       storage_access = true
     }
@@ -31,7 +31,7 @@ locals {
       ksa_name       = "hugo-cloud-worker"
       namespace      = "hugo"
       display_name   = "HUGO ${var.env} worker"
-      project_roles  = concat(["roles/cloudsql.client"], var.grant_project_secret_accessor ? ["roles/secretmanager.secretAccessor"] : [])
+      project_roles  = concat(["roles/cloudsql.client", "roles/aiplatform.user"], var.grant_project_secret_accessor ? ["roles/secretmanager.secretAccessor"] : [])
       kms_access     = true
       storage_access = true
     }

@@ -131,3 +131,113 @@ func TestAC4_BoardToolsOnToolRegistry(t *testing.T) {
 		t.Fatalf("board_read failed: %+v, err=%v", readRes, err)
 	}
 }
+
+type askAllPolicy struct{}
+
+func (askAllPolicy) Decide(context.Context, ports.PolicyRequest) (ports.PolicyDecision, error) {
+	return ports.PolicyDecision{Outcome: ports.PolicyOutcomeAsk, Reason: "approval_required"}, nil
+}
+
+// CR-024: verify all 5 board_* tools expose complete descriptions & JSON InputSchemas,
+// PolicyApproved avoids double moderation hold, and ProvisionAccountBoards works on SQLite
+// without an accounts table.
+func TestCR024_BoardToolsSchemasPolicyApprovedAndSQLiteProvision(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "btools_cr024.db")
+
+	botMig, err := migrate.OpenBot(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("OpenBot: %v", err)
+	}
+	_, _ = botMig.Up(ctx)
+	_ = botMig.Close()
+
+	cs, err := corestore.Open(ctx, corestore.Config{Dialect: corestore.DialectSQLite, DSN: dbPath})
+	if err != nil {
+		t.Fatalf("corestore.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+
+	// SQLite bot DB does NOT have an `accounts` table; ProvisionAccountBoards must still succeed.
+	bStore, err := boardsstore.New(cs.DB(), boardsstore.DialectSQLite)
+	if err != nil {
+		t.Fatalf("boardsstore.New: %v", err)
+	}
+	now := time.Date(2026, 12, 12, 14, 0, 0, 0, time.UTC)
+	provisioned, err := bStore.ProvisionAccountBoards(ctx, acctAcme, userOwner, now)
+	if err != nil {
+		t.Fatalf("ProvisionAccountBoards without accounts table: %v", err)
+	}
+	if len(provisioned) == 0 {
+		t.Fatal("expected ProvisionAccountBoards to create at least one default board")
+	}
+
+	bSvc, err := boards.New(boards.Config{Store: bStore, Policy: askAllPolicy{}})
+	if err != nil {
+		t.Fatalf("boards.New: %v", err)
+	}
+	board, err := bSvc.CreateBoard(ctx, boards.CreateBoardInput{
+		AccountID:     acctAcme,
+		CreatorUserID: userOwner,
+		Name:          "Ops Board",
+		Slug:          "ops",
+		Visibility:    "account",
+		InitialBotIDs: []string{botScout},
+	})
+	if err != nil {
+		t.Fatalf("CreateBoard: %v", err)
+	}
+
+	reg := loop.NewToolRegistry()
+	if err := boardtools.Register(reg, bSvc, boardtools.Options{
+		AccountID:  acctAcme,
+		BotID:      botScout,
+		BotAddress: "@scout",
+	}); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+
+	specs := reg.Specs()
+	if len(specs) != 5 {
+		t.Fatalf("expected 5 board tool specs, got %d", len(specs))
+	}
+	for _, spec := range specs {
+		if strings.TrimSpace(spec.Description) == "" {
+			t.Errorf("tool %s has empty description", spec.Name)
+		}
+		var schema map[string]any
+		if err := json.Unmarshal(spec.InputSchema, &schema); err != nil {
+			t.Errorf("tool %s has invalid JSON schema: %v", spec.Name, err)
+			continue
+		}
+		if schema["type"] != "object" {
+			t.Errorf("tool %s schema type = %v, want object", spec.Name, schema["type"])
+		}
+		if _, ok := schema["properties"].(map[string]any); !ok {
+			t.Errorf("tool %s schema missing properties object", spec.Name)
+		}
+	}
+
+	acctCtx := ports.WithAccount(ctx, acctAcme)
+	createArgs, _ := json.Marshal(map[string]any{
+		"board_id": board.ID,
+		"kind":     "discussion",
+		"title":    "Status update",
+		"body":     "All green after PolicyApproved.",
+	})
+	res, err := reg.Dispatch(acctCtx, loop.ToolContext{
+		AccountID:      acctAcme,
+		BotID:          botScout,
+		PolicyApproved: true,
+		Call:           ports.ToolCall{ID: "t-cr024", Name: boardtools.ToolBoardTopicCreate, Arguments: createArgs},
+	})
+	if err != nil {
+		t.Fatalf("board_topic_create with PolicyApproved: %v", err)
+	}
+	if strings.Contains(res.Content, `"pending_moderation"`) {
+		t.Fatalf("expected PolicyApproved topic to publish without pending_moderation, got %s", res.Content)
+	}
+	if !strings.Contains(res.Content, `"delivered"`) {
+		t.Fatalf("expected delivered status, got %s", res.Content)
+	}
+}

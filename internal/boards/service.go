@@ -448,6 +448,9 @@ type CreateTopicInput struct {
 	Mentions        []string
 	Data            map[string]any
 	ParentTopicKind string // set when invoked from inside an existing topic (prevents nested task topics)
+	// PolicyApproved is true when loop.Runner already ran Policy.Decide and
+	// obtained human approval (if Ask) before dispatching board_topic_create.
+	PolicyApproved bool
 }
 
 // CreateTopicResult returns the newly created topic and its first post.
@@ -507,7 +510,7 @@ func (s *Service) CreateBoardTopic(ctx context.Context, in CreateTopicInput) (Cr
 
 	adminOf := isAdminOf(board, in.AccountID, in.CallerIsAdmin)
 	authorKind, authorID, authorAddr, isBot := resolveAuthor(in.AsBotID, in.CallerUserID, in.AuthorAddress)
-	deliveryOverride, err := s.checkPostPermissionsAndPolicy(ctx, board, in.AccountID, authorKind, authorID, isBot, adminOf)
+	deliveryOverride, err := s.checkPostPermissionsAndPolicy(ctx, board, in.AccountID, authorKind, authorID, isBot, adminOf, in.PolicyApproved)
 	if err != nil {
 		return CreateTopicResult{}, err
 	}
@@ -791,6 +794,9 @@ type CreatePostInput struct {
 	Mentions      []string
 	Data          map[string]any
 	Hop           int
+	// PolicyApproved is true when loop.Runner already ran Policy.Decide and
+	// obtained human approval (if Ask) before dispatching board_post.
+	PolicyApproved bool
 }
 
 // CreatePostResult captures the persisted post plus any held mentions or woken targets.
@@ -827,7 +833,7 @@ func (s *Service) CreateBoardPost(ctx context.Context, in CreatePostInput) (Crea
 
 	adminOf := isAdminOf(board, in.AccountID, in.CallerIsAdmin)
 	authorKind, authorID, authorAddr, isBot := resolveAuthor(in.AsBotID, in.CallerUserID, in.AuthorAddress)
-	deliveryOverride, err := s.checkPostPermissionsAndPolicy(ctx, board, in.AccountID, authorKind, authorID, isBot, adminOf)
+	deliveryOverride, err := s.checkPostPermissionsAndPolicy(ctx, board, in.AccountID, authorKind, authorID, isBot, adminOf, in.PolicyApproved)
 	if err != nil {
 		return CreatePostResult{}, err
 	}
@@ -944,7 +950,7 @@ func (s *Service) ModerateBoardPost(ctx context.Context, accountID, boardID, pos
 // checkPostPermissionsAndPolicy enforces board.posting, board.bot_access, and fail-closed
 // Policy.Decide(ActionKindPublish) on org_all/community boards. Returns "pending_moderation"
 // when approval/pre-moderation is required.
-func (s *Service) checkPostPermissionsAndPolicy(ctx context.Context, board store.BoardRow, callerAccountID, authorKind, authorID string, isBot, adminOf bool) (string, error) {
+func (s *Service) checkPostPermissionsAndPolicy(ctx context.Context, board store.BoardRow, callerAccountID, authorKind, authorID string, isBot, adminOf, policyApproved bool) (string, error) {
 	if isBot {
 		if board.Posting != "bots_and_members" || board.BotAccess == "none" || board.BotAccess == "read" {
 			return "", ErrBotPostingDisabled
@@ -954,7 +960,10 @@ func (s *Service) checkPostPermissionsAndPolicy(ctx context.Context, board store
 			deliveryOverride = "pending_moderation"
 		}
 		// Policy.Decide ActionKindPublish on org_all and community boards (D-087 / F2), fail-closed.
-		if s.policy != nil && (board.Tier == "org_all" || board.Tier == "community") {
+		// When loop.Runner already evaluated Policy.Decide and completed any human approval
+		// for a same-account board publish, do not double-hold in pending_moderation.
+		sameAccount := strings.TrimSpace(callerAccountID) == strings.TrimSpace(board.AccountID)
+		if s.policy != nil && (board.Tier == "org_all" || board.Tier == "community") && !(policyApproved && sameAccount) {
 			dec, err := s.policy.Decide(ports.WithAccount(ctx, callerAccountID), ports.PolicyRequest{
 				AccountID: callerAccountID,
 				BotID:     authorID,
@@ -969,7 +978,7 @@ func (s *Service) checkPostPermissionsAndPolicy(ctx context.Context, board store
 			case ports.PolicyOutcomeAllow:
 				// Allowed; preserve read_post_with_approval pending_moderation override if set.
 			case ports.PolicyOutcomeAsk:
-				if strings.TrimSpace(callerAccountID) != strings.TrimSpace(board.AccountID) {
+				if !sameAccount {
 					return "", fmt.Errorf("%w: cross-account publish needs the caller account owner's approval", ErrPolicyDenied)
 				}
 				deliveryOverride = "pending_moderation"

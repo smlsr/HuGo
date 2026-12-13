@@ -64,7 +64,7 @@ bifrost:
   vkHeader: "x-bf-vk"
   googleBackendMode: "google_vertex"
   vertexProjectId: "hugo-517401"
-  vertexRegion: "us-central1"
+  vertexRegion: "global"
   reloadMode: "reload_or_restart"
 
 workloads:

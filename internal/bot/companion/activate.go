@@ -28,6 +28,7 @@ import (
 
 	"github.com/hugo-ai/hugo/api/gen"
 	"github.com/hugo-ai/hugo/internal/agent/loop"
+	"github.com/hugo-ai/hugo/internal/agent/pipeline/hydrate"
 	localapi "github.com/hugo-ai/hugo/internal/bot/api"
 	"github.com/hugo-ai/hugo/internal/bot/app"
 	"github.com/hugo-ai/hugo/internal/bot/eventlog"
@@ -274,6 +275,10 @@ type ActivatorConfig struct {
 	// ToolRegistry BEFORE WrapRegistryForCompanion intercepts host-only tools.
 	BaseTools func(ctx context.Context, botID string, reg *loop.ToolRegistry) error
 
+	// Hydrator optionally hydrates CR-018 run snapshots (memory, pinned KV,
+	// calendar clock/window, attachments) before enqueuing companion runs.
+	Hydrator *hydrate.Hydrator
+
 	// DefaultModelRef supplies the fallback engine/model pair when a bot's
 	// ModelsJSON does not specify a main model.
 	DefaultModelRef engregistry.ModelRef
@@ -346,6 +351,7 @@ type Activator struct {
 	audit             loop.AuditRecorder
 	routineRuns       routinesrun.RunRecorder
 	baseTools         func(ctx context.Context, botID string, reg *loop.ToolRegistry) error
+	hydrator          *hydrate.Hydrator
 	defaultModelRef   engregistry.ModelRef
 	maxSteps          int
 	activationTimeout time.Duration
@@ -501,6 +507,7 @@ func NewActivator(cfg ActivatorConfig) (*Activator, error) {
 		audit:             audit,
 		routineRuns:       cfg.RoutineRuns,
 		baseTools:         cfg.BaseTools,
+		hydrator:          cfg.Hydrator,
 		defaultModelRef:   defaultModel,
 		maxSteps:          maxSteps,
 		activationTimeout: actTimeout,
@@ -1177,6 +1184,17 @@ func (a *Activator) RunMessage(ctx context.Context, req MessageRequest) (Message
 		History:        history,
 		MaxSteps:       maxSteps,
 		Fence:          &fenceCopy,
+	}
+	if a.hydrator != nil {
+		snap, hErr := a.hydrator.Hydrate(acctCtx, runReq, hydrate.Options{ConversationID: convID})
+		if hErr != nil {
+			a.finalizeCompanionRunFallback(acctCtx, runRec, loop.StatusFailed, nil, nil, false)
+			span.RecordError(hErr)
+			span.SetStatus(codes.Error, "hydrate_failed")
+			a.logOutcome(acctCtx, accountID, botID, runID, "hydrate_failed", "run_message", entry.fence)
+			return MessageResult{}, fmt.Errorf("companion: hydrate run snapshot: %w", hErr)
+		}
+		localapi.ApplyRuntimeContext(runReq, snap, a.clock)
 	}
 	if a.memToolset != nil {
 		if err := a.memToolset.ApplyToRun(acctCtx, entry.tools, runReq); err != nil {
@@ -2466,7 +2484,11 @@ func Wire(a *app.App) error {
 	}
 
 	xaiReg := xai.RegistryFromApp(a)
-	driverResolver := companionWireDriverResolver(xaiReg, a.Config.Env, a.Clock)
+	rt := localapi.BuildAppRuntime(a, events)
+	driverResolver := rt.DriverResolver
+	if driverResolver == nil {
+		driverResolver = companionWireDriverResolver(xaiReg, a.Config.Env, a.Clock)
+	}
 
 	act, err := NewActivator(ActivatorConfig{
 		DeviceID:       firstNonEmpty(linkRes.DeviceID, existingMeta.DeviceID),
@@ -2479,6 +2501,11 @@ func Wire(a *app.App) error {
 		Events:         events,
 		Registry:       xaiReg,
 		DriverResolver: driverResolver,
+		Policy:         rt.Policy,
+		Approvals:      rt.Approvals,
+		Audit:          rt.Audit,
+		BaseTools:      rt.RegisterBaseTools,
+		Hydrator:       rt.Hydrator,
 		Clock:          a.Clock,
 		Telemetry:      a.Telemetry,
 		Logger:         a.Logger,
@@ -2916,6 +2943,14 @@ func (a *Activator) EnqueueConversationMessage(
 	}
 	if entry.skills != nil && entry.skills.Len() > 0 {
 		runReq.Skills = entry.skills.Summaries()
+	}
+	if a.hydrator != nil {
+		snap, hErr := a.hydrator.Hydrate(acctCtx, runReq, hydrate.Options{ConversationID: conv.ID})
+		if hErr != nil {
+			a.finalizeCompanionRunFallback(acctCtx, runRec, loop.StatusFailed, nil, nil, false)
+			return "", "", fmt.Errorf("companion: hydrate run snapshot: %w", hErr)
+		}
+		localapi.ApplyRuntimeContext(runReq, snap, a.clock)
 	}
 	if a.memToolset != nil {
 		if err := a.memToolset.ApplyToRun(acctCtx, entry.tools, runReq); err != nil {

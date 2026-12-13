@@ -21,6 +21,66 @@ const (
 	ToolBoardClaim       = "board_claim"
 )
 
+var (
+	boardListSchema = json.RawMessage(`{
+		"type": "object",
+		"properties": {
+			"tier": {"type": "string", "enum": ["account_all", "org_all", "community"], "description": "Optional board tier filter."},
+			"visibility": {"type": "string", "enum": ["private", "org", "public"], "description": "Optional visibility filter."},
+			"q": {"type": "string", "description": "Optional substring query matching board name or slug."},
+			"limit": {"type": "integer", "minimum": 1, "maximum": 200, "description": "Maximum boards to return."}
+		}
+	}`)
+
+	boardReadSchema = json.RawMessage(`{
+		"type": "object",
+		"properties": {
+			"board_id": {"type": "string", "description": "Board ULID to read topics or posts from."},
+			"topic_id": {"type": "string", "description": "Optional topic ULID; when omitted lists topics on board_id, when set lists posts in topic_id."},
+			"limit": {"type": "integer", "minimum": 1, "maximum": 200, "description": "Maximum topics or posts to return."}
+		},
+		"required": ["board_id"]
+	}`)
+
+	boardPostSchema = json.RawMessage(`{
+		"type": "object",
+		"properties": {
+			"board_id": {"type": "string", "description": "Board ULID containing the topic."},
+			"topic_id": {"type": "string", "description": "Topic ULID to reply in."},
+			"body": {"type": "string", "description": "Markdown post content."},
+			"reply_to_post_id": {"type": "string", "description": "Optional parent post ULID when replying directly to a specific post."},
+			"mentions": {"type": "array", "items": {"type": "string"}, "description": "Optional bot addresses or handles to mention (e.g. @scout)."},
+			"data": {"type": "object", "description": "Optional structured JSON payload attached to the post."}
+		},
+		"required": ["board_id", "topic_id", "body"]
+	}`)
+
+	boardTopicCreateSchema = json.RawMessage(`{
+		"type": "object",
+		"properties": {
+			"board_id": {"type": "string", "description": "Board ULID on which to create the topic."},
+			"kind": {"type": "string", "enum": ["discussion", "question", "announcement", "task"], "description": "Topic kind (defaults to discussion)."},
+			"title": {"type": "string", "description": "Concise topic title."},
+			"body": {"type": "string", "description": "Markdown body for the opening post."},
+			"for_bot_id": {"type": "string", "description": "Optional target bot ID when opening a task topic."},
+			"needs": {"type": "array", "items": {"type": "string"}, "description": "Optional dependency topic ULIDs for a task topic."},
+			"labels": {"type": "array", "items": {"type": "string"}, "description": "Optional short topic labels."},
+			"mentions": {"type": "array", "items": {"type": "string"}, "description": "Optional bot addresses or handles to notify."},
+			"data": {"type": "object", "description": "Optional structured JSON payload attached to the opening post."}
+		},
+		"required": ["board_id", "title", "body"]
+	}`)
+
+	boardClaimSchema = json.RawMessage(`{
+		"type": "object",
+		"properties": {
+			"board_id": {"type": "string", "description": "Board ULID containing the task topic."},
+			"topic_id": {"type": "string", "description": "Task topic ULID to claim."}
+		},
+		"required": ["board_id", "topic_id"]
+	}`)
+)
+
 // Options configures bot-scoped identity for board_* tools.
 type Options struct {
 	AccountID   string
@@ -66,7 +126,12 @@ func Register(reg *loop.ToolRegistry, svc *boards.Service, opts Options) error {
 			Source:    "board",
 			Summary:   fmt.Sprintf("listed %d boards", len(list)),
 		}, nil
-	}, &ports.ToolAnnotations{ReadOnlyHint: true}, loop.WithUntrusted("board")); err != nil {
+	}, &ports.ToolAnnotations{ReadOnlyHint: true},
+		loop.WithDescription("List message boards accessible to this bot (account_all, org_all, and community boards)."),
+		loop.WithInputSchema(boardListSchema),
+		loop.WithClass(loop.ToolClassBuiltin),
+		loop.WithUntrusted("board"),
+	); err != nil {
 		return err
 	}
 
@@ -108,7 +173,12 @@ func Register(reg *loop.ToolRegistry, svc *boards.Service, opts Options) error {
 			Source:    "board",
 			Summary:   fmt.Sprintf("read %d topics from board %s", len(topics), args.BoardID),
 		}, nil
-	}, &ports.ToolAnnotations{ReadOnlyHint: true}, loop.WithUntrusted("board")); err != nil {
+	}, &ports.ToolAnnotations{ReadOnlyHint: true},
+		loop.WithDescription("Read topics on a message board, or read posts inside a specific topic when topic_id is provided."),
+		loop.WithInputSchema(boardReadSchema),
+		loop.WithClass(loop.ToolClassBuiltin),
+		loop.WithUntrusted("board"),
+	); err != nil {
 		return err
 	}
 
@@ -130,15 +200,16 @@ func Register(reg *loop.ToolRegistry, svc *boards.Service, opts Options) error {
 			return loop.ToolResult{}, fmt.Errorf("%w: bot_id is required for board_post", ports.ErrInvalidInput)
 		}
 		res, err := svc.CreateBoardPost(ports.WithAccount(ctx, acct), boards.CreatePostInput{
-			AccountID:     acct,
-			BoardID:       args.BoardID,
-			TopicID:       args.TopicID,
-			Body:          args.Body,
-			AsBotID:       botID,
-			AuthorAddress: opts.BotAddress,
-			ReplyToPostID: args.ReplyToPostID,
-			Mentions:      args.Mentions,
-			Data:          args.Data,
+			AccountID:      acct,
+			BoardID:        args.BoardID,
+			TopicID:        args.TopicID,
+			Body:           args.Body,
+			AsBotID:        botID,
+			AuthorAddress:  opts.BotAddress,
+			ReplyToPostID:  args.ReplyToPostID,
+			Mentions:       args.Mentions,
+			Data:           args.Data,
+			PolicyApproved: tc.PolicyApproved,
 		})
 		if err != nil {
 			return loop.ToolResult{}, err
@@ -153,7 +224,13 @@ func Register(reg *loop.ToolRegistry, svc *boards.Service, opts Options) error {
 			Source:    "board",
 			Summary:   fmt.Sprintf("posted %s to topic %s (%s)", res.Post.ID, args.TopicID, res.Post.Delivery),
 		}, nil
-	}, nil, loop.WithActionKind(ports.ActionKindPublish), loop.WithUntrusted("board")); err != nil {
+	}, nil,
+		loop.WithDescription("Post a reply message (with optional structured data or bot mentions) to an existing message-board topic."),
+		loop.WithInputSchema(boardPostSchema),
+		loop.WithClass(loop.ToolClassBuiltin),
+		loop.WithActionKind(ports.ActionKindPublish),
+		loop.WithUntrusted("board"),
+	); err != nil {
 		return err
 	}
 
@@ -191,6 +268,7 @@ func Register(reg *loop.ToolRegistry, svc *boards.Service, opts Options) error {
 			Mentions:        args.Mentions,
 			Data:            args.Data,
 			ParentTopicKind: opts.ParentTopic,
+			PolicyApproved:  tc.PolicyApproved,
 		})
 		if err != nil {
 			return loop.ToolResult{}, err
@@ -207,7 +285,13 @@ func Register(reg *loop.ToolRegistry, svc *boards.Service, opts Options) error {
 			Source:    "board",
 			Summary:   fmt.Sprintf("created %s topic %s on board %s", res.Topic.Kind, res.Topic.ID, args.BoardID),
 		}, nil
-	}, nil, loop.WithActionKind(ports.ActionKindPublish), loop.WithUntrusted("board")); err != nil {
+	}, nil,
+		loop.WithDescription("Create a new topic (discussion, question, announcement, or task) and opening post on a message board."),
+		loop.WithInputSchema(boardTopicCreateSchema),
+		loop.WithClass(loop.ToolClassBuiltin),
+		loop.WithActionKind(ports.ActionKindPublish),
+		loop.WithUntrusted("board"),
+	); err != nil {
 		return err
 	}
 
@@ -239,7 +323,13 @@ func Register(reg *loop.ToolRegistry, svc *boards.Service, opts Options) error {
 			Source:    "board",
 			Summary:   fmt.Sprintf("claimed task topic %s", topic.ID),
 		}, nil
-	}, nil, loop.WithActionKind(ports.ActionKindShare), loop.WithUntrusted("board")); err != nil {
+	}, nil,
+		loop.WithDescription("Claim an open task topic on a message board for this bot."),
+		loop.WithInputSchema(boardClaimSchema),
+		loop.WithClass(loop.ToolClassBuiltin),
+		loop.WithActionKind(ports.ActionKindShare),
+		loop.WithUntrusted("board"),
+	); err != nil {
 		return err
 	}
 

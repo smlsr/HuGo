@@ -67,9 +67,9 @@ const (
 	seedOpsOwnerAcmeID = "01J00000000000000000ACME01"
 
 	// 2 devices + 2 computers + 7 approvals + 50 audit_events
-	// + (19 price_list + 2 credit_balances + 1 usage_budgets + 36 usage_ledger)
-	// + (1 publishers + 1 publisher_keys + 1 registry_plugins + 2 registry_versions) = 124 records.
-	seedOpsExpectedRecords = 124
+	// + (21 price_list + 2 credit_balances + 1 usage_budgets + 36 usage_ledger)
+	// + (1 publishers + 1 publisher_keys + 1 registry_plugins + 2 registry_versions) = 126 records.
+	seedOpsExpectedRecords = 126
 	// 255-xai-models.yaml (7), 165-knowledge.yaml (11), 235-storage-cache.yaml (16),
 	// 265-client-version-policy.yaml (7), 170-research-bundles.yaml (17),
 	// 185-model-profiles.yaml (6), 270-platform-admin.yaml (19),
@@ -1059,7 +1059,7 @@ func TestSEEDOPS_AC1_EmptyDBDevicesComputersApprovalsAuditBillingRegistry(t *tes
 		"computers":         2,
 		"approvals":         7,
 		"audit_events":      50,
-		"price_list":        19 + seedOpsXAIRecords,
+		"price_list":        21 + seedOpsXAIRecords,
 		"credit_balances":   2,
 		"usage_budgets":     1,
 		"usage_ledger":      36,
@@ -1294,8 +1294,8 @@ func TestSEEDOPS_AC1_EmptyDBDevicesComputersApprovalsAuditBillingRegistry(t *tes
 	if err != nil {
 		t.Fatalf("meter.ListPrices: %v", err)
 	}
-	if len(prices) != 19+seedOpsXAIRecords {
-		t.Fatalf("price_list count = %d, want %d", len(prices), 19+seedOpsXAIRecords)
+	if len(prices) != 21+seedOpsXAIRecords {
+		t.Fatalf("price_list count = %d, want %d", len(prices), 21+seedOpsXAIRecords)
 	}
 	priceByModel := make(map[string]ports.PriceEntry, len(prices))
 	seenSKUKinds := make(map[ports.UsageKind]bool)

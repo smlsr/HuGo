@@ -86,6 +86,7 @@ type Config struct {
 	UsageMeter        ports.UsageMeter
 	SelectionReceipts modelselect.SelectionReceiptRepo
 	SelectionLookup   RunSelectionLookup
+	CloudExecutor     *CloudExecutor
 	Idempotency       ports.Repo[httpx.IdempotencyRecord]
 	Enforcer          *enforcer.Enforcer
 	Auditor           enforcer.AuditRecorder
@@ -104,6 +105,7 @@ type Handler struct {
 	usageMeter        ports.UsageMeter
 	selectionReceipts modelselect.SelectionReceiptRepo
 	selectionLookup   RunSelectionLookup
+	cloudExecutor     *CloudExecutor
 	idempotencyMW     *httpx.IdempotencyMiddleware
 	enforcer          *enforcer.Enforcer
 	auditor           enforcer.AuditRecorder
@@ -128,6 +130,7 @@ func New(cfg Config) (*Handler, error) {
 		usageMeter:        cfg.UsageMeter,
 		selectionReceipts: cfg.SelectionReceipts,
 		selectionLookup:   cfg.SelectionLookup,
+		cloudExecutor:     cfg.CloudExecutor,
 		enforcer:          cfg.Enforcer,
 		auditor:           cfg.Auditor,
 		clock:             cfg.Clock,
@@ -261,15 +264,42 @@ func WireApp(a *app.App) {
 		if rawCore, ok := a.Repos.Lookup("core.store"); ok {
 			if coreSt, ok := rawCore.(*corestore.Store); ok && coreSt != nil && coreSt.DB() != nil {
 				db := coreSt.DB()
-				if cfg.Runs == nil {
+				var bStore *bots.Store
+				if rawBots, ok := a.Repos.Lookup("bots.store"); ok {
+					bStore, _ = rawBots.(*bots.Store)
+				}
+				if bStore == nil {
 					bDialect := bots.DialectPostgres
 					if coreSt.Dialect() == corestore.DialectSQLite {
 						bDialect = bots.DialectSQLite
 					}
-					if bStore, err := bots.New(db, bDialect, bots.WithClock(a.Clock), bots.WithLogger(a.Logger)); err == nil {
-						cfg.Runs = bStore.Runs()
+					if bs, err := bots.New(db, bDialect, bots.WithClock(a.Clock), bots.WithLogger(a.Logger)); err == nil {
+						bStore = bs
 						a.Repos.Register("bots.store", bStore)
-						a.Repos.Register("bots.runs", cfg.Runs)
+					}
+				}
+				if cfg.Runs == nil && bStore != nil {
+					cfg.Runs = bStore.Runs()
+					a.Repos.Register("bots.runs", cfg.Runs)
+				}
+				if cfg.CloudExecutor == nil && bStore != nil {
+					if exec, execErr := NewCloudExecutor(CloudExecutorConfig{
+						Env:           a.Config.Env,
+						DB:            db,
+						Dialect:       coreSt.Dialect(),
+						Bots:          bStore.Bots(),
+						Conversations: bStore.Conversations(),
+						Messages:      bStore.Messages(),
+						Runs:          bStore.Runs(),
+						Blobs:         a.Blobs,
+						Bus:           a.Bus,
+						Clock:         a.Clock,
+						Telemetry:     a.Telemetry,
+						Logger:        a.Logger,
+					}); execErr == nil {
+						cfg.CloudExecutor = exec
+						a.Repos.Register("runs.cloud_executor", exec)
+						a.AddCloser(exec.Close)
 					}
 				}
 				if cfg.BotLeases == nil || cfg.DeviceEvents == nil || cfg.Commands == nil {
@@ -412,6 +442,23 @@ func (h *Handler) cancelRun(w http.ResponseWriter, r *http.Request, runId string
 		return
 	}
 
+	if h.cloudExecutor != nil && h.cloudExecutor.Cancel(acctID, run.ID) {
+		now := h.clock.Now().UTC()
+		run.Status = "cancelled"
+		run.EndedAt = &now
+		_ = h.runs.Put(ctx, run)
+		dto := h.buildRunDTO(ctx, run)
+		h.logOutcome(ctx, acctID, run.BotID, run.ID, "cancelRun", "cloud_cancelled")
+		ver := buildinfo.FullVersion()
+		_ = (gen.CancelRun200JSONResponse{
+			Body: dto,
+			Headers: gen.CancelRun200ResponseHeaders{
+				XHugoVersion: &ver,
+			},
+		}).VisitCancelRunResponse(w)
+		return
+	}
+
 	deviceID := h.resolveActiveDeviceID(ctx, run.BotID)
 
 	if h.forwarder != nil && deviceID != "" {
@@ -499,6 +546,10 @@ func (h *Handler) StreamRunEvents(w http.ResponseWriter, r *http.Request, runId 
 	}
 
 	if !isTerminalStatus(run.Status) {
+		if h.cloudExecutor != nil && h.cloudExecutor.StreamLiveSSE(w, r, acctID, run.ID, sinceSeq) {
+			h.logOutcome(ctx, acctID, run.BotID, run.ID, "streamRunEvents", "cloud_streamed")
+			return
+		}
 		deviceID := h.resolveActiveDeviceID(ctx, run.BotID)
 		if h.forwarder == nil || deviceID == "" {
 			h.logOutcome(ctx, acctID, run.BotID, run.ID, "streamRunEvents", "bot_offline")
@@ -522,7 +573,7 @@ func (h *Handler) StreamRunEvents(w http.ResponseWriter, r *http.Request, runId 
 	// Terminal runs are served directly from the cloud copy even while the bot
 	// is offline. Clients explicitly requesting application/json (without
 	// text/event-stream) receive the Run projection; all other clients receive
-	// Server-Sent Events replayed from synced device_events.
+	// Server-Sent Events replayed from cloud live buffers or synced device_events.
 	if wantsJSONOnly(r.Header.Get("Accept")) {
 		dto := h.buildRunDTO(ctx, run)
 		h.logOutcome(ctx, acctID, run.BotID, run.ID, "streamRunEvents", "replayed_json")
@@ -533,6 +584,11 @@ func (h *Handler) StreamRunEvents(w http.ResponseWriter, r *http.Request, runId 
 				XHugoVersion: &ver,
 			},
 		}).VisitStreamRunEventsResponse(w)
+		return
+	}
+
+	if h.cloudExecutor != nil && h.cloudExecutor.StreamLiveSSE(w, r, acctID, run.ID, sinceSeq) {
+		h.logOutcome(ctx, acctID, run.BotID, run.ID, "streamRunEvents", "cloud_replayed")
 		return
 	}
 

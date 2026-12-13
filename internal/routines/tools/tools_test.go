@@ -1502,6 +1502,37 @@ func TestConcurrencyRaceSafety(t *testing.T) {
 	}
 }
 
+// CR-024: verify explicit `cron` takes precedence over a default `preset` in routine_create.
+func TestCR024_RoutineCreateExplicitCronOverridesPreset(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t, harnessOpts{policy: ports.AllowAllPolicy{}, policyMode: ports.PolicyModeAuto})
+
+	tc := baseToolContext()
+	tc.Call.ID = "01J0000000000000000CR02401"
+	resp, err := h.toolset.RoutineCreate(ctx, tc, routinetools.RoutineCreateArgs{
+		Name:        "Weekday 10:15 report",
+		Preset:      "daily",
+		Cron:        "15 10 * * 1-5",
+		Timezone:    "America/New_York",
+		Instruction: "Send status report",
+	})
+	if err != nil {
+		t.Fatalf("RoutineCreate: %v", err)
+	}
+	if len(resp.Routine.Triggers) == 0 {
+		t.Fatalf("expected at least one trigger on created routine")
+	}
+	var spec struct {
+		Cron string `json:"cron"`
+	}
+	if err := json.Unmarshal(resp.Routine.Triggers[0].Spec, &spec); err != nil {
+		t.Fatalf("unmarshal trigger spec %s: %v", string(resp.Routine.Triggers[0].Spec), err)
+	}
+	if spec.Cron != "15 10 * * 1-5" {
+		t.Fatalf("expected explicit cron '15 10 * * 1-5' to override preset 'daily', got %q (raw %s)", spec.Cron, string(resp.Routine.Triggers[0].Spec))
+	}
+}
+
 func waitForPendingApproval(t *testing.T, ctx context.Context, store *approvals.Store, accountID string) approvals.Approval {
 	t.Helper()
 	acctCtx := ports.WithAccount(ctx, accountID)

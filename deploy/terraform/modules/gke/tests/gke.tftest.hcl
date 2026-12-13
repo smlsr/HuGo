@@ -94,6 +94,8 @@ run "AC1_gke_autopilot_private_gateway_and_workload_identities" {
   assert {
     condition = (
       contains(keys(google_project_iam_member.workload_roles), "api:roles/cloudsql.client") &&
+      contains(keys(google_project_iam_member.workload_roles), "api:roles/aiplatform.user") &&
+      contains(keys(google_project_iam_member.workload_roles), "worker:roles/aiplatform.user") &&
       contains(keys(google_project_iam_member.workload_roles), "hub:roles/redis.dbConnectionUser") &&
       contains(keys(google_project_iam_member.workload_roles), "bifrost:roles/aiplatform.user") &&
       contains(keys(google_project_iam_member.workload_roles), "otel:roles/monitoring.metricWriter") &&
