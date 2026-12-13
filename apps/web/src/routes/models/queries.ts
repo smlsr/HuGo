@@ -90,17 +90,38 @@ export async function fetchEngineCredentials(
   client: ApiClient,
   signal?: AbortSignal,
 ): Promise<Credential[]> {
-  const { data, response } = await client.GET('/api/v1/credentials', {
-    params: { query: { scope: 'account', kind: 'api_token' } },
-    signal,
-  });
-  if (response.status === 403 || response.status === 404) {
-    return [];
+  const all: Credential[] = [];
+  let cursor: string | undefined;
+  const maxPages = 20;
+
+  for (let page = 0; page < maxPages; page += 1) {
+    const { data, error, response } = await client.GET('/api/v1/credentials', {
+      params: {
+        query: {
+          scope: 'account',
+          kind: 'api_token',
+          limit: 200,
+          ...(cursor ? { cursor } : {}),
+        },
+      },
+      signal,
+    });
+    if (response.status !== 200 || !data) {
+      throw toApiError(response.status, error, 'Failed to load provider credentials');
+    }
+    const items = Array.isArray(data.items) ? data.items : [];
+    all.push(...items);
+    const nextCursor =
+      typeof data.next_cursor === 'string' && data.next_cursor.trim() !== ''
+        ? data.next_cursor.trim()
+        : undefined;
+    if (!nextCursor || nextCursor === cursor || items.length === 0) {
+      break;
+    }
+    cursor = nextCursor;
   }
-  if (response.status !== 200 || !data) {
-    return [];
-  }
-  return Array.isArray(data.items) ? data.items : [];
+
+  return all;
 }
 
 export function useInferenceModelsQuery(enabled = true) {
@@ -130,11 +151,22 @@ export function useApiKeysQuery(enabled = true) {
   });
 }
 
+export interface EngineCredentialsResult {
+  items: Credential[];
+  fetchGeneration: number;
+}
+
+let engineCredentialsFetchSeq = 0;
+
 export function useEngineCredentialsQuery(enabled = true) {
   const client = useApiClient();
-  return useQuery<Credential[], ModelsApiError>({
+  return useQuery<EngineCredentialsResult, ModelsApiError>({
     queryKey: ENGINE_CREDENTIALS_QUERY_KEY,
-    queryFn: ({ signal }) => fetchEngineCredentials(client, signal),
+    queryFn: async ({ signal }) => {
+      const items = await fetchEngineCredentials(client, signal);
+      engineCredentialsFetchSeq += 1;
+      return { items, fetchGeneration: engineCredentialsFetchSeq };
+    },
     enabled,
   });
 }
@@ -206,10 +238,16 @@ export function useConnectEngineMutation() {
       return data;
     },
     onSuccess: (created) => {
-      queryClient.setQueryData<Credential[]>(ENGINE_CREDENTIALS_QUERY_KEY, (prev) => {
-        const list = prev ?? [];
-        return [created, ...list.filter((c) => c.id !== created.id)];
+      queryClient.setQueryData<EngineCredentialsResult>(ENGINE_CREDENTIALS_QUERY_KEY, (prev) => {
+        const list = prev?.items ?? [];
+        return {
+          items: [created, ...list.filter((c) => c.id !== created.id)],
+          fetchGeneration: prev?.fetchGeneration ?? 0,
+        };
       });
+      void queryClient.invalidateQueries({ queryKey: ENGINE_CREDENTIALS_QUERY_KEY });
+    },
+    onError: () => {
       void queryClient.invalidateQueries({ queryKey: ENGINE_CREDENTIALS_QUERY_KEY });
     },
   });

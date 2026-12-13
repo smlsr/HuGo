@@ -502,6 +502,137 @@ describe('WEB-MODELS (S17) /models', () => {
     expect(screen.getByText('No tenant API keys created yet.')).toBeInTheDocument();
   });
 
+  it('paginates engine credentials, gates mutations on credential load/error, refreshes version on 409 rotate conflict, and reconciles external revoke/recreate', async () => {
+    const user = userEvent.setup();
+    let credentialsErrorOnce = true;
+    let rotateConflictOnce = true;
+    let phase: 'initial' | 'rotated_stale' | 'externally_revoked' | 'externally_recreated' =
+      'initial';
+    const capturedRotateVersions: number[] = [];
+    const capturedRotatePaths: string[] = [];
+
+    const page1Cred: Credential = {
+      id: 'cred_other_1',
+      scope: 'account',
+      name: 'billing:webhook',
+      kind: 'api_token',
+      site_patterns: [],
+      key_version: 'v1',
+      allowed_tools: [],
+      allowed_bot_ids: [],
+      created_by: 'usr_1',
+      version: 1,
+      created_at: '2026-12-12T10:00:00Z',
+    };
+    const makeOpenAiCred = (id: string, version: number): Credential => ({
+      id,
+      scope: 'account',
+      name: 'engine:openai',
+      kind: 'api_token',
+      site_patterns: [],
+      key_version: 'v1',
+      allowed_tools: [],
+      allowed_bot_ids: [],
+      created_by: 'usr_1',
+      version,
+      created_at: '2026-12-12T10:00:00Z',
+    });
+
+    renderModels({
+      fetch: async (input) => {
+        const url = new URL(input.url, 'http://localhost');
+        const method = input.method.toUpperCase();
+
+        if (url.pathname === '/api/v1/inference/models') {
+          return jsonResponse({ items: SAMPLE_MODELS });
+        }
+        if (url.pathname === '/api/v1/billing/balance') {
+          return jsonResponse({ balance_usd: 15, currency: 'USD' });
+        }
+        if (url.pathname === '/api/v1/api-keys') {
+          return jsonResponse({ items: [] });
+        }
+        if (url.pathname === '/api/v1/credentials' && method === 'GET') {
+          if (credentialsErrorOnce) {
+            credentialsErrorOnce = false;
+            return jsonResponse(
+              { title: 'Unavailable', status: 503, code: 'unavailable', detail: 'Vault down' },
+              503,
+            );
+          }
+          const cursor = url.searchParams.get('cursor');
+          if (!cursor) {
+            return jsonResponse({ items: [page1Cred], next_cursor: 'page_2' });
+          }
+          if (phase === 'initial') {
+            return jsonResponse({ items: [makeOpenAiCred('cred_oai_1', 1)] });
+          }
+          if (phase === 'rotated_stale') {
+            return jsonResponse({ items: [makeOpenAiCred('cred_oai_1', 2)] });
+          }
+          if (phase === 'externally_revoked') {
+            return jsonResponse({ items: [] });
+          }
+          return jsonResponse({ items: [makeOpenAiCred('cred_oai_recreated', 1)] });
+        }
+        if (url.pathname.startsWith('/api/v1/credentials/') && url.pathname.endsWith('/rotate')) {
+          const body = (await input.json()) as { expected_version: number };
+          capturedRotatePaths.push(url.pathname);
+          capturedRotateVersions.push(body.expected_version);
+          if (rotateConflictOnce) {
+            rotateConflictOnce = false;
+            phase = 'rotated_stale';
+            return jsonResponse(
+              {
+                title: 'Conflict',
+                status: 409,
+                code: 'conflict',
+                detail: 'credential conflict or stale version',
+              },
+              409,
+            );
+          }
+          const rotated = makeOpenAiCred('cred_oai_1', body.expected_version + 1);
+          phase = 'externally_revoked';
+          return jsonResponse(rotated, 200);
+        }
+        return jsonResponse({}, 404);
+      },
+    });
+
+    // When GET /api/v1/credentials fails, error + retry render and BYOK controls stay disabled.
+    expect(await screen.findByTestId('engines-credentials-error')).toHaveTextContent('Vault down');
+    expect(screen.getByTestId('engine-add-key')).toBeDisabled();
+    expect(screen.getByTestId('engine-connect-openai')).toBeDisabled();
+
+    // Retry paginates across page 1 + page 2 and discovers engine:openai on page 2.
+    await user.click(screen.getByTestId('engines-credentials-retry'));
+    await waitFor(() => {
+      expect(screen.getByTestId('engine-status-openai')).toHaveTextContent('Connected');
+    });
+    expect(screen.getByTestId('engine-add-key')).toBeEnabled();
+
+    // First rotate hits 409 stale version -> invalidates credentials query and refreshes to version 2.
+    await user.click(screen.getByTestId('engine-connect-openai'));
+    await user.type(await screen.findByTestId('engine-key-input'), 'sk-openai-new-1');
+    await user.click(screen.getByTestId('engine-save-key'));
+    expect(await screen.findByTestId('engine-form-error')).toHaveTextContent(
+      'credential conflict or stale version',
+    );
+    expect(capturedRotateVersions).toEqual([1]);
+
+    // Retry immediately uses refreshed expected_version: 2; post-mutation refetch sees external revocation and never resurrects it.
+    await user.click(screen.getByTestId('engine-save-key'));
+    await waitFor(() => {
+      expect(capturedRotateVersions).toEqual([1, 2]);
+      expect(screen.getByTestId('engine-status-openai')).toHaveTextContent('Not connected');
+    });
+    expect(capturedRotatePaths).toEqual([
+      '/api/v1/credentials/cred_oai_1/rotate',
+      '/api/v1/credentials/cred_oai_1/rotate',
+    ]);
+  });
+
   it('AC6: renders loading state while catalog loads and displays explicit text status labels on every model row', async () => {
     let resolveModels!: (resp: Response) => void;
     const pending = new Promise<Response>((resolve) => {

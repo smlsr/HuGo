@@ -118,10 +118,14 @@ export function MemoryRoute({ botId: botIdProp }: MemoryRouteProps = {}) {
 
   const botQuery = useBotQuery(botId, permissionsLoaded && canReadAny);
   const filesQuery = useMemoryFilesQuery(botId, permissionsLoaded && canReadMemory);
+  const fileQueryEnabled =
+    permissionsLoaded &&
+    canReadMemory &&
+    (selectedPath === 'MEMORY.md' || isSharedPath || filesQuery.isSuccess);
   const fileQuery = useMemoryFileQuery(
     botId,
     selectedPath,
-    permissionsLoaded && canReadMemory,
+    fileQueryEnabled,
     filesQuery.isSuccess,
   );
   const journalQuery = useMemoryJournalQuery(
@@ -190,7 +194,10 @@ export function MemoryRoute({ botId: botIdProp }: MemoryRouteProps = {}) {
   }
 
   let lifecycle: ScreenLifecycleState = 'ready';
-  if (!permissionsLoaded || (canReadMemory && (filesQuery.isPending || fileQuery.isPending))) {
+  if (
+    !permissionsLoaded ||
+    (canReadMemory && (filesQuery.isPending || (fileQueryEnabled && fileQuery.isPending)))
+  ) {
     lifecycle = 'loading';
   } else if (!online) {
     lifecycle = 'offline';

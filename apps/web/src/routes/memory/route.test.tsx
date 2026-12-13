@@ -681,4 +681,61 @@ describe('WEB-MEMORY (S18) /bots/$botId/memory', () => {
       base_rev: 0,
     });
   });
+
+  it('does not fetch secondary memory file before files list succeeds, preventing false 404 errors on uncreated SOUL.md', async () => {
+    const user = userEvent.setup();
+    let resolveFiles!: (resp: Response) => void;
+    const filesPending = new Promise<Response>((resolve) => {
+      resolveFiles = resolve;
+    });
+    const soulRequests: string[] = [];
+
+    renderMemory({
+      fetch: async (input) => {
+        const url = new URL(input.url, 'http://localhost');
+        if (url.pathname === '/api/v1/bots/atlas') {
+          return jsonResponse({ id: 'atlas', name: 'Atlas', memory_on: true });
+        }
+        if (url.pathname === '/api/v1/bots/atlas/memory') {
+          return filesPending;
+        }
+        if (url.pathname === '/api/v1/bots/atlas/memory/file') {
+          const requestedPath = url.searchParams.get('path');
+          if (requestedPath === 'SOUL.md') {
+            soulRequests.push(requestedPath);
+            return jsonResponse({ title: 'Not Found', status: 404, code: 'not_found' }, 404);
+          }
+          return jsonResponse({
+            bot_id: 'atlas',
+            path: 'MEMORY.md',
+            content: 'Ready',
+            rev: 1,
+            updated_at: '2026-12-12T10:00:00Z',
+          });
+        }
+        if (
+          url.pathname === '/api/v1/bots/atlas/memory/journal' ||
+          url.pathname === '/api/v1/knowledge'
+        ) {
+          return jsonResponse({ items: [] });
+        }
+        return jsonResponse({}, 404);
+      },
+    });
+
+    await waitFor(() => {
+      expect(document.querySelector('[data-state="loading"]')).toBeInTheDocument();
+    });
+    expect(soulRequests).toHaveLength(0);
+
+    resolveFiles(jsonResponse({ items: [] }));
+    expect(await screen.findByTestId('memory-editor')).toHaveValue('Ready');
+
+    await user.click(screen.getByTestId('memory-file-tab-SOUL-md'));
+    await waitFor(() => {
+      expect(soulRequests).toEqual(['SOUL.md']);
+      expect(screen.getByTestId('memory-editor')).toHaveValue('');
+    });
+    expect(document.querySelector('[data-state="error"]')).not.toBeInTheDocument();
+  });
 });

@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Link } from '@tanstack/react-router';
 import {
   Button,
@@ -231,7 +231,7 @@ export function ModelsRoute() {
   const [engineApiKey, setEngineApiKey] = useState('');
   const [engineBaseUrl, setEngineBaseUrl] = useState('');
   const [recentEngineCredentials, setRecentEngineCredentials] = useState<
-    Partial<Record<EngineProviderId, Credential>>
+    Partial<Record<EngineProviderId, { credential: Credential; recordedAtGen: number }>>
   >({});
   const [engineNotice, setEngineNotice] = useState<string | null>(null);
   const [engineError, setEngineError] = useState<string | null>(null);
@@ -243,10 +243,36 @@ export function ModelsRoute() {
 
   const models = modelsQuery.data ?? [];
   const apiKeys = apiKeysQuery.data ?? [];
+  const credentialItems = credentialsQuery.data?.items ?? [];
+  const credentialsFetchGen = credentialsQuery.data?.fetchGeneration ?? 0;
+  const engineCredentialsUnavailable =
+    canReadCredentials && (credentialsQuery.isPending || credentialsQuery.isError);
+
+  useEffect(() => {
+    if (!canReadCredentials || credentialsFetchGen === 0) {
+      return;
+    }
+    setRecentEngineCredentials((prev) => {
+      let changed = false;
+      const next: Partial<
+        Record<EngineProviderId, { credential: Credential; recordedAtGen: number }>
+      > = {};
+      for (const engine of ENGINE_CATALOG) {
+        const entry = prev[engine.id];
+        if (!entry) continue;
+        if (credentialsFetchGen > entry.recordedAtGen) {
+          changed = true;
+        } else {
+          next[engine.id] = entry;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [canReadCredentials, credentialsFetchGen]);
 
   const connectedCredentialsByProvider = useMemo(() => {
     const out = new Map<EngineProviderId, Credential>();
-    for (const cred of credentialsQuery.data ?? []) {
+    for (const cred of credentialItems) {
       if (cred.revoked_at || cred.scope !== 'account') continue;
       for (const engine of ENGINE_CATALOG) {
         if (cred.name === `engine:${engine.id}`) {
@@ -256,15 +282,24 @@ export function ModelsRoute() {
       }
     }
     for (const engine of ENGINE_CATALOG) {
-      const recent = recentEngineCredentials[engine.id];
-      if (!recent || recent.revoked_at) continue;
+      const entry = recentEngineCredentials[engine.id];
+      if (!entry || entry.credential.revoked_at) continue;
       const existing = out.get(engine.id);
-      if (!existing || recent.version >= existing.version) {
-        out.set(engine.id, recent);
+      if (!canReadCredentials) {
+        out.set(engine.id, entry.credential);
+        continue;
+      }
+      const awaitingPostMutationRefetch = credentialsFetchGen <= entry.recordedAtGen;
+      if (
+        awaitingPostMutationRefetch &&
+        (!existing ||
+          (entry.credential.id === existing.id && entry.credential.version >= existing.version))
+      ) {
+        out.set(engine.id, entry.credential);
       }
     }
     return out;
-  }, [credentialsQuery.data, recentEngineCredentials]);
+  }, [canReadCredentials, credentialItems, credentialsFetchGen, recentEngineCredentials]);
 
   const connectedProviders = useMemo(
     () => new Set<EngineProviderId>(connectedCredentialsByProvider.keys()),
@@ -342,6 +377,11 @@ export function ModelsRoute() {
     setEngineError(null);
     setEngineNotice(null);
 
+    if (engineCredentialsUnavailable) {
+      setEngineError('Wait for provider credentials to finish loading before saving a key.');
+      return;
+    }
+
     const secret = engineApiKey.trim();
     if (!secret) {
       setEngineError('Enter a provider API key to seal into the credential vault.');
@@ -350,6 +390,7 @@ export function ModelsRoute() {
 
     const meta = ENGINE_CATALOG.find((e) => e.id === selectedEngine);
     const existing = connectedCredentialsByProvider.get(selectedEngine);
+    const recordedAtGen = credentialsFetchGen;
     try {
       const saved = await connectEngineMutation.mutateAsync({
         provider: selectedEngine,
@@ -361,7 +402,10 @@ export function ModelsRoute() {
           : undefined,
       });
       setEngineApiKey('');
-      setRecentEngineCredentials((prev) => ({ ...prev, [selectedEngine]: saved }));
+      setRecentEngineCredentials((prev) => ({
+        ...prev,
+        [selectedEngine]: { credential: saved, recordedAtGen },
+      }));
       setEngineNotice(
         existing
           ? `${meta?.name ?? selectedEngine} engine key rotated.`
@@ -509,7 +553,7 @@ export function ModelsRoute() {
               variant="primary"
               size="sm"
               data-testid="engine-add-key"
-              disabled={!online}
+              disabled={!online || engineCredentialsUnavailable}
               onClick={() => openEngineModal('xai')}
             >
               Connect engine key
@@ -517,6 +561,44 @@ export function ModelsRoute() {
           </PermissionGate>
         </CardHeader>
         <CardContent className="space-y-3">
+          {canReadCredentials && credentialsQuery.isPending && (
+            <p
+              data-testid="engines-credentials-loading"
+              role="status"
+              className="m-0 text-sm"
+              style={{ color: 'var(--hugo-ink-secondary)' }}
+            >
+              Loading provider credential status…
+            </p>
+          )}
+
+          {canReadCredentials && credentialsQuery.isError && (
+            <div
+              data-testid="engines-credentials-error"
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-2 border p-3"
+              style={{
+                borderColor: 'var(--hugo-status-error)',
+                borderRadius: 'var(--hugo-radius-md)',
+              }}
+            >
+              <div className="flex items-center gap-2 text-sm">
+                <StatusPill tone="error" label="Load failed" />
+                <span>
+                  {credentialsQuery.error?.message ?? 'Unable to load provider credentials.'}
+                </span>
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                data-testid="engines-credentials-retry"
+                onClick={() => void credentialsQuery.refetch()}
+              >
+                Retry
+              </Button>
+            </div>
+          )}
+
           {engineNotice && (
             <div
               data-testid="engine-connected-notice"
@@ -613,7 +695,7 @@ export function ModelsRoute() {
                       variant="outline"
                       size="sm"
                       data-testid={`engine-connect-${engine.id}`}
-                      disabled={!online}
+                      disabled={!online || engineCredentialsUnavailable}
                       onClick={() => openEngineModal(engine.id)}
                     >
                       {connected ? 'Update key' : `Add ${engine.badge} key`}
@@ -1069,7 +1151,7 @@ export function ModelsRoute() {
                   type="submit"
                   variant="primary"
                   data-testid="engine-save-key"
-                  disabled={!online || connectEngineMutation.isPending}
+                  disabled={!online || engineCredentialsUnavailable || connectEngineMutation.isPending}
                 >
                   {connectEngineMutation.isPending ? 'Connecting…' : 'Save & connect'}
                 </Button>
