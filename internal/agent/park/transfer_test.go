@@ -1005,3 +1005,136 @@ func TestExportForTransferScrubsSensitiveJSONKeyValues(t *testing.T) {
 	checkArgs("PendingCall.Arguments", bundle.Checkpoint.PendingCall.Arguments)
 	checkArgs("HistoryToolCall.Arguments", bundle.Checkpoint.Context.Messages[0].Blocks[0].ToolCall.Arguments)
 }
+
+func TestCloseTransferredSourceFenceAndTerminalGuards(t *testing.T) {
+	ctx := ports.WithAccount(context.Background(), acctAcme)
+	store := openParkSQLite(t)
+	updater := &recordingStatusUpdater{}
+	mgr, err := park.NewManager(park.ManagerConfig{
+		Store:         store,
+		Events:        &sliceEventSink{},
+		StatusUpdater: updater,
+		DriverResolver: func(_ context.Context, roles registry.ModelRoles, _ registry.RoleName) (ports.Driver, registry.ResolvedRole, error) {
+			return nil, registry.ResolvedRole{Ref: roles.Main}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+
+	// 1. Active checkpoint at fence 22 (e.g., host after host->companion->host round-trip).
+	fence22 := int64(22)
+	activeCP := park.Checkpoint{
+		RunID:          "run_close_guard_active",
+		AccountID:      acctAcme,
+		BotID:          botAtlas,
+		ConversationID: "conv_close_guard",
+		Origin:         "user",
+		PolicyMode:     ports.PolicyModeAsk,
+		Fence:          &fence22,
+		Status:         loop.StatusWaitingUser,
+		State:          park.StateParked,
+		WaitID:         "wait_close_guard",
+		WaitKind:       park.WaitKindAskUser,
+		PendingCall:    ports.ToolCall{ID: "tc_ask_close_guard", Name: "ask_user"},
+		PinnedModels:   registry.ModelRoles{Main: registry.ModelRef{Engine: "fake", Model: "fake-smart"}},
+		Context:        contextasm.Snapshot{AccountID: acctAcme, BotID: botAtlas, RunID: "run_close_guard_active", Model: "fake-smart"},
+		StartedAt:      time.Now().UTC(),
+	}
+	if err := store.Save(ctx, activeCP); err != nil {
+		t.Fatalf("store.Save active: %v", err)
+	}
+
+	// Non-positive toFence fails closed with ErrInvalidInput.
+	for _, badFence := range []int64{0, -5} {
+		if err := mgr.CloseTransferredSource(ctx, activeCP.RunID, "dev_comp", badFence); !errors.Is(err, ports.ErrInvalidInput) {
+			t.Fatalf("CloseTransferredSource(toFence=%d) err = %v, want ErrInvalidInput", badFence, err)
+		}
+	}
+
+	// Delayed/retried close with toFence <= cp.Fence (21 < 22 and 22 == 22) must NOT clobber active checkpoint.
+	for _, staleFence := range []int64{21, 22} {
+		if err := mgr.CloseTransferredSource(ctx, activeCP.RunID, "dev_comp", staleFence); err != nil {
+			t.Fatalf("CloseTransferredSource(stale toFence=%d) err = %v, want nil", staleFence, err)
+		}
+		got, err := mgr.Get(ctx, activeCP.RunID)
+		if err != nil {
+			t.Fatalf("Get after stale toFence=%d: %v", staleFence, err)
+		}
+		if got.State != park.StateParked || got.Status != loop.StatusWaitingUser {
+			t.Fatalf("stale toFence=%d clobbered checkpoint: state=%q status=%q, want parked/waiting_user", staleFence, got.State, got.Status)
+		}
+		if got.Fence == nil || *got.Fence != 22 {
+			t.Fatalf("stale toFence=%d altered fence: %v, want 22", staleFence, got.Fence)
+		}
+	}
+	if len(updater.statuses) != 0 {
+		t.Fatalf("stale/invalid closes emitted %d status updates (%v), want 0", len(updater.statuses), updater.statuses)
+	}
+
+	// Valid higher fence (23 > 22) closes source copy cleanly once.
+	if err := mgr.CloseTransferredSource(ctx, activeCP.RunID, "dev_comp", 23); err != nil {
+		t.Fatalf("CloseTransferredSource(toFence=23): %v", err)
+	}
+	closedCP, err := mgr.Get(ctx, activeCP.RunID)
+	if err != nil {
+		t.Fatalf("Get after valid close: %v", err)
+	}
+	if closedCP.State != park.StateInterrupted || closedCP.Status != loop.StatusInterrupted {
+		t.Fatalf("after valid close state=%q status=%q, want interrupted/interrupted", closedCP.State, closedCP.Status)
+	}
+	if len(updater.statuses) != 1 || updater.statuses[0] != loop.StatusInterrupted {
+		t.Fatalf("status updates after valid close = %v, want [interrupted]", updater.statuses)
+	}
+
+	// Retried close on already-interrupted checkpoint is a no-op with zero duplicate status notifications.
+	if err := mgr.CloseTransferredSource(ctx, activeCP.RunID, "dev_comp", 24); err != nil {
+		t.Fatalf("CloseTransferredSource retry: %v", err)
+	}
+	if len(updater.statuses) != 1 {
+		t.Fatalf("retry on interrupted checkpoint emitted extra status update: %v", updater.statuses)
+	}
+
+	// 2. Terminal checkpoints (done, failed, cancelled) must NEVER be overwritten by a late close.
+	terminalCases := []struct {
+		runID       string
+		finalStatus loop.RunStatus
+		wantState   park.CheckpointState
+	}{
+		{runID: "run_close_guard_done", finalStatus: loop.StatusDone, wantState: park.StateDone},
+		{runID: "run_close_guard_failed", finalStatus: loop.StatusFailed, wantState: park.StateFailed},
+		{runID: "run_close_guard_cancelled", finalStatus: loop.StatusCancelled, wantState: park.StateCancelled},
+	}
+	for _, tc := range terminalCases {
+		updater.statuses = nil
+		fence5 := int64(5)
+		cp := activeCP
+		cp.RunID = tc.runID
+		cp.WaitID = "wait_" + tc.runID
+		cp.Fence = &fence5
+		cp.Context.RunID = tc.runID
+		if err := store.Save(ctx, cp); err != nil {
+			t.Fatalf("store.Save(%s): %v", tc.runID, err)
+		}
+		if err := store.Complete(ctx, tc.runID, "", "local-finish", tc.finalStatus, &park.Result{
+			RunID:  tc.runID,
+			Status: tc.finalStatus,
+		}); err != nil {
+			t.Fatalf("store.Complete(%s): %v", tc.runID, err)
+		}
+
+		if err := mgr.CloseTransferredSource(ctx, tc.runID, "dev_comp", 99); err != nil {
+			t.Fatalf("CloseTransferredSource(%s): %v", tc.runID, err)
+		}
+		got, err := mgr.Get(ctx, tc.runID)
+		if err != nil {
+			t.Fatalf("Get(%s): %v", tc.runID, err)
+		}
+		if got.State != tc.wantState || got.Status != tc.finalStatus {
+			t.Fatalf("late close overwrote terminal %s: state=%q status=%q, want %q/%q", tc.runID, got.State, got.Status, tc.wantState, tc.finalStatus)
+		}
+		if len(updater.statuses) != 0 {
+			t.Fatalf("late close on terminal %s emitted status updates: %v", tc.runID, updater.statuses)
+		}
+	}
+}
