@@ -31,11 +31,17 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | Clickable (test id) | Result |
 | --- | --- |
 | `login-sso` | redirects to the configured enterprise OIDC IdP |
-| `login-google` | redirects through `ssokit` Google/Gmail OIDC (`idp=google`), signing into an existing verified-email account or JIT-creating a personal account (`CR-017`) |
+| `login-google` | redirects through `ssokit` Google/Gmail OIDC (`start_url` from `GET /api/v1/auth/providers` with `return_to`), signing into an existing verified-email account or JIT-creating a personal account (`apps/web/src/components/google-login-button/`, `CR-017`) |
+| `login-google-retry` | retries `GET /api/v1/auth/providers` when the Google login button is in the `error` state (`CAP-AUTH-GMAIL-JIT`) |
 | `login-account-pick` | selects an account and opens the roster |
 | `login-error-retry` | returns to the provider list |
-| `app-complete-manual-copy` | copies the one-time manual fallback code on `/auth/app-complete` when `127.0.0.1` loopback POST is unreachable (`CR-017`) |
-| `app-complete-retry-loopback` | retries the `POST http://127.0.0.1:<port>/auth/callback` handoff from `/auth/app-complete` (`CR-017`) |
+| `app-auth-status` | live status region on `/auth/app-complete` showing `"Signed in — you can return to HuGo"`, `"Opening HuGo app…"`, manual fallback guidance, or explicit refusal/error (`CR-017`, `CAP-AUTH-WEB-LOOPBACK`) |
+| `app-auth-retry-post` | retries the `POST http://127.0.0.1:<port>/auth/callback` handoff from `/auth/app-complete` (`CR-017`, `CAP-AUTH-WEB-LOOPBACK`) |
+| `app-auth-open-app` | triggers `hugo://auth/callback?code=...&state=...` for `deep_link` handoffs on `/auth/app-complete` (`CR-017`, `CAP-AUTH-WEB-LOOPBACK`) |
+| `app-auth-manual-code` | displays the one-time `HUGO-XXXX-XXXX` fallback code on `/auth/app-complete` when loopback POST is unreachable or as a deep-link backup (`CR-017`, `CAP-AUTH-WEB-LOOPBACK`) |
+| `app-auth-copy-code` | copies the one-time manual fallback code on `/auth/app-complete` and displays `"Copied"` confirmation (`CR-017`, `CAP-AUTH-WEB-LOOPBACK`) |
+| `app-auth-return-web` | returns from `/auth/app-complete` to the HuGo web workspace (`/`) (`CR-017`, `CAP-AUTH-WEB-LOOPBACK`) |
+| `auth_loopback_copy_login_url` | copies the browser sign-in URL (`auth_loopback_login_url`) on Flutter `AuthLoopbackScreen` when launching the system browser fails (also supports explicit `cancelled` phase state alongside loading, empty, error, ready, offline) (`CR-017`, `CAP-AUTH-WEB-LOOPBACK`) |
 
 ## S02 Roster
 
@@ -680,16 +686,21 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 
 | Clickable (test id) | Result |
 | --- | --- |
+| `profile-email-readonly` | displays canonical verified login e-mail as strictly read-only (`PATCH` mutation returns `422 /email`) |
 | `profile-display-name` | edits user display name |
 | `profile-avatar-url` | edits HTTPS avatar image URL with preview and validation |
 | `profile-locale` | selects BCP-47 locale |
 | `profile-timezone` | selects IANA timezone |
 | `profile-bio` | edits short user bio |
 | `profile-job-title` | edits job title / role description |
-| `profile-save` | persists changes via `updateMyProfile` and displays visible confirmation with updated timestamp |
-| `profile-token-revoke` | revokes the selected active session/app/companion token via `revokeMyToken` and removes it from the active list |
+| `profile-save` | persists changes via `updateMyProfile` and displays visible confirmation with updated timestamp (hidden without `self:write`) |
+| `profile-auth-methods` | lists sanitized linked OIDC/SSO auth methods from `listMyAuthMethods` |
+| `profile-tokens-list` | lists active sessions and class-scoped tokens from `listMyTokens` |
+| `profile-token-revoke-<id>` | revokes the selected active session/app/companion token via `revokeMyToken` and removes it from the active list (hidden without `self:write`) |
 | `profile-device-revoke` | revokes the selected linked device via `revokeDevice` after confirmation (hidden without `device:admin`) |
-| `profile-reauth-approve` | approves a pending headless companion or subagent re-auth request via `approveReauthRequest` and shows status `Approved` |
+| `profile-reauth-list` | lists pending companion and subagent re-auth prompts |
+| `profile-reauth-approve-<id>` | approves a pending headless companion or subagent re-auth request via `approveReauthRequest` and removes it from the pending list (hidden without `self:write`) |
+| `profile-reauth-deny-<id>` | denies a pending headless companion or subagent re-auth request via `approveReauthRequest` and removes it from the pending list (hidden without `self:write`) |
 
 ## S45 Token Lifetime Policies & Re-Auth Governance (`CR-017`)
 
@@ -700,11 +711,14 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 
 | Clickable (test id) | Result |
 | --- | --- |
+| `token-policy-table` | lists effective tenant policies for all 5 canonical `token_class` rows alongside platform min/max bounds |
+| `token-policy-edit-<class>` | selects the corresponding token class row (`web_session`, `interactive_app`, `companion_daemon`, `subagent_worker`, `api_key`) for editing or inspection |
 | `token-policy-class-select` | selects one of the five canonical `token_class` rows |
-| `token-policy-access-ttl` | edits access token TTL within platform bounds |
-| `token-policy-max-lifetime` | edits absolute max lifetime before mandatory re-auth |
-| `token-policy-idle-expiry` | edits inactivity expiry duration |
-| `token-policy-save` | saves the class policy via `putTokenPolicy` (hidden/disabled without `token_policy:admin`) and shows confirmation |
+| `token-policy-access-ttl` | edits access token TTL within platform bounds (disabled without `token_policy:admin`) |
+| `token-policy-max-lifetime` | edits absolute max lifetime before mandatory re-auth (disabled without `token_policy:admin`) |
+| `token-policy-idle-expiry` | edits inactivity expiry duration (disabled without `token_policy:admin`) |
+| `token-policy-save` | saves the class policy via `putTokenPolicy` (hidden without `token_policy:admin`) and shows confirmation or inline validation error |
+| `token-policy-reset` | reverts unsaved edits for the selected token class (hidden without `token_policy:admin`) |
 
 ## Global Version Footer & About Surface (`CR-017`, `CAP-UI-VERSION-FOOTER`)
 

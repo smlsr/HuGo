@@ -69,6 +69,9 @@ const List<String> hugoEventTypes = <String>[
   'teach.stopped',
   'tool.finished',
   'tool.started',
+  'usage.budget.exceeded',
+  'usage.budget.threshold',
+  'usage.reconciled',
   'usage.recorded',
 ];
 
@@ -129,6 +132,9 @@ const Set<String> _hugoEventTypeSet = <String>{
   'teach.stopped',
   'tool.finished',
   'tool.started',
+  'usage.budget.exceeded',
+  'usage.budget.threshold',
+  'usage.reconciled',
   'usage.recorded',
 };
 
@@ -525,6 +531,42 @@ sealed class HugoEvent {
           runId: runId,
           data: MessageCreatedData.fromJson(rawData),
         );
+      case 'model.policy.changed':
+        return ModelPolicyChangedEvent(
+          accountId: accountId,
+          deviceId: deviceId,
+          seq: seq,
+          fence: fence,
+          at: at,
+          botId: botId,
+          conversationId: conversationId,
+          runId: runId,
+          data: ModelPolicyChangedData.fromJson(rawData),
+        );
+      case 'model.profile.changed':
+        return ModelProfileChangedEvent(
+          accountId: accountId,
+          deviceId: deviceId,
+          seq: seq,
+          fence: fence,
+          at: at,
+          botId: botId,
+          conversationId: conversationId,
+          runId: runId,
+          data: ModelProfileChangedData.fromJson(rawData),
+        );
+      case 'model.selection.resolved':
+        return ModelSelectionResolvedEvent(
+          accountId: accountId,
+          deviceId: deviceId,
+          seq: seq,
+          fence: fence,
+          at: at,
+          botId: botId,
+          conversationId: conversationId,
+          runId: runId,
+          data: ModelSelectionResolvedData.fromJson(rawData),
+        );
       case 'plugin.installed':
         return PluginInstalledEvent(
           accountId: accountId,
@@ -572,6 +614,18 @@ sealed class HugoEvent {
           conversationId: conversationId,
           runId: runId,
           data: QuestionAskedData.fromJson(rawData),
+        );
+      case 'research.bundle.updated':
+        return ResearchBundleUpdatedEvent(
+          accountId: accountId,
+          deviceId: deviceId,
+          seq: seq,
+          fence: fence,
+          at: at,
+          botId: botId,
+          conversationId: conversationId,
+          runId: runId,
+          data: ResearchBundleUpdatedData.fromJson(rawData),
         );
       case 'routine.fired':
         return RoutineFiredEvent(
@@ -813,6 +867,42 @@ sealed class HugoEvent {
           runId: runId,
           data: ToolStartedData.fromJson(rawData),
         );
+      case 'usage.budget.exceeded':
+        return UsageBudgetExceededEvent(
+          accountId: accountId,
+          deviceId: deviceId,
+          seq: seq,
+          fence: fence,
+          at: at,
+          botId: botId,
+          conversationId: conversationId,
+          runId: runId,
+          data: UsageBudgetExceededData.fromJson(rawData),
+        );
+      case 'usage.budget.threshold':
+        return UsageBudgetThresholdEvent(
+          accountId: accountId,
+          deviceId: deviceId,
+          seq: seq,
+          fence: fence,
+          at: at,
+          botId: botId,
+          conversationId: conversationId,
+          runId: runId,
+          data: UsageBudgetThresholdData.fromJson(rawData),
+        );
+      case 'usage.reconciled':
+        return UsageReconciledEvent(
+          accountId: accountId,
+          deviceId: deviceId,
+          seq: seq,
+          fence: fence,
+          at: at,
+          botId: botId,
+          conversationId: conversationId,
+          runId: runId,
+          data: UsageReconciledData.fromJson(rawData),
+        );
       case 'usage.recorded':
         return UsageRecordedEvent(
           accountId: accountId,
@@ -824,54 +914,6 @@ sealed class HugoEvent {
           conversationId: conversationId,
           runId: runId,
           data: UsageRecordedData.fromJson(rawData),
-        );
-      case 'research.bundle.updated':
-        return ResearchBundleUpdatedEvent(
-          accountId: accountId,
-          deviceId: deviceId,
-          seq: seq,
-          fence: fence,
-          at: at,
-          botId: botId,
-          conversationId: conversationId,
-          runId: runId,
-          data: ResearchBundleUpdatedData.fromJson(rawData),
-        );
-      case 'model.policy.changed':
-        return ModelPolicyChangedEvent(
-          accountId: accountId,
-          deviceId: deviceId,
-          seq: seq,
-          fence: fence,
-          at: at,
-          botId: botId,
-          conversationId: conversationId,
-          runId: runId,
-          data: ModelPolicyChangedData.fromJson(rawData),
-        );
-      case 'model.profile.changed':
-        return ModelProfileChangedEvent(
-          accountId: accountId,
-          deviceId: deviceId,
-          seq: seq,
-          fence: fence,
-          at: at,
-          botId: botId,
-          conversationId: conversationId,
-          runId: runId,
-          data: ModelProfileChangedData.fromJson(rawData),
-        );
-      case 'model.selection.resolved':
-        return ModelSelectionResolvedEvent(
-          accountId: accountId,
-          deviceId: deviceId,
-          seq: seq,
-          fence: fence,
-          at: at,
-          botId: botId,
-          conversationId: conversationId,
-          runId: runId,
-          data: ModelSelectionResolvedData.fromJson(rawData),
         );
       default:
         throw UnknownEventException(rawType);
@@ -2783,6 +2825,238 @@ final class MessageCreatedEvent extends HugoEvent {
   Map<String, Object?> dataToJson() => data.toJson();
 }
 
+class ModelPolicyChangedData {
+  const ModelPolicyChangedData({
+    required this.policyId,
+    required this.lockMode,
+    required this.version,
+    this.allowCustomProfileText,
+    this.allowLocalByok,
+    this.botId,
+    this.lockedProfileId,
+    this.maxCostTier,
+    this.maxReasoningEffort,
+    this.op,
+    this.roleName,
+  });
+
+  final String policyId;
+  final String lockMode;
+  final int version;
+  final bool? allowCustomProfileText;
+  final bool? allowLocalByok;
+  final String? botId;
+  final String? lockedProfileId;
+  final String? maxCostTier;
+  final String? maxReasoningEffort;
+  final String? op;
+  final String? roleName;
+
+  factory ModelPolicyChangedData.fromJson(Map<String, dynamic> json) => ModelPolicyChangedData(
+        policyId: _reqString(json, 'policy_id'),
+        lockMode: _reqString(json, 'lock_mode'),
+        version: _reqInt(json, 'version'),
+        allowCustomProfileText: _optBool(json, 'allow_custom_profile_text'),
+        allowLocalByok: _optBool(json, 'allow_local_byok'),
+        botId: _optString(json, 'bot_id'),
+        lockedProfileId: _optString(json, 'locked_profile_id'),
+        maxCostTier: _optString(json, 'max_cost_tier'),
+        maxReasoningEffort: _optString(json, 'max_reasoning_effort'),
+        op: _optString(json, 'op'),
+        roleName: _optString(json, 'role_name'),
+      );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'policy_id': policyId,
+        'lock_mode': lockMode,
+        'version': version,
+        if (allowCustomProfileText != null) 'allow_custom_profile_text': allowCustomProfileText,
+        if (allowLocalByok != null) 'allow_local_byok': allowLocalByok,
+        if (botId != null) 'bot_id': botId,
+        if (lockedProfileId != null) 'locked_profile_id': lockedProfileId,
+        if (maxCostTier != null) 'max_cost_tier': maxCostTier,
+        if (maxReasoningEffort != null) 'max_reasoning_effort': maxReasoningEffort,
+        if (op != null) 'op': op,
+        if (roleName != null) 'role_name': roleName,
+      };
+}
+
+final class ModelPolicyChangedEvent extends HugoEvent {
+  const ModelPolicyChangedEvent({
+    required super.accountId,
+    required super.deviceId,
+    required super.seq,
+    required super.fence,
+    required super.at,
+    super.botId,
+    super.conversationId,
+    super.runId,
+    required this.data,
+  });
+
+  static const String eventType = 'model.policy.changed';
+
+  @override
+  String get type => eventType;
+
+  final ModelPolicyChangedData data;
+
+  @override
+  Map<String, Object?> dataToJson() => data.toJson();
+}
+
+class ModelProfileChangedData {
+  const ModelProfileChangedData({
+    required this.profileId,
+    required this.scope,
+    required this.version,
+    required this.op,
+    this.botId,
+    this.lockedByOrg,
+    this.ownerUserId,
+    this.slug,
+  });
+
+  final String profileId;
+  final String scope;
+  final int version;
+  final String op;
+  final String? botId;
+  final bool? lockedByOrg;
+  final String? ownerUserId;
+  final String? slug;
+
+  factory ModelProfileChangedData.fromJson(Map<String, dynamic> json) => ModelProfileChangedData(
+        profileId: _reqString(json, 'profile_id'),
+        scope: _reqString(json, 'scope'),
+        version: _reqInt(json, 'version'),
+        op: _reqString(json, 'op'),
+        botId: _optString(json, 'bot_id'),
+        lockedByOrg: _optBool(json, 'locked_by_org'),
+        ownerUserId: _optString(json, 'owner_user_id'),
+        slug: _optString(json, 'slug'),
+      );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'profile_id': profileId,
+        'scope': scope,
+        'version': version,
+        'op': op,
+        if (botId != null) 'bot_id': botId,
+        if (lockedByOrg != null) 'locked_by_org': lockedByOrg,
+        if (ownerUserId != null) 'owner_user_id': ownerUserId,
+        if (slug != null) 'slug': slug,
+      };
+}
+
+final class ModelProfileChangedEvent extends HugoEvent {
+  const ModelProfileChangedEvent({
+    required super.accountId,
+    required super.deviceId,
+    required super.seq,
+    required super.fence,
+    required super.at,
+    super.botId,
+    super.conversationId,
+    super.runId,
+    required this.data,
+  });
+
+  static const String eventType = 'model.profile.changed';
+
+  @override
+  String get type => eventType;
+
+  final ModelProfileChangedData data;
+
+  @override
+  Map<String, Object?> dataToJson() => data.toJson();
+}
+
+class ModelSelectionResolvedData {
+  const ModelSelectionResolvedData({
+    required this.selectionId,
+    required this.conversationId,
+    required this.botId,
+    required this.modeRequested,
+    required this.resolvedTarget,
+    required this.providerScope,
+    required this.reasoningEffort,
+    required this.decisionSource,
+    this.complexity,
+    this.profileId,
+    this.routerLatencyMs,
+    this.staged,
+  });
+
+  final String selectionId;
+  final String conversationId;
+  final String botId;
+  final String modeRequested;
+  final String resolvedTarget;
+  final String providerScope;
+  final String reasoningEffort;
+  final String decisionSource;
+  final String? complexity;
+  final String? profileId;
+  final int? routerLatencyMs;
+  final bool? staged;
+
+  factory ModelSelectionResolvedData.fromJson(Map<String, dynamic> json) => ModelSelectionResolvedData(
+        selectionId: _reqString(json, 'selection_id'),
+        conversationId: _reqString(json, 'conversation_id'),
+        botId: _reqString(json, 'bot_id'),
+        modeRequested: _reqString(json, 'mode_requested'),
+        resolvedTarget: _reqString(json, 'resolved_target'),
+        providerScope: _reqString(json, 'provider_scope'),
+        reasoningEffort: _reqString(json, 'reasoning_effort'),
+        decisionSource: _reqString(json, 'decision_source'),
+        complexity: _optString(json, 'complexity'),
+        profileId: _optString(json, 'profile_id'),
+        routerLatencyMs: _optInt(json, 'router_latency_ms'),
+        staged: _optBool(json, 'staged'),
+      );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'selection_id': selectionId,
+        'conversation_id': conversationId,
+        'bot_id': botId,
+        'mode_requested': modeRequested,
+        'resolved_target': resolvedTarget,
+        'provider_scope': providerScope,
+        'reasoning_effort': reasoningEffort,
+        'decision_source': decisionSource,
+        if (complexity != null) 'complexity': complexity,
+        if (profileId != null) 'profile_id': profileId,
+        if (routerLatencyMs != null) 'router_latency_ms': routerLatencyMs,
+        if (staged != null) 'staged': staged,
+      };
+}
+
+final class ModelSelectionResolvedEvent extends HugoEvent {
+  const ModelSelectionResolvedEvent({
+    required super.accountId,
+    required super.deviceId,
+    required super.seq,
+    required super.fence,
+    required super.at,
+    super.botId,
+    super.conversationId,
+    super.runId,
+    required this.data,
+  });
+
+  static const String eventType = 'model.selection.resolved';
+
+  @override
+  String get type => eventType;
+
+  final ModelSelectionResolvedData data;
+
+  @override
+  Map<String, Object?> dataToJson() => data.toJson();
+}
+
 class PluginInstalledData {
   const PluginInstalledData({
     required this.name,
@@ -3002,6 +3276,90 @@ final class QuestionAskedEvent extends HugoEvent {
   String get type => eventType;
 
   final QuestionAskedData data;
+
+  @override
+  Map<String, Object?> dataToJson() => data.toJson();
+}
+
+class ResearchBundleUpdatedData {
+  const ResearchBundleUpdatedData({
+    required this.bundleId,
+    required this.status,
+    required this.sourcesCount,
+    required this.notesCount,
+    required this.subQuestionsDone,
+    required this.subQuestionsTotal,
+    required this.artifactFormat,
+    this.artifactBlobSha,
+    this.contradictionsCount,
+    this.error,
+    this.storageTier,
+    this.title,
+  });
+
+  final String bundleId;
+  final String status;
+  final int sourcesCount;
+  final int notesCount;
+  final int subQuestionsDone;
+  final int subQuestionsTotal;
+  final String artifactFormat;
+  final String? artifactBlobSha;
+  final int? contradictionsCount;
+  final String? error;
+  final String? storageTier;
+  final String? title;
+
+  factory ResearchBundleUpdatedData.fromJson(Map<String, dynamic> json) => ResearchBundleUpdatedData(
+        bundleId: _reqString(json, 'bundle_id'),
+        status: _reqString(json, 'status'),
+        sourcesCount: _reqInt(json, 'sources_count'),
+        notesCount: _reqInt(json, 'notes_count'),
+        subQuestionsDone: _reqInt(json, 'sub_questions_done'),
+        subQuestionsTotal: _reqInt(json, 'sub_questions_total'),
+        artifactFormat: _reqString(json, 'artifact_format'),
+        artifactBlobSha: _optString(json, 'artifact_blob_sha'),
+        contradictionsCount: _optInt(json, 'contradictions_count'),
+        error: _optString(json, 'error'),
+        storageTier: _optString(json, 'storage_tier'),
+        title: _optString(json, 'title'),
+      );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'bundle_id': bundleId,
+        'status': status,
+        'sources_count': sourcesCount,
+        'notes_count': notesCount,
+        'sub_questions_done': subQuestionsDone,
+        'sub_questions_total': subQuestionsTotal,
+        'artifact_format': artifactFormat,
+        if (artifactBlobSha != null) 'artifact_blob_sha': artifactBlobSha,
+        if (contradictionsCount != null) 'contradictions_count': contradictionsCount,
+        if (error != null) 'error': error,
+        if (storageTier != null) 'storage_tier': storageTier,
+        if (title != null) 'title': title,
+      };
+}
+
+final class ResearchBundleUpdatedEvent extends HugoEvent {
+  const ResearchBundleUpdatedEvent({
+    required super.accountId,
+    required super.deviceId,
+    required super.seq,
+    required super.fence,
+    required super.at,
+    super.botId,
+    super.conversationId,
+    super.runId,
+    required this.data,
+  });
+
+  static const String eventType = 'research.bundle.updated';
+
+  @override
+  String get type => eventType;
+
+  final ResearchBundleUpdatedData data;
 
   @override
   Map<String, Object?> dataToJson() => data.toJson();
@@ -4171,6 +4529,186 @@ final class ToolStartedEvent extends HugoEvent {
   Map<String, Object?> dataToJson() => data.toJson();
 }
 
+class UsageBudgetExceededData {
+  const UsageBudgetExceededData({
+    required this.budgetId,
+    required this.period,
+    required this.spendMicros,
+    required this.limitMicros,
+    required this.hardStopEnabled,
+    this.botId,
+  });
+
+  final String budgetId;
+  final String period;
+  final int spendMicros;
+  final int limitMicros;
+  final bool hardStopEnabled;
+  final String? botId;
+
+  factory UsageBudgetExceededData.fromJson(Map<String, dynamic> json) => UsageBudgetExceededData(
+        budgetId: _reqString(json, 'budget_id'),
+        period: _reqString(json, 'period'),
+        spendMicros: _reqInt(json, 'spend_micros'),
+        limitMicros: _reqInt(json, 'limit_micros'),
+        hardStopEnabled: _reqBool(json, 'hard_stop_enabled'),
+        botId: _optString(json, 'bot_id'),
+      );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'budget_id': budgetId,
+        'period': period,
+        'spend_micros': spendMicros,
+        'limit_micros': limitMicros,
+        'hard_stop_enabled': hardStopEnabled,
+        if (botId != null) 'bot_id': botId,
+      };
+}
+
+final class UsageBudgetExceededEvent extends HugoEvent {
+  const UsageBudgetExceededEvent({
+    required super.accountId,
+    required super.deviceId,
+    required super.seq,
+    required super.fence,
+    required super.at,
+    super.botId,
+    super.conversationId,
+    super.runId,
+    required this.data,
+  });
+
+  static const String eventType = 'usage.budget.exceeded';
+
+  @override
+  String get type => eventType;
+
+  final UsageBudgetExceededData data;
+
+  @override
+  Map<String, Object?> dataToJson() => data.toJson();
+}
+
+class UsageBudgetThresholdData {
+  const UsageBudgetThresholdData({
+    required this.budgetId,
+    required this.period,
+    required this.spendMicros,
+    required this.limitMicros,
+    required this.thresholdPct,
+    this.botId,
+  });
+
+  final String budgetId;
+  final String period;
+  final int spendMicros;
+  final int limitMicros;
+  final int thresholdPct;
+  final String? botId;
+
+  factory UsageBudgetThresholdData.fromJson(Map<String, dynamic> json) => UsageBudgetThresholdData(
+        budgetId: _reqString(json, 'budget_id'),
+        period: _reqString(json, 'period'),
+        spendMicros: _reqInt(json, 'spend_micros'),
+        limitMicros: _reqInt(json, 'limit_micros'),
+        thresholdPct: _reqInt(json, 'threshold_pct'),
+        botId: _optString(json, 'bot_id'),
+      );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'budget_id': budgetId,
+        'period': period,
+        'spend_micros': spendMicros,
+        'limit_micros': limitMicros,
+        'threshold_pct': thresholdPct,
+        if (botId != null) 'bot_id': botId,
+      };
+}
+
+final class UsageBudgetThresholdEvent extends HugoEvent {
+  const UsageBudgetThresholdEvent({
+    required super.accountId,
+    required super.deviceId,
+    required super.seq,
+    required super.fence,
+    required super.at,
+    super.botId,
+    super.conversationId,
+    super.runId,
+    required this.data,
+  });
+
+  static const String eventType = 'usage.budget.threshold';
+
+  @override
+  String get type => eventType;
+
+  final UsageBudgetThresholdData data;
+
+  @override
+  Map<String, Object?> dataToJson() => data.toJson();
+}
+
+class UsageReconciledData {
+  const UsageReconciledData({
+    required this.period,
+    required this.kind,
+    required this.ledgerMicros,
+    required this.upstreamMicros,
+    required this.driftBps,
+    required this.alertRaised,
+  });
+
+  final String period;
+  final String kind;
+  final int ledgerMicros;
+  final int upstreamMicros;
+  final int driftBps;
+  final bool alertRaised;
+
+  factory UsageReconciledData.fromJson(Map<String, dynamic> json) => UsageReconciledData(
+        period: _reqString(json, 'period'),
+        kind: _reqString(json, 'kind'),
+        ledgerMicros: _reqInt(json, 'ledger_micros'),
+        upstreamMicros: _reqInt(json, 'upstream_micros'),
+        driftBps: _reqInt(json, 'drift_bps'),
+        alertRaised: _reqBool(json, 'alert_raised'),
+      );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'period': period,
+        'kind': kind,
+        'ledger_micros': ledgerMicros,
+        'upstream_micros': upstreamMicros,
+        'drift_bps': driftBps,
+        'alert_raised': alertRaised,
+      };
+}
+
+final class UsageReconciledEvent extends HugoEvent {
+  const UsageReconciledEvent({
+    required super.accountId,
+    required super.deviceId,
+    required super.seq,
+    required super.fence,
+    required super.at,
+    super.botId,
+    super.conversationId,
+    super.runId,
+    required this.data,
+  });
+
+  static const String eventType = 'usage.reconciled';
+
+  @override
+  String get type => eventType;
+
+  final UsageReconciledData data;
+
+  @override
+  Map<String, Object?> dataToJson() => data.toJson();
+}
+
 class UsageRecordedData {
   const UsageRecordedData({
     required this.accountId,
@@ -4178,9 +4716,35 @@ class UsageRecordedData {
     required this.inputTokens,
     required this.outputTokens,
     required this.costMicros,
+    this.billedCostMicros,
+    this.botId,
+    this.bytes,
+    this.cacheReadTokens,
+    this.cacheWriteTokens,
+    this.callKind,
+    this.conversationId,
+    this.embeddingTokens,
+    this.estimatedProviderCostMicros,
+    this.hostedBy,
+    this.idempotencyKey,
     this.kind,
+    this.latencyMs,
     this.ledgerId,
+    this.modelRef,
+    this.outcome,
+    this.provider,
+    this.providerCostMicros,
+    this.rateCardVersion,
+    this.reasoningTokens,
+    this.rootRunId,
+    this.runId,
     this.seconds,
+    this.selectionId,
+    this.sku,
+    this.stepIndex,
+    this.toolCallId,
+    this.totalTokens,
+    this.uncachedInputTokens,
   });
 
   final String accountId;
@@ -4188,9 +4752,35 @@ class UsageRecordedData {
   final int inputTokens;
   final int outputTokens;
   final int costMicros;
+  final int? billedCostMicros;
+  final String? botId;
+  final int? bytes;
+  final int? cacheReadTokens;
+  final int? cacheWriteTokens;
+  final String? callKind;
+  final String? conversationId;
+  final int? embeddingTokens;
+  final int? estimatedProviderCostMicros;
+  final String? hostedBy;
+  final String? idempotencyKey;
   final String? kind;
+  final int? latencyMs;
   final String? ledgerId;
+  final String? modelRef;
+  final String? outcome;
+  final String? provider;
+  final int? providerCostMicros;
+  final String? rateCardVersion;
+  final int? reasoningTokens;
+  final String? rootRunId;
+  final String? runId;
   final int? seconds;
+  final String? selectionId;
+  final String? sku;
+  final int? stepIndex;
+  final String? toolCallId;
+  final int? totalTokens;
+  final int? uncachedInputTokens;
 
   factory UsageRecordedData.fromJson(Map<String, dynamic> json) => UsageRecordedData(
         accountId: _reqString(json, 'account_id'),
@@ -4198,9 +4788,35 @@ class UsageRecordedData {
         inputTokens: _reqInt(json, 'input_tokens'),
         outputTokens: _reqInt(json, 'output_tokens'),
         costMicros: _reqInt(json, 'cost_micros'),
+        billedCostMicros: _optInt(json, 'billed_cost_micros'),
+        botId: _optString(json, 'bot_id'),
+        bytes: _optInt(json, 'bytes'),
+        cacheReadTokens: _optInt(json, 'cache_read_tokens'),
+        cacheWriteTokens: _optInt(json, 'cache_write_tokens'),
+        callKind: _optString(json, 'call_kind'),
+        conversationId: _optString(json, 'conversation_id'),
+        embeddingTokens: _optInt(json, 'embedding_tokens'),
+        estimatedProviderCostMicros: _optInt(json, 'estimated_provider_cost_micros'),
+        hostedBy: _optString(json, 'hosted_by'),
+        idempotencyKey: _optString(json, 'idempotency_key'),
         kind: _optString(json, 'kind'),
+        latencyMs: _optInt(json, 'latency_ms'),
         ledgerId: _optString(json, 'ledger_id'),
+        modelRef: _optString(json, 'model_ref'),
+        outcome: _optString(json, 'outcome'),
+        provider: _optString(json, 'provider'),
+        providerCostMicros: _optInt(json, 'provider_cost_micros'),
+        rateCardVersion: _optString(json, 'rate_card_version'),
+        reasoningTokens: _optInt(json, 'reasoning_tokens'),
+        rootRunId: _optString(json, 'root_run_id'),
+        runId: _optString(json, 'run_id'),
         seconds: _optInt(json, 'seconds'),
+        selectionId: _optString(json, 'selection_id'),
+        sku: _optString(json, 'sku'),
+        stepIndex: _optInt(json, 'step_index'),
+        toolCallId: _optString(json, 'tool_call_id'),
+        totalTokens: _optInt(json, 'total_tokens'),
+        uncachedInputTokens: _optInt(json, 'uncached_input_tokens'),
       );
 
   Map<String, Object?> toJson() => <String, Object?>{
@@ -4209,9 +4825,35 @@ class UsageRecordedData {
         'input_tokens': inputTokens,
         'output_tokens': outputTokens,
         'cost_micros': costMicros,
+        if (billedCostMicros != null) 'billed_cost_micros': billedCostMicros,
+        if (botId != null) 'bot_id': botId,
+        if (bytes != null) 'bytes': bytes,
+        if (cacheReadTokens != null) 'cache_read_tokens': cacheReadTokens,
+        if (cacheWriteTokens != null) 'cache_write_tokens': cacheWriteTokens,
+        if (callKind != null) 'call_kind': callKind,
+        if (conversationId != null) 'conversation_id': conversationId,
+        if (embeddingTokens != null) 'embedding_tokens': embeddingTokens,
+        if (estimatedProviderCostMicros != null) 'estimated_provider_cost_micros': estimatedProviderCostMicros,
+        if (hostedBy != null) 'hosted_by': hostedBy,
+        if (idempotencyKey != null) 'idempotency_key': idempotencyKey,
         if (kind != null) 'kind': kind,
+        if (latencyMs != null) 'latency_ms': latencyMs,
         if (ledgerId != null) 'ledger_id': ledgerId,
+        if (modelRef != null) 'model_ref': modelRef,
+        if (outcome != null) 'outcome': outcome,
+        if (provider != null) 'provider': provider,
+        if (providerCostMicros != null) 'provider_cost_micros': providerCostMicros,
+        if (rateCardVersion != null) 'rate_card_version': rateCardVersion,
+        if (reasoningTokens != null) 'reasoning_tokens': reasoningTokens,
+        if (rootRunId != null) 'root_run_id': rootRunId,
+        if (runId != null) 'run_id': runId,
         if (seconds != null) 'seconds': seconds,
+        if (selectionId != null) 'selection_id': selectionId,
+        if (sku != null) 'sku': sku,
+        if (stepIndex != null) 'step_index': stepIndex,
+        if (toolCallId != null) 'tool_call_id': toolCallId,
+        if (totalTokens != null) 'total_tokens': totalTokens,
+        if (uncachedInputTokens != null) 'uncached_input_tokens': uncachedInputTokens,
       };
 }
 
@@ -4242,322 +4884,6 @@ final class UsageRecordedEvent extends HugoEvent {
 String _asString(Object? v, String context) {
   if (v is String) return v;
   throw FormatException('Expected string for "$context"');
-}
-
-class ResearchBundleUpdatedData {
-  const ResearchBundleUpdatedData({
-    required this.bundleId,
-    required this.status,
-    required this.sourcesCount,
-    required this.notesCount,
-    required this.subQuestionsDone,
-    required this.subQuestionsTotal,
-    required this.artifactFormat,
-    this.artifactBlobSha,
-    this.contradictionsCount,
-    this.error,
-    this.storageTier,
-    this.title,
-  });
-
-  final String bundleId;
-  final String status;
-  final int sourcesCount;
-  final int notesCount;
-  final int subQuestionsDone;
-  final int subQuestionsTotal;
-  final String artifactFormat;
-  final String? artifactBlobSha;
-  final int? contradictionsCount;
-  final String? error;
-  final String? storageTier;
-  final String? title;
-
-  factory ResearchBundleUpdatedData.fromJson(Map<String, dynamic> json) => ResearchBundleUpdatedData(
-        bundleId: _reqString(json, 'bundle_id'),
-        status: _reqString(json, 'status'),
-        sourcesCount: _reqInt(json, 'sources_count'),
-        notesCount: _reqInt(json, 'notes_count'),
-        subQuestionsDone: _reqInt(json, 'sub_questions_done'),
-        subQuestionsTotal: _reqInt(json, 'sub_questions_total'),
-        artifactFormat: _reqString(json, 'artifact_format'),
-        artifactBlobSha: _optString(json, 'artifact_blob_sha'),
-        contradictionsCount: _optInt(json, 'contradictions_count'),
-        error: _optString(json, 'error'),
-        storageTier: _optString(json, 'storage_tier'),
-        title: _optString(json, 'title'),
-      );
-
-  Map<String, Object?> toJson() => <String, Object?>{
-        'bundle_id': bundleId,
-        'status': status,
-        'sources_count': sourcesCount,
-        'notes_count': notesCount,
-        'sub_questions_done': subQuestionsDone,
-        'sub_questions_total': subQuestionsTotal,
-        'artifact_format': artifactFormat,
-        if (artifactBlobSha != null) 'artifact_blob_sha': artifactBlobSha,
-        if (contradictionsCount != null) 'contradictions_count': contradictionsCount,
-        if (error != null) 'error': error,
-        if (storageTier != null) 'storage_tier': storageTier,
-        if (title != null) 'title': title,
-      };
-}
-
-final class ResearchBundleUpdatedEvent extends HugoEvent {
-  const ResearchBundleUpdatedEvent({
-    required super.accountId,
-    required super.deviceId,
-    required super.seq,
-    required super.fence,
-    required super.at,
-    super.botId,
-    super.conversationId,
-    super.runId,
-    required this.data,
-  });
-
-  static const String eventType = 'research.bundle.updated';
-
-  @override
-  String get type => eventType;
-
-  final ResearchBundleUpdatedData data;
-
-  @override
-  Map<String, Object?> dataToJson() => data.toJson();
-}
-
-class ModelPolicyChangedData {
-  const ModelPolicyChangedData({
-    required this.policyId,
-    required this.lockMode,
-    required this.version,
-    this.allowCustomProfileText,
-    this.allowLocalByok,
-    this.botId,
-    this.lockedProfileId,
-    this.maxCostTier,
-    this.maxReasoningEffort,
-    this.op,
-    this.roleName,
-  });
-
-  final String policyId;
-  final String lockMode;
-  final int version;
-  final bool? allowCustomProfileText;
-  final bool? allowLocalByok;
-  final String? botId;
-  final String? lockedProfileId;
-  final String? maxCostTier;
-  final String? maxReasoningEffort;
-  final String? op;
-  final String? roleName;
-
-  factory ModelPolicyChangedData.fromJson(Map<String, dynamic> json) => ModelPolicyChangedData(
-        policyId: _reqString(json, 'policy_id'),
-        lockMode: _reqString(json, 'lock_mode'),
-        version: _reqInt(json, 'version'),
-        allowCustomProfileText: _optBool(json, 'allow_custom_profile_text'),
-        allowLocalByok: _optBool(json, 'allow_local_byok'),
-        botId: _optString(json, 'bot_id'),
-        lockedProfileId: _optString(json, 'locked_profile_id'),
-        maxCostTier: _optString(json, 'max_cost_tier'),
-        maxReasoningEffort: _optString(json, 'max_reasoning_effort'),
-        op: _optString(json, 'op'),
-        roleName: _optString(json, 'role_name'),
-      );
-
-  Map<String, Object?> toJson() => <String, Object?>{
-        'policy_id': policyId,
-        'lock_mode': lockMode,
-        'version': version,
-        if (allowCustomProfileText != null) 'allow_custom_profile_text': allowCustomProfileText,
-        if (allowLocalByok != null) 'allow_local_byok': allowLocalByok,
-        if (botId != null) 'bot_id': botId,
-        if (lockedProfileId != null) 'locked_profile_id': lockedProfileId,
-        if (maxCostTier != null) 'max_cost_tier': maxCostTier,
-        if (maxReasoningEffort != null) 'max_reasoning_effort': maxReasoningEffort,
-        if (op != null) 'op': op,
-        if (roleName != null) 'role_name': roleName,
-      };
-}
-
-final class ModelPolicyChangedEvent extends HugoEvent {
-  const ModelPolicyChangedEvent({
-    required super.accountId,
-    required super.deviceId,
-    required super.seq,
-    required super.fence,
-    required super.at,
-    super.botId,
-    super.conversationId,
-    super.runId,
-    required this.data,
-  });
-
-  static const String eventType = 'model.policy.changed';
-
-  @override
-  String get type => eventType;
-
-  final ModelPolicyChangedData data;
-
-  @override
-  Map<String, Object?> dataToJson() => data.toJson();
-}
-
-class ModelProfileChangedData {
-  const ModelProfileChangedData({
-    required this.profileId,
-    required this.scope,
-    required this.version,
-    required this.op,
-    this.botId,
-    this.lockedByOrg,
-    this.ownerUserId,
-    this.slug,
-  });
-
-  final String profileId;
-  final String scope;
-  final int version;
-  final String op;
-  final String? botId;
-  final bool? lockedByOrg;
-  final String? ownerUserId;
-  final String? slug;
-
-  factory ModelProfileChangedData.fromJson(Map<String, dynamic> json) => ModelProfileChangedData(
-        profileId: _reqString(json, 'profile_id'),
-        scope: _reqString(json, 'scope'),
-        version: _reqInt(json, 'version'),
-        op: _reqString(json, 'op'),
-        botId: _optString(json, 'bot_id'),
-        lockedByOrg: _optBool(json, 'locked_by_org'),
-        ownerUserId: _optString(json, 'owner_user_id'),
-        slug: _optString(json, 'slug'),
-      );
-
-  Map<String, Object?> toJson() => <String, Object?>{
-        'profile_id': profileId,
-        'scope': scope,
-        'version': version,
-        'op': op,
-        if (botId != null) 'bot_id': botId,
-        if (lockedByOrg != null) 'locked_by_org': lockedByOrg,
-        if (ownerUserId != null) 'owner_user_id': ownerUserId,
-        if (slug != null) 'slug': slug,
-      };
-}
-
-final class ModelProfileChangedEvent extends HugoEvent {
-  const ModelProfileChangedEvent({
-    required super.accountId,
-    required super.deviceId,
-    required super.seq,
-    required super.fence,
-    required super.at,
-    super.botId,
-    super.conversationId,
-    super.runId,
-    required this.data,
-  });
-
-  static const String eventType = 'model.profile.changed';
-
-  @override
-  String get type => eventType;
-
-  final ModelProfileChangedData data;
-
-  @override
-  Map<String, Object?> dataToJson() => data.toJson();
-}
-
-class ModelSelectionResolvedData {
-  const ModelSelectionResolvedData({
-    required this.selectionId,
-    required this.conversationId,
-    required this.botId,
-    required this.modeRequested,
-    required this.resolvedTarget,
-    required this.providerScope,
-    required this.reasoningEffort,
-    required this.decisionSource,
-    this.complexity,
-    this.profileId,
-    this.routerLatencyMs,
-    this.staged,
-  });
-
-  final String selectionId;
-  final String conversationId;
-  final String botId;
-  final String modeRequested;
-  final String resolvedTarget;
-  final String providerScope;
-  final String reasoningEffort;
-  final String decisionSource;
-  final String? complexity;
-  final String? profileId;
-  final int? routerLatencyMs;
-  final bool? staged;
-
-  factory ModelSelectionResolvedData.fromJson(Map<String, dynamic> json) => ModelSelectionResolvedData(
-        selectionId: _reqString(json, 'selection_id'),
-        conversationId: _reqString(json, 'conversation_id'),
-        botId: _reqString(json, 'bot_id'),
-        modeRequested: _reqString(json, 'mode_requested'),
-        resolvedTarget: _reqString(json, 'resolved_target'),
-        providerScope: _reqString(json, 'provider_scope'),
-        reasoningEffort: _reqString(json, 'reasoning_effort'),
-        decisionSource: _reqString(json, 'decision_source'),
-        complexity: _optString(json, 'complexity'),
-        profileId: _optString(json, 'profile_id'),
-        routerLatencyMs: _optInt(json, 'router_latency_ms'),
-        staged: _optBool(json, 'staged'),
-      );
-
-  Map<String, Object?> toJson() => <String, Object?>{
-        'selection_id': selectionId,
-        'conversation_id': conversationId,
-        'bot_id': botId,
-        'mode_requested': modeRequested,
-        'resolved_target': resolvedTarget,
-        'provider_scope': providerScope,
-        'reasoning_effort': reasoningEffort,
-        'decision_source': decisionSource,
-        if (complexity != null) 'complexity': complexity,
-        if (profileId != null) 'profile_id': profileId,
-        if (routerLatencyMs != null) 'router_latency_ms': routerLatencyMs,
-        if (staged != null) 'staged': staged,
-      };
-}
-
-final class ModelSelectionResolvedEvent extends HugoEvent {
-  const ModelSelectionResolvedEvent({
-    required super.accountId,
-    required super.deviceId,
-    required super.seq,
-    required super.fence,
-    required super.at,
-    super.botId,
-    super.conversationId,
-    super.runId,
-    required this.data,
-  });
-
-  static const String eventType = 'model.selection.resolved';
-
-  @override
-  String get type => eventType;
-
-  final ModelSelectionResolvedData data;
-
-  @override
-  Map<String, Object?> dataToJson() => data.toJson();
 }
 
 String _reqString(Map<String, dynamic> json, String key) {

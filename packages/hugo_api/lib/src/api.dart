@@ -198,6 +198,12 @@ class HugoApi {
     return BotsApi(dio);
   }
 
+  /// Get BrowserApi instance, base route and serializer can be overridden by a given but be careful,
+  /// by doing that all interceptors will not be executed
+  BrowserApi getBrowserApi() {
+    return BrowserApi(dio);
+  }
+
   /// Get ChannelsApi instance, base route and serializer can be overridden by a given but be careful,
   /// by doing that all interceptors will not be executed
   ChannelsApi getChannelsApi() {
@@ -292,6 +298,12 @@ class HugoApi {
   /// by doing that all interceptors will not be executed
   MemoryApi getMemoryApi() {
     return MemoryApi(dio);
+  }
+
+  /// Get ModelsApi instance, base route and serializer can be overridden by a given but be careful,
+  /// by doing that all interceptors will not be executed
+  ModelsApi getModelsApi() {
+    return ModelsApi(dio);
   }
 
   /// Get NotificationsApi instance, base route and serializer can be overridden by a given but be careful,
@@ -394,18 +406,6 @@ class HugoApi {
   /// by doing that all interceptors will not be executed
   TunnelApi getTunnelApi() {
     return TunnelApi(dio);
-  }
-
-  /// Get BrowserApi instance, base route and serializer can be overridden by a given but be careful,
-  /// by doing that all interceptors will not be executed
-  BrowserApi getBrowserApi() {
-    return BrowserApi(dio);
-  }
-
-  /// Get ModelsApi instance, base route and serializer can be overridden by a given but be careful,
-  /// by doing that all interceptors will not be executed
-  ModelsApi getModelsApi() {
-    return ModelsApi(dio);
   }
 
   /// Get ResearchApi instance, base route and serializer can be overridden by a given but be careful,

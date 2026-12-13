@@ -4,8 +4,9 @@
     tags:
     - billing
     summary: Get balance
+    description: Returns the authenticated tenant's prepaid HUGO Cloud credit balance, reserved holds, spendable credit, and current-month HUGO Cloud spend against the active account-default budget.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: INFER-CREDITS
     security:
     - session: []
@@ -25,7 +26,15 @@
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/Balance'
-            example: {}
+            example:
+              balance_micros: 25000000
+              reserved_micros: 0
+              available_micros: 25000000
+              currency: usd
+              monthly_cloud_spend_micros: 1250000
+              monthly_limit_micros: 500000000
+              alert_threshold_pct: 80
+              hard_stop_enabled: false
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -50,8 +59,9 @@
     tags:
     - billing
     summary: List usage
+    description: Lists tenant-scoped usage ledger entries with full CR-012 token breakdown, provider/markup/billed cost separation, and HUGO Cloud vs BYOK/local attribution filters.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: INFER-CREDITS
     security:
     - session: []
@@ -62,6 +72,83 @@
     parameters:
     - $ref: '../hugo.v1.yaml#/components/parameters/Cursor'
     - $ref: '../hugo.v1.yaml#/components/parameters/Limit'
+    - name: hosted_by
+      in: query
+      description: Filter by execution/billing source (`hugo_cloud`, `byok`, `local`, or `platform_included`).
+      schema:
+        type: string
+        enum:
+        - hugo_cloud
+        - byok
+        - local
+        - platform_included
+    - name: billing_mode
+      in: query
+      description: Canonical alias for `hosted_by` (`hugo_cloud`, `byok`, `local`, `platform_included`; also accepts `platform_managed` and `tenant_byok`).
+      schema:
+        type: string
+        enum:
+        - hugo_cloud
+        - byok
+        - local
+        - platform_included
+        - platform_managed
+        - tenant_byok
+    - name: kind
+      in: query
+      description: Filter by usage kind (`llm`, `router`, `embedding`, `multimodal`, `computer`, `browser`, `routine`, `storage`, `mcp`).
+      schema:
+        type: string
+    - name: call_kind
+      in: query
+      description: Filter by call kind (`turn`, `router`, `autoreview`, `computer_mode`, `upkeep`, `compaction`, `subagent`, `resource`).
+      schema:
+        type: string
+    - name: provider
+      in: query
+      description: Filter by normalized upstream provider slug (e.g. `openai`, `anthropic`, `hugo_cloud`).
+      schema:
+        type: string
+    - name: model
+      in: query
+      description: Filter by model identifier.
+      schema:
+        type: string
+    - name: sku
+      in: query
+      description: Filter by canonical SKU identifier.
+      schema:
+        type: string
+    - name: bot_id
+      in: query
+      description: Filter by bot ULID.
+      schema:
+        type: string
+        pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+    - name: run_id
+      in: query
+      description: Filter by run ULID.
+      schema:
+        type: string
+        pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+    - name: root_run_id
+      in: query
+      description: Filter by root run ULID across subagent trees.
+      schema:
+        type: string
+        pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+    - name: from
+      in: query
+      description: Inclusive RFC3339 lower bound on `created_at`.
+      schema:
+        type: string
+        format: date-time
+    - name: to
+      in: query
+      description: Exclusive RFC3339 upper bound on `created_at`.
+      schema:
+        type: string
+        format: date-time
     responses:
       '200':
         description: OK
@@ -80,10 +167,287 @@
                 items:
                   type: array
                   items:
-                    $ref: '../hugo.v1.yaml#/components/schemas/Balance'
+                    $ref: '../hugo.v1.yaml#/components/schemas/RunUsageItem'
                 next_cursor:
                   type: string
             example:
+              items: []
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/billing/usage/summary:
+  get:
+    operationId: getUsageSummary
+    tags:
+    - billing
+    summary: Grouped usage and cost summary
+    description: Aggregates tenant usage and cost by model, SKU, call kind, usage kind, provider, hosted_by/billing_mode, bot, run, or UTC day, keeping HUGO Cloud billed charges strictly separated from BYOK estimated reference costs and local telemetry.
+    x-audience: external
+    x-status: implemented
+    x-ticket: INFER-CREDITS
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: billing
+      act: read
+    parameters:
+    - name: group_by
+      in: query
+      description: Aggregation dimension (defaults to `hosted_by`).
+      schema:
+        type: string
+        enum:
+        - model
+        - sku
+        - call_kind
+        - kind
+        - provider
+        - hosted_by
+        - bot
+        - run
+        - day
+    - name: hosted_by
+      in: query
+      schema:
+        type: string
+        enum:
+        - hugo_cloud
+        - byok
+        - local
+        - platform_included
+    - name: billing_mode
+      in: query
+      schema:
+        type: string
+        enum:
+        - hugo_cloud
+        - byok
+        - local
+        - platform_included
+        - platform_managed
+        - tenant_byok
+    - name: kind
+      in: query
+      schema:
+        type: string
+    - name: call_kind
+      in: query
+      schema:
+        type: string
+    - name: provider
+      in: query
+      schema:
+        type: string
+    - name: model
+      in: query
+      schema:
+        type: string
+    - name: sku
+      in: query
+      schema:
+        type: string
+    - name: bot_id
+      in: query
+      schema:
+        type: string
+        pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+    - name: run_id
+      in: query
+      schema:
+        type: string
+        pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+    - name: root_run_id
+      in: query
+      schema:
+        type: string
+        pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+    - name: from
+      in: query
+      schema:
+        type: string
+        format: date-time
+    - name: to
+      in: query
+      schema:
+        type: string
+        format: date-time
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/UsageSummary'
+            example:
+              group_by: hosted_by
+              total_events: 0
+              total_tokens:
+                input_tokens: 0
+                uncached_input_tokens: 0
+                cache_read_tokens: 0
+                cache_write_tokens: 0
+                output_tokens: 0
+                reasoning_tokens: 0
+                total_tokens: 0
+              total_provider_cost_micros: 0
+              total_markup_micros: 0
+              total_billed_micros: 0
+              total_estimated_provider_micros: 0
+              cloud_billed_micros: 0
+              byok_estimated_micros: 0
+              local_events: 0
+              groups: []
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/billing/usage/export:
+  get:
+    operationId: exportUsage
+    tags:
+    - billing
+    summary: Export usage ledger (CSV or JSON)
+    description: Exports tenant-scoped usage ledger rows as CSV (`format=csv`, default) or structured JSON (`format=json`) with full CR-012 billing columns.
+    x-audience: external
+    x-status: implemented
+    x-ticket: INFER-CREDITS
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: billing
+      act: read
+    parameters:
+    - name: format
+      in: query
+      description: Export format (`csv` or `json`, defaults to `csv`).
+      schema:
+        type: string
+        enum:
+        - csv
+        - json
+    - $ref: '../hugo.v1.yaml#/components/parameters/Cursor'
+    - $ref: '../hugo.v1.yaml#/components/parameters/Limit'
+    - name: hosted_by
+      in: query
+      schema:
+        type: string
+        enum:
+        - hugo_cloud
+        - byok
+        - local
+        - platform_included
+    - name: billing_mode
+      in: query
+      schema:
+        type: string
+        enum:
+        - hugo_cloud
+        - byok
+        - local
+        - platform_included
+        - platform_managed
+        - tenant_byok
+    - name: kind
+      in: query
+      schema:
+        type: string
+    - name: call_kind
+      in: query
+      schema:
+        type: string
+    - name: provider
+      in: query
+      schema:
+        type: string
+    - name: model
+      in: query
+      schema:
+        type: string
+    - name: sku
+      in: query
+      schema:
+        type: string
+    - name: bot_id
+      in: query
+      schema:
+        type: string
+        pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+    - name: run_id
+      in: query
+      schema:
+        type: string
+        pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+    - name: root_run_id
+      in: query
+      schema:
+        type: string
+        pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+    - name: from
+      in: query
+      schema:
+        type: string
+        format: date-time
+    - name: to
+      in: query
+      schema:
+        type: string
+        format: date-time
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          text/csv:
+            schema:
+              type: string
+            example: "id,at,hosted_by,kind,call_kind,provider,model,sku,input_tokens,uncached_input_tokens,cache_read_tokens,cache_write_tokens,output_tokens,reasoning_tokens,total_tokens,provider_cost_micros,markup_micros,billed_cost_micros,estimated_provider_cost_micros,outcome\n"
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/UsageExport'
+            example:
+              exported_at: "2026-12-12T00:00:00Z"
+              format: json
+              count: 0
               items: []
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
@@ -109,8 +473,9 @@
     tags:
     - billing
     summary: Create checkout
+    description: Creates a prepaid HUGO Cloud credit top-up checkout session via `ports.Billing`. Supports idempotent replay via `Idempotency-Key`.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: INFER-CREDITS
     security:
     - session: []
@@ -125,9 +490,12 @@
       content:
         application/json:
           schema:
-            type: object
-            additionalProperties: true
-          example: {}
+            $ref: '../hugo.v1.yaml#/components/schemas/CheckoutRequest'
+          example:
+            amount_micros: 25000000
+            currency: usd
+            success_url: https://hugo.localtest.me/portal/billing?checkout=success
+            cancel_url: https://hugo.localtest.me/portal/billing?checkout=cancel
     responses:
       '200':
         description: OK
@@ -139,8 +507,13 @@
         content:
           application/json:
             schema:
-              $ref: '../hugo.v1.yaml#/components/schemas/Balance'
-            example: {}
+              $ref: '../hugo.v1.yaml#/components/schemas/CheckoutSession'
+            example:
+              id: cs_test_01J00000000000000000000001
+              url: https://billing.fake.local/checkout/cs_test_01J00000000000000000000001
+              amount_micros: 25000000
+              currency: usd
+              status: open
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -165,8 +538,9 @@
     tags:
     - billing
     summary: List invoices
+    description: Lists tenant-scoped invoices ordered newest first with keyset cursor pagination.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: INFER-CREDITS
     security:
     - session: []
@@ -195,7 +569,7 @@
                 items:
                   type: array
                   items:
-                    $ref: '../hugo.v1.yaml#/components/schemas/Balance'
+                    $ref: '../hugo.v1.yaml#/components/schemas/Invoice'
                 next_cursor:
                   type: string
             example:
@@ -224,8 +598,9 @@
     tags:
     - billing
     summary: Receive billing webhook
+    description: Receives a signed billing provider webhook (`X-Hugo-Signature` or `Stripe-Signature`), verifies the HMAC signature against the configured secret, and atomically deduplicates credit top-ups and paid invoice rows by webhook event ID.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: INFER-CREDITS
     security: []
     x-public-reason: authenticated by the billing provider signature
@@ -238,7 +613,11 @@
           schema:
             type: object
             additionalProperties: true
-          example: {}
+          example:
+            id: evt_01J00000000000000000000001
+            type: checkout.session.completed
+            account_id: 01J00000000000000000000001
+            amount_micros: 25000000
     responses:
       '200':
         description: OK
@@ -250,12 +629,223 @@
         content:
           application/json:
             schema:
-              $ref: '../hugo.v1.yaml#/components/schemas/Balance'
-            example: {}
+              $ref: '../hugo.v1.yaml#/components/schemas/BillingWebhookResult'
+            example:
+              received: true
+              event_id: evt_01J00000000000000000000001
+              event_type: checkout.session.completed
+              duplicate: false
+              credited_micros: 25000000
+              balance_micros: 25000000
+              invoice_id: 01J00000000000000000000050
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
         $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/billing/budget:
+  get:
+    operationId: getBillingBudget
+    tags:
+    - billing
+    summary: Get monthly HUGO Cloud spend budget
+    description: Returns the tenant's monthly HUGO Cloud spend budget (account default and optional per-bot overrides) alongside current calendar-month `hugo_cloud` spend. BYOK and local usage are excluded from budget limits.
+    x-audience: external
+    x-status: implemented
+    x-ticket: INFER-CREDITS
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: billing
+      act: read
+    parameters:
+    - name: bot_id
+      in: query
+      description: Optional bot ULID to inspect a per-bot override budget.
+      schema:
+        type: string
+        pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/BillingBudgetResponse'
+            example:
+              period: "2026-12"
+              monthly_cloud_spend_micros: 0
+              items: []
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+  put:
+    operationId: putBillingBudget
+    tags:
+    - billing
+    summary: Create or update monthly HUGO Cloud spend budget
+    description: Creates or atomically updates an account-default or per-bot monthly HUGO Cloud spend budget with optimistic concurrency (`base_version`).
+    x-audience: external
+    x-status: implemented
+    x-ticket: INFER-CREDITS
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: billing
+      act: admin
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/PutBillingBudgetRequest'
+          example:
+            monthly_limit_micros: 500000000
+            alert_threshold_pct: 80
+            hard_stop_enabled: false
+            base_version: 0
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/UsageBudget'
+            example:
+              id: 01J00000000000000000000040
+              monthly_limit_micros: 500000000
+              alert_threshold_pct: 80
+              hard_stop_enabled: false
+              version: 1
+              updated_at: "2026-12-12T00:00:00Z"
+              created_at: "2026-12-12T00:00:00Z"
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/billing/price-list:
+  get:
+    operationId: listPriceList
+    tags:
+    - billing
+    summary: List effective HUGO Cloud rate card
+    description: Lists effective HUGO Cloud price-list SKU entries covering LLM, router, embedding, multimodal, compute, browser, routine, storage, and MCP metering.
+    x-audience: external
+    x-status: implemented
+    x-ticket: INFER-CREDITS
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: billing
+      act: read
+    parameters:
+    - name: sku_kind
+      in: query
+      description: Filter by SKU kind (`llm`, `router`, `embedding`, `multimodal`, `computer`, `browser`, `routine`, `storage`, `mcp`).
+      schema:
+        type: string
+        enum:
+        - llm
+        - router
+        - embedding
+        - multimodal
+        - computer
+        - browser
+        - routine
+        - storage
+        - mcp
+    - name: provider
+      in: query
+      description: Filter by normalized upstream provider slug.
+      schema:
+        type: string
+    - name: include_disabled
+      in: query
+      description: Include disabled SKUs when set to `true`.
+      schema:
+        type: boolean
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - items
+              properties:
+                items:
+                  type: array
+                  items:
+                    $ref: '../hugo.v1.yaml#/components/schemas/PriceListEntry'
+            example:
+              items: []
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
       '404':
         $ref: '../hugo.v1.yaml#/components/responses/NotFound'
       '409':

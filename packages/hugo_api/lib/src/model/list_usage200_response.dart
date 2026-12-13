@@ -3,6 +3,7 @@
 //
 
 // ignore_for_file: unused_element
+import 'package:hugo_api/src/model/run_usage_item.dart';
 import 'package:copy_with_extension/copy_with_extension.dart';
 import 'package:json_annotation/json_annotation.dart';
 
@@ -33,7 +34,7 @@ class ListUsage200Response {
   )
 
 
-  final List<Map<String, Object?>> items;
+  final List<RunUsageItem> items;
 
 
 

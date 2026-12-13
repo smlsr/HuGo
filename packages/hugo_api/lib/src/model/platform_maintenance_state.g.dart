@@ -17,6 +17,14 @@ abstract class _$PlatformMaintenanceStateCWProxy {
 
   PlatformMaintenanceState fleetHealth(String? fleetHealth);
 
+  PlatformMaintenanceState reason(String? reason);
+
+  PlatformMaintenanceState updatedBy(String? updatedBy);
+
+  PlatformMaintenanceState version(int? version);
+
+  PlatformMaintenanceState auditId(String? auditId);
+
   PlatformMaintenanceState updatedAt(DateTime? updatedAt);
 
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `PlatformMaintenanceState(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
@@ -31,6 +39,10 @@ abstract class _$PlatformMaintenanceStateCWProxy {
     String? cacheState,
     String? fleetVersion,
     String? fleetHealth,
+    String? reason,
+    String? updatedBy,
+    int? version,
+    String? auditId,
     DateTime? updatedAt,
   });
 }
@@ -63,6 +75,19 @@ class _$PlatformMaintenanceStateCWProxyImpl
       this(fleetHealth: fleetHealth);
 
   @override
+  PlatformMaintenanceState reason(String? reason) => this(reason: reason);
+
+  @override
+  PlatformMaintenanceState updatedBy(String? updatedBy) =>
+      this(updatedBy: updatedBy);
+
+  @override
+  PlatformMaintenanceState version(int? version) => this(version: version);
+
+  @override
+  PlatformMaintenanceState auditId(String? auditId) => this(auditId: auditId);
+
+  @override
   PlatformMaintenanceState updatedAt(DateTime? updatedAt) =>
       this(updatedAt: updatedAt);
 
@@ -79,6 +104,10 @@ class _$PlatformMaintenanceStateCWProxyImpl
     Object? cacheState = const $CopyWithPlaceholder(),
     Object? fleetVersion = const $CopyWithPlaceholder(),
     Object? fleetHealth = const $CopyWithPlaceholder(),
+    Object? reason = const $CopyWithPlaceholder(),
+    Object? updatedBy = const $CopyWithPlaceholder(),
+    Object? version = const $CopyWithPlaceholder(),
+    Object? auditId = const $CopyWithPlaceholder(),
     Object? updatedAt = const $CopyWithPlaceholder(),
   }) {
     return PlatformMaintenanceState(
@@ -102,6 +131,22 @@ class _$PlatformMaintenanceStateCWProxyImpl
           ? _value.fleetHealth
           // ignore: cast_nullable_to_non_nullable
           : fleetHealth as String?,
+      reason: reason == const $CopyWithPlaceholder()
+          ? _value.reason
+          // ignore: cast_nullable_to_non_nullable
+          : reason as String?,
+      updatedBy: updatedBy == const $CopyWithPlaceholder()
+          ? _value.updatedBy
+          // ignore: cast_nullable_to_non_nullable
+          : updatedBy as String?,
+      version: version == const $CopyWithPlaceholder()
+          ? _value.version
+          // ignore: cast_nullable_to_non_nullable
+          : version as int?,
+      auditId: auditId == const $CopyWithPlaceholder()
+          ? _value.auditId
+          // ignore: cast_nullable_to_non_nullable
+          : auditId as String?,
       updatedAt: updatedAt == const $CopyWithPlaceholder()
           ? _value.updatedAt
           // ignore: cast_nullable_to_non_nullable
@@ -133,6 +178,10 @@ PlatformMaintenanceState _$PlatformMaintenanceStateFromJson(
       cacheState: $checkedConvert('cache_state', (v) => v as String?),
       fleetVersion: $checkedConvert('fleet_version', (v) => v as String?),
       fleetHealth: $checkedConvert('fleet_health', (v) => v as String?),
+      reason: $checkedConvert('reason', (v) => v as String?),
+      updatedBy: $checkedConvert('updated_by', (v) => v as String?),
+      version: $checkedConvert('version', (v) => (v as num?)?.toInt()),
+      auditId: $checkedConvert('audit_id', (v) => v as String?),
       updatedAt: $checkedConvert(
         'updated_at',
         (v) => v == null ? null : DateTime.parse(v as String),
@@ -146,6 +195,8 @@ PlatformMaintenanceState _$PlatformMaintenanceStateFromJson(
     'cacheState': 'cache_state',
     'fleetVersion': 'fleet_version',
     'fleetHealth': 'fleet_health',
+    'updatedBy': 'updated_by',
+    'auditId': 'audit_id',
     'updatedAt': 'updated_at',
   },
 );
@@ -158,5 +209,9 @@ Map<String, dynamic> _$PlatformMaintenanceStateToJson(
   'cache_state': ?instance.cacheState,
   'fleet_version': ?instance.fleetVersion,
   'fleet_health': ?instance.fleetHealth,
+  'reason': ?instance.reason,
+  'updated_by': ?instance.updatedBy,
+  'version': ?instance.version,
+  'audit_id': ?instance.auditId,
   'updated_at': ?instance.updatedAt?.toIso8601String(),
 };

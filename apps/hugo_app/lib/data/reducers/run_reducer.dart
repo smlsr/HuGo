@@ -857,7 +857,6 @@ class RunStreamState {
       case ModelSelectionResolvedEvent():
       case PluginInstalledEvent():
       case PluginRevokedEvent():
-      case ResearchBundleUpdatedEvent():
       case RoutineFiredEvent():
       case RoutinePausedEvent():
       case RoutineRunFinishedEvent():
@@ -868,8 +867,12 @@ class RunStreamState {
       case SkillSavedEvent():
       case SkillScriptExecutedEvent():
       case TeachDraftedEvent():
+      case ResearchBundleUpdatedEvent():
       case TeachStartedEvent():
       case TeachStoppedEvent():
+      case UsageBudgetExceededEvent():
+      case UsageBudgetThresholdEvent():
+      case UsageReconciledEvent():
       case UsageRecordedEvent():
         break;
     }

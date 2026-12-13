@@ -524,6 +524,8 @@ func TestAC1_AsyncAPIEnumsAlignWithPorts(t *testing.T) {
 // AC-3: Verify deterministic event generation across Go, TypeScript, and Dart
 // matches committed files byte-for-byte and passes clean-checkout checks.
 func TestAC3_EventsGeneratorDeterministicAndMatchesCommittedOutputs(t *testing.T) {
+	t.Parallel()
+	defer acquireGenSlot()()
 	root := repoRoot(t)
 	tmpOut := t.TempDir()
 

@@ -67,12 +67,32 @@ const (
 	// + (1 publishers + 1 publisher_keys + 1 registry_plugins + 2 registry_versions) = 124 records.
 	seedOpsExpectedRecords = 124
 	// 255-xai-models.yaml (7), 165-knowledge.yaml (11), 235-storage-cache.yaml (16),
-	// and 265-client-version-policy.yaml (7) also load via seed/manifests/000-index.yaml.
+	// 265-client-version-policy.yaml (7), 170-research-bundles.yaml (17),
+	// 185-model-profiles.yaml (6), 270-platform-admin.yaml (16),
+	// 271-platform-secrets.yaml (12), 280-auth-token-policies.yaml (14),
+	// 281-google-oidc-preset.yaml (2), 282-user-profiles.yaml (4), and
+	// 283-notification-endpoints.yaml (16) also load via seed/manifests/000-index.yaml.
 	seedOpsXAIRecords           = 7
 	seedOpsKnowledgeRecords     = 11
 	seedOpsStorageRecords       = 16
 	seedOpsVersionPolicyRecords = 7
-	seedOpsFullTotal            = seedCoreExpectedTotalRecords + seedOpsXAIRecords + seedBotsExpectedRecords + seedOpsExpectedRecords + seedOpsKnowledgeRecords + seedOpsStorageRecords + seedOpsVersionPolicyRecords
+	seedOpsResearchRecords      = 17
+	seedOpsModelProfileRecords  = 6
+	seedOpsPlatformAdminRecords = 16
+	seedOpsPlatformSecretRecs   = 12
+	seedOpsTokenPolicyRecords   = 14
+	seedOpsGoogleOIDCRecords    = 2
+	seedOpsUserProfileRecords   = 4
+	seedOpsNotificationRecords  = 16
+	// Verbatim parent-FK repeats across standalone-runnable manifests (270: 1,
+	// 280: 3, 281: 1, 283: 4) are idempotent no-ops on Run #1; partial column
+	// updates (185: 1 bot, 282: 4 users) modify existing rows rather than adding
+	// net-new rows on --reset.
+	seedOpsVerbatimRepeatRecords = 9
+	seedOpsPartialUpdateRecords  = 5
+	seedOpsFullTotal             = seedCoreExpectedTotalRecords + seedOpsXAIRecords + seedBotsExpectedRecords + seedOpsExpectedRecords + seedOpsKnowledgeRecords + seedOpsStorageRecords + seedOpsVersionPolicyRecords + seedOpsResearchRecords + seedOpsModelProfileRecords + seedOpsPlatformAdminRecords + seedOpsPlatformSecretRecs + seedOpsTokenPolicyRecords + seedOpsGoogleOIDCRecords + seedOpsUserProfileRecords + seedOpsNotificationRecords
+	seedOpsFullChanged           = seedOpsFullTotal - seedOpsVerbatimRepeatRecords
+	seedOpsFullDistinctRows      = seedOpsFullChanged - seedOpsPartialUpdateRecords
 )
 
 var seedOpsManifestFiles = []string{
@@ -209,7 +229,7 @@ func (s *seedOpsSQLiteStore) Upsert(ctx context.Context, section seed.Section, r
 		_ = rows.Close()
 
 		insertMap := maps.Clone(record)
-		if _, hasIDCol := colTypes["id"]; hasIDCol {
+		if idType, hasIDCol := colTypes["id"]; hasIDCol && !strings.Contains(idType, "int") {
 			if _, hasIDVal := insertMap["id"]; !hasIDVal {
 				insertMap["id"] = seed.DeterministicULID(section.Entity, section.NaturalKey, record)
 			}
@@ -388,6 +408,8 @@ func openSeedOpsSQLite(t *testing.T) (*corestore.Store, *seedOpsSQLiteStore, *fa
 			account_id text NOT NULL REFERENCES accounts(id),
 			name text NOT NULL,
 			kind text NOT NULL,
+			endpoint_kind text,
+			notifications_enabled integer NOT NULL DEFAULT 1,
 			public_key blob NOT NULL,
 			version text,
 			last_seen_at DATETIME,
@@ -622,11 +644,320 @@ func openSeedOpsSQLite(t *testing.T) (*corestore.Store, *seedOpsSQLiteStore, *fa
 			updated_by text NOT NULL,
 			updated_at DATETIME NOT NULL
 		)`,
+		`CREATE TABLE IF NOT EXISTS research_bundles (
+			id text PRIMARY KEY,
+			account_id text NOT NULL,
+			bot_id text NOT NULL,
+			conversation_id text,
+			run_id text,
+			title text NOT NULL,
+			query text NOT NULL,
+			status text NOT NULL,
+			sub_questions text NOT NULL DEFAULT '[]',
+			contradictions text NOT NULL DEFAULT '[]',
+			artifact_blob_sha text,
+			artifact_format text NOT NULL,
+			storage_tier text NOT NULL,
+			created_at DATETIME NOT NULL,
+			updated_at DATETIME NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS gatherer_sources (
+			id text PRIMARY KEY,
+			account_id text NOT NULL,
+			bundle_id text NOT NULL REFERENCES research_bundles(id),
+			source_kind text NOT NULL,
+			uri text NOT NULL,
+			title text,
+			snapshot_blob_sha text,
+			content_hash text,
+			tainted integer NOT NULL DEFAULT 1,
+			fetched_at DATETIME NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS gatherer_notes (
+			id text PRIMARY KEY,
+			account_id text NOT NULL,
+			bundle_id text NOT NULL REFERENCES research_bundles(id),
+			source_id text REFERENCES gatherer_sources(id),
+			sub_question_idx integer NOT NULL,
+			claim text NOT NULL,
+			excerpt text NOT NULL,
+			confidence text NOT NULL,
+			created_at DATETIME NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS model_profiles (
+			id text PRIMARY KEY,
+			account_id text NOT NULL REFERENCES accounts(id),
+			scope text NOT NULL,
+			owner_user_id text NOT NULL REFERENCES users(id),
+			bot_id text REFERENCES bots(id),
+			name text NOT NULL,
+			slug text NOT NULL,
+			description text,
+			instructions text NOT NULL,
+			fallback_model_ref text NOT NULL,
+			default_reasoning_effort text NOT NULL,
+			is_default integer NOT NULL DEFAULT 0,
+			locked_by_org integer NOT NULL DEFAULT 0,
+			version integer NOT NULL DEFAULT 1,
+			created_at DATETIME NOT NULL,
+			updated_at DATETIME NOT NULL,
+			deleted_at DATETIME
+		)`,
+		`CREATE TABLE IF NOT EXISTS account_model_policies (
+			id text PRIMARY KEY,
+			account_id text NOT NULL REFERENCES accounts(id),
+			bot_id text REFERENCES bots(id),
+			role_name text,
+			lock_mode text NOT NULL,
+			locked_profile_id text REFERENCES model_profiles(id),
+			default_cloud_model text,
+			allowed_modes text NOT NULL DEFAULT '["cloud","profile","manual"]',
+			allow_custom_profile_text integer NOT NULL DEFAULT 1,
+			allow_local_byok integer NOT NULL DEFAULT 1,
+			allowed_cloud_models text NOT NULL DEFAULT '[]',
+			allowed_local_providers text NOT NULL DEFAULT '[]',
+			max_reasoning_effort text NOT NULL,
+			max_cost_tier text NOT NULL,
+			version integer NOT NULL DEFAULT 1,
+			updated_by text,
+			updated_at DATETIME NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS casbin_rule (
+			id integer PRIMARY KEY AUTOINCREMENT,
+			ptype text,
+			v0 text,
+			v1 text,
+			v2 text,
+			v3 text,
+			v4 text,
+			v5 text
+		)`,
+		`CREATE TABLE IF NOT EXISTS platform_admins (
+			id text PRIMARY KEY,
+			user_id text NOT NULL DEFAULT '',
+			email text NOT NULL UNIQUE,
+			canonical_role text NOT NULL DEFAULT 'operator',
+			role_label text NOT NULL DEFAULT 'Platform Admin',
+			alias_of text NOT NULL DEFAULT '',
+			status text NOT NULL DEFAULT 'active',
+			note text NOT NULL DEFAULT '',
+			last_active_at DATETIME,
+			created_by text NOT NULL DEFAULT 'seed',
+			created_at DATETIME NOT NULL,
+			updated_by text NOT NULL DEFAULT 'seed',
+			updated_at DATETIME NOT NULL,
+			revoked_at DATETIME,
+			revoked_by text
+		)`,
+		`CREATE TABLE IF NOT EXISTS platform_maintenance (
+			id text PRIMARY KEY,
+			maintenance_mode integer NOT NULL DEFAULT 0,
+			drain_state text NOT NULL DEFAULT 'idle',
+			cache_state text NOT NULL DEFAULT 'warm',
+			fleet_version text NOT NULL DEFAULT '0.1.0.0.dev',
+			fleet_health text NOT NULL DEFAULT 'ok',
+			reason text NOT NULL DEFAULT '',
+			updated_by text NOT NULL DEFAULT 'seed',
+			updated_at DATETIME NOT NULL,
+			version integer NOT NULL DEFAULT 1
+		)`,
+		`CREATE TABLE IF NOT EXISTS platform_config_revisions (
+			id text PRIMARY KEY,
+			component text NOT NULL,
+			revision integer NOT NULL,
+			digest text NOT NULL,
+			storage_ref text NOT NULL DEFAULT '',
+			summary text NOT NULL DEFAULT '',
+			status text NOT NULL DEFAULT 'active',
+			metadata text NOT NULL DEFAULT '{}',
+			created_by text NOT NULL DEFAULT 'seed',
+			created_at DATETIME NOT NULL,
+			applied_at DATETIME,
+			UNIQUE (component, revision)
+		)`,
+		`CREATE TABLE IF NOT EXISTS platform_admin_audit (
+			id text PRIMARY KEY,
+			at DATETIME NOT NULL,
+			actor text NOT NULL,
+			action text NOT NULL,
+			resource_type text NOT NULL,
+			resource_id text NOT NULL,
+			outcome text NOT NULL,
+			reason text NOT NULL DEFAULT '',
+			metadata text NOT NULL DEFAULT '{}',
+			hash_prev text NOT NULL,
+			hash text NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS platform_secrets (
+			id text PRIMARY KEY,
+			name text NOT NULL UNIQUE,
+			plane text NOT NULL DEFAULT 'platform_managed',
+			provider text NOT NULL,
+			service text NOT NULL DEFAULT 'bifrost',
+			secret_ref text NOT NULL DEFAULT '',
+			fingerprint text NOT NULL,
+			active_version integer NOT NULL DEFAULT 1,
+			status text NOT NULL DEFAULT 'active',
+			health text NOT NULL DEFAULT 'ok',
+			ciphertext blob,
+			dek_wrapped blob,
+			kms_key_version text NOT NULL DEFAULT '',
+			rotated_at DATETIME,
+			revoked_at DATETIME,
+			created_by text NOT NULL DEFAULT 'seed',
+			updated_by text NOT NULL DEFAULT 'seed',
+			created_at DATETIME NOT NULL,
+			updated_at DATETIME NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS platform_secret_versions (
+			id text PRIMARY KEY,
+			secret_id text NOT NULL REFERENCES platform_secrets(id) ON DELETE CASCADE,
+			version_num integer NOT NULL,
+			secret_ref text NOT NULL DEFAULT '',
+			fingerprint text NOT NULL,
+			ciphertext blob,
+			dek_wrapped blob,
+			kms_key_version text NOT NULL DEFAULT '',
+			status text NOT NULL DEFAULT 'active',
+			created_by text NOT NULL DEFAULT 'seed',
+			created_at DATETIME NOT NULL,
+			revoked_at DATETIME,
+			revoked_by text,
+			UNIQUE (secret_id, version_num)
+		)`,
+		`CREATE TABLE IF NOT EXISTS platform_token_policies (
+			token_class text PRIMARY KEY,
+			min_access_ttl_sec integer NOT NULL,
+			max_access_ttl_sec integer NOT NULL,
+			default_access_ttl_sec integer NOT NULL,
+			min_max_lifetime_sec integer NOT NULL DEFAULT 300,
+			max_max_lifetime_sec integer NOT NULL,
+			default_max_lifetime_sec integer NOT NULL,
+			min_idle_expiry_sec integer NOT NULL DEFAULT 60,
+			max_idle_expiry_sec integer NOT NULL DEFAULT 31536000,
+			default_idle_expiry_sec integer NOT NULL,
+			reauth_grace_sec integer NOT NULL DEFAULT 300,
+			updated_by text NOT NULL DEFAULT 'system',
+			updated_at DATETIME NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS token_policies (
+			id text PRIMARY KEY,
+			account_id text NOT NULL REFERENCES accounts(id),
+			token_class text NOT NULL,
+			access_ttl_sec integer NOT NULL,
+			max_lifetime_sec integer NOT NULL,
+			idle_expiry_sec integer NOT NULL,
+			reauth_grace_sec integer NOT NULL DEFAULT 300,
+			version integer NOT NULL DEFAULT 1,
+			updated_by text,
+			updated_at DATETIME NOT NULL,
+			UNIQUE (account_id, token_class)
+		)`,
+		`CREATE TABLE IF NOT EXISTS reauth_requests (
+			id text PRIMARY KEY,
+			account_id text NOT NULL REFERENCES accounts(id),
+			user_id text NOT NULL REFERENCES users(id),
+			token_class text NOT NULL,
+			device_id text REFERENCES devices(id),
+			bot_id text,
+			run_id text,
+			challenge_hash text NOT NULL,
+			idempotency_hash text,
+			reason text NOT NULL,
+			status text NOT NULL,
+			approved_by text,
+			approved_at DATETIME,
+			expires_at DATETIME NOT NULL,
+			consumed_at DATETIME,
+			created_at DATETIME NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS push_tokens (
+			id text PRIMARY KEY,
+			account_id text NOT NULL REFERENCES accounts(id),
+			user_id text NOT NULL REFERENCES users(id),
+			device_id text REFERENCES devices(id),
+			platform text NOT NULL,
+			endpoint_kind text,
+			token text NOT NULL,
+			notifications_enabled integer NOT NULL DEFAULT 1,
+			device_label text,
+			last_seen_at DATETIME,
+			disabled_at DATETIME,
+			created_at DATETIME NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS notifications (
+			id text PRIMARY KEY,
+			account_id text NOT NULL REFERENCES accounts(id),
+			scope text NOT NULL,
+			target_user_id text REFERENCES users(id),
+			target_device_id text REFERENCES devices(id),
+			sender_actor text NOT NULL DEFAULT '',
+			title text NOT NULL,
+			body text NOT NULL,
+			icon_url text,
+			image_url text,
+			action_url text,
+			metadata text NOT NULL DEFAULT '{}',
+			priority text NOT NULL DEFAULT 'normal',
+			category text,
+			idempotency_key text,
+			delivered_count integer NOT NULL DEFAULT 0,
+			failed_count integer NOT NULL DEFAULT 0,
+			skipped_companion_count integer NOT NULL DEFAULT 0,
+			read_at DATETIME,
+			created_at DATETIME NOT NULL
+		)`,
 		`PRAGMA foreign_keys = ON`,
 	}
 	for _, stmt := range cloudDDL {
 		if _, err := store.SQLDB().ExecContext(ctx, stmt); err != nil {
 			t.Fatalf("exec cloud DDL: %v\n%s", err, stmt)
+		}
+	}
+	additiveCols := []struct {
+		table, col, def string
+	}{
+		{"bots", "default_selection", "text"},
+		{"devices", "endpoint_kind", "text"},
+		{"devices", "notifications_enabled", "integer NOT NULL DEFAULT 1"},
+		{"users", "avatar_url", "text"},
+		{"users", "locale", "text"},
+		{"users", "timezone", "text"},
+		{"users", "bio", "text"},
+		{"users", "job_title", "text"},
+		{"users", "notification_preferences", "text NOT NULL DEFAULT '{}'"},
+		{"users", "profile_version", "integer NOT NULL DEFAULT 1"},
+		{"users", "updated_at", "DATETIME"},
+		{"oidc_providers", "provider_preset", "text NOT NULL DEFAULT 'custom'"},
+		{"oidc_providers", "jit_provision", "integer NOT NULL DEFAULT 0"},
+		{"oidc_providers", "jit_default_plan_id", "text NOT NULL DEFAULT 'free'"},
+		{"oidc_providers", "allowed_email_domains", "text NOT NULL DEFAULT '[]'"},
+		{"push_tokens", "device_id", "text"},
+		{"push_tokens", "endpoint_kind", "text"},
+		{"push_tokens", "notifications_enabled", "integer NOT NULL DEFAULT 1"},
+		{"push_tokens", "device_label", "text"},
+		{"push_tokens", "last_seen_at", "DATETIME"},
+		{"push_tokens", "disabled_at", "DATETIME"},
+	}
+	for _, ac := range additiveCols {
+		rows, err := store.SQLDB().QueryContext(ctx, fmt.Sprintf(`PRAGMA table_info("%s")`, ac.table))
+		if err != nil {
+			t.Fatalf("pragma table_info(%s): %v", ac.table, err)
+		}
+		found := false
+		for rows.Next() {
+			var cid, notNull, pk int
+			var name, colType string
+			var dflt sql.NullString
+			if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err == nil && name == ac.col {
+				found = true
+			}
+		}
+		_ = rows.Close()
+		if !found {
+			if _, err := store.SQLDB().ExecContext(ctx, fmt.Sprintf(`ALTER TABLE "%s" ADD COLUMN "%s" %s`, ac.table, ac.col, ac.def)); err != nil {
+				t.Fatalf("alter table %s add %s: %v", ac.table, ac.col, err)
+			}
 		}
 	}
 
@@ -658,14 +989,15 @@ func TestSEEDOPS_AC1_EmptyDBDevicesComputersApprovalsAuditBillingRegistry(t *tes
 	if err != nil {
 		t.Fatalf("Runner.Run: %v", err)
 	}
-	if rep.TotalRecords != seedOpsFullTotal || rep.RowsChanged != seedOpsFullTotal {
+	if rep.TotalRecords != seedOpsFullTotal || rep.RowsChanged != seedOpsFullChanged {
 		t.Fatalf("Run #1 = (total=%d, changed=%d), want (%d, %d)",
-			rep.TotalRecords, rep.RowsChanged, seedOpsFullTotal, seedOpsFullTotal)
+			rep.TotalRecords, rep.RowsChanged, seedOpsFullTotal, seedOpsFullChanged)
 	}
 
-	// Verify exact row counts for every SEED-OPS table (plus combined price_list).
+	// Verify exact row counts for every SEED-OPS table (plus combined price_list
+	// and 5 human notification endpoints seeded by 283-notification-endpoints.yaml).
 	wantCounts := map[string]int{
-		"devices":           2,
+		"devices":           7,
 		"computers":         2,
 		"approvals":         7,
 		"audit_events":      50,
@@ -704,8 +1036,8 @@ func TestSEEDOPS_AC1_EmptyDBDevicesComputersApprovalsAuditBillingRegistry(t *tes
 	if err != nil {
 		t.Fatalf("devices.List(acme): %v", err)
 	}
-	if len(devPage.Items) != 2 {
-		t.Fatalf("acme devices count = %d, want 2", len(devPage.Items))
+	if len(devPage.Items) != 7 {
+		t.Fatalf("acme devices count = %d, want 7", len(devPage.Items))
 	}
 	hostDev, err := devStore.Devices.Get(acmeCtx, seedOpsHostDeviceID)
 	if err != nil {
@@ -1176,8 +1508,8 @@ func TestSEEDOPS_AC2_IdempotentSecondRunZeroChanges(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run #1: %v", err)
 	}
-	if r1.RowsChanged != seedOpsFullTotal {
-		t.Fatalf("Run #1 rowsChanged = %d, want %d", r1.RowsChanged, seedOpsFullTotal)
+	if r1.RowsChanged != seedOpsFullChanged {
+		t.Fatalf("Run #1 rowsChanged = %d, want %d", r1.RowsChanged, seedOpsFullChanged)
 	}
 
 	r2, err := runner.Run(ctx, seed.RunOptions{})
@@ -1225,8 +1557,8 @@ func TestSEEDOPS_AC2_IdempotentSecondRunZeroChanges(t *testing.T) {
 		if err != nil {
 			t.Fatalf("pg Run #1 (--reset clean baseline): %v", err)
 		}
-		if pgR1.RowsChanged != seedOpsFullTotal {
-			t.Fatalf("pg Run #1 rowsChanged = %d, want %d", pgR1.RowsChanged, seedOpsFullTotal)
+		if pgR1.RowsChanged != seedOpsFullChanged {
+			t.Fatalf("pg Run #1 rowsChanged = %d, want %d", pgR1.RowsChanged, seedOpsFullChanged)
 		}
 		pgR2, err := pgRunner.Run(ctx, seed.RunOptions{})
 		if err != nil {
@@ -1244,9 +1576,9 @@ func TestSEEDOPS_AC2_IdempotentSecondRunZeroChanges(t *testing.T) {
 		if err != nil {
 			t.Fatalf("pg Run --reset: %v", err)
 		}
-		if pgReset.RowsReset < seedOpsFullTotal || pgReset.RowsChanged != seedOpsFullTotal {
+		if pgReset.RowsReset < seedOpsFullDistinctRows || pgReset.RowsChanged != seedOpsFullChanged {
 			t.Fatalf("pg Run --reset = (reset=%d, changed=%d), want (>=[%d], %d)",
-				pgReset.RowsReset, pgReset.RowsChanged, seedOpsFullTotal, seedOpsFullTotal)
+				pgReset.RowsReset, pgReset.RowsChanged, seedOpsFullDistinctRows, seedOpsFullChanged)
 		}
 		pgR3, err := pgRunner.Run(ctx, seed.RunOptions{})
 		if err != nil {
@@ -1315,8 +1647,8 @@ func TestSEEDOPS_AC3_ResetRestoresCanonicalStateAndOwnerAcmeUsable(t *testing.T)
 	if err != nil {
 		t.Fatalf("Runner.Run(--reset): %v", err)
 	}
-	if resetRep.RowsChanged != seedOpsFullTotal {
-		t.Fatalf("Reset rowsChanged = %d, want %d", resetRep.RowsChanged, seedOpsFullTotal)
+	if resetRep.RowsChanged != seedOpsFullChanged {
+		t.Fatalf("Reset rowsChanged = %d, want %d", resetRep.RowsChanged, seedOpsFullChanged)
 	}
 	followUp, err := runner.Run(ctx, seed.RunOptions{})
 	if err != nil {

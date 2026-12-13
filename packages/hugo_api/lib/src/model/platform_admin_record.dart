@@ -22,13 +22,31 @@ class PlatformAdminRecord {
 
      this.id,
 
+     this.userId,
+
      this.email,
 
+     this.canonicalRole,
+
      this.roleLabel,
+
+     this.status,
+
+     this.aliasOf,
+
+     this.note,
 
      this.lastActiveAt,
 
      this.isLastActiveAdmin,
+
+     this.createdAt,
+
+     this.updatedAt,
+
+     this.revokedAt,
+
+     this.auditId,
   });
 
   @JsonKey(
@@ -40,6 +58,19 @@ class PlatformAdminRecord {
 
 
   final String? id;
+
+
+
+      /// Canonical `users.id` bound to the platform `operator` grant.
+  @JsonKey(
+    
+    name: r'user_id',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? userId;
 
 
 
@@ -55,6 +86,20 @@ class PlatformAdminRecord {
 
 
 
+      /// Canonical Casbin role name (`operator`).
+  @JsonKey(
+    
+    name: r'canonical_role',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? canonicalRole;
+
+
+
+      /// User-facing product label (`Platform Admin` when active, `revoked` when removed).
   @JsonKey(
     
     name: r'role_label',
@@ -64,6 +109,44 @@ class PlatformAdminRecord {
 
 
   final String? roleLabel;
+
+
+
+      /// Lifecycle status (`active` or `revoked`).
+  @JsonKey(
+    
+    name: r'status',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? status;
+
+
+
+      /// Optional compatibility persona email this record aliases (e.g. `operator@hugo.test`).
+  @JsonKey(
+    
+    name: r'alias_of',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? aliasOf;
+
+
+
+  @JsonKey(
+    
+    name: r'note',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? note;
 
 
 
@@ -79,6 +162,7 @@ class PlatformAdminRecord {
 
 
 
+      /// True when this record is the sole active Platform Admin protected against removal.
   @JsonKey(
     
     name: r'is_last_active_admin',
@@ -91,23 +175,90 @@ class PlatformAdminRecord {
 
 
 
+  @JsonKey(
+    
+    name: r'created_at',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final DateTime? createdAt;
+
+
+
+  @JsonKey(
+    
+    name: r'updated_at',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final DateTime? updatedAt;
+
+
+
+  @JsonKey(
+    
+    name: r'revoked_at',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final DateTime? revokedAt;
+
+
+
+      /// Immutable platform admin audit row identifier for the latest mutation.
+  @JsonKey(
+    
+    name: r'audit_id',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? auditId;
+
+
+
 
 
     @override
     bool operator ==(Object other) => identical(this, other) || other is PlatformAdminRecord &&
       other.id == id &&
+      other.userId == userId &&
       other.email == email &&
+      other.canonicalRole == canonicalRole &&
       other.roleLabel == roleLabel &&
+      other.status == status &&
+      other.aliasOf == aliasOf &&
+      other.note == note &&
       other.lastActiveAt == lastActiveAt &&
-      other.isLastActiveAdmin == isLastActiveAdmin;
+      other.isLastActiveAdmin == isLastActiveAdmin &&
+      other.createdAt == createdAt &&
+      other.updatedAt == updatedAt &&
+      other.revokedAt == revokedAt &&
+      other.auditId == auditId;
 
     @override
     int get hashCode =>
         id.hashCode +
+        userId.hashCode +
         email.hashCode +
+        canonicalRole.hashCode +
         roleLabel.hashCode +
+        status.hashCode +
+        aliasOf.hashCode +
+        note.hashCode +
         lastActiveAt.hashCode +
-        isLastActiveAdmin.hashCode;
+        isLastActiveAdmin.hashCode +
+        createdAt.hashCode +
+        updatedAt.hashCode +
+        revokedAt.hashCode +
+        auditId.hashCode;
 
   factory PlatformAdminRecord.fromJson(Map<String, dynamic> json) => _$PlatformAdminRecordFromJson(json);
 

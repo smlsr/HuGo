@@ -1,0 +1,198 @@
+# CAP-RESEARCH-GATHERER demo seed manifest (docs/spec/SEED.md).
+# Completed Acme `atlas` Research Bundle ("Q4 Competitive Landscape") with
+# 4 sub-questions, 8 cited tainted sources, contradiction check, and compiled
+# Markdown/HTML/PDF artifact reference. Idempotent by natural key.
+version: 1
+name: research-bundles
+sections:
+  - entity: research_bundles
+    natural_key: [account_id, bot_id, title]
+    tenant_scoped: true
+    records:
+      - id: "01J0RBND000000000000000001"
+        account_id: "01J0ACME000000000000000001"
+        bot_id: "01J0ATLS000000000000000001"
+        conversation_id: "01J0CONV000000000000000001"
+        run_id: "01J0RUN0000000000000000001"
+        title: "Q4 Competitive Landscape"
+        query: "Compare enterprise agent orchestration platforms on Q4 revenue, pricing, security compliance, and latency benchmarks."
+        status: "done"
+        sub_questions:
+          - "What are the reported Q4 revenue figures and market share estimates for leading enterprise agent orchestrators?"
+          - "How do per-seat and consumption pricing tiers compare across enterprise deployments?"
+          - "Which platforms provide SOC 2 Type II, HIPAA compliance, and untrusted-content taint enforcement?"
+          - "What are the measured p99 latency and offline failover benchmarks?"
+        contradictions:
+          - topic: "Q4 Revenue"
+            claim_a: "Competitor Alpha Q4 revenue reached $120M per press release."
+            source_a: "Competitor Alpha Q4 Press Release"
+            claim_b: "Independent analyst filing estimates Competitor Alpha Q4 revenue at $85M."
+            source_b: "Gartner/Analyst Q4 Market Filing"
+            resolution: "Unresolved figure discrepancy ($120M vs $85M); verify against audited annual filing."
+        artifact_blob_sha: "sha256:6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b"
+        artifact_format: "md"
+        storage_tier: "cloud"
+        created_at: "2026-12-10T14:00:00Z"
+        updated_at: "2026-12-10T14:04:12Z"
+
+  - entity: gatherer_sources
+    natural_key: [account_id, bundle_id, uri]
+    tenant_scoped: true
+    records:
+      - id: "01J0GSRC000000000000000001"
+        account_id: "01J0ACME000000000000000001"
+        bundle_id: "01J0RBND000000000000000001"
+        source_kind: "web"
+        uri: "https://news.competitor-alpha.example/q4-results"
+        title: "Competitor Alpha Q4 Press Release"
+        snapshot_blob_sha: "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+        content_hash: "1111111111111111111111111111111111111111111111111111111111111111"
+        tainted: true
+        fetched_at: "2026-12-10T14:01:02Z"
+      - id: "01J0GSRC000000000000000002"
+        account_id: "01J0ACME000000000000000001"
+        bundle_id: "01J0RBND000000000000000001"
+        source_kind: "doc"
+        uri: "doc://acme/research/q4-analyst-filing-2026.pdf"
+        title: "Gartner/Analyst Q4 Market Filing"
+        snapshot_blob_sha: "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+        content_hash: "2222222222222222222222222222222222222222222222222222222222222222"
+        tainted: true
+        fetched_at: "2026-12-10T14:01:05Z"
+      - id: "01J0GSRC000000000000000003"
+        account_id: "01J0ACME000000000000000001"
+        bundle_id: "01J0RBND000000000000000001"
+        source_kind: "web"
+        uri: "https://pricing.competitor-alpha.example/enterprise"
+        title: "Competitor Alpha Enterprise Pricing Page"
+        snapshot_blob_sha: "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+        content_hash: "3333333333333333333333333333333333333333333333333333333333333333"
+        tainted: true
+        fetched_at: "2026-12-10T14:01:12Z"
+      - id: "01J0GSRC000000000000000004"
+        account_id: "01J0ACME000000000000000001"
+        bundle_id: "01J0RBND000000000000000001"
+        source_kind: "mcp"
+        uri: "mcp://crm-intel/accounts/enterprise-quotes-q4"
+        title: "CRM Enterprise Quotes Digest"
+        snapshot_blob_sha: "sha256:4444444444444444444444444444444444444444444444444444444444444444"
+        content_hash: "4444444444444444444444444444444444444444444444444444444444444444"
+        tainted: true
+        fetched_at: "2026-12-10T14:01:19Z"
+      - id: "01J0GSRC000000000000000005"
+        account_id: "01J0ACME000000000000000001"
+        bundle_id: "01J0RBND000000000000000001"
+        source_kind: "web"
+        uri: "https://trust.competitor-beta.example/compliance"
+        title: "Competitor Beta Trust Center"
+        snapshot_blob_sha: "sha256:5555555555555555555555555555555555555555555555555555555555555555"
+        content_hash: "5555555555555555555555555555555555555555555555555555555555555555"
+        tainted: true
+        fetched_at: "2026-12-10T14:01:28Z"
+      - id: "01J0GSRC000000000000000006"
+        account_id: "01J0ACME000000000000000001"
+        bundle_id: "01J0RBND000000000000000001"
+        source_kind: "mail"
+        uri: "mail://acme.test/threads/security-review-q4-2026"
+        title: "Security Architecture Review Thread"
+        snapshot_blob_sha: "sha256:6666666666666666666666666666666666666666666666666666666666666666"
+        content_hash: "6666666666666666666666666666666666666666666666666666666666666666"
+        tainted: true
+        fetched_at: "2026-12-10T14:01:36Z"
+      - id: "01J0GSRC000000000000000007"
+        account_id: "01J0ACME000000000000000001"
+        bundle_id: "01J0RBND000000000000000001"
+        source_kind: "file"
+        uri: "file://workspace/benchmarks/q4-latency-report.csv"
+        title: "Internal Q4 Latency Benchmark CSV"
+        snapshot_blob_sha: "sha256:7777777777777777777777777777777777777777777777777777777777777777"
+        content_hash: "7777777777777777777777777777777777777777777777777777777777777777"
+        tainted: true
+        fetched_at: "2026-12-10T14:01:44Z"
+      - id: "01J0GSRC000000000000000008"
+        account_id: "01J0ACME000000000000000001"
+        bundle_id: "01J0RBND000000000000000001"
+        source_kind: "mcp"
+        uri: "mcp://telemetry-archive/benchmarks/offline-failover-q4"
+        title: "Offline Failover Telemetry Summary"
+        snapshot_blob_sha: "sha256:8888888888888888888888888888888888888888888888888888888888888888"
+        content_hash: "8888888888888888888888888888888888888888888888888888888888888888"
+        tainted: true
+        fetched_at: "2026-12-10T14:01:51Z"
+
+  - entity: gatherer_notes
+    natural_key: [account_id, bundle_id, source_id, sub_question_idx]
+    tenant_scoped: true
+    records:
+      - id: "01J0GNOT000000000000000001"
+        account_id: "01J0ACME000000000000000001"
+        bundle_id: "01J0RBND000000000000000001"
+        source_id: "01J0GSRC000000000000000001"
+        sub_question_idx: 0
+        claim: "Q4 Revenue: Competitor Alpha reported $120M in Q4 revenue."
+        excerpt: "Competitor Alpha Q4 press release states $120M quarterly revenue across enterprise accounts."
+        confidence: "high"
+        created_at: "2026-12-10T14:02:01Z"
+      - id: "01J0GNOT000000000000000002"
+        account_id: "01J0ACME000000000000000001"
+        bundle_id: "01J0RBND000000000000000001"
+        source_id: "01J0GSRC000000000000000002"
+        sub_question_idx: 0
+        claim: "Q4 Revenue: Independent analyst filing estimates Competitor Alpha Q4 revenue at $85M."
+        excerpt: "Adjusted recurring bookings place Competitor Alpha Q4 recognized revenue near $85M."
+        confidence: "high"
+        created_at: "2026-12-10T14:02:04Z"
+      - id: "01J0GNOT000000000000000003"
+        account_id: "01J0ACME000000000000000001"
+        bundle_id: "01J0RBND000000000000000001"
+        source_id: "01J0GSRC000000000000000003"
+        sub_question_idx: 1
+        claim: "Enterprise Pricing: Competitor Alpha lists $65 per seat monthly plus usage credits."
+        excerpt: "Published enterprise plan starts at $65/seat/month with metered browser minutes."
+        confidence: "high"
+        created_at: "2026-12-10T14:02:10Z"
+      - id: "01J0GNOT000000000000000004"
+        account_id: "01J0ACME000000000000000001"
+        bundle_id: "01J0RBND000000000000000001"
+        source_id: "01J0GSRC000000000000000004"
+        sub_question_idx: 1
+        claim: "Enterprise Pricing: Observed volume discounts average 18% on 500+ seat commitments."
+        excerpt: "Q4 CRM win/loss records show 18% average enterprise discounting above 500 seats."
+        confidence: "medium"
+        created_at: "2026-12-10T14:02:15Z"
+      - id: "01J0GNOT000000000000000005"
+        account_id: "01J0ACME000000000000000001"
+        bundle_id: "01J0RBND000000000000000001"
+        source_id: "01J0GSRC000000000000000005"
+        sub_question_idx: 2
+        claim: "SOC 2 Compliance: Competitor Beta holds SOC 2 Type II certification and HIPAA BAA availability."
+        excerpt: "Trust portal confirms annual SOC 2 Type II attestation and HIPAA enterprise addendum."
+        confidence: "high"
+        created_at: "2026-12-10T14:02:22Z"
+      - id: "01J0GNOT000000000000000006"
+        account_id: "01J0ACME000000000000000001"
+        bundle_id: "01J0RBND000000000000000001"
+        source_id: "01J0GSRC000000000000000006"
+        sub_question_idx: 2
+        claim: "Security Posture: Neither competitor enforces sticky untrusted-content taint blocking on write tools."
+        excerpt: "Internal review thread notes prompt-injection taint guards remain unique to HuGo POL-TAINT."
+        confidence: "high"
+        created_at: "2026-12-10T14:02:29Z"
+      - id: "01J0GNOT000000000000000007"
+        account_id: "01J0ACME000000000000000001"
+        bundle_id: "01J0RBND000000000000000001"
+        source_id: "01J0GSRC000000000000000007"
+        sub_question_idx: 3
+        claim: "P99 Latency: Median tool orchestration p99 latency measured at 210ms on local host runtime."
+        excerpt: "Q4 benchmark harness recorded 210ms p99 dispatch latency for local hugod tool execution."
+        confidence: "high"
+        created_at: "2026-12-10T14:02:35Z"
+      - id: "01J0GNOT000000000000000008"
+        account_id: "01J0ACME000000000000000001"
+        bundle_id: "01J0RBND000000000000000001"
+        source_id: "01J0GSRC000000000000000008"
+        sub_question_idx: 3
+        claim: "Offline Failover: Local SQLite event log preserved 100% of research artifacts during 45-minute WAN outage."
+        excerpt: "Telemetry archive confirms zero lost artifacts during simulated cloud disconnect."
+        confidence: "high"
+        created_at: "2026-12-10T14:02:41Z"

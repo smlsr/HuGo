@@ -76,46 +76,39 @@ func TestPlannedRouterReturns501ProblemJSON(t *testing.T) {
 		wantTicketID string
 	}{
 		{
-			name:         "listInvoices",
+			name:         "getPlatformOtelStatus",
 			method:       http.MethodGet,
-			target:       "/api/v1/billing/invoices",
-			wantOpID:     "ListInvoices",
-			wantTicketID: "INFER-CREDITS",
+			target:       "/api/v1/platform/otel/status",
+			wantOpID:     "GetPlatformOtelStatus",
+			wantTicketID: "CR-014",
 		},
 		{
-			name:         "createCheckout_empty_body",
+			name:         "putPlatformOtelConfig",
+			method:       http.MethodPut,
+			target:       "/api/v1/platform/otel/config",
+			wantOpID:     "PutPlatformOtelConfig",
+			wantTicketID: "CR-014",
+		},
+		{
+			name:         "reloadPlatformOtelConfig",
 			method:       http.MethodPost,
-			target:       "/api/v1/billing/checkout",
-			wantOpID:     "CreateCheckout",
-			wantTicketID: "INFER-CREDITS",
+			target:       "/api/v1/platform/otel/reload",
+			wantOpID:     "ReloadPlatformOtelConfig",
+			wantTicketID: "CR-014",
 		},
 		{
-			name:         "getNotification_with_path_param",
+			name:         "getPlatformBifrostStatus",
 			method:       http.MethodGet,
-			target:       "/api/v1/notifications/01J00000000000000000000000",
-			wantOpID:     "GetNotification",
-			wantTicketID: "CAP-NOTIFY-UNIVERSAL",
+			target:       "/api/v1/platform/bifrost/status",
+			wantOpID:     "GetPlatformBifrostStatus",
+			wantTicketID: "CR-014",
 		},
 		{
-			name:         "revokeMyToken",
-			method:       http.MethodDelete,
-			target:       "/api/v1/me/tokens/01J00000000000000000000000",
-			wantOpID:     "RevokeMyToken",
-			wantTicketID: "CAP-USER-PROFILE",
-		},
-		{
-			name:         "colon_action_webhook_rotate",
-			method:       http.MethodPost,
-			target:       "/api/v1/routines/01J00000000000000000000000/webhook:rotate",
-			wantOpID:     "RotateRoutineWebhook",
-			wantTicketID: "RTN-WEBHOOK",
-		},
-		{
-			name:         "billing_balance",
-			method:       http.MethodGet,
-			target:       "/api/v1/billing/balance",
-			wantOpID:     "GetBalance",
-			wantTicketID: "INFER-CREDITS",
+			name:         "putPlatformBifrostProviderSecret_with_path_param",
+			method:       http.MethodPut,
+			target:       "/api/v1/platform/bifrost/providers/openai/secret",
+			wantOpID:     "PutPlatformBifrostProviderSecret",
+			wantTicketID: "CR-014",
 		},
 	}
 
@@ -362,7 +355,7 @@ func TestPlannedRouterMiddlewaresRunInOrderBeforeParamBinding(t *testing.T) {
 
 		// Unauthenticated request to a planned route must also hit auth middleware (401) before 501 PlannedMiddleware.
 		recPlannedUnauth := httptest.NewRecorder()
-		r.ServeHTTP(recPlannedUnauth, httptest.NewRequest(http.MethodPost, "/api/v1/billing/checkout", nil))
+		r.ServeHTTP(recPlannedUnauth, httptest.NewRequest(http.MethodGet, "/api/v1/platform/otel/status", nil))
 		if recPlannedUnauth.Code != http.StatusUnauthorized {
 			t.Fatalf("unauthenticated planned route status = %d, want 401; body=%s", recPlannedUnauth.Code, recPlannedUnauth.Body.String())
 		}
@@ -378,9 +371,21 @@ func TestPlannedRouterMiddlewaresRunInOrderBeforeParamBinding(t *testing.T) {
 	})
 
 	t.Run("planned_middleware_runs_before_param_binding_on_planned_route", func(t *testing.T) {
-		r := NewPlannedRouter()
+		spec, err := GetSpec()
+		if err != nil {
+			t.Fatalf("GetSpec() error: %v", err)
+		}
+		botsPath := spec.Paths.Find("/api/v1/bots")
+		if botsPath == nil || botsPath.Get == nil {
+			t.Fatalf("missing GET /api/v1/bots in embedded spec")
+		}
+		botsPath.Get.Extensions["x-status"] = StatusPlanned
+		botsPath.Get.Extensions["x-ticket"] = "API-BOTS"
+
+		r := chi.NewRouter()
+		MountPlanned(r, Unimplemented{}, WithPlannedSpec(spec))
 		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/billing/invoices?limit=not-an-integer", nil))
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/bots?limit=not-an-integer", nil))
 		if rec.Code != http.StatusNotImplemented {
 			t.Fatalf("planned route with bad query status = %d, want 501; body=%s", rec.Code, rec.Body.String())
 		}
