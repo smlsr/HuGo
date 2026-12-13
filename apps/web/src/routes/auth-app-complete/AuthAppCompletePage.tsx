@@ -13,7 +13,12 @@ import {
 } from '../../components/ui';
 import { useApiClient } from '../../app/api';
 import { useOnlineStatus, usePermissions } from '../../app/auth';
-import { takePendingHandoff } from './pendingHandoff';
+import {
+  captureHandoffKeyFromFragment,
+  clearHandoffKey,
+  peekHandoffKey,
+  takePendingHandoff,
+} from './pendingHandoff';
 import {
   DEEP_LINK_CALLBACK_URL,
   postToLoopback,
@@ -38,6 +43,8 @@ type DeliveryPhase =
 export interface AuthAppCompletePageProps {
   /** Handoff ULID from `/auth/app-complete?handoff=<id>`. */
   handoffId?: string;
+  /** Optional explicit client `handoff_key` override (otherwise read from `#handoff_key` / `sessionStorage`). */
+  handoffKey?: string;
   /** Optional tenant account override from the active chooser selection. */
   accountId?: string;
   /** Injectable fetch function for the browser-to-loopback POST (defaults to `globalThis.fetch`). */
@@ -99,6 +106,7 @@ function statusPillForPhase(
 
 export function AuthAppCompletePage({
   handoffId,
+  handoffKey,
   accountId,
   loopbackFetch = fetch,
   openDeepLink = defaultOpenDeepLink,
@@ -128,10 +136,18 @@ export function AuthAppCompletePage({
   );
   const handledRef = useRef<string | null>(null);
 
+  const handoffKeyRef = useRef<string | undefined>(
+    handoffKey?.trim() || captureHandoffKeyFromFragment() || peekHandoffKey(),
+  );
+
   useEffect(() => {
     // Clear any pending handoff persisted before login once the completion screen mounts.
     takePendingHandoff();
-  }, []);
+    const captured = handoffKey?.trim() || captureHandoffKeyFromFragment() || peekHandoffKey();
+    if (captured) {
+      handoffKeyRef.current = captured;
+    }
+  }, [handoffKey]);
 
   const deliverToLoopback = useCallback(
     async (data: CompleteResponse) => {
@@ -154,7 +170,7 @@ export function AuthAppCompletePage({
       }
 
       if (data.callback_mode === 'deep_link') {
-        const launchUrl = buildDeepLinkUrl(data.exchange_code, data.state_key);
+        const launchUrl = buildDeepLinkUrl(data.exchange_code, data.state);
         setDeepLinkTarget(launchUrl);
         openDeepLink(launchUrl);
         setPhase('delivered');
@@ -172,10 +188,12 @@ export function AuthAppCompletePage({
           {
             handoff_id: data.handoff_id,
             exchange_code: data.exchange_code,
-            state_key: data.state_key,
+            state: data.state,
+            handoff_key: handoffKeyRef.current ?? peekHandoffKey(),
           },
           loopbackFetch,
         );
+        clearHandoffKey();
         setPhase('delivered');
         setDeliveryNotice('Signed in — you can return to HuGo.');
       } catch {

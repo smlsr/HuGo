@@ -188,17 +188,19 @@ func TestAC1CLILoopbackPostAndSessionPersist(t *testing.T) {
 				return err
 			}
 			handoffID := parsed.Query().Get("handoff")
+			fragValues, _ := url.ParseQuery(parsed.Fragment)
+			handoffKey := fragValues.Get("handoff_key")
 			go func() {
 				comp := completeInBrowser(t, ts.URL, handoffID)
 				body, _ := json.Marshal(CallbackPayload{
 					HandoffID:    comp.HandoffId,
 					ExchangeCode: comp.ExchangeCode,
-					StateKey:     comp.StateKey,
+					State:        comp.State,
 				})
 				req, _ := http.NewRequest(http.MethodPost, *comp.CallbackUrl, bytes.NewReader(body))
 				req.Header.Set("Content-Type", "application/json")
 				req.Header.Set("Origin", ts.URL)
-				req.Header.Set(HandoffKeyHeader, comp.StateKey)
+				req.Header.Set(HandoffKeyHeader, handoffKey)
 				resp, postErr := http.DefaultClient.Do(req)
 				if postErr != nil {
 					t.Errorf("loopback POST: %v", postErr)
@@ -268,8 +270,9 @@ func TestAC2CLIManualCodeFallback(t *testing.T) {
 }
 
 func TestAC3CLIRefusesWildcardCORSAndBadOrigin(t *testing.T) {
-	stateKey, _ := loopback.GenerateStateKey()
-	ln, err := NewListener("https://hugo.localtest.me", stateKey)
+	state, _ := loopback.GenerateStateKey()
+	handoffKey, _, _ := loopback.GenerateHandoffKey()
+	ln, err := NewListener("https://hugo.localtest.me", state, handoffKey)
 	if err != nil {
 		t.Fatalf("NewListener: %v", err)
 	}
@@ -286,8 +289,9 @@ func TestAC3CLIRefusesWildcardCORSAndBadOrigin(t *testing.T) {
 	}
 
 	// Wrong Origin POST must return 403 and never Access-Control-Allow-Origin: *.
-	req, _ := http.NewRequest(http.MethodPost, ln.CallbackURL(), strings.NewReader(`{"exchange_code":"abc","state_key":"`+stateKey+`"}`))
+	req, _ := http.NewRequest(http.MethodPost, ln.CallbackURL(), strings.NewReader(`{"exchange_code":"abc","state":"`+state+`"}`))
 	req.Header.Set("Origin", "https://attacker.example")
+	req.Header.Set(HandoffKeyHeader, handoffKey)
 	badOriginResp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("POST bad origin: %v", err)

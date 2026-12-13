@@ -21,6 +21,7 @@ const (
 
 	pkceVerifierBytes = 32
 	stateKeyBytes     = 24
+	handoffKeyBytes   = 32
 	exchangeCodeBytes = 32
 
 	// Unambiguous uppercase base32 alphabet (omits 0, O, 1, I, L) for manual codes.
@@ -67,13 +68,27 @@ func VerifyPKCES256(verifier, expectedChallenge string) bool {
 	return subtle.ConstantTimeCompare([]byte(computed), []byte(expectedChallenge)) == 1
 }
 
-// GenerateStateKey generates a random CSRF/handoff state key (`st_<base64url>`).
+// GenerateStateKey generates a random CSRF/handoff correlation `state` (`st_<base64url>`).
 func GenerateStateKey() (string, error) {
 	var raw [stateKeyBytes]byte
 	if _, err := rand.Read(raw[:]); err != nil {
 		return "", fmt.Errorf("auth/loopback: generate state key: %w", err)
 	}
 	return "st_" + base64.RawURLEncoding.EncodeToString(raw[:]), nil
+}
+
+// GenerateHandoffKey generates a 256-bit client-side `handoff_key` secret
+// (`hk_<base64url>`) and its lowercase hex SHA-256 digest (`handoff_key_hash`).
+// Only `handoff_key_hash` is sent on `startAppAuthHandoff`; the plaintext
+// `handoff_key` stays client-side via URL fragment `#handoff_key=<key>` ->
+// browser `sessionStorage` -> `X-Hugo-Handoff-Key` header and is proven on exchange.
+func GenerateHandoffKey() (key string, hash string, err error) {
+	var raw [handoffKeyBytes]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", "", fmt.Errorf("auth/loopback: generate handoff key: %w", err)
+	}
+	key = "hk_" + base64.RawURLEncoding.EncodeToString(raw[:])
+	return key, HashSecret(key), nil
 }
 
 // GenerateExchangeCode generates an opaque single-use exchange code bound to handoffID.

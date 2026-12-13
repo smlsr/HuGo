@@ -1,4 +1,5 @@
 export const PENDING_HANDOFF_STORAGE_KEY = 'hugo.app_auth.pending_handoff';
+export const HANDOFF_KEY_SESSION_STORAGE_KEY = 'hugo.app_auth.handoff_key';
 export const PENDING_HANDOFF_TTL_MS = 600_000;
 
 const ULID_PATTERN = /^[0-9A-HJKMNP-TV-Z]{26}$/;
@@ -85,12 +86,101 @@ export function takePendingHandoff(now = Date.now()): string | undefined {
 
 export function clearPendingHandoff(): void {
   const storage = getStorage();
-  if (!storage) {
+  if (storage) {
+    try {
+      storage.removeItem(PENDING_HANDOFF_STORAGE_KEY);
+    } catch {
+      // Ignore storage failures.
+    }
+  }
+  clearHandoffKey();
+}
+
+function getSessionStorage(): Storage | null {
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      return window.sessionStorage;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/**
+ * Extracts `#handoff_key=<key>` from the current URL fragment, stores it in
+ * `sessionStorage` (tab-scoped, never sent to the server), and strips the
+ * fragment immediately via `history.replaceState`.
+ */
+export function captureHandoffKeyFromFragment(): string | undefined {
+  if (typeof window === 'undefined' || !window.location) {
+    return undefined;
+  }
+  const rawHash = window.location.hash;
+  if (!rawHash || rawHash.length <= 1) {
+    return peekHandoffKey();
+  }
+  const params = new URLSearchParams(rawHash.slice(1));
+  const key = params.get('handoff_key')?.trim();
+  if (!key) {
+    return peekHandoffKey();
+  }
+  const ss = getSessionStorage();
+  if (ss) {
+    try {
+      ss.setItem(HANDOFF_KEY_SESSION_STORAGE_KEY, key);
+    } catch {
+      // Ignore sessionStorage failures.
+    }
+  }
+  try {
+    if (window.history && typeof window.history.replaceState === 'function') {
+      const cleanUrl = `${window.location.pathname}${window.location.search}`;
+      window.history.replaceState(window.history.state, '', cleanUrl);
+    }
+  } catch {
+    // Ignore history API errors in non-browser test environments.
+  }
+  return key;
+}
+
+export function rememberHandoffKey(key: string): void {
+  const trimmed = key.trim();
+  if (!trimmed) {
+    return;
+  }
+  const ss = getSessionStorage();
+  if (!ss) {
     return;
   }
   try {
-    storage.removeItem(PENDING_HANDOFF_STORAGE_KEY);
+    ss.setItem(HANDOFF_KEY_SESSION_STORAGE_KEY, trimmed);
   } catch {
-    // Ignore storage failures.
+    // Ignore sessionStorage failures.
+  }
+}
+
+export function peekHandoffKey(): string | undefined {
+  const ss = getSessionStorage();
+  if (!ss) {
+    return undefined;
+  }
+  try {
+    const val = ss.getItem(HANDOFF_KEY_SESSION_STORAGE_KEY)?.trim();
+    return val ? val : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function clearHandoffKey(): void {
+  const ss = getSessionStorage();
+  if (!ss) {
+    return;
+  }
+  try {
+    ss.removeItem(HANDOFF_KEY_SESSION_STORAGE_KEY);
+  } catch {
+    // Ignore sessionStorage failures.
   }
 }

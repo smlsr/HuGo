@@ -52,12 +52,36 @@ String computeS256Challenge(String verifier) {
   return base64UrlEncode(digest.bytes).replaceAll('=', '');
 }
 
-/// Generates a cryptographically random one-time `state_key` (`st_<base64url>`).
+/// Generated 256-bit client `handoff_key` secret and its lowercase hex SHA-256 digest.
+@immutable
+class HandoffKeyPair {
+  const HandoffKeyPair({
+    required this.key,
+    required this.hash,
+  });
+
+  final String key;
+  final String hash;
+}
+
+/// Generates a cryptographically random one-time `state` (`st_<base64url>`).
 String generateStateKey([Random? rng]) {
   final random = rng ?? Random.secure();
   final bytes = List<int>.generate(24, (_) => random.nextInt(256));
   return 'st_${base64UrlEncode(bytes).replaceAll('=', '')}';
 }
+
+/// Generates a 256-bit client `handoff_key` (`hk_<base64url>`) and its SHA-256 hex digest.
+HandoffKeyPair generateHandoffKeyPair([Random? rng]) {
+  final random = rng ?? Random.secure();
+  final bytes = List<int>.generate(32, (_) => random.nextInt(256));
+  final key = 'hk_${base64UrlEncode(bytes).replaceAll('=', '')}';
+  final hash = sha256.convert(utf8.encode(key)).toString();
+  return HandoffKeyPair(key: key, hash: hash);
+}
+
+/// Computes lowercase hex SHA-256 digest of [raw].
+String sha256Hex(String raw) => sha256.convert(utf8.encode(raw)).toString();
 
 /// Constant-time string comparison for state keys and handoff identifiers.
 bool constantTimeStringEquals(String a, String b) {

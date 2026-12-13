@@ -666,7 +666,7 @@ func (s *Store) ListAuthMethods(ctx context.Context, accountID, userID string) (
 			return nil
 		}
 		if idp == "" {
-			idp = "generic"
+			idp = "custom"
 		}
 
 		type providerRow struct {
@@ -1206,7 +1206,7 @@ func normalizeProviderPreset(idp, issuer string) string {
 	case lowerIDP == "fake" || strings.Contains(lowerIDP, "fake"):
 		return "fake"
 	default:
-		return "generic"
+		return "custom"
 	}
 }
 

@@ -182,8 +182,8 @@ func (s *Service) Start(ctx context.Context, req gen.AppAuthHandoffStartRequest)
 		LoopbackPort:        validated.LoopbackPort,
 		CodeChallenge:       validated.CodeChallenge,
 		CodeChallengeMethod: string(validated.CodeChallengeMethod),
-		StateKey:            validated.StateKey,
-		StateHash:           HashSecret(validated.StateKey),
+		State:               validated.State,
+		HandoffKeyHash:      validated.HandoffKeyHash,
 		TokenClass:          string(validated.TokenClass),
 		DeviceName:          validated.DeviceName,
 		EndpointKind:        endpointKindStr,
@@ -198,7 +198,7 @@ func (s *Service) Start(ctx context.Context, req gen.AppAuthHandoffStartRequest)
 		return gen.AppAuthHandoffStartResponse{}, err
 	}
 
-	loginURL := s.baseURL + "/login?handoff=" + url.QueryEscape(handoffID)
+	authorizeURL := s.baseURL + "/login?handoff=" + url.QueryEscape(handoffID)
 	s.logEvent(ctx, slog.LevelInfo, "", "start_ok",
 		slog.String("client_kind", string(validated.ClientKind)),
 		slog.String("callback_mode", string(validated.CallbackMode)),
@@ -206,7 +206,7 @@ func (s *Service) Start(ctx context.Context, req gen.AppAuthHandoffStartRequest)
 
 	return gen.AppAuthHandoffStartResponse{
 		HandoffId:    handoffID,
-		LoginUrl:     loginURL,
+		AuthorizeUrl: authorizeURL,
 		CallbackMode: validated.CallbackMode,
 		ExpiresIn:    int64(s.handoffTTL.Seconds()),
 		ExpiresAt:    exp,
@@ -341,20 +341,28 @@ func (s *Service) Complete(
 		slog.String("callback_mode", updated.CallbackMode),
 	)
 
+	var port32 *int32
+	if updated.LoopbackPort != nil {
+		p := int32(*updated.LoopbackPort)
+		port32 = &p
+	}
+
 	return gen.AppAuthHandoffCompleteResponse{
 		HandoffId:    updated.ID,
 		CallbackMode: gen.AppAuthCallbackMode(updated.CallbackMode),
 		CallbackUrl:  updated.CallbackURL,
+		LoopbackPort: port32,
 		ExchangeCode: exchangeCode,
 		ManualCode:   manualCode,
-		StateKey:     updated.StateKey,
+		State:        updated.State,
 		ExpiresAt:    codeExp,
 	}, nil
 }
 
 // Exchange atomically consumes a single-use `exchange_code` or `manual_code`,
-// verifies `state_key` and PKCE S256 `code_verifier` in constant time, and
-// issues a class-scoped `Session` with zero secret logging.
+// verifies `state`, `handoff_key` (`sha256(handoff_key) == handoff_key_hash`),
+// and PKCE S256 `code_verifier` in constant time, and issues a class-scoped
+// `Session` with zero secret logging.
 //
 // Every authentication refusal returns ErrInvalidCredentials (mapped to uniform
 // HTTP `401 invalid_credentials`).
@@ -365,20 +373,25 @@ func (s *Service) Exchange(ctx context.Context, req gen.AppAuthHandoffExchangeRe
 	handoffID := strings.TrimSpace(req.HandoffId)
 	presentedCode := strings.TrimSpace(req.ExchangeCode)
 	verifier := strings.TrimSpace(req.CodeVerifier)
-	stateKey := strings.TrimSpace(req.StateKey)
+	state := strings.TrimSpace(req.State)
+	handoffKey := strings.TrimSpace(req.HandoffKey)
 
-	if handoffID == "" || presentedCode == "" || verifier == "" || stateKey == "" {
+	if handoffID == "" || presentedCode == "" || verifier == "" || state == "" || handoffKey == "" {
 		s.logEvent(ctx, slog.LevelWarn, "", "exchange_refused")
 		return gen.Session{}, ErrInvalidCredentials
 	}
 
 	now := s.clock.Now().UTC()
-	presentedStateHash := HashSecret(stateKey)
+	presentedStateHash := HashSecret(state)
+	presentedHandoffKeyHash := HashSecret(handoffKey)
 	presentedExchangeHash := HashSecret(presentedCode)
 	presentedManualHash := HashSecret(NormalizeManualCode(presentedCode))
 
 	consumed, err := s.store.ConsumeAtomic(ctx, handoffID, now, func(row storeloopback.AppAuthHandoff) bool {
-		if !ConstantTimeHashEqual(row.StateHash, presentedStateHash) {
+		if row.State == "" || !ConstantTimeHashEqual(HashSecret(row.State), presentedStateHash) {
+			return false
+		}
+		if !ConstantTimeHashEqual(row.HandoffKeyHash, presentedHandoffKeyHash) {
 			return false
 		}
 		if !VerifyPKCES256(verifier, row.CodeChallenge) {

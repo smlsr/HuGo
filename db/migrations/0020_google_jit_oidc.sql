@@ -2,7 +2,7 @@
 -- +goose Up
 -- 1. Extend oidc_providers in place with provider_preset, JIT provisioning controls,
 --    default personal plan, and optional verified email domain allowlist.
-ALTER TABLE oidc_providers ADD COLUMN IF NOT EXISTS provider_preset text NOT NULL DEFAULT 'generic';
+ALTER TABLE oidc_providers ADD COLUMN IF NOT EXISTS provider_preset text NOT NULL DEFAULT 'custom';
 ALTER TABLE oidc_providers ADD COLUMN IF NOT EXISTS jit_provision boolean NOT NULL DEFAULT false;
 ALTER TABLE oidc_providers ADD COLUMN IF NOT EXISTS jit_default_plan_id text NOT NULL DEFAULT 'free';
 ALTER TABLE oidc_providers ADD COLUMN IF NOT EXISTS allowed_email_domains jsonb NOT NULL DEFAULT '[]'::jsonb;
@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS identities (
   subject text NOT NULL,
   email text NOT NULL,
   email_verified boolean NOT NULL DEFAULT false,
-  provider_preset text NOT NULL DEFAULT 'generic',
+  provider_preset text NOT NULL DEFAULT 'custom',
   linked_at timestamptz NOT NULL DEFAULT now(),
   last_used_at timestamptz,
   UNIQUE (issuer, subject),

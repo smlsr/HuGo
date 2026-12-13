@@ -107,7 +107,7 @@ func (s *Store) Dialect() corestore.Dialect {
 	return s.dialect
 }
 
-// ApplySQLiteSchema idempotently creates `app_auth_handoffs` and its indexes
+// ApplySQLiteSchema idempotently creates `auth_handoffs` and its indexes
 // on a SQLite database (mirroring `db/migrations/0018_auth_web_loopback.sql`).
 func ApplySQLiteSchema(ctx context.Context, db *gorm.DB) error {
 	if db == nil {
@@ -117,16 +117,16 @@ func ApplySQLiteSchema(ctx context.Context, db *gorm.DB) error {
 		ctx = context.Background()
 	}
 	stmts := []string{
-		`CREATE TABLE IF NOT EXISTS app_auth_handoffs (
+		`CREATE TABLE IF NOT EXISTS auth_handoffs (
   id text PRIMARY KEY,
-  client_kind text NOT NULL CHECK (client_kind IN ('desktop', 'mobile_ios', 'mobile_android', 'cli', 'extension')),
+  client_kind text NOT NULL CHECK (client_kind IN ('desktop', 'ios', 'android', 'cli', 'extension')),
   callback_mode text NOT NULL CHECK (callback_mode IN ('loopback_post', 'deep_link', 'manual_code')),
   callback_url text,
   loopback_port integer CHECK (loopback_port IS NULL OR (loopback_port >= 1 AND loopback_port <= 65535)),
   code_challenge text NOT NULL,
   code_challenge_method text NOT NULL DEFAULT 'S256' CHECK (code_challenge_method = 'S256'),
-  state_key text NOT NULL,
-  state_hash text NOT NULL,
+  state text NOT NULL,
+  handoff_key_hash text NOT NULL,
   token_class text NOT NULL DEFAULT 'interactive_app',
   device_name text,
   endpoint_kind text,
@@ -141,9 +141,9 @@ func ApplySQLiteSchema(ctx context.Context, db *gorm.DB) error {
   consumed_at datetime,
   created_at datetime NOT NULL
 )`,
-		`CREATE INDEX IF NOT EXISTS idx_app_auth_handoffs_expires_at ON app_auth_handoffs (expires_at)`,
-		`CREATE INDEX IF NOT EXISTS idx_app_auth_handoffs_status ON app_auth_handoffs (status)`,
-		`CREATE INDEX IF NOT EXISTS idx_app_auth_handoffs_account_user ON app_auth_handoffs (account_id, user_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_auth_handoffs_expires_at ON auth_handoffs (expires_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_auth_handoffs_status ON auth_handoffs (status)`,
+		`CREATE INDEX IF NOT EXISTS idx_auth_handoffs_account_user ON auth_handoffs (account_id, user_id)`,
 	}
 	for _, stmt := range stmts {
 		if err := db.WithContext(ctx).Exec(stmt).Error; err != nil {
@@ -256,7 +256,7 @@ func (s *Store) Complete(ctx context.Context, params CompleteParams) (AppAuthHan
 	)
 
 	txErr := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		q := tx.Table("app_auth_handoffs").Where("id = ?", params.ID)
+		q := tx.Table("auth_handoffs").Where("id = ?", params.ID)
 		if s.dialect == corestore.DialectPostgres {
 			q = q.Clauses(clause.Locking{Strength: "UPDATE"})
 		}
@@ -278,7 +278,7 @@ func (s *Store) Complete(ctx context.Context, params CompleteParams) (AppAuthHan
 			return nil
 		}
 
-		res := tx.Table("app_auth_handoffs").
+		res := tx.Table("auth_handoffs").
 			Where("id = ? AND status = ? AND expires_at > ?", params.ID, StatusPending, now).
 			Updates(map[string]any{
 				"status":             StatusCompleted,
@@ -362,7 +362,7 @@ func (s *Store) ConsumeAtomic(
 	)
 
 	txErr := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		q := tx.Table("app_auth_handoffs").Where("id = ?", id)
+		q := tx.Table("auth_handoffs").Where("id = ?", id)
 		if s.dialect == corestore.DialectPostgres {
 			q = q.Clauses(clause.Locking{Strength: "UPDATE"})
 		}
@@ -385,12 +385,12 @@ func (s *Store) ConsumeAtomic(
 			return nil
 		}
 
-		res := tx.Table("app_auth_handoffs").
+		res := tx.Table("auth_handoffs").
 			Where("id = ? AND status = ? AND consumed_at IS NULL AND expires_at > ?", id, StatusCompleted, now).
 			Updates(map[string]any{
 				"status":      StatusConsumed,
 				"consumed_at": now,
-				"state_key":   "",
+				"state":       "",
 			})
 		if res.Error != nil {
 			return res.Error

@@ -30065,10 +30065,10 @@ components:
             - unlimited
           type: string
           x-enumNames:
-            - Economy
-            - Standard
-            - Flagship
-            - Unlimited
+            - InferenceModelCostTierEconomy
+            - InferenceModelCostTierStandard
+            - InferenceModelCostTierFlagship
+            - InferenceModelCostTierUnlimited
         display_name:
           description: Human-readable display name shown in clients and pickers.
           type: string

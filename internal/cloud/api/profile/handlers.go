@@ -725,7 +725,7 @@ func toUserProfile(rec profilestore.ProfileRecord) gen.UserProfile {
 func toLinkedAuthMethod(rec profilestore.AuthMethodRecord) gen.LinkedAuthMethod {
 	preset := gen.OidcProviderPreset(rec.ProviderPreset)
 	if !preset.Valid() {
-		preset = gen.OidcProviderPresetGeneric
+		preset = gen.OidcProviderPresetCustom
 	}
 	return gen.LinkedAuthMethod{
 		Id:             rec.ID,

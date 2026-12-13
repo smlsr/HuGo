@@ -91,7 +91,7 @@ function providerPresetLabel(preset: OidcProviderPreset): string {
       return 'Microsoft Entra';
     case 'okta':
       return 'Okta';
-    case 'generic':
+    case 'custom':
       return 'OIDC';
     case 'fake':
       return 'Local Fake OIDC';

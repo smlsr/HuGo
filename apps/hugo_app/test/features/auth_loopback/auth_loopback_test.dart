@@ -35,7 +35,7 @@ class _FakeAuthApi extends AuthApi {
       statusCode: 201,
       data: AppAuthHandoffStartResponse(
         handoffId: handoffId,
-        loginUrl: 'https://hugo.localtest.me/login?handoff=$handoffId',
+        authorizeUrl: 'https://hugo.localtest.me/login?handoff=$handoffId',
         callbackMode: appAuthHandoffStartRequest.callbackMode,
         expiresIn: 600,
         expiresAt: DateTime.utc(2026, 12, 12, 12, 10),
@@ -64,7 +64,9 @@ class _FakeAuthApi extends AuthApi {
     );
     if (lastStartRequest == null ||
         expectedChallenge != lastStartRequest!.codeChallenge ||
-        appAuthHandoffExchangeRequest.stateKey != lastStartRequest!.stateKey) {
+        appAuthHandoffExchangeRequest.state != lastStartRequest!.state ||
+        sha256Hex(appAuthHandoffExchangeRequest.handoffKey) !=
+            lastStartRequest!.handoffKeyHash) {
       throw DioException(
         requestOptions:
             RequestOptions(path: '/api/v1/auth/app/handoffs/exchange'),
@@ -127,17 +129,21 @@ void main() {
         AppAuthHandoffStartRequestCodeChallengeMethodEnum.S256,
       );
 
+      final fragParams = Uri.splitQueryString(launchedUri!.fragment);
+      final handoffKey = fragParams['handoff_key']!;
+      expect(sha256Hex(handoffKey), startReq.handoffKeyHash);
+
       final httpClient = HttpClient();
       addTearDown(httpClient.close);
 
       final req = await httpClient.postUrl(callbackUri);
       req.headers.contentType = ContentType.json;
       req.headers.set('Origin', 'https://hugo.localtest.me');
-      req.headers.set(kHandoffKeyHeader, startReq.stateKey);
+      req.headers.set(kHandoffKeyHeader, handoffKey);
       req.write(jsonEncode(<String, String>{
         'handoff_id': controller.state.handoffId!,
         'exchange_code': 'exc_loopback_dart_code',
-        'state_key': startReq.stateKey,
+        'state': startReq.state,
       }));
       final resp = await req.close();
       final bodyText = await utf8.decoder.bind(resp).join();
@@ -212,10 +218,10 @@ void main() {
     addTearDown(controller.dispose);
 
     await controller.startSignIn(
-      clientKind: AppAuthClientKind.AppAuthClientKindMobileIos,
+      clientKind: AppAuthClientKind.AppAuthClientKindIos,
       callbackMode: AppAuthCallbackMode.AppAuthCallbackModeDeepLink,
     );
-    final stateKey = authApi.lastStartRequest!.stateKey;
+    final stateKey = authApi.lastStartRequest!.state;
 
     await controller.handleDeepLinkUri(
       Uri.parse('hugo://auth/callback?code=exc_mobile_ok&state=$stateKey'),
@@ -258,10 +264,10 @@ void main() {
     addTearDown(controller.dispose);
 
     await controller.startSignIn(
-      clientKind: AppAuthClientKind.AppAuthClientKindMobileIos,
+      clientKind: AppAuthClientKind.AppAuthClientKindIos,
       callbackMode: AppAuthCallbackMode.AppAuthCallbackModeDeepLink,
     );
-    final stateKey = authApi.lastStartRequest!.stateKey;
+    final stateKey = authApi.lastStartRequest!.state;
     final callbackUri = Uri.parse('hugo://auth/callback?code=exc_once&state=$stateKey');
 
     // Fire two concurrent OS deliveries while exchange is in flight.
@@ -290,10 +296,10 @@ void main() {
     addTearDown(cancelledController.dispose);
 
     await cancelledController.startSignIn(
-      clientKind: AppAuthClientKind.AppAuthClientKindMobileIos,
+      clientKind: AppAuthClientKind.AppAuthClientKindIos,
       callbackMode: AppAuthCallbackMode.AppAuthCallbackModeDeepLink,
     );
-    final sk2 = authApi2.lastStartRequest!.stateKey;
+    final sk2 = authApi2.lastStartRequest!.state;
     await cancelledController.cancel();
     expect(cancelledController.state.phase, AuthLoopbackPhase.cancelled);
 
@@ -314,10 +320,10 @@ void main() {
     addTearDown(offlineController.dispose);
 
     await offlineController.startSignIn(
-      clientKind: AppAuthClientKind.AppAuthClientKindMobileIos,
+      clientKind: AppAuthClientKind.AppAuthClientKindIos,
       callbackMode: AppAuthCallbackMode.AppAuthCallbackModeDeepLink,
     );
-    final sk3 = authApi3.lastStartRequest!.stateKey;
+    final sk3 = authApi3.lastStartRequest!.state;
     offlineController.setOnline(false);
     expect(offlineController.state.phase, AuthLoopbackPhase.offline);
 
@@ -338,7 +344,7 @@ void main() {
     addTearDown(badEncodingController.dispose);
 
     await badEncodingController.startSignIn(
-      clientKind: AppAuthClientKind.AppAuthClientKindMobileIos,
+      clientKind: AppAuthClientKind.AppAuthClientKindIos,
       callbackMode: AppAuthCallbackMode.AppAuthCallbackModeDeepLink,
     );
     await badEncodingController.handleDeepLinkUri(
@@ -349,7 +355,7 @@ void main() {
     expect(authApi4.exchangeCalls, 0);
 
     await badEncodingController.startSignIn(
-      clientKind: AppAuthClientKind.AppAuthClientKindMobileIos,
+      clientKind: AppAuthClientKind.AppAuthClientKindIos,
       callbackMode: AppAuthCallbackMode.AppAuthCallbackModeDeepLink,
     );
     await badEncodingController.handleDeepLinkUri(
@@ -492,10 +498,12 @@ void main() {
 
   test('AC3: loopback listener refuses GET, wrong Origin, external callback URIs, and canonicalOrigin strips default ports', () async {
     await HttpOverrides.runWithHttpOverrides(() async {
-      final stateKey = generateStateKey();
+      final state = generateStateKey();
+      final hk = generateHandoffKeyPair();
       final server = await LoopbackAuthServer.bind(
         cloudBaseUri: Uri.parse('https://hugo.localtest.me:443'),
-        stateKey: stateKey,
+        state: state,
+        handoffKey: hk.key,
       );
       addTearDown(server.close);
 
@@ -511,9 +519,10 @@ void main() {
       // Wrong Origin must return 403 and no ACAO header.
       final badOriginReq = await client.postUrl(server.callbackUri);
       badOriginReq.headers.set('Origin', 'https://attacker.example');
+      badOriginReq.headers.set(kHandoffKeyHeader, hk.key);
       badOriginReq.write(jsonEncode(<String, String>{
         'exchange_code': 'exc_any',
-        'state_key': stateKey,
+        'state': state,
       }));
       final badOriginResp = await badOriginReq.close();
       await badOriginResp.drain<void>();

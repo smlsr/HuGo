@@ -12,12 +12,12 @@ class LoopbackCallbackPayload {
   const LoopbackCallbackPayload({
     required this.handoffId,
     required this.exchangeCode,
-    required this.stateKey,
+    required this.state,
   });
 
   final String handoffId;
   final String exchangeCode;
-  final String stateKey;
+  final String state;
 }
 
 /// Ephemeral single-use `127.0.0.1:<port>/auth/callback` HTTP receiver with
@@ -26,14 +26,16 @@ class LoopbackAuthServer {
   LoopbackAuthServer._({
     required this._server,
     required this._allowedOrigin,
-    required this._stateKey,
+    required this._state,
+    required this._handoffKey,
   }) {
     _subscription = _server.listen(_handleRequest);
   }
 
   final HttpServer _server;
   final String _allowedOrigin;
-  final String _stateKey;
+  final String _state;
+  final String _handoffKey;
   late final StreamSubscription<HttpRequest> _subscription;
   final Completer<LoopbackCallbackPayload?> _completer =
       Completer<LoopbackCallbackPayload?>();
@@ -45,17 +47,22 @@ class LoopbackAuthServer {
   /// Binds an ephemeral local TCP port on `127.0.0.1`.
   static Future<LoopbackAuthServer> bind({
     required Uri cloudBaseUri,
-    required String stateKey,
+    required String state,
+    required String handoffKey,
   }) async {
-    if (stateKey.trim().isEmpty) {
-      throw ArgumentError.value(stateKey, 'stateKey', 'state_key is required');
+    if (state.trim().isEmpty) {
+      throw ArgumentError.value(state, 'state', 'state is required');
+    }
+    if (handoffKey.trim().isEmpty) {
+      throw ArgumentError.value(handoffKey, 'handoffKey', 'handoff_key is required');
     }
     final origin = canonicalOrigin(cloudBaseUri);
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     return LoopbackAuthServer._(
       server: server,
       allowedOrigin: origin,
-      stateKey: stateKey,
+      state: state,
+      handoffKey: handoffKey,
     );
   }
 
@@ -135,9 +142,9 @@ class LoopbackAuthServer {
     }
 
     final headerKey = request.headers.value(kHandoffKeyHeader)?.trim();
-    if (headerKey != null &&
-        headerKey.isNotEmpty &&
-        !constantTimeStringEquals(headerKey, _stateKey)) {
+    if (headerKey == null ||
+        headerKey.isEmpty ||
+        !constantTimeStringEquals(headerKey, _handoffKey)) {
       response.statusCode = HttpStatus.forbidden;
       await response.close();
       return;
@@ -168,10 +175,10 @@ class LoopbackAuthServer {
     }
 
     final exchangeCode = (decoded['exchange_code'] as String?)?.trim() ?? '';
-    final stateKey = (decoded['state_key'] as String?)?.trim() ?? '';
+    final state = (decoded['state'] as String?)?.trim() ?? '';
     var handoffId = (decoded['handoff_id'] as String?)?.trim() ?? '';
 
-    if (exchangeCode.isEmpty || !constantTimeStringEquals(stateKey, _stateKey)) {
+    if (exchangeCode.isEmpty || !constantTimeStringEquals(state, _state)) {
       response.statusCode = HttpStatus.forbidden;
       await response.close();
       return;
@@ -200,7 +207,7 @@ class LoopbackAuthServer {
     final payload = LoopbackCallbackPayload(
       handoffId: handoffId,
       exchangeCode: exchangeCode,
-      stateKey: stateKey,
+      state: state,
     );
 
     response.statusCode = HttpStatus.ok;

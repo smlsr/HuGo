@@ -203,7 +203,7 @@ func TestAC_WireApp_OverrideAccountBypassesHomeDomainPrecheck(t *testing.T) {
 	srv := httptest.NewServer(cloudApp.Router)
 	defer srv.Close()
 
-	startHandoff := func() (handoffID, verifier, stateKey string) {
+	startHandoff := func() (handoffID, verifier, state, handoffKey string) {
 		t.Helper()
 		v, ch, err := loopback.GeneratePKCE()
 		if err != nil {
@@ -213,6 +213,10 @@ func TestAC_WireApp_OverrideAccountBypassesHomeDomainPrecheck(t *testing.T) {
 		if err != nil {
 			t.Fatalf("GenerateStateKey: %v", err)
 		}
+		hk, hkHash, err := loopback.GenerateHandoffKey()
+		if err != nil {
+			t.Fatalf("GenerateHandoffKey: %v", err)
+		}
 		cb := "http://127.0.0.1:49215/auth/callback"
 		raw, _ := json.Marshal(gen.AppAuthHandoffStartRequest{
 			ClientKind:          gen.AppAuthClientKindDesktop,
@@ -220,7 +224,8 @@ func TestAC_WireApp_OverrideAccountBypassesHomeDomainPrecheck(t *testing.T) {
 			CallbackUrl:         &cb,
 			CodeChallenge:       ch,
 			CodeChallengeMethod: gen.S256,
-			StateKey:            sk,
+			State:               sk,
+			HandoffKeyHash:      hkHash,
 		})
 		resp, err := srv.Client().Post(srv.URL+"/api/v1/auth/app/handoffs", "application/json", bytes.NewReader(raw))
 		if err != nil {
@@ -234,7 +239,7 @@ func TestAC_WireApp_OverrideAccountBypassesHomeDomainPrecheck(t *testing.T) {
 		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 			t.Fatalf("decode start response: %v", err)
 		}
-		return out.HandoffId, v, sk
+		return out.HandoffId, v, sk, hk
 	}
 
 	doComplete := func(handoffID string, bearer string, body any, headers map[string]string) *http.Response {
@@ -259,7 +264,7 @@ func TestAC_WireApp_OverrideAccountBypassesHomeDomainPrecheck(t *testing.T) {
 	}
 
 	// 1. Anonymous request still gets 401 invalid_credentials.
-	h1, v1, sk1 := startHandoff()
+	h1, v1, sk1, hk1 := startHandoff()
 	respAnon := doComplete(h1, "", map[string]any{}, nil)
 	_ = respAnon.Body.Close()
 	if respAnon.StatusCode != http.StatusUnauthorized {
@@ -293,7 +298,8 @@ func TestAC_WireApp_OverrideAccountBypassesHomeDomainPrecheck(t *testing.T) {
 		HandoffId:    h1,
 		ExchangeCode: completeOut.ExchangeCode,
 		CodeVerifier: v1,
-		StateKey:     sk1,
+		State:        sk1,
+		HandoffKey:   hk1,
 	})
 	respExch, err := srv.Client().Post(srv.URL+"/api/v1/auth/app/handoffs/exchange", "application/json", bytes.NewReader(exchRaw))
 	if err != nil {
@@ -314,7 +320,7 @@ func TestAC_WireApp_OverrideAccountBypassesHomeDomainPrecheck(t *testing.T) {
 
 	// 4. With body.account_id = acctC (foreign tenant), caller receives 404 not_found
 	//    AND a durable `cross_tenant` refusal row is written to `audit_events` for acctA.
-	h2, _, _ := startHandoff()
+	h2, _, _, _ := startHandoff()
 	respForeign := doComplete(h2, homeToken, map[string]any{"account_id": acctC}, nil)
 	_ = respForeign.Body.Close()
 	if respForeign.StatusCode != http.StatusNotFound {
@@ -483,6 +489,7 @@ func TestAC_WireApp_APIKeyEnforcesCrossTenantAndCasbin(t *testing.T) {
 	// Start a pending handoff.
 	_, ch, _ := loopback.GeneratePKCE()
 	sk, _ := loopback.GenerateStateKey()
+	_, hkHash, _ := loopback.GenerateHandoffKey()
 	cb := "http://127.0.0.1:49215/auth/callback"
 	startBody, _ := json.Marshal(gen.AppAuthHandoffStartRequest{
 		ClientKind:          gen.AppAuthClientKindDesktop,
@@ -490,7 +497,8 @@ func TestAC_WireApp_APIKeyEnforcesCrossTenantAndCasbin(t *testing.T) {
 		CallbackUrl:         &cb,
 		CodeChallenge:       ch,
 		CodeChallengeMethod: gen.S256,
-		StateKey:            sk,
+		State:               sk,
+		HandoffKeyHash:      hkHash,
 	})
 	startResp, err := srv.Client().Post(srv.URL+"/api/v1/auth/app/handoffs", "application/json", bytes.NewReader(startBody))
 	if err != nil {

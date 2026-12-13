@@ -36,7 +36,7 @@ func isPostgres(db *gorm.DB) bool {
 
 func ensurePostgresSchema(ctx context.Context, db *gorm.DB) error {
 	stmts := []string{
-		`ALTER TABLE oidc_providers ADD COLUMN IF NOT EXISTS provider_preset text NOT NULL DEFAULT 'generic'`,
+		`ALTER TABLE oidc_providers ADD COLUMN IF NOT EXISTS provider_preset text NOT NULL DEFAULT 'custom'`,
 		`ALTER TABLE oidc_providers ADD COLUMN IF NOT EXISTS jit_provision boolean NOT NULL DEFAULT false`,
 		`ALTER TABLE oidc_providers ADD COLUMN IF NOT EXISTS jit_default_plan_id text NOT NULL DEFAULT 'free'`,
 		`ALTER TABLE oidc_providers ADD COLUMN IF NOT EXISTS allowed_email_domains jsonb NOT NULL DEFAULT '[]'::jsonb`,
@@ -52,7 +52,7 @@ func ensurePostgresSchema(ctx context.Context, db *gorm.DB) error {
 			subject text NOT NULL,
 			email text NOT NULL,
 			email_verified boolean NOT NULL DEFAULT false,
-			provider_preset text NOT NULL DEFAULT 'generic',
+			provider_preset text NOT NULL DEFAULT 'custom',
 			linked_at timestamptz NOT NULL DEFAULT now(),
 			last_used_at timestamptz,
 			UNIQUE (issuer, subject),
@@ -78,7 +78,7 @@ func ensureSQLiteSchema(ctx context.Context, db *gorm.DB) error {
 		name string
 		ddl  string
 	}{
-		{"provider_preset", `ALTER TABLE oidc_providers ADD COLUMN provider_preset text NOT NULL DEFAULT 'generic'`},
+		{"provider_preset", `ALTER TABLE oidc_providers ADD COLUMN provider_preset text NOT NULL DEFAULT 'custom'`},
 		{"jit_provision", `ALTER TABLE oidc_providers ADD COLUMN jit_provision boolean NOT NULL DEFAULT 0`},
 		{"jit_default_plan_id", `ALTER TABLE oidc_providers ADD COLUMN jit_default_plan_id text NOT NULL DEFAULT 'free'`},
 		{"allowed_email_domains", `ALTER TABLE oidc_providers ADD COLUMN allowed_email_domains text NOT NULL DEFAULT '[]'`},
@@ -121,7 +121,7 @@ func ensureSQLiteSchema(ctx context.Context, db *gorm.DB) error {
 			subject text NOT NULL,
 			email text NOT NULL,
 			email_verified boolean NOT NULL DEFAULT 0,
-			provider_preset text NOT NULL DEFAULT 'generic',
+			provider_preset text NOT NULL DEFAULT 'custom',
 			linked_at datetime NOT NULL,
 			last_used_at datetime,
 			UNIQUE (issuer, subject),

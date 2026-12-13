@@ -1,9 +1,14 @@
 export { AuthAppCompletePage, type AuthAppCompletePageProps } from './AuthAppCompletePage';
 export {
+  HANDOFF_KEY_SESSION_STORAGE_KEY,
   PENDING_HANDOFF_STORAGE_KEY,
   PENDING_HANDOFF_TTL_MS,
+  captureHandoffKeyFromFragment,
+  clearHandoffKey,
   clearPendingHandoff,
   isValidHandoffId,
+  peekHandoffKey,
+  rememberHandoffKey,
   rememberPendingHandoff,
   takePendingHandoff,
 } from './pendingHandoff';

@@ -33,7 +33,7 @@ String _presetLabel(OidcProviderPreset preset) {
       return 'Okta';
     case OidcProviderPreset.OidcProviderPresetFake:
       return 'Local Fake OIDC';
-    case OidcProviderPreset.OidcProviderPresetGeneric:
+    case OidcProviderPreset.OidcProviderPresetCustom:
       return 'OIDC';
   }
 }

@@ -9,7 +9,8 @@ export const HANDOFF_KEY_HEADER = 'X-Hugo-Handoff-Key';
 export interface LoopbackPostPayload {
   handoff_id: string;
   exchange_code: string;
-  state_key: string;
+  state: string;
+  handoff_key?: string;
 }
 
 export type CallbackValidationResult =
@@ -126,19 +127,22 @@ export async function postToLoopback(
   if (!isAllowedLoopbackCallbackUrl(callbackUrl)) {
     throw new Error('Refused to POST handoff code to non-loopback URL');
   }
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  if (payload.handoff_key) {
+    headers[HANDOFF_KEY_HEADER] = payload.handoff_key;
+  }
   const resp = await fetchFn(callbackUrl, {
     method: 'POST',
     mode: 'cors',
     credentials: 'omit',
     cache: 'no-store',
-    headers: {
-      'Content-Type': 'application/json',
-      [HANDOFF_KEY_HEADER]: payload.state_key,
-    },
+    headers,
     body: JSON.stringify({
       handoff_id: payload.handoff_id,
       exchange_code: payload.exchange_code,
-      state_key: payload.state_key,
+      state: payload.state,
     }),
   });
   if (!resp.ok) {

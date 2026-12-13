@@ -918,9 +918,9 @@ func (l *Linker) pollUntilLinked(
 			return gen.DeviceLinkPollResponse{}, scrubSensitiveError(err, rawCode, "")
 		}
 		switch resp.Status {
-		case gen.Linked:
+		case gen.DeviceLinkPollResponseStatusLinked:
 			return resp, nil
-		case gen.Pending:
+		case gen.DeviceLinkPollResponseStatusPending:
 			if !l.clock.Now().Before(deadline) {
 				return gen.DeviceLinkPollResponse{}, ErrLinkPendingTimeout
 			}

@@ -29,11 +29,11 @@ const (
 	LogEvent = "db.auth_loopback"
 )
 
-// AppAuthHandoff maps to the global pre-auth `app_auth_handoffs` table created
+// AppAuthHandoff maps to the global pre-auth `auth_handoffs` table created
 // by `db/migrations/0018_auth_web_loopback.sql`.
 //
-// Plaintext `exchange_code` and `manual_code` values are NEVER stored; only
-// lowercase hex SHA-256 digests are persisted.
+// Plaintext `handoff_key`, `exchange_code`, and `manual_code` values are NEVER
+// stored; only lowercase hex SHA-256 digests are persisted.
 type AppAuthHandoff struct {
 	ID                  string     `gorm:"column:id;type:char(26);primaryKey" json:"id"`
 	ClientKind          string     `gorm:"column:client_kind;type:text;not null" json:"client_kind"`
@@ -42,8 +42,8 @@ type AppAuthHandoff struct {
 	LoopbackPort        *int       `gorm:"column:loopback_port;type:integer" json:"loopback_port,omitempty"`
 	CodeChallenge       string     `gorm:"column:code_challenge;type:text;not null" json:"-"`
 	CodeChallengeMethod string     `gorm:"column:code_challenge_method;type:text;not null;default:S256" json:"code_challenge_method"`
-	StateKey            string     `gorm:"column:state_key;type:text;not null" json:"-"`
-	StateHash           string     `gorm:"column:state_hash;type:text;not null" json:"-"`
+	State               string     `gorm:"column:state;type:text;not null" json:"-"`
+	HandoffKeyHash      string     `gorm:"column:handoff_key_hash;type:text;not null" json:"-"`
 	TokenClass          string     `gorm:"column:token_class;type:text;not null;default:interactive_app" json:"token_class"`
 	DeviceName          *string    `gorm:"column:device_name;type:text" json:"device_name,omitempty"`
 	EndpointKind        *string    `gorm:"column:endpoint_kind;type:text" json:"endpoint_kind,omitempty"`
@@ -61,7 +61,7 @@ type AppAuthHandoff struct {
 
 // TableName returns the canonical SQL table name.
 func (AppAuthHandoff) TableName() string {
-	return "app_auth_handoffs"
+	return "auth_handoffs"
 }
 
 // AfterFind trims PostgreSQL `char(26)` space padding and normalizes timestamps
@@ -104,8 +104,8 @@ func (h AppAuthHandoff) LogValue() slog.Value {
 		slog.String("account_id", acct),
 		slog.String("status", h.Status),
 		slog.String("code_challenge", "[REDACTED]"),
-		slog.String("state_key", "[REDACTED]"),
-		slog.String("state_hash", "[REDACTED]"),
+		slog.String("state", "[REDACTED]"),
+		slog.String("handoff_key_hash", "[REDACTED]"),
 		slog.String("exchange_code_hash", "[REDACTED]"),
 		slog.String("manual_code_hash", "[REDACTED]"),
 	)

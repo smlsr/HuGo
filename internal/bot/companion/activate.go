@@ -1800,7 +1800,7 @@ func (p *HTTPCloudStatePuller) PullBotState(ctx context.Context, req PullRequest
 		return BotSnapshot{}, err
 	}
 	for _, item := range memItems {
-		itemPath := strings.TrimSpace(derefStr(item.Path))
+		itemPath := strings.TrimSpace(item.Path)
 		if itemPath == "" {
 			continue
 		}
@@ -1809,15 +1809,13 @@ func (p *HTTPCloudStatePuller) PullBotState(ctx context.Context, req PullRequest
 		if _, ferr := p.getJSON(ctx, cred, "/api/v1/bots/"+botEsc+"/memory/file?"+q.Encode(), &mf); ferr != nil {
 			return BotSnapshot{}, ferr
 		}
-		var rev int64
-		if mf.Rev != nil {
-			rev = *mf.Rev
-		} else if item.Rev != nil {
-			rev = *item.Rev
+		rev := mf.Rev
+		if rev == 0 {
+			rev = item.Rev
 		}
 		snap.MemoryFiles = append(snap.MemoryFiles, MemoryFileSnapshot{
-			Path:    firstNonEmpty(derefStr(mf.Path), itemPath),
-			Content: derefStr(mf.Content),
+			Path:    firstNonEmpty(mf.Path, itemPath),
+			Content: mf.Content,
 			Rev:     rev,
 		})
 	}
@@ -1827,15 +1825,11 @@ func (p *HTTPCloudStatePuller) PullBotState(ctx context.Context, req PullRequest
 		if st != http.StatusNotFound {
 			return BotSnapshot{}, getErr
 		}
-	} else if sharedContent := derefStr(sharedMem.Content); sharedContent != "" {
-		var rev int64
-		if sharedMem.Rev != nil {
-			rev = *sharedMem.Rev
-		}
+	} else if sharedContent := sharedMem.Content; sharedContent != "" {
 		snap.MemoryFiles = append(snap.MemoryFiles, MemoryFileSnapshot{
 			Path:    memstore.PathSharedMemory,
 			Content: sharedContent,
-			Rev:     rev,
+			Rev:     sharedMem.Rev,
 			Shared:  true,
 		})
 	}

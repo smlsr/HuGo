@@ -5259,10 +5259,10 @@ components:
           - flagship
           - unlimited
           x-enumNames:
-          - Economy
-          - Standard
-          - Flagship
-          - Unlimited
+          - InferenceModelCostTierEconomy
+          - InferenceModelCostTierStandard
+          - InferenceModelCostTierFlagship
+          - InferenceModelCostTierUnlimited
           description: CR-010 catalog cost tier for routing and policy evaluation.
         router_eligible:
           type: boolean

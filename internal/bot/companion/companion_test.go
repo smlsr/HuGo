@@ -1323,14 +1323,14 @@ func TestAC3_CompanionLinkSecurityFencingIdempotencyConcurrencyAndWire(t *testin
 			}
 			if attempts.Add(1) == 1 {
 				return gen.DeviceLinkPollResponse{
-					Status:          gen.Pending,
+					Status:          gen.DeviceLinkPollResponseStatusPending,
 					IntervalSeconds: &interval,
 				}, nil
 			}
 			compName := "Companion Restart Test"
 			compKind := storedevices.DeviceKindCompanion
 			return gen.DeviceLinkPollResponse{
-				Status:     gen.Linked,
+				Status:     gen.DeviceLinkPollResponseStatusLinked,
 				DeviceId:   &devID,
 				AccountId:  &acctID,
 				Credential: &cred,
@@ -1408,7 +1408,7 @@ func TestAC3_CompanionLinkSecurityFencingIdempotencyConcurrencyAndWire(t *testin
 				wrongName := "Wrong Kind"
 				wrongKind := storedevices.DeviceKindDesktop
 				return gen.DeviceLinkPollResponse{
-					Status:     gen.Linked,
+					Status:     gen.DeviceLinkPollResponseStatusLinked,
 					DeviceId:   &devID,
 					AccountId:  &acctID,
 					Credential: &cred,
@@ -2020,17 +2020,16 @@ func TestR1a_2_WireConnectsActivatorToLocalAPISendMessageAndXAIRegistry(t *testi
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/bots/"+testBotAtlas+"/memory":
-			p := memstore.PathMemoryIndex
-			rev := int64(1)
 			var resp gen.ListMemoryFiles200JSONResponse
-			resp.Body.Items = []gen.MemoryFile{{Path: &p, Rev: &rev}}
+			resp.Body.Items = []gen.MemoryFile{{Path: memstore.PathMemoryIndex, Rev: 1}}
 			_ = json.NewEncoder(w).Encode(resp.Body)
 
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/bots/"+testBotAtlas+"/memory/file":
-			p := memstore.PathMemoryIndex
-			content := "# Memory\n- Companion HTTP SendMessage fact: blue-falcon-99.\n"
-			rev := int64(1)
-			_ = json.NewEncoder(w).Encode(gen.MemoryFile{Path: &p, Content: &content, Rev: &rev})
+			_ = json.NewEncoder(w).Encode(gen.MemoryFile{
+				Path:    memstore.PathMemoryIndex,
+				Content: "# Memory\n- Companion HTTP SendMessage fact: blue-falcon-99.\n",
+				Rev:     1,
+			})
 
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/memory/shared":
 			http.NotFound(w, r)
@@ -2261,12 +2260,9 @@ func TestR1a_3_HTTPCloudStatePullerFailsClosedWithoutHalfHydratedState(t *testin
 				case "/api/v1/bots/" + testBotAtlas + "/instructions":
 					http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 				case "/api/v1/bots/" + testBotAtlas + "/memory":
-					p := memstore.PathMemoryIndex
-					_ = json.NewEncoder(w).Encode(map[string]any{"items": []gen.MemoryFile{{Path: &p}}})
+					_ = json.NewEncoder(w).Encode(map[string]any{"items": []gen.MemoryFile{{Path: memstore.PathMemoryIndex}}})
 				case "/api/v1/bots/" + testBotAtlas + "/memory/file":
-					p := memstore.PathMemoryIndex
-					c := "# ok\n"
-					_ = json.NewEncoder(w).Encode(gen.MemoryFile{Path: &p, Content: &c})
+					_ = json.NewEncoder(w).Encode(gen.MemoryFile{Path: memstore.PathMemoryIndex, Content: "# ok\n"})
 				case "/api/v1/memory/shared":
 					http.NotFound(w, r)
 				case "/api/v1/skills":
@@ -2907,7 +2903,7 @@ func TestR1b_8_HTTPLinkExchangerAndPullerLocaltestMeTLS(t *testing.T) {
 		if r.URL.Path == "/api/v1/devices/link/poll" {
 			devID, acctID, cred := "dev-tls-1", testAccountAcme, "jwt-tls"
 			_ = json.NewEncoder(w).Encode(gen.DeviceLinkPollResponse{
-				Status:     gen.Linked,
+				Status:     gen.DeviceLinkPollResponseStatusLinked,
 				DeviceId:   &devID,
 				AccountId:  &acctID,
 				Credential: &cred,
@@ -2929,7 +2925,7 @@ func TestR1b_8_HTTPLinkExchangerAndPullerLocaltestMeTLS(t *testing.T) {
 		t.Fatalf("NewHTTPLinkExchangerWithEnv(local): %v", err)
 	}
 	resp, err := exLocal.Exchange(ctx, gen.PollDeviceLinkJSONRequestBody{"device_code": "dc-1"})
-	if err != nil || resp.Status != gen.Linked {
+	if err != nil || resp.Status != gen.DeviceLinkPollResponseStatusLinked {
 		t.Fatalf("local self-signed TLS link poll failed: resp=%+v err=%v", resp, err)
 	}
 
@@ -2986,7 +2982,7 @@ func TestR1b_9_LoadExistingLinkRecoveryWithoutDeviceJSONAndKindValidation(t *tes
 		"signature":   proof,
 		"kind":        companion.DeviceKind,
 	})
-	if err != nil || pollResp.Status != gen.Linked || pollResp.Credential == nil || pollResp.DeviceId == nil {
+	if err != nil || pollResp.Status != gen.DeviceLinkPollResponseStatusLinked || pollResp.Credential == nil || pollResp.DeviceId == nil {
 		t.Fatalf("PollDeviceLink setup failed: resp=%+v err=%v", pollResp, err)
 	}
 	realDevID := *pollResp.DeviceId
@@ -3158,7 +3154,7 @@ func TestR1b_10_PollUntilLinkedHonorsServerBackoffAnd429RetryAfter(t *testing.T)
 			// Server requests 5s poll interval (larger than 1s default PollInterval).
 			interval := 5
 			_ = json.NewEncoder(w).Encode(gen.DeviceLinkPollResponse{
-				Status:          gen.Pending,
+				Status:          gen.DeviceLinkPollResponseStatusPending,
 				IntervalSeconds: &interval,
 			})
 		case 2:
@@ -3169,7 +3165,7 @@ func TestR1b_10_PollUntilLinkedHonorsServerBackoffAnd429RetryAfter(t *testing.T)
 		default:
 			devID, acctID, cred, kind := "dev-backoff-1", testAccountAcme, "jwt-backoff", companion.DeviceKind
 			_ = json.NewEncoder(w).Encode(gen.DeviceLinkPollResponse{
-				Status:     gen.Linked,
+				Status:     gen.DeviceLinkPollResponseStatusLinked,
 				DeviceId:   &devID,
 				AccountId:  &acctID,
 				Credential: &cred,

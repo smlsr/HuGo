@@ -3913,10 +3913,10 @@
             ],
             "type": "string",
             "x-enumNames": [
-              "Economy",
-              "Standard",
-              "Flagship",
-              "Unlimited"
+              "InferenceModelCostTierEconomy",
+              "InferenceModelCostTierStandard",
+              "InferenceModelCostTierFlagship",
+              "InferenceModelCostTierUnlimited"
             ]
           },
           "display_name": {

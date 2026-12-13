@@ -30,7 +30,8 @@ type ValidatedStart struct {
 	LoopbackPort        *int
 	CodeChallenge       string
 	CodeChallengeMethod gen.AppAuthHandoffStartRequestCodeChallengeMethod
-	StateKey            string
+	State               string
+	HandoffKeyHash      string
 	TokenClass          gen.TokenClass
 	DeviceName          *string
 	EndpointKind        *gen.NotificationEndpointKind
@@ -44,7 +45,7 @@ func ValidateStartRequest(req gen.AppAuthHandoffStartRequest) (ValidatedStart, *
 	if !req.ClientKind.Valid() {
 		return ValidatedStart{}, &httpx.FieldError{
 			Field:   "/client_kind",
-			Message: "client_kind must be one of desktop, mobile_ios, mobile_android, cli, extension",
+			Message: "client_kind must be one of desktop, ios, android, cli, extension",
 		}
 	}
 	if !req.CallbackMode.Valid() {
@@ -68,11 +69,19 @@ func ValidateStartRequest(req gen.AppAuthHandoffStartRequest) (ValidatedStart, *
 		}
 	}
 
-	stateKey := strings.TrimSpace(req.StateKey)
-	if !isValidStateKey(stateKey) {
+	state := strings.TrimSpace(req.State)
+	if !isValidStateKey(state) {
 		return ValidatedStart{}, &httpx.FieldError{
-			Field:   "/state_key",
-			Message: "state_key must be 16 to 128 printable non-whitespace ASCII characters",
+			Field:   "/state",
+			Message: "state must be 16 to 128 printable non-whitespace ASCII characters",
+		}
+	}
+
+	handoffKeyHash := strings.ToLower(strings.TrimSpace(req.HandoffKeyHash))
+	if !isValidSHA256Hex(handoffKeyHash) {
+		return ValidatedStart{}, &httpx.FieldError{
+			Field:   "/handoff_key_hash",
+			Message: "handoff_key_hash must be a 64-character lowercase hex SHA-256 digest",
 		}
 	}
 
@@ -87,16 +96,41 @@ func ValidateStartRequest(req gen.AppAuthHandoffStartRequest) (ValidatedStart, *
 
 	switch req.CallbackMode {
 	case gen.AppAuthCallbackModeLoopbackPost:
-		normalized, port, err := ValidateLoopbackCallbackURL(rawCB)
-		if err != nil {
+		if rawCB == "" && req.LoopbackPort != nil {
+			p := int(*req.LoopbackPort)
+			if p < 1 || p > 65535 {
+				return ValidatedStart{}, &httpx.FieldError{
+					Field:   "/loopback_port",
+					Message: "loopback_port must be between 1 and 65535",
+				}
+			}
+			canonical := fmt.Sprintf("http://127.0.0.1:%d%s", p, CallbackPath)
+			cbURL = &canonical
+			loopbackPort = &p
+		} else {
+			normalized, port, err := ValidateLoopbackCallbackURL(rawCB)
+			if err != nil {
+				return ValidatedStart{}, &httpx.FieldError{
+					Field:   "/callback_url",
+					Message: err.Error(),
+				}
+			}
+			if req.LoopbackPort != nil && int(*req.LoopbackPort) != port {
+				return ValidatedStart{}, &httpx.FieldError{
+					Field:   "/loopback_port",
+					Message: "loopback_port must match the port in callback_url",
+				}
+			}
+			cbURL = &normalized
+			loopbackPort = &port
+		}
+	case gen.AppAuthCallbackModeDeepLink:
+		if req.LoopbackPort != nil {
 			return ValidatedStart{}, &httpx.FieldError{
-				Field:   "/callback_url",
-				Message: err.Error(),
+				Field:   "/loopback_port",
+				Message: "loopback_port must be omitted when callback_mode is deep_link",
 			}
 		}
-		cbURL = &normalized
-		loopbackPort = &port
-	case gen.AppAuthCallbackModeDeepLink:
 		normalized, err := ValidateDeepLinkCallbackURL(rawCB)
 		if err != nil {
 			return ValidatedStart{}, &httpx.FieldError{
@@ -106,6 +140,12 @@ func ValidateStartRequest(req gen.AppAuthHandoffStartRequest) (ValidatedStart, *
 		}
 		cbURL = &normalized
 	case gen.AppAuthCallbackModeManualCode:
+		if req.LoopbackPort != nil {
+			return ValidatedStart{}, &httpx.FieldError{
+				Field:   "/loopback_port",
+				Message: "loopback_port must be omitted when callback_mode is manual_code",
+			}
+		}
 		if rawCB != "" {
 			return ValidatedStart{}, &httpx.FieldError{
 				Field:   "/callback_url",
@@ -173,7 +213,8 @@ func ValidateStartRequest(req gen.AppAuthHandoffStartRequest) (ValidatedStart, *
 		LoopbackPort:        loopbackPort,
 		CodeChallenge:       challenge,
 		CodeChallengeMethod: gen.S256,
-		StateKey:            stateKey,
+		State:               state,
+		HandoffKeyHash:      handoffKeyHash,
 		TokenClass:          tokenClass,
 		DeviceName:          deviceName,
 		EndpointKind:        endpointKind,
@@ -259,6 +300,19 @@ func isValidStateKey(s string) bool {
 	}
 	for i := 0; i < len(s); i++ {
 		if s[i] < 0x21 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+func isValidSHA256Hex(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
 			return false
 		}
 	}

@@ -71,6 +71,7 @@ import {
 import { VersionFooter, fetchFleetHealthFromApi } from './VersionFooter';
 import {
   AuthAppCompletePage,
+  captureHandoffKeyFromFragment,
   isValidHandoffId,
   rememberPendingHandoff,
   takePendingHandoff,
@@ -684,6 +685,7 @@ export function createAppRouter({
     },
     beforeLoad: async ({ context, search }) => {
       if (search.handoff) {
+        captureHandoffKeyFromFragment();
         rememberPendingHandoff(search.handoff);
         const state = await context.auth.ensureLoaded();
         if (state.status === 'authenticated') {

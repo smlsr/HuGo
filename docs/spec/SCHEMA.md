@@ -249,7 +249,7 @@ Each `CR-017` backend implementation ticket owns its own isolated, expand-only P
 
 | Table | Scope | Columns (type, flags) |
 | --- | --- | --- |
-| `app_auth_handoffs` | global | `id` char(26) ulid pk, `client_kind` text nn (`desktop\|ios\|android\|cli\|extension`), `callback_mode` text nn (`loopback_post\|deep_link\|manual_code`), `callback_url` text, `loopback_port` int (1..65535), `code_challenge` text nn, `code_challenge_method` text nn default `'S256'`, `state_key` text nn (short-lived correlation nonce scrubbed to `""` on consume and purged on expiry), `state_hash` text nn (`sha256` digest verified in constant time at exchange), `token_class` text nn default `'interactive_app'`, `device_name` text, `endpoint_kind` text, `app_version` text, `exchange_code_hash` text uq, `manual_code_hash` text uq, `account_id` char(26) fk=accounts, `user_id` char(26) fk=users, `status` text nn (`pending\|completed\|consumed\|expired`), `expires_at` ts nn/ix (10-minute / `600 s` start TTL; tightened to `120 s` exchange TTL on completion), `completed_at` ts, `consumed_at` ts, `created_at` ts nn |
+| `auth_handoffs` | global | `id` char(26) ulid pk, `client_kind` text nn (`desktop\|ios\|android\|cli\|extension`), `callback_mode` text nn (`loopback_post\|deep_link\|manual_code`), `callback_url` text, `loopback_port` int (1..65535), `code_challenge` text nn, `code_challenge_method` text nn default `'S256'`, `state` text nn (short-lived non-secret CSRF correlation nonce echoed on completion and scrubbed to `""` on consume), `handoff_key_hash` text nn (`sha256` digest of client's 256-bit `handoff_key`, verified in constant time at exchange), `token_class` text nn default `'interactive_app'`, `device_name` text, `endpoint_kind` text, `app_version` text, `exchange_code_hash` text uq, `manual_code_hash` text uq, `account_id` char(26) fk=accounts, `user_id` char(26) fk=users, `status` text nn (`pending\|completed\|consumed\|expired`), `expires_at` ts nn/ix (10-minute / `600 s` start TTL; tightened to `120 s` exchange TTL on completion), `completed_at` ts, `consumed_at` ts, `created_at` ts nn |
 - `internal/store/loopback.ApplySQLiteSchema` provides pure-Go SQLite parity with atomic single-use `ConsumeAtomic` transitions and `slog.LogValuer` secret redaction.
 
 ### 0019_token_policies_and_reauth (`CAP-AUTH-TOKEN-TTL`)
@@ -265,9 +265,9 @@ Each `CR-017` backend implementation ticket owns its own isolated, expand-only P
 
 | Table | Scope | Columns (type, flags) |
 | --- | --- | --- |
-| `oidc_providers` (additive `ALTER`) | tenant | adds `provider_preset` text nn default `'generic'` (`generic\|google\|okta\|entra\|fake`), `jit_provision` bool nn default `false`, `jit_default_plan_id` text nn default `'free'`, `allowed_email_domains` jsonb nn default `'[]'` |
+| `oidc_providers` (additive `ALTER`) | tenant | adds `provider_preset` text nn default `'custom'` (`custom\|google\|okta\|entra\|fake`), `jit_provision` bool nn default `false`, `jit_default_plan_id` text nn default `'free'`, `allowed_email_domains` jsonb nn default `'[]'` |
 | `users` (additive `ALTER`, `IF NOT EXISTS`) | global | adds `avatar_url` text, `locale` text, `email_verified_at` ts |
-| `identities` | global | `id` ulid pk, `user_id` ulid nn/fk=users/ix, `idp` text nn, `issuer` text nn, `subject` text nn, `email` text nn/ix(lower), `email_verified` bool nn default `false`, `provider_preset` text nn default `'generic'`, `linked_at` ts nn default `now()`, `last_used_at` ts; unique `(issuer, subject)`, unique `(user_id, issuer)` |
+| `identities` | global | `id` ulid pk, `user_id` ulid nn/fk=users/ix, `idp` text nn, `issuer` text nn, `subject` text nn, `email` text nn/ix(lower), `email_verified` bool nn default `false`, `provider_preset` text nn default `'custom'`, `linked_at` ts nn default `now()`, `last_used_at` ts; unique `(issuer, subject)`, unique `(user_id, issuer)` |
 
 ### 0021_user_profiles (`CAP-USER-PROFILE`, implemented)
 

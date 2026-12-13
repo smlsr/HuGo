@@ -2218,8 +2218,7 @@ func priceEntryToGen(e ports.PriceEntry) gen.PriceListEntry {
 		Enabled:                 e.Enabled,
 	}
 	if !e.EffectiveFrom.IsZero() {
-		t := e.EffectiveFrom.UTC()
-		out.EffectiveFrom = &t
+		out.EffectiveFrom = e.EffectiveFrom.UTC()
 	}
 	if e.EffectiveTo != nil && !e.EffectiveTo.IsZero() {
 		t := e.EffectiveTo.UTC()

@@ -120,9 +120,13 @@ func TestAC1LoopbackPostAndPKCEExchange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GeneratePKCE: %v", err)
 	}
-	stateKey, err := GenerateStateKey()
+	state, err := GenerateStateKey()
 	if err != nil {
 		t.Fatalf("GenerateStateKey: %v", err)
+	}
+	handoffKey, handoffKeyHash, err := GenerateHandoffKey()
+	if err != nil {
+		t.Fatalf("GenerateHandoffKey: %v", err)
 	}
 
 	cbURL := "http://127.0.0.1:49215/auth/callback"
@@ -133,7 +137,8 @@ func TestAC1LoopbackPostAndPKCEExchange(t *testing.T) {
 		CallbackUrl:         &cbURL,
 		CodeChallenge:       challenge,
 		CodeChallengeMethod: gen.S256,
-		StateKey:            stateKey,
+		State:               state,
+		HandoffKeyHash:      handoffKeyHash,
 		TokenClass:          &tc,
 	})
 	if err != nil {
@@ -142,15 +147,15 @@ func TestAC1LoopbackPostAndPKCEExchange(t *testing.T) {
 	if startResp.HandoffId == "" || startResp.ExpiresIn != 600 {
 		t.Fatalf("unexpected start response: %+v", startResp)
 	}
-	parsedLogin, err := url.Parse(startResp.LoginUrl)
+	parsedLogin, err := url.Parse(startResp.AuthorizeUrl)
 	if err != nil {
-		t.Fatalf("parse login_url: %v", err)
+		t.Fatalf("parse authorize_url: %v", err)
 	}
 	if parsedLogin.Fragment != "" || parsedLogin.Query().Get("handoff") != startResp.HandoffId {
-		t.Fatalf("login_url leaked fragment or mismatched handoff: %s", startResp.LoginUrl)
+		t.Fatalf("authorize_url leaked fragment or mismatched handoff: %s", startResp.AuthorizeUrl)
 	}
-	if strings.Contains(startResp.LoginUrl, "token") || strings.Contains(startResp.LoginUrl, stateKey) {
-		t.Fatalf("login_url must never contain tokens or state_key: %s", startResp.LoginUrl)
+	if strings.Contains(startResp.AuthorizeUrl, "token") || strings.Contains(startResp.AuthorizeUrl, state) || strings.Contains(startResp.AuthorizeUrl, handoffKey) {
+		t.Fatalf("authorize_url must never contain tokens, state, or handoff_key: %s", startResp.AuthorizeUrl)
 	}
 
 	compResp, err := svc.Complete(ctx, startResp.HandoffId, CallerIdentity{
@@ -161,7 +166,7 @@ func TestAC1LoopbackPostAndPKCEExchange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Complete: %v", err)
 	}
-	if compResp.ExchangeCode == "" || compResp.ManualCode == "" || compResp.StateKey != stateKey {
+	if compResp.ExchangeCode == "" || compResp.ManualCode == "" || compResp.State != state {
 		t.Fatalf("unexpected complete response: %+v", compResp)
 	}
 	if !strings.HasPrefix(compResp.ManualCode, "HUGO-") {
@@ -172,7 +177,8 @@ func TestAC1LoopbackPostAndPKCEExchange(t *testing.T) {
 		HandoffId:    startResp.HandoffId,
 		ExchangeCode: compResp.ExchangeCode,
 		CodeVerifier: verifier,
-		StateKey:     stateKey,
+		State:        state,
+		HandoffKey:   handoffKey,
 	})
 	if err != nil {
 		t.Fatalf("Exchange: %v", err)
@@ -190,7 +196,7 @@ func TestAC1LoopbackPostAndPKCEExchange(t *testing.T) {
 	// Ensure zero sensitive values appear in logs.
 	logs := logBuf.String()
 	for _, secret := range []string{
-		verifier, stateKey, compResp.ExchangeCode, compResp.ManualCode,
+		verifier, state, handoffKey, handoffKeyHash, compResp.ExchangeCode, compResp.ManualCode,
 		*sess.AccessToken, *sess.RefreshToken, "owner@acme.test",
 	} {
 		if strings.Contains(logs, secret) {
@@ -204,7 +210,8 @@ func TestAC2ManualFallbackCodeSingleUse(t *testing.T) {
 	ctx := context.Background()
 
 	verifier, challenge, _ := GeneratePKCE()
-	stateKey, _ := GenerateStateKey()
+	state, _ := GenerateStateKey()
+	handoffKey, handoffKeyHash, _ := GenerateHandoffKey()
 	cbURL := "http://[::1]:50123/auth/callback"
 
 	startResp, err := svc.Start(ctx, gen.AppAuthHandoffStartRequest{
@@ -213,7 +220,8 @@ func TestAC2ManualFallbackCodeSingleUse(t *testing.T) {
 		CallbackUrl:         &cbURL,
 		CodeChallenge:       challenge,
 		CodeChallengeMethod: gen.S256,
-		StateKey:            stateKey,
+		State:               state,
+		HandoffKeyHash:      handoffKeyHash,
 	})
 	if err != nil {
 		t.Fatalf("Start IPv6 loopback: %v", err)
@@ -232,7 +240,8 @@ func TestAC2ManualFallbackCodeSingleUse(t *testing.T) {
 		HandoffId:    startResp.HandoffId,
 		ExchangeCode: "  " + strings.ToLower(compResp.ManualCode) + "  ",
 		CodeVerifier: verifier,
-		StateKey:     stateKey,
+		State:        state,
+		HandoffKey:   handoffKey,
 	})
 	if err != nil {
 		t.Fatalf("Exchange via manual_code: %v", err)
@@ -246,7 +255,8 @@ func TestAC2ManualFallbackCodeSingleUse(t *testing.T) {
 		HandoffId:    startResp.HandoffId,
 		ExchangeCode: compResp.ExchangeCode,
 		CodeVerifier: verifier,
-		StateKey:     stateKey,
+		State:        state,
+		HandoffKey:   handoffKey,
 	}); !errors.Is(err, ErrInvalidCredentials) {
 		t.Fatalf("replay with exchange_code err = %v, want ErrInvalidCredentials", err)
 	}
@@ -257,7 +267,8 @@ func TestAC3ValidationAndUniformExchangeRefusals(t *testing.T) {
 	ctx := context.Background()
 
 	verifier, challenge, _ := GeneratePKCE()
-	stateKey, _ := GenerateStateKey()
+	state, _ := GenerateStateKey()
+	handoffKey, handoffKeyHash, _ := GenerateHandoffKey()
 
 	// Reject external hosts, localhost alias, https, wrong path, missing port, and non-S256.
 	badCallbacks := []string{
@@ -280,7 +291,8 @@ func TestAC3ValidationAndUniformExchangeRefusals(t *testing.T) {
 			CallbackUrl:         &cb,
 			CodeChallenge:       challenge,
 			CodeChallengeMethod: gen.S256,
-			StateKey:            stateKey,
+			State:               state,
+			HandoffKeyHash:      handoffKeyHash,
 		})
 		fe, ok := FieldErrorPointer(err)
 		if !ok || fe.Field != "/callback_url" {
@@ -296,7 +308,8 @@ func TestAC3ValidationAndUniformExchangeRefusals(t *testing.T) {
 		CallbackUrl:         &goodCB,
 		CodeChallenge:       challenge,
 		CodeChallengeMethod: gen.AppAuthHandoffStartRequestCodeChallengeMethod("plain"),
-		StateKey:            stateKey,
+		State:               state,
+		HandoffKeyHash:      handoffKeyHash,
 	})
 	if fe, ok := FieldErrorPointer(err); !ok || fe.Field != "/code_challenge_method" {
 		t.Fatalf("Start(plain) err = %v, want FieldError on /code_challenge_method", err)
@@ -305,36 +318,39 @@ func TestAC3ValidationAndUniformExchangeRefusals(t *testing.T) {
 	// Deep link allows strictly hugo://auth/callback.
 	badDL := "hugo://evil/callback"
 	_, err = svc.Start(ctx, gen.AppAuthHandoffStartRequest{
-		ClientKind:          gen.AppAuthClientKindMobileIos,
+		ClientKind:          gen.AppAuthClientKindIos,
 		CallbackMode:        gen.AppAuthCallbackModeDeepLink,
 		CallbackUrl:         &badDL,
 		CodeChallenge:       challenge,
 		CodeChallengeMethod: gen.S256,
-		StateKey:            stateKey,
+		State:               state,
+		HandoffKeyHash:      handoffKeyHash,
 	})
 	if fe, ok := FieldErrorPointer(err); !ok || fe.Field != "/callback_url" {
 		t.Fatalf("Start(bad deep_link) err = %v, want FieldError on /callback_url", err)
 	}
 	goodDL := MobileDeepLinkCallbackURL
 	if _, err := svc.Start(ctx, gen.AppAuthHandoffStartRequest{
-		ClientKind:          gen.AppAuthClientKindMobileIos,
+		ClientKind:          gen.AppAuthClientKindIos,
 		CallbackMode:        gen.AppAuthCallbackModeDeepLink,
 		CallbackUrl:         &goodDL,
 		CodeChallenge:       challenge,
 		CodeChallengeMethod: gen.S256,
-		StateKey:            stateKey,
+		State:               state,
+		HandoffKeyHash:      handoffKeyHash,
 	}); err != nil {
 		t.Fatalf("Start(valid deep_link) err = %v", err)
 	}
 
-	// Start & complete a valid handoff, then test wrong verifier, wrong state, and expiry.
+	// Start & complete a valid handoff, then test wrong verifier, wrong state, wrong handoff_key, and expiry.
 	startResp, err := svc.Start(ctx, gen.AppAuthHandoffStartRequest{
 		ClientKind:          gen.AppAuthClientKindDesktop,
 		CallbackMode:        gen.AppAuthCallbackModeLoopbackPost,
 		CallbackUrl:         &goodCB,
 		CodeChallenge:       challenge,
 		CodeChallengeMethod: gen.S256,
-		StateKey:            stateKey,
+		State:               state,
+		HandoffKeyHash:      handoffKeyHash,
 	})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
@@ -352,7 +368,8 @@ func TestAC3ValidationAndUniformExchangeRefusals(t *testing.T) {
 		HandoffId:    startResp.HandoffId,
 		ExchangeCode: compResp.ExchangeCode,
 		CodeVerifier: wrongVerifier,
-		StateKey:     stateKey,
+		State:        state,
+		HandoffKey:   handoffKey,
 	}); !errors.Is(err, ErrInvalidCredentials) {
 		t.Fatalf("wrong verifier err = %v, want ErrInvalidCredentials", err)
 	}
@@ -361,9 +378,20 @@ func TestAC3ValidationAndUniformExchangeRefusals(t *testing.T) {
 		HandoffId:    startResp.HandoffId,
 		ExchangeCode: compResp.ExchangeCode,
 		CodeVerifier: verifier,
-		StateKey:     "st_wrong_state_value_00000000",
+		State:        "st_wrong_state_value_00000000",
+		HandoffKey:   handoffKey,
 	}); !errors.Is(err, ErrInvalidCredentials) {
 		t.Fatalf("wrong state err = %v, want ErrInvalidCredentials", err)
+	}
+
+	if _, err := svc.Exchange(ctx, gen.AppAuthHandoffExchangeRequest{
+		HandoffId:    startResp.HandoffId,
+		ExchangeCode: compResp.ExchangeCode,
+		CodeVerifier: verifier,
+		State:        state,
+		HandoffKey:   "hk_wrong_handoff_key_value_00000000000000000",
+	}); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("wrong handoff_key err = %v, want ErrInvalidCredentials", err)
 	}
 
 	// Expire the 120s exchange code -> ErrInvalidCredentials.
@@ -372,14 +400,15 @@ func TestAC3ValidationAndUniformExchangeRefusals(t *testing.T) {
 		HandoffId:    startResp.HandoffId,
 		ExchangeCode: compResp.ExchangeCode,
 		CodeVerifier: verifier,
-		StateKey:     stateKey,
+		State:        state,
+		HandoffKey:   handoffKey,
 	}); !errors.Is(err, ErrInvalidCredentials) {
 		t.Fatalf("expired exchange err = %v, want ErrInvalidCredentials", err)
 	}
 
 	// Zero secret material in logs across all refusals.
 	logs := logBuf.String()
-	for _, secret := range []string{verifier, wrongVerifier, stateKey, compResp.ExchangeCode, compResp.ManualCode} {
+	for _, secret := range []string{verifier, wrongVerifier, state, handoffKey, handoffKeyHash, compResp.ExchangeCode, compResp.ManualCode} {
 		if strings.Contains(logs, secret) {
 			t.Fatalf("secret %q leaked into refusal logs: %s", secret, logs)
 		}

@@ -40,6 +40,7 @@ const OPERATOR_PERMS: PermissionCheck[] = [{ obj: 'platform', act: 'read' }];
 
 function renderWithProviders(options: {
   handoffId?: string;
+  handoffKey?: string;
   apiFetch: typeof fetch;
   loopbackFetch?: typeof fetch;
   openDeepLink?: (url: string) => void;
@@ -69,6 +70,7 @@ function renderWithProviders(options: {
       <AuthProvider controller={controller}>
         <AuthAppCompletePage
           handoffId={options.handoffId}
+          handoffKey={options.handoffKey}
           loopbackFetch={options.loopbackFetch}
           openDeepLink={options.openDeepLink}
           writeClipboard={options.writeClipboard}
@@ -102,7 +104,7 @@ describe('AuthAppCompletePage (CAP-AUTH-WEB-LOOPBACK)', () => {
           callback_url: 'http://127.0.0.1:49215/auth/callback',
           exchange_code: 'exc_test_code_123456',
           manual_code: 'HUGO-ABCD-EFGH',
-          state_key: 'st_state_key_123456',
+          state: 'st_state_key_123456',
           expires_at: '2026-12-12T12:05:00Z',
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -118,6 +120,7 @@ describe('AuthAppCompletePage (CAP-AUTH-WEB-LOOPBACK)', () => {
 
     renderWithProviders({
       handoffId: '01J00000000000000000000101',
+      handoffKey: 'hk_client_secret_handoff_key_01',
       apiFetch,
       loopbackFetch,
       onReturnWeb,
@@ -134,12 +137,12 @@ describe('AuthAppCompletePage (CAP-AUTH-WEB-LOOPBACK)', () => {
     expect(targetUrl).toBe('http://127.0.0.1:49215/auth/callback');
     expect(init?.method).toBe('POST');
     expect((init?.headers as Record<string, string>)[HANDOFF_KEY_HEADER]).toBe(
-      'st_state_key_123456',
+      'hk_client_secret_handoff_key_01',
     );
     expect(JSON.parse(String(init?.body))).toEqual({
       handoff_id: '01J00000000000000000000101',
       exchange_code: 'exc_test_code_123456',
-      state_key: 'st_state_key_123456',
+      state: 'st_state_key_123456',
     });
 
     await user.click(screen.getByTestId('app-auth-return-web'));
@@ -155,7 +158,7 @@ describe('AuthAppCompletePage (CAP-AUTH-WEB-LOOPBACK)', () => {
           callback_url: 'http://127.0.0.1:49220/auth/callback',
           exchange_code: 'exc_strict_mode_code',
           manual_code: 'HUGO-STRC-MODE',
-          state_key: 'st_strict_mode_state',
+          state: 'st_strict_mode_state',
           expires_at: '2026-12-12T12:05:00Z',
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -194,7 +197,7 @@ describe('AuthAppCompletePage (CAP-AUTH-WEB-LOOPBACK)', () => {
           callback_url: 'http://127.0.0.1:49216/auth/callback',
           exchange_code: 'exc_fallback_code',
           manual_code: 'HUGO-9X4K-2M8Q',
-          state_key: 'st_fallback_state',
+          state: 'st_fallback_state',
           expires_at: '2026-12-12T12:05:00Z',
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -244,7 +247,7 @@ describe('AuthAppCompletePage (CAP-AUTH-WEB-LOOPBACK)', () => {
           callback_url: 'hugo://auth/callback',
           exchange_code: 'exc_mobile_code_42',
           manual_code: 'HUGO-MOBL-0042',
-          state_key: 'st_mobile_state_42',
+          state: 'st_mobile_state_42',
           expires_at: '2026-12-12T12:05:00Z',
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -283,7 +286,7 @@ describe('AuthAppCompletePage (CAP-AUTH-WEB-LOOPBACK)', () => {
           callback_url: 'https://attacker.example/auth/callback',
           exchange_code: 'exc_should_not_post',
           manual_code: 'HUGO-0000-0000',
-          state_key: 'st_bad',
+          state: 'st_bad',
           expires_at: '2026-12-12T12:05:00Z',
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -314,7 +317,7 @@ describe('AuthAppCompletePage (CAP-AUTH-WEB-LOOPBACK)', () => {
           callback_url: 'evil://auth/callback',
           exchange_code: 'exc_bad_dl',
           manual_code: 'HUGO-BAD0-DL00',
-          state_key: 'st_bad_dl',
+          state: 'st_bad_dl',
           expires_at: '2026-12-12T12:05:00Z',
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -385,7 +388,7 @@ describe('AuthAppCompletePage (CAP-AUTH-WEB-LOOPBACK)', () => {
             callback_mode: 'manual_code',
             exchange_code: 'exc_resumed',
             manual_code: 'HUGO-RESM-0199',
-            state_key: 'st_resumed',
+            state: 'st_resumed',
             expires_at: '2026-12-12T12:05:00Z',
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },

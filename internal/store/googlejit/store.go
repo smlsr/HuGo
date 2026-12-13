@@ -22,7 +22,8 @@ import (
 )
 
 const (
-	PresetGeneric = "generic"
+	PresetCustom  = "custom"
+	PresetGeneric = PresetCustom
 	PresetGoogle  = "google"
 	PresetOkta    = "okta"
 	PresetEntra   = "entra"
@@ -1047,7 +1048,7 @@ func NormalizePreset(raw string) string {
 	case PresetFake:
 		return PresetFake
 	default:
-		return PresetGeneric
+		return PresetCustom
 	}
 }
 

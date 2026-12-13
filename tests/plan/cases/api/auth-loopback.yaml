@@ -15,7 +15,8 @@ cases:
       callback_url: http://127.0.0.1:49215/auth/callback
       code_challenge: E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM
       code_challenge_method: S256
-      state_key: st_contract_test_state_key_001
+      state: st_contract_test_state_key_001
+      handoff_key_hash: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
       token_class: interactive_app
     expected_status: 201
 
@@ -33,7 +34,8 @@ cases:
       callback_url: https://attacker.example/auth/callback
       code_challenge: E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM
       code_challenge_method: S256
-      state_key: st_contract_test_state_key_002
+      state: st_contract_test_state_key_002
+      handoff_key_hash: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
     expected_status: 422
     expected_json:
       code: validation_failed
@@ -53,7 +55,8 @@ cases:
       callback_url: http://127.0.0.1:49215/auth/callback
       code_challenge: E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM
       code_challenge_method: plain
-      state_key: st_contract_test_state_key_003
+      state: st_contract_test_state_key_003
+      handoff_key_hash: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
     expected_status: 422
     expected_json:
       code: validation_failed
@@ -97,12 +100,13 @@ cases:
     path: /api/v1/auth/app/handoffs
     persona: anonymous
     body:
-      client_kind: mobile_ios
+      client_kind: ios
       callback_mode: deep_link
       callback_url: hugo://auth/callback
       code_challenge: E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM
       code_challenge_method: S256
-      state_key: st_contract_test_state_key_mobile
+      state: st_contract_test_state_key_mobile
+      handoff_key_hash: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
       token_class: interactive_app
     expected_status: 201
 
@@ -134,7 +138,8 @@ cases:
       handoff_id: 01J00000000000000000099999
       exchange_code: exc_invalid_code_000000000000
       code_verifier: dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk
-      state_key: st_contract_test_state_key_999
+      state: st_contract_test_state_key_999
+      handoff_key: hk_contract_test_handoff_key_000000000000000000
     expected_status: 401
     expected_json:
       code: invalid_credentials

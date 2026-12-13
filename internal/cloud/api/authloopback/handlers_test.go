@@ -300,7 +300,8 @@ func TestAC1LoopbackPostEndToEnd(t *testing.T) {
 	t.Cleanup(func() { _ = cbSrv.Close() })
 
 	verifier, challenge, _ := loopback.GeneratePKCE()
-	stateKey, _ := loopback.GenerateStateKey()
+	state, _ := loopback.GenerateStateKey()
+	handoffKey, handoffKeyHash, _ := loopback.GenerateHandoffKey()
 	cbURL := "http://" + ln.Addr().String() + "/auth/callback"
 
 	// 1. Start handoff (public endpoint -> 201).
@@ -310,7 +311,8 @@ func TestAC1LoopbackPostEndToEnd(t *testing.T) {
 		"callback_url":          cbURL,
 		"code_challenge":        challenge,
 		"code_challenge_method": "S256",
-		"state_key":             stateKey,
+		"state":                 state,
+		"handoff_key_hash":      handoffKeyHash,
 		"token_class":           "interactive_app",
 	})
 	if startRec.Code != http.StatusCreated {
@@ -320,9 +322,9 @@ func TestAC1LoopbackPostEndToEnd(t *testing.T) {
 	if err := json.Unmarshal(startRec.Body.Bytes(), &startResp); err != nil {
 		t.Fatalf("unmarshal startResp: %v", err)
 	}
-	parsedLogin, err := url.Parse(startResp.LoginUrl)
+	parsedLogin, err := url.Parse(startResp.AuthorizeUrl)
 	if err != nil || parsedLogin.Fragment != "" || parsedLogin.Query().Get("handoff") != startResp.HandoffId {
-		t.Fatalf("login_url invalid or leaks fragment: %s", startResp.LoginUrl)
+		t.Fatalf("authorize_url invalid or leaks fragment: %s", startResp.AuthorizeUrl)
 	}
 
 	// 2. Complete handoff as owner@acme.test (Casbin self:write -> 200).
@@ -338,11 +340,11 @@ func TestAC1LoopbackPostEndToEnd(t *testing.T) {
 		t.Fatalf("complete response must never contain raw session tokens: %s", compRec.Body.String())
 	}
 
-	// 3. Simulate /auth/app-complete posting {exchange_code, state_key, handoff_id} to 127.0.0.1 loopback.
+	// 3. Simulate /auth/app-complete posting {exchange_code, state, handoff_id} to 127.0.0.1 loopback.
 	postBody, _ := json.Marshal(map[string]string{
 		"handoff_id":    compResp.HandoffId,
 		"exchange_code": compResp.ExchangeCode,
-		"state_key":     compResp.StateKey,
+		"state":         compResp.State,
 	})
 	httpResp, err := http.Post(*compResp.CallbackUrl, "application/json", bytes.NewReader(postBody))
 	if err != nil {
@@ -355,16 +357,17 @@ func TestAC1LoopbackPostEndToEnd(t *testing.T) {
 	}
 
 	delivered := <-received
-	if delivered["state_key"] != stateKey || delivered["handoff_id"] != startResp.HandoffId {
+	if delivered["state"] != state || delivered["handoff_id"] != startResp.HandoffId {
 		t.Fatalf("unexpected loopback payload: %+v", delivered)
 	}
 
-	// 4. Exchange code + PKCE verifier + state_key for interactive_app Session.
+	// 4. Exchange code + PKCE verifier + state + handoff_key for interactive_app Session.
 	exRec := doJSON(t, h.router, http.MethodPost, "/api/v1/auth/app/handoffs/exchange", "", map[string]any{
 		"handoff_id":    delivered["handoff_id"],
 		"exchange_code": delivered["exchange_code"],
 		"code_verifier": verifier,
-		"state_key":     delivered["state_key"],
+		"state":         delivered["state"],
+		"handoff_key":   handoffKey,
 	})
 	if exRec.Code != http.StatusOK {
 		t.Fatalf("exchange status = %d, want 200; body=%s", exRec.Code, exRec.Body.String())
@@ -384,7 +387,8 @@ func TestAC1LoopbackPostEndToEnd(t *testing.T) {
 func TestAC2ManualFallbackCodeExchange(t *testing.T) {
 	h := newTestHarness(t)
 	verifier, challenge, _ := loopback.GeneratePKCE()
-	stateKey, _ := loopback.GenerateStateKey()
+	state, _ := loopback.GenerateStateKey()
+	handoffKey, handoffKeyHash, _ := loopback.GenerateHandoffKey()
 
 	startRec := doJSON(t, h.router, http.MethodPost, "/api/v1/auth/app/handoffs", "", map[string]any{
 		"client_kind":           "cli",
@@ -392,7 +396,8 @@ func TestAC2ManualFallbackCodeExchange(t *testing.T) {
 		"callback_url":          "http://127.0.0.1:49999/auth/callback",
 		"code_challenge":        challenge,
 		"code_challenge_method": "S256",
-		"state_key":             stateKey,
+		"state":                 state,
+		"handoff_key_hash":      handoffKeyHash,
 	})
 	if startRec.Code != http.StatusCreated {
 		t.Fatalf("start status = %d, want 201", startRec.Code)
@@ -412,7 +417,8 @@ func TestAC2ManualFallbackCodeExchange(t *testing.T) {
 		"handoff_id":    startResp.HandoffId,
 		"exchange_code": compResp.ManualCode,
 		"code_verifier": verifier,
-		"state_key":     stateKey,
+		"state":         state,
+		"handoff_key":   handoffKey,
 	})
 	if exRec.Code != http.StatusOK {
 		t.Fatalf("manual code exchange status = %d, want 200; body=%s", exRec.Code, exRec.Body.String())
@@ -423,7 +429,8 @@ func TestAC2ManualFallbackCodeExchange(t *testing.T) {
 		"handoff_id":    startResp.HandoffId,
 		"exchange_code": compResp.ExchangeCode,
 		"code_verifier": verifier,
-		"state_key":     stateKey,
+		"state":         state,
+		"handoff_key":   handoffKey,
 	})
 	if replayRec.Code != http.StatusUnauthorized {
 		t.Fatalf("replay status = %d, want 401; body=%s", replayRec.Code, replayRec.Body.String())
@@ -436,7 +443,8 @@ func TestAC2ManualFallbackCodeExchange(t *testing.T) {
 func TestAC3ValidationAuthzAndUniformRefusals(t *testing.T) {
 	h := newTestHarness(t)
 	verifier, challenge, _ := loopback.GeneratePKCE()
-	stateKey, _ := loopback.GenerateStateKey()
+	state, _ := loopback.GenerateStateKey()
+	handoffKey, handoffKeyHash, _ := loopback.GenerateHandoffKey()
 
 	// 1. Non-loopback callback_url -> 422 validation_failed.
 	badHostRec := doJSON(t, h.router, http.MethodPost, "/api/v1/auth/app/handoffs", "", map[string]any{
@@ -445,7 +453,8 @@ func TestAC3ValidationAuthzAndUniformRefusals(t *testing.T) {
 		"callback_url":          "https://attacker.example/auth/callback",
 		"code_challenge":        challenge,
 		"code_challenge_method": "S256",
-		"state_key":             stateKey,
+		"state":                 state,
+		"handoff_key_hash":      handoffKeyHash,
 	})
 	if badHostRec.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("external callback status = %d, want 422; body=%s", badHostRec.Code, badHostRec.Body.String())
@@ -458,7 +467,8 @@ func TestAC3ValidationAuthzAndUniformRefusals(t *testing.T) {
 		"callback_url":          "http://127.0.0.1:49215/auth/callback",
 		"code_challenge":        challenge,
 		"code_challenge_method": "plain",
-		"state_key":             stateKey,
+		"state":                 state,
+		"handoff_key_hash":      handoffKeyHash,
 	})
 	if badMethodRec.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("plain PKCE status = %d, want 422; body=%s", badMethodRec.Code, badMethodRec.Body.String())
@@ -471,7 +481,8 @@ func TestAC3ValidationAuthzAndUniformRefusals(t *testing.T) {
 		"callback_url":          "http://127.0.0.1:49215/auth/callback",
 		"code_challenge":        challenge,
 		"code_challenge_method": "S256",
-		"state_key":             stateKey,
+		"state":                 state,
+		"handoff_key_hash":      handoffKeyHash,
 	})
 	var startResp gen.AppAuthHandoffStartResponse
 	_ = json.Unmarshal(startRec.Body.Bytes(), &startResp)
@@ -511,16 +522,28 @@ func TestAC3ValidationAuthzAndUniformRefusals(t *testing.T) {
 				"handoff_id":    startResp.HandoffId,
 				"exchange_code": compResp.ExchangeCode,
 				"code_verifier": wrongVerifier,
-				"state_key":     stateKey,
+				"state":         state,
+				"handoff_key":   handoffKey,
 			},
 		},
 		{
-			name: "wrong_state_key",
+			name: "wrong_state",
 			body: map[string]any{
 				"handoff_id":    startResp.HandoffId,
 				"exchange_code": compResp.ExchangeCode,
 				"code_verifier": verifier,
-				"state_key":     "st_wrong_state_000000000000",
+				"state":         "st_wrong_state_000000000000",
+				"handoff_key":   handoffKey,
+			},
+		},
+		{
+			name: "wrong_handoff_key",
+			body: map[string]any{
+				"handoff_id":    startResp.HandoffId,
+				"exchange_code": compResp.ExchangeCode,
+				"code_verifier": verifier,
+				"state":         state,
+				"handoff_key":   "hk_wrong_handoff_key_000000000000000000000",
 			},
 		},
 		{
@@ -529,7 +552,8 @@ func TestAC3ValidationAuthzAndUniformRefusals(t *testing.T) {
 				"handoff_id":    "01J00000000000000000099999",
 				"exchange_code": compResp.ExchangeCode,
 				"code_verifier": verifier,
-				"state_key":     stateKey,
+				"state":         state,
+				"handoff_key":   handoffKey,
 			},
 		},
 	}
@@ -561,7 +585,8 @@ func TestAC3ValidationAuthzAndUniformRefusals(t *testing.T) {
 		"handoff_id":    startResp.HandoffId,
 		"exchange_code": compResp.ExchangeCode,
 		"code_verifier": verifier,
-		"state_key":     stateKey,
+		"state":         state,
+		"handoff_key":   handoffKey,
 	})
 	if okRec.Code != http.StatusOK {
 		t.Fatalf("valid exchange status = %d, want 200", okRec.Code)
@@ -570,7 +595,8 @@ func TestAC3ValidationAuthzAndUniformRefusals(t *testing.T) {
 		"handoff_id":    startResp.HandoffId,
 		"exchange_code": compResp.ExchangeCode,
 		"code_verifier": verifier,
-		"state_key":     stateKey,
+		"state":         state,
+		"handoff_key":   handoffKey,
 	})
 	if replayRec.Code != http.StatusUnauthorized {
 		t.Fatalf("replay status = %d, want 401", replayRec.Code)
@@ -582,7 +608,7 @@ func TestAC3ValidationAuthzAndUniformRefusals(t *testing.T) {
 
 	// Verify zero secrets in structured logs.
 	logs := h.logBuf.String()
-	for _, secret := range []string{verifier, wrongVerifier, stateKey, compResp.ExchangeCode, compResp.ManualCode, "owner@acme.test"} {
+	for _, secret := range []string{verifier, wrongVerifier, state, handoffKey, handoffKeyHash, compResp.ExchangeCode, compResp.ManualCode, "owner@acme.test"} {
 		if strings.Contains(logs, secret) {
 			t.Fatalf("secret %q leaked into logs: %s", secret, logs)
 		}
@@ -681,14 +707,16 @@ func TestAC_RateLimit_SpoofedXFFIgnored(t *testing.T) {
 	_, challenge, _ := loopback.GeneratePKCE()
 
 	for i := 0; i < DefaultRateRequests+1; i++ {
-		stateKey, _ := loopback.GenerateStateKey()
+		state, _ := loopback.GenerateStateKey()
+		_, hkHash, _ := loopback.GenerateHandoffKey()
 		body, _ := json.Marshal(map[string]any{
 			"client_kind":           "desktop",
 			"callback_mode":         "loopback_post",
 			"callback_url":          "http://127.0.0.1:49215/auth/callback",
 			"code_challenge":        challenge,
 			"code_challenge_method": "S256",
-			"state_key":             stateKey,
+			"state":                 state,
+			"handoff_key_hash":      hkHash,
 		})
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/app/handoffs", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
@@ -715,14 +743,16 @@ func TestAC_RateLimit_TrustedProxyRightmost(t *testing.T) {
 	_, challenge, _ := loopback.GeneratePKCE()
 
 	send := func(xff string) int {
-		stateKey, _ := loopback.GenerateStateKey()
+		state, _ := loopback.GenerateStateKey()
+		_, hkHash, _ := loopback.GenerateHandoffKey()
 		body, _ := json.Marshal(map[string]any{
 			"client_kind":           "desktop",
 			"callback_mode":         "loopback_post",
 			"callback_url":          "http://127.0.0.1:49215/auth/callback",
 			"code_challenge":        challenge,
 			"code_challenge_method": "S256",
-			"state_key":             stateKey,
+			"state":                 state,
+			"handoff_key_hash":      hkHash,
 		})
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/app/handoffs", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
@@ -835,6 +865,7 @@ func TestAC_OverrideAccountEnforcesCasbinInTargetDomain(t *testing.T) {
 	startHandoff := func() string {
 		_, ch, _ := loopback.GeneratePKCE()
 		sk, _ := loopback.GenerateStateKey()
+		_, hkHash, _ := loopback.GenerateHandoffKey()
 		cb := "http://127.0.0.1:49215/auth/callback"
 		resp, err := svc.Start(ctx, gen.AppAuthHandoffStartRequest{
 			ClientKind:          gen.AppAuthClientKindDesktop,
@@ -842,7 +873,8 @@ func TestAC_OverrideAccountEnforcesCasbinInTargetDomain(t *testing.T) {
 			CallbackUrl:         &cb,
 			CodeChallenge:       ch,
 			CodeChallengeMethod: gen.S256,
-			StateKey:            sk,
+			State:               sk,
+			HandoffKeyHash:      hkHash,
 		})
 		if err != nil {
 			t.Fatalf("svc.Start: %v", err)

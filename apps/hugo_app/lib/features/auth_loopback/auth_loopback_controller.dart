@@ -90,6 +90,7 @@ class AuthLoopbackController extends ChangeNotifier {
   LoopbackAuthServer? _server;
   PkcePair? _pkce;
   String? _stateKey;
+  String? _handoffKey;
   String? _handoffId;
   bool _disposed = false;
   int _attempt = 0;
@@ -127,9 +128,11 @@ class AuthLoopbackController extends ChangeNotifier {
     );
 
     final pkce = generatePkcePair();
-    final stateKey = generateStateKey();
+    final state = generateStateKey();
+    final handoffKeyPair = generateHandoffKeyPair();
     _pkce = pkce;
-    _stateKey = stateKey;
+    _stateKey = state;
+    _handoffKey = handoffKeyPair.key;
 
     Uri? callbackUri;
     var effectiveMode = callbackMode;
@@ -138,7 +141,8 @@ class AuthLoopbackController extends ChangeNotifier {
       try {
         final server = await LoopbackAuthServer.bind(
           cloudBaseUri: cloudBaseUri,
-          stateKey: stateKey,
+          state: state,
+          handoffKey: handoffKeyPair.key,
         );
         if (_disposed || attempt != _attempt) {
           await server.close();
@@ -164,10 +168,14 @@ class AuthLoopbackController extends ChangeNotifier {
           clientKind: clientKind,
           callbackMode: effectiveMode,
           callbackUrl: callbackUri?.toString(),
+          loopbackPort: effectiveMode == AppAuthCallbackMode.AppAuthCallbackModeLoopbackPost
+              ? callbackUri?.port
+              : null,
           codeChallenge: pkce.challenge,
           codeChallengeMethod:
               AppAuthHandoffStartRequestCodeChallengeMethodEnum.S256,
-          stateKey: stateKey,
+          state: state,
+          handoffKeyHash: handoffKeyPair.hash,
           tokenClass: TokenClass.TokenClassInteractiveApp,
           deviceName: deviceName,
         ),
@@ -190,12 +198,15 @@ class AuthLoopbackController extends ChangeNotifier {
       _handoffId = data.handoffId;
       _server?.setExpectedHandoffId(data.handoffId);
 
-      final loginUri = Uri.parse(data.loginUrl);
+      final authorizeUri = Uri.parse(data.authorizeUrl);
+      final browserLaunchUri = authorizeUri.replace(
+        fragment: 'handoff_key=${Uri.encodeQueryComponent(handoffKeyPair.key)}',
+      );
       _setState(
         AuthLoopbackState(
           phase: AuthLoopbackPhase.waitingBrowser,
           handoffId: data.handoffId,
-          loginUri: loginUri,
+          loginUri: authorizeUri,
           callbackUri: callbackUri,
         ),
       );
@@ -204,7 +215,7 @@ class AuthLoopbackController extends ChangeNotifier {
 
       bool launched;
       try {
-        launched = await launchBrowser(loginUri);
+        launched = await launchBrowser(browserLaunchUri);
       } catch (_) {
         launched = false;
       }
@@ -302,8 +313,9 @@ class AuthLoopbackController extends ChangeNotifier {
     }
     final handoffId = _handoffId;
     final pkce = _pkce;
-    final stateKey = _stateKey;
-    if (handoffId == null || pkce == null || stateKey == null) {
+    final state = _stateKey;
+    final handoffKey = _handoffKey;
+    if (handoffId == null || pkce == null || state == null || handoffKey == null) {
       _setState(
         const AuthLoopbackState(
           phase: AuthLoopbackPhase.error,
@@ -322,7 +334,8 @@ class AuthLoopbackController extends ChangeNotifier {
           handoffId: handoffId,
           exchangeCode: exchangeCode,
           codeVerifier: pkce.verifier,
-          stateKey: stateKey,
+          state: state,
+          handoffKey: handoffKey,
         ),
       );
       if (_disposed || attempt != _attempt) {
@@ -355,6 +368,7 @@ class AuthLoopbackController extends ChangeNotifier {
 
       _pkce = null;
       _stateKey = null;
+      _handoffKey = null;
       _handoffId = null;
       await _closeServer();
       if (_disposed || attempt != _attempt) {
@@ -391,6 +405,7 @@ class AuthLoopbackController extends ChangeNotifier {
     _attempt++;
     _pkce = null;
     _stateKey = null;
+    _handoffKey = null;
     _handoffId = null;
     await _closeServer();
     if (_disposed) {

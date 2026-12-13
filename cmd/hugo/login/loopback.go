@@ -31,7 +31,7 @@ const (
 	// CallbackPath is the fixed loopback callback endpoint path.
 	CallbackPath = "/auth/callback"
 
-	// HandoffKeyHeader is the optional custom header checked alongside body.state_key.
+	// HandoffKeyHeader carries the client's 256-bit `handoff_key` from browser sessionStorage.
 	HandoffKeyHeader = "X-Hugo-Handoff-Key"
 
 	// DefaultSessionTokenRef matches cmd/hugo/core.SessionTokenSecretRef.
@@ -48,7 +48,7 @@ const (
 type CallbackPayload struct {
 	HandoffID    string `json:"handoff_id"`
 	ExchangeCode string `json:"exchange_code"`
-	StateKey     string `json:"state_key"`
+	State        string `json:"state"`
 }
 
 // Listener serves a single-use ephemeral `127.0.0.1:<port>/auth/callback`
@@ -57,7 +57,8 @@ type Listener struct {
 	ln            net.Listener
 	srv           *http.Server
 	allowedOrigin string
-	stateKey      string
+	state         string
+	handoffKey    string
 
 	mu         sync.RWMutex
 	handoffID  string
@@ -67,14 +68,17 @@ type Listener struct {
 }
 
 // NewListener starts an ephemeral `127.0.0.1:0` HTTP listener that accepts
-// ONLY `POST /auth/callback` from allowedOrigin with a matching stateKey.
-func NewListener(allowedOrigin, stateKey string) (*Listener, error) {
+// ONLY `POST /auth/callback` from allowedOrigin with matching state and handoffKey.
+func NewListener(allowedOrigin, state, handoffKey string) (*Listener, error) {
 	origin, err := canonicalOrigin(allowedOrigin)
 	if err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(stateKey) == "" {
-		return nil, fmt.Errorf("%w: state_key is required", ports.ErrInvalidInput)
+	if strings.TrimSpace(state) == "" {
+		return nil, fmt.Errorf("%w: state is required", ports.ErrInvalidInput)
+	}
+	if strings.TrimSpace(handoffKey) == "" {
+		return nil, fmt.Errorf("%w: handoff_key is required", ports.ErrInvalidInput)
 	}
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -83,7 +87,8 @@ func NewListener(allowedOrigin, stateKey string) (*Listener, error) {
 	l := &Listener{
 		ln:            ln,
 		allowedOrigin: origin,
-		stateKey:      stateKey,
+		state:         state,
+		handoffKey:    handoffKey,
 		resultChan:    make(chan CallbackPayload, 1),
 	}
 	mux := http.NewServeMux()
@@ -168,11 +173,10 @@ func (l *Listener) handleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if hdrKey := strings.TrimSpace(r.Header.Get(HandoffKeyHeader)); hdrKey != "" {
-		if !constantTimeEqual(hdrKey, l.stateKey) {
-			http.Error(w, "invalid state", http.StatusForbidden)
-			return
-		}
+	hdrKey := strings.TrimSpace(r.Header.Get(HandoffKeyHeader))
+	if hdrKey == "" || !constantTimeEqual(hdrKey, l.handoffKey) {
+		http.Error(w, "invalid handoff key", http.StatusForbidden)
+		return
 	}
 
 	bodyBytes, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxCallbackBodyBytes))
@@ -188,9 +192,9 @@ func (l *Listener) handleCallback(w http.ResponseWriter, r *http.Request) {
 
 	payload.HandoffID = strings.TrimSpace(payload.HandoffID)
 	payload.ExchangeCode = strings.TrimSpace(payload.ExchangeCode)
-	payload.StateKey = strings.TrimSpace(payload.StateKey)
+	payload.State = strings.TrimSpace(payload.State)
 
-	if payload.ExchangeCode == "" || !constantTimeEqual(payload.StateKey, l.stateKey) {
+	if payload.ExchangeCode == "" || !constantTimeEqual(payload.State, l.state) {
 		http.Error(w, "invalid handoff payload", http.StatusForbidden)
 		return
 	}
@@ -308,7 +312,11 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	stateKey, err := loopback.GenerateStateKey()
+	state, err := loopback.GenerateStateKey()
+	if err != nil {
+		return nil, err
+	}
+	handoffKey, handoffKeyHash, err := loopback.GenerateHandoffKey()
 	if err != nil {
 		return nil, err
 	}
@@ -317,17 +325,22 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		listener     *Listener
 		callbackMode = gen.AppAuthCallbackModeLoopbackPost
 		callbackURL  *string
+		loopbackPort *int32
 	)
 	if cfg.ManualOnly {
 		callbackMode = gen.AppAuthCallbackModeManualCode
 	} else {
-		listener, err = NewListener(origin, stateKey)
+		listener, err = NewListener(origin, state, handoffKey)
 		if err != nil {
 			callbackMode = gen.AppAuthCallbackModeManualCode
 		} else {
 			defer func() { _ = listener.Close() }()
 			u := listener.CallbackURL()
 			callbackURL = &u
+			if tcpAddr, ok := listener.ln.Addr().(*net.TCPAddr); ok && tcpAddr.Port > 0 {
+				p := int32(tcpAddr.Port)
+				loopbackPort = &p
+			}
 		}
 	}
 
@@ -341,9 +354,11 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		ClientKind:          gen.AppAuthClientKindCli,
 		CallbackMode:        callbackMode,
 		CallbackUrl:         callbackURL,
+		LoopbackPort:        loopbackPort,
 		CodeChallenge:       challenge,
 		CodeChallengeMethod: gen.S256,
-		StateKey:            stateKey,
+		State:               state,
+		HandoffKeyHash:      handoffKeyHash,
 		TokenClass:          &tokenClass,
 		DeviceName:          deviceName,
 	})
@@ -355,9 +370,10 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		listener.SetExpectedHandoffID(startResp.HandoffId)
 	}
 
-	_, _ = fmt.Fprintf(out, "Open this URL to sign in to HuGo:\n  %s\n", startResp.LoginUrl)
+	browserURL := startResp.AuthorizeUrl + "#handoff_key=" + url.QueryEscape(handoffKey)
+	_, _ = fmt.Fprintf(out, "Open this URL to sign in to HuGo:\n  %s\n", startResp.AuthorizeUrl)
 	if !cfg.NoBrowser && cfg.OpenBrowser != nil {
-		if openErr := cfg.OpenBrowser(startResp.LoginUrl); openErr != nil {
+		if openErr := cfg.OpenBrowser(browserURL); openErr != nil {
 			_, _ = fmt.Fprintf(out, "Could not launch browser automatically; open the URL above manually.\n")
 		}
 	}
@@ -375,7 +391,8 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		HandoffId:    startResp.HandoffId,
 		ExchangeCode: code,
 		CodeVerifier: verifier,
-		StateKey:     stateKey,
+		State:        state,
+		HandoffKey:   handoffKey,
 	})
 	if err != nil {
 		return nil, err
