@@ -15,6 +15,9 @@ services:
         COMMIT_HASH: ${HUGO_BUILD_COMMIT_HASH:-unknown}
         BUILD_DATE: ${HUGO_BUILD_DATE:-1970-01-01T00:00:00Z}
     restart: unless-stopped
+    depends_on:
+      hugo-otel-collector:
+        condition: service_healthy
     environment:
       HUGO_ENV: ${HUGO_ENV:-local}
       HUGO_DATA_DIR: /data
