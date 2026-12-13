@@ -23,6 +23,7 @@ import {
   type AttentionStreamEvent,
 } from '../../lib/attention';
 import { PermissionGate, useOnlineStatus, usePermissions } from '../../app/auth';
+import { setEventStreamState, useRuntimeConnectivity } from '../../shell/runtimeStatus';
 import {
   useOpenBotConversationMutation,
   useRosterApprovalsQuery,
@@ -112,6 +113,7 @@ export const ROSTER_POLLING_FALLBACK_MS = 15_000;
 export interface EventStreamConnectOptions {
   wsFactory?: (url: string, protocols?: string | string[]) => WebSocket;
   since?: number | string;
+  onConnected?: () => void;
   onFallbackToPolling?: () => void;
   onSlowConsumerCursor?: (cursor: number | string) => void;
 }
@@ -127,7 +129,7 @@ export function connectDefaultEventStream(
   onEvent: (event: AttentionStreamEvent) => void,
   options: EventStreamConnectOptions = {},
 ): () => void {
-  const { wsFactory, since, onFallbackToPolling, onSlowConsumerCursor } = options;
+  const { wsFactory, since, onConnected, onFallbackToPolling, onSlowConsumerCursor } = options;
   if (
     !wsFactory &&
     (typeof window === 'undefined' || typeof WebSocket === 'undefined')
@@ -151,6 +153,7 @@ export function connectDefaultEventStream(
       ? wsFactory(url, ['hugo.events.v1'])
       : new WebSocket(url, ['hugo.events.v1']);
     ws.onopen = () => {
+      onConnected?.();
       try {
         const subscribeFrame: Record<string, unknown> = { type: 'subscribe' };
         if (since !== undefined) {
@@ -250,6 +253,7 @@ export function RosterRoute({
   const canWriteConversations = permissionsLoaded && hasPermission('conversation', 'write');
 
   const [pollingFallback, setPollingFallback] = useState(false);
+  const runtimeSummary = useRuntimeConnectivity();
 
   const pollInterval: number | false =
     pollingFallback && canReadEvents && online ? ROSTER_POLLING_FALLBACK_MS : false;
@@ -277,7 +281,11 @@ export function RosterRoute({
   // Subscribe to live HugoEvent stream to fold run/approval/presence updates into per-bot attention rims.
   // Automatically falls back to 15s REST polling (`listBots` + `listApprovals`) when WebSocket fails (G-048).
   useEffect(() => {
-    if (!canReadEvents || !online) {
+    if (!online) {
+      setEventStreamState('offline');
+      return;
+    }
+    if (!canReadEvents) {
       return;
     }
     const handleEvent = (event: AttentionStreamEvent) => {
@@ -319,13 +327,19 @@ export function RosterRoute({
     };
 
     if (subscribeEvents) {
+      setEventStreamState('live');
       return subscribeEvents(handleEvent);
     }
     if (disableWebSocket) {
+      setEventStreamState('polling');
       return;
     }
     return connectDefaultEventStream(handleEvent, {
-      onFallbackToPolling: () => setPollingFallback(true),
+      onConnected: () => setEventStreamState('live'),
+      onFallbackToPolling: () => {
+        setPollingFallback(true);
+        setEventStreamState('polling');
+      },
     });
   }, [canReadEvents, subscribeEvents, disableWebSocket, online]);
 
@@ -747,7 +761,7 @@ export function RosterRoute({
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <StatusPill
             data-testid="roster-status-pill"
             tone={
@@ -755,7 +769,11 @@ export function RosterRoute({
                 ? 'warn'
                 : forbiddenBots || botsQuery.isError
                   ? 'error'
-                  : 'ok'
+                  : !permissionsLoaded || (canReadBots && botsQuery.isPending)
+                    ? 'info'
+                    : runtimeSummary.connectedBotServers > 0
+                      ? 'ok'
+                      : 'warn'
             }
             label={
               !online
@@ -766,23 +784,55 @@ export function RosterRoute({
                     ? 'Forbidden'
                     : botsQuery.isError
                       ? 'Error'
-                      : 'Connected'
+                      : runtimeSummary.connectedBotServers > 0
+                        ? 'Bot Server Online'
+                        : 'No Bot Server'
             }
           />
           <PermissionGate require={{ obj: 'bot', act: 'write' }}>
-            <Link
-              to="/bots/new"
-              data-testid="roster-new-bot"
-              className="hugo-focus-ring hugo-transition inline-flex items-center border px-3 py-1.5 text-sm font-medium"
-              style={{
-                borderColor: 'var(--hugo-identity-teal)',
-                backgroundColor: 'var(--hugo-identity-teal)',
-                color: 'var(--hugo-ink-inverse)',
-                borderRadius: 'var(--hugo-radius-md)',
-              }}
-            >
-              New bot
-            </Link>
+            {runtimeSummary.connectedBotServers > 0 ? (
+              <Link
+                to="/bots/new"
+                data-testid="roster-new-bot"
+                className="hugo-focus-ring hugo-transition inline-flex items-center border px-3 py-1.5 text-sm font-medium"
+                style={{
+                  borderColor: 'var(--hugo-identity-teal)',
+                  backgroundColor: 'var(--hugo-identity-teal)',
+                  color: 'var(--hugo-ink-inverse)',
+                  borderRadius: 'var(--hugo-radius-md)',
+                }}
+              >
+                New bot
+              </Link>
+            ) : (
+              <div className="inline-flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled
+                  aria-disabled="true"
+                  aria-describedby="roster-new-bot-gate-reason"
+                  data-testid="roster-new-bot"
+                  title="Connect a Bot Server first to create a new bot"
+                  className="inline-flex cursor-not-allowed items-center border px-3 py-1.5 text-sm font-medium opacity-50"
+                  style={{
+                    borderColor: 'var(--hugo-fill-border-strong)',
+                    backgroundColor: 'var(--hugo-fill-muted)',
+                    color: 'var(--hugo-ink-muted)',
+                    borderRadius: 'var(--hugo-radius-md)',
+                  }}
+                >
+                  New bot
+                </button>
+                <span
+                  id="roster-new-bot-gate-reason"
+                  data-testid="roster-new-bot-gate-reason"
+                  className="text-xs"
+                  style={{ color: 'var(--hugo-status-warn)' }}
+                >
+                  Connect a Bot Server first to create a new bot
+                </span>
+              </div>
+            )}
           </PermissionGate>
         </div>
       </header>

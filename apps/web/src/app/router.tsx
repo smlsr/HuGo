@@ -51,12 +51,9 @@ import {
   usePermissions,
   type AuthController,
   type AuthState,
-  type PermissionCheck,
 } from './auth';
 import {
-  SHELL_NAV_ITEMS,
   WEB_SCREEN_ROUTES,
-  type NavSection,
   type ScreenId,
   type ScreenRouteDefinition,
   type ShellTheme,
@@ -132,6 +129,22 @@ import {
   RoutinesOutputBridge,
   RunTransferAttachmentsScreen,
 } from '../routes/kv-calendar';
+import {
+  RuntimeConnectivityBar,
+  UserSettingsDrawer,
+  WorkspaceModeSwitcher,
+  computeEligibleModes,
+  getModeLandingPath,
+  getModeNavItems,
+  getWorkspaceModeMetadata,
+  inferModeForPath,
+  readStoredWorkspaceMode,
+  useAccountContextQuery,
+  useRuntimeConnectivity,
+  writeStoredWorkspaceMode,
+  type ModeNavItem,
+  type WorkspaceMode,
+} from '../shell';
 
 export {
   SHELL_NAV_ITEMS,
@@ -152,151 +165,6 @@ export interface AppRouterContext {
   initialTheme?: ShellTheme;
   onReload?: () => void;
 }
-
-interface NavEntry {
-  readonly id: string;
-  readonly label: string;
-  readonly to: string;
-  readonly testId: string;
-  readonly section: NavSection;
-  readonly requiredPermissions: readonly PermissionCheck[];
-}
-
-const CAPABILITY_NAV_ITEMS: readonly NavEntry[] = [
-  {
-    id: 'assignments',
-    label: 'Assignments',
-    to: '/assignments',
-    testId: 'nav-assignments',
-    section: 'workspace',
-    requiredPermissions: [{ obj: 'assignment', act: 'read' }],
-  },
-  {
-    id: 'credentials',
-    label: 'Credentials',
-    to: '/credentials',
-    testId: 'nav-credentials',
-    section: 'workspace',
-    requiredPermissions: [{ obj: 'credential', act: 'read' }],
-  },
-  {
-    id: 'knowledge',
-    label: 'Knowledge',
-    to: '/knowledge',
-    testId: 'nav-knowledge',
-    section: 'workspace',
-    requiredPermissions: [{ obj: 'knowledge', act: 'read' }],
-  },
-  {
-    id: 'browser-backends',
-    label: 'Browser Backends',
-    to: '/browser-backends',
-    testId: 'nav-browser-backends',
-    section: 'workspace',
-    requiredPermissions: [{ obj: 'browser_backend', act: 'read' }],
-  },
-  {
-    id: 'S35',
-    label: 'Research',
-    to: '/research',
-    testId: 'nav-research',
-    section: 'workspace',
-    requiredPermissions: [{ obj: 'research', act: 'read' }],
-  },
-  {
-    id: 'S36',
-    label: 'Storage',
-    to: '/storage',
-    testId: 'nav-storage',
-    section: 'workspace',
-    requiredPermissions: [{ obj: 'storage', act: 'read' }],
-  },
-  {
-    id: 'S37',
-    label: 'Integrations',
-    to: '/integrations',
-    testId: 'nav-integrations',
-    section: 'workspace',
-    requiredPermissions: [{ obj: 'integration_policy', act: 'read' }],
-  },
-  {
-    id: 'S38',
-    label: 'Model Profiles',
-    to: '/models/profiles',
-    testId: 'nav-model-profiles',
-    section: 'workspace',
-    requiredPermissions: [{ obj: 'model_profile', act: 'read' }],
-  },
-  {
-    id: 'portal-knowledge',
-    label: 'Knowledge Governance',
-    to: '/portal/knowledge',
-    testId: 'nav-portal-knowledge',
-    section: 'portal',
-    requiredPermissions: [{ obj: 'knowledge', act: 'admin' }],
-  },
-  {
-    id: 'portal-browser-backends',
-    label: 'Browser Routing',
-    to: '/portal/browser-backends',
-    testId: 'nav-portal-browser-backends',
-    section: 'portal',
-    requiredPermissions: [
-      { obj: 'browser_backend', act: 'admin' },
-      { obj: 'browser_routing', act: 'admin' },
-    ],
-  },
-  {
-    id: 'S38-gov',
-    label: 'Model Governance',
-    to: '/portal/model-governance',
-    testId: 'nav-model-governance',
-    section: 'portal',
-    requiredPermissions: [{ obj: 'model_policy', act: 'admin' }],
-  },
-  {
-    id: 'platform-maintenance',
-    label: 'Platform Maintenance',
-    to: '/admin/platform/maintenance',
-    testId: 'nav-platform-maintenance',
-    section: 'operator',
-    requiredPermissions: [{ obj: 'platform_maintenance', act: 'read' }],
-  },
-  {
-    id: 'platform-admins',
-    label: 'Platform Admins',
-    to: '/admin/platform/admins',
-    testId: 'nav-platform-admins',
-    section: 'operator',
-    requiredPermissions: [{ obj: 'platform_admin', act: 'read' }],
-  },
-  {
-    id: 'platform-secrets',
-    label: 'Platform Secrets',
-    to: '/admin/platform/secrets',
-    testId: 'nav-platform-secrets',
-    section: 'operator',
-    requiredPermissions: [{ obj: 'platform_secret', act: 'read' }],
-  },
-  {
-    id: 'platform-otel',
-    label: 'Platform OTel',
-    to: '/admin/platform/otel',
-    testId: 'nav-platform-otel',
-    section: 'operator',
-    requiredPermissions: [{ obj: 'platform_otel', act: 'read' }],
-  },
-  {
-    id: 'platform-bifrost',
-    label: 'Platform Bifrost',
-    to: '/admin/platform/bifrost',
-    testId: 'nav-platform-bifrost',
-    section: 'operator',
-    requiredPermissions: [{ obj: 'platform_bifrost', act: 'read' }],
-  },
-] as const;
-
-const ALL_NAV_ITEMS: readonly NavEntry[] = [...SHELL_NAV_ITEMS, ...CAPABILITY_NAV_ITEMS];
 
 const DEDICATED_CAPABILITY_SCREEN_IDS = new Set<ScreenId>([
   'S31',
@@ -327,21 +195,6 @@ function themeLabel(theme: ShellTheme): string {
       return 'High contrast';
     default: {
       const _exhaustive: never = theme;
-      return _exhaustive;
-    }
-  }
-}
-
-function navSectionLabel(section: NavSection): string {
-  switch (section) {
-    case 'workspace':
-      return 'Workspace';
-    case 'portal':
-      return 'Portal';
-    case 'operator':
-      return 'Operator';
-    default: {
-      const _exhaustive: never = section;
       return _exhaustive;
     }
   }
@@ -712,8 +565,10 @@ function DefaultProtectedScreen({
 
 function CommandPalette({
   items,
+  onSelectItem,
 }: {
-  items: readonly NavEntry[];
+  items: readonly ModeNavItem[];
+  onSelectItem?: (item: ModeNavItem) => void;
 }) {
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
@@ -764,6 +619,7 @@ function CommandPalette({
                     onClick={() => {
                       setOpen(false);
                       setQuery('');
+                      onSelectItem?.(item);
                       void navigate({ to: item.to });
                     }}
                     className="hugo-focus-ring hugo-transition flex w-full cursor-pointer items-center justify-between px-3 py-2 text-left text-sm"
@@ -788,7 +644,13 @@ function CommandPalette({
   );
 }
 
-function ProtectedShellLayout({ initialTheme = 'dark' }: { initialTheme?: ShellTheme }) {
+function ProtectedShellLayout({
+  initialTheme = 'dark',
+  buildInfo,
+}: {
+  initialTheme?: ShellTheme;
+  buildInfo: UiBuildInfo;
+}) {
   const auth = useAuth();
   const online = useOnlineStatus();
   const navigate = useNavigate();
@@ -800,6 +662,114 @@ function ProtectedShellLayout({ initialTheme = 'dark' }: { initialTheme?: ShellT
   });
   const [navOpen, setNavOpen] = useState(true);
   const [theme, setTheme] = useState<ShellTheme>(initialTheme);
+  const [userSettingsOpen, setUserSettingsOpen] = useState(false);
+
+  const canReadAccount =
+    auth.status === 'authenticated' &&
+    auth.permissionsLoaded &&
+    auth.hasPermission('account', 'read');
+  const canReadPlatformAdmins =
+    auth.status === 'authenticated' &&
+    auth.permissionsLoaded &&
+    auth.hasPermission('platform_admin', 'read');
+
+  const accountContext = useAccountContextQuery({
+    user: auth.user,
+    canReadAccount,
+    canReadPlatformAdmins,
+    online,
+  });
+
+  const runtimeSummary = useRuntimeConnectivity();
+
+  const eligibleModes = useMemo(
+    () =>
+      auth.permissionsLoaded
+        ? computeEligibleModes(auth.hasAnyPermission, accountContext)
+        : [],
+    [auth.permissionsLoaded, auth.hasAnyPermission, accountContext],
+  );
+
+  const [preferredMode, setPreferredMode] = useState<WorkspaceMode | null>(() =>
+    readStoredWorkspaceMode(auth.user?.id),
+  );
+  const lastUserIdRef = useRef<string | undefined>(auth.user?.id);
+  const lastSyncedPathRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (lastUserIdRef.current !== auth.user?.id) {
+      lastUserIdRef.current = auth.user?.id;
+      lastSyncedPathRef.current = null;
+      setPreferredMode(readStoredWorkspaceMode(auth.user?.id));
+    }
+  }, [auth.user?.id]);
+
+  const activeMode: WorkspaceMode = useMemo(() => {
+    if (eligibleModes.length === 0) {
+      return 'user';
+    }
+    if (preferredMode && eligibleModes.includes(preferredMode)) {
+      return preferredMode;
+    }
+    const inferred = inferModeForPath(locationInfo.pathname, eligibleModes);
+    if (inferred && eligibleModes.includes(inferred)) {
+      return inferred;
+    }
+    if (eligibleModes.includes('user')) {
+      return 'user';
+    }
+    return eligibleModes[0]!;
+  }, [eligibleModes, preferredMode, locationInfo.pathname]);
+
+  // Synchronize active mode when deep-linking directly to a mode-owned route,
+  // while preserving a valid persisted mode preference on initial mount at `/`.
+  useEffect(() => {
+    if (!auth.permissionsLoaded || eligibleModes.length === 0) return;
+    const currentPath = locationInfo.pathname;
+    const isFirstSync = lastSyncedPathRef.current === null;
+    const pathChanged = !isFirstSync && lastSyncedPathRef.current !== currentPath;
+    lastSyncedPathRef.current = currentPath;
+
+    if (
+      isFirstSync &&
+      currentPath === '/' &&
+      preferredMode &&
+      eligibleModes.includes(preferredMode)
+    ) {
+      return;
+    }
+
+    if (isFirstSync || pathChanged) {
+      const inferred = inferModeForPath(currentPath, eligibleModes, activeMode);
+      if (inferred && inferred !== preferredMode && eligibleModes.includes(inferred)) {
+        setPreferredMode(inferred);
+      }
+    }
+  }, [
+    auth.permissionsLoaded,
+    eligibleModes,
+    locationInfo.pathname,
+    preferredMode,
+    activeMode,
+  ]);
+
+  // Close User Mode Settings drawer automatically if the user leaves User Mode.
+  useEffect(() => {
+    if (activeMode !== 'user' && userSettingsOpen) {
+      setUserSettingsOpen(false);
+    }
+  }, [activeMode, userSettingsOpen]);
+
+  const handleSelectMode = (mode: WorkspaceMode) => {
+    if (!eligibleModes.includes(mode)) return;
+    setPreferredMode(mode);
+    writeStoredWorkspaceMode(auth.user?.id, mode);
+    if (mode !== 'user') {
+      setUserSettingsOpen(false);
+    }
+    const target = getModeLandingPath(mode, auth.hasAnyPermission);
+    void navigate({ to: target });
+  };
 
   useEffect(() => {
     if (typeof document !== 'undefined') {
@@ -859,30 +829,50 @@ function ProtectedShellLayout({ initialTheme = 'dark' }: { initialTheme?: ShellT
     }
   }, [auth.status, navigate, locationInfo.fullPath, locationInfo.pathname]);
 
-  const permittedNavItems = useMemo(
+  const activeModeNavItems = useMemo(
     () =>
-      ALL_NAV_ITEMS.filter((item) =>
-        auth.hasAnyPermission(item.requiredPermissions),
-      ),
-    [auth],
+      auth.permissionsLoaded
+        ? getModeNavItems(activeMode, auth.hasAnyPermission)
+        : [],
+    [auth.permissionsLoaded, activeMode, auth.hasAnyPermission],
   );
 
-  const navGroups = useMemo(() => {
-    const sections: readonly NavSection[] = ['workspace', 'portal', 'operator'];
-    return sections
-      .map((section) => ({
-        section,
-        items: permittedNavItems.filter((item) => item.section === section),
-      }))
-      .filter((group) => group.items.length > 0);
-  }, [permittedNavItems]);
+  const commandPaletteItems = useMemo(() => {
+    if (!auth.permissionsLoaded) return [];
+    const seen = new Set<string>();
+    const combined: ModeNavItem[] = [];
+    for (const mode of eligibleModes) {
+      for (const item of getModeNavItems(mode, auth.hasAnyPermission)) {
+        if (seen.has(item.id)) continue;
+        seen.add(item.id);
+        combined.push(item);
+      }
+    }
+    return combined;
+  }, [auth.permissionsLoaded, eligibleModes, auth.hasAnyPermission]);
+
+  const activeModeMeta = getWorkspaceModeMetadata(activeMode);
+  const modeContextSubtitle =
+    activeMode === 'org-admin' && accountContext.orgName
+      ? `${accountContext.orgName} · ${activeModeMeta.subtitle}`
+      : activeModeMeta.subtitle;
 
   if (auth.status === 'unauthenticated') {
     return null;
   }
 
   return (
-    <div className="flex flex-1 flex-col">
+    <div
+      data-testid="shell-root"
+      data-workspace-mode={activeMode}
+      className="flex flex-1 flex-col"
+    >
+      <div
+        data-testid="shell-mode-accent"
+        aria-hidden="true"
+        className="h-1 w-full shrink-0"
+        style={{ backgroundColor: activeModeMeta.accentVar }}
+      />
       <header
         data-testid="shell-header"
         className="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3"
@@ -903,20 +893,46 @@ function ProtectedShellLayout({ initialTheme = 'dark' }: { initialTheme?: ShellT
             {navOpen ? 'Hide navigation' : 'Show navigation'}
           </Button>
           <Link
-            to="/"
+            to={getModeLandingPath(activeMode, auth.hasAnyPermission)}
             data-testid="shell-brand"
             className="hugo-focus-ring text-sm font-semibold tracking-tight"
             style={{ color: 'var(--hugo-ink-primary)' }}
           >
             HUGO
           </Link>
+          <span
+            data-testid="shell-mode-badge"
+            className="inline-flex items-center gap-1.5 border px-2 py-0.5 text-xs font-semibold uppercase tracking-wide"
+            style={{
+              borderRadius: 'var(--hugo-radius-pill)',
+              borderColor: activeModeMeta.accentVar,
+              backgroundColor: activeModeMeta.surfaceTintVar,
+              color: activeModeMeta.accentVar,
+            }}
+          >
+            <span
+              aria-hidden="true"
+              className="inline-block h-1.5 w-1.5 rounded-full"
+              style={{ backgroundColor: activeModeMeta.accentVar }}
+            />
+            {activeModeMeta.badgeText}
+          </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           {!online && (
             <StatusPill data-testid="shell-offline-pill" tone="warn" label="Offline" />
           )}
-          <CommandPalette items={permittedNavItems} />
+          <RuntimeConnectivityBar summary={runtimeSummary} />
+          <CommandPalette
+            items={commandPaletteItems}
+            onSelectItem={(item) => {
+              if (item.mode !== activeMode && eligibleModes.includes(item.mode)) {
+                setPreferredMode(item.mode);
+                writeStoredWorkspaceMode(auth.user?.id, item.mode);
+              }
+            }}
+          />
           <Button
             variant="outline"
             size="sm"
@@ -944,56 +960,103 @@ function ProtectedShellLayout({ initialTheme = 'dark' }: { initialTheme?: ShellT
 
       <div className="flex flex-1">
         {navOpen && (
-          <nav
+          <aside
             id="hugo-shell-nav"
             aria-label="Primary navigation"
             data-testid="shell-nav"
-            className="w-56 shrink-0 space-y-4 border-r p-4"
+            data-mode={activeMode}
+            className="flex w-64 shrink-0 flex-col border-r"
             style={{
               borderColor: 'var(--hugo-fill-border)',
               backgroundColor: 'var(--hugo-surface-panel)',
             }}
           >
-            {navGroups.map((group) => (
-              <div key={group.section} data-testid={`shell-nav-${group.section}`}>
-                <div
-                  className="mb-1.5 px-2 text-xs font-semibold uppercase tracking-wide"
-                  style={{ color: 'var(--hugo-ink-muted)' }}
-                >
-                  {navSectionLabel(group.section)}
-                </div>
-                <ul className="m-0 list-none space-y-1 p-0">
-                  {group.items.map((item) => {
-                    const active = locationInfo.pathname === item.to;
-                    return (
-                      <li key={item.id}>
-                        <Link
-                          to={item.to}
-                          data-testid={item.testId}
-                          aria-current={active ? 'page' : undefined}
-                          className="hugo-focus-ring hugo-transition block px-2.5 py-1.5 text-sm font-medium"
-                          style={{
-                            borderRadius: 'var(--hugo-radius-sm)',
-                            backgroundColor: active
-                              ? 'var(--hugo-fill-control)'
-                              : 'transparent',
-                            color: active
-                              ? 'var(--hugo-ink-primary)'
-                              : 'var(--hugo-ink-secondary)',
-                          }}
-                        >
-                          {item.label}
-                        </Link>
-                      </li>
-                    );
-                  })}
-                </ul>
+            <div
+              data-testid="shell-mode-banner"
+              className="border-b px-4 py-3"
+              style={{
+                borderColor: 'var(--hugo-fill-border)',
+                borderLeft: `3px solid ${activeModeMeta.accentVar}`,
+                backgroundColor: activeModeMeta.surfaceTintVar,
+              }}
+            >
+              <div
+                className="text-xs font-semibold uppercase tracking-wide"
+                style={{ color: activeModeMeta.accentVar }}
+              >
+                {activeModeMeta.badgeText}
               </div>
-            ))}
-          </nav>
+              <div
+                className="mt-0.5 text-xs leading-snug"
+                style={{ color: 'var(--hugo-ink-secondary)' }}
+              >
+                {modeContextSubtitle}
+              </div>
+            </div>
+
+            <nav
+              aria-label={`${activeModeMeta.label} navigation`}
+              data-testid={`shell-nav-${activeMode}`}
+              className="flex-1 overflow-y-auto p-3"
+            >
+              <ul className="m-0 list-none space-y-1 p-0">
+                {activeModeNavItems.map((item) => {
+                  const active = locationInfo.pathname === item.to;
+                  return (
+                    <li key={item.id}>
+                      <Link
+                        to={item.to}
+                        data-testid={item.testId}
+                        aria-current={active ? 'page' : undefined}
+                        className="hugo-focus-ring hugo-transition block px-2.5 py-1.5 text-sm font-medium"
+                        style={{
+                          borderRadius: 'var(--hugo-radius-sm)',
+                          borderLeft: active
+                            ? `2px solid ${activeModeMeta.accentVar}`
+                            : '2px solid transparent',
+                          backgroundColor: active
+                            ? activeModeMeta.surfaceTintVar
+                            : 'transparent',
+                          color: active
+                            ? 'var(--hugo-ink-primary)'
+                            : 'var(--hugo-ink-secondary)',
+                        }}
+                      >
+                        {item.label}
+                      </Link>
+                    </li>
+                  );
+                })}
+              </ul>
+            </nav>
+
+            <WorkspaceModeSwitcher
+              user={auth.user}
+              accountContext={accountContext}
+              activeMode={activeMode}
+              eligibleModes={eligibleModes}
+              onSelectMode={handleSelectMode}
+              onOpenUserSettings={() => setUserSettingsOpen(true)}
+            />
+          </aside>
         )}
 
         <main data-testid="shell-main" className="flex-1 p-6">
+          {auth.status === 'authenticated' && activeModeMeta.contextNotice && (
+            <div
+              data-testid="shell-mode-context-notice"
+              role="note"
+              className="mb-4 border px-3 py-2 text-xs font-medium"
+              style={{
+                borderRadius: 'var(--hugo-radius-md)',
+                borderColor: activeModeMeta.accentVar,
+                backgroundColor: activeModeMeta.surfaceTintVar,
+                color: 'var(--hugo-ink-primary)',
+              }}
+            >
+              {activeModeMeta.contextNotice}
+            </div>
+          )}
           {auth.status === 'loading' && <ScreenState state="loading" />}
           {auth.status === 'offline' && <ScreenState state="offline" />}
           {auth.status === 'error' && (
@@ -1007,6 +1070,17 @@ function ProtectedShellLayout({ initialTheme = 'dark' }: { initialTheme?: ShellT
           {auth.status === 'authenticated' && <Outlet />}
         </main>
       </div>
+
+      <UserSettingsDrawer
+        open={userSettingsOpen && activeMode === 'user'}
+        onOpenChange={setUserSettingsOpen}
+        accountContext={accountContext}
+        eligibleModes={eligibleModes}
+        runtimeSummary={runtimeSummary}
+        theme={theme}
+        onCycleTheme={() => setTheme((prev) => nextTheme(prev))}
+        buildInfo={buildInfo}
+      />
     </div>
   );
 }
@@ -1140,7 +1214,9 @@ export function createAppRouter({
         }
       }
     },
-    component: () => <ProtectedShellLayout initialTheme={initialTheme} />,
+    component: () => (
+      <ProtectedShellLayout initialTheme={initialTheme} buildInfo={buildInfo} />
+    ),
   });
 
   const protectedRoutes = WEB_SCREEN_ROUTES.filter(
