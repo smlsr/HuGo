@@ -32,6 +32,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/store/modelprofiles"
 	prodcapstore "github.com/hugo-ai/hugo/internal/store/prodcap"
 	tunnelhub "github.com/hugo-ai/hugo/internal/tunnel/hub"
+	tunnelrouting "github.com/hugo-ai/hugo/internal/tunnel/routing"
 	"github.com/hugo-ai/hugo/internal/vault"
 )
 
@@ -94,4 +95,5 @@ func init() {
 	register(authdevices.WireApp)
 	register(skillsapi.WireCloud)
 	register(tunnelhub.WireApp)
+	register(tunnelrouting.WireApp)
 }
