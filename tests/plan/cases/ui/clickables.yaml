@@ -94,6 +94,41 @@ clickables:
   testid: approval-deny
   expect: bot is told no
   persona: owner@acme.test
+- screen: S04
+  route: /bots/:botId/c/:conversationId#card
+  testid: mfa-code-input
+  expect: enters masked 6-digit MFA code without logging or echoing
+  persona: owner@acme.test
+- screen: S04
+  route: /bots/:botId/c/:conversationId#card
+  testid: mfa-code-submit
+  expect: submits MFA code and clears input
+  persona: owner@acme.test
+- screen: S04
+  route: /bots/:botId/c/:conversationId#card
+  testid: mfa-takeover-fallback
+  expect: escalates sign-in to live screen takeover
+  persona: owner@acme.test
+- screen: S04
+  route: /bots/:botId/c/:conversationId#card
+  testid: routine-batch-approve
+  expect: answers every grouped approval in the routine wave
+  persona: owner@acme.test
+- screen: S04
+  route: /bots/:botId/c/:conversationId#card
+  testid: discovery-use-mcp
+  expect: approves discovered Digital MCP integration
+  persona: owner@acme.test
+- screen: S04
+  route: /bots/:botId/c/:conversationId#card
+  testid: discovery-deny-browser
+  expect: denies integration and saves force_browser domain routing policy
+  persona: owner@acme.test
+- screen: S04
+  route: /bots/:botId/c/:conversationId#card
+  testid: discovery-browser-once
+  expect: uses browser for this run only
+  persona: owner@acme.test
 - screen: S05
   route: /bots/:botId/panel
   testid: panel-tab
@@ -153,6 +188,11 @@ clickables:
   route: /computers/:computerId/live
   testid: signin-finish
   expect: sign-in card closes
+  persona: owner@acme.test
+- screen: S07
+  route: /computers/:computerId/live
+  testid: signin-cancel
+  expect: cancels active sign-in handoff request
   persona: owner@acme.test
 - screen: S07
   route: /computers/:computerId/live

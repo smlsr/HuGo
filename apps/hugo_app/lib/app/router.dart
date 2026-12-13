@@ -3,6 +3,11 @@ import 'package:go_router/go_router.dart';
 import 'package:hugo_ui/hugo_ui.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../features/approval_cards/screen.dart';
+import '../features/approvals_inbox/screen.dart';
+import '../features/live_computer/screen.dart';
+import '../features/teach/screen.dart';
+import '../features/terminal_files/screen.dart';
 import '../platform/build_info.dart';
 import 'auth_state.dart';
 import 'logging.dart';
@@ -134,6 +139,7 @@ class HugoScreenRegistry {
     this.loginBuilder,
     this.rosterBuilder,
     this.chatBuilder,
+    this.approvalCardsBuilder,
     this.botPanelBuilder,
     this.newBotBuilder,
     this.liveComputerBuilder,
@@ -158,6 +164,7 @@ class HugoScreenRegistry {
   final ScreenBuilder? loginBuilder;
   final ScreenBuilder? rosterBuilder;
   final ScreenBuilder? chatBuilder;
+  final ScreenBuilder? approvalCardsBuilder;
   final ScreenBuilder? botPanelBuilder;
   final ScreenBuilder? newBotBuilder;
   final ScreenBuilder? liveComputerBuilder;
@@ -274,6 +281,28 @@ final hugoRouterProvider = Provider<GoRouter>((ref) {
               final botId = state.pathParameters['botId'] ?? '';
               final conversationId =
                   state.pathParameters['conversationId'] ?? '';
+              final fragment = state.uri.fragment;
+              final queryApprovalId = state.uri.queryParameters['approvalId'];
+              final isCardRoute = fragment == 'card' ||
+                  fragment.startsWith('card:') ||
+                  (queryApprovalId != null && queryApprovalId.isNotEmpty);
+              if (isCardRoute) {
+                final fragmentId = fragment.startsWith('card:')
+                    ? fragment.substring('card:'.length)
+                    : null;
+                final focusApprovalId =
+                    (queryApprovalId != null && queryApprovalId.isNotEmpty)
+                        ? queryApprovalId
+                        : (fragmentId != null && fragmentId.isNotEmpty
+                            ? fragmentId
+                            : null);
+                return registry.approvalCardsBuilder?.call(context, state) ??
+                    ApprovalCardsScreen(
+                      botId: botId,
+                      conversationId: conversationId,
+                      focusApprovalId: focusApprovalId,
+                    );
+              }
               return registry.chatBuilder?.call(context, state) ??
                   HugoShellPlaceholderScreen(
                     screenKey: const Key('chat-page'),
@@ -302,12 +331,7 @@ final hugoRouterProvider = Provider<GoRouter>((ref) {
             builder: (BuildContext context, GoRouterState state) {
               final botId = state.pathParameters['botId'] ?? '';
               return registry.teachBuilder?.call(context, state) ??
-                  HugoShellPlaceholderScreen(
-                    screenKey: const Key('teach-page'),
-                    screenId: 'S09',
-                    title: 'Teach a task · $botId',
-                    subtitle: 'Record a demonstration and save it as a skill.',
-                  );
+                  TeachScreen(botId: botId);
             },
           ),
           GoRoute(
@@ -328,13 +352,7 @@ final hugoRouterProvider = Provider<GoRouter>((ref) {
             builder: (BuildContext context, GoRouterState state) {
               final computerId = state.pathParameters['computerId'] ?? '';
               return registry.liveComputerBuilder?.call(context, state) ??
-                  HugoShellPlaceholderScreen(
-                    screenKey: const Key('live-computer-page'),
-                    screenId: 'S07',
-                    title: 'Live computer · $computerId',
-                    subtitle:
-                        'Watch the companion browser or desktop, take over, and hand back.',
-                  );
+                  LiveComputerScreen(computerId: computerId);
             },
           ),
           GoRoute(
@@ -342,25 +360,14 @@ final hugoRouterProvider = Provider<GoRouter>((ref) {
             builder: (BuildContext context, GoRouterState state) {
               final computerId = state.pathParameters['computerId'] ?? '';
               return registry.computerToolsBuilder?.call(context, state) ??
-                  HugoShellPlaceholderScreen(
-                    screenKey: const Key('computer-tools-page'),
-                    screenId: 'S08',
-                    title: 'Terminal and files · $computerId',
-                    subtitle:
-                        'Run commands, browse files, and inspect processes on this companion.',
-                  );
+                  TerminalFilesScreen(computerId: computerId);
             },
           ),
           GoRoute(
             path: HugoRoutes.approvals,
             builder: (BuildContext context, GoRouterState state) =>
                 registry.approvalsBuilder?.call(context, state) ??
-                const HugoShellPlaceholderScreen(
-                  screenKey: Key('approvals-page'),
-                  screenId: 'S10',
-                  title: 'Approvals inbox',
-                  subtitle: 'Review and answer open approval cards across bots.',
-                ),
+                const ApprovalsInboxScreen(),
           ),
           GoRoute(
             path: HugoRoutes.routines,
