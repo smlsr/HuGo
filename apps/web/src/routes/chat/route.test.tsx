@@ -1396,9 +1396,10 @@ describe('WEB-CHAT (S03 Chat + CR-009 Research + CR-010 Model Selector)', () => 
     expect(emptyMsg).not.toHaveTextContent('Loading saved model profiles');
   });
 
-  it('AC-R4b: Matches bot-scoped model profiles against canonical bot.id ULID when mounted on a bot-name chat URL (/bots/atlas/c/conv_r4)', async () => {
+  it('AC-R4b: Matches bot-scoped model profiles against canonical bot.id ULID and sends ?bot_id=<ULID> when mounted on a bot-name chat URL (/bots/atlas/c/conv_r4)', async () => {
     const user = userEvent.setup();
     const canonicalBotId = '01J0SEED0000000000000B0T01';
+    const modelProfileBotIdQueries: Array<string | null> = [];
 
     const stubFetch = vi.fn(async (input: Request): Promise<Response> => {
       const url = new URL(input.url, 'http://localhost');
@@ -1423,7 +1424,12 @@ describe('WEB-CHAT (S03 Chat + CR-009 Research + CR-010 Model Selector)', () => 
       if (url.pathname === '/api/v1/inference/models') {
         return jsonResponse({ items: SEEDED_MODELS });
       }
-      if (url.pathname === '/api/v1/model-profiles') {
+      if (url.pathname === '/api/v1/model-profiles' && input.method === 'GET') {
+        const requestedBotId = url.searchParams.get('bot_id');
+        modelProfileBotIdQueries.push(requestedBotId);
+        if (requestedBotId !== canonicalBotId) {
+          return jsonResponse({ status: 404, code: 'not_found' }, 404);
+        }
         return jsonResponse({
           items: [
             {
@@ -1444,6 +1450,20 @@ describe('WEB-CHAT (S03 Chat + CR-009 Research + CR-010 Model Selector)', () => 
             },
           ],
         });
+      }
+      if (url.pathname === '/api/v1/model-profiles' && input.method === 'POST') {
+        const body = (await input.json()) as Record<string, unknown>;
+        return jsonResponse(
+          {
+            id: '01J0PROF000000000000000042',
+            name: String(body.name ?? 'Inline saved'),
+            description: String(body.description ?? ''),
+            instructions: String(body.instructions ?? ''),
+            scope: 'user',
+            owner_user_id: 'usr_owner',
+          },
+          201,
+        );
       }
       return jsonResponse({}, 404);
     });
@@ -1466,6 +1486,21 @@ describe('WEB-CHAT (S03 Chat + CR-009 Research + CR-010 Model Selector)', () => 
         '01J0PROF000000000000000040',
       ]);
     });
+    expect(modelProfileBotIdQueries).toEqual([canonicalBotId]);
     expect(screen.queryByText('Different Bot ULID')).not.toBeInTheDocument();
+
+    // Saving an inline profile updates the canonical botId query cache so the new profile appears immediately
+    await user.type(
+      screen.getByTestId('model-profile-custom-input'),
+      'Use fast models for quick atlas triage',
+    );
+    await user.click(screen.getByTestId('model-profile-save-inline'));
+    await waitFor(() => {
+      const picks = screen.getAllByTestId('model-profile-pick');
+      expect(picks.map((el) => el.getAttribute('data-profile-id'))).toEqual([
+        '01J0PROF000000000000000040',
+        '01J0PROF000000000000000042',
+      ]);
+    });
   });
 });

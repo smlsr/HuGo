@@ -253,9 +253,15 @@ export function BotPanelRoute({
     hasPermission('model_profile', 'read') || hasPermission('model_profile', 'write');
 
   const botQuery = useBotDetailQuery(botId, online);
+  const bot: Bot | undefined = botQuery.data;
+  const canonicalBotId = bot?.id ?? '';
+  const resolvedBotId = canonicalBotId || botId;
   const grantsQuery = useBotGrantsQuery(botId, online);
   const modelsQuery = useBotPanelModelsQuery(online);
-  const modelProfilesQuery = useBotPanelModelProfilesQuery(botId, online && canReadProfiles);
+  const modelProfilesQuery = useBotPanelModelProfilesQuery(
+    canonicalBotId,
+    online && canReadProfiles && Boolean(canonicalBotId),
+  );
   const computersQuery = useBotPanelComputersQuery(online && canReadComputers);
 
   const putInstructions = usePutInstructionsMutation(botId);
@@ -270,8 +276,6 @@ export function BotPanelRoute({
     null,
   );
   const [exportedSummary, setExportedSummary] = useState<string | null>(null);
-
-  const bot: Bot | undefined = botQuery.data;
 
   useEffect(() => {
     if (bot) {
@@ -385,7 +389,6 @@ export function BotPanelRoute({
     [bot, canWriteBot, online, updateBot],
   );
 
-  const resolvedBotId = bot?.id ?? botId;
   const availableProfiles = useMemo(
     () =>
       (modelProfilesQuery.data ?? []).filter((profile) =>

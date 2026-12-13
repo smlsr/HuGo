@@ -246,19 +246,24 @@ export function ChatRoute({
     hasPermission('research', 'write') || hasPermission('conversation', 'write');
 
   const botQuery = useChatBotQuery(botId, online);
+  const canonicalBotId = botQuery.data?.id ?? '';
+  const resolvedBotId = canonicalBotId || botId;
   const conversationsQuery = useChatConversationsQuery(botId, online);
   const messagesQuery = useChatMessagesQuery(conversationId, online);
   const modelsQuery = useInferenceModelsQuery(online);
   const modelProfilesQuery = useChatModelProfilesQuery(
-    botId,
-    initialSavedProfiles === undefined && canReadProfile && online,
+    canonicalBotId,
+    initialSavedProfiles === undefined &&
+      canReadProfile &&
+      online &&
+      Boolean(canonicalBotId),
   );
 
   const sendMessageMutation = useSendMessageMutation();
   const createConversationMutation = useCreateConversationMutation();
   const cancelRunMutation = useCancelRunMutation();
   const uploadAttachmentMutation = useUploadAttachmentMutation();
-  const createModelProfileMutation = useCreateModelProfileMutation(botId, user?.id);
+  const createModelProfileMutation = useCreateModelProfileMutation(resolvedBotId, user?.id);
 
   const [optimisticMessages, setOptimisticMessages] = useState<
     Array<{ id: string; message: MessageCreatedData; resolvedModel?: string }>
@@ -293,7 +298,6 @@ export function ChatRoute({
     allowProfile && (modelPolicy?.allowCustomProfileText ?? true);
   const maxEffort: ReasoningEffortLevel = modelPolicy?.maxReasoningEffort ?? 'max';
 
-  const resolvedBotId = botQuery.data?.id ?? botId;
   const [extraProfiles, setExtraProfiles] = useState<SavedModelProfileOption[]>([]);
   const profiles = useMemo<SavedModelProfileOption[]>(() => {
     const rawBase: readonly SavedModelProfile[] =
@@ -794,7 +798,9 @@ export function ChatRoute({
 
   const handleSaveInlineProfile = useCallback(async () => {
     const trimmed = customProfileText.trim();
-    if (!trimmed || !canWriteProfile || savingProfile || !online) {
+    const awaitingCanonicalBotId =
+      !onSaveInlineProfile && initialSavedProfiles === undefined && !canonicalBotId;
+    if (!trimmed || !canWriteProfile || savingProfile || !online || awaitingCanonicalBotId) {
       return;
     }
     setActionError(null);
@@ -834,6 +840,8 @@ export function ChatRoute({
     canWriteProfile,
     savingProfile,
     online,
+    initialSavedProfiles,
+    canonicalBotId,
     modelsQuery.data,
     onSaveInlineProfile,
     createModelProfileMutation,
@@ -1522,7 +1530,11 @@ export function ChatRoute({
                           className="m-0 text-xs"
                           style={{ color: 'var(--hugo-ink-secondary)' }}
                         >
-                          {modelProfilesQuery.isLoading
+                          {(botQuery.isLoading &&
+                            initialSavedProfiles === undefined &&
+                            canReadProfile &&
+                            online) ||
+                          modelProfilesQuery.isLoading
                             ? 'Loading saved model profiles…'
                             : 'No saved model profiles yet. Enter routing instructions below or open Manage profiles.'}
                         </p>
@@ -1551,7 +1563,11 @@ export function ChatRoute({
                               data-testid="model-profile-save-inline"
                               size="sm"
                               disabled={
-                                savingProfile || customProfileText.trim() === ''
+                                savingProfile ||
+                                customProfileText.trim() === '' ||
+                                (!onSaveInlineProfile &&
+                                  initialSavedProfiles === undefined &&
+                                  !canonicalBotId)
                               }
                               onClick={() => void handleSaveInlineProfile()}
                             >
