@@ -118,7 +118,7 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 
 - Route: `/bots/new` · Clients: FW · Tickets: FL-CREATE-BOT, WEB-CREATE-BOT
 - Job: Describe a job and accept a proposed bot, or pick a template or import one.
-- Binds to: `createBot`, `importBot`, `searchRegistry`
+- Binds to: `createBot`, `importBot`, `searchRegistry`, `listShowcaseTemplates`, `getShowcaseTemplate`, `planShowcaseTemplate` (`newbot-template` lists the hugo.smldev.net showcase templates and applies the rendered plan; G-059)
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |

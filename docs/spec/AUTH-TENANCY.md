@@ -320,6 +320,14 @@ Added to `config/casbin/policy.csv` and verified by `internal/authz/matrix` (`go
 | `token_policy` | `admin` | allow | allow | deny | deny | deny | deny | putTokenPolicy |
 | `token_policy` | `read` | allow | allow | allow | allow | deny | deny | listTokenPolicies |
 
+### 9.6 Showcase bot task templates (`CAP-SHOWCASE-TASKS`)
+
+The showcase template catalog (`GET /api/v1/showcase-templates`, `GET /api/v1/showcase-templates/{templateId}`, `POST /api/v1/showcase-templates/{templateId}/plan`) is read-only and tenant-neutral: templates are compiled into the binary and rendering a plan has no side effects. Every call still resolves the caller's account and enforces `showcase_template:read` in domain `acct:<account_id>`; an unknown template is `404`. Instantiating a plan calls the existing operations (`importBot`, `createChannel`, `createRoutine`, `putPolicyRules`) with the caller's own credentials, so each created object is authorized by that operation's own `x-authz` (`bot:write`, `channel:write`, `routine:write`, `policy:admin`). Plans never carry credentials or secrets, and template policy rules may only `ask` or `deny`, each scoped to the bot it was created for.
+
+| obj | act | owner | admin | member | viewer | approver | operator | operations |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `showcase_template` | `read` | allow | allow | allow | allow | deny | deny | listShowcaseTemplates, getShowcaseTemplate, planShowcaseTemplate |
+
 ## 10. Public site domain, OIDC redirect URIs and the first operator (`CR-019`, `D-078`)
 
 - **One origin per env:** the cloud site hostname is `SITE_DOMAIN` (default `hugoai.smldev.net`; local `hugo.localtest.me`). Helm renders `HUGO_BASE_URL = https://<site_domain>`, so the browser OIDC callback is `https://<site_domain>/api/v1/auth/sso/callback`, the app loopback handoff accepts `Origin` equal to that URL (§9), and `HUGO_PUBLIC_CORS_ORIGINS` adds it to `https://hugo.smldev.net`. `ssoStart` still validates `return_to` against the provider's `redirect_uris`, so every enabled provider row must list both the new callback (`https://<site_domain>/api/v1/auth/sso/callback`) and the web landing URL (`https://<site_domain>/`); `make set-domain` re-renders the runtime keys atomically in one `helm upgrade`, but updating an existing `oidc_providers.redirect_uris` row and the IdP-side client registration is G-055.

@@ -1,0 +1,91 @@
+{
+  "template": "work-research-pdf",
+  "routine": "vendor-report",
+  "scheduled_at": "2026-12-14T15:00:00Z",
+  "script": [
+    {
+      "tool_calls": [
+        {
+          "name": "spawn_subagents",
+          "arguments": {
+            "tasks": [
+              {
+                "id": "filings",
+                "brief": "Gather SEC 10-K and 8-K filings and acquisitions for Initech"
+              },
+              {
+                "id": "news",
+                "brief": "Gather last 12 months of news and press feeds for Initech"
+              },
+              {
+                "id": "pricing",
+                "brief": "Gather pricing tiers and SOC 2 posture for Initech"
+              },
+              {
+                "id": "complaints",
+                "brief": "Gather customer reviews and complaints for Initech"
+              }
+            ],
+            "allowed_tools": [
+              "research-news__search_filings",
+              "research-news__fetch_feed",
+              "web__fetch_page",
+              "web__web_search"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "tool_calls": [
+        {
+          "name": "research-news__search_filings",
+          "arguments": {
+            "ticker": "INIT",
+            "form": "10-K"
+          }
+        },
+        {
+          "name": "research-news__fetch_feed",
+          "arguments": {
+            "url": "https://initech.test/feed.xml"
+          }
+        },
+        {
+          "name": "web__fetch_page",
+          "arguments": {
+            "url": "https://initech.test/pricing"
+          }
+        },
+        {
+          "name": "web__web_search",
+          "arguments": {
+            "query": "Initech complaints"
+          }
+        }
+      ]
+    },
+    {
+      "text": "Vendor report: Initech — 32 sources, 2 contradictions flagged (uptime claims vs status history). PDF, HTML and Markdown ready."
+    }
+  ],
+  "approvals": [
+    "allow_once"
+  ],
+  "expect": {
+    "engine": "anthropic",
+    "model": "claude-opus-4-6",
+    "asked": [
+      "spawn_subagents"
+    ],
+    "dispatched": [
+      "spawn_subagents",
+      "research-news__search_filings",
+      "research-news__fetch_feed",
+      "web__fetch_page",
+      "web__web_search"
+    ],
+    "not_dispatched": [],
+    "report_contains": "Vendor report"
+  }
+}

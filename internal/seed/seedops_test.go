@@ -68,29 +68,32 @@ const (
 	seedOpsExpectedRecords = 124
 	// 255-xai-models.yaml (7), 165-knowledge.yaml (11), 235-storage-cache.yaml (16),
 	// 265-client-version-policy.yaml (7), 170-research-bundles.yaml (17),
-	// 185-model-profiles.yaml (6), 270-platform-admin.yaml (16),
-	// 271-platform-secrets.yaml (12), 280-auth-token-policies.yaml (14),
-	// 281-google-oidc-preset.yaml (2), 282-user-profiles.yaml (4), and
-	// 283-notification-endpoints.yaml (16) also load via seed/manifests/000-index.yaml.
+	// 185-model-profiles.yaml (6), 270-platform-admin.yaml (19),
+	// 271-platform-secrets.yaml (12), 272-platform-observability.yaml (1),
+	// 280-auth-token-policies.yaml (14), 281-google-oidc-preset.yaml (2),
+	// 282-user-profiles.yaml (4), 283-notification-endpoints.yaml (16), and
+	// 290-showcase-routines.yaml (73) also load via seed/manifests/000-index.yaml.
 	seedOpsXAIRecords           = 7
 	seedOpsKnowledgeRecords     = 11
 	seedOpsStorageRecords       = 16
 	seedOpsVersionPolicyRecords = 7
 	seedOpsResearchRecords      = 17
 	seedOpsModelProfileRecords  = 6
-	seedOpsPlatformAdminRecords = 16
+	seedOpsPlatformAdminRecords = 19
 	seedOpsPlatformSecretRecs   = 12
+	seedOpsPlatformOtelRecords  = 1
 	seedOpsTokenPolicyRecords   = 14
 	seedOpsGoogleOIDCRecords    = 2
 	seedOpsUserProfileRecords   = 4
 	seedOpsNotificationRecords  = 16
+	seedOpsShowcaseRecords      = 73
 	// Verbatim parent-FK repeats across standalone-runnable manifests (270: 1,
 	// 280: 3, 281: 1, 283: 4) are idempotent no-ops on Run #1; partial column
 	// updates (185: 1 bot, 282: 4 users) modify existing rows rather than adding
 	// net-new rows on --reset.
 	seedOpsVerbatimRepeatRecords = 9
 	seedOpsPartialUpdateRecords  = 5
-	seedOpsFullTotal             = seedCoreExpectedTotalRecords + seedOpsXAIRecords + seedBotsExpectedRecords + seedOpsExpectedRecords + seedOpsKnowledgeRecords + seedOpsStorageRecords + seedOpsVersionPolicyRecords + seedOpsResearchRecords + seedOpsModelProfileRecords + seedOpsPlatformAdminRecords + seedOpsPlatformSecretRecs + seedOpsTokenPolicyRecords + seedOpsGoogleOIDCRecords + seedOpsUserProfileRecords + seedOpsNotificationRecords
+	seedOpsFullTotal             = seedCoreExpectedTotalRecords + seedOpsXAIRecords + seedBotsExpectedRecords + seedOpsExpectedRecords + seedOpsKnowledgeRecords + seedOpsStorageRecords + seedOpsVersionPolicyRecords + seedOpsResearchRecords + seedOpsModelProfileRecords + seedOpsPlatformAdminRecords + seedOpsPlatformSecretRecs + seedOpsPlatformOtelRecords + seedOpsTokenPolicyRecords + seedOpsGoogleOIDCRecords + seedOpsUserProfileRecords + seedOpsNotificationRecords + seedOpsShowcaseRecords
 	seedOpsFullChanged           = seedOpsFullTotal - seedOpsVerbatimRepeatRecords
 	seedOpsFullDistinctRows      = seedOpsFullChanged - seedOpsPartialUpdateRecords
 )

@@ -42,6 +42,7 @@ import (
 	apipush "github.com/hugo-ai/hugo/internal/cloud/api/push"
 	routinesapi "github.com/hugo-ai/hugo/internal/cloud/api/routines"
 	runsapi "github.com/hugo-ai/hugo/internal/cloud/api/runs"
+	showcaseapi "github.com/hugo-ai/hugo/internal/cloud/api/showcase"
 	apisignin "github.com/hugo-ai/hugo/internal/cloud/api/signin"
 	skillsapi "github.com/hugo-ai/hugo/internal/cloud/api/skills"
 	storageapi "github.com/hugo-ai/hugo/internal/cloud/api/storage"
@@ -191,4 +192,5 @@ func init() {
 	register(cloudoffline.WireApp)
 	register(cloudevents.WireApp)
 	register(research.WireApp)
+	register(showcaseapi.WireApp)
 }

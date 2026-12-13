@@ -1,0 +1,1230 @@
+# Showcase routine presets (CAP-SHOWCASE-TASKS, docs/spec/SEED.md).
+# GENERATED from internal/roster/showcase/manifests by SeedManifest; do not edit by hand.
+# Regenerate: HUGO_UPDATE_SEED=1 go test ./internal/roster/showcase -run TestAC7_SeedManifestMatchesCatalog
+# Every hugo.smldev.net template's routines, triggers and DAG steps attach DISABLED to
+# the existing acme bots (home=atlas, work=scout, founders=ledger, builders=relay) with
+# the offline fake engine, so the presets are visible without exceeding plan limits.
+version: 1
+name: 290-showcase-routines
+depends_on:
+  - 020-accounts
+  - 110-bots
+  - 140-routines
+sections:
+  - entity: routines
+    natural_key:
+      - account_id
+      - bot_id
+      - name
+    tenant_scoped: true
+    records:
+      - account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T01
+        briefing_template: family-morning-brief-v1
+        enabled: false
+        id: 01J0SEEDSHWC000001RTN00001
+        instruction: |
+          Prepare the weekday family briefing. Gather school, activity and bill
+          emails, today's family calendar and the school-run traffic, skip anything
+          already covered, flag conflicts and bills due this week, and deliver one
+          60-second brief with a "Needs you:" list. Draft replies and calendar moves
+          only as proposals.
+        model:
+          engine: fake
+          model: fake-smart
+        name: showcase-home-morning-weekday-brief
+        remember_items: true
+        retry: safe
+        version: 1
+        workflow_mode: dag
+      - account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T01
+        briefing_template: travel-hold-card-v1
+        enabled: false
+        id: 01J0SEEDSHWC000002RTN00001
+        instruction: |
+          A fare or room matched the watch. Replay the taught skill to confirm the
+          price, sign in with the vault credential, fill passenger details, and hold
+          before payment. Report the exact price and itinerary and wait for approval.
+        model:
+          engine: fake
+          model: fake-smart
+        name: showcase-home-travel-fare-watch
+        remember_items: true
+        retry: none
+        version: 1
+        workflow_mode: dag
+      - account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T01
+        briefing_template: tax-organizer-summary-v1
+        enabled: false
+        id: 01J0SEEDSHWC000003RTN00001
+        instruction: |
+          Sort every receipt and W-2 in the workspace inbox into tax categories with
+          the sandboxed extraction script, write the workbook, and flag duplicate
+          subscriptions. Keep every file local.
+        model:
+          engine: fake
+          model: fake-smart
+        name: showcase-home-finances-sort-receipts
+        remember_items: false
+        retry: none
+        version: 1
+        workflow_mode: dag
+      - account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T02
+        briefing_template: client-dossier-v1
+        enabled: false
+        id: 01J0SEEDSHWC000004RTN00001
+        instruction: |
+          For each upcoming external meeting from the check, research the company,
+          pull deal history, check open tickets and the last transcript, and post a
+          one-page brief with three talking points to Slack.
+        model:
+          engine: fake
+          model: fake-smart
+        name: showcase-work-sales-dossier-pre-meeting
+        remember_items: true
+        retry: safe
+        version: 1
+        workflow_mode: dag
+      - account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T02
+        briefing_template: cited-executive-report-v1
+        enabled: false
+        id: 01J0SEEDSHWC000005RTN00001
+        instruction: |
+          Research Top 6 enterprise security vendors: pricing tiers, SOC 2 posture, customer complaints, recent acquisitions for CrowdStrike, Palo Alto Networks, Zscaler, Microsoft Security, Okta, SentinelOne, fan out one gatherer per
+          vendor, flag conflicting claims, and compile a fully cited executive report
+          exported to PDF, HTML and Markdown.
+        model:
+          engine: fake
+          model: fake-smart
+        name: showcase-work-research-pdf-vendor-report
+        remember_items: false
+        retry: safe
+        version: 1
+        workflow_mode: dag
+      - account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T02
+        briefing_template: expense-submit-card-v1
+        enabled: false
+        id: 01J0SEEDSHWC000006RTN00001
+        instruction: |
+          Collect this week's emailed receipts, sign in to the expense portal with
+          the vault login, enter every line with the taught skill, handle 2FA through
+          the MFA broker, and stop at Submit with a screenshot and summary card.
+        model:
+          engine: fake
+          model: fake-smart
+        name: showcase-work-expenses-friday-expenses
+        remember_items: true
+        retry: none
+        version: 1
+        workflow_mode: dag
+      - account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T04
+        briefing_template: engineering-morning-v1
+        enabled: false
+        id: 01J0SEEDSHWC000007RTN00001
+        instruction: |
+          Review new or updated PRs in acme/robot-api, acme/robot-web for security bugs, triage
+          failing CI runs via CI Triage, delegate database checks to @db-bot, file
+          findings with drafted fixes, and post a morning summary. Never merge,
+          commit or deploy without approval.
+        model:
+          engine: fake
+          model: fake-smart
+        name: showcase-builder-pr-squad-overnight-watch
+        remember_items: true
+        retry: safe
+        version: 1
+        workflow_mode: dag
+      - account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T03
+        briefing_template: revenue-alert-v1
+        enabled: false
+        id: 01J0SEEDSHWC000008RTN00001
+        instruction: |
+          Investigate the failed enterprise invoices and churn the checks found,
+          quantify MRR at risk, recommend next actions, and post the alert. Propose
+          any retry charge or refund for approval; never execute one.
+        model:
+          engine: fake
+          model: fake-smart
+        name: showcase-founder-ops-nightly-revenue
+        remember_items: true
+        retry: safe
+        version: 1
+        workflow_mode: dag
+      - account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T03
+        briefing_template: weekly-content-v1
+        enabled: false
+        id: 01J0SEEDSHWC000008RTN00002
+        instruction: |
+          Compile the last 7 days of competitor launches for Globex, Initech, Umbrella Robotics,
+          choose the two that matter, and draft the weekly LinkedIn product update in
+          the founder's voice with a visual brief. Publishing waits for approval.
+        model:
+          engine: fake
+          model: fake-smart
+        name: showcase-founder-ops-weekly-content
+        remember_items: true
+        retry: safe
+        version: 1
+        workflow_mode: dag
+  - entity: routine_triggers
+    natural_key:
+      - id
+    tenant_scoped: true
+    records:
+      - account_id: 01J0000000000000000000ACME
+        id: 01J0SEEDSHWC000001TRG00001
+        kind: schedule
+        routine_id: 01J0SEEDSHWC000001RTN00001
+        spec:
+          hour: 6
+          lateness_window: 20m
+          minute: 45
+          preset: weekdays
+          tz: America/New_York
+      - account_id: 01J0000000000000000000ACME
+        id: 01J0SEEDSHWC000002TRG00001
+        kind: schedule
+        routine_id: 01J0SEEDSHWC000002RTN00001
+        spec:
+          checks:
+            - config:
+                args:
+                  url: https://www.delta.com/flight-search/book-a-flight
+                items_path: fares
+                key_field: id
+                match:
+                  nonstop: true
+                op: lt
+                summary_field: route
+                threshold: 780
+                tool: web__fetch_page
+                value_field: price_usd
+              kind: connector_threshold
+            - config:
+                args:
+                  url: https://www.marriott.com/reservation/availabilitySearch.mi
+                items_path: rooms
+                key_field: id
+                op: gte
+                summary_field: hotel
+                threshold: 1
+                tool: web__fetch_page
+                value_field: available
+              kind: connector_threshold
+          cron: 0 * * * *
+          lateness_window: 30m
+          tz: America/New_York
+      - account_id: 01J0000000000000000000ACME
+        id: 01J0SEEDSHWC000003TRG00001
+        kind: manual
+        routine_id: 01J0SEEDSHWC000003RTN00001
+        spec: {}
+      - account_id: 01J0000000000000000000ACME
+        id: 01J0SEEDSHWC000004TRG00001
+        kind: schedule
+        routine_id: 01J0SEEDSHWC000004RTN00001
+        spec:
+          checks:
+            - config:
+                internal_domains:
+                  - acme.test
+                lead_minutes: 15
+                require_external: true
+                tool: calendar__list_events
+                window_minutes: 15
+              kind: upcoming_events
+          cron: '*/15 7-18 * * 1-5'
+          lateness_window: 5m
+          tz: America/New_York
+      - account_id: 01J0000000000000000000ACME
+        id: 01J0SEEDSHWC000005TRG00001
+        kind: manual
+        routine_id: 01J0SEEDSHWC000005RTN00001
+        spec: {}
+      - account_id: 01J0000000000000000000ACME
+        id: 01J0SEEDSHWC000006TRG00001
+        kind: schedule
+        routine_id: 01J0SEEDSHWC000006RTN00001
+        spec:
+          cron: 0 16 * * 5
+          lateness_window: 2h
+          tz: America/New_York
+      - account_id: 01J0000000000000000000ACME
+        id: 01J0SEEDSHWC000007TRG00001
+        kind: webhook
+        routine_id: 01J0SEEDSHWC000007RTN00001
+        spec:
+          events:
+            - pull_request.opened
+            - pull_request.synchronize
+            - check_run.completed
+          repos: acme/robot-api, acme/robot-web
+          source: github
+      - account_id: 01J0000000000000000000ACME
+        id: 01J0SEEDSHWC000007TRG00002
+        kind: schedule
+        routine_id: 01J0SEEDSHWC000007RTN00001
+        spec:
+          cron: 0 0-6 * * *
+          lateness_window: 30m
+          tz: America/New_York
+      - account_id: 01J0000000000000000000ACME
+        id: 01J0SEEDSHWC000008TRG00001
+        kind: schedule
+        routine_id: 01J0SEEDSHWC000008RTN00001
+        spec:
+          checks:
+            - config:
+                args:
+                  collection_failed: true
+                  status: open
+                items_path: invoices
+                key_field: id
+                match:
+                  status: payment_failed
+                op: gte
+                summary_field: customer_name
+                threshold: 1000
+                tool: stripe__list_invoices
+                value_field: amount_due_usd
+              kind: connector_threshold
+            - config:
+                args:
+                  since: last_run
+                  status: canceled
+                items_path: subscriptions
+                key_field: id
+                match:
+                  status: canceled
+                min_items: 3
+                op: gte
+                summary_field: customer_name
+                threshold: 0
+                tool: stripe__list_subscriptions
+                value_field: mrr_usd
+              kind: connector_threshold
+          cron: 0 2 * * *
+          lateness_window: 1h
+          tz: America/New_York
+      - account_id: 01J0000000000000000000ACME
+        id: 01J0SEEDSHWC000008TRG00002
+        kind: schedule
+        routine_id: 01J0SEEDSHWC000008RTN00002
+        spec:
+          hour: 9
+          lateness_window: 2h
+          minute: 0
+          preset: weekly
+          tz: America/New_York
+  - entity: routine_steps
+    natural_key:
+      - account_id
+      - routine_id
+      - step_key
+    tenant_scoped: true
+    records:
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on: []
+        id: 01J0SEEDSHWC000001STP00001
+        on_failure: continue
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000001RTN00001
+        step_key: inbox
+        step_order: 1
+        timeout_sec: 120
+        title: Scan overnight personal email
+        tool_or_prompt:
+          kind: read
+          prompt: List messages since the last brief, excluding promotions and social.
+          tool: mail__search_messages
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on: []
+        id: 01J0SEEDSHWC000001STP00002
+        on_failure: continue
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000001RTN00001
+        step_key: school
+        step_order: 2
+        timeout_sec: 120
+        title: Read school and activity updates
+        tool_or_prompt:
+          kind: read
+          prompt: Read mail from springfield-elementary.test and sports clubs; extract
+            dated changes.
+          tool: mail__read_message
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on: []
+        id: 01J0SEEDSHWC000001STP00003
+        on_failure: continue
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000001RTN00001
+        step_key: calendar
+        step_order: 3
+        timeout_sec: 60
+        title: Read today's family calendar
+        tool_or_prompt:
+          kind: read
+          prompt: List today's events for every family member.
+          tool: calendar__list_events
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on: []
+        id: 01J0SEEDSHWC000001STP00004
+        on_failure: continue
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000001RTN00001
+        step_key: bills
+        step_order: 4
+        timeout_sec: 120
+        title: Find bills due this week
+        tool_or_prompt:
+          kind: read
+          prompt: Find statements and payment reminders due within 7 days; extract
+            amount and due date.
+          tool: mail__search_messages
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on: []
+        id: 01J0SEEDSHWC000001STP00005
+        on_failure: continue
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000001RTN00001
+        step_key: traffic
+        step_order: 5
+        timeout_sec: 60
+        title: Check school-run traffic
+        tool_or_prompt:
+          kind: read
+          prompt: Current traffic from 12 Maple Street, Springfield to school and
+            work.
+          tool: web__web_search
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on:
+          - school
+          - calendar
+        id: 01J0SEEDSHWC000001STP00006
+        on_failure: continue
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000001RTN00001
+        step_key: conflicts
+        step_order: 6
+        timeout_sec: 60
+        title: Detect conflicts and changes
+        tool_or_prompt:
+          kind: read
+          prompt: Compare activity changes with calendar events and report overlaps.
+          tool: calendar__check_availability
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on:
+          - inbox
+          - school
+          - calendar
+          - bills
+          - traffic
+          - conflicts
+        id: 01J0SEEDSHWC000001STP00007
+        on_failure: abort
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000001RTN00001
+        step_key: compile
+        step_order: 7
+        timeout_sec: 120
+        title: Compile the 60-second brief
+        tool_or_prompt:
+          kind: compiler
+          prompt: Six bullets maximum, most urgent first, then "Needs you:" proposals.
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on: []
+        id: 01J0SEEDSHWC000002STP00001
+        on_failure: continue
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000002RTN00001
+        step_key: confirm_fare
+        step_order: 1
+        timeout_sec: 300
+        title: Replay the taught fare search
+        tool_or_prompt:
+          kind: change
+          prompt: Confirm the nonstop fare for JFK-FCO nonstop, Jul 10-24.
+          site: delta.com
+          skill: delta-fare-search
+          tool: skill_use
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on: []
+        id: 01J0SEEDSHWC000002STP00002
+        on_failure: continue
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000002RTN00001
+        step_key: confirm_hotel
+        step_order: 2
+        timeout_sec: 300
+        title: Replay the taught hotel check
+        tool_or_prompt:
+          kind: change
+          prompt: Confirm availability at Rome Marriott Grand Hotel Flora, Jul 10-17.
+          site: marriott.com
+          skill: marriott-availability
+          tool: skill_use
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on:
+          - confirm_fare
+        id: 01J0SEEDSHWC000002STP00003
+        on_failure: abort
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000002RTN00001
+        step_key: sign_in
+        step_order: 3
+        timeout_sec: 120
+        title: Sign in with the vault login
+        tool_or_prompt:
+          kind: credential_change
+          prompt: Fill the SkyMiles login from the vault.
+          site: delta.com
+          tool: browser_use_credential
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on:
+          - sign_in
+        id: 01J0SEEDSHWC000002STP00004
+        on_failure: abort
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000002RTN00001
+        step_key: hold
+        step_order: 4
+        timeout_sec: 300
+        title: Fill passengers and hold before payment
+        tool_or_prompt:
+          kind: pay
+          prompt: Fill passenger details and stop on the payment screen.
+          requires_approval: true
+          site: delta.com
+          tool: browser_click
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on:
+          - confirm_fare
+          - confirm_hotel
+          - hold
+        id: 01J0SEEDSHWC000002STP00005
+        on_failure: abort
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000002RTN00001
+        step_key: compile
+        step_order: 5
+        timeout_sec: 60
+        title: Build the approval card
+        tool_or_prompt:
+          kind: compiler
+          prompt: Exact price, flights, dates, fare rules and a snapshot of the hold
+            screen.
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on: []
+        id: 01J0SEEDSHWC000003STP00001
+        on_failure: abort
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000003RTN00001
+        step_key: inventory
+        step_order: 1
+        timeout_sec: 60
+        title: List the imported PDFs
+        tool_or_prompt:
+          kind: read
+          path: tax-inbox
+          prompt: List every PDF with size and page count.
+          tool: read_file
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on:
+          - inventory
+        id: 01J0SEEDSHWC000003STP00002
+        on_failure: abort
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000003RTN00001
+        step_key: extract
+        step_order: 2
+        timeout_sec: 900
+        title: Run the sandboxed extraction script
+        tool_or_prompt:
+          kind: exec
+          path: tax-inbox
+          prompt: Extract date, vendor, total and category for every PDF.
+          requires_approval: true
+          skill: tax-receipt-sorter
+          tool: skill_run_script
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on:
+          - extract
+        id: 01J0SEEDSHWC000003STP00003
+        on_failure: abort
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000003RTN00001
+        step_key: workbook
+        step_order: 3
+        timeout_sec: 120
+        title: Write the categorized workbook
+        tool_or_prompt:
+          kind: change
+          path: tax-2026.csv
+          prompt: One row per document with category and review flag.
+          tool: write_file
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on:
+          - extract
+        id: 01J0SEEDSHWC000003STP00004
+        on_failure: continue
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000003RTN00001
+        step_key: duplicates
+        step_order: 4
+        timeout_sec: 120
+        title: Flag duplicate subscriptions
+        tool_or_prompt:
+          prompt: Group recurring charges by vendor and month; report duplicates with
+            monthly cost.
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on:
+          - workbook
+          - duplicates
+        id: 01J0SEEDSHWC000003STP00005
+        on_failure: abort
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000003RTN00001
+        step_key: compile
+        step_order: 5
+        timeout_sec: 60
+        title: Summarize the tax year
+        tool_or_prompt:
+          kind: compiler
+          prompt: Totals per category, rows needing review, duplicate subscriptions
+            and monthly savings.
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on: []
+        id: 01J0SEEDSHWC000004STP00001
+        on_failure: continue
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000004RTN00001
+        step_key: contacts
+        step_order: 1
+        timeout_sec: 60
+        title: Match attendees to CRM contacts
+        tool_or_prompt:
+          kind: read
+          prompt: Find contacts and the company for each external attendee.
+          tool: crm__search_contacts
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on:
+          - contacts
+        id: 01J0SEEDSHWC000004STP00002
+        on_failure: continue
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000004RTN00001
+        step_key: deals
+        step_order: 2
+        timeout_sec: 60
+        title: Pull deal history
+        tool_or_prompt:
+          kind: read
+          prompt: Deal stage, amount, owner, last activity and next step.
+          tool: crm__list_deals
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on:
+          - contacts
+        id: 01J0SEEDSHWC000004STP00003
+        on_failure: continue
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000004RTN00001
+        step_key: tickets
+        step_order: 3
+        timeout_sec: 60
+        title: Check open support tickets
+        tool_or_prompt:
+          kind: read
+          prompt: Open and recently solved tickets for the account; flag unresolved
+            escalations.
+          tool: zendesk__list_tickets
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on:
+          - contacts
+        id: 01J0SEEDSHWC000004STP00004
+        on_failure: continue
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000004RTN00001
+        step_key: transcript
+        step_order: 4
+        timeout_sec: 120
+        title: Summarize the last call
+        tool_or_prompt:
+          kind: read
+          prompt: Commitments and objections from the last Zoom call.
+          tool: meetings__get_transcript
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on: []
+        id: 01J0SEEDSHWC000004STP00005
+        on_failure: continue
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000004RTN00001
+        step_key: press
+        step_order: 5
+        timeout_sec: 60
+        title: Read fresh press releases
+        tool_or_prompt:
+          kind: read
+          prompt: Company press releases and news from the last 30 days.
+          tool: research-news__fetch_feed
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on:
+          - deals
+          - tickets
+          - transcript
+          - press
+        id: 01J0SEEDSHWC000004STP00006
+        on_failure: abort
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000004RTN00001
+        step_key: compile
+        step_order: 6
+        timeout_sec: 120
+        title: Write the one-page brief
+        tool_or_prompt:
+          kind: compiler
+          prompt: Three ranked talking points, deal snapshot, unresolved ticket callout.
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on:
+          - compile
+        id: 01J0SEEDSHWC000004STP00007
+        on_failure: continue
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000004RTN00001
+        step_key: deliver
+        step_order: 7
+        timeout_sec: 30
+        title: Post the brief to Slack
+        tool_or_prompt:
+          channel: '@me'
+          kind: send
+          summary: Post the client dossier to Slack.
+          tool: slack__post_message
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on: []
+        id: 01J0SEEDSHWC000005STP00001
+        on_failure: abort
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000005RTN00001
+        step_key: plan
+        step_order: 1
+        timeout_sec: 120
+        title: Build the source plan
+        tool_or_prompt:
+          prompt: 'Source plan per vendor for: Top 6 enterprise security vendors:
+            pricing tiers, SOC 2 posture, customer complaints, recent acquisitions'
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on:
+          - plan
+        id: 01J0SEEDSHWC000005STP00002
+        on_failure: continue
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000005RTN00001
+        step_key: filings
+        step_order: 2
+        timeout_sec: 600
+        title: Gather SEC filings and acquisitions
+        tool_or_prompt:
+          kind: read
+          prompt: 10-K/8-K acquisitions and security incidents for each public vendor.
+          tool: research-news__search_filings
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on:
+          - plan
+        id: 01J0SEEDSHWC000005STP00003
+        on_failure: continue
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000005RTN00001
+        step_key: news
+        step_order: 3
+        timeout_sec: 600
+        title: Gather news and trade press
+        tool_or_prompt:
+          kind: read
+          prompt: Last 12 months of product, pricing and breach news per vendor.
+          tool: research-news__fetch_feed
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on:
+          - plan
+        id: 01J0SEEDSHWC000005STP00004
+        on_failure: continue
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000005RTN00001
+        step_key: pricing
+        step_order: 4
+        timeout_sec: 600
+        title: Gather pricing tiers and SOC 2 posture
+        tool_or_prompt:
+          kind: read
+          prompt: Pricing pages and trust centers; record SOC 2 type and report date.
+          tool: web__fetch_page
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on:
+          - plan
+        id: 01J0SEEDSHWC000005STP00005
+        on_failure: continue
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000005RTN00001
+        step_key: complaints
+        step_order: 5
+        timeout_sec: 600
+        title: Gather real customer complaints
+        tool_or_prompt:
+          kind: read
+          prompt: Review-site and community complaints with links.
+          tool: web__web_search
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on:
+          - filings
+          - news
+          - pricing
+          - complaints
+        id: 01J0SEEDSHWC000005STP00006
+        on_failure: continue
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000005RTN00001
+        step_key: conflicts
+        step_order: 6
+        timeout_sec: 300
+        title: Reconcile conflicting claims
+        tool_or_prompt:
+          prompt: List every claim with disagreeing sources and label each conflict.
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on:
+          - conflicts
+        id: 01J0SEEDSHWC000005STP00007
+        on_failure: abort
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000005RTN00001
+        step_key: compile
+        step_order: 7
+        timeout_sec: 300
+        title: Compile the cited executive report
+        tool_or_prompt:
+          formats:
+            - pdf
+            - html
+            - markdown
+          kind: compiler
+          prompt: Executive summary, comparison table, conflicts, numbered sources.
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on: []
+        id: 01J0SEEDSHWC000006STP00001
+        on_failure: abort
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000006RTN00001
+        step_key: receipts
+        step_order: 1
+        timeout_sec: 180
+        title: Collect this week's receipts
+        tool_or_prompt:
+          kind: read
+          prompt: Receipts from airlines, Uber/Lyft and hotels since last Friday.
+          tool: mail__search_messages
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on:
+          - receipts
+        id: 01J0SEEDSHWC000006STP00002
+        on_failure: abort
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000006RTN00001
+        step_key: extract
+        step_order: 2
+        timeout_sec: 300
+        title: Extract line items
+        tool_or_prompt:
+          kind: read
+          prompt: Date, merchant, category, currency and total per receipt.
+          tool: mail__read_message
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on:
+          - extract
+        id: 01J0SEEDSHWC000006STP00003
+        on_failure: abort
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000006RTN00001
+        step_key: sign_in
+        step_order: 3
+        timeout_sec: 600
+        title: Sign in to the portal (vault + MFA)
+        tool_or_prompt:
+          kind: credential_change
+          mfa_domain: expenses.acme.test
+          mfa_strategy: hitl_quick_entry
+          prompt: Sign in with the vault login; answer 2FA via the broker or phone
+            handoff.
+          requires_mfa: true
+          site: expenses.acme.test
+          tool: browser_use_credential
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on:
+          - sign_in
+        id: 01J0SEEDSHWC000006STP00004
+        on_failure: abort
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000006RTN00001
+        step_key: enter_lines
+        step_order: 4
+        timeout_sec: 1800
+        title: Enter every line with the taught skill
+        tool_or_prompt:
+          kind: change
+          prompt: Replay once per receipt and attach the PDF.
+          site: expenses.acme.test
+          skill: expense-portal-entry
+          tool: skill_use
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on:
+          - enter_lines
+        id: 01J0SEEDSHWC000006STP00005
+        on_failure: continue
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000006RTN00001
+        step_key: screenshot
+        step_order: 5
+        timeout_sec: 60
+        title: Capture the filled report snapshot
+        tool_or_prompt:
+          kind: read
+          site: expenses.acme.test
+          tool: browser_snapshot
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on:
+          - screenshot
+        id: 01J0SEEDSHWC000006STP00006
+        on_failure: abort
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000006RTN00001
+        step_key: submit
+        step_order: 6
+        timeout_sec: 120
+        title: Click Submit (owner approves)
+        tool_or_prompt:
+          kind: send
+          requires_approval: true
+          site: expenses.acme.test
+          summary: Submit the weekly expense report.
+          tool: browser_click
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on:
+          - submit
+        id: 01J0SEEDSHWC000006STP00007
+        on_failure: abort
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000006RTN00001
+        step_key: compile
+        step_order: 7
+        timeout_sec: 60
+        title: Summary card
+        tool_or_prompt:
+          kind: compiler
+          prompt: Lines filed, total, unmatched receipts and the screenshot.
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on: []
+        id: 01J0SEEDSHWC000007STP00001
+        on_failure: abort
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000007RTN00001
+        step_key: intake
+        step_order: 1
+        timeout_sec: 120
+        title: List new PRs and failing CI runs
+        tool_or_prompt:
+          kind: read
+          prompt: PRs opened or updated since the last run, plus failed workflow runs.
+          tool: github__list_issues
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on:
+          - intake
+        id: 01J0SEEDSHWC000007STP00002
+        on_failure: continue
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000007RTN00001
+        step_key: ci_triage
+        step_order: 2
+        timeout_sec: 600
+        title: Triage failing CI (cheap model)
+        tool_or_prompt:
+          delegate_to: ci-triage
+          kind: read
+          prompt: Classify each failure as flaky, infra or regression.
+          tool: github__list_workflows
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on:
+          - intake
+        id: 01J0SEEDSHWC000007STP00003
+        on_failure: continue
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000007RTN00001
+        step_key: security_review
+        step_order: 3
+        timeout_sec: 1800
+        title: Security review of each diff (high-effort model)
+        tool_or_prompt:
+          kind: read
+          prompt: Audit diffs for injection, authz bypass, secrets and unsafe deserialization.
+          tool: github__get_pull_request
+      - account_id: 01J0000000000000000000ACME
+        condition_cel: "true"
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on:
+          - intake
+        id: 01J0SEEDSHWC000007STP00004
+        on_failure: continue
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000007RTN00001
+        step_key: db_check
+        step_order: 4
+        timeout_sec: 900
+        title: Delegate schema and query checks to @db-bot
+        tool_or_prompt:
+          delegate_to: db-bot
+          kind: share
+          prompt: Check migrations, indexes and schema drift in the changed files.
+          requires_approval: true
+          tool: message_bot
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on:
+          - ci_triage
+          - security_review
+          - db_check
+        id: 01J0SEEDSHWC000007STP00005
+        on_failure: continue
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000007RTN00001
+        step_key: file_findings
+        step_order: 5
+        timeout_sec: 300
+        title: File findings with drafted fixes
+        tool_or_prompt:
+          kind: change
+          requires_approval: true
+          summary: File one review issue per PR with the drafted fix.
+          tool: github__create_issue
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on:
+          - file_findings
+        id: 01J0SEEDSHWC000007STP00006
+        on_failure: abort
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000007RTN00001
+        step_key: compile
+        step_order: 6
+        timeout_sec: 120
+        title: Morning engineering summary
+        tool_or_prompt:
+          kind: compiler
+          prompt: Safe to merge, blocked, and drafted fixes awaiting sign-off.
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on: []
+        id: 01J0SEEDSHWC000008STP00001
+        on_failure: continue
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000008RTN00001
+        step_key: invoices
+        step_order: 1
+        timeout_sec: 120
+        title: Read failed invoices
+        tool_or_prompt:
+          kind: read
+          prompt: Failed invoices since the last run with customer, amount and failure
+            code.
+          tool: stripe__list_invoices
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on: []
+        id: 01J0SEEDSHWC000008STP00002
+        on_failure: continue
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000008RTN00001
+        step_key: churn
+        step_order: 2
+        timeout_sec: 120
+        title: Read cancellations and downgrades
+        tool_or_prompt:
+          kind: read
+          prompt: Canceled or downgraded subscriptions since the last run with MRR.
+          tool: stripe__list_subscriptions
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on:
+          - invoices
+          - churn
+        id: 01J0SEEDSHWC000008STP00003
+        on_failure: continue
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000008RTN00001
+        step_key: accounts
+        step_order: 3
+        timeout_sec: 120
+        title: Identify enterprise accounts at risk
+        tool_or_prompt:
+          kind: read
+          prompt: Plan, MRR and owner for each affected customer.
+          tool: stripe__list_customers
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on:
+          - accounts
+        id: 01J0SEEDSHWC000008STP00004
+        on_failure: continue
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000008RTN00001
+        step_key: alert
+        step_order: 4
+        timeout_sec: 30
+        title: Post the revenue alert
+        tool_or_prompt:
+          channel: '#revenue'
+          kind: send
+          summary: Post the nightly revenue alert.
+          tool: slack__post_message
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on:
+          - alert
+        id: 01J0SEEDSHWC000008STP00005
+        on_failure: abort
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000008RTN00001
+        step_key: compile
+        step_order: 5
+        timeout_sec: 60
+        title: Revenue brief and proposed actions
+        tool_or_prompt:
+          kind: compiler
+          prompt: MRR at risk, customers, reasons and proposed actions (approval required
+            for any charge or refund).
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on: []
+        id: 01J0SEEDSHWC000008STP00006
+        on_failure: continue
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000008RTN00002
+        step_key: launches
+        step_order: 1
+        timeout_sec: 300
+        title: Collect competitor launches
+        tool_or_prompt:
+          kind: read
+          prompt: Announcements from Globex, Initech, Umbrella Robotics in the last
+            7 days.
+          tool: research-news__fetch_feed
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on: []
+        id: 01J0SEEDSHWC000008STP00007
+        on_failure: continue
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000008RTN00002
+        step_key: coverage
+        step_order: 2
+        timeout_sec: 300
+        title: Read coverage and feature pages
+        tool_or_prompt:
+          kind: read
+          prompt: Feature pages and press coverage for each launch.
+          tool: web__web_search
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on:
+          - launches
+          - coverage
+        id: 01J0SEEDSHWC000008STP00008
+        on_failure: abort
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000008RTN00002
+        step_key: draft
+        step_order: 3
+        timeout_sec: 300
+        title: Draft the LinkedIn update
+        tool_or_prompt:
+          kind: change
+          prompt: Draft in the founder's voice with a visual brief; do not publish.
+          skill: linkedin-post
+          tool: skill_use
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on:
+          - draft
+        id: 01J0SEEDSHWC000008STP00009
+        on_failure: continue
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000008RTN00002
+        step_key: publish
+        step_order: 4
+        timeout_sec: 120
+        title: Publish after approval
+        tool_or_prompt:
+          kind: publish
+          requires_approval: true
+          site: linkedin.com
+          summary: Publish the weekly LinkedIn product update.
+          tool: browser_click
+      - account_id: 01J0000000000000000000ACME
+        created_at: "2026-01-03T00:00:00Z"
+        depends_on:
+          - publish
+        id: 01J0SEEDSHWC000008STP00010
+        on_failure: abort
+        retry_policy: {}
+        routine_id: 01J0SEEDSHWC000008RTN00002
+        step_key: compile
+        step_order: 5
+        timeout_sec: 60
+        title: Weekly digest
+        tool_or_prompt:
+          kind: compiler
+          prompt: Competitor digest, the draft, and its approval status.
