@@ -252,20 +252,24 @@ func (l *yamuxListener) Addr() net.Addr            { return l.ymx.Addr() }
 // tunnelConn wraps one live WebSocket + yamux session from a hugod node to
 // hugo-cloud's tunnel hub.
 type tunnelConn struct {
-	ws        *websocket.Conn
-	ymx       *yamux.Session
-	httpSrv   *http.Server
-	cancel    context.CancelFunc
-	wg        sync.WaitGroup
-	closeOnce sync.Once
+	ws           *websocket.Conn
+	ymx          *yamux.Session
+	httpSrv      *http.Server
+	cancel       context.CancelFunc
+	wg           sync.WaitGroup
+	teardownOnce sync.Once
+	closeOnce    sync.Once
 }
 
 func (tc *tunnelConn) OpenStream() (net.Conn, error) {
 	return tc.ymx.Open()
 }
 
-func (tc *tunnelConn) Close() error {
-	tc.closeOnce.Do(func() {
+// teardown shuts down the underlying transport and cancels child contexts
+// without blocking on tc.wg so callbacks inside tc.wg goroutines cannot
+// self-deadlock on Close.
+func (tc *tunnelConn) teardown() {
+	tc.teardownOnce.Do(func() {
 		tc.cancel()
 		if tc.httpSrv != nil {
 			_ = tc.httpSrv.Close()
@@ -276,8 +280,29 @@ func (tc *tunnelConn) Close() error {
 		if tc.ws != nil {
 			_ = tc.ws.CloseNow()
 		}
+	})
+}
+
+func (tc *tunnelConn) Close() error {
+	tc.closeOnce.Do(func() {
+		tc.teardown()
 		tc.wg.Wait()
 	})
+	return nil
+}
+
+// tunnelStreamSession adapts tunnelConn to commands.StreamSession with a
+// non-blocking Close safe to invoke from inside tc.wg-tracked goroutines.
+type tunnelStreamSession struct {
+	tc *tunnelConn
+}
+
+func (s tunnelStreamSession) OpenStream() (net.Conn, error) {
+	return s.tc.OpenStream()
+}
+
+func (s tunnelStreamSession) Close() error {
+	s.tc.teardown()
 	return nil
 }
 
@@ -1543,7 +1568,7 @@ func (c *failoverCluster) connectCompanion() {
 	tc.wg.Add(1)
 	go func() {
 		defer tc.wg.Done()
-		c.companion.inbox.RunSessionLoop(loopCtx, acmeAccountID, companionDeviceID, tc)
+		c.companion.inbox.RunSessionLoop(loopCtx, acmeAccountID, companionDeviceID, tunnelStreamSession{tc: tc})
 	}()
 
 	// Stream 2: companion event outbox -> cloud sync ingest.
@@ -2023,9 +2048,13 @@ func startHostConversationAndInFlightRun(t *testing.T, c *failoverCluster) (fenc
 	if turn1.Target.DeviceID != hostDeviceID {
 		t.Fatalf("turn 1 routed to device %q, want host %q", turn1.Target.DeviceID, hostDeviceID)
 	}
+	if turn1.RunID == "" {
+		t.Fatalf("turn 1 response missing %s header", botapi.HeaderRunID)
+	}
 
-	// Wait for host's user + assistant messages from turn 1 to project into cloud SQLite.
-	waitForCondition(t, 5*time.Second, "host turn 1 user+assistant messages synced to cloud", func() bool {
+	// Wait for host's turn 1 user + assistant messages and run.finished event
+	// to project into cloud SQLite before appending the in-flight run / killing host.
+	waitForCondition(t, 5*time.Second, "host turn 1 messages and finished run synced to cloud", func() bool {
 		msgs := c.cloudMessages(failoverConvID)
 		hasUser, hasAssistant := false, false
 		for _, m := range msgs {
@@ -2036,7 +2065,11 @@ func startHostConversationAndInFlightRun(t *testing.T, c *failoverCluster) (fenc
 				hasAssistant = true
 			}
 		}
-		return hasUser && hasAssistant
+		if !hasUser || !hasAssistant {
+			return false
+		}
+		r, getErr := c.botsStore.Runs().Get(c.ctx, turn1.RunID)
+		return getErr == nil && r.Status == "done"
 	})
 	turn1MsgCount = len(c.cloudMessages(failoverConvID))
 

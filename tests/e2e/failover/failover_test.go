@@ -76,7 +76,7 @@ func TestVerE2EFailover_AC1_HostKillCompanionTakeoverMemoryAndRoutineOnce(t *tes
 	// TargetResolver must automatically route over the companion's yamux tunnel.
 	answerStart := time.Now()
 	turn2 := c.sendMessageThroughCloud(atlasBotID, failoverConvID, "What is our Q4 launch codename now?")
-	answerElapsed := wallElapsed + time.Since(answerStart)
+	answerElapsed := simulatedElapsed + wallElapsed + time.Since(answerStart)
 	if answerElapsed >= failoverSLA {
 		t.Fatalf("total failover + companion answer duration %s exceeded %s SLA", answerElapsed, failoverSLA)
 	}
@@ -175,6 +175,7 @@ func TestVerE2EFailover_AC1_HostKillCompanionTakeoverMemoryAndRoutineOnce(t *tes
 
 	var wg sync.WaitGroup
 	dupClaimed := make([]bool, 4)
+	fireErrs := make([]error, 4)
 	for i := range dupClaimed {
 		wg.Add(1)
 		go func(idx int) {
@@ -184,6 +185,7 @@ func TestVerE2EFailover_AC1_HostKillCompanionTakeoverMemoryAndRoutineOnce(t *tes
 				Trigger:     dupTrigger,
 				ScheduledAt: scheduledAt,
 			})
+			fireErrs[idx] = fireErr
 			if fireErr == nil && res.Claimed {
 				dupClaimed[idx] = true
 			}
@@ -191,6 +193,9 @@ func TestVerE2EFailover_AC1_HostKillCompanionTakeoverMemoryAndRoutineOnce(t *tes
 	}
 	wg.Wait()
 	for i, claimed := range dupClaimed {
+		if fireErrs[i] != nil {
+			t.Fatalf("concurrent duplicate Fire[%d] returned unexpected error: %v", i, fireErrs[i])
+		}
 		if claimed {
 			t.Fatalf("concurrent duplicate Fire[%d] unexpectedly claimed already-fired morning-brief", i)
 		}
