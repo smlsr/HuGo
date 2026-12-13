@@ -215,7 +215,7 @@ function renderBilling(opts: {
     defaultOptions: { queries: { retry: false } },
   });
 
-  return render(
+  const rendered = render(
     <QueryClientProvider client={queryClient}>
       <ApiClientProvider client={client}>
         <AuthProvider controller={auth}>
@@ -228,6 +228,7 @@ function renderBilling(opts: {
       </ApiClientProvider>
     </QueryClientProvider>,
   );
+  return { ...rendered, queryClient };
 }
 
 function createHappyBillingFetch(hooks?: {
@@ -775,6 +776,116 @@ describe('WEB-BILLING (S23: Billing and usage + CR-012)', () => {
     renderBilling({ fetchImpl });
     expect(await screen.findByTestId('billing-budget-retry')).toBeInTheDocument();
     expect(screen.queryByTestId('budget-save')).not.toBeInTheDocument();
+  });
+
+  it('AC-CR012-5: Unsaved budget form edits survive background budgetQuery refetches with updated monthly_cloud_spend_micros', async () => {
+    const user = userEvent.setup();
+    const budgetPuts: Record<string, unknown>[] = [];
+    let budgetGetCount = 0;
+    let monthlySpendMicros = 12_500_000;
+    let serverBudget = { ...SAMPLE_BUDGET.budget! };
+
+    const happy = createHappyBillingFetch();
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
+      const req = input instanceof Request ? input : new Request(String(input));
+      const url = new URL(req.url, 'http://localhost');
+      if (url.pathname === '/api/v1/billing/budget' && req.method === 'GET') {
+        budgetGetCount += 1;
+        return new Response(
+          JSON.stringify({
+            period: '2026-12',
+            monthly_cloud_spend_micros: monthlySpendMicros,
+            budget: { ...serverBudget },
+            items: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.pathname === '/api/v1/billing/budget' && req.method === 'PUT') {
+        const body = (await req.json()) as Record<string, unknown>;
+        budgetPuts.push(body);
+        serverBudget = {
+          ...serverBudget,
+          monthly_limit_micros: Number(body.monthly_limit_micros),
+          alert_threshold_pct: Number(body.alert_threshold_pct),
+          hard_stop_enabled: Boolean(body.hard_stop_enabled),
+          version: Number(body.base_version ?? 0) + 1,
+          updated_at: '2026-12-13T06:00:00Z',
+        };
+        return new Response(JSON.stringify(serverBudget), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return happy(input);
+    });
+
+    const { queryClient } = renderBilling({ fetchImpl });
+
+    const limitInput = (await screen.findByTestId('budget-limit-input')) as HTMLInputElement;
+    const thresholdInput = screen.getByTestId('budget-threshold-input') as HTMLInputElement;
+    const hardStopToggle = screen.getByTestId('budget-hard-stop-toggle');
+
+    await waitFor(() => expect(limitInput.value).toBe('500'));
+    expect(thresholdInput.value).toBe('80');
+    expect(hardStopToggle).toHaveAttribute('aria-checked', 'false');
+
+    // User enters unsaved edits across all three budget form controls.
+    await user.clear(limitInput);
+    await user.type(limitInput, '925.75');
+    await user.clear(thresholdInput);
+    await user.type(thresholdInput, '90');
+    await user.click(hardStopToggle);
+
+    expect(limitInput.value).toBe('925.75');
+    expect(thresholdInput.value).toBe('90');
+    expect(hardStopToggle).toHaveAttribute('aria-checked', 'true');
+
+    // Simulate a background refetch with fresh live monthly_cloud_spend_micros.
+    const countBeforeRefetch = budgetGetCount;
+    monthlySpendMicros = 48_750_000;
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ['billing', 'budget'] });
+    });
+
+    await waitFor(() => {
+      expect(budgetGetCount).toBeGreaterThan(countBeforeRefetch);
+      expect(screen.getByTestId('billing-budget-card')).toHaveTextContent('$48.75');
+    });
+
+    // All unsaved user edits must remain intact after the background refetch.
+    expect(limitInput.value).toBe('925.75');
+    expect(thresholdInput.value).toBe('90');
+    expect(hardStopToggle).toHaveAttribute('aria-checked', 'true');
+
+    // Saving commits the edits and resets dirty state so later remote budget updates hydrate cleanly.
+    await user.click(screen.getByTestId('budget-save'));
+    await waitFor(() => {
+      expect(budgetPuts).toHaveLength(1);
+      expect(screen.getByTestId('billing-notice')).toHaveTextContent(/Budget saved/i);
+    });
+    expect(budgetPuts[0]).toMatchObject({
+      monthly_limit_micros: 925_750_000,
+      alert_threshold_pct: 90,
+      hard_stop_enabled: true,
+      base_version: 3,
+    });
+
+    serverBudget = {
+      ...serverBudget,
+      monthly_limit_micros: 600_000_000,
+      alert_threshold_pct: 75,
+      hard_stop_enabled: false,
+      version: 5,
+    };
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ['billing', 'budget'] });
+    });
+    await waitFor(() => {
+      expect(limitInput.value).toBe('600');
+      expect(thresholdInput.value).toBe('75');
+      expect(hardStopToggle).toHaveAttribute('aria-checked', 'false');
+    });
   });
 
   it('AC3: Given API answers 403 or client is offline, renders error/offline state with retry and no unhandled exception', async () => {

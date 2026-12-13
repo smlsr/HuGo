@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useApiClient } from '../../app/api';
-import { PermissionGate, useOnlineStatus, usePermissions } from '../../app/auth';
+import { PermissionGate, useAuth, useOnlineStatus, usePermissions } from '../../app/auth';
 import {
   Button,
   Card,
@@ -109,16 +109,26 @@ function invoiceStatusBadge(status: string): { tone: StatusTone; label: string }
  * exposes all six CR-012 token breakdown buckets, gates mutations via Casbin
  * `billing:admin`, and renders all five lifecycle states with text status pills.
  */
+function budgetConfigKey(
+  accountId: string,
+  budget: BillingBudgetResponse['budget'],
+): string {
+  if (!budget) return `${accountId}:none`;
+  return `${accountId}:${budget.id}:${budget.version}:${budget.monthly_limit_micros}:${budget.alert_threshold_pct}:${String(budget.hard_stop_enabled)}`;
+}
+
 export function BillingRoute({
   forcedState,
   onCheckoutOpen,
   onExportDownload,
 }: BillingRouteProps = {}) {
   const api = useApiClient();
+  const auth = useAuth();
   const online = useOnlineStatus();
   const queryClient = useQueryClient();
   const { permissionsLoaded, hasPermission } = usePermissions();
 
+  const accountId = auth.user?.accountId ?? '';
   const canReadBilling = hasPermission('billing', 'read');
   const canAdminBilling = hasPermission('billing', 'admin');
 
@@ -131,6 +141,8 @@ export function BillingRoute({
   const [budgetLimitUsd, setBudgetLimitUsd] = useState<string>('');
   const [budgetAlertPct, setBudgetAlertPct] = useState<string>('80');
   const [budgetHardStop, setBudgetHardStop] = useState<boolean>(false);
+  const [isBudgetDirty, setIsBudgetDirty] = useState<boolean>(false);
+  const [hydratedBudgetKey, setHydratedBudgetKey] = useState<string | null>(null);
 
   const [checkoutSession, setCheckoutSession] = useState<CheckoutSession | null>(null);
   const [selectedInvoice, setSelectedInvoice] = useState<Invoice | null>(null);
@@ -180,19 +192,30 @@ export function BillingRoute({
     queryFn: ({ signal }) => fetchPriceListOptional(api, signal),
   });
 
+  const persistedBudget = budgetQuery.data?.budget ?? null;
+  const persistedBudgetKey =
+    budgetQuery.data === undefined ? null : budgetConfigKey(accountId, persistedBudget);
+
   useEffect(() => {
-    if (budgetQuery.data === undefined) return;
-    const budget = budgetQuery.data?.budget;
-    if (budget) {
-      setBudgetLimitUsd(formatMicrosForInput(budget.monthly_limit_micros));
-      setBudgetAlertPct(String(budget.alert_threshold_pct));
-      setBudgetHardStop(budget.hard_stop_enabled);
+    setIsBudgetDirty(false);
+    setHydratedBudgetKey(null);
+  }, [accountId]);
+
+  useEffect(() => {
+    if (persistedBudgetKey === null) return;
+    if (isBudgetDirty) return;
+    if (hydratedBudgetKey === persistedBudgetKey) return;
+    if (persistedBudget) {
+      setBudgetLimitUsd(formatMicrosForInput(persistedBudget.monthly_limit_micros));
+      setBudgetAlertPct(String(persistedBudget.alert_threshold_pct));
+      setBudgetHardStop(persistedBudget.hard_stop_enabled);
     } else {
       setBudgetLimitUsd('');
       setBudgetAlertPct('80');
       setBudgetHardStop(false);
     }
-  }, [budgetQuery.data]);
+    setHydratedBudgetKey(persistedBudgetKey);
+  }, [persistedBudgetKey, persistedBudget, isBudgetDirty, hydratedBudgetKey]);
 
   const checkoutMutation = useMutation({
     mutationFn: async () => {
@@ -261,6 +284,11 @@ export function BillingRoute({
       });
     },
     onSuccess: (saved) => {
+      setIsBudgetDirty(false);
+      setBudgetLimitUsd(formatMicrosForInput(saved.monthly_limit_micros));
+      setBudgetAlertPct(String(saved.alert_threshold_pct));
+      setBudgetHardStop(saved.hard_stop_enabled);
+      setHydratedBudgetKey(budgetConfigKey(accountId, saved));
       queryClient.setQueryData<BillingBudgetResponse | null>(BILLING_BUDGET_KEY, (prev) =>
         prev ? { ...prev, budget: saved } : prev,
       );
@@ -1002,7 +1030,10 @@ export function BillingRoute({
                               data-testid="budget-limit-input"
                               disabled={!budgetReady}
                               value={budgetLimitUsd}
-                              onChange={(e) => setBudgetLimitUsd(e.target.value)}
+                              onChange={(e) => {
+                                setBudgetLimitUsd(e.target.value);
+                                setIsBudgetDirty(true);
+                              }}
                             />
                           </div>
                           <div className="flex flex-col gap-1">
@@ -1024,7 +1055,10 @@ export function BillingRoute({
                               data-testid="budget-threshold-input"
                               disabled={!budgetReady}
                               value={budgetAlertPct}
-                              onChange={(e) => setBudgetAlertPct(e.target.value)}
+                              onChange={(e) => {
+                                setBudgetAlertPct(e.target.value);
+                                setIsBudgetDirty(true);
+                              }}
                             />
                           </div>
                         </div>
@@ -1033,7 +1067,10 @@ export function BillingRoute({
                           data-testid="budget-hard-stop-toggle"
                           disabled={!budgetReady}
                           checked={budgetHardStop}
-                          onCheckedChange={setBudgetHardStop}
+                          onCheckedChange={(checked) => {
+                            setBudgetHardStop(checked);
+                            setIsBudgetDirty(true);
+                          }}
                         />
                         <Button
                           type="submit"
