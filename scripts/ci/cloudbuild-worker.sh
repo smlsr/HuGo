@@ -877,16 +877,16 @@ run_one_segment() {
         if [[ ! "$go_test_timeout" =~ ^[1-9][0-9]*(s|m|h)$ ]]; then
           go_test_timeout="15m"
         fi
-        local avail_cpus="${GOMAXPROCS:-${TOTAL_CPUS:-8}}"
+        local avail_cpus="${GOMAXPROCS:-${TOTAL_CPUS:-6}}"
         if [[ ! "$avail_cpus" =~ ^[1-9][0-9]*$ ]]; then
-          avail_cpus=8
+          avail_cpus=6
         fi
         local race_gomaxprocs="${CLOUDBUILD_GO_RACE_GOMAXPROCS:-}"
         if [[ ! "$race_gomaxprocs" =~ ^[1-9][0-9]*$ ]]; then
           race_gomaxprocs=""
         fi
         if [ -z "$race_gomaxprocs" ]; then
-          race_gomaxprocs=8
+          race_gomaxprocs=6
           [ "$avail_cpus" -lt "$race_gomaxprocs" ] && race_gomaxprocs="$avail_cpus"
         fi
         local race_p="${CLOUDBUILD_GO_RACE_P:-}"
@@ -894,7 +894,7 @@ run_one_segment() {
           race_p=""
         fi
         if [ -z "$race_p" ]; then
-          race_p=8
+          race_p=4
           [ "$avail_cpus" -lt "$race_p" ] && race_p="$avail_cpus"
         fi
         local race_parallel="${CLOUDBUILD_GO_RACE_PARALLEL:-}"
@@ -902,7 +902,7 @@ run_one_segment() {
           race_parallel=""
         fi
         if [ -z "$race_parallel" ]; then
-          race_parallel=4
+          race_parallel=2
           [ "$avail_cpus" -lt "$race_parallel" ] && race_parallel="$avail_cpus"
         fi
         local race_flags=(-race -timeout "$go_test_timeout" -p "$race_p" -parallel "$race_parallel")
@@ -1061,9 +1061,10 @@ PYEOF
 }
 
 # Resolve each lane's concrete segment commands from scripts/ci/segments.yaml, split combined Go
-# lanes into two parallel lanes (`go-cloud` alongside `go` for `go-core`/`go-bot`/`go-box`) so
-# heavy Go `-race` suites overlap across all 32 vCPUs, and default `CLOUDBUILD_TASKSET=0` so
-# finished early lanes (`clients`/`openapi`/`infra`) never leave CPUs stranded idle.
+# lanes into two parallel lanes (`go-cloud` alongside `go` for `go-core`/`go-bot`/`go-box`), and
+# isolate `clients` (Flutter frame-budget benchmarks) onto dedicated cores `0-7` while giving all
+# backend lanes (`go-cloud`, `go`, `openapi`, `infra`) the shared `8-(N-1)` pool (24 vCPUs on
+# E2_HIGHCPU_32) by default (`CLOUDBUILD_TASKSET=clients`; `1` = full disjoint partitions, `0` = off).
 RESOLVED_LANES_DIR="${WORK_TMP}/resolved-lanes"
 mkdir -p "$RESOLVED_LANES_DIR"
 LANES_INDEX_TSV="${WORK_TMP}/lanes-index.tsv"
@@ -1076,19 +1077,24 @@ TOTAL_CPUS="${CLOUDBUILD_TOTAL_CPUS:-$REAL_CPUS}"
 if ! [[ "$TOTAL_CPUS" =~ ^[0-9]+$ ]] || [ "$TOTAL_CPUS" -lt 1 ]; then
   TOTAL_CPUS="$REAL_CPUS"
 fi
-CLOUDBUILD_TASKSET="${CLOUDBUILD_TASKSET:-0}"
-TASKSET_CAPABLE=0
-if [ "$CLOUDBUILD_TASKSET" = "1" ] && [ "$TOTAL_CPUS" -ge 16 ] && command -v taskset >/dev/null 2>&1 && taskset -c 0 true 2>/dev/null; then
-  TASKSET_CAPABLE=1
+CLOUDBUILD_TASKSET="${CLOUDBUILD_TASKSET:-clients}"
+case "$CLOUDBUILD_TASKSET" in
+  clients|1|0) ;;
+  *) CLOUDBUILD_TASKSET="clients" ;;
+esac
+TASKSET_BIN_OK=0
+if [ "$CLOUDBUILD_TASKSET" != "0" ] && [ "$TOTAL_CPUS" -ge 16 ] && command -v taskset >/dev/null 2>&1 && taskset -c 0 true 2>/dev/null; then
+  TASKSET_BIN_OK=1
 fi
 
-python3 - "$PLAN_JSON_PATH" "$RESOLVED_LANES_DIR" "$LANES_INDEX_TSV" "$TOTAL_CPUS" "$MAX_PARALLEL" "$TASKSET_CAPABLE" <<'PYEOF'
+python3 - "$PLAN_JSON_PATH" "$RESOLVED_LANES_DIR" "$LANES_INDEX_TSV" "$TOTAL_CPUS" "$MAX_PARALLEL" "$CLOUDBUILD_TASKSET" "$TASKSET_BIN_OK" <<'PYEOF'
 import json, os, sys
 
 plan_path, out_dir, idx_path = sys.argv[1], sys.argv[2], sys.argv[3]
 total_cpus = int(sys.argv[4])
 max_parallel = max(1, int(sys.argv[5]))
-taskset_capable = int(sys.argv[6]) == 1
+taskset_mode = sys.argv[6]
+taskset_bin_ok = int(sys.argv[7]) == 1
 cfg_path = "scripts/ci/segments.yaml"
 
 def parse_yaml_fallback(path):
@@ -1217,26 +1223,58 @@ for out_idx, (lane_name, lane_slug, resolved) in enumerate(expanded_lanes):
     lanes_meta.append((lane_name, lane_slug, lane_json, "," + ",".join(sorted(kinds_set)) + ",", lane_weight(kinds_set), kinds_set))
 
 effective_concurrent = max(1, min(len(lanes_meta), max_parallel))
-pin_enabled = taskset_capable and effective_concurrent > 1 and total_cpus >= 16 and len(lanes_meta) <= total_cpus
-if pin_enabled:
+
+def is_client_lane(lane_slug, kinds_set):
+    return lane_slug == "clients" or "flutter" in kinds_set or "node" in kinds_set
+
+has_client_lane = any(is_client_lane(m[1], m[5]) for m in lanes_meta)
+has_backend_lane = any(not is_client_lane(m[1], m[5]) for m in lanes_meta)
+clients_split_enabled = (
+    taskset_bin_ok
+    and taskset_mode == "clients"
+    and effective_concurrent > 1
+    and total_cpus >= 16
+    and has_client_lane
+    and has_backend_lane
+)
+disjoint_pin_enabled = (
+    taskset_bin_ok
+    and taskset_mode == "1"
+    and effective_concurrent > 1
+    and total_cpus >= 16
+    and len(lanes_meta) <= total_cpus
+)
+
+cpusets = []
+core_counts = []
+if clients_split_enabled:
+    client_cpus = 8
+    backend_cpus = total_cpus - client_cpus
+    backend_count = sum(1 for m in lanes_meta if not is_client_lane(m[1], m[5]))
+    backend_other_cpus = max(2, backend_cpus // max(1, backend_count))
+    for _lane_name, lane_slug, _lane_json, _kinds_csv, _weight, kinds_set in lanes_meta:
+        if is_client_lane(lane_slug, kinds_set):
+            cpusets.append(f"0-{client_cpus - 1}")
+            core_counts.append(client_cpus)
+        else:
+            cpusets.append(f"{client_cpus}-{total_cpus - 1}")
+            core_counts.append(min(backend_cpus, 6) if "go" in kinds_set else backend_other_cpus)
+elif disjoint_pin_enabled:
     core_counts = partition_cores([m[4] for m in lanes_meta], total_cpus)
+    cursor = 0
+    for ncpus in core_counts:
+        start_c = cursor
+        end_c = cursor + ncpus - 1
+        cpusets.append(f"{start_c}-{end_c}" if end_c > start_c else f"{start_c}")
+        cursor = end_c + 1
 else:
     per_lane = max(2, total_cpus // effective_concurrent) if effective_concurrent > 1 else total_cpus
-    core_counts = [
-        min(total_cpus, 8) if "go" in m[5] else per_lane
-        for m in lanes_meta
-    ]
+    for m in lanes_meta:
+        cpusets.append("-")
+        core_counts.append(min(total_cpus, 6) if "go" in m[5] else per_lane)
 
-cursor = 0
 with open(idx_path, "w", encoding="utf-8") as idx_fh:
-    for (lane_name, lane_slug, lane_json, kinds_csv, _weight, _kinds_set), ncpus in zip(lanes_meta, core_counts):
-        if pin_enabled:
-            start_c = cursor
-            end_c = cursor + ncpus - 1
-            cpuset = f"{start_c}-{end_c}" if end_c > start_c else f"{start_c}"
-            cursor = end_c + 1
-        else:
-            cpuset = "-"
+    for (lane_name, lane_slug, lane_json, kinds_csv, _weight, _kinds_set), ncpus, cpuset in zip(lanes_meta, core_counts, cpusets):
         idx_fh.write(f"{lane_name}\t{lane_slug}\t{lane_json}\t{kinds_csv}\t{ncpus}\t{cpuset}\n")
 PYEOF
 
@@ -1249,7 +1287,7 @@ if [ "$CONCURRENT_LANES" -lt 1 ]; then
   CONCURRENT_LANES=1
 fi
 TASKSET_AVAILABLE=0
-if [ "$TASKSET_CAPABLE" -eq 1 ] && [ "$CONCURRENT_LANES" -gt 1 ] && [ "${RESOLVED_LANE_COUNT:-0}" -le "$TOTAL_CPUS" ]; then
+if awk -F'\t' '$6 != "-" && $6 != "" { found=1; exit } END { exit (found ? 0 : 1) }' "$LANES_INDEX_TSV" 2>/dev/null; then
   TASKSET_AVAILABLE=1
 fi
 USE_NICE_FOR_HEAVY=0
@@ -1416,8 +1454,8 @@ PYEOF
 }
 
 # 4. Launch all planned lanes in parallel across their isolated workspaces and pinned CPU slices.
-printf '[cloudbuild-worker] cpu_budget total_cpus=%s concurrent_lanes=%s taskset=%s isolate_lanes=%s nice_heavy=%s\n' \
-  "$TOTAL_CPUS" "$CONCURRENT_LANES" "$TASKSET_AVAILABLE" "$ISOLATE_LANES" "$USE_NICE_FOR_HEAVY"
+printf '[cloudbuild-worker] cpu_budget total_cpus=%s concurrent_lanes=%s taskset=%s taskset_mode=%s isolate_lanes=%s nice_heavy=%s\n' \
+  "$TOTAL_CPUS" "$CONCURRENT_LANES" "$TASKSET_AVAILABLE" "$CLOUDBUILD_TASKSET" "$ISOLATE_LANES" "$USE_NICE_FOR_HEAVY"
 
 LANE_NAMES=()
 LANE_SLUGS=()
