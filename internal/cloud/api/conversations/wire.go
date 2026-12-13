@@ -225,6 +225,9 @@ func WireApp(a *app.App) {
 	if rawRec, ok := a.Repos.Lookup("modelselect.receipts"); ok {
 		cfg.Receipts, _ = rawRec.(modelselect.SelectionReceiptRepo)
 	}
+	if rawExec, ok := a.Repos.Lookup("runs.cloud_executor"); ok {
+		cfg.CloudExecutor, _ = rawExec.(CloudRunExecutor)
+	}
 
 	h, err := NewHandler(cfg)
 	if err != nil {

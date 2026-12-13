@@ -55,6 +55,13 @@ type ToolContext struct {
 	Origin         string
 	Call           ports.ToolCall
 	Decision       ports.PolicyDecision
+	// PolicyApproved is true when loop.Runner already ran Policy.Decide,
+	// awaited any required human approval, and durably recorded the audit row.
+	PolicyApproved bool
+	// Mode carries the effective PolicyMode evaluated by loop.Runner.
+	Mode ports.PolicyMode
+	// Tainted reports whether the active turn context has consumed untrusted data.
+	Tainted bool
 }
 
 // ToolResult is returned by a ToolHandler after executing a single tool call.

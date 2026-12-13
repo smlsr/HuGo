@@ -226,11 +226,13 @@ func (s *Server) SendMessage(w http.ResponseWriter, r *http.Request, conversatio
 	}
 
 	if s.hydrator != nil {
-		if _, err := s.hydrator.Hydrate(ctx, runReq, hydrate.Options{ConversationID: conv.ID}); err != nil {
+		snap, err := s.hydrator.Hydrate(ctx, runReq, hydrate.Options{ConversationID: conv.ID})
+		if err != nil {
 			s.markRunFailed(ctx, ident.AccountID, runID)
 			httpx.FromError(w, r, err)
 			return
 		}
+		ApplyRuntimeContext(runReq, snap, s.clock)
 	}
 
 	handle, err := s.queue.Enqueue(ctx, runReq)

@@ -2407,7 +2407,7 @@ func (h *Handler) collectReplayEventsSQL(ctx context.Context, acctID string, sub
 	for pageNum := 0; pageNum < h.maxReplayScanPages; pageNum++ {
 		q := h.db.WithContext(ctx).
 			Table("device_events").
-			Where("account_id = ?", acctID)
+			Where("account_id = ? AND type <> ?", acctID, devices.CloudRunClaimEventType)
 		if sinceCond != "" {
 			q = q.Where(sinceCond, sinceArgs...)
 		}
@@ -2571,6 +2571,9 @@ func sortReplayEvents(matched []liveEvent) {
 // --- Envelope Decoding Helpers ---
 
 func decodeDeviceEventRow(row devices.DeviceEvent, expectedAcct string) (liveEvent, bool) {
+	if strings.TrimSpace(row.Type) == devices.CloudRunClaimEventType {
+		return liveEvent{}, false
+	}
 	acct := strings.TrimSpace(row.AccountID)
 	if acct == "" {
 		acct = expectedAcct
@@ -2617,6 +2620,9 @@ func decodeDeviceEventRow(row devices.DeviceEvent, expectedAcct string) (liveEve
 	}
 
 	env.Type = strings.TrimSpace(env.Type)
+	if env.Type == devices.CloudRunClaimEventType {
+		return liveEvent{}, false
+	}
 	env.DeviceID = strings.TrimSpace(env.DeviceID)
 	env.BotID = strings.TrimSpace(env.BotID)
 	env.ConversationID = strings.TrimSpace(env.ConversationID)
@@ -2658,7 +2664,7 @@ func decodeLiveEnvelope(payload []byte, expectedAcct string, fallbackAt time.Tim
 		return liveEvent{}, false
 	}
 	env.Type = strings.TrimSpace(env.Type)
-	if env.Type == "" {
+	if env.Type == "" || env.Type == devices.CloudRunClaimEventType {
 		return liveEvent{}, false
 	}
 	env.DeviceID = strings.TrimSpace(env.DeviceID)

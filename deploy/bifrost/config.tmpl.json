@@ -23,12 +23,19 @@
         "targets": [
           {
             "provider": "vertex",
-            "model": "gemini-2.5-flash",
+            "model": "gemini-3-flash-preview",
             "provider_key_name": "vertex-primary",
             "weight": 1.0
           }
         ],
-        "fallbacks": []
+        "fallbacks": [
+          {
+            "provider": "vertex",
+            "model": "gemini-2.5-flash",
+            "provider_key_name": "vertex-primary",
+            "weight": 1.0
+          }
+        ]
       }
     ]
   },
@@ -38,10 +45,17 @@
         {
           "name": "vertex-primary",
           "value": "",
-          "models": [],
+          "models": [
+            "gemini-3-flash-preview",
+            "gemini-3.1-pro-preview",
+            "gemini-2.5-pro",
+            "gemini-2.5-flash"
+          ],
           "aliases": {
-            "hugo/router-fast": "gemini-2.5-flash",
-            "router-fast": "gemini-2.5-flash"
+            "hugo/router-fast": "gemini-3-flash-preview",
+            "router-fast": "gemini-3-flash-preview",
+            "google/gemini-3-flash-preview": "gemini-3-flash-preview",
+            "google/gemini-3.1-pro-preview": "gemini-3.1-pro-preview"
           },
           "weight": 1.0,
           "vertex_key_config": {
