@@ -957,6 +957,13 @@ func runSliceScenario(t *testing.T) ScenarioEvidence {
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for message.delivered event after offline drain")
 	}
+	pushDeadline := time.Now().Add(2 * time.Second)
+	for len(pushFake.Sent()) == 0 && time.Now().Before(pushDeadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(pushFake.Sent()) == 0 {
+		t.Fatal("expected >=1 push notification after offline command drain, got 0")
+	}
 	steps = append(steps, ScenarioStep{
 		Name:   "queue_while_offline_and_drain",
 		Passed: true,

@@ -308,6 +308,60 @@ func (c staticClock) After(d time.Duration) <-chan time.Time { return time.After
 
 func strPtr(s string) *string { return &s }
 
+func scenarioByID(t *testing.T, id string) scenarioDescriptor {
+	t.Helper()
+	for _, sc := range coreScenarios {
+		if sc.ID == id {
+			return sc
+		}
+	}
+	t.Fatalf("unknown core scenario ID %q", id)
+	return scenarioDescriptor{}
+}
+
+func runAndVerifyScenario(t *testing.T, sc scenarioDescriptor, logger *slog.Logger) ScenarioEvidence {
+	t.Helper()
+	started := time.Now()
+	ev := sc.Run(t)
+	ev.ScenarioID = sc.ID
+	ev.Slug = sc.Slug
+	if ev.Name == "" {
+		ev.Name = sc.Name
+	}
+	ev.DurationMS = time.Since(started).Milliseconds()
+	if !ev.Passed {
+		t.Fatalf("scenario %s (%s) did not pass", sc.ID, sc.Slug)
+	}
+	if len(ev.Steps) == 0 {
+		t.Fatalf("scenario %s (%s) recorded 0 steps", sc.ID, sc.Slug)
+	}
+	for _, step := range ev.Steps {
+		if !step.Passed {
+			t.Fatalf("scenario %s step %q failed", sc.ID, step.Name)
+		}
+	}
+
+	path := writeScenarioEvidence(t, ev)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read written evidence %s: %v", path, err)
+	}
+	var decoded ScenarioEvidence
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal evidence %s: %v", path, err)
+	}
+	if !decoded.Passed || decoded.ScenarioID != sc.ID || decoded.Version == "" || decoded.Commit == "" {
+		t.Fatalf("invalid evidence %s: %+v", path, decoded)
+	}
+	if parts := strings.Split(decoded.Version, "."); len(parts) < 5 {
+		t.Fatalf("evidence %s version = %q, want 5-part Major.Minor.Rel.Build.Hash", path, decoded.Version)
+	}
+	if logger != nil {
+		logE2EOutcome(logger, decoded.AccountID, acmeAtlasBotID, decoded.ScenarioID, "passed")
+	}
+	return decoded
+}
+
 // TestVerE2ECore_AC1_AllFiveScenariosPassAndWriteEvidence verifies VER-E2E-CORE AC-1:
 // Given the seeded stack (hermetic real subsystems + fakes, or live ingress when
 // HUGO_STACK_URL is set), when all five core scenarios run, then all pass and
@@ -320,43 +374,8 @@ func TestVerE2ECore_AC1_AllFiveScenariosPassAndWriteEvidence(t *testing.T) {
 	for _, sc := range coreScenarios {
 		sc := sc
 		t.Run(sc.ID+"_"+sc.Slug, func(t *testing.T) {
-			started := time.Now()
-			ev := sc.Run(t)
-			ev.ScenarioID = sc.ID
-			ev.Slug = sc.Slug
-			if ev.Name == "" {
-				ev.Name = sc.Name
-			}
-			ev.DurationMS = time.Since(started).Milliseconds()
-			if !ev.Passed {
-				t.Fatalf("scenario %s (%s) did not pass", sc.ID, sc.Slug)
-			}
-			if len(ev.Steps) == 0 {
-				t.Fatalf("scenario %s (%s) recorded 0 steps", sc.ID, sc.Slug)
-			}
-			for _, step := range ev.Steps {
-				if !step.Passed {
-					t.Fatalf("scenario %s step %q failed", sc.ID, step.Name)
-				}
-			}
-
-			path := writeScenarioEvidence(t, ev)
-			raw, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatalf("read written evidence %s: %v", path, err)
-			}
-			var decoded ScenarioEvidence
-			if err := json.Unmarshal(raw, &decoded); err != nil {
-				t.Fatalf("unmarshal evidence %s: %v", path, err)
-			}
-			if !decoded.Passed || decoded.ScenarioID != sc.ID || decoded.Version == "" || decoded.Commit == "" {
-				t.Fatalf("invalid evidence %s: %+v", path, decoded)
-			}
-			if parts := strings.Split(decoded.Version, "."); len(parts) < 5 {
-				t.Fatalf("evidence %s version = %q, want 5-part Major.Minor.Rel.Build.Hash", path, decoded.Version)
-			}
+			decoded := runAndVerifyScenario(t, sc, logger)
 			results = append(results, decoded)
-			logE2EOutcome(logger, decoded.AccountID, acmeAtlasBotID, decoded.ScenarioID, "passed")
 		})
 	}
 
@@ -378,6 +397,18 @@ func TestVerE2ECore_AC1_AllFiveScenariosPassAndWriteEvidence(t *testing.T) {
 	if !strings.Contains(logBuf.String(), e2eLogEvent) {
 		t.Fatalf("expected structured log event %q, got:\n%s", e2eLogEvent, logBuf.String())
 	}
+}
+
+// TestVerE2ECore_Routines executes acceptance query Q3 (`go test ./tests/e2e/core/... -run Routines`
+// from tests/plan/cases/acceptance/queries.yaml) directly as a top-level test.
+func TestVerE2ECore_Routines(t *testing.T) {
+	runAndVerifyScenario(t, scenarioByID(t, "E2E-02"), newE2ELogger(io.Discard))
+}
+
+// TestVerE2ECore_Inference executes acceptance query Q6 (`go test ./tests/e2e/core/... -run Inference`
+// from tests/plan/cases/acceptance/queries.yaml) directly as a top-level test.
+func TestVerE2ECore_Inference(t *testing.T) {
+	runAndVerifyScenario(t, scenarioByID(t, "E2E-05"), newE2ELogger(io.Discard))
 }
 
 // TestVerE2ECore_AC3_VerifyFacetE2EContract verifies VER-E2E-CORE AC-3:

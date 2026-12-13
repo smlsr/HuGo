@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -274,9 +275,9 @@ func runRoutinesScenario(t *testing.T) ScenarioEvidence {
 		t.Fatalf("seed trigger: %v", err)
 	}
 
-	wakeCount := 0
+	var wakeCount atomic.Int32
 	waker := cloud.CompanionWakerFunc(func(wCtx context.Context, computerID string) (ports.Endpoint, error) {
-		wakeCount++
+		wakeCount.Add(1)
 		return lifeMgr.Wake(wCtx, computerID)
 	})
 	// Host is OFF -> lease holder is the sleeping companion (DeviceKind="companion", Reachable=false until woken).
@@ -364,8 +365,21 @@ func runRoutinesScenario(t *testing.T) ScenarioEvidence {
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for routine.fired on Monday 08:00 America/New_York")
 	}
-	// Advance 30s within the same minute -> must NOT fire a second time.
+	if err := schedClk.WaitForWaiters(waitCtx, 1); err != nil {
+		t.Fatalf("scheduler did not re-arm clock waiter after Monday 08:00 fire: %v", err)
+	}
+	// Advance 30s within the same minute and explicitly invoke Tick -> must NOT fire a second time.
 	schedClk.Advance(30 * time.Second)
+	sameMinRes, err := sched.Tick(ctx)
+	if err != nil {
+		t.Fatalf("same-minute sched.Tick error: %v", err)
+	}
+	if !sched.IsLeader() {
+		t.Fatal("expected scheduler to remain leader during same-minute Tick")
+	}
+	if len(sameMinRes) != 0 {
+		t.Fatalf("same-minute sched.Tick dispatched %d duplicate fire(s), want 0", len(sameMinRes))
+	}
 	cancel()
 	if err := <-schedDone; err != nil && !errors.Is(err, context.Canceled) {
 		t.Fatalf("scheduler exit error: %v", err)
@@ -378,8 +392,8 @@ func runRoutinesScenario(t *testing.T) ScenarioEvidence {
 	if len(schedCmds.List(acmeAccountID, acmeHostDevID)) != 0 {
 		t.Fatal("offline host device must receive 0 routine commands")
 	}
-	if wakeCount != 1 {
-		t.Fatalf("companion wake count = %d, want 1", wakeCount)
+	if gotWakes := wakeCount.Load(); gotWakes != 1 {
+		t.Fatalf("companion wake count = %d, want 1", gotWakes)
 	}
 
 	// Q3 dual-scheduler dedupe: local scheduler attempting to claim the exact same
@@ -406,7 +420,7 @@ func runRoutinesScenario(t *testing.T) ScenarioEvidence {
 	steps = append(steps, ScenarioStep{
 		Name:   "schedule_fires_once_host_off_on_companion",
 		Passed: true,
-		Detail: map[string]any{"fire_id": wantFireID, "companion_device": acmeCompDevID, "wakes": wakeCount, "runs": len(allRuns.Items)},
+		Detail: map[string]any{"fire_id": wantFireID, "companion_device": acmeCompDevID, "wakes": wakeCount.Load(), "runs": len(allRuns.Items)},
 	})
 
 	// --- Part B: Webhook delivers once on replay (and rejects invalid HMAC) ---
