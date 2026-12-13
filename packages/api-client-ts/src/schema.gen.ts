@@ -2307,6 +2307,97 @@ export interface paths {
         patch: operations["scimPatchGroup"];
         trace?: never;
     };
+    "/api/v1/research/bundles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List research bundles
+         * @description Returns a cursor-paginated list of tenant-scoped deep-research bundles
+         *     created under Special Research Mode (`CR-009`, `D-054`). Supports optional
+         *     filtering by `bot_id` and `status`. Enforced by Casbin
+         *     (`x-authz: {obj: research, act: read}`).
+         */
+        get: operations["listResearchBundles"];
+        put?: never;
+        /**
+         * Create and dispatch a research bundle
+         * @description Creates a tenant-scoped deep-research bundle, writes an immutable policy
+         *     and audit row before commit, and dispatches execution to the active bot
+         *     companion (or local gatherer / command queue when offline). Supports
+         *     principal-scoped `Idempotency-Key` replay with `409 Conflict` on payload
+         *     mismatch. Enforced by Casbin (`x-authz: {obj: research, act: write}`).
+         */
+        post: operations["createResearchBundle"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/research/bundles/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Inspect a research bundle
+         * @description Returns a tenant-scoped research bundle including decomposed
+         *     sub-questions, tainted source ledger (`gatherer_sources`), extracted
+         *     structured notes (`gatherer_notes`), detected contradictions, and optional
+         *     short-lived signed Cloud artifact download URL. Cross-tenant or missing
+         *     IDs always return `404 not_found` without leaking existence. Enforced by
+         *     Casbin (`x-authz: {obj: research, act: read}`).
+         */
+        get: operations["getResearchBundle"];
+        put?: never;
+        post?: never;
+        /**
+         * Cancel an active research bundle
+         * @description Cancels an active tenant-scoped research bundle, writes an immutable
+         *     policy and audit row before commit, forwards cancellation to the active
+         *     bot companion (or enqueues a cancel command when offline), and marks the
+         *     bundle status `failed`. Cross-tenant or missing IDs always return
+         *     `404 not_found` without leaking existence. Enforced by Casbin
+         *     (`x-authz: {obj: research, act: write}`).
+         */
+        delete: operations["cancelResearchBundle"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/research/bundles/{id}/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export compiled research artifact
+         * @description Streams the compiled cited research deliverable for a tenant-scoped bundle
+         *     in Markdown (`md`), HTML (`html`), or PDF (`pdf`) format. When
+         *     `redirect=true` and a Cloud signed download URL is available for the
+         *     persisted artifact blob, responds with `302 Found` and a short-lived
+         *     pre-signed `Location` header. Cross-tenant or missing IDs always return
+         *     `404 not_found` without leaking existence. Enforced by Casbin
+         *     (`x-authz: {obj: research, act: read}`).
+         */
+        get: operations["exportResearchArtifact"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -2804,6 +2895,137 @@ export interface components {
         /** @description Tunnel: fields are completed by the owning ticket before code (rule 18). */
         Tunnel: {
             [key: string]: unknown;
+        };
+        /**
+         * @description Lifecycle status of a Special Research Mode gatherer bundle (`CR-009`, `D-054`).
+         * @enum {string}
+         */
+        ResearchStatus: "decomposing" | "gathering" | "synthesizing" | "done" | "failed";
+        /**
+         * @description Export format for a compiled cited research deliverable.
+         * @enum {string}
+         */
+        ResearchArtifactFormat: "md" | "html" | "pdf";
+        /**
+         * @description Read-only evidence source channel collected by the Research Gatherer.
+         * @enum {string}
+         */
+        ResearchSourceKind: "web" | "mcp" | "mail" | "doc" | "file";
+        /**
+         * @description Extraction confidence level for a structured gatherer note.
+         * @enum {string}
+         */
+        ResearchNoteConfidence: "high" | "medium" | "low";
+        /** @description Cross-source discrepancy flagged by the Research Gatherer contradiction checker. */
+        ResearchContradiction: {
+            topic: string;
+            claim_a: string;
+            source_a: string;
+            claim_b: string;
+            source_b: string;
+            resolution?: string;
+        };
+        /** @description Off-context tainted evidence snapshot persisted in `gatherer_sources`. */
+        GathererSource: {
+            id: string;
+            bundle_id: string;
+            source_kind: components["schemas"]["ResearchSourceKind"];
+            uri: string;
+            title?: string;
+            snapshot_blob_sha?: string;
+            content_hash?: string;
+            /** @description Always `true` for untrusted evidence ingested by the Research Gatherer. */
+            tainted: boolean;
+            /** Format: date-time */
+            fetched_at: string;
+        };
+        /** @description Structured extracted claim persisted in `gatherer_notes`. */
+        GathererNote: {
+            id: string;
+            bundle_id: string;
+            source_id?: string;
+            sub_question_idx: number;
+            claim: string;
+            excerpt: string;
+            confidence: components["schemas"]["ResearchNoteConfidence"];
+            /** Format: date-time */
+            created_at: string;
+        };
+        /** @description Summary projection of `research_bundles` (tenant column never returned). */
+        ResearchBundle: {
+            id: string;
+            bot_id: string;
+            conversation_id?: string;
+            run_id?: string;
+            title: string;
+            query: string;
+            status: components["schemas"]["ResearchStatus"];
+            sub_questions: string[];
+            contradictions: components["schemas"]["ResearchContradiction"][];
+            artifact_blob_sha?: string;
+            artifact_format: components["schemas"]["ResearchArtifactFormat"];
+            storage_tier: components["schemas"]["StorageTier"];
+            source_count?: number;
+            note_count?: number;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /** @description Full inspection view of a research bundle including source ledger, structured notes, contradictions, and optional signed Cloud export URL. */
+        ResearchBundleDetail: {
+            id: string;
+            bot_id: string;
+            conversation_id?: string;
+            run_id?: string;
+            title: string;
+            query: string;
+            status: components["schemas"]["ResearchStatus"];
+            sub_questions: string[];
+            contradictions: components["schemas"]["ResearchContradiction"][];
+            artifact_blob_sha?: string;
+            artifact_format: components["schemas"]["ResearchArtifactFormat"];
+            storage_tier: components["schemas"]["StorageTier"];
+            source_count?: number;
+            note_count?: number;
+            /**
+             * @description Indicates how execution was dispatched (`forwarded` to active companion, `queued` for offline companion, or `local` cloud gatherer).
+             * @enum {string}
+             */
+            dispatch_mode?: "forwarded" | "queued" | "local";
+            /**
+             * Format: uri
+             * @description Optional short-lived pre-signed Cloud GET URL for the persisted deliverable blob.
+             */
+            export_url?: string;
+            /**
+             * Format: date-time
+             * @description UTC expiry timestamp of `export_url`.
+             */
+            export_expires_at?: string;
+            sources: components["schemas"]["GathererSource"][];
+            notes: components["schemas"]["GathererNote"][];
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /** @description Cursor-paginated list of research bundles. */
+        ResearchBundleList: {
+            items: components["schemas"]["ResearchBundle"][];
+            next_cursor?: string;
+        };
+        /** @description Payload to launch a Special Research Mode gatherer bundle. */
+        CreateResearchBundleRequest: {
+            bot_id: string;
+            title: string;
+            query: string;
+            conversation_id?: string;
+            run_id?: string;
+            device_id?: string;
+            sub_questions?: string[];
+            artifact_format?: components["schemas"]["ResearchArtifactFormat"];
+            storage_tier?: components["schemas"]["StorageTier"];
         };
     };
     responses: {
@@ -9502,6 +9724,379 @@ export interface operations {
                     /** @example {} */
                     "application/json": components["schemas"]["ScimResource"];
                 };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listResearchBundles: {
+        parameters: {
+            query?: {
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+                /** @description Optional bot ULID filter. */
+                bot_id?: string;
+                /** @description Optional research bundle status filter. */
+                status?: components["schemas"]["ResearchStatus"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Paginated list of research bundles for the caller's tenant. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description RFC 8288 pagination link (`rel="next"`) when more items exist. */
+                    Link?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "id": "01J0RBND000000000000000001",
+                     *           "bot_id": "01J0ATLS000000000000000001",
+                     *           "conversation_id": "01J0CONV000000000000000001",
+                     *           "run_id": "01J0RUN0000000000000000001",
+                     *           "title": "Q4 Competitive Landscape",
+                     *           "query": "Compare enterprise agent orchestration platforms on Q4 revenue, pricing, security compliance, and latency benchmarks.",
+                     *           "status": "done",
+                     *           "sub_questions": [
+                     *             "What are the reported Q4 revenue figures and market share estimates for leading enterprise agent orchestrators?"
+                     *           ],
+                     *           "contradictions": [],
+                     *           "artifact_blob_sha": "sha256:6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b",
+                     *           "artifact_format": "md",
+                     *           "storage_tier": "cloud",
+                     *           "source_count": 8,
+                     *           "note_count": 8,
+                     *           "created_at": "2026-12-10T14:00:00Z",
+                     *           "updated_at": "2026-12-10T14:04:12Z"
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ResearchBundleList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    createResearchBundle: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Research bundle creation request payload. */
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "bot_id": "01J0ATLS000000000000000001",
+                 *       "title": "Q4 Competitive Landscape",
+                 *       "query": "Compare enterprise agent orchestration platforms on Q4 revenue, pricing, security compliance, and latency benchmarks.",
+                 *       "artifact_format": "md",
+                 *       "storage_tier": "cloud"
+                 *     }
+                 */
+                "application/json": components["schemas"]["CreateResearchBundleRequest"];
+            };
+        };
+        responses: {
+            /** @description Research bundle created and dispatched. */
+            201: {
+                headers: {
+                    /** @description Canonical URI of the created research bundle. */
+                    Location?: string;
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Set to `true` when serving a replayed idempotent response. */
+                    "Idempotency-Replayed"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J0RBND000000000000000001",
+                     *       "bot_id": "01J0ATLS000000000000000001",
+                     *       "title": "Q4 Competitive Landscape",
+                     *       "query": "Compare enterprise agent orchestration platforms on Q4 revenue, pricing, security compliance, and latency benchmarks.",
+                     *       "status": "decomposing",
+                     *       "sub_questions": [
+                     *         "What are the reported Q4 revenue figures and market share estimates for leading enterprise agent orchestrators?"
+                     *       ],
+                     *       "contradictions": [],
+                     *       "artifact_format": "md",
+                     *       "storage_tier": "cloud",
+                     *       "dispatch_mode": "local",
+                     *       "sources": [],
+                     *       "notes": [],
+                     *       "created_at": "2026-12-10T14:00:00Z",
+                     *       "updated_at": "2026-12-10T14:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ResearchBundleDetail"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getResearchBundle: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description Research bundle ULID.
+                 * @example 01J0RBND000000000000000001
+                 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Research bundle detail including sub-questions, source ledger, notes, and contradictions. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` so signed artifact URLs are never cached by intermediaries. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J0RBND000000000000000001",
+                     *       "bot_id": "01J0ATLS000000000000000001",
+                     *       "conversation_id": "01J0CONV000000000000000001",
+                     *       "run_id": "01J0RUN0000000000000000001",
+                     *       "title": "Q4 Competitive Landscape",
+                     *       "query": "Compare enterprise agent orchestration platforms on Q4 revenue, pricing, security compliance, and latency benchmarks.",
+                     *       "status": "done",
+                     *       "sub_questions": [
+                     *         "What are the reported Q4 revenue figures and market share estimates for leading enterprise agent orchestrators?"
+                     *       ],
+                     *       "contradictions": [
+                     *         {
+                     *           "topic": "Q4 Revenue",
+                     *           "claim_a": "Competitor Alpha Q4 revenue reached $120M per press release.",
+                     *           "source_a": "Competitor Alpha Q4 Press Release",
+                     *           "claim_b": "Independent analyst filing estimates Competitor Alpha Q4 revenue at $85M.",
+                     *           "source_b": "Gartner/Analyst Q4 Market Filing",
+                     *           "resolution": "Unresolved figure discrepancy ($120M vs $85M); verify against audited annual filing."
+                     *         }
+                     *       ],
+                     *       "artifact_blob_sha": "sha256:6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b",
+                     *       "artifact_format": "md",
+                     *       "storage_tier": "cloud",
+                     *       "source_count": 1,
+                     *       "note_count": 1,
+                     *       "sources": [
+                     *         {
+                     *           "id": "01J0GSRC000000000000000001",
+                     *           "bundle_id": "01J0RBND000000000000000001",
+                     *           "source_kind": "web",
+                     *           "uri": "https://news.competitor-alpha.example/q4-results",
+                     *           "title": "Competitor Alpha Q4 Press Release",
+                     *           "snapshot_blob_sha": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+                     *           "content_hash": "1111111111111111111111111111111111111111111111111111111111111111",
+                     *           "tainted": true,
+                     *           "fetched_at": "2026-12-10T14:01:02Z"
+                     *         }
+                     *       ],
+                     *       "notes": [
+                     *         {
+                     *           "id": "01J0GNOT000000000000000001",
+                     *           "bundle_id": "01J0RBND000000000000000001",
+                     *           "source_id": "01J0GSRC000000000000000001",
+                     *           "sub_question_idx": 0,
+                     *           "claim": "Q4 Revenue: Competitor Alpha reported $120M in Q4 revenue.",
+                     *           "excerpt": "Competitor Alpha Q4 press release states $120M quarterly revenue across enterprise accounts.",
+                     *           "confidence": "high",
+                     *           "created_at": "2026-12-10T14:02:01Z"
+                     *         }
+                     *       ],
+                     *       "created_at": "2026-12-10T14:00:00Z",
+                     *       "updated_at": "2026-12-10T14:04:12Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ResearchBundleDetail"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    cancelResearchBundle: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Research bundle ULID.
+                 * @example 01J0RBND000000000000000001
+                 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Research bundle canceled. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Set to `true` when serving a replayed idempotent response. */
+                    "Idempotency-Replayed"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J0RBND000000000000000001",
+                     *       "bot_id": "01J0ATLS000000000000000001",
+                     *       "title": "Q4 Competitive Landscape",
+                     *       "query": "Compare enterprise agent orchestration platforms on Q4 revenue, pricing, security compliance, and latency benchmarks.",
+                     *       "status": "failed",
+                     *       "sub_questions": [
+                     *         "What are the reported Q4 revenue figures and market share estimates for leading enterprise agent orchestrators?"
+                     *       ],
+                     *       "contradictions": [],
+                     *       "artifact_format": "md",
+                     *       "storage_tier": "cloud",
+                     *       "created_at": "2026-12-10T14:00:00Z",
+                     *       "updated_at": "2026-12-10T14:05:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ResearchBundle"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    exportResearchArtifact: {
+        parameters: {
+            query?: {
+                /** @description Target deliverable format (`md`, `html`, or `pdf`). Defaults to `md`. */
+                format?: components["schemas"]["ResearchArtifactFormat"];
+                /** @description When `true` and a pre-signed Cloud artifact URL is available, respond with `302 Found` redirecting to the signed URL. */
+                redirect?: boolean;
+            };
+            header?: never;
+            path: {
+                /**
+                 * @description Research bundle ULID.
+                 * @example 01J0RBND000000000000000001
+                 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Compiled cited research deliverable streamed in the requested format. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Suggested attachment filename for the exported deliverable. */
+                    "Content-Disposition"?: string;
+                    /** @description Lowercase hex SHA-256 digest of the exported deliverable bytes. */
+                    "X-Hugo-Artifact-Sha256"?: string;
+                    /** @description Always `no-store` so exported deliverables are never cached by intermediaries. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example # Q4 Competitive Landscape
+                     *
+                     *     ## Executive Summary
+                     *     Compiled research bundle with inline citations [1].
+                     */
+                    "text/markdown": string;
+                    /** @example <!doctype html><html><body><h1>Q4 Competitive Landscape</h1></body></html> */
+                    "text/html": string;
+                    /** @example %PDF-1.4 */
+                    "application/pdf": string;
+                };
+            };
+            /** @description Redirects to a short-lived pre-signed Cloud artifact download URL. */
+            302: {
+                headers: {
+                    /** @description Short-lived pre-signed HTTP GET URL for direct artifact download from Cloud object storage. */
+                    Location: string;
+                    /** @description Always `no-store` so signed redirect URLs are never cached by intermediaries. */
+                    "Cache-Control"?: string;
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];

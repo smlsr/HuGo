@@ -48,6 +48,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Obj:         "device",
 		Act:         "write",
 	},
+	"cancelResearchBundle": {
+		OperationID: "cancelResearchBundle",
+		Method:      "DELETE",
+		Path:        "/api/v1/research/bundles/{id}",
+		Obj:         "research",
+		Act:         "write",
+	},
 	"cancelRun": {
 		OperationID: "cancelRun",
 		Method:      "POST",
@@ -146,6 +153,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Obj:         "oidc_provider",
 		Act:         "admin",
 	},
+	"createResearchBundle": {
+		OperationID: "createResearchBundle",
+		Method:      "POST",
+		Path:        "/api/v1/research/bundles",
+		Obj:         "research",
+		Act:         "write",
+	},
 	"createResponse": {
 		OperationID: "createResponse",
 		Method:      "POST",
@@ -221,6 +235,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Method:      "POST",
 		Path:        "/api/v1/bots/{botId}/export",
 		Obj:         "bot",
+		Act:         "read",
+	},
+	"exportResearchArtifact": {
+		OperationID: "exportResearchArtifact",
+		Method:      "GET",
+		Path:        "/api/v1/research/bundles/{id}/export",
+		Obj:         "research",
 		Act:         "read",
 	},
 	"finishSignIn": {
@@ -354,6 +375,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Method:      "GET",
 		Path:        "/api/v1/registry/plugins/{name}",
 		Obj:         "registry",
+		Act:         "read",
+	},
+	"getResearchBundle": {
+		OperationID: "getResearchBundle",
+		Method:      "GET",
+		Path:        "/api/v1/research/bundles/{id}",
+		Obj:         "research",
 		Act:         "read",
 	},
 	"getRoutine": {
@@ -585,6 +613,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Method:      "GET",
 		Path:        "/api/v1/registry/plugins/{name}/versions",
 		Obj:         "registry",
+		Act:         "read",
+	},
+	"listResearchBundles": {
+		OperationID: "listResearchBundles",
+		Method:      "GET",
+		Path:        "/api/v1/research/bundles",
+		Obj:         "research",
 		Act:         "read",
 	},
 	"listRoutineRuns": {
@@ -1291,6 +1326,11 @@ var operationAuthzByRoute = map[routeAuthzKey]OperationAuthz{
 	{method: "POST", path: "/api/v1/registry/publishers"}:                               OperationAuthzTable["claimPublisher"],
 	{method: "GET", path: "/api/v1/registry/publishers/me"}:                             OperationAuthzTable["getMyPublisher"],
 	{method: "POST", path: "/api/v1/registry/publishers/{publisherId}/keys"}:            OperationAuthzTable["addPublisherKey"],
+	{method: "GET", path: "/api/v1/research/bundles"}:                                   OperationAuthzTable["listResearchBundles"],
+	{method: "POST", path: "/api/v1/research/bundles"}:                                  OperationAuthzTable["createResearchBundle"],
+	{method: "DELETE", path: "/api/v1/research/bundles/{id}"}:                           OperationAuthzTable["cancelResearchBundle"],
+	{method: "GET", path: "/api/v1/research/bundles/{id}"}:                              OperationAuthzTable["getResearchBundle"],
+	{method: "GET", path: "/api/v1/research/bundles/{id}/export"}:                       OperationAuthzTable["exportResearchArtifact"],
 	{method: "DELETE", path: "/api/v1/routines/{routineId}"}:                            OperationAuthzTable["deleteRoutine"],
 	{method: "GET", path: "/api/v1/routines/{routineId}"}:                               OperationAuthzTable["getRoutine"],
 	{method: "PATCH", path: "/api/v1/routines/{routineId}"}:                             OperationAuthzTable["updateRoutine"],

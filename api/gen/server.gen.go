@@ -23,6 +23,123 @@ import (
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
+// Defines values for ResearchArtifactFormat.
+const (
+	Html ResearchArtifactFormat = "html"
+	Md   ResearchArtifactFormat = "md"
+	Pdf  ResearchArtifactFormat = "pdf"
+)
+
+// Valid indicates whether the value is a known member of the ResearchArtifactFormat enum.
+func (e ResearchArtifactFormat) Valid() bool {
+	switch e {
+	case Html:
+		return true
+	case Md:
+		return true
+	case Pdf:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ResearchBundleDetailDispatchMode.
+const (
+	Forwarded ResearchBundleDetailDispatchMode = "forwarded"
+	Local     ResearchBundleDetailDispatchMode = "local"
+	Queued    ResearchBundleDetailDispatchMode = "queued"
+)
+
+// Valid indicates whether the value is a known member of the ResearchBundleDetailDispatchMode enum.
+func (e ResearchBundleDetailDispatchMode) Valid() bool {
+	switch e {
+	case Forwarded:
+		return true
+	case Local:
+		return true
+	case Queued:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ResearchNoteConfidence.
+const (
+	High   ResearchNoteConfidence = "high"
+	Low    ResearchNoteConfidence = "low"
+	Medium ResearchNoteConfidence = "medium"
+)
+
+// Valid indicates whether the value is a known member of the ResearchNoteConfidence enum.
+func (e ResearchNoteConfidence) Valid() bool {
+	switch e {
+	case High:
+		return true
+	case Low:
+		return true
+	case Medium:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ResearchSourceKind.
+const (
+	Doc  ResearchSourceKind = "doc"
+	File ResearchSourceKind = "file"
+	Mail ResearchSourceKind = "mail"
+	Mcp  ResearchSourceKind = "mcp"
+	Web  ResearchSourceKind = "web"
+)
+
+// Valid indicates whether the value is a known member of the ResearchSourceKind enum.
+func (e ResearchSourceKind) Valid() bool {
+	switch e {
+	case Doc:
+		return true
+	case File:
+		return true
+	case Mail:
+		return true
+	case Mcp:
+		return true
+	case Web:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ResearchStatus.
+const (
+	Decomposing  ResearchStatus = "decomposing"
+	Done         ResearchStatus = "done"
+	Failed       ResearchStatus = "failed"
+	Gathering    ResearchStatus = "gathering"
+	Synthesizing ResearchStatus = "synthesizing"
+)
+
+// Valid indicates whether the value is a known member of the ResearchStatus enum.
+func (e ResearchStatus) Valid() bool {
+	switch e {
+	case Decomposing:
+		return true
+	case Done:
+		return true
+	case Failed:
+		return true
+	case Gathering:
+		return true
+	case Synthesizing:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for StorageCategory.
 const (
 	Artifacts    StorageCategory = "artifacts"
@@ -237,6 +354,22 @@ type Conversation struct {
 	Title     *string    `json:"title,omitempty"`
 }
 
+// CreateResearchBundleRequest Payload to launch a Special Research Mode gatherer bundle.
+type CreateResearchBundleRequest struct {
+	// ArtifactFormat Export format for a compiled cited research deliverable.
+	ArtifactFormat *ResearchArtifactFormat `json:"artifact_format,omitempty"`
+	BotId          string                  `json:"bot_id"`
+	ConversationId *string                 `json:"conversation_id,omitempty"`
+	DeviceId       *string                 `json:"device_id,omitempty"`
+	Query          string                  `json:"query"`
+	RunId          *string                 `json:"run_id,omitempty"`
+
+	// StorageTier CR-009 storage tier (`cloud` default for companion writes, `host`, or `local_cache`).
+	StorageTier  *StorageTier `json:"storage_tier,omitempty"`
+	SubQuestions *[]string    `json:"sub_questions,omitempty"`
+	Title        string       `json:"title"`
+}
+
 // Device Projection of table `devices` (secret and tenant columns never returned).
 type Device struct {
 	CreatedAt  *time.Time `json:"created_at,omitempty"`
@@ -296,6 +429,37 @@ type FleetServiceRow struct {
 	UptimeSec    *string `json:"uptimeSec,omitempty"`
 	Version      string  `json:"version"`
 	VersionMatch bool    `json:"versionMatch"`
+}
+
+// GathererNote Structured extracted claim persisted in `gatherer_notes`.
+type GathererNote struct {
+	BundleId string `json:"bundle_id"`
+	Claim    string `json:"claim"`
+
+	// Confidence Extraction confidence level for a structured gatherer note.
+	Confidence     ResearchNoteConfidence `json:"confidence"`
+	CreatedAt      time.Time              `json:"created_at"`
+	Excerpt        string                 `json:"excerpt"`
+	Id             string                 `json:"id"`
+	SourceId       *string                `json:"source_id,omitempty"`
+	SubQuestionIdx int                    `json:"sub_question_idx"`
+}
+
+// GathererSource Off-context tainted evidence snapshot persisted in `gatherer_sources`.
+type GathererSource struct {
+	BundleId        string    `json:"bundle_id"`
+	ContentHash     *string   `json:"content_hash,omitempty"`
+	FetchedAt       time.Time `json:"fetched_at"`
+	Id              string    `json:"id"`
+	SnapshotBlobSha *string   `json:"snapshot_blob_sha,omitempty"`
+
+	// SourceKind Read-only evidence source channel collected by the Research Gatherer.
+	SourceKind ResearchSourceKind `json:"source_kind"`
+
+	// Tainted Always `true` for untrusted evidence ingested by the Research Gatherer.
+	Tainted bool    `json:"tainted"`
+	Title   *string `json:"title,omitempty"`
+	Uri     string  `json:"uri"`
 }
 
 // InferenceModel InferenceModel: fields are completed by the owning ticket before code (rule 18).
@@ -458,6 +622,100 @@ type RegistryPlugin struct {
 	Name        *string `json:"name,omitempty"`
 	PublisherId *string `json:"publisher_id,omitempty"`
 }
+
+// ResearchArtifactFormat Export format for a compiled cited research deliverable.
+type ResearchArtifactFormat string
+
+// ResearchBundle Summary projection of `research_bundles` (tenant column never returned).
+type ResearchBundle struct {
+	ArtifactBlobSha *string `json:"artifact_blob_sha,omitempty"`
+
+	// ArtifactFormat Export format for a compiled cited research deliverable.
+	ArtifactFormat ResearchArtifactFormat  `json:"artifact_format"`
+	BotId          string                  `json:"bot_id"`
+	Contradictions []ResearchContradiction `json:"contradictions"`
+	ConversationId *string                 `json:"conversation_id,omitempty"`
+	CreatedAt      time.Time               `json:"created_at"`
+	Id             string                  `json:"id"`
+	NoteCount      *int                    `json:"note_count,omitempty"`
+	Query          string                  `json:"query"`
+	RunId          *string                 `json:"run_id,omitempty"`
+	SourceCount    *int                    `json:"source_count,omitempty"`
+
+	// Status Lifecycle status of a Special Research Mode gatherer bundle (`CR-009`, `D-054`).
+	Status ResearchStatus `json:"status"`
+
+	// StorageTier CR-009 storage tier (`cloud` default for companion writes, `host`, or `local_cache`).
+	StorageTier  StorageTier `json:"storage_tier"`
+	SubQuestions []string    `json:"sub_questions"`
+	Title        string      `json:"title"`
+	UpdatedAt    time.Time   `json:"updated_at"`
+}
+
+// ResearchBundleDetail Full inspection view of a research bundle including source ledger, structured notes, contradictions, and optional signed Cloud export URL.
+type ResearchBundleDetail struct {
+	ArtifactBlobSha *string `json:"artifact_blob_sha,omitempty"`
+
+	// ArtifactFormat Export format for a compiled cited research deliverable.
+	ArtifactFormat ResearchArtifactFormat  `json:"artifact_format"`
+	BotId          string                  `json:"bot_id"`
+	Contradictions []ResearchContradiction `json:"contradictions"`
+	ConversationId *string                 `json:"conversation_id,omitempty"`
+	CreatedAt      time.Time               `json:"created_at"`
+
+	// DispatchMode Indicates how execution was dispatched (`forwarded` to active companion, `queued` for offline companion, or `local` cloud gatherer).
+	DispatchMode *ResearchBundleDetailDispatchMode `json:"dispatch_mode,omitempty"`
+
+	// ExportExpiresAt UTC expiry timestamp of `export_url`.
+	ExportExpiresAt *time.Time `json:"export_expires_at,omitempty"`
+
+	// ExportUrl Optional short-lived pre-signed Cloud GET URL for the persisted deliverable blob.
+	ExportUrl   *string          `json:"export_url,omitempty"`
+	Id          string           `json:"id"`
+	NoteCount   *int             `json:"note_count,omitempty"`
+	Notes       []GathererNote   `json:"notes"`
+	Query       string           `json:"query"`
+	RunId       *string          `json:"run_id,omitempty"`
+	SourceCount *int             `json:"source_count,omitempty"`
+	Sources     []GathererSource `json:"sources"`
+
+	// Status Lifecycle status of a Special Research Mode gatherer bundle (`CR-009`, `D-054`).
+	Status ResearchStatus `json:"status"`
+
+	// StorageTier CR-009 storage tier (`cloud` default for companion writes, `host`, or `local_cache`).
+	StorageTier  StorageTier `json:"storage_tier"`
+	SubQuestions []string    `json:"sub_questions"`
+	Title        string      `json:"title"`
+	UpdatedAt    time.Time   `json:"updated_at"`
+}
+
+// ResearchBundleDetailDispatchMode Indicates how execution was dispatched (`forwarded` to active companion, `queued` for offline companion, or `local` cloud gatherer).
+type ResearchBundleDetailDispatchMode string
+
+// ResearchBundleList Cursor-paginated list of research bundles.
+type ResearchBundleList struct {
+	Items      []ResearchBundle `json:"items"`
+	NextCursor *string          `json:"next_cursor,omitempty"`
+}
+
+// ResearchContradiction Cross-source discrepancy flagged by the Research Gatherer contradiction checker.
+type ResearchContradiction struct {
+	ClaimA     string  `json:"claim_a"`
+	ClaimB     string  `json:"claim_b"`
+	Resolution *string `json:"resolution,omitempty"`
+	SourceA    string  `json:"source_a"`
+	SourceB    string  `json:"source_b"`
+	Topic      string  `json:"topic"`
+}
+
+// ResearchNoteConfidence Extraction confidence level for a structured gatherer note.
+type ResearchNoteConfidence string
+
+// ResearchSourceKind Read-only evidence source channel collected by the Research Gatherer.
+type ResearchSourceKind string
+
+// ResearchStatus Lifecycle status of a Special Research Mode gatherer bundle (`CR-009`, `D-054`).
+type ResearchStatus string
 
 // Routine Projection of table `routines` (secret and tenant columns never returned).
 type Routine struct {
@@ -1319,6 +1577,37 @@ type AddPublisherKeyParams struct {
 	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
 }
 
+// ListResearchBundlesParams defines parameters for ListResearchBundles.
+type ListResearchBundlesParams struct {
+	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit  *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// BotId Optional bot ULID filter.
+	BotId *string `form:"bot_id,omitempty" json:"bot_id,omitempty"`
+
+	// Status Optional research bundle status filter.
+	Status *ResearchStatus `form:"status,omitempty" json:"status,omitempty"`
+}
+
+// CreateResearchBundleParams defines parameters for CreateResearchBundle.
+type CreateResearchBundleParams struct {
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+}
+
+// CancelResearchBundleParams defines parameters for CancelResearchBundle.
+type CancelResearchBundleParams struct {
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+}
+
+// ExportResearchArtifactParams defines parameters for ExportResearchArtifact.
+type ExportResearchArtifactParams struct {
+	// Format Target deliverable format (`md`, `html`, or `pdf`). Defaults to `md`.
+	Format *ResearchArtifactFormat `form:"format,omitempty" json:"format,omitempty"`
+
+	// Redirect When `true` and a pre-signed Cloud artifact URL is available, respond with `302 Found` redirecting to the signed URL.
+	Redirect *bool `form:"redirect,omitempty" json:"redirect,omitempty"`
+}
+
 // DeleteRoutineParams defines parameters for DeleteRoutine.
 type DeleteRoutineParams struct {
 	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
@@ -1713,6 +2002,9 @@ type ClaimPublisherJSONRequestBody ClaimPublisherJSONBody
 
 // AddPublisherKeyJSONRequestBody defines body for AddPublisherKey for application/json ContentType.
 type AddPublisherKeyJSONRequestBody AddPublisherKeyJSONBody
+
+// CreateResearchBundleJSONRequestBody defines body for CreateResearchBundle for application/json ContentType.
+type CreateResearchBundleJSONRequestBody = CreateResearchBundleRequest
 
 // UpdateRoutineJSONRequestBody defines body for UpdateRoutine for application/json ContentType.
 type UpdateRoutineJSONRequestBody UpdateRoutineJSONBody
@@ -3170,6 +3462,79 @@ type ClientInterface interface {
 	//
 	// Corresponds with POST /api/v1/registry/publishers/{publisherId}/keys (the `AddPublisherKey` operationId).
 	AddPublisherKey(ctx context.Context, publisherId string, params *AddPublisherKeyParams, body AddPublisherKeyJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ListResearchBundles List research bundles
+	//
+	// Returns a cursor-paginated list of tenant-scoped deep-research bundles
+	// created under Special Research Mode (`CR-009`, `D-054`). Supports optional
+	// filtering by `bot_id` and `status`. Enforced by Casbin
+	// (`x-authz: {obj: research, act: read}`).
+	//
+	// Corresponds with GET /api/v1/research/bundles (the `ListResearchBundles` operationId).
+	ListResearchBundles(ctx context.Context, params *ListResearchBundlesParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateResearchBundleWithBody Create and dispatch a research bundle
+	//
+	// Creates a tenant-scoped deep-research bundle, writes an immutable policy
+	// and audit row before commit, and dispatches execution to the active bot
+	// companion (or local gatherer / command queue when offline). Supports
+	// principal-scoped `Idempotency-Key` replay with `409 Conflict` on payload
+	// mismatch. Enforced by Casbin (`x-authz: {obj: research, act: write}`).
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /api/v1/research/bundles (the `CreateResearchBundle` operationId).
+	CreateResearchBundleWithBody(ctx context.Context, params *CreateResearchBundleParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateResearchBundle Create and dispatch a research bundle
+	//
+	// Creates a tenant-scoped deep-research bundle, writes an immutable policy
+	// and audit row before commit, and dispatches execution to the active bot
+	// companion (or local gatherer / command queue when offline). Supports
+	// principal-scoped `Idempotency-Key` replay with `409 Conflict` on payload
+	// mismatch. Enforced by Casbin (`x-authz: {obj: research, act: write}`).
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /api/v1/research/bundles (the `CreateResearchBundle` operationId).
+	CreateResearchBundle(ctx context.Context, params *CreateResearchBundleParams, body CreateResearchBundleJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CancelResearchBundle Cancel an active research bundle
+	//
+	// Cancels an active tenant-scoped research bundle, writes an immutable
+	// policy and audit row before commit, forwards cancellation to the active
+	// bot companion (or enqueues a cancel command when offline), and marks the
+	// bundle status `failed`. Cross-tenant or missing IDs always return
+	// `404 not_found` without leaking existence. Enforced by Casbin
+	// (`x-authz: {obj: research, act: write}`).
+	//
+	// Corresponds with DELETE /api/v1/research/bundles/{id} (the `CancelResearchBundle` operationId).
+	CancelResearchBundle(ctx context.Context, id string, params *CancelResearchBundleParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetResearchBundle Inspect a research bundle
+	//
+	// Returns a tenant-scoped research bundle including decomposed
+	// sub-questions, tainted source ledger (`gatherer_sources`), extracted
+	// structured notes (`gatherer_notes`), detected contradictions, and optional
+	// short-lived signed Cloud artifact download URL. Cross-tenant or missing
+	// IDs always return `404 not_found` without leaking existence. Enforced by
+	// Casbin (`x-authz: {obj: research, act: read}`).
+	//
+	// Corresponds with GET /api/v1/research/bundles/{id} (the `GetResearchBundle` operationId).
+	GetResearchBundle(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ExportResearchArtifact Export compiled research artifact
+	//
+	// Streams the compiled cited research deliverable for a tenant-scoped bundle
+	// in Markdown (`md`), HTML (`html`), or PDF (`pdf`) format. When
+	// `redirect=true` and a Cloud signed download URL is available for the
+	// persisted artifact blob, responds with `302 Found` and a short-lived
+	// pre-signed `Location` header. Cross-tenant or missing IDs always return
+	// `404 not_found` without leaking existence. Enforced by Casbin
+	// (`x-authz: {obj: research, act: read}`).
+	//
+	// Corresponds with GET /api/v1/research/bundles/{id}/export (the `ExportResearchArtifact` operationId).
+	ExportResearchArtifact(ctx context.Context, id string, params *ExportResearchArtifactParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// DeleteRoutine Delete routine
 	//
@@ -6783,6 +7148,139 @@ func (c *Client) AddPublisherKeyWithBody(ctx context.Context, publisherId string
 // Corresponds with POST /api/v1/registry/publishers/{publisherId}/keys (the `AddPublisherKey` operationId).
 func (c *Client) AddPublisherKey(ctx context.Context, publisherId string, params *AddPublisherKeyParams, body AddPublisherKeyJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewAddPublisherKeyRequest(c.Server, publisherId, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ListResearchBundles List research bundles
+//
+// Returns a cursor-paginated list of tenant-scoped deep-research bundles
+// created under Special Research Mode (`CR-009`, `D-054`). Supports optional
+// filtering by `bot_id` and `status`. Enforced by Casbin
+// (`x-authz: {obj: research, act: read}`).
+//
+// Corresponds with GET /api/v1/research/bundles (the `ListResearchBundles` operationId).
+func (c *Client) ListResearchBundles(ctx context.Context, params *ListResearchBundlesParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListResearchBundlesRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CreateResearchBundleWithBody Create and dispatch a research bundle
+//
+// Creates a tenant-scoped deep-research bundle, writes an immutable policy
+// and audit row before commit, and dispatches execution to the active bot
+// companion (or local gatherer / command queue when offline). Supports
+// principal-scoped `Idempotency-Key` replay with `409 Conflict` on payload
+// mismatch. Enforced by Casbin (`x-authz: {obj: research, act: write}`).
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /api/v1/research/bundles (the `CreateResearchBundle` operationId).
+func (c *Client) CreateResearchBundleWithBody(ctx context.Context, params *CreateResearchBundleParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateResearchBundleRequestWithBody(c.Server, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CreateResearchBundle Create and dispatch a research bundle
+//
+// Creates a tenant-scoped deep-research bundle, writes an immutable policy
+// and audit row before commit, and dispatches execution to the active bot
+// companion (or local gatherer / command queue when offline). Supports
+// principal-scoped `Idempotency-Key` replay with `409 Conflict` on payload
+// mismatch. Enforced by Casbin (`x-authz: {obj: research, act: write}`).
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /api/v1/research/bundles (the `CreateResearchBundle` operationId).
+func (c *Client) CreateResearchBundle(ctx context.Context, params *CreateResearchBundleParams, body CreateResearchBundleJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateResearchBundleRequest(c.Server, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CancelResearchBundle Cancel an active research bundle
+//
+// Cancels an active tenant-scoped research bundle, writes an immutable
+// policy and audit row before commit, forwards cancellation to the active
+// bot companion (or enqueues a cancel command when offline), and marks the
+// bundle status `failed`. Cross-tenant or missing IDs always return
+// `404 not_found` without leaking existence. Enforced by Casbin
+// (`x-authz: {obj: research, act: write}`).
+//
+// Corresponds with DELETE /api/v1/research/bundles/{id} (the `CancelResearchBundle` operationId).
+func (c *Client) CancelResearchBundle(ctx context.Context, id string, params *CancelResearchBundleParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCancelResearchBundleRequest(c.Server, id, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetResearchBundle Inspect a research bundle
+//
+// Returns a tenant-scoped research bundle including decomposed
+// sub-questions, tainted source ledger (`gatherer_sources`), extracted
+// structured notes (`gatherer_notes`), detected contradictions, and optional
+// short-lived signed Cloud artifact download URL. Cross-tenant or missing
+// IDs always return `404 not_found` without leaking existence. Enforced by
+// Casbin (`x-authz: {obj: research, act: read}`).
+//
+// Corresponds with GET /api/v1/research/bundles/{id} (the `GetResearchBundle` operationId).
+func (c *Client) GetResearchBundle(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetResearchBundleRequest(c.Server, id)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ExportResearchArtifact Export compiled research artifact
+//
+// Streams the compiled cited research deliverable for a tenant-scoped bundle
+// in Markdown (`md`), HTML (`html`), or PDF (`pdf`) format. When
+// `redirect=true` and a Cloud signed download URL is available for the
+// persisted artifact blob, responds with `302 Found` and a short-lived
+// pre-signed `Location` header. Cross-tenant or missing IDs always return
+// `404 not_found` without leaking existence. Enforced by Casbin
+// (`x-authz: {obj: research, act: read}`).
+//
+// Corresponds with GET /api/v1/research/bundles/{id}/export (the `ExportResearchArtifact` operationId).
+func (c *Client) ExportResearchArtifact(ctx context.Context, id string, params *ExportResearchArtifactParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewExportResearchArtifactRequest(c.Server, id, params)
 	if err != nil {
 		return nil, err
 	}
@@ -14710,6 +15208,307 @@ func NewAddPublisherKeyRequestWithBody(server string, publisherId string, params
 	return req, nil
 }
 
+// NewListResearchBundlesRequest constructs an http.Request for the ListResearchBundles method
+func NewListResearchBundlesRequest(server string, params *ListResearchBundlesParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/research/bundles"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Cursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "cursor", *params.Cursor, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.BotId != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "bot_id", *params.BotId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Status != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "status", *params.Status, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewCreateResearchBundleRequest calls the generic CreateResearchBundle builder with application/json body
+func NewCreateResearchBundleRequest(server string, params *CreateResearchBundleParams, body CreateResearchBundleJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewCreateResearchBundleRequestWithBody(server, params, "application/json", bodyReader)
+}
+
+// NewCreateResearchBundleRequestWithBody constructs an http.Request for the CreateResearchBundle method, with any body, and a specified content type
+func NewCreateResearchBundleRequestWithBody(server string, params *CreateResearchBundleParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/research/bundles"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.IdempotencyKey != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", *params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Idempotency-Key", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewCancelResearchBundleRequest constructs an http.Request for the CancelResearchBundle method
+func NewCancelResearchBundleRequest(server string, id string, params *CancelResearchBundleParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/research/bundles/" + pathParam0
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.IdempotencyKey != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", *params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Idempotency-Key", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewGetResearchBundleRequest constructs an http.Request for the GetResearchBundle method
+func NewGetResearchBundleRequest(server string, id string) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/research/bundles/" + pathParam0
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewExportResearchArtifactRequest constructs an http.Request for the ExportResearchArtifact method
+func NewExportResearchArtifactRequest(server string, id string, params *ExportResearchArtifactParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/research/bundles/" + pathParam0 + "/export"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Format != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "format", *params.Format, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Redirect != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "redirect", *params.Redirect, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewDeleteRoutineRequest constructs an http.Request for the DeleteRoutine method
 func NewDeleteRoutineRequest(server string, routineId string, params *DeleteRoutineParams) (*http.Request, error) {
 	var err error
@@ -18124,6 +18923,87 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with POST /api/v1/registry/publishers/{publisherId}/keys (the `AddPublisherKey` operationId).
 	AddPublisherKeyWithResponse(ctx context.Context, publisherId string, params *AddPublisherKeyParams, body AddPublisherKeyJSONRequestBody, reqEditors ...RequestEditorFn) (*AddPublisherKeyResponse, error)
+
+	// ListResearchBundlesWithResponse List research bundles
+	//
+	// Returns a cursor-paginated list of tenant-scoped deep-research bundles
+	// created under Special Research Mode (`CR-009`, `D-054`). Supports optional
+	// filtering by `bot_id` and `status`. Enforced by Casbin
+	// (`x-authz: {obj: research, act: read}`).
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /api/v1/research/bundles (the `ListResearchBundles` operationId).
+	ListResearchBundlesWithResponse(ctx context.Context, params *ListResearchBundlesParams, reqEditors ...RequestEditorFn) (*ListResearchBundlesResponse, error)
+
+	// CreateResearchBundleWithBodyWithResponse Create and dispatch a research bundle
+	//
+	// Creates a tenant-scoped deep-research bundle, writes an immutable policy
+	// and audit row before commit, and dispatches execution to the active bot
+	// companion (or local gatherer / command queue when offline). Supports
+	// principal-scoped `Idempotency-Key` replay with `409 Conflict` on payload
+	// mismatch. Enforced by Casbin (`x-authz: {obj: research, act: write}`).
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/research/bundles (the `CreateResearchBundle` operationId).
+	CreateResearchBundleWithBodyWithResponse(ctx context.Context, params *CreateResearchBundleParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateResearchBundleResponse, error)
+
+	// CreateResearchBundleWithResponse Create and dispatch a research bundle
+	//
+	// Creates a tenant-scoped deep-research bundle, writes an immutable policy
+	// and audit row before commit, and dispatches execution to the active bot
+	// companion (or local gatherer / command queue when offline). Supports
+	// principal-scoped `Idempotency-Key` replay with `409 Conflict` on payload
+	// mismatch. Enforced by Casbin (`x-authz: {obj: research, act: write}`).
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/research/bundles (the `CreateResearchBundle` operationId).
+	CreateResearchBundleWithResponse(ctx context.Context, params *CreateResearchBundleParams, body CreateResearchBundleJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateResearchBundleResponse, error)
+
+	// CancelResearchBundleWithResponse Cancel an active research bundle
+	//
+	// Cancels an active tenant-scoped research bundle, writes an immutable
+	// policy and audit row before commit, forwards cancellation to the active
+	// bot companion (or enqueues a cancel command when offline), and marks the
+	// bundle status `failed`. Cross-tenant or missing IDs always return
+	// `404 not_found` without leaking existence. Enforced by Casbin
+	// (`x-authz: {obj: research, act: write}`).
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /api/v1/research/bundles/{id} (the `CancelResearchBundle` operationId).
+	CancelResearchBundleWithResponse(ctx context.Context, id string, params *CancelResearchBundleParams, reqEditors ...RequestEditorFn) (*CancelResearchBundleResponse, error)
+
+	// GetResearchBundleWithResponse Inspect a research bundle
+	//
+	// Returns a tenant-scoped research bundle including decomposed
+	// sub-questions, tainted source ledger (`gatherer_sources`), extracted
+	// structured notes (`gatherer_notes`), detected contradictions, and optional
+	// short-lived signed Cloud artifact download URL. Cross-tenant or missing
+	// IDs always return `404 not_found` without leaking existence. Enforced by
+	// Casbin (`x-authz: {obj: research, act: read}`).
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /api/v1/research/bundles/{id} (the `GetResearchBundle` operationId).
+	GetResearchBundleWithResponse(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*GetResearchBundleResponse, error)
+
+	// ExportResearchArtifactWithResponse Export compiled research artifact
+	//
+	// Streams the compiled cited research deliverable for a tenant-scoped bundle
+	// in Markdown (`md`), HTML (`html`), or PDF (`pdf`) format. When
+	// `redirect=true` and a Cloud signed download URL is available for the
+	// persisted artifact blob, responds with `302 Found` and a short-lived
+	// pre-signed `Location` header. Cross-tenant or missing IDs always return
+	// `404 not_found` without leaking existence. Enforced by Casbin
+	// (`x-authz: {obj: research, act: read}`).
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /api/v1/research/bundles/{id}/export (the `ExportResearchArtifact` operationId).
+	ExportResearchArtifactWithResponse(ctx context.Context, id string, params *ExportResearchArtifactParams, reqEditors ...RequestEditorFn) (*ExportResearchArtifactResponse, error)
 
 	// DeleteRoutineWithResponse Delete routine
 	//
@@ -32801,6 +33681,583 @@ func (r AddPublisherKeyResponse) ContentType() string {
 	return ""
 }
 
+// ListResearchBundlesResponse200Headers the declared response headers of an HTTP 200 response for ListResearchBundles
+type ListResearchBundlesResponse200Headers struct {
+	Link                *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type ListResearchBundlesResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *ResearchBundleList
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *ListResearchBundlesResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ListResearchBundlesResponse) GetJSON200() *ResearchBundleList {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r ListResearchBundlesResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r ListResearchBundlesResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r ListResearchBundlesResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r ListResearchBundlesResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r ListResearchBundlesResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r ListResearchBundlesResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r ListResearchBundlesResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r ListResearchBundlesResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r ListResearchBundlesResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r ListResearchBundlesResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ListResearchBundlesResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListResearchBundlesResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ListResearchBundlesResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// CreateResearchBundleResponse201Headers the declared response headers of an HTTP 201 response for CreateResearchBundle
+type CreateResearchBundleResponse201Headers struct {
+	IdempotencyReplayed *string
+	Location            *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type CreateResearchBundleResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON201 the response for an HTTP 201 `application/json` response
+	JSON201 *ResearchBundleDetail
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers201 the parsed response headers for an HTTP 201 response
+	Headers201 *CreateResearchBundleResponse201Headers
+}
+
+// GetJSON201 returns the response for an HTTP 201 `application/json` response
+func (r CreateResearchBundleResponse) GetJSON201() *ResearchBundleDetail {
+	return r.JSON201
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r CreateResearchBundleResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r CreateResearchBundleResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r CreateResearchBundleResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r CreateResearchBundleResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r CreateResearchBundleResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r CreateResearchBundleResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r CreateResearchBundleResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r CreateResearchBundleResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r CreateResearchBundleResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r CreateResearchBundleResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r CreateResearchBundleResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CreateResearchBundleResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r CreateResearchBundleResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// CancelResearchBundleResponse200Headers the declared response headers of an HTTP 200 response for CancelResearchBundle
+type CancelResearchBundleResponse200Headers struct {
+	IdempotencyReplayed *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type CancelResearchBundleResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *ResearchBundle
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *CancelResearchBundleResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r CancelResearchBundleResponse) GetJSON200() *ResearchBundle {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r CancelResearchBundleResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r CancelResearchBundleResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r CancelResearchBundleResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r CancelResearchBundleResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r CancelResearchBundleResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r CancelResearchBundleResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r CancelResearchBundleResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r CancelResearchBundleResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r CancelResearchBundleResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r CancelResearchBundleResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r CancelResearchBundleResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CancelResearchBundleResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r CancelResearchBundleResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// GetResearchBundleResponse200Headers the declared response headers of an HTTP 200 response for GetResearchBundle
+type GetResearchBundleResponse200Headers struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type GetResearchBundleResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *ResearchBundleDetail
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *GetResearchBundleResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetResearchBundleResponse) GetJSON200() *ResearchBundleDetail {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r GetResearchBundleResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r GetResearchBundleResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r GetResearchBundleResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r GetResearchBundleResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r GetResearchBundleResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r GetResearchBundleResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r GetResearchBundleResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r GetResearchBundleResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r GetResearchBundleResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r GetResearchBundleResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetResearchBundleResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetResearchBundleResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetResearchBundleResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// ExportResearchArtifactResponse200Headers the declared response headers of an HTTP 200 response for ExportResearchArtifact
+type ExportResearchArtifactResponse200Headers struct {
+	CacheControl        *string
+	ContentDisposition  *string
+	XHugoArtifactSha256 *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+// ExportResearchArtifactResponse302Headers the declared response headers of an HTTP 302 response for ExportResearchArtifact
+type ExportResearchArtifactResponse302Headers struct {
+	CacheControl        *string
+	Location            string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type ExportResearchArtifactResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *ExportResearchArtifactResponse200Headers
+	// Headers302 the parsed response headers for an HTTP 302 response
+	Headers302 *ExportResearchArtifactResponse302Headers
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r ExportResearchArtifactResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r ExportResearchArtifactResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r ExportResearchArtifactResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r ExportResearchArtifactResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r ExportResearchArtifactResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r ExportResearchArtifactResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r ExportResearchArtifactResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r ExportResearchArtifactResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r ExportResearchArtifactResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r ExportResearchArtifactResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ExportResearchArtifactResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ExportResearchArtifactResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ExportResearchArtifactResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type DeleteRoutineResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -39394,6 +40851,123 @@ func (c *ClientWithResponses) AddPublisherKeyWithResponse(ctx context.Context, p
 		return nil, err
 	}
 	return ParseAddPublisherKeyResponse(rsp)
+}
+
+// ListResearchBundlesWithResponse List research bundles
+//
+// Returns a cursor-paginated list of tenant-scoped deep-research bundles
+// created under Special Research Mode (`CR-009`, `D-054`). Supports optional
+// filtering by `bot_id` and `status`. Enforced by Casbin
+// (`x-authz: {obj: research, act: read}`).
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /api/v1/research/bundles (the `ListResearchBundles` operationId).
+func (c *ClientWithResponses) ListResearchBundlesWithResponse(ctx context.Context, params *ListResearchBundlesParams, reqEditors ...RequestEditorFn) (*ListResearchBundlesResponse, error) {
+	rsp, err := c.ListResearchBundles(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListResearchBundlesResponse(rsp)
+}
+
+// CreateResearchBundleWithBodyWithResponse Create and dispatch a research bundle
+//
+// Creates a tenant-scoped deep-research bundle, writes an immutable policy
+// and audit row before commit, and dispatches execution to the active bot
+// companion (or local gatherer / command queue when offline). Supports
+// principal-scoped `Idempotency-Key` replay with `409 Conflict` on payload
+// mismatch. Enforced by Casbin (`x-authz: {obj: research, act: write}`).
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/research/bundles (the `CreateResearchBundle` operationId).
+func (c *ClientWithResponses) CreateResearchBundleWithBodyWithResponse(ctx context.Context, params *CreateResearchBundleParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateResearchBundleResponse, error) {
+	rsp, err := c.CreateResearchBundleWithBody(ctx, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateResearchBundleResponse(rsp)
+}
+
+// CreateResearchBundleWithResponse Create and dispatch a research bundle
+//
+// Creates a tenant-scoped deep-research bundle, writes an immutable policy
+// and audit row before commit, and dispatches execution to the active bot
+// companion (or local gatherer / command queue when offline). Supports
+// principal-scoped `Idempotency-Key` replay with `409 Conflict` on payload
+// mismatch. Enforced by Casbin (`x-authz: {obj: research, act: write}`).
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/research/bundles (the `CreateResearchBundle` operationId).
+func (c *ClientWithResponses) CreateResearchBundleWithResponse(ctx context.Context, params *CreateResearchBundleParams, body CreateResearchBundleJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateResearchBundleResponse, error) {
+	rsp, err := c.CreateResearchBundle(ctx, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateResearchBundleResponse(rsp)
+}
+
+// CancelResearchBundleWithResponse Cancel an active research bundle
+//
+// Cancels an active tenant-scoped research bundle, writes an immutable
+// policy and audit row before commit, forwards cancellation to the active
+// bot companion (or enqueues a cancel command when offline), and marks the
+// bundle status `failed`. Cross-tenant or missing IDs always return
+// `404 not_found` without leaking existence. Enforced by Casbin
+// (`x-authz: {obj: research, act: write}`).
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /api/v1/research/bundles/{id} (the `CancelResearchBundle` operationId).
+func (c *ClientWithResponses) CancelResearchBundleWithResponse(ctx context.Context, id string, params *CancelResearchBundleParams, reqEditors ...RequestEditorFn) (*CancelResearchBundleResponse, error) {
+	rsp, err := c.CancelResearchBundle(ctx, id, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCancelResearchBundleResponse(rsp)
+}
+
+// GetResearchBundleWithResponse Inspect a research bundle
+//
+// Returns a tenant-scoped research bundle including decomposed
+// sub-questions, tainted source ledger (`gatherer_sources`), extracted
+// structured notes (`gatherer_notes`), detected contradictions, and optional
+// short-lived signed Cloud artifact download URL. Cross-tenant or missing
+// IDs always return `404 not_found` without leaking existence. Enforced by
+// Casbin (`x-authz: {obj: research, act: read}`).
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /api/v1/research/bundles/{id} (the `GetResearchBundle` operationId).
+func (c *ClientWithResponses) GetResearchBundleWithResponse(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*GetResearchBundleResponse, error) {
+	rsp, err := c.GetResearchBundle(ctx, id, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetResearchBundleResponse(rsp)
+}
+
+// ExportResearchArtifactWithResponse Export compiled research artifact
+//
+// Streams the compiled cited research deliverable for a tenant-scoped bundle
+// in Markdown (`md`), HTML (`html`), or PDF (`pdf`) format. When
+// `redirect=true` and a Cloud signed download URL is available for the
+// persisted artifact blob, responds with `302 Found` and a short-lived
+// pre-signed `Location` header. Cross-tenant or missing IDs always return
+// `404 not_found` without leaking existence. Enforced by Casbin
+// (`x-authz: {obj: research, act: read}`).
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /api/v1/research/bundles/{id}/export (the `ExportResearchArtifact` operationId).
+func (c *ClientWithResponses) ExportResearchArtifactWithResponse(ctx context.Context, id string, params *ExportResearchArtifactParams, reqEditors ...RequestEditorFn) (*ExportResearchArtifactResponse, error) {
+	rsp, err := c.ExportResearchArtifact(ctx, id, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseExportResearchArtifactResponse(rsp)
 }
 
 // DeleteRoutineWithResponse Delete routine
@@ -54002,6 +55576,676 @@ func ParseAddPublisherKeyResponse(rsp *http.Response) (*AddPublisherKeyResponse,
 	return response, nil
 }
 
+// ParseListResearchBundlesResponse parses an HTTP response from a ListResearchBundlesWithResponse call
+func ParseListResearchBundlesResponse(rsp *http.Response) (*ListResearchBundlesResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListResearchBundlesResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest ResearchBundleList
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers ListResearchBundlesResponse200Headers
+		if values := rsp.Header.Values("Link"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Link", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.Link = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseCreateResearchBundleResponse parses an HTTP response from a CreateResearchBundleWithResponse call
+func ParseCreateResearchBundleResponse(rsp *http.Response) (*CreateResearchBundleResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CreateResearchBundleResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest ResearchBundleDetail
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 201:
+		var headers CreateResearchBundleResponse201Headers
+		if values := rsp.Header.Values("Idempotency-Replayed"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Idempotency-Replayed", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.IdempotencyReplayed = &value
+		}
+		if values := rsp.Header.Values("Location"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Location", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.Location = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers201 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseCancelResearchBundleResponse parses an HTTP response from a CancelResearchBundleWithResponse call
+func ParseCancelResearchBundleResponse(rsp *http.Response) (*CancelResearchBundleResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CancelResearchBundleResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest ResearchBundle
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers CancelResearchBundleResponse200Headers
+		if values := rsp.Header.Values("Idempotency-Replayed"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Idempotency-Replayed", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.IdempotencyReplayed = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseGetResearchBundleResponse parses an HTTP response from a GetResearchBundleWithResponse call
+func ParseGetResearchBundleResponse(rsp *http.Response) (*GetResearchBundleResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetResearchBundleResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest ResearchBundleDetail
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers GetResearchBundleResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseExportResearchArtifactResponse parses an HTTP response from a ExportResearchArtifactWithResponse call
+func ParseExportResearchArtifactResponse(rsp *http.Response) (*ExportResearchArtifactResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ExportResearchArtifactResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 302:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers ExportResearchArtifactResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("Content-Disposition"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Content-Disposition", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.ContentDisposition = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Artifact-Sha256"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Artifact-Sha256", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoArtifactSha256 = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	case rsp.StatusCode == 302:
+		var headers ExportResearchArtifactResponse302Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("Location"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Location", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: "uri"}); err != nil {
+				return nil, err
+			}
+			headers.Location = value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers302 = &headers
+	}
+
+	return response, nil
+}
+
 // ParseDeleteRoutineResponse parses an HTTP response from a DeleteRoutineWithResponse call
 func ParseDeleteRoutineResponse(rsp *http.Response) (*DeleteRoutineResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -58197,6 +60441,21 @@ type ServerInterface interface {
 	// AddPublisherKey Add publisher key
 	// (POST /api/v1/registry/publishers/{publisherId}/keys)
 	AddPublisherKey(w http.ResponseWriter, r *http.Request, publisherId string, params AddPublisherKeyParams)
+	// ListResearchBundles List research bundles
+	// (GET /api/v1/research/bundles)
+	ListResearchBundles(w http.ResponseWriter, r *http.Request, params ListResearchBundlesParams)
+	// CreateResearchBundle Create and dispatch a research bundle
+	// (POST /api/v1/research/bundles)
+	CreateResearchBundle(w http.ResponseWriter, r *http.Request, params CreateResearchBundleParams)
+	// CancelResearchBundle Cancel an active research bundle
+	// (DELETE /api/v1/research/bundles/{id})
+	CancelResearchBundle(w http.ResponseWriter, r *http.Request, id string, params CancelResearchBundleParams)
+	// GetResearchBundle Inspect a research bundle
+	// (GET /api/v1/research/bundles/{id})
+	GetResearchBundle(w http.ResponseWriter, r *http.Request, id string)
+	// ExportResearchArtifact Export compiled research artifact
+	// (GET /api/v1/research/bundles/{id}/export)
+	ExportResearchArtifact(w http.ResponseWriter, r *http.Request, id string, params ExportResearchArtifactParams)
 	// DeleteRoutine Delete routine
 	// (DELETE /api/v1/routines/{routineId})
 	DeleteRoutine(w http.ResponseWriter, r *http.Request, routineId string, params DeleteRoutineParams)
@@ -59075,6 +61334,36 @@ func (_ Unimplemented) GetMyPublisher(w http.ResponseWriter, r *http.Request) {
 // AddPublisherKey Add publisher key
 // (POST /api/v1/registry/publishers/{publisherId}/keys)
 func (_ Unimplemented) AddPublisherKey(w http.ResponseWriter, r *http.Request, publisherId string, params AddPublisherKeyParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// ListResearchBundles List research bundles
+// (GET /api/v1/research/bundles)
+func (_ Unimplemented) ListResearchBundles(w http.ResponseWriter, r *http.Request, params ListResearchBundlesParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// CreateResearchBundle Create and dispatch a research bundle
+// (POST /api/v1/research/bundles)
+func (_ Unimplemented) CreateResearchBundle(w http.ResponseWriter, r *http.Request, params CreateResearchBundleParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// CancelResearchBundle Cancel an active research bundle
+// (DELETE /api/v1/research/bundles/{id})
+func (_ Unimplemented) CancelResearchBundle(w http.ResponseWriter, r *http.Request, id string, params CancelResearchBundleParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// GetResearchBundle Inspect a research bundle
+// (GET /api/v1/research/bundles/{id})
+func (_ Unimplemented) GetResearchBundle(w http.ResponseWriter, r *http.Request, id string) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// ExportResearchArtifact Export compiled research artifact
+// (GET /api/v1/research/bundles/{id}/export)
+func (_ Unimplemented) ExportResearchArtifact(w http.ResponseWriter, r *http.Request, id string, params ExportResearchArtifactParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -64687,6 +66976,250 @@ func (siw *ServerInterfaceWrapper) AddPublisherKey(w http.ResponseWriter, r *htt
 	handler.ServeHTTP(w, r)
 }
 
+// ListResearchBundles operation middleware
+func (siw *ServerInterfaceWrapper) ListResearchBundles(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListResearchBundlesParams
+
+	// ------------- Optional query parameter "cursor" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "cursor", r.URL.Query(), &params.Cursor, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "cursor"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cursor", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "bot_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "bot_id", r.URL.Query(), &params.BotId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "bot_id"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "bot_id", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "status" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "status", r.URL.Query(), &params.Status, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "status"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "status", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListResearchBundles(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CreateResearchBundle operation middleware
+func (siw *ServerInterfaceWrapper) CreateResearchBundle(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params CreateResearchBundleParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CreateResearchBundle(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CancelResearchBundle operation middleware
+func (siw *ServerInterfaceWrapper) CancelResearchBundle(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params CancelResearchBundleParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CancelResearchBundle(w, r, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetResearchBundle operation middleware
+func (siw *ServerInterfaceWrapper) GetResearchBundle(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetResearchBundle(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ExportResearchArtifact operation middleware
+func (siw *ServerInterfaceWrapper) ExportResearchArtifact(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ExportResearchArtifactParams
+
+	// ------------- Optional query parameter "format" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "format", r.URL.Query(), &params.Format, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "format"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "format", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "redirect" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "redirect", r.URL.Query(), &params.Redirect, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "redirect"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "redirect", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ExportResearchArtifact(w, r, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // DeleteRoutine operation middleware
 func (siw *ServerInterfaceWrapper) DeleteRoutine(w http.ResponseWriter, r *http.Request) {
 
@@ -66811,6 +69344,21 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Patch(options.BaseURL+"/scim/v2/Groups/{id}", wrapper.ScimPatchGroup)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/v1/research/bundles", wrapper.ListResearchBundles)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/api/v1/research/bundles", wrapper.CreateResearchBundle)
+	})
+	r.Group(func(r chi.Router) {
+		r.Delete(options.BaseURL+"/api/v1/research/bundles/{id}", wrapper.CancelResearchBundle)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/v1/research/bundles/{id}", wrapper.GetResearchBundle)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/v1/research/bundles/{id}/export", wrapper.ExportResearchArtifact)
 	})
 
 	return r
@@ -91376,6 +93924,1313 @@ func (response AddPublisherKey503ApplicationProblemPlusJSONResponse) VisitAddPub
 	return err
 }
 
+type ListResearchBundlesRequestObject struct {
+	Params ListResearchBundlesParams
+}
+
+type ListResearchBundlesResponseObject interface {
+	VisitListResearchBundlesResponse(w http.ResponseWriter) error
+}
+
+type ListResearchBundles200ResponseHeaders struct {
+	Link                *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type ListResearchBundles200JSONResponse struct {
+	Body    ResearchBundleList
+	Headers ListResearchBundles200ResponseHeaders
+}
+
+func (response ListResearchBundles200JSONResponse) VisitListResearchBundlesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.Link != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Link", *response.Headers.Link, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Link: %w", err)
+			}
+			w.Header().Set("Link", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListResearchBundles400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response ListResearchBundles400ApplicationProblemPlusJSONResponse) VisitListResearchBundlesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListResearchBundles401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response ListResearchBundles401ApplicationProblemPlusJSONResponse) VisitListResearchBundlesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListResearchBundles403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response ListResearchBundles403ApplicationProblemPlusJSONResponse) VisitListResearchBundlesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListResearchBundles404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response ListResearchBundles404ApplicationProblemPlusJSONResponse) VisitListResearchBundlesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListResearchBundles409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response ListResearchBundles409ApplicationProblemPlusJSONResponse) VisitListResearchBundlesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListResearchBundles422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response ListResearchBundles422ApplicationProblemPlusJSONResponse) VisitListResearchBundlesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListResearchBundles429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response ListResearchBundles429ApplicationProblemPlusJSONResponse) VisitListResearchBundlesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListResearchBundles500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response ListResearchBundles500ApplicationProblemPlusJSONResponse) VisitListResearchBundlesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListResearchBundles503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response ListResearchBundles503ApplicationProblemPlusJSONResponse) VisitListResearchBundlesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateResearchBundleRequestObject struct {
+	Params CreateResearchBundleParams
+	Body   *CreateResearchBundleJSONRequestBody
+}
+
+type CreateResearchBundleResponseObject interface {
+	VisitCreateResearchBundleResponse(w http.ResponseWriter) error
+}
+
+type CreateResearchBundle201ResponseHeaders struct {
+	IdempotencyReplayed *string
+	Location            *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type CreateResearchBundle201JSONResponse struct {
+	Body    ResearchBundleDetail
+	Headers CreateResearchBundle201ResponseHeaders
+}
+
+func (response CreateResearchBundle201JSONResponse) VisitCreateResearchBundleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.IdempotencyReplayed != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Idempotency-Replayed", *response.Headers.IdempotencyReplayed, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Idempotency-Replayed: %w", err)
+			}
+			w.Header().Set("Idempotency-Replayed", v)
+		}
+	}
+	if response.Headers.Location != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Location", *response.Headers.Location, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Location: %w", err)
+			}
+			w.Header().Set("Location", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(201)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateResearchBundle400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response CreateResearchBundle400ApplicationProblemPlusJSONResponse) VisitCreateResearchBundleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateResearchBundle401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response CreateResearchBundle401ApplicationProblemPlusJSONResponse) VisitCreateResearchBundleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateResearchBundle403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response CreateResearchBundle403ApplicationProblemPlusJSONResponse) VisitCreateResearchBundleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateResearchBundle404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response CreateResearchBundle404ApplicationProblemPlusJSONResponse) VisitCreateResearchBundleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateResearchBundle409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response CreateResearchBundle409ApplicationProblemPlusJSONResponse) VisitCreateResearchBundleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateResearchBundle422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response CreateResearchBundle422ApplicationProblemPlusJSONResponse) VisitCreateResearchBundleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateResearchBundle429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response CreateResearchBundle429ApplicationProblemPlusJSONResponse) VisitCreateResearchBundleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateResearchBundle500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response CreateResearchBundle500ApplicationProblemPlusJSONResponse) VisitCreateResearchBundleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateResearchBundle503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response CreateResearchBundle503ApplicationProblemPlusJSONResponse) VisitCreateResearchBundleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CancelResearchBundleRequestObject struct {
+	Id     string `json:"id"`
+	Params CancelResearchBundleParams
+}
+
+type CancelResearchBundleResponseObject interface {
+	VisitCancelResearchBundleResponse(w http.ResponseWriter) error
+}
+
+type CancelResearchBundle200ResponseHeaders struct {
+	IdempotencyReplayed *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type CancelResearchBundle200JSONResponse struct {
+	Body    ResearchBundle
+	Headers CancelResearchBundle200ResponseHeaders
+}
+
+func (response CancelResearchBundle200JSONResponse) VisitCancelResearchBundleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.IdempotencyReplayed != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Idempotency-Replayed", *response.Headers.IdempotencyReplayed, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Idempotency-Replayed: %w", err)
+			}
+			w.Header().Set("Idempotency-Replayed", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CancelResearchBundle400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response CancelResearchBundle400ApplicationProblemPlusJSONResponse) VisitCancelResearchBundleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CancelResearchBundle401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response CancelResearchBundle401ApplicationProblemPlusJSONResponse) VisitCancelResearchBundleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CancelResearchBundle403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response CancelResearchBundle403ApplicationProblemPlusJSONResponse) VisitCancelResearchBundleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CancelResearchBundle404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response CancelResearchBundle404ApplicationProblemPlusJSONResponse) VisitCancelResearchBundleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CancelResearchBundle409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response CancelResearchBundle409ApplicationProblemPlusJSONResponse) VisitCancelResearchBundleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CancelResearchBundle422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response CancelResearchBundle422ApplicationProblemPlusJSONResponse) VisitCancelResearchBundleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CancelResearchBundle429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response CancelResearchBundle429ApplicationProblemPlusJSONResponse) VisitCancelResearchBundleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CancelResearchBundle500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response CancelResearchBundle500ApplicationProblemPlusJSONResponse) VisitCancelResearchBundleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CancelResearchBundle503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response CancelResearchBundle503ApplicationProblemPlusJSONResponse) VisitCancelResearchBundleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetResearchBundleRequestObject struct {
+	Id string `json:"id"`
+}
+
+type GetResearchBundleResponseObject interface {
+	VisitGetResearchBundleResponse(w http.ResponseWriter) error
+}
+
+type GetResearchBundle200ResponseHeaders struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type GetResearchBundle200JSONResponse struct {
+	Body    ResearchBundleDetail
+	Headers GetResearchBundle200ResponseHeaders
+}
+
+func (response GetResearchBundle200JSONResponse) VisitGetResearchBundleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetResearchBundle400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response GetResearchBundle400ApplicationProblemPlusJSONResponse) VisitGetResearchBundleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetResearchBundle401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response GetResearchBundle401ApplicationProblemPlusJSONResponse) VisitGetResearchBundleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetResearchBundle403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response GetResearchBundle403ApplicationProblemPlusJSONResponse) VisitGetResearchBundleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetResearchBundle404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response GetResearchBundle404ApplicationProblemPlusJSONResponse) VisitGetResearchBundleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetResearchBundle409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response GetResearchBundle409ApplicationProblemPlusJSONResponse) VisitGetResearchBundleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetResearchBundle422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response GetResearchBundle422ApplicationProblemPlusJSONResponse) VisitGetResearchBundleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetResearchBundle429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response GetResearchBundle429ApplicationProblemPlusJSONResponse) VisitGetResearchBundleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetResearchBundle500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response GetResearchBundle500ApplicationProblemPlusJSONResponse) VisitGetResearchBundleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetResearchBundle503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response GetResearchBundle503ApplicationProblemPlusJSONResponse) VisitGetResearchBundleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ExportResearchArtifactRequestObject struct {
+	Id     string `json:"id"`
+	Params ExportResearchArtifactParams
+}
+
+type ExportResearchArtifactResponseObject interface {
+	VisitExportResearchArtifactResponse(w http.ResponseWriter) error
+}
+
+type ExportResearchArtifact200ResponseHeaders struct {
+	CacheControl        *string
+	ContentDisposition  *string
+	XHugoArtifactSha256 *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type ExportResearchArtifact200ApplicationpdfResponse struct {
+	Body          io.Reader
+	Headers       ExportResearchArtifact200ResponseHeaders
+	ContentLength int64
+}
+
+func (response ExportResearchArtifact200ApplicationpdfResponse) VisitExportResearchArtifactResponse(w http.ResponseWriter) error {
+
+	w.Header().Set("Content-Type", "application/pdf")
+	if response.ContentLength != 0 {
+		w.Header().Set("Content-Length", fmt.Sprint(response.ContentLength))
+	}
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.ContentDisposition != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Content-Disposition", *response.Headers.ContentDisposition, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Content-Disposition: %w", err)
+			}
+			w.Header().Set("Content-Disposition", v)
+		}
+	}
+	if response.Headers.XHugoArtifactSha256 != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Artifact-Sha256", *response.Headers.XHugoArtifactSha256, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Artifact-Sha256: %w", err)
+			}
+			w.Header().Set("X-Hugo-Artifact-Sha256", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+
+	if closer, ok := response.Body.(io.ReadCloser); ok {
+		defer closer.Close()
+	}
+	_, err := io.Copy(w, response.Body)
+	return err
+}
+
+type ExportResearchArtifact200TexthtmlResponse struct {
+	Body          io.Reader
+	Headers       ExportResearchArtifact200ResponseHeaders
+	ContentLength int64
+}
+
+func (response ExportResearchArtifact200TexthtmlResponse) VisitExportResearchArtifactResponse(w http.ResponseWriter) error {
+
+	w.Header().Set("Content-Type", "text/html")
+	if response.ContentLength != 0 {
+		w.Header().Set("Content-Length", fmt.Sprint(response.ContentLength))
+	}
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.ContentDisposition != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Content-Disposition", *response.Headers.ContentDisposition, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Content-Disposition: %w", err)
+			}
+			w.Header().Set("Content-Disposition", v)
+		}
+	}
+	if response.Headers.XHugoArtifactSha256 != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Artifact-Sha256", *response.Headers.XHugoArtifactSha256, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Artifact-Sha256: %w", err)
+			}
+			w.Header().Set("X-Hugo-Artifact-Sha256", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+
+	if closer, ok := response.Body.(io.ReadCloser); ok {
+		defer closer.Close()
+	}
+	_, err := io.Copy(w, response.Body)
+	return err
+}
+
+type ExportResearchArtifact200TextmarkdownResponse struct {
+	Body          io.Reader
+	Headers       ExportResearchArtifact200ResponseHeaders
+	ContentLength int64
+}
+
+func (response ExportResearchArtifact200TextmarkdownResponse) VisitExportResearchArtifactResponse(w http.ResponseWriter) error {
+
+	w.Header().Set("Content-Type", "text/markdown")
+	if response.ContentLength != 0 {
+		w.Header().Set("Content-Length", fmt.Sprint(response.ContentLength))
+	}
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.ContentDisposition != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Content-Disposition", *response.Headers.ContentDisposition, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Content-Disposition: %w", err)
+			}
+			w.Header().Set("Content-Disposition", v)
+		}
+	}
+	if response.Headers.XHugoArtifactSha256 != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Artifact-Sha256", *response.Headers.XHugoArtifactSha256, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Artifact-Sha256: %w", err)
+			}
+			w.Header().Set("X-Hugo-Artifact-Sha256", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+
+	if closer, ok := response.Body.(io.ReadCloser); ok {
+		defer closer.Close()
+	}
+	_, err := io.Copy(w, response.Body)
+	return err
+}
+
+type ExportResearchArtifact302ResponseHeaders struct {
+	CacheControl        *string
+	Location            string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type ExportResearchArtifact302Response struct {
+	Headers ExportResearchArtifact302ResponseHeaders
+}
+
+func (response ExportResearchArtifact302Response) VisitExportResearchArtifactResponse(w http.ResponseWriter) error {
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	{
+		v, err := runtime.StyleParamWithOptions("simple", false, "Location", response.Headers.Location, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: "uri"})
+		if err != nil {
+			return fmt.Errorf("error styling response header Location: %w", err)
+		}
+		w.Header().Set("Location", v)
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(302)
+	return nil
+}
+
+type ExportResearchArtifact400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response ExportResearchArtifact400ApplicationProblemPlusJSONResponse) VisitExportResearchArtifactResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ExportResearchArtifact401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response ExportResearchArtifact401ApplicationProblemPlusJSONResponse) VisitExportResearchArtifactResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ExportResearchArtifact403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response ExportResearchArtifact403ApplicationProblemPlusJSONResponse) VisitExportResearchArtifactResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ExportResearchArtifact404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response ExportResearchArtifact404ApplicationProblemPlusJSONResponse) VisitExportResearchArtifactResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ExportResearchArtifact409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response ExportResearchArtifact409ApplicationProblemPlusJSONResponse) VisitExportResearchArtifactResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ExportResearchArtifact422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response ExportResearchArtifact422ApplicationProblemPlusJSONResponse) VisitExportResearchArtifactResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ExportResearchArtifact429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response ExportResearchArtifact429ApplicationProblemPlusJSONResponse) VisitExportResearchArtifactResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ExportResearchArtifact500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response ExportResearchArtifact500ApplicationProblemPlusJSONResponse) VisitExportResearchArtifactResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ExportResearchArtifact503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response ExportResearchArtifact503ApplicationProblemPlusJSONResponse) VisitExportResearchArtifactResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type DeleteRoutineRequestObject struct {
 	RoutineId string `json:"routineId"`
 	Params    DeleteRoutineParams
@@ -98546,6 +102401,21 @@ type StrictServerInterface interface {
 	// AddPublisherKey Add publisher key
 	// (POST /api/v1/registry/publishers/{publisherId}/keys)
 	AddPublisherKey(ctx context.Context, request AddPublisherKeyRequestObject) (AddPublisherKeyResponseObject, error)
+	// ListResearchBundles List research bundles
+	// (GET /api/v1/research/bundles)
+	ListResearchBundles(ctx context.Context, request ListResearchBundlesRequestObject) (ListResearchBundlesResponseObject, error)
+	// CreateResearchBundle Create and dispatch a research bundle
+	// (POST /api/v1/research/bundles)
+	CreateResearchBundle(ctx context.Context, request CreateResearchBundleRequestObject) (CreateResearchBundleResponseObject, error)
+	// CancelResearchBundle Cancel an active research bundle
+	// (DELETE /api/v1/research/bundles/{id})
+	CancelResearchBundle(ctx context.Context, request CancelResearchBundleRequestObject) (CancelResearchBundleResponseObject, error)
+	// GetResearchBundle Inspect a research bundle
+	// (GET /api/v1/research/bundles/{id})
+	GetResearchBundle(ctx context.Context, request GetResearchBundleRequestObject) (GetResearchBundleResponseObject, error)
+	// ExportResearchArtifact Export compiled research artifact
+	// (GET /api/v1/research/bundles/{id}/export)
+	ExportResearchArtifact(ctx context.Context, request ExportResearchArtifactRequestObject) (ExportResearchArtifactResponseObject, error)
 	// DeleteRoutine Delete routine
 	// (DELETE /api/v1/routines/{routineId})
 	DeleteRoutine(ctx context.Context, request DeleteRoutineRequestObject) (DeleteRoutineResponseObject, error)
@@ -102532,6 +106402,145 @@ func (sh *strictHandler) AddPublisherKey(w http.ResponseWriter, r *http.Request,
 	}
 }
 
+// ListResearchBundles operation middleware
+func (sh *strictHandler) ListResearchBundles(w http.ResponseWriter, r *http.Request, params ListResearchBundlesParams) {
+	var request ListResearchBundlesRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListResearchBundles(ctx, request.(ListResearchBundlesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListResearchBundles")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListResearchBundlesResponseObject); ok {
+		if err := validResponse.VisitListResearchBundlesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CreateResearchBundle operation middleware
+func (sh *strictHandler) CreateResearchBundle(w http.ResponseWriter, r *http.Request, params CreateResearchBundleParams) {
+	var request CreateResearchBundleRequestObject
+
+	request.Params = params
+
+	var body CreateResearchBundleJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.CreateResearchBundle(ctx, request.(CreateResearchBundleRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CreateResearchBundle")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(CreateResearchBundleResponseObject); ok {
+		if err := validResponse.VisitCreateResearchBundleResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CancelResearchBundle operation middleware
+func (sh *strictHandler) CancelResearchBundle(w http.ResponseWriter, r *http.Request, id string, params CancelResearchBundleParams) {
+	var request CancelResearchBundleRequestObject
+
+	request.Id = id
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.CancelResearchBundle(ctx, request.(CancelResearchBundleRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CancelResearchBundle")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(CancelResearchBundleResponseObject); ok {
+		if err := validResponse.VisitCancelResearchBundleResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetResearchBundle operation middleware
+func (sh *strictHandler) GetResearchBundle(w http.ResponseWriter, r *http.Request, id string) {
+	var request GetResearchBundleRequestObject
+
+	request.Id = id
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetResearchBundle(ctx, request.(GetResearchBundleRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetResearchBundle")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetResearchBundleResponseObject); ok {
+		if err := validResponse.VisitGetResearchBundleResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ExportResearchArtifact operation middleware
+func (sh *strictHandler) ExportResearchArtifact(w http.ResponseWriter, r *http.Request, id string, params ExportResearchArtifactParams) {
+	var request ExportResearchArtifactRequestObject
+
+	request.Id = id
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ExportResearchArtifact(ctx, request.(ExportResearchArtifactRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ExportResearchArtifact")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ExportResearchArtifactResponseObject); ok {
+		if err := validResponse.VisitExportResearchArtifactResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // DeleteRoutine operation middleware
 func (sh *strictHandler) DeleteRoutine(w http.ResponseWriter, r *http.Request, routineId string, params DeleteRoutineParams) {
 	var request DeleteRoutineRequestObject
@@ -103614,268 +107623,329 @@ func (sh *strictHandler) ScimPatchUser(w http.ResponseWriter, r *http.Request, i
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
-	"IldlI8BBvl9FAZYDxnN9ya59/Pnt5/8fAAD//w==",
+	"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",
+	"igIs+4znxpKNfcxVWgDmqvm/fP//AwAA//8=",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,
