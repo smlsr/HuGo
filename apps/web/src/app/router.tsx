@@ -69,6 +69,11 @@ import {
   type ShellTheme,
 } from './routes';
 import { VersionFooter, fetchFleetHealthFromApi } from './VersionFooter';
+import { OperatorRoute } from '../routes/operator/route';
+import { OrgMembersRoute } from '../routes/org-members/route';
+import { PoliciesRoute } from '../routes/policies/route';
+import { PublisherRoute } from '../routes/publisher/route';
+import { SsoProvidersRoute } from '../routes/sso-providers/route';
 
 export {
   SHELL_NAV_ITEMS,
@@ -81,6 +86,14 @@ export {
 } from './routes';
 
 export type ScreenOverrides = Partial<Record<ScreenId, ComponentType>>;
+
+const DEFAULT_SCREENS: ScreenOverrides = {
+  S25: OrgMembersRoute,
+  S26: SsoProvidersRoute,
+  S27: PoliciesRoute,
+  S28: PublisherRoute,
+  S29: OperatorRoute,
+};
 
 export interface AppRouterContext {
   auth: AuthController;
@@ -688,7 +701,7 @@ export function createAppRouter({
       getParentRoute: () => protectedLayoutRoute,
       path: def.path,
       component: () => {
-        const Custom = screens?.[def.id];
+        const Custom = screens?.[def.id] ?? DEFAULT_SCREENS[def.id];
         return Custom ? <Custom /> : <ShellScreenView definition={def} />;
       },
     }),

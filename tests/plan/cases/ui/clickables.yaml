@@ -559,6 +559,26 @@ clickables:
   testid: override-save
   expect: override listed with reason
   persona: owner@acme.test
+- screen: S29
+  route: /operator
+  testid: sku-price-save
+  expect: new versioned price_list effective window saved without rewriting historical ledger rows
+  persona: operator@hugo.test
+- screen: S29
+  route: /operator
+  testid: operator-min-version-save
+  expect: updates client version policy minimum and recommended versions
+  persona: operator@hugo.test
+- screen: S29
+  route: /operator
+  testid: operator-force-update-toggle
+  expect: toggles mandatory force-update lock for selected platform
+  persona: operator@hugo.test
+- screen: S29
+  route: /operator
+  testid: operator-directory-save
+  expect: saves signed known connector directory entry
+  persona: operator@hugo.test
 - screen: S30
   route: /link
   testid: link-code-submit
