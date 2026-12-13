@@ -441,7 +441,7 @@ func (h *Handler) UpdateOidcProvider(w http.ResponseWriter, r *http.Request, pro
 
 		existing, err = h.normalizeAndValidate(existing)
 		if err != nil {
-			h.logOutcome(r.Context(), slog.LevelWarn, accountID, "update_validation_failed", slog.String("operation", "updateOidcProvider"))
+			h.logOutcome(r.Context(), slog.LevelInfo, accountID, "update_validation_failed", slog.String("operation", "updateOidcProvider"))
 			kit.WriteError(w, r, err)
 			return
 		}
@@ -500,7 +500,7 @@ func (h *Handler) TestOidcProvider(w http.ResponseWriter, r *http.Request, provi
 
 		existing = provider.Normalize(existing)
 		if err := validateIssuerURL(existing.Issuer, h.allowLoopbackHTTP); err != nil {
-			h.logOutcome(r.Context(), slog.LevelWarn, accountID, "probe_invalid_issuer", slog.String("operation", "testOidcProvider"))
+			h.logOutcome(r.Context(), slog.LevelInfo, accountID, "probe_invalid_issuer", slog.String("operation", "testOidcProvider"))
 			kit.WriteError(w, r, err)
 			return
 		}
@@ -522,7 +522,7 @@ func (h *Handler) TestOidcProvider(w http.ResponseWriter, r *http.Request, provi
 		}
 
 		if probeErr != nil {
-			h.logOutcome(r.Context(), slog.LevelWarn, accountID, "probe_unavailable",
+			h.logOutcome(r.Context(), slog.LevelInfo, accountID, "probe_unavailable",
 				slog.String("operation", "testOidcProvider"),
 				slog.String("idp", existing.IDP),
 				slog.Int64("latency_ms", latencyMs),

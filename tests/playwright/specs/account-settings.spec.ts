@@ -78,8 +78,14 @@ test.describe('WEB-ACCOUNT-SETTINGS (S22: Account and settings)', () => {
 
       await page.goto(`${targetBaseURL}/settings`, { waitUntil: 'domcontentloaded' });
       await expect(page.getByTestId('screen-settings')).toBeVisible();
-      await expect(page.getByTestId('settings-open-token-policies')).toHaveCount(0);
+      // viewer holds token_policy:read (config/casbin/policy.csv), so the read-only link is visible
+      // while admin-only write controls (mfa_policy:admin, token_policy:admin) remain hidden.
+      await expect(page.getByTestId('settings-open-token-policies')).toBeVisible();
       await expect(page.getByTestId('settings-mfa-policy-save')).toHaveCount(0);
+
+      await page.goto(`${targetBaseURL}/portal/token-policies`, { waitUntil: 'domcontentloaded' });
+      await expect(page.getByTestId('screen-token-policies')).toBeVisible();
+      await expect(page.getByTestId('token-policy-save')).toHaveCount(0);
 
       expect(pageErrors).toEqual([]);
     });

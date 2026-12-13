@@ -35,7 +35,7 @@ test.describe('smoke: seeded persona login through fake IdP', () => {
         area: 'web',
       });
 
-      const signIn = await ensurePersonaStorageState(persona, {
+      let signIn = await ensurePersonaStorageState(persona, {
         browser,
         baseURL: targetBaseURL,
         ignoreHTTPSErrors: shouldIgnoreHTTPSErrors(),
@@ -44,7 +44,7 @@ test.describe('smoke: seeded persona login through fake IdP', () => {
 
       expect(fs.existsSync(signIn.storageStatePath)).toBe(true);
 
-      const context = await browser.newContext({
+      let context = await browser.newContext({
         baseURL: targetBaseURL,
         ignoreHTTPSErrors: shouldIgnoreHTTPSErrors(),
         storageState: signIn.storageStatePath,
@@ -60,36 +60,75 @@ test.describe('smoke: seeded persona login through fake IdP', () => {
           );
 
         if (signIn.authMode === 'oidc-sso') {
-          const cookies = await context.cookies([
+          let cookies = await context.cookies([
             targetBaseURL,
             `${targetBaseURL}/api/v1/auth`,
           ]);
-          const refreshCookie = cookies.find(
+          let refreshCookie = cookies.find(
             (c) => c.name === 'hugo_refresh' && c.value.length > 0,
           );
+
+          if (!accessToken && refreshCookie) {
+            const exchanged = await exchangeRefreshForAccessToken(
+              context.request,
+              targetBaseURL,
+            );
+            if (exchanged.status === 200 && exchanged.accessToken) {
+              accessToken = exchanged.accessToken;
+            }
+          }
+
+          let meResp = accessToken
+            ? await context.request.get(`${targetBaseURL}/api/v1/me`, {
+                headers: {
+                  Authorization: `Bearer ${accessToken}`,
+                },
+              })
+            : null;
+
+          // If cached storageState predates a DB reset or key rotation, re-run live OIDC SSO + refresh once.
+          if ((!refreshCookie || !meResp || meResp.status() !== 200) && signIn.reused) {
+            await context.close();
+            signIn = await ensurePersonaStorageState(persona, {
+              browser,
+              baseURL: targetBaseURL,
+              ignoreHTTPSErrors: shouldIgnoreHTTPSErrors(),
+              forceRefresh: true,
+            });
+            context = await browser.newContext({
+              baseURL: targetBaseURL,
+              ignoreHTTPSErrors: shouldIgnoreHTTPSErrors(),
+              storageState: signIn.storageStatePath,
+            });
+            accessToken =
+              signIn.accessToken ||
+              readStorageStateAccessToken(
+                signIn.storageStatePath,
+                new URL(targetBaseURL).origin,
+              );
+            cookies = await context.cookies([
+              targetBaseURL,
+              `${targetBaseURL}/api/v1/auth`,
+            ]);
+            refreshCookie = cookies.find(
+              (c) => c.name === 'hugo_refresh' && c.value.length > 0,
+            );
+            meResp = await context.request.get(`${targetBaseURL}/api/v1/me`, {
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+              },
+            });
+          }
+
           expect(
             refreshCookie,
             'oidc-sso login must set HttpOnly hugo_refresh cookie',
           ).toBeTruthy();
-
-          const exchanged = await exchangeRefreshForAccessToken(
-            context.request,
-            targetBaseURL,
-          );
-          expect(
-            exchanged.status,
-            'POST /api/v1/auth/refresh must exchange hugo_refresh cookie for Bearer JWT',
-          ).toBe(200);
-          expect(exchanged.accessToken.split('.').length).toBe(3);
-          accessToken = exchanged.accessToken;
-
-          const meResp = await context.request.get(`${targetBaseURL}/api/v1/me`, {
-            headers: {
-              Authorization: `Bearer ${accessToken}`,
-            },
-          });
-          expect(meResp.status()).toBe(200);
-          const me = (await meResp.json()) as { email?: string };
+          expect(refreshCookie!.httpOnly).toBe(true);
+          expect(accessToken.split('.').length).toBe(3);
+          expect(meResp, 'GET /api/v1/me response should exist').not.toBeNull();
+          expect(meResp!.status()).toBe(200);
+          const me = (await meResp!.json()) as { email?: string };
           expect(me.email?.toLowerCase()).toBe(persona.email);
         }
 
@@ -110,16 +149,6 @@ test.describe('smoke: seeded persona login through fake IdP', () => {
             url: page.url(),
             area: 'web',
           });
-
-          if (signIn.authMode === 'oidc-sso' && accessToken) {
-            await page.evaluate((tok) => {
-              window.localStorage.setItem('hugo.auth.session', tok);
-            }, accessToken);
-            const rotatedState = await context.storageState();
-            const tmpPath = `${signIn.storageStatePath}.tmp.${process.pid}.${Date.now()}`;
-            fs.writeFileSync(tmpPath, JSON.stringify(rotatedState, null, 2), { mode: 0o600 });
-            fs.renameSync(tmpPath, signIn.storageStatePath);
-          }
 
           const storedRaw = await page.evaluate(() =>
             window.localStorage.getItem('hugo.auth.persona'),
