@@ -36,16 +36,19 @@ class _ProviderLiveViewPaneState extends ConsumerState<ProviderLiveViewPane> {
 
   late SignInRequest _request;
   bool _isTakenOver = false;
+  bool _queued = false;
   bool _busy = false;
   String? _statusMessage;
   String? _errorMessage;
 
-  bool get _isFinished => _request.status == 'finished';
+  bool get _isQueued => _queued || _request.queued == true;
+  bool get _isFinished => _request.status == 'finished' && !_isQueued;
   bool get _isCancelled => _request.status == 'cancelled';
-  bool get _isTerminal => _isFinished || _isCancelled;
+  bool get _isTerminal => _isFinished || _isCancelled || _isQueued;
 
   void _syncFromWidget(SignInRequest req) {
     _request = req;
+    _queued = req.queued == true;
     _isTakenOver = (req.status == 'taken_over') ||
         (req.takeoverHolder != null && req.takeoverHolder!.isNotEmpty);
     if (_isTerminal) {
@@ -134,7 +137,7 @@ class _ProviderLiveViewPaneState extends ConsumerState<ProviderLiveViewPane> {
       bool acceptedQueued = false;
       if (widget.onFinish != null) {
         updated = await widget.onFinish!(_request);
-        acceptedQueued = updated?.queued == true && updated?.status != 'finished';
+        acceptedQueued = updated?.queued == true;
       } else if (_request.id != null && _request.id!.isNotEmpty) {
         final api = ref.read(browserSigninApiProvider);
         final resp = await api.finishSignIn(
@@ -145,18 +148,20 @@ class _ProviderLiveViewPaneState extends ConsumerState<ProviderLiveViewPane> {
           ),
         );
         updated = resp.data;
-        acceptedQueued = (resp.statusCode == 202 || updated?.queued == true) &&
-            updated?.status != 'finished';
+        acceptedQueued = resp.statusCode == 202 || updated?.queued == true;
       }
       if (!mounted) return;
       setState(() {
         if (acceptedQueued) {
           _request = updated ?? _request;
+          _queued = true;
+          _isTakenOver = false;
           _busy = false;
           _statusMessage =
               'Sign-in finish queued (202 Accepted) — waiting for offline host to confirm';
         } else {
           _request = updated ?? _request.copyWith(status: 'finished');
+          _queued = false;
           _isTakenOver = false;
           _busy = false;
           _statusMessage = 'Sign-in finished cleanly';
@@ -184,7 +189,10 @@ class _ProviderLiveViewPaneState extends ConsumerState<ProviderLiveViewPane> {
 
     final HugoStatusKind pillKind;
     final String pillLabel;
-    if (_isFinished) {
+    if (_isQueued) {
+      pillKind = HugoStatusKind.info;
+      pillLabel = 'Queued (202)';
+    } else if (_isFinished) {
       pillKind = HugoStatusKind.ok;
       pillLabel = 'Completed';
     } else if (_isCancelled) {

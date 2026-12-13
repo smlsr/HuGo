@@ -22,16 +22,90 @@ final browserSigninApiProvider = Provider<SigninApi>((ref) {
   return ref.watch(hugoApiProvider).getSigninApi();
 });
 
+final RegExp _urlSchemePattern = RegExp(r'^[a-z][a-z0-9+.-]*://');
 final RegExp _privateIpv4Pattern = RegExp(
-  r'^(?:10\.|127\.|192\.168\.|169\.254\.|172\.(?:1[6-9]|2\d|3[01])\.)',
+  r'^(?:0\.|10\.|127\.|192\.168\.|169\.254\.|172\.(?:1[6-9]|2\d|3[01])\.)',
 );
+final RegExp _privateIpv6PrefixPattern = RegExp(
+  r'^(?:::1$|0:0:0:0:0:0:0:1$|::$|0:0:0:0:0:0:0:0$|f[cd][0-9a-f]{2}:|fe[89ab][0-9a-f]:|(?:::ffff:|0:0:0:0:0:ffff:)(?:0\.|10\.|127\.|192\.168\.|169\.254\.|172\.(?:1[6-9]|2\d|3[01])\.))',
+);
+
+bool _isPrivateIpv4Bytes(List<int> b) {
+  if (b.length != 4) return false;
+  return b[0] == 0 ||
+      b[0] == 10 ||
+      b[0] == 127 ||
+      (b[0] == 169 && b[1] == 254) ||
+      (b[0] == 172 && b[1] >= 16 && b[1] <= 31) ||
+      (b[0] == 192 && b[1] == 168);
+}
+
+bool _isPrivateIpLiteral(String host) {
+  final parsed = InternetAddress.tryParse(host);
+  if (parsed != null) {
+    if (parsed.isLoopback || parsed.isLinkLocal) return true;
+    final b = parsed.rawAddress;
+    if (b.length == 4) {
+      return _isPrivateIpv4Bytes(b);
+    }
+    if (b.length == 16) {
+      final allZero = b.every((byte) => byte == 0);
+      if (allZero) return true;
+      // fc00::/7 Unique Local Addresses.
+      if ((b[0] & 0xfe) == 0xfc) return true;
+      // fe80::/10 Link-Local Addresses.
+      if (b[0] == 0xfe && (b[1] & 0xc0) == 0x80) return true;
+      // ::ffff:0:0/96 IPv4-mapped IPv6 addresses.
+      var isV4Mapped = b[10] == 0xff && b[11] == 0xff;
+      for (var i = 0; i < 10 && isV4Mapped; i++) {
+        if (b[i] != 0) isV4Mapped = false;
+      }
+      if (isV4Mapped) {
+        return _isPrivateIpv4Bytes(b.sublist(12, 16));
+      }
+    }
+    return false;
+  }
+  return _privateIpv4Pattern.hasMatch(host) ||
+      _privateIpv6PrefixPattern.hasMatch(host);
+}
 
 bool _isPrivateOrLocalDomainPattern(String pattern) {
   var host = pattern.trim().toLowerCase();
+  // Strip any URL scheme BEFORE splitting on '/' so https://host/path doesn't
+  // collapse to 'https:'.
+  host = host.replaceFirst(_urlSchemePattern, '');
+  // Drop path, query, and fragment.
+  final pathIdx = host.indexOf(RegExp(r'[/?#]'));
+  if (pathIdx != -1) host = host.substring(0, pathIdx);
+  // Drop optional userinfo (user:pass@).
+  final atIdx = host.lastIndexOf('@');
+  if (atIdx != -1) host = host.substring(atIdx + 1);
   if (host.startsWith('*.')) host = host.substring(2);
-  if (host.contains('/')) host = host.split('/').first;
-  if (host.contains(':')) host = host.split(':').first;
-  if (host == 'localhost' || host == '::1') return true;
+
+  // Extract bracketed IPv6 literal ([::1]:8080 -> ::1) before port stripping;
+  // only split host:port when there is a single colon (never break bare IPv6).
+  if (host.startsWith('[')) {
+    final closeIdx = host.indexOf(']');
+    if (closeIdx > 1) {
+      host = host.substring(1, closeIdx);
+    }
+  } else {
+    final firstColon = host.indexOf(':');
+    if (firstColon != -1 && firstColon == host.lastIndexOf(':')) {
+      host = host.substring(0, firstColon);
+    }
+  }
+
+  // Strip optional IPv6 zone identifier (%eth0) and trailing DNS dot.
+  final zoneIdx = host.indexOf('%');
+  if (zoneIdx != -1) host = host.substring(0, zoneIdx);
+  while (host.endsWith('.')) {
+    host = host.substring(0, host.length - 1);
+  }
+  if (host.isEmpty) return false;
+
+  if (host == 'localhost' || host.endsWith('.localhost')) return true;
   if (host.endsWith('.local') ||
       host.endsWith('.internal') ||
       host.endsWith('.corp') ||
@@ -39,7 +113,7 @@ bool _isPrivateOrLocalDomainPattern(String pattern) {
       host.endsWith('.intranet')) {
     return true;
   }
-  return _privateIpv4Pattern.hasMatch(host);
+  return _isPrivateIpLiteral(host);
 }
 
 /// Validates a domain routing rule against CR-007 VPN non-downgrade rules:
@@ -192,15 +266,58 @@ class BrowserBackendsState {
 class BrowserBackendsController extends Notifier<BrowserBackendsState> {
   static const Uuid _uuid = Uuid();
   int _generation = 0;
+  int _buildToken = 0;
+
+  static ({
+    List<BrowserRoutingRule> inheritedOrgRules,
+    List<BrowserRoutingRule> draftRules,
+  }) _partitionRoutingRules({
+    required bool isBotScope,
+    required BrowserRoutingPolicy? policy,
+    List<BrowserRoutingRule> fallbackDraftRules = const <BrowserRoutingRule>[],
+    List<BrowserRoutingRule> fallbackInheritedRules =
+        const <BrowserRoutingRule>[],
+  }) {
+    if (!isBotScope) {
+      return (
+        inheritedOrgRules: const <BrowserRoutingRule>[],
+        draftRules: policy?.rules ?? fallbackDraftRules,
+      );
+    }
+    if (policy == null) {
+      return (
+        inheritedOrgRules: fallbackInheritedRules
+            .where((r) => r.locked == true)
+            .toList(growable: false),
+        draftRules: fallbackDraftRules
+            .where((r) => r.locked != true)
+            .toList(growable: false),
+      );
+    }
+    final rawRules = policy.rules;
+    if (policy.inheritsOrgDefault == true) {
+      return (
+        inheritedOrgRules: rawRules,
+        draftRules: const <BrowserRoutingRule>[],
+      );
+    }
+    return (
+      inheritedOrgRules:
+          rawRules.where((r) => r.locked == true).toList(growable: false),
+      draftRules:
+          rawRules.where((r) => r.locked != true).toList(growable: false),
+    );
+  }
 
   @override
   BrowserBackendsState build() {
     final activeAccountId = ref.watch(activeAccountIdProvider);
     final auth = ref.watch(authStateProvider);
-    final buildGen = ++_generation;
+    final buildToken = ++_buildToken;
+    final initGen = ++_generation;
 
     ref.listen<ConnectivityStatus>(connectivityStatusProvider, (prev, next) {
-      if (!ref.mounted || _generation != buildGen) return;
+      if (!ref.mounted || _buildToken != buildToken) return;
       if (next == ConnectivityStatus.offline) {
         state = state.copyWith(status: HugoScreenStatus.offline);
       } else if (prev == ConnectivityStatus.offline &&
@@ -212,7 +329,11 @@ class BrowserBackendsController extends Notifier<BrowserBackendsState> {
     final initialOffline =
         ref.read(connectivityStatusProvider) == ConnectivityStatus.offline;
     if (auth.isSignedIn || activeAccountId.isEmpty) {
-      Future<void>.microtask(load);
+      Future<void>.microtask(() {
+        if (ref.mounted && _generation == initGen) {
+          load();
+        }
+      });
     }
     return BrowserBackendsState(
       status:
@@ -221,7 +342,7 @@ class BrowserBackendsController extends Notifier<BrowserBackendsState> {
   }
 
   Future<void> load({String? botId, bool explicitScope = false}) async {
-    final gen = _generation;
+    final gen = ++_generation;
     final api = ref.read(browserApiProvider);
     final connectivity = ref.read(connectivityStatusProvider);
     final effectiveBotId =
@@ -260,22 +381,13 @@ class BrowserBackendsController extends Notifier<BrowserBackendsState> {
       }
       final isBotScope =
           effectiveBotId != null && effectiveBotId.isNotEmpty;
-      final bool isBotInheritingOrg =
-          isBotScope && policy?.inheritsOrgDefault == true;
-      final rawRules = policy?.rules ?? const <BrowserRoutingRule>[];
-      final inheritedRules = isBotInheritingOrg
-          ? rawRules
-          : (isBotScope
-              ? rawRules.where((r) => r.locked == true).toList(growable: false)
-              : const <BrowserRoutingRule>[]);
       // Keep inherited org rules (or any locked org rules returned on bot scope)
       // read-only so PUT /bots/{id}/browser/routing never echoes org rule IDs
       // or locked: true (which the backend rejects with 422).
-      final editableRules = isBotInheritingOrg
-          ? const <BrowserRoutingRule>[]
-          : (isBotScope
-              ? rawRules.where((r) => r.locked != true).toList(growable: false)
-              : rawRules);
+      final partitioned = _partitionRoutingRules(
+        isBotScope: isBotScope,
+        policy: policy,
+      );
       final nextStatus = connectivity == ConnectivityStatus.offline
           ? HugoScreenStatus.offline
           : (items.isEmpty ? HugoScreenStatus.empty : HugoScreenStatus.ready);
@@ -290,10 +402,10 @@ class BrowserBackendsController extends Notifier<BrowserBackendsState> {
         routingScopeBotId: effectiveBotId,
         clearBotScope: effectiveBotId == null || effectiveBotId.isEmpty,
         policy: policy,
-        inheritedOrgRules: inheritedRules,
+        inheritedOrgRules: partitioned.inheritedOrgRules,
         draftMode: loadedMode,
         draftOfflineFallback: loadedFallback,
-        draftRules: editableRules,
+        draftRules: partitioned.draftRules,
         devtoolsOrgEnabled: devtoolsEnabled,
         clearError: true,
       );
@@ -549,6 +661,7 @@ class BrowserBackendsController extends Notifier<BrowserBackendsState> {
   }
 
   Future<void> setRoutingScope(String? botId) async {
+    ++_generation;
     final normalized =
         (botId != null && botId.trim().isNotEmpty) ? botId.trim() : null;
     state = state.copyWith(
@@ -690,14 +803,21 @@ class BrowserBackendsController extends Notifier<BrowserBackendsState> {
             );
       if (!ref.mounted || _generation != gen) return;
       final saved = resp.data;
+      final partitioned = _partitionRoutingRules(
+        isBotScope: isBotScope,
+        policy: saved,
+        fallbackDraftRules: sanitizedRules,
+        fallbackInheritedRules: state.inheritedOrgRules,
+      );
       state = state.copyWith(
         policy: saved ?? state.policy,
+        inheritedOrgRules: partitioned.inheritedOrgRules,
         draftMode: saved?.mode ?? state.draftMode,
         draftOfflineFallback:
             saved?.offlineFallback ?? state.draftOfflineFallback,
-        draftRules: saved?.rules ?? sanitizedRules,
+        draftRules: partitioned.draftRules,
         statusMessage:
-            'Saved routing policy v${saved?.version ?? currentVersion + 1} (${(saved?.rules ?? sanitizedRules).length} rules)',
+            'Saved routing policy v${saved?.version ?? currentVersion + 1} (${partitioned.draftRules.length} rules)',
         isMutating: false,
       );
     } catch (err) {

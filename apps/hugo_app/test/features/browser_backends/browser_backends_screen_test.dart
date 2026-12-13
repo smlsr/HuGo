@@ -28,6 +28,11 @@ class _FakeBrowserApi implements BrowserApi {
   CreateBrowserBackendRequest? lastCreateRequest;
   String? lastPutBotId;
   PutBrowserRoutingRequest? lastPutRoutingRequest;
+  Future<BrowserRoutingPolicy> Function(String botId)? botRoutingHandler;
+  Future<BrowserRoutingPolicy> Function(
+    String botId,
+    PutBrowserRoutingRequest req,
+  )? putBotRoutingHandler;
 
   Response<T> _ok<T>(T data, String path) => Response<T>(
         data: data,
@@ -191,6 +196,12 @@ class _FakeBrowserApi implements BrowserApi {
     ProgressCallback? onSendProgress,
     ProgressCallback? onReceiveProgress,
   }) async {
+    if (botRoutingHandler != null) {
+      return _ok(
+        await botRoutingHandler!(botId),
+        '/api/v1/bots/$botId/browser/routing',
+      );
+    }
     return _ok(
       _policy(BrowserRoutingPolicyScopeEnum.bot, botId),
       '/api/v1/bots/$botId/browser/routing',
@@ -236,6 +247,12 @@ class _FakeBrowserApi implements BrowserApi {
   }) async {
     lastPutBotId = botId;
     lastPutRoutingRequest = putBrowserRoutingRequest;
+    if (putBotRoutingHandler != null) {
+      return _ok(
+        await putBotRoutingHandler!(botId, putBrowserRoutingRequest),
+        '/api/v1/bots/$botId/browser/routing',
+      );
+    }
     policyVersion++;
     return _ok(
       _policy(BrowserRoutingPolicyScopeEnum.bot, botId).copyWith(
@@ -720,6 +737,206 @@ void main() {
         api.lastCreateRequest?.secretRef,
         equals('vault://secrets/browserbase-prod'),
       );
+    },
+  );
+
+  testWidgets(
+    'CAP-BRW-FL AC7 validates scheme/IPv6 private patterns, partitions bot save rules, guards setRoutingScope races, and handles 202 queued finish',
+    (WidgetTester tester) async {
+      // 1. Scheme & IPv6 loopback/private/IPv4-mapped patterns reject fallback_cloud_stealth
+      for (final pattern in const <String>[
+        'https://internal.corp/admin',
+        'http://127.0.0.1:8080/login',
+        'https://[::1]:8443/app',
+        '::1',
+        '0:0:0:0:0:0:0:1',
+        '[fd12::1]:9000',
+        'fc00::1',
+        'fe80::1',
+        '::ffff:127.0.0.1',
+        '::ffff:10.0.0.5',
+        'http://localhost:3000',
+      ]) {
+        expect(
+          validateBrowserRoutingRule(
+            domainPattern: pattern,
+            mode: BrowserRoutingMode.auto,
+            offlineFallback: BrowserOfflineFallback.fallbackCloudStealth,
+          ),
+          isNotNull,
+          reason: '$pattern should be rejected with fallback_cloud_stealth',
+        );
+      }
+      expect(
+        validateBrowserRoutingRule(
+          domainPattern: 'https://example.com/app',
+          mode: BrowserRoutingMode.auto,
+          offlineFallback: BrowserOfflineFallback.fallbackCloudStealth,
+        ),
+        isNull,
+      );
+
+      // 2 & 3. Bot save partitions locked org rules vs editable bot rules + setRoutingScope race guard
+      final now = DateTime.utc(2026, 12, 12, 12, 0);
+      final slowBotACompleter = Completer<BrowserRoutingPolicy>();
+      final lockedOrgRule = BrowserRoutingRule(
+        id: '01J00000000000000000000099',
+        priority: 10,
+        domainPattern: '*.corp.acme.test',
+        mode: BrowserRoutingMode.localOnly,
+        offlineFallback: BrowserOfflineFallback.failHostOffline,
+        locked: true,
+      );
+      final unlockedOrgRule = BrowserRoutingRule(
+        id: '01J00000000000000000000098',
+        priority: 20,
+        domainPattern: 'docs.acme.test',
+        mode: BrowserRoutingMode.auto,
+        offlineFallback: BrowserOfflineFallback.queueAndNotify,
+        locked: false,
+      );
+      final api = _FakeBrowserApi(initialBackends: _seededBackends());
+      api.botRoutingHandler = (String botId) async {
+        if (botId == '01J0000000000000000000000A') {
+          return slowBotACompleter.future;
+        }
+        return BrowserRoutingPolicy(
+          id: 'pol_$botId',
+          scope: BrowserRoutingPolicyScopeEnum.bot,
+          botId: botId,
+          inheritsOrgDefault: true,
+          mode: BrowserRoutingMode.auto,
+          offlineFallback: BrowserOfflineFallback.queueAndNotify,
+          snapshotFirst: true,
+          screenshotMode: BrowserScreenshotMode.onDemand,
+          rules: <BrowserRoutingRule>[lockedOrgRule, unlockedOrgRule],
+          version: 0,
+          updatedAt: now,
+        );
+      };
+      api.putBotRoutingHandler = (String botId, PutBrowserRoutingRequest req) async {
+        return BrowserRoutingPolicy(
+          id: 'pol_$botId',
+          scope: BrowserRoutingPolicyScopeEnum.bot,
+          botId: botId,
+          inheritsOrgDefault: false,
+          mode: req.mode,
+          offlineFallback: req.offlineFallback,
+          snapshotFirst: req.snapshotFirst ?? true,
+          screenshotMode: req.screenshotMode ?? BrowserScreenshotMode.onDemand,
+          // Backend returns merged locked org rule + saved editable bot rules
+          rules: <BrowserRoutingRule>[
+            lockedOrgRule,
+            ...(req.rules ?? const <BrowserRoutingRule>[]),
+          ],
+          version: 1,
+          updatedAt: now,
+        );
+      };
+
+      final container = ProviderContainer(
+        overrides: [
+          browserApiProvider.overrideWithValue(api),
+        ],
+      );
+      addTearDown(container.dispose);
+      final notifier = container.read(browserBackendsControllerProvider.notifier);
+
+      // Start slow botA scope load, then immediately switch to botB before botA finishes
+      final loadAFuture = notifier.setRoutingScope('01J0000000000000000000000A');
+      await notifier.setRoutingScope('01J0000000000000000000000B');
+
+      // Now complete stale botA load -> must NOT overwrite botB!
+      slowBotACompleter.complete(
+        BrowserRoutingPolicy(
+          id: 'pol_stale_A',
+          scope: BrowserRoutingPolicyScopeEnum.bot,
+          botId: '01J0000000000000000000000A',
+          inheritsOrgDefault: false,
+          mode: BrowserRoutingMode.cloudStealth,
+          offlineFallback: BrowserOfflineFallback.fallbackCloudStealth,
+          snapshotFirst: true,
+          screenshotMode: BrowserScreenshotMode.onDemand,
+          rules: const <BrowserRoutingRule>[],
+          version: 9,
+          updatedAt: now,
+        ),
+      );
+      await loadAFuture;
+
+      var s = container.read(browserBackendsControllerProvider);
+      expect(s.routingScopeBotId, equals('01J0000000000000000000000B'));
+      expect(s.policy?.botId, equals('01J0000000000000000000000B'));
+      expect(s.inheritedOrgRules.length, equals(2)); // locked + unlocked while inheriting org default
+
+      // Add a bot rule and save -> inheritsOrgDefault becomes false; unlocked org rule dropped, locked org rule stays in inheritedOrgRules, editable bot rule stays in draftRules
+      expect(
+        notifier.addDraftRule(
+          domainPattern: 'billing.example.com',
+          mode: BrowserRoutingMode.auto,
+          offlineFallback: BrowserOfflineFallback.queueAndNotify,
+        ),
+        isTrue,
+      );
+      await notifier.saveRoutingPolicy();
+      s = container.read(browserBackendsControllerProvider);
+      expect(s.inheritedOrgRules.map((r) => r.domainPattern), equals(<String>['*.corp.acme.test']));
+      expect(s.draftRules.map((r) => r.domainPattern), equals(<String>['billing.example.com']));
+
+      // 4. ProviderLiveViewPane 202 queued finish (status: 'finished' + queued: true) clears takeover and reports queued status
+      final queuedReq = SignInRequest(
+        id: 'si_queued_1',
+        site: 'erp.acme.test',
+        status: 'pending',
+        handoffMode: SignInRequestHandoffModeEnum.providerLiveView,
+        backendKind: SignInRequestBackendKindEnum.browserbaseMcp,
+      );
+      final signInWriterPerms = ShellPermissions.fromPayload(
+        const <String, Object?>{
+          'permissions': <String>['sign_in:read', 'sign_in:write'],
+        },
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          key: UniqueKey(),
+          overrides: [
+            shellPermissionsProvider.overrideWith((ref) async => signInWriterPerms),
+          ],
+          child: MaterialApp(
+            theme: HugoTheme.dark(),
+            home: Scaffold(
+              body: ProviderLiveViewPane(
+                signInRequest: queuedReq,
+                onTakeOver: (SignInRequest r) async => r.copyWith(
+                  status: 'taken_over',
+                  liveViewUrl: 'https://live.browserbase.example/session/q1',
+                ),
+                onFinish: (SignInRequest r) async => r.copyWith(
+                  status: 'finished',
+                  queued: true,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey<String>('screen-takeover')));
+      await tester.pumpAndSettle();
+      expect(find.text('Taken over'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey<String>('signin-finish')));
+      await tester.pumpAndSettle();
+      expect(find.text('Queued (202)'), findsOneWidget);
+      expect(
+        find.textContaining('Sign-in finish queued (202 Accepted)'),
+        findsOneWidget,
+      );
+      final handbackBtn = tester.widget<HugoButton>(
+        find.byKey(const ValueKey<String>('screen-handback')),
+      );
+      expect(handbackBtn.onPressed, isNull);
     },
   );
 

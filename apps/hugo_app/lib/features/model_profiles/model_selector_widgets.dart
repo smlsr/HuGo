@@ -193,75 +193,12 @@ class _ModelPickerSheetState extends State<ModelPickerSheet> {
     };
   }
 
-  @override
-  void initState() {
-    super.initState();
-    _mode = _coerceMode(widget.initialSelection.mode);
-    final initialCustom = widget.initialSelection.profileText?.trim();
-    if (_isProfileLocked) {
-      _selectedProfileId = widget.effectivePolicy.lockedProfileId ??
-          (widget.profiles.isNotEmpty ? widget.profiles.first.id : null);
-    } else if (initialCustom != null &&
-        initialCustom.isNotEmpty &&
-        widget.effectivePolicy.allowCustomProfileText) {
-      _customTextController.text = initialCustom;
-      _selectedProfileId = null;
-    } else {
-      _selectedProfileId = widget.initialSelection.profileId ??
-          (widget.profiles.isNotEmpty ? widget.profiles.first.id : null);
-    }
-    _selectedModelRef = widget.initialSelection.modelRef ??
-        (widget.candidates.isNotEmpty ? widget.candidates.first.modelRef : null);
-    final initialEffort = widget.initialSelection.reasoningEffort ??
-        ModelSelectionReasoningEffortEnum.auto;
-    _effort = _isEffortAllowed(initialEffort)
-        ? initialEffort
-        : ModelSelectionReasoningEffortEnum.auto;
-  }
-
-  @override
-  void dispose() {
-    _customTextController.dispose();
-    super.dispose();
-  }
-
-  void _emit() {
-    final customText = _customTextController.text.trim();
-    final useCustomText = _mode == ModelSelectionModeEnum.profile &&
-        !_isProfileLocked &&
-        widget.effectivePolicy.allowCustomProfileText &&
-        customText.isNotEmpty;
-    final effectiveProfileId = _mode == ModelSelectionModeEnum.profile
-        ? (_isProfileLocked
-            ? (widget.effectivePolicy.lockedProfileId ?? _selectedProfileId)
-            : (useCustomText ? null : _selectedProfileId))
-        : null;
-    widget.onSelectionChanged(
-      ModelSelection(
-        mode: _mode,
-        profileId: effectiveProfileId,
-        profileText: useCustomText ? customText : null,
-        modelRef: _mode == ModelSelectionModeEnum.manual
-            ? _selectedModelRef
-            : null,
-        reasoningEffort: _effort,
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
+  List<SelectionCandidate> _visibleCandidates() {
     final policy = widget.effectivePolicy;
-    final tokens = context.hugoTokens;
-    final visibleProfiles = _isProfileLocked && policy.lockedProfileId != null
-        ? widget.profiles
-            .where((p) => p.id == policy.lockedProfileId)
-            .toList(growable: false)
-        : widget.profiles;
     final allowedCloud = policy.allowedCloudModels;
     final allowedLocal = policy.allowedLocalProviders;
     final maxCostRank = _costTierRank(policy.maxCostTier);
-    final visibleCandidates = widget.candidates.where((c) {
+    return widget.candidates.where((c) {
       if (c.providerScope == ModelProviderScope.local) {
         if (!policy.allowLocalByok) return false;
         if (allowedLocal != null &&
@@ -282,6 +219,118 @@ class _ModelPickerSheetState extends State<ModelPickerSheet> {
       }
       return true;
     }).toList(growable: false);
+  }
+
+  String? _resolveAllowedModelRef(
+    String? requested,
+    List<SelectionCandidate> visible,
+  ) {
+    if (visible.isEmpty) return null;
+    if (requested != null && visible.any((c) => c.modelRef == requested)) {
+      return requested;
+    }
+    return visible.first.modelRef;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _mode = _coerceMode(widget.initialSelection.mode);
+    final initialCustom = widget.initialSelection.profileText?.trim();
+    if (_isProfileLocked) {
+      _selectedProfileId = widget.effectivePolicy.lockedProfileId ??
+          (widget.profiles.isNotEmpty ? widget.profiles.first.id : null);
+    } else if (initialCustom != null &&
+        initialCustom.isNotEmpty &&
+        widget.effectivePolicy.allowCustomProfileText) {
+      _customTextController.text = initialCustom;
+      _selectedProfileId = null;
+    } else {
+      _selectedProfileId = widget.initialSelection.profileId ??
+          (widget.profiles.isNotEmpty ? widget.profiles.first.id : null);
+    }
+    _selectedModelRef = _resolveAllowedModelRef(
+      widget.initialSelection.modelRef,
+      _visibleCandidates(),
+    );
+    final initialEffort = widget.initialSelection.reasoningEffort ??
+        ModelSelectionReasoningEffortEnum.auto;
+    _effort = _isEffortAllowed(initialEffort)
+        ? initialEffort
+        : ModelSelectionReasoningEffortEnum.auto;
+  }
+
+  @override
+  void didUpdateWidget(covariant ModelPickerSheet oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.effectivePolicy != widget.effectivePolicy ||
+        oldWidget.candidates != widget.candidates ||
+        oldWidget.profiles != widget.profiles ||
+        oldWidget.initialSelection != widget.initialSelection) {
+      _mode = _coerceMode(_mode);
+      if (_isProfileLocked) {
+        _selectedProfileId = widget.effectivePolicy.lockedProfileId ??
+            (widget.profiles.isNotEmpty ? widget.profiles.first.id : null);
+        _customTextController.clear();
+      } else if (!widget.effectivePolicy.allowCustomProfileText) {
+        _customTextController.clear();
+        _selectedProfileId ??=
+            widget.profiles.isNotEmpty ? widget.profiles.first.id : null;
+      }
+      _selectedModelRef = _resolveAllowedModelRef(
+        _selectedModelRef,
+        _visibleCandidates(),
+      );
+      if (!_isEffortAllowed(_effort)) {
+        _effort = ModelSelectionReasoningEffortEnum.auto;
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _customTextController.dispose();
+    super.dispose();
+  }
+
+  void _emit() {
+    final customText = _customTextController.text.trim();
+    final useCustomText = _mode == ModelSelectionModeEnum.profile &&
+        !_isProfileLocked &&
+        widget.effectivePolicy.allowCustomProfileText &&
+        customText.isNotEmpty;
+    final effectiveProfileId = _mode == ModelSelectionModeEnum.profile
+        ? (_isProfileLocked
+            ? (widget.effectivePolicy.lockedProfileId ?? _selectedProfileId)
+            : (useCustomText ? null : _selectedProfileId))
+        : null;
+    final effectiveModelRef = _mode == ModelSelectionModeEnum.manual
+        ? _resolveAllowedModelRef(_selectedModelRef, _visibleCandidates())
+        : null;
+    if (_mode == ModelSelectionModeEnum.manual) {
+      _selectedModelRef = effectiveModelRef;
+    }
+    widget.onSelectionChanged(
+      ModelSelection(
+        mode: _mode,
+        profileId: effectiveProfileId,
+        profileText: useCustomText ? customText : null,
+        modelRef: effectiveModelRef,
+        reasoningEffort: _effort,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final policy = widget.effectivePolicy;
+    final tokens = context.hugoTokens;
+    final visibleProfiles = _isProfileLocked && policy.lockedProfileId != null
+        ? widget.profiles
+            .where((p) => p.id == policy.lockedProfileId)
+            .toList(growable: false)
+        : widget.profiles;
+    final visibleCandidates = _visibleCandidates();
 
     return HugoSheet(
       title: 'Model Selection',

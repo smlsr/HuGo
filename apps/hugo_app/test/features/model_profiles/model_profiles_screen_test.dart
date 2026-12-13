@@ -825,6 +825,56 @@ void main() {
         picked?.modelRef,
         equals('cloud:anthropic/claude-sonnet-4-5'),
       );
+
+      // 4. Even when disallowed local candidate is FIRST and passed as initialSelection.modelRef,
+      // ModelPickerSheet never initializes or emits the disallowed modelRef.
+      ModelSelection? pickedFromDisallowedInitial;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: HugoTheme.dark(),
+          home: Scaffold(
+            body: ModelPickerSheet(
+              initialSelection: ModelSelection(
+                mode: ModelSelectionModeEnum.cloud,
+                modelRef: 'local:ollama/qwen3-32b',
+                reasoningEffort: ModelSelectionReasoningEffortEnum.auto,
+              ),
+              effectivePolicy: restrictedPolicy,
+              profiles: _seededProfiles(),
+              candidates: <SelectionCandidate>[
+                SelectionCandidate(
+                  modelRef: 'local:ollama/qwen3-32b',
+                  providerScope: ModelProviderScope.local,
+                  provider: 'ollama',
+                  modelId: 'qwen3-32b',
+                  displayName: 'Qwen3 32B Local',
+                  costTier: ModelCostTier.economy,
+                  supportsTools: true,
+                ),
+                SelectionCandidate(
+                  modelRef: 'cloud:anthropic/claude-sonnet-4-5',
+                  providerScope: ModelProviderScope.cloud,
+                  provider: 'anthropic',
+                  modelId: 'claude-sonnet-4-5',
+                  displayName: 'Claude Sonnet 4.5',
+                  costTier: ModelCostTier.standard,
+                  supportsTools: true,
+                ),
+              ],
+              onSelectionChanged: (ModelSelection s) =>
+                  pickedFromDisallowedInitial = s,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey<String>('model-mode-manual')));
+      await tester.pumpAndSettle();
+      expect(
+        pickedFromDisallowedInitial?.modelRef,
+        equals('cloud:anthropic/claude-sonnet-4-5'),
+      );
     },
   );
 
