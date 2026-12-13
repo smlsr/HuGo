@@ -172,3 +172,130 @@ func TestStore_CRUD_CAS_TTL_Pinned_Sync_And_TenantIsolation(t *testing.T) {
 		t.Fatalf("stale sync want conflict keeping v2, got %+v err=%v", syncRes, err)
 	}
 }
+
+func TestApplySyncEntry_SemanticJSONEqualityAndMutatedFlag(t *testing.T) {
+	base := time.Date(2026, 12, 12, 14, 0, 0, 0, time.UTC)
+	clk := fakes.NewFakeClock(base)
+	st := openTestStore(t, clk)
+	repo := st.Entries()
+
+	ctx := ports.WithAccount(context.Background(), "01J0000000000000000000ACME")
+	botID := "01J0SEED0000000000000B0T01"
+
+	// Create JSON entry {"a": 2, "b": 1} at version 1.
+	created, err := repo.ApplySyncEntry(ctx, storekv.Entry{
+		Namespace:     storekv.NamespaceBot,
+		BotID:         botID,
+		Key:           "prefs.layout",
+		Value:         storekv.JSON(`{"a": 2, "b": 1}`),
+		ValueType:     storekv.ValueTypeJSON,
+		Version:       1,
+		Provenance:    storekv.ProvenancePerson,
+		UpdatedByKind: storekv.ActorUser,
+		UpdatedByID:   "01J00000000000000000ACME01",
+		CreatedAt:     base,
+		UpdatedAt:     base,
+	}, false)
+	if err != nil || created.Outcome != storekv.SyncApplied || !created.Mutated {
+		t.Fatalf("create sync entry: got %+v err=%v", created, err)
+	}
+
+	// Semantically identical JSON with reordered keys & whitespace at equal version -> SyncUnchanged.
+	same, err := repo.ApplySyncEntry(ctx, storekv.Entry{
+		Namespace:     storekv.NamespaceBot,
+		BotID:         botID,
+		Key:           "prefs.layout",
+		Value:         storekv.JSON(`{"b":1,"a":2}`),
+		ValueType:     storekv.ValueTypeJSON,
+		Version:       1,
+		Provenance:    storekv.ProvenancePerson,
+		UpdatedByKind: storekv.ActorUser,
+		UpdatedByID:   "01J00000000000000000ACME01",
+		CreatedAt:     base,
+		UpdatedAt:     base.Add(5 * time.Second),
+	}, false)
+	if err != nil || same.Outcome != storekv.SyncUnchanged || same.Conflict || same.Mutated {
+		t.Fatalf("semantic equal JSON want SyncUnchanged (Conflict=false, Mutated=false), got %+v err=%v", same, err)
+	}
+
+	// Equal-version different value with newer UpdatedAt -> SyncConflict with Mutated=true.
+	win, err := repo.ApplySyncEntry(ctx, storekv.Entry{
+		Namespace:     storekv.NamespaceBot,
+		BotID:         botID,
+		Key:           "prefs.layout",
+		Value:         storekv.JSON(`{"a": 3, "b": 1}`),
+		ValueType:     storekv.ValueTypeJSON,
+		Version:       1,
+		Provenance:    storekv.ProvenancePerson,
+		UpdatedByKind: storekv.ActorUser,
+		UpdatedByID:   "01J00000000000000000ACME01",
+		CreatedAt:     base,
+		UpdatedAt:     base.Add(20 * time.Second),
+	}, false)
+	if err != nil || win.Outcome != storekv.SyncConflict || !win.Conflict || !win.Mutated {
+		t.Fatalf("equal-version remote-wins want SyncConflict+Mutated, got %+v err=%v", win, err)
+	}
+
+	// Equal-version different value with older UpdatedAt -> SyncConflict with Mutated=false.
+	lose, err := repo.ApplySyncEntry(ctx, storekv.Entry{
+		Namespace:     storekv.NamespaceBot,
+		BotID:         botID,
+		Key:           "prefs.layout",
+		Value:         storekv.JSON(`{"a": 99}`),
+		ValueType:     storekv.ValueTypeJSON,
+		Version:       1,
+		Provenance:    storekv.ProvenancePerson,
+		UpdatedByKind: storekv.ActorUser,
+		UpdatedByID:   "01J00000000000000000ACME01",
+		CreatedAt:     base,
+		UpdatedAt:     base.Add(5 * time.Second),
+	}, false)
+	if err != nil || lose.Outcome != storekv.SyncConflict || !lose.Conflict || lose.Mutated {
+		t.Fatalf("equal-version local-wins want SyncConflict+!Mutated, got %+v err=%v", lose, err)
+	}
+}
+
+func TestSweepExpired_ReturnsOnlyActuallyDeletedRows(t *testing.T) {
+	base := time.Date(2026, 12, 12, 14, 0, 0, 0, time.UTC)
+	clk := fakes.NewFakeClock(base)
+	st := openTestStore(t, clk)
+	repo := st.Entries()
+
+	ctx := ports.WithAccount(context.Background(), "01J0000000000000000000ACME")
+	botID := "01J0SEED0000000000000B0T01"
+	shortTTL := 30
+	longTTL := 300
+
+	for _, tc := range []struct {
+		key string
+		ttl *int
+	}{
+		{"cache.expired", &shortTTL},
+		{"cache.fresh", &longTTL},
+		{"prefs.permanent", nil},
+	} {
+		if _, err := repo.Put(ctx, storekv.PutInput{
+			EntryKey:      storekv.EntryKey{Namespace: storekv.NamespaceBot, BotID: botID, Key: tc.key},
+			Value:         []byte(`"v"`),
+			ValueType:     storekv.ValueTypeString,
+			TTLSeconds:    tc.ttl,
+			UpdatedByKind: storekv.ActorBot,
+			UpdatedByID:   botID,
+		}); err != nil {
+			t.Fatalf("put %s: %v", tc.key, err)
+		}
+	}
+
+	clk.Advance(45 * time.Second)
+	swept1, err := repo.SweepExpired(ctx, nil, 10)
+	if err != nil || len(swept1) != 1 || swept1[0].Key != "cache.expired" {
+		t.Fatalf("first SweepExpired: got %+v err=%v", swept1, err)
+	}
+	swept2, err := repo.SweepExpired(ctx, nil, 10)
+	if err != nil || len(swept2) != 0 {
+		t.Fatalf("second SweepExpired want 0 rows, got %+v err=%v", swept2, err)
+	}
+	if _, err := repo.Get(ctx, storekv.EntryKey{Namespace: storekv.NamespaceBot, BotID: botID, Key: "cache.fresh"}, false, nil); err != nil {
+		t.Fatalf("fresh entry should survive sweep: %v", err)
+	}
+}

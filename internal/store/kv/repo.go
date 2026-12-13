@@ -1,12 +1,14 @@
 package kv
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"time"
 
@@ -81,6 +83,7 @@ type SyncApplyResult struct {
 	LocalVersion  int64
 	RemoteVersion int64
 	Conflict      bool
+	Mutated       bool
 }
 
 // Repo provides tenant-scoped CRUD, CAS, TTL filtering/sweeping, snapshot
@@ -539,19 +542,29 @@ func (r *Repo) SweepExpired(ctx context.Context, at *time.Time, limit int) ([]En
 			Where(`"account_id" = ? AND "expires_at" IS NOT NULL AND "expires_at" <= ?`, accountID, now).
 			Order(`"expires_at" ASC, "key" ASC`).
 			Limit(limit)
-		if err := q.Find(&swept).Error; err != nil {
+		if r.store.dialect == DialectPostgres {
+			q = q.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"})
+		}
+		var candidates []Entry
+		if err := q.Find(&candidates).Error; err != nil {
 			return err
 		}
-		for i := range swept {
-			e := swept[i]
-			normalizeEntryTimestamps(&swept[i])
-			if err := r.store.dbFor(txCtx).
-				Where(`"account_id" = ? AND "namespace" = ? AND "bot_id" = ? AND "task_slug" = ? AND "key" = ? AND "version" = ?`,
-					e.AccountID, e.Namespace, e.BotID, e.TaskSlug, e.Key, e.Version).
-				Delete(&Entry{}).Error; err != nil {
-				return err
+		deleted := make([]Entry, 0, len(candidates))
+		for i := range candidates {
+			e := candidates[i]
+			normalizeEntryTimestamps(&e)
+			res := r.store.dbFor(txCtx).
+				Where(`"account_id" = ? AND "namespace" = ? AND "bot_id" = ? AND "task_slug" = ? AND "key" = ? AND "version" = ? AND "expires_at" IS NOT NULL AND "expires_at" <= ?`,
+					e.AccountID, e.Namespace, e.BotID, e.TaskSlug, e.Key, e.Version, now).
+				Delete(&Entry{})
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected > 0 {
+				deleted = append(deleted, e)
 			}
 		}
+		swept = deleted
 		return nil
 	})
 	if err != nil {
@@ -616,6 +629,7 @@ func (r *Repo) ApplySyncEntry(ctx context.Context, incoming Entry, allowAccount 
 				LocalVersion:  0,
 				RemoteVersion: incoming.Version,
 				Conflict:      false,
+				Mutated:       true,
 			}
 			return nil
 		}
@@ -634,17 +648,19 @@ func (r *Repo) ApplySyncEntry(ctx context.Context, incoming Entry, allowAccount 
 				LocalVersion:  existing.Version,
 				RemoteVersion: incoming.Version,
 				Conflict:      false,
+				Mutated:       true,
 			}
 			return nil
 		}
 
-		if incoming.Version == existing.Version && string(incoming.Value) == string(existing.Value) && incoming.Pinned == existing.Pinned && incoming.Tainted == existing.Tainted {
+		if incoming.Version == existing.Version && jsonSemanticallyEqual(incoming.Value, existing.Value) && incoming.Pinned == existing.Pinned && incoming.Tainted == existing.Tainted {
 			res = SyncApplyResult{
 				Outcome:       SyncUnchanged,
 				Winner:        existing,
 				LocalVersion:  existing.Version,
 				RemoteVersion: incoming.Version,
 				Conflict:      false,
+				Mutated:       false,
 			}
 			return nil
 		}
@@ -661,6 +677,7 @@ func (r *Repo) ApplySyncEntry(ctx context.Context, incoming Entry, allowAccount 
 				LocalVersion:  existing.Version,
 				RemoteVersion: incoming.Version,
 				Conflict:      true,
+				Mutated:       true,
 			}
 			return nil
 		}
@@ -671,6 +688,7 @@ func (r *Repo) ApplySyncEntry(ctx context.Context, incoming Entry, allowAccount 
 			LocalVersion:  existing.Version,
 			RemoteVersion: incoming.Version,
 			Conflict:      true,
+			Mutated:       false,
 		}
 		return nil
 	})
@@ -768,4 +786,19 @@ func normalizeTags(tags []string) []string {
 func escapeLikePrefix(p string) string {
 	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 	return r.Replace(p)
+}
+
+func jsonSemanticallyEqual(a, b []byte) bool {
+	var va, vb any
+	da := json.NewDecoder(bytes.NewReader(a))
+	da.UseNumber()
+	if err := da.Decode(&va); err != nil {
+		return bytes.Equal(a, b)
+	}
+	db := json.NewDecoder(bytes.NewReader(b))
+	db.UseNumber()
+	if err := db.Decode(&vb); err != nil {
+		return bytes.Equal(a, b)
+	}
+	return reflect.DeepEqual(va, vb)
 }

@@ -58,8 +58,8 @@ func TestKVCalendarSeedManifest_ValidAndIdempotent(t *testing.T) {
 
 	// Verify seeded row counts for kv_entries, calendar_events, and calendar_reminders.
 	for table, want := range map[string]int64{
-		"kv_entries":         7,
-		"calendar_events":    4,
+		"kv_entries":         9,
+		"calendar_events":    6,
 		"calendar_reminders": 2,
 	} {
 		var got int64

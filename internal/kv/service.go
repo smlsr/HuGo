@@ -418,6 +418,9 @@ func (s *Service) SyncBatch(ctx context.Context, entries []storekv.Entry, allowA
 				RemoteVersion: res.RemoteVersion,
 				WinnerVersion: res.Winner.Version,
 			})
+			if res.Mutated {
+				s.publishChanged(ctx, accountID, res.Winner, "set", now)
+			}
 			s.recordOp(ctx, "set", "conflict")
 		}
 	}
@@ -455,6 +458,9 @@ func (s *Service) ExportBotNamespaces(ctx context.Context, botID string) ([]stor
 }
 
 func (s *Service) recordOp(ctx context.Context, op, outcome string) {
+	if s == nil {
+		return
+	}
 	s.kvOps.Add(ctx, 1,
 		attribute.String("op", op),
 		attribute.String("outcome", outcome),

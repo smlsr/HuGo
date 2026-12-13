@@ -15,8 +15,9 @@ import (
 	"github.com/hugo-ai/hugo/pkg/ports"
 )
 
-// RRule represents the supported RFC 5545 RRULE subset:
-// FREQ=DAILY|WEEKLY|MONTHLY|YEARLY, INTERVAL, BYDAY, BYMONTHDAY, COUNT, UNTIL.
+// RRule represents the supported RFC 5545 RRULE subset (D-091):
+// FREQ=DAILY|WEEKLY|MONTHLY|YEARLY, INTERVAL, BYDAY (DAILY/WEEKLY only),
+// BYMONTHDAY (MONTHLY only), COUNT, UNTIL.
 type RRule struct {
 	Freq       string
 	Interval   int
@@ -131,6 +132,12 @@ func ParseRRule(raw string) (RRule, error) {
 	}
 	if rule.Count > 0 && rule.Until != nil {
 		return RRule{}, fmt.Errorf("%w: rrule cannot specify both COUNT and UNTIL", ports.ErrInvalidInput)
+	}
+	if len(rule.ByDay) > 0 && rule.Freq != "DAILY" && rule.Freq != "WEEKLY" {
+		return RRule{}, fmt.Errorf("%w: rrule BYDAY is only supported with FREQ=DAILY or FREQ=WEEKLY", ports.ErrInvalidInput)
+	}
+	if len(rule.ByMonthDay) > 0 && rule.Freq != "MONTHLY" {
+		return RRule{}, fmt.Errorf("%w: rrule BYMONTHDAY is only supported with FREQ=MONTHLY", ports.ErrInvalidInput)
 	}
 	return rule, nil
 }

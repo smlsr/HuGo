@@ -397,3 +397,142 @@ func TestKVTools_PolicyGatingAuditFirstAndTaintedAccountAsk(t *testing.T) {
 		t.Fatalf("expected audit_unavailable fail-closed, got %+v", failOut)
 	}
 }
+
+func TestKVTools_AC1_NilPolicyOrAuditRejected(t *testing.T) {
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 14, 0, 0, 0, time.UTC))
+	svc, _ := newTestService(t, clk, nil)
+	aud := &fakeAuditRecorder{}
+
+	if _, err := kv.NewToolbox(kv.ToolboxConfig{
+		Service: svc,
+		Policy:  nil,
+		Audit:   aud,
+	}); !errors.Is(err, ports.ErrInvalidInput) {
+		t.Fatalf("NewToolbox(nil policy): want ErrInvalidInput, got %v", err)
+	}
+
+	if _, err := kv.NewToolbox(kv.ToolboxConfig{
+		Service: svc,
+		Policy:  ports.AllowAllPolicy{},
+		Audit:   nil,
+	}); !errors.Is(err, ports.ErrInvalidInput) {
+		t.Fatalf("NewToolbox(nil audit): want ErrInvalidInput, got %v", err)
+	}
+
+	// Zero-value Toolbox fails closed safely without panicking.
+	var zeroTB kv.Toolbox
+	tc := kv.ToolContext{AccountID: testAcmeAcct, BotID: testAtlasBot, RunID: "01J0RUN0000000000000000001"}
+	out := zeroTB.Execute(context.Background(), tc, ports.ToolCall{
+		ID:        "z1",
+		Name:      kv.ToolKVSet,
+		Arguments: json.RawMessage(`{"namespace":"bot","key":"k","value":"v","value_type":"string"}`),
+	})
+	if !out.IsError {
+		t.Fatalf("zero-value Toolbox kv_set should fail closed, got %+v", out)
+	}
+}
+
+func TestSyncBatch_EqualVersionTieRemoteWinsEmitsKVChanged(t *testing.T) {
+	base := time.Date(2026, 12, 12, 14, 0, 0, 0, time.UTC)
+	clk := fakes.NewFakeClock(base)
+	bus := fakes.NewMemoryBus(clk)
+	svc, _ := newTestService(t, clk, bus)
+	ctx := ports.WithAccount(context.Background(), testAcmeAcct)
+
+	sub, err := bus.Subscribe(ctx, kv.EventTypeKVChanged+"."+testAcmeAcct)
+	if err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	defer func() { _ = sub.Unsubscribe() }()
+
+	if _, err := svc.Set(ctx, kv.SetRequest{
+		Namespace: storekv.NamespaceBot,
+		BotID:     testAtlasBot,
+		Key:       "prefs.theme",
+		Value:     "light",
+		ValueType: storekv.ValueTypeString,
+		ActorKind: storekv.ActorUser,
+		ActorID:   testOwnerUsr,
+	}); err != nil {
+		t.Fatalf("initial set: %v", err)
+	}
+	// Drain initial set event.
+	select {
+	case <-sub.Messages():
+	case <-time.After(time.Second):
+		t.Fatal("timed out draining initial set event")
+	}
+
+	// Equal-version tie where remote UpdatedAt is newer -> conflict + mutated -> emits kv.changed.
+	newer := base.Add(30 * time.Second)
+	res, err := svc.SyncBatch(ctx, []storekv.Entry{{
+		Namespace:     storekv.NamespaceBot,
+		BotID:         testAtlasBot,
+		Key:           "prefs.theme",
+		Value:         storekv.JSON(`"dark"`),
+		ValueType:     storekv.ValueTypeString,
+		Version:       1,
+		Provenance:    storekv.ProvenanceBot,
+		UpdatedByKind: storekv.ActorBot,
+		UpdatedByID:   testAtlasBot,
+		CreatedAt:     base,
+		UpdatedAt:     newer,
+	}}, false)
+	if err != nil {
+		t.Fatalf("SyncBatch remote-wins tie: %v", err)
+	}
+	if len(res.Conflicts) != 1 {
+		t.Fatalf("expected 1 conflict won by remote, got %+v", res)
+	}
+	stored, err := svc.Get(ctx, storekv.EntryKey{Namespace: storekv.NamespaceBot, BotID: testAtlasBot, Key: "prefs.theme"})
+	if err != nil || string(stored.Value) != `"dark"` {
+		t.Fatalf("expected stored value to become \"dark\", got %+v err=%v", stored, err)
+	}
+	select {
+	case msg := <-sub.Messages():
+		var env gen.EventEnvelope
+		if err := json.Unmarshal(msg.Payload, &env); err != nil {
+			t.Fatalf("decode envelope: %v", err)
+		}
+		var ev kv.ChangedEvent
+		if err := json.Unmarshal(env.Data, &ev); err != nil {
+			t.Fatalf("decode kv.changed: %v", err)
+		}
+		if ev.Op != "set" || ev.Key != "prefs.theme" {
+			t.Fatalf("unexpected kv.changed event on remote-wins tie: %+v", ev)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected kv.changed event when equal-version tie mutated stored value")
+	}
+
+	// Equal-version tie where incoming UpdatedAt is older -> conflict, NOT mutated -> no event.
+	older := base.Add(-10 * time.Second)
+	res2, err := svc.SyncBatch(ctx, []storekv.Entry{{
+		Namespace:     storekv.NamespaceBot,
+		BotID:         testAtlasBot,
+		Key:           "prefs.theme",
+		Value:         storekv.JSON(`"stale"`),
+		ValueType:     storekv.ValueTypeString,
+		Version:       1,
+		Provenance:    storekv.ProvenanceBot,
+		UpdatedByKind: storekv.ActorBot,
+		UpdatedByID:   testAtlasBot,
+		CreatedAt:     older,
+		UpdatedAt:     older,
+	}}, false)
+	if err != nil {
+		t.Fatalf("SyncBatch local-wins tie: %v", err)
+	}
+	if len(res2.Conflicts) != 1 {
+		t.Fatalf("expected 1 conflict on local-wins tie, got %+v", res2)
+	}
+	stored2, err := svc.Get(ctx, storekv.EntryKey{Namespace: storekv.NamespaceBot, BotID: testAtlasBot, Key: "prefs.theme"})
+	if err != nil || string(stored2.Value) != `"dark"` {
+		t.Fatalf("expected local winner preserved, got %+v err=%v", stored2, err)
+	}
+	select {
+	case msg := <-sub.Messages():
+		t.Fatalf("unexpected kv.changed event when conflict did not mutate value: %s", string(msg.Payload))
+	case <-time.After(50 * time.Millisecond):
+	}
+}

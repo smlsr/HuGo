@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -15,6 +17,8 @@ import (
 	"github.com/hugo-ai/hugo/api/gen"
 	authzenforcer "github.com/hugo-ai/hugo/internal/authz/enforcer"
 	authzload "github.com/hugo-ai/hugo/internal/authz/load"
+	localapi "github.com/hugo-ai/hugo/internal/bot/api"
+	botapp "github.com/hugo-ai/hugo/internal/bot/app"
 	domaincal "github.com/hugo-ai/hugo/internal/calendar"
 	calapi "github.com/hugo-ai/hugo/internal/cloud/api/calendar"
 	"github.com/hugo-ai/hugo/internal/httpx"
@@ -381,5 +385,154 @@ func TestAC4_CrossTenantCancel404AndCasbinAuthzMatrix(t *testing.T) {
 	}
 	if rec := env.do(t, http.MethodPatch, "/api/v1/calendar/events/"+acmeEvent.ID, globOwner, globAcct, map[string]any{"title": "stolen"}); rec.Code != http.StatusNotFound {
 		t.Fatalf("cross-tenant patch: want 404, got %d", rec.Code)
+	}
+}
+
+func TestAuthorize_EmptyPrincipalAccountIDFallback(t *testing.T) {
+	now := time.Date(2026, 12, 12, 14, 0, 0, 0, time.UTC)
+	env := setupCalAPI(t, now)
+
+	// Principal has empty AccountID; account resolved via ports.WithAccount(ctx, acmeAcct).
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/calendar/now", nil)
+	ctx := ports.WithAccount(req.Context(), acmeAcct)
+	ctx = authzenforcer.WithPrincipal(ctx, authzenforcer.Principal{
+		Subject:   ownerSub,
+		AccountID: "",
+	})
+	rec := httptest.NewRecorder()
+	env.router.ServeHTTP(rec, req.WithContext(ctx))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("owner with empty principal.AccountID + ports.WithAccount(acme): got %d want 200; body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Approver denied 403 in acme domain.
+	denyReq := httptest.NewRequest(http.MethodGet, "/api/v1/calendar/now", nil)
+	denyCtx := ports.WithAccount(denyReq.Context(), acmeAcct)
+	denyCtx = authzenforcer.WithPrincipal(denyCtx, authzenforcer.Principal{
+		Subject:   approvSub,
+		AccountID: "",
+	})
+	denyRec := httptest.NewRecorder()
+	env.router.ServeHTTP(denyRec, denyReq.WithContext(denyCtx))
+	if denyRec.Code != http.StatusForbidden {
+		t.Fatalf("approver with empty principal.AccountID + ports.WithAccount(acme): got %d want 403; body=%s", denyRec.Code, denyRec.Body.String())
+	}
+}
+
+func TestWireHugod_TunnelWithoutLocalAPI_401(t *testing.T) {
+	ctx := context.Background()
+	a, err := botapp.New(ctx, botapp.Config{
+		DataDir:          t.TempDir(),
+		SQLiteDSN:        ":memory:",
+		DisableTelemetry: true,
+		Logger:           slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		Registrars:       []func(*botapp.App) error{calapi.WireHugod},
+	})
+	if err != nil {
+		t.Fatalf("botapp.New: %v", err)
+	}
+	t.Cleanup(func() { _ = a.Close(ctx) })
+
+	req := httptest.NewRequest(http.MethodGet, "http://hugod.local/api/v1/calendar/now", nil)
+	req = req.WithContext(botapp.WithTransport(req.Context(), botapp.TransportTunnel))
+	req.Header.Set(localapi.HeaderActor, ownerSub)
+	req.Header.Set(localapi.HeaderAccount, acmeAcct)
+	req.Header.Set(localapi.HeaderScopes, "calendar:read")
+	rec := httptest.NewRecorder()
+	a.Router().ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("tunnel without localapi.Wire: got %d want 401; body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Non-tunnel without localapi.Wire AND without pre-attached IdentityFromContext also fails closed.
+	localReq := httptest.NewRequest(http.MethodGet, "http://hugod.local/api/v1/calendar/now", nil)
+	localReq = localReq.WithContext(botapp.WithTransport(localReq.Context(), botapp.TransportSocket))
+	localReq.Header.Set("Authorization", "Bearer "+a.InstallToken())
+	localRec := httptest.NewRecorder()
+	a.Router().ServeHTTP(localRec, localReq)
+	if localRec.Code != http.StatusUnauthorized {
+		t.Fatalf("socket without localapi.Wire and no attached identity: got %d want 401; body=%s", localRec.Code, localRec.Body.String())
+	}
+}
+
+func TestWireHugod_PreservesAttachedIdentity(t *testing.T) {
+	ctx := context.Background()
+	a, err := botapp.New(ctx, botapp.Config{
+		DataDir:          t.TempDir(),
+		SQLiteDSN:        ":memory:",
+		DisableTelemetry: true,
+		Logger:           slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		Registrars:       []func(*botapp.App) error{calapi.WireHugod, localapi.Wire},
+	})
+	if err != nil {
+		t.Fatalf("botapp.New: %v", err)
+	}
+	t.Cleanup(func() { _ = a.Close(ctx) })
+
+	body := `{"kind":"event","title":"Preserved identity event","starts_at":"2026-12-20T15:00:00Z"}`
+	req := httptest.NewRequest(http.MethodPost, "http://hugod.local/api/v1/calendar/events", bytes.NewBufferString(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+a.InstallToken())
+	reqCtx := botapp.WithTransport(req.Context(), botapp.TransportSocket)
+	reqCtx = localapi.WithIdentity(reqCtx, localapi.Identity{
+		Actor:     ownerSub,
+		AccountID: acmeAcct,
+		Transport: botapp.TransportSocket,
+		IsOwner:   true,
+	})
+	rec := httptest.NewRecorder()
+	a.Router().ServeHTTP(rec, req.WithContext(reqCtx))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST with attached identity: got %d want 201; body=%s", rec.Code, rec.Body.String())
+	}
+	var ev gen.CalendarEvent
+	if err := json.Unmarshal(rec.Body.Bytes(), &ev); err != nil {
+		t.Fatalf("decode event: %v", err)
+	}
+	if ev.AccountId == nil || *ev.AccountId != acmeAcct {
+		t.Fatalf("attached account not preserved: got account_id=%v want %s", ev.AccountId, acmeAcct)
+	}
+	wantActorID := "01J00000000000000000ACME01"
+	if ev.CreatedById == nil || *ev.CreatedById != wantActorID {
+		t.Fatalf("attached actor not preserved: got created_by_id=%v want %s", ev.CreatedById, wantActorID)
+	}
+}
+
+func TestWireHugod_ScopeDenied_403(t *testing.T) {
+	ctx := context.Background()
+	a, err := botapp.New(ctx, botapp.Config{
+		DataDir:          t.TempDir(),
+		SQLiteDSN:        ":memory:",
+		DisableTelemetry: true,
+		Logger:           slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		Registrars:       []func(*botapp.App) error{localapi.Wire, calapi.WireHugod},
+	})
+	if err != nil {
+		t.Fatalf("botapp.New: %v", err)
+	}
+	t.Cleanup(func() { _ = a.Close(ctx) })
+
+	// Tunnel caller with calendar:read succeeds on GET /api/v1/calendar/now (200) and is denied 403 on POST /api/v1/calendar/events (calendar:write).
+	readReq := httptest.NewRequest(http.MethodGet, "http://hugod.local/api/v1/calendar/now", nil)
+	readReq = readReq.WithContext(botapp.WithTransport(readReq.Context(), botapp.TransportTunnel))
+	readReq.Header.Set(localapi.HeaderActor, ownerSub)
+	readReq.Header.Set(localapi.HeaderAccount, acmeAcct)
+	readReq.Header.Set(localapi.HeaderScopes, "calendar:read")
+	readRec := httptest.NewRecorder()
+	a.Router().ServeHTTP(readRec, readReq)
+	if readRec.Code != http.StatusOK {
+		t.Fatalf("tunnel calendar:read GET /now: got %d want 200; body=%s", readRec.Code, readRec.Body.String())
+	}
+
+	writeReq := httptest.NewRequest(http.MethodPost, "http://hugod.local/api/v1/calendar/events", bytes.NewBufferString(`{"kind":"event","title":"Denied","starts_at":"2026-12-20T15:00:00Z"}`))
+	writeReq.Header.Set("Content-Type", "application/json")
+	writeReq = writeReq.WithContext(botapp.WithTransport(writeReq.Context(), botapp.TransportTunnel))
+	writeReq.Header.Set(localapi.HeaderActor, ownerSub)
+	writeReq.Header.Set(localapi.HeaderAccount, acmeAcct)
+	writeReq.Header.Set(localapi.HeaderScopes, "calendar:read")
+	writeRec := httptest.NewRecorder()
+	a.Router().ServeHTTP(writeRec, writeReq)
+	if writeRec.Code != http.StatusForbidden {
+		t.Fatalf("tunnel calendar:read POST /events: got %d want 403; body=%s", writeRec.Code, writeRec.Body.String())
 	}
 }

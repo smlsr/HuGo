@@ -246,9 +246,9 @@ Runs strictly **in-process inside existing `hugo-cloud` and `hugod` services** (
 3. A write from a tainted run is stored `tainted = true` and is not rendered pinned until a person confirms it; a tainted write to the `account` namespace first passes a policy ask.
 4. The write and its `kv.changed` event (no value) commit together and sync between `hugod` SQLite and cloud Postgres; expired entries are swept and emit `kv.changed(op=expired)`.
 
-## F38 Calendar wake and check-back (`CR-018`, `D-079`)
+## F38 Calendar wake and check-back (`CR-018`, `D-079`, `D-091`)
 1. A bot calls `calendar_create_event(kind, title, starts_at, timezone?, rrule?, wake?, remind_before_minutes?)` or `check_back(when, note)` (a waking reminder on the current conversation); a person uses `POST /api/v1/calendar/events`.
-2. The timezone resolves through the chain task, bot, user profile, account, UTC. A waking entry creates a `routine_triggers(kind=once)` row; reminders create `calendar_reminders` rows.
+2. The timezone resolves through the chain task, bot, user profile, account, UTC. Recurring `rrule` values follow the validated RFC 5545 subset (`D-091`: `BYDAY` with `DAILY`/`WEEKLY` only; `BYMONTHDAY` with `MONTHLY` only). A waking entry creates a `routine_triggers(kind=once)` row; reminders create `calendar_reminders` rows (with rolling top-up as recurring occurrences fire).
 3. At the due time the scheduler fires the run with `run_mode.unattended`, `routine.check_back` or `routine.frame`, and `routine.late` when it started at least 15 minutes late (`calendar.reminder.due`).
 4. Every turn renders `turn.clock`, and `turn.calendar` lists the next 5 items in 48 hours, with mirrored external entries fenced.
 

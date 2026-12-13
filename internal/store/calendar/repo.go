@@ -119,6 +119,8 @@ func (s *Store) SQLDB() *sql.DB { return s.sqlDB }
 // Dialect returns the configured SQL dialect.
 func (s *Store) Dialect() Dialect { return s.dialect }
 
+var errOptionalRelationMissing = errors.New("calendar: optional relation missing")
+
 func (s *Store) withTenantTx(ctx context.Context, fn func(tx *gorm.DB, accountID string) error) error {
 	if s == nil || s.db == nil {
 		return fmt.Errorf("%w: calendar store is nil", ports.ErrInvalidInput)
@@ -144,17 +146,45 @@ func (s *Store) withTenantTx(ctx context.Context, fn func(tx *gorm.DB, accountID
 	})
 }
 
+// withOptionalTenantTx runs fn inside a tenant transaction and cleanly rolls
+// back and returns (missing=true, err=nil) when an optional sibling relation
+// (bots, kv_entries, routines, routine_triggers, assignments) is absent.
+func (s *Store) withOptionalTenantTx(ctx context.Context, fn func(tx *gorm.DB, accountID string) error) (bool, error) {
+	txErr := s.withTenantTx(ctx, func(tx *gorm.DB, accountID string) error {
+		if err := fn(tx, accountID); err != nil {
+			if isMissingRelationErr(s.dialect, err) {
+				return errOptionalRelationMissing
+			}
+			return err
+		}
+		return nil
+	})
+	if errors.Is(txErr, errOptionalRelationMissing) {
+		return true, nil
+	}
+	return false, txErr
+}
+
 // CreateEvent inserts a new calendar_events row at version 1.
 func (s *Store) CreateEvent(ctx context.Context, ev Event) (Event, error) {
 	var created Event
 	err := s.withTenantTx(ctx, func(tx *gorm.DB, accountID string) error {
 		ev.AccountID = accountID
-		now := s.clock.Now().UTC()
+		now := normalizeTS(s.clock.Now())
 		if ev.CreatedAt.IsZero() {
 			ev.CreatedAt = now
+		} else {
+			ev.CreatedAt = normalizeTS(ev.CreatedAt)
 		}
 		if ev.UpdatedAt.IsZero() {
 			ev.UpdatedAt = now
+		} else {
+			ev.UpdatedAt = normalizeTS(ev.UpdatedAt)
+		}
+		ev.StartsAt = normalizeTS(ev.StartsAt)
+		if ev.EndsAt != nil {
+			u := normalizeTS(*ev.EndsAt)
+			ev.EndsAt = &u
 		}
 		if ev.Version <= 0 {
 			ev.Version = 1
@@ -221,12 +251,12 @@ func (s *Store) ListEvents(ctx context.Context, filter ListFilter) ([]Event, err
 			q = q.Where("status <> ?", StatusCancelled)
 		}
 		if filter.WindowEnd != nil {
-			q = q.Where("starts_at < ?", filter.WindowEnd.UTC())
+			q = q.Where("starts_at < ?", normalizeTS(*filter.WindowEnd))
 		}
 		if filter.WindowStart != nil {
 			// Keep recurring entries so callers expand RRULE occurrences into
 			// [WindowStart, WindowEnd), plus single entries overlapping WindowStart.
-			ws := filter.WindowStart.UTC()
+			ws := normalizeTS(*filter.WindowStart)
 			q = q.Where(
 				"((rrule IS NOT NULL AND rrule <> '') OR starts_at >= ? OR (ends_at IS NOT NULL AND ends_at > ?))",
 				ws, ws,
@@ -283,7 +313,12 @@ func (s *Store) UpdateEvent(
 		ev.AccountID = accountID
 		ev.ID = trimmed
 		ev.Version = row.Version + 1
-		ev.UpdatedAt = s.clock.Now().UTC()
+		ev.StartsAt = normalizeTS(ev.StartsAt)
+		if ev.EndsAt != nil {
+			u := normalizeTS(*ev.EndsAt)
+			ev.EndsAt = &u
+		}
+		ev.UpdatedAt = normalizeTS(s.clock.Now())
 		if err := validateEvent(ev); err != nil {
 			return err
 		}
@@ -332,8 +367,9 @@ func (s *Store) CancelEvent(ctx context.Context, id string, expectedVersion *int
 			return &ConflictError{ExpectedVersion: *expectedVersion, CurrentVersion: ev.Version}
 		}
 		ev.Status = StatusCancelled
+		ev.WakeTriggerID = nil
 		ev.Version = row.Version + 1
-		ev.UpdatedAt = s.clock.Now().UTC()
+		ev.UpdatedAt = normalizeTS(s.clock.Now())
 		nextRow, err := ev.toRow()
 		if err != nil {
 			return err
@@ -341,9 +377,10 @@ func (s *Store) CancelEvent(ctx context.Context, id string, expectedVersion *int
 		res := tx.Model(&EventRow{}).
 			Where("account_id = ? AND id = ? AND version = ?", accountID, trimmed, row.Version).
 			Updates(map[string]any{
-				"status":     StatusCancelled,
-				"version":    ev.Version,
-				"updated_at": ev.UpdatedAt,
+				"status":          StatusCancelled,
+				"wake_trigger_id": nil,
+				"version":         ev.Version,
+				"updated_at":      ev.UpdatedAt,
 			})
 		if res.Error != nil {
 			return fmt.Errorf("calendar: cancel event: %w", res.Error)
@@ -364,13 +401,24 @@ func (s *Store) CancelEvent(ctx context.Context, id string, expectedVersion *int
 
 // SyncEventReminders replaces pending reminders for eventID with reminders
 // (cancelling superseded pending rows and upserting new ones without altering
-// already-fired rows).
+// already-fired rows). Returns ports.ErrNotFound if eventID does not belong
+// to the caller's tenant.
 func (s *Store) SyncEventReminders(ctx context.Context, eventID string, reminders []Reminder) error {
 	trimmed := strings.TrimSpace(eventID)
 	if trimmed == "" {
 		return fmt.Errorf("%w: event id is required", ports.ErrInvalidInput)
 	}
 	return s.withTenantTx(ctx, func(tx *gorm.DB, accountID string) error {
+		var ownerCount int64
+		if err := tx.Model(&EventRow{}).
+			Where("account_id = ? AND id = ?", accountID, trimmed).
+			Count(&ownerCount).Error; err != nil {
+			return fmt.Errorf("calendar: verify event ownership: %w", err)
+		}
+		if ownerCount == 0 {
+			return ports.ErrNotFound
+		}
+
 		if err := tx.Model(&ReminderRow{}).
 			Where("account_id = ? AND event_id = ? AND status = ?", accountID, trimmed, ReminderPending).
 			Update("status", ReminderCancelled).Error; err != nil {
@@ -381,21 +429,21 @@ func (s *Store) SyncEventReminders(ctx context.Context, eventID string, reminder
 				ID:           strings.TrimSpace(r.ID),
 				AccountID:    accountID,
 				EventID:      trimmed,
-				OccurrenceAt: r.OccurrenceAt.UTC(),
-				DueAt:        r.DueAt.UTC(),
+				OccurrenceAt: normalizeTS(r.OccurrenceAt),
+				DueAt:        normalizeTS(r.DueAt),
 				Status:       ReminderPending,
 			}
 			// Preserve already-fired rows; re-activate a previously cancelled row if
-			// the same (event_id, occurrence_at, due_at) is re-scheduled.
+			// the same (account_id, event_id, occurrence_at, due_at) is re-scheduled.
 			var existing ReminderRow
 			err := tx.Where(
-				"event_id = ? AND occurrence_at = ? AND due_at = ?",
-				row.EventID, row.OccurrenceAt, row.DueAt,
+				"account_id = ? AND event_id = ? AND occurrence_at = ? AND due_at = ?",
+				accountID, row.EventID, row.OccurrenceAt, row.DueAt,
 			).First(&existing).Error
 			if err == nil {
 				if existing.Status == ReminderCancelled {
 					if uErr := tx.Model(&ReminderRow{}).
-						Where("id = ?", existing.ID).
+						Where("account_id = ? AND id = ?", accountID, existing.ID).
 						Update("status", ReminderPending).Error; uErr != nil {
 						return fmt.Errorf("calendar: reactivate reminder: %w", uErr)
 					}
@@ -407,6 +455,42 @@ func (s *Store) SyncEventReminders(ctx context.Context, eventID string, reminder
 			}
 			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error; err != nil {
 				return fmt.Errorf("calendar: insert reminder: %w", err)
+			}
+		}
+		return nil
+	})
+}
+
+// EnsureEventReminders inserts any missing future reminder rows for eventID
+// without cancelling or reactivating existing rows (used for rolling recurring
+// reminder top-up after occurrences fire). Returns ports.ErrNotFound if eventID
+// does not belong to the caller's tenant.
+func (s *Store) EnsureEventReminders(ctx context.Context, eventID string, reminders []Reminder) error {
+	trimmed := strings.TrimSpace(eventID)
+	if trimmed == "" {
+		return fmt.Errorf("%w: event id is required", ports.ErrInvalidInput)
+	}
+	return s.withTenantTx(ctx, func(tx *gorm.DB, accountID string) error {
+		var ownerCount int64
+		if err := tx.Model(&EventRow{}).
+			Where("account_id = ? AND id = ?", accountID, trimmed).
+			Count(&ownerCount).Error; err != nil {
+			return fmt.Errorf("calendar: verify event ownership: %w", err)
+		}
+		if ownerCount == 0 {
+			return ports.ErrNotFound
+		}
+		for _, r := range reminders {
+			row := ReminderRow{
+				ID:           strings.TrimSpace(r.ID),
+				AccountID:    accountID,
+				EventID:      trimmed,
+				OccurrenceAt: normalizeTS(r.OccurrenceAt),
+				DueAt:        normalizeTS(r.DueAt),
+				Status:       ReminderPending,
+			}
+			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error; err != nil {
+				return fmt.Errorf("calendar: ensure reminder: %w", err)
 			}
 		}
 		return nil
@@ -450,14 +534,17 @@ func (s *Store) ListDueReminders(ctx context.Context, now time.Time, limit int) 
 	}
 	rawAcct, _ := ports.AccountFromContext(ctx)
 	acct := strings.TrimSpace(rawAcct)
+	nowNorm := normalizeTS(now)
 	run := func(tx *gorm.DB) ([]DueReminder, error) {
-		q := tx.Model(&ReminderRow{}).
-			Where("status = ? AND due_at <= ?", ReminderPending, now.UTC())
+		q := tx.Table("calendar_reminders AS r").
+			Select("r.*").
+			Joins("JOIN calendar_events AS e ON e.id = r.event_id AND e.account_id = r.account_id").
+			Where("r.status = ? AND r.due_at <= ? AND e.status = ?", ReminderPending, nowNorm, StatusScheduled)
 		if acct != "" {
-			q = q.Where("account_id = ?", acct)
+			q = q.Where("r.account_id = ?", acct)
 		}
 		var rRows []ReminderRow
-		if err := q.Order("due_at ASC, id ASC").Limit(limit).Find(&rRows).Error; err != nil {
+		if err := q.Order("r.due_at ASC, r.id ASC").Limit(limit).Find(&rRows).Error; err != nil {
 			return nil, fmt.Errorf("calendar: list due reminders: %w", err)
 		}
 		out := make([]DueReminder, 0, len(rRows))
@@ -511,7 +598,7 @@ func (s *Store) ClaimReminder(ctx context.Context, reminderID string, firedAt ti
 	}
 	var claimed bool
 	err := s.withTenantTx(ctx, func(tx *gorm.DB, accountID string) error {
-		t := firedAt.UTC()
+		t := normalizeTS(firedAt)
 		res := tx.Model(&ReminderRow{}).
 			Where("account_id = ? AND id = ? AND status = ?", accountID, trimmed, ReminderPending).
 			Updates(map[string]any{
@@ -527,7 +614,30 @@ func (s *Store) ClaimReminder(ctx context.Context, reminderID string, firedAt ti
 	return claimed, err
 }
 
-// BotExists reports whether botID belongs to the caller's tenant.
+// ReleaseReminder transitions a claimed (`fired`) reminder back to `pending`
+// and clears `fired_at` when downstream unattended run dispatch fails so the
+// next tick retries it cleanly.
+func (s *Store) ReleaseReminder(ctx context.Context, reminderID string) error {
+	trimmed := strings.TrimSpace(reminderID)
+	if trimmed == "" {
+		return fmt.Errorf("%w: reminder id is required", ports.ErrInvalidInput)
+	}
+	return s.withTenantTx(ctx, func(tx *gorm.DB, accountID string) error {
+		res := tx.Model(&ReminderRow{}).
+			Where("account_id = ? AND id = ? AND status = ?", accountID, trimmed, ReminderFired).
+			Updates(map[string]any{
+				"status":   ReminderPending,
+				"fired_at": nil,
+			})
+		if res.Error != nil {
+			return fmt.Errorf("calendar: release reminder: %w", res.Error)
+		}
+		return nil
+	})
+}
+
+// BotExists reports whether botID exists and is non-deleted for the caller's
+// tenant. Propagates database errors fail-closed (never assumes existence on error).
 func (s *Store) BotExists(ctx context.Context, botID string) (bool, error) {
 	trimmed := strings.TrimSpace(botID)
 	if trimmed == "" {
@@ -537,13 +647,9 @@ func (s *Store) BotExists(ctx context.Context, botID string) (bool, error) {
 	err := s.withTenantTx(ctx, func(tx *gorm.DB, accountID string) error {
 		var count int64
 		err := tx.Table("bots").
-			Where("account_id = ? AND id = ?", accountID, trimmed).
+			Where("account_id = ? AND id = ? AND deleted_at IS NULL", accountID, trimmed).
 			Count(&count).Error
 		if err != nil {
-			if isMissingTableErr(err) {
-				exists = true
-				return nil
-			}
 			return fmt.Errorf("calendar: check bot exists: %w", err)
 		}
 		exists = count > 0
@@ -552,23 +658,24 @@ func (s *Store) BotExists(ctx context.Context, botID string) (bool, error) {
 	return exists, err
 }
 
-// LookupBotTimezone reads `bots.timezone` for botID within the caller's tenant.
+// LookupBotTimezone reads `bots.timezone` for a non-deleted botID within the
+// caller's tenant.
 func (s *Store) LookupBotTimezone(ctx context.Context, botID string) (string, error) {
 	trimmed := strings.TrimSpace(botID)
 	if trimmed == "" {
 		return "", nil
 	}
 	var tz string
-	err := s.withTenantTx(ctx, func(tx *gorm.DB, accountID string) error {
+	_, err := s.withOptionalTenantTx(ctx, func(tx *gorm.DB, accountID string) error {
 		var row struct {
 			Timezone *string `gorm:"column:timezone"`
 		}
 		err := tx.Table("bots").
 			Select("timezone").
-			Where("account_id = ? AND id = ?", accountID, trimmed).
+			Where("account_id = ? AND id = ? AND deleted_at IS NULL", accountID, trimmed).
 			Take(&row).Error
 		if err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) || isMissingTableErr(err) {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return nil
 			}
 			return fmt.Errorf("calendar: lookup bot timezone: %w", err)
@@ -604,7 +711,7 @@ func (s *Store) LookupAccountTimezone(ctx context.Context) (string, error) {
 
 func (s *Store) lookupKVString(ctx context.Context, namespace, botID, taskSlug, key string) (string, error) {
 	var out string
-	err := s.withTenantTx(ctx, func(tx *gorm.DB, accountID string) error {
+	_, err := s.withOptionalTenantTx(ctx, func(tx *gorm.DB, accountID string) error {
 		var row struct {
 			Value     string     `gorm:"column:value"`
 			ExpiresAt *time.Time `gorm:"column:expires_at"`
@@ -615,12 +722,12 @@ func (s *Store) lookupKVString(ctx context.Context, namespace, botID, taskSlug, 
 				accountID, namespace, botID, taskSlug, key).
 			Take(&row).Error
 		if err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) || isMissingTableErr(err) {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return nil
 			}
 			return fmt.Errorf("calendar: lookup kv timezone: %w", err)
 		}
-		if row.ExpiresAt != nil && !row.ExpiresAt.After(s.clock.Now().UTC()) {
+		if row.ExpiresAt != nil && !normalizeTS(*row.ExpiresAt).After(normalizeTS(s.clock.Now())) {
 			return nil
 		}
 		var str string
@@ -636,7 +743,7 @@ func (s *Store) lookupKVString(ctx context.Context, namespace, botID, taskSlug, 
 // for projection onto the calendar timeline.
 func (s *Store) ListProjectedRoutines(ctx context.Context, botID string) ([]ProjectedRoutine, error) {
 	var out []ProjectedRoutine
-	err := s.withTenantTx(ctx, func(tx *gorm.DB, accountID string) error {
+	_, err := s.withOptionalTenantTx(ctx, func(tx *gorm.DB, accountID string) error {
 		type joinedRow struct {
 			RoutineID   string `gorm:"column:routine_id"`
 			AccountID   string `gorm:"column:account_id"`
@@ -656,13 +763,10 @@ func (s *Store) ListProjectedRoutines(ctx context.Context, botID string) ([]Proj
 		}
 		var rows []joinedRow
 		if err := q.Order("r.id ASC, t.id ASC").Find(&rows).Error; err != nil {
-			if isMissingTableErr(err) {
-				return nil
-			}
 			return fmt.Errorf("calendar: list projected routines: %w", err)
 		}
 		out = make([]ProjectedRoutine, len(rows))
-		now := s.clock.Now().UTC()
+		now := normalizeTS(s.clock.Now())
 		for i, r := range rows {
 			out[i] = ProjectedRoutine{
 				RoutineID:   strings.TrimSpace(r.RoutineID),
@@ -686,7 +790,7 @@ func (s *Store) ListProjectedRoutines(ctx context.Context, botID string) ([]Proj
 // onto the calendar timeline.
 func (s *Store) ListProjectedAssignments(ctx context.Context, botID string) ([]ProjectedAssignment, error) {
 	var out []ProjectedAssignment
-	err := s.withTenantTx(ctx, func(tx *gorm.DB, accountID string) error {
+	_, err := s.withOptionalTenantTx(ctx, func(tx *gorm.DB, accountID string) error {
 		type assignRow struct {
 			ID       string    `gorm:"column:id"`
 			Account  string    `gorm:"column:account_id"`
@@ -703,9 +807,6 @@ func (s *Store) ListProjectedAssignments(ctx context.Context, botID string) ([]P
 			Order("deadline ASC, id ASC").
 			Find(&rows).Error
 		if err != nil {
-			if isMissingTableErr(err) {
-				return nil
-			}
 			return fmt.Errorf("calendar: list projected assignments: %w", err)
 		}
 		filterBot := strings.TrimSpace(botID)
@@ -720,7 +821,7 @@ func (s *Store) ListProjectedAssignments(ctx context.Context, botID string) ([]P
 				BotID:     assigneeBot,
 				Brief:     r.Brief,
 				Status:    strings.TrimSpace(r.Status),
-				Deadline:  r.Deadline.UTC(),
+				Deadline:  normalizeTS(r.Deadline),
 			})
 		}
 		return nil
@@ -738,20 +839,17 @@ func (s *Store) CreateOnceTrigger(ctx context.Context, triggerID, routineID stri
 		return "", nil
 	}
 	specBytes, err := json.Marshal(map[string]any{
-		"at": wakeAt.UTC().Format(time.RFC3339),
+		"at": normalizeTS(wakeAt).Format(time.RFC3339),
 	})
 	if err != nil {
 		return "", err
 	}
 	var createdID string
-	err = s.withTenantTx(ctx, func(tx *gorm.DB, accountID string) error {
+	_, err = s.withOptionalTenantTx(ctx, func(tx *gorm.DB, accountID string) error {
 		var count int64
 		if err := tx.Table("routines").
 			Where("account_id = ? AND id = ?", accountID, rid).
 			Count(&count).Error; err != nil {
-			if isMissingTableErr(err) {
-				return nil
-			}
 			return fmt.Errorf("calendar: lookup routine for wake trigger: %w", err)
 		}
 		if count == 0 {
@@ -765,9 +863,6 @@ func (s *Store) CreateOnceTrigger(ctx context.Context, triggerID, routineID stri
 			"spec":       string(specBytes),
 		}).Error
 		if err != nil {
-			if isMissingTableErr(err) {
-				return nil
-			}
 			return fmt.Errorf("calendar: create wake trigger: %w", err)
 		}
 		createdID = tid
@@ -783,15 +878,15 @@ func (s *Store) DeleteOnceTrigger(ctx context.Context, triggerID string) error {
 	if tid == "" {
 		return nil
 	}
-	return s.withTenantTx(ctx, func(tx *gorm.DB, accountID string) error {
-		err := tx.Table("routine_triggers").
+	_, err := s.withOptionalTenantTx(ctx, func(tx *gorm.DB, accountID string) error {
+		if err := tx.Table("routine_triggers").
 			Where("account_id = ? AND id = ?", accountID, tid).
-			Delete(nil).Error
-		if err != nil && !isMissingTableErr(err) {
+			Delete(nil).Error; err != nil {
 			return fmt.Errorf("calendar: delete wake trigger: %w", err)
 		}
 		return nil
 	})
+	return err
 }
 
 func extractAssigneeBotID(raw string) string {

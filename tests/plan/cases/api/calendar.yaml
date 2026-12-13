@@ -72,6 +72,8 @@ cases:
     area: calendar
     method: GET
     path: /api/v1/calendar/events/{eventId}
+    path_params:
+      eventId: "01J0SEED000000000000CA1002"
     allow:
       - owner
       - admin
@@ -87,9 +89,10 @@ cases:
     area: calendar
     method: PATCH
     path: /api/v1/calendar/events/{eventId}
+    path_params:
+      eventId: "01J0SEED000000000000CA1004"
     body:
       title: Weekly pipeline review (updated)
-      expected_version: 1
     allow:
       - owner
       - admin
@@ -105,9 +108,10 @@ cases:
     area: calendar
     method: POST
     path: /api/v1/calendar/events/{eventId}/cancel
+    path_params:
+      eventId: "01J0SEED000000000000CA1005"
     body:
       reason: Completed ahead of schedule
-      expected_version: 1
     allow:
       - owner
       - admin
@@ -167,7 +171,7 @@ cases:
     operationId: cancelCalendarEvent
     area: calendar
     method: POST
-    path: /api/v1/calendar/events/01J0SEED000000000000CAL001/cancel
+    path: /api/v1/calendar/events/01J0SEED000000000000CA1001/cancel
     persona: owner@globex.test
     account: globex
     body:

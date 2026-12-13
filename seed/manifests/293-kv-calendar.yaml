@@ -166,6 +166,46 @@ sections:
         created_at: "2026-12-12T14:00:00Z"
         updated_at: "2026-12-12T14:00:00Z"
 
+      - account_id: 01J0000000000000000000ACME
+        namespace: bot
+        bot_id: 01J0SEED0000000000000B0T01
+        task_slug: ""
+        key: plan.delete_probe
+        value: probe
+        value_type: string
+        version: 1
+        pinned: false
+        provenance: person
+        tainted: false
+        tags: []
+        size_bytes: 7
+        ttl_seconds: null
+        expires_at: null
+        updated_by_kind: user
+        updated_by_id: 01J00000000000000000ACME01
+        created_at: "2026-12-12T14:00:00Z"
+        updated_at: "2026-12-12T14:00:00Z"
+
+      - account_id: 01J0000000000000000000ACME
+        namespace: account
+        bot_id: ""
+        task_slug: ""
+        key: org.delete_probe
+        value: probe
+        value_type: string
+        version: 1
+        pinned: false
+        provenance: person
+        tainted: false
+        tags: []
+        size_bytes: 7
+        ttl_seconds: null
+        expires_at: null
+        updated_by_kind: user
+        updated_by_id: 01J00000000000000000ACME01
+        created_at: "2026-12-12T14:00:00Z"
+        updated_at: "2026-12-12T14:00:00Z"
+
       # --- Account: globex (cross-tenant isolation sample) ---
       - account_id: 01J0000000000000000000GLOB
         namespace: bot
@@ -193,7 +233,7 @@ sections:
     tenant_scoped: true
     records:
       # --- Account: acme (atlas native calendar entries) ---
-      - id: 01J0SEED000000000000CAL001
+      - id: 01J0SEED000000000000CA1001
         account_id: 01J0000000000000000000ACME
         bot_id: 01J0SEED0000000000000B0T01
         routine_id: null
@@ -223,7 +263,7 @@ sections:
         created_at: "2026-12-10T14:00:00Z"
         updated_at: "2026-12-10T14:00:00Z"
 
-      - id: 01J0SEED000000000000CAL002
+      - id: 01J0SEED000000000000CA1002
         account_id: 01J0000000000000000000ACME
         bot_id: 01J0SEED0000000000000B0T01
         routine_id: null
@@ -253,7 +293,7 @@ sections:
         created_at: "2026-12-10T14:00:00Z"
         updated_at: "2026-12-10T14:00:00Z"
 
-      - id: 01J0SEED000000000000CAL003
+      - id: 01J0SEED000000000000CA1003
         account_id: 01J0000000000000000000ACME
         bot_id: 01J0SEED0000000000000B0T01
         routine_id: null
@@ -282,8 +322,62 @@ sections:
         created_at: "2026-12-12T14:00:00Z"
         updated_at: "2026-12-12T14:00:00Z"
 
+      - id: 01J0SEED000000000000CA1004
+        account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T01
+        routine_id: null
+        kind: event
+        title: Plan update probe
+        notes: Mutable probe event for contract updateCalendarEvent matrix.
+        starts_at: "2026-12-20T15:00:00Z"
+        ends_at: "2026-12-20T16:00:00Z"
+        all_day: false
+        timezone: America/New_York
+        rrule: null
+        wake: false
+        wake_trigger_id: null
+        remind_before_minutes: []
+        attendees: []
+        status: scheduled
+        source: native
+        external_ref: null
+        linked_conversation_id: null
+        linked_assignment_id: null
+        created_by_kind: user
+        created_by_id: 01J00000000000000000ACME01
+        version: 1
+        created_at: "2026-12-12T14:00:00Z"
+        updated_at: "2026-12-12T14:00:00Z"
+
+      - id: 01J0SEED000000000000CA1005
+        account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T01
+        routine_id: null
+        kind: event
+        title: Plan cancel probe
+        notes: Mutable probe event for contract cancelCalendarEvent matrix.
+        starts_at: "2026-12-21T15:00:00Z"
+        ends_at: "2026-12-21T16:00:00Z"
+        all_day: false
+        timezone: America/New_York
+        rrule: null
+        wake: false
+        wake_trigger_id: null
+        remind_before_minutes: []
+        attendees: []
+        status: scheduled
+        source: native
+        external_ref: null
+        linked_conversation_id: null
+        linked_assignment_id: null
+        created_by_kind: user
+        created_by_id: 01J00000000000000000ACME01
+        version: 1
+        created_at: "2026-12-12T14:00:00Z"
+        updated_at: "2026-12-12T14:00:00Z"
+
       # --- Account: globex (cross-tenant isolation sample) ---
-      - id: 01J0SEED000000000000CAL011
+      - id: 01J0SEED000000000000CA1011
         account_id: 01J0000000000000000000GLOB
         bot_id: 01J0SEED0000000000000B0T11
         routine_id: null
@@ -318,7 +412,7 @@ sections:
     records:
       - id: 01J0SEED000000000000REM001
         account_id: 01J0000000000000000000ACME
-        event_id: 01J0SEED000000000000CAL001
+        event_id: 01J0SEED000000000000CA1001
         occurrence_at: "2026-12-14T14:00:00Z"
         due_at: "2026-12-14T13:30:00Z"
         status: pending
@@ -326,7 +420,7 @@ sections:
 
       - id: 01J0SEED000000000000REM002
         account_id: 01J0000000000000000000ACME
-        event_id: 01J0SEED000000000000CAL003
+        event_id: 01J0SEED000000000000CA1003
         occurrence_at: "2026-12-15T15:00:00Z"
         due_at: "2026-12-15T14:45:00Z"
         status: pending

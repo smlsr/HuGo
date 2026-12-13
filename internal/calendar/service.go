@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"go.opentelemetry.io/otel/metric"
@@ -97,6 +98,7 @@ type Service struct {
 	wakesCounter   telemetry.Int64Counter
 	agendaItems    int
 	userTZLookup   UserTimezoneLookup
+	runnerMu       sync.RWMutex
 	reminderRunner ReminderRunner
 	wakeTriggers   WakeTriggerManager
 }
@@ -162,9 +164,22 @@ func New(cfg Config) (*Service, error) {
 
 // SetReminderRunner replaces the ReminderRunner invoked when a reminder fires.
 func (s *Service) SetReminderRunner(r ReminderRunner) {
-	if s != nil {
-		s.reminderRunner = r
+	if s == nil {
+		return
 	}
+	s.runnerMu.Lock()
+	s.reminderRunner = r
+	s.runnerMu.Unlock()
+}
+
+func (s *Service) runner() ReminderRunner {
+	if s == nil {
+		return nil
+	}
+	s.runnerMu.RLock()
+	r := s.reminderRunner
+	s.runnerMu.RUnlock()
+	return r
 }
 
 // AgendaItems returns the configured `turn.calendar` item cap.
@@ -539,7 +554,13 @@ func (s *Service) CreateEvent(ctx context.Context, in CreateEventInput) (Timelin
 	if in.StartsAt.IsZero() {
 		return TimelineItem{}, fmt.Errorf("%w: starts_at is required", ports.ErrInvalidInput)
 	}
-	if in.EndsAt != nil && in.EndsAt.Before(in.StartsAt) {
+	startsAt := storecal.NormalizeTS(in.StartsAt)
+	var endsAt *time.Time
+	if in.EndsAt != nil {
+		e := storecal.NormalizeTS(*in.EndsAt)
+		endsAt = &e
+	}
+	if endsAt != nil && endsAt.Before(startsAt) {
 		return TimelineItem{}, fmt.Errorf("%w: ends_at must not precede starts_at", ports.ErrInvalidInput)
 	}
 	if in.BotID != nil && strings.TrimSpace(*in.BotID) != "" {
@@ -563,7 +584,7 @@ func (s *Service) CreateEvent(ctx context.Context, in CreateEventInput) (Timelin
 		if in.BotID != nil {
 			botID = *in.BotID
 		}
-		resolved, err := s.ResolveClock(ctx, "", botID, "", "", s.clock.Now().UTC())
+		resolved, err := s.ResolveClock(ctx, "", botID, "", "", storecal.NormalizeTS(s.clock.Now()))
 		if err != nil {
 			return TimelineItem{}, err
 		}
@@ -597,14 +618,17 @@ func (s *Service) CreateEvent(ctx context.Context, in CreateEventInput) (Timelin
 		actorID = "system"
 	}
 
-	now := s.clock.Now().UTC()
+	now := storecal.NormalizeTS(s.clock.Now())
 	id := newULID(now)
 
 	var wakeTriggerID *string
 	if in.Wake && in.RoutineID != nil && strings.TrimSpace(*in.RoutineID) != "" && s.wakeTriggers != nil {
 		tid := newULID(now)
-		createdTID, tErr := s.wakeTriggers.CreateOnceTrigger(ctx, tid, *in.RoutineID, in.StartsAt.UTC())
-		if tErr == nil && createdTID != "" {
+		createdTID, tErr := s.wakeTriggers.CreateOnceTrigger(ctx, tid, *in.RoutineID, startsAt)
+		if tErr != nil {
+			return TimelineItem{}, tErr
+		}
+		if createdTID != "" {
 			wakeTriggerID = &createdTID
 		}
 	}
@@ -617,8 +641,8 @@ func (s *Service) CreateEvent(ctx context.Context, in CreateEventInput) (Timelin
 		Kind:                 kind,
 		Title:                title,
 		Notes:                in.Notes,
-		StartsAt:             in.StartsAt.UTC(),
-		EndsAt:               in.EndsAt,
+		StartsAt:             startsAt,
+		EndsAt:               endsAt,
 		AllDay:               in.AllDay,
 		Timezone:             tz,
 		RRule:                in.RRule,
@@ -638,6 +662,9 @@ func (s *Service) CreateEvent(ctx context.Context, in CreateEventInput) (Timelin
 		UpdatedAt:            now,
 	})
 	if err != nil {
+		if wakeTriggerID != nil && *wakeTriggerID != "" && s.wakeTriggers != nil {
+			_ = s.wakeTriggers.DeleteOnceTrigger(ctx, *wakeTriggerID)
+		}
 		return TimelineItem{}, err
 	}
 
@@ -684,61 +711,78 @@ func (s *Service) UpdateEvent(ctx context.Context, in UpdateEventInput) (Timelin
 		return TimelineItem{}, fmt.Errorf("%w: invalid status %q", ports.ErrInvalidInput, *in.Status)
 	}
 
-	var prevWakeTriggerID *string
-	updated, err := s.store.UpdateEvent(ctx, trimmed, in.ExpectedVersion, func(ev *storecal.Event) error {
-		prevWakeTriggerID = ev.WakeTriggerID
-		if in.Title != nil {
-			t := strings.TrimSpace(*in.Title)
-			if t == "" || len(t) > 200 {
-				return fmt.Errorf("%w: title must be between 1 and 200 characters", ports.ErrInvalidInput)
-			}
-			ev.Title = t
+	cur, err := s.store.GetEvent(ctx, trimmed)
+	if err != nil {
+		return TimelineItem{}, err
+	}
+	if cur.Source == storecal.SourceMCP {
+		return TimelineItem{}, &storecal.ReadOnlyError{Source: cur.Source}
+	}
+	if in.ExpectedVersion != nil && cur.Version != *in.ExpectedVersion {
+		return TimelineItem{}, &storecal.ConflictError{
+			ExpectedVersion: *in.ExpectedVersion,
+			CurrentVersion:  cur.Version,
 		}
-		if in.Notes != nil {
-			ev.Notes = in.Notes
-		}
-		if in.StartsAt != nil {
-			ev.StartsAt = in.StartsAt.UTC()
-		}
-		if in.EndsAt != nil {
-			u := in.EndsAt.UTC()
-			ev.EndsAt = &u
-		}
-		if in.AllDay != nil {
-			ev.AllDay = *in.AllDay
-		}
-		if in.Timezone != nil && strings.TrimSpace(*in.Timezone) != "" {
-			ev.Timezone = strings.TrimSpace(*in.Timezone)
-		}
-		if in.RRule != nil {
-			r := strings.TrimSpace(*in.RRule)
-			if r == "" {
-				ev.RRule = nil
-			} else {
-				ev.RRule = &r
-			}
-		}
-		if in.Wake != nil {
-			ev.Wake = *in.Wake
-		}
-		if in.RemindBeforeMinutes != nil {
-			ev.RemindBeforeMinutes = dedupeInts(*in.RemindBeforeMinutes)
-		}
-		if in.Attendees != nil {
-			ev.Attendees = *in.Attendees
-		}
-		if in.Status != nil {
-			ev.Status = strings.TrimSpace(*in.Status)
-		}
-		return nil
-	})
+	}
+
+	next, err := applyEventPatch(cur, in)
 	if err != nil {
 		return TimelineItem{}, err
 	}
 
-	if updated.Status != storecal.StatusScheduled || !updated.Wake {
-		if prevWakeTriggerID != nil && s.wakeTriggers != nil {
-			_ = s.wakeTriggers.DeleteOnceTrigger(ctx, *prevWakeTriggerID)
+	needs := next.Status == storecal.StatusScheduled &&
+		next.Wake &&
+		next.RoutineID != nil &&
+		strings.TrimSpace(*next.RoutineID) != "" &&
+		s.wakeTriggers != nil
+	recreate := needs && (cur.WakeTriggerID == nil ||
+		strings.TrimSpace(*cur.WakeTriggerID) == "" ||
+		!next.StartsAt.Equal(cur.StartsAt) ||
+		cur.Status != storecal.StatusScheduled ||
+		!cur.Wake)
+
+	var newTID *string
+	if recreate {
+		now := storecal.NormalizeTS(s.clock.Now())
+		tid := newULID(now)
+		createdTID, tErr := s.wakeTriggers.CreateOnceTrigger(ctx, tid, *next.RoutineID, next.StartsAt)
+		if tErr != nil {
+			return TimelineItem{}, tErr
+		}
+		if createdTID != "" {
+			newTID = &createdTID
+		}
+	}
+
+	updated, err := s.store.UpdateEvent(ctx, trimmed, in.ExpectedVersion, func(ev *storecal.Event) error {
+		if ev.Version != cur.Version {
+			return &storecal.ConflictError{
+				ExpectedVersion: cur.Version,
+				CurrentVersion:  ev.Version,
+			}
+		}
+		patched, patchErr := applyEventPatch(*ev, in)
+		if patchErr != nil {
+			return patchErr
+		}
+		*ev = patched
+		if !needs {
+			ev.WakeTriggerID = nil
+		} else if recreate {
+			ev.WakeTriggerID = newTID
+		}
+		return nil
+	})
+	if err != nil {
+		if newTID != nil && *newTID != "" && s.wakeTriggers != nil {
+			_ = s.wakeTriggers.DeleteOnceTrigger(ctx, *newTID)
+		}
+		return TimelineItem{}, err
+	}
+
+	if cur.WakeTriggerID != nil && strings.TrimSpace(*cur.WakeTriggerID) != "" && s.wakeTriggers != nil {
+		if !needs || recreate {
+			_ = s.wakeTriggers.DeleteOnceTrigger(ctx, *cur.WakeTriggerID)
 		}
 	}
 	if updated.Status == storecal.StatusScheduled {
@@ -751,6 +795,62 @@ func (s *Service) UpdateEvent(ctx context.Context, in UpdateEventInput) (Timelin
 
 	s.publishEventChanged(ctx, accountID, "updated", updated)
 	return s.eventToTimelineItem(updated, updated.StartsAt), nil
+}
+
+func applyEventPatch(cur storecal.Event, in UpdateEventInput) (storecal.Event, error) {
+	ev := cur
+	ev.StartsAt = storecal.NormalizeTS(ev.StartsAt)
+	if ev.EndsAt != nil {
+		e := storecal.NormalizeTS(*ev.EndsAt)
+		ev.EndsAt = &e
+	}
+	if in.Title != nil {
+		t := strings.TrimSpace(*in.Title)
+		if t == "" || len(t) > 200 {
+			return storecal.Event{}, fmt.Errorf("%w: title must be between 1 and 200 characters", ports.ErrInvalidInput)
+		}
+		ev.Title = t
+	}
+	if in.Notes != nil {
+		ev.Notes = in.Notes
+	}
+	if in.StartsAt != nil {
+		ev.StartsAt = storecal.NormalizeTS(*in.StartsAt)
+	}
+	if in.EndsAt != nil {
+		u := storecal.NormalizeTS(*in.EndsAt)
+		ev.EndsAt = &u
+	}
+	if ev.EndsAt != nil && ev.EndsAt.Before(ev.StartsAt) {
+		return storecal.Event{}, fmt.Errorf("%w: ends_at must not precede starts_at", ports.ErrInvalidInput)
+	}
+	if in.AllDay != nil {
+		ev.AllDay = *in.AllDay
+	}
+	if in.Timezone != nil && strings.TrimSpace(*in.Timezone) != "" {
+		ev.Timezone = strings.TrimSpace(*in.Timezone)
+	}
+	if in.RRule != nil {
+		r := strings.TrimSpace(*in.RRule)
+		if r == "" {
+			ev.RRule = nil
+		} else {
+			ev.RRule = &r
+		}
+	}
+	if in.Wake != nil {
+		ev.Wake = *in.Wake
+	}
+	if in.RemindBeforeMinutes != nil {
+		ev.RemindBeforeMinutes = dedupeInts(*in.RemindBeforeMinutes)
+	}
+	if in.Attendees != nil {
+		ev.Attendees = *in.Attendees
+	}
+	if in.Status != nil {
+		ev.Status = strings.TrimSpace(*in.Status)
+	}
+	return ev, nil
 }
 
 // CancelEvent implements `cancelCalendarEvent`.
@@ -767,23 +867,29 @@ func (s *Service) CancelEvent(ctx context.Context, in CancelEventInput) (Timelin
 		return TimelineItem{}, &storecal.ReadOnlyError{Source: "projected"}
 	}
 
+	var prevWakeTriggerID *string
+	if prev, gErr := s.store.GetEvent(ctx, trimmed); gErr == nil {
+		prevWakeTriggerID = prev.WakeTriggerID
+	}
+
 	cancelled, err := s.store.CancelEvent(ctx, trimmed, in.ExpectedVersion)
 	if err != nil {
 		return TimelineItem{}, err
 	}
-	if cancelled.WakeTriggerID != nil && *cancelled.WakeTriggerID != "" && s.wakeTriggers != nil {
-		_ = s.wakeTriggers.DeleteOnceTrigger(ctx, *cancelled.WakeTriggerID)
+	if prevWakeTriggerID != nil && strings.TrimSpace(*prevWakeTriggerID) != "" && s.wakeTriggers != nil {
+		_ = s.wakeTriggers.DeleteOnceTrigger(ctx, *prevWakeTriggerID)
 	}
 
 	s.publishEventChanged(ctx, accountID, "cancelled", cancelled)
 	return s.eventToTimelineItem(cancelled, cancelled.StartsAt), nil
 }
 
-// syncRemindersForEvent materializes pending `calendar_reminders` rows for
-// upcoming occurrences of ev.
-func (s *Service) syncRemindersForEvent(ctx context.Context, ev storecal.Event) error {
+// buildReminders computes the pending `calendar_reminders` rows for upcoming
+// occurrences of ev starting from max(now, ev.StartsAt) across
+// DefaultReminderHorizon.
+func (s *Service) buildReminders(ev storecal.Event, now time.Time) ([]storecal.Reminder, error) {
 	if ev.Status != storecal.StatusScheduled {
-		return s.store.SyncEventReminders(ctx, ev.ID, nil)
+		return nil, nil
 	}
 	offsets := append([]int(nil), ev.RemindBeforeMinutes...)
 	if ev.Wake && !containsInt(offsets, 0) && ev.WakeTriggerID == nil {
@@ -792,34 +898,51 @@ func (s *Service) syncRemindersForEvent(ctx context.Context, ev storecal.Event) 
 		offsets = append(offsets, 0)
 	}
 	if len(offsets) == 0 {
-		return s.store.SyncEventReminders(ctx, ev.ID, nil)
+		return nil, nil
 	}
 
-	now := s.clock.Now().UTC()
+	nowNorm := storecal.NormalizeTS(now)
+	startsAt := storecal.NormalizeTS(ev.StartsAt)
+
 	var occs []time.Time
 	if ev.RRule != nil && strings.TrimSpace(*ev.RRule) != "" {
-		expanded, err := ExpandRRule(ev.StartsAt, ev.Timezone, *ev.RRule, ev.StartsAt, now.Add(DefaultReminderHorizon), MaxScheduledReminderOccurrences)
+		from := nowNorm
+		if startsAt.After(from) {
+			from = startsAt
+		}
+		expanded, err := ExpandRRule(startsAt, ev.Timezone, *ev.RRule, from, from.Add(DefaultReminderHorizon), MaxScheduledReminderOccurrences)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		occs = expanded
 	} else {
-		occs = []time.Time{ev.StartsAt.UTC()}
+		occs = []time.Time{startsAt}
 	}
 
 	reminders := make([]storecal.Reminder, 0, len(occs)*len(offsets))
 	for _, occ := range occs {
+		occNorm := storecal.NormalizeTS(occ)
 		for _, mins := range offsets {
-			due := occ.Add(-time.Duration(mins) * time.Minute).UTC()
+			due := storecal.NormalizeTS(occNorm.Add(-time.Duration(mins) * time.Minute))
 			reminders = append(reminders, storecal.Reminder{
-				ID:           newULID(now),
+				ID:           newULID(nowNorm),
 				AccountID:    ev.AccountID,
 				EventID:      ev.ID,
-				OccurrenceAt: occ.UTC(),
+				OccurrenceAt: occNorm,
 				DueAt:        due,
 				Status:       storecal.ReminderPending,
 			})
 		}
+	}
+	return reminders, nil
+}
+
+// syncRemindersForEvent materializes pending `calendar_reminders` rows for
+// upcoming occurrences of ev.
+func (s *Service) syncRemindersForEvent(ctx context.Context, ev storecal.Event) error {
+	reminders, err := s.buildReminders(ev, s.clock.Now())
+	if err != nil {
+		return err
 	}
 	return s.store.SyncEventReminders(ctx, ev.ID, reminders)
 }

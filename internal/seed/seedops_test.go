@@ -67,14 +67,14 @@ const (
 	// + (1 publishers + 1 publisher_keys + 1 registry_plugins + 2 registry_versions) = 124 records.
 	seedOpsExpectedRecords = 124
 	// 255-xai-models.yaml (7), 165-knowledge.yaml (11), 235-storage-cache.yaml (16),
-	// 265-client-version-policy.yaml (7), and 293-kv-calendar.yaml (14 records: 1 bot
-	// timezone patch + 7 kv_entries + 4 calendar_events + 2 calendar_reminders) also
+	// 265-client-version-policy.yaml (7), and 293-kv-calendar.yaml (18 records: 1 bot
+	// timezone patch + 9 kv_entries + 6 calendar_events + 2 calendar_reminders) also
 	// load via seed/manifests/000-index.yaml.
 	seedOpsXAIRecords           = 7
 	seedOpsKnowledgeRecords     = 11
 	seedOpsStorageRecords       = 16
 	seedOpsVersionPolicyRecords = 7
-	seedOpsKVCalendarRecords    = 14
+	seedOpsKVCalendarRecords    = 18
 	seedOpsKVCalendarPatched    = 1 // atlas bots.timezone update (same row as 110-bots)
 	seedOpsFullTotal            = seedCoreExpectedTotalRecords + seedOpsXAIRecords + seedBotsExpectedRecords + seedOpsExpectedRecords + seedOpsKnowledgeRecords + seedOpsStorageRecords + seedOpsVersionPolicyRecords + seedOpsKVCalendarRecords
 )

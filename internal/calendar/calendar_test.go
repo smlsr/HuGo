@@ -584,3 +584,345 @@ func TestToolbox_PolicyAuditFailClosedAndCRUD(t *testing.T) {
 		t.Fatalf("calendar_cancel failed: %+v", cancelOut)
 	}
 }
+
+func TestCalendarTools_NilPolicyOrAuditRejected(t *testing.T) {
+	now := time.Date(2026, 12, 12, 14, 0, 0, 0, time.UTC)
+	svc, _, _, _ := newTestCalendarEnv(t, now)
+	pol := &stubPolicy{outcome: ports.PolicyOutcomeAllow}
+	aud := &stubAudit{}
+
+	if _, err := domaincal.NewToolbox(domaincal.ToolboxConfig{
+		Service: svc,
+		Policy:  nil,
+		Audit:   aud,
+	}); !errors.Is(err, ports.ErrInvalidInput) {
+		t.Fatalf("NewToolbox(nil policy): want ErrInvalidInput, got %v", err)
+	}
+
+	if _, err := domaincal.NewToolbox(domaincal.ToolboxConfig{
+		Service: svc,
+		Policy:  pol,
+		Audit:   nil,
+	}); !errors.Is(err, ports.ErrInvalidInput) {
+		t.Fatalf("NewToolbox(nil audit): want ErrInvalidInput, got %v", err)
+	}
+
+	// Zero-value Toolbox fails closed safely without panicking.
+	var zeroTB domaincal.Toolbox
+	tc := domaincal.ToolContext{AccountID: "01J0000000000000000000ACME", BotID: "01J0SEED0000000000000B0T01", RunID: "01J0RUN0000000000000000001"}
+	addArgs, _ := json.Marshal(map[string]any{"kind": "reminder", "title": "blocked", "starts_at": now.Add(time.Hour)})
+	out := zeroTB.Execute(context.Background(), tc, ports.ToolCall{ID: "z1", Name: domaincal.ToolCalendarAdd, Arguments: addArgs})
+	if !out.IsError {
+		t.Fatalf("zero-value Toolbox calendar_add should fail closed, got %+v", out)
+	}
+}
+
+func TestParseRRule_RejectsInvalidByDayAndByMonthDay(t *testing.T) {
+	cases := []struct {
+		name    string
+		rule    string
+		wantErr bool
+	}{
+		{"valid_daily_byday", "FREQ=DAILY;BYDAY=MO,TU,WE,TH,FR", false},
+		{"valid_weekly_byday", "FREQ=WEEKLY;BYDAY=MO,WE", false},
+		{"valid_monthly_bymonthday", "FREQ=MONTHLY;BYMONTHDAY=15", false},
+		{"valid_yearly_plain", "FREQ=YEARLY", false},
+		{"invalid_monthly_byday", "FREQ=MONTHLY;BYDAY=MO", true},
+		{"invalid_yearly_byday", "FREQ=YEARLY;BYDAY=FR", true},
+		{"invalid_daily_bymonthday", "FREQ=DAILY;BYMONTHDAY=10", true},
+		{"invalid_weekly_bymonthday", "FREQ=WEEKLY;BYMONTHDAY=10", true},
+		{"invalid_yearly_bymonthday", "FREQ=YEARLY;BYMONTHDAY=10", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := domaincal.ParseRRule(tc.rule)
+			if tc.wantErr && !errors.Is(err, ports.ErrInvalidInput) {
+				t.Fatalf("ParseRRule(%q): want ErrInvalidInput, got %v", tc.rule, err)
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("ParseRRule(%q): unexpected error: %v", tc.rule, err)
+			}
+		})
+	}
+}
+
+func TestRollingReminders_13DailyTicksAndFarFutureEvent(t *testing.T) {
+	start := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	svc, st, clk, _ := newTestCalendarEnv(t, start)
+	acmeAcct := "01J0000000000000000000ACME"
+	botID := "01J0SEED0000000000000B0T01"
+	ctx := ports.WithAccount(context.Background(), acmeAcct)
+	insertTestBot(t, st, acmeAcct, botID, "UTC", start)
+
+	var (
+		mu    sync.Mutex
+		fired []domaincal.ReminderWakeRequest
+	)
+	svc.SetReminderRunner(domaincal.ReminderRunnerFunc(func(_ context.Context, req domaincal.ReminderWakeRequest) (string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		fired = append(fired, req)
+		return "01J0RUN0000000000000000001", nil
+	}))
+
+	tz := "UTC"
+	rrule := "FREQ=DAILY"
+	dailyEv, err := svc.CreateEvent(ctx, domaincal.CreateEventInput{
+		Kind:                storecal.KindReminder,
+		Title:               "Daily standup check-in",
+		BotID:               &botID,
+		StartsAt:            start.Add(time.Hour), // 10:00Z each day
+		Timezone:            &tz,
+		RRule:               &rrule,
+		RemindBeforeMinutes: []int{15},
+		CreatedByKind:       storecal.ActorUser,
+		CreatedByID:         "01J00000000000000000ACME01",
+	})
+	if err != nil {
+		t.Fatalf("CreateEvent daily: %v", err)
+	}
+
+	// Simulate 13 consecutive daily ticks past the initial 12-occurrence horizon cap.
+	for day := 0; day < 13; day++ {
+		tickAt := start.AddDate(0, 0, day).Add(time.Hour) // 10:00Z on each day (15m after 09:45Z due_at)
+		clk.Set(tickAt)
+		firedRes, err := svc.ProcessDueReminders(context.Background())
+		if err != nil {
+			t.Fatalf("day %d ProcessDueReminders: %v", day, err)
+		}
+		if len(firedRes) != 1 {
+			t.Fatalf("day %d ProcessDueReminders: want 1 fired, got %d", day, len(firedRes))
+		}
+	}
+
+	mu.Lock()
+	gotCount := len(fired)
+	mu.Unlock()
+	if gotCount != 13 {
+		t.Fatalf("expected 13 daily reminder runs across 13 days, got %d", gotCount)
+	}
+
+	// Non-recurring event > 30 days in the future still materializes its reminder!
+	farStart := start.AddDate(0, 0, 45).Add(2 * time.Hour)
+	farEv, err := svc.CreateEvent(ctx, domaincal.CreateEventInput{
+		Kind:                storecal.KindMilestone,
+		Title:               "Far future deadline (45d out)",
+		BotID:               &botID,
+		StartsAt:            farStart,
+		Timezone:            &tz,
+		RemindBeforeMinutes: []int{30},
+		CreatedByKind:       storecal.ActorUser,
+		CreatedByID:         "01J00000000000000000ACME01",
+	})
+	if err != nil {
+		t.Fatalf("CreateEvent far future: %v", err)
+	}
+	farRems, err := st.ListRemindersForEvent(ctx, farEv.ID)
+	if err != nil || len(farRems) != 1 {
+		t.Fatalf("far future event should have 1 materialized reminder, got %+v err=%v", farRems, err)
+	}
+	_ = dailyEv
+}
+
+func TestWakeTriggerLifecycle_CreateRollbackRescheduleToggleAndCancel(t *testing.T) {
+	now := time.Date(2026, 12, 12, 14, 0, 0, 0, time.UTC)
+	svc, st, _, _ := newTestCalendarEnv(t, now)
+	acmeAcct := "01J0000000000000000000ACME"
+	botID := "01J0SEED0000000000000B0T01"
+	routineID := "01J0RTN0000000000000000001"
+	ctx := ports.WithAccount(context.Background(), acmeAcct)
+	insertTestBot(t, st, acmeAcct, botID, "UTC", now)
+
+	if err := st.DB().Exec(`
+		INSERT INTO routines (id, account_id, bot_id, name, instruction, model, enabled, remember_items, retry, version)
+		VALUES (?, ?, ?, 'Wake routine', 'Check in', '{}', 1, 0, 'none', 1)
+	`, routineID, acmeAcct, botID).Error; err != nil {
+		t.Fatalf("insert routine: %v", err)
+	}
+
+	countTriggers := func() int64 {
+		var n int64
+		if err := st.DB().Raw(`SELECT COUNT(*) FROM routine_triggers WHERE account_id = ?`, acmeAcct).Scan(&n).Error; err != nil {
+			t.Fatalf("count triggers: %v", err)
+		}
+		return n
+	}
+
+	tz := "UTC"
+	// 1. Create with wake=false -> 0 triggers, then toggle wake=false -> true -> creates 1 trigger.
+	ev, err := svc.CreateEvent(ctx, domaincal.CreateEventInput{
+		Kind:          storecal.KindReminder,
+		Title:         "Toggle wake test",
+		BotID:         &botID,
+		RoutineID:     &routineID,
+		StartsAt:      now.Add(2 * time.Hour),
+		Timezone:      &tz,
+		Wake:          false,
+		CreatedByKind: storecal.ActorUser,
+		CreatedByID:   "01J00000000000000000ACME01",
+	})
+	if err != nil {
+		t.Fatalf("CreateEvent wake=false: %v", err)
+	}
+	stored0, err := st.GetEvent(ctx, ev.ID)
+	if err != nil {
+		t.Fatalf("GetEvent after create: %v", err)
+	}
+	if stored0.WakeTriggerID != nil || countTriggers() != 0 {
+		t.Fatalf("wake=false should have no trigger: id=%v count=%d", stored0.WakeTriggerID, countTriggers())
+	}
+
+	wakeTrue := true
+	ev, err = svc.UpdateEvent(ctx, domaincal.UpdateEventInput{
+		ID:   ev.ID,
+		Wake: &wakeTrue,
+	})
+	if err != nil {
+		t.Fatalf("UpdateEvent wake=true: %v", err)
+	}
+	stored1, err := st.GetEvent(ctx, ev.ID)
+	if err != nil {
+		t.Fatalf("GetEvent after wake=true: %v", err)
+	}
+	if stored1.WakeTriggerID == nil || countTriggers() != 1 {
+		t.Fatalf("wake=false->true should create 1 trigger: id=%v count=%d", stored1.WakeTriggerID, countTriggers())
+	}
+	firstTrig := *stored1.WakeTriggerID
+
+	// 2. Reschedule StartsAt -> replaces trigger with a new one and deletes the old one.
+	newStarts := now.Add(4 * time.Hour)
+	ev, err = svc.UpdateEvent(ctx, domaincal.UpdateEventInput{
+		ID:       ev.ID,
+		StartsAt: &newStarts,
+	})
+	if err != nil {
+		t.Fatalf("UpdateEvent reschedule: %v", err)
+	}
+	stored2, err := st.GetEvent(ctx, ev.ID)
+	if err != nil {
+		t.Fatalf("GetEvent after reschedule: %v", err)
+	}
+	if stored2.WakeTriggerID == nil || *stored2.WakeTriggerID == firstTrig || countTriggers() != 1 {
+		t.Fatalf("reschedule should replace trigger cleanly: old=%s new=%v count=%d", firstTrig, stored2.WakeTriggerID, countTriggers())
+	}
+
+	// 3. Cancel event -> deletes trigger and clears WakeTriggerID.
+	if _, err := svc.CancelEvent(ctx, domaincal.CancelEventInput{ID: ev.ID, Reason: "done"}); err != nil {
+		t.Fatalf("CancelEvent: %v", err)
+	}
+	stored3, err := st.GetEvent(ctx, ev.ID)
+	if err != nil {
+		t.Fatalf("GetEvent after cancel: %v", err)
+	}
+	if stored3.WakeTriggerID != nil || countTriggers() != 0 {
+		t.Fatalf("cancel should delete trigger & clear WakeTriggerID: id=%v count=%d", stored3.WakeTriggerID, countTriggers())
+	}
+
+	// 4. CreateEvent store failure cleans up pre-created once trigger (S4).
+	if err := st.DB().Exec(`
+		CREATE TRIGGER fail_insert_cal_event
+		BEFORE INSERT ON calendar_events
+		WHEN NEW.title = 'FORCE_INSERT_FAIL'
+		BEGIN
+			SELECT RAISE(ABORT, 'simulated insert failure');
+		END;
+	`).Error; err != nil {
+		t.Fatalf("create failure trigger: %v", err)
+	}
+	_, err = svc.CreateEvent(ctx, domaincal.CreateEventInput{
+		Kind:          storecal.KindReminder,
+		Title:         "FORCE_INSERT_FAIL",
+		BotID:         &botID,
+		RoutineID:     &routineID,
+		StartsAt:      now.Add(5 * time.Hour),
+		Timezone:      &tz,
+		Wake:          true,
+		CreatedByKind: storecal.ActorUser,
+		CreatedByID:   "01J00000000000000000ACME01",
+	})
+	if err == nil {
+		t.Fatalf("expected simulated insert error")
+	}
+	if n := countTriggers(); n != 0 {
+		t.Fatalf("CreateEvent failure leaked %d routine_triggers rows", n)
+	}
+}
+
+func TestReminderRunner_RaceAndRetryOnDispatchError(t *testing.T) {
+	now := time.Date(2026, 12, 12, 14, 0, 0, 0, time.UTC)
+	svc, st, _, _ := newTestCalendarEnv(t, now)
+	acmeAcct := "01J0000000000000000000ACME"
+	botID := "01J0SEED0000000000000B0T01"
+	ctx := ports.WithAccount(context.Background(), acmeAcct)
+	insertTestBot(t, st, acmeAcct, botID, "UTC", now)
+
+	// 1. Dispatch error releases reminder back to pending so next tick retries and succeeds.
+	var (
+		mu       sync.Mutex
+		attempts int
+	)
+	svc.SetReminderRunner(domaincal.ReminderRunnerFunc(func(_ context.Context, _ domaincal.ReminderWakeRequest) (string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		attempts++
+		if attempts == 1 {
+			return "", errors.New("runner temporarily unavailable")
+		}
+		return "01J0RUN0000000000000000002", nil
+	}))
+
+	tz := "UTC"
+	ev, err := svc.CreateEvent(ctx, domaincal.CreateEventInput{
+		Kind:                storecal.KindReminder,
+		Title:               "Retryable reminder",
+		BotID:               &botID,
+		StartsAt:            now.Add(15 * time.Minute),
+		Timezone:            &tz,
+		RemindBeforeMinutes: []int{15},
+		CreatedByKind:       storecal.ActorUser,
+		CreatedByID:         "01J00000000000000000ACME01",
+	})
+	if err != nil {
+		t.Fatalf("CreateEvent: %v", err)
+	}
+
+	// First tick: runner errors -> error returned, reminder released back to pending (not counted as fired).
+	r1, err := svc.ProcessDueReminders(context.Background())
+	if err == nil {
+		t.Fatalf("tick 1 expected dispatch error, got nil")
+	}
+	if len(r1) != 0 {
+		t.Fatalf("tick 1 want 0 fired on runner error, got %d", len(r1))
+	}
+	rems, err := st.ListRemindersForEvent(ctx, ev.ID)
+	if err != nil || len(rems) != 1 || rems[0].Status != storecal.ReminderPending {
+		t.Fatalf("after failed dispatch reminder should be pending, got %+v err=%v", rems, err)
+	}
+
+	// Second tick: runner succeeds -> reminder fires and stays fired.
+	r2, err := svc.ProcessDueReminders(context.Background())
+	if err != nil || len(r2) != 1 {
+		t.Fatalf("tick 2 want 1 fired on retry, got %d err=%v", len(r2), err)
+	}
+
+	// 2. Concurrent SetReminderRunner and ProcessDueReminders must be race-free under -race.
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				svc.SetReminderRunner(domaincal.ReminderRunnerFunc(func(_ context.Context, _ domaincal.ReminderWakeRequest) (string, error) {
+					return "01J0RUN0000000000000000003", nil
+				}))
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				_, _ = svc.ProcessDueReminders(context.Background())
+			}
+		}()
+	}
+	wg.Wait()
+}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+	"strings"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -91,13 +92,15 @@ func (s *Service) ProcessDueReminders(ctx context.Context) ([]ReminderFireResult
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	now := s.clock.Now().UTC()
+	now := storecal.NormalizeTS(s.clock.Now())
 	dueList, err := s.store.ListDueReminders(ctx, now, 100)
 	if err != nil {
 		return nil, err
 	}
 
+	runner := s.runner()
 	results := make([]ReminderFireResult, 0, len(dueList))
+	toppedUp := make(map[string]struct{})
 	var errs []error
 	for _, item := range dueList {
 		acctCtx := ports.WithAccount(ctx, item.Reminder.AccountID)
@@ -146,11 +149,14 @@ func (s *Service) ProcessDueReminders(ctx context.Context) ([]ReminderFireResult
 		}
 
 		var runID string
-		if s.reminderRunner != nil {
+		if runner != nil {
 			var runErr error
-			runID, runErr = s.reminderRunner.StartReminderRun(acctCtx, req)
+			runID, runErr = runner.StartReminderRun(acctCtx, req)
 			if runErr != nil {
 				errs = append(errs, runErr)
+				if relErr := s.store.ReleaseReminder(acctCtx, item.Reminder.ID); relErr != nil {
+					errs = append(errs, relErr)
+				}
 				s.logger.ErrorContext(acctCtx, LogEvent,
 					slog.String("account_id", item.Reminder.AccountID),
 					slog.String("bot_id", botID),
@@ -159,6 +165,20 @@ func (s *Service) ProcessDueReminders(ctx context.Context) ([]ReminderFireResult
 					slog.String("outcome", "reminder_dispatch_failed"),
 				)
 				continue
+			}
+		}
+
+		// Rolling top-up for recurring events so occurrences beyond
+		// MaxScheduledReminderOccurrences keep materialising as earlier ones fire.
+		if item.Event.RRule != nil && strings.TrimSpace(*item.Event.RRule) != "" {
+			topKey := item.Reminder.AccountID + ":" + item.Event.ID
+			if _, done := toppedUp[topKey]; !done {
+				toppedUp[topKey] = struct{}{}
+				if nextReminders, bErr := s.buildReminders(item.Event, now); bErr == nil && len(nextReminders) > 0 {
+					if eErr := s.store.EnsureEventReminders(acctCtx, item.Event.ID, nextReminders); eErr != nil {
+						errs = append(errs, eErr)
+					}
+				}
 			}
 		}
 

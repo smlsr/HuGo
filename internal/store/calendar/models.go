@@ -12,8 +12,20 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/hugo-ai/hugo/pkg/ports"
 )
+
+// NormalizeTS normalizes timestamps to UTC with microsecond precision so
+// Postgres TIMESTAMPTZ and SQLite DATETIME round-trips match identically.
+func NormalizeTS(t time.Time) time.Time {
+	return normalizeTS(t)
+}
+
+func normalizeTS(t time.Time) time.Time {
+	return t.UTC().Truncate(time.Microsecond)
+}
 
 // Dialect selects the SQL backend used by Store.
 type Dialect string
@@ -287,7 +299,7 @@ func (e Event) toRow() (EventRow, error) {
 
 	var endsAt *time.Time
 	if e.EndsAt != nil {
-		u := e.EndsAt.UTC()
+		u := normalizeTS(*e.EndsAt)
 		endsAt = &u
 	}
 	return EventRow{
@@ -298,7 +310,7 @@ func (e Event) toRow() (EventRow, error) {
 		Kind:                 strings.TrimSpace(e.Kind),
 		Title:                strings.TrimSpace(e.Title),
 		Notes:                cloneOptStr(e.Notes),
-		StartsAt:             e.StartsAt.UTC(),
+		StartsAt:             normalizeTS(e.StartsAt),
 		EndsAt:               endsAt,
 		AllDay:               e.AllDay,
 		Timezone:             strings.TrimSpace(e.Timezone),
@@ -315,8 +327,8 @@ func (e Event) toRow() (EventRow, error) {
 		CreatedByKind:        strings.TrimSpace(e.CreatedByKind),
 		CreatedByID:          strings.TrimSpace(e.CreatedByID),
 		Version:              e.Version,
-		CreatedAt:            e.CreatedAt.UTC(),
-		UpdatedAt:            e.UpdatedAt.UTC(),
+		CreatedAt:            normalizeTS(e.CreatedAt),
+		UpdatedAt:            normalizeTS(e.UpdatedAt),
 	}, nil
 }
 
@@ -337,7 +349,7 @@ func (r EventRow) toDomain() Event {
 	}
 	var endsAt *time.Time
 	if r.EndsAt != nil {
-		u := r.EndsAt.UTC()
+		u := normalizeTS(*r.EndsAt)
 		endsAt = &u
 	}
 	return Event{
@@ -348,7 +360,7 @@ func (r EventRow) toDomain() Event {
 		Kind:                 strings.TrimSpace(r.Kind),
 		Title:                r.Title,
 		Notes:                cloneOptStr(r.Notes),
-		StartsAt:             r.StartsAt.UTC(),
+		StartsAt:             normalizeTS(r.StartsAt),
 		EndsAt:               endsAt,
 		AllDay:               r.AllDay,
 		Timezone:             strings.TrimSpace(r.Timezone),
@@ -365,23 +377,23 @@ func (r EventRow) toDomain() Event {
 		CreatedByKind:        strings.TrimSpace(r.CreatedByKind),
 		CreatedByID:          strings.TrimSpace(r.CreatedByID),
 		Version:              r.Version,
-		CreatedAt:            r.CreatedAt.UTC(),
-		UpdatedAt:            r.UpdatedAt.UTC(),
+		CreatedAt:            normalizeTS(r.CreatedAt),
+		UpdatedAt:            normalizeTS(r.UpdatedAt),
 	}
 }
 
 func (r ReminderRow) toDomain() Reminder {
 	var firedAt *time.Time
 	if r.FiredAt != nil {
-		u := r.FiredAt.UTC()
+		u := normalizeTS(*r.FiredAt)
 		firedAt = &u
 	}
 	return Reminder{
 		ID:           strings.TrimSpace(r.ID),
 		AccountID:    strings.TrimSpace(r.AccountID),
 		EventID:      strings.TrimSpace(r.EventID),
-		OccurrenceAt: r.OccurrenceAt.UTC(),
-		DueAt:        r.DueAt.UTC(),
+		OccurrenceAt: normalizeTS(r.OccurrenceAt),
+		DueAt:        normalizeTS(r.DueAt),
 		Status:       strings.TrimSpace(r.Status),
 		FiredAt:      firedAt,
 	}
@@ -406,12 +418,17 @@ func cloneOptStr(p *string) *string {
 	return &s
 }
 
-func isMissingTableErr(err error) bool {
+func isMissingRelationErr(dialect Dialect, err error) bool {
 	if err == nil {
 		return false
 	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "no such table") ||
-		strings.Contains(msg, "does not exist") ||
-		errors.Is(err, ports.ErrNotFound)
+	switch dialect {
+	case DialectPostgres:
+		var pgErr *pgconn.PgError
+		return errors.As(err, &pgErr) && pgErr.Code == "42P01"
+	case DialectSQLite:
+		return strings.Contains(strings.ToLower(err.Error()), "no such table")
+	default:
+		return false
+	}
 }

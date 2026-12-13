@@ -3,6 +3,7 @@ package calendar_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -37,7 +38,7 @@ func TestStore_CRUDConcurrencyReadOnlyAndTenantIsolation(t *testing.T) {
 
 	// Create native event.
 	ev, err := st.CreateEvent(acmeCtx, storecal.Event{
-		ID:                  "01J0CAL0000000000000000001",
+		ID:                  "01J0CA10000000000000000001",
 		BotID:               &botID,
 		Kind:                storecal.KindReminder,
 		Title:               "Send Q4 renewal quote",
@@ -141,7 +142,7 @@ func TestStore_CRUDConcurrencyReadOnlyAndTenantIsolation(t *testing.T) {
 
 	// Mirrored MCP entry is read-only (409 on update and cancel).
 	mcpEv, err := st.CreateEvent(acmeCtx, storecal.Event{
-		ID:            "01J0CAL0000000000000000002",
+		ID:            "01J0CA10000000000000000002",
 		BotID:         &botID,
 		Kind:          storecal.KindEvent,
 		Title:         "External Google Calendar invite",
@@ -220,5 +221,217 @@ func TestStore_BotTimezoneLookupAndProjections(t *testing.T) {
 	assigns, err := st.ListProjectedAssignments(acmeCtx, botID)
 	if err != nil || len(assigns) != 1 || assigns[0].Brief != "Close Q4 deck" {
 		t.Fatalf("ListProjectedAssignments: got (%+v, %v)", assigns, err)
+	}
+}
+
+func TestSyncEventReminders_CrossTenantReturnsNotFound(t *testing.T) {
+	now := time.Date(2026, 12, 12, 14, 0, 0, 0, time.UTC)
+	st := openTestStore(t, fakes.NewFakeClock(now))
+	acmeCtx := ports.WithAccount(context.Background(), "01J0000000000000000000ACME")
+	globCtx := ports.WithAccount(context.Background(), "01J0000000000000000000GLOB")
+
+	ev, err := st.CreateEvent(acmeCtx, storecal.Event{
+		ID:            "01J0CA10000000000000000009",
+		Kind:          storecal.KindEvent,
+		Title:         "Acme private event",
+		StartsAt:      now.Add(2 * time.Hour),
+		Timezone:      "UTC",
+		Status:        storecal.StatusScheduled,
+		Source:        storecal.SourceNative,
+		CreatedByKind: storecal.ActorUser,
+		CreatedByID:   "01J00000000000000000ACME01",
+	})
+	if err != nil {
+		t.Fatalf("CreateEvent: %v", err)
+	}
+	if err := st.SyncEventReminders(acmeCtx, ev.ID, []storecal.Reminder{{
+		ID:           "01J0REM0000000000000000009",
+		OccurrenceAt: now.Add(2 * time.Hour),
+		DueAt:        now.Add(time.Hour),
+	}}); err != nil {
+		t.Fatalf("acme SyncEventReminders: %v", err)
+	}
+
+	// Cross-tenant SyncEventReminders and EnsureEventReminders must fail with ports.ErrNotFound.
+	if err := st.SyncEventReminders(globCtx, ev.ID, []storecal.Reminder{{
+		ID:           "01J0REM0000000000000000099",
+		OccurrenceAt: now.Add(2 * time.Hour),
+		DueAt:        now.Add(time.Minute),
+	}}); !errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("cross-tenant SyncEventReminders: want ErrNotFound, got %v", err)
+	}
+	if err := st.EnsureEventReminders(globCtx, ev.ID, []storecal.Reminder{{
+		ID:           "01J0REM0000000000000000098",
+		OccurrenceAt: now.Add(2 * time.Hour),
+		DueAt:        now.Add(time.Minute),
+	}}); !errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("cross-tenant EnsureEventReminders: want ErrNotFound, got %v", err)
+	}
+
+	rems, err := st.ListRemindersForEvent(acmeCtx, ev.ID)
+	if err != nil || len(rems) != 1 || rems[0].ID != "01J0REM0000000000000000009" {
+		t.Fatalf("acme reminders mutated by cross-tenant call: %+v err=%v", rems, err)
+	}
+}
+
+func TestListDueReminders_CancelledEventsDoNotStarveScheduled(t *testing.T) {
+	now := time.Date(2026, 12, 12, 14, 0, 0, 0, time.UTC)
+	st := openTestStore(t, fakes.NewFakeClock(now))
+	acmeAcct := "01J0000000000000000000ACME"
+	acmeCtx := ports.WithAccount(context.Background(), acmeAcct)
+
+	// Insert 150 cancelled events whose pending reminders have earlier due_at than the scheduled event.
+	for i := 0; i < 150; i++ {
+		evID := fmt.Sprintf("01J0CA1CAN000000000000%04d", i)
+		remID := fmt.Sprintf("01J0REMCAN000000000000%04d", i)
+		starts := now.Add(-time.Hour)
+		if _, err := st.CreateEvent(acmeCtx, storecal.Event{
+			ID:            evID,
+			Kind:          storecal.KindReminder,
+			Title:         "Cancelled event",
+			StartsAt:      starts,
+			Timezone:      "UTC",
+			Status:        storecal.StatusCancelled,
+			Source:        storecal.SourceNative,
+			CreatedByKind: storecal.ActorUser,
+			CreatedByID:   "01J00000000000000000ACME01",
+		}); err != nil {
+			t.Fatalf("create cancelled event %d: %v", i, err)
+		}
+		if err := st.DB().Exec(`
+			INSERT INTO calendar_reminders (id, account_id, event_id, occurrence_at, due_at, status)
+			VALUES (?, ?, ?, ?, ?, 'pending')
+		`, remID, acmeAcct, evID, starts, now.Add(-time.Duration(200-i)*time.Minute)).Error; err != nil {
+			t.Fatalf("insert cancelled reminder %d: %v", i, err)
+		}
+	}
+
+	// Insert 1 scheduled event with a later due_at (still <= now).
+	schedID := "01J0CA1SCHED00000000000001"
+	if _, err := st.CreateEvent(acmeCtx, storecal.Event{
+		ID:            schedID,
+		Kind:          storecal.KindReminder,
+		Title:         "Active scheduled event",
+		StartsAt:      now.Add(10 * time.Minute),
+		Timezone:      "UTC",
+		Status:        storecal.StatusScheduled,
+		Source:        storecal.SourceNative,
+		CreatedByKind: storecal.ActorUser,
+		CreatedByID:   "01J00000000000000000ACME01",
+	}); err != nil {
+		t.Fatalf("create scheduled event: %v", err)
+	}
+	if err := st.SyncEventReminders(acmeCtx, schedID, []storecal.Reminder{{
+		ID:           "01J0REMSCHED00000000000001",
+		OccurrenceAt: now.Add(10 * time.Minute),
+		DueAt:        now.Add(-time.Second),
+	}}); err != nil {
+		t.Fatalf("sync scheduled reminder: %v", err)
+	}
+
+	due, err := st.ListDueReminders(context.Background(), now, 100)
+	if err != nil {
+		t.Fatalf("ListDueReminders: %v", err)
+	}
+	if len(due) != 1 || due[0].Event.ID != schedID {
+		t.Fatalf("want 1 scheduled due reminder (not starved by 150 cancelled rows), got %+v", due)
+	}
+}
+
+func TestBotExists_SoftDeletedAndFailClosedOnMissingTable(t *testing.T) {
+	now := time.Date(2026, 12, 12, 14, 0, 0, 0, time.UTC)
+	st := openTestStore(t, fakes.NewFakeClock(now))
+	acmeAcct := "01J0000000000000000000ACME"
+	acmeCtx := ports.WithAccount(context.Background(), acmeAcct)
+	botID := "01J0SEED0000000000000B0T99"
+
+	if err := st.DB().Exec(`
+		INSERT INTO bots (id, account_id, name, instructions, models, placement, approval_mode, memory_on, version, created_at, deleted_at, timezone)
+		VALUES (?, ?, 'deleted-bot', 'prompt', '{}', 'local', 'ask', 1, 1, ?, ?, 'America/Chicago')
+	`, botID, acmeAcct, now, now).Error; err != nil {
+		t.Fatalf("insert soft-deleted bot: %v", err)
+	}
+
+	exists, err := st.BotExists(acmeCtx, botID)
+	if err != nil || exists {
+		t.Fatalf("BotExists soft-deleted bot: got (%v, %v), want (false, nil)", exists, err)
+	}
+	tz, err := st.LookupBotTimezone(acmeCtx, botID)
+	if err != nil || tz != "" {
+		t.Fatalf("LookupBotTimezone soft-deleted bot: got (%q, %v), want (\"\", nil)", tz, err)
+	}
+
+	// Dropping bots table must cause BotExists to fail closed with an error (never return true).
+	if err := st.DB().Exec(`DROP TABLE bots`).Error; err != nil {
+		t.Fatalf("drop bots table: %v", err)
+	}
+	exists, err = st.BotExists(acmeCtx, botID)
+	if err == nil || exists {
+		t.Fatalf("BotExists with missing bots table: want (false, error), got (%v, %v)", exists, err)
+	}
+}
+
+func TestStore_ReleaseReminder_EnsureEventReminders_CancelClearsWakeTrigger(t *testing.T) {
+	now := time.Date(2026, 12, 12, 14, 0, 0, 123456789, time.UTC) // includes sub-microsecond nanos
+	st := openTestStore(t, fakes.NewFakeClock(now))
+	acmeCtx := ports.WithAccount(context.Background(), "01J0000000000000000000ACME")
+	trigID := "01J0TRG0000000000000000099"
+
+	ev, err := st.CreateEvent(acmeCtx, storecal.Event{
+		ID:            "01J0CA10000000000000000055",
+		Kind:          storecal.KindReminder,
+		Title:         "Wake reminder",
+		StartsAt:      now.Add(time.Hour),
+		Timezone:      "UTC",
+		Wake:          true,
+		WakeTriggerID: &trigID,
+		Status:        storecal.StatusScheduled,
+		Source:        storecal.SourceNative,
+		CreatedByKind: storecal.ActorUser,
+		CreatedByID:   "01J00000000000000000ACME01",
+	})
+	if err != nil {
+		t.Fatalf("CreateEvent: %v", err)
+	}
+	if ev.StartsAt.Nanosecond()%1000 != 0 {
+		t.Fatalf("StartsAt not truncated to microsecond: %v", ev.StartsAt)
+	}
+
+	rem := storecal.Reminder{
+		ID:           "01J0REM0000000000000000055",
+		OccurrenceAt: ev.StartsAt,
+		DueAt:        now.Add(-time.Minute),
+	}
+	if err := st.EnsureEventReminders(acmeCtx, ev.ID, []storecal.Reminder{rem}); err != nil {
+		t.Fatalf("EnsureEventReminders first: %v", err)
+	}
+	// Duplicate call with ON CONFLICT DO NOTHING succeeds cleanly.
+	if err := st.EnsureEventReminders(acmeCtx, ev.ID, []storecal.Reminder{rem}); err != nil {
+		t.Fatalf("EnsureEventReminders duplicate: %v", err)
+	}
+
+	won, err := st.ClaimReminder(acmeCtx, rem.ID, now)
+	if err != nil || !won {
+		t.Fatalf("ClaimReminder: won=%v err=%v", won, err)
+	}
+	if err := st.ReleaseReminder(acmeCtx, rem.ID); err != nil {
+		t.Fatalf("ReleaseReminder: %v", err)
+	}
+	// Re-claim succeeds after ReleaseReminder!
+	wonAgain, err := st.ClaimReminder(acmeCtx, rem.ID, now)
+	if err != nil || !wonAgain {
+		t.Fatalf("ClaimReminder after ReleaseReminder: won=%v err=%v", wonAgain, err)
+	}
+
+	cancelled, err := st.CancelEvent(acmeCtx, ev.ID, nil)
+	if err != nil {
+		t.Fatalf("CancelEvent: %v", err)
+	}
+	if cancelled.WakeTriggerID != nil {
+		t.Fatalf("CancelEvent should clear WakeTriggerID, got %q", *cancelled.WakeTriggerID)
+	}
+	reloaded, err := st.GetEvent(acmeCtx, ev.ID)
+	if err != nil || reloaded.WakeTriggerID != nil {
+		t.Fatalf("reloaded event WakeTriggerID want nil, got %v err=%v", reloaded.WakeTriggerID, err)
 	}
 }

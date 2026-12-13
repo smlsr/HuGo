@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -16,6 +18,8 @@ import (
 	"github.com/hugo-ai/hugo/api/gen"
 	authzenforcer "github.com/hugo-ai/hugo/internal/authz/enforcer"
 	authzload "github.com/hugo-ai/hugo/internal/authz/load"
+	localapi "github.com/hugo-ai/hugo/internal/bot/api"
+	botapp "github.com/hugo-ai/hugo/internal/bot/app"
 	kvapi "github.com/hugo-ai/hugo/internal/cloud/api/kv"
 	domainkv "github.com/hugo-ai/hugo/internal/kv"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
@@ -163,9 +167,10 @@ func (h *kvTestHarness) do(t *testing.T, method, target, sub, acct string, body 
 	return rec
 }
 
-// AC1: Given key prefs.tone at version 2, when putBotKV runs with If-Match: 1,
-// then 409 conflict is returned and the stored value is unchanged.
-func TestAC1_PutBotKV_IfMatchConflict409(t *testing.T) {
+// AC1: Given key prefs.tone at version 2, when putBotKV runs with body
+// expected_version=1, then 409 conflict is returned and the stored value is
+// unchanged. Undeclared If-Match headers are ignored (CAS uses body only).
+func TestAC1_PutBotKV_ExpectedVersionConflict409(t *testing.T) {
 	th := newKVTestHarness(t)
 
 	r1 := th.do(t, http.MethodPut, "/api/v1/bots/"+atlasBot+"/kv/prefs.tone", ownerSub, acmeAcct, map[string]any{
@@ -178,20 +183,22 @@ func TestAC1_PutBotKV_IfMatchConflict409(t *testing.T) {
 	}
 
 	r2 := th.do(t, http.MethodPut, "/api/v1/bots/"+atlasBot+"/kv/prefs.tone", ownerSub, acmeAcct, map[string]any{
-		"value":      "executive",
-		"value_type": "string",
-	}, map[string]string{"If-Match": "1"})
+		"value":            "executive",
+		"value_type":       "string",
+		"expected_version": 1,
+	}, nil)
 	if r2.Code != http.StatusOK {
 		t.Fatalf("v2 put status=%d body=%s", r2.Code, r2.Body.String())
 	}
 
-	// Stale If-Match: 1 against version 2 must return 409 and leave value untouched.
+	// Stale expected_version=1 against version 2 must return 409 and leave value untouched.
 	r3 := th.do(t, http.MethodPut, "/api/v1/bots/"+atlasBot+"/kv/prefs.tone", ownerSub, acmeAcct, map[string]any{
-		"value":      "stale",
-		"value_type": "string",
-	}, map[string]string{"If-Match": "1"})
+		"value":            "stale",
+		"value_type":       "string",
+		"expected_version": 1,
+	}, nil)
 	if r3.Code != http.StatusConflict {
-		t.Fatalf("stale If-Match status=%d want 409 body=%s", r3.Code, r3.Body.String())
+		t.Fatalf("stale expected_version status=%d want 409 body=%s", r3.Code, r3.Body.String())
 	}
 
 	got := th.do(t, http.MethodGet, "/api/v1/bots/"+atlasBot+"/kv/prefs.tone", ownerSub, acmeAcct, nil, nil)
@@ -325,4 +332,175 @@ func TestAC4_PinnedUntaintedAuthzAndCrossTenant(t *testing.T) {
 
 func withAcct(acct string) context.Context {
 	return ports.WithAccount(context.Background(), acct)
+}
+
+func TestAuthorize_EmptyPrincipalAccountIDFallback(t *testing.T) {
+	th := newKVTestHarness(t)
+
+	// Principal has empty AccountID; tenant comes from ports.WithAccount(ctx, acmeAcct).
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/kv", nil)
+	ctx := ports.WithAccount(req.Context(), acmeAcct)
+	ctx = authzenforcer.WithPrincipal(ctx, authzenforcer.Principal{
+		Subject:   ownerSub,
+		AccountID: "",
+	})
+	rec := httptest.NewRecorder()
+	th.router.ServeHTTP(rec, req.WithContext(ctx))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("owner with empty principal.AccountID + ports.WithAccount(acme): got %d want 200; body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Denied persona with empty principal.AccountID still evaluates against acme domain and returns 403.
+	denyReq := httptest.NewRequest(http.MethodGet, "/api/v1/kv", nil)
+	denyCtx := ports.WithAccount(denyReq.Context(), acmeAcct)
+	denyCtx = authzenforcer.WithPrincipal(denyCtx, authzenforcer.Principal{
+		Subject:   approvSub,
+		AccountID: "",
+	})
+	denyRec := httptest.NewRecorder()
+	th.router.ServeHTTP(denyRec, denyReq.WithContext(denyCtx))
+	if denyRec.Code != http.StatusForbidden {
+		t.Fatalf("approver with empty principal.AccountID + ports.WithAccount(acme): got %d want 403; body=%s", denyRec.Code, denyRec.Body.String())
+	}
+}
+
+func TestWireHugod_TunnelWithoutLocalAPI_401(t *testing.T) {
+	ctx := context.Background()
+	a, err := botapp.New(ctx, botapp.Config{
+		DataDir:          t.TempDir(),
+		SQLiteDSN:        ":memory:",
+		DisableTelemetry: true,
+		Logger:           slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		Registrars:       []func(*botapp.App) error{kvapi.WireHugod},
+	})
+	if err != nil {
+		t.Fatalf("botapp.New: %v", err)
+	}
+	t.Cleanup(func() { _ = a.Close(ctx) })
+
+	req := httptest.NewRequest(http.MethodGet, "http://hugod.local/api/v1/kv", nil)
+	req = req.WithContext(botapp.WithTransport(req.Context(), botapp.TransportTunnel))
+	req.Header.Set(localapi.HeaderActor, ownerSub)
+	req.Header.Set(localapi.HeaderAccount, acmeAcct)
+	req.Header.Set(localapi.HeaderScopes, "kv:read")
+	rec := httptest.NewRecorder()
+	a.Router().ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("tunnel without localapi.Wire: got %d want 401; body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Non-tunnel without localapi.Wire AND without pre-attached IdentityFromContext also fails closed (no user:local synthesis).
+	localReq := httptest.NewRequest(http.MethodGet, "http://hugod.local/api/v1/kv", nil)
+	localReq = localReq.WithContext(botapp.WithTransport(localReq.Context(), botapp.TransportSocket))
+	localReq.Header.Set("Authorization", "Bearer "+a.InstallToken())
+	localRec := httptest.NewRecorder()
+	a.Router().ServeHTTP(localRec, localReq)
+	if localRec.Code != http.StatusUnauthorized {
+		t.Fatalf("socket without localapi.Wire and no attached identity: got %d want 401; body=%s", localRec.Code, localRec.Body.String())
+	}
+}
+
+func TestWireHugod_PreservesAttachedIdentity(t *testing.T) {
+	ctx := context.Background()
+	// Register WireHugod WITHOUT localapi.Wire (or before localapi.Wire) and pass an attached owner identity for acmeAcct.
+	a, err := botapp.New(ctx, botapp.Config{
+		DataDir:          t.TempDir(),
+		SQLiteDSN:        ":memory:",
+		DisableTelemetry: true,
+		Logger:           slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		Registrars:       []func(*botapp.App) error{kvapi.WireHugod, localapi.Wire},
+	})
+	if err != nil {
+		t.Fatalf("botapp.New: %v", err)
+	}
+	t.Cleanup(func() { _ = a.Close(ctx) })
+
+	// Pre-attached identity for acmeAcct must NOT be overwritten to DefaultAccountID.
+	putReq := httptest.NewRequest(http.MethodPut, "http://hugod.local/api/v1/kv/org.preserved", bytes.NewBufferString(`{"value":"ok","value_type":"string"}`))
+	putReq.Header.Set("Content-Type", "application/json")
+	putReq.Header.Set("Authorization", "Bearer "+a.InstallToken())
+	putCtx := botapp.WithTransport(putReq.Context(), botapp.TransportSocket)
+	putCtx = localapi.WithIdentity(putCtx, localapi.Identity{
+		Actor:     ownerSub,
+		AccountID: acmeAcct,
+		Transport: botapp.TransportSocket,
+		IsOwner:   true,
+	})
+	putRec := httptest.NewRecorder()
+	a.Router().ServeHTTP(putRec, putReq.WithContext(putCtx))
+	if putRec.Code != http.StatusOK {
+		t.Fatalf("PUT with attached identity: got %d want 200; body=%s", putRec.Code, putRec.Body.String())
+	}
+	var entry gen.KVEntry
+	if err := json.Unmarshal(putRec.Body.Bytes(), &entry); err != nil {
+		t.Fatalf("decode entry: %v", err)
+	}
+	wantActorID := strings.TrimPrefix(ownerSub, "user:")
+	if entry.UpdatedById == nil || *entry.UpdatedById != wantActorID {
+		t.Fatalf("attached actor not preserved: got updated_by_id=%v want %s", entry.UpdatedById, wantActorID)
+	}
+
+	// Verify entry was persisted under acmeAcct (NOT localapi.DefaultAccountID):
+	// default local socket caller must get 404, while acmeAcct caller gets 200.
+	defaultProbe := httptest.NewRequest(http.MethodGet, "http://hugod.local/api/v1/kv/org.preserved", nil)
+	defaultProbe.Header.Set("Authorization", "Bearer "+a.InstallToken())
+	defaultProbe = defaultProbe.WithContext(botapp.WithTransport(defaultProbe.Context(), botapp.TransportSocket))
+	defaultRec := httptest.NewRecorder()
+	a.Router().ServeHTTP(defaultRec, defaultProbe)
+	if defaultRec.Code != http.StatusNotFound {
+		t.Fatalf("default account probing acmeAcct entry: got %d want 404; body=%s", defaultRec.Code, defaultRec.Body.String())
+	}
+
+	acmeProbe := httptest.NewRequest(http.MethodGet, "http://hugod.local/api/v1/kv/org.preserved", nil)
+	acmeProbe.Header.Set("Authorization", "Bearer "+a.InstallToken())
+	acmeProbeCtx := localapi.WithIdentity(botapp.WithTransport(acmeProbe.Context(), botapp.TransportSocket), localapi.Identity{
+		Actor:     ownerSub,
+		AccountID: acmeAcct,
+		Transport: botapp.TransportSocket,
+		IsOwner:   true,
+	})
+	acmeRec := httptest.NewRecorder()
+	a.Router().ServeHTTP(acmeRec, acmeProbe.WithContext(acmeProbeCtx))
+	if acmeRec.Code != http.StatusOK {
+		t.Fatalf("acmeAcct reading own entry: got %d want 200; body=%s", acmeRec.Code, acmeRec.Body.String())
+	}
+}
+
+func TestWireHugod_ScopeDenied_403(t *testing.T) {
+	ctx := context.Background()
+	a, err := botapp.New(ctx, botapp.Config{
+		DataDir:          t.TempDir(),
+		SQLiteDSN:        ":memory:",
+		DisableTelemetry: true,
+		Logger:           slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		Registrars:       []func(*botapp.App) error{localapi.Wire, kvapi.WireHugod},
+	})
+	if err != nil {
+		t.Fatalf("botapp.New: %v", err)
+	}
+	t.Cleanup(func() { _ = a.Close(ctx) })
+
+	// Tunnel caller with kv:read succeeds on GET /api/v1/kv (200) and is denied 403 on PUT /api/v1/kv/{key} (requires kv:admin).
+	readReq := httptest.NewRequest(http.MethodGet, "http://hugod.local/api/v1/kv", nil)
+	readReq = readReq.WithContext(botapp.WithTransport(readReq.Context(), botapp.TransportTunnel))
+	readReq.Header.Set(localapi.HeaderActor, ownerSub)
+	readReq.Header.Set(localapi.HeaderAccount, acmeAcct)
+	readReq.Header.Set(localapi.HeaderScopes, "kv:read")
+	readRec := httptest.NewRecorder()
+	a.Router().ServeHTTP(readRec, readReq)
+	if readRec.Code != http.StatusOK {
+		t.Fatalf("tunnel kv:read GET /api/v1/kv: got %d want 200; body=%s", readRec.Code, readRec.Body.String())
+	}
+
+	writeReq := httptest.NewRequest(http.MethodPut, "http://hugod.local/api/v1/kv/org.denied", bytes.NewBufferString(`{"value":"x","value_type":"string"}`))
+	writeReq.Header.Set("Content-Type", "application/json")
+	writeReq = writeReq.WithContext(botapp.WithTransport(writeReq.Context(), botapp.TransportTunnel))
+	writeReq.Header.Set(localapi.HeaderActor, ownerSub)
+	writeReq.Header.Set(localapi.HeaderAccount, acmeAcct)
+	writeReq.Header.Set(localapi.HeaderScopes, "kv:read")
+	writeRec := httptest.NewRecorder()
+	a.Router().ServeHTTP(writeRec, writeReq)
+	if writeRec.Code != http.StatusForbidden {
+		t.Fatalf("tunnel kv:read PUT /api/v1/kv/org.denied: got %d want 403; body=%s", writeRec.Code, writeRec.Body.String())
+	}
 }

@@ -80,10 +80,17 @@ type Toolbox struct {
 	audit     AuditRecorder
 }
 
-// NewToolbox constructs a Calendar Toolbox.
+// NewToolbox constructs a Calendar Toolbox. Policy and Audit are required so
+// tool calls always fail closed per DOMAIN-FLOWS.md F2.
 func NewToolbox(cfg ToolboxConfig) (*Toolbox, error) {
 	if cfg.Service == nil {
 		return nil, fmt.Errorf("%w: calendar service is required", ports.ErrInvalidInput)
+	}
+	if cfg.Policy == nil {
+		return nil, fmt.Errorf("%w: calendar policy is required", ports.ErrInvalidInput)
+	}
+	if cfg.Audit == nil {
+		return nil, fmt.Errorf("%w: calendar audit recorder is required", ports.ErrInvalidInput)
 	}
 	return &Toolbox{
 		service:   cfg.Service,
@@ -349,6 +356,13 @@ func (tb *Toolbox) authorizeAndAudit(
 	kind ports.ActionKind,
 	target string,
 ) error {
+	if tb == nil || tb.policy == nil {
+		return fmt.Errorf("%w: policy engine unavailable", ErrPolicyDenied)
+	}
+	if tb.audit == nil {
+		return fmt.Errorf("%w: audit recorder unavailable", ErrAuditUnavailable)
+	}
+
 	// Never pass raw calendar notes/attendees into policy summaries or audit targets.
 	sanitizedCall := ports.ToolCall{
 		ID:        call.ID,
@@ -356,43 +370,36 @@ func (tb *Toolbox) authorizeAndAudit(
 		Arguments: json.RawMessage(fmt.Sprintf(`{"target":%q}`, target)),
 	}
 
-	outcome := ports.PolicyOutcomeAllow
-	reason := "allowed"
-
-	if tb.policy != nil {
-		dec, err := tb.policy.Decide(ctx, ports.PolicyRequest{
-			AccountID:      tc.AccountID,
-			BotID:          tc.BotID,
-			ConversationID: tc.ConversationID,
-			RunID:          tc.RunID,
-			Origin:         tc.Origin,
-			Mode:           tc.Mode,
-			Tainted:        tc.Tainted,
-			Call:           sanitizedCall,
-			Kind:           kind,
-			Target:         target,
-		})
-		if err != nil {
-			return fmt.Errorf("%w: %v", ErrPolicyDenied, err)
-		}
-		outcome = dec.Outcome
-		reason = dec.Reason
+	dec, err := tb.policy.Decide(ctx, ports.PolicyRequest{
+		AccountID:      tc.AccountID,
+		BotID:          tc.BotID,
+		ConversationID: tc.ConversationID,
+		RunID:          tc.RunID,
+		Origin:         tc.Origin,
+		Mode:           tc.Mode,
+		Tainted:        tc.Tainted,
+		Call:           sanitizedCall,
+		Kind:           kind,
+		Target:         target,
+	})
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrPolicyDenied, err)
 	}
+	outcome := dec.Outcome
+	reason := dec.Reason
 
 	// Write audit row BEFORE any side effect (fail-closed per DOMAIN-FLOWS.md F2).
-	if tb.audit != nil {
-		if _, err := tb.audit.Record(ctx, audit.Entry{
-			AccountID: tc.AccountID,
-			Actor:     "bot:" + strings.TrimSpace(tc.BotID),
-			BotID:     tc.BotID,
-			RunID:     tc.RunID,
-			Tool:      call.Name,
-			Kind:      kind,
-			Target:    target,
-			Outcome:   string(outcome),
-		}); err != nil {
-			return fmt.Errorf("%w: %v", ErrAuditUnavailable, err)
-		}
+	if _, err := tb.audit.Record(ctx, audit.Entry{
+		AccountID: tc.AccountID,
+		Actor:     "bot:" + strings.TrimSpace(tc.BotID),
+		BotID:     tc.BotID,
+		RunID:     tc.RunID,
+		Tool:      call.Name,
+		Kind:      kind,
+		Target:    target,
+		Outcome:   string(outcome),
+	}); err != nil {
+		return fmt.Errorf("%w: %v", ErrAuditUnavailable, err)
 	}
 
 	switch outcome {

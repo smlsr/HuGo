@@ -67,10 +67,17 @@ type Toolbox struct {
 	audit     AuditRecorder
 }
 
-// NewToolbox constructs a KV Toolbox.
+// NewToolbox constructs a KV Toolbox. Policy and Audit are required so tool
+// calls always fail closed per DOMAIN-FLOWS.md F2.
 func NewToolbox(cfg ToolboxConfig) (*Toolbox, error) {
 	if cfg.Service == nil {
 		return nil, fmt.Errorf("%w: kv service is required", ports.ErrInvalidInput)
+	}
+	if cfg.Policy == nil {
+		return nil, fmt.Errorf("%w: kv policy is required", ports.ErrInvalidInput)
+	}
+	if cfg.Audit == nil {
+		return nil, fmt.Errorf("%w: kv audit recorder is required", ports.ErrInvalidInput)
 	}
 	return &Toolbox{
 		service:   cfg.Service,
@@ -144,6 +151,9 @@ type kvListArgs struct {
 // audit logging.
 func (tb *Toolbox) Execute(ctx context.Context, tc ToolContext, call ports.ToolCall) ports.ToolOutput {
 	out := ports.ToolOutput{ToolCallID: call.ID, ToolName: call.Name}
+	if tb == nil || tb.service == nil {
+		return toolError(out, "internal_error", "kv toolbox not initialized")
+	}
 	if strings.TrimSpace(tc.AccountID) != "" {
 		ctx = ports.WithAccount(ctx, strings.TrimSpace(tc.AccountID))
 	}
@@ -305,6 +315,13 @@ func (tb *Toolbox) authorizeAndAudit(
 	target string,
 	forceAsk bool,
 ) error {
+	if tb == nil || tb.policy == nil {
+		return fmt.Errorf("%w: policy engine unavailable", ErrPolicyDenied)
+	}
+	if tb.audit == nil {
+		return fmt.Errorf("%w: audit recorder unavailable", ErrAuditUnavailable)
+	}
+
 	// Never pass raw arguments (which carry KV values) into policy summaries or audit targets.
 	sanitizedCall := ports.ToolCall{
 		ID:        call.ID,
@@ -312,35 +329,23 @@ func (tb *Toolbox) authorizeAndAudit(
 		Arguments: json.RawMessage(fmt.Sprintf(`{"target":%q}`, target)),
 	}
 
-	outcome := ports.PolicyOutcomeAllow
-	reason := "allowed"
-
-	if tb.policy != nil {
-		dec, err := tb.policy.Decide(ctx, ports.PolicyRequest{
-			AccountID:      tc.AccountID,
-			BotID:          tc.BotID,
-			ConversationID: tc.ConversationID,
-			RunID:          tc.RunID,
-			Origin:         tc.Origin,
-			Mode:           tc.Mode,
-			Tainted:        tc.Tainted,
-			Call:           sanitizedCall,
-			Kind:           kind,
-			Target:         target,
-		})
-		if err != nil {
-			return fmt.Errorf("%w: %v", ErrPolicyDenied, err)
-		}
-		outcome = dec.Outcome
-		reason = dec.Reason
-	} else if kind != ports.ActionKindRead {
-		// Fail closed on side effects when policy engine is absent unless explicitly unconfigured?
-		// Keep policy required for tainted account writes; for normal local writes with nil policy, allow only if not forceAsk.
-		if forceAsk {
-			outcome = ports.PolicyOutcomeAsk
-			reason = "tainted write to account namespace requires approval"
-		}
+	dec, err := tb.policy.Decide(ctx, ports.PolicyRequest{
+		AccountID:      tc.AccountID,
+		BotID:          tc.BotID,
+		ConversationID: tc.ConversationID,
+		RunID:          tc.RunID,
+		Origin:         tc.Origin,
+		Mode:           tc.Mode,
+		Tainted:        tc.Tainted,
+		Call:           sanitizedCall,
+		Kind:           kind,
+		Target:         target,
+	})
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrPolicyDenied, err)
 	}
+	outcome := dec.Outcome
+	reason := dec.Reason
 
 	if forceAsk && outcome == ports.PolicyOutcomeAllow {
 		outcome = ports.PolicyOutcomeAsk
@@ -348,19 +353,17 @@ func (tb *Toolbox) authorizeAndAudit(
 	}
 
 	// Write audit row BEFORE side-effect dispatch (F2).
-	if tb.audit != nil {
-		if _, err := tb.audit.Record(ctx, audit.Entry{
-			AccountID: tc.AccountID,
-			Actor:     "bot:" + strings.TrimSpace(tc.BotID),
-			BotID:     tc.BotID,
-			RunID:     tc.RunID,
-			Tool:      call.Name,
-			Kind:      kind,
-			Target:    target,
-			Outcome:   string(outcome),
-		}); err != nil {
-			return fmt.Errorf("%w: %v", ErrAuditUnavailable, err)
-		}
+	if _, err := tb.audit.Record(ctx, audit.Entry{
+		AccountID: tc.AccountID,
+		Actor:     "bot:" + strings.TrimSpace(tc.BotID),
+		BotID:     tc.BotID,
+		RunID:     tc.RunID,
+		Tool:      call.Name,
+		Kind:      kind,
+		Target:    target,
+		Outcome:   string(outcome),
+	}); err != nil {
+		return fmt.Errorf("%w: %v", ErrAuditUnavailable, err)
 	}
 
 	switch outcome {

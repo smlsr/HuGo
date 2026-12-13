@@ -374,6 +374,7 @@ func (h *Handler) authorize(
 		httpx.ErrorContext(w, ctx, http.StatusUnauthorized, httpx.CodeInvalidCredentials, errors.New("account context required"))
 		return nil, authzenforcer.Principal{}, "", false
 	}
+	principal.AccountID = accountID
 
 	entry, hasEntry := gen.OperationAuthzTable[operation]
 	if !hasEntry {
@@ -814,7 +815,7 @@ func WireHugod(a *botapp.App) error {
 
 	h, err := NewHandler(Config{
 		Service:           svc,
-		EnforcerInterface: allowAllEnforcer{},
+		EnforcerInterface: hugodEnforcer{app: a},
 		Clock:             a.Clock,
 		Logger:            a.Logger,
 		Telemetry:         a.Telemetry,
@@ -848,9 +849,6 @@ func WireHugod(a *botapp.App) error {
 	sub.Patch("/api/v1/calendar/events/{eventId}", wrapper.UpdateCalendarEvent)
 	sub.Post("/api/v1/calendar/events/{eventId}/cancel", wrapper.CancelCalendarEvent)
 
-	localSrv := localapi.FromApp(a)
-	fallbackIdentity := localapi.IdentityMiddleware(localapi.DefaultAccountID, a.Logger)
-
 	a.AddAPIMiddleware(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			rctx := chi.RouteContext(r.Context())
@@ -866,39 +864,54 @@ func WireHugod(a *botapp.App) error {
 				next.ServeHTTP(w, r)
 				return
 			}
-			dispatch := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				act := "read"
-				for _, e := range gen.OperationAuthzTable {
-					if strings.EqualFold(e.Method, key.Method) && e.Path == key.Path {
-						act = e.Act
-						break
-					}
+
+			var (
+				authzEntry gen.OperationAuthz
+				hasAuthz   bool
+			)
+			for _, e := range gen.OperationAuthzTable {
+				if strings.EqualFold(e.Method, key.Method) && e.Path == key.Path {
+					authzEntry = e
+					hasAuthz = true
+					break
 				}
+			}
+			if !hasAuthz {
+				httpx.ErrorContext(w, r.Context(), http.StatusInternalServerError, httpx.CodeInternal, errors.New("operation missing authz metadata"))
+				return
+			}
+
+			dispatch := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				ls := localapi.FromApp(a)
 				var ident localapi.Identity
-				if localSrv != nil {
+				if ls != nil {
 					var authErr error
-					ident, authErr = localSrv.Authorize(r.Context(), "calendar", act)
+					ident, authErr = ls.Authorize(r.Context(), authzEntry.Obj, authzEntry.Act)
 					if authErr != nil {
-						if errors.Is(authErr, localapi.ErrUnauthenticated) {
-							httpx.ErrorContext(w, r.Context(), http.StatusUnauthorized, httpx.CodeInvalidCredentials, errors.New("authentication required"))
-							return
-						}
-						httpx.ErrorContext(w, r.Context(), http.StatusForbidden, httpx.CodeForbidden, errors.New("forbidden"))
+						writeHugodAuthError(w, r, authErr)
 						return
 					}
 				} else {
-					ident = localapi.Identity{
-						AccountID: localapi.DefaultAccountID,
-						Actor:     "user:local",
+					if botapp.TransportFromContext(r.Context()) == botapp.TransportTunnel {
+						writeHugodAuthError(w, r, localapi.ErrUnauthenticated)
+						return
+					}
+					var hasIdent bool
+					ident, hasIdent = localapi.IdentityFromContext(r.Context())
+					if !hasIdent || ident.Transport == botapp.TransportTunnel {
+						writeHugodAuthError(w, r, localapi.ErrUnauthenticated)
+						return
+					}
+					if !ident.IsOwner {
+						writeHugodAuthError(w, r, localapi.ErrForbidden)
+						return
 					}
 				}
 				acct := strings.TrimSpace(ident.AccountID)
-				if acct == "" {
-					acct = localapi.DefaultAccountID
-				}
 				subID := strings.TrimSpace(ident.Actor)
-				if subID == "" {
-					subID = "user:local"
+				if acct == "" || subID == "" {
+					writeHugodAuthError(w, r, localapi.ErrUnauthenticated)
+					return
 				}
 				p := authzenforcer.Principal{
 					Subject:   subID,
@@ -907,15 +920,69 @@ func WireHugod(a *botapp.App) error {
 				ctx := authzenforcer.WithPrincipal(ports.WithAccount(r.Context(), acct), p)
 				sub.ServeHTTP(w, r.WithContext(ctx))
 			})
-			fallbackIdentity(dispatch).ServeHTTP(w, r)
+
+			if _, hasIdent := localapi.IdentityFromContext(r.Context()); hasIdent {
+				dispatch.ServeHTTP(w, r)
+				return
+			}
+			if ls := localapi.FromApp(a); ls != nil {
+				ls.IdentityMiddleware()(dispatch).ServeHTTP(w, r)
+				return
+			}
+			dispatch.ServeHTTP(w, r)
 		})
 	})
 
 	return nil
 }
 
-type allowAllEnforcer struct{}
+type hugodEnforcer struct {
+	app *botapp.App
+}
 
-func (allowAllEnforcer) Enforce(context.Context, string, string, string, string) (bool, error) {
+func (e hugodEnforcer) Enforce(ctx context.Context, _sub, _dom, obj, act string) (bool, error) {
+	if ls := localapi.FromApp(e.app); ls != nil {
+		_, err := ls.Authorize(ctx, obj, act)
+		if err == nil {
+			return true, nil
+		}
+		if errors.Is(err, localapi.ErrForbidden) || errors.Is(err, localapi.ErrUnauthenticated) {
+			return false, nil
+		}
+		return false, err
+	}
+	if botapp.TransportFromContext(ctx) == botapp.TransportTunnel {
+		return false, nil
+	}
+	ident, ok := localapi.IdentityFromContext(ctx)
+	if !ok || !ident.IsOwner || ident.Transport == botapp.TransportTunnel {
+		return false, nil
+	}
 	return true, nil
+}
+
+func writeHugodAuthError(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, localapi.ErrUnauthenticated):
+		w.Header().Set("WWW-Authenticate", `Bearer realm="hugod"`)
+		httpx.WriteProblem(w, httpx.Problem{
+			Type:    httpx.DefaultProblemType,
+			Title:   http.StatusText(http.StatusUnauthorized),
+			Status:  http.StatusUnauthorized,
+			Code:    httpx.CodeInvalidCredentials,
+			Detail:  "authentication required",
+			TraceID: httpx.TraceIDFromContext(r.Context()),
+		})
+	case errors.Is(err, localapi.ErrForbidden):
+		httpx.WriteProblem(w, httpx.Problem{
+			Type:    httpx.DefaultProblemType,
+			Title:   http.StatusText(http.StatusForbidden),
+			Status:  http.StatusForbidden,
+			Code:    httpx.CodeForbidden,
+			Detail:  "insufficient permissions",
+			TraceID: httpx.TraceIDFromContext(r.Context()),
+		})
+	default:
+		httpx.FromError(w, r, err)
+	}
 }
