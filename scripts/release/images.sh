@@ -6,7 +6,7 @@
 # Usage:
 #   scripts/release/images.sh [--push] [--images csv] [--out FILE]
 #     [--repo IMAGE_REPO] [--project GCP_PROJECT] [--region GCP_REGION]
-#     [--ar-repo REPO_ID] [--platforms linux/amd64,linux/arm64]
+#     [--ar-repo REPO_ID] [--platforms linux/amd64,linux/arm64] [--jobs N]
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -23,6 +23,15 @@ gcp_region="${REGION:-${GCP_REGION:-us-central1}}"
 ar_repo="${AR_REPO:-hugo}"
 platforms="${PLATFORMS:-linux/amd64,linux/arm64}"
 images_csv="${IMAGES:-}"
+image_build_jobs=""
+image_build_jobs_explicit=0
+if [ -n "${IMAGE_BUILD_JOBS:-}" ]; then
+  image_build_jobs="${IMAGE_BUILD_JOBS}"
+  image_build_jobs_explicit=1
+elif [ -n "${IMAGE_BUILD_CONCURRENCY:-}" ]; then
+  image_build_jobs="${IMAGE_BUILD_CONCURRENCY}"
+  image_build_jobs_explicit=1
+fi
 docker_bin="${DOCKER_BIN:-docker}"
 cosign_bin="${COSIGN_BIN:-cosign}"
 cosign_key="${COSIGN_KEY:-}"
@@ -31,7 +40,10 @@ usage() {
   cat >&2 <<'EOF'
 usage: scripts/release/images.sh [--push] [--images csv] [--out FILE]
        [--repo IMAGE_REPO] [--project GCP_PROJECT] [--region GCP_REGION]
-       [--ar-repo REPO_ID] [--platforms linux/amd64,linux/arm64]
+       [--ar-repo REPO_ID] [--platforms linux/amd64,linux/arm64] [--jobs N]
+
+Concurrency env vars: IMAGE_BUILD_JOBS or IMAGE_BUILD_CONCURRENCY (overridden by --jobs/-j).
+Default auto-scales by free disk space: 4 (>=25 GiB), 2 (10-24 GiB), 1 (<10 GiB).
 EOF
 }
 
@@ -80,6 +92,12 @@ while [ $# -gt 0 ]; do
       platforms="$2"
       shift 2
       ;;
+    --jobs|-j)
+      [ $# -ge 2 ] && [ -n "$2" ] || { usage; exit 2; }
+      image_build_jobs="$2"
+      image_build_jobs_explicit=1
+      shift 2
+      ;;
     -h|--help)
       usage
       exit 0
@@ -92,8 +110,48 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+detect_free_disk_gb() {
+  if [ -n "${HUGO_IMAGES_FREE_DISK_GB:-}" ]; then
+    if [[ "${HUGO_IMAGES_FREE_DISK_GB}" =~ ^[0-9]+$ ]]; then
+      printf '%s\n' "${HUGO_IMAGES_FREE_DISK_GB}"
+      return 0
+    fi
+    return 1
+  fi
+  local probe_dir="$REPO_ROOT"
+  if [ -d /var/lib/docker ] && [ -r /var/lib/docker ]; then
+    probe_dir="/var/lib/docker"
+  elif [ ! -d "$probe_dir" ]; then
+    probe_dir="${TMPDIR:-/tmp}"
+  fi
+  local avail_kb=""
+  avail_kb="$(df -Pk "$probe_dir" 2>/dev/null | awk 'NR==2 {print $4}')" || true
+  if [[ "$avail_kb" =~ ^[0-9]+$ ]]; then
+    printf '%s\n' "$((avail_kb / 1048576))"
+    return 0
+  fi
+  return 1
+}
+
 if [ "$push_mode" != "0" ] && [ "$push_mode" != "1" ]; then
   echo "error: PUSH must be 0 or 1 (got '$push_mode')" >&2
+  exit 2
+fi
+if [ "$image_build_jobs_explicit" -eq 0 ]; then
+  image_build_jobs=4
+  free_disk_gb=""
+  if free_disk_gb="$(detect_free_disk_gb)"; then
+    if [ "$free_disk_gb" -lt 10 ]; then
+      image_build_jobs=1
+      printf '[images] free disk %s GiB (< 10 GiB); auto-capping concurrency to 1 (override via IMAGE_BUILD_JOBS, IMAGE_BUILD_CONCURRENCY, or --jobs)\n' "$free_disk_gb" >&2
+    elif [ "$free_disk_gb" -lt 25 ]; then
+      image_build_jobs=2
+      printf '[images] free disk %s GiB (< 25 GiB); auto-capping concurrency to 2 (override via IMAGE_BUILD_JOBS, IMAGE_BUILD_CONCURRENCY, or --jobs)\n' "$free_disk_gb" >&2
+    fi
+  fi
+fi
+if ! [[ "$image_build_jobs" =~ ^[1-9][0-9]*$ ]]; then
+  echo "error: IMAGE_BUILD_JOBS/IMAGE_BUILD_CONCURRENCY/--jobs must be a positive integer (got '$image_build_jobs')" >&2
   exit 2
 fi
 
@@ -259,28 +317,38 @@ normalize_sha256_digest() {
   printf '%s\n' "$raw"
 }
 
-image_records=()
-
-for name in "${selected_images[@]}"; do
-  dockerfile=""
-  extra_build_args=()
+dockerfile_for_image() {
+  local name="$1"
   if [ "$name" = "web" ]; then
-    dockerfile="$REPO_ROOT/deploy/docker/web.Dockerfile"
+    printf '%s\n' "$REPO_ROOT/deploy/docker/web.Dockerfile"
   else
-    dockerfile="$REPO_ROOT/deploy/docker/go.Dockerfile"
-    extra_build_args+=(--build-arg "BIN=${name}")
+    printf '%s\n' "$REPO_ROOT/deploy/docker/go.Dockerfile"
   fi
+}
 
+# Fail fast if any requested Dockerfile is missing before launching parallel workers.
+for name in "${selected_images[@]}"; do
+  dockerfile="$(dockerfile_for_image "$name")"
   if [ ! -f "$dockerfile" ]; then
     echo "error: Dockerfile not found for image '$name': $dockerfile" >&2
     exit 1
+  fi
+done
+
+build_one_image() {
+  local name="$1"
+  local record_file="$2"
+  local dockerfile extra_build_args=() tag_ref digest digest_ref
+  dockerfile="$(dockerfile_for_image "$name")"
+  if [ "$name" != "web" ]; then
+    extra_build_args+=(--build-arg "BIN=${name}")
   fi
 
   tag_ref="${image_repo}/${name}:${version}"
   digest=""
 
   if [ "$push_mode" = "1" ]; then
-    meta_file="$work_dir/${name}.metadata.json"
+    local meta_file="$work_dir/${name}.metadata.json"
     "$docker_bin" buildx build \
       --platform "$platforms" \
       --file "$dockerfile" \
@@ -297,7 +365,7 @@ for name in "${selected_images[@]}"; do
 
     if [ ! -s "$meta_file" ]; then
       echo "error: buildx did not write metadata file for image '$name': $meta_file" >&2
-      exit 1
+      return 1
     fi
     digest="$(extract_metadata_digest "$meta_file")"
     digest_ref="${image_repo}/${name}@${digest}"
@@ -308,8 +376,8 @@ for name in "${selected_images[@]}"; do
       "$cosign_bin" sign --yes "$digest_ref"
     fi
   else
-    iid_file="$work_dir/${name}.iid"
-    "$docker_bin" build \
+    local iid_file="$work_dir/${name}.iid"
+    DOCKER_BUILDKIT=1 "$docker_bin" build \
       --file "$dockerfile" \
       "${extra_build_args[@]+"${extra_build_args[@]}"}" \
       --build-arg "VERSION=${version}" \
@@ -321,6 +389,7 @@ for name in "${selected_images[@]}"; do
       --iidfile "$iid_file" \
       "$REPO_ROOT"
 
+    local raw_id
     if [ -s "$iid_file" ]; then
       raw_id="$(cat "$iid_file")"
     else
@@ -330,8 +399,81 @@ for name in "${selected_images[@]}"; do
     digest_ref="${image_repo}/${name}@${digest}"
   fi
 
-  image_records+=("${name}=${digest_ref}")
-done
+  printf '%s=%s\n' "$name" "$digest_ref" > "$record_file"
+}
+
+image_records=()
+
+if [ "$image_build_jobs" -eq 1 ] || [ "${#selected_images[@]}" -le 1 ]; then
+  for name in "${selected_images[@]}"; do
+    rec_file="$work_dir/${name}.record"
+    build_one_image "$name" "$rec_file"
+    image_records+=("$(cat "$rec_file")")
+  done
+else
+  printf '[images] building %d image(s) concurrently (jobs=%s, push=%s)\n' \
+    "${#selected_images[@]}" "$image_build_jobs" "$push_mode"
+  build_pids=()
+  active_pids=()
+  for i in "${!selected_images[@]}"; do
+    while [ "${#active_pids[@]}" -ge "$image_build_jobs" ]; do
+      next_active=()
+      for apid in "${active_pids[@]}"; do
+        if kill -0 "$apid" 2>/dev/null; then
+          next_active+=("$apid")
+        fi
+      done
+      active_pids=("${next_active[@]+"${next_active[@]}"}")
+      [ "${#active_pids[@]}" -ge "$image_build_jobs" ] && sleep 0.05
+    done
+    name="${selected_images[$i]}"
+    rec_file="$work_dir/${name}.record"
+    log_file="$work_dir/${name}.log"
+    ( build_one_image "$name" "$rec_file" ) > "$log_file" 2>&1 &
+    pid=$!
+    build_pids[$i]="$pid"
+    active_pids+=("$pid")
+  done
+
+  build_rcs=()
+  first_fail_rc=0
+  for i in "${!selected_images[@]}"; do
+    rc=0
+    set +e
+    wait "${build_pids[$i]}"
+    rc=$?
+    set -e
+    build_rcs[$i]="$rc"
+    if [ "$rc" -ne 0 ] && [ "$first_fail_rc" -eq 0 ]; then
+      first_fail_rc="$rc"
+    fi
+  done
+
+  for i in "${!selected_images[@]}"; do
+    name="${selected_images[$i]}"
+    log_file="$work_dir/${name}.log"
+    if [ "${build_rcs[$i]}" -ne 0 ]; then
+      printf '=== [images] FAIL %s (exit %s) ===\n' "$name" "${build_rcs[$i]}" >&2
+      [ -f "$log_file" ] && cat "$log_file" >&2
+    elif [ -s "$log_file" ]; then
+      printf '=== [images] %s ===\n' "$name"
+      cat "$log_file"
+    fi
+  done
+
+  if [ "$first_fail_rc" -ne 0 ]; then
+    exit "$first_fail_rc"
+  fi
+
+  for name in "${selected_images[@]}"; do
+    rec_file="$work_dir/${name}.record"
+    if [ ! -s "$rec_file" ]; then
+      echo "error: missing build record for image '$name'" >&2
+      exit 1
+    fi
+    image_records+=("$(cat "$rec_file")")
+  done
+fi
 
 out_parent="$(dirname "$out_file")"
 mkdir -p "$out_parent"
