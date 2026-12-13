@@ -267,6 +267,7 @@ func EnsureBootstrapAdminOnStartup(ctx context.Context, db *sql.DB, isPostgres b
 		return false, err
 	}
 
+	casbinChanged := false
 	hasCasbin, err := sqlTableExistsTx(ctx, tx, isPostgres, "casbin_rule")
 	if err != nil {
 		return false, err
@@ -292,6 +293,7 @@ func EnsureBootstrapAdminOnStartup(ctx context.Context, db *sql.DB, isPostgres b
 				}
 				if opChanged {
 					changed = true
+					casbinChanged = true
 				}
 				var acmeGrantCount int
 				if gErr := tx.QueryRowContext(ctx,
@@ -304,9 +306,19 @@ func EnsureBootstrapAdminOnStartup(ctx context.Context, db *sql.DB, isPostgres b
 					}
 					if owChanged {
 						changed = true
+						casbinChanged = true
 					}
 				}
 			}
+		}
+	}
+
+	if casbinChanged && isPostgres {
+		if _, err := tx.ExecContext(ctx,
+			"SELECT pg_notify($1, $2)",
+			authzgrants.DefaultNotifyChannel, "bootstrap_admin",
+		); err != nil {
+			return false, fmt.Errorf("seed: pg_notify bootstrap casbin policy: %w", err)
 		}
 	}
 
@@ -349,6 +361,17 @@ func UpsertBootstrapAdminTx(ctx context.Context, tx *sql.Tx, isPostgres bool, op
 	pw := ResolveBootstrapAdminPassword(ctx, opts)
 	if pw == "" {
 		return false, nil
+	}
+
+	// Serialize concurrent replica startups and `cloud-seed` runs on PostgreSQL
+	// so multi-replica rollouts never race on users/accounts/credentials/casbin_rule.
+	if isPostgres {
+		if _, err := tx.ExecContext(ctx,
+			"SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+			"hugo:bootstrap_admin",
+		); err != nil {
+			return false, fmt.Errorf("seed: bootstrap admin advisory lock: %w", err)
+		}
 	}
 
 	email := DefaultBootstrapAdminEmail

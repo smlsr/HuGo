@@ -74,6 +74,10 @@ deploy/terraform/envs/*/backend.hcl
 deploy/terraform/envs/*/terraform.tfvars
 deploy/terraform/envs/*/*.auto.tfvars
 
+# Python bytecode caches
+__pycache__/
+*.py[cod]
+
 # Editor/IDE
 # .idea/
 # .vscode/

@@ -55,16 +55,29 @@ func wireBootstrapAdmin(a *app.App) {
 		}
 		return
 	}
-	if changed {
-		type policyReloader interface {
-			ReloadPolicy(context.Context) error
-		}
-		if rawEnf, ok := a.Repos.Lookup("authz.enforcer"); ok {
-			if r, ok := rawEnf.(policyReloader); ok && r != nil {
-				_ = r.ReloadPolicy(ctx)
-			}
-		} else if r, ok := a.Enforcer.(policyReloader); ok && r != nil {
+	type policyReloader interface {
+		ReloadPolicy(context.Context) error
+	}
+	type policyNotifier interface {
+		NotifyChange(context.Context) error
+	}
+	var enf any
+	if rawEnf, ok := a.Repos.Lookup("authz.enforcer"); ok && rawEnf != nil {
+		enf = rawEnf
+	} else if a.Enforcer != nil {
+		enf = a.Enforcer
+	}
+	// Reload local Casbin policy whenever bootstrap provisioning ran cleanly
+	// (even if a peer replica won the advisory lock milliseconds earlier), and
+	// broadcast NotifyChange when this replica mutated rows.
+	if changed || (isPostgres && !strings.EqualFold(a.Config.Env, "local") && !strings.EqualFold(a.Config.Env, "test")) {
+		if r, ok := enf.(policyReloader); ok && r != nil {
 			_ = r.ReloadPolicy(ctx)
+		}
+	}
+	if changed {
+		if n, ok := enf.(policyNotifier); ok && n != nil {
+			_ = n.NotifyChange(ctx)
 		}
 		if a.Logger != nil {
 			a.Logger.LogAttrs(ctx, slog.LevelInfo, "seed.bootstrap_admin",

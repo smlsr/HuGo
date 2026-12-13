@@ -487,7 +487,7 @@ func (s *Store) CreateSignupUser(
 		if s.isPostgres {
 			if err := tx.Exec(
 				"SELECT pg_advisory_xact_lock(hashtextextended(?, 0))",
-				"hugo:signup:"+in.Email,
+				"hugo:signup:email:"+in.Email,
 			).Error; err != nil {
 				return fmt.Errorf("password: signup advisory lock: %w", err)
 			}
@@ -502,7 +502,22 @@ func (s *Store) CreateSignupUser(
 			return ErrEmailConflict
 		}
 
-		// 2. Resolve username: reject conflict if explicitly requested, else derive unique slug.
+		// 2. Resolve username: lock username namespace for both explicit and
+		// derived usernames (strict disjoint order: email -> username) so
+		// concurrent sign-ups never race on the unique username index.
+		usernameLockKey := in.Username
+		if !in.ExplicitUsername {
+			usernameLockKey = deriveBaseUsername(in.Email)
+		}
+		if s.isPostgres && usernameLockKey != "" {
+			if err := tx.Exec(
+				"SELECT pg_advisory_xact_lock(hashtextextended(?, 0))",
+				"hugo:signup:username:"+usernameLockKey,
+			).Error; err != nil {
+				return fmt.Errorf("password: signup username advisory lock: %w", err)
+			}
+		}
+
 		chosenUsername := in.Username
 		if in.ExplicitUsername {
 			var userCount int64
@@ -513,15 +528,7 @@ func (s *Store) CreateSignupUser(
 				return ErrUsernameConflict
 			}
 		} else {
-			base := deriveBaseUsername(in.Email)
-			if s.isPostgres {
-				if err := tx.Exec(
-					"SELECT pg_advisory_xact_lock(hashtextextended(?, 0))",
-					"hugo:signup:username:"+base,
-				).Error; err != nil {
-					return fmt.Errorf("password: signup username advisory lock: %w", err)
-				}
-			}
+			base := usernameLockKey
 			chosenUsername = base
 			for attempt := 0; attempt < 5; attempt++ {
 				var cnt int64
