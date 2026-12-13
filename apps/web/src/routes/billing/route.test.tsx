@@ -778,12 +778,14 @@ describe('WEB-BILLING (S23: Billing and usage + CR-012)', () => {
     expect(screen.queryByTestId('budget-save')).not.toBeInTheDocument();
   });
 
-  it('AC-CR012-5: Unsaved budget form edits survive background budgetQuery refetches and preserve hydrated base_version across concurrent server updates', async () => {
+  it('AC-CR012-5: Unsaved budget form edits survive background refetches, gate save during in-flight 409 recovery without flashing stale v3, and preserve hydrated base_version', async () => {
     const user = userEvent.setup();
     const budgetPuts: Record<string, unknown>[] = [];
     let budgetGetCount = 0;
     let monthlySpendMicros = 12_500_000;
     let serverBudget = { ...SAMPLE_BUDGET.budget! };
+    let deferNextBudgetGet = false;
+    let resolveDeferredBudgetGet: (() => void) | null = null;
 
     const happy = createHappyBillingFetch();
     const fetchImpl = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
@@ -791,6 +793,12 @@ describe('WEB-BILLING (S23: Billing and usage + CR-012)', () => {
       const url = new URL(req.url, 'http://localhost');
       if (url.pathname === '/api/v1/billing/budget' && req.method === 'GET') {
         budgetGetCount += 1;
+        if (deferNextBudgetGet) {
+          deferNextBudgetGet = false;
+          await new Promise<void>((resolve) => {
+            resolveDeferredBudgetGet = resolve;
+          });
+        }
         return new Response(
           JSON.stringify({
             period: '2026-12',
@@ -835,6 +843,7 @@ describe('WEB-BILLING (S23: Billing and usage + CR-012)', () => {
     const limitInput = (await screen.findByTestId('budget-limit-input')) as HTMLInputElement;
     const thresholdInput = screen.getByTestId('budget-threshold-input') as HTMLInputElement;
     const hardStopToggle = screen.getByTestId('budget-hard-stop-toggle');
+    const saveButton = screen.getByTestId('budget-save');
 
     await waitFor(() => expect(limitInput.value).toBe('500'));
     expect(thresholdInput.value).toBe('80');
@@ -867,9 +876,8 @@ describe('WEB-BILLING (S23: Billing and usage + CR-012)', () => {
     expect(thresholdInput.value).toBe('90');
     expect(hardStopToggle).toHaveAttribute('aria-checked', 'true');
 
-    // 2. Concurrent remote update bumps server version 3 -> 4 while form is dirty.
-    //    Dirty form inputs stay intact AND optimistic concurrency base_version stays pinned at 3.
-    const countBeforeVersionBump = budgetGetCount;
+    // 2. Server silently bumps 3 -> 4 while cache still holds stale v3 (500 / 80 / false).
+    //    Defer the 409 recovery refetch so we can assert save is disabled and stale v3 is NOT flashed.
     serverBudget = {
       ...serverBudget,
       monthly_limit_micros: 700_000_000,
@@ -877,20 +885,13 @@ describe('WEB-BILLING (S23: Billing and usage + CR-012)', () => {
       hard_stop_enabled: false,
       version: 4,
     };
-    await act(async () => {
-      await queryClient.invalidateQueries({ queryKey: ['billing', 'budget'] });
-    });
-    await waitFor(() => expect(budgetGetCount).toBeGreaterThan(countBeforeVersionBump));
+    deferNextBudgetGet = true;
 
-    expect(limitInput.value).toBe('925.75');
-    expect(thresholdInput.value).toBe('90');
-    expect(hardStopToggle).toHaveAttribute('aria-checked', 'true');
-
-    // Submitting sends base_version: 3 (not 4), triggering 409 conflict recovery that refreshes v4.
-    await user.click(screen.getByTestId('budget-save'));
+    await user.click(saveButton);
     await waitFor(() => {
       expect(budgetPuts).toHaveLength(1);
       expect(screen.getByTestId('billing-notice')).toHaveTextContent(/Budget version mismatch/i);
+      expect(resolveDeferredBudgetGet).not.toBeNull();
     });
     expect(budgetPuts[0]).toMatchObject({
       monthly_limit_micros: 925_750_000,
@@ -899,20 +900,53 @@ describe('WEB-BILLING (S23: Billing and usage + CR-012)', () => {
       base_version: 3,
     });
 
+    // While the 409 recovery refetch is in flight, budgetReady is false (inputs + save disabled)
+    // and stale v3 values (500 / 80 / false) must NOT be re-hydrated into the form.
+    expect(saveButton).toBeDisabled();
+    expect(limitInput).toBeDisabled();
+    expect(thresholdInput).toBeDisabled();
+    expect(hardStopToggle).toHaveAttribute('aria-disabled', 'true');
+    expect(limitInput.value).toBe('925.75');
+    expect(thresholdInput.value).toBe('90');
+    expect(hardStopToggle).toHaveAttribute('aria-checked', 'true');
+
+    // Release the deferred refetch -> form hydrates directly to v4 and re-enables editing/saving.
+    await act(async () => {
+      resolveDeferredBudgetGet?.();
+      resolveDeferredBudgetGet = null;
+    });
+
     await waitFor(() => {
       expect(limitInput.value).toBe('700');
       expect(thresholdInput.value).toBe('70');
       expect(hardStopToggle).toHaveAttribute('aria-checked', 'false');
+      expect(saveButton).toBeEnabled();
     });
 
-    // 3. Re-applying edits against refreshed v4 sends base_version: 4, saves (v5), and resets dirty state.
+    // 3. Background refetch bumps server version 4 -> 5 while form is dirty.
+    //    Dirty form inputs stay intact AND optimistic concurrency base_version stays pinned at 4.
     await user.clear(limitInput);
     await user.type(limitInput, '850');
-    await user.click(screen.getByTestId('budget-save'));
-    await waitFor(() => {
-      expect(budgetPuts).toHaveLength(2);
-      expect(screen.getByTestId('billing-notice')).toHaveTextContent(/Budget saved/i);
+
+    const countBeforeVersionBump = budgetGetCount;
+    serverBudget = {
+      ...serverBudget,
+      monthly_limit_micros: 725_000_000,
+      alert_threshold_pct: 72,
+      hard_stop_enabled: true,
+      version: 5,
+    };
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ['billing', 'budget'] });
     });
+    await waitFor(() => expect(budgetGetCount).toBeGreaterThan(countBeforeVersionBump));
+
+    expect(limitInput.value).toBe('850');
+    expect(thresholdInput.value).toBe('70');
+    expect(hardStopToggle).toHaveAttribute('aria-checked', 'false');
+
+    await user.click(saveButton);
+    await waitFor(() => expect(budgetPuts).toHaveLength(2));
     expect(budgetPuts[1]).toMatchObject({
       monthly_limit_micros: 850_000_000,
       alert_threshold_pct: 70,
@@ -920,13 +954,35 @@ describe('WEB-BILLING (S23: Billing and usage + CR-012)', () => {
       base_version: 4,
     });
 
-    // 4. Subsequent remote budget update (v6) hydrates cleanly once form is clean.
+    await waitFor(() => {
+      expect(limitInput.value).toBe('725');
+      expect(thresholdInput.value).toBe('72');
+      expect(hardStopToggle).toHaveAttribute('aria-checked', 'true');
+      expect(saveButton).toBeEnabled();
+    });
+
+    // 4. Re-applying edits against refreshed v5 sends base_version: 5, saves (v6), and resets dirty state.
+    await user.clear(limitInput);
+    await user.type(limitInput, '880');
+    await user.click(saveButton);
+    await waitFor(() => {
+      expect(budgetPuts).toHaveLength(3);
+      expect(screen.getByTestId('billing-notice')).toHaveTextContent(/Budget saved/i);
+    });
+    expect(budgetPuts[2]).toMatchObject({
+      monthly_limit_micros: 880_000_000,
+      alert_threshold_pct: 72,
+      hard_stop_enabled: true,
+      base_version: 5,
+    });
+
+    // 5. Subsequent remote budget update (v7) hydrates cleanly once form is clean.
     serverBudget = {
       ...serverBudget,
       monthly_limit_micros: 600_000_000,
       alert_threshold_pct: 75,
       hard_stop_enabled: false,
-      version: 6,
+      version: 7,
     };
     await act(async () => {
       await queryClient.invalidateQueries({ queryKey: ['billing', 'budget'] });
@@ -935,6 +991,76 @@ describe('WEB-BILLING (S23: Billing and usage + CR-012)', () => {
       expect(limitInput.value).toBe('600');
       expect(thresholdInput.value).toBe('75');
       expect(hardStopToggle).toHaveAttribute('aria-checked', 'false');
+    });
+  });
+
+  it('AC-CR012-6: Failed 409 conflict recovery refetch surfaces actionable error and keeps save unavailable until retry succeeds', async () => {
+    const user = userEvent.setup();
+    let failNextBudgetGet = false;
+    let serverBudget = { ...SAMPLE_BUDGET.budget! };
+
+    const happy = createHappyBillingFetch();
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
+      const req = input instanceof Request ? input : new Request(String(input));
+      const url = new URL(req.url, 'http://localhost');
+      if (url.pathname === '/api/v1/billing/budget' && req.method === 'GET') {
+        if (failNextBudgetGet) {
+          failNextBudgetGet = false;
+          return new Response(
+            JSON.stringify({ title: 'Upstream error', detail: 'Budget reload failed', status: 503 }),
+            { status: 503, headers: { 'Content-Type': 'application/problem+json' } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            period: '2026-12',
+            monthly_cloud_spend_micros: 12_500_000,
+            budget: { ...serverBudget },
+            items: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.pathname === '/api/v1/billing/budget' && req.method === 'PUT') {
+        return new Response(
+          JSON.stringify({ title: 'Conflict', detail: 'Budget version mismatch', status: 409 }),
+          { status: 409, headers: { 'Content-Type': 'application/problem+json' } },
+        );
+      }
+      return happy(input);
+    });
+
+    renderBilling({ fetchImpl });
+
+    const limitInput = (await screen.findByTestId('budget-limit-input')) as HTMLInputElement;
+    await waitFor(() => expect(limitInput.value).toBe('500'));
+
+    await user.clear(limitInput);
+    await user.type(limitInput, '950');
+
+    serverBudget = {
+      ...serverBudget,
+      monthly_limit_micros: 775_000_000,
+      alert_threshold_pct: 65,
+      hard_stop_enabled: true,
+      version: 4,
+    };
+    failNextBudgetGet = true;
+
+    await user.click(screen.getByTestId('budget-save'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('billing-notice')).toHaveTextContent(/Budget refresh failed/i);
+      expect(screen.getByTestId('billing-budget-retry')).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('budget-save')).not.toBeInTheDocument();
+
+    // Clicking Retry budget recovers cleanly with v4 hydrated and re-enables Save.
+    await user.click(screen.getByTestId('billing-budget-retry'));
+    const reloadedInput = (await screen.findByTestId('budget-limit-input')) as HTMLInputElement;
+    await waitFor(() => {
+      expect(reloadedInput.value).toBe('775');
+      expect(screen.getByTestId('budget-save')).toBeEnabled();
     });
   });
 

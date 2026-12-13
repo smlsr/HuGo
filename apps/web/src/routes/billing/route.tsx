@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useApiClient } from '../../app/api';
 import { PermissionGate, useAuth, useOnlineStatus, usePermissions } from '../../app/auth';
@@ -144,6 +144,17 @@ export function BillingRoute({
   const [isBudgetDirty, setIsBudgetDirty] = useState<boolean>(false);
   const [hydratedBudgetKey, setHydratedBudgetKey] = useState<string | null>(null);
   const [hydratedBudgetVersion, setHydratedBudgetVersion] = useState<number>(0);
+  const [recoveringBudgetConflict, setRecoveringBudgetConflict] = useState<boolean>(false);
+  const accountIdRef = useRef<string>(accountId);
+  accountIdRef.current = accountId;
+  const conflictRecoverySeqRef = useRef<number>(0);
+  const isMountedRef = useRef<boolean>(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const [checkoutSession, setCheckoutSession] = useState<CheckoutSession | null>(null);
   const [selectedInvoice, setSelectedInvoice] = useState<Invoice | null>(null);
@@ -197,29 +208,48 @@ export function BillingRoute({
   const persistedBudgetKey =
     budgetQuery.data === undefined ? null : budgetConfigKey(accountId, persistedBudget);
 
-  useEffect(() => {
-    setIsBudgetDirty(false);
-    setHydratedBudgetKey(null);
-    setHydratedBudgetVersion(0);
-  }, [accountId]);
-
-  useEffect(() => {
-    if (persistedBudgetKey === null) return;
-    if (isBudgetDirty) return;
-    if (hydratedBudgetKey === persistedBudgetKey) return;
-    if (persistedBudget) {
-      setBudgetLimitUsd(formatMicrosForInput(persistedBudget.monthly_limit_micros));
-      setBudgetAlertPct(String(persistedBudget.alert_threshold_pct));
-      setBudgetHardStop(persistedBudget.hard_stop_enabled);
-      setHydratedBudgetVersion(persistedBudget.version);
+  function applyBudgetHydration(
+    targetAccountId: string,
+    budget: BillingBudgetResponse['budget'],
+  ) {
+    if (budget) {
+      setBudgetLimitUsd(formatMicrosForInput(budget.monthly_limit_micros));
+      setBudgetAlertPct(String(budget.alert_threshold_pct));
+      setBudgetHardStop(budget.hard_stop_enabled);
+      setHydratedBudgetVersion(budget.version);
     } else {
       setBudgetLimitUsd('');
       setBudgetAlertPct('80');
       setBudgetHardStop(false);
       setHydratedBudgetVersion(0);
     }
-    setHydratedBudgetKey(persistedBudgetKey);
-  }, [persistedBudgetKey, persistedBudget, isBudgetDirty, hydratedBudgetKey]);
+    setHydratedBudgetKey(budgetConfigKey(targetAccountId, budget));
+  }
+
+  useEffect(() => {
+    conflictRecoverySeqRef.current += 1;
+    setRecoveringBudgetConflict(false);
+    setIsBudgetDirty(false);
+    setHydratedBudgetKey(null);
+    setHydratedBudgetVersion(0);
+  }, [accountId]);
+
+  useEffect(() => {
+    if (recoveringBudgetConflict) return;
+    if (budgetQuery.isError) return;
+    if (persistedBudgetKey === null) return;
+    if (isBudgetDirty) return;
+    if (hydratedBudgetKey === persistedBudgetKey) return;
+    applyBudgetHydration(accountId, persistedBudget);
+  }, [
+    accountId,
+    budgetQuery.isError,
+    persistedBudgetKey,
+    persistedBudget,
+    isBudgetDirty,
+    hydratedBudgetKey,
+    recoveringBudgetConflict,
+  ]);
 
   const checkoutMutation = useMutation({
     mutationFn: async () => {
@@ -249,10 +279,15 @@ export function BillingRoute({
     },
   });
 
-  const budgetReady = !budgetQuery.isPending && !budgetQuery.isError && hydratedBudgetKey !== null;
+  const budgetReady =
+    !budgetQuery.isPending &&
+    !budgetQuery.isError &&
+    !recoveringBudgetConflict &&
+    hydratedBudgetKey !== null;
   const activeBudget = budgetQuery.data?.budget ?? null;
 
   const budgetMutation = useMutation({
+    onMutate: () => ({ submittedAccountId: accountIdRef.current }),
     mutationFn: async () => {
       if (!budgetReady) {
         throw new Error('Wait for the current monthly budget to load before saving.');
@@ -287,13 +322,13 @@ export function BillingRoute({
         base_version: hydratedBudgetVersion,
       });
     },
-    onSuccess: (saved) => {
+    onSuccess: (saved, _variables, context) => {
+      const targetAccountId = context?.submittedAccountId ?? accountIdRef.current;
+      if (accountIdRef.current !== targetAccountId) return;
+      conflictRecoverySeqRef.current += 1;
+      setRecoveringBudgetConflict(false);
       setIsBudgetDirty(false);
-      setBudgetLimitUsd(formatMicrosForInput(saved.monthly_limit_micros));
-      setBudgetAlertPct(String(saved.alert_threshold_pct));
-      setBudgetHardStop(saved.hard_stop_enabled);
-      setHydratedBudgetVersion(saved.version);
-      setHydratedBudgetKey(budgetConfigKey(accountId, saved));
+      applyBudgetHydration(targetAccountId, saved);
       queryClient.setQueryData<BillingBudgetResponse | null>(BILLING_BUDGET_KEY, (prev) =>
         prev ? { ...prev, budget: saved } : prev,
       );
@@ -305,11 +340,57 @@ export function BillingRoute({
         message: `Monthly HuGo Cloud spend cap set to ${formatMicrosUsd(saved.monthly_limit_micros)} (alert at ${saved.alert_threshold_pct}%, hard stop ${saved.hard_stop_enabled ? 'on' : 'off'}).`,
       });
     },
-    onError: (err) => {
+    onError: (err, _variables, context) => {
+      const expectedAccountId = context?.submittedAccountId ?? accountIdRef.current;
+      if (accountIdRef.current !== expectedAccountId) return;
       if (err instanceof BillingApiError && err.status === 409) {
-        setIsBudgetDirty(false);
-        setHydratedBudgetKey(null);
-        void budgetQuery.refetch();
+        const seq = ++conflictRecoverySeqRef.current;
+        setRecoveringBudgetConflict(true);
+        setNotice({
+          tone: 'error',
+          label: 'Budget save failed',
+          message: err.message,
+        });
+        const handleRefreshFailure = (refreshErr: unknown) => {
+          if (
+            !isMountedRef.current ||
+            conflictRecoverySeqRef.current !== seq ||
+            accountIdRef.current !== expectedAccountId
+          ) {
+            return;
+          }
+          setHydratedBudgetKey(null);
+          setIsBudgetDirty(false);
+          setRecoveringBudgetConflict(false);
+          setNotice({
+            tone: 'error',
+            label: 'Budget refresh failed',
+            message:
+              refreshErr instanceof Error
+                ? `${refreshErr.message} Retry loading the monthly budget before saving again.`
+                : 'Unable to refresh the latest monthly budget after conflict. Retry loading before saving again.',
+          });
+        };
+        void budgetQuery
+          .refetch()
+          .then((refreshed) => {
+            if (
+              !isMountedRef.current ||
+              conflictRecoverySeqRef.current !== seq ||
+              accountIdRef.current !== expectedAccountId
+            ) {
+              return;
+            }
+            if (refreshed.isError || refreshed.data === undefined) {
+              handleRefreshFailure(refreshed.error);
+              return;
+            }
+            applyBudgetHydration(expectedAccountId, refreshed.data?.budget ?? null);
+            setIsBudgetDirty(false);
+            setRecoveringBudgetConflict(false);
+          })
+          .catch(handleRefreshFailure);
+        return;
       }
       setNotice({
         tone: 'error',
