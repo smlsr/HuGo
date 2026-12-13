@@ -115,7 +115,7 @@ export function getWorkspaceModeMetadata(mode: WorkspaceMode): WorkspaceModeMeta
         badgeText: 'PLATFORM ADMIN',
         subtitle: 'System Control Plane · Global Infrastructure',
         description:
-          'Manage system health, teams/orgs, Platform Admins, secrets vault, Bifrost, OTel, and audit.',
+          'Manage system health, teams/orgs, Platform Admins, secrets vault, HuGo Inference & Bifrost Router, OTel, and audit.',
         contextNotice:
           'Platform Admin Mode — System-wide controls affecting all organizations, secrets, routing, and platform health.',
         accentVar: 'var(--hugo-identity-amber)',
@@ -209,7 +209,7 @@ export const MODE_NAV_ITEMS: Readonly<Record<WorkspaceMode, readonly ModeNavItem
     {
       id: 'platform-bifrost',
       screenId: 'S43',
-      label: 'Bifrost & LLMs',
+      label: 'HuGo Inference & Bifrost Router',
       to: '/admin/platform/bifrost',
       testId: 'nav-platform-bifrost',
       mode: 'platform-admin',
@@ -324,11 +324,15 @@ export const MODE_NAV_ITEMS: Readonly<Record<WorkspaceMode, readonly ModeNavItem
     {
       id: 'S38',
       screenId: 'S38',
-      label: 'Model Profiles',
-      to: '/models/profiles',
+      label: 'Team BYOK & Enabled Models',
+      to: '/model-profiles',
       testId: 'nav-model-profiles',
       mode: 'org-admin',
-      requiredPermissions: [{ obj: 'model_profile', act: 'read' }],
+      requiredPermissions: [
+        { obj: 'model_profile', act: 'read' },
+        { obj: 'model_policy', act: 'admin' },
+        { obj: 'api_key', act: 'admin' },
+      ],
     },
     {
       id: 'portal-knowledge',
@@ -689,7 +693,8 @@ export function inferModeForPath(
   if (
     clean === '/devices' ||
     clean === '/integrations' ||
-    clean === '/models/profiles'
+    clean === '/models/profiles' ||
+    clean === '/model-profiles'
   ) {
     return null;
   }

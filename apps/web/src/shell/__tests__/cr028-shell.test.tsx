@@ -34,6 +34,7 @@ const ALL_THREE_MODE_PERMS: readonly PermissionCheck[] = [
   { obj: 'device', act: 'write' },
   { obj: 'computer', act: 'read' },
   { obj: 'inference', act: 'use' },
+  { obj: 'model_profile', act: 'read' },
   { obj: 'api_key', act: 'admin' },
   { obj: 'self', act: 'read' },
   { obj: 'self', act: 'write' },
@@ -65,6 +66,7 @@ const USER_ONLY_PERMS: readonly PermissionCheck[] = [
   { obj: 'approval', act: 'read' },
   { obj: 'device', act: 'read' },
   { obj: 'computer', act: 'read' },
+  { obj: 'model_profile', act: 'read' },
   { obj: 'self', act: 'read' },
   { obj: 'self', act: 'write' },
 ];
@@ -282,7 +284,9 @@ describe('CR-028 Three-Mode Workspace Switcher, Individual vs Member Status, Use
     );
     expect(screen.getByTestId('nav-platform-admins')).toBeInTheDocument();
     expect(screen.getByTestId('nav-platform-secrets')).toBeInTheDocument();
-    expect(screen.getByTestId('nav-platform-bifrost')).toBeInTheDocument();
+    expect(screen.getByTestId('nav-platform-bifrost')).toHaveTextContent(
+      'HuGo Inference & Bifrost Router',
+    );
     expect(screen.getByTestId('nav-platform-otel')).toBeInTheDocument();
     // User & Org Admin nav items are excluded from Platform Admin menu
     expect(screen.queryByTestId('nav-roster')).not.toBeInTheDocument();
@@ -318,8 +322,23 @@ describe('CR-028 Three-Mode Workspace Switcher, Individual vs Member Status, Use
     expect(screen.getByTestId('nav-org-fleet')).toHaveTextContent(
       'Org Fleet & Bot Servers',
     );
+    expect(screen.getByTestId('nav-model-profiles')).toHaveTextContent(
+      'Team BYOK & Enabled Models',
+    );
+    expect(screen.getByTestId('nav-model-profiles')).toHaveAttribute(
+      'href',
+      '/model-profiles',
+    );
     expect(screen.queryByTestId('nav-roster')).not.toBeInTheDocument();
     expect(screen.queryByTestId('nav-operator')).not.toBeInTheDocument();
+
+    // Clicking Team BYOK & Enabled Models navigates to /model-profiles while staying in Org Admin Mode
+    await user.click(screen.getByTestId('nav-model-profiles'));
+    expect(await screen.findByTestId('screen-model-profiles')).toBeInTheDocument();
+    expect(screen.getByTestId('shell-root')).toHaveAttribute(
+      'data-workspace-mode',
+      'org-admin',
+    );
 
     // Reloading preserves persisted `org-admin` mode from localStorage
     firstRender.unmount();
@@ -521,6 +540,15 @@ describe('CR-028 Three-Mode Workspace Switcher, Individual vs Member Status, Use
 
     await user.click(screen.getByTestId('user-settings-tab-byok'));
     expect(await screen.findByTestId('user-settings-section-byok')).toBeInTheDocument();
+    expect(screen.getByTestId('user-settings-tab-byok')).toHaveTextContent(
+      'Personal BYOK & Models',
+    );
+    expect(screen.getByTestId('user-settings-section-byok')).toHaveTextContent(
+      'Configure your personal BYOK keys and custom models for your bots; direct provider connection, separate from Cloud Bifrost.',
+    );
+    expect(screen.getByTestId('user-settings-open-byok')).toHaveTextContent(
+      'Personal BYOK & Models',
+    );
 
     await user.click(screen.getByTestId('user-settings-tab-devices'));
     expect(
@@ -532,7 +560,10 @@ describe('CR-028 Three-Mode Workspace Switcher, Individual vs Member Status, Use
       await screen.findByTestId('user-settings-section-preferences'),
     ).toBeInTheDocument();
 
-    await user.click(screen.getByTestId('user-settings-close'));
+    // Clicking Personal BYOK & Models inside User Settings closes panel and navigates to /model-profiles
+    await user.click(screen.getByTestId('user-settings-tab-byok'));
+    await user.click(screen.getByTestId('user-settings-open-byok'));
+    expect(await screen.findByTestId('screen-model-profiles')).toBeInTheDocument();
     await waitFor(() => {
       expect(screen.queryByTestId('user-settings-panel')).not.toBeInTheDocument();
     });

@@ -1535,13 +1535,27 @@ export function createAppRouter({
     },
   });
 
-  // S38 Org Model Governance portal route alias.
+  // S38 Org Model Governance & /model-profiles (Team BYOK & Personal BYOK) route aliases.
   const modelGovernanceRoute = createRoute({
     getParentRoute: () => protectedLayoutRoute,
     path: '/portal/model-governance',
     component: () => {
       const Custom = screens?.S38;
       return Custom ? <Custom /> : <ModelProfilesScreen initialTab="governance" />;
+    },
+  });
+
+  const modelProfilesAliasRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/model-profiles',
+    component: () => {
+      const Custom = screens?.S38;
+      if (Custom) return <Custom />;
+      return (
+        <ScreenGate def={screenDef('S38')}>
+          <ModelProfilesScreen initialTab="profiles" />
+        </ScreenGate>
+      );
     },
   });
 
@@ -1614,6 +1628,7 @@ export function createAppRouter({
       browserBackendsRoute,
       portalBrowserBackendsRoute,
       modelGovernanceRoute,
+      modelProfilesAliasRoute,
       platformMaintenanceRoute,
       platformAdminsRoute,
       platformSecretsRoute,

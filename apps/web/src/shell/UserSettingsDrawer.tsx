@@ -56,7 +56,7 @@ function themeDisplayName(theme: ShellTheme): string {
 const USER_SETTINGS_TABS: readonly { id: UserSettingsTabId; label: string }[] = [
   { id: 'profile', label: 'Profile' },
   { id: 'notifications', label: 'Notifications' },
-  { id: 'byok', label: 'Personal BYOK Keys' },
+  { id: 'byok', label: 'Personal BYOK & Models' },
   { id: 'devices', label: 'Companions & Devices' },
   { id: 'preferences', label: 'Preferences' },
 ] as const;
@@ -86,7 +86,9 @@ export function UserSettingsDrawer({
   const canReadSelf = hasPermission('self', 'read');
   const canReadNotifications = hasPermission('notification', 'read') || canReadSelf;
   const canReadApiKeys = hasPermission('api_key', 'admin');
+  const canReadModelProfiles = hasPermission('model_profile', 'read');
   const canUseInference = hasPermission('inference', 'use') || canReadApiKeys;
+  const canOpenPersonalByok = canReadModelProfiles || canUseInference;
   const canReadDevices = hasPermission('device', 'read');
   const canReadComputers = hasPermission('computer', 'read');
 
@@ -282,7 +284,7 @@ export function UserSettingsDrawer({
           {online && activeTab === 'byok' && (
             <div data-testid="user-settings-section-byok" className="space-y-3 text-sm">
               <p className="m-0 text-xs" style={{ color: 'var(--hugo-ink-secondary)' }}>
-                Configure personal and tenant BYOK provider keys (Anthropic, OpenAI, Google Gemini, xAI Grok) separately from Platform-managed upstream keys.
+                Configure your personal BYOK keys and custom models for your bots; direct provider connection, separate from Cloud Bifrost.
               </p>
               {canReadApiKeys && (
                 <div className="text-xs" style={{ color: 'var(--hugo-ink-secondary)' }}>
@@ -291,19 +293,32 @@ export function UserSettingsDrawer({
                     : `${(apiKeysQuery.data ?? []).filter((k) => !k.revoked_at).length} active workspace API keys`}
                 </div>
               )}
-              {canUseInference ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="primary"
-                  data-testid="user-settings-open-byok"
-                  onClick={() => navigateAndClose('/models')}
-                >
-                  Configure Models &amp; Personal BYOK Keys
-                </Button>
+              {canOpenPersonalByok ? (
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="primary"
+                    data-testid="user-settings-open-byok"
+                    onClick={() => navigateAndClose('/model-profiles')}
+                  >
+                    Personal BYOK &amp; Models
+                  </Button>
+                  {canUseInference && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      data-testid="user-settings-open-models"
+                      onClick={() => navigateAndClose('/models')}
+                    >
+                      Models &amp; Providers
+                    </Button>
+                  )}
+                </div>
               ) : (
                 <p className="m-0 text-xs" style={{ color: 'var(--hugo-ink-muted)' }}>
-                  Model and BYOK key management requires inference or api_key permissions.
+                  Personal BYOK and model profile management requires model_profile:read, inference:use, or api_key:admin permissions.
                 </p>
               )}
             </div>
