@@ -703,6 +703,7 @@ export function useSendMessageMutation() {
 
 export function useCreateConversationMutation() {
   const api = useApiClient();
+  const queryClient = useQueryClient();
   return useMutation({
     mutationFn: async ({
       botId,
@@ -728,6 +729,21 @@ export function useCreateConversationMutation() {
         throw new Error(`Unable to start a new conversation (HTTP ${response.status}).`);
       }
       return data;
+    },
+    onSuccess: (created, variables) => {
+      queryClient.setQueryData<Conversation[]>(
+        chatConversationsQueryKey(variables.botId),
+        (prev) => {
+          const list = prev ?? [];
+          if (!created.id || list.some((item) => item.id === created.id)) {
+            return list;
+          }
+          return [...list, created];
+        },
+      );
+      void queryClient.invalidateQueries({
+        queryKey: chatConversationsQueryKey(variables.botId),
+      });
     },
   });
 }

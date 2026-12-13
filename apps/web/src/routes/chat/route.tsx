@@ -63,6 +63,7 @@ import {
   useSendMessageMutation,
   useUploadAttachmentMutation,
   type BotTask,
+  type Conversation,
   type InferenceModel,
   type ModelSelection,
   type SavedModelProfile,
@@ -315,7 +316,22 @@ export function ChatRoute({
   const uploadGenerationRef = useRef(0);
   const explicitlyOpenedConvIdsRef = useRef<Set<string>>(new Set());
   const autoRedirectedFromRef = useRef<Set<string>>(new Set());
+  const taskLookupSeqRef = useRef(0);
+  const taskLookupAbortRef = useRef<AbortController | null>(null);
   const [openingTaskSlug, setOpeningTaskSlug] = useState<string | null>(null);
+
+  const cancelPendingTaskLookup = useCallback(() => {
+    taskLookupSeqRef.current += 1;
+    taskLookupAbortRef.current?.abort();
+    taskLookupAbortRef.current = null;
+    setOpeningTaskSlug(null);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      cancelPendingTaskLookup();
+    };
+  }, [botId, cancelPendingTaskLookup]);
 
   // CR-009 Research Mode state
   const [researchMode, setResearchMode] = useState(false);
@@ -805,6 +821,7 @@ export function ChatRoute({
     if (!canWriteConversation || !online || createConversationMutation.isPending) {
       return;
     }
+    cancelPendingTaskLookup();
     setActionError(null);
     try {
       const created = await createConversationMutation.mutateAsync({
@@ -826,6 +843,7 @@ export function ChatRoute({
     canWriteConversation,
     online,
     createConversationMutation,
+    cancelPendingTaskLookup,
     botId,
     lockedAuto,
     selection,
@@ -1230,19 +1248,17 @@ export function ChatRoute({
   );
 
   const visibleTranscripts = useMemo(() => {
-    const nonPlaceholderCount = directConversations.filter(
-      (c) => !isAutoCreatedPlaceholderTitle(c.title),
-    ).length;
-    return [...directConversations]
-      .reverse()
-      .filter((c) => {
-        if (c.id === conversationId) return true;
-        if (nonPlaceholderCount > 0 && isAutoCreatedPlaceholderTitle(c.title)) {
-          return false;
-        }
-        return true;
-      });
-  }, [directConversations, conversationId]);
+    const named: Conversation[] = [];
+    const placeholders: Conversation[] = [];
+    for (const conv of [...directConversations].reverse()) {
+      if (isAutoCreatedPlaceholderTitle(conv.title)) {
+        placeholders.push(conv);
+      } else {
+        named.push(conv);
+      }
+    }
+    return [...named, ...placeholders];
+  }, [directConversations]);
 
   const namedRunTasks = useMemo(
     () => (botTasksQuery.data ?? []).filter((task) => task.kind === 'run'),
@@ -1277,7 +1293,11 @@ export function ChatRoute({
     ) {
       return;
     }
-    if (activeConversation && !isAutoCreatedPlaceholderTitle(activeConversation.title)) {
+    if (!activeConversation || !isAutoCreatedPlaceholderTitle(activeConversation.title)) {
+      return;
+    }
+    const activeKind = (activeConversation.kind ?? 'direct').trim();
+    if (activeKind !== 'direct' && activeKind !== 'direct_message') {
       return;
     }
     const fallback = pickFallbackPopulatedConversation(allConversations, conversationId);
@@ -1303,6 +1323,7 @@ export function ChatRoute({
 
   const handleSelectConversation = useCallback(
     async (targetConversationId: string) => {
+      cancelPendingTaskLookup();
       const trimmed = targetConversationId.trim();
       if (!trimmed || trimmed === conversationId) {
         return;
@@ -1313,11 +1334,12 @@ export function ChatRoute({
         to: `/bots/${encodeURIComponent(botId)}/c/${encodeURIComponent(trimmed)}`,
       });
     },
-    [botId, conversationId, navigate],
+    [botId, cancelPendingTaskLookup, conversationId, navigate],
   );
 
   const handleSelectNamedTask = useCallback(
     async (task: BotTask) => {
+      cancelPendingTaskLookup();
       setActionError(null);
       const directMatch = matchTaskConversationId(task, allConversations);
       if (directMatch) {
@@ -1328,25 +1350,43 @@ export function ChatRoute({
         setActionError(`No transcript recorded yet for ${task.address}.`);
         return;
       }
+      const seq = taskLookupSeqRef.current;
+      const controller = new AbortController();
+      taskLookupAbortRef.current = controller;
       setOpeningTaskSlug(task.task_slug);
       try {
-        const resolvedConvId = await fetchRunConversationId(api, task.latest_run_id);
+        const resolvedConvId = await fetchRunConversationId(
+          api,
+          task.latest_run_id,
+          controller.signal,
+        );
+        if (controller.signal.aborted || taskLookupSeqRef.current !== seq) {
+          return;
+        }
         if (!resolvedConvId) {
           setActionError(`Unable to locate transcript for ${task.address}.`);
           return;
         }
         await handleSelectConversation(resolvedConvId);
       } catch (err: unknown) {
+        if (controller.signal.aborted || taskLookupSeqRef.current !== seq) {
+          return;
+        }
         setActionError(
           err instanceof Error
             ? err.message
             : `Unable to open transcript for ${task.address}.`,
         );
       } finally {
-        setOpeningTaskSlug((prev) => (prev === task.task_slug ? null : prev));
+        if (taskLookupAbortRef.current === controller) {
+          taskLookupAbortRef.current = null;
+        }
+        if (taskLookupSeqRef.current === seq) {
+          setOpeningTaskSlug(null);
+        }
       }
     },
-    [allConversations, api, handleSelectConversation],
+    [allConversations, api, cancelPendingTaskLookup, handleSelectConversation],
   );
 
   let lifecycle: ScreenLifecycleState = 'ready';

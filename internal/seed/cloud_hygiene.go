@@ -47,6 +47,7 @@ func isSeededAcmeDotTestUserID(id string) bool {
 }
 
 type runOptionsContextKey struct{}
+type canonicalCloudOwnerContextKey struct{}
 
 func withRunOptions(ctx context.Context, opts RunOptions) context.Context {
 	return context.WithValue(ctx, runOptionsContextKey{}, opts)
@@ -60,6 +61,31 @@ func runOptionsFromContext(ctx context.Context) RunOptions {
 		return opts
 	}
 	return RunOptions{}
+}
+
+// WithCanonicalCloudOwnerID binds the resolved canonical non-.test cloud owner
+// user ID into ctx so TransformRecordForEnv rewrites `.test` acme ownership
+// columns to the actual existing DB owner ID without row drift.
+func WithCanonicalCloudOwnerID(ctx context.Context, ownerID string) context.Context {
+	trimmed := strings.TrimSpace(ownerID)
+	if trimmed == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, canonicalCloudOwnerContextKey{}, trimmed)
+}
+
+func canonicalCloudOwnerIDFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	if id, ok := ctx.Value(canonicalCloudOwnerContextKey{}).(string); ok {
+		return strings.TrimSpace(id)
+	}
+	return ""
+}
+
+func isCloudEnv(env string) bool {
+	return !googlejitstore.IsLocalOrTestEnv(env)
 }
 
 // ShouldSkipManifestForEnv reports whether a manifest must be skipped in env.
@@ -88,15 +114,18 @@ func ShouldSkipManifestForEnv(env, manifestName string) bool {
 //     and is enabled only when a non-placeholder `HUGO_GOOGLE_OIDC_CLIENT_ID` is configured.
 //   - `acme` bot ownership (`bots.owner_user_id`) and peer decision attribution
 //     (`peer_grants.decided_by`, `peer_requests.decided_by`) pointing at `.test`
-//     fixture users are rewritten to `BootstrapAdminUserID` when a cloud bootstrap
-//     admin password is configured so repeated cloud seeds report zero row drift.
+//     fixture users are rewritten to the resolved canonical cloud owner ID from
+//     ctx (when present) so repeated cloud seeds report zero row drift whether
+//     the bootstrap admin has `BootstrapAdminUserID` or a pre-existing user ID,
+//     and even on passwordless cloud re-seeds.
 func TransformRecordForEnv(ctx context.Context, sec Section, rec Record, opts RunOptions) Record {
 	if googlejitstore.IsLocalOrTestEnv(opts.Env) {
 		return rec
 	}
 	if sec.Entity == "bots" || sec.Entity == "peer_grants" || sec.Entity == "peer_requests" {
 		acctID, _ := rec["account_id"].(string)
-		if strings.TrimSpace(acctID) != seedAcmeAccountID || ResolveBootstrapAdminPassword(ctx, opts) == "" {
+		ownerID := canonicalCloudOwnerIDFromContext(ctx)
+		if strings.TrimSpace(acctID) != seedAcmeAccountID || ownerID == "" {
 			return rec
 		}
 		field := "owner_user_id"
@@ -111,7 +140,7 @@ func TransformRecordForEnv(ctx context.Context, sec Section, rec Record, opts Ru
 		for k, v := range rec {
 			cloned[k] = v
 		}
-		cloned[field] = BootstrapAdminUserID
+		cloned[field] = ownerID
 		return cloned
 	}
 	if sec.Entity != "oidc_providers" {
@@ -520,7 +549,7 @@ func ApplyCloudSeedHygieneTx(ctx context.Context, tx *sql.Tx, isPostgres bool, o
 	// 3. Rebind `.test` user FKs on `acme` showcase bots and peer decisions to the canonical
 	// cloud org owner / bootstrap admin while keeping all bot runs, named tasks, conversations,
 	// messages, and tool calls intact.
-	canonicalOwnerID, err := resolveCanonicalCloudOwnerIDTx(ctx, tx, isPostgres, opts)
+	canonicalOwnerID, err := ResolveCanonicalCloudOwnerIDTx(ctx, tx, isPostgres, opts)
 	if err != nil {
 		return false, err
 	}
@@ -536,8 +565,11 @@ func ApplyCloudSeedHygieneTx(ctx context.Context, tx *sql.Tx, isPostgres bool, o
 					WHERE account_id = ?
 					  AND owner_user_id IS NOT NULL
 					  AND owner_user_id <> ?
-					  AND owner_user_id IN (SELECT id FROM users WHERE LOWER(email) LIKE '%.test')`, isPostgres),
-				canonicalOwnerID, seedAcmeAccountID, canonicalOwnerID,
+					  AND (
+						owner_user_id IN (SELECT id FROM users WHERE LOWER(email) LIKE '%.test')
+						OR (owner_user_id = ? AND NOT EXISTS (SELECT 1 FROM users WHERE id = ?))
+					  )`, isPostgres),
+				canonicalOwnerID, seedAcmeAccountID, canonicalOwnerID, BootstrapAdminUserID, BootstrapAdminUserID,
 			)
 			if err != nil {
 				return false, fmt.Errorf("rebind acme bot owner_user_id: %w", err)
@@ -560,8 +592,11 @@ func ApplyCloudSeedHygieneTx(ctx context.Context, tx *sql.Tx, isPostgres bool, o
 				WHERE account_id = ?
 				  AND decided_by IS NOT NULL
 				  AND decided_by <> ?
-				  AND decided_by IN (SELECT id FROM users WHERE LOWER(email) LIKE '%%.test')`, tbl)
-			res, err := tx.ExecContext(ctx, rebindSQL(q, isPostgres), canonicalOwnerID, seedAcmeAccountID, canonicalOwnerID)
+				  AND (
+					decided_by IN (SELECT id FROM users WHERE LOWER(email) LIKE '%%.test')
+					OR (decided_by = ? AND NOT EXISTS (SELECT 1 FROM users WHERE id = ?))
+				  )`, tbl)
+			res, err := tx.ExecContext(ctx, rebindSQL(q, isPostgres), canonicalOwnerID, seedAcmeAccountID, canonicalOwnerID, BootstrapAdminUserID, BootstrapAdminUserID)
 			if err != nil {
 				return false, fmt.Errorf("rebind %s decided_by: %w", tbl, err)
 			}
@@ -606,7 +641,10 @@ func ApplyCloudSeedHygieneTx(ctx context.Context, tx *sql.Tx, isPostgres bool, o
 	return changed, nil
 }
 
-func resolveCanonicalCloudOwnerIDTx(ctx context.Context, tx *sql.Tx, isPostgres bool, opts RunOptions) (string, error) {
+// ResolveCanonicalCloudOwnerIDTx looks up the active non-.test cloud owner
+// user ID inside tx, checking HUGO_BOOTSTRAP_ADMIN_EMAIL / DefaultBootstrapAdminEmail
+// first and falling back to BootstrapAdminUserID when present.
+func ResolveCanonicalCloudOwnerIDTx(ctx context.Context, tx *sql.Tx, isPostgres bool, opts RunOptions) (string, error) {
 	email := DefaultBootstrapAdminEmail
 	if opts.LookupEnv != nil {
 		if v, ok := opts.LookupEnv("HUGO_BOOTSTRAP_ADMIN_EMAIL"); ok && strings.TrimSpace(v) != "" {

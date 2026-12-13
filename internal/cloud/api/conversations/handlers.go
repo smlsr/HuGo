@@ -1812,7 +1812,7 @@ func extractRawBlocksText(raw bots.JSON) string {
 			} else {
 				parts = append(parts, body)
 			}
-		case strings.TrimSpace(b.Ref) != "":
+		case (b.Kind == "tool_call" || b.Kind == "tool_result") && strings.TrimSpace(b.Ref) != "":
 			parts = append(parts, strings.TrimSpace(b.Ref))
 		}
 	}

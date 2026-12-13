@@ -134,6 +134,31 @@ func (s *PostgresStore) Close() error {
 	return s.db.Close()
 }
 
+// ResolveCanonicalCloudOwnerID looks up the active non-.test cloud owner ID
+// inside the active seed transaction so TransformRecordForEnv rewrites `.test`
+// acme ownership fields to the real database owner ID with zero repeat drift.
+func (s *PostgresStore) ResolveCanonicalCloudOwnerID(ctx context.Context, opts RunOptions) (string, error) {
+	if s == nil || s.db == nil {
+		return "", nil
+	}
+	state, _ := ctx.Value(pgTxContextKey{}).(*pgTxState)
+	if state == nil || state.tx == nil {
+		return "", nil
+	}
+	hasUsers, err := sqlTableExistsTx(ctx, state.tx, true, "users")
+	if err != nil {
+		return "", classifyAfterSeedError("check users table for cloud owner", err)
+	}
+	if !hasUsers {
+		return "", nil
+	}
+	ownerID, err := ResolveCanonicalCloudOwnerIDTx(ctx, state.tx, true, opts)
+	if err != nil {
+		return "", classifyAfterSeedError("resolve canonical cloud owner", err)
+	}
+	return ownerID, nil
+}
+
 // AfterSeed reconciles Casbin policy (`p`) rows from config/casbin/policy.csv
 // and grouping (`g`) rows from `grants` atomically inside the active seed
 // transaction whenever `grants` was seeded or cleared by a `--reset` FK cascade.

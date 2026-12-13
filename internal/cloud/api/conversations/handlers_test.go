@@ -2421,6 +2421,26 @@ func TestCR029_ListMessagesExtractsDMMessageBodyAndToolRefBlocks(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("put tool_call ref: %v", err)
 	}
+	imageAttMsgID := "01J00000000000000000000593"
+	if err := env.botsStore.Messages().Put(ctx, bots.Message{
+		ID:             imageAttMsgID,
+		ConversationID: seededAcmeConv,
+		Role:           "user",
+		Blocks:         bots.JSON(`[{"kind":"text","text":"Screenshot attached"},{"kind":"image","ref":"sha256:deadbeef0123456789abcdef0123456789abcdef0123456789abcdef01234567"}]`),
+		CreatedAt:      env.clock.Now().UTC().Add(3 * time.Minute),
+	}); err != nil {
+		t.Fatalf("put image attachment message: %v", err)
+	}
+	imageOnlyMsgID := "01J00000000000000000000594"
+	if err := env.botsStore.Messages().Put(ctx, bots.Message{
+		ID:             imageOnlyMsgID,
+		ConversationID: seededAcmeConv,
+		Role:           "user",
+		Blocks:         bots.JSON(`[{"kind":"image","ref":"sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"}]`),
+		CreatedAt:      env.clock.Now().UTC().Add(4 * time.Minute),
+	}); err != nil {
+		t.Fatalf("put image-only message: %v", err)
+	}
 
 	tok := env.mintToken(t, "owner@acme.test", "acme")
 	res, raw := env.doJSON(t, http.MethodGet, "/api/v1/conversations/"+seededAcmeConv+"/messages", tok, nil, nil)
@@ -2445,5 +2465,11 @@ func TestCR029_ListMessagesExtractsDMMessageBodyAndToolRefBlocks(t *testing.T) {
 	}
 	if got := byID[toolRefMsgID]; got != "mcp.crm.export_leads" {
 		t.Errorf("tool_call ref extracted text = %q, want %q", got, "mcp.crm.export_leads")
+	}
+	if got := byID[imageAttMsgID]; got != "Screenshot attached" {
+		t.Errorf("image attachment message text = %q, want %q (must not leak image ref)", got, "Screenshot attached")
+	}
+	if got, hasTitle := byID[imageOnlyMsgID]; hasTitle {
+		t.Errorf("image-only message unexpectedly extracted text %q (must not leak image ref)", got)
 	}
 }

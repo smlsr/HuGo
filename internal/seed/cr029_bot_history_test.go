@@ -199,13 +199,34 @@ func TestCR029_AC2_CloudSeedHygienePreservesBotTasksAndTranscripts(t *testing.T)
 		t.Fatalf("Commit: %v", err)
 	}
 
-	// Re-running cloud seed after hygiene must also report 0 rows changed.
+	// Re-running cloud seed after hygiene (both with and without HUGO_BOOTSTRAP_ADMIN_PASSWORD)
+	// must report 0 rows changed.
 	r2, err := runner.Run(ctx, devOpts)
 	if err != nil {
 		t.Fatalf("Run #2 (dev post-hygiene): %v", err)
 	}
 	if r2.RowsChanged != 0 {
 		t.Fatalf("Run #2 (dev post-hygiene) changed %d rows, want 0", r2.RowsChanged)
+	}
+
+	passwordlessDevOpts := seed.RunOptions{
+		Env:        "dev",
+		BaseURL:    "https://hugoai.smldev.net",
+		GCPProject: "hugo-517401",
+		LookupEnv: func(k string) (string, bool) {
+			if k == "HUGO_BOOTSTRAP_ADMIN_PASSWORD" {
+				return "", false
+			}
+			v, ok := envMap[k]
+			return v, ok
+		},
+	}
+	r3, err := runner.Run(ctx, passwordlessDevOpts)
+	if err != nil {
+		t.Fatalf("Run #3 (passwordless dev re-seed): %v", err)
+	}
+	if r3.RowsChanged != 0 {
+		t.Fatalf("Run #3 (passwordless dev re-seed) changed %d rows, want 0", r3.RowsChanged)
 	}
 
 	// Verify `.test` password credentials are gone and only bootstrap admin remains.
@@ -255,6 +276,97 @@ func TestCR029_AC2_CloudSeedHygienePreservesBotTasksAndTranscripts(t *testing.T)
 
 	// Verify all 4 acme bots' named tasks, conversations, transcripts, and tool calls survived intact.
 	assertAllFourBotsPopulatedInDB(t, ctx, store)
+}
+
+// TestCR029_AC2_ExistingCustomBootstrapAdminIDAndPasswordlessReseed proves that
+// when HUGO_BOOTSTRAP_ADMIN_EMAIL already exists under a custom non-default user
+// ID (not BootstrapAdminUserID), cloud seeding and ApplyCloudSeedHygieneTx bind
+// all acme bots and peer decisions to that real existing user ID, heal any
+// dangling BootstrapAdminUserID references, and stay 0-row-drift idempotent
+// even on passwordless re-seeds.
+func TestCR029_AC2_ExistingCustomBootstrapAdminIDAndPasswordlessReseed(t *testing.T) {
+	root := seedCoreRepoRoot(t)
+	ctx := context.Background()
+	store, seedStore, _, logger := openSeedOpsSQLite(t)
+
+	const existingAdminID = "01J0CUSTOM000000000000ADMN"
+	const bootstrapPW = "CustomAdmin!2026#9"
+	if _, err := store.SQLDB().ExecContext(ctx, `
+		INSERT INTO users (id, email, display_name, auth_type, status, created_at)
+		VALUES (?, ?, 'Pre-existing Admin', 'password', 'active', '2026-01-01T00:00:00Z')`,
+		existingAdminID, seed.DefaultBootstrapAdminEmail,
+	); err != nil {
+		t.Fatalf("insert pre-existing admin user: %v", err)
+	}
+
+	envMap := map[string]string{
+		"HUGO_BOOTSTRAP_ADMIN_EMAIL":    seed.DefaultBootstrapAdminEmail,
+		"HUGO_BOOTSTRAP_ADMIN_PASSWORD": bootstrapPW,
+	}
+	devOpts := seed.RunOptions{
+		Env:        "dev",
+		GCPProject: "hugo-517401",
+		LookupEnv: func(k string) (string, bool) {
+			v, ok := envMap[k]
+			return v, ok
+		},
+	}
+
+	manifestsFS := os.DirFS(filepath.Join(root, "seed", "manifests"))
+	runner, err := seed.NewRunner(seedStore, seed.WithFS(manifestsFS), seed.WithLogger(logger))
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+	if _, err := runner.Run(ctx, devOpts); err != nil {
+		t.Fatalf("Run #1 (dev with pre-existing admin): %v", err)
+	}
+
+	// Simulate a dangling BootstrapAdminUserID reference that must be healed to existingAdminID.
+	tx, err := store.SQLDB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("BeginTx: %v", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE bots SET owner_user_id = ? WHERE id = '01J0SEED0000000000000B0T01'`, seed.BootstrapAdminUserID); err != nil {
+		t.Fatalf("inject dangling BootstrapAdminUserID: %v", err)
+	}
+	if _, err := seed.UpsertBootstrapAdminTx(ctx, tx, false, devOpts); err != nil {
+		t.Fatalf("UpsertBootstrapAdminTx: %v", err)
+	}
+	if changed, err := seed.ApplyCloudSeedHygieneTx(ctx, tx, false, devOpts); err != nil || !changed {
+		t.Fatalf("ApplyCloudSeedHygieneTx #1 = (%v, %v), want (true, nil)", changed, err)
+	}
+	if changed, err := seed.ApplyCloudSeedHygieneTx(ctx, tx, false, devOpts); err != nil || changed {
+		t.Fatalf("ApplyCloudSeedHygieneTx #2 = (%v, %v), want (false, nil)", changed, err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+
+	// Every acme bot owner_user_id must point to existingAdminID (zero dangling BootstrapAdminUserID).
+	var wrongOwners int
+	if err := store.SQLDB().QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM bots
+		WHERE account_id = '01J0000000000000000000ACME'
+		  AND owner_user_id <> ?`, existingAdminID).Scan(&wrongOwners); err != nil {
+		t.Fatalf("count wrong owners: %v", err)
+	}
+	if wrongOwners != 0 {
+		t.Fatalf("acme bots not owned by pre-existing admin %s: %d", existingAdminID, wrongOwners)
+	}
+
+	// Passwordless re-seed must stay 0-row-drift idempotent.
+	passwordlessOpts := seed.RunOptions{
+		Env:        "dev",
+		GCPProject: "hugo-517401",
+		LookupEnv:  func(string) (string, bool) { return "", false },
+	}
+	r2, err := runner.Run(ctx, passwordlessOpts)
+	if err != nil {
+		t.Fatalf("Run #2 (passwordless re-seed): %v", err)
+	}
+	if r2.RowsChanged != 0 {
+		t.Fatalf("Run #2 (passwordless re-seed) changed %d rows, want 0", r2.RowsChanged)
+	}
 }
 
 // TestCR029_AC3_APIReturnsBotTasksAndTranscriptsForBootstrapAdminAndOwner proves
