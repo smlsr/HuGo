@@ -508,8 +508,22 @@ export function PluginsRoute() {
   const updateVersionsError =
     registryDetailQuery.error ?? (needVersionsFallback ? versionsQuery.error : null);
 
+  const fallbackVersions = useMemo<RegistryVersionSummary[]>(
+    () =>
+      needVersionsFallback && !blockUnverifiedBareSlugVersions
+        ? (versionsQuery.data ?? [])
+        : [],
+    [needVersionsFallback, blockUnverifiedBareSlugVersions, versionsQuery.data],
+  );
+
   const latestUpdateVersion = useMemo<RegistryVersionSummary | null>(() => {
-    if (!updateTarget || updateVersionsLoading || updateVersionsError || publisherMismatch) {
+    if (
+      !updateTarget ||
+      updateVersionsLoading ||
+      updateVersionsError ||
+      publisherMismatch ||
+      blockUnverifiedBareSlugVersions
+    ) {
       return null;
     }
     const installedVer = updateTarget.installed.version ?? '0.0.0';
@@ -517,7 +531,7 @@ export function PluginsRoute() {
     const candidateList: RegistryVersionSummary[] =
       detail?.versions && detail.versions.length > 0
         ? (detail.versions as RegistryVersionSummary[])
-        : (versionsQuery.data ?? []);
+        : fallbackVersions;
 
     const newerVersions = candidateList.filter(
       (v) =>
@@ -556,8 +570,9 @@ export function PluginsRoute() {
     updateVersionsLoading,
     updateVersionsError,
     publisherMismatch,
+    blockUnverifiedBareSlugVersions,
     registryDetailQuery.data,
-    versionsQuery.data,
+    fallbackVersions,
   ]);
 
   const updateDiffState: 'loading' | 'error' | 'unlisted' | 'available' | 'up_to_date' =
@@ -565,7 +580,9 @@ export function PluginsRoute() {
       ? 'loading'
       : updateVersionsError
         ? 'error'
-        : publisherMismatch || (!registryDetailQuery.data && (versionsQuery.data?.length ?? 0) === 0)
+        : publisherMismatch ||
+            blockUnverifiedBareSlugVersions ||
+            (!registryDetailQuery.data && fallbackVersions.length === 0)
           ? 'unlisted'
           : latestUpdateVersion
             ? 'available'

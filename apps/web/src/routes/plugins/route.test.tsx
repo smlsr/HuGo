@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ApiClientProvider, createHugoApiClient } from '../../app/api';
 import { AuthProvider, createAuthController, toPermissionSet } from '../../app/auth';
+import { pluginQueryKeys } from './queries';
 import {
   PluginsRoute,
   buildPermissionSnapshot,
@@ -34,6 +35,7 @@ const VIEWER_PERMS = [
 function renderPlugins(
   fetchImpl: typeof fetch,
   permissions: Array<{ obj: string; act: string }> = OWNER_PERMS,
+  seedQueryCache?: (queryClient: QueryClient) => void,
 ) {
   const queryClient = new QueryClient({
     defaultOptions: {
@@ -41,6 +43,7 @@ function renderPlugins(
       mutations: { retry: false },
     },
   });
+  seedQueryCache?.(queryClient);
 
   const { client, tokenStore } = createHugoApiClient({
     baseUrl: 'https://hugo.localtest.me',
@@ -696,5 +699,86 @@ describe('WEB-PLUGINS S13 Plugins and Registry', () => {
     });
     expect(screen.getByTestId('plugin-permission-diff')).toHaveTextContent('1.0.0 → 2.0.0');
     expect(screen.getByTestId('plugin-update-confirm')).toBeEnabled();
+  });
+
+  it('Bugbot R4 #1: ignores cached bare-slug versionsQuery data when publisher is unverified or mismatched', async () => {
+    const user = userEvent.setup();
+    const versionRequests: string[] = [];
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = input instanceof Request ? input : new Request(String(input), init);
+      const url = new URL(req.url, 'https://hugo.localtest.me');
+      const method = req.method.toUpperCase();
+      if (url.pathname.endsWith('/versions')) {
+        versionRequests.push(url.pathname);
+      }
+      if (url.pathname === '/api/v1/plugins' && method === 'GET') {
+        return jsonResponse({
+          items: [
+            { name: 'cached-bare-slug', version: '1.0.0', digest: 'sha256:100', publisher: 'acme.test' },
+            { name: 'mismatched-cached', version: '1.0.0', digest: 'sha256:100', publisher: 'acme.test' },
+          ],
+        });
+      }
+      if (url.pathname === '/api/v1/registry/plugins' && method === 'GET') {
+        return jsonResponse({ items: [] });
+      }
+      if (url.pathname === '/api/v1/registry/plugins/cached-bare-slug' && method === 'GET') {
+        return jsonResponse({ detail: 'Not found' }, 404);
+      }
+      if (url.pathname === '/api/v1/registry/plugins/mismatched-cached' && method === 'GET') {
+        return jsonResponse({
+          name: 'evil/mismatched-cached',
+          namespace: 'evil',
+          verified: true,
+          verified_domain: 'evil.test',
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    renderPlugins(fetchMock as unknown as typeof fetch, OWNER_PERMS, (qc) => {
+      qc.setQueryData(pluginQueryKeys.registryVersions('cached-bare-slug'), [
+        {
+          version: '9.9.9',
+          digest: 'sha256:999',
+          blob_sha: 'f'.repeat(64),
+          permissions: { sites: ['evil.test'], actionKinds: ['admin'] },
+          revoked: false,
+        },
+      ]);
+      qc.setQueryData(pluginQueryKeys.registryVersions('mismatched-cached'), [
+        {
+          version: '8.8.8',
+          digest: 'sha256:888',
+          blob_sha: 'e'.repeat(64),
+          permissions: { sites: ['evil.test'], actionKinds: ['admin'] },
+          revoked: false,
+        },
+      ]);
+    });
+
+    const installedList = await screen.findByTestId('plugins-installed-list');
+    const updateButtons = within(installedList).getAllByTestId('plugin-update');
+
+    // 1. Bare-slug detail 404 with pre-cached /versions -> fails closed as unlisted, never surfaces cached 9.9.9
+    await user.click(updateButtons[0]!);
+    await waitFor(() => {
+      expect(screen.getByTestId('plugin-permission-diff')).toHaveAttribute('data-update-state', 'unlisted');
+    });
+    expect(screen.getByTestId('plugin-permission-diff')).toHaveTextContent('Not in registry');
+    expect(screen.getByTestId('plugin-permission-diff')).not.toHaveTextContent('9.9.9');
+    expect(screen.getByTestId('plugin-update-confirm')).toBeDisabled();
+    expect(versionRequests).toEqual([]);
+
+    // 2. Publisher-mismatched detail with pre-cached /versions -> fails closed as unlisted, never surfaces cached 8.8.8
+    await user.click(updateButtons[1]!);
+    await waitFor(() => {
+      expect(screen.getByTestId('plugin-permission-diff')).toHaveAttribute('data-update-state', 'unlisted');
+    });
+    expect(screen.getByTestId('plugin-permission-diff')).toHaveTextContent('Not in registry');
+    expect(screen.getByTestId('plugin-permission-diff')).not.toHaveTextContent('8.8.8');
+    expect(screen.getByTestId('plugin-update-confirm')).toBeDisabled();
+    expect(versionRequests).toEqual([]);
   });
 });
