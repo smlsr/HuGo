@@ -32,6 +32,7 @@ import (
 	cloudknowledge "github.com/hugo-ai/hugo/internal/cloud/api/knowledge"
 	apimcp "github.com/hugo-ai/hugo/internal/cloud/api/mcp"
 	cloudmemory "github.com/hugo-ai/hugo/internal/cloud/api/memory"
+	modelprofilesapi "github.com/hugo-ai/hugo/internal/cloud/api/modelprofiles"
 	notificationsapi "github.com/hugo-ai/hugo/internal/cloud/api/notifications"
 	platformapi "github.com/hugo-ai/hugo/internal/cloud/api/platform"
 	pluginsapi "github.com/hugo-ai/hugo/internal/cloud/api/plugins"
@@ -175,4 +176,5 @@ func init() {
 	register(authtoken.WireApp)
 	register(browserbackendsapi.WireApp)
 	register(ingress.WireApp)
+	register(modelprofilesapi.WireApp)
 }

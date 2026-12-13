@@ -32,16 +32,17 @@ Defined in `api/asyncapi/events.v1.yaml`; one generated Go struct, TS union memb
 | `credential.used` / `credential.rotated` / `credential.revoked` | bot or cloud | domain-verified credential dispatch or vault lifecycle changes | credential id, name, kind, bot id, target origin, action (zero secrets) | clients, audit |
 | `assignment.created` / `assignment.updated` / `assignment.completed` | bot or cloud | A2A delegation lifecycle | assignment_id, root_id, parent_id, depth, requester_bot_id, assignee_bot_id, mode, status, artifact_count | clients, cloud projection |
 | `research.bundle.updated` | bot or cloud | research gatherer lifecycle | bundle id, status, sources count, notes count, sub-questions progress, artifact format | clients |
+| `model.selection.resolved` / `model.profile.changed` / `model.policy.changed` | cloud or bot (profile/policy: cloud) | CR-010 Step 1 select resolution or model profile/policy change | selection_id / profile_id / policy_id, scope / lock_mode, resolved_target / version (zero prompt or secret text) | clients, sync, telemetry |
 
 Outbox rule: an event is written in the same transaction as the state change it describes, then published.
 
 ## Code generation (`make gen` / `make gen-events`, D-030)
 
-`api/asyncapi/events.v1.yaml` (AsyncAPI 3.0.0) defines the canonical `EventEnvelope`, shared helper schemas (`EventMessageBlock`, `EventRunUsage`), and all 57 event types above with typed schemas and non-secret examples. `scripts/events/gen.go` (wired into `make gen` and `make gen-check` via `make/gen/events.mk`) deterministically generates:
+`api/asyncapi/events.v1.yaml` (AsyncAPI 3.0.0) defines the canonical `EventEnvelope`, shared helper schemas (`EventMessageBlock`, `EventRunUsage`), and all 60 event types above with typed schemas and non-secret examples. `scripts/events/gen.go` (wired into `make gen` and `make gen-check` via `make/gen/events.mk`) deterministically generates:
 
 - **Go (`api/gen/events.gen.go`):** `EventEnvelope`, `HugoEvent` interface (`Type() string`), one typed struct per event (`MessageCreatedEvent`, `RunDeltaEvent`, …), sorted `EventTypes()` / `IsKnownEventType`, registry-backed `NewEvent` / `DecodeEventData` / `DecodeEventEnvelope` / `EncodeEventEnvelope`, and sentinel `ErrUnknownEvent` for any unregistered event type.
 - **TypeScript (`packages/api-client-ts/src/events.gen.ts`, re-exported from `@hugo/api-client-ts`):** `EVENT_TYPES`, `EventType`, `isEventType`, per-event payload and envelope interfaces, the `HugoEvent` discriminated union, exhaustive `matchHugoEvent` / `assertNeverEvent`, and runtime `parseHugoEvent` throwing `UnknownEventError`.
-- **Dart (`packages/hugo_api/lib/events.gen.dart`, imported as `package:hugo_api/events.gen.dart`):** `hugoEventTypes`, `sealed class HugoEvent` with 57 `final class` event subclasses and typed data classes for exhaustive Dart 3 `switch` matching, plus `HugoEvent.fromJson` throwing `UnknownEventException`.
+- **Dart (`packages/hugo_api/lib/events.gen.dart`, imported as `package:hugo_api/events.gen.dart`):** `hugoEventTypes`, `sealed class HugoEvent` with 60 `final class` event subclasses and typed data classes for exhaustive Dart 3 `switch` matching, plus `HugoEvent.fromJson` throwing `UnknownEventException`.
 
 ## Bot event log (`RUN-EVENTS`)
 
@@ -79,9 +80,9 @@ Added to `api/asyncapi/events.v1.yaml` and regenerated via `make gen` by their o
 - `storage.cache.evicted`, `storage.cache.cleared`, `storage.policy.updated` (`CAP-STORAGE-CORE`): publisher `bot` or `cloud`; emitted when local cache eviction, safe clear, or storage tier policy updates occur; min data `device_id`, `category`, `freed_bytes`, `remaining_bytes`, `protected_auth_profiles_untouched`.
 - `integration.discovered`, `integration.consent.decided`, `integration.policy.updated`, `integration.route.forced_browser` (`CAP-MCP-DISCOVERY`): publisher `bot` or `cloud`; emitted on multi-protocol discovery, admin consent decision, domain policy change, or explicit `force_browser` routing; min data `domain`, `protocol`, `connector_id`, `routing_mode`, `decision`.
 
-## Planned model selection & profile events (`CR-010`, `D-065`..`D-068`)
+## Model selection & profile events (`CR-010`, `D-065`..`D-068`)
 
-The following events are reserved by `CR-010` and will be added to `api/asyncapi/events.v1.yaml` and promoted into the generated event table above when `CAP-MDL-API` executes `make gen` (never carrying prompt content, secrets, or BYOK keys):
+`model.selection.resolved`, `model.profile.changed`, and `model.policy.changed` were promoted into `api/asyncapi/events.v1.yaml` and the canonical table above by `CAP-MDL-API` (`make gen-events`), carrying strictly secret-free and prompt-free metadata:
 
 - `model.selection.resolved` (publisher: cloud or bot; when: Step 1 `select` or turn start resolves a `cloud:*` or `local:*` model; min data: `selection_id`, `conversation_id`, `bot_id`, `mode_requested`, `profile_id`, `resolved_target`, `provider_scope`, `reasoning_effort`, `decision_source`; subscribers: clients, telemetry).
 - `model.profile.changed` (publisher: cloud; when: a `model_profiles` record is created, updated, or deleted; min data: `profile_id`, `scope`, `bot_id`, `version`, `op`; subscribers: sync, clients).

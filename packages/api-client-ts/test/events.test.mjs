@@ -41,8 +41,8 @@ const baseEnvelope = {
   bot_id: '01J000000000000000000000CC',
 };
 
-test('EVENT_TYPES exposes all 57 sorted AsyncAPI event types', () => {
-  assert.equal(EVENT_TYPES.length, 57);
+test('EVENT_TYPES exposes all 60 sorted AsyncAPI event types', () => {
+  assert.equal(EVENT_TYPES.length, 60);
   const sorted = [...EVENT_TYPES].sort();
   assert.deepEqual([...EVENT_TYPES], sorted);
   for (const t of EVENT_TYPES) {
@@ -201,6 +201,47 @@ test('aligned ports enums parse cleanly across approval, message, computer, and 
         mode: 'work',
         status: 'open',
         artifact_count: 1,
+      },
+    },
+    {
+      type: 'model.selection.resolved',
+      data: {
+        selection_id: '01J00000000000000000000S10',
+        conversation_id: '01J00000000000000000000C10',
+        bot_id: '01J00000000000000000000B01',
+        mode_requested: 'cloud',
+        profile_id: null,
+        resolved_target: 'cloud:anthropic/claude-sonnet-4-5',
+        provider_scope: 'cloud',
+        reasoning_effort: 'medium',
+        decision_source: 'router_fast',
+        complexity: 'medium',
+        router_latency_ms: 28,
+        staged: true,
+      },
+    },
+    {
+      type: 'model.profile.changed',
+      data: {
+        profile_id: '01J00000000000000000000M01',
+        scope: 'account',
+        bot_id: null,
+        owner_user_id: null,
+        slug: 'adaptive-neon',
+        locked_by_org: false,
+        version: 1,
+        op: 'created',
+      },
+    },
+    {
+      type: 'model.policy.changed',
+      data: {
+        policy_id: '01J00000000000000000000P01',
+        lock_mode: 'cloud_auto_only',
+        bot_id: null,
+        role_name: null,
+        version: 2,
+        op: 'upserted',
       },
     },
   ];
