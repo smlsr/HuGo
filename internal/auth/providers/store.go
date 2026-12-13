@@ -64,6 +64,16 @@ const (
 	// provideradmin prevent tenant-scoped callers from ever persisting or
 	// supplying this reference to read platform_secrets.
 	platformGoogleOIDCSecretRef = "platform:" + GoogleOIDCClientSecretName
+
+	// platformGoogleOIDCRevokedPrefix marks canonical platform Google rows that
+	// ReconcileGoogleOIDC itself paused (`enabled = false`) due to KMS secret
+	// revocation without external fallback, distinguishing them from rows
+	// explicitly disabled by an administrator so re-creating the secret cleanly
+	// restores `enabled = true`. ports.ParseSecretRef rejects this scheme, and
+	// rowToProvider strips it from read DTOs so admin PATCH flows remain valid.
+	platformGoogleOIDCRevokedPrefix      = "platform_secret_revoked:"
+	platformGoogleOIDCRevokedSecretRef   = platformGoogleOIDCRevokedPrefix + GoogleOIDCClientSecretName
+	platformGoogleOIDCRevokedClientIDRef = platformGoogleOIDCRevokedPrefix + GoogleOIDCClientIDSecretName
 )
 
 // GoogleOIDCReconcileOptions describes a platform_secrets mutation triggering
@@ -459,22 +469,13 @@ func (s *Store) EnabledByIDP(ctx context.Context, idp string) (provider.Provider
 
 	out := rowToProvider(rows[0])
 	if isPlatformGoogleProvider(out) {
-		if resolver := s.getPlatformSecretResolver(); resolver != nil {
-			if cid, rErr := resolver(ctx, GoogleOIDCClientIDSecretName); rErr == nil {
-				if trimmed := strings.TrimSpace(cid); isUsableSecretValue(trimmed) {
-					out.ClientID = trimmed
-				}
-			}
-			if strings.TrimSpace(out.SecretRef) == "" || isGoogleOIDCClientSecretRef(out.SecretRef) {
-				if sec, rErr := resolver(ctx, GoogleOIDCClientSecretName); rErr == nil {
-					hasVal := isUsableSecretValue(sec)
-					sec = ""
-					_ = sec
-					if hasVal {
-						out.SecretRef = platformGoogleOIDCSecretRef
-					}
-				}
-			}
+		if cid, ok := s.resolveActiveKMSValue(ctx, GoogleOIDCClientIDSecretName); ok {
+			out.ClientID = cid
+		}
+		if sec, ok := s.resolveActiveKMSValue(ctx, GoogleOIDCClientSecretName); ok {
+			sec = ""
+			_ = sec
+			out.SecretRef = platformGoogleOIDCSecretRef
 		}
 	}
 	s.logOutcome(ctx, slog.LevelInfo, out.Org, "provider_enabled_by_idp_ok", slog.String("idp", out.IDP))
@@ -484,9 +485,11 @@ func (s *Store) EnabledByIDP(ctx context.Context, idp string) (provider.Provider
 // ReconcileGoogleOIDC reconciles canonical platform Google `oidc_providers`
 // rows (`idp == "google"` and issuer `https://accounts.google.com`) when
 // `HUGO_GOOGLE_OIDC_CLIENT_ID` or `HUGO_GOOGLE_OIDC_CLIENT_SECRET` is created,
-// rotated, or revoked in S41 `platform_secrets` (CR-023). Non-Google and
-// custom-issuer tenant rows are never modified. Only non-secret `client_id`,
-// non-secret `secret_ref`, or `enabled` state is ever persisted.
+// rotated, or revoked in S41 `platform_secrets` (CR-023). Non-Google,
+// custom-issuer, and admin-disabled rows are never modified. When a canonical
+// row is paused by revocation without fallback, it records a non-secret
+// `platform_secret_revoked:` sentinel so subsequently re-creating the secret
+// cleanly restores `enabled = true` (provided no other `google` row is enabled).
 func (s *Store) ReconcileGoogleOIDC(ctx context.Context, opts GoogleOIDCReconcileOptions) error {
 	if s == nil || s.db == nil {
 		return nil
@@ -499,6 +502,7 @@ func (s *Store) ReconcileGoogleOIDC(ctx context.Context, opts GoogleOIDCReconcil
 	if err := s.db.WithContext(ctx).
 		Table(oidcProvidersTable).
 		Where("idp = ?", "google").
+		Order("id ASC").
 		Find(&rows).Error; err != nil {
 		return mapDBError(err)
 	}
@@ -526,41 +530,71 @@ func (s *Store) ReconcileGoogleOIDC(ctx context.Context, opts GoogleOIDCReconcil
 		if row.SecretRef != nil {
 			currentSecretRef = strings.TrimSpace(*row.SecretRef)
 		}
-		rowHasResolvableSecretRef := currentSecretRef != "" && s.isExternalRefResolvable(ctx, currentSecretRef)
+		pausedBySecretRevoke := !row.Enabled && currentSecretRef == platformGoogleOIDCRevokedSecretRef
+		pausedByClientIDRevoke := !row.Enabled && currentSecretRef == platformGoogleOIDCRevokedClientIDRef
+		pausedByRevoke := pausedBySecretRevoke || pausedByClientIDRevoke
 
-		updates := map[string]any{}
-
-		// Reconcile client_id with precedence: active KMS -> external GSM/env fallback.
-		if effectiveClientID != "" {
-			if strings.TrimSpace(row.ClientID) != effectiveClientID {
-				updates["client_id"] = effectiveClientID
-			}
-		} else if opts.Revoked && opts.SecretName == GoogleOIDCClientIDSecretName {
-			if row.Enabled {
-				updates["enabled"] = false
-			}
+		// Never touch or auto-enable canonical rows that were explicitly
+		// disabled by an administrator without our revocation sentinel.
+		if !row.Enabled && !pausedByRevoke {
+			continue
 		}
 
-		// Reconcile secret_ref and enabled state on secret mutations/revocation.
-		if kmsHasSecret {
-			// Active KMS secret is resolved dynamically via platformGoogleOIDCSecretRef
-			// in EnabledByIDP; never write an unresolvable env: ref into the row.
-			if currentSecretRef == "" && extHasSecret {
-				updates["secret_ref"] = extSecretRef
-			}
-		} else {
-			if extHasSecret {
-				if currentSecretRef == "" || !rowHasResolvableSecretRef {
-					updates["secret_ref"] = extSecretRef
+		rowHasResolvableSecretRef := currentSecretRef != "" &&
+			!strings.HasPrefix(currentSecretRef, platformGoogleOIDCRevokedPrefix) &&
+			s.isExternalRefResolvable(ctx, currentSecretRef)
+
+		updates := map[string]any{}
+		wantReenable := false
+
+		if pausedByRevoke {
+			hasValidSecret := kmsHasSecret || extHasSecret
+			hasValidClientID := effectiveClientID != "" || (!pausedByClientIDRevoke && strings.TrimSpace(row.ClientID) != "")
+			if opts.Revoked && opts.SecretName == GoogleOIDCClientIDSecretName && effectiveClientID == "" {
+				if currentSecretRef != platformGoogleOIDCRevokedClientIDRef {
+					updates["secret_ref"] = platformGoogleOIDCRevokedClientIDRef
 				}
-			} else if !rowHasResolvableSecretRef {
-				// No active KMS secret and no valid external fallback: clear any
-				// dangling unresolvable ref and disable the provider row so login
-				// and /api/v1/auth/providers never return 503 ErrSecretResolution.
-				if row.SecretRef != nil {
+			} else if hasValidSecret && hasValidClientID {
+				wantReenable = true
+				updates["enabled"] = true
+				if effectiveClientID != "" && strings.TrimSpace(row.ClientID) != effectiveClientID {
+					updates["client_id"] = effectiveClientID
+				}
+				if extHasSecret {
+					updates["secret_ref"] = extSecretRef
+				} else {
 					updates["secret_ref"] = nil
 				}
-				if row.Enabled {
+			}
+		} else {
+			// Active canonical Google row (`row.Enabled == true`).
+			if effectiveClientID != "" {
+				if strings.TrimSpace(row.ClientID) != effectiveClientID {
+					updates["client_id"] = effectiveClientID
+				}
+			} else if opts.Revoked && opts.SecretName == GoogleOIDCClientIDSecretName {
+				updates["enabled"] = false
+				updates["secret_ref"] = platformGoogleOIDCRevokedClientIDRef
+			}
+
+			if _, disabling := updates["enabled"]; !disabling {
+				if kmsHasSecret {
+					// Active KMS secret is resolved dynamically via
+					// platformGoogleOIDCSecretRef in EnabledByIDP; never write an
+					// unresolvable env: ref into the row.
+					if currentSecretRef == "" && extHasSecret {
+						updates["secret_ref"] = extSecretRef
+					}
+				} else if extHasSecret {
+					if currentSecretRef == "" || !rowHasResolvableSecretRef {
+						updates["secret_ref"] = extSecretRef
+					}
+				} else if !rowHasResolvableSecretRef {
+					// No active KMS secret and no valid external fallback: mark
+					// with the revocation sentinel and disable the row so login
+					// and /api/v1/auth/providers never return 503 ErrSecretResolution,
+					// while allowing automatic restoration when recreated.
+					updates["secret_ref"] = platformGoogleOIDCRevokedSecretRef
 					updates["enabled"] = false
 				}
 			}
@@ -571,9 +605,29 @@ func (s *Store) ReconcileGoogleOIDC(ctx context.Context, opts GoogleOIDCReconcil
 		}
 		acctID := strings.TrimRight(strings.TrimSpace(row.AccountID), " ")
 		if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-			if tx.Dialector.Name() == string(corestore.DialectPostgres) && acctID != "" {
-				if err := tx.Exec("SELECT set_config('app.account_id', ?, true)", acctID).Error; err != nil {
+			if tx.Dialector.Name() == string(corestore.DialectPostgres) {
+				if acctID != "" {
+					if err := tx.Exec("SELECT set_config('app.account_id', ?, true)", acctID).Error; err != nil {
+						return mapDBError(err)
+					}
+				}
+				if wantReenable {
+					lockKey := "hugo:oidc_providers:enabled_idp:google"
+					if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?))", lockKey).Error; err != nil {
+						return mapDBError(err)
+					}
+				}
+			}
+			if wantReenable {
+				var existingIDs []string
+				if err := tx.Table(oidcProvidersTable).
+					Where("idp = ? AND enabled = ? AND id <> ?", "google", true, row.ID).
+					Limit(1).
+					Pluck("id", &existingIDs).Error; err != nil {
 					return mapDBError(err)
+				}
+				if len(existingIDs) > 0 {
+					return nil
 				}
 			}
 			return mapDBError(tx.Table(oidcProvidersTable).
@@ -637,16 +691,14 @@ func (s *Store) ResolveProviderSecret(ctx context.Context, p provider.Provider) 
 	}
 	ref := strings.TrimSpace(p.SecretRef)
 	if isPlatformGoogleProvider(p) {
-		if ref == "" || ref == platformGoogleOIDCSecretRef || isGoogleOIDCClientSecretRef(ref) {
-			if val, ok := s.resolveActiveKMSValue(ctx, GoogleOIDCClientSecretName); ok {
-				return val, nil
-			}
+		if val, ok := s.resolveActiveKMSValue(ctx, GoogleOIDCClientSecretName); ok {
+			return val, nil
 		}
-		if ref == platformGoogleOIDCSecretRef {
+		if ref == platformGoogleOIDCSecretRef || strings.HasPrefix(ref, platformGoogleOIDCRevokedPrefix) {
 			s.logOutcome(ctx, slog.LevelError, p.Org, "provider_platform_secret_unavailable")
 			return "", ErrSecretResolution
 		}
-	} else if ref == platformGoogleOIDCSecretRef {
+	} else if ref == platformGoogleOIDCSecretRef || strings.HasPrefix(ref, platformGoogleOIDCRevokedPrefix) {
 		s.logOutcome(ctx, slog.LevelWarn, p.Org, "provider_platform_secret_refused")
 		return "", fmt.Errorf("%w: cross-plane secret reference refused", ErrSecretResolution)
 	}
@@ -718,32 +770,6 @@ func isPlatformGoogleProvider(p provider.Provider) bool {
 func isCanonicalGoogleIssuer(issuer string) bool {
 	normalized := strings.ToLower(strings.TrimRight(strings.TrimSpace(issuer), "/"))
 	return normalized == CanonicalGoogleIssuer
-}
-
-func isGoogleOIDCClientSecretRef(ref string) bool {
-	parsed, err := ports.ParseSecretRef(strings.TrimSpace(ref))
-	if err != nil {
-		return false
-	}
-	key := strings.TrimSpace(parsed.Key)
-	if key == "" {
-		return false
-	}
-	switch parsed.Scheme {
-	case ports.SecretSchemeEnv:
-		return key == GoogleOIDCClientSecretName
-	case ports.SecretSchemeGSM:
-		baseKey := key
-		if idx := strings.Index(baseKey, "/secrets/"); idx >= 0 {
-			baseKey = baseKey[idx+len("/secrets/"):]
-			if vIdx := strings.Index(baseKey, "/"); vIdx >= 0 {
-				baseKey = baseKey[:vIdx]
-			}
-		}
-		return strings.EqualFold(baseKey, defaultGoogleClientSecretSecretID)
-	default:
-		return false
-	}
 }
 
 func (s *Store) resolveActiveKMSValue(ctx context.Context, name string) (string, bool) {
@@ -1027,6 +1053,9 @@ func rowToProvider(row corestore.OIDCProvider) provider.Provider {
 	var secretRef string
 	if row.SecretRef != nil {
 		secretRef = strings.TrimSpace(*row.SecretRef)
+		if strings.HasPrefix(secretRef, platformGoogleOIDCRevokedPrefix) {
+			secretRef = ""
+		}
 	}
 	redirects := make([]string, len(row.RedirectURIs))
 	copy(redirects, row.RedirectURIs)
