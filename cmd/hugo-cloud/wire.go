@@ -11,6 +11,7 @@ import (
 	authproviders "github.com/hugo-ai/hugo/internal/auth/providers"
 	scimgroups "github.com/hugo-ai/hugo/internal/auth/scim/groups"
 	scimusers "github.com/hugo-ai/hugo/internal/auth/scim/users"
+	authtoken "github.com/hugo-ai/hugo/internal/auth/token"
 	authweb "github.com/hugo-ai/hugo/internal/auth/web"
 	authzenforcer "github.com/hugo-ai/hugo/internal/authz/enforcer"
 	authzload "github.com/hugo-ai/hugo/internal/authz/load"
@@ -167,4 +168,5 @@ func init() {
 	register(tokenpolicyapi.WireApp)
 	register(notificationsstore.WireCloud)
 	register(notificationsapi.WireApp)
+	register(authtoken.WireApp)
 }

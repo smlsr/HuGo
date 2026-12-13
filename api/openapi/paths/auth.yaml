@@ -284,8 +284,23 @@
     tags:
     - auth
     summary: Login
+    description: |
+      Exchanges an OIDC `id_token` (`{auth_type: "sso", idp, id_token, nonce}`)
+      through `ssokit` (`Validator.Validate` + `Linker.Link`), or — strictly in
+      `local`, `ci`, and `dev` environments — a `hugo dev token` JWT
+      (`{auth_type: "test", token}`), for a HUGO session.
+
+      - Single active account returns `200 OK` with a 15-minute EdDSA access JWT
+        and rotating SHA-256-hashed refresh token (`Session`) plus an `HttpOnly`
+        `hugo_refresh` cookie.
+      - Multiple active accounts return `202 Accepted` with a signed 5-minute
+        EdDSA chooser ticket (`ChooserChallenge`) to be consumed by
+        `POST /api/v1/auth/choose-account`.
+      - Every token or link refusal returns the single uniform
+        `401 invalid_credentials` problem+json body without logging tokens,
+        secrets, or e-mail addresses.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: AUTH-LOGIN-CHOOSER
     security: []
     x-public-reason: exchanges an id_token for a session
@@ -296,22 +311,96 @@
       content:
         application/json:
           schema:
-            type: object
-            additionalProperties: true
-          example: {}
+            $ref: '../hugo.v1.yaml#/components/schemas/LoginRequest'
+          examples:
+            ssoLogin:
+              summary: Exchange an OIDC id_token for a session or chooser ticket
+              value:
+                auth_type: sso
+                idp: fake
+                id_token: eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJzdWItb3duZXIifQ.sig
+                nonce: recorded-nonce-v1
+            testTokenLogin:
+              summary: Exchange a local/CI/dev test token minted by hugo dev token
+              value:
+                auth_type: test
+                token: eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJ0b2tlbl91c2UiOiJ0ZXN0X3Nlc3Npb24ifQ.sig
     responses:
       '200':
-        description: OK
+        description: Single-account sign-in succeeded; returns the issued 15-minute EdDSA access JWT and rotating refresh token.
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+          Set-Cookie:
+            description: HttpOnly rotating refresh cookie (`hugo_refresh`).
+            schema:
+              type: string
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/Session'
-            example: {}
+            examples:
+              ownerAcmeSession:
+                summary: Issued Acme Robotics session
+                value:
+                  session_id: 01J00000000000000000000099
+                  access_token: eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyOjAxSjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxIn0.sig
+                  refresh_token: rt_example_opaque_refresh_token
+                  token_type: Bearer
+                  expires_in: 900
+                  expires_at: '2026-12-12T12:15:00Z'
+                  account_id: 01J00000000000000000000010
+                  account_slug: acme
+                  user_id: 01J00000000000000000000001
+                  email: owner@acme.test
+                  display_name: Owner Acme
+      '202':
+        description: Multiple active tenant accounts matched; caller must select an account via `POST /api/v1/auth/choose-account`.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/ChooserChallenge'
+            examples:
+              multiAccountChallenge:
+                summary: Chooser ticket for multi-account user
+                value:
+                  chooser_ticket: eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJ0b2tlbl91c2UiOiJjaG9vc2VyIn0.sig
+                  expires_in: 300
+                  expires_at: '2026-12-12T12:05:00Z'
+                  accounts:
+                  - account_id: 01J00000000000000000000010
+                    account_slug: acme
+                    user_id: 01J00000000000000000000015
+                    email: multi@acme.test
+                    display_name: Multi Account
+                  - account_id: 01J00000000000000000000020
+                    account_slug: globex
+                    user_id: 01J00000000000000000000015
+                    email: multi@acme.test
+                    display_name: Multi Account
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -334,8 +423,14 @@
     tags:
     - auth
     summary: Choose account
+    description: |
+      Consumes a signed 5-minute EdDSA chooser ticket (from `chooser_ticket` in
+      the JSON body or the fallback `hugo_chooser` HttpOnly cookie), verifies
+      the signature, expiry, single-use consumption, and membership in the
+      requested `account_id`, and issues a 15-minute EdDSA access JWT and
+      rotating SHA-256-hashed refresh token for that account.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: AUTH-LOGIN-CHOOSER
     security: []
     x-public-reason: authenticated by the signed short-lived chooser ticket in the body
@@ -346,22 +441,52 @@
       content:
         application/json:
           schema:
-            type: object
-            additionalProperties: true
-          example: {}
+            $ref: '../hugo.v1.yaml#/components/schemas/ChooseAccountRequest'
+          examples:
+            chooseAcme:
+              summary: Choose Acme Robotics account using chooser ticket
+              value:
+                chooser_ticket: eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJ0b2tlbl91c2UiOiJjaG9vc2VyIn0.sig
+                account_id: acme
     responses:
       '200':
-        description: OK
+        description: Chooser ticket consumed; returns the issued 15-minute EdDSA access JWT and rotating refresh token for the selected account.
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+          Set-Cookie:
+            description: HttpOnly rotating refresh cookie (`hugo_refresh`).
+            schema:
+              type: string
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/Session'
-            example: {}
+            examples:
+              chosenAcmeSession:
+                summary: Issued Acme Robotics session after account selection
+                value:
+                  session_id: 01J00000000000000000000101
+                  access_token: eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyOjAxSjAwMDAwMDAwMDAwMDAwMDAwMDAwMDE1In0.sig
+                  refresh_token: rt_example_chosen_refresh_token
+                  token_type: Bearer
+                  expires_in: 900
+                  expires_at: '2026-12-12T12:15:00Z'
+                  account_id: 01J00000000000000000000010
+                  account_slug: acme
+                  user_id: 01J00000000000000000000015
+                  email: multi@acme.test
+                  display_name: Multi Account
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -475,8 +600,18 @@
     tags:
     - auth
     summary: Logout
+    description: |
+      Revokes the caller's session row in `sessions` (and optional refresh
+      token or all sessions in the active account), clears the `hugo_refresh`
+      HttpOnly cookie, and publishes a `session.revoked` event on `ports.Bus`.
+      Subsequent refresh attempts with a revoked refresh token return
+      `401 invalid_credentials`.
+
+      Authorized by Casbin (`self`, `write`). Addressing another tenant's
+      account or session answers `404 not_found` and records a refusal row in
+      `audit_events` without the target name.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: AUTH-LOGIN-CHOOSER
     security:
     - session: []
@@ -491,22 +626,47 @@
       content:
         application/json:
           schema:
-            type: object
-            additionalProperties: true
-          example: {}
+            $ref: '../hugo.v1.yaml#/components/schemas/LogoutRequest'
+          examples:
+            logoutCurrentSession:
+              summary: Revoke the caller's active session
+              value: {}
+            logoutWithRefreshToken:
+              summary: Revoke the caller's session and explicit refresh token
+              value:
+                refresh_token: rt_example_opaque_refresh_token
     responses:
       '200':
-        description: OK
+        description: Session revoked, refresh cookie cleared, and `session.revoked` event published.
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+          Set-Cookie:
+            description: Clears the HttpOnly refresh cookie (`hugo_refresh`).
+            schema:
+              type: string
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/Session'
-            example: {}
+            examples:
+              revokedSession:
+                summary: Revoked Acme Robotics session
+                value:
+                  session_id: 01J00000000000000000000099
+                  account_id: 01J00000000000000000000010
+                  account_slug: acme
+                  user_id: 01J00000000000000000000001
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
