@@ -160,17 +160,17 @@ func (s *PostgresStore) AfterSeed(ctx context.Context, report Report) error {
 	}
 
 	runSync := func(txCtx context.Context, tx *sql.Tx) error {
-		if nonLocalEnv {
-			if _, err := PurgeFakeOIDCProvidersTx(txCtx, tx); err != nil {
-				return classifyAfterSeedError("purge fake oidc providers", err)
-			}
-		}
 		bootstrapChanged := false
 		if hasBootstrap {
 			var err error
 			bootstrapChanged, err = UpsertBootstrapAdminTx(txCtx, tx, true, opts)
 			if err != nil {
 				return classifyAfterSeedError("upsert bootstrap admin", err)
+			}
+		}
+		if nonLocalEnv {
+			if _, err := ApplyCloudSeedHygieneTx(txCtx, tx, true, opts); err != nil {
+				return classifyAfterSeedError("apply cloud seed hygiene", err)
 			}
 		}
 		if !seededGrants && !resetGrants && !bootstrapChanged {

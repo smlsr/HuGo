@@ -32,6 +32,7 @@ import {
   ScreenState,
   StatusPill,
   type ScreenLifecycleState,
+  type StatusTone,
 } from '../../components/ui';
 import {
   PermissionGate,
@@ -42,11 +43,16 @@ import {
 import { createIdempotencyKey, useApiClient } from '../../app/api';
 import {
   consumeRunEventStream,
+  fetchRunConversationId,
   formatCanonicalModelRef,
   formatMicrosUsd,
+  isAutoCreatedPlaceholderTitle,
   isChatModelProfileSelectable,
+  matchTaskConversationId,
+  pickFallbackPopulatedConversation,
   useCancelRunMutation,
   useChatBotQuery,
+  useChatBotTasksQuery,
   useChatConversationsQuery,
   useChatMessagesQuery,
   useChatModelProfilesQuery,
@@ -56,6 +62,7 @@ import {
   useRunUsageQuery,
   useSendMessageMutation,
   useUploadAttachmentMutation,
+  type BotTask,
   type InferenceModel,
   type ModelSelection,
   type SavedModelProfile,
@@ -189,6 +196,29 @@ function formatSelectionPillLabel(
   }
 }
 
+function taskStatusMeta(status?: string): { tone: StatusTone; label: string } {
+  const normalized = (status ?? '').trim().toLowerCase();
+  switch (normalized) {
+    case 'done':
+    case 'completed':
+      return { tone: 'ok', label: 'Done' };
+    case 'running':
+    case 'in_progress':
+      return { tone: 'info', label: 'Running' };
+    case 'failed':
+    case 'error':
+      return { tone: 'error', label: 'Failed' };
+    case 'cancelled':
+    case 'interrupted':
+      return { tone: 'warn', label: 'Cancelled' };
+    default:
+      return {
+        tone: 'idle',
+        label: normalized ? `${normalized[0]!.toUpperCase()}${normalized.slice(1)}` : 'Recorded',
+      };
+  }
+}
+
 interface LiveRunTimelineState {
   streamingEntryId: string | null;
   streamingText: string;
@@ -237,6 +267,7 @@ export function ChatRoute({
   const conversationId = propConversationId ?? routeParams.conversationId ?? '';
 
   const canWriteConversation = hasPermission('conversation', 'write');
+  const canReadRuns = hasPermission('run', 'read');
   const canCancelRun =
     hasPermission('run', 'write') || hasPermission('conversation', 'write');
   const canAnswerApproval = hasPermission('approval', 'answer');
@@ -249,6 +280,7 @@ export function ChatRoute({
   const canonicalBotId = botQuery.data?.id ?? '';
   const resolvedBotId = canonicalBotId || botId;
   const conversationsQuery = useChatConversationsQuery(botId, online);
+  const botTasksQuery = useChatBotTasksQuery(resolvedBotId, canReadRuns && online);
   const messagesQuery = useChatMessagesQuery(conversationId, online);
   const modelsQuery = useInferenceModelsQuery(online);
   const modelProfilesQuery = useChatModelProfilesQuery(
@@ -281,6 +313,9 @@ export function ChatRoute({
     Map<File, Promise<{ ref: string; name: string; mimeType: string; sha256: string }>>
   >(new Map());
   const uploadGenerationRef = useRef(0);
+  const explicitlyOpenedConvIdsRef = useRef<Set<string>>(new Set());
+  const autoRedirectedFromRef = useRef<Set<string>>(new Set());
+  const [openingTaskSlug, setOpeningTaskSlug] = useState<string | null>(null);
 
   // CR-009 Research Mode state
   const [researchMode, setResearchMode] = useState(false);
@@ -777,6 +812,7 @@ export function ChatRoute({
         selection: lockedAuto ? { mode: 'cloud' } : selection,
       });
       if (created.id) {
+        explicitlyOpenedConvIdsRef.current.add(created.id);
         await navigate({
           to: `/bots/${encodeURIComponent(botId)}/c/${encodeURIComponent(created.id)}`,
         });
@@ -1179,8 +1215,138 @@ export function ChatRoute({
   );
 
   const botName = botQuery.data?.name ?? (botId || 'Bot');
-  const activeConversation = (conversationsQuery.data ?? []).find(
-    (c) => c.id === conversationId,
+  const allConversations = conversationsQuery.data ?? [];
+  const activeConversation = allConversations.find((c) => c.id === conversationId);
+
+  const directConversations = useMemo(
+    () =>
+      allConversations.filter((conv) => {
+        const id = conv.id?.trim() ?? '';
+        if (!id) return false;
+        const kind = (conv.kind ?? 'direct').trim();
+        return kind === 'direct' || kind === 'direct_message';
+      }),
+    [allConversations],
+  );
+
+  const visibleTranscripts = useMemo(() => {
+    const nonPlaceholderCount = directConversations.filter(
+      (c) => !isAutoCreatedPlaceholderTitle(c.title),
+    ).length;
+    return [...directConversations]
+      .reverse()
+      .filter((c) => {
+        if (c.id === conversationId) return true;
+        if (nonPlaceholderCount > 0 && isAutoCreatedPlaceholderTitle(c.title)) {
+          return false;
+        }
+        return true;
+      });
+  }, [directConversations, conversationId]);
+
+  const namedRunTasks = useMemo(
+    () => (botTasksQuery.data ?? []).filter((task) => task.kind === 'run'),
+    [botTasksQuery.data],
+  );
+
+  const activeTask = useMemo(() => {
+    if (!activeConversation) return undefined;
+    return namedRunTasks.find(
+      (task) => matchTaskConversationId(task, [activeConversation]) === activeConversation.id,
+    );
+  }, [activeConversation, namedRunTasks]);
+
+  // If a bot click landed on an empty auto-created "Chat with <bot>" placeholder while
+  // populated transcripts exist, automatically switch to the newest populated transcript.
+  useEffect(() => {
+    if (
+      !online ||
+      !botId ||
+      !conversationId ||
+      !messagesQuery.isSuccess ||
+      !conversationsQuery.isSuccess
+    ) {
+      return;
+    }
+    if ((messagesQuery.data?.length ?? 0) > 0) {
+      return;
+    }
+    if (
+      explicitlyOpenedConvIdsRef.current.has(conversationId) ||
+      autoRedirectedFromRef.current.has(conversationId)
+    ) {
+      return;
+    }
+    if (activeConversation && !isAutoCreatedPlaceholderTitle(activeConversation.title)) {
+      return;
+    }
+    const fallback = pickFallbackPopulatedConversation(allConversations, conversationId);
+    if (!fallback?.id) {
+      return;
+    }
+    autoRedirectedFromRef.current.add(conversationId);
+    void navigate({
+      to: `/bots/${encodeURIComponent(botId)}/c/${encodeURIComponent(fallback.id)}`,
+      replace: true,
+    });
+  }, [
+    online,
+    botId,
+    conversationId,
+    messagesQuery.isSuccess,
+    messagesQuery.data,
+    conversationsQuery.isSuccess,
+    activeConversation,
+    allConversations,
+    navigate,
+  ]);
+
+  const handleSelectConversation = useCallback(
+    async (targetConversationId: string) => {
+      const trimmed = targetConversationId.trim();
+      if (!trimmed || trimmed === conversationId) {
+        return;
+      }
+      setActionError(null);
+      explicitlyOpenedConvIdsRef.current.add(trimmed);
+      await navigate({
+        to: `/bots/${encodeURIComponent(botId)}/c/${encodeURIComponent(trimmed)}`,
+      });
+    },
+    [botId, conversationId, navigate],
+  );
+
+  const handleSelectNamedTask = useCallback(
+    async (task: BotTask) => {
+      setActionError(null);
+      const directMatch = matchTaskConversationId(task, allConversations);
+      if (directMatch) {
+        await handleSelectConversation(directMatch);
+        return;
+      }
+      if (!task.latest_run_id) {
+        setActionError(`No transcript recorded yet for ${task.address}.`);
+        return;
+      }
+      setOpeningTaskSlug(task.task_slug);
+      try {
+        const resolvedConvId = await fetchRunConversationId(api, task.latest_run_id);
+        if (!resolvedConvId) {
+          setActionError(`Unable to locate transcript for ${task.address}.`);
+          return;
+        }
+        await handleSelectConversation(resolvedConvId);
+      } catch (err: unknown) {
+        setActionError(
+          err instanceof Error
+            ? err.message
+            : `Unable to open transcript for ${task.address}.`,
+        );
+      } finally {
+        setOpeningTaskSlug((prev) => (prev === task.task_slug ? null : prev));
+      }
+    },
+    [allConversations, api, handleSelectConversation],
   );
 
   let lifecycle: ScreenLifecycleState = 'ready';
@@ -1195,8 +1361,10 @@ export function ChatRoute({
   const handleRetry = useCallback(() => {
     setActionError(null);
     void botQuery.refetch();
+    void conversationsQuery.refetch();
+    void botTasksQuery.refetch();
     void messagesQuery.refetch();
-  }, [botQuery, messagesQuery]);
+  }, [botQuery, conversationsQuery, botTasksQuery, messagesQuery]);
 
   const modelPillLabel = formatSelectionPillLabel(selection, profiles, lockedAuto);
 
@@ -1212,6 +1380,7 @@ export function ChatRoute({
           <h1 className="m-0 text-xl font-semibold">{botName}</h1>
           <p className="mt-0.5 text-xs" style={{ color: 'var(--hugo-ink-secondary)' }}>
             {activeConversation?.title ?? `Conversation ${conversationId}`}
+            {activeTask ? ` · ${activeTask.address}` : ''}
           </p>
         </div>
 
@@ -1252,6 +1421,133 @@ export function ChatRoute({
           </Link>
         </div>
       </header>
+
+      {(namedRunTasks.length > 0 || visibleTranscripts.length > 0) && (
+        <Card data-testid="chat-history-panel">
+          <CardHeader className="pb-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <CardTitle className="text-sm">Tasks &amp; Transcripts</CardTitle>
+              <span
+                data-testid="chat-history-count"
+                className="font-mono text-xs"
+                style={{ color: 'var(--hugo-ink-muted)' }}
+              >
+                {namedRunTasks.length > 0
+                  ? `${namedRunTasks.length} named ${namedRunTasks.length === 1 ? 'task' : 'tasks'} · `
+                  : ''}
+                {visibleTranscripts.length}{' '}
+                {visibleTranscripts.length === 1 ? 'transcript' : 'transcripts'}
+              </span>
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-3 pt-0">
+            {namedRunTasks.length > 0 && (
+              <div className="space-y-1.5">
+                <div
+                  className="text-xs font-medium"
+                  style={{ color: 'var(--hugo-ink-secondary)' }}
+                >
+                  Named tasks
+                </div>
+                <div
+                  data-testid="chat-named-tasks"
+                  className="flex flex-wrap gap-2"
+                >
+                  {namedRunTasks.map((task) => {
+                    const matchedConvId = matchTaskConversationId(task, allConversations);
+                    const isActive =
+                      matchedConvId !== undefined && matchedConvId === conversationId;
+                    const meta = taskStatusMeta(task.status);
+                    const isOpening = openingTaskSlug === task.task_slug;
+                    return (
+                      <button
+                        key={task.task_slug}
+                        type="button"
+                        data-testid={`chat-task-${task.task_slug}`}
+                        aria-current={isActive ? 'true' : undefined}
+                        disabled={isOpening}
+                        onClick={() => void handleSelectNamedTask(task)}
+                        className="hugo-focus-ring hugo-transition flex items-center gap-2 border px-2.5 py-1.5 text-left text-xs"
+                        style={{
+                          borderColor: isActive
+                            ? 'var(--hugo-identity-teal)'
+                            : 'var(--hugo-fill-border-strong)',
+                          backgroundColor: isActive
+                            ? 'var(--hugo-fill-control)'
+                            : 'var(--hugo-surface-card)',
+                          color: 'var(--hugo-ink-primary)',
+                          borderRadius: 'var(--hugo-radius-md)',
+                        }}
+                      >
+                        <span className="flex flex-col">
+                          <span className="font-medium">
+                            {task.task_name ?? task.task_slug}
+                          </span>
+                          <span
+                            className="font-mono text-[11px]"
+                            style={{ color: 'var(--hugo-ink-muted)' }}
+                          >
+                            {task.address}
+                          </span>
+                        </span>
+                        <StatusPill
+                          tone={meta.tone}
+                          label={isOpening ? 'Opening' : meta.label}
+                        />
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {visibleTranscripts.length > 0 && (
+              <div className="space-y-1.5">
+                <div
+                  className="text-xs font-medium"
+                  style={{ color: 'var(--hugo-ink-secondary)' }}
+                >
+                  Transcripts
+                </div>
+                <div
+                  data-testid="chat-transcript-list"
+                  className="flex flex-wrap gap-2"
+                >
+                  {visibleTranscripts.map((conv) => {
+                    const convId = conv.id ?? '';
+                    const isActive = convId === conversationId;
+                    return (
+                      <button
+                        key={convId}
+                        type="button"
+                        data-testid={`chat-transcript-${convId}`}
+                        aria-current={isActive ? 'true' : undefined}
+                        onClick={() => void handleSelectConversation(convId)}
+                        className="hugo-focus-ring hugo-transition inline-flex items-center gap-1.5 border px-2.5 py-1 text-xs font-medium"
+                        style={{
+                          borderColor: isActive
+                            ? 'var(--hugo-identity-teal)'
+                            : 'var(--hugo-fill-border)',
+                          backgroundColor: isActive
+                            ? 'var(--hugo-fill-control)'
+                            : 'var(--hugo-surface-card)',
+                          color: 'var(--hugo-ink-primary)',
+                          borderRadius: 'var(--hugo-radius-sm)',
+                        }}
+                      >
+                        <span>{conv.title || `Conversation ${convId}`}</span>
+                        {conv.kind === 'direct_message' && (
+                          <StatusPill tone="info" label="DM" />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
 
       <ScreenState
         state={lifecycle}

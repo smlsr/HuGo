@@ -1787,11 +1787,36 @@ func extractRawBlocksText(raw bots.JSON) string {
 	if len(raw) == 0 {
 		return ""
 	}
-	var blocks []gen.EventMessageBlock
+	var blocks []struct {
+		Kind        string `json:"kind"`
+		Text        string `json:"text"`
+		Body        string `json:"body"`
+		Ref         string `json:"ref"`
+		FromAddress string `json:"from_address"`
+		ToAddress   string `json:"to_address"`
+	}
 	if err := json.Unmarshal(raw, &blocks); err != nil {
 		return ""
 	}
-	return extractBlockText(blocks)
+	parts := make([]string, 0, len(blocks))
+	for _, b := range blocks {
+		switch {
+		case strings.TrimSpace(b.Text) != "":
+			parts = append(parts, b.Text)
+		case strings.TrimSpace(b.Body) != "":
+			body := strings.TrimSpace(b.Body)
+			from := strings.TrimSpace(b.FromAddress)
+			to := strings.TrimSpace(b.ToAddress)
+			if from != "" && to != "" {
+				parts = append(parts, fmt.Sprintf("[%s -> %s] %s", from, to, body))
+			} else {
+				parts = append(parts, body)
+			}
+		case strings.TrimSpace(b.Ref) != "":
+			parts = append(parts, strings.TrimSpace(b.Ref))
+		}
+	}
+	return strings.Join(parts, "\n")
 }
 
 func extractBlockText(blocks []gen.EventMessageBlock) string {

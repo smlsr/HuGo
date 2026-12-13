@@ -31,9 +31,20 @@ const (
 
 	seedAcmeAccountID     = "01J0000000000000000000ACME"
 	seedPlatformAccountID = "01J0000000000000000000PLAT"
-	seedOwnerAcmeID       = "01J00000000000000000ACME01"
-	seedPlatformAdminID   = "6KRQXBQ7PR79HJ0E2MT76VY48Q"
 )
+
+func isSeededAcmeDotTestUserID(id string) bool {
+	switch strings.TrimSpace(id) {
+	case "01J00000000000000000ACME01",
+		"01J00000000000000000ACME02",
+		"01J00000000000000000ACME03",
+		"01J00000000000000000ACME04",
+		"01J00000000000000000ACME05":
+		return true
+	default:
+		return false
+	}
+}
 
 type runOptionsContextKey struct{}
 
@@ -70,13 +81,38 @@ func ShouldSkipManifestForEnv(env, manifestName string) bool {
 
 // TransformRecordForEnv adapts seeded records for non-local cloud environments
 // while leaving local/test manifests untouched. Specifically, in cloud
-// environments `281-google-oidc-preset`'s `google` provider record is rewritten
-// in memory before upsert so it targets real Google (`https://accounts.google.com`),
-// carries cloud `redirect_uris`, prefers canonical `gsm:hugo-google-oidc-client-secret`,
-// and is enabled only when a non-placeholder `HUGO_GOOGLE_OIDC_CLIENT_ID` is configured.
+// environments:
+//   - `281-google-oidc-preset`'s `google` provider record is rewritten in memory
+//     before upsert so it targets real Google (`https://accounts.google.com`),
+//     carries cloud `redirect_uris`, prefers canonical `gsm:hugo-google-oidc-client-secret`,
+//     and is enabled only when a non-placeholder `HUGO_GOOGLE_OIDC_CLIENT_ID` is configured.
+//   - `acme` bot ownership (`bots.owner_user_id`) and peer decision attribution
+//     (`peer_grants.decided_by`, `peer_requests.decided_by`) pointing at `.test`
+//     fixture users are rewritten to `BootstrapAdminUserID` when a cloud bootstrap
+//     admin password is configured so repeated cloud seeds report zero row drift.
 func TransformRecordForEnv(ctx context.Context, sec Section, rec Record, opts RunOptions) Record {
 	if googlejitstore.IsLocalOrTestEnv(opts.Env) {
 		return rec
+	}
+	if sec.Entity == "bots" || sec.Entity == "peer_grants" || sec.Entity == "peer_requests" {
+		acctID, _ := rec["account_id"].(string)
+		if strings.TrimSpace(acctID) != seedAcmeAccountID || ResolveBootstrapAdminPassword(ctx, opts) == "" {
+			return rec
+		}
+		field := "owner_user_id"
+		if sec.Entity != "bots" {
+			field = "decided_by"
+		}
+		rawVal, ok := rec[field].(string)
+		if !ok || !isSeededAcmeDotTestUserID(rawVal) {
+			return rec
+		}
+		cloned := make(Record, len(rec))
+		for k, v := range rec {
+			cloned[k] = v
+		}
+		cloned[field] = BootstrapAdminUserID
+		return cloned
 	}
 	if sec.Entity != "oidc_providers" {
 		return rec
@@ -410,52 +446,243 @@ func UpsertBootstrapAdminTx(ctx context.Context, tx *sql.Tx, isPostgres bool, op
 		}
 	}
 
-	// 4. Idempotently upsert Argon2id password credentials for bootstrap admin
-	// (and existing seeded owner / platform-admin personas if present in `users`).
+	// 4. Idempotently upsert Argon2id password credentials strictly for the cloud
+	// bootstrap admin (never creating password login credentials for `.test` personas).
+	hasCreds, err := sqlTableExistsTx(ctx, tx, isPostgres, "user_password_credentials")
+	if err != nil {
+		return false, err
+	}
+	if hasCreds && adminUserID != "" {
+		credChanged, err := upsertPasswordCredentialIfChangedTx(ctx, tx, isPostgres, adminUserID, username, pw, now)
+		if err != nil {
+			return false, err
+		}
+		if credChanged {
+			changed = true
+		}
+	}
+
+	return changed, nil
+}
+
+// ApplyCloudSeedHygieneTx enforces non-local cloud seed hygiene idempotently:
+//  1. Purges lingering `fake` / `hugo-fakes` / non-Google `.localtest.me` rows from `oidc_providers`.
+//  2. Strips any `.test` password login credentials from `user_password_credentials` while
+//     preserving the cloud bootstrap admin (`admin@hugoai.smldev.net`) and non-`.test` users.
+//  3. Rebinds `.test` user FKs on `acme` showcase bots (`bots.owner_user_id`) and peer
+//     governance rows (`peer_grants.decided_by`, `peer_requests.decided_by`) to the canonical
+//     cloud org owner / bootstrap admin when present.
+//  4. Prunes stale empty auto-created `"Chat with %"` placeholder conversations on `acme` bots
+//     that have zero messages and zero runs so clicking a bot never lands on an empty stub.
+//  5. Explicitly preserves all four `acme` bots' seeded named tasks (`runs` with `task_name` /
+//     `task_slug`), conversations, multi-turn `messages`, and `tool_calls`.
+func ApplyCloudSeedHygieneTx(ctx context.Context, tx *sql.Tx, isPostgres bool, opts RunOptions) (bool, error) {
+	if tx == nil {
+		return false, nil
+	}
+	changed := false
+
+	// 1. Purge fake OIDC providers when `oidc_providers` exists.
+	hasOIDC, err := sqlTableExistsTx(ctx, tx, isPostgres, "oidc_providers")
+	if err != nil {
+		return false, err
+	}
+	if hasOIDC {
+		purged, err := PurgeFakeOIDCProvidersTx(ctx, tx)
+		if err != nil {
+			return false, fmt.Errorf("purge fake oidc providers: %w", err)
+		}
+		if purged > 0 {
+			changed = true
+		}
+	}
+
+	// 2. Strip password login credentials belonging to `.test` personas.
 	hasCreds, err := sqlTableExistsTx(ctx, tx, isPostgres, "user_password_credentials")
 	if err != nil {
 		return false, err
 	}
 	if hasCreds {
-		targets := []struct {
-			userID   string
-			username string
-		}{
-			{userID: adminUserID, username: username},
-			{userID: seedOwnerAcmeID, username: "owner"},
-			{userID: seedPlatformAdminID, username: "platform-admin"},
+		res, err := tx.ExecContext(ctx, `
+			DELETE FROM user_password_credentials
+			WHERE user_id IN (
+				SELECT id FROM users WHERE LOWER(email) LIKE '%.test'
+			)
+		`)
+		if err != nil {
+			return false, fmt.Errorf("strip .test password credentials: %w", err)
 		}
-		seenUsers := make(map[string]struct{}, len(targets))
-		for _, target := range targets {
-			if target.userID == "" {
-				continue
-			}
-			if _, dup := seenUsers[target.userID]; dup {
-				continue
-			}
-			seenUsers[target.userID] = struct{}{}
+		if n, _ := res.RowsAffected(); n > 0 {
+			changed = true
+		}
+	}
 
-			var uCount int
-			if err := tx.QueryRowContext(ctx,
-				rebindSQL("SELECT COUNT(*) FROM users WHERE id = ?", isPostgres),
-				target.userID,
-			).Scan(&uCount); err != nil {
-				return false, fmt.Errorf("lookup password target user %s: %w", target.userID, err)
+	// 3. Rebind `.test` user FKs on `acme` showcase bots and peer decisions to the canonical
+	// cloud org owner / bootstrap admin while keeping all bot runs, named tasks, conversations,
+	// messages, and tool calls intact.
+	canonicalOwnerID, err := resolveCanonicalCloudOwnerIDTx(ctx, tx, isPostgres, opts)
+	if err != nil {
+		return false, err
+	}
+	if canonicalOwnerID != "" {
+		hasBotOwner, err := sqlColumnExistsTx(ctx, tx, isPostgres, "bots", "owner_user_id")
+		if err != nil {
+			return false, err
+		}
+		if hasBotOwner {
+			res, err := tx.ExecContext(ctx,
+				rebindSQL(`UPDATE bots
+					SET owner_user_id = ?
+					WHERE account_id = ?
+					  AND owner_user_id IS NOT NULL
+					  AND owner_user_id <> ?
+					  AND owner_user_id IN (SELECT id FROM users WHERE LOWER(email) LIKE '%.test')`, isPostgres),
+				canonicalOwnerID, seedAcmeAccountID, canonicalOwnerID,
+			)
+			if err != nil {
+				return false, fmt.Errorf("rebind acme bot owner_user_id: %w", err)
 			}
-			if uCount == 0 {
-				continue
+			if n, _ := res.RowsAffected(); n > 0 {
+				changed = true
 			}
-			credChanged, err := upsertPasswordCredentialIfChangedTx(ctx, tx, isPostgres, target.userID, target.username, pw, now)
+		}
+
+		for _, tbl := range []string{"peer_grants", "peer_requests"} {
+			hasCol, err := sqlColumnExistsTx(ctx, tx, isPostgres, tbl, "decided_by")
 			if err != nil {
 				return false, err
 			}
-			if credChanged {
+			if !hasCol {
+				continue
+			}
+			q := fmt.Sprintf(`UPDATE %s
+				SET decided_by = ?
+				WHERE account_id = ?
+				  AND decided_by IS NOT NULL
+				  AND decided_by <> ?
+				  AND decided_by IN (SELECT id FROM users WHERE LOWER(email) LIKE '%%.test')`, tbl)
+			res, err := tx.ExecContext(ctx, rebindSQL(q, isPostgres), canonicalOwnerID, seedAcmeAccountID, canonicalOwnerID)
+			if err != nil {
+				return false, fmt.Errorf("rebind %s decided_by: %w", tbl, err)
+			}
+			if n, _ := res.RowsAffected(); n > 0 {
 				changed = true
 			}
 		}
 	}
 
+	// 4. Prune stale empty auto-created "Chat with <bot>" placeholders on `acme` bots that
+	// carry zero messages and zero runs so Roster clicks always resolve populated history.
+	hasConvs, err := sqlTableExistsTx(ctx, tx, isPostgres, "conversations")
+	if err != nil {
+		return false, err
+	}
+	hasMsgs, err := sqlTableExistsTx(ctx, tx, isPostgres, "messages")
+	if err != nil {
+		return false, err
+	}
+	hasRuns, err := sqlTableExistsTx(ctx, tx, isPostgres, "runs")
+	if err != nil {
+		return false, err
+	}
+	if hasConvs && hasMsgs && hasRuns {
+		res, err := tx.ExecContext(ctx,
+			rebindSQL(`DELETE FROM conversations
+				WHERE account_id = ?
+				  AND kind = 'direct'
+				  AND title LIKE 'Chat with %'
+				  AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = conversations.id)
+				  AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.conversation_id = conversations.id)`, isPostgres),
+			seedAcmeAccountID,
+		)
+		if err != nil {
+			return false, fmt.Errorf("prune empty placeholder conversations: %w", err)
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			changed = true
+		}
+	}
+
 	return changed, nil
+}
+
+func resolveCanonicalCloudOwnerIDTx(ctx context.Context, tx *sql.Tx, isPostgres bool, opts RunOptions) (string, error) {
+	email := DefaultBootstrapAdminEmail
+	if opts.LookupEnv != nil {
+		if v, ok := opts.LookupEnv("HUGO_BOOTSTRAP_ADMIN_EMAIL"); ok && strings.TrimSpace(v) != "" {
+			email = strings.ToLower(strings.TrimSpace(v))
+		}
+	}
+	var ownerID string
+	if !strings.HasSuffix(email, ".test") {
+		err := tx.QueryRowContext(ctx,
+			rebindSQL("SELECT id FROM users WHERE LOWER(email) = LOWER(?)", isPostgres),
+			email,
+		).Scan(&ownerID)
+		switch {
+		case err == nil:
+			if trimmed := strings.TrimSpace(ownerID); trimmed != "" {
+				return trimmed, nil
+			}
+		case !errors.Is(err, sql.ErrNoRows):
+			return "", fmt.Errorf("lookup canonical cloud owner by email: %w", err)
+		}
+	}
+
+	err := tx.QueryRowContext(ctx,
+		rebindSQL("SELECT id FROM users WHERE id = ? AND LOWER(email) NOT LIKE '%.test'", isPostgres),
+		BootstrapAdminUserID,
+	).Scan(&ownerID)
+	switch {
+	case err == nil:
+		return strings.TrimSpace(ownerID), nil
+	case errors.Is(err, sql.ErrNoRows):
+		return "", nil
+	default:
+		return "", fmt.Errorf("lookup canonical cloud owner by id: %w", err)
+	}
+}
+
+func sqlColumnExistsTx(ctx context.Context, tx *sql.Tx, isPostgres bool, table, column string) (bool, error) {
+	exists, err := sqlTableExistsTx(ctx, tx, isPostgres, table)
+	if err != nil || !exists {
+		return false, err
+	}
+	if isPostgres {
+		var cnt int
+		if err := tx.QueryRowContext(ctx, `
+			SELECT COUNT(*)
+			FROM information_schema.columns
+			WHERE table_schema = current_schema()
+			  AND table_name = $1
+			  AND column_name = $2
+		`, table, column).Scan(&cnt); err != nil {
+			return false, fmt.Errorf("check column %s.%s: %w", table, column, err)
+		}
+		return cnt > 0, nil
+	}
+	rows, err := tx.QueryContext(ctx, fmt.Sprintf(`PRAGMA table_info("%s")`, table))
+	if err != nil {
+		return false, fmt.Errorf("check column %s.%s: %w", table, column, err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var (
+			cid       int
+			name      string
+			colType   string
+			notNull   int
+			dfltValue sql.NullString
+			pk        int
+		)
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dfltValue, &pk); err != nil {
+			return false, fmt.Errorf("scan pragma table_info(%s): %w", table, err)
+		}
+		if strings.EqualFold(strings.TrimSpace(name), column) {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 func upsertPasswordCredentialIfChangedTx(

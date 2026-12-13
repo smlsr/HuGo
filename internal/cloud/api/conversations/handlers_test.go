@@ -2396,3 +2396,54 @@ func TestWireAppSkipsNonAPIRolesWithoutWarning(t *testing.T) {
 		})
 	}
 }
+
+func TestCR029_ListMessagesExtractsDMMessageBodyAndToolRefBlocks(t *testing.T) {
+	env := setupTestEnv(t, envOptions{})
+	ctx := ports.WithAccount(context.Background(), acmeAccountID)
+
+	dmMsgID := "01J00000000000000000000591"
+	toolRefMsgID := "01J00000000000000000000592"
+	if err := env.botsStore.Messages().Put(ctx, bots.Message{
+		ID:             dmMsgID,
+		ConversationID: seededAcmeConv,
+		Role:           "assistant",
+		Blocks:         bots.JSON(`[{"kind":"dm_message","from_address":"@atlas/q3-report","to_address":"@scout/source-scan","body":"Please share Q3 ARR sources."}]`),
+		CreatedAt:      env.clock.Now().UTC().Add(time.Minute),
+	}); err != nil {
+		t.Fatalf("put dm_message: %v", err)
+	}
+	if err := env.botsStore.Messages().Put(ctx, bots.Message{
+		ID:             toolRefMsgID,
+		ConversationID: seededAcmeConv,
+		Role:           "tool",
+		Blocks:         bots.JSON(`[{"kind":"tool_call","ref":"mcp.crm.export_leads"}]`),
+		CreatedAt:      env.clock.Now().UTC().Add(2 * time.Minute),
+	}); err != nil {
+		t.Fatalf("put tool_call ref: %v", err)
+	}
+
+	tok := env.mintToken(t, "owner@acme.test", "acme")
+	res, raw := env.doJSON(t, http.MethodGet, "/api/v1/conversations/"+seededAcmeConv+"/messages", tok, nil, nil)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("ListMessages status=%d body=%s", res.StatusCode, string(raw))
+	}
+	var payload struct {
+		Items []gen.Conversation `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatalf("decode messages: %v", err)
+	}
+	byID := make(map[string]string, len(payload.Items))
+	for _, item := range payload.Items {
+		if item.Id != nil && item.Title != nil {
+			byID[*item.Id] = *item.Title
+		}
+	}
+	wantDM := "[@atlas/q3-report -> @scout/source-scan] Please share Q3 ARR sources."
+	if got := byID[dmMsgID]; got != wantDM {
+		t.Errorf("dm_message extracted text = %q, want %q", got, wantDM)
+	}
+	if got := byID[toolRefMsgID]; got != "mcp.crm.export_leads" {
+		t.Errorf("tool_call ref extracted text = %q, want %q", got, "mcp.crm.export_leads")
+	}
+}

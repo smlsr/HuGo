@@ -8,6 +8,7 @@ import type {
 import { createIdempotencyKey, useApiClient, type ApiClient } from '../../app/api';
 
 export type Bot = components['schemas']['Bot'];
+export type BotTask = components['schemas']['BotTask'];
 export type Conversation = components['schemas']['Conversation'];
 export type ModelSelection = components['schemas']['ModelSelection'];
 export type InferenceModel = components['schemas']['InferenceModel'];
@@ -49,6 +50,7 @@ export function isChatModelProfileSelectable(
 }
 
 export const chatBotQueryKey = (botId: string) => ['chat', 'bot', botId] as const;
+export const chatBotTasksQueryKey = (botId: string) => ['chat', 'tasks', botId] as const;
 export const chatConversationsQueryKey = (botId: string) =>
   ['chat', 'conversations', botId] as const;
 export const chatMessagesQueryKey = (conversationId: string) =>
@@ -325,19 +327,147 @@ export async function fetchChatBot(
   return data;
 }
 
+export function normalizeTaskSlug(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+export function isAutoCreatedPlaceholderTitle(title?: string | null): boolean {
+  const trimmed = (title ?? '').trim().toLowerCase();
+  return trimmed.startsWith('chat with ');
+}
+
+export function matchTaskConversationId(
+  task: Pick<BotTask, 'task_name' | 'task_slug'>,
+  conversations: readonly Conversation[],
+): string | undefined {
+  const taskName = (task.task_name ?? '').trim().toLowerCase();
+  const taskSlug = task.task_slug.trim().toLowerCase();
+  for (const conv of conversations) {
+    const id = conv.id?.trim();
+    if (!id) continue;
+    const title = (conv.title ?? '').trim();
+    if (!title) continue;
+    if (taskName !== '' && title.toLowerCase() === taskName) {
+      return id;
+    }
+    if (taskSlug !== '' && normalizeTaskSlug(title) === taskSlug) {
+      return id;
+    }
+  }
+  return undefined;
+}
+
+export function pickFallbackPopulatedConversation(
+  conversations: readonly Conversation[],
+  currentConversationId: string,
+): Conversation | undefined {
+  const candidates = conversations.filter((conv) => {
+    const id = conv.id?.trim() ?? '';
+    if (!id || id === currentConversationId) {
+      return false;
+    }
+    const kind = (conv.kind ?? 'direct').trim();
+    if (kind !== 'direct' && kind !== 'direct_message') {
+      return false;
+    }
+    return !isAutoCreatedPlaceholderTitle(conv.title);
+  });
+  if (candidates.length === 0) {
+    return undefined;
+  }
+  // Conversations return sorted by ULID ascending; pick the newest (highest ULID) candidate.
+  return candidates[candidates.length - 1];
+}
+
 export async function fetchChatConversations(
   api: ApiClient,
   botId: string,
   signal?: AbortSignal,
 ): Promise<Conversation[]> {
-  const { data, response } = await api.GET('/api/v1/bots/{botId}/conversations', {
-    params: { path: { botId }, query: { limit: 50 } },
+  const all: Conversation[] = [];
+  let cursor: string | undefined;
+  for (let page = 0; page < 10; page += 1) {
+    const { data, response } = await api.GET('/api/v1/bots/{botId}/conversations', {
+      params: {
+        path: { botId },
+        query: cursor ? { limit: 50, cursor } : { limit: 50 },
+      },
+      signal,
+    });
+    if (!response.ok || !data) {
+      return all;
+    }
+    const items = Array.isArray(data.items) ? data.items : [];
+    for (const item of items) {
+      if (item.id && !all.some((existing) => existing.id === item.id)) {
+        all.push(item);
+      }
+    }
+    const next = typeof data.next_cursor === 'string' ? data.next_cursor.trim() : '';
+    if (!next || next === cursor) {
+      break;
+    }
+    cursor = next;
+  }
+  return all;
+}
+
+export async function fetchChatBotTasks(
+  api: ApiClient,
+  botId: string,
+  signal?: AbortSignal,
+): Promise<BotTask[]> {
+  const all: BotTask[] = [];
+  let cursor: string | undefined;
+  for (let page = 0; page < 5; page += 1) {
+    const { data, response } = await api.GET('/api/v1/bots/{botId}/tasks', {
+      params: {
+        path: { botId },
+        query: cursor ? { limit: 50, cursor } : { limit: 50 },
+      },
+      signal,
+    });
+    if (!response.ok || !data) {
+      return all;
+    }
+    const items = Array.isArray(data.items) ? data.items : [];
+    for (const item of items) {
+      if (!all.some((existing) => existing.task_slug === item.task_slug)) {
+        all.push(item);
+      }
+    }
+    const next = typeof data.next_cursor === 'string' ? data.next_cursor.trim() : '';
+    if (!next || next === cursor) {
+      break;
+    }
+    cursor = next;
+  }
+  return all;
+}
+
+export async function fetchRunConversationId(
+  api: ApiClient,
+  runId: string,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  const trimmed = runId.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  const { data, response } = await api.GET('/api/v1/runs/{runId}', {
+    params: { path: { runId: trimmed } },
     signal,
   });
   if (!response.ok || !data) {
-    return [];
+    return undefined;
   }
-  return Array.isArray(data.items) ? data.items : [];
+  return typeof data.conversation_id === 'string' && data.conversation_id.trim() !== ''
+    ? data.conversation_id.trim()
+    : undefined;
 }
 
 export async function fetchConversationMessages(
@@ -394,6 +524,16 @@ export function useChatBotQuery(botId: string, enabled = true) {
   return useQuery({
     queryKey: chatBotQueryKey(botId),
     queryFn: ({ signal }) => fetchChatBot(api, botId, signal),
+    enabled: enabled && botId !== '',
+    staleTime: 15_000,
+  });
+}
+
+export function useChatBotTasksQuery(botId: string, enabled = true) {
+  const api = useApiClient();
+  return useQuery({
+    queryKey: chatBotTasksQueryKey(botId),
+    queryFn: ({ signal }) => fetchChatBotTasks(api, botId, signal),
     enabled: enabled && botId !== '',
     staleTime: 15_000,
   });
