@@ -621,6 +621,11 @@ clickables:
   persona: owner@acme.test
 - screen: S17
   route: /models
+  testid: secret-info-trigger-<KEY>
+  expect: toggles an accessible `(i)` info popover (`secret-info-popover-<KEY>`) explaining what the known BYOK provider key is for, consuming services, and where to obtain or rotate it (`CR-023`)
+  persona: owner@acme.test
+- screen: S17
+  route: /models
   testid: engine-google-mode-pick
   expect: switches local/provider-backed Gemini between `google_vertex` (ADC / linked Vertex credentials) and `google_ai_studio` (API key) with a visible status label
   persona: owner@acme.test
@@ -1227,7 +1232,12 @@ clickables:
 - screen: S41
   route: /admin/platform/secrets
   testid: platform-secret-create
-  expect: opens a write-only create form and stores only a secret ref / fingerprint
+  expect: opens a write-only create form with known-secret selector and custom name input, storing only KMS-sealed secret material and metadata fingerprint
+  persona: operator@hugo.test
+- screen: S41
+  route: /admin/platform/secrets
+  testid: platform-secret-set-<KEY>
+  expect: opens the write-only create/set form pre-filled with the canonical secret name and provider for a known catalog entry
   persona: operator@hugo.test
 - screen: S41
   route: /admin/platform/secrets
@@ -1242,7 +1252,12 @@ clickables:
 - screen: S41
   route: /admin/platform/secrets
   testid: platform-secret-filter
-  expect: filters secret metadata by service or provider
+  expect: filters known catalog entries and custom secret metadata by name, category, service, or provider
+  persona: operator@hugo.test
+- screen: S41
+  route: /admin/platform/secrets
+  testid: secret-info-trigger-<KEY>
+  expect: toggles an accessible `(i)` info popover (`secret-info-popover-<KEY>`) describing purpose, consuming services, cloud required/optional status, and where to obtain or rotate the secret
   persona: operator@hugo.test
 - screen: S42
   route: /admin/platform/otel

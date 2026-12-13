@@ -315,6 +315,7 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | Clickable (test id) | Result |
 | --- | --- |
 | `engine-add-key` | engine shows connected (supports Anthropic, OpenAI, Google Gemini, xAI / Grok, and OpenAI-compatible providers) |
+| `secret-info-trigger-<KEY>` | toggles an accessible `(i)` info popover (`secret-info-popover-<KEY>`) explaining what the known BYOK provider key is for, consuming services, and where to obtain or rotate it (`CR-023`) |
 | `engine-google-mode-pick` | switches local/provider-backed Gemini between `google_vertex` (ADC / linked Vertex credentials) and `google_ai_studio` (API key) with a visible status label |
 | `apikey-create` | key shown once |
 | `apikey-revoke` | key listed revoked |
@@ -665,19 +666,21 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `platform-admin-revoke` | revokes Platform Admin access unless it would remove the last active admin |
 | `platform-admin-audit-open` | opens immutable audit detail for the selected admin change |
 
-## S41 Platform secrets (`CR-014`, `D-076`)
+## S41 Platform secrets (`CR-014`, `D-076`, `CR-023`)
 
-- Route: `/admin/platform/secrets` · Clients: W · Tickets: CAP-PLAT-ADMIN-WEB
-- Job: Manage platform-owned secrets for Bifrost, OTel, and maintenance automation without ever returning plaintext secret material, and keep them distinct from tenant BYOK vault entries.
+- Route: `/admin/platform/secrets` (alias `/platform/secrets`) · Clients: W · Tickets: CAP-PLAT-ADMIN-WEB, CR-023
+- Job: Manage all platform-owned secrets through a grouped Known Platform Secrets Catalog (`Authentication & OIDC`, `AI & Bifrost Routing`, `Cloud Stealth Browsers`, `Companions & Sandboxes`, `Push, Billing & Mail`, and `Core Infrastructure`) plus custom secret entries without ever returning plaintext secret material, displaying metadata-only status (`Configured`, `External / GSM`, `External / Env`, `Not set`), accessible `(i)` info popovers for every known secret, and one-click Set/Rotate pre-fill, while keeping platform secrets strictly distinct from tenant BYOK vault entries.
 - Binds to: `listPlatformSecrets`, `createPlatformSecret`, `rotatePlatformSecret`, `revokePlatformSecret`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
 | --- | --- |
-| `platform-secret-create` | opens a write-only create form and stores only a secret ref / fingerprint |
+| `platform-secret-create` | opens a write-only create form with known-secret selector and custom name input, storing only KMS-sealed secret material and metadata fingerprint |
+| `platform-secret-set-<KEY>` | opens the write-only create/set form pre-filled with the canonical secret name and provider for a known catalog entry |
 | `platform-secret-rotate` | rotates the selected platform secret and updates rotation metadata |
 | `platform-secret-revoke` | revokes the selected platform secret version |
-| `platform-secret-filter` | filters secret metadata by service or provider |
+| `platform-secret-filter` | filters known catalog entries and custom secret metadata by name, category, service, or provider |
+| `secret-info-trigger-<KEY>` | toggles an accessible `(i)` info popover (`secret-info-popover-<KEY>`) describing purpose, consuming services, cloud required/optional status, and where to obtain or rotate the secret |
 
 ## S42 Platform OTel (`CR-014`)
 

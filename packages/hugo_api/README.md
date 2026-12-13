@@ -770,6 +770,7 @@ Class | Method | HTTP request | Description
  - [PlatformOtelRevisionSummary](doc/PlatformOtelRevisionSummary.md)
  - [PlatformOtelStatus](doc/PlatformOtelStatus.md)
  - [PlatformOtelValidationError](doc/PlatformOtelValidationError.md)
+ - [PlatformSecretExternalStatus](doc/PlatformSecretExternalStatus.md)
  - [PlatformSecretListResponse](doc/PlatformSecretListResponse.md)
  - [PlatformSecretMetadata](doc/PlatformSecretMetadata.md)
  - [PlatformTokenPolicy](doc/PlatformTokenPolicy.md)

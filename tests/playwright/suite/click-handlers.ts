@@ -107,24 +107,19 @@ async function clickPanelTabIfPresent(page: Page, labelRegex: RegExp): Promise<v
 export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
   // === S01 Sign in & /auth/app-complete ===
   'S01:login-identifier-input': async ({ page }) => {
-    const input = page.getByTestId('login-identifier-input');
-    await expect(input).toBeVisible();
-    await input.fill('owner@acme.test');
-    await expect(input).toHaveValue('owner@acme.test');
+    await fillAndVerify(page, 'login-identifier-input', 'owner@acme.test');
   },
   'S01:login-password-input': async ({ page }) => {
-    const input = page.getByTestId('login-password-input');
-    await expect(input).toBeVisible();
-    await input.fill('HugoLocalDev!2026');
-    await expect(input).toHaveValue('HugoLocalDev!2026');
+    await fillAndVerify(page, 'login-password-input', 'correct-horse-battery-staple');
   },
   'S01:login-password-submit': async ({ page }) => {
-    await page.getByTestId('login-identifier-input').fill('owner@acme.test');
-    await page.getByTestId('login-password-input').fill('HugoLocalDev!2026');
-    await clickVisible(page, 'login-password-submit');
-    await expect(
-      page.getByTestId('screen-roster').or(page.getByTestId('login-password-error')).first(),
-    ).toBeVisible();
+    await fillAndVerify(page, 'login-identifier-input', 'owner@acme.test');
+    await fillAndVerify(page, 'login-password-input', 'correct-horse-battery-staple');
+    await Promise.all([
+      page.waitForResponse((r) => r.url().includes('/api/v1/auth/password/login') && r.ok()),
+      clickVisible(page, 'login-password-submit'),
+    ]);
+    await expect(page.getByTestId('screen-roster')).toBeVisible();
   },
   'S01:s01-sso-checkbox': async ({ page }) => {
     const cb = page.getByTestId('s01-sso-checkbox');
@@ -806,6 +801,13 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
   'S17:engine-add-key': async ({ page }) => {
     await clickVisible(page, 'engine-add-key');
     await expect(page.getByTestId('engine-add-key-dialog')).toBeVisible();
+  },
+  'S17:secret-info-trigger-<KEY>': async ({ page }) => {
+    const trigger = locateClickable(page, 'secret-info-trigger-<KEY>');
+    await expect(trigger).toBeVisible();
+    await trigger.click();
+    await expect(trigger).toHaveAttribute('aria-expanded', 'true');
+    await expect(page.locator('[data-testid^="secret-info-popover-"]').first()).toBeVisible();
   },
   'S17:engine-google-mode-pick': async ({ page }) => {
     await selectNonCurrentOption(page, 'engine-google-mode-pick');
@@ -1493,6 +1495,11 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
     await clickVisible(page, 'platform-secret-create');
     await expect(page.getByTestId('platform-secret-create-form')).toBeVisible();
   },
+  'S41:platform-secret-set-<KEY>': async ({ page }) => {
+    await clickVisible(page, 'platform-secret-set-<KEY>');
+    await expect(page.getByTestId('platform-secret-create-form')).toBeVisible();
+    await expect(page.getByTestId('platform-secret-name-input')).not.toHaveValue('');
+  },
   'S41:platform-secret-rotate': async ({ page }) => {
     await clickVisible(page, 'platform-secret-rotate');
     await expect(page.getByTestId('platform-secret-rotate-form')).toBeVisible();
@@ -1507,6 +1514,13 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
   'S41:platform-secret-filter': async ({ page }) => {
     await fillAndVerify(page, 'platform-secret-filter', 'openai');
     await expect(page.getByTestId('platform-secret-list')).toContainText(/openai/i);
+  },
+  'S41:secret-info-trigger-<KEY>': async ({ page }) => {
+    const trigger = locateClickable(page, 'secret-info-trigger-<KEY>');
+    await expect(trigger).toBeVisible();
+    await trigger.click();
+    await expect(trigger).toHaveAttribute('aria-expanded', 'true');
+    await expect(page.locator('[data-testid^="secret-info-popover-"]').first()).toBeVisible();
   },
 
   // === S42 Platform OTel ===

@@ -1496,6 +1496,15 @@ export function createAppRouter({
     },
   });
 
+  const platformSecretsAliasRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/platform/secrets',
+    component: () => {
+      const Custom = screens?.S41;
+      return Custom ? <Custom /> : <PlatformSecretsPage />;
+    },
+  });
+
   const platformOtelRoute = createRoute({
     getParentRoute: () => protectedLayoutRoute,
     path: '/admin/platform/otel',
@@ -1532,6 +1541,7 @@ export function createAppRouter({
       platformMaintenanceRoute,
       platformAdminsRoute,
       platformSecretsRoute,
+      platformSecretsAliasRoute,
       platformOtelRoute,
       platformBifrostRoute,
     ]),

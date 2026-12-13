@@ -7815,6 +7815,30 @@ components:
         audit_id:
           type: string
           description: Immutable platform admin audit row identifier for the latest mutation.
+    PlatformSecretExternalStatus:
+      type: object
+      description: Metadata-only probe indicating whether a known HuGo platform secret is externally present in GCP Secret Manager (`gsm:`) or process environment (`env:`). Never contains plaintext secret values.
+      required:
+      - key
+      - configured
+      - source
+      properties:
+        key:
+          type: string
+          description: Canonical known secret key name (e.g. `HUGO_GOOGLE_OIDC_CLIENT_SECRET`, `GEMINI_API_KEY`).
+        configured:
+          type: boolean
+          description: True when a non-empty, non-placeholder external value is present in Secret Manager or process environment.
+        source:
+          type: string
+          enum:
+          - gsm
+          - env
+          - none
+          description: External backing source (`gsm`, `env`, or `none`).
+        secret_ref:
+          type: string
+          description: Non-sensitive reference identifier (`gsm:<secret-id>` or `env:<KEY>`) when externally configured (never plaintext).
     PlatformSecretListResponse:
       type: object
       properties:
@@ -7822,6 +7846,11 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/PlatformSecretMetadata'
+        external_statuses:
+          type: array
+          description: Metadata-only external presence status (`gsm:` / `env:`) for known HuGo platform secrets (`CR-023`). Never contains plaintext secret values.
+          items:
+            $ref: '#/components/schemas/PlatformSecretExternalStatus'
         next_cursor:
           type: string
     CreatePlatformSecretRequest:

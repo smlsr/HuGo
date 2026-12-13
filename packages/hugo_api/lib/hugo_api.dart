@@ -376,6 +376,7 @@ export 'package:hugo_api/src/model/platform_otel_config.dart';
 export 'package:hugo_api/src/model/platform_otel_revision_summary.dart';
 export 'package:hugo_api/src/model/platform_otel_status.dart';
 export 'package:hugo_api/src/model/platform_otel_validation_error.dart';
+export 'package:hugo_api/src/model/platform_secret_external_status.dart';
 export 'package:hugo_api/src/model/platform_secret_list_response.dart';
 export 'package:hugo_api/src/model/platform_secret_metadata.dart';
 export 'package:hugo_api/src/model/platform_token_policy.dart';
