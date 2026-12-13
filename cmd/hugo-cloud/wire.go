@@ -44,6 +44,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/cloud/fleet"
 	inferproxy "github.com/hugo-ai/hugo/internal/cloud/inference/proxy"
 	"github.com/hugo-ai/hugo/internal/cloud/mcpgateway"
+	"github.com/hugo-ai/hugo/internal/cloud/placement"
 	"github.com/hugo-ai/hugo/internal/cloud/registry"
 	"github.com/hugo-ai/hugo/internal/cloud/versiongate"
 	"github.com/hugo-ai/hugo/internal/inference/selector"
@@ -151,4 +152,5 @@ func init() {
 	register(publicapi.WireApp)
 	register(computersapi.WireApp)
 	register(versiongate.WireApp)
+	register(placement.WireApp)
 }
