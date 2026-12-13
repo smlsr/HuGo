@@ -53,6 +53,10 @@ type PutPriceListEntryCommand struct {
 }
 
 // ApplierConfig configures bot-side command appliers backed by local stores.
+// Note: Tx is kept for config compatibility; cross-store appliers deliberately
+// do not wrap multi-store writes in an outer ports.Tx because each store tracks
+// its active transaction under a package-private context key and holding an
+// outer transaction on hugod's SetMaxOpenConns(1) SQLite pool deadlocks.
 type ApplierConfig struct {
 	Plans             ports.PlanRepo[computers.Plan]
 	VersionPolicies   portprodcap.VersionPolicyStore

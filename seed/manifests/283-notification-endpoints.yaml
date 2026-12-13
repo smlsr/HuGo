@@ -1,0 +1,175 @@
+# Universal notification endpoints seed manifest (`CAP-NOTIFY-UNIVERSAL`, CR-017, F33).
+# Copies canonical parent rows verbatim from SEED-CORE (`020-accounts`, `030-users`) and
+# SEED-OPS (`210-devices`) so `make seed` stays strictly idempotent both standalone and
+# once sibling seed manifests merge. Seeds five human-attended endpoints (`macos`, `ios`,
+# `windows`, `android`, `web`) with push tokens, reuses canonical headless companion
+# `acme-companion-01` (zero push tokens), and seeds one account-wide (`...501`) and one
+# private (`...502`) notification without `read_at` or `metadata`.
+version: 1
+name: 283-notification-endpoints
+depends_on: [010-plans]
+sections:
+  - entity: accounts
+    natural_key: [slug]
+    records:
+      - id: 01J0000000000000000000ACME
+        name: Acme Robotics
+        slug: acme
+        plan_id: pro
+        created_at: "2026-01-01T00:00:00Z"
+
+  - entity: users
+    natural_key: [email]
+    records:
+      - id: 01J00000000000000000ACME01
+        email: owner@acme.test
+        display_name: Acme Owner
+        auth_type: sso
+        idp: fake
+        idp_subject: fake-sub-owner-acme
+        status: active
+        created_at: "2026-01-01T00:00:00Z"
+
+  - entity: memberships
+    natural_key: [account_id, user_id]
+    tenant_scoped: true
+    records:
+      - account_id: 01J0000000000000000000ACME
+        user_id: 01J00000000000000000ACME01
+        created_at: "2026-01-01T00:00:00Z"
+
+  - entity: devices
+    natural_key: [account_id, name]
+    tenant_scoped: true
+    records:
+      - id: 01J0SEED000000000000DEV002
+        account_id: 01J0000000000000000000ACME
+        name: acme-companion-01
+        kind: companion
+        public_key: "base64:fg04cSOHcIl4bNKhTGlWPllbGVIqTSlll5I0kRYk1jA="
+        version: "0.1.0"
+        last_seen_at: "2026-01-08T11:58:00Z"
+        revoked_at: null
+        created_at: "2026-01-01T00:05:00Z"
+      - id: 01J00000000000000000000101
+        account_id: 01J0000000000000000000ACME
+        name: Acme MacBook Pro
+        kind: desktop
+        endpoint_kind: macos
+        notifications_enabled: true
+        public_key: "base64:y9dX+MFkqPKCfco+TGvTKAUtIldm/P7SzWbIsPtbS5E="
+        version: "0.1.0"
+        created_at: "2026-12-10T00:00:00Z"
+      - id: 01J00000000000000000000102
+        account_id: 01J0000000000000000000ACME
+        name: Acme iPhone
+        kind: desktop
+        endpoint_kind: ios
+        notifications_enabled: true
+        public_key: "base64:nWvqxHzt22spk3HrcEUQYH9wFrK1mEM4EnW2NHz+vT8="
+        version: "0.1.0"
+        created_at: "2026-12-10T00:00:00Z"
+      - id: 01J00000000000000000000103
+        account_id: 01J0000000000000000000ACME
+        name: Acme Windows Workstation
+        kind: desktop
+        endpoint_kind: windows
+        notifications_enabled: true
+        public_key: "base64:cFyb8Cpwga2XmDDAOYWnS5agzFvKg4iWgh+UBD7xeXU="
+        version: "0.1.0"
+        created_at: "2026-12-10T00:00:00Z"
+      - id: 01J00000000000000000000104
+        account_id: 01J0000000000000000000ACME
+        name: Acme Pixel Android
+        kind: desktop
+        endpoint_kind: android
+        notifications_enabled: true
+        public_key: "base64:apZ6NoyQP3VCDD5IPQH+UtFkJd0vd6KhLVA4sCDiTFY="
+        version: "0.1.0"
+        created_at: "2026-12-10T00:00:00Z"
+      - id: 01J00000000000000000000106
+        account_id: 01J0000000000000000000ACME
+        name: Acme Chrome Web
+        kind: desktop
+        endpoint_kind: web
+        notifications_enabled: true
+        public_key: "base64:iG19iToJolyaDkn4pwrA8vzA3AYOwuBYflhKym2/RE8="
+        version: "0.1.0"
+        created_at: "2026-12-10T00:00:00Z"
+
+  - entity: push_tokens
+    natural_key: [id]
+    tenant_scoped: true
+    records:
+      - id: 01J00000000000000000000201
+        account_id: 01J0000000000000000000ACME
+        user_id: 01J00000000000000000ACME01
+        device_id: 01J00000000000000000000101
+        platform: apns
+        endpoint_kind: macos
+        token: seed-apns-macos-acme-owner-01
+        notifications_enabled: true
+        device_label: Acme MacBook Pro
+        created_at: "2026-12-10T00:00:00Z"
+      - id: 01J00000000000000000000202
+        account_id: 01J0000000000000000000ACME
+        user_id: 01J00000000000000000ACME01
+        device_id: 01J00000000000000000000102
+        platform: apns
+        endpoint_kind: ios
+        token: seed-apns-ios-acme-owner-02
+        notifications_enabled: true
+        device_label: Acme iPhone
+        created_at: "2026-12-10T00:00:00Z"
+      - id: 01J00000000000000000000203
+        account_id: 01J0000000000000000000ACME
+        user_id: 01J00000000000000000ACME01
+        device_id: 01J00000000000000000000103
+        platform: web
+        endpoint_kind: windows
+        token: seed-web-windows-acme-owner-03
+        notifications_enabled: true
+        device_label: Acme Windows Workstation
+        created_at: "2026-12-10T00:00:00Z"
+      - id: 01J00000000000000000000204
+        account_id: 01J0000000000000000000ACME
+        user_id: 01J00000000000000000ACME01
+        device_id: 01J00000000000000000000104
+        platform: fcm
+        endpoint_kind: android
+        token: seed-fcm-android-acme-owner-04
+        notifications_enabled: true
+        device_label: Acme Pixel Android
+        created_at: "2026-12-10T00:00:00Z"
+      - id: 01J00000000000000000000206
+        account_id: 01J0000000000000000000ACME
+        user_id: 01J00000000000000000ACME01
+        device_id: 01J00000000000000000000106
+        platform: web
+        endpoint_kind: web
+        token: seed-web-chrome-acme-owner-06
+        notifications_enabled: true
+        device_label: Acme Chrome Web
+        created_at: "2026-12-10T00:00:00Z"
+
+  - entity: notifications
+    natural_key: [id]
+    tenant_scoped: true
+    records:
+      - id: 01J00000000000000000000501
+        account_id: 01J0000000000000000000ACME
+        scope: account
+        sender_actor: seed
+        title: Welcome to Acme Robotics notifications
+        body: Universal notifications deliver across iOS, macOS, Windows, Android, and Web while skipping companions.
+        priority: normal
+        created_at: "2026-12-10T00:00:00Z"
+      - id: 01J00000000000000000000502
+        account_id: 01J0000000000000000000ACME
+        scope: account
+        target_user_id: 01J00000000000000000ACME01
+        sender_actor: seed
+        title: Private owner security alert
+        body: This notification is scoped solely to owner@acme.test and hidden from other Acme members.
+        priority: normal
+        created_at: "2026-12-10T00:00:00Z"

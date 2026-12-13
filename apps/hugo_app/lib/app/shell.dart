@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -5,6 +7,7 @@ import 'package:hugo_ui/hugo_ui.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../data/repos/repo_result.dart';
+import '../features/about/about.dart';
 import 'auth_state.dart';
 import 'logging.dart';
 import 'router.dart';
@@ -189,6 +192,7 @@ List<ShellNavItem> visibleShellNavItems(
 List<HugoCommandItem> buildShellCommandItems({
   required ShellPermissions permissions,
   required ValueChanged<String> onNavigate,
+  VoidCallback? onOpenAbout,
   List<ShellNavItem> navItems = kShellNavItems,
 }) {
   final commands = <HugoCommandItem>[];
@@ -239,6 +243,18 @@ List<HugoCommandItem> buildShellCommandItems({
     ),
   );
 
+  if (onOpenAbout != null) {
+    commands.add(
+      HugoCommandItem(
+        id: 'about-hugo',
+        title: 'About HuGo',
+        category: 'Diagnostics',
+        keywords: const <String>['about', 'version', 'build', 'commit'],
+        onSelect: onOpenAbout,
+      ),
+    );
+  }
+
   return commands;
 }
 
@@ -272,6 +288,15 @@ class HugoAppShell extends ConsumerWidget {
     GoRouter.maybeOf(context)?.go(route);
   }
 
+  Future<void> _openAboutFromPalette(BuildContext context) async {
+    await Navigator.of(context, rootNavigator: true).maybePop();
+    if (!context.mounted) return;
+    await showAboutHugoDialog(
+      context,
+      onOpenHealth: () => _navigate(context, HugoRoutes.health),
+    );
+  }
+
   void _openCommandPalette(
     BuildContext context,
     WidgetRef ref,
@@ -288,6 +313,7 @@ class HugoAppShell extends ConsumerWidget {
         Navigator.of(context, rootNavigator: true).maybePop();
         _navigate(context, route);
       },
+      onOpenAbout: () => unawaited(_openAboutFromPalette(context)),
     );
     showHugoCommandPalette<void>(
       context: context,

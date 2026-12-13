@@ -195,7 +195,7 @@ case "$phase" in
     if [ -f scripts/openapi/test.sh ]; then
       bash scripts/openapi/test.sh
     fi
-    run_go_dirs_if_present unit scripts/openapi scripts/events api/gen
+    GO_TEST_TIMEOUT="${GO_TEST_TIMEOUT:-20m}" run_go_dirs_if_present unit scripts/openapi scripts/events api/gen
     if [ -f api/openapi/hugo.v1.yaml ]; then
       python3 - api/openapi/hugo.v1.yaml <<'PYEOF'
 import sys

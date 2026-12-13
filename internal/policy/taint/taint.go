@@ -501,7 +501,41 @@ type Guard struct {
 	logger      *slog.Logger
 }
 
-var _ ports.Policy = (*Guard)(nil)
+var (
+	_ ports.Policy        = (*Guard)(nil)
+	_ engine.TaintChecker = (*Guard)(nil)
+)
+
+// Tainted reports whether runID has absorbed untrusted external content
+// according to the guard's underlying taint tracker, failing closed on lookup
+// or context errors.
+func (g *Guard) Tainted(ctx context.Context, runID string) (bool, error) {
+	if g == nil || g.tracker == nil {
+		return false, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return true, err
+	}
+	if strings.TrimSpace(runID) == "" {
+		return false, nil
+	}
+	tainted, err := g.tracker.Tainted(ctx, runID)
+	if err != nil {
+		return true, err
+	}
+	return tainted, nil
+}
+
+// IsTainted reports whether runID has absorbed untrusted external content
+// according to the guard's underlying taint tracker, failing closed on lookup
+// errors.
+func (g *Guard) IsTainted(runID string) bool {
+	tainted, err := g.Tainted(context.Background(), runID)
+	return err != nil || tainted
+}
 
 // NewGuard constructs a ports.Policy middleware that enforces taint hard blocks
 // and escalations around inner using tracker.

@@ -10,7 +10,7 @@ set -euo pipefail
 
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 unset ENV PROJECT GCP_PROJECT GOOGLE_CLOUD_PROJECT IMPERSONATE_SA HUGO_IMPERSONATE_SA
-unset DATABASE_URL REDIS_URL FLY_API_TOKEN E2B_API_KEY APNS_KEY FCM_CREDENTIALS WEBPUSH_VAPID_PRIVATE
+unset DATABASE_URL REDIS_URL FLY_API_TOKEN E2B_API_KEY APNS_KEY FCM_CREDENTIALS WEBPUSH_VAPID_PRIVATE HUGO_GOOGLE_OIDC_CLIENT_SECRET
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 BOOTSTRAP="${ROOT}/scripts/secrets/bootstrap.sh"
@@ -177,7 +177,7 @@ run_test() {
   (
     set -euo pipefail
     unset ENV PROJECT GCP_PROJECT GOOGLE_CLOUD_PROJECT IMPERSONATE_SA HUGO_IMPERSONATE_SA
-    unset DATABASE_URL REDIS_URL FLY_API_TOKEN E2B_API_KEY APNS_KEY FCM_CREDENTIALS WEBPUSH_VAPID_PRIVATE
+    unset DATABASE_URL REDIS_URL FLY_API_TOKEN E2B_API_KEY APNS_KEY FCM_CREDENTIALS WEBPUSH_VAPID_PRIVATE HUGO_GOOGLE_OIDC_CLIENT_SECRET
     "$name"
   )
   rc=$?
@@ -217,6 +217,7 @@ EOF
   assert_contains "$out1" "created: BIFROST_ADMIN_KEY (hugo-bifrost-admin-key)" "run1 output"
   assert_contains "$out1" "created: BILLING_WEBHOOK_SECRET (hugo-billing-webhook-secret)" "run1 output"
   assert_contains "$out1" "created: MAIL_INBOUND_SECRET (hugo-mail-inbound-secret)" "run1 output"
+  assert_contains "$out1" "optional-unset: HUGO_GOOGLE_OIDC_CLIENT_SECRET (hugo-google-oidc-client-secret)" "run1 output"
   assert_contains "$out1" "created: DATABASE_URL (hugo-database-url)" "run1 output"
   assert_contains "$out1" "created: REDIS_URL (hugo-redis-url)" "run1 output"
   assert_contains "$out1" "created=6 existing=0" "run1 summary"
@@ -300,6 +301,22 @@ EOF
   sha_after="$(sha256sum "$local_env" | awk '{print $1}')"
   assert_eq "$sha_after" "$sha_before" "local.env idempotent sha256"
   assert_contains "$loc_out2" "env=local created=0 existing=6" "local run2 summary"
+
+  # Verify operator-supplied vendor secret HUGO_GOOGLE_OIDC_CLIENT_SECRET is written verbatim
+  # via stdin in cloud mode without fabricating a random value or leaking it.
+  local op_work="${work}/google-provided"
+  local op_bin="${op_work}/bin" op_state="${op_work}/state" op_log="${op_work}/gcloud.log"
+  make_fake_gcloud "$op_bin" "$op_state" "$op_log"
+  local op_google_secret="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ret-999"
+  local op_out
+  op_out="$(PATH="${op_bin}:$PATH" FAKE_GCLOUD_STATE="$op_state" FAKE_GCLOUD_LOG="$op_log" \
+    DATABASE_URL="$db_secret" REDIS_URL="$redis_secret" \
+    HUGO_GOOGLE_OIDC_CLIENT_SECRET="$op_google_secret" \
+    bash "$BOOTSTRAP" ENV=dev BACKEND_HCL="$backend_hcl" 2>&1)"
+  assert_contains "$op_out" "created: HUGO_GOOGLE_OIDC_CLIENT_SECRET (hugo-google-oidc-client-secret)" "operator-supplied google secret"
+  assert_eq "$(cat "$op_state/versions/hugo-google-oidc-client-secret/1.val")" "$op_google_secret" "stored operator google secret"
+  assert_not_contains "$op_out" "$op_google_secret" "operator google secret output leak"
+  assert_not_contains "$(cat "$op_log")" "$op_google_secret" "operator google secret argv leak"
 }
 
 # AC-2: Given a `provided` secret is missing, when it runs, then it exits 2 naming the key
@@ -391,6 +408,7 @@ expected_keys = {
     "BIFROST_ADMIN_KEY",
     "BILLING_WEBHOOK_SECRET",
     "MAIL_INBOUND_SECRET",
+    "HUGO_GOOGLE_OIDC_CLIENT_SECRET",
     "HUGO_BOX_TOKEN",
     "HUGO_COMPUTER_ID",
     "HUGO_COMPANION_LINK",
@@ -523,6 +541,7 @@ PY
       bash "$BOOTSTRAP" --env="$env_name" 2>&1)"
     assert_contains "$eout1" "env=${env_name} project=demo-proj created=6 existing=0" "--env=${env_name} run1"
     assert_contains "$eout1" "optional-unset: FLY_API_TOKEN" "--env=${env_name} optional provider secret"
+    assert_contains "$eout1" "optional-unset: HUGO_GOOGLE_OIDC_CLIENT_SECRET" "--env=${env_name} optional google oidc secret"
 
     local eseed
     eseed="$(cat "$estate/versions/hugo-session-signing-key/1.val")"

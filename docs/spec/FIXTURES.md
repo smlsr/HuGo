@@ -142,6 +142,7 @@ Deterministic offline accessibility-tree state-machine fixtures exercised by `in
 - `linkedin-notifications.json`: LinkedIn notifications region → `All` tab → `Notification list` read-only state transitions for `linkedin-notifications`.
 - `facebook-page.json`: multi-Page Facebook Pages index (`Acme Official`, `Acme Support`) → target Page selection & verification → `Create post` dialog → `Post published` state transitions for `facebook-page-post`.
 - `x-home.json`: X home composer (`Post text`, `Post`) → `Your post was sent` state transitions for `x-post` (verifying 280-character truncation and mandatory `publish` approval).
+
 ## Clean-log gate fixtures (`fixtures/data/clean_logs/`, `CAP-CLEAN-LOG-SWEEP`, `CR-014`)
 
 - Deterministic offline log and allowlist fixtures exercised by `tests/infra/clean_logs_test.sh` (zero live Docker or GCP calls):
@@ -149,3 +150,13 @@ Deterministic offline accessibility-tree state-machine fixtures exercised by `in
   - `otel_clean.jsonl` / `otel_dirty.jsonl` — OTLP ProtoJSON `LogsData` envelopes and flat JSONL records for `.local/otel/logs.jsonl` verification.
   - `gcp_clean.json` / `gcp_dirty.json` — Google Cloud Logging JSON arrays proving non-HuGo `kube-system` noise (even mentioning `"hugo"` in `textPayload`) is excluded while HuGo-owned service errors fail with `gcp:<service>` attribution.
   - `allowlist.yaml` — explicit structured allowlist fixture (`version: 1`, source-scoped `entries`) not loaded by default so the gate stays fail-closed unless opted into via `--allowlist-file` / `CLEAN_LOGS_ALLOWLIST_FILE`.
+
+## Fake Google / Gmail OIDC IdP (`fixtures/data/idp/google_users.yaml`, `CAP-AUTH-GMAIL-JIT`, `CR-017`)
+
+Mounted at `/fake/idp/google` via append-only `cmd/hugo-fakes/wire.go` (`cmd/hugo-fakes/idpgoogle/`) serving standard OIDC discovery (`/.well-known/openid-configuration`), deterministic RS256 JWKS (`/jwks`), PKCE S256 `/authorize`, single-use code `/token`, and `/userinfo` with Google claims (`email`, `email_verified`, `name`, `picture`, `locale`, `hd`):
+
+- `owner@acme.test` (`email_verified: true`) — existing seeded verified user bound to `acme` without duplicating workspace (`provisioned: false`).
+- `newgoogle@gmail.test` (`email_verified: true`) — net-new verified Gmail persona triggering atomic JIT user + personal `free` workspace + `owner` grant + Casbin + `identities` creation (`provisioned: true`).
+- `unverified@gmail.test` (`email_verified: false`) — unverified Gmail persona refused with canonical `401 invalid_credentials` and zero PII/token logging.
+- `disallowed@blocked.test` (`email_verified: true`) — disallowed-domain persona for `allowed_email_domains` refusal verification.
+- `multi@acme.test` (`email_verified: true`) — multi-account persona for `202` account chooser verification.

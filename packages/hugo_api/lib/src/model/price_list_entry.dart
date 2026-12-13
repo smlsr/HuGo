@@ -410,23 +410,23 @@ class PriceListEntry {
 
 enum PriceListEntrySkuKindEnum {
 @JsonValue(r'llm')
-llm(r'llm'),
+PriceListEntrySkuKindLlm(r'llm'),
 @JsonValue(r'router')
-router(r'router'),
+PriceListEntrySkuKindRouter(r'router'),
 @JsonValue(r'embedding')
-embedding(r'embedding'),
+PriceListEntrySkuKindEmbedding(r'embedding'),
 @JsonValue(r'multimodal')
-multimodal(r'multimodal'),
+PriceListEntrySkuKindMultimodal(r'multimodal'),
 @JsonValue(r'computer')
-computer(r'computer'),
+PriceListEntrySkuKindComputer(r'computer'),
 @JsonValue(r'browser')
-browser(r'browser'),
+PriceListEntrySkuKindBrowser(r'browser'),
 @JsonValue(r'mcp')
-mcp(r'mcp'),
+PriceListEntrySkuKindMcp(r'mcp'),
 @JsonValue(r'routine')
-routine(r'routine'),
+PriceListEntrySkuKindRoutine(r'routine'),
 @JsonValue(r'storage')
-storage(r'storage');
+PriceListEntrySkuKindStorage(r'storage');
 
 const PriceListEntrySkuKindEnum(this.value);
 

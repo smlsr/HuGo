@@ -70,16 +70,21 @@ class HugoActivityRow extends StatefulWidget {
 
 class _HugoActivityRowState extends State<HugoActivityRow> {
   late bool _expanded;
+  late bool _hasBeenExpanded;
 
   @override
   void initState() {
     super.initState();
     _expanded = widget.entry.initiallyExpanded;
+    _hasBeenExpanded = _expanded;
   }
 
   void _toggle() {
     setState(() {
       _expanded = !_expanded;
+      if (_expanded) {
+        _hasBeenExpanded = true;
+      }
     });
     widget.onToggle?.call(_expanded);
   }
@@ -167,7 +172,9 @@ class _HugoActivityRowState extends State<HugoActivityRow> {
               ),
             ),
           ),
-          if (hasDetail && duration == Duration.zero)
+          if (hasDetail && !_expanded && !_hasBeenExpanded)
+            const SizedBox.shrink()
+          else if (hasDetail && duration == Duration.zero)
             if (_expanded)
               Container(
                 key: Key('activity-detail-${widget.entry.id}'),
@@ -254,14 +261,16 @@ class HugoMessageBubble extends StatelessWidget {
     super.key,
     required this.message,
     this.streamingTextOverride,
+    this.theme,
   });
 
   final HugoChatMessage message;
   final String? streamingTextOverride;
+  final HugoThemeExtension? theme;
 
   @override
   Widget build(BuildContext context) {
-    final hugo = context.hugoTheme;
+    final hugo = theme ?? context.hugoTheme;
     final tokens = hugo.tokens;
     final isUser = message.role == HugoMessageRole.user;
     final isSystem = message.role == HugoMessageRole.system;
@@ -427,33 +436,41 @@ class HugoMessageList extends StatelessWidget {
       );
     }
 
+    final hugo = context.hugoTheme;
     return ListView.builder(
       key: const Key('message-list'),
       controller: controller,
       reverse: reverse,
       padding: padding,
       addAutomaticKeepAlives: false,
-      addRepaintBoundaries: true,
+      addRepaintBoundaries: false,
+      addSemanticIndexes: false,
       itemCount: messages.length,
       itemBuilder: (BuildContext ctx, int index) {
         final msg = messages[index];
         if (streamingTextListenable != null &&
             streamingMessageId != null &&
             msg.id == streamingMessageId) {
-          return ValueListenableBuilder<String>(
+          return RepaintBoundary(
             key: ValueKey<String>(msg.id),
-            valueListenable: streamingTextListenable!,
-            builder: (BuildContext bctx, String liveText, _) {
-              return HugoMessageBubble(
-                message: msg,
-                streamingTextOverride: liveText,
-              );
-            },
+            child: ValueListenableBuilder<String>(
+              valueListenable: streamingTextListenable!,
+              builder: (BuildContext bctx, String liveText, _) {
+                return HugoMessageBubble(
+                  message: msg,
+                  streamingTextOverride: liveText,
+                  theme: hugo,
+                );
+              },
+            ),
           );
         }
-        return HugoMessageBubble(
+        return RepaintBoundary(
           key: ValueKey<String>(msg.id),
-          message: msg,
+          child: HugoMessageBubble(
+            message: msg,
+            theme: hugo,
+          ),
         );
       },
     );

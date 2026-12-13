@@ -1,0 +1,450 @@
+# Explicit seed-coverage exclusions and screen-to-table bindings for Gate G-SEED.
+# Consumed by scripts/gates/seed_coverage.py (docs/spec/SEED.md, docs/spec/VERIFICATION.md).
+#
+# Every table in docs/spec/SCHEMA.md and db/migrations/*.sql, every role in
+# docs/spec/AUTH-TENANCY.md and config/casbin/policy.csv, and every screen in
+# docs/spec/SCREENS.md MUST either be backed by seeded records in
+# seed/manifests/*.yaml (ordered by seed/manifests/000-index.yaml) or appear
+# here with a valid category and documented rationale.
+version: 1
+
+# Tables populated automatically and idempotently by `make seed` hooks rather
+# than static YAML table sections.
+post_seed_derived:
+  casbin_rule:
+    category: post_seed_derived
+    rationale: >-
+      Populated idempotently during `make seed` by PostgresStore.AfterSeed
+      (internal/seed/postgres.go) from config/casbin/policy.csv (`p` rows) and
+      seed/manifests/040-grants.yaml (`g` rows).
+    requires_seeded_tables:
+      - grants
+    requires_policy_csv: true
+
+# Explicit table exclusions (ephemeral runtime, secret material, action-driven
+# default-empty tables, and planned CR capability manifests tracked in SEED.md).
+table_exclusions:
+  # --- Ephemeral runtime / session / sync / queue tables ---
+  sessions:
+    category: ephemeral_runtime
+    rationale: >-
+      Short-lived rotating refresh sessions created dynamically on SSO/login
+      callback and revoked on logout; never statically seeded.
+  sso_states:
+    category: ephemeral_runtime
+    rationale: >-
+      Single-use 10-minute encrypted PKCE/nonce OIDC login states created at
+      ssoStart and atomically consumed at ssoCallback.
+  push_tokens:
+    category: ephemeral_runtime
+    rationale: >-
+      Device-specific mobile/desktop push notification tokens registered by live
+      clients via registerPushToken at runtime.
+  device_links:
+    category: ephemeral_runtime
+    rationale: >-
+      Short-lived 10-minute XXXX-XXXX device pairing handshakes created by
+      startDeviceLink and atomically consumed by pollDeviceLink.
+  device_events:
+    category: ephemeral_runtime
+    rationale: >-
+      Append-only runtime sync event log uploaded by connected hugod daemons
+      during live conversations and sync ticks.
+  commands:
+    category: ephemeral_runtime
+    rationale: >-
+      Ordered cloud-to-bot runtime command queue populated when live API
+      mutations dispatch work to host or companion devices.
+  bot_leases:
+    category: ephemeral_runtime
+    rationale: >-
+      Short-lived fencing leases held by live connected host/companion devices;
+      intentionally empty after seed so SEED-OPS open approval cards exercise
+      offline 202 Accepted queuing (docs/spec/SEED.md).
+  blobs:
+    category: ephemeral_runtime
+    rationale: >-
+      Content-addressed object metadata written on live createBlobUpload and
+      host/cloud blob sync operations.
+  inbound_emails:
+    category: ephemeral_runtime
+    rationale: >-
+      Runtime inbound mail webhook deliveries recorded when receiveInboundEmail
+      fires from external mail providers.
+  sign_in_requests:
+    category: ephemeral_runtime
+    rationale: >-
+      Live browser sign-in and MFA takeover cards parked during active bot
+      computer runs (request_sign_in on S07).
+  browser_sessions:
+    category: ephemeral_runtime
+    rationale: >-
+      Active and historical browser session handles created dynamically while a
+      bot executes browser_* tools across configured backends (CR-007).
+  discovered_integrations:
+    category: ephemeral_runtime
+    rationale: >-
+      TTL-bounded domain integration discovery cache populated on demand when
+      DNS/well-known discovery probes run (CR-009, D-058).
+  model_selection_receipts:
+    category: ephemeral_runtime
+    rationale: >-
+      Per-run model routing decision receipts recorded dynamically by
+      selectRunModel on each live run (CR-010, D-067).
+
+  # --- Secret-material tables (never committed in plaintext to YAML manifests) ---
+  api_keys:
+    category: secret_material
+    rationale: >-
+      Account API keys (hugo_sk_*) are minted on demand via createApiKey so raw
+      secrets are returned once and never committed to seed manifests.
+  key_escrow:
+    category: secret_material
+    rationale: >-
+      Device-key-wrapped credential escrow blobs generated at runtime when
+      encrypted credentials sync to paired companion devices.
+  virtual_keys:
+    category: secret_material
+    rationale: >-
+      KMS-encrypted Bifrost virtual key ciphertexts provisioned dynamically per
+      account at runtime (INFER-BIFROST); never committed to YAML.
+
+  # --- Action-driven / intentionally empty baseline tables ---
+  policy_rules:
+    category: action_driven
+    rationale: >-
+      Org CEL policy overrides start intentionally empty so base approval_mode
+      `ask` and built-in policy kinds govern seeded approval cards until an
+      admin authors custom rules on S27.
+  plugins_installed:
+    category: action_driven
+    rationale: >-
+      Registry plugin acme/acme-crm (1.4.0 active, 1.3.0 revoked) is seeded in
+      260-registry.yaml ready for consent-gated installation on S13 rather than
+      pre-installed bypassing user consent.
+  account_entitlement_overrides:
+    category: action_driven
+    rationale: >-
+      Baseline plan entitlements come from 010-plans.yaml; per-account operator
+      overrides start empty so seeded pro/free plan limits apply verbatim until
+      modified on S29.
+  invoices:
+    category: action_driven
+    rationale: >-
+      Billing-period invoices are generated asynchronously on checkout or
+      billing webhook completion rather than statically seeded.
+
+  # --- Planned CR-003 capability seed manifests (docs/spec/SEED.md, D-041..D-044) ---
+  assignments:
+    category: planned_manifest
+    manifest: 125-assignments.yaml
+    owner: CR-003
+    rationale: >-
+      Planned CR-003 A2A delegation seed manifest (125-assignments.yaml, D-042)
+      documented in docs/spec/SEED.md.
+  skill_files:
+    category: planned_manifest
+    manifest: 130-skills.yaml
+    owner: CR-003
+    rationale: >-
+      Planned CR-003 multi-file skill bundle extension to 130-skills.yaml
+      (D-041) documented in docs/spec/SEED.md.
+  skill_script_approvals:
+    category: planned_manifest
+    manifest: 130-skills.yaml
+    owner: CR-003
+    rationale: >-
+      Planned CR-003 digest-pinned skill script approval seed rows in extended
+      130-skills.yaml (D-041) documented in docs/spec/SEED.md.
+  knowledge_entries:
+    category: planned_manifest
+    manifest: 165-knowledge.yaml
+    owner: CR-003
+    rationale: >-
+      Planned CR-003 layered knowledge seed manifest (165-knowledge.yaml, D-043)
+      documented in docs/spec/SEED.md.
+  knowledge_revisions:
+    category: planned_manifest
+    manifest: 165-knowledge.yaml
+    owner: CR-003
+    rationale: >-
+      Planned CR-003 layered knowledge revision history in 165-knowledge.yaml
+      (D-043) documented in docs/spec/SEED.md.
+  credentials:
+    category: planned_manifest
+    manifest: 225-credentials.yaml
+    owner: CR-003
+    rationale: >-
+      Planned CR-003 encrypted demo credential vault manifest
+      (225-credentials.yaml, D-044) documented in docs/spec/SEED.md.
+  credential_grants:
+    category: planned_manifest
+    manifest: 225-credentials.yaml
+    owner: CR-003
+    rationale: >-
+      Planned CR-003 credential-to-bot grant rows in 225-credentials.yaml
+      (D-044) documented in docs/spec/SEED.md.
+
+  # --- Planned CR-007 browser backends seed manifest (docs/spec/SEED.md, D-046) ---
+  browser_backends:
+    category: planned_manifest
+    manifest: 175-browser-backends.yaml
+    owner: CR-007
+    rationale: >-
+      Planned CR-007 Browser MCP backend seed manifest
+      (175-browser-backends.yaml, D-046) documented in docs/spec/SEED.md.
+  browser_routing_policies:
+    category: planned_manifest
+    manifest: 175-browser-backends.yaml
+    owner: CR-007
+    rationale: >-
+      Planned CR-007 org/bot browser routing policy rows in
+      175-browser-backends.yaml (D-046) documented in docs/spec/SEED.md.
+  browser_routing_rules:
+    category: planned_manifest
+    manifest: 175-browser-backends.yaml
+    owner: CR-007
+    rationale: >-
+      Planned CR-007 ordered domain browser routing rules in
+      175-browser-backends.yaml (D-046) documented in docs/spec/SEED.md.
+
+  # --- Planned CR-009 product-capability seed manifests (docs/spec/SEED.md, D-051..D-058) ---
+  routine_steps:
+    category: planned_manifest
+    manifest: 145-routine-dags.yaml
+    owner: CAP-RTN-ORCHESTRATOR
+    rationale: >-
+      Planned CR-009 12-step Morning Routine DAG manifest
+      (145-routine-dags.yaml, D-055) documented in docs/spec/SEED.md.
+  routine_step_runs:
+    category: planned_manifest
+    manifest: 145-routine-dags.yaml
+    owner: CAP-RTN-ORCHESTRATOR
+    rationale: >-
+      Planned CR-009 routine DAG step run history in 145-routine-dags.yaml
+      (D-055) documented in docs/spec/SEED.md.
+  known_connector_directory:
+    category: planned_manifest
+    manifest: 155-top20-integrations.yaml
+    owner: CAP-MCP-DISCOVERY
+    rationale: >-
+      Planned CR-009 signed Cloud Known Directory seed rows in
+      155-top20-integrations.yaml (D-053/D-058) documented in docs/spec/SEED.md.
+  integration_domain_policies:
+    category: planned_manifest
+    manifest: 155-top20-integrations.yaml
+    owner: CAP-MCP-DISCOVERY
+    rationale: >-
+      Planned CR-009 Acme domain integration policies in
+      155-top20-integrations.yaml (D-058) documented in docs/spec/SEED.md.
+  research_bundles:
+    category: planned_manifest
+    manifest: 170-research-bundles.yaml
+    owner: CAP-RESEARCH-GATHERER
+    rationale: >-
+      Planned CR-009 Gatherer sample research bundle in
+      170-research-bundles.yaml (D-054) documented in docs/spec/SEED.md.
+  gatherer_sources:
+    category: planned_manifest
+    manifest: 170-research-bundles.yaml
+    owner: CAP-RESEARCH-GATHERER
+    rationale: >-
+      Planned CR-009 Gatherer cited sources in 170-research-bundles.yaml
+      (D-054) documented in docs/spec/SEED.md.
+  gatherer_notes:
+    category: planned_manifest
+    manifest: 170-research-bundles.yaml
+    owner: CAP-RESEARCH-GATHERER
+    rationale: >-
+      Planned CR-009 Gatherer structured notes in 170-research-bundles.yaml
+      (D-054) documented in docs/spec/SEED.md.
+  mfa_site_policies:
+    category: planned_manifest
+    manifest: 228-mfa-policies.yaml
+    owner: CAP-MFA-BROKER
+    rationale: >-
+      Planned CR-009 site MFA policy rows in 228-mfa-policies.yaml (D-056)
+      documented in docs/spec/SEED.md.
+  storage_policies:
+    category: planned_manifest
+    manifest: 235-storage-cache.yaml
+    owner: CAP-STORAGE-CORE
+    rationale: >-
+      Planned CR-009 cloud-first storage/cache policies in
+      235-storage-cache.yaml (D-057) documented in docs/spec/SEED.md.
+  storage_object_tiers:
+    category: planned_manifest
+    manifest: 235-storage-cache.yaml
+    owner: CAP-STORAGE-CORE
+    rationale: >-
+      Planned CR-009 sample tiered storage objects in 235-storage-cache.yaml
+      (D-057) documented in docs/spec/SEED.md.
+  client_version_policies:
+    category: planned_manifest
+    manifest: 265-client-version-policy.yaml
+    owner: CAP-UPDATE-GATE
+    rationale: >-
+      Planned CR-009 mandatory client version policies across 7 platforms in
+      265-client-version-policy.yaml (D-051) documented in docs/spec/SEED.md.
+
+  # --- Planned CR-010 model profiles seed manifest (docs/spec/SEED.md, D-068) ---
+  model_profiles:
+    category: planned_manifest
+    manifest: 185-model-profiles.yaml
+    owner: CAP-MDL-SEED
+    rationale: >-
+      Planned CR-010 natural-language model profiles manifest
+      (185-model-profiles.yaml, D-068) owned by CAP-MDL-SEED.
+  account_model_policies:
+    category: planned_manifest
+    manifest: 185-model-profiles.yaml
+    owner: CAP-MDL-SEED
+    rationale: >-
+      Planned CR-010 account model selection policies (acme curated, globex
+      cloud_auto_only) in 185-model-profiles.yaml (D-068) owned by CAP-MDL-SEED.
+
+# All 6 canonical roles (owner, admin, member, viewer, approver, operator) are
+# actively seeded in 040-grants.yaml; no role exclusions are needed.
+role_exclusions: {}
+
+# Backing tables required for every data-backed screen in docs/spec/SCREENS.md.
+# seed_coverage.py asserts every listed table has >= 1 seeded record in
+# seed/manifests/*.yaml.
+screen_tables:
+  S01: [oidc_providers, users, accounts]
+  S02: [bots, channels]
+  S03: [conversations, messages, runs, tool_calls]
+  S04: [approvals, conversations]
+  S05: [bots, bot_grants]
+  S06: [registry_plugins, plans]
+  S07: [computers]
+  S08: [computers]
+  S09: [teach_recordings, bots]
+  S10: [approvals]
+  S11: [routines, routine_triggers, routine_runs, routine_items, webhook_endpoints]
+  S12: [skills, skill_revisions]
+  S13: [registry_plugins, registry_versions]
+  S14: [mcp_servers, mcp_gateway_connections]
+  S15: [computers]
+  S16: [devices]
+  S17: [price_list, credit_balances]
+  S18: [memory_files, memory_journal]
+  S19: [channels, channel_members]
+  S20: [audit_events]
+  S22: [accounts, users, memberships]
+  S23: [credit_balances, usage_ledger, usage_budgets, price_list]
+  S24: [plans, accounts]
+  S25: [users, memberships, grants]
+  S26: [oidc_providers, sso_group_mappings]
+  S28: [publishers, publisher_keys, registry_plugins, registry_versions]
+  S29: [plans, price_list, accounts]
+
+# Explicit screen exclusions for stateless/live-probe/action-driven core screens
+# and planned CR screens whose backing manifests are listed in docs/spec/SEED.md.
+screen_exclusions:
+  S21:
+    category: live_probe
+    rationale: >-
+      System Health & Build Versions renders live /api/v1/healthz?all=true
+      service probes rather than statically seeded database rows.
+  S27:
+    category: action_driven
+    rationale: >-
+      Approval policies edits policy_rules, which starts intentionally empty so
+      default approval_mode `ask` governs seeded approval cards until customized.
+  S30:
+    category: ephemeral_runtime
+    rationale: >-
+      Link a device consumes short-lived 10-minute device_links codes created
+      interactively by `hugod link` at runtime.
+  S31:
+    category: planned_manifest
+    manifest: 125-assignments.yaml
+    owner: CR-003
+    rationale: >-
+      A2A Delegation Board is backed by planned CR-003 manifest
+      125-assignments.yaml (D-042).
+  S32:
+    category: planned_manifest
+    manifest: 225-credentials.yaml
+    owner: CR-003
+    rationale: >-
+      Credentials & Saved Logins Vault is backed by planned CR-003 manifest
+      225-credentials.yaml (D-044).
+  S33:
+    category: planned_manifest
+    manifest: 165-knowledge.yaml
+    owner: CR-003
+    rationale: >-
+      Knowledge Hub & Learning Proposals is backed by planned CR-003 manifest
+      165-knowledge.yaml (D-043).
+  S34:
+    category: planned_manifest
+    manifest: 175-browser-backends.yaml
+    owner: CR-007
+    rationale: >-
+      Browser Backends & Routing is backed by planned CR-007 manifest
+      175-browser-backends.yaml (D-046).
+  S35:
+    category: planned_manifest
+    manifest: 170-research-bundles.yaml
+    owner: CAP-RESEARCH-GATHERER
+    rationale: >-
+      Research Gatherer is backed by planned CR-009 manifest
+      170-research-bundles.yaml (D-054).
+  S36:
+    category: planned_manifest
+    manifest: 235-storage-cache.yaml
+    owner: CAP-STORAGE-CORE
+    rationale: >-
+      Storage & Local Cache is backed by planned CR-009 manifest
+      235-storage-cache.yaml (D-057).
+  S37:
+    category: planned_manifest
+    manifest: 155-top20-integrations.yaml
+    owner: CAP-MCP-DISCOVERY
+    rationale: >-
+      Top 20 Integrations & Discovery Policies is backed by planned CR-009
+      manifest 155-top20-integrations.yaml (D-053/D-058).
+  S38:
+    category: planned_manifest
+    manifest: 185-model-profiles.yaml
+    owner: CAP-MDL-SEED
+    rationale: >-
+      Model Profiles & Governance is backed by planned CR-010 manifest
+      185-model-profiles.yaml (D-068).
+  S39:
+    category: planned_manifest
+    manifest: 270-platform-admin.yaml
+    owner: CAP-PLAT-ADMIN-STORE-API
+    rationale: >-
+      Platform maintenance screen is backed by planned CR-014 manifest
+      270-platform-admin.yaml (D-075/D-076).
+  S40:
+    category: planned_manifest
+    manifest: 270-platform-admin.yaml
+    owner: CAP-PLAT-ADMIN-STORE-API
+    rationale: >-
+      Platform Admins screen is backed by planned CR-014 manifest
+      270-platform-admin.yaml (D-075; operator@hugo.test is seeded in 030-users).
+  S41:
+    category: planned_manifest
+    manifest: 271-platform-secrets.yaml
+    owner: CAP-PLAT-ADMIN-STORE-API
+    rationale: >-
+      Platform secrets screen is backed by planned CR-014 manifest
+      271-platform-secrets.yaml (D-076).
+  S42:
+    category: planned_manifest
+    manifest: 272-platform-observability.yaml
+    owner: CAP-PLAT-OTEL-SUPERVISOR
+    rationale: >-
+      Platform OTel screen is backed by planned CR-014 manifest
+      272-platform-observability.yaml.
+  S43:
+    category: planned_manifest
+    manifest: 272-platform-observability.yaml
+    owner: CAP-PLAT-OTEL-SUPERVISOR
+    rationale: >-
+      Platform Bifrost screen is backed by planned CR-014 manifest
+      272-platform-observability.yaml (D-076).

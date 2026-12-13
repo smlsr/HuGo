@@ -1,0 +1,238 @@
+# Contract test cases for INFER-CREDITS (getBalance, listUsage, createCheckout,
+# listInvoices, receiveBillingWebhook, getUsageSummary, exportUsage,
+# getBillingBudget, putBillingBudget, listPriceList). Covers Casbin billing:read
+# and billing:admin allow/deny, explicit cross-tenant 404 isolation, HMAC
+# webhook signature refusal (401), idempotent paid-webhook dedup, and CR-012
+# usage analytics, CSV/JSON export, budgets, and versioned price list.
+cases:
+- id: billing:getBalance
+  name: GET /api/v1/billing/balance
+  operationId: getBalance
+  area: billing
+  tags:
+  - billing
+  - infer-credits
+  method: GET
+  path: /api/v1/billing/balance
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+
+- id: billing:getBalance:cross-tenant-404
+  name: GET /api/v1/billing/balance rejects cross-tenant X-Hugo-Account with 404
+  operationId: getBalance
+  area: billing
+  tags:
+  - billing
+  - infer-credits
+  - security
+  method: GET
+  path: /api/v1/billing/balance
+  persona: owner@globex.test
+  account: globex
+  headers:
+    X-Hugo-Account: acme
+  expected_status: 404
+  expected_json:
+    code: not_found
+
+- id: billing:listUsage
+  name: GET /api/v1/billing/usage
+  operationId: listUsage
+  area: billing
+  tags:
+  - billing
+  - infer-credits
+  method: GET
+  path: /api/v1/billing/usage
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+
+- id: billing:createCheckout
+  name: POST /api/v1/billing/checkout
+  operationId: createCheckout
+  area: billing
+  tags:
+  - billing
+  - infer-credits
+  method: POST
+  path: /api/v1/billing/checkout
+  body:
+    amount_micros: 25000000
+    currency: usd
+    success_url: https://hugo.localtest.me/billing?checkout=success
+    cancel_url: https://hugo.localtest.me/billing?checkout=cancel
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+
+- id: billing:createCheckout:validation-negative-amount
+  name: POST /api/v1/billing/checkout rejects non-positive amount_micros with 422 pointer
+  operationId: createCheckout
+  area: billing
+  tags:
+  - billing
+  - infer-credits
+  - validation
+  method: POST
+  path: /api/v1/billing/checkout
+  persona: owner@acme.test
+  account: acme
+  body:
+    amount_micros: 0
+  expected_status: 422
+  expected_json:
+    code: validation_failed
+    pointer: /amount_micros
+
+- id: billing:listInvoices
+  name: GET /api/v1/billing/invoices
+  operationId: listInvoices
+  area: billing
+  tags:
+  - billing
+  - infer-credits
+  method: GET
+  path: /api/v1/billing/invoices
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+
+- id: billing:receiveBillingWebhook:bad-signature-401
+  name: POST /api/v1/billing/webhook rejects invalid HMAC signature with 401
+  operationId: receiveBillingWebhook
+  area: billing
+  tags:
+  - billing
+  - infer-credits
+  - security
+  method: POST
+  path: /api/v1/billing/webhook
+  persona: anonymous
+  headers:
+    X-Hugo-Signature: sha256=0000000000000000000000000000000000000000000000000000000000000000
+  body:
+    event_id: evt_invalid_sig
+    type: invoice.paid
+    account_id: acme
+    amount_micros: 5000000
+  expected_status: 401
+  expected_json:
+    code: unauthenticated
+
+- id: billing:getUsageSummary
+  name: GET /api/v1/billing/usage/summary
+  operationId: getUsageSummary
+  area: billing
+  tags:
+  - billing
+  - infer-credits
+  method: GET
+  path: /api/v1/billing/usage/summary?group_by=bot
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+
+- id: billing:exportUsage
+  name: GET /api/v1/billing/usage/export
+  operationId: exportUsage
+  area: billing
+  tags:
+  - billing
+  - infer-credits
+  method: GET
+  path: /api/v1/billing/usage/export?format=csv
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+
+- id: billing:getBillingBudget
+  name: GET /api/v1/billing/budget
+  operationId: getBillingBudget
+  area: billing
+  tags:
+  - billing
+  - infer-credits
+  method: GET
+  path: /api/v1/billing/budget
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+
+- id: billing:putBillingBudget
+  name: PUT /api/v1/billing/budget
+  operationId: putBillingBudget
+  area: billing
+  tags:
+  - billing
+  - infer-credits
+  method: PUT
+  path: /api/v1/billing/budget
+  body:
+    monthly_limit_micros: 500000000
+    alert_thresholds_pct:
+    - 80
+    - 100
+    hard_stop_enabled: false
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+
+- id: billing:listPriceList
+  name: GET /api/v1/billing/price-list
+  operationId: listPriceList
+  area: billing
+  tags:
+  - billing
+  - infer-credits
+  method: GET
+  path: /api/v1/billing/price-list
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a

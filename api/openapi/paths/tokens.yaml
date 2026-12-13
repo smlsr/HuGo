@@ -10,7 +10,7 @@
       `api_key`) in the caller's active tenant account, including inherited
       platform min/max bounds (`F31`, `S45`).
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-AUTH-TOKEN-TTL
     security:
     - session: []
@@ -71,7 +71,7 @@
       re-auth lead-time settings for one `TokenClass`. Values outside platform
       min/max bounds are rejected with `422 validation_failed`.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-AUTH-TOKEN-TTL
     security:
     - session: []
@@ -157,7 +157,7 @@
       Returns platform-wide default lifetimes and hard min/max bounds for all 5
       token classes. Enforced by `x-authz: {obj: platform, act: read}`.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-AUTH-TOKEN-TTL
     security:
     - session: []
@@ -218,7 +218,7 @@
       `TokenClass`. Enforced by `x-authz: {obj: platform, act: admin}` and writes
       an immutable platform audit row.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-AUTH-TOKEN-TTL
     security:
     - session: []

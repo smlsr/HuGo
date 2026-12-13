@@ -486,3 +486,18 @@ rules:
       - "docs/spec/INTEGRATIONS.md"
       - "docs/spec/DESIGN.md"
       - "docs/technical/**"
+
+  - id: platform-admin
+    api: false
+    paths:
+      - "internal/platform/**"
+    targets:
+      - "docs/spec/AUTH-TENANCY.md"
+      - "docs/spec/DATA.md"
+      - "docs/spec/SCHEMA.md"
+      - "docs/spec/SEED.md"
+      - "docs/spec/DESIGN.md"
+      - "docs/spec/OBSERVABILITY.md"
+      - "docs/spec/INFRA.md"
+      - "seed/manifests/**"
+      - "docs/technical/**"

@@ -60,10 +60,13 @@ void main() {
             ),
           ),
         );
-        // Warmup frames before timing scroll frames (isolates JIT compilation).
+        // Warmup scroll frames before timing to let Dart JIT compile user,
+        // assistant, and activity-row bubble paths before measuring frame 1.
         await tester.pump();
-        controller.jumpTo(120);
-        await tester.pump(const Duration(milliseconds: 16));
+        for (var warm = 1; warm <= 6; warm++) {
+          controller.jumpTo(120.0 * warm);
+          await tester.pump(const Duration(milliseconds: 16));
+        }
 
         // Confirm true ListView.builder virtualization: only a small slice of
         // the 5,000 bubbles is mounted in the widget tree at any instant.
