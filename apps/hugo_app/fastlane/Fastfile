@@ -1,0 +1,209 @@
+# Fastlane store automation for HUGO Mobile (iOS App Store Connect & Android Google Play).
+# All version metadata is stamped strictly from repo root `VERSION` + `scripts/buildinfo.sh --json`
+# per docs/spec/VERSIONING.md (never hard-coded).
+
+require "cgi"
+require "json"
+require "open3"
+require "tempfile"
+
+default_platform(:ios)
+
+def hugo_app_root
+  File.expand_path("..", __dir__)
+end
+
+def hugo_repo_root
+  File.expand_path("../../..", __dir__)
+end
+
+def load_hugo_buildinfo
+  repo_root = hugo_repo_root
+  script = File.join(repo_root, "scripts", "buildinfo.sh")
+  stdout, stderr, status = Open3.capture3("bash", script, "--json", chdir: repo_root)
+  UI.user_error!("scripts/buildinfo.sh --json failed: #{stderr}") unless status.success?
+  info = JSON.parse(stdout)
+  version = info.fetch("version").to_s
+  build = info.fetch("build").to_s
+  short_hash = info.fetch("shortHash").to_s
+  commit = info.fetch("commit").to_s
+
+  unless version.match?(/\A[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\.[0-9a-f]{9}\z/)
+    UI.user_error!("Expected stamped 5-part version from buildinfo.sh, got: #{version.inspect}")
+  end
+  if build == "0" || short_hash == "dev" || commit == "unknown"
+    UI.user_error!("Refusing store build with unstamped fallback version: #{version.inspect}")
+  end
+  info
+end
+
+def flutter_dart_defines(info)
+  [
+    "--dart-define=HUGO_VERSION=#{info.fetch('version')}",
+    "--dart-define=HUGO_BASE_VERSION=#{info.fetch('baseVersion')}",
+    "--dart-define=HUGO_BUILD=#{info.fetch('build')}",
+    "--dart-define=HUGO_COMMIT=#{info.fetch('commit')}",
+    "--dart-define=HUGO_SHORT_HASH=#{info.fetch('shortHash')}",
+    "--dart-define=HUGO_BUILD_DATE=#{info.fetch('buildDate')}"
+  ]
+end
+
+def require_env!(key)
+  val = ENV[key].to_s.strip
+  UI.user_error!("Required signing environment variable #{key} is unset or empty") if val.empty?
+  val
+end
+
+platform :ios do
+  desc "Build signed HUGO iOS .ipa stamped with 5-part buildinfo version"
+  lane :build_ipa do
+    info = load_hugo_buildinfo
+    defines = flutter_dart_defines(info)
+
+    key_id = require_env!("APP_STORE_CONNECT_API_KEY_ID")
+    issuer_id = require_env!("APP_STORE_CONNECT_ISSUER_ID")
+    key_content = require_env!("APP_STORE_CONNECT_API_KEY_B64")
+    require_env!("MATCH_GIT_URL")
+    require_env!("MATCH_PASSWORD")
+    app_identifier = ENV["APPLE_APP_IDENTIFIER"].to_s.strip
+    app_identifier = "ai.hugo.hugoApp" if app_identifier.empty?
+
+    setup_ci if ENV["CI"]
+    api_key = app_store_connect_api_key(
+      key_id: key_id,
+      issuer_id: issuer_id,
+      key_content: key_content,
+      is_key_content_base64: true
+    )
+    match(
+      type: "appstore",
+      app_identifier: app_identifier,
+      readonly: true,
+      api_key: api_key
+    )
+
+    profile_name = ENV["sigh_#{app_identifier}_appstore_profile-name"].to_s.strip
+    team_id = ENV["sigh_#{app_identifier}_appstore_team-id"].to_s.strip
+    team_id = ENV["APPLE_TEAM_ID"].to_s.strip if team_id.empty?
+    UI.user_error!("match did not populate provisioning profile name for #{app_identifier}") if profile_name.empty?
+    UI.user_error!("match did not populate Apple Team ID for #{app_identifier}") if team_id.empty?
+
+    update_code_signing_settings(
+      use_automatic_signing: false,
+      path: File.join(hugo_app_root, "ios/Runner.xcodeproj"),
+      targets: ["Runner"],
+      team_id: team_id,
+      bundle_identifier: app_identifier,
+      code_sign_identity: "Apple Distribution",
+      profile_name: profile_name
+    )
+
+    export_plist = Tempfile.new(["hugo-export-options-", ".plist"])
+    begin
+      export_plist.write(<<~PLIST)
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0">
+        <dict>
+          <key>method</key>
+          <string>app-store</string>
+          <key>signingStyle</key>
+          <string>manual</string>
+          <key>teamID</key>
+          <string>#{CGI.escapeHTML(team_id)}</string>
+          <key>provisioningProfiles</key>
+          <dict>
+            <key>#{CGI.escapeHTML(app_identifier)}</key>
+            <string>#{CGI.escapeHTML(profile_name)}</string>
+          </dict>
+        </dict>
+        </plist>
+      PLIST
+      export_plist.flush
+
+      Dir.chdir(hugo_app_root) do
+        sh(
+          "flutter", "build", "ipa", "--release",
+          "--export-options-plist=#{export_plist.path}",
+          "--build-name=#{info.fetch('baseVersion')}",
+          "--build-number=#{info.fetch('build')}",
+          *defines
+        )
+      end
+    ensure
+      export_plist.close
+      export_plist.unlink
+    end
+  end
+
+  desc "Upload signed iOS .ipa to TestFlight (never runs automatically on PR/main)"
+  lane :beta do
+    build_ipa
+    ipa_path = ENV["HUGO_IPA_PATH"]
+    if ipa_path.nil? || ipa_path.empty?
+      ipa_path = Dir.glob(File.join(hugo_app_root, "build/ios/ipa/*.ipa")).sort.first
+    end
+    UI.user_error!("Exported .ipa not found under build/ios/ipa/") if ipa_path.nil? || !File.exist?(ipa_path)
+    upload_to_testflight(
+      skip_waiting_for_build_processing: true,
+      ipa: ipa_path
+    )
+  end
+end
+
+platform :android do
+  desc "Build signed HUGO Android .aab stamped with 5-part buildinfo version"
+  lane :build_aab do
+    info = load_hugo_buildinfo
+    defines = flutter_dart_defines(info)
+
+    keystore_path = require_env!("ANDROID_KEYSTORE_PATH")
+    UI.user_error!("Android release keystore does not exist at #{keystore_path}") unless File.file?(keystore_path)
+    require_env!("ANDROID_KEYSTORE_PASSWORD")
+    require_env!("ANDROID_KEY_ALIAS")
+    require_env!("ANDROID_KEY_PASSWORD")
+
+    Dir.chdir(hugo_app_root) do
+      sh(
+        "flutter", "build", "appbundle", "--release",
+        "--build-name=#{info.fetch('baseVersion')}",
+        "--build-number=#{info.fetch('build')}",
+        *defines
+      )
+    end
+
+    aab_path = File.join(hugo_app_root, "build/app/outputs/bundle/release/app-release.aab")
+    UI.user_error!("Exported .aab not found at #{aab_path}") unless File.file?(aab_path)
+
+    verify_out, verify_err, verify_status = Open3.capture3("jarsigner", "-verify", "-verbose", "-certs", aab_path)
+    unless verify_status.success? && verify_out.include?("jar verified.")
+      UI.user_error!("jarsigner verification failed for #{aab_path}: #{verify_err} #{verify_out}")
+    end
+
+    cert_out, cert_err, cert_status = Open3.capture3("keytool", "-printcert", "-jarfile", aab_path)
+    UI.user_error!("keytool -printcert failed for #{aab_path}: #{cert_err}") unless cert_status.success?
+    if cert_out.include?("Not a signed jar file") || !cert_out.include?("Owner:")
+      UI.user_error!("Refusing unsigned release .aab (missing signing certificate Owner): #{aab_path}")
+    end
+    if cert_out.include?("CN=Android Debug")
+      UI.user_error!("Refusing release .aab signed with Android Debug certificate")
+    end
+  end
+
+  desc "Upload signed Android .aab to Google Play internal track"
+  lane :internal do
+    build_aab
+    aab_path = ENV["HUGO_AAB_PATH"]
+    if aab_path.nil? || aab_path.empty?
+      aab_path = File.join(hugo_app_root, "build/app/outputs/bundle/release/app-release.aab")
+    end
+    UI.user_error!("Exported .aab not found at #{aab_path}") unless File.exist?(aab_path)
+    upload_to_play_store(
+      track: ENV["GOOGLE_PLAY_TRACK"] || "internal",
+      aab: aab_path,
+      skip_upload_metadata: true,
+      skip_upload_images: true,
+      skip_upload_screenshots: true
+    )
+  end
+end
