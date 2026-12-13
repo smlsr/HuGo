@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import type { ApiClient, components } from '@hugo/api-client-ts';
 import type { FleetHealthClient } from '../lib/buildinfo';
 import {
@@ -18,14 +19,23 @@ export type FleetReport = components['schemas']['FleetReport'];
 
 export interface VersionFooterProps extends Omit<BaseVersionFooterProps, 'client'> {
   /** Optional explicit typed client override; defaults to `useOptionalApiClient()` from context. */
-  client?: ApiClient | FleetHealthClient;
+  client?: ApiClient | FleetHealthClient | null;
+}
+
+function adaptFleetHealthClient(api: ApiClient | FleetHealthClient): FleetHealthClient {
+  return {
+    async GET(path, options) {
+      const { data, response } = await api.GET(path, options);
+      return { data, response };
+    },
+  };
 }
 
 export function fetchFleetHealthFromApi(
-  api: ApiClient,
+  api?: ApiClient | FleetHealthClient | null,
   signal?: AbortSignal,
 ): Promise<FleetReport> {
-  return fetchFleetHealthFromClient(api as unknown as FleetHealthClient, signal) as Promise<FleetReport>;
+  return fetchFleetHealthFromClient(api ? adaptFleetHealthClient(api) : undefined, signal);
 }
 
 /**
@@ -34,7 +44,11 @@ export function fetchFleetHealthFromApi(
  */
 export function VersionFooter({ client, ...rest }: VersionFooterProps) {
   const contextClient = useOptionalApiClient();
-  const resolvedClient = (client ?? contextClient) as FleetHealthClient | undefined;
+  const rawClient = (client ?? contextClient) ?? undefined;
+  const resolvedClient = useMemo(
+    () => (rawClient ? adaptFleetHealthClient(rawClient) : undefined),
+    [rawClient],
+  );
   return <BaseVersionFooter client={resolvedClient} {...rest} />;
 }
 

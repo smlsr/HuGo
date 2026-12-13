@@ -90,4 +90,17 @@ describe('CAP-UI-VERSION-FOOTER Browser Extension version surfaces', () => {
       expect(hardcoded.test(content), `${file} must not hardcode a version literal`).toBe(false);
     }
   });
+
+  it('TestAC3_SlowClientsBuildScript: apps/extension package defines filter name and build script targeting .output', () => {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const extRoot = path.resolve(here, '../../../..');
+    const pkg = JSON.parse(
+      fs.readFileSync(path.join(extRoot, 'package.json'), 'utf8'),
+    ) as { name?: string; scripts?: Record<string, string> };
+    expect(pkg.name).toBe('extension');
+    expect(pkg.scripts?.build).toBeTruthy();
+
+    const viteConfig = fs.readFileSync(path.join(extRoot, 'vite.config.ts'), 'utf8');
+    expect(viteConfig).toContain("outDir: '.output'");
+  });
 });

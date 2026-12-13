@@ -47,12 +47,13 @@ function createDefaultFleetClient(): FleetHealthClient {
  * shape shared with `/health`.
  */
 export async function fetchFleetHealthFromApi(
-  api: FleetHealthClient = createDefaultFleetClient(),
+  api?: FleetHealthClient | null,
   signal?: AbortSignal,
 ): Promise<FleetReport> {
+  const effectiveApi = api ?? createDefaultFleetClient();
   let code: string;
   try {
-    const { data, response } = await api.GET('/api/v1/healthz', {
+    const { data, response } = await effectiveApi.GET('/api/v1/healthz', {
       params: { query: { all: true } },
       signal,
     });
@@ -85,7 +86,7 @@ export async function fetchFleetHealthFromApi(
 export interface VersionFooterProps {
   buildInfo?: UiBuildInfo;
   /** Optional explicit client override; defaults to direct `fetch('/api/v1/healthz?all=true')`. */
-  client?: FleetHealthClient;
+  client?: FleetHealthClient | null;
   /** Polling interval in ms; defaults to `FLEET_CHECK_INTERVAL_MS` (5 min, VERSIONING.md §V8.8). */
   refetchIntervalMs?: number;
   /** Optional reload handler override for deterministic testing. */
@@ -108,10 +109,11 @@ export function VersionFooter({
   onCopy,
 }: VersionFooterProps) {
   const [aboutOpen, setAboutOpen] = useState(false);
+  const effectiveClient = client ?? undefined;
 
   const { data: fleet } = useQuery({
     queryKey: FLEET_HEALTH_QUERY_KEY,
-    queryFn: ({ signal }) => fetchFleetHealthFromApi(client, signal),
+    queryFn: ({ signal }) => fetchFleetHealthFromApi(effectiveClient, signal),
     refetchInterval: refetchIntervalMs,
     refetchIntervalInBackground: true,
     staleTime: 0,

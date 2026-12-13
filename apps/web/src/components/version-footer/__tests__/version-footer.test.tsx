@@ -1,14 +1,25 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createMemoryHistory } from '@tanstack/react-router';
-import { QueryClient } from '@tanstack/react-query';
+import {
+  RouterProvider,
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+} from '@tanstack/react-router';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { UI_BUILD_INFO, type FleetReport, type UiBuildInfo } from '../../../lib/buildinfo';
 import { WebAppShell, type AuthUser } from '../../../app';
+import {
+  VersionFooter as AppVersionFooter,
+  fetchFleetHealthFromApi as fetchAppFleetHealth,
+} from '../../../app/VersionFooter';
 import { formatWebDiagnostics } from '../AboutHugoDialog';
+import { fetchFleetHealthFromApi as fetchBaseFleetHealth } from '../VersionFooter';
 
 const OWNER_USER: AuthUser = {
   id: 'usr_owner',
@@ -245,5 +256,62 @@ describe('CAP-UI-VERSION-FOOTER Web VersionFooter and About HuGo dialog', () => 
       const content = fs.readFileSync(file, 'utf8');
       expect(forbidden.test(content), `${file} must not import workspace-only packages`).toBe(false);
     }
+  });
+
+  it('TestAC1_StandaloneVersionFooterFallbackWithoutProvider: app/VersionFooter falls back to default fetch client when rendered without ApiClientProvider or client prop', async () => {
+    const user = userEvent.setup();
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      new Response(JSON.stringify(makeFleetReport(UI_BUILD_INFO)), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Hugo-Version': UI_BUILD_INFO.version,
+          'X-Hugo-Commit': UI_BUILD_INFO.shortHash,
+        },
+      }),
+    );
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const rootRoute = createRootRoute({
+      component: () => <AppVersionFooter buildInfo={UI_BUILD_INFO} />,
+    });
+    const healthRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: '/health',
+      component: () => <div data-testid="health-stub">Health</div>,
+    });
+    const indexRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: '/',
+      component: () => <div />,
+    });
+    const router = createRouter({
+      routeTree: rootRoute.addChildren([indexRoute, healthRoute]),
+      history: createMemoryHistory({ initialEntries: ['/'] }),
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    );
+
+    await user.click(await screen.findByTestId('about-dialog-open'));
+    expect(await screen.findByTestId('about-dialog')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByTestId('about-dialog-parity')).toHaveTextContent('MATCH');
+    });
+    expect(screen.getByTestId('about-dialog-api-version')).toHaveTextContent(
+      UI_BUILD_INFO.version,
+    );
+    expect(fetchSpy).toHaveBeenCalledWith(
+      '/api/v1/healthz?all=true',
+      expect.objectContaining({ method: 'GET' }),
+    );
+
+    const baseReport = await fetchBaseFleetHealth(null);
+    expect(baseReport.version).toBe(UI_BUILD_INFO.version);
+    const appReport = await fetchAppFleetHealth(null);
+    expect(appReport.version).toBe(UI_BUILD_INFO.version);
   });
 });
