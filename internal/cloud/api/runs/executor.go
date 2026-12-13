@@ -929,7 +929,7 @@ func (e *CloudExecutor) executeRun(
 
 	history, err := e.loadConversationHistory(ctx, run.AccountID, conv.ID)
 	if err != nil {
-		e.failRun(ctx, sink, run, "cloud_execution_failed", fmt.Errorf("load conversation history: %w", err))
+		e.finishEarlyError(ctx, live, sink, run, fmt.Errorf("load conversation history: %w", err))
 		return
 	}
 
@@ -981,7 +981,7 @@ func (e *CloudExecutor) executeRun(
 		Telemetry:      e.telemetry,
 	})
 	if err != nil {
-		e.failRun(ctx, sink, run, "cloud_execution_failed", fmt.Errorf("init cloud runner: %w", err))
+		e.finishEarlyError(ctx, live, sink, run, fmt.Errorf("init cloud runner: %w", err))
 		return
 	}
 
@@ -1107,6 +1107,26 @@ func (e *CloudExecutor) startRemoteCancelWatcher(ctx context.Context, live *clou
 		stopWatch()
 		<-done
 	}
+}
+
+func (e *CloudExecutor) finishEarlyError(ctx context.Context, live *cloudLiveRun, sink *cloudRunEventSink, run bots.Run, err error) {
+	status, errCode := deriveCloudRunStatus(ctx, live, nil, err)
+	if status == loop.StatusCancelled {
+		now := e.clock.Now().UTC()
+		e.updateRunStatus(context.WithoutCancel(ctx), run.AccountID, run.ID, string(loop.StatusCancelled), nil, nil, &now)
+		_, _ = sink.Append(context.WithoutCancel(ctx), eventlog.AppendRequest{
+			Event:          gen.RunCancelledEvent{RunID: run.ID, Status: "cancelled", Reason: "cancelled"},
+			BotID:          run.BotID,
+			ConversationID: run.ConversationID,
+			RunID:          run.ID,
+			At:             now,
+		})
+		return
+	}
+	if errCode == "run_timeout" {
+		err = errors.New("cloud run timed out")
+	}
+	e.failRun(ctx, sink, run, errCode, err)
 }
 
 func (e *CloudExecutor) failRun(ctx context.Context, sink *cloudRunEventSink, run bots.Run, errCode string, err error) {

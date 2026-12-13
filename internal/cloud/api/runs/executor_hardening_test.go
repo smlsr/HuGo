@@ -1283,7 +1283,7 @@ func TestCR024_OpusM4_RunTimeoutMarksFailedNotCancelled(t *testing.T) {
 		Messages:       bStore.Messages(),
 		Runs:           bStore.Runs(),
 		DriverResolver: reg.DriverForRole,
-		RunTimeout:     80 * time.Millisecond,
+		RunTimeout:     200 * time.Millisecond,
 	})
 	if err != nil {
 		t.Fatalf("NewCloudExecutor: %v", err)
@@ -1294,7 +1294,7 @@ func TestCR024_OpusM4_RunTimeoutMarksFailedNotCancelled(t *testing.T) {
 		t.Fatalf("EnqueueRun: %v", err)
 	}
 
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
 		got, err := bStore.Runs().Get(acctCtx, runRec.ID)
 		if err == nil && (got.Status == "failed" || got.Status == "cancelled") {
@@ -1311,6 +1311,94 @@ func TestCR024_OpusM4_RunTimeoutMarksFailedNotCancelled(t *testing.T) {
 	}
 	if gotRun.Usage == nil || !strings.Contains(string(*gotRun.Usage), `"run_timeout"`) {
 		t.Fatalf("expected error_code=run_timeout in run.Usage, got %v", gotRun.Usage)
+	}
+}
+
+func TestCR024_CI_EarlySetupTimeoutClassifiesRunTimeout(t *testing.T) {
+	cs, bStore, _ := setupCloudExecutorTestDB(t)
+	acctCtx := ports.WithAccount(context.Background(), cr024Acct)
+	botRec := bots.Bot{
+		ID:           "01J00000000000000000BOTT02",
+		AccountID:    cr024Acct,
+		Name:         "Early Timeout Bot",
+		ApprovalMode: "normal",
+		Placement:    "cloud",
+		Models:       bots.JSON(`{"main":{"engine":"fake","model":"fake-smart"}}`),
+		Version:      1,
+		CreatedAt:    time.Now().UTC(),
+	}
+	_ = bStore.Bots().Put(acctCtx, botRec)
+	conv := bots.Conversation{
+		ID:        "01J00000000000000000CNVT02",
+		AccountID: cr024Acct,
+		BotID:     &botRec.ID,
+		Kind:      "direct",
+		CreatedAt: time.Now().UTC(),
+	}
+	_ = bStore.Conversations().Put(acctCtx, conv)
+	runRec := bots.Run{
+		ID:             "01J00000000000000000RUNT02",
+		AccountID:      cr024Acct,
+		BotID:          botRec.ID,
+		ConversationID: conv.ID,
+		Origin:         "user",
+		Status:         "queued",
+		StartedAt:      time.Now().UTC(),
+	}
+	_ = bStore.Runs().Put(acctCtx, runRec)
+	rawBlocks, _ := json.Marshal([]gen.EventMessageBlock{{Kind: "text", Text: "setup timeout"}})
+	_ = bStore.Messages().Put(acctCtx, bots.Message{
+		ID:             "01J00000000000000000MSGT02",
+		AccountID:      cr024Acct,
+		ConversationID: conv.ID,
+		Role:           "user",
+		Blocks:         bots.JSON(rawBlocks),
+		RunID:          &runRec.ID,
+		CreatedAt:      time.Now().UTC(),
+	})
+
+	reg := engregistry.New()
+	_ = reg.RegisterDriver("fake", fake.New())
+
+	exec, err := runs.NewCloudExecutor(runs.CloudExecutorConfig{
+		Env:            "test",
+		DB:             cs.DB(),
+		Dialect:        corestore.DialectSQLite,
+		Messages:       bStore.Messages(),
+		Runs:           bStore.Runs(),
+		DriverResolver: reg.DriverForRole,
+		RunTimeout:     1 * time.Nanosecond,
+	})
+	if err != nil {
+		t.Fatalf("NewCloudExecutor: %v", err)
+	}
+	t.Cleanup(func() { _ = exec.Close(context.Background()) })
+
+	if err := exec.EnqueueRun(acctCtx, botRec, conv, runRec, ""); err != nil {
+		t.Fatalf("EnqueueRun: %v", err)
+	}
+
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		got, err := bStore.Runs().Get(acctCtx, runRec.ID)
+		if err == nil && (got.Status == "failed" || got.Status == "cancelled" || got.Status == "done") {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	gotRun, err := bStore.Runs().Get(acctCtx, runRec.ID)
+	if err != nil {
+		t.Fatalf("Runs.Get: %v", err)
+	}
+	if gotRun.Status != "failed" {
+		t.Fatalf("early-timeout run status = %q, want failed", gotRun.Status)
+	}
+	if gotRun.Usage == nil || !strings.Contains(string(*gotRun.Usage), `"run_timeout"`) {
+		var usageText string
+		if gotRun.Usage != nil {
+			usageText = string(*gotRun.Usage)
+		}
+		t.Fatalf("expected error_code=run_timeout on pre-runner deadline exceeded, got %q", usageText)
 	}
 }
 
