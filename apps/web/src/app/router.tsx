@@ -69,6 +69,11 @@ import {
   type ShellTheme,
 } from './routes';
 import { VersionFooter, fetchFleetHealthFromApi } from './VersionFooter';
+import { ApprovalCardsRoute } from '../routes/approval-cards/route';
+import { ApprovalsInboxRoute } from '../routes/approvals-inbox/route';
+import { LiveComputerRoute } from '../routes/live-computer/route';
+import { TeachRoute } from '../routes/teach/route';
+import { TerminalFilesRoute } from '../routes/terminal-files/route';
 
 export {
   SHELL_NAV_ITEMS,
@@ -614,6 +619,78 @@ function ProtectedShellLayout({ initialTheme = 'dark' }: { initialTheme?: ShellT
   );
 }
 
+function DefaultProtectedScreen({
+  definition,
+  screens,
+}: {
+  definition: ScreenRouteDefinition;
+  screens?: ScreenOverrides;
+}) {
+  const hash = useRouterState({
+    select: (s) => s.location.hash ?? '',
+  });
+  const { permissionsLoaded, hasAnyPermission, hasPermission } = usePermissions();
+  const Custom = screens?.[definition.id];
+  if (Custom) {
+    return <Custom />;
+  }
+
+  const normalizedHash = hash.replace(/^#/, '');
+  const isCardFragment =
+    definition.id === 'S03' &&
+    (normalizedHash === 'card' || normalizedHash.startsWith('card='));
+
+  const permitted = isCardFragment
+    ? hasPermission('approval', 'read')
+    : definition.requiredPermissions.length === 0 ||
+      hasAnyPermission(definition.requiredPermissions);
+
+  if (!permissionsLoaded && !definition.public) {
+    return (
+      <section data-testid={definition.testId} className="space-y-4">
+        <ScreenState state="loading" />
+      </section>
+    );
+  }
+
+  if (permissionsLoaded && !permitted) {
+    return (
+      <section data-testid={definition.testId} className="space-y-4">
+        <div data-testid="shell-forbidden">
+          <ScreenState
+            state="error"
+            errorMessage="You do not have permission to view this screen."
+          />
+        </div>
+      </section>
+    );
+  }
+
+  if (definition.id === 'S03') {
+    if (isCardFragment) {
+      return (
+        <section data-testid="screen-chat" className="space-y-4">
+          <ApprovalCardsRoute />
+        </section>
+      );
+    }
+    return <ShellScreenView definition={definition} />;
+  }
+  if (definition.id === 'S07') {
+    return <LiveComputerRoute />;
+  }
+  if (definition.id === 'S08') {
+    return <TerminalFilesRoute />;
+  }
+  if (definition.id === 'S09') {
+    return <TeachRoute />;
+  }
+  if (definition.id === 'S10') {
+    return <ApprovalsInboxRoute />;
+  }
+  return <ShellScreenView definition={definition} />;
+}
+
 export interface CreateAppRouterOptions {
   auth: AuthController;
   buildInfo?: UiBuildInfo;
@@ -687,10 +764,7 @@ export function createAppRouter({
     createRoute({
       getParentRoute: () => protectedLayoutRoute,
       path: def.path,
-      component: () => {
-        const Custom = screens?.[def.id];
-        return Custom ? <Custom /> : <ShellScreenView definition={def} />;
-      },
+      component: () => <DefaultProtectedScreen definition={def} screens={screens} />,
     }),
   );
 

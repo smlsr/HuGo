@@ -392,6 +392,18 @@ describe('UIF-WEB-SHELL router, auth guard, navigation, permissions, and 5 scree
       viewerHistory.push('/admin/system/health');
     });
     expect(await screen.findByTestId('shell-forbidden')).toBeInTheDocument();
+
+    // #17: Custom screens S08 (/computers/:id/tools) and S09 (/bots/:id/teach)
+    // enforce requiredPermissions via shell-forbidden when the capability is absent.
+    await act(async () => {
+      viewerHistory.push('/computers/01J0SEED000000000000CMP001/tools');
+    });
+    expect(await screen.findByTestId('shell-forbidden')).toBeInTheDocument();
+
+    await act(async () => {
+      viewerHistory.push('/bots/01J0SEED0000000000000B0T01/teach');
+    });
+    expect(await screen.findByTestId('shell-forbidden')).toBeInTheDocument();
     unmount();
 
     // 2. Operator capability set shows Operator section and hides workspace/portal sections.
@@ -414,6 +426,22 @@ describe('UIF-WEB-SHELL router, auth guard, navigation, permissions, and 5 scree
     expect(screen.getByTestId('nav-operator')).toBeInTheDocument();
     expect(screen.queryByTestId('shell-nav-workspace')).not.toBeInTheDocument();
     expect(screen.queryByTestId('shell-nav-portal')).not.toBeInTheDocument();
+
+    // #17: Operator lacks computer:read and approval:read, so S07, S10, and S03#card show shell-forbidden.
+    await act(async () => {
+      operatorHistory.push('/computers/01J0SEED000000000000CMP001/live');
+    });
+    expect(await screen.findByTestId('shell-forbidden')).toBeInTheDocument();
+
+    await act(async () => {
+      operatorHistory.push('/approvals');
+    });
+    expect(await screen.findByTestId('shell-forbidden')).toBeInTheDocument();
+
+    await act(async () => {
+      operatorHistory.push('/bots/01J0SEED0000000000000B0T01/c/01J0SEED000000000000C0NV01#card');
+    });
+    expect(await screen.findByTestId('shell-forbidden')).toBeInTheDocument();
 
     // 3. parsePermissions handles array-of-objects, string list, and map forms.
     const fromStrings = parsePermissions({ permissions: ['bot:read', 'audit:read'] });

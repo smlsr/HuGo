@@ -94,6 +94,41 @@ clickables:
   testid: approval-deny
   expect: bot is told no
   persona: owner@acme.test
+- screen: S04
+  route: /bots/:botId/c/:conversationId#card
+  testid: mfa-code-input
+  expect: accepts masked 6-digit MFA quick-entry code and clears immediately on submit
+  persona: owner@acme.test
+- screen: S04
+  route: /bots/:botId/c/:conversationId#card
+  testid: mfa-code-submit
+  expect: submits MFA code via submitSignInMFACode and clears input
+  persona: owner@acme.test
+- screen: S04
+  route: /bots/:botId/c/:conversationId#card
+  testid: mfa-takeover-fallback
+  expect: initiates interactive browser takeover via takeOverSignIn
+  persona: owner@acme.test
+- screen: S04
+  route: /bots/:botId/c/:conversationId#card
+  testid: routine-batch-approve
+  expect: answers bundled routine approvals with per-item Idempotency-Key
+  persona: owner@acme.test
+- screen: S04
+  route: /bots/:botId/c/:conversationId#card
+  testid: discovery-use-mcp
+  expect: approves discovered digital/MCP connector via decideDiscoveredIntegration
+  persona: owner@acme.test
+- screen: S04
+  route: /bots/:botId/c/:conversationId#card
+  testid: discovery-deny-browser
+  expect: denies discovered connector and sets force_browser policy via decideDiscoveredIntegration
+  persona: owner@acme.test
+- screen: S04
+  route: /bots/:botId/c/:conversationId#card
+  testid: discovery-browser-once
+  expect: denies discovered connector for this run without changing persistent domain policy
+  persona: owner@acme.test
 - screen: S05
   route: /bots/:botId/panel
   testid: panel-tab
@@ -153,6 +188,11 @@ clickables:
   route: /computers/:computerId/live
   testid: signin-finish
   expect: sign-in card closes
+  persona: owner@acme.test
+- screen: S07
+  route: /computers/:computerId/live
+  testid: signin-cancel
+  expect: cancels active sign-in handoff and clears any mounted provider Live View URL
   persona: owner@acme.test
 - screen: S07
   route: /computers/:computerId/live
