@@ -117,12 +117,12 @@ Non-secret and secret configuration keys reserved for the `CR-014` implementatio
 
 | Key | Default | Scope | Secret | Owner ticket / notes |
 | --- | --- | --- | --- | --- |
-| `GOOGLE_GEMINI_BACKEND_MODE` | `google_vertex` | cloud / bot | no | `CAP-PLAT-BIFROST-VERTEX`; explicit `google_vertex` vs `google_ai_studio` selector for platform Bifrost and local `hugod` |
-| `VERTEX_PROJECT_ID` | `hugo-517401` | cloud / bot | no | `CAP-PLAT-BIFROST-VERTEX`; startup provisioning target project for Vertex AI |
-| `VERTEX_REGION`, `VERTEX_REGIONS` | `us-central1`, `us-central1` | cloud / bot | no | `CAP-PLAT-BIFROST-VERTEX`; cloud `make vertex` discovery + local ADC parity |
-| `GEMINI_API_KEY` | none | cloud / bot | yes | `CAP-PLAT-BIFROST-VERTEX`; used only when backend mode is `google_ai_studio` in the relevant secret plane |
+| `GOOGLE_GEMINI_BACKEND_MODE` | `google_vertex` | cloud / bot | no | `CAP-PLAT-BIFROST-VERTEX` (implemented); explicit `google_vertex` vs `google_ai_studio` selector wired in `config/local.env.example`, Compose, Helm, `internal/platform/bifrost`, and `internal/engine/google` |
+| `VERTEX_PROJECT_ID` | `hugo-517401` | cloud / bot | no | `CAP-PLAT-BIFROST-VERTEX` (implemented); startup provisioning target project for Vertex AI (`make vertex-provision`, `scripts/cloud/vertex_provision.sh`) |
+| `VERTEX_REGION`, `VERTEX_REGIONS` | `us-central1`, `us-central1` | cloud / bot | no | `CAP-PLAT-BIFROST-VERTEX` (implemented); cloud `make vertex` discovery + local ADC parity |
+| `GEMINI_API_KEY` | none | cloud / bot | yes | `CAP-PLAT-BIFROST-VERTEX` (implemented, `secret_id: hugo-gemini-api-key`, `required_in: []`); used only when backend mode is `google_ai_studio` in the relevant secret plane |
 | `OTEL_GCP_PROJECT_ID` | `hugo-517401` | cloud | no | `CAP-PLAT-OTEL-SUPERVISOR`; default managed collector export project |
 | `OTEL_CONFIG_RELOAD_MODE` | `sighup_then_restart` | cloud | no | `CAP-PLAT-OTEL-SUPERVISOR`; hot reload first, supervised restart fallback |
-| `BIFROST_CONFIG_RELOAD_MODE` | `reload_or_restart` | cloud | no | `CAP-PLAT-BIFROST-VERTEX`; hot reload first, supervised restart fallback |
+| `BIFROST_CONFIG_RELOAD_MODE` | `reload_or_restart` | cloud | no | `CAP-PLAT-BIFROST-VERTEX` (implemented); hot reload first, supervised restart fallback (`SIGHUP` + mandatory post-action `/healthz`) |
 | `CLEAN_LOGS_ALLOWLIST` | empty | all | no | `CAP-CLEAN-LOG-SWEEP`; newline / regex allowlist for explicitly accepted WARN / ERROR signatures |
 | `CLEAN_LOGS_SINCE_SECONDS` | `900` | all | no | `CAP-CLEAN-LOG-SWEEP`; lookback window for startup, seed, and smoke log inspection |

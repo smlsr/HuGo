@@ -4572,6 +4572,29 @@ components:
           type: array
           items:
             type: string
+        revision:
+          type: string
+          description: Optional candidate or active config revision identifier.
+        provider_id:
+          type: string
+          description: Optional provider pool identifier when returned from a connectivity probe.
+        google_backend_mode:
+          type: string
+          description: Active or candidate Gemini backend mode (`google_vertex` or `google_ai_studio`).
+        health:
+          type: string
+          description: Resulting probe or readiness state (`ok`, `degraded`, `error`, `revoked`).
+        latency_ms:
+          type: integer
+          format: int64
+          description: Optional probe latency in milliseconds.
+        checked_at:
+          type: string
+          format: date-time
+          description: UTC timestamp of validation or probe execution.
+        audit_id:
+          type: string
+          description: Optional immutable platform admin audit row identifier.
     PlatformOtelStatus:
       type: object
       properties:
@@ -4596,8 +4619,42 @@ components:
           type: string
         project_id:
           type: string
+    PlatformBifrostCircuitBreaker:
+      type: object
+      description: Circuit-breaker policy governing platform-managed Bifrost upstream provider pools.
+      properties:
+        failure_threshold:
+          type: integer
+          minimum: 1
+          description: Consecutive upstream failures before opening the provider circuit.
+        cooldown_seconds:
+          type: integer
+          minimum: 1
+          description: Cooldown period in seconds before transitioning to half-open.
+        half_open_max_calls:
+          type: integer
+          minimum: 1
+          description: Probe requests allowed while the circuit is half-open.
+        state:
+          type: string
+          description: Observed aggregate circuit state (`closed`, `open`, `half_open`).
+    PlatformBifrostRoutingPolicy:
+      type: object
+      description: Routing, fallback, and circuit-breaker policy for platform-managed Bifrost upstream pools (`credential_source=platform_managed`).
+      properties:
+        default_provider:
+          type: string
+          description: Primary upstream provider pool (`google`, `openai`, `anthropic`, `xai`).
+        fallback_order:
+          type: array
+          items:
+            type: string
+          description: Ordered list of platform-managed fallback upstream provider pools.
+        circuit_breaker:
+          $ref: '#/components/schemas/PlatformBifrostCircuitBreaker'
     PlatformBifrostStatus:
       type: object
+      description: Platform-managed Bifrost gateway health, active upstream pools, Gemini backend mode, Vertex AI readiness, and reload/restart healthz verification status.
       properties:
         service:
           type: string
@@ -4609,10 +4666,68 @@ components:
             type: string
         google_backend_mode:
           type: string
+          description: Explicit Gemini backend mode (`google_vertex` or `google_ai_studio`).
         reload_mode:
           type: string
+          description: Active reload/restart strategy (`reload_or_restart`, `reload_only`, `supervised_restart`).
+        revision:
+          type: string
+          description: Active persisted Bifrost configuration revision identifier (e.g. `bf-r1`).
+        plane:
+          type: string
+          description: Control plane owner; always `platform_managed`.
+        credential_source:
+          type: string
+          description: Upstream credential attribution for platform-managed inference; always `platform_managed`.
+        vertex_project_id:
+          type: string
+          description: Active Google Cloud Vertex AI project identifier (default `hugo-517401`).
+        vertex_region:
+          type: string
+          description: Primary Google Cloud Vertex AI region (default `us-central1`).
+        vertex_regions:
+          type: array
+          items:
+            type: string
+          description: Configured Vertex AI discovery/routing regions.
+        vertex_api_enabled:
+          type: boolean
+          description: Whether `aiplatform.googleapis.com` enablement check succeeded for `vertex_project_id`.
+        vertex_iam_ready:
+          type: boolean
+          description: Whether Vertex AI ADC / Workload Identity IAM readiness check succeeded.
+        routing:
+          $ref: '#/components/schemas/PlatformBifrostRoutingPolicy'
+        secret_revisions:
+          type: object
+          additionalProperties:
+            type: string
+          description: Map of provider pool ID to active platform-managed secret version/revision (metadata only; never plaintext).
+        last_action:
+          type: string
+          description: Most recent lifecycle operation (`status`, `config_update`, `reload`, `supervised_restart`).
+        last_action_outcome:
+          type: string
+          description: Outcome of the most recent lifecycle operation (`ok`, `fallback_restart_ok`, `failed`).
+        healthz_verified:
+          type: boolean
+          description: True only when post-action `/healthz` verification returned healthy.
+        healthz_status_code:
+          type: integer
+          description: HTTP status code observed on the latest `/healthz` verification probe.
+        healthz_checked_at:
+          type: string
+          format: date-time
+          description: UTC timestamp of the latest `/healthz` verification probe.
+        updated_at:
+          type: string
+          format: date-time
+        audit_id:
+          type: string
+          description: Immutable platform admin audit row identifier for the latest mutation.
     PlatformBifrostConfig:
       type: object
+      description: Persisted platform-managed Bifrost configuration revision, Gemini backend mode, Vertex AI target, and routing/fallback/circuit-breaker policy.
       properties:
         revision:
           type: string
@@ -4620,12 +4735,48 @@ components:
           type: string
         google_backend_mode:
           type: string
+          description: Explicit Gemini backend mode (`google_vertex` or `google_ai_studio`).
         default_vertex_project_id:
           type: string
+          description: Default Google Cloud project ID for `google_vertex` mode (default `hugo-517401`).
         default_vertex_region:
           type: string
+          description: Default Google Cloud region for `google_vertex` mode (default `us-central1`).
+        plane:
+          type: string
+          description: Optional plane guard; if provided must be `platform_managed`.
+        credential_source:
+          type: string
+          description: Optional credential source guard; if provided must be `platform_managed` (never `tenant_byok`).
+        reload_mode:
+          type: string
+          description: Config apply strategy (`reload_or_restart`, `reload_only`, `supervised_restart`).
+        vertex_regions:
+          type: array
+          items:
+            type: string
+        routing:
+          $ref: '#/components/schemas/PlatformBifrostRoutingPolicy'
+        secret_revisions:
+          type: object
+          additionalProperties:
+            type: string
+          description: Metadata-only snapshot of active platform-managed provider secret versions.
+        reason:
+          type: string
+          maxLength: 500
+          description: Operator audit reason recorded before mutating Bifrost config.
+        updated_by:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
+        audit_id:
+          type: string
+          description: Immutable platform admin audit row identifier for this revision.
     PlatformBifrostProvider:
       type: object
+      description: Metadata-only view of one platform-managed Bifrost upstream provider pool. Never contains plaintext secret values or tenant BYOK credentials.
       properties:
         provider_id:
           type: string
@@ -4633,10 +4784,90 @@ components:
           type: string
         credential_source:
           type: string
+          description: Always `platform_managed` (strictly isolated from `tenant_byok`).
         health:
           type: string
+          description: Provider pool health (`ok`, `pending_ref`, `degraded`, `revoked`).
         fingerprint:
           type: string
+          description: Non-reversible SHA-256 fingerprint prefix or `adc` marker.
         rotated_at:
           type: string
           format: date-time
+        plane:
+          type: string
+          description: Always `platform_managed`.
+        google_backend_mode:
+          type: string
+          description: For Google/Gemini pools, `google_vertex` or `google_ai_studio`.
+        secret_id:
+          type: string
+          description: Platform secret metadata ID backing this pool (metadata ref only).
+        secret_ref:
+          type: string
+          description: Non-sensitive secret reference (`gsm:...`, `env:...`, or `adc://...`).
+        version:
+          type: string
+          description: Current active secret revision (e.g. `v1`, `v2`, `adc`, `revoked`).
+        kms_key_version:
+          type: string
+          description: KMS key version used to wrap the secret DEK (or `adc`).
+        auth_mode:
+          type: string
+          description: Authentication mechanism (`adc` or `kms_secret_ref`).
+        vertex_project_id:
+          type: string
+        vertex_region:
+          type: string
+        circuit_state:
+          type: string
+          description: Circuit breaker state for this pool (`closed`, `open`, `half_open`).
+        revoked_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        audit_id:
+          type: string
+          description: Immutable platform admin audit row identifier for the latest mutation.
+    PlatformBifrostProviderListResponse:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlatformBifrostProvider'
+    PutPlatformBifrostProviderSecretRequest:
+      type: object
+      additionalProperties: true
+      description: Write-only request payload to rotate or bind a `platform_managed` Bifrost upstream provider secret or reference. Plaintext `secret_value` is envelope-encrypted immediately via KMS and never echoed, logged, or stored in audit metadata.
+      properties:
+        plane:
+          type: string
+          description: Optional guard; if provided must be `platform_managed`.
+        credential_source:
+          type: string
+          description: Optional guard; if provided must be `platform_managed` (never `tenant_byok`).
+        google_backend_mode:
+          type: string
+          description: Optional Gemini backend selector (`google_vertex` or `google_ai_studio`) when targeting the `google` provider pool.
+        secret_value:
+          type: string
+          writeOnly: true
+          description: Write-only plaintext API key sealed via KMS envelope encryption under platform AAD.
+        secret_ref:
+          type: string
+          maxLength: 512
+          description: Optional external secret reference (`gsm:...`, `env:...`, or `adc://...` for `google_vertex`).
+        vertex_project_id:
+          type: string
+          maxLength: 128
+          description: Optional Vertex AI GCP project ID override when configuring `google_vertex`.
+        vertex_region:
+          type: string
+          maxLength: 64
+          description: Optional Vertex AI region override when configuring `google_vertex`.
+        reason:
+          type: string
+          maxLength: 500

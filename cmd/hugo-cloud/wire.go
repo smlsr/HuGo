@@ -33,6 +33,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/inference/stage"
 	integrationcatalog "github.com/hugo-ai/hugo/internal/integrations/catalog"
 	"github.com/hugo-ai/hugo/internal/mfa"
+	platformbifrost "github.com/hugo-ai/hugo/internal/platform/bifrost"
 	"github.com/hugo-ai/hugo/internal/seed"
 	"github.com/hugo-ai/hugo/internal/store/capabilities"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
@@ -110,4 +111,5 @@ func init() {
 	register(computerctl.WireApp)
 	register(platformadmin.WireCloud)
 	register(platformapi.WireApp)
+	register(platformbifrost.WireCloud)
 }

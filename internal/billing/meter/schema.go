@@ -486,6 +486,11 @@ func sanitizeTags(in map[string]string) map[string]string {
 }
 
 func isSensitiveTagKey(lowerKey string) bool {
+	// credential_source is a bounded low-cardinality attribution enum
+	// (platform_managed | tenant_byok | local | unknown), never a credential value.
+	if lowerKey == "credential_source" {
+		return false
+	}
 	for _, needle := range []string{
 		"secret", "token", "password", "passwd", "api_key", "apikey",
 		"authorization", "cookie", "prompt", "message", "content",

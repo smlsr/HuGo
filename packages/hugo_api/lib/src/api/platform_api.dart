@@ -16,12 +16,12 @@ import 'package:hugo_api/src/model/create_platform_secret_request.dart';
 import 'package:hugo_api/src/model/fleet_report.dart';
 import 'package:hugo_api/src/model/known_directory_entry.dart';
 import 'package:hugo_api/src/model/list_plans200_response.dart';
-import 'package:hugo_api/src/model/list_platform_bifrost_providers200_response.dart';
 import 'package:hugo_api/src/model/plan.dart';
 import 'package:hugo_api/src/model/platform_admin_list_response.dart';
 import 'package:hugo_api/src/model/platform_admin_record.dart';
 import 'package:hugo_api/src/model/platform_bifrost_config.dart';
 import 'package:hugo_api/src/model/platform_bifrost_provider.dart';
+import 'package:hugo_api/src/model/platform_bifrost_provider_list_response.dart';
 import 'package:hugo_api/src/model/platform_bifrost_status.dart';
 import 'package:hugo_api/src/model/platform_config_validation_result.dart';
 import 'package:hugo_api/src/model/platform_maintenance_state.dart';
@@ -34,6 +34,7 @@ import 'package:hugo_api/src/model/problem.dart';
 import 'package:hugo_api/src/model/put_client_version_policy_request.dart';
 import 'package:hugo_api/src/model/put_known_directory_entry_request.dart';
 import 'package:hugo_api/src/model/put_plan_request.dart';
+import 'package:hugo_api/src/model/put_platform_bifrost_provider_secret_request.dart';
 import 'package:hugo_api/src/model/put_platform_maintenance_request.dart';
 import 'package:hugo_api/src/model/put_price_list_entry_request.dart';
 import 'package:hugo_api/src/model/rotate_platform_secret_request.dart';
@@ -411,7 +412,7 @@ _responseData = rawData == null ? null : deserialize<FleetReport, FleetReport>(r
   }
 
   /// Get Platform Bifrost config
-  /// 
+  /// Returns the active persisted platform-managed Bifrost configuration revision, Gemini backend mode, Vertex AI project/region defaults, and routing/fallback/circuit-breaker policy. Never includes plaintext secrets or tenant BYOK credentials.  - Enforced strictly by Casbin (&#x60;x-authz: {obj: platform_bifrost, act: read}&#x60;). 
   ///
   /// Parameters:
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
@@ -491,7 +492,7 @@ _responseData = rawData == null ? null : deserialize<PlatformBifrostConfig, Plat
   }
 
   /// Get Platform Bifrost router status
-  /// 
+  /// Returns the current platform-managed Bifrost router health, active provider pools (&#x60;credential_source&#x3D;platform_managed&#x60;), explicit Gemini backend mode (&#x60;google_vertex&#x60; or &#x60;google_ai_studio&#x60;), Vertex AI project and IAM readiness state, routing/circuit-breaker summary, active provider secret revisions (metadata only), and post-action &#x60;/healthz&#x60; verification state.  - Enforced strictly by Casbin (&#x60;x-authz: {obj: platform_bifrost, act: read}&#x60;). 
   ///
   /// Parameters:
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
@@ -994,7 +995,7 @@ _responseData = rawData == null ? null : deserialize<PlatformAdminListResponse, 
   }
 
   /// List Platform Bifrost provider pools
-  /// 
+  /// Lists metadata for every platform-managed Bifrost upstream provider pool (&#x60;credential_source&#x3D;platform_managed&#x60;). Returns secret refs, SHA-256 fingerprints, versions, and rotation timestamps only — NEVER plaintext secret values or tenant BYOK credentials.  - Enforced strictly by Casbin (&#x60;x-authz: {obj: platform_bifrost, act: read}&#x60;). 
   ///
   /// Parameters:
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
@@ -1004,9 +1005,9 @@ _responseData = rawData == null ? null : deserialize<PlatformAdminListResponse, 
   /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
   /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
   ///
-  /// Returns a [Future] containing a [Response] with a [ListPlatformBifrostProviders200Response] as data
+  /// Returns a [Future] containing a [Response] with a [PlatformBifrostProviderListResponse] as data
   /// Throws [DioException] if API call or serialization fails
-  Future<Response<ListPlatformBifrostProviders200Response>> listPlatformBifrostProviders({ 
+  Future<Response<PlatformBifrostProviderListResponse>> listPlatformBifrostProviders({ 
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
     Map<String, dynamic>? extra,
@@ -1045,11 +1046,11 @@ _responseData = rawData == null ? null : deserialize<PlatformAdminListResponse, 
       onReceiveProgress: onReceiveProgress,
     );
 
-    ListPlatformBifrostProviders200Response? _responseData;
+    PlatformBifrostProviderListResponse? _responseData;
 
     try {
 final rawData = _response.data;
-_responseData = rawData == null ? null : deserialize<ListPlatformBifrostProviders200Response, ListPlatformBifrostProviders200Response>(rawData, 'ListPlatformBifrostProviders200Response', growable: true);
+_responseData = rawData == null ? null : deserialize<PlatformBifrostProviderListResponse, PlatformBifrostProviderListResponse>(rawData, 'PlatformBifrostProviderListResponse', growable: true);
 
     } catch (error, stackTrace) {
       throw DioException(
@@ -1061,7 +1062,7 @@ _responseData = rawData == null ? null : deserialize<ListPlatformBifrostProvider
       );
     }
 
-    return Response<ListPlatformBifrostProviders200Response>(
+    return Response<PlatformBifrostProviderListResponse>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,
@@ -1491,10 +1492,11 @@ _responseData = rawData == null ? null : deserialize<Plan, Plan>(rawData, 'Plan'
   }
 
   /// Put Platform Bifrost config
-  /// 
+  /// Validates and persists a new platform-managed Bifrost configuration revision (&#x60;component&#x3D;bifrost&#x60;) after recording an immutable platform admin audit row BEFORE the side effect. Rejects invalid configs, embedded plaintext API keys, and any &#x60;tenant_byok&#x60; / cross-plane fields with &#x60;422&#x60;.  - Enforced strictly by Casbin (&#x60;x-authz: {obj: platform_bifrost, act: write}&#x60;). 
   ///
   /// Parameters:
   /// * [platformBifrostConfig] 
+  /// * [idempotencyKey] 
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
   /// * [extras] - Can be used to add flags to the request
@@ -1506,6 +1508,7 @@ _responseData = rawData == null ? null : deserialize<Plan, Plan>(rawData, 'Plan'
   /// Throws [DioException] if API call or serialization fails
   Future<Response<PlatformBifrostConfig>> putPlatformBifrostConfig({ 
     required PlatformBifrostConfig platformBifrostConfig,
+    String? idempotencyKey,
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
     Map<String, dynamic>? extra,
@@ -1517,6 +1520,7 @@ _responseData = rawData == null ? null : deserialize<Plan, Plan>(rawData, 'Plan'
     final _options = Options(
       method: r'PUT',
       headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
         ...?headers,
       },
       extra: <String, dynamic>{
@@ -1592,11 +1596,12 @@ _responseData = rawData == null ? null : deserialize<PlatformBifrostConfig, Plat
   }
 
   /// Put Platform Bifrost provider secret ref
-  /// 
+  /// Creates or rotates a &#x60;platform_managed&#x60; Bifrost upstream provider secret (KMS-backed &#x60;secret_value&#x60; or external &#x60;secret_ref&#x60;) after recording an immutable platform admin audit row BEFORE the side effect. Rejects any &#x60;tenant_byok&#x60; or cross-plane fields with &#x60;422&#x60;. Returns metadata, fingerprint, version, and timestamps only — NEVER plaintext secret material.  - Enforced strictly by Casbin (&#x60;x-authz: {obj: platform_bifrost, act: write}&#x60;). 
   ///
   /// Parameters:
-  /// * [providerId] 
-  /// * [requestBody] 
+  /// * [providerId] - Platform Bifrost provider pool identifier (`openai`, `anthropic`, `xai`, `google`, `google_vertex`, `google_ai_studio`).
+  /// * [putPlatformBifrostProviderSecretRequest] 
+  /// * [idempotencyKey] 
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
   /// * [extras] - Can be used to add flags to the request
@@ -1608,7 +1613,8 @@ _responseData = rawData == null ? null : deserialize<PlatformBifrostConfig, Plat
   /// Throws [DioException] if API call or serialization fails
   Future<Response<PlatformBifrostProvider>> putPlatformBifrostProviderSecret({ 
     required String providerId,
-    required Map<String, Object?> requestBody,
+    required PutPlatformBifrostProviderSecretRequest putPlatformBifrostProviderSecretRequest,
+    String? idempotencyKey,
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
     Map<String, dynamic>? extra,
@@ -1620,6 +1626,7 @@ _responseData = rawData == null ? null : deserialize<PlatformBifrostConfig, Plat
     final _options = Options(
       method: r'PUT',
       headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
         ...?headers,
       },
       extra: <String, dynamic>{
@@ -1643,7 +1650,7 @@ _responseData = rawData == null ? null : deserialize<PlatformBifrostConfig, Plat
     dynamic _bodyData;
 
     try {
-      _bodyData = jsonEncode(requestBody);
+      _bodyData = jsonEncode(putPlatformBifrostProviderSecretRequest);
 
     } catch(error, stackTrace) {
       throw DioException(
@@ -2004,9 +2011,10 @@ _responseData = rawData == null ? null : deserialize<PriceListEntry, PriceListEn
   }
 
   /// Reload Platform Bifrost config
-  /// 
+  /// Records an immutable platform admin audit row BEFORE the side effect, attempts a live Bifrost config reload, automatically falls back to supervised restart if reload is unsupported or fails, and requires post-action &#x60;/healthz&#x60; verification to pass before reporting &#x60;200 OK&#x60; (failing closed with &#x60;503&#x60; if &#x60;/healthz&#x60; is unhealthy).  - Enforced strictly by Casbin (&#x60;x-authz: {obj: platform_bifrost, act: admin}&#x60;). 
   ///
   /// Parameters:
+  /// * [idempotencyKey] 
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
   /// * [extras] - Can be used to add flags to the request
@@ -2017,6 +2025,7 @@ _responseData = rawData == null ? null : deserialize<PriceListEntry, PriceListEn
   /// Returns a [Future] containing a [Response] with a [PlatformBifrostStatus] as data
   /// Throws [DioException] if API call or serialization fails
   Future<Response<PlatformBifrostStatus>> reloadPlatformBifrostConfig({ 
+    String? idempotencyKey,
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
     Map<String, dynamic>? extra,
@@ -2028,6 +2037,7 @@ _responseData = rawData == null ? null : deserialize<PriceListEntry, PriceListEn
     final _options = Options(
       method: r'POST',
       headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
         ...?headers,
       },
       extra: <String, dynamic>{
@@ -2249,9 +2259,10 @@ _responseData = rawData == null ? null : deserialize<PlatformAdminRecord, Platfo
   }
 
   /// Restart Platform Bifrost
-  /// 
+  /// Records an immutable platform admin audit row BEFORE the side effect, triggers a supervised restart of the platform-managed Bifrost router, and requires post-action &#x60;/healthz&#x60; verification to pass before reporting &#x60;200 OK&#x60; (failing closed with &#x60;503&#x60; if &#x60;/healthz&#x60; is unhealthy).  - Enforced strictly by Casbin (&#x60;x-authz: {obj: platform_bifrost, act: admin}&#x60;). 
   ///
   /// Parameters:
+  /// * [idempotencyKey] 
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
   /// * [extras] - Can be used to add flags to the request
@@ -2262,6 +2273,7 @@ _responseData = rawData == null ? null : deserialize<PlatformAdminRecord, Platfo
   /// Returns a [Future] containing a [Response] with a [PlatformBifrostStatus] as data
   /// Throws [DioException] if API call or serialization fails
   Future<Response<PlatformBifrostStatus>> restartPlatformBifrost({ 
+    String? idempotencyKey,
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
     Map<String, dynamic>? extra,
@@ -2273,6 +2285,7 @@ _responseData = rawData == null ? null : deserialize<PlatformAdminRecord, Platfo
     final _options = Options(
       method: r'POST',
       headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
         ...?headers,
       },
       extra: <String, dynamic>{
@@ -2409,10 +2422,11 @@ _responseData = rawData == null ? null : deserialize<PlatformOtelStatus, Platfor
   }
 
   /// Revoke Platform Bifrost provider secret ref
-  /// 
+  /// Revokes the active &#x60;platform_managed&#x60; secret backing a Bifrost upstream provider pool, scrubbing ciphertext and wrapped DEK blobs after writing an immutable platform admin audit row BEFORE the side effect.  - Enforced strictly by Casbin (&#x60;x-authz: {obj: platform_bifrost, act: admin}&#x60;). 
   ///
   /// Parameters:
-  /// * [providerId] 
+  /// * [providerId] - Platform Bifrost provider pool identifier.
+  /// * [idempotencyKey] 
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
   /// * [extras] - Can be used to add flags to the request
@@ -2424,6 +2438,7 @@ _responseData = rawData == null ? null : deserialize<PlatformOtelStatus, Platfor
   /// Throws [DioException] if API call or serialization fails
   Future<Response<PlatformBifrostProvider>> revokePlatformBifrostProviderSecret({ 
     required String providerId,
+    String? idempotencyKey,
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
     Map<String, dynamic>? extra,
@@ -2435,6 +2450,7 @@ _responseData = rawData == null ? null : deserialize<PlatformOtelStatus, Platfor
     final _options = Options(
       method: r'POST',
       headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
         ...?headers,
       },
       extra: <String, dynamic>{
@@ -2682,10 +2698,10 @@ _responseData = rawData == null ? null : deserialize<PlatformSecretMetadata, Pla
   }
 
   /// Test Platform Bifrost provider connectivity
-  /// 
+  /// Probes connectivity and readiness for a &#x60;platform_managed&#x60; Bifrost upstream provider pool (including Vertex AI ADC / &#x60;aiplatform.googleapis.com&#x60; enablement and IAM verification when &#x60;google_backend_mode&#x3D;google_vertex&#x60;, or KMS secret ref resolution when &#x60;google_ai_studio&#x60;). Never echoes plaintext secret material.  - Enforced strictly by Casbin (&#x60;x-authz: {obj: platform_bifrost, act: read}&#x60;). 
   ///
   /// Parameters:
-  /// * [providerId] 
+  /// * [providerId] - Platform Bifrost provider pool identifier.
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
   /// * [extras] - Can be used to add flags to the request
@@ -2870,7 +2886,7 @@ _responseData = rawData == null ? null : deserialize<PlatformAdminRecord, Platfo
   }
 
   /// Validate Platform Bifrost config
-  /// 
+  /// Performs deterministic validation of a candidate platform-managed Bifrost config payload (syntax, &#x60;google_backend_mode&#x60;, Vertex project/region, routing/fallback/circuit-breaker bounds, no embedded plaintext keys, and strict &#x60;platform_managed&#x60; plane isolation) without mutating the active revision.  - Enforced strictly by Casbin (&#x60;x-authz: {obj: platform_bifrost, act: write}&#x60;). 
   ///
   /// Parameters:
   /// * [platformBifrostConfig] 

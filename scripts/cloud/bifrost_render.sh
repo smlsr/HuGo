@@ -17,6 +17,8 @@ Options:
   --output <path>     Output JSON file path or '-' for stdout (default: deploy/bifrost/config.rendered.json)
   --project <id>      Override GCP project ID (default: project_id from vertex-models.json or VERTEX_PROJECT_ID)
   --region <region>   Override primary Vertex region (default: first region in vertex-models.json or VERTEX_REGION)
+  --google-backend-mode <google_vertex|google_ai_studio>
+                      Select explicit Gemini backend mode (default: google_vertex)
 EOF
   exit 2
 }
@@ -26,6 +28,7 @@ MODELS_PATH="${VERTEX_MODELS_FILE:-vertex-models.json}"
 OUTPUT_PATH="${BIFROST_CONFIG_OUT:-$REPO_ROOT/deploy/bifrost/config.rendered.json}"
 PROJECT_OVERRIDE="${VERTEX_PROJECT_ID:-}"
 REGION_OVERRIDE="${VERTEX_REGION:-}"
+GOOGLE_BACKEND_MODE="${GOOGLE_GEMINI_BACKEND_MODE:-google_vertex}"
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -54,6 +57,11 @@ while [ "$#" -gt 0 ]; do
       REGION_OVERRIDE="$2"
       shift 2
       ;;
+    --google-backend-mode)
+      [ "$#" -ge 2 ] || usage
+      GOOGLE_BACKEND_MODE="$2"
+      shift 2
+      ;;
     -h|--help)
       usage
       ;;
@@ -63,6 +71,14 @@ while [ "$#" -gt 0 ]; do
       ;;
   esac
 done
+
+case "$GOOGLE_BACKEND_MODE" in
+  google_vertex|google_ai_studio) ;;
+  *)
+    echo "error: --google-backend-mode must be google_vertex or google_ai_studio (got '${GOOGLE_BACKEND_MODE}')" >&2
+    exit 2
+    ;;
+esac
 
 if [ ! -r "$TEMPLATE_PATH" ]; then
   echo "error: Bifrost config template not found: ${TEMPLATE_PATH}" >&2
@@ -77,7 +93,7 @@ if ! command -v python3 >/dev/null 2>&1; then
   exit 1
 fi
 
-python3 - "$TEMPLATE_PATH" "$MODELS_PATH" "$OUTPUT_PATH" "$PROJECT_OVERRIDE" "$REGION_OVERRIDE" <<'PY'
+python3 - "$TEMPLATE_PATH" "$MODELS_PATH" "$OUTPUT_PATH" "$PROJECT_OVERRIDE" "$REGION_OVERRIDE" "$GOOGLE_BACKEND_MODE" <<'PY'
 import copy
 import json
 import os
@@ -85,7 +101,7 @@ import re
 import sys
 import tempfile
 
-template_path, models_path, output_path, project_override, region_override = sys.argv[1:6]
+template_path, models_path, output_path, project_override, region_override, google_backend_mode = sys.argv[1:7]
 
 # Bifrost v2.9.0 Vertex provider natively routes google (Gemini/Imagen/Veo/Embeddings/Chirp),
 # anthropic (Claude), and mistralai (Mistral/Codestral) with bare model IDs.
@@ -328,6 +344,23 @@ vertex_cfg["keys"] = vertex_keys
 net_cfg = vertex_cfg.setdefault("network_config", {})
 net_cfg.setdefault("default_request_timeout_in_seconds", 60)
 net_cfg.setdefault("max_retries", 2)
+
+# When google_ai_studio is explicitly selected, configure Bifrost's Gemini AI Studio
+# provider pool using env-secret indirection (NEVER plaintext keys in rendered config).
+if google_backend_mode == "google_ai_studio":
+    gemini_models = sorted(m for m in all_enabled_models if model_meta[m]["publisher"] == "google")
+    gemini_cfg = providers_cfg.setdefault("gemini", {})
+    gemini_cfg["keys"] = [
+        {
+            "name": "gemini-ai-studio-platform",
+            "value": "env.GEMINI_API_KEY",
+            "models": gemini_models or ["gemini-2.5-pro", "gemini-2.5-flash"],
+            "weight": 1.0,
+        }
+    ]
+    g_net = gemini_cfg.setdefault("network_config", {})
+    g_net.setdefault("default_request_timeout_in_seconds", 60)
+    g_net.setdefault("max_retries", 2)
 
 # Validate rendered JSON invariants before writing.
 serialized = json.dumps(rendered, indent=2) + "\n"

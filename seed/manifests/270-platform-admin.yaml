@@ -110,6 +110,37 @@ sections:
         created_by: seed
         created_at: "2026-12-12T00:00:00Z"
         applied_at: "2026-12-12T00:00:00Z"
+      - id: 01JPLATCFGREV0000000000002
+        component: bifrost
+        revision: 1
+        digest: sha256:0000000000000000000000000000000000000000000000000000000000000002
+        storage_ref: platform_config/bifrost@v1
+        summary: Initial platform Bifrost baseline (google_vertex on hugo-517401)
+        status: active
+        metadata:
+          google_backend_mode: google_vertex
+          default_vertex_project_id: hugo-517401
+          default_vertex_region: us-central1
+          reload_mode: reload_or_restart
+          credential_source: platform_managed
+          routing:
+            default_provider: google
+            fallback_order:
+              - google
+              - anthropic
+              - openai
+              - xai
+            timeout_ms: 30000
+            max_retries: 2
+            circuit_breaker:
+              enabled: true
+              failure_threshold: 5
+              cooldown_seconds: 30
+              half_open_max_calls: 2
+              state: closed
+        created_by: seed
+        created_at: "2026-12-12T00:00:00Z"
+        applied_at: "2026-12-12T00:00:00Z"
 
   - entity: platform_admin_audit
     natural_key: [id]

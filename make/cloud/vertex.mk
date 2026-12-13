@@ -1,4 +1,20 @@
-.PHONY: vertex-models bifrost-render vertex
+.PHONY: vertex-provision vertex-models bifrost-render vertex
+
+vertex-provision: ## Verify or provision Vertex AI API enablement (aiplatform.googleapis.com) and IAM on PROJECT (default hugo-517401)
+	@set -euo pipefail; \
+	env_name="$${ENV:-$${HUGO_ENV:-local}}"; \
+	project="$${PROJECT:-$${VERTEX_PROJECT_ID:-hugo-517401}}"; \
+	region="$${REGION:-$${VERTEX_REGION:-us-central1}}"; \
+	backend_mode="$${GOOGLE_GEMINI_BACKEND_MODE:-google_vertex}"; \
+	mode_flag="--check"; \
+	if [ "$${VERTEX_PROVISION_APPLY:-0}" = "1" ]; then \
+		mode_flag="--apply"; \
+	fi; \
+	args=("$${mode_flag}" --env "$${env_name}" --project "$${project}" --region "$${region}" --backend-mode "$${backend_mode}"); \
+	if [ -n "$${VERTEX_BIFROST_SA:-}" ]; then \
+		args+=(--service-account "$${VERTEX_BIFROST_SA}"); \
+	fi; \
+	bash scripts/cloud/vertex_provision.sh "$${args[@]}"
 
 vertex-models: ## Discover and enable Vertex AI publisher models for ENV into vertex-models.json
 	@set -euo pipefail; \
@@ -53,6 +69,9 @@ bifrost-render: ## Render deploy/bifrost/config.tmpl.json + vertex-models.json i
 	fi; \
 	if [ -n "$${REGION:-$${VERTEX_REGION:-}}" ]; then \
 		args+=(--region "$${REGION:-$${VERTEX_REGION:-}}"); \
+	fi; \
+	if [ -n "$${GOOGLE_GEMINI_BACKEND_MODE:-}" ]; then \
+		args+=(--google-backend-mode "$${GOOGLE_GEMINI_BACKEND_MODE}"); \
 	fi; \
 	bash scripts/cloud/bifrost_render.sh "$${args[@]}"
 

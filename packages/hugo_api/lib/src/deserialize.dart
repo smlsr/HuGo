@@ -68,7 +68,6 @@ import 'package:hugo_api/src/model/list_members200_response.dart';
 import 'package:hugo_api/src/model/list_memory_files200_response.dart';
 import 'package:hugo_api/src/model/list_mfa_site_policies200_response.dart';
 import 'package:hugo_api/src/model/list_plans200_response.dart';
-import 'package:hugo_api/src/model/list_platform_bifrost_providers200_response.dart';
 import 'package:hugo_api/src/model/list_policy_rules200_response.dart';
 import 'package:hugo_api/src/model/list_routines200_response.dart';
 import 'package:hugo_api/src/model/list_sign_in_requests200_response.dart';
@@ -92,8 +91,11 @@ import 'package:hugo_api/src/model/permission_pair.dart';
 import 'package:hugo_api/src/model/plan.dart';
 import 'package:hugo_api/src/model/platform_admin_list_response.dart';
 import 'package:hugo_api/src/model/platform_admin_record.dart';
+import 'package:hugo_api/src/model/platform_bifrost_circuit_breaker.dart';
 import 'package:hugo_api/src/model/platform_bifrost_config.dart';
 import 'package:hugo_api/src/model/platform_bifrost_provider.dart';
+import 'package:hugo_api/src/model/platform_bifrost_provider_list_response.dart';
+import 'package:hugo_api/src/model/platform_bifrost_routing_policy.dart';
 import 'package:hugo_api/src/model/platform_bifrost_status.dart';
 import 'package:hugo_api/src/model/platform_config_validation_result.dart';
 import 'package:hugo_api/src/model/platform_maintenance_state.dart';
@@ -117,6 +119,7 @@ import 'package:hugo_api/src/model/put_credential_grants_request.dart';
 import 'package:hugo_api/src/model/put_entitlement_overrides_request.dart';
 import 'package:hugo_api/src/model/put_known_directory_entry_request.dart';
 import 'package:hugo_api/src/model/put_plan_request.dart';
+import 'package:hugo_api/src/model/put_platform_bifrost_provider_secret_request.dart';
 import 'package:hugo_api/src/model/put_platform_maintenance_request.dart';
 import 'package:hugo_api/src/model/put_price_list_entry_request.dart';
 import 'package:hugo_api/src/model/refresh_session_request.dart';
@@ -355,8 +358,6 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return ListMemoryFiles200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListPlans200Response':
           return ListPlans200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
-        case 'ListPlatformBifrostProviders200Response':
-          return ListPlatformBifrostProviders200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListPolicyRules200Response':
           return ListPolicyRules200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListRoutines200Response':
@@ -403,10 +404,16 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return PlatformAdminListResponse.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PlatformAdminRecord':
           return PlatformAdminRecord.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PlatformBifrostCircuitBreaker':
+          return PlatformBifrostCircuitBreaker.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PlatformBifrostConfig':
           return PlatformBifrostConfig.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PlatformBifrostProvider':
           return PlatformBifrostProvider.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PlatformBifrostProviderListResponse':
+          return PlatformBifrostProviderListResponse.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PlatformBifrostRoutingPolicy':
+          return PlatformBifrostRoutingPolicy.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PlatformBifrostStatus':
           return PlatformBifrostStatus.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PlatformConfigValidationResult':
@@ -453,6 +460,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return PutKnownDirectoryEntryRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PutPlanRequest':
           return PutPlanRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PutPlatformBifrostProviderSecretRequest':
+          return PutPlatformBifrostProviderSecretRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PutPlatformMaintenanceRequest':
           return PutPlatformMaintenanceRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PutPriceListEntryRequest':

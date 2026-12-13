@@ -35,6 +35,25 @@ if [ "$TARGET_ENV" = "local" ] && [ "$FORCE_RUN" != "1" ]; then
   exit 0
 fi
 
+BACKEND_MODE="$(printf '%s' "${GOOGLE_GEMINI_BACKEND_MODE:-google_vertex}" | tr '[:upper:]' '[:lower:]')"
+if [ "$BACKEND_MODE" = "google_ai_studio" ] && [ "$FORCE_RUN" != "1" ]; then
+  if [ -n "${GEMINI_API_KEY:-}" ] || [ -n "${GEMINI_API_KEY_SECRET_REF:-}" ]; then
+    emit_check "vertex" "true" "skipped" "GOOGLE_GEMINI_BACKEND_MODE=google_ai_studio selected; Vertex ADC probe skipped" ""
+    exit 0
+  fi
+  emit_check "vertex" "false" "missing-gemini-key" "GOOGLE_GEMINI_BACKEND_MODE=google_ai_studio selected without GEMINI_API_KEY secret reference" "Rotate platform-managed GEMINI_API_KEY or switch GOOGLE_GEMINI_BACKEND_MODE=google_vertex"
+  exit 1
+fi
+
+if [ "${VERTEX_VERIFY_PROVISIONING:-0}" = "1" ]; then
+  prov_project="${PROJECT:-${VERTEX_PROJECT_ID:-hugo-517401}}"
+  prov_region="${REGION:-${VERTEX_REGION:-us-central1}}"
+  if ! prov_out="$(bash "$REPO_ROOT/scripts/cloud/vertex_provision.sh" --check --env "$TARGET_ENV" --project "$prov_project" --region "$prov_region" --backend-mode "$BACKEND_MODE" --force-cloud --json 2>&1)"; then
+    emit_check "vertex" "false" "provision-check-failed" "Vertex AI startup provisioning check failed on ${prov_project}: ${prov_out}" "Run 'make vertex-provision ENV=${TARGET_ENV} PROJECT=${prov_project}' to enable aiplatform.googleapis.com and bind roles/aiplatform.user"
+    exit 1
+  fi
+fi
+
 if [ -n "${VERTEX_MODELS_FILE:-}" ]; then
   MODELS_FILE="$VERTEX_MODELS_FILE"
 elif [ -r "vertex-models.json" ]; then

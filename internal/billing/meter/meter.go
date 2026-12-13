@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"sort"
 	"strings"
 	"time"
@@ -359,6 +360,13 @@ func (m *Meter) persist(ctx context.Context, settleCredits bool, reservationMicr
 		return ports.UsageLedgerRecord{}, err
 	}
 
+	// Enforce strict plane separation between tenant BYOK and platform-managed inference.
+	credSource, planeErr := applyCredentialSourceTag(&rec)
+	if planeErr != nil {
+		return ports.UsageLedgerRecord{}, planeErr
+	}
+	_ = credSource
+
 	// Defensive enforcement of the cloud vs BYOK/local billing separation invariant.
 	if !rec.HostedBy.IsCloudBilled() {
 		cost.BilledCostMicros = 0
@@ -613,6 +621,7 @@ func (m *Meter) emitUsageTelemetry(ctx context.Context, rec ports.UsageLedgerRec
 	if rec.Duplicate {
 		outcomeAttr = "duplicate"
 	}
+	credSource := resolveCredentialSource(rec.HostedBy)
 
 	if m.instruments != nil {
 		m.instruments.UsageEvents.Add(
@@ -621,6 +630,7 @@ func (m *Meter) emitUsageTelemetry(ctx context.Context, rec ports.UsageLedgerRec
 			attribute.String("kind", string(rec.Kind)),
 			attribute.String("call_kind", string(rec.CallKind)),
 			attribute.String("hosted_by", string(rec.HostedBy)),
+			attribute.String("credential_source", credSource),
 			attribute.String("provider", rec.Provider),
 			attribute.String("outcome", outcomeAttr),
 		)
@@ -660,6 +670,7 @@ func (m *Meter) emitUsageTelemetry(ctx context.Context, rec ports.UsageLedgerRec
 					attribute.String("provider", rec.Provider),
 					attribute.String("call_kind", string(rec.CallKind)),
 					attribute.String("hosted_by", string(rec.HostedBy)),
+					attribute.String("credential_source", credSource),
 					attribute.String("token_kind", tokenKind),
 				)
 			}
@@ -678,6 +689,7 @@ func (m *Meter) emitUsageTelemetry(ctx context.Context, rec ports.UsageLedgerRec
 					attribute.String("call_kind", string(rec.CallKind)),
 					attribute.String("provider", rec.Provider),
 					attribute.String("hosted_by", string(rec.HostedBy)),
+					attribute.String("credential_source", credSource),
 					attribute.String("outcome", string(rec.Outcome)),
 				)
 			}
@@ -737,6 +749,7 @@ func (m *Meter) emitUsageTelemetry(ctx context.Context, rec ports.UsageLedgerRec
 			slog.String("model_ref", rec.ModelRef),
 			slog.String("sku", rec.SKU),
 			slog.String("hosted_by", string(rec.HostedBy)),
+			slog.String("credential_source", credSource),
 			slog.Int64("input_tokens", rec.Tokens.InputTokens),
 			slog.Int64("uncached_input_tokens", rec.Tokens.UncachedInputTokens),
 			slog.Int64("cache_read_tokens", rec.Tokens.CacheReadTokens),
@@ -970,6 +983,35 @@ func defaultCallKind(kind ports.UsageKind) ports.CallKind {
 	default:
 		return ports.CallKindTurn
 	}
+}
+
+func resolveCredentialSource(hostedBy ports.HostedBy) string {
+	switch hostedBy {
+	case ports.HostedByBYOK:
+		return "tenant_byok"
+	case ports.HostedByHugoCloud, ports.HostedByPlatformIncluded:
+		return "platform_managed"
+	default:
+		return "platform_none"
+	}
+}
+
+func applyCredentialSourceTag(rec *ports.UsageRecord) (string, error) {
+	expected := resolveCredentialSource(rec.HostedBy)
+	tags := make(map[string]string, len(rec.Tags)+1)
+	maps.Copy(tags, rec.Tags)
+	if existing := strings.TrimSpace(tags["credential_source"]); existing != "" && existing != expected {
+		return "", fmt.Errorf("%w: credential_source %q conflicts with hosted_by %q (expected %q)",
+			ports.ErrInvalidInput, existing, rec.HostedBy, expected)
+	}
+	if rec.HostedBy == ports.HostedByBYOK {
+		if strings.TrimSpace(tags["bifrost_pool"]) != "" || strings.TrimSpace(tags["platform_secret_ref"]) != "" {
+			return "", fmt.Errorf("%w: tenant_byok usage cannot reference platform Bifrost pools or secret refs", ports.ErrInvalidInput)
+		}
+	}
+	tags["credential_source"] = expected
+	rec.Tags = tags
+	return expected, nil
 }
 
 func requireTenant(ctx context.Context) (context.Context, string, error) {

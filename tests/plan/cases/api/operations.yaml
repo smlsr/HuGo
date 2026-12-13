@@ -1571,6 +1571,13 @@ cases:
 - operationId: putPlatformBifrostConfig
   method: PUT
   path: /api/v1/platform/bifrost/config
+  body:
+    config_text: '{"providers":{"vertex":{"project_id":"hugo-517401","region":"us-central1"}}}'
+    google_backend_mode: google_vertex
+    default_vertex_project_id: hugo-517401
+    default_vertex_region: us-central1
+    reload_mode: reload_or_restart
+    reason: contract check
   allow: *id012
   deny:
   - owner
@@ -1582,6 +1589,12 @@ cases:
 - operationId: validatePlatformBifrostConfig
   method: POST
   path: /api/v1/platform/bifrost/validate
+  body:
+    config_text: '{"providers":{"vertex":{"project_id":"hugo-517401","region":"us-central1"}}}'
+    google_backend_mode: google_vertex
+    default_vertex_project_id: hugo-517401
+    default_vertex_region: us-central1
+    reload_mode: reload_or_restart
   allow: *id012
   deny:
   - owner
@@ -1626,6 +1639,14 @@ cases:
 - operationId: putPlatformBifrostProviderSecret
   method: PUT
   path: /api/v1/platform/bifrost/providers/{providerId}/secret
+  path_params:
+    providerId: google
+  body:
+    plane: platform_managed
+    google_backend_mode: google_vertex
+    vertex_project_id: hugo-517401
+    vertex_region: us-central1
+    reason: contract check
   allow: *id012
   deny:
   - owner
@@ -1637,6 +1658,8 @@ cases:
 - operationId: revokePlatformBifrostProviderSecret
   method: POST
   path: /api/v1/platform/bifrost/providers/{providerId}/revoke
+  path_params:
+    providerId: xai
   allow: *id012
   deny:
   - owner
@@ -1648,6 +1671,8 @@ cases:
 - operationId: testPlatformBifrostProvider
   method: POST
   path: /api/v1/platform/bifrost/providers/{providerId}/test
+  path_params:
+    providerId: google
   allow: *id011
   deny:
   - owner

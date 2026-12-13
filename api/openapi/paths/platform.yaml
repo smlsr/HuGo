@@ -1649,9 +1649,18 @@
     tags:
     - platform
     summary: Get Platform Bifrost router status
+    description: |
+      Returns the current platform-managed Bifrost router health, active
+      provider pools (`credential_source=platform_managed`), explicit Gemini
+      backend mode (`google_vertex` or `google_ai_studio`), Vertex AI project
+      and IAM readiness state, routing/circuit-breaker summary, active provider
+      secret revisions (metadata only), and post-action `/healthz` verification
+      state.
+
+      - Enforced strictly by Casbin (`x-authz: {obj: platform_bifrost, act: read}`).
     x-audience: internal
-    x-status: planned
-    x-ticket: CR-014
+    x-status: implemented
+    x-ticket: CAP-PLAT-BIFROST-VERTEX
     security:
     - session: []
     - apiKey: []
@@ -1661,6 +1670,19 @@
     responses:
       '200':
         description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
         content:
           application/json:
             schema:
@@ -1669,26 +1691,47 @@
               service: hugo-bifrost
               health: ok
               active_provider_pools:
+              - google
               - openai
               - anthropic
-              - google
+              - xai
               google_backend_mode: google_vertex
               reload_mode: reload_or_restart
+              revision: bf-r1
+              plane: platform_managed
+              credential_source: platform_managed
+              vertex_project_id: hugo-517401
+              vertex_region: us-central1
+              vertex_api_enabled: true
+              vertex_iam_ready: true
+              healthz_verified: true
+              healthz_status_code: 200
       '401':
         $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
       '403':
         $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
       '500':
         $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
 /api/v1/platform/bifrost/config:
   get:
     operationId: getPlatformBifrostConfig
     tags:
     - platform
     summary: Get Platform Bifrost config
+    description: |
+      Returns the active persisted platform-managed Bifrost configuration
+      revision, Gemini backend mode, Vertex AI project/region defaults, and
+      routing/fallback/circuit-breaker policy. Never includes plaintext secrets
+      or tenant BYOK credentials.
+
+      - Enforced strictly by Casbin (`x-authz: {obj: platform_bifrost, act: read}`).
     x-audience: internal
-    x-status: planned
-    x-ticket: CR-014
+    x-status: implemented
+    x-ticket: CAP-PLAT-BIFROST-VERTEX
     security:
     - session: []
     - apiKey: []
@@ -1698,36 +1741,65 @@
     responses:
       '200':
         description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/PlatformBifrostConfig'
             example:
-              revision: bf-r11
-              config_text: "providers:\n  vertex: {}"
+              revision: bf-r1
+              config_text: '{"providers":{"vertex":{"project_id":"hugo-517401","region":"us-central1"}}}'
               google_backend_mode: google_vertex
               default_vertex_project_id: hugo-517401
               default_vertex_region: us-central1
+              plane: platform_managed
+              credential_source: platform_managed
+              reload_mode: reload_or_restart
       '401':
         $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
       '403':
         $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
       '500':
         $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
   put:
     operationId: putPlatformBifrostConfig
     tags:
     - platform
     summary: Put Platform Bifrost config
+    description: |
+      Validates and persists a new platform-managed Bifrost configuration
+      revision (`component=bifrost`) after recording an immutable platform admin
+      audit row BEFORE the side effect. Rejects invalid configs, embedded
+      plaintext API keys, and any `tenant_byok` / cross-plane fields with `422`.
+
+      - Enforced strictly by Casbin (`x-authz: {obj: platform_bifrost, act: write}`).
     x-audience: internal
-    x-status: planned
-    x-ticket: CR-014
+    x-status: implemented
+    x-ticket: CAP-PLAT-BIFROST-VERTEX
     security:
     - session: []
     - apiKey: []
     x-authz:
       obj: platform_bifrost
       act: write
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
       required: true
       content:
@@ -1735,39 +1807,75 @@
           schema:
             $ref: '../hugo.v1.yaml#/components/schemas/PlatformBifrostConfig'
           example:
-            revision: bf-r12
-            config_text: "providers:\n  vertex: {}"
+            revision: bf-r2
+            config_text: '{"providers":{"vertex":{"project_id":"hugo-517401","region":"us-central1"}}}'
             google_backend_mode: google_vertex
             default_vertex_project_id: hugo-517401
             default_vertex_region: us-central1
+            reload_mode: reload_or_restart
+            reason: Update Vertex fallback policy
     responses:
       '200':
         description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/PlatformBifrostConfig'
             example:
-              revision: bf-r12
-              config_text: "providers:\n  vertex: {}"
+              revision: bf-r2
+              config_text: '{"providers":{"vertex":{"project_id":"hugo-517401","region":"us-central1"}}}'
               google_backend_mode: google_vertex
               default_vertex_project_id: hugo-517401
               default_vertex_region: us-central1
+              plane: platform_managed
+              credential_source: platform_managed
+              reload_mode: reload_or_restart
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
         $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
       '403':
         $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
       '500':
         $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
 /api/v1/platform/bifrost/validate:
   post:
     operationId: validatePlatformBifrostConfig
     tags:
     - platform
     summary: Validate Platform Bifrost config
+    description: |
+      Performs deterministic validation of a candidate platform-managed Bifrost
+      config payload (syntax, `google_backend_mode`, Vertex project/region,
+      routing/fallback/circuit-breaker bounds, no embedded plaintext keys, and
+      strict `platform_managed` plane isolation) without mutating the active
+      revision.
+
+      - Enforced strictly by Casbin (`x-authz: {obj: platform_bifrost, act: write}`).
     x-audience: internal
-    x-status: planned
-    x-ticket: CR-014
+    x-status: implemented
+    x-ticket: CAP-PLAT-BIFROST-VERTEX
     security:
     - session: []
     - apiKey: []
@@ -1781,10 +1889,26 @@
           schema:
             $ref: '../hugo.v1.yaml#/components/schemas/PlatformBifrostConfig'
           example:
-            config_text: "providers:\n  vertex: {}"
+            config_text: '{"providers":{"vertex":{"project_id":"hugo-517401","region":"us-central1"}}}'
+            google_backend_mode: google_vertex
+            default_vertex_project_id: hugo-517401
+            default_vertex_region: us-central1
     responses:
       '200':
         description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
         content:
           application/json:
             schema:
@@ -1793,30 +1917,63 @@
               ok: true
               messages:
               - config accepted
+              google_backend_mode: google_vertex
+              health: ok
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
         $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
       '403':
         $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
       '500':
         $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
 /api/v1/platform/bifrost/reload:
   post:
     operationId: reloadPlatformBifrostConfig
     tags:
     - platform
     summary: Reload Platform Bifrost config
+    description: |
+      Records an immutable platform admin audit row BEFORE the side effect,
+      attempts a live Bifrost config reload, automatically falls back to
+      supervised restart if reload is unsupported or fails, and requires
+      post-action `/healthz` verification to pass before reporting `200 OK`
+      (failing closed with `503` if `/healthz` is unhealthy).
+
+      - Enforced strictly by Casbin (`x-authz: {obj: platform_bifrost, act: admin}`).
     x-audience: internal
-    x-status: planned
-    x-ticket: CR-014
+    x-status: implemented
+    x-ticket: CAP-PLAT-BIFROST-VERTEX
     security:
     - session: []
     - apiKey: []
     x-authz:
       obj: platform_bifrost
       act: admin
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     responses:
       '200':
         description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
         content:
           application/json:
             schema:
@@ -1828,30 +1985,60 @@
               - google
               google_backend_mode: google_vertex
               reload_mode: reload_or_restart
+              last_action: reload
+              last_action_outcome: ok
+              healthz_verified: true
+              healthz_status_code: 200
       '401':
         $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
       '403':
         $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
       '500':
         $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
 /api/v1/platform/bifrost/restart:
   post:
     operationId: restartPlatformBifrost
     tags:
     - platform
     summary: Restart Platform Bifrost
+    description: |
+      Records an immutable platform admin audit row BEFORE the side effect,
+      triggers a supervised restart of the platform-managed Bifrost router, and
+      requires post-action `/healthz` verification to pass before reporting
+      `200 OK` (failing closed with `503` if `/healthz` is unhealthy).
+
+      - Enforced strictly by Casbin (`x-authz: {obj: platform_bifrost, act: admin}`).
     x-audience: internal
-    x-status: planned
-    x-ticket: CR-014
+    x-status: implemented
+    x-ticket: CAP-PLAT-BIFROST-VERTEX
     security:
     - session: []
     - apiKey: []
     x-authz:
       obj: platform_bifrost
       act: admin
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     responses:
       '200':
         description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
         content:
           application/json:
             schema:
@@ -1863,21 +2050,36 @@
               - google
               google_backend_mode: google_vertex
               reload_mode: supervised_restart
+              last_action: supervised_restart
+              last_action_outcome: ok
+              healthz_verified: true
+              healthz_status_code: 200
       '401':
         $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
       '403':
         $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
       '500':
         $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
 /api/v1/platform/bifrost/providers:
   get:
     operationId: listPlatformBifrostProviders
     tags:
     - platform
     summary: List Platform Bifrost provider pools
+    description: |
+      Lists metadata for every platform-managed Bifrost upstream provider pool
+      (`credential_source=platform_managed`). Returns secret refs, SHA-256
+      fingerprints, versions, and rotation timestamps only — NEVER plaintext
+      secret values or tenant BYOK credentials.
+
+      - Enforced strictly by Casbin (`x-authz: {obj: platform_bifrost, act: read}`).
     x-audience: internal
-    x-status: planned
-    x-ticket: CR-014
+    x-status: implemented
+    x-ticket: CAP-PLAT-BIFROST-VERTEX
     security:
     - session: []
     - apiKey: []
@@ -1887,20 +2089,33 @@
     responses:
       '200':
         description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
         content:
           application/json:
             schema:
-              type: object
-              properties:
-                items:
-                  type: array
-                  items:
-                    $ref: '../hugo.v1.yaml#/components/schemas/PlatformBifrostProvider'
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformBifrostProviderListResponse'
             example:
               items:
               - provider_id: google
                 provider: google
                 credential_source: platform_managed
+                plane: platform_managed
+                google_backend_mode: google_vertex
+                auth_mode: adc
+                secret_ref: adc://hugo-517401/us-central1/vertex-ai
+                version: adc
                 health: ok
                 fingerprint: adc
                 rotated_at: '2026-12-12T16:00:00Z'
@@ -1908,17 +2123,30 @@
         $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
       '403':
         $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
       '500':
         $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
 /api/v1/platform/bifrost/providers/{providerId}/secret:
   put:
     operationId: putPlatformBifrostProviderSecret
     tags:
     - platform
     summary: Put Platform Bifrost provider secret ref
+    description: |
+      Creates or rotates a `platform_managed` Bifrost upstream provider secret
+      (KMS-backed `secret_value` or external `secret_ref`) after recording an
+      immutable platform admin audit row BEFORE the side effect. Rejects any
+      `tenant_byok` or cross-plane fields with `422`. Returns metadata,
+      fingerprint, version, and timestamps only — NEVER plaintext secret
+      material.
+
+      - Enforced strictly by Casbin (`x-authz: {obj: platform_bifrost, act: write}`).
     x-audience: internal
-    x-status: planned
-    x-ticket: CR-014
+    x-status: implemented
+    x-ticket: CAP-PLAT-BIFROST-VERTEX
     security:
     - session: []
     - apiKey: []
@@ -1929,47 +2157,85 @@
     - name: providerId
       in: path
       required: true
+      description: Platform Bifrost provider pool identifier (`openai`, `anthropic`, `xai`, `google`, `google_vertex`, `google_ai_studio`).
       schema:
         type: string
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
       required: true
       content:
         application/json:
           schema:
-            type: object
-            additionalProperties: true
+            $ref: '../hugo.v1.yaml#/components/schemas/PutPlatformBifrostProviderSecretRequest'
           example:
+            plane: platform_managed
             google_backend_mode: google_ai_studio
             secret_value: '***write-only***'
+            reason: Rotate Gemini AI Studio platform key
     responses:
       '200':
         description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/PlatformBifrostProvider'
             example:
               provider_id: google
-              provider: google
+              provider: google_ai_studio
               credential_source: platform_managed
+              plane: platform_managed
+              google_backend_mode: google_ai_studio
+              auth_mode: kms_secret_ref
+              version: v2
               health: ok
               fingerprint: sha256:af92
               rotated_at: '2026-12-12T16:10:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
         $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
       '403':
         $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
       '500':
         $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
 /api/v1/platform/bifrost/providers/{providerId}/revoke:
   post:
     operationId: revokePlatformBifrostProviderSecret
     tags:
     - platform
     summary: Revoke Platform Bifrost provider secret ref
+    description: |
+      Revokes the active `platform_managed` secret backing a Bifrost upstream
+      provider pool, scrubbing ciphertext and wrapped DEK blobs after writing an
+      immutable platform admin audit row BEFORE the side effect.
+
+      - Enforced strictly by Casbin (`x-authz: {obj: platform_bifrost, act: admin}`).
     x-audience: internal
-    x-status: planned
-    x-ticket: CR-014
+    x-status: implemented
+    x-ticket: CAP-PLAT-BIFROST-VERTEX
     security:
     - session: []
     - apiKey: []
@@ -1980,36 +2246,71 @@
     - name: providerId
       in: path
       required: true
+      description: Platform Bifrost provider pool identifier.
       schema:
         type: string
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     responses:
       '200':
         description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/PlatformBifrostProvider'
             example:
               provider_id: google
-              provider: google
+              provider: google_ai_studio
               credential_source: platform_managed
+              plane: platform_managed
               health: revoked
+              version: revoked
               fingerprint: sha256:af92
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
         $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
       '403':
         $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
       '500':
         $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
 /api/v1/platform/bifrost/providers/{providerId}/test:
   post:
     operationId: testPlatformBifrostProvider
     tags:
     - platform
     summary: Test Platform Bifrost provider connectivity
+    description: |
+      Probes connectivity and readiness for a `platform_managed` Bifrost
+      upstream provider pool (including Vertex AI ADC / `aiplatform.googleapis.com`
+      enablement and IAM verification when `google_backend_mode=google_vertex`,
+      or KMS secret ref resolution when `google_ai_studio`). Never echoes
+      plaintext secret material.
+
+      - Enforced strictly by Casbin (`x-authz: {obj: platform_bifrost, act: read}`).
     x-audience: internal
-    x-status: planned
-    x-ticket: CR-014
+    x-status: implemented
+    x-ticket: CAP-PLAT-BIFROST-VERTEX
     security:
     - session: []
     - apiKey: []
@@ -2020,11 +2321,25 @@
     - name: providerId
       in: path
       required: true
+      description: Platform Bifrost provider pool identifier.
       schema:
         type: string
     responses:
       '200':
         description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
         content:
           application/json:
             schema:
@@ -2033,9 +2348,20 @@
               ok: true
               messages:
               - provider connection healthy
+              provider_id: google
+              google_backend_mode: google_vertex
+              health: ok
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
         $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
       '403':
         $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
       '500':
         $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'

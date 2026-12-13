@@ -58,18 +58,45 @@ export UPSTREAM_URL="${UPSTREAM_URL:-http://${BIFROST_HOST}:${BIFROST_PORT}}"
 export UPSTREAM_HEALTH_URL="${UPSTREAM_HEALTH_URL:-http://${BIFROST_HOST}:${BIFROST_PORT}/health}"
 
 CONFIG_SRC="${BIFROST_CONFIG_SOURCE:-/etc/hugo-bifrost/config.json}"
-if [ -f "$CONFIG_SRC" ]; then
-  mkdir -p "$APP_DIR" 2>/dev/null || true
-  if [ ! -f "$APP_DIR/config.json" ] || ! cmp -s "$CONFIG_SRC" "$APP_DIR/config.json" 2>/dev/null; then
-    cp "$CONFIG_SRC" "$APP_DIR/config.json"
+BIFROST_BIN="${BIFROST_ENTRYPOINT:-/app/docker-entrypoint.sh}"
+HEALTHSHIM_BIN="${HUGO_HEALTHSHIM_BIN:-/usr/local/bin/hugo-healthshim}"
+
+sync_config() {
+  if [ -f "$CONFIG_SRC" ]; then
+    mkdir -p "$APP_DIR" 2>/dev/null || true
+    if [ ! -f "$APP_DIR/config.json" ] || ! cmp -s "$CONFIG_SRC" "$APP_DIR/config.json" 2>/dev/null; then
+      cp "$CONFIG_SRC" "$APP_DIR/config.json"
+    fi
   fi
-fi
+}
+
+sync_config
 
 BIFROST_PID=""
 SHIM_PID=""
+RELOAD_REQUESTED=0
+
+start_bifrost() {
+  # Launch Bifrost with PORT unset and APP_HOST/APP_PORT forced to loopback so
+  # /app/docker-entrypoint.sh cannot inherit cloud PORT or bind 0.0.0.0.
+  (
+    unset PORT
+    export APP_HOST="$BIFROST_HOST"
+    export APP_PORT="$BIFROST_PORT"
+    exec "$BIFROST_BIN"
+  ) &
+  BIFROST_PID=$!
+}
+
+request_reload() {
+  RELOAD_REQUESTED=1
+  if [ -n "$BIFROST_PID" ]; then
+    kill -TERM "$BIFROST_PID" 2>/dev/null || true
+  fi
+}
 
 shutdown() {
-  trap - TERM INT
+  trap - TERM INT HUP USR1
   if [ -n "$SHIM_PID" ]; then
     kill "$SHIM_PID" 2>/dev/null || true
   fi
@@ -81,21 +108,29 @@ shutdown() {
 }
 
 trap shutdown TERM INT
+trap request_reload HUP USR1
 
-# Launch Bifrost with PORT unset and APP_HOST/APP_PORT forced to loopback so
-# /app/docker-entrypoint.sh cannot inherit cloud PORT or bind 0.0.0.0.
-(
-  unset PORT
-  export APP_HOST="$BIFROST_HOST"
-  export APP_PORT="$BIFROST_PORT"
-  exec /app/docker-entrypoint.sh
-) &
-BIFROST_PID=$!
+start_bifrost
 
-/usr/local/bin/hugo-healthshim &
+"$HEALTHSHIM_BIN" &
 SHIM_PID=$!
 
-while kill -0 "$BIFROST_PID" 2>/dev/null && kill -0 "$SHIM_PID" 2>/dev/null; do
+while kill -0 "$SHIM_PID" 2>/dev/null; do
+  if [ "$RELOAD_REQUESTED" -eq 1 ]; then
+    RELOAD_REQUESTED=0
+    if [ -n "$BIFROST_PID" ]; then
+      wait "$BIFROST_PID" 2>/dev/null || true
+    fi
+    sync_config
+    start_bifrost
+    continue
+  fi
+  if ! kill -0 "$BIFROST_PID" 2>/dev/null; then
+    if [ "$RELOAD_REQUESTED" -eq 1 ]; then
+      continue
+    fi
+    break
+  fi
   sleep 1 &
   wait $! || true
 done

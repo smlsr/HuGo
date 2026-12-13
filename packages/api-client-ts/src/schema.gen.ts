@@ -3506,7 +3506,17 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get Platform Bifrost router status */
+        /**
+         * Get Platform Bifrost router status
+         * @description Returns the current platform-managed Bifrost router health, active
+         *     provider pools (`credential_source=platform_managed`), explicit Gemini
+         *     backend mode (`google_vertex` or `google_ai_studio`), Vertex AI project
+         *     and IAM readiness state, routing/circuit-breaker summary, active provider
+         *     secret revisions (metadata only), and post-action `/healthz` verification
+         *     state.
+         *
+         *     - Enforced strictly by Casbin (`x-authz: {obj: platform_bifrost, act: read}`).
+         */
         get: operations["getPlatformBifrostStatus"];
         put?: never;
         post?: never;
@@ -3523,9 +3533,25 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get Platform Bifrost config */
+        /**
+         * Get Platform Bifrost config
+         * @description Returns the active persisted platform-managed Bifrost configuration
+         *     revision, Gemini backend mode, Vertex AI project/region defaults, and
+         *     routing/fallback/circuit-breaker policy. Never includes plaintext secrets
+         *     or tenant BYOK credentials.
+         *
+         *     - Enforced strictly by Casbin (`x-authz: {obj: platform_bifrost, act: read}`).
+         */
         get: operations["getPlatformBifrostConfig"];
-        /** Put Platform Bifrost config */
+        /**
+         * Put Platform Bifrost config
+         * @description Validates and persists a new platform-managed Bifrost configuration
+         *     revision (`component=bifrost`) after recording an immutable platform admin
+         *     audit row BEFORE the side effect. Rejects invalid configs, embedded
+         *     plaintext API keys, and any `tenant_byok` / cross-plane fields with `422`.
+         *
+         *     - Enforced strictly by Casbin (`x-authz: {obj: platform_bifrost, act: write}`).
+         */
         put: operations["putPlatformBifrostConfig"];
         post?: never;
         delete?: never;
@@ -3543,7 +3569,16 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Validate Platform Bifrost config */
+        /**
+         * Validate Platform Bifrost config
+         * @description Performs deterministic validation of a candidate platform-managed Bifrost
+         *     config payload (syntax, `google_backend_mode`, Vertex project/region,
+         *     routing/fallback/circuit-breaker bounds, no embedded plaintext keys, and
+         *     strict `platform_managed` plane isolation) without mutating the active
+         *     revision.
+         *
+         *     - Enforced strictly by Casbin (`x-authz: {obj: platform_bifrost, act: write}`).
+         */
         post: operations["validatePlatformBifrostConfig"];
         delete?: never;
         options?: never;
@@ -3560,7 +3595,16 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Reload Platform Bifrost config */
+        /**
+         * Reload Platform Bifrost config
+         * @description Records an immutable platform admin audit row BEFORE the side effect,
+         *     attempts a live Bifrost config reload, automatically falls back to
+         *     supervised restart if reload is unsupported or fails, and requires
+         *     post-action `/healthz` verification to pass before reporting `200 OK`
+         *     (failing closed with `503` if `/healthz` is unhealthy).
+         *
+         *     - Enforced strictly by Casbin (`x-authz: {obj: platform_bifrost, act: admin}`).
+         */
         post: operations["reloadPlatformBifrostConfig"];
         delete?: never;
         options?: never;
@@ -3577,7 +3621,15 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Restart Platform Bifrost */
+        /**
+         * Restart Platform Bifrost
+         * @description Records an immutable platform admin audit row BEFORE the side effect,
+         *     triggers a supervised restart of the platform-managed Bifrost router, and
+         *     requires post-action `/healthz` verification to pass before reporting
+         *     `200 OK` (failing closed with `503` if `/healthz` is unhealthy).
+         *
+         *     - Enforced strictly by Casbin (`x-authz: {obj: platform_bifrost, act: admin}`).
+         */
         post: operations["restartPlatformBifrost"];
         delete?: never;
         options?: never;
@@ -3592,7 +3644,15 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Platform Bifrost provider pools */
+        /**
+         * List Platform Bifrost provider pools
+         * @description Lists metadata for every platform-managed Bifrost upstream provider pool
+         *     (`credential_source=platform_managed`). Returns secret refs, SHA-256
+         *     fingerprints, versions, and rotation timestamps only — NEVER plaintext
+         *     secret values or tenant BYOK credentials.
+         *
+         *     - Enforced strictly by Casbin (`x-authz: {obj: platform_bifrost, act: read}`).
+         */
         get: operations["listPlatformBifrostProviders"];
         put?: never;
         post?: never;
@@ -3610,7 +3670,17 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Put Platform Bifrost provider secret ref */
+        /**
+         * Put Platform Bifrost provider secret ref
+         * @description Creates or rotates a `platform_managed` Bifrost upstream provider secret
+         *     (KMS-backed `secret_value` or external `secret_ref`) after recording an
+         *     immutable platform admin audit row BEFORE the side effect. Rejects any
+         *     `tenant_byok` or cross-plane fields with `422`. Returns metadata,
+         *     fingerprint, version, and timestamps only — NEVER plaintext secret
+         *     material.
+         *
+         *     - Enforced strictly by Casbin (`x-authz: {obj: platform_bifrost, act: write}`).
+         */
         put: operations["putPlatformBifrostProviderSecret"];
         post?: never;
         delete?: never;
@@ -3628,7 +3698,14 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Revoke Platform Bifrost provider secret ref */
+        /**
+         * Revoke Platform Bifrost provider secret ref
+         * @description Revokes the active `platform_managed` secret backing a Bifrost upstream
+         *     provider pool, scrubbing ciphertext and wrapped DEK blobs after writing an
+         *     immutable platform admin audit row BEFORE the side effect.
+         *
+         *     - Enforced strictly by Casbin (`x-authz: {obj: platform_bifrost, act: admin}`).
+         */
         post: operations["revokePlatformBifrostProviderSecret"];
         delete?: never;
         options?: never;
@@ -3645,7 +3722,16 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Test Platform Bifrost provider connectivity */
+        /**
+         * Test Platform Bifrost provider connectivity
+         * @description Probes connectivity and readiness for a `platform_managed` Bifrost
+         *     upstream provider pool (including Vertex AI ADC / `aiplatform.googleapis.com`
+         *     enablement and IAM verification when `google_backend_mode=google_vertex`,
+         *     or KMS secret ref resolution when `google_ai_studio`). Never echoes
+         *     plaintext secret material.
+         *
+         *     - Enforced strictly by Casbin (`x-authz: {obj: platform_bifrost, act: read}`).
+         */
         post: operations["testPlatformBifrostProvider"];
         delete?: never;
         options?: never;
@@ -5983,6 +6069,26 @@ export interface components {
         PlatformConfigValidationResult: {
             ok?: boolean;
             messages?: string[];
+            /** @description Optional candidate or active config revision identifier. */
+            revision?: string;
+            /** @description Optional provider pool identifier when returned from a connectivity probe. */
+            provider_id?: string;
+            /** @description Active or candidate Gemini backend mode (`google_vertex` or `google_ai_studio`). */
+            google_backend_mode?: string;
+            /** @description Resulting probe or readiness state (`ok`, `degraded`, `error`, `revoked`). */
+            health?: string;
+            /**
+             * Format: int64
+             * @description Optional probe latency in milliseconds.
+             */
+            latency_ms?: number;
+            /**
+             * Format: date-time
+             * @description UTC timestamp of validation or probe execution.
+             */
+            checked_at?: string;
+            /** @description Optional immutable platform admin audit row identifier. */
+            audit_id?: string;
         };
         PlatformOtelStatus: {
             service?: string;
@@ -5997,28 +6103,162 @@ export interface components {
             exporter_mode?: string;
             project_id?: string;
         };
+        /** @description Circuit-breaker policy governing platform-managed Bifrost upstream provider pools. */
+        PlatformBifrostCircuitBreaker: {
+            /** @description Consecutive upstream failures before opening the provider circuit. */
+            failure_threshold?: number;
+            /** @description Cooldown period in seconds before transitioning to half-open. */
+            cooldown_seconds?: number;
+            /** @description Probe requests allowed while the circuit is half-open. */
+            half_open_max_calls?: number;
+            /** @description Observed aggregate circuit state (`closed`, `open`, `half_open`). */
+            state?: string;
+        };
+        /** @description Routing, fallback, and circuit-breaker policy for platform-managed Bifrost upstream pools (`credential_source=platform_managed`). */
+        PlatformBifrostRoutingPolicy: {
+            /** @description Primary upstream provider pool (`google`, `openai`, `anthropic`, `xai`). */
+            default_provider?: string;
+            /** @description Ordered list of platform-managed fallback upstream provider pools. */
+            fallback_order?: string[];
+            circuit_breaker?: components["schemas"]["PlatformBifrostCircuitBreaker"];
+        };
+        /** @description Platform-managed Bifrost gateway health, active upstream pools, Gemini backend mode, Vertex AI readiness, and reload/restart healthz verification status. */
         PlatformBifrostStatus: {
             service?: string;
             health?: string;
             active_provider_pools?: string[];
+            /** @description Explicit Gemini backend mode (`google_vertex` or `google_ai_studio`). */
             google_backend_mode?: string;
+            /** @description Active reload/restart strategy (`reload_or_restart`, `reload_only`, `supervised_restart`). */
             reload_mode?: string;
+            /** @description Active persisted Bifrost configuration revision identifier (e.g. `bf-r1`). */
+            revision?: string;
+            /** @description Control plane owner; always `platform_managed`. */
+            plane?: string;
+            /** @description Upstream credential attribution for platform-managed inference; always `platform_managed`. */
+            credential_source?: string;
+            /** @description Active Google Cloud Vertex AI project identifier (default `hugo-517401`). */
+            vertex_project_id?: string;
+            /** @description Primary Google Cloud Vertex AI region (default `us-central1`). */
+            vertex_region?: string;
+            /** @description Configured Vertex AI discovery/routing regions. */
+            vertex_regions?: string[];
+            /** @description Whether `aiplatform.googleapis.com` enablement check succeeded for `vertex_project_id`. */
+            vertex_api_enabled?: boolean;
+            /** @description Whether Vertex AI ADC / Workload Identity IAM readiness check succeeded. */
+            vertex_iam_ready?: boolean;
+            routing?: components["schemas"]["PlatformBifrostRoutingPolicy"];
+            /** @description Map of provider pool ID to active platform-managed secret version/revision (metadata only; never plaintext). */
+            secret_revisions?: {
+                [key: string]: string;
+            };
+            /** @description Most recent lifecycle operation (`status`, `config_update`, `reload`, `supervised_restart`). */
+            last_action?: string;
+            /** @description Outcome of the most recent lifecycle operation (`ok`, `fallback_restart_ok`, `failed`). */
+            last_action_outcome?: string;
+            /** @description True only when post-action `/healthz` verification returned healthy. */
+            healthz_verified?: boolean;
+            /** @description HTTP status code observed on the latest `/healthz` verification probe. */
+            healthz_status_code?: number;
+            /**
+             * Format: date-time
+             * @description UTC timestamp of the latest `/healthz` verification probe.
+             */
+            healthz_checked_at?: string;
+            /** Format: date-time */
+            updated_at?: string;
+            /** @description Immutable platform admin audit row identifier for the latest mutation. */
+            audit_id?: string;
         };
+        /** @description Persisted platform-managed Bifrost configuration revision, Gemini backend mode, Vertex AI target, and routing/fallback/circuit-breaker policy. */
         PlatformBifrostConfig: {
             revision?: string;
             config_text?: string;
+            /** @description Explicit Gemini backend mode (`google_vertex` or `google_ai_studio`). */
             google_backend_mode?: string;
+            /** @description Default Google Cloud project ID for `google_vertex` mode (default `hugo-517401`). */
             default_vertex_project_id?: string;
+            /** @description Default Google Cloud region for `google_vertex` mode (default `us-central1`). */
             default_vertex_region?: string;
+            /** @description Optional plane guard; if provided must be `platform_managed`. */
+            plane?: string;
+            /** @description Optional credential source guard; if provided must be `platform_managed` (never `tenant_byok`). */
+            credential_source?: string;
+            /** @description Config apply strategy (`reload_or_restart`, `reload_only`, `supervised_restart`). */
+            reload_mode?: string;
+            vertex_regions?: string[];
+            routing?: components["schemas"]["PlatformBifrostRoutingPolicy"];
+            /** @description Metadata-only snapshot of active platform-managed provider secret versions. */
+            secret_revisions?: {
+                [key: string]: string;
+            };
+            /** @description Operator audit reason recorded before mutating Bifrost config. */
+            reason?: string;
+            updated_by?: string;
+            /** Format: date-time */
+            updated_at?: string;
+            /** @description Immutable platform admin audit row identifier for this revision. */
+            audit_id?: string;
         };
+        /** @description Metadata-only view of one platform-managed Bifrost upstream provider pool. Never contains plaintext secret values or tenant BYOK credentials. */
         PlatformBifrostProvider: {
             provider_id?: string;
             provider?: string;
+            /** @description Always `platform_managed` (strictly isolated from `tenant_byok`). */
             credential_source?: string;
+            /** @description Provider pool health (`ok`, `pending_ref`, `degraded`, `revoked`). */
             health?: string;
+            /** @description Non-reversible SHA-256 fingerprint prefix or `adc` marker. */
             fingerprint?: string;
             /** Format: date-time */
             rotated_at?: string;
+            /** @description Always `platform_managed`. */
+            plane?: string;
+            /** @description For Google/Gemini pools, `google_vertex` or `google_ai_studio`. */
+            google_backend_mode?: string;
+            /** @description Platform secret metadata ID backing this pool (metadata ref only). */
+            secret_id?: string;
+            /** @description Non-sensitive secret reference (`gsm:...`, `env:...`, or `adc://...`). */
+            secret_ref?: string;
+            /** @description Current active secret revision (e.g. `v1`, `v2`, `adc`, `revoked`). */
+            version?: string;
+            /** @description KMS key version used to wrap the secret DEK (or `adc`). */
+            kms_key_version?: string;
+            /** @description Authentication mechanism (`adc` or `kms_secret_ref`). */
+            auth_mode?: string;
+            vertex_project_id?: string;
+            vertex_region?: string;
+            /** @description Circuit breaker state for this pool (`closed`, `open`, `half_open`). */
+            circuit_state?: string;
+            /** Format: date-time */
+            revoked_at?: string;
+            /** Format: date-time */
+            updated_at?: string;
+            /** @description Immutable platform admin audit row identifier for the latest mutation. */
+            audit_id?: string;
+        };
+        PlatformBifrostProviderListResponse: {
+            items?: components["schemas"]["PlatformBifrostProvider"][];
+        };
+        /** @description Write-only request payload to rotate or bind a `platform_managed` Bifrost upstream provider secret or reference. Plaintext `secret_value` is envelope-encrypted immediately via KMS and never echoed, logged, or stored in audit metadata. */
+        PutPlatformBifrostProviderSecretRequest: {
+            /** @description Optional guard; if provided must be `platform_managed`. */
+            plane?: string;
+            /** @description Optional guard; if provided must be `platform_managed` (never `tenant_byok`). */
+            credential_source?: string;
+            /** @description Optional Gemini backend selector (`google_vertex` or `google_ai_studio`) when targeting the `google` provider pool. */
+            google_backend_mode?: string;
+            /** @description Write-only plaintext API key sealed via KMS envelope encryption under platform AAD. */
+            secret_value?: string;
+            /** @description Optional external secret reference (`gsm:...`, `env:...`, or `adc://...` for `google_vertex`). */
+            secret_ref?: string;
+            /** @description Optional Vertex AI GCP project ID override when configuring `google_vertex`. */
+            vertex_project_id?: string;
+            /** @description Optional Vertex AI region override when configuring `google_vertex`. */
+            vertex_region?: string;
+            reason?: string;
+        } & {
+            [key: string]: unknown;
         };
     };
     responses: {
@@ -15795,6 +16035,12 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -15803,12 +16049,22 @@ export interface operations {
                      *       "service": "hugo-bifrost",
                      *       "health": "ok",
                      *       "active_provider_pools": [
+                     *         "google",
                      *         "openai",
                      *         "anthropic",
-                     *         "google"
+                     *         "xai"
                      *       ],
                      *       "google_backend_mode": "google_vertex",
-                     *       "reload_mode": "reload_or_restart"
+                     *       "reload_mode": "reload_or_restart",
+                     *       "revision": "bf-r1",
+                     *       "plane": "platform_managed",
+                     *       "credential_source": "platform_managed",
+                     *       "vertex_project_id": "hugo-517401",
+                     *       "vertex_region": "us-central1",
+                     *       "vertex_api_enabled": true,
+                     *       "vertex_iam_ready": true,
+                     *       "healthz_verified": true,
+                     *       "healthz_status_code": 200
                      *     }
                      */
                     "application/json": components["schemas"]["PlatformBifrostStatus"];
@@ -15816,7 +16072,9 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
         };
     };
     getPlatformBifrostConfig: {
@@ -15831,16 +16089,25 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     /**
                      * @example {
-                     *       "revision": "bf-r11",
-                     *       "config_text": "providers:\n  vertex: {}",
+                     *       "revision": "bf-r1",
+                     *       "config_text": "{\"providers\":{\"vertex\":{\"project_id\":\"hugo-517401\",\"region\":\"us-central1\"}}}",
                      *       "google_backend_mode": "google_vertex",
                      *       "default_vertex_project_id": "hugo-517401",
-                     *       "default_vertex_region": "us-central1"
+                     *       "default_vertex_region": "us-central1",
+                     *       "plane": "platform_managed",
+                     *       "credential_source": "platform_managed",
+                     *       "reload_mode": "reload_or_restart"
                      *     }
                      */
                     "application/json": components["schemas"]["PlatformBifrostConfig"];
@@ -15848,13 +16115,17 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
         };
     };
     putPlatformBifrostConfig: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -15862,11 +16133,13 @@ export interface operations {
             content: {
                 /**
                  * @example {
-                 *       "revision": "bf-r12",
-                 *       "config_text": "providers:\n  vertex: {}",
+                 *       "revision": "bf-r2",
+                 *       "config_text": "{\"providers\":{\"vertex\":{\"project_id\":\"hugo-517401\",\"region\":\"us-central1\"}}}",
                  *       "google_backend_mode": "google_vertex",
                  *       "default_vertex_project_id": "hugo-517401",
-                 *       "default_vertex_region": "us-central1"
+                 *       "default_vertex_region": "us-central1",
+                 *       "reload_mode": "reload_or_restart",
+                 *       "reason": "Update Vertex fallback policy"
                  *     }
                  */
                 "application/json": components["schemas"]["PlatformBifrostConfig"];
@@ -15876,24 +16149,38 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     /**
                      * @example {
-                     *       "revision": "bf-r12",
-                     *       "config_text": "providers:\n  vertex: {}",
+                     *       "revision": "bf-r2",
+                     *       "config_text": "{\"providers\":{\"vertex\":{\"project_id\":\"hugo-517401\",\"region\":\"us-central1\"}}}",
                      *       "google_backend_mode": "google_vertex",
                      *       "default_vertex_project_id": "hugo-517401",
-                     *       "default_vertex_region": "us-central1"
+                     *       "default_vertex_region": "us-central1",
+                     *       "plane": "platform_managed",
+                     *       "credential_source": "platform_managed",
+                     *       "reload_mode": "reload_or_restart"
                      *     }
                      */
                     "application/json": components["schemas"]["PlatformBifrostConfig"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
         };
     };
     validatePlatformBifrostConfig: {
@@ -15907,7 +16194,10 @@ export interface operations {
             content: {
                 /**
                  * @example {
-                 *       "config_text": "providers:\n  vertex: {}"
+                 *       "config_text": "{\"providers\":{\"vertex\":{\"project_id\":\"hugo-517401\",\"region\":\"us-central1\"}}}",
+                 *       "google_backend_mode": "google_vertex",
+                 *       "default_vertex_project_id": "hugo-517401",
+                 *       "default_vertex_region": "us-central1"
                  *     }
                  */
                 "application/json": components["schemas"]["PlatformBifrostConfig"];
@@ -15917,6 +16207,12 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -15925,21 +16221,29 @@ export interface operations {
                      *       "ok": true,
                      *       "messages": [
                      *         "config accepted"
-                     *       ]
+                     *       ],
+                     *       "google_backend_mode": "google_vertex",
+                     *       "health": "ok"
                      *     }
                      */
                     "application/json": components["schemas"]["PlatformConfigValidationResult"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
         };
     };
     reloadPlatformBifrostConfig: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -15948,6 +16252,12 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -15959,7 +16269,11 @@ export interface operations {
                      *         "google"
                      *       ],
                      *       "google_backend_mode": "google_vertex",
-                     *       "reload_mode": "reload_or_restart"
+                     *       "reload_mode": "reload_or_restart",
+                     *       "last_action": "reload",
+                     *       "last_action_outcome": "ok",
+                     *       "healthz_verified": true,
+                     *       "healthz_status_code": 200
                      *     }
                      */
                     "application/json": components["schemas"]["PlatformBifrostStatus"];
@@ -15967,13 +16281,17 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
         };
     };
     restartPlatformBifrost: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -15982,6 +16300,12 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -15993,7 +16317,11 @@ export interface operations {
                      *         "google"
                      *       ],
                      *       "google_backend_mode": "google_vertex",
-                     *       "reload_mode": "supervised_restart"
+                     *       "reload_mode": "supervised_restart",
+                     *       "last_action": "supervised_restart",
+                     *       "last_action_outcome": "ok",
+                     *       "healthz_verified": true,
+                     *       "healthz_status_code": 200
                      *     }
                      */
                     "application/json": components["schemas"]["PlatformBifrostStatus"];
@@ -16001,7 +16329,9 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
         };
     };
     listPlatformBifrostProviders: {
@@ -16016,6 +16346,12 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -16026,6 +16362,11 @@ export interface operations {
                      *           "provider_id": "google",
                      *           "provider": "google",
                      *           "credential_source": "platform_managed",
+                     *           "plane": "platform_managed",
+                     *           "google_backend_mode": "google_vertex",
+                     *           "auth_mode": "adc",
+                     *           "secret_ref": "adc://hugo-517401/us-central1/vertex-ai",
+                     *           "version": "adc",
                      *           "health": "ok",
                      *           "fingerprint": "adc",
                      *           "rotated_at": "2026-12-12T16:00:00Z"
@@ -16033,21 +16374,24 @@ export interface operations {
                      *       ]
                      *     }
                      */
-                    "application/json": {
-                        items?: components["schemas"]["PlatformBifrostProvider"][];
-                    };
+                    "application/json": components["schemas"]["PlatformBifrostProviderListResponse"];
                 };
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
         };
     };
     putPlatformBifrostProviderSecret: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
             path: {
+                /** @description Platform Bifrost provider pool identifier (`openai`, `anthropic`, `xai`, `google`, `google_vertex`, `google_ai_studio`). */
                 providerId: string;
             };
             cookie?: never;
@@ -16056,27 +16400,37 @@ export interface operations {
             content: {
                 /**
                  * @example {
+                 *       "plane": "platform_managed",
                  *       "google_backend_mode": "google_ai_studio",
-                 *       "secret_value": "***write-only***"
+                 *       "secret_value": "***write-only***",
+                 *       "reason": "Rotate Gemini AI Studio platform key"
                  *     }
                  */
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["PutPlatformBifrostProviderSecretRequest"];
             };
         };
         responses: {
             /** @description OK */
             200: {
                 headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     /**
                      * @example {
                      *       "provider_id": "google",
-                     *       "provider": "google",
+                     *       "provider": "google_ai_studio",
                      *       "credential_source": "platform_managed",
+                     *       "plane": "platform_managed",
+                     *       "google_backend_mode": "google_ai_studio",
+                     *       "auth_mode": "kms_secret_ref",
+                     *       "version": "v2",
                      *       "health": "ok",
                      *       "fingerprint": "sha256:af92",
                      *       "rotated_at": "2026-12-12T16:10:00Z"
@@ -16085,16 +16439,25 @@ export interface operations {
                     "application/json": components["schemas"]["PlatformBifrostProvider"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
         };
     };
     revokePlatformBifrostProviderSecret: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
             path: {
+                /** @description Platform Bifrost provider pool identifier. */
                 providerId: string;
             };
             cookie?: never;
@@ -16104,24 +16467,37 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     /**
                      * @example {
                      *       "provider_id": "google",
-                     *       "provider": "google",
+                     *       "provider": "google_ai_studio",
                      *       "credential_source": "platform_managed",
+                     *       "plane": "platform_managed",
                      *       "health": "revoked",
+                     *       "version": "revoked",
                      *       "fingerprint": "sha256:af92"
                      *     }
                      */
                     "application/json": components["schemas"]["PlatformBifrostProvider"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
         };
     };
     testPlatformBifrostProvider: {
@@ -16129,6 +16505,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /** @description Platform Bifrost provider pool identifier. */
                 providerId: string;
             };
             cookie?: never;
@@ -16138,6 +16515,12 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -16146,15 +16529,22 @@ export interface operations {
                      *       "ok": true,
                      *       "messages": [
                      *         "provider connection healthy"
-                     *       ]
+                     *       ],
+                     *       "provider_id": "google",
+                     *       "google_backend_mode": "google_vertex",
+                     *       "health": "ok"
                      *     }
                      */
                     "application/json": components["schemas"]["PlatformConfigValidationResult"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
         };
     };
     openTunnel: {
