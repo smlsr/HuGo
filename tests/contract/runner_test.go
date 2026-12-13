@@ -328,8 +328,8 @@ func TestAC1_OpenAPISyncSeededDocAndPlannedRouter(t *testing.T) {
 		method string
 		target string
 	}{
-		{http.MethodGet, "/api/v1/platform/maintenance"},
-		{http.MethodGet, "/api/v1/platform/admins"},
+		{http.MethodGet, "/api/v1/platform/otel/status"},
+		{http.MethodGet, "/api/v1/platform/bifrost/status"},
 	}
 	for _, p := range probes {
 		req := httptest.NewRequest(p.method, p.target, nil)

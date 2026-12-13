@@ -86,6 +86,12 @@ manifests:
   - file: 265-client-version-policy.yaml
     owner: CAP-UPDATE-GATE
     description: Default client_version_policies rows for all 7 platforms aligned to root VERSION (D-051).
+  - file: 270-platform-admin.yaml
+    owner: CAP-PLAT-ADMIN-STORE-API
+    description: Platform Admin personas (operator@hugo.test + platform-admin@hugo.test), grants, maintenance state, config revisions, and immutable audit seed rows (CR-014, D-075).
+  - file: 271-platform-secrets.yaml
+    owner: CAP-PLAT-ADMIN-STORE-API
+    description: Metadata-only platform-managed secret refs for Bifrost providers (OpenAI, Anthropic, xAI, Google AI Studio, Vertex ADC) and OTel collector (CR-014, D-076).
   - file: 280-auth-token-policies.yaml
     owner: CAP-AUTH-TOKEN-TTL
     description: Platform token TTL bounds, Acme tenant token policies, and pending companion re-auth fixture.

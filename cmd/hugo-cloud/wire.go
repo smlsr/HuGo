@@ -69,6 +69,7 @@ import (
 	mcpskills "github.com/hugo-ai/hugo/internal/store/mcp-skills"
 	"github.com/hugo-ai/hugo/internal/store/modelprofiles"
 	notificationsstore "github.com/hugo-ai/hugo/internal/store/notifications"
+	"github.com/hugo-ai/hugo/internal/store/platformadmin"
 	prodcapstore "github.com/hugo-ai/hugo/internal/store/prodcap"
 	synccommands "github.com/hugo-ai/hugo/internal/sync/commands"
 	tunnelforward "github.com/hugo-ai/hugo/internal/tunnel/forward"
@@ -149,6 +150,7 @@ func init() {
 	register(cloudchannels.WireApp)
 	register(assignments.WireApp)
 	register(computerctl.WireApp)
+	register(platformadmin.WireCloud)
 	register(platformapi.WireApp)
 	register(mcpgateway.WireApp)
 	register(teachapi.WireApp)
