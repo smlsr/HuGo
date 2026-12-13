@@ -125,9 +125,60 @@ To split app, API or OTLP onto their own hostnames instead of one, add for examp
 
 - **Platform Admin** is the `operator` role in the platform domain `*` (see [`docs/spec/AUTH-TENANCY.md`](docs/spec/AUTH-TENANCY.md) §2 and §10).
 - **Local vs. cloud sign-in:** `hugo-fakes` (`/fake/idp` and `/fake/idp/google`, where seeded personas such as `operator@hugo.test` sign in) is **local-only** (`make up` on `https://hugo.localtest.me` and local/CI harnesses) and is not deployed on GKE. On cloud `ENV=dev` (`make cloud-up`), operators sign in via **Google OIDC** backed by the IAM-bound Secret Manager secret **`hugo-google-oidc-client-secret`** (`scripts/secrets/manifest.yaml` key `HUGO_GOOGLE_OIDC_CLIENT_SECRET`, referenced on `oidc_providers` as `gsm:hugo-google-oidc-client-secret` via GKE Workload Identity or `env:HUGO_GOOGLE_OIDC_CLIENT_SECRET` when env-injected) rather than `/fake/idp` (`operator@hugo.test`).
-- **Configure the cloud Google `oidc_providers` row** (`oidc_providers` allows at most one globally enabled provider per `idp` slug and returns `409 conflict` on duplicates):
-  - **Fresh custom-domain cluster (`CLOUD_SEED=0`, the default when `SITE_DOMAIN` is non-local):** create the provider via `POST /api/v1/oidc-providers` with `idp: "google"`, `issuer: "https://accounts.google.com"`, `client_id: "<your-google-oauth-client-id>"`, `redirect_uris: ["https://<site_domain>/api/v1/auth/sso/callback"]`, `secret_ref: "gsm:hugo-google-oidc-client-secret"` (or `env:HUGO_GOOGLE_OIDC_CLIENT_SECRET` when env-injected), and `enabled: true`.
-  - **Cluster where dev fixtures were seeded (`make cloud-seed ENV=dev` or `CLOUD_SEED=1`):** update the seeded `google` row (`01J00000000000000000000281` from `seed/manifests/281-google-oidc-preset.yaml`) in place via `PATCH /api/v1/oidc-providers/01J00000000000000000000281` with `issuer: "https://accounts.google.com"`, `client_id: "<your-google-oauth-client-id>"`, `redirect_uris: ["https://<site_domain>/api/v1/auth/sso/callback"]`, and `secret_ref: "gsm:hugo-google-oidc-client-secret"` (or `env:HUGO_GOOGLE_OIDC_CLIENT_SECRET`). Subsequent `make cloud-up ENV=dev` runs with a non-local `SITE_DOMAIN` skip automatic `cloud-seed`, so they will not overwrite the row back to `hugo.localtest.me`.
+- **Configure the cloud Google `oidc_providers` row** (`oidc_providers` allows at most one globally enabled provider per `idp` slug and returns `409 conflict` on duplicates; `redirect_uris` must list **both** `https://<site_domain>/api/v1/auth/sso/callback` and the web landing URL `https://<site_domain>/` because the Web UI starts sign-in with `return_to=https://<site_domain>/` and `GET /api/v1/auth/sso/start` returns `422` if `return_to` is not listed verbatim — native/CLI `http://127.0.0.1` loopback handoff uses a separate loopback flow and does not belong in `redirect_uris`):
+  - **Seeded dev/staging cluster (`make cloud-seed ENV=dev` or `CLOUD_SEED=1`):** update the seeded `google` row (`01J00000000000000000000281` from `seed/manifests/281-google-oidc-preset.yaml`, which already sets `provider_preset='google'` and `jit_provision=true`) in place via `PATCH /api/v1/oidc-providers/01J00000000000000000000281` (authenticated as the seeded tenant admin; `PATCH` replaces the full `redirect_uris` array while preserving `provider_preset` and `jit_provision`) with:
+    - `issuer: "https://accounts.google.com"`
+    - `client_id: "<your-google-oauth-client-id>"`
+    - `redirect_uris: ["https://<site_domain>/api/v1/auth/sso/callback", "https://<site_domain>/"]`
+    - `secret_ref: "gsm:hugo-google-oidc-client-secret"` (or `"env:HUGO_GOOGLE_OIDC_CLIENT_SECRET"` when env-injected)
+
+    Subsequent `make cloud-up ENV=dev` runs with a non-local `SITE_DOMAIN` skip automatic `cloud-seed`, so they will not overwrite the row back to `hugo.localtest.me`.
+  - **Fresh unseeded production/custom-domain cluster (`CLOUD_SEED=0`, the default when `SITE_DOMAIN` is non-local):** `POST /api/v1/oidc-providers` cannot bootstrap first sign-in because it requires an existing tenant admin (`oidc_provider:admin`) and `CreateOidcProvider` does not accept or persist `provider_preset`, `jit_provision`, `jit_default_plan_id`, or `allowed_email_domains` (leaving SQL defaults `provider_preset='custom'` and `jit_provision=false` from `db/migrations/0020_google_jit_oidc.sql`, which hides the Google login button and rejects new Google users with `401`). Until `G-055` automates first-run bootstrap, upsert the `free` plan, a parent `accounts` row (`oidc_providers.account_id` references `accounts(id)`), and the Google preset row in Postgres via `psql "$DATABASE_URL"` before first sign-in (replace `<your-google-oauth-client-id>` and `<site_domain>`, or use `'env:HUGO_GOOGLE_OIDC_CLIENT_SECRET'` if env-injected):
+
+    ```sql
+    INSERT INTO plans (id, name, entitlements)
+    VALUES (
+      'free',
+      'Free',
+      '{"max_bots":1,"max_companions":1,"max_always_on":0,"allowed_sizes":["small"],"allowed_providers":["docker","e2b"],"computer_hours_per_mo":10,"max_routines_per_bot":50,"inference_credit_usd":5}'::jsonb
+    )
+    ON CONFLICT (id) DO NOTHING;
+
+    WITH acct AS (
+      INSERT INTO accounts (id, name, slug, plan_id, created_at)
+      VALUES ('01J00000000000000000000001', 'Platform', 'platform', 'free', now())
+      ON CONFLICT (slug) DO UPDATE SET slug = EXCLUDED.slug
+      RETURNING id
+    )
+    INSERT INTO oidc_providers (
+      id, account_id, idp, issuer, client_id, secret_ref, redirect_uris,
+      enabled, provider_preset, jit_provision, jit_default_plan_id, allowed_email_domains
+    )
+    SELECT
+      '01J00000000000000000000002',
+      acct.id,
+      'google',
+      'https://accounts.google.com',
+      '<your-google-oauth-client-id>',
+      'gsm:hugo-google-oidc-client-secret',
+      '["https://<site_domain>/api/v1/auth/sso/callback","https://<site_domain>/"]'::jsonb,
+      true,
+      'google',
+      true,
+      'free',
+      '[]'::jsonb
+    FROM acct
+    ON CONFLICT (id) DO UPDATE SET
+      issuer = EXCLUDED.issuer,
+      client_id = EXCLUDED.client_id,
+      secret_ref = EXCLUDED.secret_ref,
+      redirect_uris = EXCLUDED.redirect_uris,
+      enabled = EXCLUDED.enabled,
+      provider_preset = EXCLUDED.provider_preset,
+      jit_provision = EXCLUDED.jit_provision,
+      jit_default_plan_id = EXCLUDED.jit_default_plan_id,
+      allowed_email_domains = EXCLUDED.allowed_email_domains;
+    ```
 - **First real admin:** `make cloud-ip OPERATOR_EMAIL=...` (or the workflow's `operator_email` input) records the bootstrap operator e-mail in the operator/CI Secret Manager record `hugo-<env>-bootstrap-operator` (read via `gcloud`, not by `hugo-cloud-api`; later runs without `OPERATOR_EMAIL`, including `make set-domain`, preserve the stored e-mail). Granting `operator` to that e-mail automatically on its first verified Google sign-in is not built yet; it is tracked as gap `G-055` in [`docs/spec/GAP-REPORT.md`](docs/spec/GAP-REPORT.md).
 - **Add or remove admins:** a Platform Admin grants or revokes `operator` for another signed-in user through the Platform Admin console and API (`CAP-PLAT-ADMIN-STORE-API`); every change is authorized by Casbin and audited.
 - **Rotate the Google client secret:** create a new secret on the OAuth client, then `gcloud secrets versions add hugo-google-oidc-client-secret --data-file=- --project=hugo-517401`, and disable the old version with `gcloud secrets versions disable <n> --secret=hugo-google-oidc-client-secret --project=hugo-517401`.
@@ -147,5 +198,6 @@ The Helm release and all Terraform resources are destroyed except the static IP,
 | `make ready` reports `edge-tls` `PROVISIONING` | The certificate waits for the `A` record. Check `dig +short hugoai.smldev.net` returns the IP from step 3, then wait and re-run `make ready ENV=dev`. |
 | `make deploy` exits 2 with `differs from Terraform site_domain` | The deploy named another domain than the certificate. Use `make set-domain ENV=dev SITE_DOMAIN=<host>`. |
 | Google sign-in shows `redirect_uri_mismatch` | Add `https://<site_domain>/api/v1/auth/sso/callback` to the OAuth client (step 4). |
+| `/api/v1/auth/sso/start` returns `HTTP 422` (`return_to` rejected) | Include **both** `https://<site_domain>/api/v1/auth/sso/callback` and `https://<site_domain>/` in `oidc_providers.redirect_uris` (section 8). |
 | `HTTP 429` from the site | The Cloud Armor throttle (1200 requests per minute per client IP) fired. Raise `TF_VAR_edge_armor_rate_limit_per_minute` and re-run `make cloud-up`. |
 | `make cloud-ip` or the `edge-ip` workflow fails with `PERMISSION_DENIED` | The caller (your account, or the `GCP_SA` service account for the workflow) needs `roles/serviceusage.serviceUsageAdmin`, `roles/compute.networkAdmin` and `roles/secretmanager.admin` (or project owner) on `hugo-517401`. |
