@@ -385,15 +385,16 @@ export function BotPanelRoute({
     [bot, canWriteBot, online, updateBot],
   );
 
+  const resolvedBotId = bot?.id ?? botId;
   const availableProfiles = useMemo(
     () =>
       (modelProfilesQuery.data ?? []).filter((profile) =>
         isBotPanelModelProfileSelectable(profile, {
           currentUserId: user?.id,
-          botId,
+          botId: resolvedBotId,
         }),
       ),
-    [modelProfilesQuery.data, user?.id, botId],
+    [modelProfilesQuery.data, user?.id, resolvedBotId],
   );
   const savedProfileMissing = Boolean(
     defaultSelection.profile_id &&

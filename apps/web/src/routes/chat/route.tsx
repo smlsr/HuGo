@@ -293,6 +293,7 @@ export function ChatRoute({
     allowProfile && (modelPolicy?.allowCustomProfileText ?? true);
   const maxEffort: ReasoningEffortLevel = modelPolicy?.maxReasoningEffort ?? 'max';
 
+  const resolvedBotId = botQuery.data?.id ?? botId;
   const [extraProfiles, setExtraProfiles] = useState<SavedModelProfileOption[]>([]);
   const profiles = useMemo<SavedModelProfileOption[]>(() => {
     const rawBase: readonly SavedModelProfile[] =
@@ -300,7 +301,7 @@ export function ChatRoute({
     const base = rawBase.filter((profile) =>
       isChatModelProfileSelectable(profile, {
         currentUserId: user?.id,
-        botId,
+        botId: resolvedBotId,
       }),
     );
     if (extraProfiles.length === 0) {
@@ -313,7 +314,7 @@ export function ChatRoute({
       }
     }
     return merged;
-  }, [initialSavedProfiles, modelProfilesQuery.data, extraProfiles, user?.id, botId]);
+  }, [initialSavedProfiles, modelProfilesQuery.data, extraProfiles, user?.id, resolvedBotId]);
   const [selection, setSelection] = useState<ModelSelection>({ mode: 'cloud' });
   const [selectorOpen, setSelectorOpen] = useState(false);
   const [manualSearch, setManualSearch] = useState('');

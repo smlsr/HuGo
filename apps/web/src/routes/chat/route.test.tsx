@@ -1395,4 +1395,77 @@ describe('WEB-CHAT (S03 Chat + CR-009 Research + CR-010 Model Selector)', () => 
     expect(emptyMsg).toHaveTextContent('No saved model profiles yet.');
     expect(emptyMsg).not.toHaveTextContent('Loading saved model profiles');
   });
+
+  it('AC-R4b: Matches bot-scoped model profiles against canonical bot.id ULID when mounted on a bot-name chat URL (/bots/atlas/c/conv_r4)', async () => {
+    const user = userEvent.setup();
+    const canonicalBotId = '01J0SEED0000000000000B0T01';
+
+    const stubFetch = vi.fn(async (input: Request): Promise<Response> => {
+      const url = new URL(input.url, 'http://localhost');
+      if (url.pathname === '/api/v1/healthz') {
+        return jsonResponse({ status: 'ok', version: STUB_BUILD_INFO.version, allUp: true });
+      }
+      if (url.pathname === '/api/v1/me') {
+        return jsonResponse({ id: 'usr_owner', email: 'owner@acme.test', name: 'Owner' });
+      }
+      if (url.pathname === '/api/v1/me/permissions') {
+        return jsonResponse({ permissions: OWNER_PERMS });
+      }
+      if (url.pathname === '/api/v1/bots/atlas') {
+        return jsonResponse({ id: canonicalBotId, name: 'atlas', version: 1 });
+      }
+      if (url.pathname === '/api/v1/bots/atlas/conversations') {
+        return jsonResponse({ items: [{ id: 'conv_r4', title: 'Bot-name chat' }] });
+      }
+      if (url.pathname === '/api/v1/conversations/conv_r4/messages') {
+        return jsonResponse({ items: [] });
+      }
+      if (url.pathname === '/api/v1/inference/models') {
+        return jsonResponse({ items: SEEDED_MODELS });
+      }
+      if (url.pathname === '/api/v1/model-profiles') {
+        return jsonResponse({
+          items: [
+            {
+              id: '01J0PROF000000000000000040',
+              name: 'Atlas ULID Scoped',
+              description: 'Scoped to canonical Atlas ULID',
+              scope: 'bot',
+              owner_user_id: 'usr_other',
+              bot_id: canonicalBotId,
+            },
+            {
+              id: '01J0PROF000000000000000041',
+              name: 'Different Bot ULID',
+              description: 'Scoped to another bot',
+              scope: 'bot',
+              owner_user_id: 'usr_owner',
+              bot_id: '01J0SEED0000000000000B0T99',
+            },
+          ],
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    render(
+      <WebAppShell
+        buildInfo={STUB_BUILD_INFO}
+        history={createMemoryHistory({ initialEntries: ['/bots/atlas/c/conv_r4'] })}
+        queryClient={makeQueryClient()}
+        apiOptions={{ fetch: stubFetch }}
+      />,
+    );
+
+    await user.click(await screen.findByTestId('model-selector-pill'));
+    await user.click(screen.getByTestId('model-mode-profile'));
+
+    await waitFor(() => {
+      const picks = screen.getAllByTestId('model-profile-pick');
+      expect(picks.map((el) => el.getAttribute('data-profile-id'))).toEqual([
+        '01J0PROF000000000000000040',
+      ]);
+    });
+    expect(screen.queryByText('Different Bot ULID')).not.toBeInTheDocument();
+  });
 });

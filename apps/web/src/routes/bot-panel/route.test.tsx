@@ -888,4 +888,112 @@ describe('WEB-BOT-PANEL (S05 Bot panel + CR-010 default_selection + CR-007 brows
       profile_id: '01J0PROF000000000000000020',
     });
   });
+
+  it('AC-R4a: Matches bot-scoped model profiles against canonical bot.id ULID when mounted on a bot-name route (/bots/atlas/panel)', async () => {
+    const user = userEvent.setup();
+    const canonicalBotId = '01J0SEED0000000000000B0T01';
+    const patchBodies: Array<Record<string, unknown>> = [];
+
+    const stubFetch = vi.fn(async (input: Request): Promise<Response> => {
+      const url = new URL(input.url, 'http://localhost');
+      if (url.pathname === '/api/v1/healthz') {
+        return jsonResponse({ status: 'ok', version: STUB_BUILD_INFO.version, allUp: true });
+      }
+      if (url.pathname === '/api/v1/me') {
+        return jsonResponse({ id: 'usr_owner', email: 'owner@acme.test', name: 'Owner' });
+      }
+      if (url.pathname === '/api/v1/me/permissions') {
+        return jsonResponse({
+          permissions: [
+            ...OWNER_PERMS,
+            { obj: 'model_profile', act: 'read' },
+          ],
+        });
+      }
+      if (url.pathname === '/api/v1/bots/atlas' && input.method === 'GET') {
+        return jsonResponse({
+          id: canonicalBotId,
+          name: 'atlas',
+          instructions: 'Initial.',
+          approval_mode: 'ask',
+          default_selection: { mode: 'cloud' },
+          placement: 'local',
+          version: 1,
+        });
+      }
+      if (url.pathname === '/api/v1/bots/atlas' && input.method === 'PATCH') {
+        const body = (await input.json()) as Record<string, unknown>;
+        patchBodies.push(body);
+        return jsonResponse({
+          id: canonicalBotId,
+          name: 'atlas',
+          instructions: 'Initial.',
+          approval_mode: 'ask',
+          default_selection: body.default_selection ?? { mode: 'cloud' },
+          placement: 'local',
+          version: patchBodies.length + 1,
+        });
+      }
+      if (url.pathname === '/api/v1/bots/atlas/grants') {
+        return jsonResponse({ grants: [] });
+      }
+      if (url.pathname === '/api/v1/inference/models') {
+        return jsonResponse({ items: [] });
+      }
+      if (url.pathname === '/api/v1/model-profiles') {
+        return jsonResponse({
+          items: [
+            {
+              id: '01J0PROF000000000000000040',
+              name: 'Atlas ULID Scoped',
+              scope: 'bot',
+              owner_user_id: 'usr_other',
+              bot_id: canonicalBotId,
+            },
+            {
+              id: '01J0PROF000000000000000041',
+              name: 'Different Bot ULID',
+              scope: 'bot',
+              owner_user_id: 'usr_owner',
+              bot_id: '01J0SEED0000000000000B0T99',
+            },
+          ],
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    render(
+      <WebAppShell
+        buildInfo={STUB_BUILD_INFO}
+        history={createMemoryHistory({ initialEntries: ['/bots/atlas/panel'] })}
+        queryClient={makeQueryClient()}
+        apiOptions={{ fetch: stubFetch }}
+      />,
+    );
+
+    const tabs = await screen.findAllByTestId('panel-tab');
+    await user.click(tabs.find((t) => t.getAttribute('data-tab') === 'models')!);
+
+    const defaultSelect = await screen.findByTestId('bot-selection-default');
+    await waitFor(() => {
+      const opt = defaultSelect.querySelector('option[value="profile"]') as HTMLOptionElement;
+      expect(opt.disabled).toBe(false);
+    });
+
+    await user.selectOptions(defaultSelect, 'profile');
+    await waitFor(() => expect(patchBodies).toHaveLength(1));
+    expect(patchBodies[0]?.default_selection).toEqual({
+      mode: 'profile',
+      profile_id: '01J0PROF000000000000000040',
+    });
+
+    const profilePick = (await screen.findByTestId(
+      'bot-selection-profile-pick',
+    )) as HTMLSelectElement;
+    expect(Array.from(profilePick.options).map((o) => o.value)).toEqual([
+      '01J0PROF000000000000000040',
+    ]);
+    expect(profilePick.textContent).not.toContain('Different Bot ULID');
+  });
 });
