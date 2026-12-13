@@ -42,6 +42,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/auth/devices"
 	localapi "github.com/hugo-ai/hugo/internal/bot/api"
 	"github.com/hugo-ai/hugo/internal/bot/app"
+	"github.com/hugo-ai/hugo/internal/buildinfo"
 	storedevices "github.com/hugo-ai/hugo/internal/store/devices"
 	"github.com/hugo-ai/hugo/internal/telemetry"
 	tunnelclient "github.com/hugo-ai/hugo/internal/tunnel/client"
@@ -2667,6 +2668,541 @@ func TestBugbotR3_EnvPrecedenceUsableFilterAndSubpathTunnelURL(t *testing.T) {
 		for _, tc := range subCases {
 			t.Run(tc.name, func(t *testing.T) {
 				wireAndWaitForUpgradePath(t, tc.name, tc.envVars, tc.deviceFile, tc.claimsFn, tc.wantPath)
+			})
+		}
+	})
+}
+
+// TestTUNHubWireContractInterop verifies 100% byte-for-byte wire compatibility
+// with origin/t/TUN-HUB-tunnel-hub:internal/tunnel/hub/hub.go:
+//   - ChallengeFrame: {"type":"challenge","protocol":"hugo.tunnel.v1","nonce":"<StdEncoding b64>","server_name":"..."}
+//   - AuthFrame:      {"type":"auth","device_id":"...","signature":"<b64>","version":"...","platform":"hugod","bot_ids":[...]}
+//   - ReadyFrame:     {"type":"ready","session_id":"...","device_id":"...","account_id":"...","replica":"...","max_streams":256,"max_body_bytes":16777216,"keepalive_seconds":20}
+//   - Refusal frames: WS close 4401 device_revoked, {"type":"error",...}, explicit {"ok":false}, mismatched device_id, and legacy {"ok":true}.
+func TestTUNHubWireContractInterop(t *testing.T) {
+	// Exact JSON structs mirrored from internal/tunnel/hub/hub.go.
+	type tunHubChallengeFrame struct {
+		Type       string `json:"type"`
+		Protocol   string `json:"protocol"`
+		Nonce      string `json:"nonce"`
+		ServerName string `json:"server_name"`
+	}
+	type tunHubAuthFrame struct {
+		Type      string   `json:"type"`
+		DeviceID  string   `json:"device_id"`
+		Signature string   `json:"signature"`
+		Version   string   `json:"version,omitempty"`
+		Platform  string   `json:"platform,omitempty"`
+		BotIDs    []string `json:"bot_ids,omitempty"`
+	}
+	type tunHubReadyFrame struct {
+		Type             string `json:"type"`
+		SessionID        string `json:"session_id"`
+		DeviceID         string `json:"device_id"`
+		AccountID        string `json:"account_id"`
+		Replica          string `json:"replica"`
+		MaxStreams       int    `json:"max_streams"`
+		MaxBodyBytes     int64  `json:"max_body_bytes"`
+		KeepAliveSeconds int    `json:"keepalive_seconds"`
+	}
+
+	t.Run("exact_tun_hub_challenge_auth_ready_and_bidirectional_yamux", func(t *testing.T) {
+		dev, priv := newTestDevice(t, "dev_tun_hub_interop", "acc_acme", false)
+		verifier := devices.NewVerifier(devices.NewMemoryDeviceLookup(dev), nil)
+		const (
+			hubServerName = "hugo.localtest.me"
+			wantSessionID = "ts_hub_interop_01"
+			wantReplica   = "hub-replica-7"
+		)
+
+		var (
+			seenUpgradeVersion  atomic.Value
+			seenUpgradePlatform atomic.Value
+			seenAuthFrame       atomic.Value
+			seenAuthMsgType     atomic.Int32
+		)
+		hubDone := make(chan error, 1)
+		syncEchoDone := make(chan error, 1)
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			seenUpgradeVersion.Store(r.Header.Get(tunnelclient.HeaderClientVersion))
+			seenUpgradePlatform.Store(r.Header.Get(tunnelclient.HeaderClientPlatform))
+
+			ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+				Subprotocols:       []string{tunnelclient.Subprotocol},
+				InsecureSkipVerify: true,
+			})
+			if err != nil {
+				hubDone <- fmt.Errorf("websocket.Accept: %w", err)
+				return
+			}
+			defer func() { _ = ws.CloseNow() }()
+
+			ctx := r.Context()
+			nonce, err := devices.GenerateNonce()
+			if err != nil {
+				hubDone <- fmt.Errorf("GenerateNonce: %w", err)
+				return
+			}
+
+			// Step 1: Exact TUN-HUB ChallengeFrame as Text JSON.
+			chBytes, _ := json.Marshal(tunHubChallengeFrame{
+				Type:       "challenge",
+				Protocol:   tunnelclient.Subprotocol,
+				Nonce:      base64.StdEncoding.EncodeToString(nonce),
+				ServerName: hubServerName,
+			})
+			if err := ws.Write(ctx, websocket.MessageText, chBytes); err != nil {
+				hubDone <- fmt.Errorf("write challenge: %w", err)
+				return
+			}
+
+			// Step 2: Read client's AuthFrame and enforce TUN-HUB's exact checks.
+			msgType, rawAuth, err := ws.Read(ctx)
+			if err != nil {
+				hubDone <- fmt.Errorf("read auth: %w", err)
+				return
+			}
+			seenAuthMsgType.Store(int32(msgType))
+
+			var auth tunHubAuthFrame
+			if err := json.Unmarshal(rawAuth, &auth); err != nil {
+				_ = ws.Close(tunnelclient.CloseCodeUnauthorized, devices.CodeInvalidSignature)
+				hubDone <- fmt.Errorf("unmarshal auth: %w", err)
+				return
+			}
+			if strings.TrimSpace(auth.Type) != "auth" {
+				_ = ws.Close(tunnelclient.CloseCodeUnauthorized, devices.CodeInvalidSignature)
+				hubDone <- fmt.Errorf("auth.Type = %q, want %q", auth.Type, "auth")
+				return
+			}
+			seenAuthFrame.Store(auth)
+
+			sigBytes, err := base64.StdEncoding.DecodeString(strings.TrimSpace(auth.Signature))
+			if err != nil {
+				_ = ws.Close(tunnelclient.CloseCodeUnauthorized, devices.CodeInvalidSignature)
+				hubDone <- fmt.Errorf("decode signature: %w", err)
+				return
+			}
+			verified, err := verifier.Verify(ctx, nonce, strings.TrimSpace(auth.DeviceID), hubServerName, sigBytes)
+			if err != nil {
+				_ = ws.Close(tunnelclient.CloseCodeUnauthorized, devices.ChallengeReasonCode(err))
+				hubDone <- fmt.Errorf("verifier.Verify: %w", err)
+				return
+			}
+
+			// Step 3: Exact TUN-HUB ReadyFrame (NO `ok` field!) as Text JSON.
+			readyBytes, _ := json.Marshal(tunHubReadyFrame{
+				Type:             "ready",
+				SessionID:        wantSessionID,
+				DeviceID:         verified.DeviceID,
+				AccountID:        verified.AccountID,
+				Replica:          wantReplica,
+				MaxStreams:       tunnelclient.DefaultMaxConcurrentStreams,
+				MaxBodyBytes:     tunnelclient.DefaultMaxBodyBytes,
+				KeepAliveSeconds: int(tunnelclient.DefaultKeepAliveInterval / time.Second),
+			})
+			if err := ws.Write(ctx, websocket.MessageText, readyBytes); err != nil {
+				hubDone <- fmt.Errorf("write ready: %w", err)
+				return
+			}
+
+			// Step 4: Switch to yamux.Client over websocket.NetConn Binary frames,
+			// matching internal/tunnel/hub/hub.go exactly.
+			ws.SetReadLimit(-1)
+			netConn := websocket.NetConn(ctx, ws, websocket.MessageBinary)
+			ycfg := yamux.DefaultConfig()
+			ycfg.EnableKeepAlive = true
+			ycfg.KeepAliveInterval = 20 * time.Second
+			ycfg.LogOutput = io.Discard
+			ymx, err := yamux.Client(netConn, ycfg)
+			if err != nil {
+				hubDone <- fmt.Errorf("yamux.Client: %w", err)
+				return
+			}
+			defer func() { _ = ymx.Close() }()
+
+			// Accept one bot-initiated sync stream concurrently (matching hub.serveSession).
+			go func() {
+				st, aerr := ymx.AcceptStream()
+				if aerr != nil {
+					syncEchoDone <- fmt.Errorf("AcceptStream: %w", aerr)
+					return
+				}
+				defer func() { _ = st.Close() }()
+				buf := make([]byte, 16)
+				n, rerr := st.Read(buf)
+				if rerr != nil {
+					syncEchoDone <- fmt.Errorf("sync stream read: %w", rerr)
+					return
+				}
+				if _, werr := st.Write([]byte("ack:" + string(buf[:n]))); werr != nil {
+					syncEchoDone <- fmt.Errorf("sync stream write: %w", werr)
+					return
+				}
+				syncEchoDone <- nil
+			}()
+
+			// Forward an HTTP/1.1 request over a hub-opened yamux stream.
+			hs := &hubSession{
+				Session:    ymx,
+				WS:         ws,
+				DeviceID:   verified.DeviceID,
+				ServerName: hubServerName,
+			}
+			req, _ := http.NewRequest(http.MethodGet, "http://hugod.tunnel/api/v1/bots/atlas", nil)
+			req.Header.Set(tunnelclient.HeaderActor, "user_owner")
+			req.Header.Set(tunnelclient.HeaderScopes, "bots:read")
+			req.Header.Set(tunnelclient.HeaderAccount, verified.AccountID)
+			resp, body := hs.doHTTP(t, req)
+			if resp.StatusCode != http.StatusOK {
+				hubDone <- fmt.Errorf("GET /api/v1/bots/atlas status=%d body=%s", resp.StatusCode, string(body))
+				return
+			}
+			if string(body) != wantSessionID+"|"+wantReplica+"|"+verified.AccountID {
+				hubDone <- fmt.Errorf("unexpected body %q", string(body))
+				return
+			}
+			hubDone <- nil
+			<-ctx.Done()
+		}))
+		t.Cleanup(srv.Close)
+
+		localHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			info, ok := tunnelclient.SessionFromContext(r.Context())
+			if !ok {
+				http.Error(w, "missing session info", http.StatusInternalServerError)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = fmt.Fprintf(w, "%s|%s|%s", info.SessionID, info.Replica, info.AccountID)
+		})
+
+		botStreamAck := make(chan string, 1)
+		cli, err := tunnelclient.New(tunnelclient.Config{
+			URL:          srv.URL,
+			DeviceID:     dev.ID,
+			AccountID:    dev.AccountID,
+			BotIDs:       []string{"bot_atlas"},
+			PrivateKey:   priv,
+			LocalHandler: localHandler,
+			OnConnected: func(_ context.Context, sess *tunnelclient.Session) {
+				st, oerr := sess.OpenStream()
+				if oerr != nil {
+					botStreamAck <- "open_err:" + oerr.Error()
+					return
+				}
+				defer func() { _ = st.Close() }()
+				if _, werr := st.Write([]byte("sync-ping")); werr != nil {
+					botStreamAck <- "write_err:" + werr.Error()
+					return
+				}
+				reply, rerr := io.ReadAll(st)
+				if rerr != nil {
+					botStreamAck <- "read_err:" + rerr.Error()
+					return
+				}
+				botStreamAck <- string(reply)
+			},
+		})
+		if err != nil {
+			t.Fatalf("client.New: %v", err)
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		runDone := make(chan error, 1)
+		go func() { runDone <- cli.Run(ctx) }()
+
+		select {
+		case err := <-hubDone:
+			if err != nil {
+				t.Fatalf("TUN-HUB interop handshake/HTTP failed: %v", err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("timed out waiting for TUN-HUB interop session")
+		}
+
+		select {
+		case err := <-syncEchoDone:
+			if err != nil {
+				t.Fatalf("hub sync stream accept failed: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for hub to accept bot-initiated yamux stream")
+		}
+
+		select {
+		case ack := <-botStreamAck:
+			if ack != "ack:sync-ping" {
+				t.Fatalf("bot-initiated yamux stream reply = %q, want %q", ack, "ack:sync-ping")
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for bot-initiated yamux stream reply")
+		}
+
+		// Verify upgrade headers, AuthFrame text frame type, fields, and client Status.
+		if got, _ := seenUpgradePlatform.Load().(string); got != tunnelclient.DefaultClientPlatform {
+			t.Fatalf("upgrade %s = %q, want %q", tunnelclient.HeaderClientPlatform, got, tunnelclient.DefaultClientPlatform)
+		}
+		if got, _ := seenUpgradeVersion.Load().(string); got != buildinfo.FullVersion() {
+			t.Fatalf("upgrade %s = %q, want %q", tunnelclient.HeaderClientVersion, got, buildinfo.FullVersion())
+		}
+		if websocket.MessageType(seenAuthMsgType.Load()) != websocket.MessageText {
+			t.Fatalf("auth frame WS MessageType = %v, want MessageText", websocket.MessageType(seenAuthMsgType.Load()))
+		}
+		auth, ok := seenAuthFrame.Load().(tunHubAuthFrame)
+		if !ok {
+			t.Fatal("missing captured AuthFrame")
+		}
+		if auth.Type != "auth" || auth.DeviceID != dev.ID || auth.Platform != tunnelclient.DefaultClientPlatform || auth.Version != buildinfo.FullVersion() {
+			t.Fatalf("captured AuthFrame = %+v, want type=auth device=%s platform=%s version=%s",
+				auth, dev.ID, tunnelclient.DefaultClientPlatform, buildinfo.FullVersion())
+		}
+		if len(auth.BotIDs) != 1 || auth.BotIDs[0] != "bot_atlas" {
+			t.Fatalf("captured AuthFrame.BotIDs = %v, want [bot_atlas]", auth.BotIDs)
+		}
+		st := cli.Status()
+		if st.State != tunnelclient.StateConnected || st.SessionID != wantSessionID || st.AccountID != dev.AccountID {
+			t.Fatalf("Status() = %+v, want State=connected SessionID=%s AccountID=%s", st, wantSessionID, dev.AccountID)
+		}
+
+		cancel()
+		<-runDone
+	})
+
+	t.Run("tun_hub_ws_close_4401_device_revoked_halts_reconnect", func(t *testing.T) {
+		dev, priv := newTestDevice(t, "dev_hub_revoked_4401", "acc_acme", true)
+		verifier := devices.NewVerifier(devices.NewMemoryDeviceLookup(dev), nil)
+		var attempts atomic.Int32
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			attempts.Add(1)
+			ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+				Subprotocols:       []string{tunnelclient.Subprotocol},
+				InsecureSkipVerify: true,
+			})
+			if err != nil {
+				return
+			}
+			defer func() { _ = ws.CloseNow() }()
+
+			ctx := r.Context()
+			nonce, _ := devices.GenerateNonce()
+			chBytes, _ := json.Marshal(tunHubChallengeFrame{
+				Type:       "challenge",
+				Protocol:   tunnelclient.Subprotocol,
+				Nonce:      base64.StdEncoding.EncodeToString(nonce),
+				ServerName: "hugo.localtest.me",
+			})
+			_ = ws.Write(ctx, websocket.MessageText, chBytes)
+
+			_, rawAuth, err := ws.Read(ctx)
+			if err != nil {
+				return
+			}
+			var auth tunHubAuthFrame
+			_ = json.Unmarshal(rawAuth, &auth)
+			sig, _ := base64.StdEncoding.DecodeString(auth.Signature)
+			_, verr := verifier.Verify(ctx, nonce, auth.DeviceID, "hugo.localtest.me", sig)
+			reason := devices.ChallengeReasonCode(verr)
+			_ = ws.Close(tunnelclient.CloseCodeUnauthorized, reason)
+		}))
+		t.Cleanup(srv.Close)
+
+		cli, err := tunnelclient.New(tunnelclient.Config{
+			URL:          srv.URL,
+			DeviceID:     dev.ID,
+			PrivateKey:   priv,
+			LocalHandler: http.NewServeMux(),
+			BackoffMin:   5 * time.Millisecond,
+			BackoffMax:   10 * time.Millisecond,
+		})
+		if err != nil {
+			t.Fatalf("client.New: %v", err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		err = cli.Run(ctx)
+		var revErr *tunnelclient.RevokedError
+		if !errors.As(err, &revErr) {
+			t.Fatalf("Run() error = %v (%T), want *RevokedError", err, err)
+		}
+		if revErr.CloseCode != tunnelclient.CloseCodeUnauthorized || revErr.Reason != devices.CodeDeviceRevoked {
+			t.Fatalf("RevokedError = %+v, want close=4401 reason=device_revoked", revErr)
+		}
+		if got := attempts.Load(); got != 1 {
+			t.Fatalf("dial attempts = %d, want 1 (no reconnect after 4401 device_revoked)", got)
+		}
+	})
+
+	t.Run("handshake_result_accept_and_reject_matrix", func(t *testing.T) {
+		cases := []struct {
+			name          string
+			challengeJSON string
+			resultJSON    string
+			wantRevoked   bool
+			wantConnected bool
+		}{
+			{
+				name:          "error_frame_device_revoked_halts",
+				resultJSON:    `{"type":"error","code":"device_revoked","reason":"revoked_by_admin"}`,
+				wantRevoked:   true,
+				wantConnected: false,
+			},
+			{
+				name:          "error_frame_transient_rejected",
+				resultJSON:    `{"type":"error","code":"invalid_signature","reason":"bad_sig"}`,
+				wantRevoked:   false,
+				wantConnected: false,
+			},
+			{
+				name:          "ready_frame_with_explicit_ok_false_rejected",
+				resultJSON:    `{"type":"ready","ok":false,"session_id":"ts_1"}`,
+				wantRevoked:   false,
+				wantConnected: false,
+			},
+			{
+				name:          "ready_frame_mismatched_device_id_rejected",
+				resultJSON:    `{"type":"ready","session_id":"ts_1","device_id":"dev_wrong","account_id":"acc_acme"}`,
+				wantRevoked:   false,
+				wantConnected: false,
+			},
+			{
+				name:          "empty_json_object_rejected",
+				resultJSON:    `{}`,
+				wantRevoked:   false,
+				wantConnected: false,
+			},
+			{
+				name:          "unexpected_challenge_frame_type_rejected",
+				challengeJSON: `{"type":"error","protocol":"hugo.tunnel.v1","nonce":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","server_name":"hugo.localtest.me"}`,
+				wantRevoked:   false,
+				wantConnected: false,
+			},
+			{
+				name:          "legacy_ok_true_still_accepted",
+				resultJSON:    `{"ok":true,"account_id":"acc_acme","session_id":"sess_legacy","replica":"rep-legacy"}`,
+				wantRevoked:   false,
+				wantConnected: true,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				dev, priv := newTestDevice(t, "dev_matrix_"+tc.name, "acc_acme", false)
+				var attempts atomic.Int32
+				connectedCh := make(chan struct{}, 1)
+
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					attempts.Add(1)
+					ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+						Subprotocols:       []string{tunnelclient.Subprotocol},
+						InsecureSkipVerify: true,
+					})
+					if err != nil {
+						return
+					}
+					defer func() { _ = ws.CloseNow() }()
+
+					ctx := r.Context()
+					if tc.challengeJSON != "" {
+						_ = ws.Write(ctx, websocket.MessageText, []byte(tc.challengeJSON))
+						<-ctx.Done()
+						return
+					}
+					nonce, _ := devices.GenerateNonce()
+					chBytes, _ := json.Marshal(tunHubChallengeFrame{
+						Type:       "challenge",
+						Protocol:   tunnelclient.Subprotocol,
+						Nonce:      base64.StdEncoding.EncodeToString(nonce),
+						ServerName: "hugo.localtest.me",
+					})
+					if err := ws.Write(ctx, websocket.MessageText, chBytes); err != nil {
+						return
+					}
+					if _, _, err := ws.Read(ctx); err != nil {
+						return
+					}
+					if err := ws.Write(ctx, websocket.MessageText, []byte(tc.resultJSON)); err != nil {
+						return
+					}
+					if tc.wantConnected {
+						netConn := websocket.NetConn(ctx, ws, websocket.MessageBinary)
+						ycfg := yamux.DefaultConfig()
+						ycfg.EnableKeepAlive = false
+						ycfg.LogOutput = io.Discard
+						ymx, err := yamux.Client(netConn, ycfg)
+						if err == nil {
+							defer func() { _ = ymx.Close() }()
+							<-ctx.Done()
+						}
+					} else {
+						<-ctx.Done()
+					}
+				}))
+				t.Cleanup(srv.Close)
+
+				cli, err := tunnelclient.New(tunnelclient.Config{
+					URL:          srv.URL,
+					DeviceID:     dev.ID,
+					AccountID:    dev.AccountID,
+					PrivateKey:   priv,
+					LocalHandler: http.NewServeMux(),
+					BackoffMin:   10 * time.Millisecond,
+					BackoffMax:   20 * time.Millisecond,
+					OnConnected: func(_ context.Context, _ *tunnelclient.Session) {
+						select {
+						case connectedCh <- struct{}{}:
+						default:
+						}
+					},
+				})
+				if err != nil {
+					t.Fatalf("client.New: %v", err)
+				}
+
+				if tc.wantRevoked {
+					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+					defer cancel()
+					runErr := cli.Run(ctx)
+					var revErr *tunnelclient.RevokedError
+					if !errors.As(runErr, &revErr) {
+						t.Fatalf("Run() error = %v, want *RevokedError", runErr)
+					}
+					if got := attempts.Load(); got != 1 {
+						t.Fatalf("attempts = %d, want 1", got)
+					}
+					return
+				}
+
+				if tc.wantConnected {
+					ctx, cancel := context.WithCancel(context.Background())
+					defer cancel()
+					runDone := make(chan error, 1)
+					go func() { runDone <- cli.Run(ctx) }()
+					select {
+					case <-connectedCh:
+					case <-time.After(5 * time.Second):
+						t.Fatal("timed out waiting for legacy {ok:true} connection")
+					}
+					cancel()
+					<-runDone
+					return
+				}
+
+				ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+				defer cancel()
+				_ = cli.Run(ctx)
+				select {
+				case <-connectedCh:
+					t.Fatalf("frame %s should have been rejected, not connected", tc.name)
+				default:
+				}
+				if attempts.Load() < 2 {
+					t.Fatalf("expected transient handshake rejection to retry; attempts = %d", attempts.Load())
+				}
 			})
 		}
 	})

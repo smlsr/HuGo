@@ -83,6 +83,17 @@ const (
 	// HeaderAccount is the optional forwarded tenant account header on tunnel streams.
 	HeaderAccount = "X-Hugo-Account"
 
+	// HeaderClientVersion carries the client's 5-part build version on HTTP upgrade
+	// requests (matches internal/tunnel/hub.HeaderClientVersion, CR-009).
+	HeaderClientVersion = "X-Hugo-Client-Version"
+
+	// HeaderClientPlatform carries the client platform identifier on HTTP upgrade
+	// requests (matches internal/tunnel/hub.HeaderClientPlatform, CR-009).
+	HeaderClientPlatform = "X-Hugo-Platform"
+
+	// DefaultClientPlatform is the platform identifier announced by hugod.
+	DefaultClientPlatform = "hugod"
+
 	// CloseCodeUnauthorized is the WebSocket close code sent on handshake refusal.
 	CloseCodeUnauthorized = websocket.StatusCode(4401)
 
@@ -254,8 +265,9 @@ func (e *HandshakeError) Unwrap() error {
 }
 
 // HandshakeChallenge is sent by hugo-cloud immediately after WebSocket upgrade
-// on /api/v1/tunnel.
+// on /api/v1/tunnel (matches internal/tunnel/hub.ChallengeFrame).
 type HandshakeChallenge struct {
+	Type       string `json:"type,omitempty"`
 	Protocol   string `json:"protocol,omitempty"`
 	Nonce      string `json:"nonce"`
 	ServerName string `json:"server_name,omitempty"`
@@ -263,24 +275,34 @@ type HandshakeChallenge struct {
 
 // HandshakeResponse is sent by hugod proving possession of its Ed25519 device key
 // over `nonce || device_id || server_name` (docs/spec/DESIGN.md §6).
+// Compatible with internal/tunnel/hub.AuthFrame (`type: "auth"`).
 type HandshakeResponse struct {
-	Protocol   string `json:"protocol"`
-	DeviceID   string `json:"device_id"`
-	ServerName string `json:"server_name"`
-	Signature  string `json:"signature"`
-	Version    string `json:"version"`
-	Commit     string `json:"commit,omitempty"`
+	Type       string   `json:"type"`
+	Protocol   string   `json:"protocol"`
+	DeviceID   string   `json:"device_id"`
+	ServerName string   `json:"server_name"`
+	Signature  string   `json:"signature"`
+	Version    string   `json:"version"`
+	Commit     string   `json:"commit,omitempty"`
+	Platform   string   `json:"platform,omitempty"`
+	BotIDs     []string `json:"bot_ids,omitempty"`
 }
 
 // HandshakeResult is returned by hugo-cloud acknowledging or refusing the handshake.
+// Accepts both internal/tunnel/hub.ReadyFrame (`type: "ready"`) and legacy `{ok: true}`.
 type HandshakeResult struct {
-	OK        bool   `json:"ok"`
-	Code      string `json:"code,omitempty"`
-	Error     string `json:"error,omitempty"`
-	Reason    string `json:"reason,omitempty"`
-	AccountID string `json:"account_id,omitempty"`
-	SessionID string `json:"session_id,omitempty"`
-	Replica   string `json:"replica,omitempty"`
+	Type             string `json:"type,omitempty"`
+	OK               bool   `json:"ok,omitempty"`
+	Code             string `json:"code,omitempty"`
+	Error            string `json:"error,omitempty"`
+	Reason           string `json:"reason,omitempty"`
+	DeviceID         string `json:"device_id,omitempty"`
+	AccountID        string `json:"account_id,omitempty"`
+	SessionID        string `json:"session_id,omitempty"`
+	Replica          string `json:"replica,omitempty"`
+	MaxStreams       int    `json:"max_streams,omitempty"`
+	MaxBodyBytes     int64  `json:"max_body_bytes,omitempty"`
+	KeepAliveSeconds int    `json:"keepalive_seconds,omitempty"`
 }
 
 // SessionInfo describes an active authenticated tunnel session.
@@ -389,6 +411,10 @@ type Config struct {
 
 	// AccountID is the optional tenant account ID associated with this device.
 	AccountID string
+
+	// BotIDs optionally announces the bot IDs hosted on this device in the
+	// handshake AuthFrame (matching internal/tunnel/hub.AuthFrame.BotIDs).
+	BotIDs []string
 
 	// PrivateKey is the device's 64-byte Ed25519 private key. If nil, Client
 	// loads it from Secrets using PrivateKeyRef (default DevicePrivateKeySecretRef).
@@ -500,6 +526,7 @@ type Client struct {
 	serverName       string
 	deviceID         string
 	accountID        string
+	botIDs           []string
 	privKey          ed25519.PrivateKey
 	credential       string
 	localHandler     http.Handler
@@ -797,12 +824,20 @@ func New(cfg Config) (*Client, error) {
 		ownsHTTPClient = httpClient != nil
 	}
 
+	var botIDs []string
+	for _, rawID := range cfg.BotIDs {
+		if id := strings.TrimSpace(rawID); id != "" {
+			botIDs = append(botIDs, id)
+		}
+	}
+
 	c := &Client{
 		tunnelURL:        tunnelURL,
 		urlHost:          urlHost,
 		serverName:       serverName,
 		deviceID:         deviceID,
 		accountID:        strings.TrimSpace(cfg.AccountID),
+		botIDs:           botIDs,
 		privKey:          privCopy,
 		credential:       strings.TrimSpace(cfg.Credential),
 		localHandler:     cfg.LocalHandler,
@@ -1314,14 +1349,19 @@ func (c *Client) dialAndHandshake(ctx context.Context) (*websocket.Conn, Session
 	dialCtx, dialCancel := context.WithTimeout(ctx, c.dialTimeout)
 	defer dialCancel()
 
+	hdrs := http.Header{
+		HeaderClientPlatform: {DefaultClientPlatform},
+	}
+	if ver := strings.TrimSpace(buildinfo.FullVersion()); ver != "" {
+		hdrs.Set(HeaderClientVersion, ver)
+	}
+	if c.credential != "" {
+		hdrs.Set("Authorization", "Bearer "+c.credential)
+	}
 	opts := &websocket.DialOptions{
 		Subprotocols: []string{Subprotocol},
 		HTTPClient:   c.httpClient,
-	}
-	if c.credential != "" {
-		opts.HTTPHeader = http.Header{
-			"Authorization": {"Bearer " + c.credential},
-		}
+		HTTPHeader:   hdrs,
 	}
 
 	ws, resp, err := websocket.Dial(dialCtx, c.tunnelURL, opts)
@@ -1351,7 +1391,7 @@ func (c *Client) dialAndHandshake(ctx context.Context) (*websocket.Conn, Session
 
 	info, hsErr := c.performHandshake(ctx, ws)
 	if hsErr != nil {
-		_ = ws.Close(websocket.StatusNormalClosure, "handshake_failed")
+		_ = ws.CloseNow()
 		if errors.Is(hsErr, ErrDeviceRevoked) {
 			return nil, SessionInfo{}, devices.CodeDeviceRevoked, hsErr
 		}
@@ -1406,18 +1446,21 @@ func (c *Client) performHandshake(ctx context.Context, ws *websocket.Conn) (Sess
 	}
 
 	reply := HandshakeResponse{
+		Type:       "auth",
 		Protocol:   ProtocolVersion,
 		DeviceID:   c.deviceID,
 		ServerName: serverName,
 		Signature:  base64.StdEncoding.EncodeToString(sig),
 		Version:    buildinfo.FullVersion(),
 		Commit:     buildinfo.ShortHash(),
+		Platform:   DefaultClientPlatform,
+		BotIDs:     c.botIDs,
 	}
 	replyBytes, err := json.Marshal(reply)
 	if err != nil {
 		return SessionInfo{}, &HandshakeError{Code: "marshal_response_failed", Err: err}
 	}
-	if err := ws.Write(hsCtx, websocket.MessageBinary, replyBytes); err != nil {
+	if err := ws.Write(hsCtx, websocket.MessageText, replyBytes); err != nil {
 		if rev := extractRevokedCloseError(err, c.deviceID); rev != nil {
 			return SessionInfo{}, rev
 		}
@@ -1428,7 +1471,7 @@ func (c *Client) performHandshake(ctx context.Context, ws *websocket.Conn) (Sess
 		}
 	}
 
-	// Step 3: Read hub acknowledgment or refusal (`device_revoked` / `invalid_signature` / WS close 4401).
+	// Step 3: Read hub ReadyFrame / acknowledgment or refusal (`device_revoked` / `invalid_signature` / WS close 4401).
 	_, rawResult, err := ws.Read(hsCtx)
 	if err != nil {
 		if rev := extractRevokedCloseError(err, c.deviceID); rev != nil {
@@ -1441,31 +1484,9 @@ func (c *Client) performHandshake(ctx context.Context, ws *websocket.Conn) (Sess
 		}
 	}
 
-	var result HandshakeResult
-	if err := json.Unmarshal(rawResult, &result); err != nil {
-		return SessionInfo{}, &HandshakeError{
-			Code: "invalid_handshake_result",
-			Err:  err,
-		}
-	}
-
-	errCode := strings.TrimSpace(firstNonEmpty(result.Code, result.Error))
-	if !result.OK || errCode != "" {
-		reason := strings.TrimSpace(firstNonEmpty(result.Reason, errCode))
-		if isRevokedCode(errCode) || isRevokedCode(reason) {
-			return SessionInfo{}, &RevokedError{
-				DeviceID: c.deviceID,
-				Code:     devices.CodeDeviceRevoked,
-				Reason:   reason,
-			}
-		}
-		if errCode == "" {
-			errCode = "handshake_rejected"
-		}
-		return SessionInfo{}, &HandshakeError{
-			Code:   errCode,
-			Reason: reason,
-		}
+	result, err := parseHandshakeResult(rawResult, c.deviceID)
+	if err != nil {
+		return SessionInfo{}, err
 	}
 
 	acctID := strings.TrimSpace(result.AccountID)
@@ -1495,7 +1516,7 @@ func (c *Client) resolveServerName(challengeServerName string) (string, error) {
 		// Enforce hostname binding for non-IP DNS hosts so a MITM cannot steer
 		// signatures onto another server name; allow loopback IPs (127.0.0.1/::1)
 		// used in local/test harnesses to accept the hub's advertised name.
-		if ip := net.ParseIP(c.urlHost); ip == nil && c.urlHost != "" && !strings.EqualFold(c.urlHost, "localhost") && ch != c.urlHost {
+		if ip := net.ParseIP(c.urlHost); ip == nil && c.urlHost != "" && !strings.EqualFold(c.urlHost, "localhost") && !strings.EqualFold(ch, c.urlHost) {
 			return "", fmt.Errorf("%w: hub sent %q, dialed host %q", ErrServerNameMismatch, ch, c.urlHost)
 		}
 		return ch, nil
@@ -1882,6 +1903,9 @@ func parseChallengeFrame(raw []byte) (nonce []byte, serverName string, err error
 	if err := json.Unmarshal(raw, &ch); err != nil {
 		return nil, "", fmt.Errorf("decode challenge JSON: %w", err)
 	}
+	if frameType := strings.TrimSpace(ch.Type); frameType != "" && !strings.EqualFold(frameType, "challenge") {
+		return nil, "", fmt.Errorf("unexpected challenge frame type %q", frameType)
+	}
 	if ch.Protocol != "" && ch.Protocol != ProtocolVersion {
 		return nil, "", fmt.Errorf("unsupported tunnel protocol %q", ch.Protocol)
 	}
@@ -1890,6 +1914,59 @@ func parseChallengeFrame(raw []byte) (nonce []byte, serverName string, err error
 		return nil, "", fmt.Errorf("challenge nonce must decode to %d bytes", devices.NonceSize)
 	}
 	return decoded, strings.TrimSpace(ch.ServerName), nil
+}
+
+// parseHandshakeResult accepts either internal/tunnel/hub.ReadyFrame
+// (`{"type":"ready", ...}`) or legacy `{"ok":true, ...}`, and rejects
+// `type == "error"`, non-empty `code`/`error`, explicit `ok == false`,
+// unrecognized frame types, or mismatched `device_id`.
+func parseHandshakeResult(raw []byte, expectedDeviceID string) (HandshakeResult, error) {
+	var result HandshakeResult
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return HandshakeResult{}, &HandshakeError{
+			Code: "invalid_handshake_result",
+			Err:  err,
+		}
+	}
+	var okField struct {
+		OK *bool `json:"ok"`
+	}
+	_ = json.Unmarshal(raw, &okField)
+
+	frameType := strings.ToLower(strings.TrimSpace(result.Type))
+	errCode := strings.TrimSpace(firstNonEmpty(result.Code, result.Error))
+	reason := strings.TrimSpace(firstNonEmpty(result.Reason, errCode))
+
+	explicitReject := frameType == "error" || errCode != "" || (okField.OK != nil && !*okField.OK)
+	accepted := !explicitReject && (frameType == "ready" || (okField.OK != nil && *okField.OK))
+	if !accepted {
+		if isRevokedCode(errCode) || isRevokedCode(reason) {
+			return HandshakeResult{}, &RevokedError{
+				DeviceID: expectedDeviceID,
+				Code:     devices.CodeDeviceRevoked,
+				Reason:   firstNonEmpty(reason, devices.CodeDeviceRevoked),
+			}
+		}
+		if errCode == "" {
+			if frameType != "" && frameType != "ready" && frameType != "error" {
+				errCode = "unexpected_handshake_frame"
+			} else {
+				errCode = "handshake_rejected"
+			}
+		}
+		return HandshakeResult{}, &HandshakeError{
+			Code:   errCode,
+			Reason: firstNonEmpty(reason, errCode),
+		}
+	}
+
+	if gotDev := strings.TrimSpace(result.DeviceID); gotDev != "" && expectedDeviceID != "" && gotDev != expectedDeviceID {
+		return HandshakeResult{}, &HandshakeError{
+			Code:   "device_id_mismatch",
+			Reason: fmt.Sprintf("hub returned device_id %q, expected %q", gotDev, expectedDeviceID),
+		}
+	}
+	return result, nil
 }
 
 func inspectUpgradeRevocation(resp *http.Response, deviceID string) *RevokedError {
