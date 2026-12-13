@@ -296,7 +296,7 @@ class _BoardTopicScreenState extends ConsumerState<BoardTopicScreen> {
 
   @override
   Widget build(BuildContext context) {
-    ref.listen<AsyncValue<String>>(collabPushRefreshProvider, (_, next) {
+    ref.listen<AsyncValue<CollabPushEvent>>(collabPushRefreshProvider, (_, next) {
       if (next.hasValue && mounted) {
         _load(background: true);
       }

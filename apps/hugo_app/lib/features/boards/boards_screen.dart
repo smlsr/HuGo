@@ -80,6 +80,8 @@ class _BoardsScreenState extends ConsumerState<BoardsScreen> {
   BoardPosting _settingsPosting = BoardPosting.members;
   BoardBotAccess _settingsBotAccess = BoardBotAccess.readPost;
   BoardModeration _settingsModeration = BoardModeration.none;
+  bool _settingsDirty = false;
+  String? _settingsBoardId;
   BoardMemberKind _joinKind = BoardMemberKind.user;
   String? _joinBotId;
 
@@ -116,8 +118,11 @@ class _BoardsScreenState extends ConsumerState<BoardsScreen> {
     super.dispose();
   }
 
-  void _syncSettingsFromBoard(Board? board) {
+  void _syncSettingsFromBoard(Board? board, {bool force = false}) {
     if (board == null) return;
+    if (!force && _settingsDirty && board.id == _settingsBoardId) return;
+    _settingsBoardId = board.id;
+    _settingsDirty = false;
     _settingsPosting = board.posting ?? BoardPosting.members;
     _settingsBotAccess = board.botAccess ?? BoardBotAccess.readPost;
     _settingsModeration = board.moderation ?? BoardModeration.none;
@@ -277,6 +282,7 @@ class _BoardsScreenState extends ConsumerState<BoardsScreen> {
           );
       if (!mounted) return;
       setState(() {
+        _settingsDirty = false;
         _showSettings = false;
         _statusMessage = 'Saved board settings.';
         _error = null;
@@ -285,6 +291,7 @@ class _BoardsScreenState extends ConsumerState<BoardsScreen> {
     } on BoardConflictException catch (e) {
       if (!mounted) return;
       setState(() {
+        _settingsDirty = false;
         _error =
             'Board settings conflict (409): ${e.message}. Reloaded latest board.';
       });
@@ -313,7 +320,7 @@ class _BoardsScreenState extends ConsumerState<BoardsScreen> {
       return;
     }
     try {
-      await ref.read(boardsRepositoryProvider).joinBoard(
+      final outcome = await ref.read(boardsRepositoryProvider).joinBoard(
             boardId,
             BoardJoinRequest(
               memberKind: _joinKind,
@@ -324,7 +331,9 @@ class _BoardsScreenState extends ConsumerState<BoardsScreen> {
           );
       if (!mounted) return;
       setState(() {
-        _statusMessage = 'Joined board.';
+        _statusMessage = outcome.isPending
+            ? 'Join request sent for approval.'
+            : 'Joined board.';
         _error = null;
       });
       await _loadActiveBoardData(boardId);
@@ -381,7 +390,7 @@ class _BoardsScreenState extends ConsumerState<BoardsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    ref.listen<AsyncValue<String>>(collabPushRefreshProvider, (_, next) {
+    ref.listen<AsyncValue<CollabPushEvent>>(collabPushRefreshProvider, (_, next) {
       if (next.hasValue && mounted) {
         _loadBoards(background: true);
       }
@@ -419,7 +428,7 @@ class _BoardsScreenState extends ConsumerState<BoardsScreen> {
       );
     }
 
-    final auth = ref.watch(authStateProvider);
+    final selfUserId = ref.watch(collabCurrentUserIdProvider).asData?.value;
     final bots = ref.watch(botsSnapshotProvider).asData?.value.data ?? const <Bot>[];
     final validBots = bots.where((b) => isUlid(b.id)).toList(growable: false);
 
@@ -446,17 +455,24 @@ class _BoardsScreenState extends ConsumerState<BoardsScreen> {
         ? _joinBotId
         : (validBots.isNotEmpty ? validBots.first.id : null);
     final canJoin = _joinKind == BoardMemberKind.user
-        ? isUlid(auth.userId)
+        ? isUlid(selfUserId)
         : isUlid(selectedBotId);
 
     return KeyedSubtree(
       key: const Key('screen-boards'),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-            child: Column(
+      child: LayoutBuilder(
+        builder: (BuildContext context, BoxConstraints constraints) {
+          final headerMax = constraints.maxHeight.isFinite
+              ? constraints.maxHeight * 0.5
+              : double.infinity;
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: headerMax),
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+                  child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
                 Wrap(
@@ -481,7 +497,7 @@ class _BoardsScreenState extends ConsumerState<BoardsScreen> {
                     if (canAdmin)
                       HugoButton(
                         key: const Key('board-create'),
-                        label: 'Create community board',
+                        label: 'New board',
                         size: HugoButtonSize.sm,
                         onPressed: () =>
                             setState(() => _showCreateBoard = !_showCreateBoard),
@@ -490,11 +506,28 @@ class _BoardsScreenState extends ConsumerState<BoardsScreen> {
                 ),
                 if (_statusMessage != null) ...<Widget>[
                   const SizedBox(height: 8),
-                  HugoStatusPill(kind: HugoStatusKind.ok, label: _statusMessage!),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: <Widget>[
+                      HugoStatusPill(kind: HugoStatusKind.ok, label: 'OK'),
+                      const SizedBox(width: 8),
+                      Expanded(child: Text(_statusMessage!)),
+                    ],
+                  ),
                 ],
                 if (_error != null) ...<Widget>[
                   const SizedBox(height: 8),
-                  HugoStatusPill(kind: HugoStatusKind.error, label: _error!),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: <Widget>[
+                      HugoStatusPill(
+                        kind: HugoStatusKind.error,
+                        label: 'Error',
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(child: Text(_error!)),
+                    ],
+                  ),
                 ],
                 if (canAdmin && _showCreateBoard) ...<Widget>[
                   const SizedBox(height: 12),
@@ -541,7 +574,8 @@ class _BoardsScreenState extends ConsumerState<BoardsScreen> {
                 ],
               ],
             ),
-          ),
+                ),
+              ),
           Expanded(
             child: HugoScreenStateView(
               status: screenStatus,
@@ -601,7 +635,10 @@ class _BoardsScreenState extends ConsumerState<BoardsScreen> {
                               onPressed: () => setState(() {
                                 _showSettings = !_showSettings;
                                 if (_showSettings) {
-                                  _syncSettingsFromBoard(activeBoard);
+                                  _syncSettingsFromBoard(
+                                    activeBoard,
+                                    force: true,
+                                  );
                                 }
                               }),
                             ),
@@ -630,7 +667,10 @@ class _BoardsScreenState extends ConsumerState<BoardsScreen> {
                                   ],
                                   onChanged: (v) {
                                     if (v != null) {
-                                      setState(() => _settingsPosting = v);
+                                      setState(() {
+                                        _settingsPosting = v;
+                                        _settingsDirty = true;
+                                      });
                                     }
                                   },
                                 ),
@@ -652,7 +692,10 @@ class _BoardsScreenState extends ConsumerState<BoardsScreen> {
                                   ],
                                   onChanged: (v) {
                                     if (v != null) {
-                                      setState(() => _settingsBotAccess = v);
+                                      setState(() {
+                                        _settingsBotAccess = v;
+                                        _settingsDirty = true;
+                                      });
                                     }
                                   },
                                 ),
@@ -674,7 +717,10 @@ class _BoardsScreenState extends ConsumerState<BoardsScreen> {
                                   ],
                                   onChanged: (v) {
                                     if (v != null) {
-                                      setState(() => _settingsModeration = v);
+                                      setState(() {
+                                        _settingsModeration = v;
+                                        _settingsDirty = true;
+                                      });
                                     }
                                   },
                                 ),
@@ -838,7 +884,7 @@ class _BoardsScreenState extends ConsumerState<BoardsScreen> {
                               size: HugoButtonSize.sm,
                               onPressed: canJoin
                                   ? () => _joinActiveBoard(
-                                        currentUserId: auth.userId,
+                                        currentUserId: selfUserId,
                                         availableBots: validBots,
                                       )
                                   : null,
@@ -886,6 +932,8 @@ class _BoardsScreenState extends ConsumerState<BoardsScreen> {
             ),
           ),
         ],
+      );
+        },
       ),
     );
   }

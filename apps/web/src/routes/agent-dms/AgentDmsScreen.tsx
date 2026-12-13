@@ -51,7 +51,6 @@ export function peerDeliveryLabel(delivery?: PeerDelivery): string {
     case undefined:
       return 'Delivered';
     case 'pending_approval':
-    case 'held':
       return 'Waiting for approval';
     case 'refused':
       return 'Refused';

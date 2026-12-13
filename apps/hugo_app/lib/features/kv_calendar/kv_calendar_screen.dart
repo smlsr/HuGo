@@ -394,7 +394,7 @@ class _KvCalendarScreenState extends ConsumerState<KvCalendarScreen> {
       } else {
         await ref.read(calendarRepositoryProvider).createEvent(
               CalendarEventCreateRequest(
-                kind: CalendarEventKind.reminder,
+                kind: CalendarEventWritableKind.reminder,
                 title: title,
                 botId: widget.botId,
                 startsAt: startsAt,
@@ -440,7 +440,7 @@ class _KvCalendarScreenState extends ConsumerState<KvCalendarScreen> {
 
   @override
   Widget build(BuildContext context) {
-    ref.listen<AsyncValue<String>>(collabPushRefreshProvider, (_, next) {
+    ref.listen<AsyncValue<CollabPushEvent>>(collabPushRefreshProvider, (_, next) {
       if (next.hasValue && mounted) {
         _load(background: true);
       }

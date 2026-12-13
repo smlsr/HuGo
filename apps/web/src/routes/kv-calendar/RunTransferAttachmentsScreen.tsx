@@ -18,7 +18,7 @@ import {
 import { createIdempotencyKey, useApiClient } from '../../app/api';
 import { useOnlineStatus, usePermissions } from '../../app/auth';
 import { downloadAttachmentBlob, uploadBlob } from '../../lib/blobs';
-import { isUlid } from '../../lib/ids';
+import { isFireId, isUlid } from '../../lib/ids';
 
 type Run = components['schemas']['Run'];
 type RunTransfer = components['schemas']['RunTransfer'];
@@ -138,6 +138,7 @@ export function RunTransferAttachmentsScreen({
   const standingFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [transferDialogOpen, setTransferDialogOpen] = useState<boolean>(false);
+  const [transferScope, setTransferScope] = useState<'run' | 'bot'>('run');
   const [targetPlacement, setTargetPlacement] = useState<RunTransferPlacement>('companion');
   const [targetDeviceId, setTargetDeviceId] = useState<string>('');
   const [transferMode, setTransferMode] = useState<RunTransferMode>('checkpoint');
@@ -158,6 +159,16 @@ export function RunTransferAttachmentsScreen({
 
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+
+  const [syncedRouteProps, setSyncedRouteProps] = useState({ routineId, fireId });
+  if (syncedRouteProps.routineId !== routineId || syncedRouteProps.fireId !== fireId) {
+    setSyncedRouteProps({ routineId, fireId });
+    setRoutineIdInput(routineId ?? '');
+    setFireIdInput(fireId ?? '');
+    setActiveRoutineLookup(routineId && fireId ? { routineId, fireId } : null);
+    setStatusBanner(null);
+    setErrorBanner(null);
+  }
 
   const activeRoutineId = activeRoutineLookup?.routineId ?? (isUlid(routineIdInput) ? routineIdInput.trim() : undefined);
 
@@ -347,6 +358,7 @@ export function RunTransferAttachmentsScreen({
       return data;
     },
     onSuccess: async (batch) => {
+      setTransferDialogOpen(false);
       setStatusBanner(`Started batch transfer ${batch.batch_id} (${batch.items.length} runs).`);
       if (effectiveRunId) {
         await queryClient.invalidateQueries({ queryKey: ['run-transfers', effectiveRunId] });
@@ -577,7 +589,10 @@ export function RunTransferAttachmentsScreen({
               data-testid="run-transfer-open"
               variant="primary"
               size="sm"
-              onClick={() => setTransferDialogOpen(true)}
+              onClick={() => {
+                setTransferScope('run');
+                setTransferDialogOpen(true);
+              }}
             >
               Transfer run
             </Button>
@@ -587,8 +602,11 @@ export function RunTransferAttachmentsScreen({
               data-testid="bot-transfer-all"
               variant="outline"
               size="sm"
-              disabled={!companionDeviceValid || transferAllMutation.isPending}
-              onClick={() => transferAllMutation.mutate()}
+              disabled={transferAllMutation.isPending}
+              onClick={() => {
+                setTransferScope('bot');
+                setTransferDialogOpen(true);
+              }}
             >
               Transfer all tasks
             </Button>
@@ -839,7 +857,7 @@ export function RunTransferAttachmentsScreen({
                     />
                     <Input
                       aria-label="Fire ID"
-                      placeholder="Fire ULID"
+                      placeholder="Fire ID (32-hex)"
                       value={fireIdInput}
                       onChange={(e) => setFireIdInput(e.target.value)}
                       className="w-56"
@@ -848,9 +866,9 @@ export function RunTransferAttachmentsScreen({
                       data-testid="routine-output-open"
                       variant="primary"
                       size="sm"
-                      disabled={!isUlid(routineIdInput) || !isUlid(fireIdInput)}
+                      disabled={!isUlid(routineIdInput) || !isFireId(fireIdInput)}
                       onClick={() => {
-                        if (isUlid(routineIdInput) && isUlid(fireIdInput)) {
+                        if (isUlid(routineIdInput) && isFireId(fireIdInput)) {
                           setActiveRoutineLookup({
                             routineId: routineIdInput.trim(),
                             fireId: fireIdInput.trim(),
@@ -1021,8 +1039,12 @@ export function RunTransferAttachmentsScreen({
       {/* Transfer modal */}
       <DialogRoot open={transferDialogOpen} onOpenChange={setTransferDialogOpen}>
         <DialogContent
-          title="Transfer Run"
-          description="Choose target placement (host or companion) and transfer mode."
+          title={transferScope === 'bot' ? 'Transfer All Bot Tasks' : 'Transfer Run'}
+          description={
+            transferScope === 'bot'
+              ? 'Move every active task of this bot to the chosen placement.'
+              : 'Choose target placement (host or companion) and transfer mode.'
+          }
           data-testid="run-transfer-dialog"
         >
           <div className="space-y-3">
@@ -1058,24 +1080,26 @@ export function RunTransferAttachmentsScreen({
                 <option value="live">Live</option>
               </select>
             </label>
-            <div className="flex items-center gap-4 text-xs">
-              <label className="flex items-center gap-1.5">
-                <input
-                  type="checkbox"
-                  checked={includeWorkspace}
-                  onChange={(e) => setIncludeWorkspace(e.target.checked)}
-                />
-                Include workspace
-              </label>
-              <label className="flex items-center gap-1.5">
-                <input
-                  type="checkbox"
-                  checked={includeKv}
-                  onChange={(e) => setIncludeKv(e.target.checked)}
-                />
-                Include KV snapshot
-              </label>
-            </div>
+            {transferScope === 'run' && (
+              <div className="flex items-center gap-4 text-xs">
+                <label className="flex items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={includeWorkspace}
+                    onChange={(e) => setIncludeWorkspace(e.target.checked)}
+                  />
+                  Include workspace
+                </label>
+                <label className="flex items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={includeKv}
+                    onChange={(e) => setIncludeKv(e.target.checked)}
+                  />
+                  Include KV snapshot
+                </label>
+              </div>
+            )}
             <div className="flex justify-end gap-2">
               <DialogClose
                 render={
@@ -1088,8 +1112,17 @@ export function RunTransferAttachmentsScreen({
                 data-testid="run-transfer-confirm"
                 variant="primary"
                 size="sm"
-                disabled={!companionDeviceValid || createTransferMutation.isPending}
-                onClick={() => createTransferMutation.mutate()}
+                disabled={
+                  !companionDeviceValid ||
+                  (transferScope === 'bot'
+                    ? transferAllMutation.isPending
+                    : createTransferMutation.isPending)
+                }
+                onClick={() =>
+                  transferScope === 'bot'
+                    ? transferAllMutation.mutate()
+                    : createTransferMutation.mutate()
+                }
               >
                 Confirm transfer
               </Button>

@@ -52,13 +52,14 @@ function renderWithProviders(
     },
   });
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
+  const wrapper = ({ children }: { children: React.ReactNode }) => (
     <QueryClientProvider client={queryClient}>
       <ApiClientProvider bundle={bundle}>
-        <AuthProvider controller={auth}>{ui}</AuthProvider>
+        <AuthProvider controller={auth}>{children}</AuthProvider>
       </ApiClientProvider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  return { ...render(ui, { wrapper }), queryClient };
 }
 
 const BOT_ATLAS = {
@@ -441,5 +442,49 @@ describe('CAP-COLLAB-UI-02 Agent DMs (S49), Bot Identity Panel (S05), and Peer A
     await user.click(await screen.findByTestId('peer-request-always'));
     expect(peerRequestFetches).toContain(BOT_ATLAS_ID);
     expect(peerRequestFetches).toContain(BOT_SCOUT_ID);
+  });
+
+  it('AC (R2-9): BotIdentityPanel preserves dirty owner edit across identity refetch and clears owner when switching to a bot with null owner_user_id', async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.fn(async (input: Request) => {
+      const url = new URL(input.url, 'http://localhost');
+      if (url.pathname === `/api/v1/bots/${BOT_ATLAS_ID}` && input.method === 'GET') {
+        return jsonResponse({ ...BOT_ATLAS, owner_user_id: USER_OWNER_ID });
+      }
+      if (url.pathname === `/api/v1/bots/${BOT_SCOUT_ID}` && input.method === 'GET') {
+        return jsonResponse({ ...BOT_SCOUT, owner_user_id: null });
+      }
+      if (url.pathname.endsWith('/peer-policy')) {
+        return jsonResponse({ bot_id: BOT_ATLAS_ID, inbound_mode: 'approve_requests' });
+      }
+      if (url.pathname === `/api/v1/bots/${BOT_ATLAS_ID}/identity` && input.method === 'PUT') {
+        return jsonResponse({ bot_id: BOT_ATLAS_ID, handle: 'atlas-v2', address: '@atlas-v2' });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const { rerender } = renderWithProviders(<BotIdentityPanel botId={BOT_ATLAS_ID} />, {
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      permissions: [
+        { obj: 'bot', act: 'read' },
+        { obj: 'bot', act: 'write' },
+        { obj: 'bot', act: 'admin' },
+      ],
+    });
+
+    const ownerInput = (await screen.findByTestId('bot-owner-select')) as HTMLInputElement;
+    await waitFor(() => expect(ownerInput.value).toBe(USER_OWNER_ID));
+
+    const draftOwner = '01J00000000000000000ACME99';
+    await user.clear(ownerInput);
+    await user.type(ownerInput, draftOwner);
+    await user.click(screen.getByTestId('bot-handle-edit'));
+    expect(await screen.findByText(/Updated handle to @atlas-v2/i)).toBeInTheDocument();
+    expect(ownerInput.value).toBe(draftOwner);
+
+    rerender(<BotIdentityPanel botId={BOT_SCOUT_ID} />);
+    await waitFor(() => {
+      expect((screen.getByTestId('bot-owner-select') as HTMLInputElement).value).toBe('');
+    });
   });
 });

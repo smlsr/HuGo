@@ -957,7 +957,7 @@ clickables:
 - screen: S51
   route: /runs/:runId
   testid: bot-transfer-all
-  expect: 'moves all of a bot''s open tasks via transferBotTasks'
+  expect: 'opens the transfer dialog in bot scope; confirm moves all of a bot''s open tasks via transferBotTasks'
   persona: owner@acme.test
 - screen: S51
   route: /runs/:runId
@@ -982,7 +982,7 @@ clickables:
 - screen: S51
   route: /runs/:runId
   testid: routine-output-open
-  expect: 'shows the fire''s output summary, sentinel and attachments via getRoutineRunOutput'
+  expect: 'shows the fire''s output summary, sentinel and attachments via getRoutineRunOutput (Routine ULID + 32-char lowercase hex fire_id)'
   persona: owner@acme.test
 - screen: S51
   route: /runs/:runId

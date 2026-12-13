@@ -95,56 +95,103 @@ String _inferMimeType(String filename) {
   return 'application/octet-stream';
 }
 
-Future<CollabPickedFile?> _defaultCollabFilePicker(BuildContext context) async {
-  final controller = TextEditingController();
-  try {
-    final path = await showDialog<String>(
-      context: context,
-      builder: (BuildContext dialogContext) {
-        return AlertDialog(
-          title: const Text('Select local file to attach'),
-          content: TextField(
-            key: const Key('collab-file-path-input'),
-            controller: controller,
-            decoration: const InputDecoration(
-              labelText: 'Local file path',
-              hintText: '/path/to/file.txt',
-            ),
-            autofocus: true,
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              key: const Key('collab-file-path-confirm'),
-              onPressed: () =>
-                  Navigator.of(dialogContext).pop(controller.text.trim()),
-              child: const Text('Attach'),
-            ),
-          ],
-        );
-      },
-    );
-    if (path == null || path.isEmpty) return null;
-    final file = File(path);
-    if (!await file.exists()) {
-      throw CollabApiException('File not found: $path');
-    }
-    final bytes = await file.readAsBytes();
-    final parts = path.split(RegExp(r'[/\\]'));
-    final filename = parts.isNotEmpty && parts.last.isNotEmpty
-        ? parts.last
-        : 'attachment.bin';
-    return CollabPickedFile(
-      filename: filename,
-      mimeType: _inferMimeType(filename),
-      bytes: bytes,
-    );
-  } finally {
-    controller.dispose();
+/// Push notification for collaboration screens; [seq] keeps consecutive
+/// same-type events distinct because Riverpod 3 suppresses `==` updates.
+@immutable
+class CollabPushEvent {
+  const CollabPushEvent(this.seq, this.type);
+
+  final int seq;
+  final String type;
+
+  @override
+  bool operator ==(Object other) =>
+      other is CollabPushEvent && other.seq == seq && other.type == type;
+
+  @override
+  int get hashCode => Object.hash(seq, type);
+}
+
+/// Outcome of `POST /api/v1/boards/{boardId}/members`: either an immediate
+/// membership (`201 BoardMember`) or a held request (`202 BoardJoinPending`).
+@immutable
+class BoardJoinOutcome {
+  const BoardJoinOutcome.joined(BoardMember this.member) : pending = null;
+
+  const BoardJoinOutcome.pending(BoardJoinPending this.pending) : member = null;
+
+  final BoardMember? member;
+  final BoardJoinPending? pending;
+
+  bool get isPending => pending != null;
+}
+
+/// Dialog prompting for a local file path whose [State] owns and disposes the
+/// [TextEditingController] safely after the exit transition finishes (`R2-4`).
+class CollabFilePathDialog extends StatefulWidget {
+  const CollabFilePathDialog({super.key});
+
+  @override
+  State<CollabFilePathDialog> createState() => _CollabFilePathDialogState();
+}
+
+class _CollabFilePathDialogState extends State<CollabFilePathDialog> {
+  final TextEditingController _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
   }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Select local file to attach'),
+      content: TextField(
+        key: const Key('collab-file-path-input'),
+        controller: _controller,
+        decoration: const InputDecoration(
+          labelText: 'Local file path',
+          hintText: '/path/to/file.txt',
+        ),
+        autofocus: true,
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          key: const Key('collab-file-path-confirm'),
+          onPressed: () => Navigator.of(context).pop(_controller.text.trim()),
+          child: const Text('Attach'),
+        ),
+      ],
+    );
+  }
+}
+
+Future<CollabPickedFile?> _defaultCollabFilePicker(BuildContext context) async {
+  final path = await showDialog<String>(
+    context: context,
+    builder: (_) => const CollabFilePathDialog(),
+  );
+  if (path == null || path.isEmpty) return null;
+  final file = File(path);
+  if (!await file.exists()) {
+    throw CollabApiException('File not found: $path');
+  }
+  final bytes = await file.readAsBytes();
+  final parts = path.split(RegExp(r'[/\\]'));
+  final filename = parts.isNotEmpty && parts.last.isNotEmpty
+      ? parts.last
+      : 'attachment.bin';
+  return CollabPickedFile(
+    filename: filename,
+    mimeType: _inferMimeType(filename),
+    bytes: bytes,
+  );
 }
 
 Future<void> _defaultCollabFileSaver(
@@ -530,15 +577,50 @@ class BoardsRepository {
     }
   }
 
-  Future<BoardMember> joinBoard(String boardId, BoardJoinRequest request) async {
+  Future<BoardJoinOutcome> joinBoard(
+    String boardId,
+    BoardJoinRequest request,
+  ) async {
     try {
       final resp = await _boardsApi.joinBoard(
         boardId: boardId,
         boardJoinRequest: request,
         idempotencyKey: _idempotencyKey('board-join'),
       );
-      return resp.data!;
+      if (resp.statusCode == 202) {
+        return BoardJoinOutcome.pending(
+          BoardJoinPending(
+            status: BoardJoinPendingStatusEnum.pendingApproval,
+            boardId: boardId,
+            memberKind: request.memberKind,
+            memberId: request.memberId,
+            peerRequestId: '',
+          ),
+        );
+      }
+      return BoardJoinOutcome.joined(resp.data!);
     } on DioException catch (e) {
+      if (e.response?.statusCode == 202) {
+        final raw = e.response?.data;
+        if (raw is Map) {
+          try {
+            return BoardJoinOutcome.pending(
+              BoardJoinPending.fromJson(Map<String, dynamic>.from(raw)),
+            );
+          } catch (_) {
+            // Fall through to synthesized pending outcome with known request fields.
+          }
+        }
+        return BoardJoinOutcome.pending(
+          BoardJoinPending(
+            status: BoardJoinPendingStatusEnum.pendingApproval,
+            boardId: boardId,
+            memberKind: request.memberKind,
+            memberId: request.memberId,
+            peerRequestId: '',
+          ),
+        );
+      }
       throw CollabApiException(
         _dioErrorMessage(e, 'Failed to join board'),
         statusCode: e.response?.statusCode,
@@ -1326,22 +1408,44 @@ final promptsRepositoryProvider = Provider<PromptsRepository>(
   (ref) => PromptsRepository(ref.watch(hugoApiProvider)),
 );
 
+/// Caller's user ULID for `joinBoard` self-join: `AuthState.userId` when set,
+/// else `GET /api/v1/me` (token restores do not carry the user id; `D-096`, `G-CR018-24`).
+final collabCurrentUserIdProvider =
+    FutureProvider.autoDispose<String?>((ref) async {
+  final auth = ref.watch(authStateProvider);
+  if (!auth.isSignedIn) return null;
+  if (isUlid(auth.userId)) return auth.userId!.trim();
+  final meApi = ref.watch(hugoApiProvider).getMeApi();
+  try {
+    final me = (await meApi.getMe()).data;
+    for (final candidate in <String?>[me?.userId, me?.id]) {
+      if (isUlid(candidate)) return candidate!.trim();
+    }
+  } on DioException {
+    return null;
+  }
+  return null;
+});
+
 /// Real connectivity provider bridging [connectivityStatusProvider] (`X9`).
 final collabOnlineProvider = Provider<bool>(
   (ref) => ref.watch(connectivityStatusProvider) == ConnectivityStatus.online,
 );
 
 /// Push-driven refresh stream bridging `/api/v1/events` into collaboration screens.
-/// Filters strictly to collaboration event types (`A12`) so unrelated `run.delta`
-/// / `tool.started` chatter never reloads collaboration screens.
-final collabPushRefreshProvider = StreamProvider.autoDispose<String>((ref) {
+/// Filters strictly to collaboration event types (`A12`) and wraps each event in
+/// [CollabPushEvent] with a monotonic sequence number so Riverpod 3 never drops
+/// consecutive same-type events (`R2-1`).
+final collabPushRefreshProvider =
+    StreamProvider.autoDispose<CollabPushEvent>((ref) {
   final accountId = ref.watch(authStateProvider.select((s) => s.accountId));
   if (accountId.isEmpty) {
-    return const Stream<String>.empty();
+    return const Stream<CollabPushEvent>.empty();
   }
   final client = ref.watch(eventStreamClientProvider);
+  var seq = 0;
   return client
       .subscribe(EventSubscriptionScope.account(accountId))
       .where((event) => kCollabPushEventTypes.contains(event.type))
-      .map((event) => event.type);
+      .map((event) => CollabPushEvent(++seq, event.type));
 });

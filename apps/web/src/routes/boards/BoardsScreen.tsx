@@ -150,10 +150,11 @@ export function BoardsScreen({ initialBoardId, onNavigateTopic }: BoardsScreenPr
   }, [initialBoardId]);
 
   useEffect(() => {
-    if (joinMemberKind === 'user' && !joinMemberId && auth.user?.id) {
-      setJoinMemberId(auth.user.id);
+    const uid = auth.user?.id;
+    if (joinMemberKind === 'user' && uid) {
+      setJoinMemberId((prev) => prev || uid);
     }
-  }, [auth.user?.id, joinMemberKind, joinMemberId]);
+  }, [auth.user?.id]);
 
   const botsQuery = useQuery<Bot[]>({
     queryKey: ['bots-list'],
@@ -350,10 +351,12 @@ export function BoardsScreen({ initialBoardId, onNavigateTopic }: BoardsScreenPr
       if (!response.ok || !data) {
         throw new Error(problemMessage(error, `Failed to join board (HTTP ${response.status}).`));
       }
-      return data;
+      return { pending: response.status === 202, data };
     },
-    onSuccess: async () => {
-      setFeedback('Updated board membership.');
+    onSuccess: async (result) => {
+      setFeedback(
+        result.pending ? 'Join request sent for approval.' : 'Updated board membership.',
+      );
       await queryClient.invalidateQueries({ queryKey: ['board-members', activeBoard?.id] });
     },
     onError: (err) => setErrorBanner(err instanceof Error ? err.message : 'Unable to join board.'),

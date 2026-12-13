@@ -12,7 +12,7 @@ const IDS = {
   peerRequest1: '01J0SEED000000000000PRQ001',
   run2: '01J0SEED000000000000RVN002',
   routine1: '01J0SEED000000000000RTN001',
-  fire1: '01J0000000000000000000FR01',
+  fire1: 'ea2535336b5404f958fd58f601c50a0d',
   device1: '01J0SEED000000000000DEV001',
   transfer1: '01J0SEED000000000000TRF001',
   attachment1: '01J0SEED000000000000ATT001',
@@ -160,7 +160,7 @@ async function installCollabApiMocks(
       }
       return json(
         {
-          id: '01J0SEED000000000000OVR001',
+          id: '01J0SEED0000000000000VR001',
           scope_kind: 'account',
           slot_id: 'sys.role',
           mode: 'replace',

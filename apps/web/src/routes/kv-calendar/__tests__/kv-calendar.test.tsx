@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -10,6 +10,7 @@ import {
   createMemoryTokenStore,
   type PermissionCheck,
 } from '../../../app';
+import { OBJECT_URL_REVOKE_DELAY_MS } from '../../../lib/blobs';
 import {
   ACCOUNT_ACME_ID,
   ATTACHMENT_PRIMARY_ID,
@@ -56,13 +57,14 @@ function renderWithProviders(
     },
   });
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
+  const wrapper = ({ children }: { children: React.ReactNode }) => (
     <QueryClientProvider client={queryClient}>
       <ApiClientProvider bundle={bundle}>
-        <AuthProvider controller={auth}>{ui}</AuthProvider>
+        <AuthProvider controller={auth}>{children}</AuthProvider>
       </ApiClientProvider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  return { ...render(ui, { wrapper }), queryClient };
 }
 
 afterEach(() => {
@@ -334,9 +336,10 @@ describe('CAP-COLLAB-UI-03 KV, Calendar (S50), Run Transfer, Attachments & Routi
     const user = userEvent.setup();
     let transferCreated = false;
     const putStandingBodies: Array<{ items: Array<{ filename: string; sha256: string }> }> = [];
+    const batchTransferBodies: Array<Record<string, unknown>> = [];
 
     const createObjectUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:run-att');
-    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    const revokeObjectUrlSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
 
     const fetchMock = vi.fn(async (input: Request | string | URL, init?: RequestInit) => {
       const reqUrl = typeof input === 'string' || input instanceof URL ? String(input) : input.url;
@@ -397,6 +400,8 @@ describe('CAP-COLLAB-UI-03 KV, Calendar (S50), Run Transfer, Attachments & Routi
         );
       }
       if (url.pathname === `/api/v1/bots/${BOT_ATLAS_ID}/transfers` && method === 'POST') {
+        const body = (await (input as Request).json()) as Record<string, unknown>;
+        batchTransferBodies.push(body);
         return jsonResponse({ batch_id: 'batch_1', items: [] }, 202);
       }
       if (url.pathname === `/api/v1/runs/${RUN_PRIMARY_ID}/task-name` && method === 'PUT') {
@@ -501,7 +506,14 @@ describe('CAP-COLLAB-UI-03 KV, Calendar (S50), Run Transfer, Attachments & Routi
       }
       if (url.pathname === `/api/v1/routines/${ROUTINE_PRIMARY_ID}/runs` && method === 'GET') {
         return jsonResponse({
-          items: [{ id: FIRE_PRIMARY_ID, routine_id: ROUTINE_PRIMARY_ID, status: 'completed' }],
+          items: [
+            {
+              id: '01J0SEED000000000000RRN001',
+              fire_id: FIRE_PRIMARY_ID,
+              routine_id: ROUTINE_PRIMARY_ID,
+              status: 'completed',
+            },
+          ],
         });
       }
       return jsonResponse({}, 404);
@@ -536,18 +548,32 @@ describe('CAP-COLLAB-UI-03 KV, Calendar (S50), Run Transfer, Attachments & Routi
     await user.click(screen.getByTestId('run-transfer-confirm'));
     expect(await screen.findByTestId('run-transfer-state')).toHaveTextContent('Resumed');
 
-    // X4: bot-transfer-all appears once GET /runs/{runId} resolved bot_id
+    // X4 & R2-11: bot-transfer-all opens run-transfer-dialog in bot scope with preserved device ID
     await user.click(await screen.findByTestId('bot-transfer-all'));
+    expect(await screen.findByTestId('run-transfer-dialog')).toBeInTheDocument();
+    await user.click(screen.getByTestId('run-transfer-confirm'));
+    expect(await screen.findByTestId('run-transfer-status-banner')).toHaveTextContent(
+      'Started batch transfer batch_1',
+    );
+    expect(batchTransferBodies).toHaveLength(1);
+    expect(batchTransferBodies[0]?.target_device_id).toBe(DEVICE_PRIMARY_ID);
+
     await user.type(screen.getByLabelText('Task name'), 'Weekly Report');
     await user.click(screen.getByTestId('run-task-name'));
 
-    // C1: Real file upload + download + delete
+    // C1 & R2-7: Real file upload + download (deferred revoke) + delete
     const runFile = new File(['row1,row2'], 'report.csv', { type: 'text/csv' });
     await user.upload(screen.getByTestId('run-attachment-add-file'), runFile);
     await user.click(screen.getByTestId('run-attachment-add'));
     const downloadBtns = await screen.findAllByTestId('run-attachment-open');
     await user.click(downloadBtns[0]!);
     expect(createObjectUrlSpy).toHaveBeenCalled();
+    await waitFor(
+      () => {
+        expect(revokeObjectUrlSpy).toHaveBeenCalledWith('blob:run-att');
+      },
+      { timeout: OBJECT_URL_REVOKE_DELAY_MS + 1_000 },
+    );
     await user.click(screen.getByTestId('run-attachment-delete'));
     await user.click(await screen.findByTestId('run-attachment-delete-confirm'));
 
@@ -655,5 +681,167 @@ describe('CAP-COLLAB-UI-03 KV, Calendar (S50), Run Transfer, Attachments & Routi
     await waitFor(() => {
       expect(document.querySelector('[data-state="offline"]')).toBeInTheDocument();
     });
+  });
+
+  it('AC (R2-10, R2-11, R2-12): Validates 32-hex fire_id (rejecting ULID), opens bot-transfer-all on load without runId, and syncs routineId/fireId prop changes', async () => {
+    const user = userEvent.setup();
+    const fetchedOutputUrls: string[] = [];
+    const batchBodies: Array<Record<string, unknown>> = [];
+
+    const fetchMock = vi.fn(async (input: Request) => {
+      const url = new URL(input.url, 'http://localhost');
+      if (url.pathname === `/api/v1/bots/${BOT_ATLAS_ID}/transfers` && input.method === 'POST') {
+        batchBodies.push((await input.json()) as Record<string, unknown>);
+        return jsonResponse({ batch_id: 'batch_host', items: [] }, 202);
+      }
+      if (url.pathname === `/api/v1/routines/${ROUTINE_PRIMARY_ID}/runs/${FIRE_PRIMARY_ID}/output`) {
+        fetchedOutputUrls.push(url.pathname);
+        return jsonResponse({
+          routine_id: ROUTINE_PRIMARY_ID,
+          fire_id: FIRE_PRIMARY_ID,
+          run_id: RUN_PRIMARY_ID,
+          sentinel: 'none',
+          summary: 'First fire output.',
+          attachments: [],
+        });
+      }
+      if (url.pathname === `/api/v1/routines/${ROUTINE_PRIMARY_ID}/runs/${FIRE_NO_RUN_ID}/output`) {
+        fetchedOutputUrls.push(url.pathname);
+        return jsonResponse({
+          routine_id: ROUTINE_PRIMARY_ID,
+          fire_id: FIRE_NO_RUN_ID,
+          run_id: null,
+          sentinel: 'silent',
+          summary: 'No run fire.',
+          attachments: [],
+        });
+      }
+      if (url.pathname === `/api/v1/runs/${RUN_PRIMARY_ID}`) {
+        return jsonResponse({ id: RUN_PRIMARY_ID, bot_id: BOT_ATLAS_ID });
+      }
+      return jsonResponse({ items: [] });
+    });
+
+    // R2-11: botId without runId -> bot-transfer-all enabled on load, host placement omits target_device_id
+    const { rerender } = renderWithProviders(
+      <RunTransferAttachmentsScreen botId={BOT_ATLAS_ID} />,
+      {
+        fetchImpl: fetchMock as unknown as typeof fetch,
+        permissions: [
+          { obj: 'run', act: 'read' },
+          { obj: 'run', act: 'transfer' },
+          { obj: 'attachment', act: 'read' },
+        ],
+      },
+    );
+
+    const botTransferBtn = await screen.findByTestId('bot-transfer-all');
+    expect(botTransferBtn).toBeEnabled();
+    await user.click(botTransferBtn);
+    await screen.findByTestId('run-transfer-dialog');
+    await user.selectOptions(screen.getByLabelText('Target placement'), 'host');
+    await user.click(screen.getByTestId('run-transfer-confirm'));
+    await waitFor(() => expect(batchBodies).toHaveLength(1));
+    expect(batchBodies[0]?.target_placement).toBe('host');
+    expect(batchBodies[0]?.target_device_id).toBeUndefined();
+
+    // R2-10: fire_id validates strictly 32-hex and rejects ULID
+    const routineInput = screen.getByLabelText('Routine ID') as HTMLInputElement;
+    const fireInput = screen.getByLabelText('Fire ID') as HTMLInputElement;
+    await user.type(routineInput, ROUTINE_PRIMARY_ID);
+    await user.type(fireInput, '01J0000000000000000000FR01');
+    expect(screen.getByTestId('routine-output-open')).toBeDisabled();
+
+    await user.clear(fireInput);
+    await user.type(fireInput, FIRE_PRIMARY_ID);
+    expect(screen.getByTestId('routine-output-open')).toBeEnabled();
+    await user.click(screen.getByTestId('routine-output-open'));
+    await waitFor(() => {
+      expect(fetchedOutputUrls).toContain(
+        `/api/v1/routines/${ROUTINE_PRIMARY_ID}/runs/${FIRE_PRIMARY_ID}/output`,
+      );
+    });
+
+    // R2-12: Prop change from FIRE_PRIMARY_ID to FIRE_NO_RUN_ID updates input and renders No run for this fire
+    rerender(
+      <RunTransferAttachmentsScreen
+        botId={BOT_ATLAS_ID}
+        routineId={ROUTINE_PRIMARY_ID}
+        fireId={FIRE_PRIMARY_ID}
+      />,
+    );
+    expect((screen.getByLabelText('Fire ID') as HTMLInputElement).value).toBe(FIRE_PRIMARY_ID);
+    rerender(
+      <RunTransferAttachmentsScreen
+        botId={BOT_ATLAS_ID}
+        routineId={ROUTINE_PRIMARY_ID}
+        fireId={FIRE_NO_RUN_ID}
+      />,
+    );
+    expect((screen.getByLabelText('Fire ID') as HTMLInputElement).value).toBe(FIRE_NO_RUN_ID);
+    expect(await screen.findByTestId('routine-output-no-run')).toHaveTextContent(
+      'No run for this fire',
+    );
+  });
+
+  it('AC (R2-13): Calendar event editor preserves unsaved title across background refetch of same event version', async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.fn(async (input: Request) => {
+      const url = new URL(input.url, 'http://localhost');
+      if (url.pathname === `/api/v1/bots/${BOT_ATLAS_ID}/kv`) {
+        return jsonResponse({ items: [] });
+      }
+      if (url.pathname === '/api/v1/calendar/now') {
+        return jsonResponse({
+          now: '2026-12-12T22:00:00Z',
+          timezone: 'America/New_York',
+          timezone_source: 'bot',
+          utc_offset: '-05:00',
+        });
+      }
+      if (url.pathname === '/api/v1/calendar/events') {
+        return jsonResponse({
+          items: [
+            {
+              id: '01J0SEED000000000000EVT001',
+              kind: 'reminder',
+              title: 'Original title',
+              notes: 'Initial note',
+              starts_at: '2026-12-13T16:00:00Z',
+              timezone: 'America/New_York',
+              status: 'scheduled',
+              projected: false,
+              source: 'native',
+              version: 3,
+            },
+          ],
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const { queryClient } = renderWithProviders(<KvCalendarScreen botId={BOT_ATLAS_ID} />, {
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      permissions: [
+        { obj: 'kv', act: 'read' },
+        { obj: 'calendar', act: 'read' },
+        { obj: 'calendar', act: 'write' },
+      ],
+    });
+
+    await user.click(await screen.findByTestId('calendar-event-row'));
+    const titleInput = (await screen.findByLabelText('Edit event title')) as HTMLInputElement;
+    expect(titleInput.value).toBe('Original title');
+
+    await user.clear(titleInput);
+    await user.type(titleInput, 'Unsaved draft title');
+
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: ['calendar-events'] });
+    });
+
+    expect((screen.getByLabelText('Edit event title') as HTMLInputElement).value).toBe(
+      'Unsaved draft title',
+    );
   });
 });

@@ -9,6 +9,8 @@ import '../../data/repos/collab_repositories.dart';
 
 const int _maxStandingAttachments = 20;
 
+enum _TransferScope { run, bot }
+
 String runTransferStatusLabel(RunTransferStatus status) {
   switch (status) {
     case RunTransferStatus.requested:
@@ -76,8 +78,10 @@ class _RunTransferAttachmentsScreenState
   RoutineRunOutput? _routineOutput;
 
   bool _showTransferSheet = false;
+  _TransferScope _transferScope = _TransferScope.run;
   late RunTransferPlacement _targetPlacement;
   RunTransferMode _mode = RunTransferMode.checkpoint;
+  int _loadGen = 0;
 
   final TextEditingController _taskNameCtrl = TextEditingController();
   final TextEditingController _targetDeviceIdCtrl = TextEditingController();
@@ -112,6 +116,27 @@ class _RunTransferAttachmentsScreenState
   }
 
   @override
+  void didUpdateWidget(covariant RunTransferAttachmentsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.runId == widget.runId &&
+        oldWidget.botId == widget.botId &&
+        oldWidget.routineId == widget.routineId &&
+        oldWidget.fireId == widget.fireId) {
+      return;
+    }
+    _loadGen++;
+    _routineOutput = null;
+    _resolvedBotId = widget.botId;
+    _transfers = const <RunTransfer>[];
+    _attachments = const <Attachment>[];
+    _standingAttachments = const <Attachment>[];
+    _showTransferSheet = false;
+    _statusMessage = null;
+    _error = null;
+    _load();
+  }
+
+  @override
   void dispose() {
     _taskNameCtrl.dispose();
     _targetDeviceIdCtrl.dispose();
@@ -119,6 +144,7 @@ class _RunTransferAttachmentsScreenState
   }
 
   Future<void> _load({bool background = false}) async {
+    final gen = _loadGen;
     if (!background) {
       setState(() {
         _loading = true;
@@ -131,7 +157,7 @@ class _RunTransferAttachmentsScreenState
     } catch (_) {
       perms = ShellPermissions.empty();
     }
-    if (!mounted) return;
+    if (!mounted || gen != _loadGen) return;
     final canRunRead = perms.can('run', 'read');
     final canAttachmentRead = perms.can('attachment', 'read');
     if (!canRunRead && !canAttachmentRead) {
@@ -150,6 +176,7 @@ class _RunTransferAttachmentsScreenState
           widget.routineId!,
           widget.fireId!,
         );
+        if (!mounted || gen != _loadGen) return;
       }
 
       List<Attachment> standingAttachments = _standingAttachments;
@@ -158,6 +185,7 @@ class _RunTransferAttachmentsScreenState
           canAttachmentRead) {
         standingAttachments =
             await repo.listRoutineAttachments(widget.routineId!);
+        if (!mounted || gen != _loadGen) return;
       }
 
       final effectiveRunId = (widget.runId != null && widget.runId!.isNotEmpty)
@@ -174,18 +202,21 @@ class _RunTransferAttachmentsScreenState
         if (canRunRead) {
           if (botId == null || botId.isEmpty) {
             final run = await repo.getRun(effectiveRunId);
+            if (!mounted || gen != _loadGen) return;
             if (run.botId != null && run.botId!.isNotEmpty) {
               botId = run.botId;
             }
           }
           transfers = await repo.listRunTransfers(effectiveRunId);
+          if (!mounted || gen != _loadGen) return;
         }
         if (canAttachmentRead) {
           attachments = await repo.listRunAttachments(effectiveRunId);
+          if (!mounted || gen != _loadGen) return;
         }
       }
 
-      if (!mounted) return;
+      if (!mounted || gen != _loadGen) return;
       setState(() {
         _routineOutput = routineOutput;
         _standingAttachments = standingAttachments;
@@ -195,7 +226,7 @@ class _RunTransferAttachmentsScreenState
         _loading = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || gen != _loadGen) return;
       setState(() {
         _error = e.toString();
         _loading = false;
@@ -300,6 +331,7 @@ class _RunTransferAttachmentsScreenState
       if (!mounted) return;
       setState(() {
         _transfers = <RunTransfer>[...batch.items, ..._transfers];
+        _showTransferSheet = false;
         _error = null;
         _statusMessage = 'Moved ${batch.items.length} task(s).';
       });
@@ -500,7 +532,7 @@ class _RunTransferAttachmentsScreenState
 
   @override
   Widget build(BuildContext context) {
-    ref.listen<AsyncValue<String>>(collabPushRefreshProvider, (_, next) {
+    ref.listen<AsyncValue<CollabPushEvent>>(collabPushRefreshProvider, (_, next) {
       if (next.hasValue && mounted) {
         _load(background: true);
       }
@@ -603,9 +635,12 @@ class _RunTransferAttachmentsScreenState
                       key: const Key('run-transfer-open'),
                       label: 'Move here',
                       size: HugoButtonSize.sm,
-                      onPressed: () => setState(
-                        () => _showTransferSheet = !_showTransferSheet,
-                      ),
+                      onPressed: () => setState(() {
+                        final open = !(_showTransferSheet &&
+                            _transferScope == _TransferScope.run);
+                        _transferScope = _TransferScope.run;
+                        _showTransferSheet = open;
+                      }),
                     ),
                   if (canTransfer &&
                       effectiveBotId != null &&
@@ -615,8 +650,10 @@ class _RunTransferAttachmentsScreenState
                       label: 'Move all tasks',
                       variant: HugoButtonVariant.secondary,
                       size: HugoButtonSize.sm,
-                      onPressed:
-                          _canSubmitTransfer ? _transferAllBotTasks : null,
+                      onPressed: () => setState(() {
+                        _transferScope = _TransferScope.bot;
+                        _showTransferSheet = true;
+                      }),
                     ),
                   if (_hasRoutineTarget && canAttachmentRead)
                     HugoButton(
@@ -647,8 +684,10 @@ class _RunTransferAttachmentsScreenState
                 ),
               ],
               if (canTransfer &&
-                  effectiveRunId != null &&
-                  _showTransferSheet) ...<Widget>[
+                  _showTransferSheet &&
+                  (_transferScope == _TransferScope.run
+                      ? effectiveRunId != null
+                      : (effectiveBotId?.isNotEmpty ?? false))) ...<Widget>[
                 const SizedBox(height: 12),
                 Wrap(
                   spacing: 6,
@@ -685,9 +724,15 @@ class _RunTransferAttachmentsScreenState
                 const SizedBox(height: 8),
                 HugoButton(
                   key: const Key('run-transfer-confirm'),
-                  label: 'Confirm transfer',
+                  label: _transferScope == _TransferScope.bot
+                      ? 'Confirm move all tasks'
+                      : 'Confirm transfer',
                   size: HugoButtonSize.sm,
-                  onPressed: _canSubmitTransfer ? _confirmTransfer : null,
+                  onPressed: _canSubmitTransfer
+                      ? (_transferScope == _TransferScope.bot
+                          ? _transferAllBotTasks
+                          : _confirmTransfer)
+                      : null,
                 ),
               ],
               if (effectiveRunId != null && _transfers.isNotEmpty) ...<Widget>[

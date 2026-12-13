@@ -10,8 +10,8 @@ abstract final class CollabIds {
   static const String conversation1 = '01J0SEED000000000000CNV001';
   static const String dm1 = '01J0SEED000000000000DMC001';
   static const String routine1 = '01J0SEED000000000000RTN001';
-  static const String fireWithRun = '01J0000000000000000000FR01';
-  static const String fireWithoutRun = '01J0000000000000000000FR02';
+  static const String fireWithRun = 'ea2535336b5404f958fd58f601c50a0d';
+  static const String fireWithoutRun = 'd9dd11c52cfea7b808d800dfbf9d504b';
   static const String run2 = '01J0SEED000000000000RVN002';
   static const String device1 = '01J0SEED000000000000DEV001';
   static const String peerRequest1 = '01J0SEED000000000000PRQ001';

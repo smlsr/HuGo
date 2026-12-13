@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { components } from '@hugo/api-client-ts';
 import {
@@ -42,6 +42,9 @@ export function BotIdentityPanel({ botId, onNavigatePeer }: BotIdentityPanelProp
   const [peerCard, setPeerCard] = useState<string>('');
   const [timezone, setTimezone] = useState<string>('');
   const [ownerUserId, setOwnerUserId] = useState<string>('');
+  const [identityDirty, setIdentityDirty] = useState<boolean>(false);
+  const [ownerDirty, setOwnerDirty] = useState<boolean>(false);
+  const syncedBotIdRef = useRef<string | null>(null);
   const [resolvedAddress, setResolvedAddress] = useState<string>('');
   const [tasksOpen, setTasksOpen] = useState<boolean>(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -50,14 +53,20 @@ export function BotIdentityPanel({ botId, onNavigatePeer }: BotIdentityPanelProp
   useEffect(() => {
     const bot = botQuery.data;
     if (!bot) return;
-    setHandle(bot.handle ?? '');
-    setPeerCard(bot.peer_card ?? '');
-    setTimezone(bot.timezone ?? '');
-    setResolvedAddress(bot.address ?? (bot.handle ? `@${bot.handle}` : ''));
-    if (bot.owner_user_id) {
-      setOwnerUserId(bot.owner_user_id);
+    const switched = syncedBotIdRef.current !== botId;
+    syncedBotIdRef.current = botId;
+    if (switched || !identityDirty) {
+      setHandle(bot.handle ?? '');
+      setPeerCard(bot.peer_card ?? '');
+      setTimezone(bot.timezone ?? '');
+      setIdentityDirty(false);
     }
-  }, [botQuery.data]);
+    if (switched || !ownerDirty) {
+      setOwnerUserId(bot.owner_user_id ?? '');
+      setOwnerDirty(false);
+    }
+    setResolvedAddress(bot.address ?? (bot.handle ? `@${bot.handle}` : ''));
+  }, [botId, botQuery.data]);
 
   const policyQuery = useQuery<BotPeerPolicy>({
     queryKey: ['bot-peer-policy', botId],
@@ -110,6 +119,7 @@ export function BotIdentityPanel({ botId, onNavigatePeer }: BotIdentityPanelProp
     },
     onSuccess: async (identity) => {
       const nextAddr = identity.address ?? `@${identity.handle}`;
+      setIdentityDirty(false);
       setResolvedAddress(nextAddr);
       setStatusMessage(`Updated handle to ${nextAddr}.`);
       await queryClient.invalidateQueries({ queryKey: ['bot', botId] });
@@ -133,6 +143,7 @@ export function BotIdentityPanel({ botId, onNavigatePeer }: BotIdentityPanelProp
       return data;
     },
     onSuccess: async (identity) => {
+      setOwnerDirty(false);
       setStatusMessage(`Owner updated to ${identity.owner_user_id ?? ownerUserId}.`);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['bot', botId] }),
@@ -242,21 +253,30 @@ export function BotIdentityPanel({ botId, onNavigatePeer }: BotIdentityPanelProp
               aria-label="Bot handle"
               placeholder="handle"
               value={handle}
-              onChange={(e) => setHandle(e.target.value)}
+              onChange={(e) => {
+                setHandle(e.target.value);
+                setIdentityDirty(true);
+              }}
               disabled={!canWriteBot}
             />
             <Input
               aria-label="Peer card"
               placeholder="Peer card bio"
               value={peerCard}
-              onChange={(e) => setPeerCard(e.target.value)}
+              onChange={(e) => {
+                setPeerCard(e.target.value);
+                setIdentityDirty(true);
+              }}
               disabled={!canWriteBot}
             />
             <Input
               aria-label="Bot timezone"
               placeholder="IANA zone"
               value={timezone}
-              onChange={(e) => setTimezone(e.target.value)}
+              onChange={(e) => {
+                setTimezone(e.target.value);
+                setIdentityDirty(true);
+              }}
               disabled={!canWriteBot}
             />
           </div>
@@ -282,7 +302,10 @@ export function BotIdentityPanel({ botId, onNavigatePeer }: BotIdentityPanelProp
                 data-testid="bot-owner-select"
                 placeholder="owner user ULID"
                 value={ownerUserId}
-                onChange={(e) => setOwnerUserId(e.target.value)}
+                onChange={(e) => {
+                  setOwnerUserId(e.target.value);
+                  setOwnerDirty(true);
+                }}
                 className="w-60"
               />
               <Button

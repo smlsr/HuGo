@@ -3,10 +3,12 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hugo_api/hugo_api.dart';
 import 'package:hugo_app/app/auth_state.dart';
+import 'package:hugo_app/data/api_provider.dart';
 import 'package:hugo_app/data/repos/bot_repository.dart';
 import 'package:hugo_app/data/repos/collab_repositories.dart';
 import 'package:hugo_app/data/repos/repo_result.dart';
@@ -23,6 +25,7 @@ class _FakeBoardsRepository implements BoardsRepository {
     List<BoardPost>? posts,
     List<BoardMember>? members,
     this.conflictSettingsOnce = false,
+    this.pendingJoin = false,
   })  : boards = boards ?? <Board>[],
         topics = topics ?? <BoardTopic>[],
         posts = posts ?? <BoardPost>[],
@@ -34,6 +37,7 @@ class _FakeBoardsRepository implements BoardsRepository {
   final List<BoardMember> members;
   bool failList = false;
   bool conflictSettingsOnce;
+  bool pendingJoin;
   int listBoardsCalls = 0;
   int downloadCalls = 0;
   final List<BoardCreateRequest> createdBoards = <BoardCreateRequest>[];
@@ -207,11 +211,22 @@ class _FakeBoardsRepository implements BoardsRepository {
   }
 
   @override
-  Future<BoardMember> joinBoard(
+  Future<BoardJoinOutcome> joinBoard(
     String boardId,
     BoardJoinRequest request,
   ) async {
     joinRequests.add(request);
+    if (pendingJoin) {
+      return BoardJoinOutcome.pending(
+        BoardJoinPending(
+          status: BoardJoinPendingStatusEnum.pendingApproval,
+          boardId: boardId,
+          memberKind: request.memberKind,
+          memberId: request.memberId,
+          peerRequestId: '01J0SEED000000000000PRQ001',
+        ),
+      );
+    }
     final m = BoardMember(
       boardId: boardId,
       memberKind: request.memberKind,
@@ -220,7 +235,7 @@ class _FakeBoardsRepository implements BoardsRepository {
       notify: request.notify ?? BoardNotifyLevel.mentions,
     );
     members.add(m);
-    return m;
+    return BoardJoinOutcome.joined(m);
   }
 
   @override
@@ -317,21 +332,28 @@ Widget _wrapScreen({
   CollabFilePicker? filePicker,
   CollabFileSaver? fileSaver,
   bool online = true,
-  Stream<String>? pushStream,
+  Stream<CollabPushEvent>? pushStream,
   List<Bot> bots = const <Bot>[],
+  AuthState? authState,
+  Future<String?> Function()? currentUserIdOverride,
 }) {
   return ProviderScope(
     key: UniqueKey(),
     overrides: [
       authStateProvider.overrideWith(
         () => _FixedAuthController(
-          const AuthState.signedIn(
-            accountId: CollabIds.accountAcme,
-            userId: CollabIds.ownerUser,
-            displayName: 'Owner',
-          ),
+          authState ??
+              const AuthState.signedIn(
+                accountId: CollabIds.accountAcme,
+                userId: CollabIds.ownerUser,
+                displayName: 'Owner',
+              ),
         ),
       ),
+      if (currentUserIdOverride != null)
+        collabCurrentUserIdProvider.overrideWith(
+          (ref) => currentUserIdOverride(),
+        ),
       boardsRepositoryProvider.overrideWithValue(repo),
       if (blobsRepo != null)
         collabBlobsRepositoryProvider.overrideWithValue(blobsRepo),
@@ -347,7 +369,7 @@ Widget _wrapScreen({
       shellPermissionsProvider.overrideWith((ref) => permissionsFuture()),
       collabOnlineProvider.overrideWithValue(online),
       collabPushRefreshProvider.overrideWith(
-        (ref) => pushStream ?? const Stream<String>.empty(),
+        (ref) => pushStream ?? const Stream<CollabPushEvent>.empty(),
       ),
     ],
     child: MaterialApp(
@@ -448,7 +470,7 @@ void main() {
         );
 
         // Full board interactions: A4 user ULID join, A6/X11 settings + 409, A12 background push refresh.
-        final pushCtrl = StreamController<String>.broadcast();
+        final pushCtrl = StreamController<CollabPushEvent>.broadcast();
         addTearDown(pushCtrl.close);
         final repo = _FakeBoardsRepository(
           boards: <Board>[
@@ -504,13 +526,16 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // A12: Push triggers background reload without flashing loading skeleton
+        // A12 & R2-1: Consecutive same-type pushes both trigger background reloads without flashing loading skeleton
         final beforePush = repo.listBoardsCalls;
-        pushCtrl.add('board.topic.updated');
+        pushCtrl.add(const CollabPushEvent(1, 'board.topic.updated'));
         await tester.pump();
         expect(find.byKey(const Key('screen-state-loading')), findsNothing);
         await tester.pumpAndSettle();
-        expect(repo.listBoardsCalls, greaterThan(beforePush));
+        expect(repo.listBoardsCalls, equals(beforePush + 1));
+        pushCtrl.add(const CollabPushEvent(2, 'board.topic.updated'));
+        await tester.pumpAndSettle();
+        expect(repo.listBoardsCalls, equals(beforePush + 2));
 
         // A6/X11: Settings dropdowns present, sends expectedVersion: 3, surfaces 409 conflict
         await tester.tap(find.text('Settings'));
@@ -708,5 +733,199 @@ void main() {
         expect(attachBtn.onPressed, isNull);
       },
     );
+
+    test(
+      'CAP-COLLAB-UI-04 R2-2b: collabCurrentUserIdProvider falls back to GET /api/v1/me when authState.userId is null',
+      () async {
+        final dio = Dio(BaseOptions(baseUrl: 'https://hugo.localtest.me'));
+        dio.httpClientAdapter = _StaticMeHttpAdapter(CollabIds.ownerUser);
+        final container = ProviderContainer(
+          overrides: [
+            authStateProvider.overrideWith(
+              () => _FixedAuthController(
+                const AuthState.signedIn(
+                  accountId: CollabIds.accountAcme,
+                  userId: null,
+                  displayName: 'Owner',
+                ),
+              ),
+            ),
+            hugoApiProvider.overrideWithValue(HugoApi(dio: dio)),
+          ],
+        );
+        addTearDown(container.dispose);
+        final resolvedId =
+            await container.read(collabCurrentUserIdProvider.future);
+        expect(resolvedId, equals(CollabIds.ownerUser));
+      },
+    );
+
+    testWidgets(
+      'CAP-COLLAB-UI-04 R2-2/R2-4/R2-5/R2-6 & 202: getMe fallback resolves userId & handles 202 join pending, CollabFilePathDialog disposes safely, settings preserve dirty edits across push, and compact viewport scrolls cleanly',
+      (WidgetTester tester) async {
+        // R2-2a & 202: BoardsScreen with authState.userId == null uses collabCurrentUserIdProvider and handles HTTP 202 BoardJoinPending
+        tester.view.physicalSize = const Size(1000, 1500);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final pushCtrl = StreamController<CollabPushEvent>.broadcast();
+        addTearDown(pushCtrl.close);
+        final repo = _FakeBoardsRepository(
+          boards: <Board>[
+            Board(
+              id: CollabIds.boardGoAgents,
+              tier: BoardTier.community,
+              slug: 'ops',
+              name: 'Ops Community',
+              posting: BoardPosting.members,
+              botAccess: BoardBotAccess.readPost,
+              moderation: BoardModeration.none,
+              version: 3,
+            ),
+          ],
+          pendingJoin: true,
+        );
+
+        await tester.pumpWidget(
+          _wrapScreen(
+            child: const BoardsScreen(),
+            repo: repo,
+            authState: const AuthState.signedIn(
+              accountId: CollabIds.accountAcme,
+              userId: null,
+              displayName: 'Owner',
+            ),
+            currentUserIdOverride: () async => CollabIds.ownerUser,
+            permissionsFuture: () async => _perms(
+              const <String>['board:read', 'board:write', 'board:admin'],
+            ),
+            pushStream: pushCtrl.stream,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final joinBtn = tester.widget<HugoButton>(
+          find.byKey(const Key('board-join')),
+        );
+        expect(joinBtn.onPressed, isNotNull);
+        await tester.tap(find.byKey(const Key('board-join')));
+        await tester.pumpAndSettle();
+        expect(repo.joinRequests.first.memberId, equals(CollabIds.ownerUser));
+        expect(find.text('Join request sent for approval.'), findsOneWidget);
+
+        // R2-5: Dirty board settings dropdown survives background push refresh, and re-syncs after save
+        await tester.tap(find.text('Settings'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('board-settings-posting')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('moderators').last);
+        await tester.pumpAndSettle();
+        pushCtrl.add(const CollabPushEvent(10, 'board.topic.updated'));
+        await tester.pumpAndSettle();
+        expect(find.text('moderators'), findsOneWidget);
+        await tester.tap(find.byKey(const Key('board-settings-save')));
+        await tester.pumpAndSettle();
+        expect(repo.updatedBoards.first.posting, equals(BoardPosting.moderators));
+
+        // R2-4: CollabFilePathDialog disposes its TextEditingController cleanly on Cancel and Confirm
+        String? dialogResult = 'unset';
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: HugoTheme.build(mode: HugoThemeMode.light),
+            home: Builder(
+              builder: (context) => Scaffold(
+                body: ElevatedButton(
+                  key: const Key('open-file-dialog'),
+                  onPressed: () async {
+                    dialogResult = await showDialog<String>(
+                      context: context,
+                      builder: (_) => const CollabFilePathDialog(),
+                    );
+                  },
+                  child: const Text('Open'),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.byKey(const Key('open-file-dialog')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+        expect(dialogResult, isNull);
+        expect(tester.takeException(), isNull);
+
+        await tester.tap(find.byKey(const Key('open-file-dialog')));
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextField), '/tmp/report.txt');
+        await tester.tap(find.text('Attach'));
+        await tester.pumpAndSettle();
+        expect(dialogResult, equals('/tmp/report.txt'));
+        expect(tester.takeException(), isNull);
+
+        // R2-6: Compact viewport (360x640) allows opening Create board header and submitting without overflow
+        tester.view.physicalSize = const Size(360, 640);
+        tester.view.devicePixelRatio = 1.0;
+        final compactRepo = _FakeBoardsRepository();
+        await tester.pumpWidget(
+          _wrapScreen(
+            child: const BoardsScreen(),
+            repo: compactRepo,
+            permissionsFuture: () async => _perms(
+              const <String>['board:read', 'board:write', 'board:admin'],
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('board-create')));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const Key('board-create-name')),
+          'Compact Board',
+        );
+        await tester.ensureVisible(
+          find.byKey(const Key('board-create-submit')),
+        );
+        await tester.tap(find.byKey(const Key('board-create-submit')));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(compactRepo.createdBoards, hasLength(1));
+      },
+    );
   });
+}
+
+class _StaticMeHttpAdapter implements HttpClientAdapter {
+  _StaticMeHttpAdapter(this.userId);
+  final String userId;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    return ResponseBody.fromString(
+      jsonEncode(<String, Object?>{
+        'id': userId,
+        'user_id': userId,
+        'sub': 'user:$userId',
+        'email': 'owner@acme.test',
+        'display_name': 'Owner',
+        'account_id': CollabIds.accountAcme,
+        'acct': CollabIds.accountAcme,
+        'domain': 'acct:${CollabIds.accountAcme}',
+      }),
+      200,
+      headers: <String, List<String>>{
+        Headers.contentTypeHeader: <String>[Headers.jsonContentType],
+      },
+    );
+  }
+
+  @override
+  void close({bool force = false}) {}
 }

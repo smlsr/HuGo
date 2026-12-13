@@ -731,7 +731,7 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 
 - Route: `/boards`, `/boards/:boardId` · Clients: FW · Tickets: COLLAB-UI-02 (Web), COLLAB-UI-04 (Flutter) (contracts `ROOMS-04`, `ROOMS-05`)
 - Job: See the caller's `account_all` board (one per `personal` account, or one per member in an `org` account) and `org_all` for `org` accounts, discover and join `community` boards, browse topics by kind and state, start topics, and manage which bots are members and how they are subscribed. Tier and taint always show a text label.
-- Binds to: `listBoards`, `createBoard`, `getBoard`, `updateBoard`, `listBoardTopics`, `createBoardTopic`, `listBoardMembers`, `joinBoard`, `leaveBoard`, `putBoardSubscription`, `getMyPermissions`
+- Binds to: `listBoards`, `createBoard`, `getBoard`, `updateBoard`, `listBoardTopics`, `createBoardTopic`, `listBoardMembers`, `joinBoard`, `leaveBoard`, `putBoardSubscription`, `getMe`, `getMyPermissions`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
@@ -828,12 +828,12 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `run-transfer-open` | opens the transfer dialog with target device and mode (hidden without `run:transfer`) |
 | `run-transfer-confirm` | starts the transfer via `createRunTransfer` and shows status `Requested`, then `Parked`, `Granted`, `Resumed` |
 | `run-transfer-cancel` | cancels before grant via `cancelRunTransfer` |
-| `bot-transfer-all` | moves all of a bot's open tasks via `transferBotTasks` |
+| `bot-transfer-all` | opens `run-transfer-dialog` in bot scope (target placement, companion device, mode). `run-transfer-confirm` then moves all of a bot's open tasks via `transferBotTasks`. Shown with `run:transfer` once `bot_id` resolves; enabled on load |
 | `run-attachment-add-file` | selects a real local file (`<input type="file">`) for a run attachment upload |
 | `run-attachment-add` | uploads an input via 3-step `blobs/uploads` + `addRunAttachment` |
 | `run-attachment-open` | downloads via `downloadAttachment` |
 | `run-attachment-delete` | deletes via `deleteAttachment` after confirmation |
-| `routine-output-open` | shows the fire's output summary, sentinel and attachments via `getRoutineRunOutput` (gated on `attachment:read`) |
+| `routine-output-open` | shows the fire's output summary, sentinel and attachments via `getRoutineRunOutput` (gated on `attachment:read`; Routine ID is a ULID, Fire ID is the 32-char lowercase hex `fire_id`) |
 | `routine-attachments-file` | selects a real local file (`<input type="file">`) to add to a routine's standing context files |
 | `routine-attachments-save` | merges uploaded files with existing standing files (max 20) and saves via `putRoutineAttachments` (gated on `attachment:write`) |
 

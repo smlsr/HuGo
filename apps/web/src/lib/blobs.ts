@@ -86,8 +86,11 @@ export async function uploadBlob(
   };
 }
 
+/** Delay before revoking a download's object URL; Safari/Firefox read it asynchronously after click(). */
+export const OBJECT_URL_REVOKE_DELAY_MS = 1_000;
+
 /**
- * Triggers a browser download for a binary Blob and revokes the temporary object URL.
+ * Triggers a browser download for a binary Blob and schedules revocation of the temporary object URL.
  */
 export function saveBlob(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
@@ -97,7 +100,7 @@ export function saveBlob(blob: Blob, filename: string): void {
   document.body.appendChild(anchor);
   anchor.click();
   anchor.remove();
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => URL.revokeObjectURL(url), OBJECT_URL_REVOKE_DELAY_MS);
 }
 
 /**

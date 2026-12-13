@@ -225,7 +225,7 @@ Widget _wrapScreen({
   required Future<ShellPermissions> Function() permissionsFuture,
   Bot? bot,
   bool online = true,
-  Stream<String>? pushStream,
+  Stream<CollabPushEvent>? pushStream,
 }) {
   final resolvedBot = bot ??
       Bot(
@@ -246,7 +246,7 @@ Widget _wrapScreen({
       shellPermissionsProvider.overrideWith((ref) => permissionsFuture()),
       collabOnlineProvider.overrideWithValue(online),
       collabPushRefreshProvider.overrideWith(
-        (ref) => pushStream ?? const Stream<String>.empty(),
+        (ref) => pushStream ?? const Stream<CollabPushEvent>.empty(),
       ),
     ],
     child: MaterialApp(
@@ -388,7 +388,7 @@ void main() {
         expect(find.byKey(const Key('screen-state-error')), findsOneWidget);
         expect(deniedRepo.listCalls, equals(0));
 
-        final pushCtrl = StreamController<String>.broadcast();
+        final pushCtrl = StreamController<CollabPushEvent>.broadcast();
         addTearDown(pushCtrl.close);
         final repo = _FakeDmsRepository();
 
@@ -412,13 +412,27 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.byKey(const Key('peer-grant-revoke')), findsNothing);
 
-        // A12: Background push refresh does not flash loading skeleton
+        // A12 & R2-1 & optional sibling: Background push refreshes without flashing loading or clobbering edited maxInboundPerHour
+        await tester.enterText(
+          find.byKey(const Key('peer-max-inbound')),
+          '42',
+        );
         final before = repo.listCalls;
-        pushCtrl.add('dm.message.created');
+        pushCtrl.add(const CollabPushEvent(1, 'dm.message.created'));
         await tester.pump();
         expect(find.byKey(const Key('screen-state-loading')), findsNothing);
         await tester.pumpAndSettle();
-        expect(repo.listCalls, greaterThan(before));
+        expect(repo.listCalls, equals(before + 1));
+        expect(
+          tester
+              .widget<HugoTextField>(find.byKey(const Key('peer-max-inbound')))
+              .controller
+              ?.text,
+          equals('42'),
+        );
+        pushCtrl.add(const CollabPushEvent(2, 'dm.message.created'));
+        await tester.pumpAndSettle();
+        expect(repo.listCalls, equals(before + 2));
 
         // Offline & error states
         await tester.pumpWidget(

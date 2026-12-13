@@ -575,7 +575,7 @@ describe('UIF-WEB-SHELL router, auth guard, navigation, permissions, and 5 scree
       '/settings/kv',
       '/calendar',
       '/runs/01J0SEED000000000000RVN002/prompt-pack',
-      '/routines/01J0SEED000000000000RTN001/runs/01J0000000000000000000FR01',
+      '/routines/01J0SEED000000000000RTN001/runs/ea2535336b5404f958fd58f601c50a0d',
     ];
     for (const p of deniedPaths) {
       const hist = createMemoryHistory({ initialEntries: [p] });

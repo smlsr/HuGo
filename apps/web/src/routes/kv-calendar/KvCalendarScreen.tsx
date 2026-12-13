@@ -24,7 +24,7 @@ type KVNamespace = components['schemas']['KVNamespace'];
 type KVValueType = components['schemas']['KVValueType'];
 type CalendarNow = components['schemas']['CalendarNow'];
 type CalendarEvent = components['schemas']['CalendarEvent'];
-type CalendarEventKind = components['schemas']['CalendarEventKind'];
+type CalendarEventWritableKind = components['schemas']['CalendarEventWritableKind'];
 
 type CalendarRange = 'day' | 'week' | 'month';
 
@@ -34,7 +34,7 @@ const CREATABLE_KINDS = [
   'deadline',
   'reminder',
   'block',
-] as const satisfies readonly CalendarEventKind[];
+] as const satisfies readonly CalendarEventWritableKind[];
 
 function defaultStartsAtIso(): string {
   const nextHour = new Date(Date.now() + 60 * 60 * 1000);
@@ -206,7 +206,7 @@ export function KvCalendarScreen({
 
   const [calendarRange, setCalendarRange] = useState<CalendarRange>('week');
   const [newEventOpen, setNewEventOpen] = useState<boolean>(false);
-  const [newEventKind, setNewEventKind] = useState<CalendarEventKind>('reminder');
+  const [newEventKind, setNewEventKind] = useState<CalendarEventWritableKind>('reminder');
   const [newEventTitle, setNewEventTitle] = useState<string>('');
   const [newEventStartsAt, setNewEventStartsAt] = useState<string>(() => defaultStartsAtIso());
   const [newEventNotes, setNewEventNotes] = useState<string>('');
@@ -323,7 +323,7 @@ export function KvCalendarScreen({
     [events, selectedEventId],
   );
 
-  // Sync controlled calendar edit inputs whenever selected event or version changes (C5).
+  // Sync controlled calendar edit inputs whenever selected event ID or version changes (C5, R2-13).
   useEffect(() => {
     if (selectedEvent) {
       setEditEventTitle(selectedEvent.title);
@@ -332,7 +332,7 @@ export function KvCalendarScreen({
       setEditEventTitle('');
       setEditEventNotes('');
     }
-  }, [selectedEvent?.id, selectedEvent?.version, selectedEvent]);
+  }, [selectedEventId, selectedEvent?.version]);
 
   const selectEntryForEdit = (entry: KVEntry) => {
     setCreatingNewKv(false);
@@ -1019,7 +1019,7 @@ export function KvCalendarScreen({
                       <select
                         aria-label="Event kind"
                         value={newEventKind}
-                        onChange={(e) => setNewEventKind(e.target.value as CalendarEventKind)}
+                        onChange={(e) => setNewEventKind(e.target.value as CalendarEventWritableKind)}
                         className="border px-2 py-1 text-xs"
                       >
                         {CREATABLE_KINDS.map((kind) => (

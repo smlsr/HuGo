@@ -129,7 +129,9 @@ class _FakeCalendarRepository implements CalendarRepository {
   Future<CalendarEvent> createEvent(CalendarEventCreateRequest request) async {
     final created = CalendarEvent(
       id: '01J0SEED000000000000EVT099',
-      kind: request.kind,
+      kind: CalendarEventKind.values.firstWhere(
+        (k) => k.value == request.kind.value,
+      ),
       title: request.title,
       startsAt: request.startsAt,
       timezone: request.timezone ?? now.timezone,
@@ -172,20 +174,28 @@ class _FakeTransfersRepository implements TransfersAndAttachmentsRepository {
     List<Attachment>? attachments,
     List<Attachment>? standingAttachments,
     this.routineOutput,
+    Map<String, RoutineRunOutput>? routineOutputsByFire,
   })  : transfers = transfers ?? <RunTransfer>[],
         attachments = attachments ?? <Attachment>[],
-        standingAttachments = standingAttachments ?? <Attachment>[];
+        standingAttachments = standingAttachments ?? <Attachment>[],
+        routineOutputsByFire =
+            routineOutputsByFire ?? const <String, RoutineRunOutput>{};
 
   final List<RunTransfer> transfers;
   final List<Attachment> attachments;
   final List<Attachment> standingAttachments;
   final RoutineRunOutput? routineOutput;
+  final Map<String, RoutineRunOutput> routineOutputsByFire;
   final String runBotId = CollabIds.botAtlas;
   int getRunCalls = 0;
   int listRunTransfersCalls = 0;
   int listRunAttachmentsCalls = 0;
   int createTransferCalls = 0;
+  int transferBotCalls = 0;
   int downloadCalls = 0;
+  final List<TransferBotTasksRequest> transferBotRequests =
+      <TransferBotTasksRequest>[];
+  final List<String> fetchedFireIds = <String>[];
   final List<List<AddAttachmentRequest>> putStandingPayloads =
       <List<AddAttachmentRequest>>[];
 
@@ -233,6 +243,8 @@ class _FakeTransfersRepository implements TransfersAndAttachmentsRepository {
     String botId,
     TransferBotTasksRequest request,
   ) async {
+    transferBotCalls += 1;
+    transferBotRequests.add(request);
     final item = RunTransfer(
       id: '01J0SEED000000000000TRF002',
       runId: CollabIds.run2,
@@ -303,6 +315,9 @@ class _FakeTransfersRepository implements TransfersAndAttachmentsRepository {
     String routineId,
     String fireId,
   ) async {
+    fetchedFireIds.add(fireId);
+    final mapped = routineOutputsByFire[fireId];
+    if (mapped != null) return mapped;
     return routineOutput ??
         RoutineRunOutput(
           routineId: routineId,
@@ -457,7 +472,7 @@ void main() {
                   ]),
                 ),
                 collabPushRefreshProvider.overrideWith(
-                  (ref) => const Stream<String>.empty(),
+                  (ref) => const Stream<CollabPushEvent>.empty(),
                 ),
               ],
               child: MaterialApp(
@@ -501,6 +516,18 @@ void main() {
           // X12: Resumed status labeled "Resumed" (never "Completed")
           expect(find.text('Resumed'), findsWidgets);
           expect(find.text('Completed'), findsNothing);
+
+          // R2-3: bot-transfer-all opens transfer sheet in bot scope and dispatches batch transfer
+          await tester.tap(find.byKey(const Key('bot-transfer-all')));
+          await tester.pumpAndSettle();
+          expect(find.text('Confirm move all tasks'), findsOneWidget);
+          await tester.tap(find.byKey(const Key('run-transfer-confirm')));
+          await tester.pumpAndSettle();
+          expect(repo.transferBotCalls, equals(1));
+          expect(
+            repo.transferBotRequests.first.targetDeviceId,
+            equals(CollabIds.device1),
+          );
 
           // A15: Run attachment real upload + download + delete
           await tester.tap(find.byKey(const Key('run-attachment-add')));
@@ -571,7 +598,7 @@ void main() {
                   ),
                 ),
                 collabPushRefreshProvider.overrideWith(
-                  (ref) => const Stream<String>.empty(),
+                  (ref) => const Stream<CollabPushEvent>.empty(),
                 ),
               ],
               child: MaterialApp(
@@ -618,7 +645,7 @@ void main() {
                   ),
                 ),
                 collabPushRefreshProvider.overrideWith(
-                  (ref) => const Stream<String>.empty(),
+                  (ref) => const Stream<CollabPushEvent>.empty(),
                 ),
               ],
               child: MaterialApp(
@@ -661,7 +688,7 @@ void main() {
                   ),
                 ),
                 collabPushRefreshProvider.overrideWith(
-                  (ref) => const Stream<String>.empty(),
+                  (ref) => const Stream<CollabPushEvent>.empty(),
                 ),
               ],
               child: MaterialApp(
@@ -758,7 +785,7 @@ void main() {
                   ]),
                 ),
                 collabPushRefreshProvider.overrideWith(
-                  (ref) => const Stream<String>.empty(),
+                  (ref) => const Stream<CollabPushEvent>.empty(),
                 ),
               ],
               child: MaterialApp(
@@ -804,6 +831,110 @@ void main() {
           await tester.tap(find.byKey(const Key('kv-conflict-reload')));
           await tester.pumpAndSettle();
           expect(find.byKey(const Key('kv-conflict-alert')), findsNothing);
+        },
+      );
+
+      testWidgets(
+        'CAP-COLLAB-UI-05 R2-3 & R2-12: bot-transfer-all works without runId (Host server placement) and didUpdateWidget reloads when fireId changes',
+        (WidgetTester tester) async {
+          tester.view.physicalSize = const Size(1000, 1400);
+          tester.view.devicePixelRatio = 1.0;
+          addTearDown(() {
+            tester.view.resetPhysicalSize();
+            tester.view.resetDevicePixelRatio();
+          });
+
+          final repo = _FakeTransfersRepository(
+            routineOutputsByFire: <String, RoutineRunOutput>{
+              CollabIds.fireWithRun: RoutineRunOutput(
+                routineId: CollabIds.routine1,
+                fireId: CollabIds.fireWithRun,
+                runId: CollabIds.run2,
+                sentinel: ReplySentinel.none,
+                summary: 'First fire completed.',
+                attachments: const <Attachment>[],
+              ),
+              CollabIds.fireWithoutRun: RoutineRunOutput(
+                routineId: CollabIds.routine1,
+                fireId: CollabIds.fireWithoutRun,
+                runId: null,
+                sentinel: ReplySentinel.silent,
+                summary: 'Second fire has no run.',
+                attachments: const <Attachment>[],
+              ),
+            },
+          );
+
+          Widget buildHost({String? routineId, String? fireId}) {
+            return ProviderScope(
+              overrides: [
+                transfersAndAttachmentsRepositoryProvider.overrideWithValue(repo),
+                shellPermissionsProvider.overrideWith(
+                  (ref) async => _perms(
+                    const <String>[
+                      'run:read',
+                      'run:transfer',
+                      'attachment:read',
+                    ],
+                  ),
+                ),
+                collabPushRefreshProvider.overrideWith(
+                  (ref) => const Stream<CollabPushEvent>.empty(),
+                ),
+              ],
+              child: MaterialApp(
+                theme: HugoTheme.build(mode: HugoThemeMode.light),
+                home: Scaffold(
+                  body: RunTransferAttachmentsScreen(
+                    botId: CollabIds.botAtlas,
+                    routineId: routineId,
+                    fireId: fireId,
+                  ),
+                ),
+              ),
+            );
+          }
+
+          // R2-3: botId-only screen enables bot-transfer-all immediately on load
+          await tester.pumpWidget(
+            buildHost(
+              routineId: CollabIds.routine1,
+              fireId: CollabIds.fireWithRun,
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          final botBtn = tester.widget<HugoButton>(
+            find.byKey(const Key('bot-transfer-all')),
+          );
+          expect(botBtn.onPressed, isNotNull);
+          await tester.tap(find.byKey(const Key('bot-transfer-all')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Host server'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const Key('run-transfer-confirm')));
+          await tester.pumpAndSettle();
+          expect(repo.transferBotCalls, equals(1));
+          expect(
+            repo.transferBotRequests.first.targetPlacement,
+            equals(RunTransferPlacement.host),
+          );
+          expect(repo.transferBotRequests.first.targetDeviceId, isNull);
+
+          // R2-12: Re-pumping same widget tree with new fireId reloads routine output cleanly
+          expect(repo.fetchedFireIds, equals(<String>[CollabIds.fireWithRun]));
+          await tester.pumpWidget(
+            buildHost(
+              routineId: CollabIds.routine1,
+              fireId: CollabIds.fireWithoutRun,
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(
+            repo.fetchedFireIds,
+            equals(<String>[CollabIds.fireWithRun, CollabIds.fireWithoutRun]),
+          );
+          expect(find.byKey(const Key('routine-output-no-run')), findsOneWidget);
         },
       );
     },

@@ -25,7 +25,6 @@ String peerDeliveryStatusLabel(PeerDelivery? delivery) {
     case null:
       return 'Delivered';
     case PeerDelivery.pendingApproval:
-    case PeerDelivery.held:
       return 'Waiting for approval';
     case PeerDelivery.refused:
       return 'Refused';
@@ -128,7 +127,9 @@ class _AgentDmsScreenState extends ConsumerState<AgentDmsScreen> {
       }
 
       if (!mounted) return;
-      if (policy != null) {
+      if (policy != null &&
+          (!background ||
+              policy.maxInboundPerHour != _policy?.maxInboundPerHour)) {
         _maxInboundCtrl.text = '${policy.maxInboundPerHour ?? 20}';
       }
       setState(() {
@@ -306,7 +307,7 @@ class _AgentDmsScreenState extends ConsumerState<AgentDmsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    ref.listen<AsyncValue<String>>(collabPushRefreshProvider, (_, next) {
+    ref.listen<AsyncValue<CollabPushEvent>>(collabPushRefreshProvider, (_, next) {
       if (next.hasValue && mounted) {
         _load(background: true);
       }

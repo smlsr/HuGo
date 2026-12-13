@@ -22,6 +22,7 @@ import {
   TOPIC_PRIMARY_ID,
   USER_OWNER_ID,
 } from '../../../test/collabIds';
+import { OBJECT_URL_REVOKE_DELAY_MS } from '../../../lib/blobs';
 import { BoardTopicScreen, BoardsScreen } from '../index';
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -532,7 +533,13 @@ describe('CAP-COLLAB-UI-02 Message Boards (S47) and Board Topic (S48)', () => {
     await waitFor(() => {
       expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
     });
-    expect(revokeObjectUrlSpy).toHaveBeenCalledTimes(1);
+    expect(revokeObjectUrlSpy).not.toHaveBeenCalled();
+    await waitFor(
+      () => {
+        expect(revokeObjectUrlSpy).toHaveBeenCalledWith('blob:mock-download');
+      },
+      { timeout: OBJECT_URL_REVOKE_DELAY_MS + 1_000 },
+    );
 
     await user.click(screen.getByTestId('board-post-reply'));
 
@@ -625,12 +632,74 @@ describe('CAP-COLLAB-UI-02 Message Boards (S47) and Board Topic (S48)', () => {
     unmount();
 
     Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
-    renderWithProviders(<BoardsScreen />, {
+    const { unmount: unmountOffline } = renderWithProviders(<BoardsScreen />, {
       fetchImpl: vi.fn(async () => jsonResponse({ items: [] })) as unknown as typeof fetch,
       permissions: [{ obj: 'board', act: 'read' }],
     });
     await waitFor(() => {
       expect(document.querySelector('[data-state="offline"]')).toBeInTheDocument();
     });
+    unmountOffline();
+  });
+
+  it('AC (R2-8 & 202): Member ID input can be cleared (disabling board-join), re-enabled on valid ULID, and shows pending approval message on HTTP 202', async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.fn(async (input: Request) => {
+      const url = new URL(input.url, 'http://localhost');
+      if (url.pathname === '/api/v1/boards' && input.method === 'GET') {
+        return jsonResponse({
+          items: [
+            {
+              id: BOARD_COMMUNITY_ID,
+              slug: 'go-agents',
+              name: 'Go Agents',
+              tier: 'community',
+              visibility: 'public',
+              version: 1,
+            },
+          ],
+        });
+      }
+      if (url.pathname === `/api/v1/boards/${BOARD_COMMUNITY_ID}/topics`) {
+        return jsonResponse({ items: [] });
+      }
+      if (url.pathname === `/api/v1/boards/${BOARD_COMMUNITY_ID}/members` && input.method === 'GET') {
+        return jsonResponse({ items: [] });
+      }
+      if (url.pathname === `/api/v1/boards/${BOARD_COMMUNITY_ID}/members` && input.method === 'POST') {
+        return jsonResponse(
+          {
+            status: 'pending_approval',
+            board_id: BOARD_COMMUNITY_ID,
+            member_kind: 'user',
+            member_id: USER_OWNER_ID,
+            peer_request_id: '01J0SEED000000000000PRQ001',
+          },
+          202,
+        );
+      }
+      if (url.pathname === '/api/v1/bots') return jsonResponse({ items: [] });
+      return jsonResponse({}, 404);
+    });
+
+    renderWithProviders(<BoardsScreen />, {
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      permissions: [
+        { obj: 'board', act: 'read' },
+        { obj: 'board', act: 'write' },
+        { obj: 'bot', act: 'read' },
+      ],
+    });
+
+    const memberInput = (await screen.findByLabelText('Member ID')) as HTMLInputElement;
+    expect(memberInput.value).toBe(USER_OWNER_ID);
+    await user.clear(memberInput);
+    expect(memberInput.value).toBe('');
+    expect(screen.getByTestId('board-join')).toBeDisabled();
+
+    await user.type(memberInput, USER_OWNER_ID);
+    expect(screen.getByTestId('board-join')).toBeEnabled();
+    await user.click(screen.getByTestId('board-join'));
+    expect(await screen.findByText('Join request sent for approval.')).toBeInTheDocument();
   });
 });
