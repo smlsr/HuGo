@@ -97,6 +97,10 @@ function parseApprovalIdFromLocation(hash: string, searchStr: string): string | 
     const val = decodeURIComponent(cleanHash.slice('card='.length)).trim();
     if (val !== '') return val;
   }
+  if (cleanHash.startsWith('card:')) {
+    const val = decodeURIComponent(cleanHash.slice('card:'.length)).trim();
+    if (val !== '') return val;
+  }
   if (searchStr) {
     const params = new URLSearchParams(searchStr);
     const val = params.get('approvalId')?.trim();

@@ -46,7 +46,12 @@ const (
 	WaitKindAskUser  = "ask_user"
 	WaitKindSecret   = "request_secret"
 	WaitKindSignIn   = "request_sign_in"
+	WaitKindTransfer = "transfer"
 )
+
+// StatusTransferring marks a run checkpoint parked specifically for voluntary
+// host <-> companion transfer (CR-018, D-080).
+const StatusTransferring loop.RunStatus = "transferring"
 
 // Checkpoint is the JSON-serializable state persisted when a run enters
 // waiting_approval or waiting_user. It NEVER stores raw secret values.
@@ -72,9 +77,11 @@ type Checkpoint struct {
 	PendingSummary   string                `json:"pending_summary,omitempty"`
 	RemainingCalls   []ports.ToolCall      `json:"remaining_calls,omitempty"`
 
-	PinnedModels  registry.ModelRoles          `json:"pinned_models"`
-	AuthType      string                       `json:"auth_type"`
-	RoleAuthTypes map[registry.RoleName]string `json:"role_auth_types,omitempty"`
+	PinnedModels     registry.ModelRoles          `json:"pinned_models"`
+	AuthType         string                       `json:"auth_type"`
+	RoleAuthTypes    map[registry.RoleName]string `json:"role_auth_types,omitempty"`
+	PromptPackSHA    string                       `json:"prompt_pack_sha,omitempty"`
+	TransferEnvelope string                       `json:"transfer_envelope,omitempty"`
 
 	Step          int              `json:"step"`
 	StepsExecuted int              `json:"steps_executed"`
@@ -768,16 +775,22 @@ func normalizeAndValidateCheckpoint(cp Checkpoint, acct string, now time.Time) (
 	if out.RunID == "" || out.BotID == "" || out.ConversationID == "" {
 		return Checkpoint{}, fmt.Errorf("%w: run_id, bot_id, and conversation_id are required", ErrInvalidCheckpoint)
 	}
-	if out.Status != loop.StatusWaitingApproval && out.Status != loop.StatusWaitingUser {
-		return Checkpoint{}, fmt.Errorf("%w: status must be waiting_approval or waiting_user, got %q", ErrInvalidCheckpoint, out.Status)
+	if out.Status == loop.StatusRunning {
+		out.Status = StatusTransferring
+	}
+	if out.Status != loop.StatusWaitingApproval && out.Status != loop.StatusWaitingUser && out.Status != StatusTransferring {
+		return Checkpoint{}, fmt.Errorf("%w: status must be waiting_approval, waiting_user, or transferring, got %q", ErrInvalidCheckpoint, out.Status)
 	}
 	if out.WaitID == "" {
 		return Checkpoint{}, fmt.Errorf("%w: wait_id is required", ErrInvalidCheckpoint)
 	}
 	if out.WaitKind == "" {
-		if out.Status == loop.StatusWaitingApproval {
+		switch out.Status {
+		case loop.StatusWaitingApproval:
 			out.WaitKind = WaitKindApproval
-		} else {
+		case StatusTransferring:
+			out.WaitKind = WaitKindTransfer
+		default:
 			out.WaitKind = WaitKindAskUser
 		}
 	}
@@ -787,7 +800,7 @@ func normalizeAndValidateCheckpoint(cp Checkpoint, acct string, now time.Time) (
 	if strings.TrimSpace(out.Context.Model) == "" {
 		out.Context.Model = out.PinnedModels.Main.Model
 	}
-	if strings.TrimSpace(out.PendingCall.ID) == "" || strings.TrimSpace(out.PendingCall.Name) == "" {
+	if out.Status != StatusTransferring && (strings.TrimSpace(out.PendingCall.ID) == "" || strings.TrimSpace(out.PendingCall.Name) == "") {
 		return Checkpoint{}, fmt.Errorf("%w: pending_call id and name are required", ErrInvalidCheckpoint)
 	}
 	if out.MaxSteps <= 0 {

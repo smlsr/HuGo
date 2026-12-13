@@ -22,6 +22,12 @@ class Run {
 
      this.id,
 
+     this.taskName,
+
+     this.taskSlug,
+
+     this.promptPackSha,
+
      this.botId,
 
      this.conversationId,
@@ -60,6 +66,45 @@ class Run {
 
 
   final String? id;
+
+
+
+      /// Human task name when the run is a named task (CR-018).
+  @JsonKey(
+    
+    name: r'task_name',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? taskName;
+
+
+
+      /// Task slug; the run is addressable as `@handle/task_slug`.
+  @JsonKey(
+    
+    name: r'task_slug',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? taskSlug;
+
+
+
+      /// sha256 of the prompt pack the run used (CR-018).
+  @JsonKey(
+    
+    name: r'prompt_pack_sha',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? promptPackSha;
 
 
 
@@ -241,6 +286,9 @@ class Run {
     @override
     bool operator ==(Object other) => identical(this, other) || other is Run &&
       other.id == id &&
+      other.taskName == taskName &&
+      other.taskSlug == taskSlug &&
+      other.promptPackSha == promptPackSha &&
       other.botId == botId &&
       other.conversationId == conversationId &&
       other.origin == origin &&
@@ -259,6 +307,9 @@ class Run {
     @override
     int get hashCode =>
         id.hashCode +
+        taskName.hashCode +
+        taskSlug.hashCode +
+        promptPackSha.hashCode +
         botId.hashCode +
         conversationId.hashCode +
         origin.hashCode +

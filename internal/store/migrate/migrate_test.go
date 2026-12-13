@@ -47,6 +47,17 @@ var expectedCloudMigrations = []struct {
 	{13, "0013_product_capabilities.sql"},
 	{16, "0016_model_profiles_and_selection_policy.sql"},
 	{17, "0017_usage_metering_tags.sql"},
+	{18, "0018_auth_web_loopback.sql"},
+	{19, "0019_token_policies_and_reauth.sql"},
+	{20, "0020_google_jit_oidc.sql"},
+	{21, "0021_user_profiles.sql"},
+	{22, "0022_universal_notifications.sql"},
+	{23, "0023_platform_admin.sql"},
+	{24, "0024_prompt_registry.sql"},
+	{25, "0025_task_transfer_attachments.sql"},
+	{26, "0026_kv_calendar.sql"},
+	{27, "0027_agent_addressing_peer_dm.sql"},
+	{28, "0028_message_boards.sql"},
 }
 
 var expectedBotMigrations = []struct {
@@ -59,6 +70,11 @@ var expectedBotMigrations = []struct {
 	{5, "0005_product_capabilities.sql"},
 	{6, "0006_local_model_profiles.sql"},
 	{7, "0007_local_usage_tags.sql"},
+	{8, "0008_prompt_registry.sql"},
+	{9, "0009_task_transfer_attachments.sql"},
+	{10, "0010_kv_calendar.sql"},
+	{11, "0011_agent_addressing_peer_dm.sql"},
+	{12, "0012_message_boards.sql"},
 }
 
 var expectedBotTables = []string{
@@ -111,6 +127,19 @@ var expectedBotTables = []string{
 	"account_model_policies",
 	"model_selection_receipts",
 	"local_usage_events",
+	"prompt_overrides",
+	"prompt_renders",
+	"run_transfers",
+	"task_attachments",
+	"kv_entries",
+	"calendar_events",
+	"calendar_reminders",
+	"conversation_participants",
+	"peer_requests",
+	"peer_grants",
+	"board_topics",
+	"board_posts",
+	"peer_guard_ledger",
 }
 
 func repoRoot(t *testing.T) string {

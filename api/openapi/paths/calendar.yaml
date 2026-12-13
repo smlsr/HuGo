@@ -1,0 +1,599 @@
+/api/v1/calendar/now:
+  get:
+    operationId: getCalendarNow
+    tags:
+    - calendar
+    summary: Get the current date, time and upcoming agenda
+    description: |
+      Returns the facts the `turn.clock` and `turn.calendar` slots inject (`D-079`): now, resolved timezone and its source, UTC offset, local date and time, day of week, ISO week, business-day flags and the upcoming agenda (native entries plus projected routine fires, check-backs and assignment deadlines).
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-MEM-KV-CALENDAR-02
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: calendar
+      act: read
+    parameters:
+    - name: tz
+      in: query
+      required: false
+      description: 'IANA timezone override (default chain: task -> bot -> user profile -> account -> UTC).'
+      schema:
+        type: string
+      example: America/New_York
+    - name: bot_id
+      in: query
+      required: false
+      description: Bot ULID.
+      schema:
+        type: string
+      example: 01J000000000000000000AT1A5
+    - name: window_hours
+      in: query
+      required: false
+      description: Upcoming window size in hours (default 48).
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 336
+      example: 48
+    responses:
+      '200':
+        description: Get the current date, time and upcoming agenda.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/CalendarNow
+            examples:
+              response:
+                summary: Get the current date, time and upcoming agenda
+                value:
+                  now: '2026-12-12T14:00:00Z'
+                  timezone: America/New_York
+                  timezone_source: bot
+                  utc_offset: -05:00
+                  local_date: '2026-12-12'
+                  local_time: 09:00
+                  day_of_week: Saturday
+                  iso_week: 50
+                  is_business_day: false
+                  next_business_day: '2026-12-14'
+                  window_start: '2026-12-12T14:00:00Z'
+                  window_end: '2026-12-14T14:00:00Z'
+                  upcoming:
+                  - id: 01J0000000000000000000CE01
+                    account_id: 01J00000000000000000000A01
+                    bot_id: 01J000000000000000000AT1A5
+                    routine_id: 01J0000000000000000000RT01
+                    kind: routine_fire
+                    projected: true
+                    title: Weekly pipeline review
+                    starts_at: '2026-12-14T14:00:00Z'
+                    all_day: false
+                    timezone: America/New_York
+                    rrule: FREQ=WEEKLY;BYDAY=MO
+                    wake: true
+                    remind_before_minutes:
+                    - 30
+                    attendees:
+                    - '@atlas'
+                    status: scheduled
+                    source: routine
+                    trust: trusted
+                    version: 1
+                    created_at: '2026-12-12T14:00:00Z'
+                    updated_at: '2026-12-12T14:00:00Z'
+                    next_occurrence_at: '2026-12-14T14:00:00Z'
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+/api/v1/calendar/events:
+  get:
+    operationId: listCalendarEvents
+    tags:
+    - calendar
+    summary: List the calendar timeline
+    description: |
+      Lists native entries and (by default) projected items in a window, recurrences expanded, optionally for one bot.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-MEM-KV-CALENDAR-02
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: calendar
+      act: read
+    parameters:
+    - name: from
+      in: query
+      required: false
+      description: Window start (inclusive).
+      schema:
+        type: string
+        format: date-time
+      example: '2026-12-12T14:00:00Z'
+    - name: to
+      in: query
+      required: false
+      description: Window end (exclusive).
+      schema:
+        type: string
+        format: date-time
+      example: '2026-12-19T14:00:00Z'
+    - name: bot_id
+      in: query
+      required: false
+      description: Bot ULID.
+      schema:
+        type: string
+      example: 01J000000000000000000AT1A5
+    - name: kind
+      in: query
+      required: false
+      description: Filter by entry kind.
+      schema:
+        $ref: ../hugo.v1.yaml#/components/schemas/CalendarEventKind
+      example: reminder
+    - name: include_projected
+      in: query
+      required: false
+      description: Include projected routine fires, check-backs and assignment deadlines (default true).
+      schema:
+        type: boolean
+      example: true
+    - $ref: ../hugo.v1.yaml#/components/parameters/Cursor
+    - $ref: ../hugo.v1.yaml#/components/parameters/Limit
+    responses:
+      '200':
+        description: List the calendar timeline.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/CalendarEventList
+            examples:
+              response:
+                summary: List the calendar timeline
+                value:
+                  items:
+                  - id: 01J0000000000000000000CE01
+                    account_id: 01J00000000000000000000A01
+                    bot_id: 01J000000000000000000AT1A5
+                    routine_id: 01J0000000000000000000RT01
+                    kind: routine_fire
+                    projected: true
+                    title: Weekly pipeline review
+                    starts_at: '2026-12-14T14:00:00Z'
+                    all_day: false
+                    timezone: America/New_York
+                    rrule: FREQ=WEEKLY;BYDAY=MO
+                    wake: true
+                    remind_before_minutes:
+                    - 30
+                    attendees:
+                    - '@atlas'
+                    status: scheduled
+                    source: routine
+                    trust: trusted
+                    version: 1
+                    created_at: '2026-12-12T14:00:00Z'
+                    updated_at: '2026-12-12T14:00:00Z'
+                    next_occurrence_at: '2026-12-14T14:00:00Z'
+                  - id: 01J0000000000000000000CE02
+                    account_id: 01J00000000000000000000A01
+                    bot_id: 01J000000000000000000AT1A5
+                    kind: reminder
+                    projected: false
+                    title: Send renewal quote to Globex
+                    starts_at: '2026-12-15T15:00:00Z'
+                    all_day: false
+                    timezone: America/New_York
+                    wake: true
+                    remind_before_minutes:
+                    - 30
+                    attendees:
+                    - '@atlas'
+                    status: scheduled
+                    source: native
+                    trust: trusted
+                    version: 1
+                    created_at: '2026-12-12T14:00:00Z'
+                    updated_at: '2026-12-12T14:00:00Z'
+                    next_occurrence_at: '2026-12-15T15:00:00Z'
+                    linked_conversation_id: 01J00000000000000000000C01
+                  next_cursor: ''
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+  post:
+    operationId: createCalendarEvent
+    tags:
+    - calendar
+    summary: Create a calendar entry
+    description: |
+      Creates a native `event`, `milestone`, `deadline`, `reminder` or `block`. `wake: true` creates a `once` routine trigger so the bot is woken at `starts_at` (the `check_back` tool is `calendar_create(kind=reminder, wake=true)`).
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-MEM-KV-CALENDAR-02
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: calendar
+      act: write
+    parameters:
+    - $ref: ../hugo.v1.yaml#/components/parameters/IdempotencyKey
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: ../hugo.v1.yaml#/components/schemas/CalendarEventCreateRequest
+          examples:
+            request:
+              summary: Create a calendar entry
+              value:
+                kind: reminder
+                title: Send renewal quote to Globex
+                bot_id: 01J000000000000000000AT1A5
+                starts_at: '2026-12-15T15:00:00Z'
+                timezone: America/New_York
+                wake: true
+                remind_before_minutes:
+                - 60
+                linked_conversation_id: 01J00000000000000000000C01
+    responses:
+      '201':
+        description: Create a calendar entry.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/CalendarEvent
+            examples:
+              response:
+                summary: Create a calendar entry
+                value:
+                  id: 01J0000000000000000000CE02
+                  account_id: 01J00000000000000000000A01
+                  bot_id: 01J000000000000000000AT1A5
+                  kind: reminder
+                  projected: false
+                  title: Send renewal quote to Globex
+                  starts_at: '2026-12-15T15:00:00Z'
+                  all_day: false
+                  timezone: America/New_York
+                  wake: true
+                  remind_before_minutes:
+                  - 30
+                  attendees:
+                  - '@atlas'
+                  status: scheduled
+                  source: native
+                  trust: trusted
+                  version: 1
+                  created_at: '2026-12-12T14:00:00Z'
+                  updated_at: '2026-12-12T14:00:00Z'
+                  next_occurrence_at: '2026-12-15T15:00:00Z'
+                  linked_conversation_id: 01J00000000000000000000C01
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '409':
+        $ref: ../hugo.v1.yaml#/components/responses/Conflict
+      '422':
+        $ref: ../hugo.v1.yaml#/components/responses/Validation
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+/api/v1/calendar/events/{eventId}:
+  get:
+    operationId: getCalendarEvent
+    tags:
+    - calendar
+    summary: Get a calendar entry
+    description: |
+      Returns one native calendar entry.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-MEM-KV-CALENDAR-02
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: calendar
+      act: read
+    parameters:
+    - name: eventId
+      in: path
+      required: true
+      description: Calendar event ULID.
+      schema:
+        type: string
+      example: 01J0000000000000000000CE01
+    responses:
+      '200':
+        description: Get a calendar entry.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/CalendarEvent
+            examples:
+              response:
+                summary: Get a calendar entry
+                value:
+                  id: 01J0000000000000000000CE02
+                  account_id: 01J00000000000000000000A01
+                  bot_id: 01J000000000000000000AT1A5
+                  kind: reminder
+                  projected: false
+                  title: Send renewal quote to Globex
+                  starts_at: '2026-12-15T15:00:00Z'
+                  all_day: false
+                  timezone: America/New_York
+                  wake: true
+                  remind_before_minutes:
+                  - 30
+                  attendees:
+                  - '@atlas'
+                  status: scheduled
+                  source: native
+                  trust: trusted
+                  version: 1
+                  created_at: '2026-12-12T14:00:00Z'
+                  updated_at: '2026-12-12T14:00:00Z'
+                  next_occurrence_at: '2026-12-15T15:00:00Z'
+                  linked_conversation_id: 01J00000000000000000000C01
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+  patch:
+    operationId: updateCalendarEvent
+    tags:
+    - calendar
+    summary: Update a calendar entry
+    description: |
+      Updates a native entry with optimistic concurrency. Projected and mirrored entries are read-only (`409`).
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-MEM-KV-CALENDAR-02
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: calendar
+      act: write
+    parameters:
+    - name: eventId
+      in: path
+      required: true
+      description: Calendar event ULID.
+      schema:
+        type: string
+      example: 01J0000000000000000000CE01
+    - $ref: ../hugo.v1.yaml#/components/parameters/IdempotencyKey
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: ../hugo.v1.yaml#/components/schemas/CalendarEventUpdateRequest
+          examples:
+            request:
+              summary: Update a calendar entry
+              value:
+                title: Send renewal quote to Globex (v2)
+                starts_at: '2026-12-15T16:00:00Z'
+                expected_version: 1
+    responses:
+      '200':
+        description: Update a calendar entry.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/CalendarEvent
+            examples:
+              response:
+                summary: Update a calendar entry
+                value:
+                  id: 01J0000000000000000000CE02
+                  account_id: 01J00000000000000000000A01
+                  bot_id: 01J000000000000000000AT1A5
+                  kind: reminder
+                  projected: false
+                  title: Send renewal quote to Globex
+                  starts_at: '2026-12-15T15:00:00Z'
+                  all_day: false
+                  timezone: America/New_York
+                  wake: true
+                  remind_before_minutes:
+                  - 30
+                  attendees:
+                  - '@atlas'
+                  status: scheduled
+                  source: native
+                  trust: trusted
+                  version: 2
+                  created_at: '2026-12-12T14:00:00Z'
+                  updated_at: '2026-12-12T14:00:00Z'
+                  next_occurrence_at: '2026-12-15T15:00:00Z'
+                  linked_conversation_id: 01J00000000000000000000C01
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '409':
+        $ref: ../hugo.v1.yaml#/components/responses/Conflict
+      '422':
+        $ref: ../hugo.v1.yaml#/components/responses/Validation
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+/api/v1/calendar/events/{eventId}/cancel:
+  post:
+    operationId: cancelCalendarEvent
+    tags:
+    - calendar
+    summary: Cancel a calendar entry
+    description: |
+      Cancels a native entry, its future occurrences, pending reminders and its wake trigger.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-MEM-KV-CALENDAR-02
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: calendar
+      act: write
+    parameters:
+    - name: eventId
+      in: path
+      required: true
+      description: Calendar event ULID.
+      schema:
+        type: string
+      example: 01J0000000000000000000CE01
+    - $ref: ../hugo.v1.yaml#/components/parameters/IdempotencyKey
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: ../hugo.v1.yaml#/components/schemas/CalendarCancelRequest
+          examples:
+            request:
+              summary: Cancel a calendar entry
+              value:
+                reason: Deal closed early.
+                expected_version: 2
+    responses:
+      '200':
+        description: Cancel a calendar entry.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/CalendarEvent
+            examples:
+              response:
+                summary: Cancel a calendar entry
+                value:
+                  id: 01J0000000000000000000CE02
+                  account_id: 01J00000000000000000000A01
+                  bot_id: 01J000000000000000000AT1A5
+                  kind: reminder
+                  projected: false
+                  title: Send renewal quote to Globex
+                  starts_at: '2026-12-15T15:00:00Z'
+                  all_day: false
+                  timezone: America/New_York
+                  wake: true
+                  remind_before_minutes:
+                  - 30
+                  attendees:
+                  - '@atlas'
+                  status: cancelled
+                  source: native
+                  trust: trusted
+                  version: 3
+                  created_at: '2026-12-12T14:00:00Z'
+                  updated_at: '2026-12-12T14:00:00Z'
+                  next_occurrence_at: '2026-12-15T15:00:00Z'
+                  linked_conversation_id: 01J00000000000000000000C01
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '409':
+        $ref: ../hugo.v1.yaml#/components/responses/Conflict
+      '422':
+        $ref: ../hugo.v1.yaml#/components/responses/Validation
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable

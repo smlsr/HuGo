@@ -13,6 +13,12 @@ String _exhaustiveEventTag(HugoEvent event) => switch (event) {
       AssignmentUpdatedEvent(:final data) =>
         'assignment.updated:${data.status}',
       AuditAppendedEvent(:final data) => 'audit.appended:${data.outcome}',
+      BoardMemberChangedEvent(:final data) =>
+        'board.member.changed:${data.mode}',
+      BoardPostCreatedEvent(:final data) =>
+        'board.post.created:${data.delivery}',
+      BoardTopicUpdatedEvent(:final data) =>
+        'board.topic.updated:${data.state}',
       BotActivateEvent(:final data) => 'bot.activate:${data.fence}',
       BotPresenceEvent(:final data) => 'bot.presence:${data.online}',
       BrowserBackendFailoverEvent(:final data) =>
@@ -34,6 +40,8 @@ String _exhaustiveEventTag(HugoEvent event) => switch (event) {
       CredentialUsedEvent(:final data) =>
         'credential.used:${data.credentialId}',
       DeviceRevokedEvent(:final data) => 'device.revoked:${data.deviceId}',
+      DmMessageCreatedEvent(:final data) =>
+        'dm.message.created:${data.delivery}',
       FleetDriftEvent(:final data) => 'fleet.drift:${data.service}',
       KnowledgeApprovedEvent(:final data) =>
         'knowledge.approved:${data.entryId}:${data.rev}',
@@ -53,6 +61,11 @@ String _exhaustiveEventTag(HugoEvent event) => switch (event) {
         'model.profile.changed:${data.op}',
       ModelSelectionResolvedEvent(:final data) =>
         'model.selection.resolved:${data.resolvedTarget}',
+      PeerGuardTrippedEvent(:final data) => 'peer.guard.tripped:${data.guard}',
+      PeerRequestCreatedEvent(:final data) =>
+        'peer.request.created:${data.status}',
+      PeerRequestDecidedEvent(:final data) =>
+        'peer.request.decided:${data.decision}',
       PluginInstalledEvent(:final data) => 'plugin.installed:${data.name}',
       PluginRevokedEvent(:final data) => 'plugin.revoked:${data.name}',
       QuestionAnsweredEvent(:final data) => 'question.answered:${data.kind}',
@@ -92,8 +105,8 @@ String _exhaustiveEventTag(HugoEvent event) => switch (event) {
 
 void main() {
   group('HugoEvent generated Dart union', () {
-    test('registers all 60 sorted AsyncAPI event types', () {
-      expect(hugoEventTypes.length, equals(60));
+    test('registers all 67 sorted AsyncAPI event types', () {
+      expect(hugoEventTypes.length, equals(67));
       final sorted = List<String>.from(hugoEventTypes)..sort();
       expect(hugoEventTypes, equals(sorted));
     });

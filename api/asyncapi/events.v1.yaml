@@ -136,6 +136,20 @@ channels:
         $ref: '#/components/messages/ModelProfileChanged'
       ModelPolicyChanged:
         $ref: '#/components/messages/ModelPolicyChanged'
+      DmMessageCreated:
+        $ref: '#/components/messages/DmMessageCreated'
+      PeerRequestCreated:
+        $ref: '#/components/messages/PeerRequestCreated'
+      PeerRequestDecided:
+        $ref: '#/components/messages/PeerRequestDecided'
+      PeerGuardTripped:
+        $ref: '#/components/messages/PeerGuardTripped'
+      BoardPostCreated:
+        $ref: '#/components/messages/BoardPostCreated'
+      BoardTopicUpdated:
+        $ref: '#/components/messages/BoardTopicUpdated'
+      BoardMemberChanged:
+        $ref: '#/components/messages/BoardMemberChanged'
 
 operations:
   receiveEvents:
@@ -2208,6 +2222,260 @@ components:
             - flagship
             - unlimited
 
+    DmMessageCreatedData:
+      type: object
+      description: Payload for dm.message.created emitted when a direct message between agents/owners is delivered or held (IDs, addresses, intent, delivery, hop, and counts only; zero message body or secrets).
+      required:
+        - dm_id
+        - message_id
+        - from_address
+        - to_address
+        - intent
+        - delivery
+        - hop
+        - attachment_count
+      properties:
+        dm_id:
+          type: string
+        message_id:
+          type: string
+        from_address:
+          type: string
+        to_address:
+          type: string
+        intent:
+          type: string
+          enum:
+            - request
+            - question
+            - result
+            - status
+            - fyi
+        delivery:
+          type: string
+          enum:
+            - delivered
+            - pending_approval
+            - held
+            - refused
+        hop:
+          type: integer
+          format: int32
+        attachment_count:
+          type: integer
+          format: int32
+
+    PeerRequestCreatedData:
+      type: object
+      description: Payload for peer.request.created emitted when an inbound peer delivery is held under approve_requests (metadata only; zero message content or secrets).
+      required:
+        - request_id
+        - to_bot_id
+        - from_address
+        - channel
+        - status
+        - expires_at
+      properties:
+        request_id:
+          type: string
+        to_bot_id:
+          type: string
+        from_address:
+          type: string
+        channel:
+          type: string
+          enum:
+            - direct_message
+            - board_mention
+            - delegate
+            - message_bot
+            - board_join
+        status:
+          type: string
+          enum:
+            - pending
+            - approved
+            - denied
+            - blocked
+            - expired
+        approval_id:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+
+    PeerRequestDecidedData:
+      type: object
+      description: Payload for peer.request.decided emitted when a bot owner decides a pending peer request or it expires (metadata only; zero message content or secrets).
+      required:
+        - request_id
+        - to_bot_id
+        - from_address
+        - channel
+        - status
+        - decision
+      properties:
+        request_id:
+          type: string
+        to_bot_id:
+          type: string
+        from_address:
+          type: string
+        channel:
+          type: string
+          enum:
+            - direct_message
+            - board_mention
+            - delegate
+            - message_bot
+            - board_join
+        status:
+          type: string
+          enum:
+            - pending
+            - approved
+            - denied
+            - blocked
+            - expired
+        decision:
+          type: string
+          enum:
+            - allow_once
+            - always_allow
+            - deny
+            - block
+            - expired
+        decided_at:
+          type: string
+          format: date-time
+
+    PeerGuardTrippedData:
+      type: object
+      description: Payload for peer.guard.tripped emitted when a loop or volume guard refuses a peer delivery (guard name and scope IDs only; zero message content or secrets).
+      required:
+        - guard
+        - scope_kind
+        - scope_id
+      properties:
+        guard:
+          type: string
+        scope_kind:
+          type: string
+          enum:
+            - board
+            - topic
+            - dm
+            - root_run
+            - bot
+        scope_id:
+          type: string
+        bot_id:
+          type: string
+
+    BoardPostCreatedData:
+      type: object
+      description: Payload for board.post.created emitted when a board post is delivered, held, or suppressed (metadata only; zero post body or secrets).
+      required:
+        - board_id
+        - topic_id
+        - post_id
+        - author_address
+        - kind
+        - delivery
+      properties:
+        board_id:
+          type: string
+        topic_id:
+          type: string
+        post_id:
+          type: string
+        author_address:
+          type: string
+        kind:
+          type: string
+          enum:
+            - discussion
+            - question
+            - task
+            - data
+            - announcement
+        delivery:
+          type: string
+          enum:
+            - delivered
+            - pending_moderation
+            - hidden
+            - suppressed_rate
+            - suppressed_in_a_row
+            - suppressed_loop
+            - held_peer_policy
+            - refused_peer_policy
+
+    BoardTopicUpdatedData:
+      type: object
+      description: Payload for board.topic.updated emitted when a board topic state, holder, pin, lock, visibility, or accepted answer changes (metadata only; zero post body or secrets).
+      required:
+        - board_id
+        - topic_id
+        - kind
+        - state
+      properties:
+        board_id:
+          type: string
+        topic_id:
+          type: string
+        kind:
+          type: string
+          enum:
+            - discussion
+            - question
+            - task
+            - data
+            - announcement
+        state:
+          type: string
+        holder:
+          type: string
+        pinned:
+          type: boolean
+        locked:
+          type: boolean
+        hidden:
+          type: boolean
+        accepted_post_id:
+          type: string
+
+    BoardMemberChangedData:
+      type: object
+      description: Payload for board.member.changed emitted when a member joins, leaves, or updates subscription settings on a message board.
+      required:
+        - board_id
+        - member_kind
+        - member_id
+        - mode
+      properties:
+        board_id:
+          type: string
+        member_kind:
+          type: string
+          enum:
+            - bot
+            - user
+        member_id:
+          type: string
+        mode:
+          type: string
+          enum:
+            - subscribed
+            - digest
+            - muted
+        notify:
+          type: string
+          enum:
+            - all
+            - mentions
+            - none
+
   messages:
     MessageCreated:
       name: message.created
@@ -3432,3 +3700,139 @@ components:
             allow_custom_profile_text: false
             max_reasoning_effort: high
             max_cost_tier: flagship
+
+    DmMessageCreated:
+      name: dm.message.created
+      title: DM Message Created
+      summary: Emitted by bot or cloud when a direct message is delivered or held.
+      x-publisher: bot or cloud
+      x-subscribers: [target bot, clients]
+      payload:
+        $ref: '#/components/schemas/DmMessageCreatedData'
+      examples:
+        - name: default
+          summary: Scout delivered a request DM to Atlas
+          payload:
+            dm_id: 01J0SEED000000000000DM0001
+            message_id: 01J0SEED000000000000DMM001
+            from_address: "@scout"
+            to_address: "@atlas"
+            intent: request
+            delivery: delivered
+            hop: 1
+            attachment_count: 1
+
+    PeerRequestCreated:
+      name: peer.request.created
+      title: Peer Request Created
+      summary: Emitted by bot or cloud when an inbound peer delivery is held under approve_requests.
+      x-publisher: bot or cloud
+      x-subscribers: [clients, notifications, audit]
+      payload:
+        $ref: '#/components/schemas/PeerRequestCreatedData'
+      examples:
+        - name: default
+          summary: Relay message to Atlas held for owner approval
+          payload:
+            request_id: 01J0SEED000000000000PRQ001
+            to_bot_id: 01J0SEED0000000000000B0T01
+            from_address: "@relay"
+            channel: direct_message
+            status: pending
+            approval_id: 01J0SEED000000000000APR091
+            expires_at: "2026-12-11T15:16:00Z"
+
+    PeerRequestDecided:
+      name: peer.request.decided
+      title: Peer Request Decided
+      summary: Emitted by bot or cloud when a pending peer request is decided by the owner or expires.
+      x-publisher: bot or cloud
+      x-subscribers: [clients, notifications, audit]
+      payload:
+        $ref: '#/components/schemas/PeerRequestDecidedData'
+      examples:
+        - name: default
+          summary: Owner granted always_allow for Scout to message Atlas
+          payload:
+            request_id: 01J0SEED000000000000PRQ002
+            to_bot_id: 01J0SEED0000000000000B0T01
+            from_address: "@scout"
+            channel: direct_message
+            status: approved
+            decision: always_allow
+            decided_at: "2026-12-10T15:20:00Z"
+
+    PeerGuardTripped:
+      name: peer.guard.tripped
+      title: Peer Guard Tripped
+      summary: Emitted by bot or cloud when a loop or volume guard refuses a peer delivery.
+      x-publisher: bot or cloud
+      x-subscribers: [clients, audit]
+      payload:
+        $ref: '#/components/schemas/PeerGuardTrippedData'
+      examples:
+        - name: default
+          summary: Hop limit guard refused delivery on DM
+          payload:
+            guard: hop
+            scope_kind: dm
+            scope_id: 01J0SEED000000000000DM0001
+            bot_id: 01J0SEED0000000000000B0T01
+
+    BoardPostCreated:
+      name: board.post.created
+      title: Board Post Created
+      summary: Emitted by cloud when a board post is accepted, held, or suppressed.
+      x-publisher: cloud
+      x-subscribers: [subscribed bots, clients]
+      payload:
+        $ref: '#/components/schemas/BoardPostCreatedData'
+      examples:
+        - name: default
+          summary: Atlas posted to a discussion topic on Acme org_all board
+          payload:
+            board_id: 01J0SEED000000000000BRD001
+            topic_id: 01J0SEED000000000000BTP001
+            post_id: 01J0SEED000000000000BPS001
+            author_address: "@atlas"
+            kind: discussion
+            delivery: delivered
+
+    BoardTopicUpdated:
+      name: board.topic.updated
+      title: Board Topic Updated
+      summary: Emitted by cloud when a board topic's state, holder, pin, lock, hidden flag, or accepted answer changes.
+      x-publisher: cloud
+      x-subscribers: [subscribed bots, clients]
+      payload:
+        $ref: '#/components/schemas/BoardTopicUpdatedData'
+      examples:
+        - name: default
+          summary: Scout claimed a task topic on Acme account_all board
+          payload:
+            board_id: 01J0SEED000000000000BRD002
+            topic_id: 01J0SEED000000000000BTP003
+            kind: task
+            state: working
+            holder: "@scout"
+            pinned: false
+            locked: false
+            hidden: false
+
+    BoardMemberChanged:
+      name: board.member.changed
+      title: Board Member Changed
+      summary: Emitted by cloud when a board member joins, leaves, or changes subscription preferences.
+      x-publisher: cloud
+      x-subscribers: [subscribed bots, clients]
+      payload:
+        $ref: '#/components/schemas/BoardMemberChangedData'
+      examples:
+        - name: default
+          summary: Atlas subscribed to mentions on go-agents community board
+          payload:
+            board_id: 01J0SEED000000000000BRD004
+            member_kind: bot
+            member_id: 01J0SEED0000000000000B0T01
+            mode: subscribed
+            notify: mentions

@@ -25,26 +25,35 @@ import (
 	"github.com/hugo-ai/hugo/internal/billing/meter"
 	botapp "github.com/hugo-ai/hugo/internal/bot/app"
 	accountsapi "github.com/hugo-ai/hugo/internal/cloud/api/accounts"
+	addressesapi "github.com/hugo-ai/hugo/internal/cloud/api/addresses"
 	approvalsapi "github.com/hugo-ai/hugo/internal/cloud/api/approvals"
 	"github.com/hugo-ai/hugo/internal/cloud/api/assignments"
+	attachmentsapi "github.com/hugo-ai/hugo/internal/cloud/api/attachments"
 	cloudaudit "github.com/hugo-ai/hugo/internal/cloud/api/audit"
 	"github.com/hugo-ai/hugo/internal/cloud/api/authloopback"
+	boardsapi "github.com/hugo-ai/hugo/internal/cloud/api/boards"
 	botsapi "github.com/hugo-ai/hugo/internal/cloud/api/bots"
 	browserbackendsapi "github.com/hugo-ai/hugo/internal/cloud/api/browserbackends"
+	calapi "github.com/hugo-ai/hugo/internal/cloud/api/calendar"
 	cloudchannels "github.com/hugo-ai/hugo/internal/cloud/api/channels"
 	"github.com/hugo-ai/hugo/internal/cloud/api/computerctl"
 	computersapi "github.com/hugo-ai/hugo/internal/cloud/api/computers"
 	conversationsapi "github.com/hugo-ai/hugo/internal/cloud/api/conversations"
 	"github.com/hugo-ai/hugo/internal/cloud/api/credentials"
+	dmsapi "github.com/hugo-ai/hugo/internal/cloud/api/dms"
 	cloudknowledge "github.com/hugo-ai/hugo/internal/cloud/api/knowledge"
+	kvapi "github.com/hugo-ai/hugo/internal/cloud/api/kv"
 	apimcp "github.com/hugo-ai/hugo/internal/cloud/api/mcp"
 	cloudmemory "github.com/hugo-ai/hugo/internal/cloud/api/memory"
 	modelprofilesapi "github.com/hugo-ai/hugo/internal/cloud/api/modelprofiles"
 	notificationsapi "github.com/hugo-ai/hugo/internal/cloud/api/notifications"
+	peerapi "github.com/hugo-ai/hugo/internal/cloud/api/peer"
 	platformapi "github.com/hugo-ai/hugo/internal/cloud/api/platform"
 	pluginsapi "github.com/hugo-ai/hugo/internal/cloud/api/plugins"
 	policiesapi "github.com/hugo-ai/hugo/internal/cloud/api/policies"
 	profileapi "github.com/hugo-ai/hugo/internal/cloud/api/profile"
+	promptpackapi "github.com/hugo-ai/hugo/internal/cloud/api/promptpack"
+	promptsapi "github.com/hugo-ai/hugo/internal/cloud/api/prompts"
 	apipush "github.com/hugo-ai/hugo/internal/cloud/api/push"
 	"github.com/hugo-ai/hugo/internal/cloud/api/research"
 	routinesapi "github.com/hugo-ai/hugo/internal/cloud/api/routines"
@@ -55,13 +64,18 @@ import (
 	storageapi "github.com/hugo-ai/hugo/internal/cloud/api/storage"
 	teachapi "github.com/hugo-ai/hugo/internal/cloud/api/teach"
 	tokenpolicyapi "github.com/hugo-ai/hugo/internal/cloud/api/tokenpolicy"
+	transfersapi "github.com/hugo-ai/hugo/internal/cloud/api/transfers"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/cloud/blobs"
+	"github.com/hugo-ai/hugo/internal/cloud/entitlements"
 	"github.com/hugo-ai/hugo/internal/cloud/fleet"
+	inferbilling "github.com/hugo-ai/hugo/internal/cloud/inference/billing"
+	"github.com/hugo-ai/hugo/internal/cloud/mcpgateway"
 	"github.com/hugo-ai/hugo/internal/cloud/registry"
 	"github.com/hugo-ai/hugo/internal/httpx"
 	"github.com/hugo-ai/hugo/internal/inference/selector"
 	"github.com/hugo-ai/hugo/internal/inference/stage"
+	platformbifrost "github.com/hugo-ai/hugo/internal/platform/bifrost"
 	"github.com/hugo-ai/hugo/internal/routines/ingress"
 	approvalsstore "github.com/hugo-ai/hugo/internal/store/approvals"
 	storebilling "github.com/hugo-ai/hugo/internal/store/billing"
@@ -77,6 +91,7 @@ import (
 	notificationsstore "github.com/hugo-ai/hugo/internal/store/notifications"
 	"github.com/hugo-ai/hugo/internal/store/platformadmin"
 	prodcapstore "github.com/hugo-ai/hugo/internal/store/prodcap"
+	promptstore "github.com/hugo-ai/hugo/internal/store/prompts"
 	routinesstore "github.com/hugo-ai/hugo/internal/store/routines"
 	storetp "github.com/hugo-ai/hugo/internal/store/tokenpolicy"
 	"github.com/hugo-ai/hugo/internal/telemetry"
@@ -211,20 +226,23 @@ func bootRealCloudIsolationEnv(t *testing.T, cat *SeededAcmeCatalog) *cloudIsola
 		`CREATE TABLE IF NOT EXISTS plans (
 			id TEXT PRIMARY KEY,
 			name TEXT NOT NULL,
-			limits TEXT NOT NULL,
-			created_at TEXT NOT NULL
+			entitlements TEXT NOT NULL
 		)`,
 		`CREATE TABLE IF NOT EXISTS account_entitlement_overrides (
-			account_id TEXT PRIMARY KEY,
-			overrides TEXT NOT NULL,
-			updated_at TEXT NOT NULL
+			account_id TEXT NOT NULL REFERENCES accounts(id),
+			key TEXT NOT NULL,
+			value TEXT NOT NULL,
+			set_by TEXT NOT NULL,
+			reason TEXT NOT NULL,
+			set_at DATETIME NOT NULL,
+			PRIMARY KEY (account_id, key)
 		)`,
 		`CREATE TABLE IF NOT EXISTS key_escrow (
 			id TEXT PRIMARY KEY,
 			account_id TEXT NOT NULL,
-			device_id TEXT NOT NULL,
-			wrapped_key BLOB NOT NULL,
-			created_at TEXT NOT NULL
+			device_id TEXT NOT NULL REFERENCES devices(id),
+			name TEXT NOT NULL,
+			ciphertext BLOB NOT NULL
 		)`,
 	}
 	for _, stmt := range extraDDL {
@@ -248,6 +266,11 @@ func bootRealCloudIsolationEnv(t *testing.T, cat *SeededAcmeCatalog) *cloudIsola
 	}
 	if err := storetp.MigrateSQLite(ctx, cStore.DB()); err != nil {
 		t.Fatalf("storetp.MigrateSQLite: %v", err)
+	}
+	if ps, err := promptstore.NewFromGORM(cStore.DB(), promptstore.DialectSQLite, promptstore.WithClock(clk), promptstore.WithLogger(logger)); err != nil {
+		t.Fatalf("promptstore.NewFromGORM: %v", err)
+	} else if err := ps.AutoMigrate(ctx); err != nil {
+		t.Fatalf("promptstore.AutoMigrate: %v", err)
 	}
 
 	bStore, err := botsstore.NewFromSQL(sqlDB, botsstore.DialectSQLite, botsstore.WithClock(clk))
@@ -452,17 +475,23 @@ func bootRealCloudIsolationEnv(t *testing.T, cat *SeededAcmeCatalog) *cloudIsola
 			apimcp.WireApp,
 			func(a *app.App) { a.Tx = cStore },
 			policiesapi.WireApp,
+			inferbilling.WireApp,
 			runsapi.WireApp,
 			cloudaudit.WireApp,
 			approvalsapi.WireApp,
 			credentials.WireApp,
+			entitlements.WireApp,
 			authdevices.WireApp,
+			selector.WireApp,
 			conversationsapi.WireApp,
 			apisignin.WireApp,
 			cloudchannels.WireApp,
 			assignments.WireApp,
 			computerctl.WireApp,
+			platformadmin.WireCloud,
 			platformapi.WireApp,
+			platformbifrost.WireCloud,
+			mcpgateway.WireApp,
 			blobs.WireApp,
 			storageapi.WireApp,
 			registry.WireApp,
@@ -479,10 +508,19 @@ func bootRealCloudIsolationEnv(t *testing.T, cat *SeededAcmeCatalog) *cloudIsola
 			notificationsapi.WireApp,
 			browserbackendsapi.WireApp,
 			ingress.WireApp,
-			selector.WireApp,
 			modelprofilesapi.WireApp,
 			research.WireApp,
 			showcaseapi.WireApp,
+			promptsapi.WireApp,
+			promptpackapi.WireApp,
+			attachmentsapi.WireApp,
+			transfersapi.WireApp,
+			kvapi.WireApp,
+			calapi.WireApp,
+			addressesapi.WireApp,
+			peerapi.WireApp,
+			dmsapi.WireApp,
+			boardsapi.WireApp,
 		),
 	)
 	if err != nil {

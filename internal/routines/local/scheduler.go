@@ -209,6 +209,12 @@ type WatchEvaluator interface {
 	Check(ctx context.Context, routine fire.Routine, trigger fire.Trigger) (watch.CheckResult, error)
 }
 
+// ReminderTicker evaluates due calendar reminders during Scheduler.Tick
+// (CAP-MEM-KV-CALENDAR-02, D-079). *calendar.Service satisfies this interface.
+type ReminderTicker interface {
+	TickReminders(ctx context.Context) error
+}
+
 // DispatchOutcome carries the execution result returned by a LocalDispatcher.
 type DispatchOutcome struct {
 	RunID    string
@@ -308,6 +314,9 @@ type SchedulerConfig struct {
 	// local MCP) on every Tick regardless of cloud reachability.
 	Watcher WatchEvaluator
 
+	// ReminderTicker optionally processes due calendar reminders on every Tick.
+	ReminderTicker ReminderTicker
+
 	// Reconciler optionally records local fires to eventlog/outbox and uploads
 	// them on reconnect so the cloud drops pending copies.
 	Reconciler *Reconciler
@@ -352,6 +361,7 @@ type Scheduler struct {
 	runs               RunStore
 	reachability       CloudReachability
 	watcher            WatchEvaluator
+	reminderTicker     ReminderTicker
 	reconciler         *Reconciler
 	deviceID           string
 	tickInterval       time.Duration
@@ -451,6 +461,7 @@ func NewScheduler(cfg SchedulerConfig) (*Scheduler, error) {
 		dispatcher:         cfg.Dispatcher,
 		reachability:       reach,
 		watcher:            normalizeWatcher(cfg.Watcher),
+		reminderTicker:     normalizeReminderTicker(cfg.ReminderTicker),
 		reconciler:         cfg.Reconciler,
 		deviceID:           deviceID,
 		tickInterval:       tickInterval,
@@ -542,6 +553,40 @@ func normalizeWatcher(w WatchEvaluator) WatchEvaluator {
 		}
 	}
 	return w
+}
+
+// SetReminderTicker attaches or replaces the calendar ReminderTicker evaluated
+// during every Scheduler.Tick in a concurrency-safe manner.
+func (s *Scheduler) SetReminderTicker(rt ReminderTicker) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.reminderTicker = normalizeReminderTicker(rt)
+	s.mu.Unlock()
+}
+
+func (s *Scheduler) getReminderTicker() ReminderTicker {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.reminderTicker
+}
+
+func normalizeReminderTicker(rt ReminderTicker) ReminderTicker {
+	if rt == nil {
+		return nil
+	}
+	rv := reflect.ValueOf(rt)
+	switch rv.Kind() {
+	case reflect.Ptr, reflect.Interface, reflect.Func, reflect.Map, reflect.Slice, reflect.Chan:
+		if rv.IsNil() {
+			return nil
+		}
+	}
+	return rt
 }
 
 func (s *Scheduler) markLocalOrigin(ctx context.Context, botID, fireID string) {
@@ -915,6 +960,13 @@ func (s *Scheduler) Tick(ctx context.Context) ([]TickResult, error) {
 		}
 		if res.FireID != "" || res.DeferredToCloud {
 			results = append(results, res)
+		}
+	}
+
+	// Step 3: Due calendar reminders fire with `run_mode.unattended = check_in`.
+	if rt := s.getReminderTicker(); rt != nil {
+		if remErr := rt.TickReminders(ctx); remErr != nil {
+			errs = append(errs, remErr)
 		}
 	}
 

@@ -374,21 +374,21 @@ func parseTypedShowcaseVars(pairs []varPair, types map[string]gen.ShowcaseVariab
 	out := make(map[string]any, len(pairs))
 	for _, p := range pairs {
 		switch types[p.key] {
-		case gen.String:
+		case gen.ShowcaseVariableTypeString:
 			out[p.key] = p.val
-		case gen.Int:
+		case gen.ShowcaseVariableTypeInt:
 			if n, err := strconv.ParseInt(strings.TrimSpace(p.val), 10, 64); err == nil {
 				out[p.key] = n
 			} else {
 				out[p.key] = p.val
 			}
-		case gen.Number:
+		case gen.ShowcaseVariableTypeNumber:
 			if n, err := strconv.ParseFloat(strings.TrimSpace(p.val), 64); err == nil && !math.IsNaN(n) && !math.IsInf(n, 0) {
 				out[p.key] = n
 			} else {
 				out[p.key] = p.val
 			}
-		case gen.Bool:
+		case gen.ShowcaseVariableTypeBool:
 			switch strings.TrimSpace(p.val) {
 			case "true":
 				out[p.key] = true

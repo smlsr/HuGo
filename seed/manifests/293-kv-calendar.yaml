@@ -1,0 +1,429 @@
+# Seeded KV memory and native calendar data (`CAP-MEM-KV-CALENDAR-01`,
+# `CAP-MEM-KV-CALENDAR-02`, docs/spec/SEED.md, D-079, D-082).
+#
+# Sets `atlas` timezone to `America/New_York` and creates:
+#   - Pinned KV `bot` keys `prefs.report_format` and `report.last_sent_at` for `atlas`
+#   - Task KV key `draft.version` for `atlas` / `q3-report`
+#   - Account KV key `org.fiscal_year_start` for `acme`
+#   - One tainted KV entry (`lead.unverified_budget`, excluded from `ctx.kv.pinned`)
+#   - One KV entry with a TTL (`cache.pipeline_cursor`)
+#   - One cross-tenant KV entry for `globex` / `nova`
+#   - Native calendar entries for `atlas`: weekly review event with reminder,
+#     quarter-close milestone, and a waking `check_back` reminder
+#   - One cross-tenant calendar event for `globex` / `nova`
+#   - Pending `calendar_reminders` rows for `atlas`
+#
+# Loaded after 020-accounts, 030-users, 110-bots, 120-conversations, 140-routines.
+# Idempotent natural-key upserts; zero plaintext secrets.
+version: 1
+name: 293-kv-calendar
+depends_on:
+  - 020-accounts
+  - 030-users
+  - 110-bots
+  - 120-conversations
+  - 140-routines
+sections:
+  - entity: bots
+    natural_key: [account_id, name]
+    tenant_scoped: true
+    records:
+      - account_id: 01J0000000000000000000ACME
+        name: atlas
+        timezone: America/New_York
+
+  - entity: kv_entries
+    natural_key: [account_id, namespace, bot_id, task_slug, key]
+    tenant_scoped: true
+    records:
+      # --- Account: acme (atlas bot, task, and account namespaces) ---
+      - account_id: 01J0000000000000000000ACME
+        namespace: bot
+        bot_id: 01J0SEED0000000000000B0T01
+        task_slug: ""
+        key: prefs.report_format
+        value: markdown
+        value_type: string
+        version: 1
+        pinned: true
+        provenance: person
+        tainted: false
+        tags:
+          - reports
+          - prefs
+        size_bytes: 10
+        ttl_seconds: null
+        expires_at: null
+        updated_by_kind: user
+        updated_by_id: 01J00000000000000000ACME01
+        created_at: "2026-12-10T14:00:00Z"
+        updated_at: "2026-12-10T14:00:00Z"
+
+      - account_id: 01J0000000000000000000ACME
+        namespace: bot
+        bot_id: 01J0SEED0000000000000B0T01
+        task_slug: ""
+        key: report.last_sent_at
+        value: "2026-12-11T14:00:00Z"
+        value_type: datetime
+        version: 1
+        pinned: true
+        provenance: routine
+        tainted: false
+        tags:
+          - reports
+        size_bytes: 22
+        ttl_seconds: null
+        expires_at: null
+        updated_by_kind: bot
+        updated_by_id: 01J0SEED0000000000000B0T01
+        created_at: "2026-12-11T14:00:00Z"
+        updated_at: "2026-12-11T14:00:00Z"
+
+      - account_id: 01J0000000000000000000ACME
+        namespace: task
+        bot_id: 01J0SEED0000000000000B0T01
+        task_slug: q3-report
+        key: draft.version
+        value: 3
+        value_type: number
+        version: 3
+        pinned: true
+        provenance: bot
+        tainted: false
+        tags:
+          - q3-report
+        size_bytes: 1
+        ttl_seconds: null
+        expires_at: null
+        updated_by_kind: bot
+        updated_by_id: 01J0SEED0000000000000B0T01
+        created_at: "2026-12-10T15:00:00Z"
+        updated_at: "2026-12-11T18:30:00Z"
+
+      - account_id: 01J0000000000000000000ACME
+        namespace: account
+        bot_id: ""
+        task_slug: ""
+        key: org.fiscal_year_start
+        value: "2026-02-01"
+        value_type: string
+        version: 1
+        pinned: true
+        provenance: person
+        tainted: false
+        tags:
+          - org
+          - finance
+        size_bytes: 12
+        ttl_seconds: null
+        expires_at: null
+        updated_by_kind: user
+        updated_by_id: 01J00000000000000000ACME01
+        created_at: "2026-12-01T09:00:00Z"
+        updated_at: "2026-12-01T09:00:00Z"
+
+      - account_id: 01J0000000000000000000ACME
+        namespace: bot
+        bot_id: 01J0SEED0000000000000B0T01
+        task_slug: ""
+        key: lead.unverified_budget
+        value: 250000
+        value_type: number
+        version: 1
+        pinned: true
+        provenance: import
+        tainted: true
+        tags:
+          - crm
+          - pending-confirmation
+        size_bytes: 6
+        ttl_seconds: null
+        expires_at: null
+        updated_by_kind: bot
+        updated_by_id: 01J0SEED0000000000000B0T01
+        created_at: "2026-12-11T16:00:00Z"
+        updated_at: "2026-12-11T16:00:00Z"
+
+      - account_id: 01J0000000000000000000ACME
+        namespace: bot
+        bot_id: 01J0SEED0000000000000B0T01
+        task_slug: ""
+        key: cache.pipeline_cursor
+        value: cur_2026_12_12
+        value_type: string
+        version: 1
+        pinned: false
+        provenance: bot
+        tainted: false
+        tags:
+          - cache
+        size_bytes: 16
+        ttl_seconds: 86400
+        expires_at: "2026-12-13T14:00:00Z"
+        updated_by_kind: bot
+        updated_by_id: 01J0SEED0000000000000B0T01
+        created_at: "2026-12-12T14:00:00Z"
+        updated_at: "2026-12-12T14:00:00Z"
+
+      - account_id: 01J0000000000000000000ACME
+        namespace: bot
+        bot_id: 01J0SEED0000000000000B0T01
+        task_slug: ""
+        key: plan.delete_probe
+        value: probe
+        value_type: string
+        version: 1
+        pinned: false
+        provenance: person
+        tainted: false
+        tags: []
+        size_bytes: 7
+        ttl_seconds: null
+        expires_at: null
+        updated_by_kind: user
+        updated_by_id: 01J00000000000000000ACME01
+        created_at: "2026-12-12T14:00:00Z"
+        updated_at: "2026-12-12T14:00:00Z"
+
+      - account_id: 01J0000000000000000000ACME
+        namespace: account
+        bot_id: ""
+        task_slug: ""
+        key: org.delete_probe
+        value: probe
+        value_type: string
+        version: 1
+        pinned: false
+        provenance: person
+        tainted: false
+        tags: []
+        size_bytes: 7
+        ttl_seconds: null
+        expires_at: null
+        updated_by_kind: user
+        updated_by_id: 01J00000000000000000ACME01
+        created_at: "2026-12-12T14:00:00Z"
+        updated_at: "2026-12-12T14:00:00Z"
+
+      # --- Account: globex (cross-tenant isolation sample) ---
+      - account_id: 01J0000000000000000000GLOB
+        namespace: bot
+        bot_id: 01J0SEED0000000000000B0T11
+        task_slug: ""
+        key: prefs.report_format
+        value: csv
+        value_type: string
+        version: 1
+        pinned: true
+        provenance: person
+        tainted: false
+        tags:
+          - reports
+        size_bytes: 5
+        ttl_seconds: null
+        expires_at: null
+        updated_by_kind: user
+        updated_by_id: 01J00000000000000000GLOB01
+        created_at: "2026-12-10T14:00:00Z"
+        updated_at: "2026-12-10T14:00:00Z"
+
+  - entity: calendar_events
+    natural_key: [id]
+    tenant_scoped: true
+    records:
+      # --- Account: acme (atlas native calendar entries) ---
+      - id: 01J0SEED000000000000CA1001
+        account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T01
+        routine_id: null
+        kind: event
+        title: Weekly pipeline review
+        notes: Review open CRM leads, approval backlog, and weekly KPI deltas.
+        starts_at: "2026-12-14T14:00:00Z"
+        ends_at: "2026-12-14T15:00:00Z"
+        all_day: false
+        timezone: America/New_York
+        rrule: "FREQ=WEEKLY;BYDAY=MO"
+        wake: false
+        wake_trigger_id: null
+        remind_before_minutes:
+          - 30
+        attendees:
+          - "@atlas"
+          - owner@acme.test
+        status: scheduled
+        source: native
+        external_ref: null
+        linked_conversation_id: 01J0SEED000000000000C0NV01
+        linked_assignment_id: null
+        created_by_kind: user
+        created_by_id: 01J00000000000000000ACME01
+        version: 1
+        created_at: "2026-12-10T14:00:00Z"
+        updated_at: "2026-12-10T14:00:00Z"
+
+      - id: 01J0SEED000000000000CA1002
+        account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T01
+        routine_id: null
+        kind: milestone
+        title: Q4 revenue close
+        notes: Finalize quarterly revenue summary and archive audit exports.
+        starts_at: "2026-12-31T22:00:00Z"
+        ends_at: null
+        all_day: true
+        timezone: America/New_York
+        rrule: null
+        wake: false
+        wake_trigger_id: null
+        remind_before_minutes:
+          - 1440
+        attendees:
+          - "@atlas"
+          - "@ledger"
+        status: scheduled
+        source: native
+        external_ref: null
+        linked_conversation_id: null
+        linked_assignment_id: null
+        created_by_kind: user
+        created_by_id: 01J00000000000000000ACME01
+        version: 1
+        created_at: "2026-12-10T14:00:00Z"
+        updated_at: "2026-12-10T14:00:00Z"
+
+      - id: 01J0SEED000000000000CA1003
+        account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T01
+        routine_id: null
+        kind: reminder
+        title: Follow up on Globex renewal quote
+        notes: Check back on approval status and prepare revised renewal terms.
+        starts_at: "2026-12-15T15:00:00Z"
+        ends_at: null
+        all_day: false
+        timezone: America/New_York
+        rrule: null
+        wake: true
+        wake_trigger_id: null
+        remind_before_minutes:
+          - 15
+        attendees:
+          - "@atlas"
+        status: scheduled
+        source: native
+        external_ref: null
+        linked_conversation_id: 01J0SEED000000000000C0NV01
+        linked_assignment_id: null
+        created_by_kind: bot
+        created_by_id: 01J0SEED0000000000000B0T01
+        version: 1
+        created_at: "2026-12-12T14:00:00Z"
+        updated_at: "2026-12-12T14:00:00Z"
+
+      - id: 01J0SEED000000000000CA1004
+        account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T01
+        routine_id: null
+        kind: event
+        title: Plan update probe
+        notes: Mutable probe event for contract updateCalendarEvent matrix.
+        starts_at: "2026-12-20T15:00:00Z"
+        ends_at: "2026-12-20T16:00:00Z"
+        all_day: false
+        timezone: America/New_York
+        rrule: null
+        wake: false
+        wake_trigger_id: null
+        remind_before_minutes: []
+        attendees: []
+        status: scheduled
+        source: native
+        external_ref: null
+        linked_conversation_id: null
+        linked_assignment_id: null
+        created_by_kind: user
+        created_by_id: 01J00000000000000000ACME01
+        version: 1
+        created_at: "2026-12-12T14:00:00Z"
+        updated_at: "2026-12-12T14:00:00Z"
+
+      - id: 01J0SEED000000000000CA1005
+        account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T01
+        routine_id: null
+        kind: event
+        title: Plan cancel probe
+        notes: Mutable probe event for contract cancelCalendarEvent matrix.
+        starts_at: "2026-12-21T15:00:00Z"
+        ends_at: "2026-12-21T16:00:00Z"
+        all_day: false
+        timezone: America/New_York
+        rrule: null
+        wake: false
+        wake_trigger_id: null
+        remind_before_minutes: []
+        attendees: []
+        status: scheduled
+        source: native
+        external_ref: null
+        linked_conversation_id: null
+        linked_assignment_id: null
+        created_by_kind: user
+        created_by_id: 01J00000000000000000ACME01
+        version: 1
+        created_at: "2026-12-12T14:00:00Z"
+        updated_at: "2026-12-12T14:00:00Z"
+
+      # --- Account: globex (cross-tenant isolation sample) ---
+      - id: 01J0SEED000000000000CA1011
+        account_id: 01J0000000000000000000GLOB
+        bot_id: 01J0SEED0000000000000B0T11
+        routine_id: null
+        kind: event
+        title: Globex weekly ops sync
+        notes: Internal Globex operations review.
+        starts_at: "2026-12-14T16:00:00Z"
+        ends_at: "2026-12-14T16:30:00Z"
+        all_day: false
+        timezone: Europe/London
+        rrule: "FREQ=WEEKLY;BYDAY=MO"
+        wake: false
+        wake_trigger_id: null
+        remind_before_minutes:
+          - 15
+        attendees:
+          - "@nova"
+        status: scheduled
+        source: native
+        external_ref: null
+        linked_conversation_id: null
+        linked_assignment_id: null
+        created_by_kind: user
+        created_by_id: 01J00000000000000000GLOB01
+        version: 1
+        created_at: "2026-12-10T14:00:00Z"
+        updated_at: "2026-12-10T14:00:00Z"
+
+  - entity: calendar_reminders
+    natural_key: [event_id, occurrence_at, due_at]
+    tenant_scoped: true
+    records:
+      - id: 01J0SEED000000000000REM001
+        account_id: 01J0000000000000000000ACME
+        event_id: 01J0SEED000000000000CA1001
+        occurrence_at: "2026-12-14T14:00:00Z"
+        due_at: "2026-12-14T13:30:00Z"
+        status: pending
+        fired_at: null
+        next_attempt_at: null
+
+      - id: 01J0SEED000000000000REM002
+        account_id: 01J0000000000000000000ACME
+        event_id: 01J0SEED000000000000CA1003
+        occurrence_at: "2026-12-15T15:00:00Z"
+        due_at: "2026-12-15T14:45:00Z"
+        status: pending
+        fired_at: null
+        next_attempt_at: null

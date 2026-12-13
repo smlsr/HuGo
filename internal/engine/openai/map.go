@@ -1,7 +1,9 @@
 package openai
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -33,8 +35,17 @@ func buildResponseParams(req ports.TurnRequest) (responses.ResponseNewParams, er
 		Model: shared.ResponsesModel(model),
 	}
 
-	if instructions := joinSystemBlocks(req.System); instructions != "" {
-		params.Instructions = param.NewOpt(instructions)
+	stableInstructions, volatileSystem, hasCacheBreakpoint := splitSystemBlocks(req.System)
+	if stableInstructions != "" {
+		params.Instructions = param.NewOpt(stableInstructions)
+	}
+	if hasCacheBreakpoint && stableInstructions != "" {
+		cacheKey := strings.TrimSpace(req.Metadata["prompt_cache_key"])
+		if cacheKey == "" {
+			sum := sha256.Sum256([]byte(stableInstructions))
+			cacheKey = "hugo:" + hex.EncodeToString(sum[:8])
+		}
+		params.PromptCacheKey = param.NewOpt(cacheKey)
 	}
 
 	if req.MaxOut > 0 {
@@ -63,11 +74,28 @@ func buildResponseParams(req ports.TurnRequest) (responses.ResponseNewParams, er
 	if err != nil {
 		return responses.ResponseNewParams{}, err
 	}
+	if volatileSystem != "" {
+		volatileItem := responses.ResponseInputItemParamOfMessage(volatileSystem, responses.EasyInputMessageRoleDeveloper)
+		items = append(responses.ResponseInputParam{volatileItem}, items...)
+	}
 	params.Input = responses.ResponseNewParamsInputUnion{
 		OfInputItemList: items,
 	}
 
 	return params, nil
+}
+
+func splitSystemBlocks(blocks []ports.ContentBlock) (stable, volatile string, hasBreakpoint bool) {
+	splitIdx := -1
+	for i, b := range blocks {
+		if b.Kind == ports.BlockKindText && strings.EqualFold(strings.TrimSpace(b.CacheControl), "ephemeral") {
+			splitIdx = i
+		}
+	}
+	if splitIdx < 0 {
+		return joinSystemBlocks(blocks), "", false
+	}
+	return joinSystemBlocks(blocks[:splitIdx+1]), joinSystemBlocks(blocks[splitIdx+1:]), true
 }
 
 func joinSystemBlocks(blocks []ports.ContentBlock) string {

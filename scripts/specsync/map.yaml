@@ -501,3 +501,21 @@ rules:
       - "docs/spec/INFRA.md"
       - "seed/manifests/**"
       - "docs/technical/**"
+
+  - id: bot-rooms
+    api: false
+    paths:
+      - "internal/addressing/**"
+      - "internal/peer/**"
+      - "internal/dms/**"
+      - "internal/boards/**"
+    targets:
+      - "docs/spec/DOMAIN-FLOWS.md"
+      - "docs/spec/EVENTS.md"
+      - "docs/spec/OBSERVABILITY.md"
+      - "docs/spec/SEED.md"
+      - "docs/spec/AUTH-TENANCY.md"
+      - "docs/spec/SCHEMA.md"
+      - "docs/spec/PORTS.md"
+      - "seed/manifests/**"
+      - "docs/technical/**"

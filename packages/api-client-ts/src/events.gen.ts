@@ -7,6 +7,9 @@ export const EVENT_TYPES = [
   'assignment.created',
   'assignment.updated',
   'audit.appended',
+  'board.member.changed',
+  'board.post.created',
+  'board.topic.updated',
   'bot.activate',
   'bot.presence',
   'browser.backend.failover',
@@ -20,6 +23,7 @@ export const EVENT_TYPES = [
   'credential.rotated',
   'credential.used',
   'device.revoked',
+  'dm.message.created',
   'fleet.drift',
   'knowledge.approved',
   'knowledge.proposed',
@@ -32,6 +36,9 @@ export const EVENT_TYPES = [
   'model.policy.changed',
   'model.profile.changed',
   'model.selection.resolved',
+  'peer.guard.tripped',
+  'peer.request.created',
+  'peer.request.decided',
   'plugin.installed',
   'plugin.revoked',
   'question.answered',
@@ -209,6 +216,50 @@ export interface AuditAppendedData {
 export interface AuditAppendedEvent extends EventEnvelopeBase {
   readonly type: 'audit.appended';
   data: AuditAppendedData;
+}
+
+export interface BoardMemberChangedData {
+  board_id: string;
+  member_kind: 'bot' | 'user';
+  member_id: string;
+  mode: 'subscribed' | 'digest' | 'muted';
+  notify?: 'all' | 'mentions' | 'none';
+}
+
+export interface BoardMemberChangedEvent extends EventEnvelopeBase {
+  readonly type: 'board.member.changed';
+  data: BoardMemberChangedData;
+}
+
+export interface BoardPostCreatedData {
+  board_id: string;
+  topic_id: string;
+  post_id: string;
+  author_address: string;
+  kind: 'discussion' | 'question' | 'task' | 'data' | 'announcement';
+  delivery: 'delivered' | 'pending_moderation' | 'hidden' | 'suppressed_rate' | 'suppressed_in_a_row' | 'suppressed_loop' | 'held_peer_policy' | 'refused_peer_policy';
+}
+
+export interface BoardPostCreatedEvent extends EventEnvelopeBase {
+  readonly type: 'board.post.created';
+  data: BoardPostCreatedData;
+}
+
+export interface BoardTopicUpdatedData {
+  board_id: string;
+  topic_id: string;
+  kind: 'discussion' | 'question' | 'task' | 'data' | 'announcement';
+  state: string;
+  accepted_post_id?: string;
+  hidden?: boolean;
+  holder?: string;
+  locked?: boolean;
+  pinned?: boolean;
+}
+
+export interface BoardTopicUpdatedEvent extends EventEnvelopeBase {
+  readonly type: 'board.topic.updated';
+  data: BoardTopicUpdatedData;
 }
 
 export interface BotActivateData {
@@ -399,6 +450,22 @@ export interface DeviceRevokedData {
 export interface DeviceRevokedEvent extends EventEnvelopeBase {
   readonly type: 'device.revoked';
   data: DeviceRevokedData;
+}
+
+export interface DmMessageCreatedData {
+  dm_id: string;
+  message_id: string;
+  from_address: string;
+  to_address: string;
+  intent: 'request' | 'question' | 'result' | 'status' | 'fyi';
+  delivery: 'delivered' | 'pending_approval' | 'held' | 'refused';
+  hop: number;
+  attachment_count: number;
+}
+
+export interface DmMessageCreatedEvent extends EventEnvelopeBase {
+  readonly type: 'dm.message.created';
+  data: DmMessageCreatedData;
 }
 
 export interface FleetDriftData {
@@ -593,6 +660,48 @@ export interface ModelSelectionResolvedData {
 export interface ModelSelectionResolvedEvent extends EventEnvelopeBase {
   readonly type: 'model.selection.resolved';
   data: ModelSelectionResolvedData;
+}
+
+export interface PeerGuardTrippedData {
+  guard: string;
+  scope_kind: 'board' | 'topic' | 'dm' | 'root_run' | 'bot';
+  scope_id: string;
+  bot_id?: string;
+}
+
+export interface PeerGuardTrippedEvent extends EventEnvelopeBase {
+  readonly type: 'peer.guard.tripped';
+  data: PeerGuardTrippedData;
+}
+
+export interface PeerRequestCreatedData {
+  request_id: string;
+  to_bot_id: string;
+  from_address: string;
+  channel: 'direct_message' | 'board_mention' | 'delegate' | 'message_bot' | 'board_join';
+  status: 'pending' | 'approved' | 'denied' | 'blocked' | 'expired';
+  expires_at: string;
+  approval_id?: string;
+}
+
+export interface PeerRequestCreatedEvent extends EventEnvelopeBase {
+  readonly type: 'peer.request.created';
+  data: PeerRequestCreatedData;
+}
+
+export interface PeerRequestDecidedData {
+  request_id: string;
+  to_bot_id: string;
+  from_address: string;
+  channel: 'direct_message' | 'board_mention' | 'delegate' | 'message_bot' | 'board_join';
+  status: 'pending' | 'approved' | 'denied' | 'blocked' | 'expired';
+  decision: 'allow_once' | 'always_allow' | 'deny' | 'block' | 'expired';
+  decided_at?: string;
+}
+
+export interface PeerRequestDecidedEvent extends EventEnvelopeBase {
+  readonly type: 'peer.request.decided';
+  data: PeerRequestDecidedData;
 }
 
 export interface PluginInstalledData {
@@ -1029,6 +1138,9 @@ export type HugoEvent =
   | AssignmentCreatedEvent
   | AssignmentUpdatedEvent
   | AuditAppendedEvent
+  | BoardMemberChangedEvent
+  | BoardPostCreatedEvent
+  | BoardTopicUpdatedEvent
   | BotActivateEvent
   | BotPresenceEvent
   | BrowserBackendFailoverEvent
@@ -1042,6 +1154,7 @@ export type HugoEvent =
   | CredentialRotatedEvent
   | CredentialUsedEvent
   | DeviceRevokedEvent
+  | DmMessageCreatedEvent
   | FleetDriftEvent
   | KnowledgeApprovedEvent
   | KnowledgeProposedEvent
@@ -1054,6 +1167,9 @@ export type HugoEvent =
   | ModelPolicyChangedEvent
   | ModelProfileChangedEvent
   | ModelSelectionResolvedEvent
+  | PeerGuardTrippedEvent
+  | PeerRequestCreatedEvent
+  | PeerRequestDecidedEvent
   | PluginInstalledEvent
   | PluginRevokedEvent
   | QuestionAnsweredEvent
@@ -1091,6 +1207,9 @@ export interface EventDataByType {
   'assignment.created': AssignmentCreatedData;
   'assignment.updated': AssignmentUpdatedData;
   'audit.appended': AuditAppendedData;
+  'board.member.changed': BoardMemberChangedData;
+  'board.post.created': BoardPostCreatedData;
+  'board.topic.updated': BoardTopicUpdatedData;
   'bot.activate': BotActivateData;
   'bot.presence': BotPresenceData;
   'browser.backend.failover': BrowserBackendFailoverData;
@@ -1104,6 +1223,7 @@ export interface EventDataByType {
   'credential.rotated': CredentialRotatedData;
   'credential.used': CredentialUsedData;
   'device.revoked': DeviceRevokedData;
+  'dm.message.created': DmMessageCreatedData;
   'fleet.drift': FleetDriftData;
   'knowledge.approved': KnowledgeApprovedData;
   'knowledge.proposed': KnowledgeProposedData;
@@ -1116,6 +1236,9 @@ export interface EventDataByType {
   'model.policy.changed': ModelPolicyChangedData;
   'model.profile.changed': ModelProfileChangedData;
   'model.selection.resolved': ModelSelectionResolvedData;
+  'peer.guard.tripped': PeerGuardTrippedData;
+  'peer.request.created': PeerRequestCreatedData;
+  'peer.request.decided': PeerRequestDecidedData;
   'plugin.installed': PluginInstalledData;
   'plugin.revoked': PluginRevokedData;
   'question.answered': QuestionAnsweredData;
@@ -1169,6 +1292,12 @@ export function matchHugoEvent<R>(event: HugoEvent, handlers: HugoEventHandlers<
       return handlers['assignment.updated'](event);
     case 'audit.appended':
       return handlers['audit.appended'](event);
+    case 'board.member.changed':
+      return handlers['board.member.changed'](event);
+    case 'board.post.created':
+      return handlers['board.post.created'](event);
+    case 'board.topic.updated':
+      return handlers['board.topic.updated'](event);
     case 'bot.activate':
       return handlers['bot.activate'](event);
     case 'bot.presence':
@@ -1195,6 +1324,8 @@ export function matchHugoEvent<R>(event: HugoEvent, handlers: HugoEventHandlers<
       return handlers['credential.used'](event);
     case 'device.revoked':
       return handlers['device.revoked'](event);
+    case 'dm.message.created':
+      return handlers['dm.message.created'](event);
     case 'fleet.drift':
       return handlers['fleet.drift'](event);
     case 'knowledge.approved':
@@ -1219,6 +1350,12 @@ export function matchHugoEvent<R>(event: HugoEvent, handlers: HugoEventHandlers<
       return handlers['model.profile.changed'](event);
     case 'model.selection.resolved':
       return handlers['model.selection.resolved'](event);
+    case 'peer.guard.tripped':
+      return handlers['peer.guard.tripped'](event);
+    case 'peer.request.created':
+      return handlers['peer.request.created'](event);
+    case 'peer.request.decided':
+      return handlers['peer.request.decided'](event);
     case 'plugin.installed':
       return handlers['plugin.installed'](event);
     case 'plugin.revoked':

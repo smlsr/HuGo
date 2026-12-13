@@ -1,0 +1,173 @@
+# Seeded prompt overrides and immutable revision history (CAP-AGENT-PIPELINE-02, docs/spec/SEED.md).
+# Default project: org `acme` (01J0000000000000000000ACME), bot `atlas`
+# (01J0SEED0000000000000B0T01), routine `morning-brief` (01J0SEED000000000000RTN001),
+# persona `owner@acme.test` (01J00000000000000000ACME01), platform operator
+# `operator@hugo.test` (01J00000000000000000PLAT01).
+# Loaded after 020-accounts, 030-users, 110-bots, 140-routines; idempotent natural-key upserts.
+version: 1
+name: 290-prompt-overrides
+depends_on:
+  - 020-accounts
+  - 030-users
+  - 110-bots
+  - 140-routines
+sections:
+  - entity: prompt_overrides
+    natural_key: [id]
+    tenant_scoped: true
+    records:
+      - id: 01J0SEED000000000000P0V001
+        account_id: 01J0000000000000000000ACME
+        scope_kind: account
+        scope_id: ""
+        slot_id: core.org_rules
+        mode: append
+        template: "Acme Robotics policy: quote all pipeline metrics in USD with ISO-8601 dates and cite the CRM export owner."
+        vars_default: {}
+        status: active
+        version: 1
+        checksum: 35f9192503a395fa4dde8a137b8b11afd0b0ff4cfef95754d2c56aa0afd47e12
+        note: Seeded Acme account org rules override
+        created_by: 01J00000000000000000ACME01
+        created_at: "2026-12-01T09:00:00Z"
+        updated_at: "2026-12-01T09:00:00Z"
+
+      - id: 01J0SEED000000000000P0V002
+        account_id: 01J0000000000000000000ACME
+        scope_kind: bot
+        scope_id: 01J0SEED0000000000000B0T01
+        slot_id: turn.clock
+        mode: append
+        template: "Atlas office hours are 09:00-17:00 {{.Clock.TZ}}; flag anything urgent outside hours."
+        vars_default: {}
+        status: active
+        version: 1
+        checksum: 0233eaf603a29653be1931ad225fcac0ce7aef775831328dbefaa8018d6cf6e3
+        note: Seeded Atlas bot turn.clock override
+        created_by: 01J00000000000000000ACME01
+        created_at: "2026-12-01T09:05:00Z"
+        updated_at: "2026-12-01T09:05:00Z"
+
+      - id: 01J0SEED000000000000P0V003
+        account_id: 01J0000000000000000000ACME
+        scope_kind: routine
+        scope_id: 01J0SEED000000000000RTN001
+        slot_id: routine.reply_contract
+        mode: append
+        template: "Lead the morning brief with at most three bullet takeaways before any detailed breakdown."
+        vars_default: {}
+        status: active
+        version: 1
+        checksum: 068498987b33f4e6a681cee5573984dc530a7576e978391350d8daf59854ceac
+        note: Seeded morning-brief reply contract override
+        created_by: 01J00000000000000000ACME01
+        created_at: "2026-12-01T09:10:00Z"
+        updated_at: "2026-12-01T09:10:00Z"
+
+      - id: 01J0SEED000000000000P0V004
+        account_id: 01J0000000000000000000ACME
+        scope_kind: bot
+        scope_id: 01J0SEED0000000000000B0T01
+        slot_id: core.model_guidance
+        mode: append
+        template: "Keep tool calls concise, cite exact file paths, and summarize diffs before asking for approval."
+        vars_default: {}
+        status: draft
+        version: 2
+        checksum: 97eddac1451991af02756bebedbb7b1b485ac74e1d10dc35b900afe5f6aa51e4
+        note: Seeded draft override with two revisions for revert tests
+        created_by: 01J00000000000000000ACME01
+        created_at: "2026-12-01T09:15:00Z"
+        updated_at: "2026-12-01T09:20:00Z"
+
+  - entity: prompt_overrides
+    natural_key: [id]
+    records:
+      - id: 01J0SEED000000000000P0V005
+        account_id: null
+        scope_kind: platform
+        scope_id: ""
+        slot_id: core.model_guidance
+        mode: append
+        template: "Platform baseline: prefer deterministic read-only verification before proposing side effects."
+        vars_default: {}
+        status: active
+        version: 1
+        checksum: 3053c38e450c8b300caa8ef5404f906f449607eacc81a696542f62ff54e4cb2b
+        note: Seeded platform-scope baseline override for operator tests
+        created_by: 01J00000000000000000PLAT01
+        created_at: "2026-12-01T08:00:00Z"
+        updated_at: "2026-12-01T08:00:00Z"
+
+  - entity: prompt_override_revisions
+    natural_key: [override_id, version]
+    tenant_scoped: true
+    records:
+      - id: 01J0SEED000000000000PRV001
+        account_id: 01J0000000000000000000ACME
+        override_id: 01J0SEED000000000000P0V001
+        version: 1
+        mode: append
+        status: active
+        template: "Acme Robotics policy: quote all pipeline metrics in USD with ISO-8601 dates and cite the CRM export owner."
+        checksum: 35f9192503a395fa4dde8a137b8b11afd0b0ff4cfef95754d2c56aa0afd47e12
+        actor: 01J00000000000000000ACME01
+        created_at: "2026-12-01T09:00:00Z"
+
+      - id: 01J0SEED000000000000PRV002
+        account_id: 01J0000000000000000000ACME
+        override_id: 01J0SEED000000000000P0V002
+        version: 1
+        mode: append
+        status: active
+        template: "Atlas office hours are 09:00-17:00 {{.Clock.TZ}}; flag anything urgent outside hours."
+        checksum: 0233eaf603a29653be1931ad225fcac0ce7aef775831328dbefaa8018d6cf6e3
+        actor: 01J00000000000000000ACME01
+        created_at: "2026-12-01T09:05:00Z"
+
+      - id: 01J0SEED000000000000PRV003
+        account_id: 01J0000000000000000000ACME
+        override_id: 01J0SEED000000000000P0V003
+        version: 1
+        mode: append
+        status: active
+        template: "Lead the morning brief with at most three bullet takeaways before any detailed breakdown."
+        checksum: 068498987b33f4e6a681cee5573984dc530a7576e978391350d8daf59854ceac
+        actor: 01J00000000000000000ACME01
+        created_at: "2026-12-01T09:10:00Z"
+
+      - id: 01J0SEED000000000000PRV004
+        account_id: 01J0000000000000000000ACME
+        override_id: 01J0SEED000000000000P0V004
+        version: 1
+        mode: append
+        status: draft
+        template: "Keep tool calls concise and summarize diffs before asking for approval."
+        checksum: 7f986026bb062b4e6315f47e09748057ca141940fc02353e68e5824bfd2b3d22
+        actor: 01J00000000000000000ACME01
+        created_at: "2026-12-01T09:15:00Z"
+
+      - id: 01J0SEED000000000000PRV005
+        account_id: 01J0000000000000000000ACME
+        override_id: 01J0SEED000000000000P0V004
+        version: 2
+        mode: append
+        status: draft
+        template: "Keep tool calls concise, cite exact file paths, and summarize diffs before asking for approval."
+        checksum: 97eddac1451991af02756bebedbb7b1b485ac74e1d10dc35b900afe5f6aa51e4
+        actor: 01J00000000000000000ACME01
+        created_at: "2026-12-01T09:20:00Z"
+
+  - entity: prompt_override_revisions
+    natural_key: [override_id, version]
+    records:
+      - id: 01J0SEED000000000000PRV006
+        account_id: null
+        override_id: 01J0SEED000000000000P0V005
+        version: 1
+        mode: append
+        status: active
+        template: "Platform baseline: prefer deterministic read-only verification before proposing side effects."
+        checksum: 3053c38e450c8b300caa8ef5404f906f449607eacc81a696542f62ff54e4cb2b
+        actor: 01J00000000000000000PLAT01
+        created_at: "2026-12-01T08:00:00Z"

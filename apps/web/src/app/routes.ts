@@ -45,7 +45,13 @@ export type ScreenId =
   | 'S42'
   | 'S43'
   | 'S44'
-  | 'S45';
+  | 'S45'
+  | 'S46'
+  | 'S47'
+  | 'S48'
+  | 'S49'
+  | 'S50'
+  | 'S51';
 
 export type ShellTheme = 'dark' | 'light' | 'high-contrast';
 
@@ -102,6 +108,24 @@ export const SHELL_NAV_ITEMS: readonly ShellNavItem[] = [
     testId: 'nav-routines',
     section: 'workspace',
     requiredPermissions: [{ obj: 'routine', act: 'read' }],
+  },
+  {
+    id: 'boards',
+    screenId: 'S47',
+    label: 'Boards',
+    to: '/boards',
+    testId: 'nav-boards',
+    section: 'workspace',
+    requiredPermissions: [{ obj: 'board', act: 'read' }],
+  },
+  {
+    id: 'prompts',
+    screenId: 'S46',
+    label: 'Prompts',
+    to: '/settings/prompts',
+    testId: 'nav-prompts',
+    section: 'workspace',
+    requiredPermissions: [{ obj: 'prompt', act: 'read' }],
   },
   {
     id: 'skills',
@@ -620,5 +644,62 @@ export const WEB_SCREEN_ROUTES: readonly ScreenRouteDefinition[] = [
     description: 'Configure per-class token lifetimes within platform bounds.',
     testId: 'screen-portal-token-policies',
     requiredPermissions: [{ obj: 'token_policy', act: 'read' }],
+  },
+  {
+    id: 'S46',
+    path: '/settings/prompts',
+    title: 'Prompt Studio & Prompt Pack Inspector',
+    description: 'Browse prompt slots, inspect effective layer chains, edit overrides, preview assembly, and inspect run prompt packs.',
+    testId: 'screen-prompts',
+    requiredPermissions: [{ obj: 'prompt', act: 'read' }],
+  },
+  {
+    id: 'S47',
+    path: '/boards',
+    title: 'Message Boards',
+    description: 'Account-wide, org-wide, and community message boards with memberships and subscriptions.',
+    testId: 'screen-boards',
+    requiredPermissions: [{ obj: 'board', act: 'read' }],
+  },
+  {
+    id: 'S48',
+    path: '/boards/$boardId/topics/$topicId',
+    title: 'Board Topic',
+    description: 'Threaded board topic with replies, @mentions, attachments, task state transitions, and moderation.',
+    testId: 'screen-board-topic',
+    requiredPermissions: [{ obj: 'board', act: 'read' }],
+  },
+  {
+    id: 'S49',
+    path: '/bots/$botId/dms',
+    title: 'Agent DMs & Peer Policy',
+    description: 'Direct messages between agents, inbound peer policy, standing grants, and pending peer requests.',
+    testId: 'screen-agent-dms',
+    requiredPermissions: [
+      { obj: 'dm', act: 'read' },
+      { obj: 'bot', act: 'read' },
+    ],
+  },
+  {
+    id: 'S50',
+    path: '/bots/$botId/memory/kv',
+    title: 'KV Memory & Calendar',
+    description: 'Structured key-value memory with CAS versioning, pinning, taint review, and bot-timezone calendar.',
+    testId: 'screen-kv-calendar',
+    requiredPermissions: [
+      { obj: 'kv', act: 'read' },
+      { obj: 'calendar', act: 'read' },
+    ],
+  },
+  {
+    id: 'S51',
+    path: '/runs/$runId',
+    title: 'Run Transfer, Attachments & Routine Output',
+    description: 'Transfer runs between host and companion, manage attachments, and inspect routine outputs.',
+    testId: 'screen-run-transfer',
+    requiredPermissions: [
+      { obj: 'run', act: 'read' },
+      { obj: 'attachment', act: 'read' },
+    ],
   },
 ] as const;
