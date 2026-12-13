@@ -1,6 +1,7 @@
 package routing
 
 import (
+	"bufio"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -16,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.opentelemetry.io/otel"
@@ -289,6 +291,40 @@ type hubLocalForwarder struct {
 	hub *hub.Hub
 }
 
+type hijackTrackingResponseWriter struct {
+	http.ResponseWriter
+	hijacked  atomic.Bool
+	committed atomic.Bool
+}
+
+func (w *hijackTrackingResponseWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+func (w *hijackTrackingResponseWriter) WriteHeader(statusCode int) {
+	if statusCode >= 200 || statusCode == http.StatusSwitchingProtocols {
+		w.committed.Store(true)
+	}
+	w.ResponseWriter.WriteHeader(statusCode)
+}
+
+func (w *hijackTrackingResponseWriter) Write(p []byte) (int, error) {
+	w.committed.Store(true)
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *hijackTrackingResponseWriter) Flush() {
+	_ = http.NewResponseController(w.ResponseWriter).Flush()
+}
+
+func (w *hijackTrackingResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, brw, err := http.NewResponseController(w.ResponseWriter).Hijack()
+	if err == nil {
+		w.hijacked.Store(true)
+	}
+	return conn, brw, err
+}
+
 func (f *hubLocalForwarder) Forward(w http.ResponseWriter, r *http.Request, deviceID string) error {
 	if w == nil || r == nil || strings.TrimSpace(deviceID) == "" {
 		return fmt.Errorf("%w: tunnel/routing: response writer, request, and device_id are required", ports.ErrInvalidInput)
@@ -327,12 +363,27 @@ func (f *hubLocalForwarder) Forward(w http.ResponseWriter, r *http.Request, devi
 	}
 
 	var (
-		dialMu   sync.Mutex
-		dialed   bool
-		dialErr  error
-		proxyErr error
+		dialMu      sync.Mutex
+		dialAttempt bool
+		dialed      bool
+		dialErr     error
+		dialedConns []net.Conn
+		proxyErr    error
 	)
+	// Always close any dialed yamux streams before Forward returns so rejected
+	// 101 Switching Protocols responses (where ReverseProxy leaves Response.Body
+	// unclosed) never leak tracked streams or MaxStreams semaphore slots.
+	defer func() {
+		dialMu.Lock()
+		conns := dialedConns
+		dialedConns = nil
+		dialMu.Unlock()
+		for _, c := range conns {
+			_ = c.Close()
+		}
+	}()
 
+	tw := &hijackTrackingResponseWriter{ResponseWriter: w}
 	proxy := &httputil.ReverseProxy{
 		Director: func(out *http.Request) {
 			out.URL.Scheme = "http"
@@ -342,11 +393,13 @@ func (f *hubLocalForwarder) Forward(w http.ResponseWriter, r *http.Request, devi
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 				conn, openErr := sess.OpenStream(ctx)
 				dialMu.Lock()
+				dialAttempt = true
 				if openErr != nil {
 					dialErr = openErr
 				} else {
 					dialed = true
 					dialErr = nil
+					dialedConns = append(dialedConns, conn)
 				}
 				dialMu.Unlock()
 				return conn, openErr
@@ -360,19 +413,27 @@ func (f *hubLocalForwarder) Forward(w http.ResponseWriter, r *http.Request, devi
 			proxyErr = err
 		},
 	}
-	proxy.ServeHTTP(w, outReq)
+	proxy.ServeHTTP(tw, outReq)
+
+	// Once the client connection has been hijacked or response headers have been
+	// committed, never return a pre-response error that would cause callers
+	// (Hopper.ForwardHTTP / Hopper.ServeHTTP) to call WriteHeader on w.
+	if tw.hijacked.Load() || tw.committed.Load() {
+		return nil
+	}
 
 	if proxyErr != nil {
 		dialMu.Lock()
+		attempted := dialAttempt
 		wasDialed := dialed
 		openErr := dialErr
 		dialMu.Unlock()
-		return classifyLocalProxyError(r.Context(), wasDialed, openErr, proxyErr)
+		return classifyLocalProxyError(r.Context(), attempted, wasDialed, openErr, proxyErr)
 	}
 	return nil
 }
 
-func classifyLocalProxyError(ctx context.Context, dialed bool, dialErr, proxyErr error) error {
+func classifyLocalProxyError(ctx context.Context, dialAttempt, dialed bool, dialErr, proxyErr error) error {
 	if proxyErr == nil {
 		return nil
 	}
@@ -399,6 +460,18 @@ func classifyLocalProxyError(ctx context.Context, dialed bool, dialErr, proxyErr
 	}
 	if ctx != nil && ctx.Err() != nil {
 		return ctx.Err()
+	}
+	if !dialAttempt {
+		// DialContext was never invoked: ReverseProxy or http.Transport rejected
+		// an invalid client request (e.g. non-printable Upgrade, invalid method/
+		// header tokens, or CONNECT) prior to dialing. Never report ErrBotOffline.
+		return fmt.Errorf("%w: %w", httpx.Problem{
+			Type:   httpx.DefaultProblemType,
+			Title:  http.StatusText(http.StatusBadRequest),
+			Status: http.StatusBadRequest,
+			Code:   httpx.CodeInvalidRequest,
+			Detail: "invalid request for tunnel forwarding",
+		}, ports.ErrInvalidInput)
 	}
 	if !dialed {
 		// Pre-commit dial (sess.OpenStream) failed because the tunnel session died

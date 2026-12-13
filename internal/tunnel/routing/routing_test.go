@@ -10,11 +10,13 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -2259,5 +2261,365 @@ func TestBugbotR2_2_Unsolicited101UpgradeRejectedWith502(t *testing.T) {
 				t.Fatalf("timed out waiting for rogue 101 peer connection to be closed")
 			}
 		})
+	}
+}
+
+// --- Round 3 Bugbot Regression Tests (Findings 1-3) ---
+
+// Round 3 Finding 1: Rejected local 101 responses (unsolicited, mismatched Upgrade,
+// or non-Hijacker ResponseWriter) must close the dialed yamux stream and never leak
+// MaxStreams semaphore slots.
+func TestBugbotR3_1_RejectedLocal101DoesNotLeakYamuxStreams(t *testing.T) {
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 21, 0, 0, 0, time.UTC))
+	store := routing.NewMemoryStore(clk)
+	lookup := newMemoryDeviceLookup()
+	verifier := authdevices.NewVerifier(lookup, nil)
+	secret := []byte("tun-routing-r3-101leak-secret-32!")
+
+	logger := telemetry.NewLogger("hugo-cloud-hub", telemetry.WithLogOutput(io.Discard), telemetry.WithDisableOTelLogBridge())
+	hCap1 := tunnelhub.New(tunnelhub.Config{
+		Verifier:          verifier,
+		Clock:             clk,
+		Logger:            logger,
+		ReplicaID:         "hub-cap1",
+		ServerName:        "hub.hugo.test",
+		HandshakeTimeout:  5 * time.Second,
+		KeepAliveInterval: 5 * time.Second,
+		MaxStreams:        1,
+		CloseGrace:        200 * time.Millisecond,
+	})
+	mux := http.NewServeMux()
+	mux.Handle("/api/v1/tunnel", hCap1)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(func() {
+		_ = hCap1.Close()
+		srv.Close()
+	})
+
+	reg, err := routing.NewRegistry(routing.RegistryConfig{
+		Store:       store,
+		ReplicaID:   "hub-cap1",
+		ReplicaAddr: srv.URL,
+		Clock:       clk,
+		Logger:      logger,
+	})
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+	reg.AttachHub(hCap1)
+	hopper, err := routing.NewHopper(routing.HopConfig{
+		Registry:       reg,
+		LocalForwarder: routing.NewHubLocalForwarder(hCap1),
+		SharedSecret:   secret,
+		Clock:          clk,
+		Logger:         logger,
+	})
+	if err != nil {
+		t.Fatalf("NewHopper: %v", err)
+	}
+
+	td := newTestDevice(t, lookup, "acc_acme", "dev_r3_101leak", []string{"bot_atlas"})
+	node := &replicaNode{id: "hub-cap1", hub: hCap1, registry: reg, hopper: hopper, server: srv}
+	connectBotToReplica(t, node, td, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthy" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, "healthy-after-101-rejects")
+			return
+		}
+		conn, brw, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_, _ = io.WriteString(brw,
+			"HTTP/1.1 101 Switching Protocols\r\n"+
+				"Connection: Upgrade\r\n"+
+				"Upgrade: websocket\r\n"+
+				"Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n")
+		_ = brw.Flush()
+		_, _ = io.Copy(io.Discard, conn)
+	}))
+
+	sess, ok := hCap1.Sessions().Get(td.id)
+	if !ok {
+		t.Fatalf("expected live session on hub-cap1")
+	}
+
+	localFwd := routing.NewHubLocalForwarder(hCap1)
+	rejectCases := []struct {
+		name    string
+		path    string
+		headers map[string]string
+	}{
+		{
+			name:    "unsolicited_101_without_client_upgrade",
+			path:    "/unsolicited-101",
+			headers: nil,
+		},
+		{
+			name:    "mismatched_upgrade_protocol_on_101",
+			path:    "/mismatched-101",
+			headers: map[string]string{"Connection": "Upgrade", "Upgrade": "h2c"},
+		},
+		{
+			name:    "non_hijacker_response_writer_err_not_supported",
+			path:    "/non-hijacker-101",
+			headers: map[string]string{"Connection": "Upgrade", "Upgrade": "websocket"},
+		},
+	}
+
+	for _, tc := range rejectCases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			for k, v := range tc.headers {
+				req.Header.Set(k, v)
+			}
+			req = req.WithContext(ports.WithAccount(req.Context(), "acc_acme"))
+
+			fwdErr := localFwd.Forward(rec, req, td.id)
+			if !errors.Is(fwdErr, ports.ErrUpstreamUnavailable) {
+				t.Fatalf("Forward(%s) err = %v, want ErrUpstreamUnavailable", tc.name, fwdErr)
+			}
+			if errors.Is(fwdErr, ports.ErrBotOffline) {
+				t.Fatalf("Forward(%s) must NOT return ErrBotOffline", tc.name)
+			}
+			if got := sess.ActiveStreams(); got != 0 {
+				t.Fatalf("ActiveStreams after rejected 101 (%s) = %d, want 0 (yamux stream leaked!)", tc.name, got)
+			}
+		})
+	}
+
+	// Prove the single MaxStreams slot is completely free after all 3 rejected 101s.
+	healthyRec := httptest.NewRecorder()
+	healthyReq := httptest.NewRequest(http.MethodGet, "/healthy", nil)
+	healthyReq = healthyReq.WithContext(ports.WithAccount(healthyReq.Context(), "acc_acme"))
+	if err := localFwd.Forward(healthyRec, healthyReq, td.id); err != nil {
+		t.Fatalf("subsequent healthy request on MaxStreams=1 session failed (slot leaked!): %v", err)
+	}
+	if healthyRec.Code != http.StatusOK || healthyRec.Body.String() != "healthy-after-101-rejects" {
+		t.Fatalf("healthy response = %d %q, want 200 healthy-after-101-rejects", healthyRec.Code, healthyRec.Body.String())
+	}
+	if got := sess.ActiveStreams(); got != 0 {
+		t.Fatalf("ActiveStreams after healthy request = %d, want 0", got)
+	}
+}
+
+// Round 3 Finding 2: Pre-dial client/request validation errors must NOT be
+// misclassified as ports.ErrBotOffline (no 503 bot_offline, no HeaderHopResult,
+// and no false Redis/peer hop fallback).
+func TestBugbotR3_2_PreDialRequestErrorsNotMisclassifiedAsBotOffline(t *testing.T) {
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 21, 10, 0, 0, time.UTC))
+	store := routing.NewMemoryStore(clk)
+	lookup := newMemoryDeviceLookup()
+	verifier := authdevices.NewVerifier(lookup, nil)
+	secret := []byte("tun-routing-r3-predial-secret-32!")
+
+	hubA := newReplicaNode(t, "hub-a", store, verifier, clk, secret, time.Hour)
+	td := newTestDevice(t, lookup, "acc_acme", "dev_r3_predial", []string{"bot_atlas"})
+	connectBotToReplica(t, hubA, td, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	// Overwrite Redis route to point at an unreachable peer so if Hopper.Forward
+	// wrongly treated a pre-dial error as ErrBotOffline and fell back to Redis,
+	// we would see a hop attempt / ErrBotOffline instead of 400 invalid_request.
+	fakePeerHits := atomic.Int32{}
+	fakePeer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fakePeerHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer fakePeer.Close()
+	otherReg, _ := routing.NewRegistry(routing.RegistryConfig{
+		Store:       store,
+		ReplicaID:   "hub-other",
+		ReplicaAddr: fakePeer.URL,
+		Clock:       clk,
+	})
+	_ = otherReg.Register(context.Background(), tunnelhub.SessionInfo{
+		ID:        "ts_other",
+		DeviceID:  td.id,
+		AccountID: "acc_acme",
+	})
+
+	cases := []struct {
+		name  string
+		build func() *http.Request
+	}{
+		{
+			name: "non_printable_ascii_upgrade_header",
+			build: func() *http.Request {
+				req := httptest.NewRequest(http.MethodGet, "/ws", nil)
+				req.Header.Set("Connection", "Upgrade")
+				req.Header.Set("Upgrade", "websocket\x7f")
+				return req
+			},
+		},
+		{
+			name: "invalid_http_method_token",
+			build: func() *http.Request {
+				req := httptest.NewRequest(http.MethodGet, "/api/v1/bots", nil)
+				req.Method = "BAD METHOD"
+				return req
+			},
+		},
+		{
+			name: "invalid_header_name_token",
+			build: func() *http.Request {
+				req := httptest.NewRequest(http.MethodGet, "/api/v1/bots", nil)
+				req.Header["Bad Header"] = []string{"val"}
+				return req
+			},
+		},
+	}
+
+	localFwd := routing.NewHubLocalForwarder(hubA.hub)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			req := tc.build()
+			req = req.WithContext(ports.WithAccount(req.Context(), "acc_acme"))
+
+			err := localFwd.Forward(rec, req, td.id)
+			if err == nil {
+				t.Fatalf("expected pre-dial request error for %s, got nil", tc.name)
+			}
+			if errors.Is(err, ports.ErrBotOffline) {
+				t.Fatalf("pre-dial request error (%s) was misclassified as ErrBotOffline: %v", tc.name, err)
+			}
+			if !errors.Is(err, ports.ErrInvalidInput) {
+				t.Fatalf("pre-dial request error (%s) = %v, want wrapping ErrInvalidInput", tc.name, err)
+			}
+			if rec.Flushed || rec.Body.Len() != 0 {
+				t.Fatalf("local forwarder wrote partial response on pre-dial error (%s): body=%q", tc.name, rec.Body.String())
+			}
+
+			// ForwardHTTP must return 400 invalid_request without falling back to Redis peer.
+			recHTTP := httptest.NewRecorder()
+			reqHTTP := tc.build()
+			reqHTTP = reqHTTP.WithContext(ports.WithAccount(reqHTTP.Context(), "acc_acme"))
+			hubA.hopper.ForwardHTTP(recHTTP, reqHTTP, td.id)
+			if recHTTP.Code != http.StatusBadRequest {
+				t.Fatalf("ForwardHTTP(%s) status = %d (body=%s), want 400", tc.name, recHTTP.Code, recHTTP.Body.String())
+			}
+			if recHTTP.Header().Get(routing.HeaderHopResult) != "" {
+				t.Fatalf("unexpected HeaderHopResult = %q on pre-dial 400", recHTTP.Header().Get(routing.HeaderHopResult))
+			}
+			if fakePeerHits.Load() != 0 {
+				t.Fatalf("Hopper wrongly fell back to Redis peer on pre-dial request error (%s)", tc.name)
+			}
+		})
+	}
+}
+
+type brokenWriteConn struct {
+	net.Conn
+}
+
+func (c *brokenWriteConn) Write([]byte) (int, error) {
+	return 0, io.ErrClosedPipe
+}
+
+type failingPostHijackResponseWriter struct {
+	header           http.Header
+	writeHeaderCalls atomic.Int32
+	hijacked         atomic.Bool
+}
+
+func newFailingPostHijackResponseWriter() *failingPostHijackResponseWriter {
+	return &failingPostHijackResponseWriter{header: make(http.Header)}
+}
+
+func (w *failingPostHijackResponseWriter) Header() http.Header { return w.header }
+
+func (w *failingPostHijackResponseWriter) WriteHeader(int) {
+	w.writeHeaderCalls.Add(1)
+}
+
+func (w *failingPostHijackResponseWriter) Write(p []byte) (int, error) {
+	w.writeHeaderCalls.Add(1)
+	return len(p), nil
+}
+
+func (w *failingPostHijackResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	c1, c2 := net.Pipe()
+	_ = c2.Close()
+	broken := &brokenWriteConn{Conn: c1}
+	w.hijacked.Store(true)
+	// Tiny buffer size (1) guarantees res.Write(brw) / brw.Flush() hits broken.Write immediately.
+	brw := bufio.NewReadWriter(bufio.NewReader(broken), bufio.NewWriterSize(broken, 1))
+	return broken, brw, nil
+}
+
+// Round 3 Finding 3: Post-hijack 101 response write/flush errors after Hijack()
+// succeeded must return nil so callers never invoke WriteHeader on an already-hijacked
+// ResponseWriter or surface a false ErrUpstreamUnavailable.
+func TestBugbotR3_3_PostHijackUpgradeWriteFailureDoesNotDoubleWriteOrError(t *testing.T) {
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 21, 20, 0, 0, time.UTC))
+	store := routing.NewMemoryStore(clk)
+	lookup := newMemoryDeviceLookup()
+	verifier := authdevices.NewVerifier(lookup, nil)
+	secret := []byte("tun-routing-r3-hijack-secret-32b!")
+
+	hubA := newReplicaNode(t, "hub-a", store, verifier, clk, secret, time.Hour)
+	td := newTestDevice(t, lookup, "acc_acme", "dev_r3_hijack", []string{"bot_atlas"})
+	connectBotToReplica(t, hubA, td, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		conn, brw, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_, _ = io.WriteString(brw,
+			"HTTP/1.1 101 Switching Protocols\r\n"+
+				"Connection: Upgrade\r\n"+
+				"Upgrade: websocket\r\n"+
+				"Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n")
+		_ = brw.Flush()
+		_, _ = io.Copy(io.Discard, conn)
+	}))
+
+	sess, ok := hubA.hub.Sessions().Get(td.id)
+	if !ok {
+		t.Fatalf("expected live session on hubA")
+	}
+
+	// 1. Direct hubLocalForwarder.Forward returns nil (not ErrUpstreamUnavailable) after Hijack succeeds.
+	rw1 := newFailingPostHijackResponseWriter()
+	req1 := httptest.NewRequest(http.MethodGet, "/ws/echo", nil)
+	req1.Header.Set("Connection", "Upgrade")
+	req1.Header.Set("Upgrade", "websocket")
+	req1 = req1.WithContext(ports.WithAccount(req1.Context(), "acc_acme"))
+
+	if err := routing.NewHubLocalForwarder(hubA.hub).Forward(rw1, req1, td.id); err != nil {
+		t.Fatalf("Forward after post-hijack client disconnect = %v, want nil", err)
+	}
+	if !rw1.hijacked.Load() {
+		t.Fatalf("expected Hijack() to have been called and succeeded")
+	}
+	if got := rw1.writeHeaderCalls.Load(); got != 0 {
+		t.Fatalf("WriteHeader called %d times on hijacked ResponseWriter, want 0", got)
+	}
+	if got := sess.ActiveStreams(); got != 0 {
+		t.Fatalf("ActiveStreams after post-hijack disconnect = %d, want 0", got)
+	}
+
+	// 2. Hopper.ForwardHTTP must NOT call WriteHeader/httpx.FromError on the already-hijacked writer.
+	rw2 := newFailingPostHijackResponseWriter()
+	req2 := httptest.NewRequest(http.MethodGet, "/ws/echo", nil)
+	req2.Header.Set("Connection", "Upgrade")
+	req2.Header.Set("Upgrade", "websocket")
+	req2 = req2.WithContext(ports.WithAccount(req2.Context(), "acc_acme"))
+
+	hubA.hopper.ForwardHTTP(rw2, req2, td.id)
+	if !rw2.hijacked.Load() {
+		t.Fatalf("expected Hijack() to have succeeded in ForwardHTTP")
+	}
+	if got := rw2.writeHeaderCalls.Load(); got != 0 {
+		t.Fatalf("ForwardHTTP called WriteHeader %d times after Hijack() succeeded, want 0", got)
+	}
+	if got := sess.ActiveStreams(); got != 0 {
+		t.Fatalf("ActiveStreams after ForwardHTTP post-hijack disconnect = %d, want 0", got)
 	}
 }
