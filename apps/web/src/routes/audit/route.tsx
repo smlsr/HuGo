@@ -338,15 +338,13 @@ export function AuditRoute({
   const canReadPlatformAudit = hasPermission('platform_audit', 'read');
 
   const resolvedInitialScope: AuditScopeMode =
-    initialScope === 'platform' && canReadPlatformAudit
+    initialScope === 'platform'
       ? 'platform'
-      : initialScope === 'platform' && !canReadOrgAudit
-        ? 'platform'
-        : canReadOrgAudit
-          ? 'org'
-          : canReadPlatformAudit
-            ? 'platform'
-            : initialScope;
+      : canReadOrgAudit
+        ? 'org'
+        : canReadPlatformAudit
+          ? 'platform'
+          : 'org';
 
   const [scope, setScope] = useState<AuditScopeMode>(resolvedInitialScope);
   const [draftFilters, setDraftFilters] = useState<AuditFilterValues>(EMPTY_AUDIT_FILTERS);
@@ -361,9 +359,13 @@ export function AuditRoute({
   } | null>(null);
 
   useEffect(() => {
-    if (initialScope === 'platform' && canReadPlatformAudit) {
+    if (initialScope === 'platform') {
       setScope('platform');
-    } else if (initialScope === 'org' && canReadOrgAudit) {
+    } else if (canReadOrgAudit) {
+      setScope('org');
+    } else if (canReadPlatformAudit) {
+      setScope('platform');
+    } else {
       setScope('org');
     }
   }, [initialScope, canReadOrgAudit, canReadPlatformAudit]);
@@ -691,25 +693,49 @@ export function AuditRoute({
                 }
               />
             </div>
-            <div className="flex flex-col gap-1">
-              <label
-                htmlFor="audit-filter-kind"
-                style={{
-                  color: 'var(--hugo-ink-secondary)',
-                  fontSize: 'var(--hugo-type-caption-size)',
-                }}
-              >
-                Kind
-              </label>
-              <Input
-                id="audit-filter-kind"
-                placeholder="policy, auth, billing…"
-                data-testid="audit-filter-kind"
-                style={OVAL_INPUT_STYLE}
-                value={draftFilters.kind}
-                onChange={(e) => setDraftFilters((prev) => ({ ...prev, kind: e.target.value }))}
-              />
-            </div>
+            {scope === 'org' ? (
+              <div className="flex flex-col gap-1">
+                <label
+                  htmlFor="audit-filter-kind"
+                  style={{
+                    color: 'var(--hugo-ink-secondary)',
+                    fontSize: 'var(--hugo-type-caption-size)',
+                  }}
+                >
+                  Kind
+                </label>
+                <Input
+                  id="audit-filter-kind"
+                  placeholder="policy, auth, billing…"
+                  data-testid="audit-filter-kind"
+                  style={OVAL_INPUT_STYLE}
+                  value={draftFilters.kind}
+                  onChange={(e) => setDraftFilters((prev) => ({ ...prev, kind: e.target.value }))}
+                />
+              </div>
+            ) : (
+              <div className="flex flex-col gap-1">
+                <label
+                  htmlFor="audit-filter-account"
+                  style={{
+                    color: 'var(--hugo-ink-secondary)',
+                    fontSize: 'var(--hugo-type-caption-size)',
+                  }}
+                >
+                  Organization / Account
+                </label>
+                <Input
+                  id="audit-filter-account"
+                  placeholder="acme or account ID"
+                  data-testid="audit-filter-account"
+                  style={OVAL_INPUT_STYLE}
+                  value={draftFilters.account_id}
+                  onChange={(e) =>
+                    setDraftFilters((prev) => ({ ...prev, account_id: e.target.value }))
+                  }
+                />
+              </div>
+            )}
             <div className="flex flex-col gap-1">
               <label
                 htmlFor="audit-filter-outcome"
@@ -739,25 +765,27 @@ export function AuditRoute({
                 <option value="error">Error</option>
               </select>
             </div>
-            <div className="flex flex-col gap-1">
-              <label
-                htmlFor="audit-filter-bot"
-                style={{
-                  color: 'var(--hugo-ink-secondary)',
-                  fontSize: 'var(--hugo-type-caption-size)',
-                }}
-              >
-                Bot ID
-              </label>
-              <Input
-                id="audit-filter-bot"
-                placeholder="01J..."
-                data-testid="audit-filter-bot"
-                style={OVAL_INPUT_STYLE}
-                value={draftFilters.bot_id}
-                onChange={(e) => setDraftFilters((prev) => ({ ...prev, bot_id: e.target.value }))}
-              />
-            </div>
+            {scope === 'org' && (
+              <div className="flex flex-col gap-1">
+                <label
+                  htmlFor="audit-filter-bot"
+                  style={{
+                    color: 'var(--hugo-ink-secondary)',
+                    fontSize: 'var(--hugo-type-caption-size)',
+                  }}
+                >
+                  Bot ID
+                </label>
+                <Input
+                  id="audit-filter-bot"
+                  placeholder="01J..."
+                  data-testid="audit-filter-bot"
+                  style={OVAL_INPUT_STYLE}
+                  value={draftFilters.bot_id}
+                  onChange={(e) => setDraftFilters((prev) => ({ ...prev, bot_id: e.target.value }))}
+                />
+              </div>
+            )}
             <div className="flex flex-col gap-1">
               <label
                 htmlFor="audit-filter-since"
@@ -804,7 +832,7 @@ export function AuditRoute({
               >
                 {eventsQuery.isFetching ? 'Filtering…' : 'Apply filter'}
               </Button>
-              {hasActiveAuditFilters(appliedFilters) && (
+              {hasActiveAuditFilters(appliedFilters, scope) && (
                 <Button
                   type="button"
                   variant="ghost"
@@ -836,7 +864,7 @@ export function AuditRoute({
         state={resolvedState}
         emptyTitle="No audit events match your filters"
         emptyDescription={
-          hasActiveAuditFilters(appliedFilters)
+          hasActiveAuditFilters(appliedFilters, scope)
             ? 'Adjust or clear active filters to inspect other activity.'
             : 'Sign-ins, organization changes, and policy decisions will appear here as soon as activity occurs.'
         }

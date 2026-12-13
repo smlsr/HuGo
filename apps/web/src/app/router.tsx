@@ -1547,7 +1547,11 @@ export function createAppRouter({
     path: '/admin/platform/orgs',
     component: () => {
       const Custom = screens?.S52;
-      return Custom ? <Custom /> : <PlatformOrgsPage />;
+      return (
+        <ScreenGate def={screenDef('S52')}>
+          {Custom ? <Custom /> : <PlatformOrgsPage />}
+        </ScreenGate>
+      );
     },
   });
 
@@ -1556,7 +1560,11 @@ export function createAppRouter({
     path: '/admin/platform/audit',
     component: () => {
       const Custom = screens?.S53;
-      return Custom ? <Custom /> : <AuditRoute initialScope="platform" />;
+      return (
+        <ScreenGate def={screenDef('S53')}>
+          {Custom ? <Custom /> : <AuditRoute initialScope="platform" />}
+        </ScreenGate>
+      );
     },
   });
 

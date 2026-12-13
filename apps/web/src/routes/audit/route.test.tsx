@@ -55,6 +55,7 @@ function renderAudit(opts: {
   fetchImpl: typeof fetch;
   onDownload?: (result: AuditExportResult) => void;
   forcedState?: 'loading' | 'empty' | 'error' | 'ready' | 'offline';
+  initialScope?: 'org' | 'platform';
 }) {
   const tokenStore = createMemoryTokenStore({ accessToken: 'test-token' });
   const { client } = createHugoApiClient({
@@ -85,7 +86,11 @@ function renderAudit(opts: {
     <QueryClientProvider client={queryClient}>
       <ApiClientProvider client={client}>
         <AuthProvider controller={auth}>
-          <AuditRoute forcedState={opts.forcedState} onDownload={opts.onDownload} />
+          <AuditRoute
+            forcedState={opts.forcedState}
+            onDownload={opts.onDownload}
+            initialScope={opts.initialScope}
+          />
         </AuthProvider>
       </ApiClientProvider>
     </QueryClientProvider>,
@@ -378,5 +383,38 @@ describe('WEB-AUDIT (S20: Activity and audit)', () => {
       expect(downloads[0]?.format).toBe('json');
       expect(downloads[0]?.rowCount).toBe(1);
     });
+
+    // Platform scope hides org-only kind/bot filters and exposes account_id filter.
+    expect(screen.queryByTestId('audit-filter-kind')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('audit-filter-bot')).not.toBeInTheDocument();
+    const accountInput = screen.getByTestId('audit-filter-account');
+    await user.type(accountInput, 'acme');
+    await user.click(screen.getByTestId('audit-filter'));
+    await waitFor(() => {
+      expect(
+        seenUrls.some(
+          (u) => u.includes('/api/v1/platform/audit/events') && u.includes('account_id=acme'),
+        ),
+      ).toBe(true);
+    });
+  });
+
+  it('CR-030 AC4: S53 platform audit enforces platform_audit:read without falling back to org audit', async () => {
+    const fetchImpl = vi.fn(async () => {
+      return new Response(JSON.stringify({ items: SAMPLE_EVENTS }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as unknown as typeof fetch;
+
+    renderAudit({
+      permissions: OWNER_PERMS, // has audit:read but NOT platform_audit:read
+      fetchImpl,
+      initialScope: 'platform',
+    });
+
+    expect(screen.getByTestId('screen-platform-audit')).toBeInTheDocument();
+    expect(screen.getByTestId('shell-forbidden')).toBeInTheDocument();
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 });

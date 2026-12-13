@@ -139,19 +139,26 @@ export function buildPlatformAuditQueryParams(
   return query;
 }
 
-export function hasActiveAuditFilters(filters: AuditFilterValues): boolean {
-  return (
+export function hasActiveAuditFilters(
+  filters: AuditFilterValues,
+  scope: AuditScopeMode = 'org',
+): boolean {
+  const shared =
     filters.q.trim() !== '' ||
     filters.actor.trim() !== '' ||
     filters.action.trim() !== '' ||
-    filters.kind.trim() !== '' ||
     filters.resource_type.trim() !== '' ||
     filters.outcome.trim() !== '' ||
-    filters.bot_id.trim() !== '' ||
-    filters.run_id.trim() !== '' ||
-    filters.account_id.trim() !== '' ||
     filters.since.trim() !== '' ||
-    filters.until.trim() !== ''
+    filters.until.trim() !== '';
+  if (shared) return true;
+  if (scope === 'platform') {
+    return filters.account_id.trim() !== '';
+  }
+  return (
+    filters.kind.trim() !== '' ||
+    filters.bot_id.trim() !== '' ||
+    filters.run_id.trim() !== ''
   );
 }
 
