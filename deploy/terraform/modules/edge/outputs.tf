@@ -1,16 +1,21 @@
 output "static_ip_name" {
   description = "Name of the global external static IPv4 address consumed by the GKE Gateway."
-  value       = google_compute_global_address.edge.name
+  value       = local.static_ip_name
 }
 
 output "static_ip_address" {
   description = "Global external static IPv4 address assigned to the HUGO edge Gateway."
-  value       = google_compute_global_address.edge.address
+  value       = local.static_ip_address
 }
 
 output "edge_public_ip" {
   description = "Public IPv4 address the site_domain A record must point at."
-  value       = google_compute_global_address.edge.address
+  value       = local.static_ip_address
+}
+
+output "static_ip_managed" {
+  description = "Whether Terraform owns the static IP resource (false means read-only data source immune to terraform destroy)."
+  value       = var.manage_static_ip
 }
 
 output "site_domain" {

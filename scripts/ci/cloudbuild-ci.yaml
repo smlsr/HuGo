@@ -4,7 +4,7 @@
 # Executes all planned lanes in parallel across 32 vCPUs on local SSD `/workspace`, restoring
 # and saving warm GCS-backed toolchain/module/build caches and uploading per-segment JUnit XML,
 # logs, and Markdown/JSON summaries to `${_ARTIFACTS_URI}` on both success and failure.
-timeout: "2700s"
+timeout: "3600s"
 
 options:
   machineType: "E2_HIGHCPU_32"
