@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -455,11 +454,10 @@ func (m *Manager) appendTransferEnvelope(
 	return nil, nil
 }
 
-// CloseTransferredSource marks a source device's local copy of runID closed
-// (`StateInterrupted`) once ownership has moved to the target device at toFence.
-// Returns nil if the source store already has no active checkpoint for runID,
-// if the local checkpoint is already terminal, or if the local checkpoint already
-// holds a fence >= toFence (stale/delayed close during a round-trip transfer).
+// CloseTransferredSource atomically marks a source device's local copy of runID
+// closed (`StateInterrupted`) once ownership has moved to the target device at
+// toFence. Returns nil without mutating the store or emitting a status update if
+// the checkpoint is absent, already terminal, or already holds a fence >= toFence.
 func (m *Manager) CloseTransferredSource(ctx context.Context, runID, targetDeviceID string, toFence int64) error {
 	acct, err := ports.RequireAccount(ctx)
 	if err != nil {
@@ -468,47 +466,26 @@ func (m *Manager) CloseTransferredSource(ctx context.Context, runID, targetDevic
 	if toFence <= 0 {
 		return fmt.Errorf("%w: target fence %d must be positive", ports.ErrInvalidInput, toFence)
 	}
-	cp, err := m.store.Get(ctx, runID)
-	if errors.Is(err, ports.ErrNotFound) {
-		return nil
-	}
+	cp, closed, err := m.store.CloseTransferred(ctx, runID, targetDeviceID, toFence)
 	if err != nil {
 		return err
 	}
-	if isTerminalCheckpointState(cp.State) {
-		m.logger.InfoContext(ctx, "run.transfer_source_close_skipped",
-			slog.String("account_id", acct),
-			slog.String("bot_id", cp.BotID),
-			slog.String("run_id", cp.RunID),
-			slog.String("state", string(cp.State)),
-			slog.String("reason", "already_terminal"),
-			slog.Int64("to_fence", toFence),
-		)
+	if !closed {
+		if cp.RunID != "" {
+			reason := "stale_fence"
+			if isTerminalCheckpointState(cp.State) {
+				reason = "already_terminal"
+			}
+			m.logger.InfoContext(ctx, "run.transfer_source_close_skipped",
+				slog.String("account_id", acct),
+				slog.String("bot_id", cp.BotID),
+				slog.String("run_id", cp.RunID),
+				slog.String("state", string(cp.State)),
+				slog.String("reason", reason),
+				slog.Int64("to_fence", toFence),
+			)
+		}
 		return nil
-	}
-	if cp.Fence != nil && *cp.Fence >= toFence {
-		m.logger.InfoContext(ctx, "run.transfer_source_close_skipped",
-			slog.String("account_id", acct),
-			slog.String("bot_id", cp.BotID),
-			slog.String("run_id", cp.RunID),
-			slog.Int64("checkpoint_fence", *cp.Fence),
-			slog.Int64("to_fence", toFence),
-			slog.String("reason", "stale_fence"),
-		)
-		return nil
-	}
-	res := &Result{
-		RunID:     cp.RunID,
-		Status:    loop.StatusInterrupted,
-		Steps:     cp.StepsExecuted,
-		Usage:     cp.Usage,
-		ErrorCode: "transferred",
-	}
-	// Pass empty answeredWaitID so unanswered wait_ids are NOT archived in
-	// run_checkpoint_waits; round-trip host -> companion -> host transfers
-	// preserve the original wait_id without colliding (B4).
-	if err := m.store.Complete(ctx, cp.RunID, "", fmt.Sprintf("transferred:%s:%d", targetDeviceID, toFence), loop.StatusInterrupted, res); err != nil {
-		return err
 	}
 	m.notifyStatus(ctx, cp.RunID, loop.StatusInterrupted, cp.Usage, nil)
 	m.logger.InfoContext(ctx, "run.transfer_source_closed",

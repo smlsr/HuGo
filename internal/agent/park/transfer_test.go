@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -229,12 +230,27 @@ func TestTransferBundleExportImportResumeAndClose(t *testing.T) {
 }
 
 type recordingStatusUpdater struct {
+	mu       sync.Mutex
 	statuses []loop.RunStatus
 }
 
 func (r *recordingStatusUpdater) UpdateRunStatus(_ context.Context, _ string, status loop.RunStatus, _ ports.TokenUsage, _ *time.Time) error {
+	r.mu.Lock()
 	r.statuses = append(r.statuses, status)
+	r.mu.Unlock()
 	return nil
+}
+
+func (r *recordingStatusUpdater) snapshot() []loop.RunStatus {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.statuses)
+}
+
+func (r *recordingStatusUpdater) reset() {
+	r.mu.Lock()
+	r.statuses = nil
+	r.mu.Unlock()
 }
 
 type capturingDriver struct {
@@ -1135,6 +1151,185 @@ func TestCloseTransferredSourceFenceAndTerminalGuards(t *testing.T) {
 		}
 		if len(updater.statuses) != 0 {
 			t.Fatalf("late close on terminal %s emitted status updates: %v", tc.runID, updater.statuses)
+		}
+	}
+}
+
+func TestCloseTransferredSourceConcurrentAndNilFenceAtomic(t *testing.T) {
+	ctx := ports.WithAccount(context.Background(), acctAcme)
+	store := openParkSQLite(t)
+	updater := &recordingStatusUpdater{}
+	mgr, err := park.NewManager(park.ManagerConfig{
+		Store:         store,
+		Events:        &sliceEventSink{},
+		StatusUpdater: updater,
+		DriverResolver: func(_ context.Context, roles registry.ModelRoles, _ registry.RoleName) (ports.Driver, registry.ResolvedRole, error) {
+			return nil, registry.ResolvedRole{Ref: roles.Main}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+
+	makeCP := func(runID string, fence *int64) park.Checkpoint {
+		return park.Checkpoint{
+			RunID:          runID,
+			AccountID:      acctAcme,
+			BotID:          botAtlas,
+			ConversationID: "conv_close_concurrent",
+			Origin:         "user",
+			PolicyMode:     ports.PolicyModeAsk,
+			Fence:          fence,
+			Status:         loop.StatusWaitingUser,
+			State:          park.StateParked,
+			WaitID:         "wait_" + runID,
+			WaitKind:       park.WaitKindAskUser,
+			PendingCall:    ports.ToolCall{ID: "tc_" + runID, Name: "ask_user"},
+			PinnedModels:   registry.ModelRoles{Main: registry.ModelRef{Engine: "fake", Model: "fake-smart"}},
+			Context:        contextasm.Snapshot{AccountID: acctAcme, BotID: botAtlas, RunID: runID, Model: "fake-smart"},
+			StartedAt:      time.Now().UTC(),
+		}
+	}
+
+	// 1. Nil-fence checkpoint transitions once atomically and ignores duplicate closes.
+	nilCP := makeCP("run_close_nil_fence", nil)
+	if err := store.Save(ctx, nilCP); err != nil {
+		t.Fatalf("store.Save nil fence: %v", err)
+	}
+	if err := mgr.CloseTransferredSource(ctx, nilCP.RunID, "dev_comp", 1); err != nil {
+		t.Fatalf("CloseTransferredSource nil fence: %v", err)
+	}
+	if err := mgr.CloseTransferredSource(ctx, nilCP.RunID, "dev_comp", 2); err != nil {
+		t.Fatalf("CloseTransferredSource nil fence retry: %v", err)
+	}
+	if got := updater.snapshot(); len(got) != 1 || got[0] != loop.StatusInterrupted {
+		t.Fatalf("nil-fence status notifications = %v, want [interrupted]", got)
+	}
+
+	// 2. 16 concurrent duplicate CloseTransferredSource callers: exactly 1 transitions and notifies.
+	updater.reset()
+	f22 := int64(22)
+	dupCP := makeCP("run_close_concurrent_dup", &f22)
+	if err := store.Save(ctx, dupCP); err != nil {
+		t.Fatalf("store.Save dup: %v", err)
+	}
+
+	const workers = 16
+	start := make(chan struct{})
+	errCh := make(chan error, workers)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			errCh <- mgr.CloseTransferredSource(ctx, dupCP.RunID, "dev_comp", int64(23+idx))
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		if err != nil {
+			t.Fatalf("concurrent CloseTransferredSource returned error: %v", err)
+		}
+	}
+	gotCP, err := mgr.Get(ctx, dupCP.RunID)
+	if err != nil {
+		t.Fatalf("Get after concurrent closes: %v", err)
+	}
+	if gotCP.State != park.StateInterrupted || gotCP.Status != loop.StatusInterrupted {
+		t.Fatalf("after concurrent closes state=%q status=%q, want interrupted/interrupted", gotCP.State, gotCP.Status)
+	}
+	if got := updater.snapshot(); len(got) != 1 || got[0] != loop.StatusInterrupted {
+		t.Fatalf("concurrent duplicate closes emitted %d notifications (%v), want exactly 1 [interrupted]", len(got), got)
+	}
+
+	// 3. Concurrent CloseTransferredSource vs higher-fence Save (round-trip import) and local Complete.
+	for iter := 0; iter < 10; iter++ {
+		updater.reset()
+		runID := "run_close_race_save_" + string(rune('a'+iter))
+		f10 := int64(10)
+		if err := store.Save(ctx, makeCP(runID, &f10)); err != nil {
+			t.Fatalf("iter %d Save initial: %v", iter, err)
+		}
+		f25 := int64(25)
+		higherCP := makeCP(runID, &f25)
+
+		gate := make(chan struct{})
+		var rwg sync.WaitGroup
+		rwg.Add(2)
+		var closeErr, saveErr error
+		go func() {
+			defer rwg.Done()
+			<-gate
+			closeErr = mgr.CloseTransferredSource(ctx, runID, "dev_comp", 23)
+		}()
+		go func() {
+			defer rwg.Done()
+			<-gate
+			saveErr = store.Save(ctx, higherCP)
+		}()
+		close(gate)
+		rwg.Wait()
+		if closeErr != nil || saveErr != nil {
+			t.Fatalf("iter %d race errors: close=%v save=%v", iter, closeErr, saveErr)
+		}
+		// Regardless of race ordering, fence 25 must NEVER be clobbered by a fence-23 close,
+		// and at most 1 StatusInterrupted notification may have been emitted.
+		finalCP, err := mgr.Get(ctx, runID)
+		if err != nil {
+			t.Fatalf("iter %d Get: %v", iter, err)
+		}
+		if finalCP.Fence == nil || *finalCP.Fence != 25 || finalCP.State != park.StateParked {
+			t.Fatalf("iter %d fence-23 close clobbered higher-fence Save: state=%q fence=%v", iter, finalCP.State, finalCP.Fence)
+		}
+		if got := updater.snapshot(); len(got) > 1 {
+			t.Fatalf("iter %d emitted >1 status update: %v", iter, got)
+		}
+	}
+
+	// 4. Concurrent CloseTransferredSource vs local Complete(StatusDone):
+	//    if local Complete runs first, CloseTransferredSource must not overwrite StateDone or notify.
+	for iter := 0; iter < 10; iter++ {
+		updater.reset()
+		runID := "run_close_race_done_" + string(rune('a'+iter))
+		f10 := int64(10)
+		if err := store.Save(ctx, makeCP(runID, &f10)); err != nil {
+			t.Fatalf("iter %d Save initial: %v", iter, err)
+		}
+
+		gate := make(chan struct{})
+		var rwg sync.WaitGroup
+		rwg.Add(2)
+		var closeErr, compErr error
+		go func() {
+			defer rwg.Done()
+			<-gate
+			closeErr = mgr.CloseTransferredSource(ctx, runID, "dev_comp", 23)
+		}()
+		go func() {
+			defer rwg.Done()
+			<-gate
+			compErr = store.Complete(ctx, runID, "", "local-done", loop.StatusDone, &park.Result{
+				RunID:  runID,
+				Status: loop.StatusDone,
+			})
+		}()
+		close(gate)
+		rwg.Wait()
+		if closeErr != nil || compErr != nil {
+			t.Fatalf("iter %d complete race errors: close=%v complete=%v", iter, closeErr, compErr)
+		}
+		finalCP, err := mgr.Get(ctx, runID)
+		if err != nil {
+			t.Fatalf("iter %d Get: %v", iter, err)
+		}
+		if finalCP.State != park.StateDone {
+			t.Fatalf("iter %d final state = %q, want done", iter, finalCP.State)
+		}
+		if got := updater.snapshot(); len(got) > 1 {
+			t.Fatalf("iter %d emitted >1 status update: %v", iter, got)
 		}
 	}
 }

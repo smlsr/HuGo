@@ -108,6 +108,7 @@ type Store interface {
 	ClaimForResume(ctx context.Context, runID, waitID, idempotencyKey string) (Checkpoint, *Result, error)
 	Repark(ctx context.Context, answeredWaitID, idempotencyKey string, cp Checkpoint, stepResult *Result) error
 	Complete(ctx context.Context, runID, answeredWaitID, idempotencyKey string, finalStatus loop.RunStatus, result *Result) error
+	CloseTransferred(ctx context.Context, runID, targetDeviceID string, toFence int64) (Checkpoint, bool, error)
 	Cancel(ctx context.Context, runID string) (Checkpoint, error)
 	Delete(ctx context.Context, runID string) error
 }
@@ -671,6 +672,111 @@ func (s *SQLiteStore) Complete(ctx context.Context, runID, answeredWaitID, idemp
 		return fmt.Errorf("park: commit complete tx: %w", err)
 	}
 	return nil
+}
+
+// CloseTransferred atomically transitions a non-terminal checkpoint whose fence
+// is nil or strictly less than toFence into StateInterrupted (`StatusInterrupted`)
+// and caches a sanitized "transferred" Result. Returns (cp, true, nil) only when
+// the row actually transitioned; returns (cp, false, nil) when the checkpoint is
+// absent, already terminal, or already holds a fence >= toFence.
+func (s *SQLiteStore) CloseTransferred(ctx context.Context, runID, targetDeviceID string, toFence int64) (Checkpoint, bool, error) {
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return Checkpoint{}, false, err
+	}
+	trimmedRun := strings.TrimSpace(runID)
+	if trimmedRun == "" {
+		return Checkpoint{}, false, fmt.Errorf("%w: run_id is required", ports.ErrInvalidInput)
+	}
+	if toFence <= 0 {
+		return Checkpoint{}, false, fmt.Errorf("%w: target fence %d must be positive", ports.ErrInvalidInput, toFence)
+	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Checkpoint{}, false, fmt.Errorf("park: begin close transferred tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var stateStr, statusStr, payloadStr, updatedStr string
+	err = tx.QueryRowContext(ctx, `
+		SELECT state, status, payload_json, updated_at
+		FROM run_checkpoints
+		WHERE run_id = ?1 AND account_id = ?2
+	`, trimmedRun, acct).Scan(&stateStr, &statusStr, &payloadStr, &updatedStr)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Checkpoint{}, false, nil
+	}
+	if err != nil {
+		return Checkpoint{}, false, fmt.Errorf("park: load checkpoint for close transferred: %w", err)
+	}
+
+	cp, err := decodeCheckpointRow(stateStr, statusStr, payloadStr, updatedStr)
+	if err != nil {
+		return Checkpoint{}, false, err
+	}
+	if isTerminalCheckpointState(cp.State) {
+		return cp, false, nil
+	}
+	if cp.Fence != nil && *cp.Fence >= toFence {
+		return cp, false, nil
+	}
+
+	resObj := &Result{
+		RunID:     cp.RunID,
+		Status:    loop.StatusInterrupted,
+		Steps:     cp.StepsExecuted,
+		Usage:     cp.Usage,
+		ErrorCode: "transferred",
+	}
+	b, err := json.Marshal(sanitizeResultForCache(resObj))
+	if err != nil {
+		return Checkpoint{}, false, fmt.Errorf("park: marshal transferred result: %w", err)
+	}
+	now := s.clock.Now().UTC()
+	nowStr := now.Format(time.RFC3339Nano)
+	resumeKey := fmt.Sprintf("transferred:%s:%d", targetDeviceID, toFence)
+
+	// Pass empty answeredWaitID (do not write run_checkpoint_waits) so unanswered
+	// wait_ids survive round-trip host -> companion -> host transfers (B4).
+	execRes, err := tx.ExecContext(ctx, `
+		UPDATE run_checkpoints
+		SET state = ?1, status = ?2, resume_key = ?3, result_json = ?4, updated_at = ?5
+		WHERE run_id = ?6 AND account_id = ?7
+			AND state NOT IN (?8, ?9, ?10, ?11)
+			AND (json_extract(payload_json, '$.fence') IS NULL OR json_extract(payload_json, '$.fence') < ?12)
+	`,
+		string(StateInterrupted),
+		string(loop.StatusInterrupted),
+		resumeKey,
+		string(b),
+		nowStr,
+		trimmedRun,
+		acct,
+		string(StateDone),
+		string(StateFailed),
+		string(StateCancelled),
+		string(StateInterrupted),
+		toFence,
+	)
+	if err != nil {
+		return Checkpoint{}, false, fmt.Errorf("park: close transferred checkpoint: %w", err)
+	}
+	n, _ := execRes.RowsAffected()
+	if n == 0 {
+		return cp, false, nil
+	}
+	if err := tx.Commit(); err != nil {
+		return Checkpoint{}, false, fmt.Errorf("park: commit close transferred tx: %w", err)
+	}
+
+	cp.State = StateInterrupted
+	cp.Status = loop.StatusInterrupted
+	cp.UpdatedAt = now
+	return cp, true, nil
 }
 
 // Cancel atomically cancels a currently parked checkpoint for the caller's tenant account.
