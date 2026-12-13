@@ -4,8 +4,15 @@
     tags:
     - hooks
     summary: Get routine webhook
+    description: |
+      Returns the tenant-scoped incoming webhook endpoint metadata for a routine
+      (`id`, `routine_id`, `url`, `signature_header`, `created_at`). The signing
+      secret and stored secret hash are never returned on read.
+
+      Enforced by Casbin (`x-authz: {obj: routine, act: read}`). Cross-tenant or
+      unknown routines always return `404 not_found` without leaking existence.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: RTN-WEBHOOK
     security:
     - session: []
@@ -17,21 +24,37 @@
     - name: routineId
       in: path
       required: true
+      description: Routine ULID whose webhook endpoint metadata is requested.
       schema:
         type: string
+      example: 01J00000000000000000000401
     responses:
       '200':
-        description: OK
+        description: Webhook endpoint metadata for the routine (secret omitted).
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/WebhookEndpoint'
-            example: {}
+            example:
+              id: 01J00000000000000000000501
+              routine_id: 01J00000000000000000000401
+              bot_id: 01J00000000000000000000201
+              url: https://hugo.localtest.me/api/v1/hooks/01J00000000000000000000501
+              signature_header: X-Hugo-Signature
+              created_at: '2026-12-12T12:00:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -56,8 +79,17 @@
     tags:
     - hooks
     summary: Rotate routine webhook
+    description: |
+      Creates or rotates the per-endpoint HMAC-SHA256 signing secret for a
+      routine's incoming webhook endpoint. Returns the newly generated plaintext
+      `secret` once only in the response body while storing an encrypted,
+      integrity-hashed secret in `webhook_endpoints`. Any prior secret is
+      immediately invalidated.
+
+      Enforced by Casbin (`x-authz: {obj: routine, act: write}`). Cross-tenant
+      or unknown routines always return `404 not_found`.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: RTN-WEBHOOK
     security:
     - session: []
@@ -69,11 +101,14 @@
     - name: routineId
       in: path
       required: true
+      description: Routine ULID whose webhook endpoint secret should be created or rotated.
       schema:
         type: string
+      example: 01J00000000000000000000401
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
       required: true
+      description: Empty JSON object (`{}`) confirming rotation.
       content:
         application/json:
           schema:
@@ -82,17 +117,32 @@
           example: {}
     responses:
       '200':
-        description: OK
+        description: Rotated webhook endpoint metadata including the one-time plaintext signing secret.
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store` so the one-time signing secret is never cached.
+            schema:
+              type: string
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/WebhookEndpoint'
-            example: {}
+            example:
+              id: 01J00000000000000000000501
+              routine_id: 01J00000000000000000000401
+              bot_id: 01J00000000000000000000201
+              url: https://hugo.localtest.me/api/v1/hooks/01J00000000000000000000501
+              signature_header: X-Hugo-Signature
+              secret: whsec_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+              created_at: '2026-12-12T12:00:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -117,8 +167,21 @@
     tags:
     - hooks
     summary: Receive webhook
+    description: |
+      Accepts an external webhook POST authenticated by `X-Hugo-Signature:
+      sha256=<hmac-sha256>` over the raw request body (max 1 MiB).
+
+      - Invalid or missing signatures return `401 bad_signature`, store nothing,
+        and are rate limited per endpoint.
+      - Payloads over 1 MiB return `413 payload_too_large` and store nothing.
+      - Valid deliveries store the raw body in content-addressed blob storage,
+        derive `event_id` from `Idempotency-Key` (or `X-Hugo-Delivery` / body
+        SHA-256 hash), claim a deterministic `fire_id`, and dispatch one routine
+        run with the payload wrapped and marked as untrusted input (`F2`).
+      - Replayed deliveries with the same `event_id` return `200 OK` with
+        `duplicate: true` and `dispatched: false` without dispatching a second run.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: RTN-WEBHOOK
     security: []
     x-public-reason: authenticated by the per-endpoint HMAC signature header
@@ -126,30 +189,61 @@
     - name: endpointId
       in: path
       required: true
+      description: Webhook endpoint ULID.
       schema:
         type: string
+      example: 01J00000000000000000000501
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    - name: X-Hugo-Signature
+      in: header
+      required: false
+      description: HMAC-SHA256 signature of the raw request body (`sha256=<lowercase hex>`).
+      schema:
+        type: string
+      example: sha256=8f1e6b3f9d4c2a1b0e7d6c5a4b3f2e1d0c9b8a7f6e5d4c3b2a1908f7e6d5c4b3
     requestBody:
       required: true
+      description: External webhook event payload (maximum 1 MiB raw body).
       content:
         application/json:
           schema:
             type: object
             additionalProperties: true
-          example: {}
+          example:
+            event: build.failed
+            repo: acme/firmware
+            commit: abc123def
     responses:
       '200':
-        description: OK
+        description: Webhook verified, body stored as blob, and routine fire claimed or deduplicated.
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/WebhookEndpoint'
-            example: {}
+            example:
+              id: 01J00000000000000000000501
+              routine_id: 01J00000000000000000000401
+              bot_id: 01J00000000000000000000201
+              event_id: delivery-2026-12-12-001
+              fire_id: 9b2c4e6f8a0d1c3e5f7a9b1c3d5e7f90
+              blob_sha: 2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
+              dispatched: true
+              duplicate: false
+              status: dispatched
+              created_at: '2026-12-12T12:00:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -158,6 +252,8 @@
         $ref: '../hugo.v1.yaml#/components/responses/NotFound'
       '409':
         $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '413':
+        $ref: '../hugo.v1.yaml#/components/responses/PayloadTooLarge'
       '422':
         $ref: '../hugo.v1.yaml#/components/responses/Validation'
       '429':
@@ -172,34 +268,86 @@
     tags:
     - hooks
     summary: Receive inbound email
+    description: |
+      Accepts an inbound email provider webhook authenticated through
+      `ports.InboundMailVerifier`, maps the recipient address to a tenant bot,
+      stores the email payload and all attachments as content-addressed blobs,
+      persists an `inbound_emails` row, and dispatches matching `email`-triggered
+      routines with the email marked and wrapped as untrusted input (`F2`).
+
+      - Invalid or missing provider signatures return `401 bad_signature` and
+        store nothing.
+      - Payloads over 1 MiB return `413 payload_too_large` and store nothing.
+      - Replayed deliveries with the same `Idempotency-Key`, `message_id`, or
+        body hash return `200 OK` with `duplicate: true` and `dispatched: false`.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: RTN-WEBHOOK
     security: []
     x-public-reason: authenticated by the mail provider signature
     parameters:
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    - name: X-Hugo-Signature
+      in: header
+      required: false
+      description: Mail provider HMAC-SHA256 signature over the raw request body (`sha256=<lowercase hex>`).
+      schema:
+        type: string
+      example: sha256=8f1e6b3f9d4c2a1b0e7d6c5a4b3f2e1d0c9b8a7f6e5d4c3b2a1908f7e6d5c4b3
     requestBody:
       required: true
+      description: Provider-encoded inbound email payload verified through `ports.InboundMailVerifier`.
       content:
         application/json:
           schema:
             type: object
             additionalProperties: true
-          example: {}
+          example:
+            message_id: '<msg-001@partner.example>'
+            from: sender@partner.example
+            to:
+            - atlas@acme.inbound.hugo.localtest.me
+            subject: Weekly build summary
+            text_body: All nightly checks passed.
+            attachments:
+            - filename: report.txt
+              content_type: text/plain
+              content: SGVsbG8gd29ybGQ=
     responses:
       '200':
-        description: OK
+        description: Inbound email verified, body and attachments stored as blobs, and matching routines dispatched or deduplicated.
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/WebhookEndpoint'
-            example: {}
+            example:
+              id: 01J00000000000000000000601
+              routine_id: 01J00000000000000000000402
+              bot_id: 01J00000000000000000000201
+              event_id: msg:<msg-001@partner.example>
+              fire_id: 4a3b2c1d0e9f8a7b6c5d4e3f2a1b0c9d
+              fire_ids:
+              - 4a3b2c1d0e9f8a7b6c5d4e3f2a1b0c9d
+              blob_sha: 2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
+              attachment_shas:
+              - 64ec88ca00b268e5ba1a35678a1b5316d212f4f366b2477232534a8aeca37f3c
+              dispatched: true
+              duplicate: false
+              status: dispatched
+              created_at: '2026-12-12T12:00:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -208,6 +356,8 @@
         $ref: '../hugo.v1.yaml#/components/responses/NotFound'
       '409':
         $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '413':
+        $ref: '../hugo.v1.yaml#/components/responses/PayloadTooLarge'
       '422':
         $ref: '../hugo.v1.yaml#/components/responses/Validation'
       '429':

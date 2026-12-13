@@ -177,7 +177,7 @@ void main() {
       );
 
       expect(find.byKey(const Key('system-health-page')), findsOneWidget);
-      expect(find.byKey(const Key('app-version-footer')), findsOneWidget);
+      expect(find.byKey(const Key('system-health-build-footer')), findsOneWidget);
       expect(find.byKey(const Key('health-card-ui')), findsOneWidget);
       expect(find.byKey(const Key('health-card-fleet')), findsOneWidget);
       expect(find.byKey(const Key('health-card-corpus')), findsOneWidget);

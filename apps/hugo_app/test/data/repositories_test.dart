@@ -444,6 +444,162 @@ void main() {
       expect(await tokenStore.read(), isNull);
       expect(await db.listBots(accountId: 'acct_acme'), isEmpty);
     });
+
+    test('AUTH-LOGIN-CHOOSER AuthRepository.login preserves 202 ChooserChallenge and completes chooseAccount', () async {
+      final previousOverrides = HttpOverrides.current;
+      HttpOverrides.global = _LoopbackHttpOverrides();
+      addTearDown(() => HttpOverrides.global = previousOverrides);
+
+      final capturedRequests = <String, Map<String, Object?>>{};
+      final capturedIdem = <String, String>{};
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+
+      server.listen((req) async {
+        req.response.headers.contentType = ContentType.json;
+        final idem = req.headers.value('idempotency-key');
+        if (idem != null) {
+          capturedIdem['${req.method} ${req.uri.path}'] = idem;
+        }
+        final rawBody = await utf8.decoder.bind(req).join();
+        final decodedBody = rawBody.isEmpty
+            ? <String, Object?>{}
+            : Map<String, Object?>.from(jsonDecode(rawBody) as Map);
+        capturedRequests['${req.method} ${req.uri.path}'] = decodedBody;
+
+        if (req.method == 'POST' && req.uri.path == '/api/v1/auth/login') {
+          if (decodedBody['auth_type'] == 'test') {
+            req.response.statusCode = HttpStatus.ok;
+            req.response.write(
+              jsonEncode(<String, Object?>{
+                'session_id': '01J00000000000000000000088',
+                'account_id': '01J00000000000000000000010',
+                'account_slug': 'acme',
+                'user_id': '01J00000000000000000000001',
+                'access_token': 'at_acme_direct',
+                'refresh_token': 'rt_acme_direct',
+                'token_type': 'Bearer',
+                'expires_in': 900,
+              }),
+            );
+          } else {
+            req.response.statusCode = HttpStatus.accepted;
+            req.response.write(
+              jsonEncode(<String, Object?>{
+                'chooser_ticket': 'ct_multi_account_ticket_1',
+                'expires_in': 300,
+                'expires_at': '2026-12-12T12:05:00Z',
+                'accounts': <Object?>[
+                  <String, Object?>{
+                    'account_id': '01J00000000000000000000010',
+                    'account_slug': 'acme',
+                    'user_id': '01J00000000000000000000002',
+                  },
+                  <String, Object?>{
+                    'account_id': '01J00000000000000000000020',
+                    'account_slug': 'globex',
+                    'user_id': '01J00000000000000000000002',
+                  },
+                ],
+              }),
+            );
+          }
+        } else if (req.method == 'POST' &&
+            req.uri.path == '/api/v1/auth/choose-account') {
+          req.response.statusCode = HttpStatus.ok;
+          req.response.write(
+            jsonEncode(<String, Object?>{
+              'session_id': '01J00000000000000000000099',
+              'account_id': '01J00000000000000000000020',
+              'account_slug': 'globex',
+              'user_id': '01J00000000000000000000002',
+              'access_token': 'at_globex_chosen',
+              'refresh_token': 'rt_globex_chosen',
+              'token_type': 'Bearer',
+              'expires_in': 900,
+            }),
+          );
+        } else {
+          req.response.statusCode = HttpStatus.notFound;
+        }
+        await req.response.close();
+      });
+
+      final db = HugoCacheDb.inMemory();
+      addTearDown(db.close);
+      final tokenStore = InMemoryAuthTokenStore();
+      final container = ProviderContainer(
+        overrides: [
+          hugoCacheDbProvider.overrideWithValue(db),
+          authTokenStoreProvider.overrideWithValue(tokenStore),
+        ],
+      );
+      addTearDown(container.dispose);
+      container.read(hugoEndpointProvider.notifier).setEndpoint(
+            HugoEndpoint.cloud(Uri.parse('http://127.0.0.1:${server.port}')),
+          );
+
+      final repo = container.read(authRepositoryProvider);
+      final challenge = await repo.login(
+        <String, Object?>{
+          'auth_type': 'sso',
+          'idp': 'fake',
+          'id_token': 'fake_id_token',
+          'nonce': 'nonce_1',
+        },
+        idempotencyKey: 'idem_login_202',
+      );
+
+      expect(challenge['chooser_ticket'], 'ct_multi_account_ticket_1');
+      expect(challenge['expires_in'], 300);
+      expect(challenge['accounts'], isA<List<Object?>>());
+      final accounts = challenge['accounts']! as List<Object?>;
+      expect(accounts, hasLength(2));
+      expect(
+        (accounts[1]! as Map<String, Object?>)['account_slug'],
+        'globex',
+      );
+      expect(capturedIdem['POST /api/v1/auth/login'], 'idem_login_202');
+      // 202 ChooserChallenge must NOT store empty/partial tokens yet.
+      expect(await tokenStore.read(), isNull);
+
+      final session = await repo.chooseAccount(
+        <String, Object?>{
+          'chooser_ticket': challenge['chooser_ticket'],
+          'account_id': '01J00000000000000000000020',
+        },
+        idempotencyKey: 'idem_choose_1',
+      );
+      expect(session['access_token'], 'at_globex_chosen');
+      expect(session['account_id'], '01J00000000000000000000020');
+      expect(
+        capturedRequests['POST /api/v1/auth/choose-account']?['chooser_ticket'],
+        'ct_multi_account_ticket_1',
+      );
+      expect(
+        capturedIdem['POST /api/v1/auth/choose-account'],
+        'idem_choose_1',
+      );
+
+      final stored = await tokenStore.read();
+      expect(stored, isNotNull);
+      expect(stored!.accessToken, 'at_globex_chosen');
+      expect(stored.refreshToken, 'rt_globex_chosen');
+      expect(stored.accountId, '01J00000000000000000000020');
+
+      // Single-account 200 OK login also deserializes Session and stores tokens.
+      final directSession = await repo.login(
+        <String, Object?>{
+          'auth_type': 'test',
+          'token': 'dev_test_jwt',
+        },
+        idempotencyKey: 'idem_login_200',
+      );
+      expect(directSession['access_token'], 'at_acme_direct');
+      final storedDirect = await tokenStore.read();
+      expect(storedDirect?.accessToken, 'at_acme_direct');
+      expect(storedDirect?.accountId, '01J00000000000000000000010');
+    });
   });
 }
 

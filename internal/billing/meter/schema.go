@@ -309,25 +309,23 @@ func ApplySQLiteSchema(ctx context.Context, db *gorm.DB) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if err := storebilling.ApplySQLiteSchema(ctx, db); err != nil {
-		return fmt.Errorf("meter: apply 0008 billing sqlite schema: %w", err)
-	}
-	for _, col := range sqlitePriceListAdditiveCols {
-		if err := ensureSQLiteColumn(ctx, db, "price_list", col.name, col.ddl); err != nil {
+	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := storebilling.ApplySQLiteSchema(ctx, tx); err != nil {
+			return fmt.Errorf("meter: apply 0008 billing sqlite schema: %w", err)
+		}
+		if err := ensureSQLiteColumns(ctx, tx, "price_list", sqlitePriceListAdditiveCols); err != nil {
 			return err
 		}
-	}
-	for _, col := range sqliteUsageLedgerAdditiveCols {
-		if err := ensureSQLiteColumn(ctx, db, "usage_ledger", col.name, col.ddl); err != nil {
+		if err := ensureSQLiteColumns(ctx, tx, "usage_ledger", sqliteUsageLedgerAdditiveCols); err != nil {
 			return err
 		}
-	}
-	for _, stmt := range sqliteMeterTablesAndIndexesDDL {
-		if err := db.WithContext(ctx).Exec(stmt).Error; err != nil {
-			return fmt.Errorf("meter: apply 0017 sqlite schema: %w", err)
+		for _, stmt := range sqliteMeterTablesAndIndexesDDL {
+			if err := tx.WithContext(ctx).Exec(stmt).Error; err != nil {
+				return fmt.Errorf("meter: apply 0017 sqlite schema: %w", err)
+			}
 		}
-	}
-	return nil
+		return nil
+	})
 }
 
 type sqliteColSpec struct {
@@ -418,21 +416,28 @@ var sqliteMeterTablesAndIndexesDDL = []string{
 	`CREATE UNIQUE INDEX IF NOT EXISTS uq_usage_budgets_account_bot ON usage_budgets (account_id, COALESCE(bot_id, ''))`,
 }
 
-func ensureSQLiteColumn(ctx context.Context, db *gorm.DB, table, column, ddl string) error {
+func ensureSQLiteColumns(ctx context.Context, db *gorm.DB, table string, specs []sqliteColSpec) error {
 	var cols []struct {
 		Name string `gorm:"column:name"`
 	}
+	// Fully materialize and close PRAGMA table_info rows before running any
+	// ALTER TABLE DDL so SetMaxOpenConns(1) pools never contend or re-query.
 	if err := db.WithContext(ctx).Raw("PRAGMA table_info(" + table + ")").Scan(&cols).Error; err != nil {
 		return fmt.Errorf("meter: inspect sqlite %s columns: %w", table, err)
 	}
+	existing := make(map[string]struct{}, len(cols))
 	for _, c := range cols {
-		if strings.EqualFold(c.Name, column) {
-			return nil
-		}
+		existing[strings.ToLower(c.Name)] = struct{}{}
 	}
-	stmt := fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", table, column, ddl)
-	if err := db.WithContext(ctx).Exec(stmt).Error; err != nil {
-		return fmt.Errorf("meter: add sqlite column %s.%s: %w", table, column, err)
+	for _, spec := range specs {
+		if _, ok := existing[strings.ToLower(spec.name)]; ok {
+			continue
+		}
+		stmt := fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", table, spec.name, spec.ddl)
+		if err := db.WithContext(ctx).Exec(stmt).Error; err != nil {
+			return fmt.Errorf("meter: add sqlite column %s.%s: %w", table, spec.name, err)
+		}
+		existing[strings.ToLower(spec.name)] = struct{}{}
 	}
 	return nil
 }

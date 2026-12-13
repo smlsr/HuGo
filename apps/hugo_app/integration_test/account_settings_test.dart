@@ -295,8 +295,8 @@ void registerAccountSettingsIntegrationTests({Uri? liveBaseUrl}) {
         isTrue,
       );
 
-      await tester.ensureVisible(find.byKey(const Key('about-dialog-open')));
-      await tester.tap(find.byKey(const Key('about-dialog-open')));
+      await tester.ensureVisible(find.byKey(const Key('settings-about-open')));
+      await tester.tap(find.byKey(const Key('settings-about-open')));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('about-dialog')), findsOneWidget);
       await tester.tap(find.byKey(const Key('about-dialog-close')));

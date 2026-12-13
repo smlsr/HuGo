@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	sso "github.com/ttec-digital-humanify/ssokit"
 	"github.com/ttec-digital-humanify/ssokit/link"
 	ssooidc "github.com/ttec-digital-humanify/ssokit/oidc"
 
@@ -75,12 +76,33 @@ func (h *Handler) SsoCallback(w http.ResponseWriter, r *http.Request, params gen
 		return
 	}
 
-	ident, accounts, err := h.kit.ValidateAndLink(ctx, cb.IDP, cb.IDToken, cb.Nonce)
-	if err != nil {
-		// Never log ident.Email, cb.IDToken, or any token/secret on auth refusal.
-		h.logEvent(ctx, slog.LevelWarn, "", "callback_link_refused")
-		kit.WriteError(w, r, err)
-		return
+	var (
+		ident          sso.Identity
+		accounts       []link.Account
+		provisioned    bool
+		hasProvisioned bool
+	)
+	if resolver := h.getCallbackResolver(); resolver != nil {
+		res, resolveErr := resolver.ResolveCallback(ctx, cb)
+		if resolveErr != nil {
+			// Never log ident.Email, cb.IDToken, or any token/secret on auth refusal.
+			h.logEvent(ctx, slog.LevelWarn, "", "callback_link_refused")
+			kit.WriteError(w, r, resolveErr)
+			return
+		}
+		ident = res.Identity
+		accounts = res.Accounts
+		provisioned = res.Provisioned
+		hasProvisioned = res.HasProvisioned
+	} else {
+		var linkErr error
+		ident, accounts, linkErr = h.kit.ValidateAndLink(ctx, cb.IDP, cb.IDToken, cb.Nonce)
+		if linkErr != nil {
+			// Never log ident.Email, cb.IDToken, or any token/secret on auth refusal.
+			h.logEvent(ctx, slog.LevelWarn, "", "callback_link_refused")
+			kit.WriteError(w, r, linkErr)
+			return
+		}
 	}
 
 	if len(accounts) == 0 {
@@ -123,6 +145,10 @@ func (h *Handler) SsoCallback(w http.ResponseWriter, r *http.Request, params gen
 			Detail: "failed to issue session",
 		})
 		return
+	}
+	if hasProvisioned {
+		p := provisioned
+		sess.Provisioned = &p
 	}
 
 	setRefreshCookie(w, r, derefString(sess.RefreshToken), h.sessions.refreshTTL)

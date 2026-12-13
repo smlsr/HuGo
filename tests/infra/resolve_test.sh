@@ -2486,12 +2486,12 @@ PY
   # 3. Verify `make help` exposes deploy, rollback, cloud-up, cloud-down with zero override warnings.
   local help_out
   help_out="$(make --no-print-directory help 2>&1)"
-  if printf '%s\n' "$help_out" | grep -qi "overriding recipe\|ignoring old recipe"; then
+  if grep -qi "overriding recipe\|ignoring old recipe" <<<"$help_out"; then
     echo "make help emitted recipe override warning" >&2
     return 1
   fi
   for target in deploy rollback cloud-up cloud-down; do
-    printf '%s\n' "$help_out" | grep -qE "^  ${target}[[:space:]]" \
+    grep -qE "^  ${target}[[:space:]]" <<<"$help_out" \
       || { echo "make help missing target: $target" >&2; return 1; }
   done
 
@@ -2970,7 +2970,7 @@ EOF
     "api_key='unclosed_9 tail_10")"
   redact_out="$(printf '%s' "$redact_in" | python3 scripts/deploy/redact.py)"
   for leaked in url_0 hugo:pa 'ss;w' rd_url_1 ':au' th_url_2 jwk_mod_3 jwk_priv_4 fcm_key_5 fcm_item_6 multi_line_7 multi_line_8 unclosed_9 tail_10; do
-    if printf '%s' "$redact_out" | grep -Fq -- "$leaked"; then
+    if grep -Fq -- "$leaked" <<<"$redact_out"; then
       echo "redact.py leaked ($leaked): $redact_out" >&2
       return 1
     fi
@@ -2978,7 +2978,7 @@ EOF
   for kept in 'connect postgres://<redacted-credentials>@10.20.0.3:5432/hugo?sslmode=require' 'DATABASE_URL=<redacted-token> next=kept_0' \
     'redis://<redacted-credentials>@10.30.0.4:6378/0 failed' 'rsa_jwk=<redacted-token> next=kept_1' \
     'FCM_CREDENTIALS=<redacted-token> next=kept_2' 'client_secret="<redacted-token>" next=kept_3' "api_key='<redacted-token>"; do
-    printf '%s' "$redact_out" | grep -Fq -- "$kept" \
+    grep -Fq -- "$kept" <<<"$redact_out" \
       || { echo "redact.py lost '$kept': $redact_out" >&2; return 1; }
   done
 
@@ -2999,7 +2999,7 @@ EOF
     'curl -H "x-bf-vk: vk_11" -H "X-Trace: kept_8"')"
   redact_out="$(printf '%s' "$redact_in" | python3 scripts/deploy/redact.py)"
   for leaked in empty_key_1 unspaced_2 flag_val_3 esc_a esc_b_4 sq_esc_5 slash_6 YmFzaWNfNw dXNlcjpiYXNpY184 cookie_9 cookie_10 vk_11; do
-    if printf '%s' "$redact_out" | grep -Fq -- "$leaked"; then
+    if grep -Fq -- "$leaked" <<<"$redact_out"; then
       echo "redact.py v16 leaked ($leaked): $redact_out" >&2
       return 1
     fi
@@ -3007,7 +3007,7 @@ EOF
   for kept in 'password: api_token=<redacted-token> next=kept_4' 'password=<redacted-token>' '\"n\":\"kept_5\"' \
     'password=<redacted-token> next=kept_6' '"Authorization: <redacted-token>" -H "X-Trace: kept_7"' \
     'Basic <redacted-token> rejected' 'Cookie: <redacted-token>' '"x-bf-vk: <redacted-token>" -H "X-Trace: kept_8"'; do
-    printf '%s' "$redact_out" | grep -Fq -- "$kept" \
+    grep -Fq -- "$kept" <<<"$redact_out" \
       || { echo "redact.py v16 lost '$kept': $redact_out" >&2; return 1; }
   done
 
@@ -3020,14 +3020,14 @@ EOF
     'Authorization: token=hdr_d1 hdr_d2')"
   redact_out="$(printf '%s' "$redact_in" | python3 scripts/deploy/redact.py)"
   for leaked in hdr_a1 hdr_a2 hdr_b1 hdr_b2 hdr_c1 hdr_c2 hdr_d1 hdr_d2; do
-    if printf '%s' "$redact_out" | grep -Fq -- "$leaked"; then
+    if grep -Fq -- "$leaked" <<<"$redact_out"; then
       echo "redact.py v17 header leaked ($leaked): $redact_out" >&2
       return 1
     fi
   done
   for kept in 'Cookie: <redacted-token>' '-H "Cookie: <redacted-token>" -H "X-Trace: kept_v17"' \
     'set-cookie: <redacted-token>' 'Authorization: <redacted-token>'; do
-    printf '%s' "$redact_out" | grep -Fq -- "$kept" \
+    grep -Fq -- "$kept" <<<"$redact_out" \
       || { echo "redact.py v17 header lost '$kept': $redact_out" >&2; return 1; }
   done
 
@@ -3040,13 +3040,13 @@ EOF
     "Cookie: note=don't ml_d1" 'next_d=kept_d')"
   redact_out="$(printf '%s' "$redact_in" | python3 scripts/deploy/redact.py)"
   for leaked in ml_a1 ml_a2 ml_a3 tail_a ml_b1 ml_b2 ml_b3 ml_c1 ml_c2 ml_d1; do
-    if printf '%s' "$redact_out" | grep -Fq -- "$leaked"; then
+    if grep -Fq -- "$leaked" <<<"$redact_out"; then
       echo "redact.py v18 multiline header leaked ($leaked): $redact_out" >&2
       return 1
     fi
   done
   for kept in next_a=kept_a next_b=kept_b "-H 'X-Trace: kept_c'" next_d=kept_d; do
-    printf '%s' "$redact_out" | grep -Fq -- "$kept" \
+    grep -Fq -- "$kept" <<<"$redact_out" \
       || { echo "redact.py v18 multiline header lost '$kept': $redact_out" >&2; return 1; }
   done
 

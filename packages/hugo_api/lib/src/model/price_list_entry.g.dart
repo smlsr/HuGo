@@ -486,15 +486,15 @@ Map<String, dynamic> _$PriceListEntryToJson(PriceListEntry instance) =>
     };
 
 const _$PriceListEntrySkuKindEnumEnumMap = {
-  PriceListEntrySkuKindEnum.llm: 'llm',
-  PriceListEntrySkuKindEnum.router: 'router',
-  PriceListEntrySkuKindEnum.embedding: 'embedding',
-  PriceListEntrySkuKindEnum.multimodal: 'multimodal',
-  PriceListEntrySkuKindEnum.computer: 'computer',
-  PriceListEntrySkuKindEnum.browser: 'browser',
-  PriceListEntrySkuKindEnum.mcp: 'mcp',
-  PriceListEntrySkuKindEnum.routine: 'routine',
-  PriceListEntrySkuKindEnum.storage: 'storage',
+  PriceListEntrySkuKindEnum.PriceListEntrySkuKindLlm: 'llm',
+  PriceListEntrySkuKindEnum.PriceListEntrySkuKindRouter: 'router',
+  PriceListEntrySkuKindEnum.PriceListEntrySkuKindEmbedding: 'embedding',
+  PriceListEntrySkuKindEnum.PriceListEntrySkuKindMultimodal: 'multimodal',
+  PriceListEntrySkuKindEnum.PriceListEntrySkuKindComputer: 'computer',
+  PriceListEntrySkuKindEnum.PriceListEntrySkuKindBrowser: 'browser',
+  PriceListEntrySkuKindEnum.PriceListEntrySkuKindMcp: 'mcp',
+  PriceListEntrySkuKindEnum.PriceListEntrySkuKindRoutine: 'routine',
+  PriceListEntrySkuKindEnum.PriceListEntrySkuKindStorage: 'storage',
 };
 
 const _$PriceListEntryUnitKindEnumEnumMap = {

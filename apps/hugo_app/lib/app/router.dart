@@ -8,6 +8,7 @@ import '../features/assignments/assignments.dart';
 import '../features/audit/audit.dart';
 import '../features/credentials/credentials.dart';
 import '../features/health/health.dart';
+import '../features/profile/profile.dart';
 import 'auth_state.dart';
 import 'logging.dart';
 import 'screen_state.dart';
@@ -488,13 +489,7 @@ final hugoRouterProvider = Provider<GoRouter>((ref) {
             path: HugoRoutes.settingsProfile,
             builder: (BuildContext context, GoRouterState state) =>
                 registry.settingsProfileBuilder?.call(context, state) ??
-                const HugoShellPlaceholderScreen(
-                  screenKey: Key('profile-page'),
-                  screenId: 'S44',
-                  title: 'User Profile & Linked Auth',
-                  subtitle:
-                      'Manage display name, locale, timezone, linked auth methods, and active tokens.',
-                ),
+                const ProfileScreen(),
           ),
           GoRoute(
             path: HugoRoutes.link,

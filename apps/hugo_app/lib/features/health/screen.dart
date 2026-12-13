@@ -107,7 +107,7 @@ class HealthScreen extends ConsumerWidget {
                       ),
               ),
               DecoratedBox(
-                key: const Key('app-version-footer'),
+                key: const Key('system-health-build-footer'),
                 decoration: BoxDecoration(
                   color: context.hugoTokens.surfaceCard,
                   border: Border(

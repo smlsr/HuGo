@@ -29,10 +29,14 @@ export const EVENT_TYPES = [
   'mcp.server.health',
   'memory.changed',
   'message.created',
+  'model.policy.changed',
+  'model.profile.changed',
+  'model.selection.resolved',
   'plugin.installed',
   'plugin.revoked',
   'question.answered',
   'question.asked',
+  'research.bundle.updated',
   'routine.fired',
   'routine.paused',
   'routine.run.finished',
@@ -53,6 +57,9 @@ export const EVENT_TYPES = [
   'teach.stopped',
   'tool.finished',
   'tool.started',
+  'usage.budget.exceeded',
+  'usage.budget.threshold',
+  'usage.reconciled',
   'usage.recorded',
 ] as const;
 
@@ -533,6 +540,61 @@ export interface MessageCreatedEvent extends EventEnvelopeBase {
   data: MessageCreatedData;
 }
 
+export interface ModelPolicyChangedData {
+  policy_id: string;
+  lock_mode: 'unrestricted' | 'curated' | 'profile_locked' | 'cloud_auto_only';
+  version: number;
+  allow_custom_profile_text?: boolean;
+  allow_local_byok?: boolean;
+  bot_id?: string | null;
+  locked_profile_id?: string | null;
+  max_cost_tier?: 'economy' | 'standard' | 'flagship' | 'unlimited';
+  max_reasoning_effort?: 'auto' | 'none' | 'low' | 'medium' | 'high' | 'max';
+  op?: 'upserted' | 'deleted';
+  role_name?: string | null;
+}
+
+export interface ModelPolicyChangedEvent extends EventEnvelopeBase {
+  readonly type: 'model.policy.changed';
+  data: ModelPolicyChangedData;
+}
+
+export interface ModelProfileChangedData {
+  profile_id: string;
+  scope: 'user' | 'bot' | 'account';
+  version: number;
+  op: 'created' | 'updated' | 'deleted';
+  bot_id?: string | null;
+  locked_by_org?: boolean;
+  owner_user_id?: string | null;
+  slug?: string;
+}
+
+export interface ModelProfileChangedEvent extends EventEnvelopeBase {
+  readonly type: 'model.profile.changed';
+  data: ModelProfileChangedData;
+}
+
+export interface ModelSelectionResolvedData {
+  selection_id: string;
+  conversation_id: string;
+  bot_id: string;
+  mode_requested: 'cloud' | 'profile' | 'manual';
+  resolved_target: string;
+  provider_scope: 'cloud' | 'local';
+  reasoning_effort: 'auto' | 'none' | 'low' | 'medium' | 'high' | 'max';
+  decision_source: 'direct' | 'router_fast' | 'fallback_heuristic';
+  complexity?: 'easy' | 'medium' | 'large' | 'expert' | null;
+  profile_id?: string | null;
+  router_latency_ms?: number;
+  staged?: boolean;
+}
+
+export interface ModelSelectionResolvedEvent extends EventEnvelopeBase {
+  readonly type: 'model.selection.resolved';
+  data: ModelSelectionResolvedData;
+}
+
 export interface PluginInstalledData {
   name: string;
   version: string;
@@ -583,6 +645,26 @@ export interface QuestionAskedData {
 export interface QuestionAskedEvent extends EventEnvelopeBase {
   readonly type: 'question.asked';
   data: QuestionAskedData;
+}
+
+export interface ResearchBundleUpdatedData {
+  bundle_id: string;
+  status: 'decomposing' | 'gathering' | 'synthesizing' | 'done' | 'failed';
+  sources_count: number;
+  notes_count: number;
+  sub_questions_done: number;
+  sub_questions_total: number;
+  artifact_format: 'md' | 'html' | 'pdf';
+  artifact_blob_sha?: string;
+  contradictions_count?: number;
+  error?: string;
+  storage_tier?: 'cloud' | 'host';
+  title?: string;
+}
+
+export interface ResearchBundleUpdatedEvent extends EventEnvelopeBase {
+  readonly type: 'research.bundle.updated';
+  data: ResearchBundleUpdatedData;
 }
 
 export interface RoutineFiredData {
@@ -856,15 +938,83 @@ export interface ToolStartedEvent extends EventEnvelopeBase {
   data: ToolStartedData;
 }
 
+export interface UsageBudgetExceededData {
+  budget_id: string;
+  period: string;
+  spend_micros: number;
+  limit_micros: number;
+  hard_stop_enabled: boolean;
+  bot_id?: string;
+}
+
+export interface UsageBudgetExceededEvent extends EventEnvelopeBase {
+  readonly type: 'usage.budget.exceeded';
+  data: UsageBudgetExceededData;
+}
+
+export interface UsageBudgetThresholdData {
+  budget_id: string;
+  period: string;
+  spend_micros: number;
+  limit_micros: number;
+  threshold_pct: number;
+  bot_id?: string;
+}
+
+export interface UsageBudgetThresholdEvent extends EventEnvelopeBase {
+  readonly type: 'usage.budget.threshold';
+  data: UsageBudgetThresholdData;
+}
+
+export interface UsageReconciledData {
+  period: string;
+  kind: string;
+  ledger_micros: number;
+  upstream_micros: number;
+  drift_bps: number;
+  alert_raised: boolean;
+}
+
+export interface UsageReconciledEvent extends EventEnvelopeBase {
+  readonly type: 'usage.reconciled';
+  data: UsageReconciledData;
+}
+
 export interface UsageRecordedData {
   account_id: string;
   model: string;
   input_tokens: number;
   output_tokens: number;
   cost_micros: number;
+  billed_cost_micros?: number;
+  bot_id?: string;
+  bytes?: number;
+  cache_read_tokens?: number;
+  cache_write_tokens?: number;
+  call_kind?: string;
+  conversation_id?: string;
+  embedding_tokens?: number;
+  estimated_provider_cost_micros?: number;
+  hosted_by?: string;
+  idempotency_key?: string;
   kind?: string;
+  latency_ms?: number;
   ledger_id?: string;
+  model_ref?: string;
+  outcome?: string;
+  provider?: string;
+  provider_cost_micros?: number;
+  rate_card_version?: string;
+  reasoning_tokens?: number;
+  root_run_id?: string;
+  run_id?: string;
   seconds?: number;
+  selection_id?: string;
+  sku?: string;
+  step_index?: number;
+  tool_call_id?: string;
+  total_tokens?: number;
+  uncached_input_tokens?: number;
 }
 
 export interface UsageRecordedEvent extends EventEnvelopeBase {
@@ -901,10 +1051,14 @@ export type HugoEvent =
   | McpServerHealthEvent
   | MemoryChangedEvent
   | MessageCreatedEvent
+  | ModelPolicyChangedEvent
+  | ModelProfileChangedEvent
+  | ModelSelectionResolvedEvent
   | PluginInstalledEvent
   | PluginRevokedEvent
   | QuestionAnsweredEvent
   | QuestionAskedEvent
+  | ResearchBundleUpdatedEvent
   | RoutineFiredEvent
   | RoutinePausedEvent
   | RoutineRunFinishedEvent
@@ -925,6 +1079,9 @@ export type HugoEvent =
   | TeachStoppedEvent
   | ToolFinishedEvent
   | ToolStartedEvent
+  | UsageBudgetExceededEvent
+  | UsageBudgetThresholdEvent
+  | UsageReconciledEvent
   | UsageRecordedEvent;
 
 export interface EventDataByType {
@@ -956,10 +1113,14 @@ export interface EventDataByType {
   'mcp.server.health': McpServerHealthData;
   'memory.changed': MemoryChangedData;
   'message.created': MessageCreatedData;
+  'model.policy.changed': ModelPolicyChangedData;
+  'model.profile.changed': ModelProfileChangedData;
+  'model.selection.resolved': ModelSelectionResolvedData;
   'plugin.installed': PluginInstalledData;
   'plugin.revoked': PluginRevokedData;
   'question.answered': QuestionAnsweredData;
   'question.asked': QuestionAskedData;
+  'research.bundle.updated': ResearchBundleUpdatedData;
   'routine.fired': RoutineFiredData;
   'routine.paused': RoutinePausedData;
   'routine.run.finished': RoutineRunFinishedData;
@@ -980,6 +1141,9 @@ export interface EventDataByType {
   'teach.stopped': TeachStoppedData;
   'tool.finished': ToolFinishedData;
   'tool.started': ToolStartedData;
+  'usage.budget.exceeded': UsageBudgetExceededData;
+  'usage.budget.threshold': UsageBudgetThresholdData;
+  'usage.reconciled': UsageReconciledData;
   'usage.recorded': UsageRecordedData;
 }
 
@@ -1049,6 +1213,12 @@ export function matchHugoEvent<R>(event: HugoEvent, handlers: HugoEventHandlers<
       return handlers['memory.changed'](event);
     case 'message.created':
       return handlers['message.created'](event);
+    case 'model.policy.changed':
+      return handlers['model.policy.changed'](event);
+    case 'model.profile.changed':
+      return handlers['model.profile.changed'](event);
+    case 'model.selection.resolved':
+      return handlers['model.selection.resolved'](event);
     case 'plugin.installed':
       return handlers['plugin.installed'](event);
     case 'plugin.revoked':
@@ -1057,6 +1227,8 @@ export function matchHugoEvent<R>(event: HugoEvent, handlers: HugoEventHandlers<
       return handlers['question.answered'](event);
     case 'question.asked':
       return handlers['question.asked'](event);
+    case 'research.bundle.updated':
+      return handlers['research.bundle.updated'](event);
     case 'routine.fired':
       return handlers['routine.fired'](event);
     case 'routine.paused':
@@ -1097,6 +1269,12 @@ export function matchHugoEvent<R>(event: HugoEvent, handlers: HugoEventHandlers<
       return handlers['tool.finished'](event);
     case 'tool.started':
       return handlers['tool.started'](event);
+    case 'usage.budget.exceeded':
+      return handlers['usage.budget.exceeded'](event);
+    case 'usage.budget.threshold':
+      return handlers['usage.budget.threshold'](event);
+    case 'usage.reconciled':
+      return handlers['usage.reconciled'](event);
     case 'usage.recorded':
       return handlers['usage.recorded'](event);
     default:

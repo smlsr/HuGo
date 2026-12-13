@@ -1,6 +1,3 @@
-import 'dart:async';
-
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hugo_api/hugo_api.dart';
@@ -13,6 +10,7 @@ import '../../app/router.dart';
 import '../../app/screen_state.dart';
 import '../../app/version_footer.dart';
 import '../../platform/build_info.dart';
+import '../about/about.dart' show showAboutHugoDialog;
 import 'controller.dart';
 
 const double _kSettingsWideBreakpoint = 840.0;
@@ -73,8 +71,8 @@ String _accountStatusLabel(AccountStatusEnum? status) {
 /// - Theme mode selector (`settings-theme`: Dark / Light / High contrast)
 /// - Human-endpoint push notifications toggle (`settings-push-toggle`, Casbin `self:write`)
 /// - Sign-out (`settings-logout` → `/login`)
-/// - Universal stamped version card & About HuGo dialog (`app-version-footer`,
-///   `about-dialog-open`, `about-dialog`, `about-version-copy`, `about-open-health`)
+/// - Universal stamped version card & About HuGo dialog (`settings-version-card`,
+///   `settings-about-open`, `about-dialog`, `about-version-copy`, `about-open-health`)
 /// - All five states (`loading`, `empty`, `error`, `ready`, `offline`)
 class AccountSettingsScreen extends ConsumerWidget {
   const AccountSettingsScreen({
@@ -116,11 +114,7 @@ class AccountSettingsScreen extends ConsumerWidget {
                       .read(appThemeModeProvider.notifier)
                       .setMode(_nextThemeMode(themeMode));
                 },
-                onOpenAbout: () => _openAboutDialog(
-                  context,
-                  buildInfo: buildInfo,
-                  fleetState: fleetState,
-                ),
+                onOpenAbout: () => showAboutHugoDialog(context),
                 onLogout: () async {
                   final signedOut = await ref
                       .read(accountSettingsControllerProvider.notifier)
@@ -198,11 +192,7 @@ class AccountSettingsScreen extends ConsumerWidget {
                     onOpenProfile: () {
                       GoRouter.maybeOf(context)?.go(HugoRoutes.settingsProfile);
                     },
-                    onOpenAbout: () => _openAboutDialog(
-                      context,
-                      buildInfo: buildInfo,
-                      fleetState: fleetState,
-                    ),
+                    onOpenAbout: () => showAboutHugoDialog(context),
                   ),
                 ),
               ),
@@ -210,37 +200,6 @@ class AccountSettingsScreen extends ConsumerWidget {
           );
         },
       ),
-    );
-  }
-
-  Future<void> _openAboutDialog(
-    BuildContext context, {
-    required UiBuildInfo buildInfo,
-    required FleetVersionState fleetState,
-  }) async {
-    final platform = resolveClientPlatformLabel();
-    final parity = _resolveFleetParity(buildInfo, fleetState);
-
-    final copyPayload =
-        'HuGo v${buildInfo.version} (build #${buildInfo.build}, commit ${buildInfo.shortHash}, '
-        'built ${buildInfo.buildDate}, platform $platform, api ${parity.fleetVersion}, parity ${parity.label})';
-
-    await showHugoDialog<void>(
-      context: context,
-      builder: (BuildContext dialogContext) {
-        return _AboutHugoDialog(
-          buildInfo: buildInfo,
-          platform: platform,
-          fleetVersion: parity.fleetVersion,
-          parityKind: parity.kind,
-          parityLabel: parity.label,
-          copyPayload: copyPayload,
-          onOpenHealth: () {
-            Navigator.of(dialogContext).pop();
-            GoRouter.maybeOf(context)?.go(HugoRoutes.health);
-          },
-        );
-      },
     );
   }
 }
@@ -266,179 +225,6 @@ class AccountSettingsScreen extends ConsumerWidget {
     label: drifted ? 'DRIFT' : 'MATCH',
     fleetVersion: fleetVersion,
   );
-}
-
-class _AboutHugoDialog extends StatefulWidget {
-  const _AboutHugoDialog({
-    required this.buildInfo,
-    required this.platform,
-    required this.fleetVersion,
-    required this.parityKind,
-    required this.parityLabel,
-    required this.copyPayload,
-    required this.onOpenHealth,
-  });
-
-  final UiBuildInfo buildInfo;
-  final String platform;
-  final String fleetVersion;
-  final HugoStatusKind parityKind;
-  final String parityLabel;
-  final String copyPayload;
-  final VoidCallback onOpenHealth;
-
-  @override
-  State<_AboutHugoDialog> createState() => _AboutHugoDialogState();
-}
-
-class _AboutHugoDialogState extends State<_AboutHugoDialog> {
-  bool _copied = false;
-
-  void _copyDiagnostics() {
-    setState(() {
-      _copied = true;
-    });
-    unawaited(
-      Clipboard.setData(ClipboardData(text: widget.copyPayload))
-          .catchError((Object _) {}),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final tokens = context.hugoTokens;
-    final monoFamily = tokens.typeFontMono.split(',').first.trim();
-
-    return HugoDialog(
-      key: const Key('about-dialog'),
-      title: 'About HuGo',
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          _AboutRow(
-            label: 'Client version',
-            value: 'v${widget.buildInfo.version}',
-            valueKey: const Key('about-dialog-version'),
-            monoFamily: monoFamily,
-          ),
-          const SizedBox(height: 8),
-          _AboutRow(
-            label: 'Build & commit',
-            value:
-                '#${widget.buildInfo.build} · ${widget.buildInfo.shortHash} · ${widget.buildInfo.buildDate}',
-            monoFamily: monoFamily,
-          ),
-          const SizedBox(height: 8),
-          _AboutRow(
-            label: 'Client platform',
-            value: widget.platform,
-            valueKey: const Key('about-dialog-platform'),
-            monoFamily: monoFamily,
-          ),
-          const SizedBox(height: 8),
-          _AboutRow(
-            label: 'Fleet API version',
-            value: widget.fleetVersion,
-            valueKey: const Key('about-dialog-api-version'),
-            monoFamily: monoFamily,
-          ),
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 10,
-            runSpacing: 6,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: <Widget>[
-              Text(
-                'Version parity',
-                style: TextStyle(
-                  fontSize: tokens.typeCaptionSize,
-                  color: tokens.inkSecondary,
-                ),
-              ),
-              HugoStatusPill(
-                key: const Key('about-dialog-parity'),
-                kind: widget.parityKind,
-                label: widget.parityLabel,
-              ),
-            ],
-          ),
-        ],
-      ),
-      actions: <Widget>[
-        Flexible(
-          child: Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            alignment: WrapAlignment.end,
-            children: <Widget>[
-              HugoButton(
-                key: const Key('about-version-copy'),
-                label: _copied ? 'Copied' : 'Copy version',
-                variant: HugoButtonVariant.secondary,
-                size: HugoButtonSize.sm,
-                onPressed: _copyDiagnostics,
-              ),
-              HugoButton(
-                key: const Key('about-open-health'),
-                label: 'System Health',
-                variant: HugoButtonVariant.secondary,
-                size: HugoButtonSize.sm,
-                onPressed: widget.onOpenHealth,
-              ),
-              HugoButton(
-                key: const Key('about-dialog-close'),
-                label: 'Close',
-                size: HugoButtonSize.sm,
-                onPressed: () => Navigator.of(context).pop(),
-              ),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _AboutRow extends StatelessWidget {
-  const _AboutRow({
-    required this.label,
-    required this.value,
-    required this.monoFamily,
-    this.valueKey,
-  });
-
-  final String label;
-  final String value;
-  final String monoFamily;
-  final Key? valueKey;
-
-  @override
-  Widget build(BuildContext context) {
-    final tokens = context.hugoTokens;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        Text(
-          label,
-          style: TextStyle(
-            fontSize: tokens.typeCaptionSize,
-            color: tokens.inkSecondary,
-          ),
-        ),
-        const SizedBox(height: 2),
-        Text(
-          value,
-          key: valueKey,
-          style: TextStyle(
-            fontFamily: monoFamily,
-            fontSize: tokens.typeBodySize,
-            color: tokens.inkPrimary,
-          ),
-        ),
-      ],
-    );
-  }
 }
 
 class _SettingsHeader extends StatelessWidget {
@@ -508,7 +294,7 @@ class _SettingsHeader extends StatelessWidget {
                   onPressed: onCycleTheme,
                 ),
                 HugoButton(
-                  key: const Key('about-dialog-open'),
+                  key: const Key('settings-about-open'),
                   label: 'About HuGo',
                   leadingIcon: Icons.info_outline,
                   variant: HugoButtonVariant.ghost,
@@ -735,7 +521,7 @@ class _SettingsBody extends StatelessWidget {
 
     final versionParity = _resolveFleetParity(buildInfo, fleetState);
     final versionCard = _SettingsSectionCard(
-      key: const Key('app-version-footer'),
+      key: const Key('settings-version-card'),
       title: 'Client Build & Version Info',
       statusKind: versionParity.kind,
       statusLabel: versionParity.label,

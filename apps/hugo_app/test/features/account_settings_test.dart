@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hugo_api/hugo_api.dart';
@@ -12,6 +13,7 @@ import 'package:hugo_app/app/version_footer.dart';
 import 'package:hugo_app/data/data.dart';
 import 'package:hugo_app/features/account_settings/account_settings.dart';
 import 'package:hugo_app/features/health/health.dart';
+import 'package:hugo_app/features/profile/profile.dart';
 import 'package:hugo_app/platform/build_info.dart';
 import 'package:hugo_ui/hugo_ui.dart';
 import 'package:material_ui/material_ui.dart';
@@ -207,6 +209,35 @@ FleetReport _matchingFleet() => FleetReport(
       runnerd: const <FleetServiceRow>[],
     );
 
+class _StubProfileDataSource implements ProfileDataSource {
+  static final UserProfile _profile = UserProfile(
+    userId: 'usr_owner',
+    email: 'owner@acme.test',
+    displayName: 'Acme Owner',
+    locale: 'en-US',
+    timezone: 'America/New_York',
+    updatedAt: DateTime.utc(2026, 12, 12, 12, 0),
+  );
+
+  @override
+  Future<ProfileSnapshot> load() async => ProfileSnapshot(
+        profile: _profile,
+        authMethods: const <LinkedAuthMethod>[],
+        tokens: const <UserTokenSummary>[],
+        reauthRequests: const <ReauthRequest>[],
+      );
+
+  @override
+  Future<UserProfile> updateProfile(UserProfileUpdateRequest request) async =>
+      _profile;
+
+  @override
+  Future<void> revokeToken(String tokenId) async {}
+
+  @override
+  Future<void> decideReauth(String requestId, ReauthDecision decision) async {}
+}
+
 Future<void> _pumpSettingsApp(
   WidgetTester tester, {
   required _FakeAccountSettingsDataSource dataSource,
@@ -228,6 +259,7 @@ Future<void> _pumpSettingsApp(
         healthAutoRefreshIntervalProvider.overrideWithValue(Duration.zero),
         fleetVersionFetcherProvider.overrideWithValue(() async => _matchingFleet()),
         accountSettingsDataSourceProvider.overrideWithValue(dataSource),
+        profileDataSourceProvider.overrideWithValue(_StubProfileDataSource()),
         shellPermissionsProvider.overrideWith(
           (ref) async => permissions ?? _ownerSettingsPermissions(),
         ),
@@ -258,7 +290,7 @@ void main() {
 
       await tester.tap(find.byKey(const Key('settings-open-profile')));
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('profile-page')), findsOneWidget);
+      expect(find.byKey(const Key('screen-settings-profile')), findsOneWidget);
     },
   );
 
@@ -308,14 +340,29 @@ void main() {
       expect(dataSource.lastDeletedTokenId, 'ptok_live_1');
       expect(find.text('Push off'), findsOneWidget);
 
+      String? copiedClipboardText;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          final args = call.arguments as Map<dynamic, dynamic>;
+          copiedClipboardText = args['text'] as String?;
+        }
+        return null;
+      });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(SystemChannels.platform, null);
+      });
+
       // About HuGo dialog surfaces stamped build version, copies, and opens /health.
-      await tester.tap(find.byKey(const Key('about-dialog-open')));
+      await tester.tap(find.byKey(const Key('settings-about-open')));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('about-dialog')), findsOneWidget);
       expect(find.text('v${_stampedBuild.version}'), findsWidgets);
 
       await tester.tap(find.byKey(const Key('about-version-copy')));
       await tester.pumpAndSettle();
+      expect(copiedClipboardText, contains(_stampedBuild.version));
       expect(find.text('Copied'), findsOneWidget);
 
       await tester.tap(find.byKey(const Key('about-open-health')));
@@ -486,10 +533,10 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // app-version-footer matches About dialog parity when fleet is unreachable.
+      // settings-version-card matches About dialog parity when fleet is unreachable.
       expect(
         find.descendant(
-          of: find.byKey(const Key('app-version-footer')),
+          of: find.byKey(const Key('settings-version-card')),
           matching: find.text('UNREACHABLE'),
         ),
         findsOneWidget,
