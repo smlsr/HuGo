@@ -19,6 +19,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/store/modelprofiles"
 	synccommands "github.com/hugo-ai/hugo/internal/sync/commands"
 	syncoutbox "github.com/hugo-ai/hugo/internal/sync/outbox"
+	teachsession "github.com/hugo-ai/hugo/internal/teach/session"
 	tunnelclient "github.com/hugo-ai/hugo/internal/tunnel/client"
 )
 
@@ -66,4 +67,5 @@ func init() {
 	register(synccommands.WireBot)
 	register(localroutines.Wire)
 	register(selfupdate.Wire)
+	register(teachsession.WireHugod)
 }
