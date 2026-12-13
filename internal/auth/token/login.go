@@ -26,6 +26,7 @@ import (
 	"github.com/hugo-ai/hugo/cmd/hugo/dev"
 	"github.com/hugo-ai/hugo/internal/auth/directory"
 	"github.com/hugo-ai/hugo/internal/auth/kit"
+	authproviders "github.com/hugo-ai/hugo/internal/auth/providers"
 	authweb "github.com/hugo-ai/hugo/internal/auth/web"
 	"github.com/hugo-ai/hugo/internal/authz/enforcer"
 	"github.com/hugo-ai/hugo/internal/buildinfo"
@@ -33,8 +34,8 @@ import (
 	"github.com/hugo-ai/hugo/internal/httpx"
 	"github.com/hugo-ai/hugo/internal/store/approvals"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
+	"github.com/hugo-ai/hugo/internal/vault"
 	"github.com/hugo-ai/hugo/pkg/ports"
-	"github.com/hugo-ai/hugo/pkg/ports/core/fakes"
 )
 
 const (
@@ -88,8 +89,16 @@ type HandlerConfig struct {
 	ChooserStore ChooserStore
 
 	// IdempotencyRepo persists Idempotency-Key responses for Login,
-	// ChooseAccount, and Logout. Defaults to a bounded in-memory repo when nil.
+	// ChooseAccount, and Logout. When nil, NewHandler uses an AES-256-GCM
+	// envelope-encrypted SQLIdempotencyRepo over `sso_states` if
+	// IdempotencyKeyWrapper is configured, or a bounded LRU + TTL-evicting
+	// in-memory fallback otherwise.
 	IdempotencyRepo ports.Repo[httpx.IdempotencyRecord]
+
+	// IdempotencyKeyWrapper optionally supplies the KMS `tokens` key wrapper so
+	// fallback SQLIdempotencyRepo rows in `sso_states` are envelope-encrypted at
+	// rest without ever persisting plaintext session tokens.
+	IdempotencyKeyWrapper vault.KeyWrapper
 
 	// Env is the runtime environment (`local`, `ci`, `dev`, `staging`, `prod`).
 	// `{auth_type: "test", token}` is accepted ONLY when dev.IsAllowedEnv(Env).
@@ -155,7 +164,15 @@ func NewHandler(cfg HandlerConfig) (*Handler, error) {
 
 	idemRepo := cfg.IdempotencyRepo
 	if idemRepo == nil {
-		idemRepo = fakes.NewMemoryRepo(httpx.IdempotencyRecordID, fakes.WithClone(httpx.CloneIdempotencyRecord))
+		if cfg.IdempotencyKeyWrapper != nil {
+			sqlRepo, err := NewSQLIdempotencyRepo(cfg.DB, cfg.IdempotencyKeyWrapper, clk, defaultMaxIdemEntries)
+			if err != nil {
+				return nil, err
+			}
+			idemRepo = sqlRepo
+		} else {
+			idemRepo = NewBoundedMemoryIdempotencyRepo(clk, defaultMaxIdemEntries)
+		}
 	}
 	logoutIdem := httpx.NewIdempotencyMiddleware(httpx.IdempotencyConfig{
 		Repo:         idemRepo,
@@ -202,9 +219,76 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request, params gen.Login
 		return
 	}
 
-	h.servePublicIdempotent(w, r, "login", params.IdempotencyKey, authweb.DefaultAccessTTL, nil, func(w http.ResponseWriter, r *http.Request) {
-		h.loginOnce(w, r)
-	})
+	h.servePublicIdempotent(
+		w,
+		r,
+		"login",
+		params.IdempotencyKey,
+		loginIdempotencyTTL,
+		nil,
+		h.validateCachedLoginResponse,
+		func(w http.ResponseWriter, r *http.Request) {
+			h.loginOnce(w, r)
+		},
+	)
+}
+
+func loginIdempotencyTTL(status int, body []byte, now time.Time) time.Duration {
+	if status == http.StatusAccepted {
+		ttl := authweb.DefaultChooserTTL
+		var challenge gen.ChooserChallenge
+		if err := json.Unmarshal(body, &challenge); err == nil {
+			if !challenge.ExpiresAt.IsZero() {
+				rem := challenge.ExpiresAt.UTC().Sub(now)
+				if rem <= 0 {
+					return 0
+				}
+				if rem < ttl {
+					ttl = rem
+				}
+			}
+			if challenge.ExpiresIn > 0 {
+				expDur := time.Duration(challenge.ExpiresIn) * time.Second
+				if expDur < ttl {
+					ttl = expDur
+				}
+			}
+		}
+		return ttl
+	}
+	ttl := authweb.DefaultAccessTTL
+	var sess gen.Session
+	if err := json.Unmarshal(body, &sess); err == nil && sess.ExpiresIn != nil && *sess.ExpiresIn > 0 {
+		expDur := time.Duration(*sess.ExpiresIn) * time.Second
+		if expDur < ttl {
+			ttl = expDur
+		}
+	}
+	return ttl
+}
+
+func (h *Handler) validateCachedLoginResponse(ctx context.Context, rec httpx.IdempotencyRecord, now time.Time) bool {
+	if rec.StatusCode != http.StatusAccepted {
+		return true
+	}
+	var challenge gen.ChooserChallenge
+	if err := json.Unmarshal(rec.Body, &challenge); err != nil {
+		return false
+	}
+	ticket := strings.TrimSpace(challenge.ChooserTicket)
+	if ticket == "" {
+		return false
+	}
+	if !challenge.ExpiresAt.IsZero() && !challenge.ExpiresAt.After(now) {
+		return false
+	}
+	if h == nil || h.sessions == nil {
+		return false
+	}
+	if _, err := authweb.VerifyChooserTicket(ticket, h.sessions.PublicKey(), now); err != nil {
+		return false
+	}
+	return !h.isChooserTicketConsumed(ctx, ticket, now)
 }
 
 func (h *Handler) loginOnce(w http.ResponseWriter, r *http.Request) {
@@ -857,18 +941,30 @@ func WireApp(a *app.App) {
 		return nil, nil
 	}
 
+	var idemKeyWrapper vault.KeyWrapper
+	if a.Repos.Idempotency == nil && a.Secrets != nil {
+		if wrapper, wrapErr := authproviders.NewTokensKeyWrapperFromSecrets(
+			context.Background(),
+			a.Secrets,
+			authproviders.DefaultTokensKMSKeyRef,
+		); wrapErr == nil {
+			idemKeyWrapper = wrapper
+		}
+	}
+
 	handler, err := NewHandler(HandlerConfig{
-		DB:               coreStore.DB(),
-		Kit:              authKit,
-		Sessions:         sessions,
-		EnforcerResolver: resolver,
-		Auditor:          auditor,
-		Bus:              a.Bus,
-		ChooserStore:     chooserStore,
-		IdempotencyRepo:  a.Repos.Idempotency,
-		Env:              a.Config.Env,
-		Clock:            a.Clock,
-		Logger:           a.Logger,
+		DB:                    coreStore.DB(),
+		Kit:                   authKit,
+		Sessions:              sessions,
+		EnforcerResolver:      resolver,
+		Auditor:               auditor,
+		Bus:                   a.Bus,
+		ChooserStore:          chooserStore,
+		IdempotencyRepo:       a.Repos.Idempotency,
+		IdempotencyKeyWrapper: idemKeyWrapper,
+		Env:                   a.Config.Env,
+		Clock:                 a.Clock,
+		Logger:                a.Logger,
 	})
 	if err != nil {
 		logWireFailure(a.Logger, "wire_handler_failed")

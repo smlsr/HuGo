@@ -7,12 +7,24 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -40,6 +52,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/store/approvals"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	"github.com/hugo-ai/hugo/internal/store/migrate"
+	"github.com/hugo-ai/hugo/internal/vault"
 	"github.com/hugo-ai/hugo/pkg/ports"
 	"github.com/hugo-ai/hugo/pkg/ports/core/fakes"
 )
@@ -1863,5 +1876,790 @@ func TestLogoutSameTenantXHugoAccountHeadersAccepted(t *testing.T) {
 		if code := newSessionAndCall(invalidHdr); code != http.StatusNotFound {
 			t.Fatalf("expected 404 for cross-tenant/invalid X-Hugo-Account %q, got %d", invalidHdr, code)
 		}
+	}
+}
+
+func generateTestRedisCertBundle(t *testing.T, dnsName string) (caPEM []byte, serverCert tls.Certificate) {
+	t.Helper()
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate CA key: %v", err)
+	}
+	now := time.Now().UTC()
+	caTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "hugo-test-redis-ca"},
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatalf("create CA cert: %v", err)
+	}
+	caCert, err := x509.ParseCertificate(caDER)
+	if err != nil {
+		t.Fatalf("parse CA cert: %v", err)
+	}
+	caPEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER})
+
+	srvKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate server key: %v", err)
+	}
+	srvTmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject:      pkix.Name{CommonName: dnsName},
+		DNSNames:     []string{dnsName},
+		NotBefore:    now.Add(-time.Hour),
+		NotAfter:     now.Add(24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	srvDER, err := x509.CreateCertificate(rand.Reader, srvTmpl, caCert, &srvKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatalf("create server cert: %v", err)
+	}
+	srvPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srvDER})
+	srvKeyDER, err := x509.MarshalECPrivateKey(srvKey)
+	if err != nil {
+		t.Fatalf("marshal server key: %v", err)
+	}
+	srvKeyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: srvKeyDER})
+	serverCert, err = tls.X509KeyPair(srvPEM, srvKeyPEM)
+	if err != nil {
+		t.Fatalf("X509KeyPair: %v", err)
+	}
+	return caPEM, serverCert
+}
+
+func startFakeTLSREPRedis(t *testing.T, serverCert tls.Certificate) string {
+	t.Helper()
+	rawLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen tls fake redis: %v", err)
+	}
+	ln := tls.NewListener(rawLn, &tls.Config{
+		Certificates: []tls.Certificate{serverCert},
+		MinVersion:   tls.VersionTLS12,
+	})
+	t.Cleanup(func() { _ = ln.Close() })
+
+	var (
+		mu   sync.Mutex
+		keys = make(map[string]string)
+	)
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer func() { _ = c.Close() }()
+				br := bufio.NewReader(c)
+				for {
+					args, err := readRESPArray(br)
+					if err != nil {
+						return
+					}
+					if len(args) == 0 {
+						continue
+					}
+					mu.Lock()
+					switch strings.ToUpper(args[0]) {
+					case "SET":
+						if len(args) >= 4 && strings.EqualFold(args[3], "NX") {
+							if _, exists := keys[args[1]]; exists {
+								mu.Unlock()
+								_, _ = io.WriteString(c, "$-1\r\n")
+								continue
+							}
+						}
+						keys[args[1]] = args[2]
+						mu.Unlock()
+						_, _ = io.WriteString(c, "+OK\r\n")
+					case "EXISTS":
+						found := 0
+						if len(args) >= 2 {
+							if _, exists := keys[args[1]]; exists {
+								found = 1
+							}
+						}
+						mu.Unlock()
+						_, _ = io.WriteString(c, ":"+strconv.Itoa(found)+"\r\n")
+					case "DEL":
+						deleted := 0
+						for _, k := range args[1:] {
+							if _, exists := keys[k]; exists {
+								delete(keys, k)
+								deleted++
+							}
+						}
+						mu.Unlock()
+						_, _ = io.WriteString(c, ":"+strconv.Itoa(deleted)+"\r\n")
+					default:
+						mu.Unlock()
+						_, _ = io.WriteString(c, "+OK\r\n")
+					}
+				}
+			}(conn)
+		}
+	}()
+	return ln.Addr().String()
+}
+
+// TestRedisChooserStoreCloudTLSParameters verifies Round 2 Finding 1:
+// NewRedisChooserStore preserves cloud REDIS_URL TLS query parameters
+// (`cacert_b64`, `cacert`, `cacert_pem`, `sslrootcert`, `servername`,
+// `sslmode`, `insecure_skip_verify`) and supports escaped-newline and base64
+// PEM values in WithRedisChooserCA (matching internal/cloud/app).
+func TestRedisChooserStoreCloudTLSParameters(t *testing.T) {
+	caPEM, srvCert := generateTestRedisCertBundle(t, "memorystore.internal")
+	otherCAPEM, _ := generateTestRedisCertBundle(t, "unrelated.internal")
+	addr := startFakeTLSREPRedis(t, srvCert)
+
+	caFile := filepath.Join(t.TempDir(), "memorystore-ca.pem")
+	if err := os.WriteFile(caFile, caPEM, 0o600); err != nil {
+		t.Fatalf("write caFile: %v", err)
+	}
+
+	caB64 := base64.StdEncoding.EncodeToString(caPEM)
+	caB64WithSpace := strings.ReplaceAll(caB64, "+", " ")
+	escapedPEM := strings.ReplaceAll(strings.TrimSpace(string(caPEM)), "\n", `\n`)
+	otherCAB64 := base64.StdEncoding.EncodeToString(otherCAPEM)
+
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
+	exp := clk.Now().UTC().Add(5 * time.Minute)
+	ctx := context.Background()
+
+	successCases := []struct {
+		name string
+		url  string
+		opts []authtoken.RedisChooserOption
+	}{
+		{
+			name: "cacert_b64_and_servername",
+			url:  fmt.Sprintf("rediss://%s/0?cacert_b64=%s&servername=memorystore.internal", addr, url.QueryEscape(caB64)),
+		},
+		{
+			name: "cacert_b64_space_plus_and_verify_ca",
+			url:  fmt.Sprintf("rediss://%s/0?cacert_b64=%s&sslmode=verify-ca", addr, url.QueryEscape(caB64WithSpace)),
+		},
+		{
+			name: "cacert_escaped_pem_and_sslmode_require",
+			url:  fmt.Sprintf("rediss://%s/0?cacert=%s&sslmode=require", addr, url.QueryEscape(escapedPEM)),
+		},
+		{
+			name: "sslrootcert_file_and_servername",
+			url:  fmt.Sprintf("rediss://%s/0?sslrootcert=%s&servername=memorystore.internal", addr, url.QueryEscape(caFile)),
+		},
+		{
+			name: "cacert_pem_and_servername",
+			url:  fmt.Sprintf("rediss://%s/0?cacert_pem=%s&servername=memorystore.internal", addr, url.QueryEscape(string(caPEM))),
+		},
+		{
+			name: "sslmode_require_without_custom_ca",
+			url:  fmt.Sprintf("rediss://%s/0?sslmode=require", addr),
+		},
+		{
+			name: "insecure_skip_verify_true",
+			url:  fmt.Sprintf("rediss://%s/0?insecure_skip_verify=true", addr),
+		},
+		{
+			name: "env_ca_escaped_newline_pem",
+			url:  fmt.Sprintf("rediss://%s/0?servername=memorystore.internal", addr),
+			opts: []authtoken.RedisChooserOption{authtoken.WithRedisChooserCA("", escapedPEM)},
+		},
+		{
+			name: "env_ca_base64_pem",
+			url:  fmt.Sprintf("rediss://%s/0?sslmode=verify-ca", addr),
+			opts: []authtoken.RedisChooserOption{authtoken.WithRedisChooserCA("", caB64)},
+		},
+	}
+
+	for idx, tc := range successCases {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := append([]authtoken.RedisChooserOption{authtoken.WithRedisChooserClock(clk)}, tc.opts...)
+			store, err := authtoken.NewRedisChooserStore(tc.url, opts...)
+			if err != nil {
+				t.Fatalf("NewRedisChooserStore: %v", err)
+			}
+			key := fmt.Sprintf("chooser:consumed:tls-case-%d", idx)
+			claimed, err := store.Consume(ctx, key, exp)
+			if err != nil || !claimed {
+				t.Fatalf("expected TLS Consume to succeed, got claimed=%v err=%v", claimed, err)
+			}
+			used, err := store.IsConsumed(ctx, key)
+			if err != nil || !used {
+				t.Fatalf("expected IsConsumed=true, got used=%v err=%v", used, err)
+			}
+			claimedAgain, err := store.Consume(ctx, key, exp)
+			if err != nil || claimedAgain {
+				t.Fatalf("expected second Consume to reject replay, got claimed=%v err=%v", claimedAgain, err)
+			}
+			if err := store.Release(ctx, key); err != nil {
+				t.Fatalf("Release: %v", err)
+			}
+		})
+	}
+
+	// Negative checks: untrusted CA with sslmode=verify-ca MUST fail verification,
+	// and unsupported sslmode MUST return an error.
+	badCAStore, err := authtoken.NewRedisChooserStore(
+		fmt.Sprintf("rediss://%s/0?cacert_b64=%s&sslmode=verify-ca", addr, url.QueryEscape(otherCAB64)),
+		authtoken.WithRedisChooserClock(clk),
+	)
+	if err != nil {
+		t.Fatalf("NewRedisChooserStore badCA: %v", err)
+	}
+	if _, err := badCAStore.Consume(ctx, "chooser:consumed:bad-ca", exp); err == nil {
+		t.Fatalf("expected TLS verification failure with unrelated CA under sslmode=verify-ca")
+	}
+
+	badModeStore, err := authtoken.NewRedisChooserStore(
+		fmt.Sprintf("rediss://%s/0?sslmode=bogus", addr),
+		authtoken.WithRedisChooserClock(clk),
+	)
+	if err != nil {
+		t.Fatalf("NewRedisChooserStore badMode: %v", err)
+	}
+	if _, err := badModeStore.Consume(ctx, "chooser:consumed:bad-mode", exp); err == nil {
+		t.Fatalf("expected error for unsupported sslmode=bogus")
+	}
+}
+
+// TestBoundedIdempotencyFallbackEvictsExpiredAndCapsEntries verifies Round 2 Finding 2:
+//   - BoundedMemoryIdempotencyRepo enforces maxEntries LRU eviction, sweeps
+//     expired records, and is race-free under concurrent writers.
+//   - SQLIdempotencyRepo persists records in shared `sso_states`, enforces
+//     maxEntries and TTL pruning, and enables cross-replica idempotent replay
+//     by default when HandlerConfig.IdempotencyRepo is nil.
+func TestBoundedIdempotencyFallbackEvictsExpiredAndCapsEntries(t *testing.T) {
+	st := newTestStack(t, "local")
+	acctCtx := ports.WithAccount(context.Background(), testAcmeAccountID)
+	now := st.clock.Now().UTC()
+
+	// 1. BoundedMemoryIdempotencyRepo: cap=3, LRU + TTL eviction + concurrent -race.
+	memRepo := authtoken.NewBoundedMemoryIdempotencyRepo(st.clock, 3)
+	for i := 1; i <= 5; i++ {
+		id := fmt.Sprintf("mem-k%d", i)
+		if err := memRepo.Put(acctCtx, httpx.IdempotencyRecord{
+			ID:        id,
+			AccountID: testAcmeAccountID,
+			Key:       id,
+			CreatedAt: now,
+			ExpiresAt: now.Add(time.Duration(i) * time.Minute),
+		}); err != nil {
+			t.Fatalf("memRepo.Put(%s): %v", id, err)
+		}
+	}
+	if got := memRepo.Len(); got != 3 {
+		t.Fatalf("expected BoundedMemoryIdempotencyRepo capped at 3 entries, got %d", got)
+	}
+	if _, err := memRepo.Get(acctCtx, "mem-k1"); !errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("expected oldest mem-k1 evicted, got err=%v", err)
+	}
+	// Access mem-k3 to mark it MRU, then insert mem-k6 -> mem-k4 should evict while mem-k3 stays.
+	if _, err := memRepo.Get(acctCtx, "mem-k3"); err != nil {
+		t.Fatalf("expected mem-k3 present, got err=%v", err)
+	}
+	if err := memRepo.Put(acctCtx, httpx.IdempotencyRecord{
+		ID:        "mem-k6",
+		AccountID: testAcmeAccountID,
+		Key:       "mem-k6",
+		CreatedAt: now,
+		ExpiresAt: now.Add(6 * time.Minute),
+	}); err != nil {
+		t.Fatalf("memRepo.Put(mem-k6): %v", err)
+	}
+	if _, err := memRepo.Get(acctCtx, "mem-k4"); !errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("expected LRU mem-k4 evicted, got err=%v", err)
+	}
+	if _, err := memRepo.Get(acctCtx, "mem-k3"); err != nil {
+		t.Fatalf("expected promoted mem-k3 retained, got err=%v", err)
+	}
+
+	// Concurrent -race flood stays strictly <= cap.
+	var wg sync.WaitGroup
+	for g := 0; g < 6; g++ {
+		gid := g
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 15; j++ {
+				id := fmt.Sprintf("flood-%d-%d", gid, j)
+				_ = memRepo.Put(acctCtx, httpx.IdempotencyRecord{
+					ID:        id,
+					AccountID: testAcmeAccountID,
+					Key:       id,
+					CreatedAt: now,
+					ExpiresAt: now.Add(5 * time.Minute),
+				})
+				_, _ = memRepo.Get(acctCtx, id)
+			}
+		}()
+	}
+	wg.Wait()
+	if got := memRepo.Len(); got > 3 {
+		t.Fatalf("expected BoundedMemoryIdempotencyRepo <= 3 after concurrent flood, got %d", got)
+	}
+
+	// Advance clock past TTL -> all entries expire cleanly.
+	st.clock.Advance(10 * time.Minute)
+	if got := memRepo.Len(); got != 0 {
+		t.Fatalf("expected 0 entries after TTL expiry, got %d", got)
+	}
+
+	// 2. SQLIdempotencyRepo: cap=3, KMS envelope encryption at rest, TTL sweep in `sso_states`.
+	ringKey := bytes.Repeat([]byte{0x42}, 32)
+	keyRing, err := vault.NewLocalKeyRing("v1", map[string][]byte{"v1": ringKey})
+	if err != nil {
+		t.Fatalf("NewLocalKeyRing: %v", err)
+	}
+	defer keyRing.Close()
+
+	if _, err := authtoken.NewSQLIdempotencyRepo(st.store.DB(), nil, st.clock, 3); err == nil {
+		t.Fatalf("expected NewSQLIdempotencyRepo to require a non-nil KeyWrapper")
+	}
+
+	now2 := st.clock.Now().UTC()
+	sqlRepo, err := authtoken.NewSQLIdempotencyRepo(st.store.DB(), keyRing, st.clock, 3)
+	if err != nil {
+		t.Fatalf("NewSQLIdempotencyRepo: %v", err)
+	}
+	for i := 1; i <= 5; i++ {
+		id := fmt.Sprintf("sql-k%d", i)
+		if err := sqlRepo.Put(acctCtx, httpx.IdempotencyRecord{
+			ID:         id,
+			AccountID:  testAcmeAccountID,
+			Key:        id,
+			StatusCode: http.StatusOK,
+			Body:       []byte(fmt.Sprintf(`{"refresh_token":"rt_secret_%d"}`, i)),
+			CreatedAt:  now2,
+			ExpiresAt:  now2.Add(time.Duration(i) * time.Minute),
+		}); err != nil {
+			t.Fatalf("sqlRepo.Put(%s): %v", id, err)
+		}
+	}
+	var sqlCount int64
+	if err := st.store.DB().Model(&corestore.SSOState{}).Where("state LIKE ?", "auth:idem:%").Count(&sqlCount).Error; err != nil {
+		t.Fatalf("count auth:idem rows: %v", err)
+	}
+	if sqlCount != 3 {
+		t.Fatalf("expected SQLIdempotencyRepo capped at 3 rows in sso_states, got %d", sqlCount)
+	}
+	var rawRows []corestore.SSOState
+	if err := st.store.DB().Where("state LIKE ?", "auth:idem:%").Find(&rawRows).Error; err != nil {
+		t.Fatalf("load raw auth:idem rows: %v", err)
+	}
+	for _, row := range rawRows {
+		if bytes.Contains(row.Pending, []byte("rt_secret_")) {
+			t.Fatalf("sso_states.pending leaked plaintext refresh token in row %q", row.State)
+		}
+	}
+	if _, err := sqlRepo.Get(acctCtx, "sql-k1"); !errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("expected earliest-expiring sql-k1 evicted, got err=%v", err)
+	}
+
+	// Advance past expiry -> expired rows return ErrNotFound and next Put sweeps them.
+	st.clock.Advance(10 * time.Minute)
+	if _, err := sqlRepo.Get(acctCtx, "sql-k5"); !errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("expected expired sql-k5 to return ErrNotFound, got err=%v", err)
+	}
+	now3 := st.clock.Now().UTC()
+	if err := sqlRepo.Put(acctCtx, httpx.IdempotencyRecord{
+		ID:         "sql-fresh",
+		AccountID:  testAcmeAccountID,
+		Key:        "sql-fresh",
+		StatusCode: http.StatusOK,
+		CreatedAt:  now3,
+		ExpiresAt:  now3.Add(5 * time.Minute),
+	}); err != nil {
+		t.Fatalf("sqlRepo.Put(sql-fresh): %v", err)
+	}
+	if err := st.store.DB().Model(&corestore.SSOState{}).Where("state LIKE ?", "auth:idem:%").Count(&sqlCount).Error; err != nil {
+		t.Fatalf("count auth:idem rows after sweep: %v", err)
+	}
+	if sqlCount != 1 {
+		t.Fatalf("expected 1 row after expired sweep, got %d", sqlCount)
+	}
+
+	// 3. Default NewHandler (IdempotencyRepo: nil) with IdempotencyKeyWrapper
+	// replays ChooseAccount across two independent Handler replicas sharing
+	// the same encrypted SQL store without persisting plaintext tokens.
+	rep1, err := authtoken.NewHandler(authtoken.HandlerConfig{
+		DB:                    st.store.DB(),
+		Kit:                   st.kit,
+		Sessions:              st.sessions,
+		Enforcer:              st.enforcer,
+		Auditor:               st.auditor,
+		Bus:                   st.bus,
+		IdempotencyKeyWrapper: keyRing,
+		Env:                   "local",
+		Clock:                 st.clock,
+	})
+	if err != nil {
+		t.Fatalf("NewHandler rep1: %v", err)
+	}
+	rep2, err := authtoken.NewHandler(authtoken.HandlerConfig{
+		DB:                    st.store.DB(),
+		Kit:                   st.kit,
+		Sessions:              st.sessions,
+		Enforcer:              st.enforcer,
+		Auditor:               st.auditor,
+		Bus:                   st.bus,
+		IdempotencyKeyWrapper: keyRing,
+		Env:                   "local",
+		Clock:                 st.clock,
+	})
+	if err != nil {
+		t.Fatalf("NewHandler rep2: %v", err)
+	}
+	multiToken := readFixtureToken(t, st.root, "multi_account.jwt")
+	loginRaw, _ := json.Marshal(map[string]any{
+		"auth_type": "sso",
+		"idp":       "fake",
+		"id_token":  multiToken,
+		"nonce":     fixtureNonce,
+	})
+	lrec := httptest.NewRecorder()
+	rep1.Login(lrec, httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewReader(loginRaw)), gen.LoginParams{})
+	if lrec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 from rep1 Login, got %d: %s", lrec.Code, lrec.Body.String())
+	}
+	var ch gen.ChooserChallenge
+	if err := json.Unmarshal(lrec.Body.Bytes(), &ch); err != nil {
+		t.Fatalf("unmarshal challenge: %v", err)
+	}
+
+	chooseBody, _ := json.Marshal(map[string]any{
+		"chooser_ticket": ch.ChooserTicket,
+		"account_id":     "acme",
+	})
+	key := gen.IdempotencyKey("idem-xrep-choose-1")
+	c1 := httptest.NewRecorder()
+	req1 := httptest.NewRequest(http.MethodPost, "/api/v1/auth/choose-account", bytes.NewReader(chooseBody))
+	req1.Header.Set("Idempotency-Key", string(key))
+	rep1.ChooseAccount(c1, req1, gen.ChooseAccountParams{IdempotencyKey: &key})
+	if c1.Code != http.StatusOK {
+		t.Fatalf("expected 200 on rep1 ChooseAccount, got %d: %s", c1.Code, c1.Body.String())
+	}
+	var sess1 gen.Session
+	if err := json.Unmarshal(c1.Body.Bytes(), &sess1); err != nil {
+		t.Fatalf("unmarshal sess1: %v", err)
+	}
+	var storedRows []corestore.SSOState
+	if err := st.store.DB().Where("state LIKE ?", "auth:idem:%").Find(&storedRows).Error; err != nil {
+		t.Fatalf("load auth:idem rows after ChooseAccount: %v", err)
+	}
+	for _, row := range storedRows {
+		if sess1.AccessToken != nil && *sess1.AccessToken != "" && bytes.Contains(row.Pending, []byte(*sess1.AccessToken)) {
+			t.Fatalf("sso_states.pending leaked plaintext access_token")
+		}
+		if sess1.RefreshToken != nil && *sess1.RefreshToken != "" && bytes.Contains(row.Pending, []byte(*sess1.RefreshToken)) {
+			t.Fatalf("sso_states.pending leaked plaintext refresh_token")
+		}
+	}
+	c2 := httptest.NewRecorder()
+	req2 := httptest.NewRequest(http.MethodPost, "/api/v1/auth/choose-account", bytes.NewReader(chooseBody))
+	req2.Header.Set("Idempotency-Key", string(key))
+	rep2.ChooseAccount(c2, req2, gen.ChooseAccountParams{IdempotencyKey: &key})
+	if c2.Code != http.StatusOK {
+		t.Fatalf("expected 200 cross-replica idempotent replay on rep2 ChooseAccount, got %d: %s", c2.Code, c2.Body.String())
+	}
+	if c1.Body.String() != c2.Body.String() {
+		t.Fatalf("expected identical cross-replica replayed Session, got %s vs %s", c1.Body.String(), c2.Body.String())
+	}
+
+	// 4. Default NewHandler without IdempotencyRepo or IdempotencyKeyWrapper uses
+	// BoundedMemoryIdempotencyRepo (replays idempotently without writing plaintext to SQL).
+	memHandler, err := authtoken.NewHandler(authtoken.HandlerConfig{
+		DB:       st.store.DB(),
+		Kit:      st.kit,
+		Sessions: st.sessions,
+		Enforcer: st.enforcer,
+		Auditor:  st.auditor,
+		Bus:      st.bus,
+		Env:      "local",
+		Clock:    st.clock,
+	})
+	if err != nil {
+		t.Fatalf("NewHandler memHandler: %v", err)
+	}
+	mKey := gen.IdempotencyKey("idem-mem-fallback-1")
+	m1 := httptest.NewRecorder()
+	mr1 := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewReader(loginRaw))
+	mr1.Header.Set("Idempotency-Key", string(mKey))
+	memHandler.Login(m1, mr1, gen.LoginParams{IdempotencyKey: &mKey})
+	if m1.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 from memHandler Login, got %d: %s", m1.Code, m1.Body.String())
+	}
+	m2 := httptest.NewRecorder()
+	mr2 := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewReader(loginRaw))
+	mr2.Header.Set("Idempotency-Key", string(mKey))
+	memHandler.Login(m2, mr2, gen.LoginParams{IdempotencyKey: &mKey})
+	if m2.Code != http.StatusAccepted || m2.Body.String() != m1.Body.String() {
+		t.Fatalf("expected bounded memory fallback replay, got status=%d body=%s", m2.Code, m2.Body.String())
+	}
+}
+
+// TestLogin202ChooserIdempotencyTTLAndInvalidation verifies Round 2 Finding 3:
+//   - 202 ChooserChallenge responses on Login are cached with TTL <= DefaultChooserTTL
+//     (5m), NOT DefaultAccessTTL (15m).
+//   - Retrying Login with the same Idempotency-Key after the cached chooser ticket
+//     has been consumed on choose-account OR after 5m expiry invalidates the stale
+//     202 entry and issues a fresh valid ChooserChallenge instead of replaying a
+//     dead ticket.
+func TestLogin202ChooserIdempotencyTTLAndInvalidation(t *testing.T) {
+	st := newTestStack(t, "local")
+	multiToken := readFixtureToken(t, st.root, "multi_account.jwt")
+	singleToken := readFixtureToken(t, st.root, "good.jwt")
+
+	loginPayload := map[string]any{
+		"auth_type": "sso",
+		"idp":       "fake",
+		"id_token":  multiToken,
+		"nonce":     fixtureNonce,
+	}
+
+	// 1. Initial multi-account Login with Idempotency-Key returns 202 (ticket1).
+	idem1 := map[string]string{"Idempotency-Key": "idem-login-202-consumed"}
+	r1, b1 := st.postJSON("/api/v1/auth/login", loginPayload, idem1)
+	if r1.StatusCode != http.StatusAccepted {
+		t.Fatalf("expected 202 on login 1, got %d: %s", r1.StatusCode, string(b1))
+	}
+	var ch1 gen.ChooserChallenge
+	if err := json.Unmarshal(b1, &ch1); err != nil {
+		t.Fatalf("unmarshal ch1: %v", err)
+	}
+
+	// Immediate retry while ticket1 is still unconsumed & unexpired replays ticket1.
+	r1Dup, b1Dup := st.postJSON("/api/v1/auth/login", loginPayload, idem1)
+	if r1Dup.StatusCode != http.StatusAccepted {
+		t.Fatalf("expected 202 on immediate replay, got %d: %s", r1Dup.StatusCode, string(b1Dup))
+	}
+	var ch1Dup gen.ChooserChallenge
+	if err := json.Unmarshal(b1Dup, &ch1Dup); err != nil {
+		t.Fatalf("unmarshal ch1Dup: %v", err)
+	}
+	if ch1Dup.ChooserTicket != ch1.ChooserTicket {
+		t.Fatalf("expected identical cached chooser_ticket before consumption")
+	}
+
+	// Consume ticket1 via choose-account.
+	chooseResp, chooseBody := st.postJSON("/api/v1/auth/choose-account", map[string]any{
+		"chooser_ticket": ch1.ChooserTicket,
+		"account_id":     "acme",
+	}, nil)
+	if chooseResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 consuming ticket1, got %d: %s", chooseResp.StatusCode, string(chooseBody))
+	}
+
+	// Advance 2s so new ticket has distinct iat/exp, then retry Login with the
+	// SAME Idempotency-Key: stale consumed 202 MUST be invalidated and a fresh
+	// usable chooser ticket minted!
+	st.clock.Advance(2 * time.Second)
+	r2, b2 := st.postJSON("/api/v1/auth/login", loginPayload, idem1)
+	if r2.StatusCode != http.StatusAccepted {
+		t.Fatalf("expected 202 after consumed ticket invalidation, got %d: %s", r2.StatusCode, string(b2))
+	}
+	var ch2 gen.ChooserChallenge
+	if err := json.Unmarshal(b2, &ch2); err != nil {
+		t.Fatalf("unmarshal ch2: %v", err)
+	}
+	if ch2.ChooserTicket == ch1.ChooserTicket {
+		t.Fatalf("expected fresh chooser_ticket after ticket1 was consumed, got stale ticket1")
+	}
+	chooseResp2, chooseBody2 := st.postJSON("/api/v1/auth/choose-account", map[string]any{
+		"chooser_ticket": ch2.ChooserTicket,
+		"account_id":     "globex",
+	}, nil)
+	if chooseResp2.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 consuming freshly minted ticket2, got %d: %s", chooseResp2.StatusCode, string(chooseBody2))
+	}
+
+	// 2. Verify 5-minute TTL cap (NOT 15-minute access TTL):
+	// Advance clock by 5m01s (past DefaultChooserTTL, well before DefaultAccessTTL)
+	// and verify cached 202 expires and mints a fresh valid chooser ticket.
+	idem2 := map[string]string{"Idempotency-Key": "idem-login-202-ttl"}
+	r3, b3 := st.postJSON("/api/v1/auth/login", loginPayload, idem2)
+	if r3.StatusCode != http.StatusAccepted {
+		t.Fatalf("expected 202 on login 3, got %d: %s", r3.StatusCode, string(b3))
+	}
+	var ch3 gen.ChooserChallenge
+	if err := json.Unmarshal(b3, &ch3); err != nil {
+		t.Fatalf("unmarshal ch3: %v", err)
+	}
+
+	st.clock.Advance(authweb.DefaultChooserTTL + 2*time.Second)
+
+	r4, b4 := st.postJSON("/api/v1/auth/login", loginPayload, idem2)
+	if r4.StatusCode != http.StatusAccepted {
+		t.Fatalf("expected 202 after 5m chooser TTL expiry, got %d: %s", r4.StatusCode, string(b4))
+	}
+	var ch4 gen.ChooserChallenge
+	if err := json.Unmarshal(b4, &ch4); err != nil {
+		t.Fatalf("unmarshal ch4: %v", err)
+	}
+	if ch4.ChooserTicket == ch3.ChooserTicket {
+		t.Fatalf("expected fresh chooser_ticket after 5m TTL expiry, got expired ticket3")
+	}
+	if _, err := authweb.VerifyChooserTicket(ch4.ChooserTicket, st.sessions.PublicKey(), st.clock.Now().UTC()); err != nil {
+		t.Fatalf("expected freshly minted ticket4 to verify at current clock, got err=%v", err)
+	}
+
+	// Reusing the same key with a DIFFERENT body while ticket4 is active still returns 409.
+	rConflict, _ := st.postJSON("/api/v1/auth/login", map[string]any{
+		"auth_type": "sso",
+		"idp":       "fake",
+		"id_token":  singleToken,
+		"nonce":     fixtureNonce,
+	}, idem2)
+	if rConflict.StatusCode != http.StatusConflict {
+		t.Fatalf("expected 409 reusing active 202 Idempotency-Key with different payload, got %d", rConflict.StatusCode)
+	}
+}
+
+// TestLogoutIdempotencyScopedBySessionIDAndRefreshCookie verifies Round 2 Finding 4:
+// Logout idempotency includes principal.SessionID and sha256(hugo_refresh cookie),
+// so reusing an Idempotency-Key with `{}` body from a different session (or
+// different refresh cookie) of the same user revokes that active session instead
+// of replaying the earlier session's 200 OK.
+func TestLogoutIdempotencyScopedBySessionIDAndRefreshCookie(t *testing.T) {
+	st := newTestStack(t, "local")
+	ctx := context.Background()
+
+	sess1, err := st.sessions.IssueSession(ctx, authweb.AccountIdentity{
+		AccountID:   testAcmeAccountID,
+		AccountSlug: "acme",
+		UserID:      testOwnerAcmeID,
+		Email:       "owner@acme.test",
+	})
+	if err != nil {
+		t.Fatalf("IssueSession sess1: %v", err)
+	}
+	sess2, err := st.sessions.IssueSession(ctx, authweb.AccountIdentity{
+		AccountID:   testAcmeAccountID,
+		AccountSlug: "acme",
+		UserID:      testOwnerAcmeID,
+		Email:       "owner@acme.test",
+	})
+	if err != nil {
+		t.Fatalf("IssueSession sess2: %v", err)
+	}
+
+	sharedKey := "idem-logout-reused-across-sessions"
+
+	// 1. Logout sess1 with sharedKey and `{}` body.
+	resp1, body1 := st.postJSON("/api/v1/auth/logout", map[string]any{}, map[string]string{
+		"Authorization":   "Bearer " + *sess1.AccessToken,
+		"Idempotency-Key": sharedKey,
+	})
+	if resp1.StatusCode != http.StatusOK {
+		t.Fatalf("logout sess1 expected 200, got %d: %s", resp1.StatusCode, string(body1))
+	}
+	if evts := st.bus.Published(string(gen.EventTypeSessionRevoked)); len(evts) != 1 {
+		t.Fatalf("expected 1 session.revoked event after sess1 logout, got %d", len(evts))
+	}
+
+	// Retry sess1 with same sharedKey -> replays cached 200 without duplicate event.
+	resp1Retry, _ := st.postJSON("/api/v1/auth/logout", map[string]any{}, map[string]string{
+		"Authorization":   "Bearer " + *sess1.AccessToken,
+		"Idempotency-Key": sharedKey,
+	})
+	if resp1Retry.StatusCode != http.StatusOK {
+		t.Fatalf("logout sess1 retry expected 200, got %d", resp1Retry.StatusCode)
+	}
+	if evts := st.bus.Published(string(gen.EventTypeSessionRevoked)); len(evts) != 1 {
+		t.Fatalf("expected still 1 session.revoked event after sess1 retry, got %d", len(evts))
+	}
+
+	// 2. Logout DIFFERENT session (sess2) of the SAME user with the SAME
+	// Idempotency-Key and `{}` body -> MUST revoke sess2 (NOT replay sess1's 200).
+	resp2, body2 := st.postJSON("/api/v1/auth/logout", map[string]any{}, map[string]string{
+		"Authorization":   "Bearer " + *sess2.AccessToken,
+		"Idempotency-Key": sharedKey,
+	})
+	if resp2.StatusCode != http.StatusOK {
+		t.Fatalf("logout sess2 expected 200, got %d: %s", resp2.StatusCode, string(body2))
+	}
+	var out2 gen.Session
+	if err := json.Unmarshal(body2, &out2); err != nil {
+		t.Fatalf("unmarshal sess2 logout response: %v", err)
+	}
+	if out2.SessionId == nil || *out2.SessionId != *sess2.SessionId {
+		t.Fatalf("expected logout response session_id=%s, got %v (must not replay sess1=%s)", *sess2.SessionId, out2.SessionId, *sess1.SessionId)
+	}
+	var row2 corestore.Session
+	if err := st.store.DB().Table("sessions").Where("id = ?", *sess2.SessionId).First(&row2).Error; err != nil {
+		t.Fatalf("query sess2: %v", err)
+	}
+	if row2.RevokedAt == nil {
+		t.Fatalf("expected sess2 %s to be revoked in DB", *sess2.SessionId)
+	}
+	if evts := st.bus.Published(string(gen.EventTypeSessionRevoked)); len(evts) != 2 {
+		t.Fatalf("expected 2 session.revoked events after revoking sess2, got %d", len(evts))
+	}
+
+	// 3. Same user with empty principal.SessionID but DIFFERENT ambient
+	// hugo_refresh cookies reusing the same Idempotency-Key and `{}` body MUST
+	// revoke both cookie-backed sessions.
+	sess3, err := st.sessions.IssueSession(ctx, authweb.AccountIdentity{
+		AccountID:   testAcmeAccountID,
+		AccountSlug: "acme",
+		UserID:      testOwnerAcmeID,
+		Email:       "owner@acme.test",
+	})
+	if err != nil {
+		t.Fatalf("IssueSession sess3: %v", err)
+	}
+	sess4, err := st.sessions.IssueSession(ctx, authweb.AccountIdentity{
+		AccountID:   testAcmeAccountID,
+		AccountSlug: "acme",
+		UserID:      testOwnerAcmeID,
+		Email:       "owner@acme.test",
+	})
+	if err != nil {
+		t.Fatalf("IssueSession sess4: %v", err)
+	}
+
+	cookieKey := gen.IdempotencyKey("idem-logout-cookie-scope")
+	callCookieLogout := func(rt string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/logout", strings.NewReader(`{}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", string(cookieKey))
+		req.AddCookie(&http.Cookie{Name: authweb.RefreshCookieName, Value: rt})
+		reqCtx := authzenforcer.WithPrincipal(req.Context(), authzenforcer.Principal{
+			Subject:     "user:" + testOwnerAcmeID,
+			AccountID:   testAcmeAccountID,
+			AccountSlug: "acme",
+			UserID:      testOwnerAcmeID,
+			SessionID:   "",
+		})
+		reqCtx = ports.WithAccount(reqCtx, testAcmeAccountID)
+		req = req.WithContext(reqCtx)
+		rec := httptest.NewRecorder()
+		st.tokenHandle.Logout(rec, req, gen.LogoutParams{IdempotencyKey: &cookieKey})
+		return rec
+	}
+
+	if rec3 := callCookieLogout(*sess3.RefreshToken); rec3.Code != http.StatusOK {
+		t.Fatalf("cookie logout sess3 expected 200, got %d: %s", rec3.Code, rec3.Body.String())
+	}
+	if rec4 := callCookieLogout(*sess4.RefreshToken); rec4.Code != http.StatusOK {
+		t.Fatalf("cookie logout sess4 expected 200, got %d: %s", rec4.Code, rec4.Body.String())
+	}
+	var row3, row4 corestore.Session
+	if err := st.store.DB().Table("sessions").Where("id = ?", *sess3.SessionId).First(&row3).Error; err != nil {
+		t.Fatalf("query sess3: %v", err)
+	}
+	if err := st.store.DB().Table("sessions").Where("id = ?", *sess4.SessionId).First(&row4).Error; err != nil {
+		t.Fatalf("query sess4: %v", err)
+	}
+	if row3.RevokedAt == nil || row4.RevokedAt == nil {
+		t.Fatalf("expected both cookie-backed sessions revoked (sess3=%v, sess4=%v)", row3.RevokedAt, row4.RevokedAt)
 	}
 }

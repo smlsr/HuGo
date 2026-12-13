@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	ssooidc "github.com/ttec-digital-humanify/ssokit/oidc"
+	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
 	"github.com/hugo-ai/hugo/api/gen"
@@ -47,6 +49,13 @@ const (
 type ChooserStore interface {
 	Consume(ctx context.Context, key string, expiresAt time.Time) (bool, error)
 	Release(ctx context.Context, key string) error
+}
+
+// chooserConsumptionChecker is an optional read-only probe implemented by
+// stores (such as RedisChooserStore) that can check whether a chooser ticket
+// marker has already been consumed without claiming it.
+type chooserConsumptionChecker interface {
+	IsConsumed(ctx context.Context, key string) (bool, error)
 }
 
 // ChooseAccount implements `POST /api/v1/auth/choose-account` (gen.ServerInterface).
@@ -81,7 +90,11 @@ func (h *Handler) ChooseAccount(w http.ResponseWriter, r *http.Request, params g
 		return ""
 	}
 
-	h.servePublicIdempotent(w, r, "choose_account", params.IdempotencyKey, authweb.DefaultChooserTTL, extraFingerprint, func(w http.ResponseWriter, r *http.Request) {
+	ttlFn := func(_ int, _ []byte, _ time.Time) time.Duration {
+		return authweb.DefaultChooserTTL
+	}
+
+	h.servePublicIdempotent(w, r, "choose_account", params.IdempotencyKey, ttlFn, extraFingerprint, nil, func(w http.ResponseWriter, r *http.Request) {
 		h.chooseAccountOnce(w, r)
 	})
 }
@@ -231,6 +244,45 @@ func (h *Handler) consumeChooserTicket(ctx context.Context, rawTicket string, no
 	return h.consumeChooserLocal(digest, now, expiresAt), nil
 }
 
+// isChooserTicketConsumed reports whether rawTicket has already been consumed
+// in the shared DB, ChooserStore, or local fallback.
+func (h *Handler) isChooserTicketConsumed(ctx context.Context, rawTicket string, now time.Time) bool {
+	digest := authweb.HashRefreshToken(rawTicket)
+	stateKey := chooserConsumedPrefix + digest
+
+	if h.db != nil {
+		var row corestore.SSOState
+		err := h.db.WithContext(ctx).
+			Select("state").
+			Where("state = ?", stateKey).
+			First(&row).Error
+		if err == nil {
+			return true
+		}
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			// Fail safe: treat lookup errors as stale so Login mints a fresh ticket.
+			return true
+		}
+	}
+
+	if checker, ok := h.chooserStore.(chooserConsumptionChecker); ok && checker != nil {
+		used, err := checker.IsConsumed(ctx, stateKey)
+		if err != nil || used {
+			return true
+		}
+	}
+
+	if h.db == nil && h.chooserStore == nil {
+		h.chooserMu.Lock()
+		exp, exists := h.consumedChooser[digest]
+		h.chooserMu.Unlock()
+		if exists && exp.After(now) {
+			return true
+		}
+	}
+	return false
+}
+
 func (h *Handler) consumeChooserInDB(ctx context.Context, stateKey string, expiresAt time.Time) (bool, error) {
 	row := corestore.SSOState{
 		State:     stateKey,
@@ -317,8 +369,8 @@ func WithRedisChooserTLS(cfg *tls.Config) RedisChooserOption {
 	}
 }
 
-// WithRedisChooserCA configures an optional root CA file or inline PEM for
-// `rediss://` connections.
+// WithRedisChooserCA configures an optional root CA file or inline/base64 PEM
+// for `rediss://` connections (matching `internal/cloud/app` Redis TLS config).
 func WithRedisChooserCA(caFile, caPEM string) RedisChooserOption {
 	return func(s *RedisChooserStore) {
 		s.caFile = strings.TrimSpace(caFile)
@@ -335,15 +387,18 @@ func WithRedisChooserTimeout(d time.Duration) RedisChooserOption {
 	}
 }
 
-// RedisChooserStore implements ChooserStore via atomic Redis `SET key 1 NX EX ttl`
-// and `DEL key` commands over stdlib RESP (zero third-party driver dependencies,
-// no connection opened at construction time).
+// RedisChooserStore implements ChooserStore via atomic Redis `SET key 1 NX EX ttl`,
+// `EXISTS key`, and `DEL key` commands over stdlib RESP (zero third-party driver
+// dependencies, no connection opened at construction time, and full Memorystore
+// TLS parameter parity with `internal/cloud/app`).
 type RedisChooserStore struct {
+	host      string
 	addr      string
 	useTLS    bool
 	username  string
 	password  string
 	dbIndex   string
+	query     url.Values
 	clock     ports.Clock
 	tlsConfig *tls.Config
 	caFile    string
@@ -351,7 +406,9 @@ type RedisChooserStore struct {
 	timeout   time.Duration
 }
 
-// NewRedisChooserStore parses a `redis://` or `rediss://` URL and returns a
+// NewRedisChooserStore parses a `redis://` or `rediss://` URL (preserving TLS
+// query parameters `cacert`, `sslrootcert`, `cacert_pem`, `cacert_b64`,
+// `servername`, `sslmode`, and `insecure_skip_verify`) and returns a
 // ChooserStore that executes atomic `SET <key> 1 NX EX <ttl>` on each Consume.
 func NewRedisChooserStore(redisURL string, opts ...RedisChooserOption) (*RedisChooserStore, error) {
 	u, err := url.Parse(strings.TrimSpace(redisURL))
@@ -379,11 +436,13 @@ func NewRedisChooserStore(redisURL string, opts ...RedisChooserOption) (*RedisCh
 	dbIndex := strings.TrimPrefix(strings.TrimSpace(u.Path), "/")
 
 	store := &RedisChooserStore{
+		host:     host,
 		addr:     net.JoinHostPort(host, port),
 		useTLS:   scheme == "rediss",
 		username: username,
 		password: password,
 		dbIndex:  dbIndex,
+		query:    u.Query(),
 		clock:    ports.RealClock{},
 		timeout:  defaultRedisOpTimeout,
 	}
@@ -426,6 +485,34 @@ func (s *RedisChooserStore) Consume(ctx context.Context, key string, expiresAt t
 	default:
 		return false, fmt.Errorf("auth/token: unexpected redis SET reply %q", line)
 	}
+}
+
+// IsConsumed executes `EXISTS <key>` against Redis.
+func (s *RedisChooserStore) IsConsumed(ctx context.Context, key string) (bool, error) {
+	conn, br, err := s.dialAndAuth(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = conn.Close() }()
+
+	if err := writeRESPCommand(conn, "EXISTS", key); err != nil {
+		return false, err
+	}
+	line, err := readRESPLine(br)
+	if err != nil {
+		return false, err
+	}
+	if strings.HasPrefix(line, "-") {
+		return false, fmt.Errorf("auth/token: redis EXISTS error: %s", strings.TrimPrefix(line, "-"))
+	}
+	if strings.HasPrefix(line, ":") {
+		n, parseErr := strconv.Atoi(strings.TrimPrefix(line, ":"))
+		if parseErr != nil {
+			return false, fmt.Errorf("auth/token: unexpected redis EXISTS reply %q", line)
+		}
+		return n > 0, nil
+	}
+	return false, fmt.Errorf("auth/token: unexpected redis EXISTS reply %q", line)
 }
 
 // Release executes `DEL <key>` against Redis.
@@ -516,33 +603,214 @@ func (s *RedisChooserStore) dialAndAuth(ctx context.Context) (net.Conn, *bufio.R
 	return conn, br, nil
 }
 
+// buildTLSConfig mirrors `internal/cloud/app.buildRedisTLSConfig` so cloud
+// REDIS_URL query parameters (`cacert`, `sslrootcert`, `cacert_pem`,
+// `cacert_b64`, `servername`, `sslmode`, `insecure_skip_verify`) and env CA
+// PEM/base64 values perform identical Memorystore TLS verification.
 func (s *RedisChooserStore) buildTLSConfig() (*tls.Config, error) {
 	if s.tlsConfig != nil {
 		return s.tlsConfig.Clone(), nil
 	}
-	host, _, _ := net.SplitHostPort(s.addr)
-	cfg := &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
-	if s.caFile == "" && s.caPEM == "" {
-		return cfg, nil
+
+	q := s.query
+	serverName := strings.TrimSpace(q.Get("servername"))
+	if serverName == "" {
+		serverName = s.host
 	}
-	pool, err := x509.SystemCertPool()
-	if err != nil || pool == nil {
-		pool = x509.NewCertPool()
+	if serverName == "" {
+		serverName, _, _ = net.SplitHostPort(s.addr)
 	}
-	var pemBytes []byte
-	if s.caPEM != "" {
-		pemBytes = []byte(s.caPEM)
-	} else {
-		pemBytes, err = os.ReadFile(s.caFile)
+
+	tlsCfg := &tls.Config{
+		ServerName: serverName,
+		MinVersion: tls.VersionTLS12,
+	}
+
+	var explicitInsecureSkip bool
+	if raw := strings.TrimSpace(q.Get("insecure_skip_verify")); raw != "" {
+		parsed, err := strconv.ParseBool(raw)
 		if err != nil {
-			return nil, fmt.Errorf("auth/token: read redis TLS CA: %w", err)
+			return nil, errors.New("auth/token: invalid redis insecure_skip_verify parameter")
+		}
+		explicitInsecureSkip = parsed
+	}
+	sslMode := strings.ToLower(strings.TrimSpace(q.Get("sslmode")))
+
+	queryCA := strings.TrimSpace(q.Get("cacert"))
+	if queryCA == "" {
+		queryCA = strings.TrimSpace(q.Get("sslrootcert"))
+	}
+	queryCAPEM := strings.TrimSpace(q.Get("cacert_pem"))
+	queryCAB64 := strings.TrimSpace(q.Get("cacert_b64"))
+	envCAFile := strings.TrimSpace(s.caFile)
+	envCAPEM := strings.TrimSpace(s.caPEM)
+
+	hasCustomCA := queryCA != "" || queryCAPEM != "" || queryCAB64 != "" || envCAFile != "" || envCAPEM != ""
+
+	var pool *x509.CertPool
+	if hasCustomCA || sslMode == "verify-ca" {
+		var err error
+		pool, err = x509.SystemCertPool()
+		if err != nil || pool == nil {
+			pool = x509.NewCertPool()
 		}
 	}
-	if !pool.AppendCertsFromPEM(pemBytes) {
-		return nil, errors.New("auth/token: invalid redis TLS CA PEM")
+
+	if queryCA != "" {
+		if err := appendRedisQueryCA(pool, queryCA); err != nil {
+			return nil, err
+		}
 	}
-	cfg.RootCAs = pool
-	return cfg, nil
+	if queryCAPEM != "" {
+		if !pool.AppendCertsFromPEM([]byte(normalizeRedisPEM(queryCAPEM))) {
+			return nil, errors.New("auth/token: invalid redis TLS CA certificate in cacert_pem")
+		}
+	}
+	if queryCAB64 != "" {
+		decoded, ok := decodeRedisBase64PEM(queryCAB64)
+		if !ok || !pool.AppendCertsFromPEM(decoded) {
+			return nil, errors.New("auth/token: invalid redis TLS CA certificate in cacert_b64")
+		}
+	}
+	if envCAFile != "" {
+		pemBytes, readErr := os.ReadFile(envCAFile)
+		if readErr != nil {
+			return nil, errors.New("auth/token: failed to read redis TLS CA file")
+		}
+		if !pool.AppendCertsFromPEM(pemBytes) {
+			return nil, errors.New("auth/token: invalid redis TLS CA certificate file")
+		}
+	}
+	if envCAPEM != "" {
+		if !appendRedisInlineOrBase64PEM(pool, envCAPEM) {
+			return nil, errors.New("auth/token: invalid redis TLS CA certificate PEM")
+		}
+	}
+
+	if pool != nil {
+		tlsCfg.RootCAs = pool
+	}
+
+	// `sslmode=require` with a custom CA and `sslmode=verify-ca` verify the
+	// certificate chain against RootCAs without enforcing hostname matching.
+	switch {
+	case explicitInsecureSkip:
+		tlsCfg.InsecureSkipVerify = true
+	case sslMode == "require" && !hasCustomCA:
+		tlsCfg.InsecureSkipVerify = true
+	case sslMode == "require" || sslMode == "verify-ca":
+		tlsCfg.InsecureSkipVerify = true
+		tlsCfg.VerifyPeerCertificate = func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+			if len(rawCerts) == 0 {
+				return errors.New("auth/token: redis server presented no TLS certificate")
+			}
+			certs := make([]*x509.Certificate, len(rawCerts))
+			for i, raw := range rawCerts {
+				c, err := x509.ParseCertificate(raw)
+				if err != nil {
+					return errors.New("auth/token: invalid redis server TLS certificate")
+				}
+				certs[i] = c
+			}
+			intermediates := x509.NewCertPool()
+			for _, c := range certs[1:] {
+				intermediates.AddCert(c)
+			}
+			_, err := certs[0].Verify(x509.VerifyOptions{
+				Roots:         pool,
+				Intermediates: intermediates,
+				KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+			})
+			return err
+		}
+	case sslMode == "" || sslMode == "verify-full":
+	default:
+		return nil, errors.New("auth/token: unsupported redis sslmode parameter")
+	}
+
+	return tlsCfg, nil
+}
+
+func appendRedisQueryCA(pool *x509.CertPool, raw string) error {
+	normalized := normalizeRedisPEM(raw)
+	if strings.Contains(normalized, "-----BEGIN ") {
+		if !pool.AppendCertsFromPEM([]byte(normalized)) {
+			return errors.New("auth/token: invalid inline redis TLS CA certificate")
+		}
+		return nil
+	}
+
+	if info, err := os.Stat(raw); err == nil && !info.IsDir() {
+		pemBytes, readErr := os.ReadFile(raw)
+		if readErr != nil {
+			return errors.New("auth/token: failed to read redis TLS CA file")
+		}
+		if !pool.AppendCertsFromPEM(pemBytes) {
+			return errors.New("auth/token: invalid redis TLS CA certificate file")
+		}
+		return nil
+	}
+
+	if decoded, ok := decodeRedisBase64PEM(raw); ok {
+		if !pool.AppendCertsFromPEM(decoded) {
+			return errors.New("auth/token: invalid base64 redis TLS CA certificate")
+		}
+		return nil
+	}
+
+	return errors.New("auth/token: failed to read redis TLS CA file")
+}
+
+func appendRedisInlineOrBase64PEM(pool *x509.CertPool, raw string) bool {
+	normalized := normalizeRedisPEM(raw)
+	if strings.Contains(normalized, "-----BEGIN ") {
+		return pool.AppendCertsFromPEM([]byte(normalized))
+	}
+	if decoded, ok := decodeRedisBase64PEM(raw); ok {
+		return pool.AppendCertsFromPEM(decoded)
+	}
+	return false
+}
+
+func normalizeRedisPEM(raw string) string {
+	return strings.ReplaceAll(strings.TrimSpace(raw), `\n`, "\n")
+}
+
+func decodeRedisBase64PEM(raw string) ([]byte, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, false
+	}
+	stripWS := func(r rune) rune {
+		if r == ' ' || r == '\t' || r == '\r' || r == '\n' {
+			return -1
+		}
+		return r
+	}
+	candidates := []string{strings.Map(stripWS, trimmed)}
+	if strings.Contains(trimmed, " ") {
+		// Unescaped '+' in URL query strings decodes to a space.
+		candidates = append(candidates, strings.Map(stripWS, strings.ReplaceAll(trimmed, " ", "+")))
+	}
+	encodings := []*base64.Encoding{
+		base64.StdEncoding,
+		base64.RawStdEncoding,
+		base64.URLEncoding,
+		base64.RawURLEncoding,
+	}
+	for _, cand := range candidates {
+		for _, enc := range encodings {
+			decoded, err := enc.DecodeString(cand)
+			if err != nil || len(decoded) == 0 {
+				continue
+			}
+			normalized := normalizeRedisPEM(string(decoded))
+			if strings.Contains(normalized, "-----BEGIN ") {
+				return []byte(normalized), true
+			}
+		}
+	}
+	return nil, false
 }
 
 func writeRESPCommand(w io.Writer, args ...string) error {
