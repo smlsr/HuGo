@@ -2441,6 +2441,16 @@ func TestCR029_ListMessagesExtractsDMMessageBodyAndToolRefBlocks(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("put image-only message: %v", err)
 	}
+	runtimeDMEnvID := "01J00000000000000000000595"
+	if err := env.botsStore.Messages().Put(ctx, bots.Message{
+		ID:             runtimeDMEnvID,
+		ConversationID: seededAcmeConv,
+		Role:           "assistant",
+		Blocks:         bots.JSON(`{"from_address":"@scout/source-scan","to_address":"@atlas/q3-report","intent":"result","text":"Runtime DM envelope delivered with 3 sources.","hop":1,"tainted":true,"delivery":"delivered"}`),
+		CreatedAt:      env.clock.Now().UTC().Add(5 * time.Minute),
+	}); err != nil {
+		t.Fatalf("put runtime dmMessageEnvelope: %v", err)
+	}
 
 	tok := env.mintToken(t, "owner@acme.test", "acme")
 	res, raw := env.doJSON(t, http.MethodGet, "/api/v1/conversations/"+seededAcmeConv+"/messages", tok, nil, nil)
@@ -2471,5 +2481,9 @@ func TestCR029_ListMessagesExtractsDMMessageBodyAndToolRefBlocks(t *testing.T) {
 	}
 	if got, hasTitle := byID[imageOnlyMsgID]; hasTitle {
 		t.Errorf("image-only message unexpectedly extracted text %q (must not leak image ref)", got)
+	}
+	wantRuntimeDM := "[@scout/source-scan -> @atlas/q3-report] Runtime DM envelope delivered with 3 sources."
+	if got := byID[runtimeDMEnvID]; got != wantRuntimeDM {
+		t.Errorf("runtime dmMessageEnvelope extracted text = %q, want %q", got, wantRuntimeDM)
 	}
 }

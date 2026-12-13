@@ -1508,13 +1508,17 @@ describe('WEB-CHAT (S03 Chat + CR-009 Research + CR-010 Model Selector)', () => 
     const user = userEvent.setup();
     const scoutId = '01J0SEED0000000000000B0T02';
     const convStub = '01K00000000000000000STUB02';
+    const convLeadOld = '01J0SEED000000000000C0NV01';
     const convLead = '01J0SEED000000000000C0NV05';
     const convRadar = '01J0SEED000000000000C0NV06';
     const convOps = '01J0SEED000000000000C0NV04';
+    const convDM = '01J0SEED000000000000DMC001';
 
     const conversationsList: Array<{ id: string; kind: string; title: string }> = [
+      { id: convLeadOld, kind: 'direct', title: 'Enterprise Lead Qualification' },
       { id: convLead, kind: 'direct', title: 'Enterprise Lead Qualification' },
       { id: convRadar, kind: 'direct', title: 'Competitor Release Radar' },
+      { id: convDM, kind: 'direct_message', title: '{"pair_key":"atlas:scout"}' },
       { id: convStub, kind: 'direct', title: 'Chat with scout' },
     ];
 
@@ -1582,6 +1586,14 @@ describe('WEB-CHAT (S03 Chat + CR-009 Research + CR-010 Model Selector)', () => 
               status: 'running',
             },
           ],
+        });
+      }
+      if (url.pathname === '/api/v1/runs/01J0SEED000000000000RVN005') {
+        return jsonResponse({
+          id: '01J0SEED000000000000RVN005',
+          bot_id: scoutId,
+          conversation_id: convLead,
+          status: 'done',
         });
       }
       if (url.pathname === '/api/v1/runs/01J0SEED000000000000RVN292') {
@@ -1656,11 +1668,13 @@ describe('WEB-CHAT (S03 Chat + CR-009 Research + CR-010 Model Selector)', () => 
     );
     expect(screen.getByTestId('chat-history-panel')).toBeInTheDocument();
     expect(screen.getByTestId('chat-history-count')).toHaveTextContent(
-      '3 named tasks · 3 transcripts',
+      '3 named tasks · 4 transcripts',
     );
     expect(screen.getByTestId('chat-named-tasks')).toHaveTextContent(
       '@scout/enterprise-lead-qualification',
     );
+    // Agent-to-agent direct_message threads must never be shown or selected in human chat switcher.
+    expect(screen.queryByTestId(`chat-transcript-${convDM}`)).not.toBeInTheDocument();
     // Named transcripts appear alongside (and ahead of) any "Chat with ..." thread so populated chats are never hidden.
     expect(screen.getByTestId(`chat-transcript-${convStub}`)).toBeInTheDocument();
 
@@ -1699,7 +1713,7 @@ describe('WEB-CHAT (S03 Chat + CR-009 Research + CR-010 Model Selector)', () => 
     );
     expect(await screen.findByTestId('chat-transcript-conv_explicit_new')).toBeInTheDocument();
     expect(screen.getByTestId('chat-history-count')).toHaveTextContent(
-      '3 named tasks · 4 transcripts',
+      '3 named tasks · 5 transcripts',
     );
   });
 

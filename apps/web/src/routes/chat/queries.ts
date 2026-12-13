@@ -346,9 +346,13 @@ export function matchTaskConversationId(
 ): string | undefined {
   const taskName = (task.task_name ?? '').trim().toLowerCase();
   const taskSlug = task.task_slug.trim().toLowerCase();
-  for (const conv of conversations) {
-    const id = conv.id?.trim();
+  // Scan newest ULID first and skip agent-to-agent direct_message DMs.
+  for (let i = conversations.length - 1; i >= 0; i -= 1) {
+    const conv = conversations[i];
+    const id = conv?.id?.trim();
     if (!id) continue;
+    const kind = (conv.kind ?? 'direct').trim();
+    if (kind === 'direct_message') continue;
     const title = (conv.title ?? '').trim();
     if (!title) continue;
     if (taskName !== '' && title.toLowerCase() === taskName) {
@@ -371,7 +375,7 @@ export function pickFallbackPopulatedConversation(
       return false;
     }
     const kind = (conv.kind ?? 'direct').trim();
-    if (kind !== 'direct' && kind !== 'direct_message') {
+    if (kind !== 'direct') {
       return false;
     }
     return !isAutoCreatedPlaceholderTitle(conv.title);

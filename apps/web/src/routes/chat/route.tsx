@@ -1242,7 +1242,7 @@ export function ChatRoute({
         const id = conv.id?.trim() ?? '';
         if (!id) return false;
         const kind = (conv.kind ?? 'direct').trim();
-        return kind === 'direct' || kind === 'direct_message';
+        return kind === 'direct';
       }),
     [allConversations],
   );
@@ -1297,7 +1297,7 @@ export function ChatRoute({
       return;
     }
     const activeKind = (activeConversation.kind ?? 'direct').trim();
-    if (activeKind !== 'direct' && activeKind !== 'direct_message') {
+    if (activeKind !== 'direct') {
       return;
     }
     const fallback = pickFallbackPopulatedConversation(allConversations, conversationId);
@@ -1341,52 +1341,75 @@ export function ChatRoute({
     async (task: BotTask) => {
       cancelPendingTaskLookup();
       setActionError(null);
-      const directMatch = matchTaskConversationId(task, allConversations);
-      if (directMatch) {
-        await handleSelectConversation(directMatch);
-        return;
-      }
-      if (!task.latest_run_id) {
-        setActionError(`No transcript recorded yet for ${task.address}.`);
-        return;
-      }
-      const seq = taskLookupSeqRef.current;
-      const controller = new AbortController();
-      taskLookupAbortRef.current = controller;
-      setOpeningTaskSlug(task.task_slug);
-      try {
-        const resolvedConvId = await fetchRunConversationId(
-          api,
-          task.latest_run_id,
-          controller.signal,
-        );
-        if (controller.signal.aborted || taskLookupSeqRef.current !== seq) {
+      const navigateToTarget = async (targetConvId: string) => {
+        const targetConv = allConversations.find((c) => c.id === targetConvId);
+        if ((targetConv?.kind ?? '').trim() === 'direct_message') {
+          await navigate({
+            to: `/bots/${encodeURIComponent(botId)}/dms/${encodeURIComponent(targetConvId)}`,
+          });
           return;
         }
-        if (!resolvedConvId) {
+        await handleSelectConversation(targetConvId);
+      };
+
+      if (task.latest_run_id) {
+        const seq = taskLookupSeqRef.current;
+        const controller = new AbortController();
+        taskLookupAbortRef.current = controller;
+        setOpeningTaskSlug(task.task_slug);
+        try {
+          const resolvedConvId = await fetchRunConversationId(
+            api,
+            task.latest_run_id,
+            controller.signal,
+          );
+          if (controller.signal.aborted || taskLookupSeqRef.current !== seq) {
+            return;
+          }
+          if (resolvedConvId) {
+            await navigateToTarget(resolvedConvId);
+            return;
+          }
+          const fallbackMatch = matchTaskConversationId(task, directConversations);
+          if (fallbackMatch) {
+            await navigateToTarget(fallbackMatch);
+            return;
+          }
           setActionError(`Unable to locate transcript for ${task.address}.`);
           return;
-        }
-        await handleSelectConversation(resolvedConvId);
-      } catch (err: unknown) {
-        if (controller.signal.aborted || taskLookupSeqRef.current !== seq) {
+        } catch (err: unknown) {
+          if (controller.signal.aborted || taskLookupSeqRef.current !== seq) {
+            return;
+          }
+          const fallbackMatch = matchTaskConversationId(task, directConversations);
+          if (fallbackMatch) {
+            await navigateToTarget(fallbackMatch);
+            return;
+          }
+          setActionError(
+            err instanceof Error
+              ? err.message
+              : `Unable to open transcript for ${task.address}.`,
+          );
           return;
-        }
-        setActionError(
-          err instanceof Error
-            ? err.message
-            : `Unable to open transcript for ${task.address}.`,
-        );
-      } finally {
-        if (taskLookupAbortRef.current === controller) {
-          taskLookupAbortRef.current = null;
-        }
-        if (taskLookupSeqRef.current === seq) {
-          setOpeningTaskSlug(null);
+        } finally {
+          if (taskLookupAbortRef.current === controller) {
+            taskLookupAbortRef.current = null;
+          }
+          if (taskLookupSeqRef.current === seq) {
+            setOpeningTaskSlug(null);
+          }
         }
       }
+
+      const fallbackMatch = matchTaskConversationId(task, directConversations);
+      if (fallbackMatch) {
+        await navigateToTarget(fallbackMatch);
+        return;
+      }
+      setActionError(`No transcript recorded yet for ${task.address}.`);
     },
-    [allConversations, api, cancelPendingTaskLookup, handleSelectConversation],
+    [allConversations, api, botId, cancelPendingTaskLookup, directConversations, handleSelectConversation, navigate],
   );
 
   let lifecycle: ScreenLifecycleState = 'ready';

@@ -1787,31 +1787,44 @@ func extractRawBlocksText(raw bots.JSON) string {
 	if len(raw) == 0 {
 		return ""
 	}
-	var blocks []struct {
+	type rawBlockItem struct {
 		Kind        string `json:"kind"`
 		Text        string `json:"text"`
 		Body        string `json:"body"`
+		Reply       string `json:"reply"`
 		Ref         string `json:"ref"`
 		FromAddress string `json:"from_address"`
 		ToAddress   string `json:"to_address"`
 	}
+	var blocks []rawBlockItem
 	if err := json.Unmarshal(raw, &blocks); err != nil {
-		return ""
+		var single rawBlockItem
+		if objErr := json.Unmarshal(raw, &single); objErr != nil {
+			return ""
+		}
+		blocks = []rawBlockItem{single}
+	}
+	formatAddressed := func(from, to, content string) string {
+		if from != "" && to != "" {
+			return fmt.Sprintf("[%s -> %s] %s", from, to, content)
+		}
+		return content
 	}
 	parts := make([]string, 0, len(blocks))
 	for _, b := range blocks {
+		from := strings.TrimSpace(b.FromAddress)
+		to := strings.TrimSpace(b.ToAddress)
 		switch {
 		case strings.TrimSpace(b.Text) != "":
-			parts = append(parts, b.Text)
-		case strings.TrimSpace(b.Body) != "":
-			body := strings.TrimSpace(b.Body)
-			from := strings.TrimSpace(b.FromAddress)
-			to := strings.TrimSpace(b.ToAddress)
 			if from != "" && to != "" {
-				parts = append(parts, fmt.Sprintf("[%s -> %s] %s", from, to, body))
+				parts = append(parts, formatAddressed(from, to, strings.TrimSpace(b.Text)))
 			} else {
-				parts = append(parts, body)
+				parts = append(parts, b.Text)
 			}
+		case strings.TrimSpace(b.Body) != "":
+			parts = append(parts, formatAddressed(from, to, strings.TrimSpace(b.Body)))
+		case strings.TrimSpace(b.Reply) != "":
+			parts = append(parts, formatAddressed(from, to, strings.TrimSpace(b.Reply)))
 		case (b.Kind == "tool_call" || b.Kind == "tool_result") && strings.TrimSpace(b.Ref) != "":
 			parts = append(parts, strings.TrimSpace(b.Ref))
 		}
