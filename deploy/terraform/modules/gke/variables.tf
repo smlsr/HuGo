@@ -113,10 +113,12 @@ variable "node_service_account" {
   default     = null
 
   validation {
-    condition = var.node_service_account == null || trimspace(var.node_service_account) == "" || (
-      lower(trimspace(var.node_service_account)) != "default" &&
-      !can(regex("(?i)compute@developer\\.gserviceaccount\\.com$", trimspace(var.node_service_account))) &&
-      can(regex("^[a-z0-9._-]+@[a-z0-9-]+\\.iam\\.gserviceaccount\\.com$", lower(trimspace(var.node_service_account))))
+    condition = var.node_service_account == null ? true : (
+      trimspace(var.node_service_account) == "" || (
+        lower(trimspace(var.node_service_account)) != "default" &&
+        !can(regex("(?i)compute@developer\\.gserviceaccount\\.com$", trimspace(var.node_service_account))) &&
+        can(regex("^[a-z0-9._-]+@[a-z0-9-]+\\.iam\\.gserviceaccount\\.com$", lower(trimspace(var.node_service_account))))
+      )
     )
     error_message = "node_service_account must not use the default Compute Engine service account ('default' or *-compute@developer.gserviceaccount.com); provide a dedicated IAM service account or leave null/empty."
   }
@@ -145,6 +147,12 @@ variable "artifact_registry_repository_id" {
   default     = null
 }
 
+variable "grant_artifact_registry_reader" {
+  description = "Optional explicit toggle for binding roles/artifactregistry.reader on artifact_registry_repository_id so count stays statically known before foundation is applied."
+  type        = bool
+  default     = null
+}
+
 variable "kms_key_ids" {
   description = "Map of Cloud KMS crypto key names (data, tokens) to resource IDs from foundation for least-privilege encrypt/decrypt IAM bindings."
   type        = map(string)
@@ -152,9 +160,9 @@ variable "kms_key_ids" {
 }
 
 variable "storage_object_admin_buckets" {
-  description = "Optional list of GCS bucket names (blobs, plugins from INF-TF-DATA) on which api, scheduler, and worker receive least-privilege roles/storage.objectAdmin."
-  type        = list(string)
-  default     = []
+  description = "Optional map of statically known bucket keys (for example deterministic bucket names or logical roles) to GCS bucket names on which api, scheduler, and worker receive least-privilege roles/storage.objectAdmin."
+  type        = map(string)
+  default     = {}
 }
 
 variable "grant_project_secret_accessor" {

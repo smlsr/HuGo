@@ -1123,4 +1123,372 @@ describe('CAP-PLAT-ADMIN-WEB S39-S43 Platform Admin Screens', () => {
     await user.click(modelLabel);
     expect(modelLabel).toHaveTextContent('HuGo Fast');
   });
+
+  it('CR-023: renders grouped Known Platform Secrets Catalog with accessible (i) popovers, external status pills, filtering, and one-click Set pre-fill', async () => {
+    const user = userEvent.setup();
+    const GOOGLE_SECRET_PLAINTEXT = 'GOCSPX-NeverShowInDom-CR023-Secret';
+    const capturedPosts: Array<Record<string, unknown>> = [];
+
+    const secrets = [
+      {
+        id: 'ps_gemini_platform',
+        name: 'GEMINI_API_KEY',
+        plane: 'platform_managed',
+        provider: 'google_ai_studio',
+        service: 'bifrost',
+        fingerprint: 'sha256:gem1',
+        version: '3',
+        rotated_at: '2026-12-12T10:00:00Z',
+        health: 'ok',
+      },
+      {
+        id: 'ps_custom_hook',
+        name: 'CUSTOM_WEBHOOK_KEY',
+        plane: 'platform_managed',
+        provider: 'webhook',
+        service: 'hugo-cloud',
+        fingerprint: 'sha256:cst9',
+        version: '1',
+        rotated_at: '2026-12-12T11:00:00Z',
+        health: 'ok',
+      },
+    ];
+
+    const externalStatuses = [
+      {
+        key: 'HUGO_GOOGLE_OIDC_CLIENT_SECRET',
+        configured: true,
+        source: 'gsm',
+        secret_ref: 'gsm:hugo-google-oidc-client-secret',
+      },
+      {
+        key: 'REDIS_URL',
+        configured: true,
+        source: 'env',
+        secret_ref: 'env:REDIS_URL',
+      },
+      {
+        key: 'KERNEL_API_KEY',
+        configured: false,
+        source: 'none',
+      },
+    ];
+
+    const catalogFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
+      const parsed = new URL(url, 'http://localhost');
+
+      if (parsed.pathname === '/api/v1/platform/secrets' && method === 'GET') {
+        return new Response(
+          JSON.stringify({ items: secrets, external_statuses: externalStatuses }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (parsed.pathname === '/api/v1/platform/secrets' && method === 'POST') {
+        const raw = input instanceof Request ? await input.text() : String(init?.body ?? '{}');
+        const body = JSON.parse(raw) as Record<string, unknown>;
+        capturedPosts.push(body);
+        const created = {
+          id: 'ps_google_oidc_secret',
+          name: String(body.name ?? ''),
+          plane: 'platform_managed',
+          provider: String(body.provider ?? ''),
+          service: String(body.service ?? 'hugo-cloud'),
+          fingerprint: 'sha256:ggl42',
+          version: '1',
+          rotated_at: '2026-12-13T10:00:00Z',
+          health: 'ok',
+        };
+        secrets.push(created);
+        return new Response(JSON.stringify(created), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ detail: 'not found' }), { status: 404 });
+    };
+
+    const view = renderWithAuth({
+      permissions: ALL_PLATFORM_PERMS,
+      customFetch: catalogFetch,
+      children: <PlatformSecretsPage />,
+    });
+
+    // 1. All 6 catalog categories and key canonical secrets render cleanly.
+    expect(await screen.findByTestId('platform-secrets-catalog')).toBeInTheDocument();
+    for (const heading of [
+      'Authentication & OIDC',
+      'AI & Bifrost Routing',
+      'Cloud Stealth Browsers',
+      'Companions & Sandboxes',
+      'Push, Billing & Mail',
+      'Core Infrastructure',
+    ]) {
+      expect(screen.getByText(heading)).toBeInTheDocument();
+    }
+    for (const key of [
+      'HUGO_GOOGLE_OIDC_CLIENT_ID',
+      'HUGO_GOOGLE_OIDC_CLIENT_SECRET',
+      'HUGO_BOOTSTRAP_ADMIN_PASSWORD',
+      'GEMINI_API_KEY',
+      'XAI_API_KEY',
+      'BIFROST_ADMIN_KEY',
+      'BROWSERBASE_API_KEY',
+      'BROWSERBASE_PROJECT_ID',
+      'KERNEL_API_KEY',
+      'FLY_API_TOKEN',
+      'E2B_API_KEY',
+      'APNS_KEY',
+      'FCM_CREDENTIALS',
+      'WEBPUSH_VAPID_PRIVATE',
+      'BILLING_WEBHOOK_SECRET',
+      'MAIL_INBOUND_SECRET',
+      'HUGO_DIRECTORY_SIGNING_KEY',
+      'SESSION_SIGNING_KEY',
+      'DATABASE_URL',
+      'REDIS_URL',
+    ]) {
+      expect(screen.getByTestId(`secret-info-trigger-${key}`)).toBeInTheDocument();
+    }
+
+    // 2. Metadata-only status pills reflect KMS vault, External / GSM, External / Env, and Not set.
+    expect(screen.getByTestId('platform-secret-status-GEMINI_API_KEY')).toHaveTextContent('Configured');
+    expect(screen.getByTestId('platform-secret-status-HUGO_GOOGLE_OIDC_CLIENT_SECRET')).toHaveTextContent('External / GSM');
+    expect(screen.getByTestId('platform-secret-status-REDIS_URL')).toHaveTextContent('External / Env');
+    expect(screen.getByTestId('platform-secret-status-KERNEL_API_KEY')).toHaveTextContent('Not set');
+    expect(screen.getByTestId('platform-custom-secrets')).toHaveTextContent('CUSTOM_WEBHOOK_KEY');
+
+    // 3. Clicking (i) opens accessible explanation popover; Escape closes it and restores focus.
+    const googleTrigger = screen.getByTestId('secret-info-trigger-HUGO_GOOGLE_OIDC_CLIENT_SECRET');
+    expect(googleTrigger).toHaveAttribute('aria-label', 'About HUGO_GOOGLE_OIDC_CLIENT_SECRET');
+    expect(googleTrigger).toHaveAttribute('aria-expanded', 'false');
+
+    await user.click(googleTrigger);
+    expect(googleTrigger).toHaveAttribute('aria-expanded', 'true');
+    const googlePopover = screen.getByTestId('secret-info-popover-HUGO_GOOGLE_OIDC_CLIENT_SECRET');
+    expect(googlePopover).toHaveTextContent('/api/v1/auth/sso/callback');
+    expect(googlePopover).toHaveTextContent('hugo-cloud-api');
+    expect(googlePopover).toHaveTextContent('hugo-google-oidc-client-secret');
+
+    await user.keyboard('{Escape}');
+    expect(screen.queryByTestId('secret-info-popover-HUGO_GOOGLE_OIDC_CLIENT_SECRET')).not.toBeInTheDocument();
+    expect(googleTrigger).toHaveAttribute('aria-expanded', 'false');
+    expect(googleTrigger).toHaveFocus();
+
+    // Verify Gemini (i) popover mentions GOOGLE_GEMINI_BACKEND_MODE and Vertex AI ADC default.
+    const geminiTrigger = screen.getByTestId('secret-info-trigger-GEMINI_API_KEY');
+    await user.click(geminiTrigger);
+    expect(screen.getByTestId('secret-info-popover-GEMINI_API_KEY')).toHaveTextContent('google_vertex');
+    await user.click(geminiTrigger);
+    expect(screen.queryByTestId('secret-info-popover-GEMINI_API_KEY')).not.toBeInTheDocument();
+
+    // 4. One-click Set pre-fills canonical name + provider, shows form (i) trigger, submits write-only value, and wipes input.
+    await user.click(screen.getByTestId('platform-secret-set-HUGO_GOOGLE_OIDC_CLIENT_SECRET'));
+    expect(screen.getByTestId('platform-secret-create-form')).toBeInTheDocument();
+    expect(screen.getByTestId('platform-secret-name-input')).toHaveValue('HUGO_GOOGLE_OIDC_CLIENT_SECRET');
+    expect(screen.getByTestId('platform-secret-provider-input')).toHaveValue('google_oidc');
+    expect(screen.getByTestId('platform-secret-value-input')).toHaveValue('');
+
+    await user.click(screen.getByTestId('secret-form-info-trigger-HUGO_GOOGLE_OIDC_CLIENT_SECRET'));
+    expect(screen.getByTestId('secret-form-info-popover-HUGO_GOOGLE_OIDC_CLIENT_SECRET')).toHaveTextContent(
+      'Google OAuth 2.0',
+    );
+    await user.keyboard('{Escape}');
+
+    await user.type(screen.getByTestId('platform-secret-value-input'), GOOGLE_SECRET_PLAINTEXT);
+    await user.click(screen.getByTestId('platform-secret-submit'));
+
+    expect(await screen.findByTestId('platform-secret-banner')).toHaveTextContent('sha256:ggl42');
+    expect(capturedPosts).toHaveLength(1);
+    expect(capturedPosts[0]?.name).toBe('HUGO_GOOGLE_OIDC_CLIENT_SECRET');
+    expect(capturedPosts[0]?.provider).toBe('google_oidc');
+    expect(capturedPosts[0]?.service).toBe('hugo-cloud');
+    expect(document.body.innerHTML).not.toContain(GOOGLE_SECRET_PLAINTEXT);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('platform-secret-status-HUGO_GOOGLE_OIDC_CLIENT_SECRET')).toHaveTextContent('Configured');
+    });
+
+    // 5. Filtering narrows both known catalog and custom secrets cleanly.
+    const filterInput = screen.getByTestId('platform-secret-filter');
+    await user.type(filterInput, 'BROWSERBASE');
+    expect(screen.getByTestId('secret-info-trigger-BROWSERBASE_API_KEY')).toBeInTheDocument();
+    expect(screen.getByTestId('secret-info-trigger-BROWSERBASE_PROJECT_ID')).toBeInTheDocument();
+    expect(screen.queryByTestId('secret-info-trigger-KERNEL_API_KEY')).not.toBeInTheDocument();
+    expect(screen.queryByText('CUSTOM_WEBHOOK_KEY')).not.toBeInTheDocument();
+
+    await user.clear(filterInput);
+    await user.type(filterInput, 'CUSTOM_WEBHOOK');
+    expect(screen.getByText('CUSTOM_WEBHOOK_KEY')).toBeInTheDocument();
+    expect(screen.queryByTestId('platform-secrets-catalog')).not.toBeInTheDocument();
+
+    view.unmount();
+  });
+
+  it('CR-023: handles pending_ref rows accurately, submits canonical Bifrost vault names, and clears stale service on custom secrets', async () => {
+    const user = userEvent.setup();
+    const capturedPosts: Array<Record<string, unknown>> = [];
+
+    const secrets: Array<{
+      id: string;
+      name: string;
+      plane: string;
+      provider: string;
+      service: string;
+      fingerprint: string;
+      version: string;
+      rotated_at: string | null;
+      health: string;
+    }> = [
+      {
+        id: 'plat-sec-bifrost-gemini-aistudio',
+        name: 'bifrost/google_ai_studio/api_key',
+        plane: 'platform_managed',
+        provider: 'google_ai_studio',
+        service: 'bifrost',
+        fingerprint: 'sha256:ref-bifrost-google-ai-studio-v1',
+        version: '1',
+        rotated_at: null,
+        health: 'pending_ref',
+      },
+      {
+        id: 'plat-sec-bifrost-xai',
+        name: 'bifrost/xai/api_key',
+        plane: 'platform_managed',
+        provider: 'xai',
+        service: 'bifrost',
+        fingerprint: 'sha256:ref-bifrost-xai-v1',
+        version: '1',
+        rotated_at: null,
+        health: 'pending_ref',
+      },
+    ];
+
+    const externalStatuses = [
+      {
+        key: 'GEMINI_API_KEY',
+        configured: true,
+        source: 'gsm',
+        secret_ref: 'gsm:hugo-gemini-api-key',
+      },
+      {
+        key: 'XAI_API_KEY',
+        configured: false,
+        source: 'none',
+      },
+    ];
+
+    const customFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
+      const parsed = new URL(url, 'http://localhost');
+
+      if (parsed.pathname === '/api/v1/platform/secrets' && method === 'GET') {
+        return new Response(
+          JSON.stringify({ items: secrets, external_statuses: externalStatuses }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (parsed.pathname === '/api/v1/platform/secrets' && method === 'POST') {
+        const raw = input instanceof Request ? await input.text() : String(init?.body ?? '{}');
+        const body = JSON.parse(raw) as Record<string, unknown>;
+        capturedPosts.push(body);
+        const created = {
+          id: `ps_${capturedPosts.length}`,
+          name: String(body.name ?? ''),
+          plane: 'platform_managed',
+          provider: String(body.provider ?? ''),
+          service: String(body.service ?? 'bifrost'),
+          fingerprint: `sha256:saved${capturedPosts.length}`,
+          version: '2',
+          rotated_at: '2026-12-13T11:30:00Z',
+          health: 'ok',
+        };
+        const idx = secrets.findIndex((s) => s.name === created.name);
+        if (idx >= 0) {
+          secrets[idx] = created;
+        } else {
+          secrets.push(created);
+        }
+        return new Response(JSON.stringify(created), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ detail: 'not found' }), { status: 404 });
+    };
+
+    const view = renderWithAuth({
+      permissions: ALL_PLATFORM_PERMS,
+      customFetch,
+      children: <PlatformSecretsPage />,
+    });
+
+    expect(await screen.findByTestId('platform-secrets-catalog')).toBeInTheDocument();
+
+    // Finding #5: seeded pending_ref without external fallback shows Pending (not Configured)
+    // and is excluded from totalKnownConfigured (only GEMINI_API_KEY via external GSM counts = 1 / 20).
+    expect(screen.getByTestId('platform-secret-status-XAI_API_KEY')).toHaveTextContent('Pending');
+    expect(screen.getByTestId('platform-secret-status-GEMINI_API_KEY')).toHaveTextContent('External / GSM');
+    expect(screen.getByText('1 / 20 configured')).toBeInTheDocument();
+    expect(screen.getByTestId('platform-secret-row-plat-sec-bifrost-gemini-aistudio')).not.toHaveTextContent(
+      'active KMS vault value overrides at runtime',
+    );
+    expect(screen.getByTestId('platform-secret-row-plat-sec-bifrost-gemini-aistudio')).toHaveTextContent(
+      'KMS row is pending a sealed value',
+    );
+
+    // Finding #2: clicking Set on XAI_API_KEY pre-fills canonical S43 Bifrost vault name
+    // `bifrost/xai/api_key` with service `bifrost` and displays vault path in card & popover.
+    await user.click(screen.getByTestId('secret-info-trigger-XAI_API_KEY'));
+    expect(screen.getByTestId('secret-info-popover-XAI_API_KEY')).toHaveTextContent('bifrost/xai/api_key');
+    await user.keyboard('{Escape}');
+
+    await user.click(screen.getByTestId('platform-secret-set-XAI_API_KEY'));
+    expect(screen.getByTestId('platform-secret-name-input')).toHaveValue('bifrost/xai/api_key');
+    expect(screen.getByTestId('platform-secret-provider-input')).toHaveValue('xai');
+    await user.type(screen.getByTestId('platform-secret-value-input'), 'xai-test-key-never-leak');
+    await user.click(screen.getByTestId('platform-secret-submit'));
+
+    expect(await screen.findByTestId('platform-secret-banner')).toHaveTextContent('bifrost/xai/api_key');
+    expect(capturedPosts[0]).toMatchObject({
+      name: 'bifrost/xai/api_key',
+      provider: 'xai',
+      service: 'bifrost',
+    });
+
+    // Finding #6: clicking Set on a hugo-cloud known secret, then editing name to a custom secret
+    // clears hidden service so stale `hugo-cloud` is not sent for custom secrets.
+    await user.click(screen.getByTestId('platform-secret-set-KERNEL_API_KEY'));
+    expect(screen.getByTestId('platform-secret-name-input')).toHaveValue('KERNEL_API_KEY');
+    const nameInput = screen.getByTestId('platform-secret-name-input');
+    await user.clear(nameInput);
+    await user.type(nameInput, 'MY_CUSTOM_API_KEY');
+    await user.type(screen.getByTestId('platform-secret-value-input'), 'custom-secret-val-1');
+    await user.click(screen.getByTestId('platform-secret-submit'));
+
+    await waitFor(() => {
+      expect(capturedPosts).toHaveLength(2);
+    });
+    expect(capturedPosts[1]?.name).toBe('MY_CUSTOM_API_KEY');
+    expect(capturedPosts[1]?.service).toBeUndefined();
+
+    // Also verify Cancel + Create button clears stale service state.
+    await user.click(screen.getByTestId('platform-secret-set-FLY_API_TOKEN'));
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    await user.click(screen.getByTestId('platform-secret-create'));
+    expect(screen.getByTestId('platform-secret-name-input')).toHaveValue('');
+    await user.type(screen.getByTestId('platform-secret-name-input'), 'ANOTHER_CUSTOM_KEY');
+    await user.type(screen.getByTestId('platform-secret-value-input'), 'custom-secret-val-2');
+    await user.click(screen.getByTestId('platform-secret-submit'));
+
+    await waitFor(() => {
+      expect(capturedPosts).toHaveLength(3);
+    });
+    expect(capturedPosts[2]?.name).toBe('ANOTHER_CUSTOM_KEY');
+    expect(capturedPosts[2]?.service).toBeUndefined();
+
+    view.unmount();
+  });
 });

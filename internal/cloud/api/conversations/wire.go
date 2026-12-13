@@ -129,7 +129,7 @@ func (s *Server) SendMessage(w http.ResponseWriter, r *http.Request, conversatio
 // container when PostgreSQL, the core store, and the Casbin enforcer are active.
 // Fails closed if authz.enforcer is absent.
 func WireApp(a *app.App) {
-	if a == nil || !a.Config.Role.UsesPostgres() || a.Repos == nil {
+	if a == nil || a.Config.Role != app.RoleAPI || a.Repos == nil {
 		return
 	}
 

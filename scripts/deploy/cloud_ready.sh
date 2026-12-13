@@ -637,9 +637,21 @@ ALLOWED_KEYS = (
     "app_host",
     "api_host",
     "otlp_host",
+    "edge_certificate_id",
     "edge_certificate_name",
+    "edge_certificate_map_name",
+    "edge_static_ip_name",
+    "edge_static_ip_address",
+    "edge_gateway_class_name",
     "certificate_name",
+    "blobs_bucket_name",
     "releases_bucket_name",
+    "plugins_bucket_name",
+    "bucket_names",
+    "bucket_urls",
+    "fleet_drift_alert_policy_id",
+    "fleet_drift_alert_policy_name",
+    "fleet_drift_alert_policy_display_name",
 )
 filtered = {k: data[k] for k in ALLOWED_KEYS if k in data}
 if filtered:

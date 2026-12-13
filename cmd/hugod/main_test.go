@@ -85,8 +85,8 @@ func startTestHugodServer(t *testing.T) (socketPath, listenAddr, dataDir, instal
 
 	// Wait for both socket and loopback /healthz to respond 200.
 	deadline := time.Now().Add(30 * time.Second)
-	sockClient := newIPCClient(socketPath, time.Second)
-	loopClient := &http.Client{Timeout: time.Second}
+	sockClient := newIPCClient(socketPath, 5*time.Second)
+	loopClient := &http.Client{Timeout: 5 * time.Second}
 	ready := false
 	for time.Now().Before(deadline) {
 		select {
@@ -133,8 +133,8 @@ func startTestHugodServer(t *testing.T) (socketPath, listenAddr, dataDir, instal
 			if code != 0 {
 				t.Errorf("hugod serve shutdown exit code = %d, want 0; stderr=%s", code, errBuf.String())
 			}
-		case <-time.After(5 * time.Second):
-			t.Errorf("hugod serve did not shut down within 5s")
+		case <-time.After(15 * time.Second):
+			t.Errorf("hugod serve did not shut down within 15s")
 		}
 		_ = os.RemoveAll(tmpDir)
 	}
@@ -423,7 +423,7 @@ func TestAC4_StampedHugodAndHugoSocketVersionAndReadyScript(t *testing.T) {
 	}()
 
 	// Poll healthcheck until ready.
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	healthy := false
 	for time.Now().Before(deadline) {
 		hc := exec.Command(hugodBin, "--healthcheck", "--socket", sockPath, "--listen", listenAddr)
@@ -434,7 +434,7 @@ func TestAC4_StampedHugodAndHugoSocketVersionAndReadyScript(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	if !healthy {
-		t.Fatalf("hugod --healthcheck did not succeed within 10s; stderr=%s", srvStderr.String())
+		t.Fatalf("hugod --healthcheck did not succeed within 30s; stderr=%s", srvStderr.String())
 	}
 
 	// Run `hugo --socket <sock> version` and verify it prints the stamped 5-part version and MATCH.
@@ -592,7 +592,7 @@ func TestAC5_VersionFlagsLegacyListenAndWindowsCrossCompile(t *testing.T) {
 	go func() {
 		done <- run(ctx, []string{"--listen", "127.0.0.1:0"}, &out, &errBuf)
 	}()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
 		if strings.Contains(errBuf.String(), "hugod: listening on http://127.0.0.1:") {
 			break

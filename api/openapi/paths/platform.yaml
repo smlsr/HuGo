@@ -1167,6 +1167,11 @@
                 fingerprint: sha256:3f3a9c12e4b0
                 version: '5'
                 health: ok
+              external_statuses:
+              - key: HUGO_GOOGLE_OIDC_CLIENT_SECRET
+                configured: true
+                source: gsm
+                secret_ref: gsm:hugo-google-oidc-client-secret
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':

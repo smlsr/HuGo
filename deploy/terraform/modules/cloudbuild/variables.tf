@@ -36,7 +36,7 @@ variable "bucket_name" {
   default     = null
 
   validation {
-    condition     = var.bucket_name == null || can(regex("^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$", var.bucket_name))
+    condition     = var.bucket_name == null ? true : can(regex("^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$", var.bucket_name))
     error_message = "bucket_name must be null or a valid GCS bucket name."
   }
 }
@@ -57,6 +57,12 @@ variable "enable_apis" {
   description = "Whether this module enables required Cloud Build CI APIs not already present in enabled_services."
   type        = bool
   default     = true
+}
+
+variable "skip_apis" {
+  description = "Optional static list of GCP APIs already managed by module.foundation so for_each stays statically known during terraform import and fresh plans."
+  type        = list(string)
+  default     = []
 }
 
 variable "enabled_services" {

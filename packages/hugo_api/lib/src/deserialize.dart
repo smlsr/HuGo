@@ -319,6 +319,7 @@ import 'package:hugo_api/src/model/platform_otel_config.dart';
 import 'package:hugo_api/src/model/platform_otel_revision_summary.dart';
 import 'package:hugo_api/src/model/platform_otel_status.dart';
 import 'package:hugo_api/src/model/platform_otel_validation_error.dart';
+import 'package:hugo_api/src/model/platform_secret_external_status.dart';
 import 'package:hugo_api/src/model/platform_secret_list_response.dart';
 import 'package:hugo_api/src/model/platform_secret_metadata.dart';
 import 'package:hugo_api/src/model/platform_token_policy.dart';
@@ -1716,6 +1717,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return PlatformOtelStatus.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PlatformOtelValidationError':
           return PlatformOtelValidationError.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PlatformSecretExternalStatus':
+          return PlatformSecretExternalStatus.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PlatformSecretListResponse':
           return PlatformSecretListResponse.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PlatformSecretMetadata':

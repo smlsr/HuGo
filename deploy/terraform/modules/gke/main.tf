@@ -41,7 +41,7 @@ resource "google_project_iam_member" "gke_nodes_default_node_role" {
 }
 
 resource "google_artifact_registry_repository_iam_member" "gke_nodes_registry_reader" {
-  count = var.artifact_registry_repository_id != null ? 1 : 0
+  count = var.grant_artifact_registry_reader != null ? (var.grant_artifact_registry_reader ? 1 : 0) : (var.artifact_registry_repository_id != null ? 1 : 0)
 
   project    = var.project_id
   location   = var.region
