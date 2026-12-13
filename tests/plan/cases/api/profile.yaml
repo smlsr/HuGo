@@ -9,6 +9,7 @@ cases:
       - CAP-USER-PROFILE
     method: GET
     path: /api/v1/me/profile
+    validate_schema: true
     allow:
       - owner
       - admin
@@ -27,6 +28,7 @@ cases:
       - CAP-USER-PROFILE
     method: PATCH
     path: /api/v1/me/profile
+    validate_schema: true
     body:
       display_name: Acme Owner
       locale: en-US
@@ -54,6 +56,7 @@ cases:
     path: /api/v1/me/profile
     persona: owner@acme.test
     account: acme
+    validate_schema: true
     body:
       email: mutated@acme.test
     expected_status: 422
@@ -70,6 +73,7 @@ cases:
       - CAP-USER-PROFILE
     method: GET
     path: /api/v1/me/auth-methods
+    validate_schema: true
     allow:
       - owner
       - admin
@@ -88,6 +92,7 @@ cases:
       - CAP-USER-PROFILE
     method: GET
     path: /api/v1/me/tokens
+    validate_schema: true
     allow:
       - owner
       - admin
@@ -106,6 +111,10 @@ cases:
       - CAP-USER-PROFILE
     method: DELETE
     path: /api/v1/me/tokens/{tokenId}
+    validate_schema: true
+    expected_statuses:
+      - 204
+      - 404
     allow:
       - owner
       - admin

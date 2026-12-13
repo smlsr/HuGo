@@ -32,29 +32,50 @@ func LocalOperationKeys() map[gen.OperationKey]string {
 }
 
 // WireHugod wires the 5 CAP-USER-PROFILE handlers onto hugod's local API router
-// (`cmd/hugod/wire.go`) backed by a local SQLite profile store under DataDir.
+// (`cmd/hugod/wire.go`), sharing hugod's SQLite store when present (or falling
+// back to a local/in-memory SQLite store when DataDir is empty) and ensuring
+// local authenticated principals have local account/user/membership rows.
 func WireHugod(a *botapp.App) error {
-	if a == nil || strings.TrimSpace(a.Config.DataDir) == "" {
+	if a == nil {
 		return nil
 	}
 
-	dsn := filepath.Join(a.Config.DataDir, "profile.sqlite")
-	store, err := profilestore.Open(context.Background(), profilestore.Config{
-		Dialect: corestore.DialectSQLite,
-		DSN:     dsn,
-		Logger:  a.Logger,
-		Clock:   a.Clock,
-	})
-	if err != nil {
-		return err
+	var (
+		store *profilestore.Store
+		err   error
+	)
+	if a.Store != nil && a.Store.DB() != nil {
+		store, err = profilestore.NewFromSQLDB(
+			a.Store.DB(),
+			corestore.DialectSQLite,
+			profilestore.WithLogger(a.Logger),
+			profilestore.WithClock(a.Clock),
+		)
+		if err != nil {
+			return err
+		}
+	} else {
+		dsn := ":memory:"
+		if strings.TrimSpace(a.Config.DataDir) != "" {
+			dsn = filepath.Join(a.Config.DataDir, "profile.sqlite")
+		}
+		store, err = profilestore.Open(context.Background(), profilestore.Config{
+			Dialect: corestore.DialectSQLite,
+			DSN:     dsn,
+			Logger:  a.Logger,
+			Clock:   a.Clock,
+		})
+		if err != nil {
+			return err
+		}
+		a.AddCloseHook(func(context.Context) error {
+			return store.Close()
+		})
 	}
 	if err := store.EnsureSchema(context.Background()); err != nil {
 		_ = store.Close()
 		return err
 	}
-	a.AddCloseHook(func(context.Context) error {
-		return store.Close()
-	})
 
 	handler, err := NewHandler(Config{
 		Store:       store,
@@ -135,11 +156,19 @@ func WireHugod(a *botapp.App) error {
 					}
 				}
 
-				ctx := enforcer.WithPrincipal(r.Context(), enforcer.Principal{
+				principal := enforcer.Principal{
 					Subject:   ident.Actor,
 					AccountID: ident.AccountID,
-				})
+				}
+				ctx := enforcer.WithPrincipal(r.Context(), principal)
 				ctx = ports.WithAccount(ctx, ident.AccountID)
+				if err := store.EnsureLocalPrincipal(ctx, profilestore.LocalPrincipal{
+					AccountID: ident.AccountID,
+					UserID:    resolveUserID(principal),
+				}); err != nil {
+					httpx.FromError(w, r.WithContext(ctx), err)
+					return
+				}
 				sub.ServeHTTP(w, r.WithContext(ctx))
 			})
 

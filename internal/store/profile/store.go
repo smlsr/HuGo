@@ -2,7 +2,9 @@ package profile
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -104,6 +106,9 @@ func Open(ctx context.Context, cfg Config) (*Store, error) {
 			return nil, fmt.Errorf("profile store: open sqlite: %w", err)
 		}
 		sqlDB.SetMaxOpenConns(1)
+		sqlDB.SetMaxIdleConns(1)
+		sqlDB.SetConnMaxIdleTime(0)
+		sqlDB.SetConnMaxLifetime(0)
 		if _, pragmaErr := sqlDB.ExecContext(ctx, "PRAGMA foreign_keys = ON;"); pragmaErr != nil {
 			_ = sqlDB.Close()
 			return nil, fmt.Errorf("profile store: enable sqlite foreign_keys: %w", pragmaErr)
@@ -156,6 +161,187 @@ func NewFromGORM(gormDB *gorm.DB, dialect corestore.Dialect, opts ...Option) (*S
 		}
 	}
 	return s, nil
+}
+
+// NewFromSQLDB wraps an existing *sql.DB handle (for example hugod's shared
+// SQLite database) without taking ownership of the underlying connection pool.
+func NewFromSQLDB(sqlDB *sql.DB, dialect corestore.Dialect, opts ...Option) (*Store, error) {
+	if sqlDB == nil {
+		return nil, fmt.Errorf("%w: nil sql.DB", ports.ErrInvalidInput)
+	}
+	gcfg := &gorm.Config{
+		Logger:                 gormlogger.Default.LogMode(gormlogger.Silent),
+		SkipDefaultTransaction: true,
+		PrepareStmt:            false,
+		NamingStrategy:         schema.NamingStrategy{SingularTable: false},
+	}
+	var dialector gorm.Dialector
+	switch dialect {
+	case corestore.DialectPostgres:
+		dialector = postgres.New(postgres.Config{Conn: sqlDB})
+	case corestore.DialectSQLite:
+		dialector = corestore.NewSQLiteDialectorWithConn(sqlDB)
+	default:
+		return nil, fmt.Errorf("%w: unsupported dialect %q", ports.ErrInvalidInput, dialect)
+	}
+	gormDB, err := gorm.Open(dialector, gcfg)
+	if err != nil {
+		return nil, fmt.Errorf("profile store: open gorm from sql.DB: %w", err)
+	}
+	s := &Store{
+		db:      gormDB,
+		sqlDB:   sqlDB,
+		dialect: dialect,
+		ownsDB:  false,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	return s, nil
+}
+
+// LocalPrincipal identifies an authenticated local hugod caller whose
+// account, user, and membership rows should be ensured idempotently in
+// hugod's local SQLite store when cloud state has not been synced yet.
+type LocalPrincipal struct {
+	AccountID   string
+	UserID      string
+	Email       string
+	DisplayName string
+}
+
+// EnsureLocalPrincipal idempotently ensures account, user, and membership rows
+// exist for an already-authorized local hugod caller without overwriting any
+// existing profile data.
+func (s *Store) EnsureLocalPrincipal(ctx context.Context, p LocalPrincipal) error {
+	if s == nil || s.db == nil {
+		return fmt.Errorf("%w: nil store", ports.ErrInvalidInput)
+	}
+	acct := strings.TrimSpace(p.AccountID)
+	uid := strings.TrimSpace(p.UserID)
+	if acct == "" || uid == "" {
+		return fmt.Errorf("%w: account_id and user_id are required", ports.ErrInvalidInput)
+	}
+
+	now := s.now()
+	return s.withTenantTx(ctx, acct, func(tx *gorm.DB) error {
+		var acctCount int64
+		if err := tx.Table("accounts").Where("id = ?", acct).Count(&acctCount).Error; err != nil {
+			return fmt.Errorf("profile store: check local account: %w", err)
+		}
+		if acctCount == 0 {
+			slug := sanitizeLocalIdentifier(acct)
+			if slug == "" {
+				slug = "acct-" + shortHash(acct)
+			}
+			var slugCount int64
+			if err := tx.Table("accounts").Where("slug = ?", slug).Count(&slugCount).Error; err != nil {
+				return fmt.Errorf("profile store: check local account slug: %w", err)
+			}
+			if slugCount > 0 {
+				slug = slug + "-" + shortHash(acct)
+			}
+			if err := tx.Exec(
+				`INSERT INTO accounts (id, name, slug, plan_id, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+				acct, acct, slug, "free", now,
+			).Error; err != nil {
+				return fmt.Errorf("profile store: insert local account: %w", err)
+			}
+		}
+
+		var userCount int64
+		if err := tx.Table("users").Where("id = ?", uid).Count(&userCount).Error; err != nil {
+			return fmt.Errorf("profile store: check local user: %w", err)
+		}
+		if userCount == 0 {
+			email := deriveLocalEmail(uid, p.Email)
+			var emailCount int64
+			if err := tx.Table("users").Where("email = ?", email).Count(&emailCount).Error; err != nil {
+				return fmt.Errorf("profile store: check local email: %w", err)
+			}
+			if emailCount > 0 {
+				email = fmt.Sprintf("user-%s@local.hugo.test", shortHash(acct+"|"+uid))
+			}
+
+			displayName := strings.TrimSpace(p.DisplayName)
+			if displayName == "" {
+				if uid == "local-owner" {
+					displayName = "Local Owner"
+				} else {
+					displayName = uid
+				}
+			}
+
+			cols, err := s.tableColumns(ctx, tx, "users")
+			if err != nil {
+				return fmt.Errorf("profile store: inspect local users columns: %w", err)
+			}
+			if hasCol(cols, "updated_at") && hasCol(cols, "profile_version") && hasCol(cols, "notification_preferences") {
+				if err := tx.Exec(
+					`INSERT INTO users (id, email, display_name, auth_type, status, notification_preferences, profile_version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+					uid, email, displayName, "local", "active", "{}", 1, now, now,
+				).Error; err != nil {
+					return fmt.Errorf("profile store: insert local user: %w", err)
+				}
+			} else {
+				if err := tx.Exec(
+					`INSERT INTO users (id, email, display_name, auth_type, status, created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+					uid, email, displayName, "local", "active", now,
+				).Error; err != nil {
+					return fmt.Errorf("profile store: insert local user: %w", err)
+				}
+			}
+		}
+
+		member, err := checkMembership(tx, acct, uid)
+		if err != nil {
+			return fmt.Errorf("profile store: check local membership: %w", err)
+		}
+		if !member {
+			memID := "locmem_" + shortHash(acct+"|"+uid)
+			if err := tx.Exec(
+				`INSERT INTO memberships (id, account_id, user_id, created_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+				memID, acct, uid, now,
+			).Error; err != nil {
+				return fmt.Errorf("profile store: insert local membership: %w", err)
+			}
+		}
+		return nil
+	})
+}
+
+func deriveLocalEmail(userID, rawEmail string) string {
+	if trimmed := strings.ToLower(strings.TrimSpace(rawEmail)); strings.Contains(trimmed, "@") {
+		return trimmed
+	}
+	if trimmed := strings.ToLower(strings.TrimSpace(userID)); strings.Contains(trimmed, "@") {
+		return trimmed
+	}
+	local := sanitizeLocalIdentifier(userID)
+	if local == "" {
+		local = "local-user"
+	}
+	return local + "@local.hugo.test"
+}
+
+func sanitizeLocalIdentifier(raw string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(strings.TrimSpace(raw)) {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-', r == '_', r == '.':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('-')
+		}
+	}
+	return strings.Trim(b.String(), "-.")
+}
+
+func shortHash(raw string) string {
+	sum := sha256.Sum256([]byte(raw))
+	return hex.EncodeToString(sum[:8])
 }
 
 // Close releases the underlying SQL connection if the Store owns it.

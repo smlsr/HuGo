@@ -21,6 +21,8 @@ package profile
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -106,6 +108,7 @@ type Handler struct {
 	store           Store
 	authorizer      Authorizer
 	idempotencyRepo ports.Repo[httpx.IdempotencyRecord]
+	idempotency     *httpx.IdempotencyMiddleware
 	clock           ports.Clock
 	logger          *slog.Logger
 	tracer          trace.Tracer
@@ -133,10 +136,19 @@ func NewHandler(cfg Config) (*Handler, error) {
 	if svc == "" {
 		svc = "hugo-cloud"
 	}
+	idemRepo := cfg.IdempotencyRepo
+	if idemRepo == nil {
+		idemRepo = newBoundedIdempotencyRepo(defaultIdempotencyMaxEntries, httpx.DefaultIdempotencyTTL, clk)
+	}
+	idemMW := httpx.NewIdempotencyMiddleware(httpx.IdempotencyConfig{
+		Repo:  idemRepo,
+		Clock: clk,
+	})
 	return &Handler{
 		store:           cfg.Store,
 		authorizer:      cfg.Authorizer,
-		idempotencyRepo: cfg.IdempotencyRepo,
+		idempotencyRepo: idemRepo,
+		idempotency:     idemMW,
 		clock:           clk,
 		logger:          logger,
 		tracer:          tracer,
@@ -179,29 +191,34 @@ func (h *Handler) UpdateMyProfile(w http.ResponseWriter, r *http.Request, _ gen.
 		return
 	}
 
-	patch, fieldErr, decodeErr := parseAndValidateProfilePatch(r.Body)
-	if decodeErr != nil {
-		h.logOutcome(ctx, principal.AccountID, "updateMyProfile", "invalid_request")
-		httpx.ErrorContext(w, ctx, http.StatusBadRequest, httpx.CodeInvalidRequest, decodeErr)
-		return
-	}
-	if fieldErr != nil {
-		h.logOutcome(ctx, principal.AccountID, "updateMyProfile", "validation_failed")
-		httpx.ErrorContext(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, fieldErr)
-		return
-	}
+	h.withScopedIdempotency(w, r.WithContext(ctx), principal, userID, func(w http.ResponseWriter, r *http.Request) {
+		setProfileResponseHeaders(w)
+		reqCtx := r.Context()
 
-	updated, err := h.store.UpdateProfile(ctx, principal.AccountID, userID, patch)
-	if err != nil {
-		h.logOutcome(ctx, principal.AccountID, "updateMyProfile", "error")
-		httpx.FromError(w, r.WithContext(ctx), err)
-		return
-	}
+		patch, fieldErr, decodeErr := parseAndValidateProfilePatch(r.Body)
+		if decodeErr != nil {
+			h.logOutcome(reqCtx, principal.AccountID, "updateMyProfile", "invalid_request")
+			httpx.ErrorContext(w, reqCtx, http.StatusBadRequest, httpx.CodeInvalidRequest, decodeErr)
+			return
+		}
+		if fieldErr != nil {
+			h.logOutcome(reqCtx, principal.AccountID, "updateMyProfile", "validation_failed")
+			httpx.ErrorContext(w, reqCtx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, fieldErr)
+			return
+		}
 
-	resp := toUserProfile(updated)
-	span.SetAttributes(attribute.String("hugo.operation", "updateMyProfile"), attribute.String("hugo.outcome", "ok"))
-	h.logOutcome(ctx, principal.AccountID, "updateMyProfile", "ok")
-	_ = httpx.WriteJSON(w, http.StatusOK, resp)
+		updated, err := h.store.UpdateProfile(reqCtx, principal.AccountID, userID, patch)
+		if err != nil {
+			h.logOutcome(reqCtx, principal.AccountID, "updateMyProfile", "error")
+			httpx.FromError(w, r, err)
+			return
+		}
+
+		resp := toUserProfile(updated)
+		span.SetAttributes(attribute.String("hugo.operation", "updateMyProfile"), attribute.String("hugo.outcome", "ok"))
+		h.logOutcome(reqCtx, principal.AccountID, "updateMyProfile", "ok")
+		_ = httpx.WriteJSON(w, http.StatusOK, resp)
+	})
 }
 
 // ListMyAuthMethods serves GET /api/v1/me/auth-methods.
@@ -302,26 +319,77 @@ func (h *Handler) RevokeMyToken(w http.ResponseWriter, r *http.Request, tokenId 
 		return
 	}
 
-	tid := strings.TrimSpace(tokenId)
-	if tid == "" {
-		h.logOutcome(ctx, principal.AccountID, "revokeMyToken", "not_found")
-		httpx.ErrorContext(w, ctx, http.StatusNotFound, httpx.CodeNotFound, ports.ErrNotFound)
-		return
-	}
+	h.withScopedIdempotency(w, r.WithContext(ctx), principal, userID, func(w http.ResponseWriter, r *http.Request) {
+		setProfileResponseHeaders(w)
+		reqCtx := r.Context()
 
-	if err := h.store.RevokeToken(ctx, principal.AccountID, userID, tid); err != nil {
-		if errors.Is(err, ports.ErrNotFound) {
-			h.logOutcome(ctx, principal.AccountID, "revokeMyToken", "not_found")
-		} else {
-			h.logOutcome(ctx, principal.AccountID, "revokeMyToken", "error")
+		tid := strings.TrimSpace(tokenId)
+		if tid == "" {
+			h.logOutcome(reqCtx, principal.AccountID, "revokeMyToken", "not_found")
+			httpx.ErrorContext(w, reqCtx, http.StatusNotFound, httpx.CodeNotFound, ports.ErrNotFound)
+			return
 		}
-		httpx.FromError(w, r.WithContext(ctx), err)
+
+		if err := h.store.RevokeToken(reqCtx, principal.AccountID, userID, tid); err != nil {
+			if errors.Is(err, ports.ErrNotFound) {
+				h.logOutcome(reqCtx, principal.AccountID, "revokeMyToken", "not_found")
+			} else {
+				h.logOutcome(reqCtx, principal.AccountID, "revokeMyToken", "error")
+			}
+			httpx.FromError(w, r, err)
+			return
+		}
+
+		span.SetAttributes(attribute.String("hugo.operation", "revokeMyToken"), attribute.String("hugo.outcome", "ok"))
+		h.logOutcome(reqCtx, principal.AccountID, "revokeMyToken", "ok")
+		w.WriteHeader(http.StatusNoContent)
+	})
+}
+
+func (h *Handler) withScopedIdempotency(
+	w http.ResponseWriter,
+	r *http.Request,
+	principal authzenforcer.Principal,
+	userID string,
+	fn http.HandlerFunc,
+) {
+	if h.idempotency == nil {
+		fn(w, r)
+		return
+	}
+	rawKey := r.Header.Get(httpx.HeaderIdempotencyKey)
+	if rawKey == "" {
+		fn(w, r)
 		return
 	}
 
-	span.SetAttributes(attribute.String("hugo.operation", "revokeMyToken"), attribute.String("hugo.outcome", "ok"))
-	h.logOutcome(ctx, principal.AccountID, "revokeMyToken", "ok")
-	w.WriteHeader(http.StatusNoContent)
+	ctx := ports.WithAccount(r.Context(), principal.AccountID)
+	cloned := r.Clone(ctx)
+	cloned.Header = r.Header.Clone()
+	if normKey, ok := normalizeIdempotencyKey(rawKey); ok {
+		subject := strings.TrimSpace(principal.Subject)
+		if subject == "" {
+			subject = strings.TrimSpace(userID)
+		}
+		scopedRaw := strings.TrimSpace(principal.AccountID) + "|" + subject + "|" + strings.ToUpper(strings.TrimSpace(r.Method)) + "|" + r.URL.Path + "|" + normKey
+		sum := sha256.Sum256([]byte(scopedRaw))
+		cloned.Header.Set(httpx.HeaderIdempotencyKey, hex.EncodeToString(sum[:]))
+	}
+	h.idempotency.Middleware(fn).ServeHTTP(w, cloned)
+}
+
+func normalizeIdempotencyKey(raw string) (string, bool) {
+	key := strings.TrimSpace(raw)
+	if key == "" || len(key) > httpx.MaxIdempotencyKeyLength {
+		return "", false
+	}
+	for i := 0; i < len(key); i++ {
+		c := key[i]
+		if c < 0x21 || c > 0x7e {
+			return "", false
+		}
+	}
+	return key, true
 }
 
 func (h *Handler) authorize(w http.ResponseWriter, r *http.Request, op, act string) (authzenforcer.Principal, string, bool) {
@@ -434,13 +502,13 @@ func parseAndValidateProfilePatch(body io.Reader) (profilestore.ProfilePatch, *h
 	for key, val := range top {
 		switch key {
 		case "display_name":
-			pf, fe := parseOptionalBoundedString(val, "/display_name", maxDisplayNameLen, true)
+			pf, fe := parseOptionalBoundedString(val, "/display_name", maxDisplayNameLen)
 			if fe != nil {
 				return zero, fe, nil
 			}
 			patch.DisplayName = pf
 		case "avatar_url":
-			pf, fe := parseOptionalBoundedString(val, "/avatar_url", maxAvatarURLLen, false)
+			pf, fe := parseOptionalBoundedString(val, "/avatar_url", maxAvatarURLLen)
 			if fe != nil {
 				return zero, fe, nil
 			}
@@ -451,7 +519,7 @@ func parseAndValidateProfilePatch(body io.Reader) (profilestore.ProfilePatch, *h
 			}
 			patch.AvatarURL = pf
 		case "locale":
-			pf, fe := parseOptionalBoundedString(val, "/locale", maxLocaleLen, false)
+			pf, fe := parseOptionalBoundedString(val, "/locale", maxLocaleLen)
 			if fe != nil {
 				return zero, fe, nil
 			}
@@ -465,7 +533,7 @@ func parseAndValidateProfilePatch(body io.Reader) (profilestore.ProfilePatch, *h
 			}
 			patch.Locale = pf
 		case "timezone":
-			pf, fe := parseOptionalBoundedString(val, "/timezone", maxTimezoneLen, false)
+			pf, fe := parseOptionalBoundedString(val, "/timezone", maxTimezoneLen)
 			if fe != nil {
 				return zero, fe, nil
 			}
@@ -479,13 +547,13 @@ func parseAndValidateProfilePatch(body io.Reader) (profilestore.ProfilePatch, *h
 			}
 			patch.Timezone = pf
 		case "bio":
-			pf, fe := parseOptionalBoundedString(val, "/bio", maxBioLen, false)
+			pf, fe := parseOptionalBoundedString(val, "/bio", maxBioLen)
 			if fe != nil {
 				return zero, fe, nil
 			}
 			patch.Bio = pf
 		case "job_title":
-			pf, fe := parseOptionalBoundedString(val, "/job_title", maxJobTitleLen, false)
+			pf, fe := parseOptionalBoundedString(val, "/job_title", maxJobTitleLen)
 			if fe != nil {
 				return zero, fe, nil
 			}
@@ -508,7 +576,7 @@ func parseAndValidateProfilePatch(body io.Reader) (profilestore.ProfilePatch, *h
 	return patch, nil, nil
 }
 
-func parseOptionalBoundedString(raw json.RawMessage, pointer string, maxLen int, rejectBlank bool) (profilestore.PatchField[string], *httpx.FieldError) {
+func parseOptionalBoundedString(raw json.RawMessage, pointer string, maxLen int) (profilestore.PatchField[string], *httpx.FieldError) {
 	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 		return profilestore.PatchField[string]{Set: true, Value: nil}, nil
 	}
@@ -520,12 +588,6 @@ func parseOptionalBoundedString(raw json.RawMessage, pointer string, maxLen int,
 		}
 	}
 	s = strings.TrimSpace(s)
-	if rejectBlank && s == "" {
-		return profilestore.PatchField[string]{}, &httpx.FieldError{
-			Field:   pointer,
-			Message: "must not be empty",
-		}
-	}
 	if utf8.RuneCountInString(s) > maxLen {
 		return profilestore.PatchField[string]{}, &httpx.FieldError{
 			Field:   pointer,
@@ -706,8 +768,7 @@ func toUserTokenSummary(rec profilestore.TokenSummaryRecord, currentSessionID st
 
 type profileServer struct {
 	gen.ServerInterface
-	handler     *Handler
-	idempotency func(http.Handler) http.Handler
+	handler *Handler
 
 	base gen.ServerInterface
 	app  *app.App
@@ -729,17 +790,9 @@ func newProfileServer(base gen.ServerInterface, h *Handler, a *app.App) *profile
 			a = prev.app
 		}
 	}
-	var idemMW func(http.Handler) http.Handler
-	if h != nil && h.idempotencyRepo != nil {
-		idemMW = httpx.Idempotency(httpx.IdempotencyConfig{
-			Repo:  h.idempotencyRepo,
-			Clock: h.clock,
-		})
-	}
 	return &profileServer{
 		ServerInterface: base,
 		handler:         h,
-		idempotency:     idemMW,
 		base:            base,
 		app:             a,
 	}
@@ -762,19 +815,6 @@ func (s *profileServer) resolveMiddleware(next http.Handler) http.Handler {
 	return next
 }
 
-func (s *profileServer) withIdempotency(w http.ResponseWriter, r *http.Request, fn http.HandlerFunc) {
-	if s.idempotency == nil {
-		fn(w, r)
-		return
-	}
-	if _, ok := ports.AccountFromContext(r.Context()); !ok {
-		if p, hasPrincipal := authzenforcer.PrincipalFromContext(r.Context()); hasPrincipal && strings.TrimSpace(p.AccountID) != "" {
-			r = r.WithContext(ports.WithAccount(r.Context(), strings.TrimSpace(p.AccountID)))
-		}
-	}
-	s.idempotency(fn).ServeHTTP(w, r)
-}
-
 func (s *profileServer) GetMyProfile(w http.ResponseWriter, r *http.Request) {
 	s.resolve()
 	s.handler.GetMyProfile(w, r)
@@ -782,9 +822,7 @@ func (s *profileServer) GetMyProfile(w http.ResponseWriter, r *http.Request) {
 
 func (s *profileServer) UpdateMyProfile(w http.ResponseWriter, r *http.Request, params gen.UpdateMyProfileParams) {
 	s.resolve()
-	s.withIdempotency(w, r, func(w http.ResponseWriter, r *http.Request) {
-		s.handler.UpdateMyProfile(w, r, params)
-	})
+	s.handler.UpdateMyProfile(w, r, params)
 }
 
 func (s *profileServer) ListMyAuthMethods(w http.ResponseWriter, r *http.Request) {
@@ -799,9 +837,7 @@ func (s *profileServer) ListMyTokens(w http.ResponseWriter, r *http.Request, par
 
 func (s *profileServer) RevokeMyToken(w http.ResponseWriter, r *http.Request, tokenId string, params gen.RevokeMyTokenParams) {
 	s.resolve()
-	s.withIdempotency(w, r, func(w http.ResponseWriter, r *http.Request) {
-		s.handler.RevokeMyToken(w, r, tokenId, params)
-	})
+	s.handler.RevokeMyToken(w, r, tokenId, params)
 }
 
 // WireApp wires the 5 CAP-USER-PROFILE handlers onto hugo-cloud's API App from

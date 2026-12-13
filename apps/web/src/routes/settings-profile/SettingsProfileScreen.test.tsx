@@ -100,6 +100,9 @@ function jsonResponse(body: unknown, status = 200): Response {
 function createProfileFetch(opts?: {
   profileStatus?: number;
   profileBody?: unknown;
+  authMethodsStatus?: number | (() => number);
+  tokensStatus?: number | (() => number);
+  tokensPromise?: Promise<Response>;
   tokens?: typeof INITIAL_TOKENS;
   reauth?: typeof INITIAL_REAUTH;
   onPatch?: (body: Record<string, unknown>) => void;
@@ -153,10 +156,43 @@ function createProfileFetch(opts?: {
     }
 
     if (url.pathname === '/api/v1/me/auth-methods' && method === 'GET') {
+      const status =
+        typeof opts?.authMethodsStatus === 'function'
+          ? opts.authMethodsStatus()
+          : opts?.authMethodsStatus;
+      if (status && status >= 400) {
+        return jsonResponse(
+          {
+            type: 'about:blank',
+            title: 'Error',
+            status,
+            code: 'internal',
+            detail: 'Auth methods unavailable',
+          },
+          status,
+        );
+      }
       return jsonResponse({ items: INITIAL_AUTH_METHODS });
     }
 
     if (url.pathname === '/api/v1/me/tokens' && method === 'GET') {
+      if (opts?.tokensPromise) {
+        return opts.tokensPromise;
+      }
+      const status =
+        typeof opts?.tokensStatus === 'function' ? opts.tokensStatus() : opts?.tokensStatus;
+      if (status && status >= 400) {
+        return jsonResponse(
+          {
+            type: 'about:blank',
+            title: 'Error',
+            status,
+            code: 'internal',
+            detail: 'Sessions service failed',
+          },
+          status,
+        );
+      }
       return jsonResponse({ items: tokens });
     }
 
@@ -360,6 +396,73 @@ describe('AC3: S44 Web SettingsProfileScreen', () => {
     await waitFor(() => {
       expect(screen.getByTestId('profile-status-pill')).toHaveTextContent('Error');
       expect(screen.getByTestId('profile-retry')).toBeInTheDocument();
+    });
+  });
+
+  it('renders explicit error state with retry when GET /api/v1/me/tokens fails instead of Ready + No active tokens', async () => {
+    const user = userEvent.setup();
+    let failTokens = true;
+    const fetchFn = createProfileFetch({
+      tokensStatus: () => (failTokens ? 500 : 200),
+    });
+    renderProfileRoute({ fetchFn });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('profile-status-pill')).toHaveTextContent('Error');
+      expect(screen.getByTestId('profile-retry')).toBeInTheDocument();
+    });
+    expect(screen.queryByText('No active tokens')).not.toBeInTheDocument();
+
+    failTokens = false;
+    await user.click(screen.getByTestId('profile-retry'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('profile-status-pill')).toHaveTextContent('Ready');
+      expect(screen.getByTestId('profile-tokens-list')).toHaveTextContent('MacBook Companion');
+    });
+  });
+
+  it('renders explicit error state with retry when GET /api/v1/me/auth-methods fails instead of Ready + empty auth methods', async () => {
+    const user = userEvent.setup();
+    let failAuthMethods = true;
+    const fetchFn = createProfileFetch({
+      authMethodsStatus: () => (failAuthMethods ? 500 : 200),
+    });
+    renderProfileRoute({ fetchFn });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('profile-status-pill')).toHaveTextContent('Error');
+      expect(screen.getByTestId('profile-retry')).toBeInTheDocument();
+    });
+    expect(screen.queryByText('No linked auth methods')).not.toBeInTheDocument();
+
+    failAuthMethods = false;
+    await user.click(screen.getByTestId('profile-retry'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('profile-status-pill')).toHaveTextContent('Ready');
+      expect(screen.getByTestId('profile-auth-methods')).toHaveTextContent('Google (google)');
+    });
+  });
+
+  it('keeps Loading state while GET /api/v1/me/tokens is pending after profile resolves', async () => {
+    let resolveTokens: ((resp: Response) => void) | undefined;
+    const tokensPromise = new Promise<Response>((resolve) => {
+      resolveTokens = resolve;
+    });
+    const fetchFn = createProfileFetch({ tokensPromise });
+    renderProfileRoute({ fetchFn });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('profile-status-pill')).toHaveTextContent('Loading');
+    });
+    expect(screen.queryByText('No active tokens')).not.toBeInTheDocument();
+
+    resolveTokens?.(jsonResponse({ items: INITIAL_TOKENS }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('profile-status-pill')).toHaveTextContent('Ready');
+      expect(screen.getByTestId('profile-tokens-list')).toHaveTextContent('MacBook Companion');
     });
   });
 });

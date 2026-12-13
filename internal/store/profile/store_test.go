@@ -2,6 +2,7 @@ package profile_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -202,5 +203,62 @@ func TestAuthMethodsAndTokenPaginationAndRevocation(t *testing.T) {
 	}
 	if len(afterRevoke.Items) != 1 || afterRevoke.Items[0].ID != "01J0000000000000000000S001" {
 		t.Fatalf("afterRevoke = %+v", afterRevoke)
+	}
+}
+
+func TestNewFromSQLDBAndEnsureLocalPrincipal(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 12, 19, 0, 0, 0, time.UTC)
+
+	rawDB, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	rawDB.SetMaxOpenConns(1)
+	rawDB.SetMaxIdleConns(1)
+	t.Cleanup(func() { _ = rawDB.Close() })
+
+	st, err := profilestore.NewFromSQLDB(rawDB, corestore.DialectSQLite, profilestore.WithClock(fixedClock{t: now}))
+	if err != nil {
+		t.Fatalf("NewFromSQLDB: %v", err)
+	}
+	if err := st.EnsureSchema(ctx); err != nil {
+		t.Fatalf("EnsureSchema: %v", err)
+	}
+
+	if err := st.EnsureLocalPrincipal(ctx, profilestore.LocalPrincipal{
+		AccountID: "acme",
+		UserID:    "local-owner",
+	}); err != nil {
+		t.Fatalf("EnsureLocalPrincipal #1: %v", err)
+	}
+
+	prof, err := st.GetProfile(ctx, "acme", "local-owner")
+	if err != nil {
+		t.Fatalf("GetProfile after EnsureLocalPrincipal: %v", err)
+	}
+	if prof.Email != "local-owner@local.hugo.test" || prof.DisplayName == nil || *prof.DisplayName != "Local Owner" {
+		t.Fatalf("unexpected local profile: %+v", prof)
+	}
+
+	// Mutate display_name and confirm second EnsureLocalPrincipal preserves it.
+	newName := "Edited Local Name"
+	if _, err := st.UpdateProfile(ctx, "acme", "local-owner", profilestore.ProfilePatch{
+		DisplayName: profilestore.PatchField[string]{Set: true, Value: &newName},
+	}); err != nil {
+		t.Fatalf("UpdateProfile: %v", err)
+	}
+	if err := st.EnsureLocalPrincipal(ctx, profilestore.LocalPrincipal{
+		AccountID: "acme",
+		UserID:    "local-owner",
+	}); err != nil {
+		t.Fatalf("EnsureLocalPrincipal #2: %v", err)
+	}
+	prof2, err := st.GetProfile(ctx, "acme", "local-owner")
+	if err != nil {
+		t.Fatalf("GetProfile #2: %v", err)
+	}
+	if prof2.DisplayName == nil || *prof2.DisplayName != newName {
+		t.Fatalf("EnsureLocalPrincipal overwrote user update: got %v, want %q", prof2.DisplayName, newName)
 	}
 }

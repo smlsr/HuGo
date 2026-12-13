@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app/auth_state.dart';
 import '../../app/screen_state.dart';
+import '../../data/repos/repo_result.dart';
 import 'profile_repository.dart';
 
 String _tokenClassLabel(TokenClass tokenClass) {
@@ -48,14 +49,15 @@ class ProfileScreen extends ConsumerStatefulWidget {
   const ProfileScreen({
     super.key,
     this.forcedStatus,
-    this.isOffline = false,
+    this.isOffline,
   });
 
   /// Optional forced lifecycle status used by widget tests.
   final HugoScreenStatus? forcedStatus;
 
-  /// Indicates whether the device is currently offline.
-  final bool isOffline;
+  /// Optional override for offline state. When null, offline status is derived
+  /// live from [connectivityStatusProvider].
+  final bool? isOffline;
 
   @override
   ConsumerState<ProfileScreen> createState() => _ProfileScreenState();
@@ -118,6 +120,10 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     _systemAlerts = profile.notificationPreferences?.systemAlerts ?? true;
   }
 
+  bool _readIsOffline() =>
+      widget.isOffline ??
+      (ref.read(connectivityStatusProvider) == ConnectivityStatus.offline);
+
   Future<void> _load() async {
     if (!mounted) return;
     setState(() {
@@ -137,8 +143,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
       _syncControllers(data.profile!);
       setState(() {
         _snapshot = data;
-        _status =
-            widget.isOffline ? HugoScreenStatus.offline : HugoScreenStatus.ready;
+        _status = HugoScreenStatus.ready;
       });
     } catch (err) {
       if (!mounted) return;
@@ -150,7 +155,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   }
 
   Future<void> _handleSave() async {
-    if (_busy || widget.isOffline) return;
+    if (_busy || _readIsOffline()) return;
     setState(() {
       _busy = true;
       _feedbackMessage = null;
@@ -191,7 +196,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   }
 
   Future<void> _handleRevokeToken(String tokenId) async {
-    if (_busy || widget.isOffline) return;
+    if (_busy || _readIsOffline()) return;
     setState(() {
       _busy = true;
       _feedbackMessage = null;
@@ -224,7 +229,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     String requestId,
     ReauthDecision decision,
   ) async {
-    if (_busy || widget.isOffline) return;
+    if (_busy || _readIsOffline()) return;
     setState(() {
       _busy = true;
       _feedbackMessage = null;
@@ -265,7 +270,23 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
       orElse: ShellPermissions.empty,
     );
     final canWrite = perms.can('self', 'write');
-    final effectiveStatus = widget.forcedStatus ?? _status;
+    final liveOffline =
+        ref.watch(connectivityStatusProvider) == ConnectivityStatus.offline;
+    final isOffline = widget.isOffline ?? liveOffline;
+    final HugoScreenStatus effectiveStatus;
+    if (widget.forcedStatus != null) {
+      effectiveStatus = widget.forcedStatus!;
+    } else if (isOffline &&
+        (_status == HugoScreenStatus.ready ||
+            _status == HugoScreenStatus.offline)) {
+      effectiveStatus = HugoScreenStatus.offline;
+    } else if (!isOffline && _status == HugoScreenStatus.offline) {
+      effectiveStatus = HugoScreenStatus.ready;
+    } else {
+      effectiveStatus = _status;
+    }
+    final effectiveOffline =
+        isOffline || effectiveStatus == HugoScreenStatus.offline;
 
     return KeyedSubtree(
       key: const Key('screen-settings-profile'),
@@ -276,12 +297,20 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
         errorMessage: _errorMessage ?? 'Unable to load profile information.',
         onRetry: _load,
         animateSkeleton: false,
-        readyChild: _buildReadyBody(context, canWrite: canWrite),
+        readyChild: _buildReadyBody(
+          context,
+          canWrite: canWrite,
+          isOffline: effectiveOffline,
+        ),
       ),
     );
   }
 
-  Widget _buildReadyBody(BuildContext context, {required bool canWrite}) {
+  Widget _buildReadyBody(
+    BuildContext context, {
+    required bool canWrite,
+    required bool isOffline,
+  }) {
     final tokens = context.hugoTokens;
     final snap = _snapshot;
     final authMethods = snap?.authMethods ?? const <LinkedAuthMethod>[];
@@ -304,8 +333,8 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                 ),
               ),
               HugoStatusPill(
-                kind: widget.isOffline ? HugoStatusKind.warn : HugoStatusKind.ok,
-                label: widget.isOffline ? 'Offline' : 'Ready',
+                kind: isOffline ? HugoStatusKind.warn : HugoStatusKind.ok,
+                label: isOffline ? 'Offline' : 'Ready',
               ),
             ],
           ),
@@ -345,35 +374,35 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
             key: const Key('profile-display-name'),
             controller: _displayNameController,
             label: 'Display name',
-            enabled: canWrite && !widget.isOffline,
+            enabled: canWrite && !isOffline,
           ),
           const SizedBox(height: 12),
           HugoTextField(
             key: const Key('profile-avatar-url'),
             controller: _avatarUrlController,
             label: 'Avatar URL',
-            enabled: canWrite && !widget.isOffline,
+            enabled: canWrite && !isOffline,
           ),
           const SizedBox(height: 12),
           HugoTextField(
             key: const Key('profile-locale'),
             controller: _localeController,
             label: 'Locale',
-            enabled: canWrite && !widget.isOffline,
+            enabled: canWrite && !isOffline,
           ),
           const SizedBox(height: 12),
           HugoTextField(
             key: const Key('profile-timezone'),
             controller: _timezoneController,
             label: 'Timezone',
-            enabled: canWrite && !widget.isOffline,
+            enabled: canWrite && !isOffline,
           ),
           const SizedBox(height: 12),
           HugoTextField(
             key: const Key('profile-job-title'),
             controller: _jobTitleController,
             label: 'Job title',
-            enabled: canWrite && !widget.isOffline,
+            enabled: canWrite && !isOffline,
           ),
           const SizedBox(height: 12),
           HugoTextField(
@@ -381,7 +410,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
             controller: _bioController,
             label: 'Bio',
             maxLines: 3,
-            enabled: canWrite && !widget.isOffline,
+            enabled: canWrite && !isOffline,
           ),
           const SizedBox(height: 16),
           if (canWrite)
@@ -389,7 +418,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
               key: const Key('profile-save'),
               label: _busy ? 'Saving…' : 'Save profile',
               loading: _busy,
-              onPressed: widget.isOffline ? null : _handleSave,
+              onPressed: isOffline ? null : _handleSave,
             ),
           const SizedBox(height: 24),
           Text(
@@ -486,7 +515,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                                 label: 'Revoke',
                                 size: HugoButtonSize.sm,
                                 variant: HugoButtonVariant.secondary,
-                                onPressed: widget.isOffline || _busy
+                                onPressed: isOffline || _busy
                                     ? null
                                     : () => _handleRevokeToken(t.id),
                               ),
@@ -547,7 +576,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                                 key: Key('profile-reauth-approve-${req.id}'),
                                 label: 'Approve',
                                 size: HugoButtonSize.sm,
-                                onPressed: widget.isOffline || _busy
+                                onPressed: isOffline || _busy
                                     ? null
                                     : () => _handleReauthDecision(
                                           req.id,
@@ -560,7 +589,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                                 label: 'Deny',
                                 size: HugoButtonSize.sm,
                                 variant: HugoButtonVariant.secondary,
-                                onPressed: widget.isOffline || _busy
+                                onPressed: isOffline || _busy
                                     ? null
                                     : () => _handleReauthDecision(
                                           req.id,

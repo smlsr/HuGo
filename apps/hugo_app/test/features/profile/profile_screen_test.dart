@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hugo_api/hugo_api.dart';
 import 'package:hugo_app/app/auth_state.dart';
 import 'package:hugo_app/app/screen_state.dart';
+import 'package:hugo_app/data/repos/repo_result.dart';
 import 'package:hugo_app/features/profile/profile.dart';
 import 'package:hugo_ui/hugo_ui.dart';
 import 'package:material_ui/material_ui.dart';
@@ -296,6 +297,85 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('screen-state-error')), findsOneWidget);
       expect(find.text('Error'), findsWidgets);
+    },
+  );
+
+  testWidgets(
+    'ProfileScreen reacts live to connectivityStatusProvider offline and online transitions',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(1280, 1600);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final fake = _FakeProfileDataSource();
+      final perms = ShellPermissions.fromPayload(<String, dynamic>{
+        'permissions': <String>['self:read', 'self:write'],
+      });
+      final container = ProviderContainer(
+        overrides: [
+          profileDataSourceProvider.overrideWithValue(fake),
+          shellPermissionsProvider.overrideWith((Ref ref) async => perms),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: HugoTheme.dark(),
+            home: const Scaffold(body: ProfileScreen()),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Initially online -> Ready state with enabled inputs and mutations.
+      expect(find.byKey(const Key('screen-state-ready')), findsOneWidget);
+      expect(find.text('Ready'), findsWidgets);
+      final nameFieldFinder = find.descendant(
+        of: find.byKey(const Key('profile-display-name')),
+        matching: find.byType(TextField),
+      );
+      expect(tester.widget<TextField>(nameFieldFinder).enabled, isTrue);
+
+      // Transition live to offline -> offline state pill, banner, disabled inputs/mutations.
+      container
+          .read(connectivityStatusProvider.notifier)
+          .setStatus(ConnectivityStatus.offline);
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('screen-state-offline')), findsOneWidget);
+      expect(find.text('Offline'), findsWidgets);
+      expect(tester.widget<TextField>(nameFieldFinder).enabled, isFalse);
+
+      await tester.ensureVisible(find.byKey(const Key('profile-save')));
+      await tester.tap(find.byKey(const Key('profile-save')), warnIfMissed: false);
+      await tester.pumpAndSettle();
+      expect(fake.savedRequests, isEmpty);
+
+      final revokeBtn = find.byKey(
+        const Key('profile-token-revoke-01J0000000000000000000S002'),
+      );
+      await tester.ensureVisible(revokeBtn);
+      await tester.tap(revokeBtn, warnIfMissed: false);
+      await tester.pumpAndSettle();
+      expect(fake.revokedTokenIds, isEmpty);
+
+      // Transition back online -> Ready state restored and Save works.
+      container
+          .read(connectivityStatusProvider.notifier)
+          .setStatus(ConnectivityStatus.online);
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('screen-state-ready')), findsOneWidget);
+      expect(find.text('Ready'), findsWidgets);
+      expect(tester.widget<TextField>(nameFieldFinder).enabled, isTrue);
+
+      await tester.ensureVisible(find.byKey(const Key('profile-save')));
+      await tester.tap(find.byKey(const Key('profile-save')));
+      await tester.pumpAndSettle();
+      expect(fake.savedRequests.length, 1);
     },
   );
 }

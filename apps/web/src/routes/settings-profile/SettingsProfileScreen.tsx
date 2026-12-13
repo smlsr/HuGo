@@ -397,21 +397,44 @@ export function SettingsProfileScreen({ forcedState }: SettingsProfileScreenProp
   let lifecycle: ScreenLifecycleState = 'ready';
   let errorMessage: string | undefined;
 
+  const corePending =
+    !permissionsLoaded ||
+    profileQuery.isPending ||
+    authMethodsQuery.isPending ||
+    tokensQuery.isPending;
+  const coreError = profileQuery.isError
+    ? {
+        error: profileQuery.error,
+        fallback: 'Unable to load profile information.',
+      }
+    : authMethodsQuery.isError
+      ? {
+          error: authMethodsQuery.error,
+          fallback: 'Unable to load linked auth methods.',
+        }
+      : tokensQuery.isError
+        ? {
+            error: tokensQuery.error,
+            fallback: 'Unable to load active sessions.',
+          }
+        : null;
+  const hasAllCoreData =
+    profileQuery.data !== undefined &&
+    authMethodsQuery.data !== undefined &&
+    tokensQuery.data !== undefined;
+
   if (forcedState !== undefined) {
     lifecycle = forcedState;
     if (forcedState === 'error') {
       errorMessage = 'Unable to load profile information.';
     }
-  } else if (!permissionsLoaded || profileQuery.isPending) {
-    lifecycle = !online && !profileQuery.data ? 'offline' : 'loading';
-  } else if (!online && !profileQuery.data) {
+  } else if (!online && !hasAllCoreData) {
     lifecycle = 'offline';
-  } else if (profileQuery.isError) {
+  } else if (coreError !== null) {
     lifecycle = 'error';
-    errorMessage = extractProblemDetail(
-      profileQuery.error,
-      'Unable to load profile information.',
-    );
+    errorMessage = extractProblemDetail(coreError.error, coreError.fallback);
+  } else if (corePending) {
+    lifecycle = 'loading';
   } else if (!profileQuery.data) {
     lifecycle = 'empty';
   } else if (!online) {
@@ -662,7 +685,21 @@ export function SettingsProfileScreen({ forcedState }: SettingsProfileScreenProp
               </CardHeader>
               <CardContent>
                 <div data-testid="profile-auth-methods">
-                  {authMethods.length === 0 ? (
+                  {authMethodsQuery.isError ? (
+                    <ScreenState
+                      state="error"
+                      errorMessage={extractProblemDetail(
+                        authMethodsQuery.error,
+                        'Unable to load linked auth methods.',
+                      )}
+                      onRetry={() => {
+                        void authMethodsQuery.refetch();
+                      }}
+                      retryTestId="profile-auth-methods-retry"
+                    />
+                  ) : authMethodsQuery.isPending && forcedState === undefined ? (
+                    <ScreenState state="loading" />
+                  ) : authMethods.length === 0 ? (
                     <ScreenState
                       state="empty"
                       emptyTitle="No linked auth methods"
@@ -711,7 +748,21 @@ export function SettingsProfileScreen({ forcedState }: SettingsProfileScreenProp
               </CardHeader>
               <CardContent>
                 <div data-testid="profile-tokens-list">
-                  {tokens.length === 0 ? (
+                  {tokensQuery.isError ? (
+                    <ScreenState
+                      state="error"
+                      errorMessage={extractProblemDetail(
+                        tokensQuery.error,
+                        'Unable to load active sessions.',
+                      )}
+                      onRetry={() => {
+                        void tokensQuery.refetch();
+                      }}
+                      retryTestId="profile-tokens-retry"
+                    />
+                  ) : tokensQuery.isPending && forcedState === undefined ? (
+                    <ScreenState state="loading" />
+                  ) : tokens.length === 0 ? (
                     <ScreenState
                       state="empty"
                       emptyTitle="No active tokens"
