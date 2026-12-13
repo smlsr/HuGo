@@ -3,9 +3,12 @@ import 'package:go_router/go_router.dart';
 import 'package:hugo_ui/hugo_ui.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../features/about/about.dart';
+import '../features/account_settings/account_settings.dart';
+import '../features/assignments/assignments.dart';
+import '../features/audit/audit.dart';
+import '../features/credentials/credentials.dart';
+import '../features/health/health.dart';
 import '../features/profile/profile.dart';
-import '../platform/build_info.dart';
 import 'auth_state.dart';
 import 'logging.dart';
 import 'screen_state.dart';
@@ -37,6 +40,8 @@ abstract final class HugoRoutes {
   static const String settings = '/settings'; // S22
   static const String settingsProfile = '/settings/profile'; // S44
   static const String link = '/link'; // S30
+  static const String assignments = '/assignments'; // S31
+  static const String credentials = '/credentials'; // S32
 
   static String chatPath(
     String botId,
@@ -157,6 +162,8 @@ class HugoScreenRegistry {
     this.settingsBuilder,
     this.settingsProfileBuilder,
     this.linkBuilder,
+    this.assignmentsBuilder,
+    this.credentialsBuilder,
   });
 
   final ScreenBuilder? loginBuilder;
@@ -182,6 +189,8 @@ class HugoScreenRegistry {
   final ScreenBuilder? settingsBuilder;
   final ScreenBuilder? settingsProfileBuilder;
   final ScreenBuilder? linkBuilder;
+  final ScreenBuilder? assignmentsBuilder;
+  final ScreenBuilder? credentialsBuilder;
 }
 
 final hugoScreenRegistryProvider = Provider<HugoScreenRegistry>(
@@ -243,7 +252,7 @@ final hugoRouterProvider = Provider<GoRouter>((ref) {
         path: HugoRoutes.health,
         builder: (BuildContext context, GoRouterState state) {
           final healthView = registry.healthBuilder?.call(context, state) ??
-              const _HealthPlaceholderView();
+              const HealthScreen();
           return _PublicOrShellHealthHost(child: healthView);
         },
       ),
@@ -468,18 +477,13 @@ final hugoRouterProvider = Provider<GoRouter>((ref) {
             path: HugoRoutes.audit,
             builder: (BuildContext context, GoRouterState state) =>
                 registry.auditBuilder?.call(context, state) ??
-                const HugoShellPlaceholderScreen(
-                  screenKey: Key('audit-page'),
-                  screenId: 'S20',
-                  title: 'Activity and audit',
-                  subtitle: 'Filter and export every policy decision and action.',
-                ),
+                const AuditScreen(),
           ),
           GoRoute(
             path: HugoRoutes.settings,
             builder: (BuildContext context, GoRouterState state) =>
                 registry.settingsBuilder?.call(context, state) ??
-                const _SettingsPlaceholderView(),
+                const AccountSettingsScreen(),
           ),
           GoRoute(
             path: HugoRoutes.settingsProfile,
@@ -498,6 +502,18 @@ final hugoRouterProvider = Provider<GoRouter>((ref) {
                   subtitle:
                       'Approve a device or extension by entering its code or scanning a QR.',
                 ),
+          ),
+          GoRoute(
+            path: HugoRoutes.assignments,
+            builder: (BuildContext context, GoRouterState state) =>
+                registry.assignmentsBuilder?.call(context, state) ??
+                const AssignmentsScreen(),
+          ),
+          GoRoute(
+            path: HugoRoutes.credentials,
+            builder: (BuildContext context, GoRouterState state) =>
+                registry.credentialsBuilder?.call(context, state) ??
+                const CredentialsScreen(),
           ),
         ],
       ),
@@ -598,99 +614,6 @@ class _RosterPlaceholderView extends StatelessWidget {
             leadingIcon: Icons.add,
             onPressed: () => GoRouter.maybeOf(context)?.go(HugoRoutes.newBot),
           ),
-        ),
-      ],
-    );
-  }
-}
-
-class _HealthPlaceholderView extends ConsumerWidget {
-  const _HealthPlaceholderView();
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final info = ref.watch(buildInfoProvider);
-    final fleetState = ref.watch(fleetVersionStateProvider);
-    final tokens = context.hugoTokens;
-
-    final HugoStatusKind statusKind;
-    final String statusLabel;
-    if (fleetState.isUnreachable) {
-      statusKind = HugoStatusKind.error;
-      statusLabel = 'DOWN';
-    } else if (fleetState.lastReport != null) {
-      statusKind = fleetState.lastReport!.allUp
-          ? HugoStatusKind.ok
-          : HugoStatusKind.warn;
-      statusLabel = fleetState.lastReport!.allUp ? 'UP' : 'DEGRADED';
-    } else {
-      statusKind = HugoStatusKind.ok;
-      statusLabel = 'UP';
-    }
-
-    return Center(
-      key: const Key('system-health-page'),
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                Text(
-                  'System Health & Build Versions',
-                  style: Theme.of(context).textTheme.headlineSmall,
-                ),
-                const SizedBox(width: 12),
-                HugoStatusPill(kind: statusKind, label: statusLabel),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Text(
-              'Build #${info.build} · Commit ${info.shortHash}',
-              style: TextStyle(
-                fontSize: tokens.typeBodySize,
-                color: tokens.inkSecondary,
-              ),
-            ),
-            const SizedBox(height: 16),
-            HugoButton(
-              key: const Key('system-health-refresh'),
-              label: 'Refresh health',
-              variant: HugoButtonVariant.secondary,
-              onPressed: () {
-                ref.read(fleetVersionStateProvider.notifier).checkNow();
-              },
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _SettingsPlaceholderView extends ConsumerWidget {
-  const _SettingsPlaceholderView();
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    return HugoShellPlaceholderScreen(
-      screenKey: const Key('settings-page'),
-      screenId: 'S22',
-      title: 'Account and settings',
-      subtitle: 'Profile, theme, notifications, push tokens, and sign out.',
-      actions: <Widget>[
-        HugoButton(
-          key: const Key('settings-open-profile'),
-          label: 'Profile & tokens',
-          onPressed: () => context.go(HugoRoutes.settingsProfile),
-        ),
-        HugoButton(
-          key: const Key('settings-about-open'),
-          label: 'About HuGo',
-          variant: HugoButtonVariant.secondary,
-          onPressed: () => showAboutHugoDialog(context),
         ),
       ],
     );
