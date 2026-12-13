@@ -53,6 +53,12 @@ manifests:
   - file: 165-knowledge.yaml
     owner: CAP-KNOWLEDGE-API
     description: Seeded layered knowledge entries (global/agent/task + pending proposal) and revision history for acme and globex
+  - file: 170-research-bundles.yaml
+    owner: CAP-RESEARCH-GATHERER
+    description: Completed sample Acme atlas Research Bundle (Q4 Competitive Landscape) with 4 sub-questions, 8 tainted sources, and contradiction check.
+  - file: 185-model-profiles.yaml
+    owner: CAP-MDL-SEED
+    description: CR-010 natural-language model profiles and curated policy for acme, cloud_auto_only Auto Lockdown policy for globex, and atlas default_selection.
   - file: 210-devices.yaml
     owner: SEED-OPS
     description: One host device (acme-host-01) and one companion device (acme-companion-01) for acme.
@@ -80,3 +86,21 @@ manifests:
   - file: 265-client-version-policy.yaml
     owner: CAP-UPDATE-GATE
     description: Default client_version_policies rows for all 7 platforms aligned to root VERSION (D-051).
+  - file: 270-platform-admin.yaml
+    owner: CAP-PLAT-ADMIN-STORE-API
+    description: Platform Admin personas (operator@hugo.test + platform-admin@hugo.test), grants, maintenance state, config revisions, and immutable audit seed rows (CR-014, D-075).
+  - file: 271-platform-secrets.yaml
+    owner: CAP-PLAT-ADMIN-STORE-API
+    description: Metadata-only platform-managed secret refs for Bifrost providers (OpenAI, Anthropic, xAI, Google AI Studio, Vertex ADC) and OTel collector (CR-014, D-076).
+  - file: 280-auth-token-policies.yaml
+    owner: CAP-AUTH-TOKEN-TTL
+    description: Platform token TTL bounds, Acme tenant token policies, and pending companion re-auth fixture.
+  - file: 281-google-oidc-preset.yaml
+    owner: CAP-AUTH-GMAIL-JIT
+    description: Seeded Google/Gmail ssokit OIDC provider preset with verified-email JIT enabled (CR-017).
+  - file: 282-user-profiles.yaml
+    owner: CAP-USER-PROFILE
+    description: Seeded user profile metadata for owner@acme.test, admin@acme.test, member@acme.test, and owner@globex.test (CR-017).
+  - file: 283-notification-endpoints.yaml
+    owner: CAP-NOTIFY-UNIVERSAL
+    description: Seeded human endpoints (macos, ios, windows, android, web) and excluded headless companion (Atlas box) for acme/owner@acme.test (CR-017, F33).

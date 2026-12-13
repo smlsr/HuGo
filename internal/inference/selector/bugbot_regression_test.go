@@ -35,6 +35,7 @@ import (
 	"github.com/hugo-ai/hugo/pkg/ports"
 	"github.com/hugo-ai/hugo/pkg/ports/modelselect"
 	"github.com/hugo-ai/hugo/pkg/ports/modelselect/conformance"
+	modelselectfake "github.com/hugo-ai/hugo/pkg/ports/modelselect/fake"
 )
 
 func openBugbotCoreSQLite(t *testing.T, clk ports.Clock) (*corestore.Store, *sql.DB, string) {
@@ -1610,5 +1611,186 @@ func TestBugbotR3_2_PriceListKeysLogicalHugoSKUsByModelNotUpstream(t *testing.T)
 	}
 	if _, ok := byRef["cloud:google/gemini-4-neon"]; !ok {
 		t.Fatalf("disabling hugo/smart unexpectedly disabled backing cloud:google/gemini-4-neon")
+	}
+}
+
+// TestBugbotR4_EffectivePolicyOverrideEnforcesMultiRoleIntersectionAndClamping verifies
+// that selector.WithEffectivePolicyOverride applies a pre-intersected multi-role
+// EffectiveModelPolicy directly BEFORE candidate filtering, effort clamping,
+// cloud staging, and SelectionReceipt persistence (with strict tenant/bot checks).
+func TestBugbotR4_EffectivePolicyOverrideEnforcesMultiRoleIntersectionAndClamping(t *testing.T) {
+	h := newTestHarness(t, 800*time.Millisecond, false)
+	recRepo := h.receipts.(*modelselectfake.SelectionReceiptRepo)
+	acmeCtx := ports.WithAccount(context.Background(), conformance.AcmeAccountID)
+
+	// Underlying single-role policy allows high effort and all cloud models.
+	if err := h.policies.Put(acmeCtx, modelselect.AccountModelPolicy{
+		ID:                 modelprofiles.NewULID(),
+		RoleName:           "admin",
+		LockMode:           modelselect.LockModeCurated,
+		AllowedModes:       modelselect.AllSelectionModes(),
+		MaxReasoningEffort: modelselect.ReasoningEffortHigh,
+		MaxCostTier:        modelselect.CostTierUnlimited,
+	}); err != nil {
+		t.Fatalf("Policies.Put(admin): %v", err)
+	}
+
+	// Pre-intersected multi-role override combines orthogonal role restrictions:
+	// google-only allowlist + economy cost tier + low reasoning effort.
+	combinedEff := modelselect.IntersectPolicies(
+		conformance.AcmeAccountID,
+		conformance.AcmeAtlasBotID,
+		"admin,member",
+		modelselect.AccountModelPolicy{
+			ID:                 modelprofiles.NewULID(),
+			RoleName:           "admin",
+			LockMode:           modelselect.LockModeCurated,
+			AllowedModes:       modelselect.AllSelectionModes(),
+			AllowedCloudModels: []string{"cloud:google/*"},
+			MaxReasoningEffort: modelselect.ReasoningEffortHigh,
+			MaxCostTier:        modelselect.CostTierUnlimited,
+		},
+		modelselect.AccountModelPolicy{
+			ID:                 modelprofiles.NewULID(),
+			RoleName:           "member",
+			LockMode:           modelselect.LockModeUnrestricted,
+			AllowedModes:       modelselect.AllSelectionModes(),
+			MaxReasoningEffort: modelselect.ReasoningEffortLow,
+			MaxCostTier:        modelselect.CostTierEconomy,
+		},
+	)
+
+	overrideCtx := selector.WithEffectivePolicyOverride(acmeCtx, combinedEff)
+	dec, err := h.svc.SelectAndStage(overrideCtx, modelselect.SelectRequest{
+		BotID:       conformance.AcmeAtlasBotID,
+		ActorUserID: conformance.AcmeOwnerUserID,
+		ActorRole:   "admin",
+		Selection: modelselect.ModelSelection{
+			Mode:            modelselect.SelectionModeCloud,
+			ReasoningEffort: modelselect.ReasoningEffortHigh,
+		},
+		TaskExcerpt:   "summarize this pull request",
+		PromptPayload: []byte(`{"text":"summarize this pull request"}`),
+		StagePrompt:   true,
+	})
+	if err != nil {
+		t.Fatalf("SelectAndStage(orthogonal override): %v", err)
+	}
+	if dec.Target != "cloud:google/gemini-3-flash" {
+		t.Fatalf("Target = %q, want cloud:google/gemini-3-flash", dec.Target)
+	}
+	if dec.ReasoningEffort != modelselect.ReasoningEffortLow {
+		t.Fatalf("SelectDecision ReasoningEffort = %q, want low", dec.ReasoningEffort)
+	}
+
+	// Receipt persisted in SelectionReceiptRepo MUST have clamped effort == low.
+	rec, err := h.receipts.Get(acmeCtx, dec.SelectionID)
+	if err != nil {
+		t.Fatalf("receipts.Get: %v", err)
+	}
+	if rec.ReasoningEffort != modelselect.ReasoningEffortLow {
+		t.Fatalf("SelectionReceipt ReasoningEffort = %q, want low", rec.ReasoningEffort)
+	}
+
+	// StagedPrompt persisted in StagedPromptStore MUST have clamped effort == low.
+	consumed, err := h.stageStore.Consume(acmeCtx, modelselect.StageConsumeRequest{
+		SelectionID:    dec.SelectionID,
+		ConversationID: dec.ConversationID,
+		ActorUserID:    conformance.AcmeOwnerUserID,
+	})
+	if err != nil {
+		t.Fatalf("stage.Consume: %v", err)
+	}
+	if consumed.ReasoningEffort != modelselect.ReasoningEffortLow {
+		t.Fatalf("StagedPrompt ReasoningEffort = %q, want low", consumed.ReasoningEffort)
+	}
+
+	// TestProfile with the same override also respects google-only + economy + low effort.
+	profID := modelprofiles.NewULID()
+	if err := h.profiles.Put(acmeCtx, modelselect.ModelProfile{
+		ID:                     profID,
+		Scope:                  modelselect.ProfileScopeAccount,
+		OwnerUserID:            conformance.AcmeOwnerUserID,
+		Slug:                   "multi-role-test-prof",
+		Name:                   "Multi Role Test Profile",
+		Instructions:           "use a fast model with deep reasoning",
+		FallbackModelRef:       "cloud:anthropic/claude-opus-4-6",
+		DefaultReasoningEffort: modelselect.ReasoningEffortHigh,
+	}); err != nil {
+		t.Fatalf("profiles.Put: %v", err)
+	}
+	testDec, err := h.svc.TestProfile(overrideCtx, modelselect.TestProfileRequest{
+		BotID:        conformance.AcmeAtlasBotID,
+		ActorUserID:  conformance.AcmeOwnerUserID,
+		ActorRole:    "admin",
+		ProfileID:    profID,
+		SamplePrompt: "deep architecture review",
+	})
+	if err != nil {
+		t.Fatalf("TestProfile(orthogonal override): %v", err)
+	}
+	if testDec.Target != "cloud:google/gemini-3-flash" {
+		t.Fatalf("TestProfile Target = %q, want cloud:google/gemini-3-flash", testDec.Target)
+	}
+	if testDec.ReasoningEffort != modelselect.ReasoningEffortLow {
+		t.Fatalf("TestProfile ReasoningEffort = %q, want low", testDec.ReasoningEffort)
+	}
+
+	// Disjoint multi-role intersection MUST return ErrModelNotAllowed with ZERO orphan receipts.
+	disjointEff := modelselect.IntersectPolicies(
+		conformance.AcmeAccountID,
+		conformance.AcmeAtlasBotID,
+		"admin,member",
+		modelselect.AccountModelPolicy{
+			ID:                 modelprofiles.NewULID(),
+			RoleName:           "admin",
+			LockMode:           modelselect.LockModeCurated,
+			AllowedModes:       modelselect.AllSelectionModes(),
+			AllowedCloudModels: []string{"cloud:anthropic/claude-opus-4-6"},
+			MaxCostTier:        modelselect.CostTierUnlimited,
+		},
+		modelselect.AccountModelPolicy{
+			ID:           modelprofiles.NewULID(),
+			RoleName:     "member",
+			LockMode:     modelselect.LockModeCurated,
+			AllowedModes: modelselect.AllSelectionModes(),
+			MaxCostTier:  modelselect.CostTierEconomy,
+		},
+	)
+	receiptsBefore := recRepo.Count(conformance.AcmeAccountID)
+	_, err = h.svc.SelectAndStage(selector.WithEffectivePolicyOverride(acmeCtx, disjointEff), modelselect.SelectRequest{
+		BotID:         conformance.AcmeAtlasBotID,
+		ActorUserID:   conformance.AcmeOwnerUserID,
+		ActorRole:     "admin",
+		Selection:     modelselect.ModelSelection{Mode: modelselect.SelectionModeCloud},
+		TaskExcerpt:   "impossible intersection",
+		PromptPayload: []byte(`{"text":"impossible"}`),
+		StagePrompt:   true,
+	})
+	if !errors.Is(err, modelselect.ErrModelNotAllowed) {
+		t.Fatalf("SelectAndStage(disjoint override) err = %v, want ErrModelNotAllowed", err)
+	}
+	if after := recRepo.Count(conformance.AcmeAccountID); after != receiptsBefore {
+		t.Fatalf("disjoint multi-role rejection wrote orphan receipt(s): before=%d after=%d", receiptsBefore, after)
+	}
+
+	// Cross-tenant or cross-bot override is ignored (fail-closed scope binding).
+	wrongTenantEff := combinedEff
+	wrongTenantEff.AccountID = conformance.GlobexAccountID
+	decWrongTenant, err := h.svc.SelectAndStage(selector.WithEffectivePolicyOverride(acmeCtx, wrongTenantEff), modelselect.SelectRequest{
+		BotID:       conformance.AcmeAtlasBotID,
+		ActorUserID: conformance.AcmeOwnerUserID,
+		ActorRole:   "admin",
+		Selection: modelselect.ModelSelection{
+			Mode:            modelselect.SelectionModeManual,
+			ModelRef:        "cloud:anthropic/claude-haiku-4-5",
+			ReasoningEffort: modelselect.ReasoningEffortHigh,
+		},
+	})
+	if err != nil {
+		t.Fatalf("wrong-tenant override should be ignored in favor of caller's real policy: %v", err)
+	}
+	if decWrongTenant.ReasoningEffort != modelselect.ReasoningEffortHigh {
+		t.Fatalf("wrong-tenant override unexpectedly applied: effort=%q want high", decWrongTenant.ReasoningEffort)
 	}
 }

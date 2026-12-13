@@ -29,6 +29,7 @@ tags:
 - name: computers
 - name: computerctl
 - name: signin
+- name: browser
 - name: mcp
 - name: mcpgateway
 - name: plugins
@@ -38,6 +39,7 @@ tags:
 - name: blobs
 - name: storage
 - name: inference
+- name: models
 - name: billing
 - name: entitlements
 - name: audit
@@ -147,8 +149,24 @@ paths:
     $ref: paths/bots.yaml#/~1api~1v1~1bots~1{botId}~1placement
   /api/v1/bots/{botId}/export:
     $ref: paths/bots.yaml#/~1api~1v1~1bots~1{botId}~1export
+  /api/v1/bots/{botId}/browser-routing:
+    $ref: paths/browser_backends.yaml#/~1api~1v1~1bots~1{botId}~1browser-routing
+  /api/v1/browser/backends:
+    $ref: paths/browser_backends.yaml#/~1api~1v1~1browser~1backends
+  /api/v1/browser/backends/{backendId}:
+    $ref: paths/browser_backends.yaml#/~1api~1v1~1browser~1backends~1{backendId}
+  /api/v1/browser/backends/{backendId}/test:
+    $ref: paths/browser_backends.yaml#/~1api~1v1~1browser~1backends~1{backendId}~1test
+  /api/v1/browser/routing:
+    $ref: paths/browser_backends.yaml#/~1api~1v1~1browser~1routing
+  /api/v1/browser/routing/preview:
+    $ref: paths/browser_backends.yaml#/~1api~1v1~1browser~1routing~1preview
   /api/v1/bots/{botId}/conversations:
     $ref: paths/conversations.yaml#/~1api~1v1~1bots~1{botId}~1conversations
+  /api/v1/bots/{botId}/conversations/{conversationId}/runs:
+    $ref: paths/model_profiles.yaml#/~1api~1v1~1bots~1{botId}~1conversations~1{conversationId}~1runs
+  /api/v1/bots/{botId}/runs/select:
+    $ref: paths/model_profiles.yaml#/~1api~1v1~1bots~1{botId}~1runs~1select
   /api/v1/conversations/{conversationId}:
     $ref: paths/conversations.yaml#/~1api~1v1~1conversations~1{conversationId}
   /api/v1/conversations/{conversationId}/messages:
@@ -365,16 +383,42 @@ paths:
     $ref: paths/inference.yaml#/~1api~1v1~1inference~1responses
   /api/v1/inference/embeddings:
     $ref: paths/inference.yaml#/~1api~1v1~1inference~1embeddings
+  /api/v1/inference/select:
+    $ref: paths/model_profiles.yaml#/~1api~1v1~1inference~1select
+  /api/v1/inference/selections/{selectionId}:
+    $ref: paths/model_profiles.yaml#/~1api~1v1~1inference~1selections~1{selectionId}
+  /api/v1/model-profiles:
+    $ref: paths/model_profiles.yaml#/~1api~1v1~1model-profiles
+  /api/v1/model-profiles/{profileId}:
+    $ref: paths/model_profiles.yaml#/~1api~1v1~1model-profiles~1{profileId}
+  /api/v1/model-profiles:test:
+    $ref: paths/model_profiles.yaml#/~1api~1v1~1model-profiles:test
+  /api/v1/model-policy:
+    $ref: paths/model_profiles.yaml#/~1api~1v1~1model-policy
+  /api/v1/model-policy/overrides/{overrideId}:
+    $ref: paths/model_profiles.yaml#/~1api~1v1~1model-policy~1overrides~1{overrideId}
+  /api/v1/model-policy/effective:
+    $ref: paths/model_profiles.yaml#/~1api~1v1~1model-policy~1effective
+  /api/v1/models/catalog:
+    $ref: paths/model_profiles.yaml#/~1api~1v1~1models~1catalog
   /api/v1/billing/balance:
     $ref: paths/billing.yaml#/~1api~1v1~1billing~1balance
   /api/v1/billing/usage:
     $ref: paths/billing.yaml#/~1api~1v1~1billing~1usage
+  /api/v1/billing/usage/summary:
+    $ref: paths/billing.yaml#/~1api~1v1~1billing~1usage~1summary
+  /api/v1/billing/usage/export:
+    $ref: paths/billing.yaml#/~1api~1v1~1billing~1usage~1export
   /api/v1/billing/checkout:
     $ref: paths/billing.yaml#/~1api~1v1~1billing~1checkout
   /api/v1/billing/invoices:
     $ref: paths/billing.yaml#/~1api~1v1~1billing~1invoices
   /api/v1/billing/webhook:
     $ref: paths/billing.yaml#/~1api~1v1~1billing~1webhook
+  /api/v1/billing/budget:
+    $ref: paths/billing.yaml#/~1api~1v1~1billing~1budget
+  /api/v1/billing/price-list:
+    $ref: paths/billing.yaml#/~1api~1v1~1billing~1price-list
   /api/v1/entitlements:
     $ref: paths/entitlements.yaml#/~1api~1v1~1entitlements
   /api/v1/admin/accounts/{accountId}/entitlement-overrides:
@@ -538,6 +582,10 @@ components:
       schema:
         type: string
       description: Model selection receipt ULID pinned on the run or conversation (CR-010)
+    ConversationId:
+      schema:
+        type: string
+      description: Conversation ULID reused or minted by pre-flight model selection (CR-010)
   responses:
     BadRequest:
       description: Bad request
@@ -675,6 +723,17 @@ components:
             title: Validation failed
             status: 0
             code: validation_failed
+    PayloadTooLarge:
+      description: Payload too large
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Payload too large
+            status: 413
+            code: payload_too_large
     RateLimited:
       description: Rate limited
       content:
@@ -1029,6 +1088,54 @@ components:
         refresh_token:
           type: string
           description: Opaque rotating refresh token issued by a prior login or refresh response.
+    LoginRequest:
+      type: object
+      description: "Request payload for `POST /api/v1/auth/login`. Supports OIDC `id_token` exchange (`auth_type: sso`) and local/CI/dev test token exchange (`auth_type: test`)."
+      additionalProperties: true
+      properties:
+        auth_type:
+          type: string
+          enum:
+            - sso
+            - test
+          description: Authentication mode (`sso` for OIDC `id_token` exchange; `test` for `hugo dev token` exchange in `local`, `ci`, and `dev` only).
+        idp:
+          type: string
+          description: Configured OIDC identity provider slug (required when `auth_type` is `sso`, e.g. `fake`, `okta`, `entra`).
+        id_token:
+          type: string
+          description: OIDC ID token issued by the identity provider (required when `auth_type` is `sso`).
+        nonce:
+          type: string
+          description: Optional OIDC nonce bound to the `id_token` when `auth_type` is `sso`.
+        token:
+          type: string
+          description: Test session JWT minted by `hugo dev token` (required when `auth_type` is `test`; accepted in `local`, `ci`, and `dev` only).
+    ChooseAccountRequest:
+      type: object
+      description: Request payload for `POST /api/v1/auth/choose-account`. Consumes a signed 5-minute chooser ticket and issues a session for the selected account.
+      additionalProperties: true
+      properties:
+        chooser_ticket:
+          type: string
+          description: Signed 5-minute EdDSA chooser ticket returned by `login` or `ssoCallback`. When omitted, falls back to the `hugo_chooser` HttpOnly cookie.
+        account_id:
+          type: string
+          description: Target tenant account ULID or slug listed in the signed chooser ticket.
+    LogoutRequest:
+      type: object
+      description: Request payload for `POST /api/v1/auth/logout`. Revokes the caller's session row (and optional refresh token or all sessions in the active account) and publishes `session.revoked`.
+      additionalProperties: true
+      properties:
+        refresh_token:
+          type: string
+          description: Optional opaque refresh token to revoke (falls back to the `hugo_refresh` HttpOnly cookie and the authenticated session `sid`).
+        session_id:
+          type: string
+          description: Optional session ULID to revoke (defaults to the caller's active session `sid`).
+        all_sessions:
+          type: boolean
+          description: When true, revokes every active session for the authenticated user in the active account.
     OidcProvider:
       type: object
       description: Projection of table `oidc_providers` (secret and tenant columns never returned).
@@ -1610,6 +1717,10 @@ components:
           - local
           - oidc
           - scim
+          x-enumNames:
+          - Local
+          - Oidc
+          - Scim
         created_at:
           type: string
           format: date-time
@@ -1899,6 +2010,10 @@ components:
             - cloud
             - profile
             - manual
+          x-enumNames:
+            - ModelSelectionModeCloud
+            - ModelSelectionModeProfile
+            - ModelSelectionModeManual
           description: Routing mode (`cloud`, `profile`, or `manual`).
         profile_id:
           type: string
@@ -2288,8 +2403,144 @@ components:
           format: date-time
     Event:
       type: object
-      description: 'Event: fields are completed by the owning ticket before code (rule 18).'
+      description: Canonical domain event envelope streamed over `GET /api/v1/events` (mirroring `api/asyncapi/events.v1.yaml`; secret values, tokens, passwords, and raw page HTML are never emitted).
       additionalProperties: true
+      properties:
+        type:
+          type: string
+          description: Canonical AsyncAPI event type (e.g. `message.created`, `run.delta`, `bot.presence`, `computer.state`).
+        account_id:
+          type: string
+          description: Tenant account ULID owning this event.
+        device_id:
+          type: string
+          description: Originating device or computer ULID (may be empty for cloud-generated presence events).
+        seq:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Monotonic per-device sequence number (`0` for ephemeral cloud presence/state events).
+        fence:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Monotonic bot controller lease fencing epoch.
+        at:
+          type: string
+          format: date-time
+          description: RFC 3339 UTC timestamp when the event occurred.
+        bot_id:
+          type: string
+          description: Optional bot ULID associated with the event.
+        conversation_id:
+          type: string
+          description: Optional conversation ULID associated with the event.
+        run_id:
+          type: string
+          description: Optional agent run ULID associated with the event.
+        data:
+          type: object
+          additionalProperties: true
+          description: Event-type-specific payload defined in `api/asyncapi/events.v1.yaml`.
+    EventStreamSubscribeFrame:
+      type: object
+      description: Client-to-server WebSocket control frame sent on `GET /api/v1/events` to subscribe to a bot, conversation, or account scope with optional replay cursor.
+      additionalProperties: false
+      required:
+      - type
+      properties:
+        type:
+          type: string
+          enum:
+          - subscribe
+        account_id:
+          type: string
+          description: Optional account ULID; must match the authenticated caller's active account (otherwise answered with `not_found` keeping the socket open).
+        bot_id:
+          type: string
+          description: Optional bot ULID to subscribe to (includes `bot.presence` and bound companion `computer.state` events).
+        conversation_id:
+          type: string
+          description: Optional conversation ULID to subscribe to.
+        since:
+          description: Optional non-negative replay cursor (scalar `seq` integer, `<device_id>:<seq>`, or composite `[*:<floor>,]<devA>:<seqA>,<devB>:<seqB>`); server replays matching events strictly after `since` before live fan-out.
+    EventStreamUnsubscribeFrame:
+      type: object
+      description: Client-to-server WebSocket control frame sent on `GET /api/v1/events` to cancel an active subscription scope.
+      additionalProperties: false
+      required:
+      - type
+      properties:
+        type:
+          type: string
+          enum:
+          - unsubscribe
+        account_id:
+          type: string
+        bot_id:
+          type: string
+        conversation_id:
+          type: string
+    EventStreamSubscribedFrame:
+      type: object
+      description: Server-to-client WebSocket acknowledgement emitted once initial replay for a subscription has caught up to live fan-out.
+      additionalProperties: false
+      required:
+      - type
+      - stream_key
+      - cursor
+      properties:
+        type:
+          type: string
+          enum:
+          - subscribed
+        stream_key:
+          type: string
+          description: Canonical subscription scope key (`bot:<id>`, `conversation:<id>`, `account:<id>`, or `all`).
+        bot_id:
+          type: string
+        conversation_id:
+          type: string
+        since:
+          type: integer
+          format: int64
+          minimum: 0
+        cursor:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Highest sequence number delivered at catch-up; usable as `since` on reconnect.
+        replayed:
+          type: integer
+          minimum: 0
+          description: Number of persisted `device_events` replayed before switching to live delivery.
+    EventStreamErrorFrame:
+      type: object
+      description: Structured server-to-client WebSocket error frame delivered over `GET /api/v1/events`. Non-fatal errors (`not_found`, `forbidden`, `invalid_request`) keep the WebSocket open; `slow_consumer` includes the resumable `cursor` immediately before closing with code `4429`.
+      additionalProperties: false
+      required:
+      - type
+      - code
+      - message
+      properties:
+        type:
+          type: string
+          enum:
+          - error
+        code:
+          type: string
+          enum:
+          - not_found
+          - forbidden
+          - invalid_request
+          - slow_consumer
+          - internal_error
+        message:
+          type: string
+        stream_key:
+          type: string
+        cursor:
+          description: Resumable sequence cursor reported on `slow_consumer` eviction (scalar integer for single-device scalar subscriptions or composite `[*:<floor>,]<devA>:<seqA>,<devB>:<seqB>` string for multi-device/composite subscriptions).
     ChannelMember:
       type: object
       description: One member belonging to a channel (`bot` or `user`; tenant columns never returned).
@@ -5143,6 +5394,11 @@ components:
           - standard
           - flagship
           - unlimited
+          x-enumNames:
+          - InferenceModelCostTierEconomy
+          - InferenceModelCostTierStandard
+          - InferenceModelCostTierFlagship
+          - InferenceModelCostTierUnlimited
           description: CR-010 catalog cost tier for routing and policy evaluation.
         router_eligible:
           type: boolean
@@ -5163,8 +5419,435 @@ components:
           description: Whether this catalog entry is currently enabled.
     Balance:
       type: object
-      description: 'Balance: fields are completed by the owning ticket before code (rule 18).'
+      description: Tenant prepaid HUGO Cloud credit balance and active monthly budget snapshot (INFER-CREDITS, CR-012).
+      required:
+      - balance_micros
+      - reserved_micros
+      - available_micros
+      - currency
+      properties:
+        balance_micros:
+          type: integer
+          format: int64
+          description: Total prepaid credit balance in micro-dollars (`1,000,000 = $1.00 USD`).
+        reserved_micros:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Credit currently reserved for in-flight platform-managed inference/resource requests.
+        available_micros:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Spendable credit (`max(0, balance_micros - reserved_micros)`).
+        currency:
+          type: string
+          description: ISO 4217 lowercase currency code (default `usd`).
+        updated_at:
+          type: string
+          format: date-time
+          description: Timestamp of the most recent balance mutation.
+        monthly_cloud_spend_micros:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Current calendar-month HUGO Cloud (`hosted_by=hugo_cloud`) billed spend in micro-dollars.
+        monthly_limit_micros:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Active account-default monthly HUGO Cloud spend limit in micro-dollars when configured.
+        alert_threshold_pct:
+          type: integer
+          minimum: 1
+          maximum: 100
+          description: Soft-alert threshold percentage for the active account-default monthly budget.
+        hard_stop_enabled:
+          type: boolean
+          description: Whether the active account-default monthly budget enforces HTTP 402 hard stops on `hugo_cloud` calls.
+    CheckoutRequest:
+      type: object
+      description: Request payload for creating a prepaid HUGO Cloud credit checkout session (`platform_managed` billing only; BYOK/local runs are never billed through HUGO Cloud).
       additionalProperties: true
+      properties:
+        amount_micros:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Positive credit top-up amount in micro-dollars (`1,000,000 = $1.00 USD`). Required.
+        currency:
+          type: string
+          description: Lowercase 3-letter ISO currency code (defaults to `usd`).
+        success_url:
+          type: string
+          format: uri
+          description: Redirect URL after checkout completes.
+        cancel_url:
+          type: string
+          format: uri
+          description: Redirect URL if the user cancels checkout.
+        metadata:
+          type: object
+          additionalProperties:
+            type: string
+          description: Optional non-secret string key/value metadata attached to the checkout session.
+    CheckoutSession:
+      type: object
+      description: Hosted checkout session created via `ports.Billing` for prepaid HUGO Cloud credit top-ups.
+      required:
+      - id
+      - url
+      - amount_micros
+      - currency
+      - status
+      properties:
+        id:
+          type: string
+          description: Billing provider checkout session identifier.
+        url:
+          type: string
+          format: uri
+          description: Hosted checkout URL returned by the billing provider.
+        amount_micros:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Credit top-up amount in micro-dollars.
+        currency:
+          type: string
+          description: Lowercase ISO currency code.
+        status:
+          type: string
+          description: Checkout session status (e.g. `open`).
+        expires_at:
+          type: string
+          format: date-time
+          description: Session expiry timestamp if supplied by the billing provider.
+    Invoice:
+      type: object
+      description: Projection of table `invoices` (tenant column omitted).
+      required:
+      - id
+      - period_start
+      - period_end
+      - total_micros
+      - status
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Canonical 26-character Crockford ULID of the invoice.
+        period_start:
+          type: string
+          format: date-time
+          description: Inclusive billing period start timestamp.
+        period_end:
+          type: string
+          format: date-time
+          description: Exclusive billing period end timestamp.
+        total_micros:
+          type: integer
+          format: int64
+          description: Invoice total in micro-dollars (`1,000,000 = $1.00 USD`).
+        provider_ref:
+          type: string
+          description: Billing provider reference or webhook event identifier.
+        status:
+          type: string
+          description: Invoice lifecycle status (`open`, `paid`, `void`, `uncollectible`).
+    BillingWebhookResult:
+      type: object
+      description: Idempotent acknowledgment returned after verifying and processing a billing provider webhook.
+      required:
+      - received
+      - event_id
+      - event_type
+      - duplicate
+      - credited_micros
+      properties:
+        received:
+          type: boolean
+          description: Always `true` when the webhook signature was verified and handled.
+        event_id:
+          type: string
+          description: Unique billing provider webhook event identifier.
+        event_type:
+          type: string
+          description: Canonical billing provider event type (e.g. `checkout.session.completed`).
+        duplicate:
+          type: boolean
+          description: True when this webhook event was already processed and skipped without re-crediting.
+        credited_micros:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Micro-dollars credited to the account by this delivery (`0` on duplicate replays or non-credit events).
+        balance_micros:
+          type: integer
+          format: int64
+          description: Account credit balance in micro-dollars after processing.
+        invoice_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Paid invoice ULID created or matched for this webhook event.
+    UsageSummaryGroup:
+      type: object
+      description: Aggregated usage and cost totals for one grouping bucket (CR-012).
+      required:
+      - key
+      - event_count
+      - tokens
+      - provider_cost_micros
+      - markup_micros
+      - billed_cost_micros
+      - estimated_provider_cost_micros
+      properties:
+        key:
+          type: string
+          description: Grouping key value (model, sku, call_kind, kind, provider, hosted_by, bot_id, run_id, or YYYY-MM-DD day).
+        hosted_by:
+          type: string
+          description: Attribution source when grouping by `hosted_by` or when uniform across the bucket.
+        billing_mode:
+          type: string
+          description: Canonical alias of `hosted_by`.
+        event_count:
+          type: integer
+          format: int64
+          minimum: 0
+        tokens:
+          $ref: '#/components/schemas/UsageTokenCounts'
+        seconds:
+          type: integer
+          format: int64
+          minimum: 0
+        bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        provider_cost_micros:
+          type: integer
+          format: int64
+          minimum: 0
+        markup_micros:
+          type: integer
+          format: int64
+          minimum: 0
+        billed_cost_micros:
+          type: integer
+          format: int64
+          minimum: 0
+        estimated_provider_cost_micros:
+          type: integer
+          format: int64
+          minimum: 0
+    UsageSummary:
+      type: object
+      description: Grouped billing usage and cost summary cleanly separating HUGO Cloud billed charges from BYOK and local telemetry (CR-012).
+      required:
+      - group_by
+      - total_events
+      - total_tokens
+      - total_provider_cost_micros
+      - total_markup_micros
+      - total_billed_micros
+      - total_estimated_provider_micros
+      - cloud_billed_micros
+      - byok_estimated_micros
+      - local_events
+      - groups
+      properties:
+        group_by:
+          type: string
+          enum:
+          - model
+          - sku
+          - call_kind
+          - kind
+          - provider
+          - hosted_by
+          - bot
+          - run
+          - day
+        from:
+          type: string
+          format: date-time
+        to:
+          type: string
+          format: date-time
+        total_events:
+          type: integer
+          format: int64
+          minimum: 0
+        total_tokens:
+          $ref: '#/components/schemas/UsageTokenCounts'
+        total_seconds:
+          type: integer
+          format: int64
+          minimum: 0
+        total_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        total_provider_cost_micros:
+          type: integer
+          format: int64
+          minimum: 0
+        total_markup_micros:
+          type: integer
+          format: int64
+          minimum: 0
+        total_billed_micros:
+          type: integer
+          format: int64
+          minimum: 0
+        total_estimated_provider_micros:
+          type: integer
+          format: int64
+          minimum: 0
+        cloud_billed_micros:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Total HUGO Cloud (`hosted_by=hugo_cloud`) billed cost in micro-dollars.
+        byok_estimated_micros:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Total BYOK (`hosted_by=byok`) reference estimated provider cost in micro-dollars (never billed by HUGO Cloud).
+        local_events:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Total local (`hosted_by=local`) usage event count ($0 cloud charge).
+        groups:
+          type: array
+          items:
+            $ref: '#/components/schemas/UsageSummaryGroup'
+    UsageExport:
+      type: object
+      description: Structured JSON export of tenant-scoped usage ledger entries (CR-012).
+      required:
+      - exported_at
+      - format
+      - count
+      - items
+      properties:
+        exported_at:
+          type: string
+          format: date-time
+        format:
+          type: string
+          enum:
+          - json
+          - csv
+        count:
+          type: integer
+          minimum: 0
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/RunUsageItem'
+        next_cursor:
+          type: string
+    UsageBudget:
+      type: object
+      description: Monthly HUGO Cloud spend budget for an account or bot override (never blocks BYOK/local runs, CR-012).
+      required:
+      - id
+      - monthly_limit_micros
+      - alert_threshold_pct
+      - hard_stop_enabled
+      - version
+      - updated_at
+      - created_at
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Scoped bot ULID when this budget is a per-bot override; omitted for the account default budget.
+        monthly_limit_micros:
+          type: integer
+          format: int64
+          minimum: 0
+        alert_threshold_pct:
+          type: integer
+          minimum: 1
+          maximum: 100
+        hard_stop_enabled:
+          type: boolean
+        last_alert_period:
+          type: string
+          description: Most recent `YYYY-MM` period for which `usage.budget.threshold` was emitted.
+        version:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Optimistic concurrency version incremented on every update.
+        updated_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+    BillingBudgetResponse:
+      type: object
+      description: Account or per-bot monthly HUGO Cloud budget configuration and current calendar-month spend (CR-012).
+      required:
+      - period
+      - monthly_cloud_spend_micros
+      - items
+      properties:
+        period:
+          type: string
+          description: Active calendar billing month (`YYYY-MM` UTC).
+        monthly_cloud_spend_micros:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Current calendar-month `hugo_cloud` billed spend in micro-dollars for the queried scope.
+        budget:
+          $ref: '#/components/schemas/UsageBudget'
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/UsageBudget'
+    PutBillingBudgetRequest:
+      type: object
+      description: "Request payload to create (base_version 0) or atomically update (base_version >= 1) a monthly HUGO Cloud usage budget (CR-012)."
+      required:
+      - monthly_limit_micros
+      properties:
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Optional bot ULID for a per-bot override; omit to manage the account default budget.
+        monthly_limit_micros:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Monthly HUGO Cloud spend cap in micro-dollars.
+        alert_threshold_pct:
+          type: integer
+          minimum: 1
+          maximum: 100
+          description: Percentage of `monthly_limit_micros` that triggers `usage.budget.threshold` once per month (defaults to 80).
+        hard_stop_enabled:
+          type: boolean
+          description: When true, `hugo_cloud` calls exceeding `monthly_limit_micros` return HTTP 402 `budget_exceeded` (BYOK/local calls are never blocked).
+        base_version:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Expected current version for optimistic concurrency (`0` creates a new budget; mismatch returns `409 conflict`).
+        version:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Accepted alias for `base_version` when updating an existing budget.
     EntitlementLimits:
       type: object
       description: Effective resource limits and allowed compute options resolved from the account's plan merged with operator overrides.
@@ -5199,6 +5882,10 @@ components:
               - small
               - standard
               - large
+            x-enumNames:
+              - EntitlementLimitsAllowedSizesSmall
+              - EntitlementLimitsAllowedSizesStandard
+              - EntitlementLimitsAllowedSizesLarge
         allowed_providers:
           type: array
           description: Permitted computer providers (`docker`, `e2b`, `fly`).
@@ -5706,17 +6393,61 @@ components:
           description: Whether taint escalation applied during evaluation.
     WebhookEndpoint:
       type: object
-      description: Projection of table `webhook_endpoints` (secret and tenant columns never returned).
+      description: Projection of table `webhook_endpoints` plus ingress delivery receipt fields (tenant columns and stored secret hashes are never returned; plaintext `secret` is returned once only by `rotateRoutineWebhook`).
       properties:
         id:
           type: string
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Webhook endpoint ULID (or inbound email ULID for `receiveInboundEmail`).
         routine_id:
           type: string
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Owning routine ULID (primary triggered routine ULID on `receiveInboundEmail`).
         created_at:
           type: string
           format: date-time
+          description: UTC timestamp when the endpoint was created or the ingress delivery was accepted.
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Target bot ULID resolved for the routine or inbound email address.
+        url:
+          type: string
+          description: Webhook ingress URL (`POST /api/v1/hooks/{endpointId}`) returned by `getRoutineWebhook` and `rotateRoutineWebhook`.
+        signature_header:
+          type: string
+          description: HTTP header name used to carry the HMAC-SHA256 request signature (`X-Hugo-Signature`).
+        secret:
+          type: string
+          description: Newly generated plaintext HMAC signing secret returned once only on `rotateRoutineWebhook` and never on `getRoutineWebhook` or ingress receipts.
+        event_id:
+          type: string
+          description: Deterministic event identifier derived from `Idempotency-Key`, delivery/message header, or payload SHA-256 hash.
+        fire_id:
+          type: string
+          description: Deterministic 32-character lowercase hex routine fire ID claimed for this delivery.
+        fire_ids:
+          type: array
+          items:
+            type: string
+          description: All deterministic routine fire IDs claimed when an inbound email matches one or more routines.
+        blob_sha:
+          type: string
+          description: Lowercase 64-character hex SHA-256 digest of the stored raw webhook body or inbound email payload blob.
+        attachment_shas:
+          type: array
+          items:
+            type: string
+          description: Lowercase 64-character hex SHA-256 digests of stored inbound email attachment blobs.
+        dispatched:
+          type: boolean
+          description: True when a new routine fire was claimed and dispatched (or queued pending); false on replayed deliveries.
+        duplicate:
+          type: boolean
+          description: True when the delivery matched a previously processed `event_id`/`fire_id` and was deduplicated without dispatching a second run.
+        status:
+          type: string
+          description: Delivery or routine run status (`dispatched`, `pending`, `duplicate`, `accepted`, `skipped_late`).
     PushToken:
       type: object
       description: Projection of table `push_tokens` (secret registration token and tenant `account_id` columns are never returned).
@@ -5907,6 +6638,11 @@ components:
           - api_key
           - oidc
           - none
+          x-enum-varnames:
+          - KnownDirectoryEntryAuthMethodOauth21
+          - KnownDirectoryEntryAuthMethodApiKey
+          - KnownDirectoryEntryAuthMethodOidc
+          - KnownDirectoryEntryAuthMethodNone
         trust_tier:
           type: string
           enum:
@@ -5984,6 +6720,16 @@ components:
           - mcp
           - routine
           - storage
+          x-enum-varnames:
+          - PriceListEntrySkuKindLlm
+          - PriceListEntrySkuKindRouter
+          - PriceListEntrySkuKindEmbedding
+          - PriceListEntrySkuKindMultimodal
+          - PriceListEntrySkuKindComputer
+          - PriceListEntrySkuKindBrowser
+          - PriceListEntrySkuKindMcp
+          - PriceListEntrySkuKindRoutine
+          - PriceListEntrySkuKindStorage
         provider:
           type: string
         upstream_model:
@@ -6601,37 +7347,167 @@ components:
           maxLength: 500
     PlatformMaintenanceState:
       type: object
+      description: Global platform maintenance, drain, and cache control-plane state (`platform_maintenance`).
       properties:
         maintenance_mode:
           type: boolean
         drain_state:
           type: string
+          description: Drain workflow state (`idle`, `draining`, `drained`).
         cache_state:
           type: string
+          description: Fleet cache state (`warm`, `reconciling`, `cold`).
         fleet_version:
           type: string
         fleet_health:
           type: string
+          description: Fleet health summary (`ok`, `degraded`, `maintenance`).
+        reason:
+          type: string
+          description: Optional operator reason for the latest maintenance state transition.
+        updated_by:
+          type: string
+          description: Actor subject who last updated platform maintenance state.
+        version:
+          type: integer
+          format: int64
+          description: Monotonically increasing optimistic concurrency version.
+        audit_id:
+          type: string
+          description: Immutable platform admin audit row identifier recorded prior to the state change.
         updated_at:
           type: string
           format: date-time
+    PutPlatformMaintenanceRequest:
+      type: object
+      additionalProperties: true
+      description: Request payload for updating platform maintenance, drain, and cache state.
+      properties:
+        maintenance_mode:
+          type: boolean
+        drain_action:
+          type: string
+          description: Optional drain transition action (`start`, `stop`, `reset`, `complete`).
+        drain_state:
+          type: string
+          description: Optional explicit drain state (`idle`, `draining`, `drained`).
+        cache_action:
+          type: string
+          description: Optional cache action (`reconcile`, `warm`, `invalidate`).
+        cache_state:
+          type: string
+          description: Optional explicit cache state (`warm`, `reconciling`, `cold`).
+        fleet_health:
+          type: string
+          description: Optional fleet health override (`ok`, `degraded`, `maintenance`).
+        reason:
+          type: string
+          maxLength: 500
+        expected_version:
+          type: integer
+          format: int64
+          description: Optional optimistic concurrency check; returns 409 Conflict on version mismatch.
     PlatformAdminRecord:
       type: object
+      description: Platform Admin control-plane record backed by canonical `operator` grant in domain `*`.
       properties:
         id:
           type: string
+        user_id:
+          type: string
+          description: Canonical `users.id` bound to the platform `operator` grant.
         email:
           type: string
           format: email
+        canonical_role:
+          type: string
+          description: Canonical Casbin role name (`operator`).
         role_label:
+          type: string
+          description: User-facing product label (`Platform Admin` when active, `revoked` when removed).
+        status:
+          type: string
+          description: Lifecycle status (`active` or `revoked`).
+        alias_of:
+          type: string
+          description: Optional compatibility persona email this record aliases (e.g. `operator@hugo.test`).
+        note:
           type: string
         last_active_at:
           type: string
           format: date-time
         is_last_active_admin:
           type: boolean
+          description: True when this record is the sole active Platform Admin protected against removal.
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        revoked_at:
+          type: string
+          format: date-time
+        audit_id:
+          type: string
+          description: Immutable platform admin audit row identifier for the latest mutation.
+    PlatformAdminListResponse:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlatformAdminRecord'
+        active_count:
+          type: integer
+          description: Total active Platform Admins in the platform control plane.
+        next_cursor:
+          type: string
+    CreatePlatformAdminRequest:
+      type: object
+      additionalProperties: true
+      description: Request payload to create or promote a Platform Admin (canonical `operator` grant in domain `*`).
+      properties:
+        email:
+          type: string
+          format: email
+        user_id:
+          type: string
+        display_name:
+          type: string
+          maxLength: 256
+        mode:
+          type: string
+          description: Provisioning mode (`promote` or `create`; defaults to `promote`).
+        role_label:
+          type: string
+          maxLength: 128
+        note:
+          type: string
+          maxLength: 500
+        reason:
+          type: string
+          maxLength: 500
+    UpdatePlatformAdminRequest:
+      type: object
+      additionalProperties: true
+      description: Request payload to update Platform Admin metadata.
+      properties:
+        note:
+          type: string
+          maxLength: 500
+        role_label:
+          type: string
+          maxLength: 128
+        status:
+          type: string
+          description: Optional lifecycle status transition (`active` or `revoked`; revoking the last active admin fails with 409).
+        reason:
+          type: string
+          maxLength: 500
     PlatformSecretMetadata:
       type: object
+      description: Metadata-only view of a platform-managed secret (`platform_secrets`). Plaintext secret material, ciphertext, and wrapped DEKs are never returned.
       properties:
         id:
           type: string
@@ -6639,17 +7515,108 @@ components:
           type: string
         plane:
           type: string
+          description: Always `platform_managed`; tenant/user BYOK keys live exclusively in tenant-scoped `credentials`.
         provider:
           type: string
+        service:
+          type: string
+          description: Target platform service consumer (e.g. `bifrost`, `otel-collector`, `hugo-cloud`).
+        secret_ref:
+          type: string
+          description: Non-sensitive external secret manager reference when reference-backed (never plaintext).
         fingerprint:
           type: string
+          description: One-way SHA-256 metadata fingerprint (`sha256:<hex>`).
         version:
           type: string
+          description: Active monotonic version number string or `revoked`.
+        kms_key_version:
+          type: string
+          description: KMS KEK version that wrapped the per-secret DEK.
         rotated_at:
+          type: string
+          format: date-time
+        revoked_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
           type: string
           format: date-time
         health:
           type: string
+          description: Secret readiness status (`ok`, `pending_ref`, `revoked`).
+        audit_id:
+          type: string
+          description: Immutable platform admin audit row identifier for the latest mutation.
+    PlatformSecretListResponse:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlatformSecretMetadata'
+        next_cursor:
+          type: string
+    CreatePlatformSecretRequest:
+      type: object
+      additionalProperties: true
+      description: Write-only request payload to create or replace a `platform_managed` secret or reference. Plaintext `secret_value` is envelope-encrypted immediately via KMS and never echoed, logged, or stored in audit metadata.
+      properties:
+        name:
+          type: string
+          maxLength: 128
+        plane:
+          type: string
+          description: Must be `platform_managed` (defaults to `platform_managed`). Tenant BYOK values are rejected with 422.
+        provider:
+          type: string
+          maxLength: 128
+        service:
+          type: string
+          maxLength: 128
+        secret_value:
+          type: string
+          writeOnly: true
+          description: Write-only plaintext secret sealed immediately with a fresh AES-256-GCM DEK wrapped by KMS (`KMS_KEY_DATA`) under platform AAD.
+        secret_ref:
+          type: string
+          maxLength: 512
+          description: Optional external GSM/env secret reference (`gsm:...` or `env:...`).
+        reason:
+          type: string
+          maxLength: 500
+    RotatePlatformSecretRequest:
+      type: object
+      additionalProperties: true
+      description: Write-only request payload to rotate a `platform_managed` secret with a fresh per-version KMS-wrapped DEK.
+      properties:
+        plane:
+          type: string
+          description: Optional guard; if provided must be `platform_managed`.
+        secret_value:
+          type: string
+          writeOnly: true
+        secret_ref:
+          type: string
+          maxLength: 512
+        reason:
+          type: string
+          maxLength: 500
+    RevokePlatformSecretRequest:
+      type: object
+      additionalProperties: true
+      description: Optional request payload to revoke a `platform_managed` secret with an audit reason and optional plane guard.
+      properties:
+        plane:
+          type: string
+          description: Optional guard; if provided must be `platform_managed`.
+        reason:
+          type: string
+          maxLength: 500
+          description: Optional audit reason for revoking the secret.
     PlatformConfigValidationResult:
       type: object
       properties:
@@ -8127,3 +9094,1045 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/NotificationEndpoint'
+    BrowserBackendKind:
+      type: string
+      enum:
+      - box-chromedp
+      - playwright-mcp
+      - playwright-persistent-mcp
+      - chrome-devtools-mcp
+      - browserbase-mcp
+      - kernel-mcp
+      - custom-mcp-browser
+    BrowserTier:
+      type: string
+      enum:
+      - tier1_stateless
+      - tier2_local_portal
+      - tier3_cloud_stealth
+    BrowserRunsOn:
+      type: string
+      enum:
+      - host
+      - computer
+      - cloud
+      - gateway
+    BrowserCredentialSource:
+      type: string
+      enum:
+      - none
+      - platform_secret
+      - byok
+      - vault_ref
+    BrowserBackendHealthState:
+      type: string
+      enum:
+      - unknown
+      - healthy
+      - degraded
+      - unhealthy
+      - disabled
+    BrowserRoutingMode:
+      type: string
+      enum:
+      - auto
+      - local_only
+      - cloud_stateless
+      - cloud_stealth
+    BrowserOfflineFallback:
+      type: string
+      enum:
+      - queue_and_notify
+      - fail_host_offline
+      - fallback_cloud_stealth
+    BrowserScreenshotMode:
+      type: string
+      enum:
+      - on_demand
+      - disabled
+      - always
+    BrowserBackend:
+      type: object
+      description: Non-secret projection of table `browser_backends` (`secret_enc` and tenant columns never returned).
+      required:
+      - id
+      - name
+      - kind
+      - tier
+      - runs_on
+      - enabled
+      - credential_source
+      - has_secret
+      - health
+      - version
+      - created_at
+      - updated_at
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        name:
+          type: string
+        kind:
+          $ref: '#/components/schemas/BrowserBackendKind'
+        tier:
+          $ref: '#/components/schemas/BrowserTier'
+        runs_on:
+          $ref: '#/components/schemas/BrowserRunsOn'
+        enabled:
+          type: boolean
+        endpoint_url:
+          type: string
+        config:
+          type: object
+          additionalProperties: true
+        credential_source:
+          $ref: '#/components/schemas/BrowserCredentialSource'
+        secret_ref:
+          type: string
+        has_secret:
+          type: boolean
+        health:
+          $ref: '#/components/schemas/BrowserBackendHealthState'
+        last_probed_at:
+          type: string
+          format: date-time
+        version:
+          type: integer
+          format: int64
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    CreateBrowserBackendRequest:
+      type: object
+      description: Request payload to create a tenant-scoped Browser MCP backend configuration.
+      required:
+      - name
+      - kind
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        kind:
+          $ref: '#/components/schemas/BrowserBackendKind'
+        runs_on:
+          $ref: '#/components/schemas/BrowserRunsOn'
+        enabled:
+          type: boolean
+        endpoint_url:
+          type: string
+        config:
+          type: object
+          additionalProperties: true
+        credential_source:
+          $ref: '#/components/schemas/BrowserCredentialSource'
+        secret_ref:
+          type: string
+        secret:
+          type: string
+          writeOnly: true
+          description: Optional write-only BYOK provider secret encrypted via KMS on write and never returned.
+    UpdateBrowserBackendRequest:
+      type: object
+      description: Request payload to update a Browser MCP backend with optimistic concurrency checking on `version`.
+      required:
+      - version
+      properties:
+        version:
+          type: integer
+          format: int64
+          minimum: 1
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        runs_on:
+          $ref: '#/components/schemas/BrowserRunsOn'
+        enabled:
+          type: boolean
+        endpoint_url:
+          type: string
+        config:
+          type: object
+          additionalProperties: true
+        credential_source:
+          $ref: '#/components/schemas/BrowserCredentialSource'
+        secret_ref:
+          type: string
+        secret:
+          type: string
+          writeOnly: true
+          description: Optional write-only BYOK provider secret replacing the KMS-encrypted ciphertext; never returned.
+        clear_secret:
+          type: boolean
+          description: When true, clears any stored KMS-encrypted BYOK secret on this backend.
+    BrowserBackendTestResult:
+      type: object
+      description: Non-secret health probe result returned by `POST /api/v1/browser/backends/{backendId}/test`.
+      required:
+      - backend_id
+      - kind
+      - ok
+      - health
+      - checked_at
+      properties:
+        backend_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        kind:
+          $ref: '#/components/schemas/BrowserBackendKind'
+        ok:
+          type: boolean
+        health:
+          $ref: '#/components/schemas/BrowserBackendHealthState'
+        latency_ms:
+          type: integer
+          format: int64
+        message:
+          type: string
+        checked_at:
+          type: string
+          format: date-time
+    BrowserRoutingRule:
+      type: object
+      description: Ordered domain-pattern routing rule attached to a `BrowserRoutingPolicy`.
+      required:
+      - priority
+      - domain_pattern
+      - mode
+      - offline_fallback
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        priority:
+          type: integer
+        domain_pattern:
+          type: string
+          minLength: 1
+        mode:
+          $ref: '#/components/schemas/BrowserRoutingMode'
+        backend_order:
+          type: array
+          items:
+            $ref: '#/components/schemas/BrowserBackendKind'
+        offline_fallback:
+          $ref: '#/components/schemas/BrowserOfflineFallback'
+        sticky_proxy:
+          type: boolean
+        proxy_country:
+          type: string
+        persistent_context:
+          type: boolean
+        locked:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+    BrowserRoutingPolicy:
+      type: object
+      description: Organization-default or per-bot browser routing policy and ordered domain rules.
+      required:
+      - id
+      - scope
+      - mode
+      - offline_fallback
+      - snapshot_first
+      - screenshot_mode
+      - rules
+      - version
+      - updated_at
+      properties:
+        id:
+          type: string
+        scope:
+          type: string
+          enum:
+          - org
+          - bot
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        mode:
+          $ref: '#/components/schemas/BrowserRoutingMode'
+        backend_order:
+          type: array
+          items:
+            $ref: '#/components/schemas/BrowserBackendKind'
+        offline_fallback:
+          $ref: '#/components/schemas/BrowserOfflineFallback'
+        snapshot_first:
+          type: boolean
+        screenshot_mode:
+          $ref: '#/components/schemas/BrowserScreenshotMode'
+        rules:
+          type: array
+          items:
+            $ref: '#/components/schemas/BrowserRoutingRule'
+        inherits_org_default:
+          type: boolean
+        version:
+          type: integer
+          format: int64
+        updated_at:
+          type: string
+          format: date-time
+    PutBrowserRoutingRequest:
+      type: object
+      description: Upsert payload for organization-default or per-bot browser routing policy and rules.
+      required:
+      - mode
+      - offline_fallback
+      - version
+      properties:
+        mode:
+          $ref: '#/components/schemas/BrowserRoutingMode'
+        backend_order:
+          type: array
+          items:
+            $ref: '#/components/schemas/BrowserBackendKind'
+        offline_fallback:
+          $ref: '#/components/schemas/BrowserOfflineFallback'
+        snapshot_first:
+          type: boolean
+        screenshot_mode:
+          $ref: '#/components/schemas/BrowserScreenshotMode'
+        rules:
+          type: array
+          items:
+            $ref: '#/components/schemas/BrowserRoutingRule'
+        version:
+          type: integer
+          format: int64
+          minimum: 0
+    BrowserRoutingPreviewRequest:
+      type: object
+      description: Dry-run request for `POST /api/v1/browser/routing/preview`.
+      required:
+      - url
+      properties:
+        url:
+          type: string
+          minLength: 1
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        run_origin:
+          type: string
+        placement:
+          type: string
+        host_online:
+          type: boolean
+        preferred_backend:
+          $ref: '#/components/schemas/BrowserBackendKind'
+    BrowserRoutingPreviewResponse:
+      type: object
+      description: Deterministic routing decision returned by `POST /api/v1/browser/routing/preview`.
+      required:
+      - tier
+      - mode
+      - backend_kind
+      - runs_on
+      - snapshot_first
+      - screenshot_mode
+      properties:
+        tier:
+          $ref: '#/components/schemas/BrowserTier'
+        mode:
+          $ref: '#/components/schemas/BrowserRoutingMode'
+        backend_kind:
+          $ref: '#/components/schemas/BrowserBackendKind'
+        backend_id:
+          type: string
+        fallback_order:
+          type: array
+          items:
+            $ref: '#/components/schemas/BrowserBackendKind'
+        runs_on:
+          $ref: '#/components/schemas/BrowserRunsOn'
+        offline_action:
+          $ref: '#/components/schemas/BrowserOfflineFallback'
+        matched_rule_id:
+          type: string
+        matched_scope:
+          type: string
+        locked:
+          type: boolean
+        snapshot_first:
+          type: boolean
+        screenshot_mode:
+          $ref: '#/components/schemas/BrowserScreenshotMode'
+        sticky_proxy:
+          type: boolean
+        proxy_country:
+          type: string
+        persistent_context:
+          type: boolean
+        reason:
+          type: string
+    ModelProfileScope:
+      type: string
+      description: Ownership and visibility scope for a natural-language model profile (CR-010).
+      enum:
+        - user
+        - bot
+        - account
+      x-enumNames:
+        - ModelProfileScopeUser
+        - ModelProfileScopeBot
+        - ModelProfileScopeAccount
+    ModelRoutingMode:
+      type: string
+      description: Dynamic model selection mode (`cloud`, `profile`, or `manual`) (CR-010).
+      enum:
+        - cloud
+        - profile
+        - manual
+      x-enumNames:
+        - ModelRoutingModeCloud
+        - ModelRoutingModeProfile
+        - ModelRoutingModeManual
+    ModelReasoningEffort:
+      type: string
+      description: Adaptive or explicit reasoning effort depth ceiling (CR-010).
+      enum:
+        - auto
+        - none
+        - low
+        - medium
+        - high
+        - max
+      x-enumNames:
+        - ModelReasoningEffortAuto
+        - ModelReasoningEffortNone
+        - ModelReasoningEffortLow
+        - ModelReasoningEffortMedium
+        - ModelReasoningEffortHigh
+        - ModelReasoningEffortMax
+    ModelLockMode:
+      type: string
+      description: Account model governance lock mode (CR-010).
+      enum:
+        - unrestricted
+        - curated
+        - profile_locked
+        - cloud_auto_only
+      x-enumNames:
+        - ModelLockModeUnrestricted
+        - ModelLockModeCurated
+        - ModelLockModeProfileLocked
+        - ModelLockModeCloudAutoOnly
+    ModelCostTier:
+      type: string
+      description: Normalized relative model cost tier (CR-010).
+      enum:
+        - economy
+        - standard
+        - flagship
+        - unlimited
+      x-enumNames:
+        - ModelCostTierEconomy
+        - ModelCostTierStandard
+        - ModelCostTierFlagship
+        - ModelCostTierUnlimited
+    ModelComplexity:
+      type: string
+      description: Router-assigned task complexity tier (CR-010).
+      enum:
+        - easy
+        - medium
+        - large
+        - expert
+      x-enumNames:
+        - ModelComplexityEasy
+        - ModelComplexityMedium
+        - ModelComplexityLarge
+        - ModelComplexityExpert
+    ModelProviderScope:
+      type: string
+      description: Namespaced model execution plane (`cloud` or `local`) (CR-010).
+      enum:
+        - cloud
+        - local
+      x-enumNames:
+        - ModelProviderScopeCloud
+        - ModelProviderScopeLocal
+    ModelDecisionSource:
+      type: string
+      description: How the model selector resolved the target model (CR-010).
+      enum:
+        - direct
+        - router_fast
+        - fallback_heuristic
+      x-enumNames:
+        - ModelDecisionSourceDirect
+        - ModelDecisionSourceRouterFast
+        - ModelDecisionSourceFallbackHeuristic
+    ModelProfile:
+      type: object
+      description: Natural-language model routing profile stored in `model_profiles` (CR-010).
+      required:
+        - id
+        - scope
+        - slug
+        - name
+        - instructions
+        - fallback_model_ref
+        - default_reasoning_effort
+        - is_default
+        - locked_by_org
+        - version
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        scope:
+          $ref: '#/components/schemas/ModelProfileScope'
+        owner_user_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        slug:
+          type: string
+          maxLength: 80
+        name:
+          type: string
+          maxLength: 120
+        description:
+          type: string
+          maxLength: 1000
+        instructions:
+          type: string
+          minLength: 1
+          maxLength: 4000
+        fallback_model_ref:
+          type: string
+          maxLength: 200
+        default_reasoning_effort:
+          $ref: '#/components/schemas/ModelReasoningEffort'
+        is_default:
+          type: boolean
+        locked_by_org:
+          type: boolean
+        version:
+          type: integer
+          format: int64
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    ModelProfileList:
+      type: object
+      description: Paginated list of visible `model_profiles` records (CR-010).
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ModelProfile'
+        next_cursor:
+          type: string
+    CreateModelProfileRequest:
+      type: object
+      description: Request payload for creating a natural-language model profile (CR-010).
+      required:
+        - scope
+        - slug
+        - name
+        - instructions
+        - fallback_model_ref
+      properties:
+        scope:
+          $ref: '#/components/schemas/ModelProfileScope'
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        slug:
+          type: string
+          maxLength: 80
+        name:
+          type: string
+          maxLength: 120
+        description:
+          type: string
+          maxLength: 1000
+        instructions:
+          type: string
+          minLength: 1
+          maxLength: 4000
+        fallback_model_ref:
+          type: string
+          maxLength: 200
+        default_reasoning_effort:
+          $ref: '#/components/schemas/ModelReasoningEffort'
+        is_default:
+          type: boolean
+        locked_by_org:
+          type: boolean
+    UpdateModelProfileRequest:
+      type: object
+      description: Optimistic-concurrency partial update for a natural-language model profile (CR-010).
+      required:
+        - version
+      properties:
+        version:
+          type: integer
+          format: int64
+        slug:
+          type: string
+          maxLength: 80
+        name:
+          type: string
+          maxLength: 120
+        description:
+          type: string
+          maxLength: 1000
+        instructions:
+          type: string
+          minLength: 1
+          maxLength: 4000
+        fallback_model_ref:
+          type: string
+          maxLength: 200
+        default_reasoning_effort:
+          $ref: '#/components/schemas/ModelReasoningEffort'
+        is_default:
+          type: boolean
+        locked_by_org:
+          type: boolean
+    TestModelProfileRequest:
+      type: object
+      description: Dry-run model profile evaluation request (`POST /api/v1/model-profiles:test`, CR-010).
+      required:
+        - sample_prompt
+      properties:
+        profile_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        profile_text:
+          type: string
+          maxLength: 4000
+        fallback_model_ref:
+          type: string
+          maxLength: 200
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        sample_prompt:
+          type: string
+          maxLength: 16384
+        hints:
+          $ref: '#/components/schemas/PromptHints'
+        local_candidates:
+          type: array
+          items:
+            $ref: '#/components/schemas/SelectionCandidate'
+    AccountModelPolicy:
+      type: object
+      description: Enterprise model governance policy row stored in `account_model_policies` (CR-010).
+      required:
+        - id
+        - lock_mode
+        - allowed_modes
+        - allow_local_byok
+        - allow_custom_profile_text
+        - max_reasoning_effort
+        - max_cost_tier
+        - version
+        - updated_at
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        role_name:
+          type: string
+          maxLength: 64
+        lock_mode:
+          $ref: '#/components/schemas/ModelLockMode'
+        allowed_modes:
+          type: array
+          items:
+            $ref: '#/components/schemas/ModelRoutingMode'
+        locked_profile_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        default_cloud_model:
+          type: string
+          maxLength: 200
+        allowed_cloud_models:
+          type: array
+          items:
+            type: string
+        allowed_local_providers:
+          type: array
+          items:
+            type: string
+        allow_local_byok:
+          type: boolean
+        allow_custom_profile_text:
+          type: boolean
+        max_reasoning_effort:
+          $ref: '#/components/schemas/ModelReasoningEffort'
+        max_cost_tier:
+          $ref: '#/components/schemas/ModelCostTier'
+        updated_by:
+          type: string
+        version:
+          type: integer
+          format: int64
+        updated_at:
+          type: string
+          format: date-time
+    AccountModelPolicyBundle:
+      type: object
+      description: Account default model governance policy together with all per-bot and per-role overrides (CR-010).
+      required:
+        - items
+      properties:
+        default_policy:
+          $ref: '#/components/schemas/AccountModelPolicy'
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AccountModelPolicy'
+    PutAccountModelPolicyRequest:
+      type: object
+      description: Upsert request for the account default model governance policy or a scoped override (CR-010).
+      required:
+        - lock_mode
+      properties:
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        role_name:
+          type: string
+          maxLength: 64
+        lock_mode:
+          $ref: '#/components/schemas/ModelLockMode'
+        allowed_modes:
+          type: array
+          items:
+            $ref: '#/components/schemas/ModelRoutingMode'
+        locked_profile_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        default_cloud_model:
+          type: string
+          maxLength: 200
+        allowed_cloud_models:
+          type: array
+          items:
+            type: string
+        allowed_local_providers:
+          type: array
+          items:
+            type: string
+        allow_local_byok:
+          type: boolean
+        allow_custom_profile_text:
+          type: boolean
+        max_reasoning_effort:
+          $ref: '#/components/schemas/ModelReasoningEffort'
+        max_cost_tier:
+          $ref: '#/components/schemas/ModelCostTier'
+        version:
+          type: integer
+          format: int64
+    EffectiveModelPolicy:
+      type: object
+      description: Strictest-wins intersection of account default, bot override, and role override policies (CR-010).
+      required:
+        - lock_mode
+        - allowed_modes
+        - allow_local_byok
+        - allow_custom_profile_text
+        - max_reasoning_effort
+        - max_cost_tier
+        - applied_policy_ids
+      properties:
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        role_name:
+          type: string
+          maxLength: 64
+        lock_mode:
+          $ref: '#/components/schemas/ModelLockMode'
+        allowed_modes:
+          type: array
+          items:
+            $ref: '#/components/schemas/ModelRoutingMode'
+        locked_profile_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        default_cloud_model:
+          type: string
+          maxLength: 200
+        allowed_cloud_models:
+          type: array
+          items:
+            type: string
+        allowed_local_providers:
+          type: array
+          items:
+            type: string
+        allow_local_byok:
+          type: boolean
+        allow_custom_profile_text:
+          type: boolean
+        max_reasoning_effort:
+          $ref: '#/components/schemas/ModelReasoningEffort'
+        max_cost_tier:
+          $ref: '#/components/schemas/ModelCostTier'
+        applied_policy_ids:
+          type: array
+          items:
+            type: string
+    SelectionCandidate:
+      type: object
+      description: Unified selectable cloud or local model catalog entry (CR-010).
+      required:
+        - model_ref
+        - provider_scope
+        - provider
+        - model_id
+        - cost_tier
+      properties:
+        model_ref:
+          type: string
+        provider_scope:
+          $ref: '#/components/schemas/ModelProviderScope'
+        provider:
+          type: string
+        model_id:
+          type: string
+        display_name:
+          type: string
+        aliases:
+          type: array
+          items:
+            type: string
+        cost_tier:
+          $ref: '#/components/schemas/ModelCostTier'
+        supports_reasoning_effort:
+          type: boolean
+        supports_tools:
+          type: boolean
+        supports_vision:
+          type: boolean
+        context_window:
+          type: integer
+          format: int32
+        router_eligible:
+          type: boolean
+    SelectableModelCatalog:
+      type: object
+      description: Policy-filtered catalog of selectable cloud and local models paired with the caller's effective policy (CR-010).
+      required:
+        - items
+        - effective_policy
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/SelectionCandidate'
+        effective_policy:
+          $ref: '#/components/schemas/EffectiveModelPolicy'
+    PromptHints:
+      type: object
+      description: Lightweight structural signals describing a prompt for pre-flight routing without exposing raw secrets (CR-010).
+      properties:
+        approx_tokens:
+          type: integer
+          format: int32
+          minimum: 0
+        attachment_count:
+          type: integer
+          format: int32
+          minimum: 0
+        has_images:
+          type: boolean
+        requires_tools:
+          type: boolean
+        requires_vision:
+          type: boolean
+        recent_turn_count:
+          type: integer
+          format: int32
+          minimum: 0
+    SelectRunModelRequest:
+      type: object
+      description: F22 Step 1 request body for `POST /api/v1/bots/{botId}/runs/select` (CR-010).
+      properties:
+        conversation_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        selection:
+          $ref: '#/components/schemas/ModelSelection'
+        prompt_payload:
+          type: object
+          additionalProperties: true
+          description: Optional full prompt payload staged encrypted in short-lived Redis so Step 2A avoids re-uploading it.
+        task_excerpt:
+          type: string
+          maxLength: 4096
+        hints:
+          $ref: '#/components/schemas/PromptHints'
+        local_candidates:
+          type: array
+          items:
+            $ref: '#/components/schemas/SelectionCandidate'
+        stage_prompt:
+          type: boolean
+        stage_ttl_seconds:
+          type: integer
+          format: int32
+          minimum: 10
+          maximum: 300
+    SelectInferenceModelRequest:
+      type: object
+      description: F22 Step 1 request body for `POST /api/v1/inference/select` (CR-010).
+      properties:
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        conversation_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        selection:
+          $ref: '#/components/schemas/ModelSelection'
+        prompt_payload:
+          type: object
+          additionalProperties: true
+          description: Optional full prompt payload staged encrypted in short-lived Redis so Step 2A avoids re-uploading it.
+        task_excerpt:
+          type: string
+          maxLength: 4096
+        hints:
+          $ref: '#/components/schemas/PromptHints'
+        local_candidates:
+          type: array
+          items:
+            $ref: '#/components/schemas/SelectionCandidate'
+        stage_prompt:
+          type: boolean
+        stage_ttl_seconds:
+          type: integer
+          format: int32
+          minimum: 10
+          maximum: 300
+    SelectDecision:
+      type: object
+      description: Result of pre-flight model selection or profile dry-run (CR-010, F22 Step 1).
+      required:
+        - selection_id
+        - mode_requested
+        - resolved_target
+        - provider_scope
+        - reasoning_effort
+        - decision_source
+        - staged
+      properties:
+        selection_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        conversation_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        mode_requested:
+          $ref: '#/components/schemas/ModelRoutingMode'
+        profile_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        resolved_target:
+          type: string
+        provider_scope:
+          $ref: '#/components/schemas/ModelProviderScope'
+        provider:
+          type: string
+        model_id:
+          type: string
+        reasoning_effort:
+          $ref: '#/components/schemas/ModelReasoningEffort'
+        complexity:
+          $ref: '#/components/schemas/ModelComplexity'
+        rationale_short:
+          type: string
+        decision_source:
+          $ref: '#/components/schemas/ModelDecisionSource'
+        router_latency_ms:
+          type: integer
+          format: int32
+        staged:
+          type: boolean
+        stage_expires_at:
+          type: string
+          format: date-time
+    RunMessageBlock:
+      type: object
+      description: Structured message content block for inline conversation runs.
+      required:
+        - kind
+      properties:
+        kind:
+          type: string
+        text:
+          type: string
+        ref:
+          type: string
+        mime_type:
+          type: string
+        blob_id:
+          type: string
+        name:
+          type: string
+    CreateConversationRunRequest:
+      type: object
+      description: F22 Step 2A request body for `POST /api/v1/bots/{botId}/conversations/{conversationId}/runs` accepting either a pre-staged `selection_id` alone or an inline prompt payload (CR-010).
+      properties:
+        selection_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        prompt_payload:
+          type: object
+          additionalProperties: true
+        blocks:
+          type: array
+          items:
+            $ref: '#/components/schemas/RunMessageBlock'
+        text:
+          type: string
+        selection:
+          $ref: '#/components/schemas/ModelSelection'
+        origin:
+          type: string
+          enum:
+            - person
+            - routine
+            - outside
+        parent_run:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        hints:
+          $ref: '#/components/schemas/PromptHints'
+        local_candidates:
+          type: array
+          items:
+            $ref: '#/components/schemas/SelectionCandidate'

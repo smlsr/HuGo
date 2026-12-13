@@ -1,0 +1,330 @@
+# Contract test cases for Cloud API: model profiles, governance policies,
+# unified selectable model catalog, and F22 two-step select/run (CAP-MDL-API, 15 operations).
+cases:
+  - id: model-profiles-list-matrix
+    name: listModelProfiles allows owner/admin/member/viewer, denies approver, and isolates tenants
+    operationId: listModelProfiles
+    area: inference
+    tags: [model-profiles, CAP-MDL-API, AC-1, AC-2]
+    method: GET
+    path: /api/v1/model-profiles
+    query:
+      limit: "20"
+    allow:
+      - owner@acme.test
+      - admin@acme.test
+      - member@acme.test
+      - viewer@acme.test
+    deny:
+      - approver@acme.test
+    cross_tenant: "404"
+    expected_status: 200
+    validate_schema: true
+
+  - id: model-profiles-create-matrix
+    name: createModelProfile allows owner/admin/member (own user/bot profiles), denies viewer/approver
+    operationId: createModelProfile
+    area: inference
+    tags: [model-profiles, CAP-MDL-API, AC-1, AC-2]
+    method: POST
+    path: /api/v1/model-profiles
+    body:
+      scope: user
+      slug: fast-default
+      name: Fast Default
+      instructions: Use economy flash for quick summaries and neon for complex tasks.
+      fallback_model_ref: cloud:anthropic/claude-haiku-4-5
+      default_reasoning_effort: auto
+    allow:
+      - owner@acme.test
+      - admin@acme.test
+      - member@acme.test
+    deny:
+      - viewer@acme.test
+      - approver@acme.test
+    cross_tenant: n/a
+    expected_status: 201
+    validate_schema: true
+
+  - id: model-profiles-create-account-scope-denied-member
+    name: createModelProfile rejects scope=account from member with 403 forbidden
+    operationId: createModelProfile
+    area: inference
+    tags: [model-profiles, CAP-MDL-API, AC-2, security]
+    method: POST
+    path: /api/v1/model-profiles
+    persona: member@acme.test
+    account: acme
+    body:
+      scope: account
+      slug: member-org-attempt
+      name: Member Org Attempt
+      instructions: Prefer neon.
+      fallback_model_ref: cloud:google/gemini-4-neon
+    expected_status: 403
+    expected_json:
+      code: forbidden
+    validate_schema: true
+
+  - id: model-profiles-get-matrix
+    name: getModelProfile allows tenant readers and returns 404 cross-tenant
+    operationId: getModelProfile
+    area: inference
+    tags: [model-profiles, CAP-MDL-API, AC-2]
+    method: GET
+    path: /api/v1/model-profiles/{profileId}
+    allow:
+      - owner@acme.test
+      - admin@acme.test
+      - member@acme.test
+      - viewer@acme.test
+    deny:
+      - approver@acme.test
+    cross_tenant: "404"
+    expected_status: 200
+    validate_schema: true
+
+  - id: model-profiles-update-matrix
+    name: updateModelProfile enforces Casbin, optimistic version, and 404 cross-tenant
+    operationId: updateModelProfile
+    area: inference
+    tags: [model-profiles, CAP-MDL-API, AC-2]
+    method: PATCH
+    path: /api/v1/model-profiles/{profileId}
+    body:
+      version: 1
+      name: Updated Model Profile
+    allow:
+      - owner@acme.test
+      - admin@acme.test
+    deny:
+      - viewer@acme.test
+      - approver@acme.test
+    cross_tenant: "404"
+    expected_status: 200
+    validate_schema: true
+
+  - id: model-profiles-delete-matrix
+    name: deleteModelProfile enforces Casbin, profile_in_use lock guard, and 404 cross-tenant
+    operationId: deleteModelProfile
+    area: inference
+    tags: [model-profiles, CAP-MDL-API, AC-2]
+    method: DELETE
+    path: /api/v1/model-profiles/{profileId}
+    allow:
+      - owner@acme.test
+      - admin@acme.test
+    deny:
+      - viewer@acme.test
+      - approver@acme.test
+    cross_tenant: "404"
+    expected_status: 204
+
+  - id: model-profiles-test-matrix
+    name: testModelProfile runs dry-run classification without staging or receipts
+    operationId: testModelProfile
+    area: inference
+    tags: [model-profiles, CAP-MDL-API, AC-2]
+    method: POST
+    path: /api/v1/model-profiles:test
+    body:
+      profile_text: Use haiku for short tasks and neon for architecture proofs.
+      fallback_model_ref: cloud:anthropic/claude-haiku-4-5
+      sample_prompt: Summarize this meeting note in 3 bullets.
+    allow:
+      - owner@acme.test
+      - admin@acme.test
+      - member@acme.test
+      - viewer@acme.test
+    deny:
+      - approver@acme.test
+    cross_tenant: n/a
+    expected_status: 200
+    validate_schema: true
+
+  - id: model-policy-get-matrix
+    name: getAccountModelPolicy allows owner/admin/member/viewer and denies approver
+    operationId: getAccountModelPolicy
+    area: inference
+    tags: [model-policy, CAP-MDL-API, AC-4]
+    method: GET
+    path: /api/v1/model-policy
+    allow:
+      - owner@acme.test
+      - admin@acme.test
+      - member@acme.test
+      - viewer@acme.test
+    deny:
+      - approver@acme.test
+    cross_tenant: n/a
+    expected_status: 200
+    validate_schema: true
+
+  - id: model-policy-put-matrix
+    name: putAccountModelPolicy allows owner/admin only and denies member/viewer/approver
+    operationId: putAccountModelPolicy
+    area: inference
+    tags: [model-policy, CAP-MDL-API, AC-4]
+    method: PUT
+    path: /api/v1/model-policy
+    body:
+      lock_mode: curated
+      allowed_modes:
+        - cloud
+        - profile
+        - manual
+      max_cost_tier: flagship
+      allow_local_byok: true
+    allow:
+      - owner@acme.test
+      - admin@acme.test
+    deny:
+      - member@acme.test
+      - viewer@acme.test
+      - approver@acme.test
+    cross_tenant: n/a
+    expected_status: 200
+    validate_schema: true
+
+  - id: model-policy-delete-override-matrix
+    name: deleteAccountModelPolicyOverride allows owner/admin only and returns 404 cross-tenant
+    operationId: deleteAccountModelPolicyOverride
+    area: inference
+    tags: [model-policy, CAP-MDL-API, AC-4]
+    method: DELETE
+    path: /api/v1/model-policy/overrides/{overrideId}
+    allow:
+      - owner@acme.test
+      - admin@acme.test
+    deny:
+      - member@acme.test
+      - viewer@acme.test
+      - approver@acme.test
+    cross_tenant: "404"
+    expected_status: 204
+
+  - id: model-policy-effective-matrix
+    name: getEffectiveModelPolicy resolves strictest-wins effective policy for caller
+    operationId: getEffectiveModelPolicy
+    area: inference
+    tags: [model-policy, CAP-MDL-API, AC-4]
+    method: GET
+    path: /api/v1/model-policy/effective
+    allow:
+      - owner@acme.test
+      - admin@acme.test
+      - member@acme.test
+      - viewer@acme.test
+    deny:
+      - approver@acme.test
+    cross_tenant: "404"
+    expected_status: 200
+    validate_schema: true
+
+  - id: models-catalog-list-matrix
+    name: listSelectableModels returns policy-filtered cloud/local catalog and effective policy banner
+    operationId: listSelectableModels
+    area: inference
+    tags: [model-catalog, CAP-MDL-API, AC-4]
+    method: GET
+    path: /api/v1/models/catalog
+    allow:
+      - owner@acme.test
+      - admin@acme.test
+      - member@acme.test
+      - viewer@acme.test
+    deny:
+      - approver@acme.test
+    cross_tenant: "404"
+    expected_status: 200
+    validate_schema: true
+
+  - id: runs-select-f22-step1-matrix
+    name: selectRunModel resolves model, mints conversation_id, stages encrypted prompt, and denies viewer/approver
+    operationId: selectRunModel
+    area: inference
+    tags: [model-select, f22, CAP-MDL-API, AC-3]
+    method: POST
+    path: /api/v1/bots/{botId}/runs/select
+    body:
+      selection:
+        mode: cloud
+        reasoning_effort: auto
+      task_excerpt: Summarize Q4 sales numbers.
+      prompt_payload:
+        text: Summarize Q4 sales numbers.
+      stage_prompt: true
+    allow:
+      - owner@acme.test
+      - admin@acme.test
+      - member@acme.test
+    deny:
+      - viewer@acme.test
+      - approver@acme.test
+    cross_tenant: "404"
+    expected_status: 200
+    validate_schema: true
+
+  - id: inference-select-matrix
+    name: selectInferenceModel resolves model for standalone inference callers
+    operationId: selectInferenceModel
+    area: inference
+    tags: [model-select, f22, CAP-MDL-API, AC-3]
+    method: POST
+    path: /api/v1/inference/select
+    body:
+      selection:
+        mode: cloud
+      task_excerpt: Draft release note.
+      stage_prompt: false
+    allow:
+      - owner@acme.test
+      - admin@acme.test
+      - member@acme.test
+    deny:
+      - viewer@acme.test
+      - approver@acme.test
+    cross_tenant: "404"
+    expected_status: 200
+    validate_schema: true
+
+  - id: inference-selections-evict-matrix
+    name: evictStagedSelection evicts caller staged entry (204) and returns 404 cross-tenant
+    operationId: evictStagedSelection
+    area: inference
+    tags: [model-select, f22, CAP-MDL-API, AC-3]
+    method: DELETE
+    path: /api/v1/inference/selections/{selectionId}
+    allow:
+      - owner@acme.test
+      - admin@acme.test
+      - member@acme.test
+    deny:
+      - viewer@acme.test
+      - approver@acme.test
+    cross_tenant: "404"
+    expected_status: 204
+
+  - id: conversation-runs-create-f22-step2a-matrix
+    name: createConversationRun starts run from selection_id or inline prompt (200 live or 202 queued)
+    operationId: createConversationRun
+    area: inference
+    tags: [model-select, f22, CAP-MDL-API, AC-3]
+    method: POST
+    path: /api/v1/bots/{botId}/conversations/{conversationId}/runs
+    body:
+      text: Execute Q4 report
+      selection:
+        mode: cloud
+    allow:
+      - owner@acme.test
+      - admin@acme.test
+      - member@acme.test
+    deny:
+      - viewer@acme.test
+      - approver@acme.test
+    cross_tenant: "404"
+    expected_statuses:
+      - 200
+      - 202
+    validate_schema: true

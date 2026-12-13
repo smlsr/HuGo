@@ -1096,9 +1096,9 @@ func TestAC4_LocalAPIContractsResumeCancelAuthzAndIdempotency(t *testing.T) {
 		}
 
 		// Unimplemented non-local planned route still returns 501 problem+json.
-		rPlan, bPlan := reqJSON(http.MethodGet, "/api/v1/billing/balance", nil)
+		rPlan, bPlan := reqJSON(http.MethodGet, "/api/v1/platform/otel/status", nil)
 		if rPlan.StatusCode != http.StatusNotImplemented {
-			t.Fatalf("planned billing route status=%d, want 501; body=%s", rPlan.StatusCode, bPlan)
+			t.Fatalf("planned platform otel status route status=%d, want 501; body=%s", rPlan.StatusCode, bPlan)
 		}
 	})
 
@@ -1262,13 +1262,13 @@ func TestAC4_LocalAPIContractsResumeCancelAuthzAndIdempotency(t *testing.T) {
 		}
 
 		// Still-planned operations continue returning 501 problem+json not_implemented.
-		plannedReq := httptest.NewRequest(http.MethodGet, "http://hugod.local/api/v1/billing/balance", nil)
+		plannedReq := httptest.NewRequest(http.MethodGet, "http://hugod.local/api/v1/platform/otel/status", nil)
 		plannedReq = plannedReq.WithContext(app.WithTransport(plannedReq.Context(), app.TransportSocket))
 		plannedReq.Header.Set("Authorization", "Bearer "+a.InstallToken())
 		plannedRec := httptest.NewRecorder()
 		a.Router().ServeHTTP(plannedRec, plannedReq)
 		if plannedRec.Code != http.StatusNotImplemented {
-			t.Fatalf("real app GET /api/v1/billing/balance status = %d, want 501; body=%s", plannedRec.Code, plannedRec.Body.String())
+			t.Fatalf("real app GET /api/v1/platform/otel/status status = %d, want 501; body=%s", plannedRec.Code, plannedRec.Body.String())
 		}
 
 		if err := a.Close(ctx); err != nil {

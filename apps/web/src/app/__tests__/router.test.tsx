@@ -88,6 +88,8 @@ const FULL_PERMISSIONS: readonly PermissionCheck[] = [
   { obj: 'member', act: 'read' },
   { obj: 'oidc_provider', act: 'admin' },
   { obj: 'policy', act: 'read' },
+  { obj: 'token_policy', act: 'read' },
+  { obj: 'token_policy', act: 'admin' },
   { obj: 'registry', act: 'read' },
   { obj: 'platform', act: 'read' },
 ];
@@ -160,6 +162,25 @@ function createStubFetch(handlers?: {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
       });
+    }
+    if (url.pathname === '/api/v1/token-policies') {
+      return new Response(
+        JSON.stringify({
+          items: [
+            {
+              token_class: 'web_session',
+              access_ttl_seconds: 900,
+              max_lifetime_seconds: 2592000,
+              idle_expiry_seconds: 604800,
+              reauth_notify_before_seconds: 300,
+              platform_min_access_ttl_seconds: 60,
+              platform_max_lifetime_seconds: 7776000,
+              updated_at: '2026-12-12T12:00:00Z',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
     }
     return new Response(JSON.stringify({}), {
       status: 404,
