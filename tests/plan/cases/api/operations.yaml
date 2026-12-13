@@ -20,6 +20,13 @@ cases:
   - anonymous
   deny: []
   cross_tenant: n/a
+- operationId: passwordLogin
+  method: POST
+  path: /api/v1/auth/password/login
+  allow:
+  - anonymous
+  deny: []
+  cross_tenant: n/a
 - operationId: chooseAccount
   method: POST
   path: /api/v1/auth/choose-account
@@ -2330,6 +2337,17 @@ cases:
 - operationId: updateMyProfile
   method: PATCH
   path: /api/v1/me/profile
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: n/a
+- operationId: changeMyPassword
+  method: PUT
+  path: /api/v1/me/password
   allow:
   - owner
   - admin
