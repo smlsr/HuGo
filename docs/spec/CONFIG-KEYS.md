@@ -5,7 +5,16 @@ Precedence: flag > environment > `config/<env>.env` > default. Secrets come only
 | Key | Default | Scope | Secret |
 | --- | --- | --- | --- |
 | `HUGO_ENV` | `local` | all | no |
-| `HUGO_BASE_URL` | `https://hugo.localtest.me` | all | no |
+| `HUGO_BASE_URL` | `https://hugo.localtest.me` locally; `https://<site_domain>` in cloud (Helm `global.baseUrl`, else from `global.siteDomain`; `CR-019`). OIDC callback = `HUGO_BASE_URL` + `/api/v1/auth/sso/callback` | all | no |
+| `HUGO_API_BASE_URL` | `https://<api host>` (the site domain unless `edge.hosts.api` is set; Helm `global.apiBaseUrl` overrides; `CR-019`) | cloud | no |
+| `SITE_DOMAIN` → `TF_VAR_site_domain` / `var.site_domain` → Helm `global.siteDomain` | `hugoai.smldev.net` (cloud; local is `hugo.localtest.me`). One public hostname for certificate, load balancer hosts, URLs, CORS and OIDC callback; `make set-domain` changes it (`CR-019`, `D-078`) | deploy | no |
+| `edge_host_overrides` (Terraform) / `edge.hosts.{app,api,otlp}` (Helm) | empty: every role on `site_domain` (`CR-019`) | deploy | no |
+| `edge_manage_dns_zone` (Terraform) | `false`: external DNS, one `A` record, load-balancer-authorized certificate; `true` creates/uses a Cloud DNS zone (`CR-019`) | deploy | no |
+| `edge_enable_cloud_armor`, `edge_armor_rate_limit_per_minute` (Terraform) / `edge.securityPolicyName` (Helm) | `true`, `1200`, `hugo-<env>-edge-armor` (`CR-019`) | deploy | no |
+| `RELEASE_EDGE_IP` (`make cloud-down`) | `0`: keep `hugo-<env>-edge-ip` so the published `A` record stays valid (`CR-019`) | deploy | no |
+| `DNS_WAIT_SEC` (`make set-domain`) | `0`: print `make ready ENV=<env>` instead of waiting for DNS (`CR-019`) | deploy | no |
+| `CLOUD_SEED` (`make cloud-up ENV=dev`) | unset: auto-seeds only when `SITE_DOMAIN` is unset or `hugo.localtest.me`; `0` skips automatic `cloud-seed` (default for non-local `SITE_DOMAIN` so `281-google-oidc-preset.yaml` never overwrites cloud Google OIDC), `1` forces `cloud-seed` (`CR-019`) | deploy | no |
+| `OPERATOR_EMAIL` (`make cloud-ip`, `edge-ip.yml` input `operator_email`) | empty; stored only in operator/CI Secret Manager record `hugo-<env>-bootstrap-operator` read via `gcloud`, not by `hugo-cloud-api` (`CR-019`, G-055) | deploy | no |
 | `DATABASE_URL` | compose Postgres | cloud | yes |
 | `REDIS_URL` | compose Redis | cloud | yes |
 | `BLOBS_BUCKET`, `RELEASES_BUCKET`, `PLUGINS_BUCKET` | local fake-gcs buckets | cloud | no |
@@ -14,9 +23,9 @@ Precedence: flag > environment > `config/<env>.env` > default. Secrets come only
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://hugo-otel-collector:4317` | all | no |
 | `health.public_detail` | `true` (dev, qa, staging, uat), `false` (prod) | cloud | no |
 | `fleet.endpoints` | internal service names (JSON service → base URL) | cloud | no |
-| `HUGO_PUBLIC_PORTAL_URL` | `https://hugoai.smldev.net` (CR-016) | cloud | no |
+| `HUGO_PUBLIC_PORTAL_URL` | `HUGO_BASE_URL`, i.e. `https://<site_domain>` (`https://hugoai.smldev.net`; CR-016, CR-019) | cloud | no |
 | `HUGO_PUBLIC_DOWNLOADS_BASE_URL` | `https://downloads.hugoai.smldev.net` (CR-016) | cloud | no |
-| `HUGO_PUBLIC_CORS_ORIGINS` | `https://hugo.smldev.net` (non-prod also allows `https://*.pages.dev`; CR-016) | cloud | no |
+| `HUGO_PUBLIC_CORS_ORIGINS` | `https://hugo.smldev.net https://<site_domain>` (non-prod also allows `https://*.pages.dev`; CR-016, CR-019) | cloud | no |
 | `HUGO_RELEASES_MANIFEST_PATH` | embedded `config/releases/manifest.yaml` when unset (CR-016) | cloud | no |
 | `BUILD_NUMBER`, `COMMIT_HASH`, `RELEASE_SHA`, `BUILD_DATE` | build env only (VERSIONING.md) | build | no |
 | `inference.bifrost_url` | `http://hugo-bifrost:8080` | cloud | no |

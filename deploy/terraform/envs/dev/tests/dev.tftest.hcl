@@ -57,7 +57,7 @@ mock_provider "google" {
       id = "projects/demo-hugo-proj/locations/global/dnsAuthorizations/mock-auth"
       dns_resource_record = [
         {
-          name = "_acme-challenge.dev.hugo.example.com."
+          name = "_acme-challenge.hugoai.smldev.net."
           type = "CNAME"
           data = "mock.authorize.certificatemanager.goog."
         }
@@ -150,13 +150,23 @@ run "AC1_dev_env_composes_foundation_data_and_gke_modules" {
   }
 
   assert {
-    condition     = output.edge_static_ip_name == "hugo-dev-edge-ip" && output.edge_dns_zone_name == "hugo-dev-zone" && can(regex("^hugo-dev-edge-cert-[0-9a-f]{8}$", output.edge_certificate_name)) && output.edge_certificate_map_name == "hugo-dev-cert-map"
-    error_message = "Expected dev environment edge static IP, DNS zone, hashed certificate name, and certificate map."
+    condition     = output.edge_static_ip_name == "hugo-dev-edge-ip" && output.edge_dns_mode == "external" && output.edge_dns_zone_name == null && can(regex("^hugo-dev-edge-cert-[0-9a-f]{8}$", output.edge_certificate_name)) && output.edge_certificate_map_name == "hugo-dev-cert-map" && output.edge_security_policy_name == "hugo-dev-edge-armor"
+    error_message = "Expected dev environment edge static IP in external DNS mode (no Cloud DNS zone), hashed certificate name, certificate map, and Cloud Armor policy."
   }
 
   assert {
-    condition     = output.edge_hosts["app"] == "app.dev.hugo.example.com" && output.edge_hosts["api"] == "api.dev.hugo.example.com" && output.edge_hosts["otlp"] == "otlp.dev.hugo.example.com"
-    error_message = "Expected dev environment edge hosts app., api., and otlp."
+    condition     = output.site_domain == "hugoai.smldev.net" && output.public_base_url == "https://hugoai.smldev.net" && output.edge_public_ip == "34.111.222.10" && output.edge_domain == "hugoai.smldev.net"
+    error_message = "Expected dev environment to default site_domain to hugoai.smldev.net and publish the edge public IP."
+  }
+
+  assert {
+    condition     = output.edge_hosts["app"] == "hugoai.smldev.net" && output.edge_hosts["api"] == "hugoai.smldev.net" && output.edge_hosts["otlp"] == "hugoai.smldev.net"
+    error_message = "Expected every dev edge role to serve on the single site domain."
+  }
+
+  assert {
+    condition     = length(output.required_dns_records) == 1 && output.required_dns_records[0].type == "A" && output.required_dns_records[0].name == "hugoai.smldev.net" && output.required_dns_records[0].value == "34.111.222.10"
+    error_message = "Expected exactly one required external DNS record: A hugoai.smldev.net -> edge public IP."
   }
 
   assert {
@@ -167,6 +177,33 @@ run "AC1_dev_env_composes_foundation_data_and_gke_modules" {
   assert {
     condition     = output.cloudbuild_enabled_apis == tolist(["cloudbuild.googleapis.com"]) && output.cloudbuild_bucket_name == "demo-hugo-proj-hugo-ci-cache" && output.cloudbuild_bucket_url == "gs://demo-hugo-proj-hugo-ci-cache" && output.cloudbuild_worker_service_account_email != ""
     error_message = "Expected dev environment module.cloudbuild to enable cloudbuild.googleapis.com, provision demo-hugo-proj-hugo-ci-cache, and export worker SA."
+  }
+}
+
+run "AC1_dev_env_site_domain_is_one_variable" {
+  command = plan
+
+  variables {
+    site_domain = "hugo.example.org"
+  }
+
+  assert {
+    condition     = output.site_domain == "hugo.example.org" && output.public_base_url == "https://hugo.example.org" && output.edge_hosts["app"] == "hugo.example.org" && output.edge_hosts["api"] == "hugo.example.org" && output.edge_static_ip_name == "hugo-dev-edge-ip"
+    error_message = "Expected changing only site_domain to move every edge host and keep the static IP."
+  }
+}
+
+run "AC1_dev_env_wires_edge_dns_zone_domain_with_trailing_dot" {
+  command = plan
+
+  variables {
+    edge_manage_dns_zone = true
+    edge_dns_zone_domain = "smldev.net."
+  }
+
+  assert {
+    condition     = output.edge_dns_mode == "cloud-dns" && output.edge_dns_zone_name == "hugo-dev-zone" && module.edge.dns_zone_name == "hugo-dev-zone"
+    error_message = "Expected edge_dns_zone_domain to wire through dev into module.edge in Cloud DNS mode."
   }
 }
 

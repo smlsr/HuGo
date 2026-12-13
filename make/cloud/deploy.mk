@@ -5,7 +5,7 @@ deploy: ## Deploy release REL=<build|hash|version|latest> to ENV=<env> with tier
 	env_name="$${ENV:-}"; \
 	rel_val="$${REL:-}"; \
 	if [ -z "$${env_name}" ] || [ -z "$${rel_val}" ]; then \
-		echo "usage: make deploy ENV=<env> REL=<build number|short hash|5-part version|latest> [PROJECT=<gcp-project-id>] [REGION=<region>] [RELEASE_BUCKET=<bucket>] [TF_DIR=<dir>|TF_ENVS_DIR=<dir>] [DRY_RUN=0|1]" >&2; \
+		echo "usage: make deploy ENV=<env> REL=<build number|short hash|5-part version|latest> [PROJECT=<gcp-project-id>] [REGION=<region>] [RELEASE_BUCKET=<bucket>] [SITE_DOMAIN=<host>] [TF_DIR=<dir>|TF_ENVS_DIR=<dir>] [DRY_RUN=0|1]" >&2; \
 		exit 2; \
 	fi; \
 	args=(--env "$${env_name}" --rel "$${rel_val}"); \
@@ -20,11 +20,13 @@ deploy: ## Deploy release REL=<build|hash|version|latest> to ENV=<env> with tier
 	if [ -n "$${NAMESPACE:-}" ]; then args+=(--namespace "$${NAMESPACE}"); fi; \
 	if [ -n "$${API_URL:-}" ]; then args+=(--api-url "$${API_URL}"); fi; \
 	if [ -n "$${WEB_URL:-}" ]; then args+=(--web-url "$${WEB_URL}"); fi; \
+	if [ -n "$${SITE_DOMAIN:-}" ]; then args+=(--site-domain "$${SITE_DOMAIN}"); fi; \
 	if [ -n "$${PARITY_TIMEOUT_SEC:-}" ]; then args+=(--parity-timeout "$${PARITY_TIMEOUT_SEC}"); fi; \
 	if [ -n "$${PARITY_POLL_INTERVAL_SEC:-}" ]; then args+=(--parity-interval "$${PARITY_POLL_INTERVAL_SEC}"); fi; \
 	if [ -n "$${HELM_TIMEOUT:-}" ]; then args+=(--helm-timeout "$${HELM_TIMEOUT}"); fi; \
 	if [ -n "$${DEPLOY_SMOKE_CMD:-$${SMOKE_CMD:-}}" ]; then args+=(--smoke-cmd "$${DEPLOY_SMOKE_CMD:-$${SMOKE_CMD}}"); fi; \
 	if [ "$${SKIP_SMOKE:-0}" = "1" ]; then args+=(--skip-smoke); fi; \
+	if [ "$${SKIP_PUBLIC_SMOKE:-0}" = "1" ]; then args+=(--skip-public-smoke); fi; \
 	if [ -n "$${BIFROST_IMAGE:-}" ]; then args+=(--bifrost-image "$${BIFROST_IMAGE}"); fi; \
 	if [ -n "$${BIFROST_CONFIG:-}" ]; then args+=(--bifrost-config "$${BIFROST_CONFIG}"); fi; \
 	if [ "$${NO_IMPERSONATE:-$${DEPLOY_NO_IMPERSONATE:-0}}" = "1" ]; then args+=(--no-impersonate); fi; \
@@ -95,7 +97,7 @@ cloud-up: ## Stand up ENV=<env> end to end: tf-apply, kube, secrets, vertex, dep
 	tf_skip_init="$${TF_SKIP_INIT:-0}"; \
 	tf_plan_file="$${TF_PLAN_FILE:-}"; \
 	if [ -z "$${env_name}" ]; then \
-		echo "usage: make cloud-up ENV=<env> [PROJECT=<gcp-project-id>] [REGION=us-central1] [REL=latest]" >&2; \
+		echo "usage: make cloud-up ENV=<env> [PROJECT=<gcp-project-id>] [REGION=us-central1] [REL=latest] [SITE_DOMAIN=<host>] [CLOUD_SEED=0|1]" >&2; \
 		exit 2; \
 	fi; \
 	if [[ ! "$${env_name}" =~ ^[a-z0-9-]+$$ ]]; then \
@@ -106,6 +108,10 @@ cloud-up: ## Stand up ENV=<env> end to end: tf-apply, kube, secrets, vertex, dep
 		echo "error: invalid REGION '$${region}'" >&2; \
 		exit 2; \
 	fi; \
+	case "$${CLOUD_SEED:-}" in \
+		""|0|1) ;; \
+		*) echo "error: invalid CLOUD_SEED '$${CLOUD_SEED}' (expected 0 or 1)" >&2; exit 2 ;; \
+	esac; \
 	env_dir="$${tf_envs_dir}/$${env_name}"; \
 	backend_file="$${env_dir}/backend.hcl"; \
 	project="$${explicit_project}"; \
@@ -190,6 +196,16 @@ cloud-up: ## Stand up ENV=<env> end to end: tf-apply, kube, secrets, vertex, dep
 				"-backend-config=bucket=$${expected_bucket}" \
 				"-backend-config=prefix=$${expected_prefix}"; \
 		fi; \
+		if [ -z "$${tf_plan_file}" ]; then \
+			site_domain="$$(bash scripts/cloud/site_domain.sh --dir "$${env_dir}" --tf-bin "$${tf_bin}")"; \
+			if [ -n "$${site_domain}" ]; then \
+				export TF_VAR_site_domain="$${site_domain}"; \
+				echo "cloud-up: site_domain=$${site_domain}"; \
+			fi; \
+			if [ -f scripts/cloud/adopt-edge.sh ]; then \
+				bash scripts/cloud/adopt-edge.sh --dir "$${env_dir}" --project "$${project}" --env "$${env_name}" --tf-bin "$${tf_bin}" --gcloud-bin "$${gcloud_bin}"; \
+			fi; \
+		fi; \
 		if [ -z "$${tf_plan_file}" ] && [ -f scripts/cloud/adopt-cloudbuild.sh ]; then \
 			bash scripts/cloud/adopt-cloudbuild.sh --dir "$${env_dir}" --project "$${project}" --tf-bin "$${tf_bin}" --gcloud-bin "$${gcloud_bin}"; \
 		fi; \
@@ -248,8 +264,28 @@ cloud-up: ## Stand up ENV=<env> end to end: tf-apply, kube, secrets, vertex, dep
 	if [ -z "$${VERTEX_QUOTA_PROJECT_ID:-}" ] && [ -n "$${tf_vertex_quota}" ]; then vertex_vars+=(VERTEX_QUOTA_PROJECT_ID="$${tf_vertex_quota}"); fi; \
 	$(MAKE) --no-print-directory vertex "$${vertex_vars[@]}" "$${id_vars[@]}"; \
 	bifrost_cfg="$${BIFROST_CONFIG_OUT:-deploy/bifrost/config.rendered.json}"; \
-	$(MAKE) --no-print-directory deploy ENV="$${env_name}" REL="$${rel_val}" TF_DIR="$${env_dir}" BIFROST_CONFIG="$${bifrost_cfg}" "$${id_vars[@]}" $${scope_vars[@]+"$${scope_vars[@]}"}; \
+	deploy_extra=(); \
+	if [ "$${SKIP_PUBLIC_SMOKE:-0}" = "1" ]; then deploy_extra+=(SKIP_PUBLIC_SMOKE=1); fi; \
+	$(MAKE) --no-print-directory deploy ENV="$${env_name}" REL="$${rel_val}" TF_DIR="$${env_dir}" BIFROST_CONFIG="$${bifrost_cfg}" "$${id_vars[@]}" $${deploy_extra[@]+"$${deploy_extra[@]}"} $${scope_vars[@]+"$${scope_vars[@]}"}; \
+	effective_site_domain="$${SITE_DOMAIN:-$${TF_VAR_site_domain:-}}"; \
+	if [ -z "$${effective_site_domain}" ] && [ -f scripts/cloud/site_domain.sh ] && command -v "$${tf_bin}" >/dev/null 2>&1; then \
+		effective_site_domain="$$(bash scripts/cloud/site_domain.sh --dir "$${env_dir}" --tf-bin "$${tf_bin}" 2>/dev/null || true)"; \
+	fi; \
+	run_cloud_seed=0; \
 	if [ "$${env_name}" = "dev" ] && [ "$${SKIP_SEED:-0}" != "1" ]; then \
+		case "$${CLOUD_SEED:-}" in \
+			1) run_cloud_seed=1 ;; \
+			0) run_cloud_seed=0 ;; \
+			"") \
+				if [ -z "$${effective_site_domain}" ] || [ "$${effective_site_domain}" = "hugo.localtest.me" ]; then \
+					run_cloud_seed=1; \
+				else \
+					echo "cloud-up: skipping automatic cloud-seed for custom SITE_DOMAIN=$${effective_site_domain} (pass CLOUD_SEED=1 or run make cloud-seed ENV=dev explicitly for local-fixture dev seeds)"; \
+				fi ;; \
+			*) echo "error: invalid CLOUD_SEED '$${CLOUD_SEED}' (expected 0 or 1)" >&2; exit 2 ;; \
+		esac; \
+	fi; \
+	if [ "$${run_cloud_seed}" = "1" ]; then \
 		$(MAKE) --no-print-directory cloud-seed ENV="$${env_name}" TF_DIR="$${env_dir}" "$${id_vars[@]}" $${scope_vars[@]+"$${scope_vars[@]}"}; \
 	fi; \
 	if [ "$${SKIP_READY:-0}" != "1" ]; then \
@@ -270,7 +306,7 @@ cloud-up: ## Stand up ENV=<env> end to end: tf-apply, kube, secrets, vertex, dep
 		bash scripts/deploy/cloud_ready.sh "$${ready_args[@]}"; \
 	fi
 
-cloud-down: ## Tear down Helm release and Terraform infrastructure for ENV=<env>
+cloud-down: ## Tear down Helm release and Terraform infrastructure for ENV=<env> (keeps the edge IP unless RELEASE_EDGE_IP=1)
 	@set -euo pipefail; \
 	env_name="$${ENV:-}"; \
 	explicit_project="$${PROJECT:-}"; \
@@ -282,7 +318,7 @@ cloud-down: ## Tear down Helm release and Terraform infrastructure for ENV=<env>
 	namespace="$${NAMESPACE:-hugo}"; \
 	tf_auto_approve="$${TF_AUTO_APPROVE:-1}"; \
 	if [ -z "$${env_name}" ]; then \
-		echo "usage: make cloud-down ENV=<env> [PROJECT=<gcp-project-id>] [REGION=<region>] [TF_AUTO_APPROVE=1|0]" >&2; \
+		echo "usage: make cloud-down ENV=<env> [PROJECT=<gcp-project-id>] [REGION=<region>] [TF_AUTO_APPROVE=1|0] [RELEASE_EDGE_IP=0|1]" >&2; \
 		exit 2; \
 	fi; \
 	if [[ ! "$${env_name}" =~ ^[a-z0-9-]+$$ ]]; then \
@@ -400,6 +436,13 @@ cloud-down: ## Tear down Helm release and Terraform infrastructure for ENV=<env>
 			); \
 		fi; \
 		"$${tf_bin}" -chdir="$${env_dir}" "$${init_args[@]}"; \
+	fi; \
+	site_domain="$$(bash scripts/cloud/site_domain.sh --dir "$${env_dir}" --tf-bin "$${tf_bin}")"; \
+	if [ -n "$${site_domain}" ]; then export TF_VAR_site_domain="$${site_domain}"; fi; \
+	edge_ip_addr="module.edge.google_compute_global_address.edge"; \
+	if [ "$${RELEASE_EDGE_IP:-0}" != "1" ] && "$${tf_bin}" -chdir="$${env_dir}" state list 2>/dev/null | grep -Fxq "$${edge_ip_addr}"; then \
+		echo "cloud-down: keeping static IP hugo-$${env_name}-edge-ip so the published DNS A record stays valid (RELEASE_EDGE_IP=1 releases it)"; \
+		"$${tf_bin}" -chdir="$${env_dir}" state rm "$${edge_ip_addr}" >/dev/null; \
 	fi; \
 	destroy_args=(destroy -input=false); \
 	if [ "$${tf_auto_approve}" = "1" ]; then destroy_args+=(-auto-approve); fi; \

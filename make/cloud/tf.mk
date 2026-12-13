@@ -211,6 +211,14 @@ tf-plan: ## Run Terraform plan for ENV impersonating hugo-installer
 			"$${tf_bin}" -chdir="$${env_dir}" "$${init_args[@]}"; \
 		fi; \
 	fi; \
+	site_domain="$$(bash scripts/cloud/site_domain.sh --dir "$${env_dir}" --tf-bin "$${tf_bin}")"; \
+	if [ -n "$${site_domain}" ]; then \
+		export TF_VAR_site_domain="$${site_domain}"; \
+		echo "tf: site_domain=$${site_domain}"; \
+	fi; \
+	if [ -f scripts/cloud/adopt-edge.sh ]; then \
+		bash scripts/cloud/adopt-edge.sh --dir "$${env_dir}" --project "$${project}" --env "$${env_name}" --tf-bin "$${tf_bin}"; \
+	fi; \
 	if [ -f scripts/cloud/adopt-cloudbuild.sh ]; then \
 		bash scripts/cloud/adopt-cloudbuild.sh --dir "$${env_dir}" --project "$${project}" --tf-bin "$${tf_bin}"; \
 	fi; \
@@ -238,7 +246,7 @@ tf-apply: ## Run Terraform apply for ENV impersonating hugo-installer
 	tf_auto_approve="$${TF_AUTO_APPROVE:-1}"; \
 	tf_plan_file="$${TF_PLAN_FILE:-}"; \
 	if [ -z "$${env_name}" ]; then \
-		echo "usage: make tf-apply ENV=<env> [PROJECT=<gcp-project-id>] [REGION=<region>] [TF_AUTO_APPROVE=1|0] [TF_PLAN_FILE=<file>]" >&2; \
+		echo "usage: make tf-apply ENV=<env> [PROJECT=<gcp-project-id>] [REGION=<region>] [SITE_DOMAIN=<host>] [TF_AUTO_APPROVE=1|0] [TF_PLAN_FILE=<file>]" >&2; \
 		exit 2; \
 	fi; \
 	if [[ ! "$${env_name}" =~ ^[a-z0-9-]+$$ ]]; then \
@@ -341,6 +349,16 @@ tf-apply: ## Run Terraform apply for ENV impersonating hugo-installer
 				); \
 			fi; \
 			"$${tf_bin}" -chdir="$${env_dir}" "$${init_args[@]}"; \
+		fi; \
+	fi; \
+	if [ -z "$${tf_plan_file}" ]; then \
+		site_domain="$$(bash scripts/cloud/site_domain.sh --dir "$${env_dir}" --tf-bin "$${tf_bin}")"; \
+		if [ -n "$${site_domain}" ]; then \
+			export TF_VAR_site_domain="$${site_domain}"; \
+			echo "tf: site_domain=$${site_domain}"; \
+		fi; \
+		if [ -f scripts/cloud/adopt-edge.sh ]; then \
+			bash scripts/cloud/adopt-edge.sh --dir "$${env_dir}" --project "$${project}" --env "$${env_name}" --tf-bin "$${tf_bin}"; \
 		fi; \
 	fi; \
 	if [ -z "$${tf_plan_file}" ] && [ -f scripts/cloud/adopt-cloudbuild.sh ]; then \

@@ -43,11 +43,16 @@ Options:
   --namespace <ns>               Kubernetes namespace (default: hugo, or from Terraform outputs)
   --api-url <url>                Override API base URL for tier-parity (/api/v1/healthz?all=true)
   --web-url <url>                Override Web base URL for smoke suite
+  --site-domain <host>           Public site hostname (or SITE_DOMAIN); must equal Terraform's site_domain
+                                 output (run `make set-domain ENV=<env> SITE_DOMAIN=<host>` to change it)
   --parity-timeout <sec>         Tier-parity timeout in seconds (default: 600 = 10 minutes)
   --parity-interval <sec>        Tier-parity poll interval in seconds (default: 5)
   --helm-timeout <duration>      Helm wait/rollback timeout (default: 10m)
   --smoke-cmd <cmd>              Override the built-in post-parity cloud smoke check
   --skip-smoke                   Skip post-parity smoke suite
+  --skip-public-smoke            Verify tier-parity via in-cluster kubectl proxy and skip public HTTPS
+                                 edge smoke (used during pre-DNS/pre-TLS domain cutovers so Terraform
+                                 and Gateway updates do not roll back while DNS/TLS provisions)
   --bifrost-image <ref>          Override Bifrost image (@sha256:<64hex>) for values.sh
   --bifrost-config <file>        Rendered Bifrost Vertex JSON passed via --set-file workloads.bifrost.configJson
                                  (else VERTEX_MODELS_FILE, which must be readable, then
@@ -77,11 +82,13 @@ RELEASE_NAME="${HELM_RELEASE:-hugo}"
 NAMESPACE="${NAMESPACE:-}"
 API_URL="${API_URL:-}"
 WEB_URL="${WEB_URL:-}"
+SITE_DOMAIN="${SITE_DOMAIN:-}"
 PARITY_TIMEOUT_SEC="${PARITY_TIMEOUT_SEC:-600}"
 PARITY_POLL_INTERVAL_SEC="${PARITY_POLL_INTERVAL_SEC:-5}"
 HELM_TIMEOUT="${HELM_TIMEOUT:-10m}"
 SMOKE_CMD="${DEPLOY_SMOKE_CMD:-${SMOKE_CMD:-}}"
 SKIP_SMOKE="${SKIP_SMOKE:-0}"
+SKIP_PUBLIC_SMOKE="${SKIP_PUBLIC_SMOKE:-0}"
 BIFROST_IMAGE="${BIFROST_IMAGE:-}"
 BIFROST_CONFIG_FILE="${BIFROST_CONFIG:-}"
 VERTEX_MODELS_PATH="${VERTEX_MODELS_FILE:-}"
@@ -248,6 +255,16 @@ while [ $# -gt 0 ]; do
       WEB_URL="${1#--web-url=}"
       shift
       ;;
+    --site-domain)
+      [ $# -ge 2 ] && [ -n "$2" ] || { echo "error: --site-domain requires a value" >&2; usage; exit 2; }
+      SITE_DOMAIN="$2"
+      shift 2
+      ;;
+    --site-domain=*)
+      SITE_DOMAIN="${1#--site-domain=}"
+      [ -n "$SITE_DOMAIN" ] || { echo "error: --site-domain requires a value" >&2; usage; exit 2; }
+      shift
+      ;;
     --parity-timeout)
       [ $# -ge 2 ] && [ -n "$2" ] || { echo "error: --parity-timeout requires a value" >&2; usage; exit 2; }
       PARITY_TIMEOUT_SEC="$2"
@@ -286,6 +303,10 @@ while [ $# -gt 0 ]; do
       ;;
     --skip-smoke)
       SKIP_SMOKE=1
+      shift
+      ;;
+    --skip-public-smoke)
+      SKIP_PUBLIC_SMOKE=1
       shift
       ;;
     --bifrost-image)
@@ -391,6 +412,10 @@ if [ -n "$TF_OUTPUTS_FILE" ] && { [ ! -r "$TF_OUTPUTS_FILE" ] || [ -d "$TF_OUTPU
 fi
 if [ "$SKIP_SMOKE" != "0" ] && [ "$SKIP_SMOKE" != "1" ]; then
   echo "error: invalid SKIP_SMOKE '$SKIP_SMOKE' (expected 0 or 1)" >&2
+  exit 2
+fi
+if [ "$SKIP_PUBLIC_SMOKE" != "0" ] && [ "$SKIP_PUBLIC_SMOKE" != "1" ]; then
+  echo "error: invalid SKIP_PUBLIC_SMOKE '$SKIP_PUBLIC_SMOKE' (expected 0 or 1)" >&2
   exit 2
 fi
 if [ "$NO_IMPERSONATE" != "0" ] && [ "$NO_IMPERSONATE" != "1" ]; then
@@ -1095,9 +1120,16 @@ if isinstance(wi, dict):
         if isinstance(sys_val, str) and sys_val.strip():
             sys_ns = sys_val.strip()
 
-edge_domain = unwrap("edge_domain", "")
-if not isinstance(edge_domain, str) or not edge_domain.strip():
-    edge_domain = f"{env_name}.hugo.example.com"
+site_domain = unwrap("site_domain", "")
+if not isinstance(site_domain, str):
+    site_domain = ""
+site_domain = site_domain.strip()
+raw_edge_domain = unwrap("edge_domain", "")
+if not isinstance(raw_edge_domain, str):
+    raw_edge_domain = ""
+raw_edge_domain = raw_edge_domain.strip()
+edge_domain = raw_edge_domain or f"{env_name}.hugo.example.com"
+tf_site_domain = site_domain or raw_edge_domain
 edge_hosts = unwrap("edge_hosts", {})
 api_host = ""
 app_host = ""
@@ -1107,9 +1139,9 @@ if isinstance(edge_hosts, dict):
     if isinstance(edge_hosts.get("app"), str) and edge_hosts["app"].strip():
         app_host = edge_hosts["app"].strip()
 if not api_host:
-    api_host = f"api.{edge_domain}"
+    api_host = site_domain or f"api.{edge_domain}"
 if not app_host:
-    app_host = f"app.{edge_domain}"
+    app_host = site_domain or f"app.{edge_domain}"
 
 proj = unwrap("project_id", "")
 if not isinstance(proj, str):
@@ -1128,12 +1160,13 @@ for field in (
     f"https://{app_host}",
     proj,
     reg,
+    tf_site_domain,
     "__END__",
 ):
     print(clean_line(field))
 PY
 )"
-tf_ns="" tf_sys_ns="" tf_api_url="" tf_web_url="" tf_project_id="" tf_region=""
+tf_ns="" tf_sys_ns="" tf_api_url="" tf_web_url="" tf_project_id="" tf_region="" tf_site_domain=""
 {
   IFS= read -r tf_ns || true
   IFS= read -r tf_sys_ns || true
@@ -1141,7 +1174,26 @@ tf_ns="" tf_sys_ns="" tf_api_url="" tf_web_url="" tf_project_id="" tf_region=""
   IFS= read -r tf_web_url || true
   IFS= read -r tf_project_id || true
   IFS= read -r tf_region || true
+  IFS= read -r tf_site_domain || true
 } <<<"$coords"
+[ "$tf_site_domain" != "__END__" ] || tf_site_domain=""
+
+# CR-019: the edge certificate and Gateway hosts come from Terraform's site_domain, so a deploy
+# may only restate it; renaming goes through `make set-domain` (Terraform first, then Helm).
+if [ -n "$SITE_DOMAIN" ]; then
+  if [[ ! "$SITE_DOMAIN" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$ ]]; then
+    echo "error: invalid SITE_DOMAIN '$SITE_DOMAIN' (expected a lowercase DNS hostname such as hugoai.smldev.net)" >&2
+    exit 2
+  fi
+  if [ -n "$tf_site_domain" ] && [ "$SITE_DOMAIN" != "$tf_site_domain" ]; then
+    echo "error: SITE_DOMAIN '$SITE_DOMAIN' differs from Terraform site_domain '$tf_site_domain' for ENV=$ENV_NAME; run 'make set-domain ENV=$ENV_NAME SITE_DOMAIN=$SITE_DOMAIN' to move the certificate, load balancer and Helm release together" >&2
+    exit 2
+  fi
+  if [ -z "$tf_site_domain" ]; then
+    tf_api_url="https://${SITE_DOMAIN}"
+    tf_web_url="https://${SITE_DOMAIN}"
+  fi
+fi
 
 NAMESPACE="${NAMESPACE:-$tf_ns}"
 SYS_NAMESPACE="${SYS_NAMESPACE:-$tf_sys_ns}"
@@ -1161,6 +1213,9 @@ values_args=(
 )
 if [ -n "$BIFROST_IMAGE" ]; then
   values_args+=(--bifrost-image "$BIFROST_IMAGE")
+fi
+if [ -n "$SITE_DOMAIN" ]; then
+  values_args+=(--site-domain "$SITE_DOMAIN")
 fi
 bash "${REPO_ROOT}/scripts/cloud/values.sh" "${values_args[@]}"
 # values.sh takes the app namespace from Terraform; --namespace must reach the chart too, or
@@ -1467,14 +1522,28 @@ if [ "$KUBECTL_WAIT" = "1" ] && command -v "$KUBECTL_BIN" >/dev/null 2>&1; then
 fi
 
 # Step 7: `tier-parity` — poll /api/v1/healthz?all=true until every fleet service reports TARGET_VERSION.
-if ! command -v "$CURL_BIN" >/dev/null 2>&1; then
-  echo "error: curl not found on PATH ('$CURL_BIN')" >&2
-  exit 1
+# When SKIP_PUBLIC_SMOKE=1 (used during pre-DNS/pre-TLS domain cutovers such as `make set-domain`),
+# query the in-cluster hugo-cloud-api Service through the Kubernetes API server proxy instead of the
+# public HTTPS edge so Terraform + Gateway changes are not rolled back while DNS/TLS provisions.
+fleet_url=""
+fleet_proxy_path=""
+if [ "$SKIP_PUBLIC_SMOKE" = "1" ]; then
+  if ! command -v "$KUBECTL_BIN" >/dev/null 2>&1; then
+    echo "error: kubectl not found on PATH ('$KUBECTL_BIN')" >&2
+    exit 1
+  fi
+  fleet_proxy_path="/api/v1/namespaces/${NAMESPACE}/services/http:hugo-cloud-api:8080/proxy/api/v1/healthz?all=true"
+  printf 'tier-parity: waiting up to %ss for in-cluster %s to report allUp && allVersionMatch for %s (SKIP_PUBLIC_SMOKE=1)\n' \
+    "$PARITY_TIMEOUT_SEC" "$fleet_proxy_path" "$TARGET_VERSION"
+else
+  if ! command -v "$CURL_BIN" >/dev/null 2>&1; then
+    echo "error: curl not found on PATH ('$CURL_BIN')" >&2
+    exit 1
+  fi
+  fleet_url="${API_URL}/api/v1/healthz?all=true"
+  printf 'tier-parity: waiting up to %ss for %s to report allUp && allVersionMatch for %s\n' \
+    "$PARITY_TIMEOUT_SEC" "$fleet_url" "$TARGET_VERSION"
 fi
-
-fleet_url="${API_URL}/api/v1/healthz?all=true"
-printf 'tier-parity: waiting up to %ss for %s to report allUp && allVersionMatch for %s\n' \
-  "$PARITY_TIMEOUT_SEC" "$fleet_url" "$TARGET_VERSION"
 
 start_ts="$(date +%s)"
 deadline_ts=$((start_ts + PARITY_TIMEOUT_SEC))
@@ -1484,7 +1553,17 @@ fleet_body="$work_dir/fleet.json"
 
 while :; do
   : > "$fleet_body"
-  if "$CURL_BIN" -fsS --max-time 10 "$fleet_url" >"$fleet_body" 2>"$work_dir/curl.err"; then
+  fetch_ok=0
+  if [ "$SKIP_PUBLIC_SMOKE" = "1" ]; then
+    if "$KUBECTL_BIN" get --raw "$fleet_proxy_path" >"$fleet_body" 2>"$work_dir/curl.err"; then
+      fetch_ok=1
+    fi
+  else
+    if "$CURL_BIN" -fsS --max-time 10 "$fleet_url" >"$fleet_body" 2>"$work_dir/curl.err"; then
+      fetch_ok=1
+    fi
+  fi
+  if [ "$fetch_ok" -eq 1 ]; then
     set +e
     diag="$(python3 - "$fleet_body" "$TARGET_VERSION" <<'PY'
 import json, sys
@@ -1550,7 +1629,11 @@ PY
     fi
   else
     curl_err="$(redact_cloud_stderr < "$work_dir/curl.err" | tr '\r\n' ' ' | sed -E 's/[[:space:]]+/ /g; s/^[[:space:]]+//; s/[[:space:]]+$//')"
-    last_diag="HTTP fetch failed: ${curl_err:-unknown error}"
+    if [ "$SKIP_PUBLIC_SMOKE" = "1" ]; then
+      last_diag="in-cluster healthz proxy failed: ${curl_err:-unknown error}"
+    else
+      last_diag="HTTP fetch failed: ${curl_err:-unknown error}"
+    fi
   fi
 
   now_ts="$(date +%s)"
@@ -1711,7 +1794,9 @@ PY
 }
 
 # Step 8: Post-deploy smoke suite (failure rolls back to previous release).
-if [ "$SKIP_SMOKE" != "1" ]; then
+if [ "$SKIP_PUBLIC_SMOKE" = "1" ] && [ "$SKIP_SMOKE" != "1" ]; then
+  printf "deploy: skipping public HTTPS smoke (SKIP_PUBLIC_SMOKE=1; run 'make ready ENV=%s' once DNS and TLS are active)\n" "$ENV_NAME"
+elif [ "$SKIP_SMOKE" != "1" ]; then
   printf 'deploy: running post-deploy smoke suite (env=%s, version=%s)\n' "$ENV_NAME" "$TARGET_VERSION"
   smoke_rc=0
   if [ -n "$SMOKE_CMD" ]; then

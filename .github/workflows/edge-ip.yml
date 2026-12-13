@@ -1,0 +1,63 @@
+# Turnkey edge IP reservation (CR-019, D-078): reserves or reads the global static IPv4 address
+# hugo-<env>-edge-ip in hugo-517401, enables compute + Secret Manager, ensures the non-secret
+# bootstrap operator config, and writes the public IP plus the DNS A record to the job summary.
+# Manual only; never deploys. Secret values are never printed.
+name: edge-ip
+
+on:
+  workflow_dispatch:
+    inputs:
+      env:
+        description: Target environment
+        type: choice
+        default: dev
+        options: [dev, ci, qa, uat, staging, prod]
+      site_domain:
+        description: Public site hostname the A record points at
+        type: string
+        default: hugoai.smldev.net
+      operator_email:
+        description: Bootstrap Platform Admin e-mail stored in Secret Manager (optional)
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: edge-ip-${{ inputs.env }}
+  cancel-in-progress: false
+
+jobs:
+  reserve:
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Verify GCP_SA secret is configured
+        env:
+          HAS_GCP_SA: ${{ secrets.GCP_SA != '' }}
+        run: |
+          if [ "${HAS_GCP_SA:-false}" != "true" ]; then
+            echo "::error::secrets.GCP_SA is not configured. Add the repository secret GCP_SA (service account JSON for hugo-517401)." >&2
+            exit 1
+          fi
+
+      - name: Authenticate to Google Cloud (GCP_SA)
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA }}
+
+      - name: Set up gcloud CLI
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Reserve edge IP and print the DNS record
+        env:
+          ENV: ${{ inputs.env }}
+          SITE_DOMAIN: ${{ inputs.site_domain }}
+          OPERATOR_EMAIL: ${{ inputs.operator_email }}
+          PROJECT: ${{ vars.GCP_PROJECT_ID || 'hugo-517401' }}
+        run: bash scripts/cloud/provision-edge-ip.sh
