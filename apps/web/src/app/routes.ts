@@ -31,6 +31,10 @@ export type ScreenId =
   | 'S28'
   | 'S29'
   | 'S30'
+  | 'S35'
+  | 'S36'
+  | 'S37'
+  | 'S38'
   | 'S44'
   | 'S45';
 
@@ -492,6 +496,41 @@ export const WEB_SCREEN_ROUTES: readonly ScreenRouteDefinition[] = [
     description: 'Approve a device or extension by entering its code or scanning a QR.',
     testId: 'screen-link',
     requiredPermissions: [{ obj: 'device', act: 'write' }],
+  },
+  {
+    id: 'S35',
+    path: '/research',
+    title: 'Research Gatherer',
+    description: 'Launch deep Special Research Mode runs, inspect tainted sources and contradictions, and export deliverables.',
+    testId: 'screen-research',
+    requiredPermissions: [{ obj: 'research', act: 'read' }],
+  },
+  {
+    id: 'S36',
+    path: '/storage',
+    title: 'Storage & Local Cache',
+    description: 'Manage Cloud vs Host tiering, per-device cache quota caps, object pins, and safe local cache clearing.',
+    testId: 'screen-storage',
+    requiredPermissions: [{ obj: 'storage', act: 'read' }],
+  },
+  {
+    id: 'S37',
+    path: '/integrations',
+    title: 'Integrations Hub',
+    description: 'Connect Top-20 templates, run consent-first multi-protocol discovery, and configure per-domain Force-Browser policies.',
+    testId: 'screen-integrations',
+    requiredPermissions: [{ obj: 'integration_policy', act: 'read' }],
+  },
+  {
+    id: 'S38',
+    path: '/models/profiles',
+    title: 'Model Profiles & Governance',
+    description: 'Author natural-language model routing profiles, dry-run selections, and configure org model governance policies.',
+    testId: 'screen-model-profiles',
+    requiredPermissions: [
+      { obj: 'model_profile', act: 'read' },
+      { obj: 'model_policy', act: 'read' },
+    ],
   },
   {
     id: 'S45',
