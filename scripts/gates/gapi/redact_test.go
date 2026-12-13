@@ -296,11 +296,60 @@ func TestRedactJSONInputStaysValidJSON(t *testing.T) {
 	if again := Redact(got); again != got {
 		t.Errorf("Redact is not idempotent: first=%q second=%q", got, again)
 	}
+
+	// Top-level JSON string scalar roots must remain valid JSON and idempotent.
+	scalarCases := []struct {
+		name   string
+		in     string
+		want   string
+		forbid []string
+	}{
+		{
+			name:   "top-level JSON string with Authorization header",
+			in:     `"Authorization: Bearer r6_scalar_tok"`,
+			want:   "Authorization: [REDACTED]",
+			forbid: []string{"r6_scalar_tok"},
+		},
+		{
+			name:   "top-level JSON string with newline and KV secret",
+			in:     `"line1\npassword=r6_scalar_pw"`,
+			want:   "line1\npassword=[REDACTED]",
+			forbid: []string{"r6_scalar_pw"},
+		},
+		{
+			name:   "top-level JSON string with Authorization line before safe second line",
+			in:     `"Authorization: Digest response=\"r6_scalar_digest\"\nX-Request-Id: req-keep-r6"`,
+			want:   "Authorization: [REDACTED]\nX-Request-Id: req-keep-r6",
+			forbid: []string{"r6_scalar_digest"},
+		},
+	}
+	for _, tc := range scalarCases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotScalar := Redact(tc.in)
+			var decoded string
+			if err := json.Unmarshal([]byte(gotScalar), &decoded); err != nil {
+				t.Fatalf("Redact(%q) produced invalid JSON string %q: %v", tc.in, gotScalar, err)
+			}
+			if decoded != tc.want {
+				t.Errorf("Redact(%q) decoded = %q, want %q", tc.in, decoded, tc.want)
+			}
+			for _, bad := range tc.forbid {
+				if strings.Contains(gotScalar, bad) {
+					t.Errorf("Redact(%q) leaked %q in %q", tc.in, bad, gotScalar)
+				}
+			}
+			if again := Redact(gotScalar); again != gotScalar {
+				t.Errorf("Redact is not idempotent on JSON string scalar: first=%q second=%q", gotScalar, again)
+			}
+		})
+	}
 }
 
 func FuzzRedactJSONValidAndIdempotent(f *testing.F) {
 	for _, seed := range []string{
 		`{"a":"Authorization: x\ny","token":"t"}`,
+		`"Authorization: Bearer tok"`,
+		`"line1\npassword=sec"`,
 		`msg="{\"api_key\":\"s\"}" k=v`,
 		`user's Authorization: x {"a":1}`,
 		`tokens=[1,2] "x {\"secret\":{\"r\":\"s\"}}"`,
@@ -310,7 +359,7 @@ func FuzzRedactJSONValidAndIdempotent(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, in string) {
 		got := Redact(in)
-		if len(in) > 0 && (in[0] == '{' || in[0] == '[') && json.Valid([]byte(in)) && !json.Valid([]byte(got)) {
+		if json.Valid([]byte(in)) && !json.Valid([]byte(got)) {
 			t.Fatalf("Redact(%q) turned valid JSON into %q", in, got)
 		}
 		if again := Redact(got); again != got {

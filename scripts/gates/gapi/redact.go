@@ -190,7 +190,7 @@ func marshalJSONNoEscape(v any) (string, bool) {
 
 func redactWholeJSON(s string, depth int) (string, bool) {
 	t := strings.TrimSpace(s)
-	if t == "" || (t[0] != '{' && t[0] != '[') {
+	if t == "" || (t[0] != '{' && t[0] != '[' && t[0] != '"') {
 		return "", false
 	}
 	v, n, ok := decodeJSONPrefix(t)
