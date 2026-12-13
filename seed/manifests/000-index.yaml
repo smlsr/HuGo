@@ -83,6 +83,9 @@ manifests:
   - file: 265-client-version-policy.yaml
     owner: CAP-UPDATE-GATE
     description: Default client_version_policies rows for all 7 platforms aligned to root VERSION (D-051).
+  - file: 280-auth-token-policies.yaml
+    owner: CAP-AUTH-TOKEN-TTL
+    description: Platform token TTL bounds, Acme tenant token policies, and pending companion re-auth fixture.
   - file: 281-google-oidc-preset.yaml
     owner: CAP-AUTH-GMAIL-JIT
     description: Seeded Google/Gmail ssokit OIDC provider preset with verified-email JIT enabled (CR-017).

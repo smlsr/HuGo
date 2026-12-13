@@ -14,6 +14,7 @@ import (
 	computersapi "github.com/hugo-ai/hugo/internal/cloud/api/computers"
 	profileapi "github.com/hugo-ai/hugo/internal/cloud/api/profile"
 	storageapi "github.com/hugo-ai/hugo/internal/cloud/api/storage"
+	tokenpolicyapi "github.com/hugo-ai/hugo/internal/cloud/api/tokenpolicy"
 	"github.com/hugo-ai/hugo/internal/engine/selection"
 	"github.com/hugo-ai/hugo/internal/engine/xai"
 	integrationcatalog "github.com/hugo-ai/hugo/internal/integrations/catalog"
@@ -74,4 +75,5 @@ func init() {
 	register(companion.Wire)
 	register(gatherer.Wire)
 	register(profileapi.WireHugod)
+	register(tokenpolicyapi.WireHugod)
 }

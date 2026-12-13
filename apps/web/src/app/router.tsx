@@ -75,6 +75,7 @@ import {
   rememberPendingHandoff,
   takePendingHandoff,
 } from '../routes/auth-app-complete';
+import { PortalTokenPoliciesPage } from '../routes/portal-token-policies';
 import { SettingsProfileScreen } from '../routes/settings-profile';
 
 export {
@@ -746,6 +747,25 @@ export function createAppRouter({
         }
         if (def.id === 'S44') {
           return <SettingsProfileScreen />;
+        }
+        if (def.id === 'S45') {
+          return (
+            <PermissionGate
+              require={def.requiredPermissions}
+              fallback={
+                <section data-testid={def.testId}>
+                  <div data-testid="shell-forbidden">
+                    <ScreenState
+                      state="error"
+                      errorMessage="You do not have permission to view token policies."
+                    />
+                  </div>
+                </section>
+              }
+            >
+              <PortalTokenPoliciesPage />
+            </PermissionGate>
+          );
         }
         return <ShellScreenView definition={def} />;
       },

@@ -212,6 +212,15 @@ export const SHELL_NAV_ITEMS: readonly ShellNavItem[] = [
     requiredPermissions: [{ obj: 'policy', act: 'read' }],
   },
   {
+    id: 'portal-token-policies',
+    screenId: 'S45',
+    label: 'Token Policies',
+    to: '/portal/token-policies',
+    testId: 'nav-portal-token-policies',
+    section: 'portal',
+    requiredPermissions: [{ obj: 'token_policy', act: 'read' }],
+  },
+  {
     id: 'portal-publisher',
     screenId: 'S28',
     label: 'Publisher',
@@ -495,9 +504,9 @@ export const WEB_SCREEN_ROUTES: readonly ScreenRouteDefinition[] = [
   {
     id: 'S45',
     path: '/portal/token-policies',
-    title: 'Token Lifetime Policies & Re-Auth Governance',
-    description: 'Configure per-token-class access TTL, max lifetime, idle expiry, and re-auth grace windows within platform bounds.',
-    testId: 'screen-token-policies',
+    title: 'Token & Expiry Policies',
+    description: 'Configure per-class token lifetimes within platform bounds.',
+    testId: 'screen-portal-token-policies',
     requiredPermissions: [{ obj: 'token_policy', act: 'read' }],
   },
 ] as const;

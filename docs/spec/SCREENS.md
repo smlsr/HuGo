@@ -711,11 +711,14 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 
 | Clickable (test id) | Result |
 | --- | --- |
+| `token-policy-table` | lists effective tenant policies for all 5 canonical `token_class` rows alongside platform min/max bounds |
+| `token-policy-edit-<class>` | selects the corresponding token class row (`web_session`, `interactive_app`, `companion_daemon`, `subagent_worker`, `api_key`) for editing or inspection |
 | `token-policy-class-select` | selects one of the five canonical `token_class` rows |
-| `token-policy-access-ttl` | edits access token TTL within platform bounds |
-| `token-policy-max-lifetime` | edits absolute max lifetime before mandatory re-auth |
-| `token-policy-idle-expiry` | edits inactivity expiry duration |
-| `token-policy-save` | saves the class policy via `putTokenPolicy` (hidden/disabled without `token_policy:admin`) and shows confirmation |
+| `token-policy-access-ttl` | edits access token TTL within platform bounds (disabled without `token_policy:admin`) |
+| `token-policy-max-lifetime` | edits absolute max lifetime before mandatory re-auth (disabled without `token_policy:admin`) |
+| `token-policy-idle-expiry` | edits inactivity expiry duration (disabled without `token_policy:admin`) |
+| `token-policy-save` | saves the class policy via `putTokenPolicy` (hidden without `token_policy:admin`) and shows confirmation or inline validation error |
+| `token-policy-reset` | reverts unsaved edits for the selected token class (hidden without `token_policy:admin`) |
 
 ## Global Version Footer & About Surface (`CR-017`, `CAP-UI-VERSION-FOOTER`)
 

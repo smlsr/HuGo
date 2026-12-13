@@ -843,8 +843,12 @@
       row, and dispatches an account-wide urgent notification via the universal
       notification service (`F33`) to the owner's human-attended endpoints
       (`ios`, `macos`, `windows`, `android`, `web`), never to companions.
+      Replaying an `Idempotency-Key` with matching fields while pending rotates
+      `poll_secret` in place without resending notifications (invalidating the
+      prior secret); reusing the key with different fields returns `409`
+      (`idempotency_key_reuse`).
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-AUTH-TOKEN-TTL
     security: []
     x-public-reason: headless companion or subagent with expired token requests owner re-authorization using signed device proof or expired token handle
@@ -892,6 +896,8 @@
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
         $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
       '422':
         $ref: '../hugo.v1.yaml#/components/responses/Validation'
       '429':
@@ -909,7 +915,7 @@
       Returns cursor-paginated companion and subagent re-auth requests belonging
       to the authenticated caller in their active tenant account (`S44`).
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-AUTH-TOKEN-TTL
     security:
     - session: []
@@ -970,7 +976,7 @@
       Approval binds a fresh class-scoped credential respecting `TokenPolicy` for
       single-use retrieval by the parked companion or subagent.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-AUTH-TOKEN-TTL
     security:
     - session: []
@@ -1052,7 +1058,7 @@
       so parked work resumes without data loss. Invalid secrets return uniform
       `401 invalid_credentials`.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-AUTH-TOKEN-TTL
     security: []
     x-public-reason: headless companion or subagent polls approved re-auth request with its poll_secret

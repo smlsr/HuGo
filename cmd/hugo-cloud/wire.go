@@ -42,6 +42,7 @@ import (
 	skillsapi "github.com/hugo-ai/hugo/internal/cloud/api/skills"
 	storageapi "github.com/hugo-ai/hugo/internal/cloud/api/storage"
 	teachapi "github.com/hugo-ai/hugo/internal/cloud/api/teach"
+	tokenpolicyapi "github.com/hugo-ai/hugo/internal/cloud/api/tokenpolicy"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/cloud/blobs"
 	"github.com/hugo-ai/hugo/internal/cloud/entitlements"
@@ -161,4 +162,5 @@ func init() {
 	register(googlejitauth.WireApp)
 	register(cloudauthproviders.WireApp)
 	register(authloopback.WireApp)
+	register(tokenpolicyapi.WireApp)
 }
