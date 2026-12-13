@@ -125,6 +125,7 @@ import 'package:hugo_api/src/model/refresh_session_request.dart';
 import 'package:hugo_api/src/model/register_push_token_request.dart';
 import 'package:hugo_api/src/model/registry_plugin.dart';
 import 'package:hugo_api/src/model/restart_computer_browser_request.dart';
+import 'package:hugo_api/src/model/revoke_platform_secret_request.dart';
 import 'package:hugo_api/src/model/rotate_credential_request.dart';
 import 'package:hugo_api/src/model/rotate_platform_secret_request.dart';
 import 'package:hugo_api/src/model/routine.dart';
@@ -471,6 +472,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return RegistryPlugin.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'RestartComputerBrowserRequest':
           return RestartComputerBrowserRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'RevokePlatformSecretRequest':
+          return RevokePlatformSecretRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'RotateCredentialRequest':
           return RotateCredentialRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'RotatePlatformSecretRequest':

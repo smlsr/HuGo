@@ -36,6 +36,7 @@ import 'package:hugo_api/src/model/put_known_directory_entry_request.dart';
 import 'package:hugo_api/src/model/put_plan_request.dart';
 import 'package:hugo_api/src/model/put_platform_maintenance_request.dart';
 import 'package:hugo_api/src/model/put_price_list_entry_request.dart';
+import 'package:hugo_api/src/model/revoke_platform_secret_request.dart';
 import 'package:hugo_api/src/model/rotate_platform_secret_request.dart';
 import 'package:hugo_api/src/model/update_platform_admin_request.dart';
 
@@ -2504,7 +2505,10 @@ _responseData = rawData == null ? null : deserialize<PlatformBifrostProvider, Pl
   ///
   /// Parameters:
   /// * [secretId] - Platform secret identifier.
+  /// * [reason] - Optional audit reason for revoking the secret.
+  /// * [plane] - Optional plane isolation guard; if provided must be `platform_managed`.
   /// * [idempotencyKey] 
+  /// * [revokePlatformSecretRequest] 
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
   /// * [extras] - Can be used to add flags to the request
@@ -2516,7 +2520,10 @@ _responseData = rawData == null ? null : deserialize<PlatformBifrostProvider, Pl
   /// Throws [DioException] if API call or serialization fails
   Future<Response<PlatformSecretMetadata>> revokePlatformSecret({ 
     required String secretId,
+    String? reason,
+    String? plane,
     String? idempotencyKey,
+    RevokePlatformSecretRequest? revokePlatformSecretRequest,
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
     Map<String, dynamic>? extra,
@@ -2545,12 +2552,38 @@ _responseData = rawData == null ? null : deserialize<PlatformBifrostProvider, Pl
         ],
         ...?extra,
       },
+      contentType: 'application/json',
       validateStatus: validateStatus,
     );
 
+    final _queryParameters = <String, dynamic>{
+      if (reason != null) r'reason': reason,
+      if (plane != null) r'plane': plane,
+    };
+
+    dynamic _bodyData;
+
+    try {
+      _bodyData = jsonEncode(revokePlatformSecretRequest);
+
+    } catch(error, stackTrace) {
+      throw DioException(
+         requestOptions: _options.compose(
+          _dio.options,
+          _path,
+          queryParameters: _queryParameters,
+        ),
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
     final _response = await _dio.request<Object>(
       _path,
+      data: _bodyData,
       options: _options,
+      queryParameters: _queryParameters,
       cancelToken: cancelToken,
       onSendProgress: onSendProgress,
       onReceiveProgress: onReceiveProgress,

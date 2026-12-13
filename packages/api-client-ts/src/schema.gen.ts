@@ -6034,6 +6034,15 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** @description Optional request payload to revoke a `platform_managed` secret with an audit reason and optional plane guard. */
+        RevokePlatformSecretRequest: {
+            /** @description Optional guard; if provided must be `platform_managed`. */
+            plane?: string;
+            /** @description Optional audit reason for revoking the secret. */
+            reason?: string;
+        } & {
+            [key: string]: unknown;
+        };
         PlatformOtelValidationError: {
             /** @description Deterministic machine-readable validation error code. */
             code: string;
@@ -15641,7 +15650,12 @@ export interface operations {
     };
     revokePlatformSecret: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Optional audit reason for revoking the secret. */
+                reason?: string;
+                /** @description Optional plane isolation guard; if provided must be `platform_managed`. */
+                plane?: string;
+            };
             header?: {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
@@ -15651,7 +15665,16 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                /**
+                 * @example {
+                 *       "reason": "decommissioned provider key"
+                 *     }
+                 */
+                "application/json": components["schemas"]["RevokePlatformSecretRequest"];
+            };
+        };
         responses: {
             /** @description OK */
             200: {
@@ -15685,6 +15708,7 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
             503: components["responses"]["Unavailable"];

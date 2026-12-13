@@ -4563,6 +4563,18 @@ components:
         reason:
           type: string
           maxLength: 500
+    RevokePlatformSecretRequest:
+      type: object
+      additionalProperties: true
+      description: Optional request payload to revoke a `platform_managed` secret with an audit reason and optional plane guard.
+      properties:
+        plane:
+          type: string
+          description: Optional guard; if provided must be `platform_managed`.
+        reason:
+          type: string
+          maxLength: 500
+          description: Optional audit reason for revoking the secret.
     PlatformOtelValidationError:
       type: object
       required:

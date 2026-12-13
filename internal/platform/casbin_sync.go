@@ -48,28 +48,46 @@ func NewStoreGrantSyncer(store *platformadmin.Store, notifier PolicyNotifier, cl
 
 // EnsurePlatformAdminUser looks up an existing `users` row by email or creates
 // one inside the active SQL transaction when `users` is present in the schema.
+// It fails closed with ErrUserIDEmailMismatch whenever a non-empty
+// requestedUserID disagrees with an existing user's email/id mapping in either
+// direction, preventing cross-user `role:operator` grants or PK collisions.
 func (s *StoreGrantSyncer) EnsurePlatformAdminUser(ctx context.Context, email, displayName, requestedUserID string) (string, error) {
+	reqUID := strings.TrimSpace(requestedUserID)
 	if s == nil || s.store == nil {
-		return requestedUserID, nil
+		return reqUID, nil
 	}
 	tx := s.store.TxDB(ctx)
 	if !s.store.HasTable(ctx, "users") {
-		if strings.TrimSpace(requestedUserID) != "" {
-			return strings.TrimSpace(requestedUserID), nil
+		if reqUID != "" {
+			return reqUID, nil
 		}
 		return platformadmin.NewULID(s.clock), nil
 	}
 
+	normEmail := strings.ToLower(strings.TrimSpace(email))
 	var existing corestore.User
-	err := tx.Where("LOWER(email) = ?", strings.ToLower(strings.TrimSpace(email))).First(&existing).Error
+	err := tx.Where("LOWER(email) = ?", normEmail).First(&existing).Error
 	if err == nil {
-		return strings.TrimSpace(existing.ID), nil
+		existingID := strings.TrimSpace(existing.ID)
+		if reqUID != "" && existingID != reqUID {
+			return "", fmt.Errorf("%w: requested user_id does not match existing user for email", ErrUserIDEmailMismatch)
+		}
+		return existingID, nil
 	}
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return "", fmt.Errorf("platform: lookup user by email: %w", err)
 	}
 
-	uid := strings.TrimSpace(requestedUserID)
+	if reqUID != "" {
+		var existingByID corestore.User
+		if idErr := tx.Where("id = ?", reqUID).First(&existingByID).Error; idErr == nil {
+			return "", fmt.Errorf("%w: requested user_id already belongs to another user", ErrUserIDEmailMismatch)
+		} else if !errors.Is(idErr, gorm.ErrRecordNotFound) {
+			return "", fmt.Errorf("platform: lookup user by id: %w", idErr)
+		}
+	}
+
+	uid := reqUID
 	if len(uid) != 26 {
 		uid = platformadmin.NewULID(s.clock)
 	}
@@ -83,7 +101,7 @@ func (s *StoreGrantSyncer) EnsurePlatformAdminUser(ctx context.Context, email, d
 	}
 	u := corestore.User{
 		ID:          uid,
-		Email:       strings.ToLower(strings.TrimSpace(email)),
+		Email:       normEmail,
 		DisplayName: dn,
 		AuthType:    "sso",
 		Status:      "active",
@@ -130,23 +148,30 @@ func (s *StoreGrantSyncer) GrantPlatformOperator(ctx context.Context, userID str
 	return nil
 }
 
-// RevokePlatformOperator removes `g, user:<userID>, role:operator, *` inside
-// the active SQL transaction.
+// RevokePlatformOperator removes all canonical `role:operator` Casbin bindings
+// for `user:<userID>` across `*` and any `acct:*` domains (plus any matching
+// `grants` rows) inside the active SQL transaction so revocation takes effect
+// across all domains and survives `grants.Backfill`.
 func (s *StoreGrantSyncer) RevokePlatformOperator(ctx context.Context, userID string) error {
-	if s == nil || s.store == nil || strings.TrimSpace(userID) == "" {
+	uid := strings.TrimSpace(userID)
+	if s == nil || s.store == nil || uid == "" {
 		return nil
 	}
 	tx := s.store.TxDB(ctx)
-	if !s.store.HasTable(ctx, "casbin_rule") {
-		return nil
-	}
-	sub := authzenforcer.SubjectForUser(userID)
-	roleSub := "role:" + platformadmin.CanonicalPlatformRole
-	dom := authzenforcer.PlatformDomain
+	if s.store.HasTable(ctx, "casbin_rule") {
+		sub := authzenforcer.SubjectForUser(uid)
+		roleSub := "role:" + platformadmin.CanonicalPlatformRole
 
-	if err := tx.Where("ptype = ? AND v0 = ? AND v1 = ? AND v2 = ?", "g", sub, roleSub, dom).
-		Delete(&corestore.CasbinRule{}).Error; err != nil {
-		return fmt.Errorf("platform: delete casbin platform grant: %w", err)
+		if err := tx.Where("ptype = ? AND v0 = ? AND v1 = ?", "g", sub, roleSub).
+			Delete(&corestore.CasbinRule{}).Error; err != nil {
+			return fmt.Errorf("platform: delete casbin platform grant: %w", err)
+		}
+	}
+	if s.store.HasTable(ctx, "grants") {
+		if err := tx.Where("user_id = ? AND role = ?", uid, platformadmin.CanonicalPlatformRole).
+			Delete(&corestore.Grant{}).Error; err != nil {
+			return fmt.Errorf("platform: delete platform operator grants: %w", err)
+		}
 	}
 	return nil
 }

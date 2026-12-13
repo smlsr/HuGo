@@ -55,13 +55,67 @@ func (r *PlatformAdminRepo) GetByEmail(ctx context.Context, email string) (Platf
 	return row, nil
 }
 
-// CountActive returns the count of active Platform Admins.
+// GetActiveByUserID fetches an active PlatformAdmin bound to userID.
+func (r *PlatformAdminRepo) GetActiveByUserID(ctx context.Context, userID string) (PlatformAdmin, error) {
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return PlatformAdmin{}, fmt.Errorf("%w: user_id is required", ports.ErrInvalidInput)
+	}
+	var row PlatformAdmin
+	if err := r.store.TxDB(ctx).
+		Where("TRIM(user_id) = ? AND status = ?", userID, AdminStatusActive).
+		Order("id ASC").
+		First(&row).Error; err != nil {
+		return PlatformAdmin{}, mapDBError(err)
+	}
+	return row, nil
+}
+
+// CountActive returns the count of distinct active Platform Admin principals
+// (by non-empty user_id) so duplicate/alias rows sharing one underlying user_id
+// cannot bypass last-active-admin protection.
 func (r *PlatformAdminRepo) CountActive(ctx context.Context) (int64, error) {
 	var count int64
 	if err := r.store.TxDB(ctx).
+		Raw(`SELECT COUNT(DISTINCT TRIM(user_id)) FROM platform_admins WHERE status = ? AND TRIM(user_id) <> ''`, AdminStatusActive).
+		Scan(&count).Error; err != nil {
+		return 0, mapDBError(err)
+	}
+	return count, nil
+}
+
+// CountActiveByUserID returns the count of active PlatformAdmin rows bound to
+// userID, optionally excluding excludeAdminID.
+func (r *PlatformAdminRepo) CountActiveByUserID(ctx context.Context, userID, excludeAdminID string) (int64, error) {
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return 0, nil
+	}
+	excludeAdminID = strings.TrimSpace(excludeAdminID)
+	var count int64
+	q := r.store.TxDB(ctx).
 		Model(&PlatformAdmin{}).
-		Where("status = ?", AdminStatusActive).
-		Count(&count).Error; err != nil {
+		Where("status = ? AND TRIM(user_id) = ?", AdminStatusActive, userID)
+	if excludeAdminID != "" {
+		q = q.Where("id <> ?", excludeAdminID)
+	}
+	if err := q.Count(&count).Error; err != nil {
+		return 0, mapDBError(err)
+	}
+	return count, nil
+}
+
+// CountActiveOtherUsers returns the count of distinct active Platform Admin
+// principals whose user_id differs from excludeUserID.
+func (r *PlatformAdminRepo) CountActiveOtherUsers(ctx context.Context, excludeUserID string) (int64, error) {
+	excludeUserID = strings.TrimSpace(excludeUserID)
+	if excludeUserID == "" {
+		return r.CountActive(ctx)
+	}
+	var count int64
+	if err := r.store.TxDB(ctx).
+		Raw(`SELECT COUNT(DISTINCT TRIM(user_id)) FROM platform_admins WHERE status = ? AND TRIM(user_id) <> '' AND TRIM(user_id) <> ?`, AdminStatusActive, excludeUserID).
+		Scan(&count).Error; err != nil {
 		return 0, mapDBError(err)
 	}
 	return count, nil
@@ -99,6 +153,7 @@ func (r *PlatformAdminRepo) List(ctx context.Context, filter PlatformAdminListFi
 // Upsert creates or updates a PlatformAdmin record by ID.
 func (r *PlatformAdminRepo) Upsert(ctx context.Context, row PlatformAdmin) (PlatformAdmin, error) {
 	row.ID = strings.TrimSpace(row.ID)
+	row.UserID = strings.TrimSpace(row.UserID)
 	row.Email = strings.ToLower(strings.TrimSpace(row.Email))
 	if row.ID == "" {
 		row.ID = NewULID(r.store.clock)
@@ -121,6 +176,9 @@ func (r *PlatformAdminRepo) Upsert(ctx context.Context, row PlatformAdmin) (Plat
 	}
 	if strings.TrimSpace(row.Status) == "" {
 		row.Status = AdminStatusActive
+	}
+	if row.Status == AdminStatusActive && row.UserID == "" {
+		return PlatformAdmin{}, fmt.Errorf("%w: active platform admin requires a non-empty user_id", ports.ErrInvalidInput)
 	}
 	now := r.store.nowUTC()
 	if row.CreatedAt.IsZero() {
@@ -565,15 +623,26 @@ func (r *PlatformAdminAuditRepo) Append(ctx context.Context, ev PlatformAdminAud
 		prevHash := AuditGenesisHash
 		var prev PlatformAdminAudit
 		err := tx.Order("id DESC").Limit(1).First(&prev).Error
+		hasPrev := err == nil
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return mapDBError(err)
 		}
-		if err == nil && strings.TrimSpace(prev.Hash) != "" {
+		if hasPrev && strings.TrimSpace(prev.Hash) != "" {
 			prevHash = strings.TrimSpace(prev.Hash)
 		}
 
-		if strings.TrimSpace(ev.ID) == "" {
-			ev.ID = NewULID(r.store.clock)
+		explicitID := strings.TrimSpace(ev.ID)
+		if explicitID != "" {
+			if hasPrev && explicitID <= strings.TrimSpace(prev.ID) {
+				return fmt.Errorf("%w: audit id %q must be strictly greater than latest audit id %q", ports.ErrInvalidInput, explicitID, strings.TrimSpace(prev.ID))
+			}
+			ev.ID = explicitID
+		} else {
+			candidate := NewULID(r.store.clock)
+			if hasPrev && candidate <= strings.TrimSpace(prev.ID) {
+				candidate = nextMonotonicAuditID(strings.TrimSpace(prev.ID))
+			}
+			ev.ID = candidate
 		}
 		if ev.At.IsZero() {
 			ev.At = r.store.nowUTC()

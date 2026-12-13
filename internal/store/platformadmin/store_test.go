@@ -255,3 +255,96 @@ func TestStore_AuditVerifyChainDetectsTampering(t *testing.T) {
 		t.Fatalf("VerifyChain = %v, want ErrAuditChainBroken", err)
 	}
 }
+
+func TestBugbot2_AuditAppendMonotonicUnderClockSkewAndExplicitID(t *testing.T) {
+	ctx := context.Background()
+	st := openTestSQLiteStore(t)
+
+	// Start with an audit row stamped far in the future to simulate another
+	// replica with forward clock skew or a process restart after backward clock step.
+	tFuture := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	ev1, err := st.Audit().Append(ctx, PlatformAdminAudit{
+		At:           tFuture,
+		Actor:        "operator@hugo.test",
+		Action:       "platform.maintenance.update",
+		ResourceType: "platform_maintenance",
+		ResourceID:   "default",
+		Outcome:      "allow",
+		Reason:       "future clock replica",
+	})
+	if err != nil {
+		t.Fatalf("Append(future): %v", err)
+	}
+
+	// Simulate an auto-generated append with a timestamp 5 years in the past
+	// AND reset process-local ULID state to mimic another replica / process restart.
+	ulidMu.Lock()
+	ulidLastMS = 0
+	ulidMu.Unlock()
+
+	tPast := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	ev2, err := st.Audit().Append(ctx, PlatformAdminAudit{
+		At:           tPast,
+		Actor:        "operator@hugo.test",
+		Action:       "platform.maintenance.update",
+		ResourceType: "platform_maintenance",
+		ResourceID:   "default",
+		Outcome:      "allow",
+		Reason:       "skewed clock replica",
+	})
+	if err != nil {
+		t.Fatalf("Append(skewed clock): %v", err)
+	}
+	if ev2.ID <= ev1.ID {
+		t.Fatalf("expected strictly monotonic audit ID under backward clock skew: ev2.ID=%q <= ev1.ID=%q", ev2.ID, ev1.ID)
+	}
+	if ev2.HashPrev != ev1.Hash {
+		t.Fatalf("ev2.HashPrev = %q, want %q", ev2.HashPrev, ev1.Hash)
+	}
+
+	// Caller-supplied explicit ID <= prev.ID must be rejected cleanly with ErrInvalidInput.
+	if _, err := st.Audit().Append(ctx, PlatformAdminAudit{
+		ID:           "00000000000000000000000001",
+		At:           tFuture.Add(time.Second),
+		Actor:        "operator@hugo.test",
+		Action:       "platform.maintenance.update",
+		ResourceType: "platform_maintenance",
+		ResourceID:   "default",
+		Outcome:      "allow",
+	}); !errors.Is(err, ports.ErrInvalidInput) {
+		t.Fatalf("Append(explicit non-monotonic ID) err = %v, want ports.ErrInvalidInput", err)
+	}
+
+	// Equal explicit ID == prev.ID must also be rejected.
+	if _, err := st.Audit().Append(ctx, PlatformAdminAudit{
+		ID:           ev2.ID,
+		At:           tFuture.Add(2 * time.Second),
+		Actor:        "operator@hugo.test",
+		Action:       "platform.maintenance.update",
+		ResourceType: "platform_maintenance",
+		ResourceID:   "default",
+		Outcome:      "allow",
+	}); !errors.Is(err, ports.ErrInvalidInput) {
+		t.Fatalf("Append(explicit equal ID) err = %v, want ports.ErrInvalidInput", err)
+	}
+
+	// Subsequent append still links cleanly and VerifyChain succeeds over all rows.
+	ev3, err := st.Audit().Append(ctx, PlatformAdminAudit{
+		At:           tPast.Add(-time.Hour),
+		Actor:        "operator@hugo.test",
+		Action:       "platform.secret.rotate",
+		ResourceType: "platform_secret",
+		ResourceID:   "plat-sec-1",
+		Outcome:      "allow",
+	})
+	if err != nil {
+		t.Fatalf("Append(#3): %v", err)
+	}
+	if ev3.ID <= ev2.ID {
+		t.Fatalf("ev3.ID=%q <= ev2.ID=%q", ev3.ID, ev2.ID)
+	}
+	verified, err := st.Audit().VerifyChain(ctx)
+	if err != nil || verified != 3 {
+		t.Fatalf("VerifyChain = (%d, %v), want (3, nil)", verified, err)
+	}
+}

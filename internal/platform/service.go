@@ -70,12 +70,19 @@ var (
 
 // Domain sentinel errors mapped cleanly to RFC 9457 Problem responses by HTTP handlers.
 var (
-	ErrLastActiveAdmin   = errors.New("platform: cannot remove or revoke the last active platform admin")
-	ErrAlreadyActive     = errors.New("platform: platform admin is already active")
-	ErrAlreadyRevoked    = errors.New("platform: resource is already revoked")
-	ErrVersionConflict   = errors.New("platform: maintenance version conflict")
-	ErrKMSUnavailable    = errors.New("platform: kms envelope cipher unavailable")
-	ErrCrossPlaneRefused = errors.New("platform: tenant/byok credentials are forbidden on platform secret plane")
+	ErrLastActiveAdmin     = errors.New("platform: cannot remove or revoke the last active platform admin")
+	ErrAlreadyActive       = errors.New("platform: platform admin is already active")
+	ErrAlreadyRevoked      = errors.New("platform: resource is already revoked")
+	ErrVersionConflict     = errors.New("platform: maintenance version conflict")
+	ErrKMSUnavailable      = errors.New("platform: kms envelope cipher unavailable")
+	ErrCrossPlaneRefused   = errors.New("platform: tenant/byok credentials are forbidden on platform secret plane")
+	ErrUserIDEmailMismatch = errors.New("platform: user_id does not match user email")
+
+	// errTxRollbackConflict is an unexported rollback sentinel returned from
+	// InSerializedTx closures when a 409 conflict is detected so any provisional
+	// in-tx writes (e.g. users provisioning) roll back cleanly before recording
+	// the refusal audit row.
+	errTxRollbackConflict = errors.New("platform: rollback tx on conflict")
 )
 
 // ValidationField captures one RFC 6901 JSON pointer validation failure.
@@ -383,7 +390,7 @@ type AdminListResult struct {
 }
 
 // ListAdmins returns Platform Admin records with dynamically computed
-// `IsLastActiveAdmin` flags.
+// `IsLastActiveAdmin` flags (evaluated per distinct active user_id).
 func (s *Service) ListAdmins(ctx context.Context, filter platformadmin.PlatformAdminListFilter) (AdminListResult, error) {
 	activeCount, err := s.store.Admins().CountActive(ctx)
 	if err != nil {
@@ -395,9 +402,17 @@ func (s *Service) ListAdmins(ctx context.Context, filter platformadmin.PlatformA
 	}
 	items := make([]AdminView, 0, len(page.Items))
 	for _, row := range page.Items {
+		isLast := false
+		if row.Status == platformadmin.AdminStatusActive && strings.TrimSpace(row.UserID) != "" && activeCount == 1 {
+			otherForUser, cErr := s.store.Admins().CountActiveByUserID(ctx, row.UserID, row.ID)
+			if cErr != nil {
+				return AdminListResult{}, cErr
+			}
+			isLast = otherForUser == 0
+		}
 		items = append(items, AdminView{
 			Admin:             row,
-			IsLastActiveAdmin: row.Status == platformadmin.AdminStatusActive && activeCount == 1,
+			IsLastActiveAdmin: isLast,
 		})
 	}
 	return AdminListResult{
@@ -462,6 +477,7 @@ func (s *Service) CreateOrPromoteAdmin(ctx context.Context, in CreateAdminInput)
 
 	var out AdminView
 	var conflictExistingID string
+	mismatchTargetID := "platform_admin"
 
 	err := s.store.InSerializedTx(ctx, advisoryLockAdmins, func(txCtx context.Context) error {
 		existing, err := s.store.Admins().GetByEmail(txCtx, email)
@@ -471,14 +487,43 @@ func (s *Service) CreateOrPromoteAdmin(ctx context.Context, in CreateAdminInput)
 		}
 		if existed && existing.Status == platformadmin.AdminStatusActive {
 			conflictExistingID = existing.ID
-			return nil
+			return errTxRollbackConflict
 		}
 
 		now := s.nowUTC()
-		userID := strings.TrimSpace(in.UserID)
-		if existed && userID == "" {
-			userID = existing.UserID
+		adminID := "plat-admin-" + strings.ToLower(platformadmin.NewULID(s.clock))
+		createdAt := now
+		createdBy := actor
+		aliasOf := ""
+		if existed {
+			adminID = existing.ID
+			mismatchTargetID = existing.ID
+			createdAt = existing.CreatedAt
+			createdBy = existing.CreatedBy
+			aliasOf = existing.AliasOf
 		}
+
+		userID := strings.TrimSpace(in.UserID)
+		if existed {
+			existingUID := strings.TrimSpace(existing.UserID)
+			if userID == "" {
+				userID = existingUID
+			} else if existingUID != "" && userID != existingUID {
+				return fmt.Errorf("%w: requested user_id does not match existing platform admin record", ErrUserIDEmailMismatch)
+			}
+		}
+		// Check distinct active user_id BEFORE provisioning any user row so a
+		// conflicting caller-supplied user_id never hits a users PK duplicate or
+		// commits a partial users row.
+		if userID != "" {
+			if activeOwner, uErr := s.store.Admins().GetActiveByUserID(txCtx, userID); uErr == nil && activeOwner.ID != adminID {
+				conflictExistingID = activeOwner.ID
+				return errTxRollbackConflict
+			} else if uErr != nil && !errors.Is(uErr, ports.ErrNotFound) {
+				return uErr
+			}
+		}
+
 		if s.grantSyncer != nil {
 			resolvedUID, err := s.grantSyncer.EnsurePlatformAdminUser(txCtx, email, strings.TrimSpace(in.DisplayName), userID)
 			if err != nil {
@@ -490,15 +535,14 @@ func (s *Service) CreateOrPromoteAdmin(ctx context.Context, in CreateAdminInput)
 			userID = platformadmin.NewULID(s.clock)
 		}
 
-		adminID := "plat-admin-" + strings.ToLower(platformadmin.NewULID(s.clock))
-		createdAt := now
-		createdBy := actor
-		aliasOf := ""
-		if existed {
-			adminID = existing.ID
-			createdAt = existing.CreatedAt
-			createdBy = existing.CreatedBy
-			aliasOf = existing.AliasOf
+		// Re-check distinct active user_id after EnsurePlatformAdminUser; on
+		// conflict return errTxRollbackConflict so any newly provisioned users
+		// row is rolled back cleanly.
+		if activeOwner, uErr := s.store.Admins().GetActiveByUserID(txCtx, userID); uErr == nil && activeOwner.ID != adminID {
+			conflictExistingID = activeOwner.ID
+			return errTxRollbackConflict
+		} else if uErr != nil && !errors.Is(uErr, ports.ErrNotFound) {
+			return uErr
 		}
 
 		// Audit BEFORE side effect (fail-closed).
@@ -558,14 +602,20 @@ func (s *Service) CreateOrPromoteAdmin(ctx context.Context, in CreateAdminInput)
 		}
 		return nil
 	})
-	if err != nil {
-		return AdminView{}, err
-	}
-	if conflictExistingID != "" {
+	if errors.Is(err, errTxRollbackConflict) {
 		_, _ = s.recordRefusalAudit(ctx, actor, "platform.admin.create", "platform_admin", conflictExistingID, "already_active", platformadmin.JSONMap{
 			"mode": mode,
 		})
 		return AdminView{}, fmt.Errorf("%w: admin %s is already active", ErrAlreadyActive, conflictExistingID)
+	}
+	if errors.Is(err, ErrUserIDEmailMismatch) {
+		_, _ = s.recordRefusalAudit(ctx, actor, "platform.admin.create", "platform_admin", mismatchTargetID, "user_id_email_mismatch", platformadmin.JSONMap{
+			"mode": mode,
+		})
+		return AdminView{}, err
+	}
+	if err != nil {
+		return AdminView{}, err
 	}
 	if s.grantSyncer != nil {
 		s.grantSyncer.NotifyPolicyChanged(ctx)
@@ -619,7 +669,12 @@ func (s *Service) UpdateAdmin(ctx context.Context, in UpdateAdminInput) (AdminVi
 
 	var out AdminView
 	var blockedLastAdmin bool
+	var conflictExistingID string
 	var grantChanged bool
+	var desiredStatusForAudit string
+	if in.Status != nil {
+		desiredStatusForAudit = strings.ToLower(strings.TrimSpace(*in.Status))
+	}
 
 	err := s.store.InSerializedTx(ctx, advisoryLockAdmins, func(txCtx context.Context) error {
 		cur, err := s.store.Admins().Get(txCtx, adminID)
@@ -629,6 +684,9 @@ func (s *Service) UpdateAdmin(ctx context.Context, in UpdateAdminInput) (AdminVi
 
 		next := cur
 		now := s.nowUTC()
+		var revokeOperatorGrant bool
+		var grantOperatorGrant bool
+
 		if in.Note != nil {
 			next.Note = strings.TrimSpace(*in.Note)
 		}
@@ -638,21 +696,25 @@ func (s *Service) UpdateAdmin(ctx context.Context, in UpdateAdminInput) (AdminVi
 		if in.Status != nil {
 			desired := strings.ToLower(strings.TrimSpace(*in.Status))
 			if desired == platformadmin.AdminStatusRevoked && cur.Status == platformadmin.AdminStatusActive {
-				activeCount, err := s.store.Admins().CountActive(txCtx)
+				otherForSameUser, err := s.store.Admins().CountActiveByUserID(txCtx, cur.UserID, cur.ID)
 				if err != nil {
 					return err
 				}
-				if activeCount <= 1 {
+				otherActiveUsers, err := s.store.Admins().CountActiveOtherUsers(txCtx, cur.UserID)
+				if err != nil {
+					return err
+				}
+				if otherForSameUser == 0 && otherActiveUsers == 0 {
 					// Record immutable refusal audit INSIDE committed tx (no state mutation).
 					if _, auditErr := s.appendAudit(txCtx, platformadmin.PlatformAdminAudit{
-						Actor:        actor,
+						Actor:        sanitizeRefusalActor(actor),
 						Action:       "platform.admin.update",
 						ResourceType: "platform_admin",
 						ResourceID:   cur.ID,
 						Outcome:      "deny",
 						Reason:       "last_active_platform_admin",
 						Metadata: platformadmin.JSONMap{
-							"active_count":   activeCount,
+							"active_count":   otherActiveUsers + 1,
 							"desired_status": desired,
 						},
 					}); auditErr != nil {
@@ -666,15 +728,76 @@ func (s *Service) UpdateAdmin(ctx context.Context, in UpdateAdminInput) (AdminVi
 				next.RevokedAt = &now
 				revBy := actor
 				next.RevokedBy = &revBy
-				grantChanged = true
+				if strings.TrimSpace(cur.UserID) != "" && otherForSameUser == 0 {
+					revokeOperatorGrant = true
+					grantChanged = true
+				}
 			} else if desired == platformadmin.AdminStatusActive && cur.Status == platformadmin.AdminStatusRevoked {
+				userID := strings.TrimSpace(next.UserID)
+				if userID != "" {
+					if activeOwner, uErr := s.store.Admins().GetActiveByUserID(txCtx, userID); uErr == nil && activeOwner.ID != cur.ID {
+						conflictExistingID = activeOwner.ID
+						return errTxRollbackConflict
+					} else if uErr != nil && !errors.Is(uErr, ports.ErrNotFound) {
+						return uErr
+					}
+				}
+				if s.grantSyncer != nil {
+					resolvedUID, uErr := s.grantSyncer.EnsurePlatformAdminUser(txCtx, next.Email, "", userID)
+					if uErr != nil {
+						return uErr
+					}
+					userID = resolvedUID
+				}
+				if userID == "" {
+					userID = platformadmin.NewULID(s.clock)
+				}
+				if activeOwner, uErr := s.store.Admins().GetActiveByUserID(txCtx, userID); uErr == nil && activeOwner.ID != cur.ID {
+					conflictExistingID = activeOwner.ID
+					return errTxRollbackConflict
+				} else if uErr != nil && !errors.Is(uErr, ports.ErrNotFound) {
+					return uErr
+				}
+				next.UserID = userID
 				next.Status = platformadmin.AdminStatusActive
 				if next.RoleLabel == platformadmin.AdminStatusRevoked || strings.TrimSpace(next.RoleLabel) == "" {
 					next.RoleLabel = "Platform Admin"
 				}
 				next.RevokedAt = nil
 				next.RevokedBy = nil
+				grantOperatorGrant = true
 				grantChanged = true
+			}
+		}
+		if next.Status == platformadmin.AdminStatusActive {
+			if strings.TrimSpace(next.UserID) == "" {
+				userID := ""
+				if s.grantSyncer != nil {
+					resolvedUID, uErr := s.grantSyncer.EnsurePlatformAdminUser(txCtx, next.Email, "", "")
+					if uErr != nil {
+						return uErr
+					}
+					userID = resolvedUID
+				}
+				if userID == "" {
+					userID = platformadmin.NewULID(s.clock)
+				}
+				if activeOwner, uErr := s.store.Admins().GetActiveByUserID(txCtx, userID); uErr == nil && activeOwner.ID != cur.ID {
+					conflictExistingID = activeOwner.ID
+					return errTxRollbackConflict
+				} else if uErr != nil && !errors.Is(uErr, ports.ErrNotFound) {
+					return uErr
+				}
+				next.UserID = userID
+				grantOperatorGrant = true
+				grantChanged = true
+			} else if !grantOperatorGrant && s.grantSyncer != nil {
+				// Verify stored user_id still matches the email in `users` so an
+				// inconsistent active record fails closed rather than preserving a
+				// cross-user binding.
+				if _, uErr := s.grantSyncer.EnsurePlatformAdminUser(txCtx, next.Email, "", next.UserID); uErr != nil {
+					return uErr
+				}
 			}
 		}
 		next.UpdatedBy = actor
@@ -691,6 +814,7 @@ func (s *Service) UpdateAdmin(ctx context.Context, in UpdateAdminInput) (AdminVi
 			Metadata: platformadmin.JSONMap{
 				"status":     next.Status,
 				"role_label": next.RoleLabel,
+				"user_id":    next.UserID,
 			},
 		})
 		if err != nil {
@@ -701,12 +825,12 @@ func (s *Service) UpdateAdmin(ctx context.Context, in UpdateAdminInput) (AdminVi
 		if err != nil {
 			return err
 		}
-		if grantChanged && s.grantSyncer != nil && saved.UserID != "" {
-			if saved.Status == platformadmin.AdminStatusRevoked {
+		if s.grantSyncer != nil && strings.TrimSpace(saved.UserID) != "" {
+			if revokeOperatorGrant {
 				if err := s.grantSyncer.RevokePlatformOperator(txCtx, saved.UserID); err != nil {
 					return err
 				}
-			} else {
+			} else if grantOperatorGrant {
 				if err := s.grantSyncer.GrantPlatformOperator(txCtx, saved.UserID); err != nil {
 					return err
 				}
@@ -716,13 +840,35 @@ func (s *Service) UpdateAdmin(ctx context.Context, in UpdateAdminInput) (AdminVi
 		if err != nil {
 			return err
 		}
+		isLast := false
+		if saved.Status == platformadmin.AdminStatusActive && strings.TrimSpace(saved.UserID) != "" && activeCount == 1 {
+			otherForUser, cErr := s.store.Admins().CountActiveByUserID(txCtx, saved.UserID, saved.ID)
+			if cErr != nil {
+				return cErr
+			}
+			isLast = otherForUser == 0
+		}
 		out = AdminView{
 			Admin:             saved,
-			IsLastActiveAdmin: saved.Status == platformadmin.AdminStatusActive && activeCount == 1,
+			IsLastActiveAdmin: isLast,
 			AuditID:           auditRow.ID,
 		}
 		return nil
 	})
+	if errors.Is(err, errTxRollbackConflict) {
+		_, _ = s.recordRefusalAudit(ctx, actor, "platform.admin.update", "platform_admin", adminID, "already_active", platformadmin.JSONMap{
+			"conflicting_admin_id": conflictExistingID,
+		})
+		return AdminView{}, fmt.Errorf("%w: user is already an active platform admin (%s)", ErrAlreadyActive, conflictExistingID)
+	}
+	if errors.Is(err, ErrUserIDEmailMismatch) {
+		meta := platformadmin.JSONMap{}
+		if desiredStatusForAudit != "" {
+			meta["desired_status"] = desiredStatusForAudit
+		}
+		_, _ = s.recordRefusalAudit(ctx, actor, "platform.admin.update", "platform_admin", adminID, "user_id_email_mismatch", meta)
+		return AdminView{}, err
+	}
 	if err != nil {
 		return AdminView{}, err
 	}
@@ -754,6 +900,7 @@ func (s *Service) RemoveAdmin(ctx context.Context, actor, adminID, reason string
 	var out AdminView
 	var blockedLastAdmin bool
 	var alreadyRevoked bool
+	var grantRevoked bool
 
 	err := s.store.InSerializedTx(ctx, advisoryLockAdmins, func(txCtx context.Context) error {
 		cur, err := s.store.Admins().Get(txCtx, adminID)
@@ -762,7 +909,7 @@ func (s *Service) RemoveAdmin(ctx context.Context, actor, adminID, reason string
 		}
 		if cur.Status == platformadmin.AdminStatusRevoked {
 			if _, auditErr := s.appendAudit(txCtx, platformadmin.PlatformAdminAudit{
-				Actor:        actor,
+				Actor:        sanitizeRefusalActor(actor),
 				Action:       "platform.admin.remove",
 				ResourceType: "platform_admin",
 				ResourceID:   cur.ID,
@@ -775,14 +922,22 @@ func (s *Service) RemoveAdmin(ctx context.Context, actor, adminID, reason string
 			return nil
 		}
 
+		otherForSameUser, err := s.store.Admins().CountActiveByUserID(txCtx, cur.UserID, cur.ID)
+		if err != nil {
+			return err
+		}
+		otherActiveUsers, err := s.store.Admins().CountActiveOtherUsers(txCtx, cur.UserID)
+		if err != nil {
+			return err
+		}
 		activeCount, err := s.store.Admins().CountActive(txCtx)
 		if err != nil {
 			return err
 		}
-		if activeCount <= 1 {
+		if otherForSameUser == 0 && otherActiveUsers == 0 {
 			// Commit immutable refusal audit row and refuse mutation (AC1).
 			if _, auditErr := s.appendAudit(txCtx, platformadmin.PlatformAdminAudit{
-				Actor:        actor,
+				Actor:        sanitizeRefusalActor(actor),
 				Action:       "platform.admin.remove",
 				ResourceType: "platform_admin",
 				ResourceID:   cur.ID,
@@ -828,10 +983,11 @@ func (s *Service) RemoveAdmin(ctx context.Context, actor, adminID, reason string
 		if err != nil {
 			return err
 		}
-		if s.grantSyncer != nil && saved.UserID != "" {
+		if s.grantSyncer != nil && strings.TrimSpace(saved.UserID) != "" && otherForSameUser == 0 {
 			if err := s.grantSyncer.RevokePlatformOperator(txCtx, saved.UserID); err != nil {
 				return err
 			}
+			grantRevoked = true
 		}
 		out = AdminView{
 			Admin:             saved,
@@ -850,7 +1006,7 @@ func (s *Service) RemoveAdmin(ctx context.Context, actor, adminID, reason string
 	if alreadyRevoked {
 		return AdminView{}, fmt.Errorf("%w: admin %s is already revoked", ErrAlreadyRevoked, adminID)
 	}
-	if s.grantSyncer != nil {
+	if grantRevoked && s.grantSyncer != nil {
 		s.grantSyncer.NotifyPolicyChanged(ctx)
 	}
 	s.logOutcome(ctx, slog.LevelInfo, "platform_admin_removed", slog.String("admin_id", out.Admin.ID))
@@ -967,11 +1123,29 @@ func (s *Service) CreateOrReplaceSecret(ctx context.Context, in CreateSecretInpu
 	}
 
 	var out SecretMetadataView
+	var crossPlaneRefused bool
 	err := s.store.InSerializedTx(ctx, advisoryLockSecret, func(txCtx context.Context) error {
 		existing, err := s.store.Secrets().GetByName(txCtx, name)
 		existed := err == nil
 		if err != nil && !errors.Is(err, ports.ErrNotFound) {
 			return err
+		}
+		if existed && existing.Plane != platformadmin.PlanePlatformManaged {
+			if _, auditErr := s.appendAudit(txCtx, platformadmin.PlatformAdminAudit{
+				Actor:        sanitizeRefusalActor(actor),
+				Action:       "platform.secret.create",
+				ResourceType: "platform_secret",
+				ResourceID:   existing.ID,
+				Outcome:      "deny",
+				Reason:       "cross_plane_refused",
+				Metadata: platformadmin.JSONMap{
+					"existing_plane": existing.Plane,
+				},
+			}); auditErr != nil {
+				return auditErr
+			}
+			crossPlaneRefused = true
+			return nil
 		}
 
 		now := s.nowUTC()
@@ -1087,6 +1261,9 @@ func (s *Service) CreateOrReplaceSecret(ctx context.Context, in CreateSecretInpu
 	if err != nil {
 		return SecretMetadataView{}, err
 	}
+	if crossPlaneRefused {
+		return SecretMetadataView{}, ErrCrossPlaneRefused
+	}
 	s.logOutcome(ctx, slog.LevelInfo, "platform_secret_created",
 		slog.String("secret_id", out.Secret.ID),
 		slog.String("plane", out.Secret.Plane),
@@ -1143,6 +1320,9 @@ func (s *Service) RotateSecret(ctx context.Context, in RotateSecretInput) (Secre
 	}
 	if secretRef != "" {
 		if errMsg := validateSecretRef(secretRef); errMsg != "" {
+			if strings.Contains(errMsg, "tenant") {
+				_, _ = s.recordRefusalAudit(ctx, actor, "platform.secret.rotate", "platform_secret", secretID, "cross_plane_refused", nil)
+			}
 			vfields = append(vfields, ValidationField{Pointer: "/secret_ref", Message: errMsg})
 		}
 	}
@@ -1155,6 +1335,7 @@ func (s *Service) RotateSecret(ctx context.Context, in RotateSecretInput) (Secre
 
 	var out SecretMetadataView
 	var revokedConflict bool
+	var crossPlaneRefused bool
 
 	err := s.store.InSerializedTx(ctx, advisoryLockSecret, func(txCtx context.Context) error {
 		cur, err := s.store.Secrets().Get(txCtx, secretID)
@@ -1162,11 +1343,25 @@ func (s *Service) RotateSecret(ctx context.Context, in RotateSecretInput) (Secre
 			return err
 		}
 		if cur.Plane != platformadmin.PlanePlatformManaged {
-			return ErrCrossPlaneRefused
+			if _, auditErr := s.appendAudit(txCtx, platformadmin.PlatformAdminAudit{
+				Actor:        sanitizeRefusalActor(actor),
+				Action:       "platform.secret.rotate",
+				ResourceType: "platform_secret",
+				ResourceID:   cur.ID,
+				Outcome:      "deny",
+				Reason:       "cross_plane_refused",
+				Metadata: platformadmin.JSONMap{
+					"existing_plane": cur.Plane,
+				},
+			}); auditErr != nil {
+				return auditErr
+			}
+			crossPlaneRefused = true
+			return nil
 		}
 		if cur.Status == platformadmin.SecretStatusRevoked {
 			if _, auditErr := s.appendAudit(txCtx, platformadmin.PlatformAdminAudit{
-				Actor:        actor,
+				Actor:        sanitizeRefusalActor(actor),
 				Action:       "platform.secret.rotate",
 				ResourceType: "platform_secret",
 				ResourceID:   cur.ID,
@@ -1274,6 +1469,9 @@ func (s *Service) RotateSecret(ctx context.Context, in RotateSecretInput) (Secre
 	if err != nil {
 		return SecretMetadataView{}, err
 	}
+	if crossPlaneRefused {
+		return SecretMetadataView{}, ErrCrossPlaneRefused
+	}
 	if revokedConflict {
 		return SecretMetadataView{}, fmt.Errorf("%w: secret %s is revoked and cannot be rotated", ErrAlreadyRevoked, secretID)
 	}
@@ -1286,17 +1484,57 @@ func (s *Service) RotateSecret(ctx context.Context, in RotateSecretInput) (Secre
 	return out, nil
 }
 
+// RevokeSecretInput describes a revoke platform secret request.
+type RevokeSecretInput struct {
+	Actor    string
+	SecretID string
+	Plane    string
+	Reason   string
+}
+
 // RevokeSecret revokes a `platform_managed` secret, scrubbing ciphertext and
 // wrapped DEKs at rest after recording an immutable audit row BEFORE mutation.
 func (s *Service) RevokeSecret(ctx context.Context, actor, secretID, reason string) (SecretMetadataView, error) {
-	actor = sanitizeActor(actor)
-	secretID = strings.TrimSpace(secretID)
+	return s.RevokeSecretWithInput(ctx, RevokeSecretInput{
+		Actor:    actor,
+		SecretID: secretID,
+		Reason:   reason,
+	})
+}
+
+// RevokeSecretWithInput validates plane isolation, rejects BYOK targets with an
+// immutable cross_plane_refused audit row, and atomically revokes and scrubs
+// ciphertext/DEKs for a `platform_managed` secret.
+func (s *Service) RevokeSecretWithInput(ctx context.Context, in RevokeSecretInput) (SecretMetadataView, error) {
+	actor := sanitizeActor(in.Actor)
+	secretID := strings.TrimSpace(in.SecretID)
+	plane := strings.ToLower(strings.TrimSpace(in.Plane))
+	reason := strings.TrimSpace(in.Reason)
+
+	var vfields []ValidationField
 	if secretID == "" {
-		return SecretMetadataView{}, &ValidationError{Fields: []ValidationField{{Pointer: "/secretId", Message: "is required"}}}
+		vfields = append(vfields, ValidationField{Pointer: "/secretId", Message: "is required"})
+	}
+	if len(reason) > maxReasonLen {
+		vfields = append(vfields, ValidationField{Pointer: "/reason", Message: fmt.Sprintf("must be <= %d characters", maxReasonLen)})
+	}
+	if plane != "" && plane != platformadmin.PlanePlatformManaged {
+		_, _ = s.recordRefusalAudit(ctx, actor, "platform.secret.revoke", "platform_secret", secretID, "cross_plane_refused", platformadmin.JSONMap{
+			"requested_plane": plane,
+		})
+		return SecretMetadataView{}, ErrCrossPlaneRefused
+	}
+	if isForbiddenBYOKSecretID(secretID) {
+		_, _ = s.recordRefusalAudit(ctx, actor, "platform.secret.revoke", "platform_secret", secretID, "cross_plane_refused", nil)
+		return SecretMetadataView{}, ErrCrossPlaneRefused
+	}
+	if len(vfields) > 0 {
+		return SecretMetadataView{}, &ValidationError{Fields: vfields}
 	}
 
 	var out SecretMetadataView
 	var alreadyRevoked bool
+	var crossPlaneRefused bool
 
 	err := s.store.InSerializedTx(ctx, advisoryLockSecret, func(txCtx context.Context) error {
 		cur, err := s.store.Secrets().Get(txCtx, secretID)
@@ -1304,11 +1542,25 @@ func (s *Service) RevokeSecret(ctx context.Context, actor, secretID, reason stri
 			return err
 		}
 		if cur.Plane != platformadmin.PlanePlatformManaged {
-			return ErrCrossPlaneRefused
+			if _, auditErr := s.appendAudit(txCtx, platformadmin.PlatformAdminAudit{
+				Actor:        sanitizeRefusalActor(actor),
+				Action:       "platform.secret.revoke",
+				ResourceType: "platform_secret",
+				ResourceID:   cur.ID,
+				Outcome:      "deny",
+				Reason:       "cross_plane_refused",
+				Metadata: platformadmin.JSONMap{
+					"existing_plane": cur.Plane,
+				},
+			}); auditErr != nil {
+				return auditErr
+			}
+			crossPlaneRefused = true
+			return nil
 		}
 		if cur.Status == platformadmin.SecretStatusRevoked {
 			if _, auditErr := s.appendAudit(txCtx, platformadmin.PlatformAdminAudit{
-				Actor:        actor,
+				Actor:        sanitizeRefusalActor(actor),
 				Action:       "platform.secret.revoke",
 				ResourceType: "platform_secret",
 				ResourceID:   cur.ID,
@@ -1328,7 +1580,7 @@ func (s *Service) RevokeSecret(ctx context.Context, actor, secretID, reason stri
 			ResourceType: "platform_secret",
 			ResourceID:   cur.ID,
 			Outcome:      "allow",
-			Reason:       strings.TrimSpace(reason),
+			Reason:       reason,
 			Metadata: platformadmin.JSONMap{
 				"name":        cur.Name,
 				"plane":       cur.Plane,
@@ -1365,6 +1617,9 @@ func (s *Service) RevokeSecret(ctx context.Context, actor, secretID, reason stri
 	})
 	if err != nil {
 		return SecretMetadataView{}, err
+	}
+	if crossPlaneRefused {
+		return SecretMetadataView{}, ErrCrossPlaneRefused
 	}
 	if alreadyRevoked {
 		return SecretMetadataView{}, fmt.Errorf("%w: secret %s is already revoked", ErrAlreadyRevoked, secretID)
@@ -1426,17 +1681,15 @@ func (s *Service) appendAudit(ctx context.Context, ev platformadmin.PlatformAdmi
 }
 
 func (s *Service) recordRefusalAudit(ctx context.Context, actor, action, resourceType, resourceID, reason string, meta platformadmin.JSONMap) (platformadmin.PlatformAdminAudit, error) {
-	if strings.TrimSpace(resourceID) == "" {
-		resourceID = resourceType
-	}
+	safeResourceID := sanitizeRefusalResourceID(resourceID, resourceType)
 	return s.appendAudit(ctx, platformadmin.PlatformAdminAudit{
-		Actor:        sanitizeActor(actor),
+		Actor:        sanitizeRefusalActor(actor),
 		Action:       action,
 		ResourceType: resourceType,
-		ResourceID:   resourceID,
+		ResourceID:   safeResourceID,
 		Outcome:      "deny",
 		Reason:       strings.TrimSpace(reason),
-		Metadata:     meta,
+		Metadata:     sanitizeRefusalMetadata(meta),
 	})
 }
 
@@ -1566,4 +1819,48 @@ func sanitizeActor(raw string) string {
 		return "unknown"
 	}
 	return s
+}
+
+// sanitizeRefusalActor ensures refusal audit rows never persist a raw caller
+// email address (rules: never log e-mail on auth refusal), matching
+// internal/authz/enforcer.sanitizeAuditActor.
+func sanitizeRefusalActor(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.Contains(trimmed, "@") {
+		return "user:redacted"
+	}
+	return trimmed
+}
+
+func sanitizeRefusalResourceID(resourceID, resourceType string) string {
+	trimmed := strings.TrimSpace(resourceID)
+	if trimmed == "" || strings.Contains(trimmed, "@") {
+		return strings.TrimSpace(resourceType)
+	}
+	return trimmed
+}
+
+func sanitizeRefusalMetadata(meta platformadmin.JSONMap) platformadmin.JSONMap {
+	if len(meta) == 0 {
+		return nil
+	}
+	out := make(platformadmin.JSONMap, len(meta))
+	for k, v := range meta {
+		if strVal, ok := v.(string); ok && strings.Contains(strVal, "@") {
+			out[k] = "[REDACTED]"
+			continue
+		}
+		out[k] = v
+	}
+	return out
+}
+
+func isForbiddenBYOKSecretID(secretID string) bool {
+	lower := strings.ToLower(strings.TrimSpace(secretID))
+	for _, prefix := range []string{"cred_", "credential:", "tenant:", "tenant_", "byok:", "byok_"} {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	return false
 }

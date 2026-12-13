@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -26,6 +27,9 @@ import (
 var forbiddenSecretCrossPlaneFields = map[string]bool{
 	"account_id":    true,
 	"tenant_id":     true,
+	"org_id":        true,
+	"user_id":       true,
+	"bot_id":        true,
 	"credential_id": true,
 	"user_byok":     true,
 	"byok":          true,
@@ -459,7 +463,7 @@ func (h *Handler) RotatePlatformSecret(w http.ResponseWriter, r *http.Request, s
 
 // RevokePlatformSecret handles POST /api/v1/platform/secrets/{secretId}/revoke
 // (operationId revokePlatformSecret, x-authz: {obj: platform_secret, act: admin}).
-func (h *Handler) RevokePlatformSecret(w http.ResponseWriter, r *http.Request, secretId string, _ gen.RevokePlatformSecretParams) {
+func (h *Handler) RevokePlatformSecret(w http.ResponseWriter, r *http.Request, secretId string, params gen.RevokePlatformSecretParams) {
 	buildinfo.WriteHealthHeader(w)
 	w.Header().Set("Cache-Control", "no-store")
 
@@ -474,20 +478,88 @@ func (h *Handler) RevokePlatformSecret(w http.ResponseWriter, r *http.Request, s
 	}
 
 	h.withIdempotency(w, r, principal, func(w http.ResponseWriter, r *http.Request) {
-		reason := strings.TrimSpace(r.URL.Query().Get("reason"))
-		if r.Body != nil {
-			raw, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBodyBytes+1))
-			if err == nil && len(strings.TrimSpace(string(raw))) > 0 {
-				var optionalBody struct {
-					Reason string `json:"reason"`
-				}
-				if uErr := json.Unmarshal(raw, &optionalBody); uErr == nil && strings.TrimSpace(optionalBody.Reason) != "" {
-					reason = strings.TrimSpace(optionalBody.Reason)
+		reason := strings.TrimSpace(derefStr(params.Reason))
+		if reason == "" {
+			reason = strings.TrimSpace(r.URL.Query().Get("reason"))
+		}
+		plane := strings.TrimSpace(derefStr(params.Plane))
+		if plane == "" {
+			plane = strings.TrimSpace(r.URL.Query().Get("plane"))
+		}
+
+		raw, err := readOptionalBodyBytes(r)
+		if err != nil {
+			h.logOutcome(r.Context(), "invalid_request")
+			writeBodyReadError(w, r, err)
+			return
+		}
+		defer clear(raw)
+
+		if len(raw) > 0 {
+			var bodyObj map[string]any
+			dec := json.NewDecoder(bytes.NewReader(raw))
+			if err := dec.Decode(&bodyObj); err != nil || bodyObj == nil {
+				h.logOutcome(r.Context(), "invalid_request")
+				httpx.ErrorContext(w, r.Context(), http.StatusBadRequest, httpx.CodeInvalidRequest, errors.New("malformed JSON body"))
+				return
+			}
+			var trailing any
+			if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+				h.logOutcome(r.Context(), "invalid_request")
+				httpx.ErrorContext(w, r.Context(), http.StatusBadRequest, httpx.CodeInvalidRequest, errors.New("malformed JSON body"))
+				return
+			}
+			if field, found := detectCrossPlaneAdditionalProperty(bodyObj); found {
+				_ = h.platformAdmin.RecordAuthzRefusal(r.Context(), actorFromPrincipal(principal), "platform.secret.revoke", "platform_secret", secretId, "cross_plane_field_rejected")
+				httpx.FromError(w, r, &httpx.FieldError{
+					Field:   "/" + field,
+					Message: "tenant/user BYOK fields are strictly forbidden on /api/v1/platform/secrets",
+				})
+				return
+			}
+			for key, val := range bodyObj {
+				switch key {
+				case "reason":
+					if val == nil {
+						continue
+					}
+					s, ok := val.(string)
+					if !ok {
+						h.logOutcome(r.Context(), "invalid_request")
+						httpx.ErrorContext(w, r.Context(), http.StatusBadRequest, httpx.CodeInvalidRequest, errors.New("reason must be a string"))
+						return
+					}
+					if strings.TrimSpace(s) != "" {
+						reason = strings.TrimSpace(s)
+					}
+				case "plane":
+					if val == nil {
+						continue
+					}
+					s, ok := val.(string)
+					if !ok {
+						h.logOutcome(r.Context(), "invalid_request")
+						httpx.ErrorContext(w, r.Context(), http.StatusBadRequest, httpx.CodeInvalidRequest, errors.New("plane must be a string"))
+						return
+					}
+					plane = strings.TrimSpace(s)
+				default:
+					h.logOutcome(r.Context(), "validation_failed")
+					httpx.FromError(w, r, &httpx.FieldError{
+						Field:   "/" + key,
+						Message: "unknown field",
+					})
+					return
 				}
 			}
 		}
 
-		view, err := h.platformAdmin.RevokeSecret(r.Context(), actorFromPrincipal(principal), secretId, reason)
+		view, err := h.platformAdmin.RevokeSecretWithInput(r.Context(), platformsvc.RevokeSecretInput{
+			Actor:    actorFromPrincipal(principal),
+			SecretID: secretId,
+			Plane:    plane,
+			Reason:   reason,
+		})
 		if err != nil {
 			h.writePlatformAdminError(w, r, err)
 			return
@@ -495,6 +567,23 @@ func (h *Handler) RevokePlatformSecret(w http.ResponseWriter, r *http.Request, s
 		h.logOutcome(r.Context(), "ok")
 		_ = httpx.WriteJSON(w, http.StatusOK, secretToGen(view.Secret, view.AuditID))
 	})
+}
+
+func readOptionalBodyBytes(r *http.Request) ([]byte, error) {
+	if r == nil || r.Body == nil {
+		return nil, nil
+	}
+	data, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBodyBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxRequestBodyBytes {
+		return nil, &http.MaxBytesError{Limit: maxRequestBodyBytes}
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil, nil
+	}
+	return data, nil
 }
 
 // --- Error mapping & generated-type converters ---
@@ -524,6 +613,7 @@ func (h *Handler) writePlatformAdminError(w http.ResponseWriter, r *http.Request
 	case errors.Is(err, platformsvc.ErrAlreadyActive),
 		errors.Is(err, platformsvc.ErrAlreadyRevoked),
 		errors.Is(err, platformsvc.ErrVersionConflict),
+		errors.Is(err, platformsvc.ErrUserIDEmailMismatch),
 		errors.Is(err, ports.ErrConflict):
 		h.logOutcome(ctx, "conflict")
 		httpx.ErrorContext(w, ctx, http.StatusConflict, httpx.CodeConflict, err)
