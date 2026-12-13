@@ -362,4 +362,78 @@ func TestHandler_CloudOIDCHygieneAndGoogleActivation(t *testing.T) {
 	if updated.SecretRef == nil || *updated.SecretRef != overrideRef {
 		t.Fatalf("overridden secret_ref = %v, want %s", updated.SecretRef, overrideRef)
 	}
+
+	// 8. Admin-disabled already-configured Google row MUST stay enabled=false across subsequent reconciles.
+	if err := cs.DB().Table("oidc_providers").Where("idp = ?", "google").Update("enabled", false).Error; err != nil {
+		t.Fatalf("admin disable google provider: %v", err)
+	}
+	changedAfterDisable, err := gs.ReconcileCloudGoogleProvider(ctx, "dev", "https://hugoai.smldev.net", "hugo-517401", func(string) (string, bool) { return "", false }, secWithOverride)
+	if err != nil {
+		t.Fatalf("ReconcileCloudGoogleProvider (after admin disable) err = %v", err)
+	}
+	if changedAfterDisable {
+		t.Fatalf("ReconcileCloudGoogleProvider unexpectedly modified admin-disabled provider")
+	}
+	if err := cs.DB().Table("oidc_providers").Where("idp = ?", "google").First(&updated).Error; err != nil {
+		t.Fatalf("reload google provider after admin disable: %v", err)
+	}
+	if updated.Enabled {
+		t.Fatalf("admin-disabled google provider was unexpectedly re-enabled")
+	}
+
+	// 9. Multiple unconfigured Google rows across accounts: at most 1 (the canonical seeded row)
+	// becomes enabled=true so EnabledByIDP never hits ErrDuplicateEnabledIDP.
+	if err := cs.DB().Create(&corestore.Account{
+		ID:        "01J0000000000000000000GLOB",
+		Name:      "Globex",
+		Slug:      "globex",
+		PlanID:    "free",
+		CreatedAt: now,
+	}).Error; err != nil {
+		t.Fatalf("create second account: %v", err)
+	}
+	if err := cs.DB().Table("oidc_providers").Where("id = ?", googlejitstore.SeededGoogleOIDCProviderID).Updates(map[string]any{
+		"issuer":     "https://hugo.localtest.me/fake/idp/google",
+		"client_id":  "hugo-web-google",
+		"secret_ref": envSecretRef,
+		"enabled":    false,
+	}).Error; err != nil {
+		t.Fatalf("reset canonical google provider: %v", err)
+	}
+	// Insert a second unconfigured google row with a lexicographically smaller ID to
+	// verify canonical row 01J00000000000000000000281 is prioritized and total enabled == 1.
+	if err := cs.DB().Create(&corestore.OIDCProvider{
+		ID:           "01J00000000000000000000100",
+		AccountID:    "01J0000000000000000000GLOB",
+		IDP:          "google",
+		Issuer:       "https://hugo.localtest.me/fake/idp/google",
+		ClientID:     "hugo-web-google",
+		SecretRef:    &envSecretRef,
+		RedirectURIs: corestore.StringSliceJSON{"https://hugo.localtest.me/api/v1/auth/sso/callback"},
+		Enabled:      false,
+	}).Error; err != nil {
+		t.Fatalf("create second google provider: %v", err)
+	}
+	changedMulti, err := gs.ReconcileCloudGoogleProvider(ctx, "dev", "https://hugoai.smldev.net", "hugo-517401", func(string) (string, bool) { return "", false }, secWithBoth)
+	if err != nil || !changedMulti {
+		t.Fatalf("ReconcileCloudGoogleProvider (multi) = (%v, %v), want (true, nil)", changedMulti, err)
+	}
+	var allGoogle []corestore.OIDCProvider
+	if err := cs.DB().Table("oidc_providers").Where("idp = ?", "google").Order("id ASC").Find(&allGoogle).Error; err != nil {
+		t.Fatalf("query all google rows: %v", err)
+	}
+	enabledCount := 0
+	var enabledID string
+	for _, r := range allGoogle {
+		if r.Enabled {
+			enabledCount++
+			enabledID = r.ID
+		}
+	}
+	if enabledCount != 1 || enabledID != googlejitstore.SeededGoogleOIDCProviderID {
+		t.Fatalf("multi-row enabledCount=%d enabledID=%q, want 1 and %q (rows=%+v)", enabledCount, enabledID, googlejitstore.SeededGoogleOIDCProviderID, allGoogle)
+	}
+	if cfg, ok, err := gs.GetEnabledProvider(ctx, "google"); err != nil || !ok || cfg.ID != googlejitstore.SeededGoogleOIDCProviderID {
+		t.Fatalf("GetEnabledProvider(google) after multi-row reconcile = (%+v, %v, %v), want id=%q", cfg, ok, err, googlejitstore.SeededGoogleOIDCProviderID)
+	}
 }

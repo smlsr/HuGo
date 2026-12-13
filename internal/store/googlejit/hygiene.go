@@ -37,6 +37,10 @@ const (
 	// GSMGoogleOIDCClientSecretID is the GCP Secret Manager secret_id for Google OIDC client_secret.
 	GSMGoogleOIDCClientSecretID = "hugo-google-oidc-client-secret"
 
+	// SeededGoogleOIDCProviderID is the canonical seeded `oidc_providers.id` from
+	// `seed/manifests/281-google-oidc-preset.yaml`.
+	SeededGoogleOIDCProviderID = "01J00000000000000000000281"
+
 	googleReconcileCooldown = 60 * time.Second
 )
 
@@ -332,6 +336,7 @@ func (s *Store) ReconcileCloudGoogleProvider(
 	if err := s.db.WithContext(ctx).
 		Table("oidc_providers").
 		Where("LOWER(idp) = ?", PresetGoogle).
+		Order("id ASC").
 		Find(&rows).Error; err != nil {
 		return false, fmt.Errorf("googlejit: load google provider for cloud reconcile: %w", err)
 	}
@@ -339,24 +344,49 @@ func (s *Store) ReconcileCloudGoogleProvider(
 		return false, nil
 	}
 
+	// Process the canonical seeded Google provider first so at most one row is
+	// auto-enabled if multiple unconfigured `idp='google'` rows exist.
+	slices.SortStableFunc(rows, func(a, b corestore.OIDCProvider) int {
+		aCanon := strings.TrimSpace(a.ID) == SeededGoogleOIDCProviderID
+		bCanon := strings.TrimSpace(b.ID) == SeededGoogleOIDCProviderID
+		if aCanon != bCanon {
+			if aCanon {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+
+	anyEnabled := false
+	for _, r := range rows {
+		if r.Enabled {
+			anyEnabled = true
+			break
+		}
+	}
+
 	wantRedirects := CloudRedirectURIs(baseURL)
 	changed := false
 	for _, row := range rows {
 		updates := map[string]any{}
+
+		wasPlaceholderClientID := IsPlaceholderClientID(row.ClientID)
+		wasLocalIssuer := strings.TrimSpace(row.Issuer) == "" || IsLocalOrFakeProvider(row.IDP, PresetGoogle, row.Issuer)
 
 		effectiveClientID := strings.TrimSpace(row.ClientID)
 		if clientID != "" && effectiveClientID != clientID {
 			updates["client_id"] = clientID
 			effectiveClientID = clientID
 		}
-		if !IsPlaceholderClientID(effectiveClientID) &&
-			(strings.TrimSpace(row.Issuer) == "" || IsLocalOrFakeProvider(row.IDP, PresetGoogle, row.Issuer)) {
+		if !IsPlaceholderClientID(effectiveClientID) && wasLocalIssuer {
 			updates["issuer"] = GoogleAccountsIssuer
 		}
 		currentSecretRef := ""
 		if row.SecretRef != nil {
 			currentSecretRef = strings.TrimSpace(*row.SecretRef)
 		}
+		wasSeedDefaultSecret := currentSecretRef == "" || currentSecretRef == "env:"+EnvGoogleOIDCClientSecret
 		effectiveSecretRef := currentSecretRef
 		switch {
 		case explicitSecretRef != "" && currentSecretRef != explicitSecretRef:
@@ -364,7 +394,7 @@ func (s *Store) ReconcileCloudGoogleProvider(
 			effectiveSecretRef = explicitSecretRef
 		case secretRef != "" && currentSecretRef != secretRef:
 			// Upgrade from empty, local env:, or unresolvable ref to the active cloud ref.
-			shouldUpgrade := currentSecretRef == "" || currentSecretRef == "env:"+EnvGoogleOIDCClientSecret
+			shouldUpgrade := wasSeedDefaultSecret
 			if !shouldUpgrade {
 				curVal, curErr := resolveReconcileSecret(ctx, lookupEnv, secrets, currentSecretRef)
 				if curErr != nil || IsPlaceholderSecret(curVal) {
@@ -386,9 +416,19 @@ func (s *Store) ReconcileCloudGoogleProvider(
 				updates["redirect_uris"] = string(encoded)
 			}
 		}
-		if !row.Enabled && !IsPlaceholderClientID(effectiveClientID) && effectiveSecretRef != "" {
+
+		// Auto-enable ONLY when:
+		//   (a) zero `idp='google'` rows are currently enabled (preserves Store.EnabledByIDP single-enabled invariant), AND
+		//   (b) this row is transitioning off unconfigured seed defaults (placeholder client_id, local/empty issuer, or empty/env: secret_ref),
+		// so an operator's intentional `enabled = false` on an already-configured cloud provider is never overridden on pod restart.
+		upgradedFromSeedDefault := (wasPlaceholderClientID && updates["client_id"] != nil) ||
+			(wasLocalIssuer && updates["issuer"] != nil) ||
+			(wasSeedDefaultSecret && updates["secret_ref"] != nil)
+		if !row.Enabled && !anyEnabled && upgradedFromSeedDefault &&
+			!IsPlaceholderClientID(effectiveClientID) && effectiveSecretRef != "" {
 			if resolved, rErr := resolveReconcileSecret(ctx, lookupEnv, secrets, effectiveSecretRef); rErr == nil && !IsPlaceholderSecret(resolved) {
 				updates["enabled"] = true
+				anyEnabled = true
 			}
 		}
 		if len(updates) == 0 {
