@@ -24,6 +24,7 @@ import (
 	"github.com/hugo-ai/hugo/api/gen"
 	"github.com/hugo-ai/hugo/internal/billing/meter"
 	"github.com/hugo-ai/hugo/internal/buildinfo"
+	"github.com/hugo-ai/hugo/internal/cloud/inference/upstream"
 	storebilling "github.com/hugo-ai/hugo/internal/store/billing"
 	"github.com/hugo-ai/hugo/internal/telemetry"
 	"github.com/hugo-ai/hugo/pkg/ports"
@@ -108,13 +109,16 @@ func (c CompositeTotalsFetcher) FetchTotals(ctx context.Context, periodStart, pe
 // BifrostTotalsClient queries a Bifrost (or hugo-fakes) admin usage endpoint
 // for per-account upstream LLM totals over [periodStart, periodEnd).
 type BifrostTotalsClient struct {
-	BaseURL     string
-	AdminKeyRef string
-	Secrets     ports.Secrets
-	HTTPClient  *http.Client
+	BaseURL       string
+	AdminUsername string
+	AdminKey      string
+	AdminKeyRef   string
+	Secrets       ports.Secrets
+	HTTPClient    *http.Client
 }
 
-// FetchTotals calls GET <BaseURL>/admin/usage?from=<RFC3339>&to=<RFC3339>.
+// FetchTotals calls GET <BaseURL>/admin/usage?from=<RFC3339>&to=<RFC3339>
+// authenticated with Bifrost admin HTTP Basic Auth.
 func (c *BifrostTotalsClient) FetchTotals(ctx context.Context, periodStart, periodEnd time.Time) ([]UpstreamUsageTotal, error) {
 	base := strings.TrimRight(strings.TrimSpace(c.BaseURL), "/")
 	if base == "" {
@@ -129,21 +133,21 @@ func (c *BifrostTotalsClient) FetchTotals(ctx context.Context, periodStart, peri
 	q.Set("to", periodEnd.UTC().Format(time.RFC3339))
 	u.RawQuery = q.Encode()
 
+	adminKey, err := c.resolveAdminKey(ctx)
+	if err != nil {
+		return nil, err
+	}
+	username := strings.TrimSpace(c.AdminUsername)
+	if username == "" {
+		username = upstream.DefaultAdminUsername
+	}
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return nil, err
 	}
-	if c.Secrets != nil {
-		keyRef := strings.TrimSpace(c.AdminKeyRef)
-		if keyRef == "" {
-			keyRef = "BIFROST_ADMIN_KEY"
-		}
-		if rawKey, sErr := c.Secrets.Get(ctx, keyRef); sErr == nil {
-			if k := strings.TrimSpace(string(rawKey)); k != "" {
-				req.Header.Set("Authorization", "Bearer "+k)
-			}
-		}
-	}
+	req.Header.Set("Accept", "application/json")
+	req.SetBasicAuth(username, adminKey)
 
 	httpClient := c.HTTPClient
 	if httpClient == nil {
@@ -178,6 +182,34 @@ func (c *BifrostTotalsClient) FetchTotals(ctx context.Context, periodStart, peri
 		}
 	}
 	return payload.Items, nil
+}
+
+func (c *BifrostTotalsClient) resolveAdminKey(ctx context.Context) (string, error) {
+	if direct := strings.TrimSpace(c.AdminKey); direct != "" {
+		if strings.HasPrefix(direct, "__GENERATE") {
+			return "", fmt.Errorf("bifrost: admin key placeholder not replaced: %w", ports.ErrUpstreamUnavailable)
+		}
+		return direct, nil
+	}
+	if c.Secrets == nil {
+		return "", fmt.Errorf("bifrost: admin key not configured: %w", ports.ErrUpstreamUnavailable)
+	}
+	keyRef := strings.TrimSpace(c.AdminKeyRef)
+	if keyRef == "" {
+		keyRef = upstream.DefaultAdminKeySecretRef
+	}
+	if _, err := ports.ParseSecretRef(keyRef); err != nil {
+		return "", fmt.Errorf("bifrost: invalid admin key secret ref: %w", err)
+	}
+	rawKey, err := c.Secrets.Get(ctx, keyRef)
+	if err != nil {
+		return "", fmt.Errorf("bifrost: admin key lookup failed: %w", err)
+	}
+	trimmed := strings.TrimSpace(rawKey)
+	if trimmed == "" || strings.HasPrefix(trimmed, "__GENERATE") {
+		return "", fmt.Errorf("bifrost: admin key unavailable: %w", ports.ErrUpstreamUnavailable)
+	}
+	return trimmed, nil
 }
 
 // ReconciliationAlertSink receives alerts whenever reconciliation drift exceeds

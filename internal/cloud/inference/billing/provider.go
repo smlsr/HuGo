@@ -25,9 +25,10 @@ import (
 )
 
 const (
-	// DefaultWebhookSecretRef is the secret reference used to verify signed
-	// billing webhooks via ports.Secrets (see docs/spec/CONFIG-KEYS.md).
-	DefaultWebhookSecretRef = "BILLING_WEBHOOK_SECRET"
+	// DefaultWebhookSecretRef is the scheme-prefixed ports.Secrets reference used
+	// to verify signed billing webhooks (see pkg/ports/secrets.go and
+	// docs/spec/CONFIG-KEYS.md).
+	DefaultWebhookSecretRef = "env:BILLING_WEBHOOK_SECRET"
 
 	// HeaderHugoSignature carries HMAC-SHA256 webhook signatures (`sha256=<hex>`).
 	HeaderHugoSignature = "X-Hugo-Signature"
@@ -39,6 +40,11 @@ const (
 	defaultSessionTTL      = 30 * time.Minute
 	maxCheckoutRespBytes   = 64 << 10
 )
+
+// ErrWebhookSecretUnavailable indicates that the server-side webhook signing
+// secret could not be resolved (missing, invalid secret ref, placeholder value,
+// or backend error), distinct from ports.ErrBadSignature (caller signature mismatch).
+var ErrWebhookSecretUnavailable = errors.New("billing: webhook secret unavailable")
 
 var _ ports.Billing = (*HMACBillingProvider)(nil)
 
@@ -253,8 +259,8 @@ func (p *HMACBillingProvider) VerifyWebhook(ctx context.Context, req ports.Billi
 		return ports.BillingWebhookEvent{}, err
 	}
 	secret, err := p.resolveWebhookSecret(ctx)
-	if err != nil || secret == "" {
-		return ports.BillingWebhookEvent{}, ports.ErrBadSignature
+	if err != nil {
+		return ports.BillingWebhookEvent{}, err
 	}
 
 	sig := strings.TrimSpace(req.Signature)
@@ -285,17 +291,34 @@ func (p *HMACBillingProvider) VerifyWebhook(ctx context.Context, req ports.Billi
 }
 
 func (p *HMACBillingProvider) resolveWebhookSecret(ctx context.Context) (string, error) {
+	staticSecret := strings.TrimSpace(p.staticSecret)
 	if p.secrets != nil && p.webhookSecretRef != "" {
-		if raw, err := p.secrets.Get(ctx, p.webhookSecretRef); err == nil {
-			if s := strings.TrimSpace(string(raw)); s != "" {
-				return s, nil
+		if _, parseErr := ports.ParseSecretRef(p.webhookSecretRef); parseErr != nil {
+			if staticSecret != "" && !strings.HasPrefix(staticSecret, "__GENERATE") {
+				return staticSecret, nil
 			}
+			return "", fmt.Errorf("%w: %w", ErrWebhookSecretUnavailable, parseErr)
 		}
-	}
-	if s := strings.TrimSpace(p.staticSecret); s != "" {
+		raw, err := p.secrets.Get(ctx, p.webhookSecretRef)
+		if err != nil {
+			if errors.Is(err, ports.ErrNotFound) && staticSecret != "" && !strings.HasPrefix(staticSecret, "__GENERATE") {
+				return staticSecret, nil
+			}
+			return "", fmt.Errorf("%w: %w", ErrWebhookSecretUnavailable, err)
+		}
+		s := strings.TrimSpace(raw)
+		if s == "" || strings.HasPrefix(s, "__GENERATE") {
+			if staticSecret != "" && !strings.HasPrefix(staticSecret, "__GENERATE") {
+				return staticSecret, nil
+			}
+			return "", fmt.Errorf("%w: empty or placeholder secret", ErrWebhookSecretUnavailable)
+		}
 		return s, nil
 	}
-	return "", errors.New("webhook secret not configured")
+	if staticSecret != "" && !strings.HasPrefix(staticSecret, "__GENERATE") {
+		return staticSecret, nil
+	}
+	return "", fmt.Errorf("%w: webhook secret not configured", ErrWebhookSecretUnavailable)
 }
 
 func verifyHugoSignature(secret, headerVal string, payload []byte) bool {

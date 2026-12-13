@@ -3,8 +3,11 @@ package billing_test
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -33,11 +36,14 @@ import (
 	"github.com/hugo-ai/hugo/internal/buildinfo"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	inferbilling "github.com/hugo-ai/hugo/internal/cloud/inference/billing"
+	inferproxy "github.com/hugo-ai/hugo/internal/cloud/inference/proxy"
+	"github.com/hugo-ai/hugo/internal/cloud/inference/upstream"
 	"github.com/hugo-ai/hugo/internal/httpx"
 	storebilling "github.com/hugo-ai/hugo/internal/store/billing"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	"github.com/hugo-ai/hugo/internal/telemetry"
 	"github.com/hugo-ai/hugo/pkg/ports"
+	corefakes "github.com/hugo-ai/hugo/pkg/ports/core/fakes"
 	miscfakes "github.com/hugo-ai/hugo/pkg/ports/misc/fakes"
 )
 
@@ -231,7 +237,7 @@ func newTestFixture(t *testing.T, opts fixtureOpts) *testFixture {
 		meter.WithLogger(slogger),
 		meter.WithServiceName("hugo-cloud-api"),
 		meter.WithInstruments(instruments),
-		meter.WithBudgetEvents(nil, bus),
+		meter.WithBudgetEvents(inferbilling.NewBudgetEventBusSink(bus, nil, "hugo-cloud-api"), nil),
 		meter.WithDefaultMarkupBPS(0),
 	)
 	if err != nil {
@@ -252,10 +258,12 @@ func newTestFixture(t *testing.T, opts fixtureOpts) *testFixture {
 
 	provider := opts.provider
 	if provider == nil {
+		memSecrets := corefakes.NewMemorySecrets()
+		if err := memSecrets.Put(ctx, inferbilling.DefaultWebhookSecretRef, webhookSecret); err != nil {
+			t.Fatalf("seed webhook secret: %v", err)
+		}
 		provider = inferbilling.NewHMACBillingProvider(inferbilling.ProviderConfig{
-			Secrets: staticSecrets{
-				inferbilling.DefaultWebhookSecretRef: webhookSecret,
-			},
+			Secrets:          memSecrets,
 			CheckoutBaseURL:  opts.checkoutBaseURL,
 			CheckoutEndpoint: opts.checkoutEndpt,
 			Clock:            clk,
@@ -1409,9 +1417,15 @@ func TestAC7_CR012UsageSummaryExportBudgetsPriceListAndReconciliation(t *testing
 	// - llm: ledger=1,000,000 vs Bifrost upstream=1,005,000 -> 50 bps (<= 100 bps, PASS)
 	// - computer: ledger=1,000,000 vs provider=1,025,000 -> 244 bps (> 100 bps, ALERT)
 	// - browser: ledger=500,000 vs provider=500,000 -> 0 bps (PASS)
+	const bifrostAdminKey = "bifrost-admin-key-test-123456"
+	wantBasicAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte(upstream.DefaultAdminUsername+":"+bifrostAdminKey))
 	bifrostAdminSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/admin/usage" {
 			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get("Authorization") != wantBasicAuth {
+			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -1423,13 +1437,21 @@ func TestAC7_CR012UsageSummaryExportBudgetsPriceListAndReconciliation(t *testing
 	}))
 	defer bifrostAdminSrv.Close()
 
+	reconSecrets := corefakes.NewMemorySecrets()
+	if err := reconSecrets.Put(context.Background(), upstream.DefaultAdminKeySecretRef, bifrostAdminKey); err != nil {
+		t.Fatalf("seed bifrost admin key: %v", err)
+	}
+
 	var alerts []inferbilling.ReconciliationResult
 	recon, err := inferbilling.NewReconciler(inferbilling.ReconcileConfig{
 		Store: f.billStore,
 		Meter: f.meter,
 		Fetcher: inferbilling.CompositeTotalsFetcher{
 			Fetchers: []inferbilling.UpstreamTotalsFetcher{
-				&inferbilling.BifrostTotalsClient{BaseURL: bifrostAdminSrv.URL},
+				&inferbilling.BifrostTotalsClient{
+					BaseURL: bifrostAdminSrv.URL,
+					Secrets: reconSecrets,
+				},
 				inferbilling.UpstreamTotalsFetcherFunc(func(_ context.Context, _, _ time.Time) ([]inferbilling.UpstreamUsageTotal, error) {
 					return []inferbilling.UpstreamUsageTotal{
 						{AccountID: acctAcme, Kind: ports.UsageKindComputer, UpstreamMicros: 1_025_000, Source: "fly"},
@@ -1577,5 +1599,623 @@ func TestAC7_CR012UsageSummaryExportBudgetsPriceListAndReconciliation(t *testing
 		if role == app.RoleAPI && a.Server == nil {
 			t.Fatalf("WireApp(api) did not wrap a.Server")
 		}
+	}
+}
+
+// TestBugbotR1_1_SharedMeterBudgetEventsEnvelopeAndHardStopMetric verifies R1a #1:
+//   - inferbilling.WireApp creates the shared billing.meter before inferproxy.WireApp
+//     so both reuse one Meter wired with AsyncAPI gen.EventEnvelope publication;
+//   - Settling usage via the shared Meter publishes valid gen.EventEnvelope payloads
+//     (never raw ports.BudgetEvent JSON) onto a.Bus;
+//   - Both Meter and Handler record hugo.billing.budget.events with both event and
+//     hard_stop metric attributes (zero entity IDs).
+func TestBugbotR1_1_SharedMeterBudgetEventsEnvelopeAndHardStopMetric(t *testing.T) {
+	f := newTestFixture(t, fixtureOpts{initialAcmeBal: 50_000_000})
+	bus := &recordingBus{}
+
+	memSecrets := corefakes.NewMemorySecrets()
+	if err := memSecrets.Put(context.Background(), inferbilling.DefaultWebhookSecretRef, webhookSecret); err != nil {
+		t.Fatalf("put webhook secret: %v", err)
+	}
+	if err := memSecrets.Put(context.Background(), upstream.DefaultAdminKeySecretRef, "bifrost-key-r1"); err != nil {
+		t.Fatalf("put bifrost admin key: %v", err)
+	}
+
+	metricReader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(metricReader))
+	t.Cleanup(func() { _ = mp.Shutdown(context.Background()) })
+	inst, err := telemetry.NewInstruments(mp.Meter("github.com/hugo-ai/hugo/internal/cloud/inference/billing"))
+	if err != nil {
+		t.Fatalf("new instruments: %v", err)
+	}
+
+	a, err := app.New(
+		context.Background(),
+		app.Config{
+			Role:        app.RoleAPI,
+			ServiceName: "hugo-cloud-api",
+			BifrostURL:  "http://127.0.0.1:19999",
+		},
+		app.WithAutoDeps(false),
+		app.WithClock(f.clock),
+		app.WithSecrets(memSecrets),
+	)
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	t.Cleanup(func() { _ = a.Close(context.Background()) })
+	a.Bus = bus
+	a.Telemetry = &telemetry.Providers{Instruments: inst}
+	a.Repos.Register("billing.store", f.billStore)
+	a.Repos.Register("authz.enforcer", f.enforcer)
+
+	// Wire inferbilling BEFORE inferproxy (matching cmd/hugo-cloud/wire.go).
+	inferbilling.WireApp(a)
+	rawBefore, ok := a.Repos.Lookup("billing.meter")
+	if !ok {
+		t.Fatalf("inferbilling.WireApp did not register billing.meter")
+	}
+	sharedMeter, ok := rawBefore.(*meter.Meter)
+	if !ok || sharedMeter == nil {
+		t.Fatalf("billing.meter has unexpected type %T", rawBefore)
+	}
+	inferproxy.WireApp(a)
+	rawAfter, _ := a.Repos.Lookup("billing.meter")
+	if rawAfter != rawBefore {
+		t.Fatalf("inferproxy.WireApp replaced shared billing.meter instance")
+	}
+
+	acctCtx := ports.WithAccount(context.Background(), acctAcme)
+	// Configure an account budget ($1.00, 80% alert, hard_stop=true) on the shared meter.
+	if _, err := sharedMeter.Budgets().PutIfVersion(acctCtx, ports.UsageBudget{
+		AccountID:          acctAcme,
+		MonthlyLimitMicros: 1_000_000,
+		AlertThresholdPct:  80,
+		HardStopEnabled:    true,
+		UpdatedBy:          userAcmeOwner,
+	}, 0); err != nil {
+		t.Fatalf("put budget: %v", err)
+	}
+
+	// Settle a hugo_cloud call on the shared meter to trigger both threshold & exceeded.
+	if _, err := sharedMeter.SettleInference(acctCtx, 0, ports.UsageRecord{
+		AccountID:      acctAcme,
+		BotID:          botAtlas,
+		Kind:           ports.UsageKindLLM,
+		CallKind:       ports.CallKindTurn,
+		Provider:       "openai",
+		Model:          "openai/gpt-4.1",
+		HostedBy:       ports.HostedByHugoCloud,
+		IdempotencyKey: "r1-shared-meter-budget-1",
+		At:             f.clock.Now(),
+		Outcome:        "ok",
+		Tokens: ports.TokenCounts{
+			InputTokens:         600_000,
+			UncachedInputTokens: 600_000,
+			OutputTokens:        600_000,
+			TotalTokens:         1_200_000,
+		},
+	}); err != nil {
+		t.Fatalf("SettleInference: %v", err)
+	}
+
+	// Verify both published events decode as canonical AsyncAPI gen.EventEnvelope payloads.
+	threshEvents := bus.EventsByTopic("usage.budget.threshold")
+	if len(threshEvents) != 1 {
+		t.Fatalf("expected 1 usage.budget.threshold envelope from shared meter, got %d", len(threshEvents))
+	}
+	envT, typedT, err := gen.DecodeEventEnvelope(threshEvents[0])
+	if err != nil {
+		t.Fatalf("decode shared meter threshold envelope: %v raw=%s", err, string(threshEvents[0]))
+	}
+	if envT.Type != "usage.budget.threshold" || envT.AccountID != acctAcme {
+		t.Fatalf("unexpected threshold envelope header: %+v", envT)
+	}
+	if _, ok := typedT.(*gen.UsageBudgetThresholdEvent); !ok {
+		t.Fatalf("expected *gen.UsageBudgetThresholdEvent, got %T", typedT)
+	}
+
+	exEvents := bus.EventsByTopic("usage.budget.exceeded")
+	if len(exEvents) != 1 {
+		t.Fatalf("expected 1 usage.budget.exceeded envelope from shared meter, got %d", len(exEvents))
+	}
+	envE, typedE, err := gen.DecodeEventEnvelope(exEvents[0])
+	if err != nil {
+		t.Fatalf("decode shared meter exceeded envelope: %v raw=%s", err, string(exEvents[0]))
+	}
+	evE, ok := typedE.(*gen.UsageBudgetExceededEvent)
+	if !ok || envE.Type != "usage.budget.exceeded" || !evE.HardStopEnabled {
+		t.Fatalf("unexpected exceeded event: env=%+v typed=%+v", envE, typedE)
+	}
+
+	// Also invoke PUT /api/v1/billing/budget via the HTTP Handler to confirm Handler.emitBudgetEvent
+	// records hard_stop attribute on hugo.billing.budget.events as well.
+	r := chi.NewRouter()
+	gen.HandlerFromMux(a.Server, r)
+	owner := acmeOwner()
+	putReq := httptest.NewRequest(http.MethodPut, "/api/v1/billing/budget",
+		bytes.NewReader([]byte(`{"monthly_limit_micros":900000,"alert_threshold_pct":80,"hard_stop_enabled":false,"base_version":1}`)))
+	putReq.Header.Set("Content-Type", "application/json")
+	putReq = putReq.WithContext(enforcer.WithPrincipal(putReq.Context(), owner))
+	putRec := httptest.NewRecorder()
+	r.ServeHTTP(putRec, putReq)
+	if putRec.Code != http.StatusOK {
+		t.Fatalf("PUT budget status=%d body=%s", putRec.Code, putRec.Body.String())
+	}
+
+	var rm metricdata.ResourceMetrics
+	if err := metricReader.Collect(context.Background(), &rm); err != nil {
+		t.Fatalf("collect metrics: %v", err)
+	}
+	foundHardStopTrue := false
+	foundHardStopFalse := false
+	for _, sm := range rm.ScopeMetrics {
+		for _, mm := range sm.Metrics {
+			if mm.Name != telemetry.MetricBillingBudgetEvents {
+				continue
+			}
+			sum, ok := mm.Data.(metricdata.Sum[int64])
+			if !ok {
+				continue
+			}
+			for _, dp := range sum.DataPoints {
+				evVal, hasEv := dp.Attributes.Value("event")
+				hsVal, hasHS := dp.Attributes.Value("hard_stop")
+				if !hasEv || !hasHS {
+					t.Fatalf("hugo.billing.budget.events missing event or hard_stop attribute: %v", dp.Attributes.ToSlice())
+				}
+				for _, kv := range dp.Attributes.ToSlice() {
+					k := string(kv.Key)
+					if k == "account_id" || k == "bot_id" || k == "run_id" || k == "budget_id" {
+						t.Fatalf("entity ID attribute %q leaked into hugo.billing.budget.events", k)
+					}
+				}
+				if evVal.AsString() == "exceeded" && hsVal.AsBool() {
+					foundHardStopTrue = true
+				}
+				if evVal.AsString() == "exceeded" && !hsVal.AsBool() {
+					foundHardStopFalse = true
+				}
+			}
+		}
+	}
+	if !foundHardStopTrue || !foundHardStopFalse {
+		t.Fatalf("expected hard_stop=true (%v) and hard_stop=false (%v) on hugo.billing.budget.events", foundHardStopTrue, foundHardStopFalse)
+	}
+}
+
+// TestBugbotR1_2_IdempotencySingleflightScopingAnd409Reuse verifies R1a #2:
+//   - Concurrent duplicate requests coalesce via httpx.IdempotencyMiddleware singleflight;
+//   - Payload mismatch OR (Method, Path) mismatch returns 409 with code idempotency_key_reuse;
+//   - Distinct accounts (Acme vs Globex) are strictly isolated even with the same key.
+func TestBugbotR1_2_IdempotencySingleflightScopingAnd409Reuse(t *testing.T) {
+	var providerCalls atomic.Int32
+	gate := make(chan struct{})
+	started := make(chan struct{}, 1)
+
+	fakeCheckout := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := providerCalls.Add(1)
+		if n == 1 {
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			<-gate
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":  fmt.Sprintf("cs_sf_%d", n),
+			"url": fmt.Sprintf("https://fakes.local/checkout/cs_sf_%d", n),
+		})
+	}))
+	defer fakeCheckout.Close()
+
+	f := newTestFixture(t, fixtureOpts{checkoutEndpt: fakeCheckout.URL})
+	acme := acmeOwner()
+	globex := globexOwner()
+	body := []byte(`{"amount_micros":20000000,"currency":"usd"}`)
+
+	// 1. Launch 8 concurrent duplicate POST /api/v1/billing/checkout with same Idempotency-Key.
+	const workers = 8
+	results := make([]*httptest.ResponseRecorder, workers)
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := 0; i < workers; i++ {
+		go func(idx int) {
+			defer wg.Done()
+			results[idx] = f.doReq(http.MethodPost, "/api/v1/billing/checkout", body, &acme, map[string]string{
+				httpx.HeaderIdempotencyKey: "r1-singleflight-key",
+			})
+		}(i)
+	}
+	<-started
+	time.Sleep(25 * time.Millisecond)
+	close(gate)
+	wg.Wait()
+
+	if providerCalls.Load() != 1 {
+		t.Fatalf("expected singleflight to coalesce 8 concurrent duplicates to 1 provider call, got %d", providerCalls.Load())
+	}
+	for i, rec := range results {
+		if rec.Code != http.StatusOK {
+			t.Fatalf("worker %d status=%d body=%s", i, rec.Code, rec.Body.String())
+		}
+		if rec.Body.String() != results[0].Body.String() {
+			t.Fatalf("worker %d body mismatch: got=%s want=%s", i, rec.Body.String(), results[0].Body.String())
+		}
+	}
+
+	// 2. Same key + different payload -> 409 idempotency_key_reuse.
+	diffPayload := f.doReq(http.MethodPost, "/api/v1/billing/checkout",
+		[]byte(`{"amount_micros":99000000,"currency":"usd"}`), &acme, map[string]string{
+			httpx.HeaderIdempotencyKey: "r1-singleflight-key",
+		})
+	if diffPayload.Code != http.StatusConflict {
+		t.Fatalf("expected 409 on payload mismatch, got %d body=%s", diffPayload.Code, diffPayload.Body.String())
+	}
+	var prob httpx.Problem
+	if err := json.Unmarshal(diffPayload.Body.Bytes(), &prob); err != nil {
+		t.Fatalf("decode problem: %v", err)
+	}
+	if prob.Code != httpx.CodeIdempotencyKeyReuse {
+		t.Fatalf("expected code=%q, got %q", httpx.CodeIdempotencyKeyReuse, prob.Code)
+	}
+
+	// 3. Same key + different (Method, Path) -> 409 idempotency_key_reuse.
+	diffRoute := f.doReq(http.MethodPut, "/api/v1/billing/budget",
+		[]byte(`{"monthly_limit_micros":1000000,"alert_threshold_pct":80,"base_version":0}`), &acme, map[string]string{
+			httpx.HeaderIdempotencyKey: "r1-singleflight-key",
+		})
+	if diffRoute.Code != http.StatusConflict {
+		t.Fatalf("expected 409 on cross-route reuse, got %d body=%s", diffRoute.Code, diffRoute.Body.String())
+	}
+	var probRoute httpx.Problem
+	_ = json.Unmarshal(diffRoute.Body.Bytes(), &probRoute)
+	if probRoute.Code != httpx.CodeIdempotencyKeyReuse {
+		t.Fatalf("expected code=%q on cross-route reuse, got %q", httpx.CodeIdempotencyKeyReuse, probRoute.Code)
+	}
+
+	// 4. Same key on a DIFFERENT account (Globex) -> isolated, succeeds with 200 OK.
+	globexRec := f.doReq(http.MethodPost, "/api/v1/billing/checkout", body, &globex, map[string]string{
+		httpx.HeaderIdempotencyKey: "r1-singleflight-key",
+	})
+	if globexRec.Code != http.StatusOK {
+		t.Fatalf("expected globex to be isolated from acme idempotency key, got %d body=%s", globexRec.Code, globexRec.Body.String())
+	}
+	if providerCalls.Load() != 2 {
+		t.Fatalf("expected provider called twice (once per tenant), got %d", providerCalls.Load())
+	}
+}
+
+// TestBugbotR1_3_CrossTenantRunAndRootRun404AndFailClosedCount verifies R1a #3:
+//   - Foreign bot_id (present only in usage_ledger), foreign run_id, and foreign
+//     root_run_id return 404 across usage/summary/export/budget routes;
+//   - Store Count query errors fail closed (500, never 200).
+func TestBugbotR1_3_CrossTenantRunAndRootRun404AndFailClosedCount(t *testing.T) {
+	f := newTestFixture(t, fixtureOpts{initialAcmeBal: 10_000_000})
+	acctCtx := ports.WithAccount(context.Background(), acctAcme)
+
+	// Seed an Acme usage row with botScout (NOT in usage_budgets or bots table),
+	// runOne, and rootRunOne.
+	if _, err := f.meter.SettleInference(acctCtx, 0, ports.UsageRecord{
+		AccountID:      acctAcme,
+		BotID:          botScout,
+		RunID:          runOne,
+		RootRunID:      rootRunOne,
+		Kind:           ports.UsageKindLLM,
+		CallKind:       ports.CallKindTurn,
+		Provider:       "openai",
+		Model:          "openai/gpt-4.1",
+		HostedBy:       ports.HostedByHugoCloud,
+		IdempotencyKey: "r1-3-acme-row",
+		At:             f.clock.Now(),
+		Outcome:        "ok",
+		Tokens:         ports.TokenCounts{InputTokens: 1000, UncachedInputTokens: 1000, OutputTokens: 500, TotalTokens: 1500},
+	}); err != nil {
+		t.Fatalf("seed acme usage row: %v", err)
+	}
+
+	globex := globexOwner()
+	cases := []struct {
+		name   string
+		method string
+		path   string
+		body   []byte
+	}{
+		{"usage_foreign_ledger_bot", http.MethodGet, "/api/v1/billing/usage?bot_id=" + botScout, nil},
+		{"summary_foreign_ledger_bot", http.MethodGet, "/api/v1/billing/usage/summary?bot_id=" + botScout, nil},
+		{"export_foreign_ledger_bot", http.MethodGet, "/api/v1/billing/usage/export?format=json&bot_id=" + botScout, nil},
+		{"budget_get_foreign_ledger_bot", http.MethodGet, "/api/v1/billing/budget?bot_id=" + botScout, nil},
+		{"budget_put_foreign_ledger_bot", http.MethodPut, "/api/v1/billing/budget", []byte(`{"bot_id":"` + botScout + `","monthly_limit_micros":1000}`)},
+		{"usage_foreign_run_id", http.MethodGet, "/api/v1/billing/usage?run_id=" + runOne, nil},
+		{"summary_foreign_run_id", http.MethodGet, "/api/v1/billing/usage/summary?run_id=" + runOne, nil},
+		{"export_foreign_run_id", http.MethodGet, "/api/v1/billing/usage/export?format=csv&run_id=" + runOne, nil},
+		{"usage_foreign_root_run_id", http.MethodGet, "/api/v1/billing/usage?root_run_id=" + rootRunOne, nil},
+		{"summary_foreign_root_run_id", http.MethodGet, "/api/v1/billing/usage/summary?root_run_id=" + rootRunOne, nil},
+		{"export_foreign_root_run_id", http.MethodGet, "/api/v1/billing/usage/export?format=json&root_run_id=" + rootRunOne, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := f.doReq(tc.method, tc.path, tc.body, &globex, nil)
+			if rec.Code != http.StatusNotFound {
+				t.Fatalf("expected 404 for %s, got %d body=%s", tc.name, rec.Code, rec.Body.String())
+			}
+		})
+	}
+
+	// Verify fail-closed behavior when Count query errors (drop usage_budgets table).
+	if err := f.billStore.DB().Exec("DROP TABLE usage_budgets").Error; err != nil {
+		t.Fatalf("drop usage_budgets: %v", err)
+	}
+	recErr := f.doReq(http.MethodGet, "/api/v1/billing/usage?bot_id="+botScout, nil, &globex, nil)
+	if recErr.Code < 500 {
+		t.Fatalf("expected 5xx fail-closed on Count error, got %d body=%s", recErr.Code, recErr.Body.String())
+	}
+}
+
+// TestBugbotR1_4_ConcurrentFirstTopupWebhooksCreditBalanceUpsert verifies R1a #4:
+// Concurrent distinct first-topup webhooks for an account with no existing
+// credit_balances row upsert atomically via ON CONFLICT (account_id) DO NOTHING
+// + re-select without unique constraint errors or lost credits.
+func TestBugbotR1_4_ConcurrentFirstTopupWebhooksCreditBalanceUpsert(t *testing.T) {
+	f := newTestFixture(t, fixtureOpts{initialAcmeBal: 0})
+	const n = 8
+	const perWebhook int64 = 1_250_000
+
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			payload, _ := json.Marshal(map[string]any{
+				"event_id":      fmt.Sprintf("evt_concurrent_first_%02d", idx),
+				"type":          "invoice.paid",
+				"account_id":    acctGlobex,
+				"amount_micros": perWebhook,
+				"currency":      "usd",
+			})
+			sig := inferbilling.SignHugoWebhook(webhookSecret, payload)
+			rec := f.doReq(http.MethodPost, "/api/v1/billing/webhook", payload, nil, map[string]string{
+				inferbilling.HeaderHugoSignature: sig,
+			})
+			if rec.Code != http.StatusOK {
+				errs <- fmt.Errorf("webhook %d status=%d body=%s", idx, rec.Code, rec.Body.String())
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+
+	globex := globexOwner()
+	balRec := f.doReq(http.MethodGet, "/api/v1/billing/balance", nil, &globex, nil)
+	if balRec.Code != http.StatusOK {
+		t.Fatalf("GET balance status=%d body=%s", balRec.Code, balRec.Body.String())
+	}
+	var bal gen.Balance
+	_ = json.Unmarshal(balRec.Body.Bytes(), &bal)
+	wantTotal := int64(n) * perWebhook
+	if bal.BalanceMicros != wantTotal {
+		t.Fatalf("expected globex balance=%d after %d concurrent first-topup webhooks, got %d", wantTotal, n, bal.BalanceMicros)
+	}
+}
+
+// TestBugbotR1_5_EvaluateSavedBudgetZeroMonthlyLimit verifies R1a #5:
+// monthly_limit_micros == 0 matches internal/billing/meter/budget.go deterministically
+// (no divide-by-zero; exceeded fires immediately; threshold fires only when spend > 0).
+func TestBugbotR1_5_EvaluateSavedBudgetZeroMonthlyLimit(t *testing.T) {
+	f := newTestFixture(t, fixtureOpts{initialAcmeBal: 10_000_000})
+	owner := acmeOwner()
+
+	// Case A: $0 monthly limit saved when spend == 0 -> exceeded fires (hard_stop=true),
+	// no spurious threshold event.
+	rec0 := f.doReq(http.MethodPut, "/api/v1/billing/budget",
+		[]byte(`{"monthly_limit_micros":0,"alert_threshold_pct":80,"hard_stop_enabled":true,"base_version":0}`),
+		&owner, nil)
+	if rec0.Code != http.StatusOK {
+		t.Fatalf("PUT $0 budget status=%d body=%s", rec0.Code, rec0.Body.String())
+	}
+	if got := len(f.bus.EventsByTopic("usage.budget.threshold")); got != 0 {
+		t.Fatalf("expected 0 threshold events at $0 spend, got %d", got)
+	}
+	exA := f.bus.EventsByTopic("usage.budget.exceeded")
+	if len(exA) != 1 {
+		t.Fatalf("expected 1 exceeded event on $0 monthly limit at $0 spend, got %d", len(exA))
+	}
+	_, typedA, err := gen.DecodeEventEnvelope(exA[0])
+	if err != nil {
+		t.Fatalf("decode exceeded envelope: %v", err)
+	}
+	evA, ok := typedA.(*gen.UsageBudgetExceededEvent)
+	if !ok || !evA.HardStopEnabled || evA.LimitMicros != 0 {
+		t.Fatalf("unexpected exceeded event at $0 spend: %+v", typedA)
+	}
+
+	// Case B: Record positive cloud spend for botAtlas, then save a $0 bot budget ->
+	// both threshold (once per period) and exceeded fire cleanly.
+	acctCtx := ports.WithAccount(context.Background(), acctAcme)
+	if _, err := f.meter.SettleInference(acctCtx, 0, ports.UsageRecord{
+		AccountID:      acctAcme,
+		BotID:          botAtlas,
+		Kind:           ports.UsageKindLLM,
+		CallKind:       ports.CallKindTurn,
+		Provider:       "openai",
+		Model:          "openai/gpt-4.1",
+		HostedBy:       ports.HostedByHugoCloud,
+		IdempotencyKey: "r1-5-bot-spend",
+		At:             f.clock.Now(),
+		Outcome:        "ok",
+		Tokens:         ports.TokenCounts{InputTokens: 100_000, UncachedInputTokens: 100_000, OutputTokens: 50_000, TotalTokens: 150_000},
+	}); err != nil {
+		t.Fatalf("record bot spend: %v", err)
+	}
+
+	threshBefore := len(f.bus.EventsByTopic("usage.budget.threshold"))
+	exBefore := len(f.bus.EventsByTopic("usage.budget.exceeded"))
+	recBot := f.doReq(http.MethodPut, "/api/v1/billing/budget",
+		[]byte(`{"bot_id":"`+botAtlas+`","monthly_limit_micros":0,"alert_threshold_pct":80,"hard_stop_enabled":false,"base_version":0}`),
+		&owner, nil)
+	if recBot.Code != http.StatusOK {
+		t.Fatalf("PUT $0 bot budget status=%d body=%s", recBot.Code, recBot.Body.String())
+	}
+	if len(f.bus.EventsByTopic("usage.budget.threshold")) != threshBefore+1 {
+		t.Fatalf("expected 1 new threshold event on $0 bot budget with spend > 0")
+	}
+	if len(f.bus.EventsByTopic("usage.budget.exceeded")) != exBefore+1 {
+		t.Fatalf("expected 1 new exceeded event on $0 bot budget with spend > 0")
+	}
+}
+
+// TestBugbotR1_6_WebhookSecretRefSchemeAndErrorHandling verifies R1b #6:
+//   - DefaultWebhookSecretRef carries the canonical env: scheme required by ports.ParseSecretRef;
+//   - Real corefakes.MemorySecrets validates the ref and verifies signatures cleanly;
+//   - Schemeless or missing secret refs surface ErrWebhookSecretUnavailable / ports.ErrInvalidSecretRef
+//     (and HTTP 503 unavailable) instead of being discarded into ErrBadSignature / 401.
+func TestBugbotR1_6_WebhookSecretRefSchemeAndErrorHandling(t *testing.T) {
+	if _, err := ports.ParseSecretRef(inferbilling.DefaultWebhookSecretRef); err != nil {
+		t.Fatalf("DefaultWebhookSecretRef %q failed ports.ParseSecretRef: %v", inferbilling.DefaultWebhookSecretRef, err)
+	}
+	if inferbilling.DefaultWebhookSecretRef != "env:BILLING_WEBHOOK_SECRET" {
+		t.Fatalf("DefaultWebhookSecretRef = %q, want env:BILLING_WEBHOOK_SECRET", inferbilling.DefaultWebhookSecretRef)
+	}
+
+	memSecrets := corefakes.NewMemorySecrets()
+	if err := memSecrets.Put(context.Background(), inferbilling.DefaultWebhookSecretRef, webhookSecret); err != nil {
+		t.Fatalf("put secret: %v", err)
+	}
+	payload := []byte(`{"event_id":"evt_r1_6","type":"invoice.paid","account_id":"` + acctAcme + `","amount_micros":1000000}`)
+	sig := inferbilling.SignHugoWebhook(webhookSecret, payload)
+
+	// 1. Default ref succeeds against real MemorySecrets.
+	okProv := inferbilling.NewHMACBillingProvider(inferbilling.ProviderConfig{Secrets: memSecrets})
+	if _, err := okProv.VerifyWebhook(context.Background(), ports.BillingWebhookRequest{
+		Signature: sig,
+		Body:      payload,
+	}); err != nil {
+		t.Fatalf("VerifyWebhook with MemorySecrets failed: %v", err)
+	}
+
+	// 2. Schemeless WebhookSecretRef with no static secret returns ErrWebhookSecretUnavailable + ErrInvalidSecretRef.
+	badRefProv := inferbilling.NewHMACBillingProvider(inferbilling.ProviderConfig{
+		Secrets:          memSecrets,
+		WebhookSecretRef: "BILLING_WEBHOOK_SECRET",
+	})
+	_, err := badRefProv.VerifyWebhook(context.Background(), ports.BillingWebhookRequest{
+		Signature: sig,
+		Body:      payload,
+	})
+	if !errors.Is(err, inferbilling.ErrWebhookSecretUnavailable) || !errors.Is(err, ports.ErrInvalidSecretRef) {
+		t.Fatalf("expected ErrWebhookSecretUnavailable + ErrInvalidSecretRef, got %v", err)
+	}
+	if errors.Is(err, ports.ErrBadSignature) {
+		t.Fatalf("secret ref error must not be masqueraded as ErrBadSignature: %v", err)
+	}
+
+	// 3. HTTP handler surfaces 503 Service Unavailable (not 401/422) when webhook secret is misconfigured.
+	f := newTestFixture(t, fixtureOpts{provider: badRefProv})
+	rec := f.doReq(http.MethodPost, "/api/v1/billing/webhook", payload, nil, map[string]string{
+		inferbilling.HeaderHugoSignature: sig,
+	})
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when webhook secret is unavailable, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(f.logBuf.String(), webhookSecret) {
+		t.Fatalf("webhook secret leaked into logs")
+	}
+
+	// 4. Missing secret or __GENERATE placeholder fails closed with ErrWebhookSecretUnavailable.
+	emptySecrets := corefakes.NewMemorySecrets()
+	_ = emptySecrets.Put(context.Background(), inferbilling.DefaultWebhookSecretRef, "__GENERATE_HEX32__")
+	placeholderProv := inferbilling.NewHMACBillingProvider(inferbilling.ProviderConfig{Secrets: emptySecrets})
+	if _, err := placeholderProv.VerifyWebhook(context.Background(), ports.BillingWebhookRequest{
+		Signature: sig,
+		Body:      payload,
+	}); !errors.Is(err, inferbilling.ErrWebhookSecretUnavailable) {
+		t.Fatalf("expected ErrWebhookSecretUnavailable for placeholder secret, got %v", err)
+	}
+}
+
+// TestBugbotR1_7_BifrostTotalsClientSecretRefAndBasicAuth verifies R1b #7:
+//   - BifrostTotalsClient defaults AdminKeyRef to env:BIFROST_ADMIN_KEY (valid scheme),
+//     resolves via real corefakes.MemorySecrets, and authenticates using HTTP Basic Auth
+//     (admin:<key>) rather than Bearer;
+//   - Invalid/schemeless ref, missing secret, or placeholder fails closed before HTTP call.
+func TestBugbotR1_7_BifrostTotalsClientSecretRefAndBasicAuth(t *testing.T) {
+	const adminKey = "bifrost-secret-admin-key-r1-7"
+	var gotAuth atomic.Value
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		auth := r.Header.Get("Authorization")
+		gotAuth.Store(auth)
+		user, pass, ok := r.BasicAuth()
+		if !ok || user != upstream.DefaultAdminUsername || pass != adminKey {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"items": []inferbilling.UpstreamUsageTotal{
+				{AccountID: acctAcme, Kind: ports.UsageKindLLM, UpstreamMicros: 500_000},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	now := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
+
+	// 1. Valid MemorySecrets with default AdminKeyRef ("env:BIFROST_ADMIN_KEY") -> HTTP Basic Auth succeeds.
+	memSecrets := corefakes.NewMemorySecrets()
+	if err := memSecrets.Put(context.Background(), upstream.DefaultAdminKeySecretRef, adminKey); err != nil {
+		t.Fatalf("put admin key: %v", err)
+	}
+	client := &inferbilling.BifrostTotalsClient{
+		BaseURL: srv.URL,
+		Secrets: memSecrets,
+	}
+	items, err := client.FetchTotals(context.Background(), now.Add(-24*time.Hour), now)
+	if err != nil {
+		t.Fatalf("FetchTotals with valid MemorySecrets failed: %v", err)
+	}
+	if len(items) != 1 || items[0].UpstreamMicros != 500_000 {
+		t.Fatalf("unexpected totals: %+v", items)
+	}
+	wantAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte(upstream.DefaultAdminUsername+":"+adminKey))
+	if got, _ := gotAuth.Load().(string); got != wantAuth {
+		t.Fatalf("Authorization header = %q, want HTTP Basic Auth %q", got, wantAuth)
+	}
+
+	// 2. Schemeless AdminKeyRef fails closed with ErrInvalidSecretRef without calling upstream.
+	hitsBefore := hits.Load()
+	badRefClient := &inferbilling.BifrostTotalsClient{
+		BaseURL:     srv.URL,
+		AdminKeyRef: "BIFROST_ADMIN_KEY",
+		Secrets:     memSecrets,
+	}
+	if _, err := badRefClient.FetchTotals(context.Background(), now.Add(-24*time.Hour), now); !errors.Is(err, ports.ErrInvalidSecretRef) {
+		t.Fatalf("expected ErrInvalidSecretRef for schemeless AdminKeyRef, got %v", err)
+	}
+	if hits.Load() != hitsBefore {
+		t.Fatalf("upstream should not be called when secret ref is invalid")
+	}
+
+	// 3. Missing secret or placeholder fails closed without calling upstream.
+	emptySecrets := corefakes.NewMemorySecrets()
+	missingClient := &inferbilling.BifrostTotalsClient{
+		BaseURL: srv.URL,
+		Secrets: emptySecrets,
+	}
+	if _, err := missingClient.FetchTotals(context.Background(), now.Add(-24*time.Hour), now); !errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for missing admin key, got %v", err)
+	}
+	_ = emptySecrets.Put(context.Background(), upstream.DefaultAdminKeySecretRef, "__GENERATE_HEX32__")
+	if _, err := missingClient.FetchTotals(context.Background(), now.Add(-24*time.Hour), now); !errors.Is(err, ports.ErrUpstreamUnavailable) {
+		t.Fatalf("expected ErrUpstreamUnavailable for placeholder admin key, got %v", err)
+	}
+	if hits.Load() != hitsBefore {
+		t.Fatalf("upstream should not be called when admin key is missing or placeholder")
 	}
 }

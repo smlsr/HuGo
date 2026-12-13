@@ -29,6 +29,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/billing/meter"
 	"github.com/hugo-ai/hugo/internal/buildinfo"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
+	"github.com/hugo-ai/hugo/internal/cloud/inference/upstream"
 	"github.com/hugo-ai/hugo/internal/httpx"
 	"github.com/hugo-ai/hugo/internal/store/approvals"
 	storebilling "github.com/hugo-ai/hugo/internal/store/billing"
@@ -48,7 +49,6 @@ const (
 	maxExportLimit           = 5000
 	maxBillingBodyBytes      = 1 << 20 // 1 MiB
 	headerRateRemaining      = "X-RateLimit-Remaining"
-	headerIdempotencyReplay  = "X-Hugo-Idempotency-Replayed"
 	ulidAlphabet             = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 	ulidLength               = 26
 	topicUsageBudgetThresh   = "usage.budget.threshold"
@@ -87,6 +87,7 @@ type Handler struct {
 	reconciler      *Reconciler
 	idempotencyRepo ports.Repo[httpx.IdempotencyRecord]
 	idempotencyTTL  time.Duration
+	idempotency     *httpx.IdempotencyMiddleware
 	enforcer        *enforcer.Enforcer
 	auditRecorder   enforcer.AuditRecorder
 	bus             ports.Bus
@@ -126,6 +127,14 @@ func New(cfg Config) (*Handler, error) {
 	if idemRepo == nil {
 		idemRepo = newMemoryIdempotencyRepo()
 	}
+	idemMW := httpx.NewIdempotencyMiddleware(httpx.IdempotencyConfig{
+		Repo:         idemRepo,
+		Clock:        clk,
+		TTL:          idemTTL,
+		MaxBodyBytes: maxBillingBodyBytes,
+	})
+
+	budgetEventSink := NewBudgetEventBusSink(cfg.Bus, cfg.BudgetSink, svc)
 
 	m := cfg.Meter
 	if m == nil {
@@ -137,8 +146,8 @@ func New(cfg Config) (*Handler, error) {
 		if cfg.Instruments != nil {
 			meterOpts = append(meterOpts, meter.WithInstruments(cfg.Instruments))
 		}
-		if cfg.BudgetSink != nil || cfg.Bus != nil {
-			meterOpts = append(meterOpts, meter.WithBudgetEvents(cfg.BudgetSink, cfg.Bus))
+		if budgetEventSink != nil {
+			meterOpts = append(meterOpts, meter.WithBudgetEvents(budgetEventSink, nil))
 		}
 		var err error
 		m, err = meter.New(cfg.Store, meterOpts...)
@@ -176,6 +185,7 @@ func New(cfg Config) (*Handler, error) {
 		reconciler:      cfg.Reconciler,
 		idempotencyRepo: idemRepo,
 		idempotencyTTL:  idemTTL,
+		idempotency:     idemMW,
 		enforcer:        cfg.Enforcer,
 		auditRecorder:   cfg.AuditRecorder,
 		bus:             cfg.Bus,
@@ -334,11 +344,12 @@ func WireApp(a *app.App) {
 	}
 
 	if m == nil {
+		budgetSink := NewBudgetEventBusSink(a.Bus, nil, a.Config.ServiceName)
 		meterOpts := []meter.Option{
 			meter.WithClock(a.Clock),
 			meter.WithLogger(a.Logger),
 			meter.WithServiceName(a.Config.ServiceName),
-			meter.WithBudgetEvents(nil, a.Bus),
+			meter.WithBudgetEvents(budgetSink, nil),
 		}
 		if inst != nil {
 			meterOpts = append(meterOpts, meter.WithInstruments(inst))
@@ -364,10 +375,18 @@ func WireApp(a *app.App) {
 		}
 	}
 
-	if reconFetcher == nil && strings.TrimSpace(a.Config.BifrostURL) != "" {
-		reconFetcher = &BifrostTotalsClient{
-			BaseURL: a.Config.BifrostURL,
-			Secrets: a.Secrets,
+	if reconFetcher == nil {
+		bifrostUsageURL := strings.TrimSpace(os.Getenv("BIFROST_USAGE_URL"))
+		if bifrostUsageURL == "" {
+			bifrostUsageURL = strings.TrimSpace(a.Config.BifrostURL)
+		}
+		if bifrostUsageURL != "" {
+			reconFetcher = &BifrostTotalsClient{
+				BaseURL:       bifrostUsageURL,
+				AdminUsername: upstream.DefaultAdminUsername,
+				AdminKeyRef:   upstream.DefaultAdminKeySecretRef,
+				Secrets:       a.Secrets,
+			}
 		}
 	}
 
@@ -517,14 +536,12 @@ func (h *Handler) ListUsage(w http.ResponseWriter, r *http.Request, params gen.L
 		return
 	}
 
-	if flt.BotID != "" {
-		if cross, cErr := h.isCrossTenantBot(ctx, principal.AccountID, flt.BotID); cErr != nil {
-			httpx.FromError(w, r, cErr)
-			return
-		} else if cross {
-			enforcer.RejectCrossTenant(w, r, principal, authzObjBilling, authzActRead, h.auditRecorder, h.enforcer, h.logger)
-			return
-		}
+	if cross, cErr := h.isCrossTenantUsageFilter(ctx, principal.AccountID, flt.BotID, flt.RunID, flt.RootRunID); cErr != nil {
+		httpx.FromError(w, r, cErr)
+		return
+	} else if cross {
+		enforcer.RejectCrossTenant(w, r, principal, authzObjBilling, authzActRead, h.auditRecorder, h.enforcer, h.logger)
+		return
 	}
 
 	items, nextCursor, err := h.queryUsagePage(ctx, principal.AccountID, flt, page.Cursor, page.Limit)
@@ -582,14 +599,12 @@ func (h *Handler) GetUsageSummary(w http.ResponseWriter, r *http.Request, params
 		return
 	}
 
-	if flt.BotID != "" {
-		if cross, cErr := h.isCrossTenantBot(ctx, principal.AccountID, flt.BotID); cErr != nil {
-			httpx.FromError(w, r, cErr)
-			return
-		} else if cross {
-			enforcer.RejectCrossTenant(w, r, principal, authzObjBilling, authzActRead, h.auditRecorder, h.enforcer, h.logger)
-			return
-		}
+	if cross, cErr := h.isCrossTenantUsageFilter(ctx, principal.AccountID, flt.BotID, flt.RunID, flt.RootRunID); cErr != nil {
+		httpx.FromError(w, r, cErr)
+		return
+	} else if cross {
+		enforcer.RejectCrossTenant(w, r, principal, authzObjBilling, authzActRead, h.auditRecorder, h.enforcer, h.logger)
+		return
 	}
 
 	q := ports.UsageQuery{
@@ -738,14 +753,12 @@ func (h *Handler) ExportUsage(w http.ResponseWriter, r *http.Request, params gen
 		return
 	}
 
-	if flt.BotID != "" {
-		if cross, cErr := h.isCrossTenantBot(ctx, principal.AccountID, flt.BotID); cErr != nil {
-			httpx.FromError(w, r, cErr)
-			return
-		} else if cross {
-			enforcer.RejectCrossTenant(w, r, principal, authzObjBilling, authzActRead, h.auditRecorder, h.enforcer, h.logger)
-			return
-		}
+	if cross, cErr := h.isCrossTenantUsageFilter(ctx, principal.AccountID, flt.BotID, flt.RunID, flt.RootRunID); cErr != nil {
+		httpx.FromError(w, r, cErr)
+		return
+	} else if cross {
+		enforcer.RejectCrossTenant(w, r, principal, authzObjBilling, authzActRead, h.auditRecorder, h.enforcer, h.logger)
+		return
 	}
 
 	items, nextCursor, err := h.queryUsagePage(ctx, principal.AccountID, flt, page.Cursor, page.Limit)
@@ -843,6 +856,15 @@ func (h *Handler) CreateCheckout(w http.ResponseWriter, r *http.Request, params 
 		return
 	}
 
+	req := withIdempotencyHeader(r, ctx, params.IdempotencyKey)
+	h.withIdempotency(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.handleCreateCheckout(w, r, principal)
+	})).ServeHTTP(w, req)
+}
+
+func (h *Handler) handleCreateCheckout(w http.ResponseWriter, r *http.Request, principal enforcer.Principal) {
+	ctx := r.Context()
+
 	rawBody, err := readBoundedBody(r.Body, maxBillingBodyBytes)
 	if err != nil {
 		httpx.FromError(w, r, err)
@@ -850,15 +872,6 @@ func (h *Handler) CreateCheckout(w http.ResponseWriter, r *http.Request, params 
 	}
 
 	idemKey := strings.TrimSpace(r.Header.Get(httpx.HeaderIdempotencyKey))
-	if idemKey == "" && params.IdempotencyKey != nil {
-		idemKey = strings.TrimSpace(*params.IdempotencyKey)
-	}
-	reqHash := httpx.HashRequest(r.Method, r.URL.Path, rawBody)
-	if idemKey != "" {
-		if handled := h.tryIdempotencyReplay(w, r, ctx, "checkout", idemKey, reqHash); handled {
-			return
-		}
-	}
 
 	var reqBody gen.CreateCheckoutJSONRequestBody
 	if err := json.Unmarshal(rawBody, &reqBody); err != nil {
@@ -949,19 +962,8 @@ func (h *Handler) CreateCheckout(w http.ResponseWriter, r *http.Request, params 
 		resp.ExpiresAt = &exp
 	}
 
-	payloadBytes, err := json.Marshal(resp)
-	if err != nil {
-		httpx.FromError(w, r, err)
-		return
-	}
-	if idemKey != "" {
-		h.storeIdempotencyRecord(ctx, "checkout", idemKey, reqHash, http.StatusOK, payloadBytes)
-	}
-
 	h.logEvent(ctx, slog.LevelInfo, principal.AccountID, "", "", "checkout_created")
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(payloadBytes)
+	_ = httpx.WriteJSON(w, http.StatusOK, resp)
 }
 
 type invoiceCursor struct {
@@ -1073,6 +1075,11 @@ func (h *Handler) ReceiveBillingWebhook(w http.ResponseWriter, r *http.Request, 
 		if errors.Is(err, ports.ErrBadSignature) {
 			h.logEvent(ctx, slog.LevelWarn, "", "", "", "webhook_bad_signature")
 			httpx.ErrorContext(w, ctx, http.StatusUnauthorized, httpx.CodeInvalidCredentials, errors.New("invalid webhook signature"))
+			return
+		}
+		if errors.Is(err, ErrWebhookSecretUnavailable) {
+			h.logEvent(ctx, slog.LevelError, "", "", "", "webhook_secret_unavailable")
+			httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("webhook verification temporarily unavailable"))
 			return
 		}
 		h.logEvent(ctx, slog.LevelWarn, "", "", "", "webhook_invalid_payload")
@@ -1198,27 +1205,28 @@ func (h *Handler) applyWebhookCreditAtomic(
 			return nil
 		}
 
-		// New paid webhook event: atomically increment credit_balances in the same tx.
+		// New paid webhook event: ensure credit_balances row exists without
+		// racing on concurrent first-topup webhooks across Postgres and SQLite.
+		initRow := storebilling.CreditBalance{
+			AccountID:      accountID,
+			BalanceMicros:  0,
+			ReservedMicros: 0,
+			UpdatedAt:      now,
+		}
+		if cErr := tx.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "account_id"}},
+			DoNothing: true,
+		}).Create(&initRow).Error; cErr != nil {
+			return cErr
+		}
+
+		// Lock and re-select the guaranteed-present row before crediting.
 		q := tx.Where("account_id = ?", accountID)
 		if h.store.Dialect() == storebilling.DialectPostgres {
 			q = q.Clauses(clause.Locking{Strength: "UPDATE"})
 		}
 		var bal storebilling.CreditBalance
-		qErr := q.Take(&bal).Error
-		if errors.Is(qErr, gorm.ErrRecordNotFound) {
-			bal = storebilling.CreditBalance{
-				AccountID:      accountID,
-				BalanceMicros:  amountMicros,
-				ReservedMicros: 0,
-				UpdatedAt:      now,
-			}
-			if cErr := tx.Create(&bal).Error; cErr != nil {
-				return cErr
-			}
-			balanceMicros = bal.BalanceMicros
-			return nil
-		}
-		if qErr != nil {
+		if qErr := q.Take(&bal).Error; qErr != nil {
 			return qErr
 		}
 
@@ -1304,21 +1312,19 @@ func (h *Handler) PutBillingBudget(w http.ResponseWriter, r *http.Request, param
 		return
 	}
 
+	req := withIdempotencyHeader(r, ctx, params.IdempotencyKey)
+	h.withIdempotency(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.handlePutBillingBudget(w, r, principal)
+	})).ServeHTTP(w, req)
+}
+
+func (h *Handler) handlePutBillingBudget(w http.ResponseWriter, r *http.Request, principal enforcer.Principal) {
+	ctx := r.Context()
+
 	rawBody, err := readBoundedBody(r.Body, maxBillingBodyBytes)
 	if err != nil {
 		httpx.FromError(w, r, err)
 		return
-	}
-
-	idemKey := strings.TrimSpace(r.Header.Get(httpx.HeaderIdempotencyKey))
-	if idemKey == "" && params.IdempotencyKey != nil {
-		idemKey = strings.TrimSpace(*params.IdempotencyKey)
-	}
-	reqHash := httpx.HashRequest(r.Method, r.URL.Path, rawBody)
-	if idemKey != "" {
-		if handled := h.tryIdempotencyReplay(w, r, ctx, "budget", idemKey, reqHash); handled {
-			return
-		}
 	}
 
 	var reqBody gen.PutBillingBudgetJSONRequestBody
@@ -1389,8 +1395,8 @@ func (h *Handler) PutBillingBudget(w http.ResponseWriter, r *http.Request, param
 	}
 
 	// Evaluate current-month hugo_cloud spend immediately against the newly
-	// saved budget so lowering a cap below existing spend fires
-	// usage.budget.threshold / usage.budget.exceeded right away.
+	// saved budget so lowering a cap below existing spend (or saving an explicit
+	// $0 cap) fires usage.budget.threshold / usage.budget.exceeded right away.
 	h.evaluateSavedBudget(ctx, principal.AccountID, saved)
 
 	// Re-fetch so last_alert_period reflects any threshold emission above.
@@ -1399,34 +1405,35 @@ func (h *Handler) PutBillingBudget(w http.ResponseWriter, r *http.Request, param
 	}
 
 	resp := budgetToGen(saved)
-	payloadBytes, err := json.Marshal(resp)
-	if err != nil {
-		httpx.FromError(w, r, err)
-		return
-	}
-	if idemKey != "" {
-		h.storeIdempotencyRecord(ctx, "budget", idemKey, reqHash, http.StatusOK, payloadBytes)
-	}
-
 	h.logEvent(ctx, slog.LevelInfo, principal.AccountID, botID, "", "budget_put_ok")
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(payloadBytes)
+	_ = httpx.WriteJSON(w, http.StatusOK, resp)
 }
 
 func (h *Handler) evaluateSavedBudget(ctx context.Context, accountID string, b ports.UsageBudget) {
-	if b.MonthlyLimitMicros <= 0 {
+	if b.MonthlyLimitMicros < 0 {
 		return
 	}
 	now := h.clock.Now().UTC()
 	period, start, end := billingMonthWindow(now)
 	spend, err := h.monthlyCloudSpend(ctx, accountID, b.BotID, start, end)
-	if err != nil || spend <= 0 {
+	if err != nil {
 		return
 	}
 
-	thresholdCrossed := crossesThreshold(spend, b.MonthlyLimitMicros, b.AlertThresholdPct)
-	exceeded := spend >= b.MonthlyLimitMicros
+	var thresholdCrossed, exceeded bool
+	if b.MonthlyLimitMicros == 0 {
+		// Match internal/billing/meter/budget.go: an explicit $0 monthly cap is
+		// immediately exceeded (and only crosses the alert threshold when spend > 0,
+		// avoiding divide-by-zero and spurious threshold alerts at $0 spend).
+		thresholdCrossed = spend > 0
+		exceeded = spend >= 0
+	} else {
+		if spend <= 0 {
+			return
+		}
+		thresholdCrossed = crossesThreshold(spend, b.MonthlyLimitMicros, b.AlertThresholdPct)
+		exceeded = spend >= b.MonthlyLimitMicros
+	}
 
 	if thresholdCrossed {
 		if won, mErr := h.budgets.MarkAlertSent(ctx, b.ID, period); mErr == nil && won {
@@ -1460,19 +1467,41 @@ func (h *Handler) evaluateSavedBudget(ctx context.Context, accountID string, b p
 	}
 }
 
-func (h *Handler) emitBudgetEvent(ctx context.Context, evt ports.BudgetEvent) {
-	if h.instruments != nil {
-		label := "threshold"
-		if evt.Kind == ports.BudgetEventExceeded {
-			label = "exceeded"
+// NewBudgetEventBusSink returns a ports.BudgetEventSink that encodes each
+// usage.budget.threshold / usage.budget.exceeded event into a canonical
+// AsyncAPI gen.EventEnvelope and publishes it onto bus (and optionally forwards
+// to next). Passing this sink to meter.WithBudgetEvents(sink, nil) ensures
+// every shared billing.meter instance emits valid AsyncAPI envelopes.
+func NewBudgetEventBusSink(bus ports.Bus, next ports.BudgetEventSink, serviceName string) ports.BudgetEventSink {
+	if bus == nil && next == nil {
+		return nil
+	}
+	svc := strings.TrimSpace(serviceName)
+	if svc == "" {
+		svc = "hugo-cloud"
+	}
+	return &budgetEventBusSink{
+		bus:         bus,
+		next:        next,
+		serviceName: svc,
+	}
+}
+
+type budgetEventBusSink struct {
+	bus         ports.Bus
+	next        ports.BudgetEventSink
+	serviceName string
+}
+
+func (s *budgetEventBusSink) OnBudgetEvent(ctx context.Context, evt ports.BudgetEvent) error {
+	var firstErr error
+	if s.next != nil {
+		if err := s.next.OnBudgetEvent(ctx, evt); err != nil {
+			firstErr = err
 		}
-		h.instruments.BillingBudgetEvents.Add(ctx, 1, attribute.String("event", label))
 	}
-	if h.budgetSink != nil {
-		_ = h.budgetSink.OnBudgetEvent(ctx, evt)
-	}
-	if h.bus == nil {
-		return
+	if s.bus == nil {
+		return firstErr
 	}
 
 	var topic string
@@ -1502,16 +1531,40 @@ func (h *Handler) emitBudgetEvent(ctx context.Context, evt ports.BudgetEvent) {
 	payload, err := gen.EncodeEventEnvelope(gen.EventEnvelope{
 		Type:      typedEvent.Type(),
 		AccountID: evt.AccountID,
-		DeviceID:  h.serviceName,
+		DeviceID:  s.serviceName,
 		Seq:       1,
 		Fence:     1,
 		At:        evt.At.UTC(),
 		BotID:     evt.BotID,
 	}, typedEvent)
 	if err != nil {
-		return
+		if firstErr == nil {
+			firstErr = err
+		}
+		return firstErr
 	}
-	_ = h.bus.Publish(ports.WithAccount(ctx, evt.AccountID), topic, payload)
+	if err := s.bus.Publish(ports.WithAccount(ctx, evt.AccountID), topic, payload); err != nil && firstErr == nil {
+		firstErr = err
+	}
+	return firstErr
+}
+
+func (h *Handler) emitBudgetEvent(ctx context.Context, evt ports.BudgetEvent) {
+	if h.instruments != nil {
+		label := "threshold"
+		if evt.Kind == ports.BudgetEventExceeded {
+			label = "exceeded"
+		}
+		h.instruments.BillingBudgetEvents.Add(
+			ctx,
+			1,
+			attribute.String("event", label),
+			attribute.Bool("hard_stop", evt.HardStopEnabled),
+		)
+	}
+	if sink := NewBudgetEventBusSink(h.bus, h.budgetSink, h.serviceName); sink != nil {
+		_ = sink.OnBudgetEvent(ctx, evt)
+	}
 }
 
 // ListPriceList handles GET /api/v1/billing/price-list (billing:read).
@@ -1728,14 +1781,30 @@ func (h *Handler) queryUsagePage(
 	return items, nextCursor, nil
 }
 
-// isCrossTenantBot checks whether botID is known to belong to another account
-// in usage_budgets (or bots if present) so cross-tenant queries return 404.
+// isCrossTenantBot checks whether botID belongs to another account across
+// usage_budgets, usage_ledger, and bots (when present). Any store query error
+// fails closed rather than silently returning false.
 func (h *Handler) isCrossTenantBot(ctx context.Context, accountID, botID string) (bool, error) {
+	if botID == "" {
+		return false, nil
+	}
 	var count int64
 	if err := h.store.DB().WithContext(ctx).
 		Table("usage_budgets").
 		Where("bot_id = ? AND account_id <> ?", botID, accountID).
-		Count(&count).Error; err == nil && count > 0 {
+		Count(&count).Error; err != nil {
+		return false, err
+	}
+	if count > 0 {
+		return true, nil
+	}
+	if err := h.store.DB().WithContext(ctx).
+		Table("usage_ledger").
+		Where("bot_id = ? AND account_id <> ?", botID, accountID).
+		Count(&count).Error; err != nil {
+		return false, err
+	}
+	if count > 0 {
 		return true, nil
 	}
 	if h.store.DB().Migrator().HasTable("bots") {
@@ -1743,64 +1812,88 @@ func (h *Handler) isCrossTenantBot(ctx context.Context, accountID, botID string)
 		if err := h.store.DB().WithContext(ctx).
 			Table("bots").
 			Where("id = ? AND account_id <> ?", botID, accountID).
-			Count(&botCount).Error; err == nil && botCount > 0 {
+			Count(&botCount).Error; err != nil {
+			return false, err
+		}
+		if botCount > 0 {
 			return true, nil
 		}
 	}
 	return false, nil
 }
 
-func (h *Handler) tryIdempotencyReplay(
-	w http.ResponseWriter,
-	r *http.Request,
-	ctx context.Context,
-	scope, key, reqHash string,
-) bool {
-	if h.idempotencyRepo == nil || key == "" {
-		return false
+// isCrossTenantRun checks whether runID (or rootRunID) belongs to another
+// account across usage_ledger and runs (when present). Fails closed on error.
+func (h *Handler) isCrossTenantRun(ctx context.Context, accountID, runID string, checkRoot bool) (bool, error) {
+	if runID == "" {
+		return false, nil
 	}
-	rec, err := h.idempotencyRepo.Get(ctx, scope+":"+key)
-	if err != nil {
-		return false
+	var count int64
+	q := h.store.DB().WithContext(ctx).Table("usage_ledger")
+	if checkRoot {
+		q = q.Where("(root_run_id = ? OR run_id = ?) AND account_id <> ?", runID, runID, accountID)
+	} else {
+		q = q.Where("run_id = ? AND account_id <> ?", runID, accountID)
 	}
-	now := h.clock.Now().UTC()
-	if !rec.ExpiresAt.IsZero() && now.After(rec.ExpiresAt) {
-		return false
+	if err := q.Count(&count).Error; err != nil {
+		return false, err
 	}
-	if rec.RequestHash != reqHash {
-		httpx.ErrorContext(w, ctx, http.StatusConflict, httpx.CodeConflict, errors.New("idempotency key reused with different request payload"))
-		return true
+	if count > 0 {
+		return true, nil
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set(headerIdempotencyReplay, "true")
-	status := rec.StatusCode
-	if status == 0 {
-		status = http.StatusOK
+	if h.store.DB().Migrator().HasTable("runs") {
+		var runCount int64
+		if err := h.store.DB().WithContext(ctx).
+			Table("runs").
+			Where("id = ? AND account_id <> ?", runID, accountID).
+			Count(&runCount).Error; err != nil {
+			return false, err
+		}
+		if runCount > 0 {
+			return true, nil
+		}
 	}
-	w.WriteHeader(status)
-	_, _ = w.Write(rec.Body)
-	return true
+	return false, nil
 }
 
-func (h *Handler) storeIdempotencyRecord(
-	ctx context.Context,
-	scope, key, reqHash string,
-	statusCode int,
-	body []byte,
-) {
-	if h.idempotencyRepo == nil || key == "" {
-		return
+// isCrossTenantUsageFilter validates bot_id, run_id, and root_run_id filters
+// against cross-tenant ownership, failing closed on any database error.
+func (h *Handler) isCrossTenantUsageFilter(ctx context.Context, accountID, botID, runID, rootRunID string) (bool, error) {
+	if botID != "" {
+		cross, err := h.isCrossTenantBot(ctx, accountID, botID)
+		if err != nil || cross {
+			return cross, err
+		}
 	}
-	now := h.clock.Now().UTC()
-	_ = h.idempotencyRepo.Put(ctx, httpx.IdempotencyRecord{
-		ID:          scope + ":" + key,
-		Key:         key,
-		RequestHash: reqHash,
-		StatusCode:  statusCode,
-		Body:        append([]byte(nil), body...),
-		CreatedAt:   now,
-		ExpiresAt:   now.Add(h.idempotencyTTL),
-	})
+	if runID != "" {
+		cross, err := h.isCrossTenantRun(ctx, accountID, runID, false)
+		if err != nil || cross {
+			return cross, err
+		}
+	}
+	if rootRunID != "" {
+		cross, err := h.isCrossTenantRun(ctx, accountID, rootRunID, true)
+		if err != nil || cross {
+			return cross, err
+		}
+	}
+	return false, nil
+}
+
+func (h *Handler) withIdempotency(next http.Handler) http.Handler {
+	if h.idempotency == nil {
+		return next
+	}
+	return h.idempotency.Middleware(next)
+}
+
+func withIdempotencyHeader(r *http.Request, ctx context.Context, paramKey *string) *http.Request {
+	req := r.WithContext(ctx)
+	if req.Header.Get(httpx.HeaderIdempotencyKey) == "" && paramKey != nil && *paramKey != "" {
+		req = r.Clone(ctx)
+		req.Header.Set(httpx.HeaderIdempotencyKey, *paramKey)
+	}
+	return req
 }
 
 func (h *Handler) logEvent(ctx context.Context, level slog.Level, accountID, botID, runID, outcome string) {
