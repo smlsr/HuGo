@@ -20576,7 +20576,7 @@ paths:
       x-authz:
         act: read
         obj: platform
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-AGENT-PIPELINE-02
   /api/v1/platform/prompt-overrides/{slotId}:
     put:
@@ -20665,7 +20665,7 @@ paths:
       x-authz:
         act: admin
         obj: platform
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-AGENT-PIPELINE-02
   /api/v1/platform/secrets:
     get:
@@ -21875,7 +21875,7 @@ paths:
       x-authz:
         act: read
         obj: prompt
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-AGENT-PIPELINE-02
     post:
       description: |
@@ -21959,7 +21959,7 @@ paths:
       x-authz:
         act: write
         obj: prompt
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-AGENT-PIPELINE-02
   /api/v1/prompt-overrides/{overrideId}:
     delete:
@@ -22009,7 +22009,7 @@ paths:
       x-authz:
         act: write
         obj: prompt
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-AGENT-PIPELINE-02
     get:
       description: |
@@ -22078,7 +22078,7 @@ paths:
       x-authz:
         act: read
         obj: prompt
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-AGENT-PIPELINE-02
     patch:
       description: |
@@ -22166,7 +22166,7 @@ paths:
       x-authz:
         act: write
         obj: prompt
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-AGENT-PIPELINE-02
   /api/v1/prompt-overrides/{overrideId}/activate:
     post:
@@ -22241,7 +22241,7 @@ paths:
       x-authz:
         act: write
         obj: prompt
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-AGENT-PIPELINE-02
   /api/v1/prompt-overrides/{overrideId}/revert:
     post:
@@ -22328,7 +22328,7 @@ paths:
       x-authz:
         act: write
         obj: prompt
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-AGENT-PIPELINE-02
   /api/v1/prompt-overrides/{overrideId}/revisions:
     get:
@@ -22397,7 +22397,7 @@ paths:
       x-authz:
         act: read
         obj: prompt
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-AGENT-PIPELINE-02
   /api/v1/prompt-preview:
     post:
@@ -22494,7 +22494,7 @@ paths:
       x-authz:
         act: read
         obj: prompt
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-AGENT-PIPELINE-04
   /api/v1/prompt-slots:
     get:
@@ -22624,7 +22624,7 @@ paths:
       x-authz:
         act: read
         obj: prompt
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-AGENT-PIPELINE-02
   /api/v1/prompt-slots/{slotId}/effective:
     get:
@@ -22733,7 +22733,7 @@ paths:
       x-authz:
         act: read
         obj: prompt
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-AGENT-PIPELINE-02
   /api/v1/public/openapi.json:
     get:
@@ -25546,7 +25546,7 @@ paths:
       x-authz:
         act: read
         obj: run
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-AGENT-PIPELINE-04
   /api/v1/runs/{runId}/task-name:
     put:

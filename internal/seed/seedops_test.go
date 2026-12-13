@@ -67,12 +67,14 @@ const (
 	// + (1 publishers + 1 publisher_keys + 1 registry_plugins + 2 registry_versions) = 124 records.
 	seedOpsExpectedRecords = 124
 	// 255-xai-models.yaml (7), 165-knowledge.yaml (11), 235-storage-cache.yaml (16),
-	// and 265-client-version-policy.yaml (7) also load via seed/manifests/000-index.yaml.
-	seedOpsXAIRecords           = 7
-	seedOpsKnowledgeRecords     = 11
-	seedOpsStorageRecords       = 16
-	seedOpsVersionPolicyRecords = 7
-	seedOpsFullTotal            = seedCoreExpectedTotalRecords + seedOpsXAIRecords + seedBotsExpectedRecords + seedOpsExpectedRecords + seedOpsKnowledgeRecords + seedOpsStorageRecords + seedOpsVersionPolicyRecords
+	// 265-client-version-policy.yaml (7), and 290-prompt-overrides.yaml (11) also load
+	// via seed/manifests/000-index.yaml.
+	seedOpsXAIRecords            = 7
+	seedOpsKnowledgeRecords      = 11
+	seedOpsStorageRecords        = 16
+	seedOpsVersionPolicyRecords  = 7
+	seedOpsPromptOverrideRecords = 11
+	seedOpsFullTotal             = seedCoreExpectedTotalRecords + seedOpsXAIRecords + seedBotsExpectedRecords + seedOpsExpectedRecords + seedOpsKnowledgeRecords + seedOpsStorageRecords + seedOpsVersionPolicyRecords + seedOpsPromptOverrideRecords
 )
 
 var seedOpsManifestFiles = []string{
@@ -621,6 +623,36 @@ func openSeedOpsSQLite(t *testing.T) (*corestore.Store, *seedOpsSQLiteStore, *fa
 			message text,
 			updated_by text NOT NULL,
 			updated_at DATETIME NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS prompt_overrides (
+			id text PRIMARY KEY,
+			account_id text,
+			scope_kind text NOT NULL,
+			scope_id text NOT NULL DEFAULT '',
+			slot_id text NOT NULL,
+			mode text NOT NULL,
+			template text NOT NULL,
+			vars_default text NOT NULL DEFAULT '{}',
+			status text NOT NULL,
+			version integer NOT NULL,
+			checksum text NOT NULL,
+			note text,
+			created_by text NOT NULL,
+			created_at DATETIME NOT NULL,
+			updated_at DATETIME NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS prompt_override_revisions (
+			id text PRIMARY KEY,
+			account_id text,
+			override_id text NOT NULL REFERENCES prompt_overrides(id),
+			version integer NOT NULL,
+			mode text NOT NULL,
+			status text NOT NULL,
+			template text NOT NULL,
+			checksum text NOT NULL,
+			actor text NOT NULL,
+			created_at DATETIME NOT NULL,
+			UNIQUE (override_id, version)
 		)`,
 		`PRAGMA foreign_keys = ON`,
 	}

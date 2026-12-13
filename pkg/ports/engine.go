@@ -159,6 +159,9 @@ type ContentBlock struct {
 	Untrusted bool `json:"untrusted,omitempty"`
 	// Source labels the origin of untrusted content (for example "browser", "mcp", or "email").
 	Source string `json:"source,omitempty"`
+	// CacheControl optionally marks a provider prompt-cache breakpoint (for example
+	// "ephemeral" on the final system_stable block; CAP-AGENT-PIPELINE-04).
+	CacheControl string `json:"cache_control,omitempty"`
 	// ToolCall holds the tool invocation payload when Kind is BlockKindToolCall.
 	ToolCall *ToolCall `json:"tool_call,omitempty"`
 	// ToolOutput holds the tool execution output when Kind is BlockKindToolResult.

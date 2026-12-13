@@ -30,6 +30,8 @@ import (
 	platformapi "github.com/hugo-ai/hugo/internal/cloud/api/platform"
 	pluginsapi "github.com/hugo-ai/hugo/internal/cloud/api/plugins"
 	policiesapi "github.com/hugo-ai/hugo/internal/cloud/api/policies"
+	promptpackapi "github.com/hugo-ai/hugo/internal/cloud/api/promptpack"
+	promptsapi "github.com/hugo-ai/hugo/internal/cloud/api/prompts"
 	publicapi "github.com/hugo-ai/hugo/internal/cloud/api/public"
 	apipush "github.com/hugo-ai/hugo/internal/cloud/api/push"
 	routinesapi "github.com/hugo-ai/hugo/internal/cloud/api/routines"
@@ -151,4 +153,6 @@ func init() {
 	register(publicapi.WireApp)
 	register(computersapi.WireApp)
 	register(versiongate.WireApp)
+	register(promptsapi.WireApp)
+	register(promptpackapi.WireApp)
 }

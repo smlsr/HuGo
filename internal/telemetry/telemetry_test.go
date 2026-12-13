@@ -1087,6 +1087,11 @@ func TestAC4_CatalogInstrumentsNoIDsRedactionAndNoForbiddenImports(t *testing.T)
 		inst.InferenceStageOps.Add(ctx, 1, attribute.String("op", "put"))
 		inst.InferenceSelections.Add(ctx, 1, attribute.String("mode", "profile"), attribute.String("provider_scope", "cloud"), attribute.String("decision_source", "router_fast"), attribute.String("outcome", "ok"))
 		inst.InferenceSelectorDuration.Record(ctx, 42.5, attribute.String("mode", "profile"), attribute.String("decision_source", "router_fast"))
+		inst.PipelineStageDuration.Record(ctx, 8.5, attribute.String("stage", "hydrate"), attribute.String("outcome", "ok"))
+		inst.PipelineSideCalls.Add(ctx, 1, attribute.String("caller", "autoreview"), attribute.String("outcome", "ok"))
+		inst.PromptPackBytes.Record(ctx, 2048, attribute.String("placement", "system_stable"))
+		inst.PromptOverridesActive.Record(ctx, 4, attribute.String("scope_kind", "bot"))
+		inst.RunSentinels.Add(ctx, 1, attribute.String("sentinel", "silent"), attribute.String("origin", "routine"))
 
 		var rm metricdata.ResourceMetrics
 		if err := reader.Collect(ctx, &rm); err != nil {

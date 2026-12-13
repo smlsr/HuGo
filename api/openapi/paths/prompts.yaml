@@ -7,7 +7,7 @@
     description: |
       Returns the code-defined prompt slot catalog (`docs/spec/PROMPTS.md`, `D-077`): for each slot its pipeline stage, group, placement (`system_stable`, `system_volatile`, `user_prefix`, `user_suffix`, `side_system`, `side_user`), order, model role, the levels allowed to override it, whether it is locked, its whitelisted variables with trust (untrusted variables can only render through `{{fence}}`), the strict JSON output schema of side-call slots, and the shipped default template.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-AGENT-PIPELINE-02
     security:
     - session: []
@@ -135,7 +135,7 @@
     description: |
       Resolves one slot for a run context (platform -> account -> bot -> channel|board -> routine -> task) and returns each layer with its mode and version plus the merged template (unrendered).
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-AGENT-PIPELINE-02
     security:
     - session: []
@@ -244,7 +244,7 @@
     description: |
       Lists the account's prompt overrides across levels (platform rows through the platform API).
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-AGENT-PIPELINE-02
     security:
     - session: []
@@ -335,7 +335,7 @@
     description: |
       Creates a `draft` override for one slot at one level. `account`-level drafts and appends to locked slots also need `prompt:admin` (second enforcer check). Templates are Go `text/template` with `missingkey=error`, the allowlisted function map and only the slot's variables; unknown variables, raw untrusted variables, secrets, `replace`/`disable` on locked slots, and renders over the slot's `max_bytes` fail with `422 validation_failed`.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-AGENT-PIPELINE-02
     security:
     - session: []
@@ -418,7 +418,7 @@
     description: |
       Returns one override.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-AGENT-PIPELINE-02
     security:
     - session: []
@@ -486,7 +486,7 @@
     description: |
       Edits a `draft` override (active overrides change only through a new draft and activate).
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-AGENT-PIPELINE-02
     security:
     - session: []
@@ -572,7 +572,7 @@
     description: |
       Archives the override; the slot falls back to the layers above it.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-AGENT-PIPELINE-02
     security:
     - session: []
@@ -622,7 +622,7 @@
     description: |
       Re-validates the draft, writes the audit row first, then activates it (one active override per scope and slot), bumps the version, writes an immutable revision and emits `prompt.override.changed` (synced to `hugod`).
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-AGENT-PIPELINE-02
     security:
     - session: []
@@ -696,7 +696,7 @@
     description: |
       Lists the immutable revisions of an override, newest first.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-AGENT-PIPELINE-02
     security:
     - session: []
@@ -764,7 +764,7 @@
     description: |
       Activates a copy of an earlier revision as a new version.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-AGENT-PIPELINE-02
     security:
     - session: []
@@ -850,7 +850,7 @@
     description: |
       Renders every enabled slot for a bot and scenario (`chat`, `channel`, `board`, `direct_message`, `routine`, `check_back`, `webhook`, `assignment`), optionally including draft overrides, with layer provenance, token estimates, truncation and redaction counts and the would-be `pack_sha`. Secrets render as `[secret:<name>]`; no model is called and nothing is persisted.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-AGENT-PIPELINE-04
     security:
     - session: []
@@ -946,7 +946,7 @@
     description: |
       Returns the redacted prompt pack as sent: per-slot layers, versions, checksums and sizes (from `prompt_renders`, re-rendered at the pinned versions on request), pipeline stage outcomes and side-call outcomes (`ok`, `skipped`, `fallback`, `repaired`, `failed`, `circuit_open`, `budget_exhausted`). `runs.prompt_pack_sha` identifies the pack.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-AGENT-PIPELINE-04
     security:
     - session: []
@@ -1035,7 +1035,7 @@
     description: |
       Platform Admin view of platform-level overrides for every slot.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-AGENT-PIPELINE-02
     security:
     - session: []
@@ -1109,7 +1109,7 @@
     description: |
       Platform Admin creates and activates a new platform-level version of one slot (including locked slots). Every account inherits it unless a lower level overrides an unlocked slot.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-AGENT-PIPELINE-02
     security:
     - session: []
