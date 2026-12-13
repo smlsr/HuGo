@@ -31,7 +31,7 @@ RELOAD_TIMEOUT_SECS="${OTEL_RELOAD_TIMEOUT_SECS:-10}"
 POLL_SECS="0.2"
 
 mkdir -p "$OUT_DIR"
-if [ "$(id -u)" -eq 0 ]; then
+if [ "$(id -u)" -eq 0 ] && [ "${OTEL_SKIP_PRIV_DROP:-0}" != "1" ]; then
   chmod 0777 "$OUT_DIR" 2>/dev/null || true
   for f in metrics.jsonl traces.jsonl logs.jsonl; do
     if [ -e "$OUT_DIR/$f" ]; then

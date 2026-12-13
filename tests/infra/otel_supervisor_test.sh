@@ -141,6 +141,7 @@ EOF
   }
 
   # 1. Start with NO runtime config file yet -> active symlink points to base.yaml.
+  OTEL_SKIP_PRIV_DROP=1 \
   OTEL_OUTPUT_DIR="${work}/out" \
   OTEL_CONFIG_PATH="${work}/base.yaml" \
   OTEL_RUNTIME_CONFIG_PATH="$runtime_cfg" \

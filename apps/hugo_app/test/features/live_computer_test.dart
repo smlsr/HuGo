@@ -879,7 +879,7 @@ void main() {
     () async {
       final fakeSession = _FakeLiveScreenSession();
       final restGate = Completer<void>();
-      var restStarted = false;
+      final restStarted = Completer<void>();
 
       final adapter = _FakeHttpAdapter((RequestOptions options) async {
         if (options.path == '/api/v1/computers/comp_1') {
@@ -901,7 +901,7 @@ void main() {
           });
         }
         if (options.path == '/api/v1/sign-in-requests/signin_mid/take-over') {
-          restStarted = true;
+          if (!restStarted.isCompleted) restStarted.complete();
           await restGate.future;
           return _jsonResponse(<String, Object?>{
             'id': 'signin_mid',
@@ -926,19 +926,26 @@ void main() {
       final sub = container.listen(liveComputerControllerProvider('comp_1'), (_, _) {});
       addTearDown(sub.close);
 
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await _waitUntil(
+        () =>
+            container
+                .read(liveComputerControllerProvider('comp_1'))
+                .activeSignInRequest
+                ?.id ==
+            'signin_mid',
+      );
       final ctrl = container.read(liveComputerControllerProvider('comp_1').notifier);
 
       // Acquire WS lease in takeOver() while takeOverSignIn REST call stays in flight.
       final takeOverFuture = ctrl.takeOver();
-      await Future<void>.delayed(const Duration(milliseconds: 10));
-      expect(restStarted, isTrue);
+      await restStarted.future.timeout(const Duration(seconds: 5));
+      expect(restStarted.isCompleted, isTrue);
       expect(fakeSession.takeOverCalls, 1);
       expect(container.read(liveComputerControllerProvider('comp_1')).takenOver, isFalse);
 
       // Calling refresh() mid-takeover must release the acquired WS lease immediately.
       ctrl.refresh();
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await _waitUntil(() => fakeSession.handBackCalls >= 1);
       expect(fakeSession.handBackCalls, greaterThanOrEqualTo(1));
 
       // Completing the superseded REST call must NOT flip takenOver back to true.
@@ -958,6 +965,8 @@ void main() {
 
       final firstRestGate = Completer<void>();
       final thirdRestGate = Completer<void>();
+      final firstRestStarted = Completer<void>();
+      final thirdRestStarted = Completer<void>();
       var takeOverRestCount = 0;
 
       final adapter = _FakeHttpAdapter((RequestOptions options) async {
@@ -982,8 +991,10 @@ void main() {
         if (options.path == '/api/v1/sign-in-requests/signin_r4/take-over') {
           takeOverRestCount += 1;
           if (takeOverRestCount == 1) {
+            if (!firstRestStarted.isCompleted) firstRestStarted.complete();
             await firstRestGate.future;
           } else if (takeOverRestCount == 3) {
+            if (!thirdRestStarted.isCompleted) thirdRestStarted.complete();
             await thirdRestGate.future;
             throw DioException(
               requestOptions: options,
@@ -1013,12 +1024,19 @@ void main() {
       final sub = container.listen(liveComputerControllerProvider('comp_1'), (_, _) {});
       addTearDown(sub.close);
 
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await _waitUntil(
+        () =>
+            container
+                .read(liveComputerControllerProvider('comp_1'))
+                .activeSignInRequest
+                ?.id ==
+            'signin_r4',
+      );
       final ctrl = container.read(liveComputerControllerProvider('comp_1').notifier);
 
       // 1) Start attempt #1 -> blocks in REST while busySignIn == true.
       final firstTakeOver = ctrl.takeOver();
-      await Future<void>.delayed(const Duration(milliseconds: 10));
+      await firstRestStarted.future.timeout(const Duration(seconds: 5));
       expect(container.read(liveComputerControllerProvider('comp_1')).busySignIn, isTrue);
 
       // 2) handBack() cancels attempt #1, clears busySignIn AND _takeOverFuture (#1, #3).
@@ -1048,7 +1066,7 @@ void main() {
       //    NOT revoke attempt #4's control lease (#1, #2, #3)!
       await ctrl.handBack();
       final thirdTakeOver = ctrl.takeOver();
-      await Future<void>.delayed(const Duration(milliseconds: 10));
+      await thirdRestStarted.future.timeout(const Duration(seconds: 5));
       expect(container.read(liveComputerControllerProvider('comp_1')).busySignIn, isTrue);
 
       eventController.add(
@@ -1065,7 +1083,13 @@ void main() {
           ),
         ),
       );
-      await Future<void>.delayed(const Duration(milliseconds: 10));
+      await _waitUntil(
+        () =>
+            container
+                .read(liveComputerControllerProvider('comp_1'))
+                .activeSignInRequest ==
+            null,
+      );
       final afterEvent = container.read(liveComputerControllerProvider('comp_1'));
       expect(afterEvent.busySignIn, isFalse);
       expect(afterEvent.takenOver, isFalse);
@@ -1091,6 +1115,7 @@ void main() {
       // session.handBack() is pending after cancelling an in-flight takeOver().
       {
         final restGate = Completer<void>();
+        final restStarted = Completer<void>();
         final firstHandBackGate = Completer<void>();
         final fakeSession = _FakeLiveScreenSession(
           onHandBack: (int call) async {
@@ -1117,6 +1142,7 @@ void main() {
             });
           }
           if (options.path == '/api/v1/sign-in-requests/signin_r5a/take-over') {
+            if (!restStarted.isCompleted) restStarted.complete();
             await restGate.future;
             return _jsonResponse(<String, Object?>{
               'id': 'signin_r5a',
@@ -1136,34 +1162,43 @@ void main() {
             liveScreenSessionFactoryProvider.overrideWithValue((_, _) => fakeSession),
           ],
         );
-        addTearDown(container.dispose);
         final sub = container.listen(liveComputerControllerProvider('comp_1'), (_, _) {});
-        addTearDown(sub.close);
+        try {
+          await _waitUntil(
+            () =>
+                container
+                    .read(liveComputerControllerProvider('comp_1'))
+                    .activeSignInRequest
+                    ?.id ==
+                'signin_r5a',
+          );
+          final ctrl = container.read(liveComputerControllerProvider('comp_1').notifier);
 
-        await Future<void>.delayed(const Duration(milliseconds: 20));
-        final ctrl = container.read(liveComputerControllerProvider('comp_1').notifier);
+          final takeOverFuture = ctrl.takeOver();
+          await restStarted.future.timeout(const Duration(seconds: 5));
+          expect(container.read(liveComputerControllerProvider('comp_1')).busySignIn, isTrue);
 
-        final takeOverFuture = ctrl.takeOver();
-        await Future<void>.delayed(const Duration(milliseconds: 10));
-        expect(container.read(liveComputerControllerProvider('comp_1')).busySignIn, isTrue);
+          // First handBack cancels in-flight takeover and blocks on session.handBack().
+          final firstHandBack = ctrl.handBack();
+          expect(container.read(liveComputerControllerProvider('comp_1')).busySignIn, isFalse);
 
-        // First handBack cancels in-flight takeover and blocks on session.handBack().
-        final firstHandBack = ctrl.handBack();
-        expect(container.read(liveComputerControllerProvider('comp_1')).busySignIn, isFalse);
+          // Concurrent second handBack invalidates firstHandBack's generation while still pending.
+          await ctrl.handBack();
+          expect(container.read(liveComputerControllerProvider('comp_1')).busySignIn, isFalse);
 
-        // Concurrent second handBack invalidates firstHandBack's generation while still pending.
-        await ctrl.handBack();
-        expect(container.read(liveComputerControllerProvider('comp_1')).busySignIn, isFalse);
+          firstHandBackGate.complete();
+          await firstHandBack;
+          restGate.complete();
+          await takeOverFuture;
+          await Future<void>.delayed(const Duration(milliseconds: 10));
 
-        firstHandBackGate.complete();
-        await firstHandBack;
-        restGate.complete();
-        await takeOverFuture;
-        await Future<void>.delayed(const Duration(milliseconds: 10));
-
-        final finalState = container.read(liveComputerControllerProvider('comp_1'));
-        expect(finalState.busySignIn, isFalse);
-        expect(finalState.takenOver, isFalse);
+          final finalState = container.read(liveComputerControllerProvider('comp_1'));
+          expect(finalState.busySignIn, isFalse);
+          expect(finalState.takenOver, isFalse);
+        } finally {
+          sub.close();
+          container.dispose();
+        }
       }
 
       // Case B: SigninFinishedEvent arrives while handBack()'s session.handBack()
@@ -1172,6 +1207,7 @@ void main() {
         final eventController = StreamController<HugoEvent>.broadcast();
         addTearDown(eventController.close);
         final restGate = Completer<void>();
+        final restStarted = Completer<void>();
         final firstHandBackGate = Completer<void>();
         final fakeSession = _FakeLiveScreenSession(
           onHandBack: (int call) async {
@@ -1198,6 +1234,7 @@ void main() {
             });
           }
           if (options.path == '/api/v1/sign-in-requests/signin_r5b/take-over') {
+            if (!restStarted.isCompleted) restStarted.complete();
             await restGate.future;
             return _jsonResponse(<String, Object?>{
               'id': 'signin_r5b',
@@ -1217,52 +1254,67 @@ void main() {
             liveScreenSessionFactoryProvider.overrideWithValue((_, _) => fakeSession),
           ],
         );
-        addTearDown(container.dispose);
         final sub = container.listen(liveComputerControllerProvider('comp_1'), (_, _) {});
-        addTearDown(sub.close);
+        try {
+          await _waitUntil(
+            () =>
+                container
+                    .read(liveComputerControllerProvider('comp_1'))
+                    .activeSignInRequest
+                    ?.id ==
+                'signin_r5b',
+          );
+          final ctrl = container.read(liveComputerControllerProvider('comp_1').notifier);
 
-        await Future<void>.delayed(const Duration(milliseconds: 20));
-        final ctrl = container.read(liveComputerControllerProvider('comp_1').notifier);
+          final takeOverFuture = ctrl.takeOver();
+          await restStarted.future.timeout(const Duration(seconds: 5));
+          expect(container.read(liveComputerControllerProvider('comp_1')).busySignIn, isTrue);
 
-        final takeOverFuture = ctrl.takeOver();
-        await Future<void>.delayed(const Duration(milliseconds: 10));
-        expect(container.read(liveComputerControllerProvider('comp_1')).busySignIn, isTrue);
+          // First handBack cancels in-flight takeover and blocks on session.handBack().
+          final firstHandBack = ctrl.handBack();
+          expect(container.read(liveComputerControllerProvider('comp_1')).busySignIn, isFalse);
 
-        // First handBack cancels in-flight takeover and blocks on session.handBack().
-        final firstHandBack = ctrl.handBack();
-        expect(container.read(liveComputerControllerProvider('comp_1')).busySignIn, isFalse);
-
-        // SigninFinishedEvent arrives while session.handBack() is still pending.
-        eventController.add(
-          SigninFinishedEvent(
-            accountId: 'acct_acme',
-            deviceId: 'dev_host',
-            seq: 20,
-            fence: 1,
-            at: DateTime.utc(2026, 12, 12, 12, 5),
-            data: const SigninFinishedData(
-              requestId: 'signin_r5b',
-              site: 'portal.acme.test',
-              status: 'completed',
+          // SigninFinishedEvent arrives while session.handBack() is still pending.
+          eventController.add(
+            SigninFinishedEvent(
+              accountId: 'acct_acme',
+              deviceId: 'dev_host',
+              seq: 20,
+              fence: 1,
+              at: DateTime.utc(2026, 12, 12, 12, 5),
+              data: const SigninFinishedData(
+                requestId: 'signin_r5b',
+                site: 'portal.acme.test',
+                status: 'completed',
+              ),
             ),
-          ),
-        );
-        await Future<void>.delayed(const Duration(milliseconds: 10));
-        expect(container.read(liveComputerControllerProvider('comp_1')).busySignIn, isFalse);
+          );
+          await _waitUntil(
+            () =>
+                container
+                    .read(liveComputerControllerProvider('comp_1'))
+                    .activeSignInRequest ==
+                null,
+          );
+          expect(container.read(liveComputerControllerProvider('comp_1')).busySignIn, isFalse);
 
-        firstHandBackGate.complete();
-        await firstHandBack;
-        restGate.complete();
-        await takeOverFuture;
-        await Future<void>.delayed(const Duration(milliseconds: 10));
+          firstHandBackGate.complete();
+          await firstHandBack;
+          restGate.complete();
+          await takeOverFuture;
+          await Future<void>.delayed(const Duration(milliseconds: 10));
 
-        final finalState = container.read(liveComputerControllerProvider('comp_1'));
-        expect(finalState.busySignIn, isFalse);
-        expect(finalState.takenOver, isFalse);
+          final finalState = container.read(liveComputerControllerProvider('comp_1'));
+          expect(finalState.busySignIn, isFalse);
+          expect(finalState.takenOver, isFalse);
 
-        // Subsequent takeover must not be blocked by stale busySignIn.
-        await ctrl.takeOver();
-        expect(container.read(liveComputerControllerProvider('comp_1')).takenOver, isTrue);
+          // Subsequent takeover must not be blocked by stale busySignIn.
+          await ctrl.takeOver();
+          expect(container.read(liveComputerControllerProvider('comp_1')).takenOver, isTrue);
+        } finally {
+          sub.close();
+          container.dispose();
+        }
       }
     },
   );
@@ -1301,4 +1353,17 @@ void main() {
       }
     },
   );
+}
+
+Future<void> _waitUntil(
+  bool Function() predicate, {
+  Duration timeout = const Duration(seconds: 5),
+}) async {
+  final deadline = DateTime.now().add(timeout);
+  while (!predicate()) {
+    if (DateTime.now().isAfter(deadline)) {
+      fail('Timed out after $timeout waiting for condition');
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+  }
 }

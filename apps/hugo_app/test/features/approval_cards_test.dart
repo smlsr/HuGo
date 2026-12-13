@@ -1279,14 +1279,16 @@ void main() {
 
       final postGate = Completer<void>();
       final refreshGetGate = Completer<void>();
-      var postStarted = false;
+      final postStarted = Completer<void>();
+      final midFlightGetBlocked = Completer<void>();
       var getCount = 0;
-      var midFlightGetBlocked = false;
       final adapter = _FakeHttpAdapter((RequestOptions options) async {
         if (options.method == 'GET' && options.path == '/api/v1/approvals') {
           getCount += 1;
           if (getCount == 2) {
-            midFlightGetBlocked = true;
+            if (!midFlightGetBlocked.isCompleted) {
+              midFlightGetBlocked.complete();
+            }
             await refreshGetGate.future;
           }
           return _jsonResponse(<String, Object?>{
@@ -1306,7 +1308,9 @@ void main() {
         }
         if (options.method == 'POST' &&
             options.path == '/api/v1/approvals/appr_r3_q1/answer') {
-          postStarted = true;
+          if (!postStarted.isCompleted) {
+            postStarted.complete();
+          }
           await postGate.future;
           // 202 + X-Hugo-Command-CSeq with status: open, answer: null, no detail marker.
           return _jsonResponse(
@@ -1349,27 +1353,46 @@ void main() {
       addTearDown(sub.close);
 
       final ctrl = container.read(approvalCardsControllerProvider(args).notifier);
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await _waitUntil(
+        () =>
+            container.read(approvalCardsControllerProvider(args)).lastSyncedAt != null &&
+            container
+                .read(approvalCardsControllerProvider(args))
+                .approvals
+                .any((a) => a.id == 'appr_r3_q1'),
+      );
 
       // Start 202 answer submission, then trigger a same-account refresh whose
       // GET /api/v1/approvals stays in flight until after postGate completes (#3, R4 #5).
       final submitFuture = ctrl.answerApproval('appr_r3_q1', HugoApprovalAnswer.allowOnce);
-      await Future<void>.delayed(const Duration(milliseconds: 10));
-      expect(postStarted, isTrue);
+      await postStarted.future.timeout(const Duration(seconds: 5));
+      expect(postStarted.isCompleted, isTrue);
 
       ctrl.refresh();
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-      expect(midFlightGetBlocked, isTrue);
+      await midFlightGetBlocked.future.timeout(const Duration(seconds: 5));
+      expect(midFlightGetBlocked.isCompleted, isTrue);
 
       // Complete 202 response while mid-flight refresh GET is still pending.
       postGate.complete();
       await submitFuture;
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await _waitUntil(
+        () => container
+            .read(approvalCardsControllerProvider(args))
+            .queuedApprovalIds
+            .contains('appr_r3_q1'),
+      );
 
       // Release the mid-flight GET returning still-open status BEFORE any second
       // refresh(): stale-gen _queuedCache must NOT have been dropped!
+      final syncBeforeMidFlightRelease =
+          container.read(approvalCardsControllerProvider(args)).lastSyncedAt;
+      await Future<void>.delayed(const Duration(milliseconds: 2));
       refreshGetGate.complete();
-      await Future<void>.delayed(const Duration(milliseconds: 30));
+      await _waitUntil(
+        () =>
+            container.read(approvalCardsControllerProvider(args)).lastSyncedAt !=
+            syncBeforeMidFlightRelease,
+      );
       final afterMidFlightGet = container.read(approvalCardsControllerProvider(args));
       expect(afterMidFlightGet.queuedApprovalIds, contains('appr_r3_q1'));
       expect(
@@ -1378,8 +1401,16 @@ void main() {
       );
 
       // Follow-up cache-first + still-open network refresh must NOT evict queued state (#1).
+      final syncBeforeFollowUpRefresh =
+          container.read(approvalCardsControllerProvider(args)).lastSyncedAt;
+      await Future<void>.delayed(const Duration(milliseconds: 2));
       ctrl.refresh();
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await _waitUntil(
+        () =>
+            getCount >= 3 &&
+            container.read(approvalCardsControllerProvider(args)).lastSyncedAt !=
+                syncBeforeFollowUpRefresh,
+      );
       final afterRefresh = container.read(approvalCardsControllerProvider(args));
       expect(afterRefresh.queuedApprovalIds, contains('appr_r3_q1'));
       expect(
@@ -1399,6 +1430,8 @@ void main() {
       {
         final gate1 = Completer<void>();
         final gate2 = Completer<void>();
+        final step1Started = Completer<void>();
+        final step2Started = Completer<void>();
         final adapter = _FakeHttpAdapter((RequestOptions options) async {
           if (options.method == 'GET' && options.path == '/api/v1/approvals') {
             return _jsonResponse(<String, Object?>{
@@ -1431,6 +1464,7 @@ void main() {
             });
           }
           if (options.path == '/api/v1/approvals/appr_a1/answer') {
+            if (!step1Started.isCompleted) step1Started.complete();
             await gate1.future;
             return _jsonResponse(<String, Object?>{
               'id': 'appr_a1',
@@ -1441,6 +1475,7 @@ void main() {
             });
           }
           if (options.path == '/api/v1/approvals/appr_a2/answer') {
+            if (!step2Started.isCompleted) step2Started.complete();
             await gate2.future;
             return _jsonResponse(<String, Object?>{
               'id': 'appr_a2',
@@ -1463,37 +1498,52 @@ void main() {
             approvalCardsLoadSignInsProvider.overrideWithValue(false),
           ],
         );
-        addTearDown(container.dispose);
         final sub = container.listen(approvalCardsControllerProvider(args), (_, _) {});
-        addTearDown(sub.close);
+        try {
+          final ctrl = container.read(approvalCardsControllerProvider(args).notifier);
+          await _waitUntil(
+            () =>
+                container.read(approvalCardsControllerProvider(args)).lastSyncedAt !=
+                    null &&
+                container
+                    .read(approvalCardsControllerProvider(args))
+                    .routineBatches
+                    .any((b) => b.batchId == 'fire_a'),
+          );
 
-        final ctrl = container.read(approvalCardsControllerProvider(args).notifier);
-        await Future<void>.delayed(const Duration(milliseconds: 50));
+          final f1 = ctrl.answerApproval('appr_a1', HugoApprovalAnswer.allowOnce);
+          final f2 = ctrl.answerApproval('appr_a2', HugoApprovalAnswer.allowOnce);
+          await Future.wait(<Future<void>>[
+            step1Started.future.timeout(const Duration(seconds: 5)),
+            step2Started.future.timeout(const Duration(seconds: 5)),
+          ]);
 
-        final f1 = ctrl.answerApproval('appr_a1', HugoApprovalAnswer.allowOnce);
-        final f2 = ctrl.answerApproval('appr_a2', HugoApprovalAnswer.allowOnce);
-        await Future<void>.delayed(const Duration(milliseconds: 10));
+          // pendingIds is empty because every step is currently submitting -> approved stays false.
+          await ctrl.approveRoutineBatch('fire_a');
+          expect(
+            container
+                .read(approvalCardsControllerProvider(args))
+                .routineBatches
+                .firstWhere((b) => b.batchId == 'fire_a')
+                .approved,
+            isFalse,
+          );
 
-        // pendingIds is empty because every step is currently submitting -> approved stays false.
-        await ctrl.approveRoutineBatch('fire_a');
-        expect(
-          container
-              .read(approvalCardsControllerProvider(args))
-              .routineBatches
-              .firstWhere((b) => b.batchId == 'fire_a')
-              .approved,
-          isFalse,
-        );
-
-        gate1.complete();
-        gate2.complete();
-        await Future.wait(<Future<void>>[f1, f2]);
+          gate1.complete();
+          gate2.complete();
+          await Future.wait(<Future<void>>[f1, f2]);
+        } finally {
+          sub.close();
+          container.dispose();
+        }
       }
 
       // (b) In-flight sibling finishes while batch runs -> batch marks approved == true (R4 #4).
       {
         final step1Gate = Completer<void>();
         final step2Gate = Completer<void>();
+        final step1Started = Completer<void>();
+        final step2Started = Completer<void>();
         final adapter = _FakeHttpAdapter((RequestOptions options) async {
           if (options.method == 'GET' && options.path == '/api/v1/approvals') {
             return _jsonResponse(<String, Object?>{
@@ -1526,6 +1576,7 @@ void main() {
             });
           }
           if (options.path == '/api/v1/approvals/appr_b1/answer') {
+            if (!step1Started.isCompleted) step1Started.complete();
             await step1Gate.future;
             return _jsonResponse(<String, Object?>{
               'id': 'appr_b1',
@@ -1536,6 +1587,7 @@ void main() {
             });
           }
           if (options.path == '/api/v1/approvals/appr_b2/answer') {
+            if (!step2Started.isCompleted) step2Started.complete();
             await step2Gate.future;
             return _jsonResponse(<String, Object?>{
               'id': 'appr_b2',
@@ -1558,31 +1610,41 @@ void main() {
             approvalCardsLoadSignInsProvider.overrideWithValue(false),
           ],
         );
-        addTearDown(container.dispose);
         final sub = container.listen(approvalCardsControllerProvider(args), (_, _) {});
-        addTearDown(sub.close);
+        try {
+          final ctrl = container.read(approvalCardsControllerProvider(args).notifier);
+          await _waitUntil(
+            () =>
+                container.read(approvalCardsControllerProvider(args)).lastSyncedAt !=
+                    null &&
+                container
+                    .read(approvalCardsControllerProvider(args))
+                    .routineBatches
+                    .any((b) => b.batchId == 'fire_b'),
+          );
 
-        final ctrl = container.read(approvalCardsControllerProvider(args).notifier);
-        await Future<void>.delayed(const Duration(milliseconds: 50));
+          // Start step 1 individually, then start batch (skips step 1, submits step 2).
+          final step1Future = ctrl.answerApproval('appr_b1', HugoApprovalAnswer.allowOnce);
+          await step1Started.future.timeout(const Duration(seconds: 5));
+          final batchFuture = ctrl.approveRoutineBatch('fire_b');
+          await step2Started.future.timeout(const Duration(seconds: 5));
 
-        // Start step 1 individually, then start batch (skips step 1, submits step 2).
-        final step1Future = ctrl.answerApproval('appr_b1', HugoApprovalAnswer.allowOnce);
-        await Future<void>.delayed(const Duration(milliseconds: 10));
-        final batchFuture = ctrl.approveRoutineBatch('fire_b');
-        await Future<void>.delayed(const Duration(milliseconds: 10));
+          // Step 1 settles to answered BEFORE step 2 completes.
+          step1Gate.complete();
+          await step1Future;
+          step2Gate.complete();
+          await batchFuture;
 
-        // Step 1 settles to answered BEFORE step 2 completes.
-        step1Gate.complete();
-        await step1Future;
-        step2Gate.complete();
-        await batchFuture;
-
-        final batch = container
-            .read(approvalCardsControllerProvider(args))
-            .routineBatches
-            .firstWhere((b) => b.batchId == 'fire_b');
-        expect(batch.approved, isTrue);
-        expect(batch.errorMessage, isNull);
+          final batch = container
+              .read(approvalCardsControllerProvider(args))
+              .routineBatches
+              .firstWhere((b) => b.batchId == 'fire_b');
+          expect(batch.approved, isTrue);
+          expect(batch.errorMessage, isNull);
+        } finally {
+          sub.close();
+          container.dispose();
+        }
       }
 
       // (c) Isolated 409 idempotency_key_reuse (no in-flight sibling) keeps approved == false
@@ -1669,27 +1731,37 @@ void main() {
             approvalCardsLoadSignInsProvider.overrideWithValue(false),
           ],
         );
-        addTearDown(container.dispose);
         final sub = container.listen(approvalCardsControllerProvider(args), (_, _) {});
-        addTearDown(sub.close);
+        try {
+          final ctrl = container.read(approvalCardsControllerProvider(args).notifier);
+          await _waitUntil(
+            () =>
+                container.read(approvalCardsControllerProvider(args)).lastSyncedAt !=
+                    null &&
+                container
+                    .read(approvalCardsControllerProvider(args))
+                    .routineBatches
+                    .any((b) => b.batchId == 'fire_c'),
+          );
 
-        final ctrl = container.read(approvalCardsControllerProvider(args).notifier);
-        await Future<void>.delayed(const Duration(milliseconds: 50));
+          await ctrl.approveRoutineBatch('fire_c');
+          final midBatch = container
+              .read(approvalCardsControllerProvider(args))
+              .routineBatches
+              .firstWhere((b) => b.batchId == 'fire_c');
+          expect(midBatch.approved, isFalse);
+          expect(midBatch.errorMessage, isNotNull);
 
-        await ctrl.approveRoutineBatch('fire_c');
-        final midBatch = container
-            .read(approvalCardsControllerProvider(args))
-            .routineBatches
-            .firstWhere((b) => b.batchId == 'fire_c');
-        expect(midBatch.approved, isFalse);
-        expect(midBatch.errorMessage, isNotNull);
-
-        await ctrl.approveRoutineBatch('fire_c');
-        final finalBatch = container
-            .read(approvalCardsControllerProvider(args))
-            .routineBatches
-            .firstWhere((b) => b.batchId == 'fire_c');
-        expect(finalBatch.approved, isTrue);
+          await ctrl.approveRoutineBatch('fire_c');
+          final finalBatch = container
+              .read(approvalCardsControllerProvider(args))
+              .routineBatches
+              .firstWhere((b) => b.batchId == 'fire_c');
+          expect(finalBatch.approved, isTrue);
+        } finally {
+          sub.close();
+          container.dispose();
+        }
       }
     },
   );
@@ -1728,4 +1800,17 @@ void main() {
       }
     },
   );
+}
+
+Future<void> _waitUntil(
+  bool Function() predicate, {
+  Duration timeout = const Duration(seconds: 5),
+}) async {
+  final deadline = DateTime.now().add(timeout);
+  while (!predicate()) {
+    if (DateTime.now().isAfter(deadline)) {
+      fail('Timed out after $timeout waiting for condition');
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+  }
 }

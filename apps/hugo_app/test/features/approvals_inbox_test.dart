@@ -756,9 +756,9 @@ void main() {
 
       final postGate = Completer<void>();
       final refreshGetGate = Completer<void>();
-      var postStarted = false;
+      final postStarted = Completer<void>();
+      final midFlightGetBlocked = Completer<void>();
       var getCount = 0;
-      var midFlightGetBlocked = false;
       final adapter = _FakeHttpAdapter((RequestOptions options) async {
         if (options.path == '/api/v1/bots') {
           return _jsonResponse(<String, Object?>{
@@ -770,7 +770,9 @@ void main() {
         if (options.method == 'GET' && options.path == '/api/v1/approvals') {
           getCount += 1;
           if (getCount == 2) {
-            midFlightGetBlocked = true;
+            if (!midFlightGetBlocked.isCompleted) {
+              midFlightGetBlocked.complete();
+            }
             await refreshGetGate.future;
           }
           return _jsonResponse(<String, Object?>{
@@ -787,7 +789,9 @@ void main() {
         }
         if (options.method == 'POST' &&
             options.path == '/api/v1/approvals/appr_inbox_r3/answer') {
-          postStarted = true;
+          if (!postStarted.isCompleted) {
+            postStarted.complete();
+          }
           await postGate.future;
           return _jsonResponse(
             <String, Object?>{
@@ -820,24 +824,43 @@ void main() {
       addTearDown(sub.close);
 
       final ctrl = container.read(approvalsInboxControllerProvider.notifier);
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await _waitUntil(
+        () =>
+            container.read(approvalsInboxControllerProvider).lastSyncedAt != null &&
+            container
+                .read(approvalsInboxControllerProvider)
+                .approvals
+                .any((a) => a.id == 'appr_inbox_r3'),
+      );
 
       // Start 202 submission, then refresh on same account while GET stays in flight (#3, R4 #7).
       final submitFuture = ctrl.answerApproval('appr_inbox_r3', HugoApprovalAnswer.allowOnce);
-      await Future<void>.delayed(const Duration(milliseconds: 10));
-      expect(postStarted, isTrue);
+      await postStarted.future.timeout(const Duration(seconds: 5));
+      expect(postStarted.isCompleted, isTrue);
 
       ctrl.refresh();
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-      expect(midFlightGetBlocked, isTrue);
+      await midFlightGetBlocked.future.timeout(const Duration(seconds: 5));
+      expect(midFlightGetBlocked.isCompleted, isTrue);
 
       postGate.complete();
       await submitFuture;
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await _waitUntil(
+        () => container
+            .read(approvalsInboxControllerProvider)
+            .queuedIds
+            .contains('appr_inbox_r3'),
+      );
 
       // Release the mid-flight GET returning still-open status BEFORE any follow-up refresh().
+      final syncBeforeMidFlightRelease =
+          container.read(approvalsInboxControllerProvider).lastSyncedAt;
+      await Future<void>.delayed(const Duration(milliseconds: 2));
       refreshGetGate.complete();
-      await Future<void>.delayed(const Duration(milliseconds: 30));
+      await _waitUntil(
+        () =>
+            container.read(approvalsInboxControllerProvider).lastSyncedAt !=
+            syncBeforeMidFlightRelease,
+      );
       final afterMidFlightGet = container.read(approvalsInboxControllerProvider);
       expect(afterMidFlightGet.queuedIds, contains('appr_inbox_r3'));
       expect(
@@ -846,8 +869,16 @@ void main() {
       );
 
       // Subsequent cache-first + still-open network refresh preserves queued state (#1).
+      final syncBeforeFollowUpRefresh =
+          container.read(approvalsInboxControllerProvider).lastSyncedAt;
+      await Future<void>.delayed(const Duration(milliseconds: 2));
       ctrl.refresh();
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await _waitUntil(
+        () =>
+            getCount >= 3 &&
+            container.read(approvalsInboxControllerProvider).lastSyncedAt !=
+                syncBeforeFollowUpRefresh,
+      );
       final afterRefresh = container.read(approvalsInboxControllerProvider);
       expect(afterRefresh.queuedIds, contains('appr_inbox_r3'));
       expect(
@@ -891,4 +922,17 @@ void main() {
       }
     },
   );
+}
+
+Future<void> _waitUntil(
+  bool Function() predicate, {
+  Duration timeout = const Duration(seconds: 5),
+}) async {
+  final deadline = DateTime.now().add(timeout);
+  while (!predicate()) {
+    if (DateTime.now().isAfter(deadline)) {
+      fail('Timed out after $timeout waiting for condition');
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+  }
 }
