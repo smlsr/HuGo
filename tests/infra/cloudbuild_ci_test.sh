@@ -379,7 +379,7 @@ test_AC1_cloudbuild_config_bootstrap_submit_artifacts_and_fail_closed() {
   local val_out
   val_out="$(bash "$RUN_SH" --validate-config "$CB_YAML")"
   assert_contains "$val_out" "machineType=E2_HIGHCPU_32" "validate-config output"
-  assert_contains "$val_out" "timeout=2700s" "validate-config output"
+  assert_contains "$val_out" "timeout=3600s" "validate-config output"
 
   local no_yaml_dir="${work}/no-yaml"
   mkdir -p "$no_yaml_dir"
@@ -655,11 +655,11 @@ assert "vars.HUGO_CI_BACKEND == 'github'" in cw_if, f"cache-warm.yml warm-go-cac
 
 # Check cloud-build job wiring.
 # GitHub's single-CPU `ubuntu-slim` runner enforces a hard 15-minute job execution cap that
-# `timeout-minutes` cannot extend; because Cloud Build runs up to 45m (`timeout: 2700s`),
+# `timeout-minutes` cannot extend; because Cloud Build runs up to 60m (`timeout: 3600s`),
 # `cloud-build` must use `ubuntu-latest` (never `ubuntu-slim`).
 cb_job = wf["jobs"]["cloud-build"]
 assert cb_job["runs-on"] == "ubuntu-latest", f"cloud-build must use ubuntu-latest (ubuntu-slim hard-caps jobs at 15m): got {cb_job['runs-on']!r}"
-assert 45 <= int(cb_job["timeout-minutes"]) <= 60, f"cloud-build timeout-minutes must cover Cloud Build 2700s timeout: {cb_job['timeout-minutes']!r}"
+assert 60 <= int(cb_job["timeout-minutes"]) <= 75, f"cloud-build timeout-minutes must cover Cloud Build 3600s timeout: {cb_job['timeout-minutes']!r}"
 uses_list = [str(s.get("uses", "")) for s in cb_job["steps"]]
 assert any(u.startswith("google-github-actions/auth@") for u in uses_list), f"missing GCP auth action: {uses_list}"
 assert any(u.startswith("google-github-actions/setup-gcloud@") for u in uses_list), f"missing setup-gcloud action: {uses_list}"
@@ -908,22 +908,189 @@ assert sum(alloc) == 32 and all(c >= 2 for c in alloc), f"bad 32-vCPU partition:
 assert alloc == [13, 7, 7, 5], f"expected [13, 7, 7, 5] for go/clients/openapi/infra, got {alloc}"
 PYEOF
 
-  # Verify cloudbuild-worker.sh caps go test -race package/subtest concurrency and sets 15m timeout.
+  # Verify cloudbuild-run.sh default wait timeout covers Cloud Build's 3600s timeout.
+  assert_contains "$(cat "$RUN_SH")" 'MAX_WAIT_SECONDS="${CLOUDBUILD_MAX_WAIT_SECONDS:-3720}"' "cloudbuild-run.sh MAX_WAIT_SECONDS >= 3600s"
+
+  # Verify cloudbuild-worker.sh sets GOMAXPROCS=8 and -race -timeout 15m -p 8 -parallel 4 by default,
+  # clamps cleanly on smaller hosts, and honors valid env overrides.
   local race_check_script
-  race_check_script="$(sed -n '/local go_test_timeout=/,/race_flags+=(-p "\$race_p" -parallel "\$race_p")/p' "$WORKER_SH")"
+  race_check_script="$(sed -n '/local go_test_timeout=/,/local race_flags=/p' "$WORKER_SH")"
   [ -n "$race_check_script" ] || fail "could not extract go test -race flag builder from cloudbuild-worker.sh"
   local got_flags
-  got_flags="$(env -u CLOUDBUILD_GO_RACE_P -u CLOUDBUILD_GO_TEST_TIMEOUT -u GOMAXPROCS -u TOTAL_CPUS \
-    bash -c 'run_case() { '"$race_check_script"$'\nfi\nprintf "%s\n" "${race_flags[*]}"; }; GOMAXPROCS=13 run_case; GOMAXPROCS=32 run_case; GOMAXPROCS=1 run_case; CLOUDBUILD_GO_RACE_P=3 CLOUDBUILD_GO_TEST_TIMEOUT=20m GOMAXPROCS=13 run_case; CLOUDBUILD_GO_RACE_P=0 CLOUDBUILD_GO_TEST_TIMEOUT=bogus GOMAXPROCS=13 run_case')"
+  got_flags="$(env -u CLOUDBUILD_GO_RACE_GOMAXPROCS -u CLOUDBUILD_GO_RACE_P -u CLOUDBUILD_GO_RACE_PARALLEL -u CLOUDBUILD_GO_TEST_TIMEOUT -u GOMAXPROCS -u TOTAL_CPUS \
+    bash -c 'run_case() { '"$race_check_script"$'\nprintf "GOMAXPROCS=%s %s\n" "$race_gomaxprocs" "${race_flags[*]}"; }; GOMAXPROCS=8 run_case; GOMAXPROCS=32 run_case; GOMAXPROCS=4 run_case; GOMAXPROCS=1 run_case; CLOUDBUILD_GO_RACE_GOMAXPROCS=6 CLOUDBUILD_GO_RACE_P=6 CLOUDBUILD_GO_RACE_PARALLEL=2 CLOUDBUILD_GO_TEST_TIMEOUT=20m GOMAXPROCS=32 run_case; CLOUDBUILD_GO_RACE_GOMAXPROCS=0 CLOUDBUILD_GO_RACE_P=0 CLOUDBUILD_GO_RACE_PARALLEL=abc CLOUDBUILD_GO_TEST_TIMEOUT=bogus GOMAXPROCS=32 run_case')"
   local expected_flags
   expected_flags="$(printf '%s\n' \
-    "-race -timeout 15m -p 4 -parallel 4" \
-    "-race -timeout 15m -p 6 -parallel 6" \
-    "-race -timeout 15m -p 1 -parallel 1" \
-    "-race -timeout 20m -p 3 -parallel 3" \
-    "-race -timeout 15m -p 4 -parallel 4")"
+    "GOMAXPROCS=8 -race -timeout 15m -p 8 -parallel 4" \
+    "GOMAXPROCS=8 -race -timeout 15m -p 8 -parallel 4" \
+    "GOMAXPROCS=4 -race -timeout 15m -p 4 -parallel 4" \
+    "GOMAXPROCS=1 -race -timeout 15m -p 1 -parallel 1" \
+    "GOMAXPROCS=6 -race -timeout 20m -p 6 -parallel 2" \
+    "GOMAXPROCS=8 -race -timeout 15m -p 8 -parallel 4")"
   if [ "$got_flags" != "$expected_flags" ]; then
     fail "unexpected go test -race flags:\nGOT:\n${got_flags}\nWANT:\n${expected_flags}"
+  fi
+
+  # End-to-end Go two-lane split + CLOUDBUILD_TASKSET=0 default + GOMAXPROCS=8 -p 8 -parallel 4 test.
+  local go_repo="${work}/go-split-repo"
+  mkdir -p "$go_repo/scripts/ci"
+  cp "$WORKER_SH" "$go_repo/scripts/ci/cloudbuild-worker.sh"
+  cat > "$go_repo/scripts/ci/segments.yaml" <<'EOF'
+version: 1
+budget_seconds: 600
+segments:
+  go-core:
+    kind: go
+    commands:
+      lint: "true"
+      unit: "bash scripts/ci/go-segment.sh unit ./internal/core/..."
+      contract: "true"
+  go-cloud:
+    kind: go
+    commands:
+      lint: "true"
+      unit: "bash scripts/ci/go-segment.sh unit ./internal/cloud/..."
+      contract: "true"
+  go-bot:
+    kind: go
+    commands:
+      lint: "true"
+      unit: "bash scripts/ci/go-segment.sh unit ./internal/bot/..."
+      contract: "true"
+  go-box:
+    kind: go
+    commands:
+      lint: "true"
+      unit: "bash scripts/ci/go-segment.sh unit ./internal/box/..."
+      contract: "true"
+EOF
+  cat > "$go_repo/scripts/ci/shard.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'example.com/hugo/%s\n' "${SEGMENT:?}"
+EOF
+  chmod +x "$go_repo/scripts/ci/shard.sh"
+  cat > "$go_repo/scripts/ci/go-race-split.py" <<'EOF'
+import argparse, pathlib
+p = argparse.ArgumentParser()
+p.add_argument("--event-name")
+p.add_argument("--changed-dirs-json")
+p.add_argument("--shard-pkgs-file")
+p.add_argument("--race-out")
+p.add_argument("--std-out")
+a = p.parse_args()
+pathlib.Path(a.race_out).write_text(pathlib.Path(a.shard_pkgs_file).read_text(encoding="utf-8"), encoding="utf-8")
+pathlib.Path(a.std_out).write_text("", encoding="utf-8")
+EOF
+  local go_fake_bin="${work}/go-fake-bin"
+  mkdir -p "$go_fake_bin"
+  cat > "${go_fake_bin}/go" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "${1:-}" = "test" ]; then
+  printf 'start %s %s %s %s %s\n' "${SEGMENT:?}" "$(date +%s)" "$(pwd -P)" "${GOMAXPROCS:-unset}" "$*" >> "${FAKE_GO_LOG:?}"
+  sleep 1
+  printf 'end %s %s %s\n' "${SEGMENT:?}" "$(date +%s)" "$(pwd -P)" >> "${FAKE_GO_LOG:?}"
+  printf '{"Action":"pass","Package":"example.com/hugo/%s","Test":"TestFake","Elapsed":0.01}\n' "${SEGMENT:?}"
+fi
+EOF
+  chmod +x "${go_fake_bin}/go"
+  git -C "$go_repo" init -q -b main
+  git -C "$go_repo" config user.email "test@acme.test"
+  git -C "$go_repo" config user.name "Test"
+  git -C "$go_repo" add -A
+  git -C "$go_repo" commit -q -m "init go split test repo"
+
+  local plan_go_split="${work}/plan-go-split.json"
+  cat > "$plan_go_split" <<'EOF'
+{
+  "version": "0.1.0.42.123456789",
+  "base_ref": "origin/main",
+  "caller_event_name": "pull_request",
+  "project_id": "hugo-517401",
+  "region": "us-central1",
+  "run_key": "ac3-go-split",
+  "artifacts_uri": "gs://hugo-517401-hugo-ci-cache/artifacts/ac3-go-split",
+  "changed_go_dirs": ["*"],
+  "segments": ["go-core", "go-cloud", "go-bot", "go-box"],
+  "matrix": [
+    {
+      "lane": "go",
+      "lane_slug": "go",
+      "segments_json": "[{\"segment\":\"go-core\",\"kind\":\"go\",\"shard\":1,\"total_shards\":1},{\"segment\":\"go-cloud\",\"kind\":\"go\",\"shard\":1,\"total_shards\":1},{\"segment\":\"go-bot\",\"kind\":\"go\",\"shard\":1,\"total_shards\":1},{\"segment\":\"go-box\",\"kind\":\"go\",\"shard\":1,\"total_shards\":1}]",
+      "segments_csv": ",go-core,go-cloud,go-bot,go-box,",
+      "kinds_csv": ",go,",
+      "timeout_minutes": 45
+    }
+  ]
+}
+EOF
+  local go_log="${work}/go-split.log" go_out_dir="${work}/go-split-out" go_worker_out=""
+  : > "$go_log"
+  go_worker_out="$(
+    cd "$go_repo"
+    PATH="${go_fake_bin}:${PATH}" \
+    GCLOUD_BIN="${fake_bin}/gcloud" \
+    FAKE_GCLOUD_STATE="$state" \
+    FAKE_GO_LOG="$go_log" \
+    CLOUDBUILD_TOTAL_CPUS=32 \
+    CLOUDBUILD_SKIP_TOOL_SETUP=1 \
+      bash scripts/ci/cloudbuild-worker.sh --plan-file "$plan_go_split" --out-dir "$go_out_dir"
+  )"
+  assert_contains "$go_worker_out" "concurrent_lanes=2 taskset=0 isolate_lanes=1" "combined go lane splits into 2 isolated lanes with taskset=0 default"
+  assert_contains "$go_worker_out" "START lane=go-cloud (entries=1 cpus=all gomaxprocs=8 ws=isolated)" "go-cloud runs in its own isolated lane with cpus=all gomaxprocs=8"
+  assert_contains "$go_worker_out" "START lane=go (entries=3 cpus=all gomaxprocs=8 ws=isolated)" "go sibling lane runs go-core/go-bot/go-box with cpus=all gomaxprocs=8"
+  assert_eq "$(git -C "$go_repo" worktree list --porcelain | grep -c '^worktree ')" "1" "no leftover linked worktrees after go-split worker"
+
+  python3 - "$go_log" "$go_out_dir/summary.json" "$go_repo" <<'PYEOF'
+import json, os, sys
+
+log_path, summary_path, repo_root = sys.argv[1], sys.argv[2], os.path.realpath(sys.argv[3])
+starts, ends, cwds, gomax, args = {}, {}, {}, {}, {}
+for raw in open(log_path, encoding="utf-8"):
+    parts = raw.strip().split(None, 5)
+    if not parts:
+        continue
+    if parts[0] == "start":
+        seg, ts, cwd, gm, argv = parts[1], int(parts[2]), os.path.realpath(parts[3]), parts[4], parts[5]
+        starts[seg], cwds[seg], gomax[seg], args[seg] = ts, cwd, gm, argv
+    elif parts[0] == "end":
+        ends[parts[1]] = int(parts[2])
+
+expected_segs = {"go-core", "go-cloud", "go-bot", "go-box"}
+assert set(starts) == expected_segs, f"expected all 4 Go segments to run: {starts}"
+# go-cloud and go-core start concurrently in distinct isolated workspaces.
+assert max(starts["go-cloud"], starts["go-core"]) <= min(ends["go-cloud"], ends["go-core"]), (
+    f"go-cloud and go-core must overlap in parallel: starts={starts} ends={ends}"
+)
+assert cwds["go-cloud"] != cwds["go-core"], f"go-cloud and go must use distinct isolated workspaces: {cwds}"
+assert cwds["go-cloud"] != repo_root and cwds["go-core"] != repo_root, f"Go lanes must not run in shared repo root: {cwds}"
+assert cwds["go-core"] == cwds["go-bot"] == cwds["go-box"], f"sibling go segments share lane workspace: {cwds}"
+for seg in expected_segs:
+    assert gomax[seg] == "8", f"{seg} expected GOMAXPROCS=8, got {gomax[seg]}"
+    assert "-race -timeout 15m -p 8 -parallel 4" in args[seg], f"{seg} missing expected -race flags: {args[seg]}"
+
+summary = json.load(open(summary_path, encoding="utf-8"))
+assert summary["status"] == "PASS" and summary["overall_rc"] == 0
+lanes_by_seg = {s["segment"]: s["lane"] for s in summary["segments"]}
+assert lanes_by_seg == {"go-cloud": "go-cloud", "go-core": "go", "go-bot": "go", "go-box": "go"}, lanes_by_seg
+PYEOF
+
+  # Verify opt-in CLOUDBUILD_TASKSET=1 still enables disjoint core partitioning when taskset is installed.
+  if command -v taskset >/dev/null 2>&1 && taskset -c 0 true 2>/dev/null; then
+    local go_taskset_out=""
+    go_taskset_out="$(
+      cd "$go_repo"
+      PATH="${go_fake_bin}:${PATH}" \
+      GCLOUD_BIN="${fake_bin}/gcloud" \
+      FAKE_GCLOUD_STATE="$state" \
+      FAKE_GO_LOG="${work}/go-split-taskset.log" \
+      CLOUDBUILD_TOTAL_CPUS=32 \
+      CLOUDBUILD_TASKSET=1 \
+      CLOUDBUILD_SKIP_TOOL_SETUP=1 \
+        bash scripts/ci/cloudbuild-worker.sh --plan-file "$plan_go_split" --out-dir "${work}/go-split-taskset-out"
+    )"
+    assert_contains "$go_taskset_out" "concurrent_lanes=2 taskset=1 isolate_lanes=1" "opt-in CLOUDBUILD_TASKSET=1 re-enables taskset"
   fi
 
   # Fail-closed test: failing segment causes non-zero exit AND uploads sanitized JUnit XML + summary.

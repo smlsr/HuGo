@@ -877,29 +877,38 @@ run_one_segment() {
         if [[ ! "$go_test_timeout" =~ ^[1-9][0-9]*(s|m|h)$ ]]; then
           go_test_timeout="15m"
         fi
+        local avail_cpus="${GOMAXPROCS:-${TOTAL_CPUS:-8}}"
+        if [[ ! "$avail_cpus" =~ ^[1-9][0-9]*$ ]]; then
+          avail_cpus=8
+        fi
+        local race_gomaxprocs="${CLOUDBUILD_GO_RACE_GOMAXPROCS:-}"
+        if [[ ! "$race_gomaxprocs" =~ ^[1-9][0-9]*$ ]]; then
+          race_gomaxprocs=""
+        fi
+        if [ -z "$race_gomaxprocs" ]; then
+          race_gomaxprocs=8
+          [ "$avail_cpus" -lt "$race_gomaxprocs" ] && race_gomaxprocs="$avail_cpus"
+        fi
         local race_p="${CLOUDBUILD_GO_RACE_P:-}"
         if [[ ! "$race_p" =~ ^[1-9][0-9]*$ ]]; then
           race_p=""
         fi
         if [ -z "$race_p" ]; then
-          local avail_cpus="${GOMAXPROCS:-${TOTAL_CPUS:-4}}"
-          if [[ "$avail_cpus" =~ ^[1-9][0-9]*$ ]]; then
-            if [ "$avail_cpus" -le 2 ]; then
-              race_p="$avail_cpus"
-            else
-              race_p=$(( avail_cpus / 3 ))
-              [ "$race_p" -lt 2 ] && race_p=2
-              [ "$race_p" -gt 6 ] && race_p=6
-            fi
-          fi
+          race_p=8
+          [ "$avail_cpus" -lt "$race_p" ] && race_p="$avail_cpus"
         fi
-        local race_flags=(-race -timeout "$go_test_timeout")
-        if [ -n "$race_p" ]; then
-          race_flags+=(-p "$race_p" -parallel "$race_p")
+        local race_parallel="${CLOUDBUILD_GO_RACE_PARALLEL:-}"
+        if [[ ! "$race_parallel" =~ ^[1-9][0-9]*$ ]]; then
+          race_parallel=""
         fi
+        if [ -z "$race_parallel" ]; then
+          race_parallel=4
+          [ "$avail_cpus" -lt "$race_parallel" ] && race_parallel="$avail_cpus"
+        fi
+        local race_flags=(-race -timeout "$go_test_timeout" -p "$race_p" -parallel "$race_parallel")
 
-        printf '=== [%s:unit shard %s/%s] go test -json (%d -race [p=%s timeout=%s], %d standard; event=%s) ===\n' \
-          "$SEGMENT" "$SHARD_INDEX" "$SHARD_TOTAL" "${#race_pkgs[@]}" "${race_p:-default}" "$go_test_timeout" "${#std_pkgs[@]}" "${CI_EVENT_NAME:-pull_request}"
+        printf '=== [%s:unit shard %s/%s] go test -json (%d -race [gomaxprocs=%s p=%s parallel=%s timeout=%s], %d standard; event=%s) ===\n' \
+          "$SEGMENT" "$SHARD_INDEX" "$SHARD_TOTAL" "${#race_pkgs[@]}" "$race_gomaxprocs" "$race_p" "$race_parallel" "$go_test_timeout" "${#std_pkgs[@]}" "${CI_EVENT_NAME:-pull_request}"
         local go_json_log="${LANE_DIR}/${SEGMENT}-shard-${SHARD_INDEX}.jsonl"
         : > "$go_json_log"
         local unit_rc=0
@@ -909,7 +918,7 @@ run_one_segment() {
         fi
         if [ "${#race_pkgs[@]}" -gt 0 ]; then
           set +e
-          "${nice_cmd[@]+"${nice_cmd[@]}"}" go test "${race_flags[@]}" -json "${race_pkgs[@]}" >> "$go_json_log"
+          GOMAXPROCS="$race_gomaxprocs" "${nice_cmd[@]+"${nice_cmd[@]}"}" go test "${race_flags[@]}" -json "${race_pkgs[@]}" >> "$go_json_log"
           unit_rc=$?
           set -e
         fi
@@ -1051,9 +1060,10 @@ PYEOF
   return "$overall_rc"
 }
 
-# Resolve each lane's concrete segment commands from scripts/ci/segments.yaml and compute
-# weighted disjoint CPU core partitions so parallel lanes on high-CPU workers (e.g. E2_HIGHCPU_32)
-# never contend on the same cores or starve latency-sensitive frame-budget benchmarks.
+# Resolve each lane's concrete segment commands from scripts/ci/segments.yaml, split combined Go
+# lanes into two parallel lanes (`go-cloud` alongside `go` for `go-core`/`go-bot`/`go-box`) so
+# heavy Go `-race` suites overlap across all 32 vCPUs, and default `CLOUDBUILD_TASKSET=0` so
+# finished early lanes (`clients`/`openapi`/`infra`) never leave CPUs stranded idle.
 RESOLVED_LANES_DIR="${WORK_TMP}/resolved-lanes"
 mkdir -p "$RESOLVED_LANES_DIR"
 LANES_INDEX_TSV="${WORK_TMP}/lanes-index.tsv"
@@ -1066,29 +1076,19 @@ TOTAL_CPUS="${CLOUDBUILD_TOTAL_CPUS:-$REAL_CPUS}"
 if ! [[ "$TOTAL_CPUS" =~ ^[0-9]+$ ]] || [ "$TOTAL_CPUS" -lt 1 ]; then
   TOTAL_CPUS="$REAL_CPUS"
 fi
-CONCURRENT_LANES="${PLAN_LANE_COUNT:-1}"
-if [ "$CONCURRENT_LANES" -gt "$MAX_PARALLEL" ]; then
-  CONCURRENT_LANES="$MAX_PARALLEL"
-fi
-if [ "$CONCURRENT_LANES" -lt 1 ]; then
-  CONCURRENT_LANES=1
-fi
-TASKSET_AVAILABLE=0
-if [ "$CONCURRENT_LANES" -gt 1 ] && [ "$TOTAL_CPUS" -ge 16 ] && command -v taskset >/dev/null 2>&1 && taskset -c 0 true 2>/dev/null; then
-  TASKSET_AVAILABLE=1
-fi
-USE_NICE_FOR_HEAVY=0
-if [ "$CONCURRENT_LANES" -gt 1 ] && [ "$NEED_FLUTTER" -eq 1 ] && [ "$TASKSET_AVAILABLE" -eq 0 ] && command -v nice >/dev/null 2>&1 && nice -n 5 true 2>/dev/null; then
-  USE_NICE_FOR_HEAVY=1
+CLOUDBUILD_TASKSET="${CLOUDBUILD_TASKSET:-0}"
+TASKSET_CAPABLE=0
+if [ "$CLOUDBUILD_TASKSET" = "1" ] && [ "$TOTAL_CPUS" -ge 16 ] && command -v taskset >/dev/null 2>&1 && taskset -c 0 true 2>/dev/null; then
+  TASKSET_CAPABLE=1
 fi
 
-python3 - "$PLAN_JSON_PATH" "$RESOLVED_LANES_DIR" "$LANES_INDEX_TSV" "$TOTAL_CPUS" "$CONCURRENT_LANES" "$TASKSET_AVAILABLE" <<'PYEOF'
+python3 - "$PLAN_JSON_PATH" "$RESOLVED_LANES_DIR" "$LANES_INDEX_TSV" "$TOTAL_CPUS" "$MAX_PARALLEL" "$TASKSET_CAPABLE" <<'PYEOF'
 import json, os, sys
 
 plan_path, out_dir, idx_path = sys.argv[1], sys.argv[2], sys.argv[3]
 total_cpus = int(sys.argv[4])
-concurrent_lanes = int(sys.argv[5])
-taskset_available = int(sys.argv[6]) == 1
+max_parallel = max(1, int(sys.argv[5]))
+taskset_capable = int(sys.argv[6]) == 1
 cfg_path = "scripts/ci/segments.yaml"
 
 def parse_yaml_fallback(path):
@@ -1158,14 +1158,24 @@ with open(plan_path, "r", encoding="utf-8") as fh:
     plan = json.load(fh)
 
 matrix = plan.get("matrix") or []
-lanes_meta = []
+expanded_lanes = []
+used_slugs = set()
+
+def reserve_slug(preferred):
+    slug = preferred
+    n = 2
+    while slug in used_slugs:
+        slug = f"{preferred}-{n}"
+        n += 1
+    used_slugs.add(slug)
+    return slug
+
 for lane_idx, lane in enumerate(matrix):
     lane_name = str(lane.get("lane") or f"lane-{lane_idx}")
     lane_slug = str(lane.get("lane_slug") or lane_name).replace("/", "-").replace(" ", "-")
     raw_segs = lane.get("segments_json", "[]")
     entries = json.loads(raw_segs) if isinstance(raw_segs, str) else (raw_segs or [])
     resolved = []
-    kinds_set = set()
     for entry in entries:
         seg_name = str(entry["segment"])
         seg_cfg = (cfg.get("segments") or {}).get(seg_name)
@@ -1173,7 +1183,6 @@ for lane_idx, lane in enumerate(matrix):
             raise SystemExit(f"segment {seg_name!r} not found in {cfg_path}")
         cmds = seg_cfg.get("commands") or {}
         kind = str(entry.get("kind") or seg_cfg.get("kind", "infra"))
-        kinds_set.add(kind)
         item = {
             "segment": seg_name,
             "kind": kind,
@@ -1186,21 +1195,41 @@ for lane_idx, lane in enumerate(matrix):
                 raise SystemExit(f"segment {seg_name!r} missing commands.{ph}")
             item[ph] = val
         resolved.append(item)
-    lane_json = os.path.join(out_dir, f"{lane_idx:02d}-{lane_slug}.json")
+
+    # Split combined Go lanes containing `go-cloud` plus other segment(s) into two parallel lanes:
+    # `go-cloud` (longest single Go segment) and the sibling lane (e.g. `go` with go-core/go-bot/go-box).
+    go_cloud_items = [it for it in resolved if it["segment"] == "go-cloud"]
+    other_items = [it for it in resolved if it["segment"] != "go-cloud"]
+    if go_cloud_items and other_items:
+        sibling_name = lane_name if lane_slug != "go-cloud" else "go"
+        sibling_slug = lane_slug if lane_slug != "go-cloud" else "go"
+        expanded_lanes.append(("go-cloud", reserve_slug("go-cloud"), go_cloud_items))
+        expanded_lanes.append((sibling_name, reserve_slug(sibling_slug), other_items))
+    else:
+        expanded_lanes.append((lane_name, reserve_slug(lane_slug), resolved))
+
+lanes_meta = []
+for out_idx, (lane_name, lane_slug, resolved) in enumerate(expanded_lanes):
+    kinds_set = {it["kind"] for it in resolved}
+    lane_json = os.path.join(out_dir, f"{out_idx:02d}-{lane_slug}.json")
     with open(lane_json, "w", encoding="utf-8") as lfh:
         json.dump(resolved, lfh)
-    lanes_meta.append((lane_name, lane_slug, lane_json, "," + ",".join(sorted(kinds_set)) + ",", lane_weight(kinds_set)))
+    lanes_meta.append((lane_name, lane_slug, lane_json, "," + ",".join(sorted(kinds_set)) + ",", lane_weight(kinds_set), kinds_set))
 
-pin_enabled = taskset_available and len(lanes_meta) > 1 and total_cpus >= 16 and len(lanes_meta) <= total_cpus
+effective_concurrent = max(1, min(len(lanes_meta), max_parallel))
+pin_enabled = taskset_capable and effective_concurrent > 1 and total_cpus >= 16 and len(lanes_meta) <= total_cpus
 if pin_enabled:
     core_counts = partition_cores([m[4] for m in lanes_meta], total_cpus)
 else:
-    per_lane = max(2, total_cpus // max(1, concurrent_lanes)) if concurrent_lanes > 1 else total_cpus
-    core_counts = [per_lane for _ in lanes_meta]
+    per_lane = max(2, total_cpus // effective_concurrent) if effective_concurrent > 1 else total_cpus
+    core_counts = [
+        min(total_cpus, 8) if "go" in m[5] else per_lane
+        for m in lanes_meta
+    ]
 
 cursor = 0
 with open(idx_path, "w", encoding="utf-8") as idx_fh:
-    for (lane_name, lane_slug, lane_json, kinds_csv, _weight), ncpus in zip(lanes_meta, core_counts):
+    for (lane_name, lane_slug, lane_json, kinds_csv, _weight, _kinds_set), ncpus in zip(lanes_meta, core_counts):
         if pin_enabled:
             start_c = cursor
             end_c = cursor + ncpus - 1
@@ -1210,6 +1239,23 @@ with open(idx_path, "w", encoding="utf-8") as idx_fh:
             cpuset = "-"
         idx_fh.write(f"{lane_name}\t{lane_slug}\t{lane_json}\t{kinds_csv}\t{ncpus}\t{cpuset}\n")
 PYEOF
+
+RESOLVED_LANE_COUNT="$(wc -l < "$LANES_INDEX_TSV" | tr -d '[:space:]')"
+CONCURRENT_LANES="${RESOLVED_LANE_COUNT:-1}"
+if [ "$CONCURRENT_LANES" -gt "$MAX_PARALLEL" ]; then
+  CONCURRENT_LANES="$MAX_PARALLEL"
+fi
+if [ "$CONCURRENT_LANES" -lt 1 ]; then
+  CONCURRENT_LANES=1
+fi
+TASKSET_AVAILABLE=0
+if [ "$TASKSET_CAPABLE" -eq 1 ] && [ "$CONCURRENT_LANES" -gt 1 ] && [ "${RESOLVED_LANE_COUNT:-0}" -le "$TOTAL_CPUS" ]; then
+  TASKSET_AVAILABLE=1
+fi
+USE_NICE_FOR_HEAVY=0
+if [ "$CONCURRENT_LANES" -gt 1 ] && [ "$NEED_FLUTTER" -eq 1 ] && [ "$TASKSET_AVAILABLE" -eq 0 ] && command -v nice >/dev/null 2>&1 && nice -n 5 true 2>/dev/null; then
+  USE_NICE_FOR_HEAVY=1
+fi
 
 # Isolate each parallel lane in its own lightweight git workspace under $WORK_TMP/lane-ws/<slug>
 # so concurrent lanes (e.g. flutter test writing packages/*/build, pnpm writing node_modules,
