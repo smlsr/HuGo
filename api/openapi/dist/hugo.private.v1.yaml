@@ -20546,7 +20546,7 @@ paths:
                   - account_id: 01J0000000000000000000ACME
                     created_at: "2026-12-13T12:00:00Z"
                     fingerprint: sha256:owner-personal-anthropic-v1
-                    id: 01J0000000000000000UBK0001
+                    id: 01J0000000000000000PBK0001
                     label: My Personal Anthropic Key
                     provider: anthropic
                     provider_display_name: Anthropic
@@ -20621,7 +20621,7 @@ paths:
                 account_id: 01J0000000000000000000ACME
                 created_at: "2026-12-13T12:00:00Z"
                 fingerprint: sha256:1234567890abcdef
-                id: 01J0000000000000000UBK0001
+                id: 01J0000000000000000PBK0001
                 label: My Personal Anthropic Key
                 provider: anthropic
                 provider_display_name: Anthropic
@@ -20679,7 +20679,7 @@ paths:
       operationId: revokeMyByokKey
       parameters:
         - description: ULID of the Personal BYOK key.
-          example: 01J0000000000000000UBK0001
+          example: 01J0000000000000000PBK0001
           in: path
           name: keyId
           required: true
@@ -20695,7 +20695,7 @@ paths:
                 account_id: 01J0000000000000000000ACME
                 created_at: "2026-12-13T12:00:00Z"
                 fingerprint: sha256:owner-personal-anthropic-v1
-                id: 01J0000000000000000UBK0001
+                id: 01J0000000000000000PBK0001
                 label: My Personal Anthropic Key
                 provider: anthropic
                 provider_display_name: Anthropic
@@ -20754,7 +20754,7 @@ paths:
       operationId: rotateMyByokKey
       parameters:
         - description: ULID of the Personal BYOK key.
-          example: 01J0000000000000000UBK0001
+          example: 01J0000000000000000PBK0001
           in: path
           name: keyId
           required: true
@@ -20778,7 +20778,7 @@ paths:
                 account_id: 01J0000000000000000000ACME
                 created_at: "2026-12-13T12:00:00Z"
                 fingerprint: sha256:fedcba0987654321
-                id: 01J0000000000000000UBK0001
+                id: 01J0000000000000000PBK0001
                 label: My Personal Anthropic Key
                 provider: anthropic
                 provider_display_name: Anthropic
@@ -20846,8 +20846,8 @@ paths:
                     created_at: "2026-12-13T12:00:00Z"
                     display_name: Claude Sonnet 4.5 (Personal)
                     enabled: true
-                    id: 01J0000000000000000UBM0001
-                    key_id: 01J0000000000000000UBK0001
+                    id: 01J0000000000000000PBM0001
+                    key_id: 01J0000000000000000PBK0001
                     key_label: My Personal Anthropic Key
                     model_id: claude-sonnet-4-5
                     model_ref: personal_byok:anthropic/claude-sonnet-4-5
@@ -20915,7 +20915,7 @@ paths:
               context_window: 200000
               display_name: Claude Sonnet 4.5 (Personal)
               enabled: true
-              key_id: 01J0000000000000000UBK0001
+              key_id: 01J0000000000000000PBK0001
               model_id: claude-sonnet-4-5
               supports_tools: true
               supports_vision: true
@@ -20932,8 +20932,8 @@ paths:
                 created_at: "2026-12-13T12:00:00Z"
                 display_name: Claude Sonnet 4.5 (Personal)
                 enabled: true
-                id: 01J0000000000000000UBM0001
-                key_id: 01J0000000000000000UBK0001
+                id: 01J0000000000000000PBM0001
+                key_id: 01J0000000000000000PBK0001
                 key_label: My Personal Anthropic Key
                 model_id: claude-sonnet-4-5
                 model_ref: personal_byok:anthropic/claude-sonnet-4-5
@@ -20994,7 +20994,7 @@ paths:
       operationId: deleteMyByokModel
       parameters:
         - description: ULID of the Personal BYOK model.
-          example: 01J0000000000000000UBM0001
+          example: 01J0000000000000000PBM0001
           in: path
           name: modelId
           required: true
@@ -21050,7 +21050,7 @@ paths:
       operationId: updateMyByokModel
       parameters:
         - description: ULID of the Personal BYOK model.
-          example: 01J0000000000000000UBM0001
+          example: 01J0000000000000000PBM0001
           in: path
           name: modelId
           required: true
@@ -21076,8 +21076,8 @@ paths:
                 created_at: "2026-12-13T12:00:00Z"
                 display_name: Claude Sonnet 4.5 (Personal)
                 enabled: false
-                id: 01J0000000000000000UBM0001
-                key_id: 01J0000000000000000UBK0001
+                id: 01J0000000000000000PBM0001
+                key_id: 01J0000000000000000PBK0001
                 key_label: My Personal Anthropic Key
                 model_id: claude-sonnet-4-5
                 model_ref: personal_byok:anthropic/claude-sonnet-4-5

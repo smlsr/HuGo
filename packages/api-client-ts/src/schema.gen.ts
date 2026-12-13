@@ -37319,7 +37319,7 @@ export interface operations {
                      * @example {
                      *       "items": [
                      *         {
-                     *           "id": "01J0000000000000000UBK0001",
+                     *           "id": "01J0000000000000000PBK0001",
                      *           "account_id": "01J0000000000000000000ACME",
                      *           "user_id": "01J00000000000000000ACME01",
                      *           "provider": "anthropic",
@@ -37381,7 +37381,7 @@ export interface operations {
                 content: {
                     /**
                      * @example {
-                     *       "id": "01J0000000000000000UBK0001",
+                     *       "id": "01J0000000000000000PBK0001",
                      *       "account_id": "01J0000000000000000000ACME",
                      *       "user_id": "01J00000000000000000ACME01",
                      *       "provider": "anthropic",
@@ -37417,7 +37417,7 @@ export interface operations {
             path: {
                 /**
                  * @description ULID of the Personal BYOK key.
-                 * @example 01J0000000000000000UBK0001
+                 * @example 01J0000000000000000PBK0001
                  */
                 keyId: string;
             };
@@ -37445,7 +37445,7 @@ export interface operations {
                 content: {
                     /**
                      * @example {
-                     *       "id": "01J0000000000000000UBK0001",
+                     *       "id": "01J0000000000000000PBK0001",
                      *       "account_id": "01J0000000000000000000ACME",
                      *       "user_id": "01J00000000000000000ACME01",
                      *       "provider": "anthropic",
@@ -37482,7 +37482,7 @@ export interface operations {
             path: {
                 /**
                  * @description ULID of the Personal BYOK key.
-                 * @example 01J0000000000000000UBK0001
+                 * @example 01J0000000000000000PBK0001
                  */
                 keyId: string;
             };
@@ -37501,7 +37501,7 @@ export interface operations {
                 content: {
                     /**
                      * @example {
-                     *       "id": "01J0000000000000000UBK0001",
+                     *       "id": "01J0000000000000000PBK0001",
                      *       "account_id": "01J0000000000000000000ACME",
                      *       "user_id": "01J00000000000000000ACME01",
                      *       "provider": "anthropic",
@@ -37551,10 +37551,10 @@ export interface operations {
                      * @example {
                      *       "items": [
                      *         {
-                     *           "id": "01J0000000000000000UBM0001",
+                     *           "id": "01J0000000000000000PBM0001",
                      *           "account_id": "01J0000000000000000000ACME",
                      *           "user_id": "01J00000000000000000ACME01",
-                     *           "key_id": "01J0000000000000000UBK0001",
+                     *           "key_id": "01J0000000000000000PBK0001",
                      *           "key_label": "My Personal Anthropic Key",
                      *           "provider": "anthropic",
                      *           "provider_display_name": "Anthropic",
@@ -37599,7 +37599,7 @@ export interface operations {
             content: {
                 /**
                  * @example {
-                 *       "key_id": "01J0000000000000000UBK0001",
+                 *       "key_id": "01J0000000000000000PBK0001",
                  *       "model_id": "claude-sonnet-4-5",
                  *       "display_name": "Claude Sonnet 4.5 (Personal)",
                  *       "enabled": true,
@@ -37623,10 +37623,10 @@ export interface operations {
                 content: {
                     /**
                      * @example {
-                     *       "id": "01J0000000000000000UBM0001",
+                     *       "id": "01J0000000000000000PBM0001",
                      *       "account_id": "01J0000000000000000000ACME",
                      *       "user_id": "01J00000000000000000ACME01",
-                     *       "key_id": "01J0000000000000000UBK0001",
+                     *       "key_id": "01J0000000000000000PBK0001",
                      *       "key_label": "My Personal Anthropic Key",
                      *       "provider": "anthropic",
                      *       "provider_display_name": "Anthropic",
@@ -37663,7 +37663,7 @@ export interface operations {
             path: {
                 /**
                  * @description ULID of the Personal BYOK model.
-                 * @example 01J0000000000000000UBM0001
+                 * @example 01J0000000000000000PBM0001
                  */
                 modelId: string;
             };
@@ -37699,7 +37699,7 @@ export interface operations {
             path: {
                 /**
                  * @description ULID of the Personal BYOK model.
-                 * @example 01J0000000000000000UBM0001
+                 * @example 01J0000000000000000PBM0001
                  */
                 modelId: string;
             };
@@ -37728,10 +37728,10 @@ export interface operations {
                 content: {
                     /**
                      * @example {
-                     *       "id": "01J0000000000000000UBM0001",
+                     *       "id": "01J0000000000000000PBM0001",
                      *       "account_id": "01J0000000000000000000ACME",
                      *       "user_id": "01J00000000000000000ACME01",
-                     *       "key_id": "01J0000000000000000UBK0001",
+                     *       "key_id": "01J0000000000000000PBK0001",
                      *       "key_label": "My Personal Anthropic Key",
                      *       "provider": "anthropic",
                      *       "provider_display_name": "Anthropic",

@@ -588,7 +588,7 @@
               $ref: '../hugo.v1.yaml#/components/schemas/UserByokKeyList'
             example:
               items:
-              - id: 01J0000000000000000UBK0001
+              - id: 01J0000000000000000PBK0001
                 account_id: 01J0000000000000000000ACME
                 user_id: 01J00000000000000000ACME01
                 provider: anthropic
@@ -663,7 +663,7 @@
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/UserByokKey'
             example:
-              id: 01J0000000000000000UBK0001
+              id: 01J0000000000000000PBK0001
               account_id: 01J0000000000000000000ACME
               user_id: 01J00000000000000000ACME01
               provider: anthropic
@@ -721,7 +721,7 @@
       schema:
         type: string
         pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
-      example: 01J0000000000000000UBK0001
+      example: 01J0000000000000000PBK0001
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
       required: true
@@ -746,7 +746,7 @@
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/UserByokKey'
             example:
-              id: 01J0000000000000000UBK0001
+              id: 01J0000000000000000PBK0001
               account_id: 01J0000000000000000000ACME
               user_id: 01J00000000000000000ACME01
               provider: anthropic
@@ -805,7 +805,7 @@
       schema:
         type: string
         pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
-      example: 01J0000000000000000UBK0001
+      example: 01J0000000000000000PBK0001
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     responses:
       '200':
@@ -822,7 +822,7 @@
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/UserByokKey'
             example:
-              id: 01J0000000000000000UBK0001
+              id: 01J0000000000000000PBK0001
               account_id: 01J0000000000000000000ACME
               user_id: 01J00000000000000000ACME01
               provider: anthropic
@@ -889,10 +889,10 @@
               $ref: '../hugo.v1.yaml#/components/schemas/UserByokModelList'
             example:
               items:
-              - id: 01J0000000000000000UBM0001
+              - id: 01J0000000000000000PBM0001
                 account_id: 01J0000000000000000000ACME
                 user_id: 01J00000000000000000ACME01
-                key_id: 01J0000000000000000UBK0001
+                key_id: 01J0000000000000000PBK0001
                 key_label: My Personal Anthropic Key
                 provider: anthropic
                 provider_display_name: Anthropic
@@ -953,7 +953,7 @@
           schema:
             $ref: '../hugo.v1.yaml#/components/schemas/CreateUserByokModelRequest'
           example:
-            key_id: 01J0000000000000000UBK0001
+            key_id: 01J0000000000000000PBK0001
             model_id: claude-sonnet-4-5
             display_name: Claude Sonnet 4.5 (Personal)
             enabled: true
@@ -975,10 +975,10 @@
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/UserByokModel'
             example:
-              id: 01J0000000000000000UBM0001
+              id: 01J0000000000000000PBM0001
               account_id: 01J0000000000000000000ACME
               user_id: 01J00000000000000000ACME01
-              key_id: 01J0000000000000000UBK0001
+              key_id: 01J0000000000000000PBK0001
               key_label: My Personal Anthropic Key
               provider: anthropic
               provider_display_name: Anthropic
@@ -1039,7 +1039,7 @@
       schema:
         type: string
         pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
-      example: 01J0000000000000000UBM0001
+      example: 01J0000000000000000PBM0001
     requestBody:
       required: true
       content:
@@ -1064,10 +1064,10 @@
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/UserByokModel'
             example:
-              id: 01J0000000000000000UBM0001
+              id: 01J0000000000000000PBM0001
               account_id: 01J0000000000000000000ACME
               user_id: 01J00000000000000000ACME01
-              key_id: 01J0000000000000000UBK0001
+              key_id: 01J0000000000000000PBK0001
               key_label: My Personal Anthropic Key
               provider: anthropic
               provider_display_name: Anthropic
@@ -1126,7 +1126,7 @@
       schema:
         type: string
         pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
-      example: 01J0000000000000000UBM0001
+      example: 01J0000000000000000PBM0001
     responses:
       '204':
         description: Deleted

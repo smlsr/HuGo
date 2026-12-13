@@ -55,7 +55,7 @@ sections:
     natural_key: [id]
     tenant_scoped: true
     records:
-      - id: 01J0000000000000000UBK0001
+      - id: 01J0000000000000000PBK0001
         account_id: 01J0000000000000000000ACME
         user_id: 01J00000000000000000ACME01
         provider: anthropic
@@ -70,7 +70,7 @@ sections:
         rotated_at: null
         revoked_at: null
         version: 1
-      - id: 01J0000000000000000UBK0002
+      - id: 01J0000000000000000PBK0002
         account_id: 01J0000000000000000000ACME
         user_id: 01J00000000000000000ACME03
         provider: openai
@@ -85,7 +85,7 @@ sections:
         rotated_at: null
         revoked_at: null
         version: 1
-      - id: 01J0000000000000000UBK0003
+      - id: 01J0000000000000000PBK0003
         account_id: 01J0000000000000000000GLOB
         user_id: 01J00000000000000000GLOB01
         provider: openai
@@ -105,10 +105,10 @@ sections:
     natural_key: [account_id, user_id, model_ref]
     tenant_scoped: true
     records:
-      - id: 01J0000000000000000UBM0001
+      - id: 01J0000000000000000PBM0001
         account_id: 01J0000000000000000000ACME
         user_id: 01J00000000000000000ACME01
-        key_id: 01J0000000000000000UBK0001
+        key_id: 01J0000000000000000PBK0001
         provider: anthropic
         model_id: claude-sonnet-4-6
         display_name: Claude Sonnet 4.6 (Personal)
@@ -119,10 +119,10 @@ sections:
         context_window: 200000
         created_at: "2026-12-13T12:00:00Z"
         updated_at: "2026-12-13T12:00:00Z"
-      - id: 01J0000000000000000UBM0002
+      - id: 01J0000000000000000PBM0002
         account_id: 01J0000000000000000000ACME
         user_id: 01J00000000000000000ACME03
-        key_id: 01J0000000000000000UBK0002
+        key_id: 01J0000000000000000PBK0002
         provider: openai
         model_id: gpt-4.1
         display_name: GPT-4.1 (Personal)
@@ -133,10 +133,10 @@ sections:
         context_window: 128000
         created_at: "2026-12-13T12:00:00Z"
         updated_at: "2026-12-13T12:00:00Z"
-      - id: 01J0000000000000000UBM0003
+      - id: 01J0000000000000000PBM0003
         account_id: 01J0000000000000000000GLOB
         user_id: 01J00000000000000000GLOB01
-        key_id: 01J0000000000000000UBK0003
+        key_id: 01J0000000000000000PBK0003
         provider: openai
         model_id: gpt-4.1-mini
         display_name: GPT-4.1 Mini (Personal)

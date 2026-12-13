@@ -105,7 +105,7 @@ describe('S53 Personal BYOK & Bot Models (ByokModelsRoute)', () => {
 
     let keys = [
       {
-        id: '01J0000000000000000UBK0002',
+        id: '01J0000000000000000PBK0002',
         account_id: '01J0000000000000000000ACME',
         user_id: '01J00000000000000000ACME03',
         provider: 'openai',
@@ -120,10 +120,10 @@ describe('S53 Personal BYOK & Bot Models (ByokModelsRoute)', () => {
     ];
     let models = [
       {
-        id: '01J0000000000000000UBM0002',
+        id: '01J0000000000000000PBM0002',
         account_id: '01J0000000000000000000ACME',
         user_id: '01J00000000000000000ACME03',
-        key_id: '01J0000000000000000UBK0002',
+        key_id: '01J0000000000000000PBK0002',
         key_label: 'Member Personal OpenAI Key',
         provider: 'openai',
         provider_display_name: 'OpenAI',
@@ -160,7 +160,7 @@ describe('S53 Personal BYOK & Bot Models (ByokModelsRoute)', () => {
       if (pathname === '/api/v1/me/byok/keys' && method === 'POST') {
         const body = JSON.parse((await rawBody()) || '{}');
         const created = {
-          id: '01J0000000000000000UBK9999',
+          id: '01J0000000000000000PBK9999',
           account_id: '01J0000000000000000000ACME',
           user_id: '01J00000000000000000ACME03',
           provider: body.provider,
@@ -293,7 +293,7 @@ describe('S53 Personal BYOK & Bot Models (ByokModelsRoute)', () => {
     expect(document.body.textContent).not.toContain('sk-ant-test-secret-001');
 
     // Toggle personal model disabled
-    await user.click(screen.getByTestId('my-byok-model-toggle-01J0000000000000000UBM0002'));
+    await user.click(screen.getByTestId('my-byok-model-toggle-01J0000000000000000PBM0002'));
     expect(await screen.findByText('Enable')).toBeInTheDocument();
   });
 
