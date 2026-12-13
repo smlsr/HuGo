@@ -51,7 +51,9 @@ ResponseBody _jsonResponse(Object payload, {int status = 200}) {
     jsonEncode(payload),
     status,
     headers: <String, List<String>>{
-      Headers.contentTypeHeader: <String>[Headers.jsonContentType],
+      Headers.contentTypeHeader: <String>[
+        status >= 400 ? 'application/problem+json' : Headers.jsonContentType,
+      ],
     },
   );
 }
@@ -68,14 +70,18 @@ ShellPermissions _permissions(List<String> grants) =>
 Bot _seedBot() => Bot(
       id: 'bot_atlas',
       name: 'Atlas',
+      version: 5,
       instructions: 'Monitor staging and report regressions.',
       approvalMode: 'ask',
       placement: 'host',
       models: const <String, Object?>{
-        'main': 'hugo/smart',
+        'main': 'cloud:xai/grok-4',
         'computer': 'cloud:xai/grok-2-vision-1212',
-        'approval': 'hugo/fast',
-        'upkeep': 'hugo/fast',
+        'approval': 'cloud:xai/grok-4-fast-reasoning',
+        'upkeep': <String, Object?>{
+          'engine': 'cloud',
+          'model': 'grok-4-fast-non-reasoning',
+        },
       },
       grants: <BotGrant>[
         BotGrant(kind: 'mcp', ref: 'github-mcp'),
@@ -254,12 +260,25 @@ void main() {
 
         await tester.tap(find.byKey(const Key('bot-model-pick')));
         await tester.pumpAndSettle();
+        final patchReq = adapter.requests.firstWhere(
+          (_RecordedRequest r) =>
+              r.method == 'PATCH' && r.path == '/api/v1/bots/bot_atlas',
+        );
+        final patchBody = patchReq.data is Map
+            ? Map<String, Object?>.from(patchReq.data as Map)
+            : Map<String, Object?>.from(
+                jsonDecode(patchReq.data as String) as Map,
+              );
+        // Finding #8: nested JSON map in `bot.models.upkeep` stays a Map (never `.toString()`),
+        // and `base_version` is sent for optimistic concurrency.
+        expect(patchBody['base_version'], equals(5));
+        final patchedModels = patchBody['models'] as Map<String, dynamic>;
         expect(
-          adapter.requests.any(
-            (_RecordedRequest r) =>
-                r.method == 'PATCH' && r.path == '/api/v1/bots/bot_atlas',
-          ),
-          isTrue,
+          patchedModels['upkeep'],
+          equals(const <String, Object?>{
+            'engine': 'cloud',
+            'model': 'grok-4-fast-non-reasoning',
+          }),
         );
 
         // Select computer model role -> grok-code-fast-1 must be disabled with 'No vision' badge.
@@ -270,7 +289,7 @@ void main() {
           find.byKey(const Key('bot-model-option-cloud:xai/grok-code-fast-1')),
         );
         expect(codeRow.enabled, isFalse);
-        expect(find.text('No vision'), findsOneWidget);
+        expect(find.text('No vision'), findsWidgets);
       },
     );
 
@@ -330,15 +349,44 @@ void main() {
             );
         await tester.pumpAndSettle();
 
+        // Finding #9: PROFILE without profile_id/profile_text is rejected locally
+        // without issuing an invalid PATCH.
         await tester.tap(find.byKey(const Key('bot-selection-default')));
         await tester.pumpAndSettle();
-        expect(
-          adapter.requests.any(
-            (_RecordedRequest r) =>
-                r.method == 'PATCH' && r.path == '/api/v1/bots/bot_atlas',
-          ),
-          isTrue,
+        expect(adapter.requests, isEmpty);
+        expect(find.textContaining('Profile mode requires'), findsOneWidget);
+
+        // Providing profile preference text emits valid ValidateModelSelection payload.
+        await tester.enterText(
+          find.byKey(const Key('bot-selection-profile-input')),
+          'Fast & economical',
         );
+        await tester.tap(find.byKey(const Key('bot-selection-default')));
+        await tester.pumpAndSettle();
+        expect(adapter.requests, hasLength(1));
+        final selPatch = adapter.requests.single.data is Map
+            ? Map<String, Object?>.from(adapter.requests.single.data as Map)
+            : Map<String, Object?>.from(
+                jsonDecode(adapter.requests.single.data as String) as Map,
+              );
+        expect(
+          selPatch['default_selection'],
+          equals(const <String, Object?>{
+            'mode': 'profile',
+            'profile_text': 'Fast & economical',
+          }),
+        );
+        expect(selPatch['base_version'], equals(5));
+
+        // Manual mode with non-canonical model_ref is rejected locally.
+        final ctrl = container
+            .read(botPanelControllerProvider('bot_atlas').notifier);
+        final invalidManual = await ctrl.saveDefaultSelection(
+          ModelSelectionModeEnum.manual,
+          modelRef: 'hugo/smart',
+        );
+        expect(invalidManual, isFalse);
+        expect(adapter.requests, hasLength(1));
 
         // Lock under cloud_auto_only.
         container
@@ -554,8 +602,75 @@ void main() {
       },
     );
 
+    testWidgets(
+      'FL-BOT-PANEL AC5 exercises real autoLoad HTTP 403 problem+json and screen-error-retry recovery',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        var fail403 = true;
+        final adapter = _FakeHttpAdapter((RequestOptions req) {
+          if (req.path == '/api/v1/bots/bot_atlas') {
+            if (fail403) {
+              return _jsonResponse(
+                const <String, Object?>{
+                  'type': 'https://hugo.dev/problems/forbidden',
+                  'title': 'Forbidden',
+                  'status': 403,
+                  'detail': 'Forbidden bot read.',
+                },
+                status: 403,
+              );
+            }
+            return _jsonResponse(<String, Object?>{
+              'id': 'bot_atlas',
+              'name': 'Atlas Recovered',
+              'version': 2,
+              'approval_mode': 'ask',
+              'placement': 'host',
+            });
+          }
+          return _jsonResponse(const <String, Object?>{'items': <Object?>[]});
+        });
+        final cacheDb = HugoCacheDb.inMemory();
+        addTearDown(cacheDb.close);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              hugoApiProvider.overrideWithValue(_fakeHugoApi(adapter)),
+              hugoCacheDbProvider.overrideWithValue(cacheDb),
+              shellPermissionsProvider.overrideWith(
+                (ref) async => _permissions(const <String>['bot:read', 'bot:write']),
+              ),
+            ],
+            child: MaterialApp(
+              theme: HugoTheme.dark(),
+              home: const Scaffold(body: BotPanelScreen(botId: 'bot_atlas')),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('screen-state-error')), findsOneWidget);
+        expect(find.byKey(const Key('screen-error-retry')), findsOneWidget);
+
+        fail403 = false;
+        await tester.tap(find.byKey(const Key('screen-error-retry')));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pumpAndSettle();
+        expect(find.textContaining('Atlas Recovered'), findsOneWidget);
+      },
+    );
+
     test(
-      'FL-BOT-PANEL AC6 satisfies NFR constraints (no vendor SDKs, no hand-written DTOs, no cross-feature imports)',
+      'FL-BOT-PANEL AC6 satisfies NFR constraints (no vendor SDKs, no hardcoded versions, no role checks, no raw HTTP clients, no hand-written DTOs, no cross-feature imports)',
       () {
         final dir = Directory('lib/features/bot_panel');
         final files = dir
@@ -564,10 +679,27 @@ void main() {
             .where((File f) => f.path.endsWith('.dart'))
             .toList();
         expect(files, isNotEmpty);
+        final forbiddenSdks = RegExp(
+          r'\b(auth0|okta_sdk|msal|firebase_auth|keycloak|clerk|supabase|datadog|dd_trace|statsd|prometheus|cognito)\b',
+          caseSensitive: false,
+        );
+        final forbiddenRole = RegExp(
+          r'''\b(user\.role|member\.role|account\.role|me\.role|role\s*[!=]=\s*['"](owner|admin|operator|member|viewer)['"]|isAdmin\b|isOwner\b|isOperator\b)''',
+        );
+        final forbiddenVersion = RegExp(r'''['"]0\.1\.0(\.\d+)?['"]''');
+        final forbiddenRawHttp = RegExp(
+          r'''package:http/|\bHttpClient\s*\(|\bDio\s*\(''',
+        );
         final forbiddenDto = RegExp(r'factory\s+\w+\.fromJson\s*\(');
-        final crossFeature = RegExp(r'\.\./(login|roster|chat|create_bot)/');
+        final crossFeature = RegExp(
+          r'(\.\./|package:hugo_app/features/)(login|roster|chat|create_bot)/',
+        );
         for (final file in files) {
           final src = file.readAsStringSync();
+          expect(forbiddenSdks.hasMatch(src), isFalse, reason: file.path);
+          expect(forbiddenRole.hasMatch(src), isFalse, reason: file.path);
+          expect(forbiddenVersion.hasMatch(src), isFalse, reason: file.path);
+          expect(forbiddenRawHttp.hasMatch(src), isFalse, reason: file.path);
           expect(forbiddenDto.hasMatch(src), isFalse, reason: file.path);
           expect(crossFeature.hasMatch(src), isFalse, reason: file.path);
         }

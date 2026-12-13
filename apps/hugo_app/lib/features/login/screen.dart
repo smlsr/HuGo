@@ -160,6 +160,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
         padding: const EdgeInsets.all(16),
         child: _LoginCardContent(
           state: state,
+          effectiveStatus: effectiveStatus,
           allowTestToken: allowTestToken,
           showTokenForm: _showTokenForm,
           tokenController: _tokenController,
@@ -173,6 +174,8 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
           onRetryLoopback: () =>
               ref.read(loginControllerProvider.notifier).retryLoopbackDelivery(),
           onSubmitManualCode: _onExchangeManualCode,
+          onRetryOffline: () =>
+              ref.read(loginControllerProvider.notifier).loadProviders(),
         ),
       ),
     );
@@ -249,6 +252,7 @@ class _LoginErrorCard extends StatelessWidget {
 class _LoginCardContent extends StatelessWidget {
   const _LoginCardContent({
     required this.state,
+    required this.effectiveStatus,
     required this.allowTestToken,
     required this.showTokenForm,
     required this.tokenController,
@@ -260,9 +264,11 @@ class _LoginCardContent extends StatelessWidget {
     required this.onCopyManualCode,
     required this.onRetryLoopback,
     required this.onSubmitManualCode,
+    required this.onRetryOffline,
   });
 
   final LoginState state;
+  final HugoScreenStatus effectiveStatus;
   final bool allowTestToken;
   final bool showTokenForm;
   final TextEditingController tokenController;
@@ -274,6 +280,7 @@ class _LoginCardContent extends StatelessWidget {
   final ValueChanged<String> onCopyManualCode;
   final VoidCallback onRetryLoopback;
   final VoidCallback onSubmitManualCode;
+  final VoidCallback onRetryOffline;
 
   @override
   Widget build(BuildContext context) {
@@ -283,19 +290,15 @@ class _LoginCardContent extends StatelessWidget {
     final handoff = state.handoff;
     final google = state.googleProvider;
     final enterprise = state.enterpriseProviders;
-    final primaryEnterprise = enterprise.isNotEmpty
-        ? enterprise.first
-        : PublicAuthProvider(
-            idp: 'sso',
-            displayName: 'Continue with SSO',
-            providerPreset: OidcProviderPreset.OidcProviderPresetOkta,
-            jitProvision: false,
-            startUrl: '/api/v1/auth/sso/start?idp=sso',
-          );
+    final primaryEnterprise = enterprise.isNotEmpty ? enterprise.first : null;
+    final isOffline = effectiveStatus == HugoScreenStatus.offline;
 
     final HugoStatusKind headerKind;
     final String headerLabel;
-    if (state.busy) {
+    if (isOffline) {
+      headerKind = HugoStatusKind.warn;
+      headerLabel = 'Offline';
+    } else if (state.busy) {
       headerKind = HugoStatusKind.info;
       headerLabel = 'Signing in';
     } else if (chooser != null) {
@@ -373,6 +376,16 @@ class _LoginCardContent extends StatelessWidget {
               ),
             ],
             const SizedBox(height: 20),
+            if (isOffline) ...<Widget>[
+              HugoButton(
+                key: const Key('login-offline-retry'),
+                label: 'Retry connection',
+                leadingIcon: Icons.refresh,
+                variant: HugoButtonVariant.secondary,
+                onPressed: state.busy ? null : onRetryOffline,
+              ),
+              const SizedBox(height: 12),
+            ],
             if (chooser != null) ...<Widget>[
               _AccountChooserSection(
                 challenge: chooser,
@@ -380,22 +393,27 @@ class _LoginCardContent extends StatelessWidget {
                 onPickAccount: onPickAccount,
               ),
             ] else ...<Widget>[
-              HugoButton(
-                key: const Key('login-sso'),
-                label: primaryEnterprise.displayName,
-                leadingIcon: Icons.shield_outlined,
-                loading: state.busy,
-                onPressed:
-                    state.busy ? null : () => onStartSso(primaryEnterprise),
-              ),
+              if (primaryEnterprise != null) ...<Widget>[
+                HugoButton(
+                  key: const Key('login-sso'),
+                  label: primaryEnterprise.displayName,
+                  leadingIcon: Icons.shield_outlined,
+                  loading: state.busy,
+                  onPressed: state.busy || isOffline
+                      ? null
+                      : () => onStartSso(primaryEnterprise),
+                ),
+              ],
               if (google != null) ...<Widget>[
-                const SizedBox(height: 10),
+                if (primaryEnterprise != null) const SizedBox(height: 10),
                 HugoButton(
                   key: const Key('login-google'),
                   label: google.displayName,
                   leadingIcon: Icons.account_circle_outlined,
                   variant: HugoButtonVariant.secondary,
-                  onPressed: state.busy ? null : () => onStartSso(google),
+                  onPressed: state.busy || isOffline
+                      ? null
+                      : () => onStartSso(google),
                 ),
               ],
               if (enterprise.length > 1) ...<Widget>[
@@ -405,7 +423,9 @@ class _LoginCardContent extends StatelessWidget {
                     key: Key('login-provider-${extra.idp}'),
                     label: extra.displayName,
                     variant: HugoButtonVariant.secondary,
-                    onPressed: state.busy ? null : () => onStartSso(extra),
+                    onPressed: state.busy || isOffline
+                        ? null
+                        : () => onStartSso(extra),
                   ),
                   const SizedBox(height: 8),
                 ],

@@ -138,6 +138,67 @@ class _CreateBotScreenState extends ConsumerState<CreateBotScreen> {
     required bool shellHandlesOfflineBanner,
     required bool canWriteBot,
   }) {
+    final describeSection = _DescribeJobCard(
+      state: state,
+      canWriteBot: canWriteBot,
+      describeController: _describeController,
+      onSubmitDescription: () =>
+          controller.submitDescription(_describeController.text),
+      onAnswerClarification: controller.answerClarification,
+    );
+    final draftSection = state.draft != null
+        ? _DraftReviewCard(
+            state: state,
+            draft: state.draft!,
+            canWriteBot: canWriteBot,
+            nameController: _nameController,
+            onNameChanged: controller.updateDraftName,
+            onAccept: () async {
+              final created = await controller.acceptAndCreate();
+              _handleCreated(created);
+            },
+          )
+        : null;
+    final templatesSection = _TemplatesCard(
+      templates: state.templates,
+      canWriteBot: canWriteBot,
+      selectedTemplate: state.draft?.sourceTemplate,
+      errorMessage: state.templatesError,
+      onSelectTemplate: controller.selectTemplate,
+      onRetry: controller.loadTemplates,
+    );
+    final importSection = _ImportBotCard(
+      submitting: state.submitting,
+      canWriteBot: canWriteBot,
+      importController: _importController,
+      onImport: () async {
+        final created =
+            await controller.importBotJson(_importController.text);
+        _handleCreated(created);
+      },
+    );
+
+    final orderedSections = switch (state.mode) {
+      CreateBotMode.describe => <Widget>[
+          describeSection,
+          ?draftSection,
+          templatesSection,
+          importSection,
+        ],
+      CreateBotMode.templates => <Widget>[
+          templatesSection,
+          ?draftSection,
+          describeSection,
+          importSection,
+        ],
+      CreateBotMode.importJson => <Widget>[
+          importSection,
+          ?draftSection,
+          describeSection,
+          templatesSection,
+        ],
+    };
+
     final readyContent = SingleChildScrollView(
       padding: const EdgeInsets.all(20),
       child: Center(
@@ -146,45 +207,10 @@ class _CreateBotScreenState extends ConsumerState<CreateBotScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
-              _DescribeJobCard(
-                state: state,
-                canWriteBot: canWriteBot,
-                describeController: _describeController,
-                onSubmitDescription: () =>
-                    controller.submitDescription(_describeController.text),
-                onAnswerClarification: controller.answerClarification,
-              ),
-              const SizedBox(height: 16),
-              if (state.draft != null) ...<Widget>[
-                _DraftReviewCard(
-                  state: state,
-                  draft: state.draft!,
-                  canWriteBot: canWriteBot,
-                  nameController: _nameController,
-                  onNameChanged: controller.updateDraftName,
-                  onAccept: () async {
-                    final created = await controller.acceptAndCreate();
-                    _handleCreated(created);
-                  },
-                ),
-                const SizedBox(height: 16),
+              for (var i = 0; i < orderedSections.length; i++) ...<Widget>[
+                if (i > 0) const SizedBox(height: 16),
+                orderedSections[i],
               ],
-              _TemplatesCard(
-                templates: state.templates,
-                selectedTemplate: state.draft?.sourceTemplate,
-                onSelectTemplate: controller.selectTemplate,
-              ),
-              const SizedBox(height: 16),
-              _ImportBotCard(
-                submitting: state.submitting,
-                canWriteBot: canWriteBot,
-                importController: _importController,
-                onImport: () async {
-                  final created =
-                      await controller.importBotJson(_importController.text);
-                  _handleCreated(created);
-                },
-              ),
             ],
           ),
         ),
@@ -241,37 +267,69 @@ class _CreateBotHeader extends StatelessWidget {
           ),
         ),
       ),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 14, 20, 14),
-        child: Row(
-          children: <Widget>[
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Text(
-                    'Create a bot',
-                    style: Theme.of(context).textTheme.headlineSmall,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 14, 20, 8),
+            child: Row(
+              children: <Widget>[
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        'Create a bot',
+                        style: Theme.of(context).textTheme.headlineSmall,
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'Describe a job, start from a registry template, or import an exported JSON file.',
+                        style: TextStyle(
+                          fontSize: tokens.typeCaptionSize,
+                          color: tokens.inkSecondary,
+                        ),
+                      ),
+                    ],
                   ),
-                  const SizedBox(height: 2),
-                  Text(
-                    'Describe a job, start from a registry template, or import an exported JSON file.',
-                    style: TextStyle(
-                      fontSize: tokens.typeCaptionSize,
-                      color: tokens.inkSecondary,
-                    ),
-                  ),
-                ],
-              ),
+                ),
+                const SizedBox(width: 8),
+                HugoStatusPill(
+                  key: const Key('newbot-access-pill'),
+                  kind: canWriteBot ? HugoStatusKind.ok : HugoStatusKind.idle,
+                  label: canWriteBot ? 'Can create' : 'Read only',
+                ),
+              ],
             ),
-            const SizedBox(width: 8),
-            HugoStatusPill(
-              key: const Key('newbot-access-pill'),
-              kind: canWriteBot ? HugoStatusKind.ok : HugoStatusKind.idle,
-              label: canWriteBot ? 'Can create' : 'Read only',
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: HugoTabs(
+              selectedIndex: state.mode.index,
+              onSelected: (int index) =>
+                  onSelectMode(CreateBotMode.values[index]),
+              items: <HugoTabItem>[
+                const HugoTabItem(
+                  id: 'describe',
+                  label: 'Describe',
+                  itemKey: Key('newbot-mode-describe'),
+                ),
+                HugoTabItem(
+                  id: 'templates',
+                  label: 'Templates',
+                  badgeCount: state.templates.length,
+                  itemKey: const Key('newbot-mode-templates'),
+                ),
+                const HugoTabItem(
+                  id: 'import',
+                  label: 'Import',
+                  itemKey: Key('newbot-mode-import'),
+                ),
+              ],
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -305,10 +363,12 @@ class _DescribeJobCard extends StatelessWidget {
             key: const Key('newbot-describe-input'),
             controller: describeController,
             maxLines: 3,
-            enabled: !state.submitting,
+            enabled: canWriteBot && !state.submitting,
             hintText:
                 'e.g. Triage incoming support tickets each morning and draft replies for approval.',
-            onSubmitted: (_) => onSubmitDescription(),
+            onSubmitted: canWriteBot && !state.submitting
+                ? (_) => onSubmitDescription()
+                : null,
           ),
           const SizedBox(height: 10),
           Align(
@@ -317,7 +377,9 @@ class _DescribeJobCard extends StatelessWidget {
               key: const Key('newbot-describe-send'),
               label: 'Draft bot from description',
               leadingIcon: Icons.auto_awesome,
-              onPressed: state.submitting ? null : onSubmitDescription,
+              onPressed: canWriteBot && !state.submitting
+                  ? onSubmitDescription
+                  : null,
             ),
           ),
           if (state.clarifications.isNotEmpty) ...<Widget>[
@@ -335,6 +397,7 @@ class _DescribeJobCard extends StatelessWidget {
                     .toList(growable: false),
                 allowCustomAnswer: false,
                 recordedAnswer: state.clarifications[i].answer,
+                canAnswer: canWriteBot && !state.submitting,
                 onAnswer: (String option) => onAnswerClarification(
                   state.clarifications[i].id,
                   option,
@@ -440,45 +503,77 @@ class _DraftReviewCard extends StatelessWidget {
 class _TemplatesCard extends StatelessWidget {
   const _TemplatesCard({
     required this.templates,
+    required this.canWriteBot,
     required this.selectedTemplate,
+    required this.errorMessage,
     required this.onSelectTemplate,
+    required this.onRetry,
   });
 
   final List<RegistryPlugin> templates;
+  final bool canWriteBot;
   final String? selectedTemplate;
+  final String? errorMessage;
   final ValueChanged<RegistryPlugin> onSelectTemplate;
+  final VoidCallback onRetry;
 
   @override
   Widget build(BuildContext context) {
+    final tokens = context.hugoTokens;
     return _SectionCard(
       title: '2. Start from a template',
       subtitle: 'Pick a curated starter template from the HUGO registry.',
-      child: templates.isEmpty
-          ? Align(
-              alignment: Alignment.centerLeft,
-              child: HugoStatusPill(
-                key: const Key('newbot-templates-empty'),
-                kind: HugoStatusKind.idle,
-                label: 'No templates available',
-              ),
-            )
-          : Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
+      child: errorMessage != null && templates.isEmpty
+          ? Column(
+              key: const Key('newbot-templates-error'),
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
               children: <Widget>[
-                for (var i = 0; i < templates.length; i++) ...<Widget>[
-                  if (i > 0) const SizedBox(height: 6),
-                  _TemplateRow(
-                    key: i == 0
-                        ? const Key('newbot-template')
-                        : Key('newbot-template-${templates[i].name ?? i}'),
-                    template: templates[i],
-                    selected: selectedTemplate != null &&
-                        selectedTemplate == templates[i].name,
-                    onTap: () => onSelectTemplate(templates[i]),
+                Text(
+                  errorMessage!,
+                  style: TextStyle(
+                    fontSize: tokens.typeBodySize,
+                    color: tokens.statusError,
                   ),
-                ],
+                ),
+                const SizedBox(height: 8),
+                HugoButton(
+                  key: const Key('newbot-templates-retry'),
+                  label: 'Retry templates',
+                  size: HugoButtonSize.sm,
+                  variant: HugoButtonVariant.secondary,
+                  onPressed: onRetry,
+                ),
               ],
-            ),
+            )
+          : templates.isEmpty
+              ? Align(
+                  alignment: Alignment.centerLeft,
+                  child: HugoStatusPill(
+                    key: const Key('newbot-templates-empty'),
+                    kind: HugoStatusKind.idle,
+                    label: 'No templates available',
+                  ),
+                )
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    for (var i = 0; i < templates.length; i++) ...<Widget>[
+                      if (i > 0) const SizedBox(height: 6),
+                      _TemplateRow(
+                        key: i == 0
+                            ? const Key('newbot-template')
+                            : Key('newbot-template-${templates[i].name ?? i}'),
+                        template: templates[i],
+                        selected: selectedTemplate != null &&
+                            selectedTemplate == templates[i].name,
+                        onTap: canWriteBot
+                            ? () => onSelectTemplate(templates[i])
+                            : null,
+                      ),
+                    ],
+                  ],
+                ),
     );
   }
 }
@@ -493,7 +588,7 @@ class _TemplateRow extends StatelessWidget {
 
   final RegistryPlugin template;
   final bool selected;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {

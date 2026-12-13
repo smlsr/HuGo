@@ -36,6 +36,7 @@ class BotPanelScreen extends ConsumerStatefulWidget {
 class _BotPanelScreenState extends ConsumerState<BotPanelScreen> {
   final TextEditingController _instructionsController = TextEditingController();
   final TextEditingController _grantRefController = TextEditingController();
+  final TextEditingController _profileTextController = TextEditingController();
   String _grantKind = 'mcp';
   String? _seededInstructionsBotId;
 
@@ -43,6 +44,7 @@ class _BotPanelScreenState extends ConsumerState<BotPanelScreen> {
   void dispose() {
     _instructionsController.dispose();
     _grantRefController.dispose();
+    _profileTextController.dispose();
     super.dispose();
   }
 
@@ -51,6 +53,7 @@ class _BotPanelScreenState extends ConsumerState<BotPanelScreen> {
     if (_seededInstructionsBotId != bot.id) {
       _seededInstructionsBotId = bot.id;
       _instructionsController.text = bot.instructions ?? '';
+      _profileTextController.text = bot.defaultSelection?.profileText ?? '';
     }
   }
 
@@ -188,10 +191,27 @@ class _BotPanelScreenState extends ConsumerState<BotPanelScreen> {
         return _ModelsSection(
           state: state,
           canWriteBot: canWriteBot,
+          profileController: _profileTextController,
           onSelectRole: controller.selectModelRole,
           onPickModel: (String modelRef) =>
               controller.saveModelForRole(state.selectedModelRole, modelRef),
-          onPickDefaultSelection: controller.saveDefaultSelection,
+          onPickDefaultSelection: (ModelSelectionModeEnum mode) {
+            final fallbackManualRef = isCanonicalBotModelRef(
+                    state.modelsByRole['main'])
+                ? state.modelsByRole['main']
+                : state.catalog
+                    .map((BotModelCatalogEntry e) => e.ref)
+                    .firstWhere(
+                      isCanonicalBotModelRef,
+                      orElse: () => 'cloud:xai/grok-4',
+                    );
+            controller.saveDefaultSelection(
+              mode,
+              profileText: _profileTextController.text,
+              modelRef:
+                  mode == ModelSelectionModeEnum.manual ? fallbackManualRef : null,
+            );
+          },
         );
       case BotPanelSection.grants:
         return _GrantsSection(
@@ -493,6 +513,7 @@ class _ModelsSection extends StatelessWidget {
   const _ModelsSection({
     required this.state,
     required this.canWriteBot,
+    required this.profileController,
     required this.onSelectRole,
     required this.onPickModel,
     required this.onPickDefaultSelection,
@@ -500,6 +521,7 @@ class _ModelsSection extends StatelessWidget {
 
   final BotPanelState state;
   final bool canWriteBot;
+  final TextEditingController profileController;
   final ValueChanged<String> onSelectRole;
   final ValueChanged<String> onPickModel;
   final ValueChanged<ModelSelectionModeEnum> onPickDefaultSelection;
@@ -513,7 +535,7 @@ class _ModelsSection extends StatelessWidget {
   Widget build(BuildContext context) {
     final tokens = context.hugoTokens;
     final activeRole = state.selectedModelRole;
-    final currentRef = state.modelsByRole[activeRole] ?? 'hugo/smart';
+    final currentRef = state.modelsByRole[activeRole] ?? 'cloud:xai/grok-4';
     final defaultMode = state.currentDefaultSelectionMode;
 
     // Pick next allowed model for the primary `bot-model-pick` action.
@@ -547,36 +569,55 @@ class _ModelsSection extends StatelessWidget {
                 ? 'CLOUD (Managed)'
                 : defaultMode.value.toUpperCase(),
           ),
-          child: Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            crossAxisAlignment: WrapCrossAlignment.center,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
             children: <Widget>[
-              HugoButton(
-                key: const Key('bot-selection-default'),
-                label: state.isCloudAutoLocked
-                    ? 'Locked to CLOUD'
-                    : 'Default selection: ${defaultMode.value.toUpperCase()}',
-                size: HugoButtonSize.sm,
-                variant: HugoButtonVariant.secondary,
-                onPressed:
-                    canWriteBot && !state.busy && !state.isCloudAutoLocked
-                        ? () => onPickDefaultSelection(
-                              _nextDefaultMode(defaultMode),
-                            )
-                        : null,
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: <Widget>[
+                  HugoButton(
+                    key: const Key('bot-selection-default'),
+                    label: state.isCloudAutoLocked
+                        ? 'Locked to CLOUD'
+                        : 'Default selection: ${defaultMode.value.toUpperCase()}',
+                    size: HugoButtonSize.sm,
+                    variant: HugoButtonVariant.secondary,
+                    onPressed:
+                        canWriteBot && !state.busy && !state.isCloudAutoLocked
+                            ? () => onPickDefaultSelection(
+                                  _nextDefaultMode(defaultMode),
+                                )
+                            : null,
+                  ),
+                  for (final mode in ModelSelectionModeEnum.values)
+                    HugoChip(
+                      key: Key('bot-selection-mode-${mode.value}'),
+                      label: mode.value.toUpperCase(),
+                      selected: defaultMode == mode,
+                      enabled:
+                          canWriteBot && !state.busy && !state.isCloudAutoLocked,
+                      onTap:
+                          canWriteBot && !state.busy && !state.isCloudAutoLocked
+                              ? () => onPickDefaultSelection(mode)
+                              : null,
+                    ),
+                ],
               ),
-              for (final mode in ModelSelectionModeEnum.values)
-                HugoChip(
-                  key: Key('bot-selection-mode-${mode.value}'),
-                  label: mode.value.toUpperCase(),
-                  selected: defaultMode == mode,
-                  enabled:
-                      canWriteBot && !state.busy && !state.isCloudAutoLocked,
-                  onTap: canWriteBot && !state.busy && !state.isCloudAutoLocked
-                      ? () => onPickDefaultSelection(mode)
-                      : null,
+              if (!state.isCloudAutoLocked) ...<Widget>[
+                const SizedBox(height: 10),
+                TextField(
+                  key: const Key('bot-selection-profile-input'),
+                  controller: profileController,
+                  enabled: canWriteBot && !state.busy,
+                  decoration: const InputDecoration(
+                    labelText: 'Profile preference text (required for PROFILE mode)',
+                    isDense: true,
+                  ),
                 ),
+              ],
             ],
           ),
         ),

@@ -52,23 +52,17 @@ class BotModelCatalogEntry {
   final bool supportsReasoning;
 }
 
+/// Validates canonical CR-010 `model_ref` format (`cloud:<provider>/<model>`
+/// or `local:<engine>/<model>`).
+bool isCanonicalBotModelRef(String? raw) {
+  if (raw == null) return false;
+  return RegExp(r'^(cloud|local):[^/\s]+/[^\s]+$').hasMatch(raw.trim());
+}
+
 /// Default inference catalog used before `listModels` settles or when running
 /// offline, including `xAI` Grok models and vision capability flags.
 List<BotModelCatalogEntry> defaultBotModelCatalog() =>
     const <BotModelCatalogEntry>[
-      BotModelCatalogEntry(
-        ref: 'hugo/smart',
-        displayName: 'hugo/smart',
-        providerLabel: 'HUGO Cloud',
-        supportsVision: true,
-        supportsReasoning: true,
-      ),
-      BotModelCatalogEntry(
-        ref: 'hugo/fast',
-        displayName: 'hugo/fast',
-        providerLabel: 'HUGO Cloud',
-        supportsVision: true,
-      ),
       BotModelCatalogEntry(
         ref: 'cloud:xai/grok-4',
         displayName: 'grok-4',
@@ -114,6 +108,12 @@ List<BotModelCatalogEntry> defaultBotModelCatalog() =>
         providerLabel: 'OpenAI',
         supportsVision: true,
         supportsReasoning: true,
+      ),
+      BotModelCatalogEntry(
+        ref: 'local:ollama/llama3.3',
+        displayName: 'llama3.3 (Local)',
+        providerLabel: 'Local',
+        supportsVision: false,
       ),
     ];
 
@@ -175,13 +175,30 @@ class BotPanelState {
 
   bool get isCloudAutoLocked => lockMode == 'cloud_auto_only';
 
+  /// Preserves the raw JSON map on `bot.models` (including nested structured
+  /// objects or lists) so `PATCH /api/v1/bots/:botId` never corrupts sibling
+  /// keys with `.toString()`.
+  Map<String, Object?> get rawModelsMap {
+    final raw = bot?.models;
+    if (raw is Map) {
+      return <String, Object?>{
+        for (final entry in raw.entries) entry.key.toString(): entry.value,
+      };
+    }
+    return const <String, Object?>{};
+  }
+
+  /// Display-only string role map for the UI badges (never serialized to PATCH).
   Map<String, String> get modelsByRole {
     final raw = bot?.models;
     if (raw is Map) {
       final result = <String, String>{};
       for (final entry in raw.entries) {
-        if (entry.value != null) {
-          result[entry.key.toString()] = entry.value.toString();
+        final v = entry.value;
+        if (v is String && v.isNotEmpty) {
+          result[entry.key.toString()] = v;
+        } else if (v is Map && v['model_ref'] is String) {
+          result[entry.key.toString()] = v['model_ref'] as String;
         }
       }
       return result;
@@ -288,11 +305,14 @@ class BotPanelController extends Notifier<BotPanelState> {
   }
 
   Future<void> refresh() async {
-    await _botSub?.cancel();
+    final prevSub = _botSub;
+    _botSub = null;
     state = state.copyWith(
       status: state.bot == null ? HugoScreenStatus.loading : state.status,
       clearError: true,
     );
+    await prevSub?.cancel();
+    if (!ref.mounted) return;
 
     final botRepo = ref.read(botRepositoryProvider);
     unawaited(_loadGrants(botRepo));
@@ -460,13 +480,16 @@ class BotPanelController extends Notifier<BotPanelState> {
       clearActionNotice: true,
     );
     final nextModels = <String, Object?>{
-      ...state.modelsByRole,
+      ...state.rawModelsMap,
       role: modelRef,
     };
     try {
       final updated = await ref.read(botRepositoryProvider).updateBot(
         botId,
-        <String, Object?>{'models': nextModels},
+        <String, Object?>{
+          'models': nextModels,
+          if (state.bot?.version != null) 'base_version': state.bot!.version,
+        },
       );
       if (!ref.mounted) return false;
       state = state.copyWith(
@@ -482,29 +505,82 @@ class BotPanelController extends Notifier<BotPanelState> {
     }
   }
 
-  /// Saves bot default model selection mode (`bot-selection-default` -> `updateBot`).
-  Future<bool> saveDefaultSelection(ModelSelectionModeEnum mode) async {
+  /// Saves bot default model selection mode (`bot-selection-default` -> `updateBot`)
+  /// strictly enforcing backend `ValidateModelSelection` invariants:
+  /// - `cloud`: no `profile_id`, `profile_text`, or `model_ref`
+  /// - `profile`: requires strictly one of `profile_id` or `profile_text`
+  /// - `manual`: requires canonical `cloud:<provider>/<model>` or
+  ///   `local:<engine>/<model>` `model_ref`
+  Future<bool> saveDefaultSelection(
+    ModelSelectionModeEnum mode, {
+    String? profileId,
+    String? profileText,
+    String? modelRef,
+  }) async {
     if (state.isCloudAutoLocked) {
       state = state.copyWith(
         actionError: 'Model selection is locked to CLOUD by organization policy.',
       );
       return false;
     }
+
+    final Map<String, Object?> selectionPayload;
+    switch (mode) {
+      case ModelSelectionModeEnum.cloud:
+        selectionPayload = const <String, Object?>{'mode': 'cloud'};
+      case ModelSelectionModeEnum.profile:
+        final cleanId =
+            (profileId ?? state.bot?.defaultSelection?.profileId ?? '').trim();
+        final cleanText =
+            (profileText ?? state.bot?.defaultSelection?.profileText ?? '')
+                .trim();
+        if (cleanId.isEmpty && cleanText.isEmpty) {
+          state = state.copyWith(
+            actionError:
+                'Profile mode requires a profile ID or profile preference text.',
+          );
+          return false;
+        }
+        selectionPayload = cleanId.isNotEmpty
+            ? <String, Object?>{
+                'mode': 'profile',
+                'profile_id': cleanId,
+              }
+            : <String, Object?>{
+                'mode': 'profile',
+                'profile_text': cleanText,
+              };
+      case ModelSelectionModeEnum.manual:
+        final candidate = (modelRef ??
+                state.bot?.defaultSelection?.modelRef ??
+                state.modelsByRole['main'] ??
+                '')
+            .trim();
+        if (!isCanonicalBotModelRef(candidate)) {
+          state = state.copyWith(
+            actionError:
+                'Manual mode requires a canonical model_ref (cloud:<provider>/<model> or local:<engine>/<model>).',
+          );
+          return false;
+        }
+        selectionPayload = <String, Object?>{
+          'mode': 'manual',
+          'model_ref': candidate,
+        };
+    }
+
     state = state.copyWith(
       busy: true,
       clearActionError: true,
       clearActionNotice: true,
     );
-    final selection = ModelSelection(
-      mode: mode,
-      modelRef: mode == ModelSelectionModeEnum.manual
-          ? (state.modelsByRole['main'] ?? 'cloud:xai/grok-4')
-          : null,
-    );
     try {
       final updated = await ref.read(botRepositoryProvider).updateBot(
         botId,
-        <String, Object?>{'default_selection': selection.toJson()},
+        <String, Object?>{
+          'default_selection': selectionPayload,
+          if (state.bot?.version != null) 'base_version': state.bot!.version,
+        },
       );
       if (!ref.mounted) return false;
       state = state.copyWith(
@@ -530,7 +606,10 @@ class BotPanelController extends Notifier<BotPanelState> {
     try {
       final updated = await ref.read(botRepositoryProvider).updateBot(
         botId,
-        <String, Object?>{'approval_mode': mode},
+        <String, Object?>{
+          'approval_mode': mode,
+          if (state.bot?.version != null) 'base_version': state.bot!.version,
+        },
       );
       if (!ref.mounted) return false;
       state = state.copyWith(
@@ -664,6 +743,9 @@ class BotPanelController extends Notifier<BotPanelState> {
       }
       if (err.statusCode == 404) {
         return 'Bot not found (404).';
+      }
+      if (err.statusCode == 409) {
+        return 'Bot configuration was modified elsewhere (409). Refresh and retry.';
       }
       return err.message;
     }

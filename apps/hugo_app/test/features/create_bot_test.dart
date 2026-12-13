@@ -322,13 +322,126 @@ void main() {
         expect(find.text('Read only'), findsWidgets);
         expect(find.byKey(const Key('newbot-import')), findsNothing);
 
-        await tester.enterText(
+        // Finding #10: describe input, describe send, and template rows are disabled
+        // without bot:write.
+        final descInput = tester.widget<HugoTextField>(
           find.byKey(const Key('newbot-describe-input')),
-          'Draft a read-only preview',
         );
-        await tester.tap(find.byKey(const Key('newbot-describe-send')));
-        await tester.pumpAndSettle();
+        expect(descInput.enabled, isFalse);
+        final descSend = tester.widget<HugoButton>(
+          find.byKey(const Key('newbot-describe-send')),
+        );
+        expect(descSend.onPressed, isNull);
         expect(find.byKey(const Key('newbot-accept')), findsNothing);
+
+        // Even with templates loaded in state, template rows do not trigger selection.
+        final container = ProviderScope.containerOf(
+          tester.element(find.byType(CreateBotScreen)),
+        );
+        container.read(createBotControllerProvider.notifier).setStateForTesting(
+              CreateBotState(
+                status: HugoScreenStatus.ready,
+                templates: <RegistryPlugin>[
+                  RegistryPlugin(
+                    name: 'ops-starter',
+                    description: 'Starter bot',
+                    verified: true,
+                  ),
+                ],
+              ),
+            );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('newbot-template')));
+        await tester.pumpAndSettle();
+        expect(container.read(createBotControllerProvider).draft, isNull);
+      },
+    );
+
+    testWidgets(
+      'FL-CREATE-BOT AC2/AC5 mode tabs switch creation mode and real autoLoad 403/template errors recover via retry',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1280, 1000);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        var failRegistry = true;
+        final adapter = _FakeHttpAdapter((RequestOptions req) {
+          if (req.path == '/api/v1/registry/plugins') {
+            if (failRegistry) {
+              return ResponseBody.fromString(
+                jsonEncode(const <String, Object?>{
+                  'type': 'https://hugo.dev/problems/forbidden',
+                  'title': 'Forbidden',
+                  'status': 403,
+                  'detail': 'Registry access denied.',
+                }),
+                403,
+                headers: <String, List<String>>{
+                  Headers.contentTypeHeader: <String>['application/problem+json'],
+                },
+              );
+            }
+            return _jsonResponse(<String, Object?>{
+              'items': <Map<String, Object?>>[
+                <String, Object?>{
+                  'name': 'recovered-template',
+                  'description': 'Loaded after retry',
+                  'verified': true,
+                },
+              ],
+            });
+          }
+          return _jsonResponse(const <String, Object?>{});
+        });
+        final cacheDb = HugoCacheDb.inMemory();
+        addTearDown(cacheDb.close);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              hugoApiProvider.overrideWithValue(_fakeHugoApi(adapter)),
+              hugoCacheDbProvider.overrideWithValue(cacheDb),
+              shellPermissionsProvider.overrideWith(
+                (ref) async => _permissions(const <String>['bot:read', 'bot:write']),
+              ),
+            ],
+            child: MaterialApp(
+              theme: HugoTheme.dark(),
+              home: const Scaffold(body: CreateBotScreen()),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Finding #11: inline template error renders retry button even on Describe tab.
+        expect(find.byKey(const Key('newbot-templates-error')), findsOneWidget);
+        expect(find.byKey(const Key('newbot-templates-retry')), findsOneWidget);
+
+        // Switching to Templates mode surfaces full-screen error + screen-error-retry (#11, #14).
+        await tester.tap(find.byKey(const Key('newbot-mode-templates')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('screen-state-error')), findsOneWidget);
+        expect(find.byKey(const Key('screen-error-retry')), findsOneWidget);
+
+        // Retry recovers templates cleanly.
+        failRegistry = false;
+        await tester.tap(find.byKey(const Key('screen-error-retry')));
+        await tester.pumpAndSettle();
+        expect(find.text('recovered-template'), findsOneWidget);
+
+        // Mode tabs switch cleanly between Import and Describe.
+        await tester.tap(find.byKey(const Key('newbot-mode-import')));
+        await tester.pumpAndSettle();
+        final container = ProviderScope.containerOf(
+          tester.element(find.byType(CreateBotScreen)),
+        );
+        expect(
+          container.read(createBotControllerProvider).mode,
+          equals(CreateBotMode.importJson),
+        );
       },
     );
 
@@ -396,7 +509,7 @@ void main() {
     );
 
     test(
-      'FL-CREATE-BOT AC6 satisfies NFR constraints (no vendor SDKs, no role checks, no hand-written DTOs, no cross-feature imports)',
+      'FL-CREATE-BOT AC6 satisfies NFR constraints (no vendor SDKs, no hardcoded versions, no role checks, no raw HTTP clients, no hand-written DTOs, no cross-feature imports)',
       () {
         final dir = Directory('lib/features/create_bot');
         final files = dir
@@ -405,14 +518,27 @@ void main() {
             .where((File f) => f.path.endsWith('.dart'))
             .toList();
         expect(files, isNotEmpty);
+        final forbiddenSdks = RegExp(
+          r'\b(auth0|okta_sdk|msal|firebase_auth|keycloak|clerk|supabase|datadog|dd_trace|statsd|prometheus|cognito)\b',
+          caseSensitive: false,
+        );
         final forbiddenRole = RegExp(
           r'\b(role\s*==|role\s*!=|\.role\b|isAdmin\b|isOwner\b|isOperator\b)',
         );
+        final forbiddenVersion = RegExp(r'''['"]0\.1\.0(\.\d+)?['"]''');
+        final forbiddenRawHttp = RegExp(
+          r'''package:http/|\bHttpClient\s*\(|\bDio\s*\(''',
+        );
         final forbiddenDto = RegExp(r'factory\s+\w+\.fromJson\s*\(');
-        final crossFeature = RegExp(r'\.\./(login|roster|chat|bot_panel)/');
+        final crossFeature = RegExp(
+          r'(\.\./|package:hugo_app/features/)(login|roster|chat|bot_panel)/',
+        );
         for (final file in files) {
           final src = file.readAsStringSync();
+          expect(forbiddenSdks.hasMatch(src), isFalse, reason: file.path);
           expect(forbiddenRole.hasMatch(src), isFalse, reason: file.path);
+          expect(forbiddenVersion.hasMatch(src), isFalse, reason: file.path);
+          expect(forbiddenRawHttp.hasMatch(src), isFalse, reason: file.path);
           expect(forbiddenDto.hasMatch(src), isFalse, reason: file.path);
           expect(crossFeature.hasMatch(src), isFalse, reason: file.path);
         }

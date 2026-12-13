@@ -13,6 +13,7 @@ import 'package:hugo_app/app/screen_state.dart';
 import 'package:hugo_app/data/data.dart';
 import 'package:hugo_app/features/chat/controller.dart';
 import 'package:hugo_app/features/chat/screen.dart';
+import 'package:hugo_chat/hugo_chat.dart';
 import 'package:hugo_ui/hugo_ui.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -52,7 +53,9 @@ ResponseBody _jsonResponse(Object payload, {int status = 200}) {
     jsonEncode(payload),
     status,
     headers: <String, List<String>>{
-      Headers.contentTypeHeader: <String>[Headers.jsonContentType],
+      Headers.contentTypeHeader: <String>[
+        status >= 400 ? 'application/problem+json' : Headers.jsonContentType,
+      ],
     },
   );
 }
@@ -69,6 +72,7 @@ ShellPermissions _permissions(List<String> grants) =>
 const List<String> _ownerGrants = <String>[
   'bot:read',
   'bot:write',
+  'blob:write',
   'conversation:read',
   'conversation:write',
   'run:write',
@@ -389,8 +393,40 @@ void main() {
         });
 
         String? navigatedConvId;
+        final blobRequests = <_RecordedRequest>[];
+        final uploadedCalls = <({Uri url, String method, Map<String, String> headers, List<int> bytes})>[];
+        var blobCallIdx = 0;
+
         final adapter = _FakeHttpAdapter((RequestOptions req) {
           if (req.method == 'POST' && req.path == '/api/v1/blobs/uploads') {
+            final body = req.data is Map
+                ? Map<String, Object?>.from(req.data as Map)
+                : (req.data is String
+                    ? Map<String, Object?>.from(
+                        jsonDecode(req.data as String) as Map,
+                      )
+                    : <String, Object?>{});
+            blobRequests.add(
+              _RecordedRequest(req.method, req.path, body, req.headers),
+            );
+            blobCallIdx++;
+            if (blobCallIdx == 1) {
+              // Step 1: non-existent blob -> returns presigned upload URL.
+              return _jsonResponse(<String, Object?>{
+                'sha256': 'a' * 64,
+                'size': 12,
+                'content_type': 'text/plain',
+                'created_at': '2026-12-12T12:00:00Z',
+                'exists': false,
+                'upload_url': 'https://storage.googleapis.com/hugo-bucket/blob-1?sig=abc',
+                'upload_method': 'PUT',
+                'upload_headers': <String, String>{
+                  'Content-Type': 'text/plain',
+                  'X-Goog-Meta-Digest': 'sha256',
+                },
+              });
+            }
+            // Step 3: finalize returns exists: true.
             return _jsonResponse(<String, Object?>{
               'sha256': 'a' * 64,
               'size': 12,
@@ -430,6 +466,22 @@ void main() {
                   bytes: Uint8List.fromList(utf8.encode('hello report')),
                   contentType: 'text/plain',
                 ),
+              ),
+              chatBlobByteUploaderProvider.overrideWithValue(
+                ({
+                  required Uri uploadUrl,
+                  required String method,
+                  required Map<String, String> headers,
+                  required List<int> bytes,
+                  required String contentType,
+                }) async {
+                  uploadedCalls.add((
+                    url: uploadUrl,
+                    method: method,
+                    headers: headers,
+                    bytes: bytes,
+                  ));
+                },
               ),
               shellPermissionsProvider.overrideWith(
                 (ref) async => _permissions(_ownerGrants),
@@ -480,7 +532,7 @@ void main() {
             status: HugoScreenStatus.ready,
             stream: activeStream,
             modelOptions: defaultChatModelOptions(),
-            selectedModelId: 'hugo/smart',
+            selectedModelId: kCloudAutoOptionId,
           ),
         );
         await tester.pumpAndSettle();
@@ -489,6 +541,27 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.byKey(const Key('composer-attachments')), findsOneWidget);
         expect(find.textContaining('report.txt'), findsWidgets);
+
+        // Finding #4: 3-step upload (init -> unsigned PUT -> finalize with distinct Idempotency-Key).
+        expect(blobRequests, hasLength(2));
+        expect((blobRequests[0].data as Map)['finalize'], isNull);
+        expect((blobRequests[1].data as Map)['finalize'], isTrue);
+        expect(
+          blobRequests[0].headers['Idempotency-Key'],
+          isNot(equals(blobRequests[1].headers['Idempotency-Key'])),
+        );
+        expect(uploadedCalls, hasLength(1));
+        expect(uploadedCalls.single.method, equals('PUT'));
+        expect(
+          uploadedCalls.single.headers['X-Goog-Meta-Digest'],
+          equals('sha256'),
+        );
+        expect(
+          uploadedCalls.single.headers.keys.any(
+            (String k) => k.toLowerCase() == 'authorization',
+          ),
+          isFalse,
+        );
 
         expect(find.byKey(const Key('run-cancel')), findsOneWidget);
         await tester.tap(find.byKey(const Key('run-cancel')));
@@ -552,6 +625,11 @@ void main() {
         expect(find.byKey(const Key('model-selector-pill')), findsOneWidget);
         await tester.tap(find.byKey(const Key('model-selector-pill')));
         await tester.pumpAndSettle();
+        expect(find.byKey(const Key('model-selector-popover')), findsOneWidget);
+        await tester.tap(
+          find.byKey(const Key('model-popover-option-cloud:xai/grok-4')),
+        );
+        await tester.pumpAndSettle();
         expect(find.textContaining('Model set to'), findsOneWidget);
 
         await tester.pumpWidget(const SizedBox.shrink());
@@ -576,6 +654,10 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(find.text('CLOUD (Managed)'), findsOneWidget);
+        expect(
+          find.byKey(const Key('model-selector-managed-tooltip')),
+          findsOneWidget,
+        );
         final lockedPill = tester.widget<HugoChip>(
           find.byKey(const Key('model-selector-pill')),
         );
@@ -716,13 +798,188 @@ void main() {
             .where((File f) => f.path.endsWith('.dart'))
             .toList();
         expect(files, isNotEmpty);
+        final forbiddenSdks = RegExp(
+          r'\b(auth0|okta_sdk|msal|firebase_auth|keycloak|clerk|supabase|datadog|dd_trace|statsd|prometheus|cognito)\b',
+          caseSensitive: false,
+        );
+        final forbiddenRole = RegExp(
+          r'''\b(user\.role|member\.role|account\.role|me\.role|role\s*[!=]=\s*['"](owner|admin|operator|member|viewer)['"]|isAdmin\b|isOwner\b|isOperator\b)''',
+        );
+        final forbiddenVersion = RegExp(r'''['"]0\.1\.0(\.\d+)?['"]''');
+        final forbiddenRawHttp = RegExp(
+          r'''package:http/|\bHttpClient\s*\(|\bDio\s*\(''',
+        );
         final forbiddenDto = RegExp(r'factory\s+\w+\.fromJson\s*\(');
-        final crossFeature = RegExp(r'\.\./(login|roster|bot_panel|create_bot)/');
+        final crossFeature = RegExp(
+          r'(\.\./|package:hugo_app/features/)(login|roster|bot_panel|create_bot)/',
+        );
         for (final file in files) {
           final src = file.readAsStringSync();
+          expect(forbiddenSdks.hasMatch(src), isFalse, reason: file.path);
+          expect(forbiddenRole.hasMatch(src), isFalse, reason: file.path);
+          expect(forbiddenVersion.hasMatch(src), isFalse, reason: file.path);
+          expect(forbiddenRawHttp.hasMatch(src), isFalse, reason: file.path);
           expect(forbiddenDto.hasMatch(src), isFalse, reason: file.path);
           expect(crossFeature.hasMatch(src), isFalse, reason: file.path);
         }
+      },
+    );
+
+    testWidgets(
+      'FL-CHAT AC1/AC5/AC6 reconciles optimistic local_ user echo, enforces strict run:write & blob:write RBAC, and recovers from HTTP 403 autoLoad via screen-error-retry',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        var failMessages403 = true;
+        final sentPayloads = <Map<String, Object?>>[];
+        final adapter = _FakeHttpAdapter((RequestOptions req) {
+          if (req.method == 'GET' && req.path == '/api/v1/conversations/conv_1/messages') {
+            if (failMessages403) {
+              return _jsonResponse(
+                const <String, Object?>{
+                  'type': 'https://hugo.dev/problems/forbidden',
+                  'title': 'Forbidden',
+                  'status': 403,
+                  'detail': 'No permission to read messages.',
+                },
+                status: 403,
+              );
+            }
+            return _jsonResponse(const <String, Object?>{'items': <Object?>[]});
+          }
+          if (req.method == 'POST' && req.path == '/api/v1/conversations/conv_1/messages') {
+            final map = req.data is Map
+                ? Map<String, Object?>.from(req.data as Map)
+                : Map<String, Object?>.from(
+                    jsonDecode(req.data as String) as Map,
+                  );
+            sentPayloads.add(map);
+            return _jsonResponse(<String, Object?>{'id': 'conv_1'});
+          }
+          if (req.path == '/api/v1/bots/bot_atlas') {
+            return _jsonResponse(<String, Object?>{
+              'id': 'bot_atlas',
+              'name': 'Atlas',
+              'approval_mode': 'ask',
+            });
+          }
+          return _jsonResponse(const <String, Object?>{'items': <Object?>[]});
+        });
+
+        final cacheDb = HugoCacheDb.inMemory();
+        addTearDown(cacheDb.close);
+
+        // Conversation writer WITHOUT run:write or blob:write (#7).
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              hugoApiProvider.overrideWithValue(_fakeHugoApi(adapter)),
+              hugoCacheDbProvider.overrideWithValue(cacheDb),
+              shellPermissionsProvider.overrideWith(
+                (ref) async => _permissions(const <String>[
+                  'bot:read',
+                  'conversation:read',
+                  'conversation:write',
+                ]),
+              ),
+            ],
+            child: MaterialApp(
+              theme: HugoTheme.dark(),
+              home: const Scaffold(
+                body: ChatScreen(botId: 'bot_atlas', conversationId: 'conv_1'),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Finding #14: real autoLoad 403 renders error + screen-error-retry.
+        expect(find.byKey(const Key('screen-state-error')), findsOneWidget);
+        expect(find.byKey(const Key('screen-error-retry')), findsOneWidget);
+
+        failMessages403 = false;
+        await tester.tap(find.byKey(const Key('screen-error-retry')));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('screen-state-empty')), findsOneWidget);
+
+        // Finding #7: without blob:write, attach-file is hidden even with conversation:write.
+        expect(find.byKey(const Key('attach-file')), findsNothing);
+
+        // Send a message -> assert CR-010 `selection` key (NOT `model_selection`),
+        // then inject persisted server echo -> optimistic `local_` bubble is evicted (#6).
+        final container =
+            ProviderScope.containerOf(tester.element(find.byType(ChatScreen)));
+        const routeKey = ChatRouteKey(
+          botId: 'bot_atlas',
+          conversationId: 'conv_1',
+        );
+        final ctrl = container.read(chatControllerProvider(routeKey).notifier);
+
+        await tester.runAsync(
+          () => ctrl.sendMessage('Deploy status?', const <HugoAttachment>[]),
+        );
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(sentPayloads, hasLength(1));
+        expect(sentPayloads.single.containsKey('model_selection'), isFalse);
+        expect(
+          sentPayloads.single['selection'],
+          equals(const <String, Object?>{'mode': 'cloud'}),
+        );
+        expect(
+          container.read(chatControllerProvider(routeKey)).stream.messages,
+          hasLength(1),
+        );
+
+        ctrl.applyEvent(
+          MessageCreatedEvent(
+            accountId: 'acct_acme',
+            deviceId: 'dev_1',
+            seq: 1,
+            fence: 1,
+            at: DateTime.utc(2026, 12, 12, 12, 5),
+            botId: 'bot_atlas',
+            conversationId: 'conv_1',
+            data: const MessageCreatedData(
+              id: 'msg_srv_1',
+              conversationId: 'conv_1',
+              role: 'user',
+              blocks: <EventMessageBlock>[
+                EventMessageBlock(kind: 'text', text: 'Deploy status?'),
+              ],
+            ),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 50));
+
+        final deduped =
+            container.read(chatControllerProvider(routeKey)).stream.messages;
+        expect(deduped, hasLength(1));
+        expect(deduped.single.id, equals('msg_srv_1'));
+
+        // Finding #7: even while a run is active, lacking run:write disables run-cancel.
+        ctrl.applyEvent(
+          RunStartedEvent(
+            accountId: 'acct_acme',
+            deviceId: 'dev_1',
+            seq: 2,
+            fence: 1,
+            at: DateTime.utc(2026, 12, 12, 12, 6),
+            botId: 'bot_atlas',
+            runId: 'run_lock',
+            conversationId: 'conv_1',
+            data: const RunStartedData(runId: 'run_lock', status: 'running'),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(find.byKey(const Key('run-cancel')), findsNothing);
       },
     );
   });

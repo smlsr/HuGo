@@ -40,7 +40,9 @@ class ChatScreen extends ConsumerStatefulWidget {
 
 class _ChatScreenState extends ConsumerState<ChatScreen> {
   final ValueNotifier<String> _streamingText = ValueNotifier<String>('');
+  final TextEditingController _profileTextController = TextEditingController();
   bool _receiptExpanded = false;
+  bool _modelPopoverOpen = false;
 
   ChatRouteKey get _routeKey => ChatRouteKey(
         botId: widget.botId,
@@ -50,6 +52,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   @override
   void dispose() {
     _streamingText.dispose();
+    _profileTextController.dispose();
     super.dispose();
   }
 
@@ -285,8 +288,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         : state.status;
 
     final canWriteConversation = permissions.can('conversation', 'write');
-    final canCancelRun =
-        permissions.can('run', 'write') || canWriteConversation;
+    final canCancelRun = permissions.can('run', 'write');
+    final canAttachFile =
+        canWriteConversation && permissions.can('blob', 'write');
     final canEditBot = permissions.can('bot', 'write');
 
     return Column(
@@ -296,20 +300,33 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         _ChatHeader(
           state: state,
           canEditBot: canEditBot,
+          modelPopoverOpen: _modelPopoverOpen && !state.isCloudAutoLocked,
           onOpenBotPanel: _openPanel,
-          onSelectModelMode: () {
-            if (canEditBot &&
-                !state.isCloudAutoLocked &&
-                state.modelOptions.isNotEmpty) {
-              final idx = state.modelOptions.indexWhere(
-                (HugoModelOption m) => m.id == state.selectedModelId,
-              );
-              final next =
-                  state.modelOptions[(idx + 1) % state.modelOptions.length];
-              controller.selectModel(next);
+          onToggleModelPopover: () {
+            if (canEditBot && !state.isCloudAutoLocked) {
+              setState(() => _modelPopoverOpen = !_modelPopoverOpen);
             }
           },
         ),
+        if (_modelPopoverOpen && canEditBot && !state.isCloudAutoLocked)
+          _ModelSelectorPopover(
+            state: state,
+            profileController: _profileTextController,
+            onSelectCloud: () {
+              controller.selectCloudMode();
+              setState(() => _modelPopoverOpen = false);
+            },
+            onApplyProfile: () {
+              controller.selectProfileMode(
+                profileText: _profileTextController.text,
+              );
+              setState(() => _modelPopoverOpen = false);
+            },
+            onSelectOption: (HugoModelOption opt) {
+              controller.selectModel(opt);
+              setState(() => _modelPopoverOpen = false);
+            },
+          ),
         if (state.actionError != null)
           _ChatNoticeBar(
             key: const Key('chat-action-error'),
@@ -333,6 +350,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
             permissions: permissions,
             controller: controller,
             canWriteConversation: canWriteConversation,
+            canAttachFile: canAttachFile,
             canCancelRun: canCancelRun,
             canEditBot: canEditBot,
           ),
@@ -349,6 +367,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     required ShellPermissions permissions,
     required ChatController controller,
     required bool canWriteConversation,
+    required bool canAttachFile,
     required bool canCancelRun,
     required bool canEditBot,
   }) {
@@ -388,7 +407,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
           HugoComposer(
             onSend: (String text, List<HugoAttachment> attachments) =>
                 controller.sendMessage(text, attachments),
-            onAttachFile: canWriteConversation ? controller.attachFile : null,
+            onAttachFile: canAttachFile ? controller.attachFile : null,
             onRemoveAttachment: controller.removeAttachment,
             onCancelRun:
                 canCancelRun ? () => controller.cancelActiveRun() : null,
@@ -515,14 +534,16 @@ class _ChatHeader extends StatelessWidget {
   const _ChatHeader({
     required this.state,
     required this.canEditBot,
+    required this.modelPopoverOpen,
     required this.onOpenBotPanel,
-    required this.onSelectModelMode,
+    required this.onToggleModelPopover,
   });
 
   final ChatScreenState state;
   final bool canEditBot;
+  final bool modelPopoverOpen;
   final VoidCallback onOpenBotPanel;
-  final VoidCallback onSelectModelMode;
+  final VoidCallback onToggleModelPopover;
 
   @override
   Widget build(BuildContext context) {
@@ -549,6 +570,17 @@ class _ChatHeader extends StatelessWidget {
       runStatusKind = HugoStatusKind.ok;
       runStatusLabel = 'Ready';
     }
+
+    final pill = HugoChip(
+      key: const Key('model-selector-pill'),
+      label: state.resolvedModelLabel,
+      icon: state.isCloudAutoLocked ? Icons.lock_outline : Icons.auto_awesome,
+      selected: modelPopoverOpen,
+      enabled: canEditBot && !state.isCloudAutoLocked,
+      onTap: canEditBot && !state.isCloudAutoLocked
+          ? onToggleModelPopover
+          : null,
+    );
 
     return DecoratedBox(
       decoration: BoxDecoration(
@@ -589,23 +621,106 @@ class _ChatHeader extends StatelessWidget {
               runSpacing: 6,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: <Widget>[
-                HugoChip(
-                  key: const Key('model-selector-pill'),
-                  label: state.resolvedModelLabel,
-                  icon: state.isCloudAutoLocked
-                      ? Icons.lock_outline
-                      : Icons.auto_awesome,
-                  enabled: canEditBot && !state.isCloudAutoLocked,
-                  onTap: canEditBot && !state.isCloudAutoLocked
-                      ? onSelectModelMode
-                      : null,
-                ),
+                if (state.isCloudAutoLocked)
+                  Tooltip(
+                    key: const Key('model-selector-managed-tooltip'),
+                    message:
+                        'Managed by your organization — automatic cloud routing',
+                    child: pill,
+                  )
+                else
+                  pill,
                 HugoButton(
                   key: const Key('chat-open-panel'),
                   label: 'Bot panel',
                   size: HugoButtonSize.sm,
                   variant: HugoButtonVariant.secondary,
                   onPressed: onOpenBotPanel,
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ModelSelectorPopover extends StatelessWidget {
+  const _ModelSelectorPopover({
+    required this.state,
+    required this.profileController,
+    required this.onSelectCloud,
+    required this.onApplyProfile,
+    required this.onSelectOption,
+  });
+
+  final ChatScreenState state;
+  final TextEditingController profileController;
+  final VoidCallback onSelectCloud;
+  final VoidCallback onApplyProfile;
+  final ValueChanged<HugoModelOption> onSelectOption;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.hugoTokens;
+    final manualOptions = state.modelOptions
+        .where((HugoModelOption o) => o.id != kCloudAutoOptionId)
+        .toList(growable: false);
+
+    return DecoratedBox(
+      key: const Key('model-selector-popover'),
+      decoration: BoxDecoration(
+        color: tokens.surfaceCard,
+        border: Border(bottom: BorderSide(color: tokens.fillBorder)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: <Widget>[
+                HugoChip(
+                  key: const Key('model-popover-cloud'),
+                  label: 'CLOUD · Auto',
+                  selected: state.selectionMode == ModelSelectionModeEnum.cloud,
+                  onTap: onSelectCloud,
+                ),
+                for (final opt in manualOptions)
+                  HugoChip(
+                    key: Key('model-popover-option-${opt.id}'),
+                    label: opt.label,
+                    selected:
+                        state.selectionMode == ModelSelectionModeEnum.manual &&
+                            state.selectedModelId == opt.id,
+                    onTap: () => onSelectOption(opt),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: TextField(
+                    key: const Key('model-popover-profile-input'),
+                    controller: profileController,
+                    decoration: const InputDecoration(
+                      labelText: 'PROFILE preference (e.g. Fast & cheap)',
+                      isDense: true,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                HugoButton(
+                  key: const Key('model-popover-profile-apply'),
+                  label: 'Use profile',
+                  size: HugoButtonSize.sm,
+                  variant: HugoButtonVariant.secondary,
+                  onPressed: onApplyProfile,
                 ),
               ],
             ),

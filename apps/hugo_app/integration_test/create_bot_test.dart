@@ -12,22 +12,34 @@ import 'package:hugo_app/app/auth_state.dart';
 import 'package:hugo_app/app/router.dart';
 import 'package:hugo_app/app/version_footer.dart';
 import 'package:hugo_app/data/data.dart';
-import 'package:hugo_app/features/chat/controller.dart';
-import 'package:hugo_app/features/create_bot/controller.dart';
 import 'package:hugo_app/platform/build_info.dart';
 
+import 'live_harness.dart';
+
 class _CreateBotAdapter implements HttpClientAdapter {
+  final List<Map<String, Object?>> createdBots = <Map<String, Object?>>[];
+
   @override
   Future<ResponseBody> fetch(
     RequestOptions options,
     Stream<Uint8List>? requestStream,
     Future<void>? cancelFuture,
   ) async {
-    if (options.path == '/api/v1/bots') {
+    if (options.method == 'POST' && options.path == '/api/v1/bots') {
+      final raw = options.data is Map
+          ? Map<String, Object?>.from(options.data as Map)
+          : (options.data is String
+              ? Map<String, Object?>.from(
+                  jsonDecode(options.data as String) as Map,
+                )
+              : <String, Object?>{});
+      createdBots.add(raw);
       return ResponseBody.fromString(
         jsonEncode(<String, Object?>{
           'id': 'bot_created_it',
-          'name': 'Daily Triage',
+          'name': raw['name'] ?? 'Daily Triage',
+          'approval_mode': raw['approval_mode'] ?? 'ask',
+          'placement': raw['placement'] ?? 'host',
         }),
         200,
         headers: <String, List<String>>{
@@ -35,11 +47,49 @@ class _CreateBotAdapter implements HttpClientAdapter {
         },
       );
     }
+    if (options.method == 'POST' &&
+        options.path == '/api/v1/bots/bot_created_it/conversations') {
+      return ResponseBody.fromString(
+        jsonEncode(<String, Object?>{
+          'id': 'conv_welcome_it',
+          'bot_id': 'bot_created_it',
+          'title': 'Welcome',
+        }),
+        200,
+        headers: <String, List<String>>{
+          Headers.contentTypeHeader: <String>[Headers.jsonContentType],
+        },
+      );
+    }
+
+    final Object payload;
+    if (options.path == '/api/v1/registry/plugins') {
+      payload = <String, Object?>{
+        'items': <Map<String, Object?>>[
+          <String, Object?>{
+            'name': 'triage-starter',
+            'description': 'Morning triage bot',
+            'verified': true,
+          },
+        ],
+      };
+    } else if (options.path == '/api/v1/bots/bot_created_it') {
+      payload = <String, Object?>{
+        'id': 'bot_created_it',
+        'name': 'Daily Triage',
+        'approval_mode': 'ask',
+        'placement': 'host',
+      };
+    } else if (options.path == '/api/v1/bots/bot_created_it/conversations' ||
+        options.path == '/api/v1/conversations/conv_welcome_it/messages' ||
+        options.path == '/api/v1/models') {
+      payload = <String, Object?>{'items': <Object?>[]};
+    } else {
+      payload = <String, Object?>{};
+    }
+
     return ResponseBody.fromString(
-      jsonEncode(<String, Object?>{
-        'id': 'conv_welcome_it',
-        'bot_id': 'bot_created_it',
-      }),
+      jsonEncode(payload),
       200,
       headers: <String, List<String>>{
         Headers.contentTypeHeader: <String>[Headers.jsonContentType],
@@ -52,28 +102,37 @@ class _CreateBotAdapter implements HttpClientAdapter {
 }
 
 void main() {
-  testWidgets(
-    'FL-CREATE-BOT integration: owner@acme.test creates a bot on /bots/new and opens S03 chat',
-    (WidgetTester tester) async {
-      tester.view.physicalSize = const Size(1280, 1000);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(() {
-        tester.view.resetPhysicalSize();
-        tester.view.resetDevicePixelRatio();
-      });
+  ensureIntegrationBinding();
 
-      final tokenStore = InMemoryAuthTokenStore(
-        const AuthSessionTokens(
-          accessToken: 'tok_owner_acme',
-          refreshToken: 'ref_owner_acme',
-          accountId: 'acct_acme',
-        ),
-      );
+  testWidgets(
+    'FL-CREATE-BOT integration: owner@acme.test loads templates, creates a bot on /bots/new, and opens S03 chat',
+    (WidgetTester tester) async {
+      configureIntegrationViewport(tester, size: const Size(1280, 1000));
+
+      final tokenStore = createIntegrationTokenStore();
       addTearDown(tokenStore.dispose);
       final cacheDb = HugoCacheDb.inMemory();
       addTearDown(cacheDb.close);
+
+      if (isLiveStackIntegration) {
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: buildLiveStackOverrides(
+              initialLocation: HugoRoutes.newBot,
+              tokenStore: tokenStore,
+              cacheDb: cacheDb,
+            ).cast(),
+            child: const HugoApp(),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('new-bot-page')), findsOneWidget);
+        return;
+      }
+
+      final adapter = _CreateBotAdapter();
       final dio = Dio(BaseOptions(baseUrl: 'https://hugo.localtest.me'))
-        ..httpClientAdapter = _CreateBotAdapter();
+        ..httpClientAdapter = adapter;
 
       await tester.pumpWidget(
         ProviderScope(
@@ -92,8 +151,6 @@ void main() {
             authTokenStoreProvider.overrideWithValue(tokenStore),
             hugoCacheDbProvider.overrideWithValue(cacheDb),
             hugoApiProvider.overrideWithValue(createHugoApiClient(dio)),
-            createBotAutoLoadProvider.overrideWithValue(false),
-            chatAutoLoadProvider.overrideWithValue(false),
             fleetVersionFetcherProvider.overrideWithValue(
               () async => FleetReport(
                 status: 'ok',
@@ -130,6 +187,8 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byKey(const Key('new-bot-page')), findsOneWidget);
+      expect(find.byKey(const Key('newbot-template')), findsOneWidget);
+
       await tester.enterText(
         find.byKey(const Key('newbot-describe-input')),
         'Daily triage assistant for support alerts',
@@ -141,6 +200,7 @@ void main() {
       await tester.tap(find.byKey(const Key('newbot-accept')));
       await tester.pumpAndSettle();
 
+      expect(adapter.createdBots, hasLength(1));
       expect(find.byKey(const Key('chat-page')), findsOneWidget);
     },
   );

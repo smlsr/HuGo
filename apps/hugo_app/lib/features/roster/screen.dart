@@ -29,10 +29,25 @@ class RosterScreen extends ConsumerWidget {
   final ValueChanged<Channel>? onOpenChannel;
   final VoidCallback? onNewBot;
 
-  void _openBot(BuildContext context, Bot bot, RosterBotPresence presence) {
+  Future<void> _openBot(
+    BuildContext context,
+    WidgetRef ref,
+    Bot bot,
+    ShellPermissions permissions,
+  ) async {
     final botId = bot.id ?? '';
     if (botId.isEmpty) return;
-    final convId = presence.lastConversationId ?? 'default';
+    final canReadConv = permissions.can('conversation', 'read');
+    final canWriteConv = permissions.can('conversation', 'write');
+    if (!canReadConv) return;
+    final convId = await ref
+        .read(rosterControllerProvider.notifier)
+        .resolveConversationIdForBot(
+          botId,
+          canRead: canReadConv,
+          canWrite: canWriteConv,
+        );
+    if (convId == null || convId.isEmpty || !context.mounted) return;
     final cb = onOpenBot;
     if (cb != null) {
       cb(bot, convId);
@@ -41,7 +56,12 @@ class RosterScreen extends ConsumerWidget {
     GoRouter.maybeOf(context)?.go(HugoRoutes.chatPath(botId, convId));
   }
 
-  void _openChannel(BuildContext context, Channel channel) {
+  void _openChannel(
+    BuildContext context,
+    Channel channel,
+    ShellPermissions permissions,
+  ) {
+    if (!permissions.can('channel', 'read')) return;
     final channelId = channel.id ?? '';
     if (channelId.isEmpty) return;
     final cb = onOpenChannel;
@@ -111,10 +131,32 @@ class RosterScreen extends ConsumerWidget {
           onOpenCommandPalette: () =>
               _openStandaloneCommandPalette(context, permissions),
         ),
+        if (state.actionError != null)
+          DecoratedBox(
+            key: const Key('roster-action-error'),
+            decoration: BoxDecoration(
+              color: context.hugoTokens.statusErrorSurface,
+              border: Border(
+                bottom: BorderSide(color: context.hugoTokens.statusError),
+              ),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+              child: Text(
+                state.actionError!,
+                style: TextStyle(
+                  fontSize: context.hugoTokens.typeCaptionSize,
+                  color: context.hugoTokens.inkPrimary,
+                ),
+              ),
+            ),
+          ),
         Expanded(
           child: _buildBody(
             context,
+            ref: ref,
             state: state,
+            permissions: permissions,
             effectiveStatus: effectiveStatus,
             shellHandlesOfflineBanner: shellHandlesOfflineBanner,
             onRetry: controller.refresh,
@@ -127,21 +169,30 @@ class RosterScreen extends ConsumerWidget {
 
   Widget _buildBody(
     BuildContext context, {
+    required WidgetRef ref,
     required RosterState state,
+    required ShellPermissions permissions,
     required HugoScreenStatus effectiveStatus,
     required bool shellHandlesOfflineBanner,
     required VoidCallback onRetry,
     required VoidCallback onResetFilter,
   }) {
+    final isOffline = effectiveStatus == HugoScreenStatus.offline;
+    final canOpenBot = permissions.can('conversation', 'read');
+    final canOpenChannel = permissions.can('channel', 'read');
+
     final readyContent = _RosterReadyBody(
       state: state,
-      onOpenBot: (Bot bot) => _openBot(context, bot, state.presenceFor(bot)),
-      onOpenChannel: (Channel ch) => _openChannel(context, ch),
+      isOffline: isOffline,
+      canOpenBot: canOpenBot,
+      canOpenChannel: canOpenChannel,
+      onOpenBot: (Bot bot) => _openBot(context, ref, bot, permissions),
+      onOpenChannel: (Channel ch) => _openChannel(context, ch, permissions),
       onResetFilter: onResetFilter,
+      onRetryOffline: onRetry,
     );
 
-    if (effectiveStatus == HugoScreenStatus.offline &&
-        shellHandlesOfflineBanner) {
+    if (isOffline && shellHandlesOfflineBanner) {
       return KeyedSubtree(
         key: const Key('screen-state-offline'),
         child: readyContent,
@@ -310,20 +361,52 @@ class _RosterHeader extends StatelessWidget {
 class _RosterReadyBody extends StatelessWidget {
   const _RosterReadyBody({
     required this.state,
+    required this.isOffline,
+    required this.canOpenBot,
+    required this.canOpenChannel,
     required this.onOpenBot,
     required this.onOpenChannel,
     required this.onResetFilter,
+    required this.onRetryOffline,
   });
 
   final RosterState state;
+  final bool isOffline;
+  final bool canOpenBot;
+  final bool canOpenChannel;
   final ValueChanged<Bot> onOpenBot;
   final ValueChanged<Channel> onOpenChannel;
   final VoidCallback onResetFilter;
+  final VoidCallback onRetryOffline;
 
   @override
   Widget build(BuildContext context) {
     final bots = state.filteredBots;
     final channels = state.channels;
+
+    final offlineRetryBar = isOffline
+        ? Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Row(
+              children: <Widget>[
+                HugoStatusPill(
+                  key: const Key('roster-offline-status-pill'),
+                  kind: HugoStatusKind.warn,
+                  label: 'Offline (cached)',
+                ),
+                const SizedBox(width: 10),
+                HugoButton(
+                  key: const Key('roster-offline-retry'),
+                  label: 'Retry',
+                  leadingIcon: Icons.refresh,
+                  size: HugoButtonSize.sm,
+                  variant: HugoButtonVariant.secondary,
+                  onPressed: onRetryOffline,
+                ),
+              ],
+            ),
+          )
+        : null;
 
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
@@ -332,24 +415,34 @@ class _RosterReadyBody extends StatelessWidget {
           bots: bots,
           totalBotCount: state.bots.length,
           filter: state.filter,
+          isOffline: isOffline,
+          canOpenBot: canOpenBot,
           presenceFor: state.presenceFor,
           onOpenBot: onOpenBot,
           onResetFilter: onResetFilter,
         );
         final channelsSection = _ChannelsSection(
           channels: channels,
+          isOffline: isOffline,
+          canOpenChannel: canOpenChannel,
           onOpenChannel: onOpenChannel,
         );
 
         if (isWide && channels.isNotEmpty) {
           return SingleChildScrollView(
             padding: const EdgeInsets.all(20),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
-                Expanded(flex: 3, child: botsSection),
-                const SizedBox(width: 20),
-                Expanded(flex: 2, child: channelsSection),
+                ?offlineRetryBar,
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Expanded(flex: 3, child: botsSection),
+                    const SizedBox(width: 20),
+                    Expanded(flex: 2, child: channelsSection),
+                  ],
+                ),
               ],
             ),
           );
@@ -360,6 +453,7 @@ class _RosterReadyBody extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
+              ?offlineRetryBar,
               botsSection,
               if (channels.isNotEmpty) ...<Widget>[
                 const SizedBox(height: 20),
@@ -378,6 +472,8 @@ class _BotsSection extends StatelessWidget {
     required this.bots,
     required this.totalBotCount,
     required this.filter,
+    required this.isOffline,
+    required this.canOpenBot,
     required this.presenceFor,
     required this.onOpenBot,
     required this.onResetFilter,
@@ -386,6 +482,8 @@ class _BotsSection extends StatelessWidget {
   final List<Bot> bots;
   final int totalBotCount;
   final RosterStatusFilter filter;
+  final bool isOffline;
+  final bool canOpenBot;
   final RosterBotPresence Function(Bot bot) presenceFor;
   final ValueChanged<Bot> onOpenBot;
   final VoidCallback onResetFilter;
@@ -450,8 +548,9 @@ class _BotsSection extends StatelessWidget {
             _RosterBotRow(
               bot: bots[i],
               presence: presenceFor(bots[i]),
+              isOffline: isOffline,
               isPrimaryRow: i == 0,
-              onTap: () => onOpenBot(bots[i]),
+              onTap: canOpenBot ? () => onOpenBot(bots[i]) : null,
             ),
           ],
       ],
@@ -463,14 +562,16 @@ class _RosterBotRow extends StatelessWidget {
   const _RosterBotRow({
     required this.bot,
     required this.presence,
+    required this.isOffline,
     required this.isPrimaryRow,
     required this.onTap,
   });
 
   final Bot bot;
   final RosterBotPresence presence;
+  final bool isOffline;
   final bool isPrimaryRow;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   String _deviceBadge(String? placement) {
     switch ((placement ?? '').toLowerCase()) {
@@ -480,6 +581,12 @@ class _RosterBotRow extends StatelessWidget {
         return 'Host + Failover';
       case 'host':
         return 'Host';
+      case 'local':
+        return 'Local';
+      case 'hybrid':
+        return 'Hybrid';
+      case 'cloud':
+        return 'Cloud';
       default:
         return bot.computerId != null && bot.computerId!.isNotEmpty
             ? 'Companion'
@@ -509,11 +616,15 @@ class _RosterBotRow extends StatelessWidget {
     final botName = (bot.name != null && bot.name!.trim().isNotEmpty)
         ? bot.name!.trim()
         : botId;
-    final attention = presence.attentionState;
-    final statusText = attention.label(
-      pendingCount: presence.totalPendingAttention,
-      activeRuns: presence.activeRuns,
-    );
+    final attention =
+        isOffline ? RosterAttentionState.offline : presence.attentionState;
+    final statusText = isOffline
+        ? 'Offline (cached)'
+        : attention.label(
+            pendingCount: presence.totalPendingAttention,
+            activeRuns: presence.activeRuns,
+          );
+    final statusKind = isOffline ? HugoStatusKind.warn : _statusKind(attention);
     final deviceLabel = _deviceBadge(bot.placement);
     final modeLabel = (bot.approvalMode ?? 'ask').toUpperCase();
 
@@ -559,7 +670,7 @@ class _RosterBotRow extends StatelessWidget {
               ),
             HugoStatusPill(
               key: Key('roster-status-$botId'),
-              kind: _statusKind(attention),
+              kind: statusKind,
               label: statusText,
             ),
           ],
@@ -633,10 +744,14 @@ class _AttentionAvatarRing extends StatelessWidget {
 class _ChannelsSection extends StatelessWidget {
   const _ChannelsSection({
     required this.channels,
+    required this.isOffline,
+    required this.canOpenChannel,
     required this.onOpenChannel,
   });
 
   final List<Channel> channels;
+  final bool isOffline;
+  final bool canOpenChannel;
   final ValueChanged<Channel> onOpenChannel;
 
   @override
@@ -668,10 +783,10 @@ class _ChannelsSection extends StatelessWidget {
                 'Routing: ${(channels[i].routing ?? 'auto').toUpperCase()}',
             leading: const Icon(Icons.tag, size: 18),
             trailing: HugoStatusPill(
-              kind: HugoStatusKind.ok,
-              label: 'Active',
+              kind: isOffline ? HugoStatusKind.warn : HugoStatusKind.ok,
+              label: isOffline ? 'Cached' : 'Active',
             ),
-            onTap: () => onOpenChannel(channels[i]),
+            onTap: canOpenChannel ? () => onOpenChannel(channels[i]) : null,
           ),
         ],
       ],

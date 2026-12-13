@@ -1,36 +1,115 @@
 // Ticket: FL-ROSTER
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:dio/dio.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hugo_api/hugo_api.dart';
 import 'package:hugo_app/app/app.dart';
 import 'package:hugo_app/app/auth_state.dart';
-import 'package:hugo_app/app/screen_state.dart';
+import 'package:hugo_app/app/router.dart';
 import 'package:hugo_app/app/version_footer.dart';
 import 'package:hugo_app/data/data.dart';
-import 'package:hugo_app/features/chat/controller.dart';
-import 'package:hugo_app/features/roster/controller.dart';
 import 'package:hugo_app/platform/build_info.dart';
 
-void main() {
-  testWidgets(
-    'FL-ROSTER integration: owner@acme.test taps seeded atlas row and navigates into S03 chat',
-    (WidgetTester tester) async {
-      tester.view.physicalSize = const Size(1280, 900);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(() {
-        tester.view.resetPhysicalSize();
-        tester.view.resetDevicePixelRatio();
-      });
+import 'live_harness.dart';
 
-      final tokenStore = InMemoryAuthTokenStore(
-        const AuthSessionTokens(
-          accessToken: 'tok_owner_acme',
-          refreshToken: 'ref_owner_acme',
-          accountId: 'acct_acme',
-        ),
-      );
+class _RosterAdapter implements HttpClientAdapter {
+  final List<String> requestedPaths = <String>[];
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    requestedPaths.add('${options.method} ${options.path}');
+    final Object payload;
+    if (options.path == '/api/v1/bots') {
+      payload = <String, Object?>{
+        'items': <Map<String, Object?>>[
+          <String, Object?>{
+            'id': 'bot_atlas',
+            'name': 'atlas',
+            'placement': 'host',
+            'approval_mode': 'ask',
+          },
+        ],
+      };
+    } else if (options.path == '/api/v1/bots/bot_atlas') {
+      payload = <String, Object?>{
+        'id': 'bot_atlas',
+        'name': 'atlas',
+        'placement': 'host',
+        'approval_mode': 'ask',
+      };
+    } else if (options.path == '/api/v1/channels') {
+      payload = <String, Object?>{'items': <Object?>[]};
+    } else if (options.path == '/api/v1/bots/bot_atlas/conversations') {
+      payload = <String, Object?>{
+        'items': <Map<String, Object?>>[
+          <String, Object?>{
+            'id': 'conv_01JATLAS0000000000000001',
+            'bot_id': 'bot_atlas',
+            'title': 'Atlas primary',
+          },
+        ],
+      };
+    } else if (options.path ==
+        '/api/v1/conversations/conv_01JATLAS0000000000000001/messages') {
+      payload = <String, Object?>{'items': <Object?>[]};
+    } else if (options.path == '/api/v1/models') {
+      payload = <String, Object?>{'items': <Object?>[]};
+    } else {
+      payload = <String, Object?>{};
+    }
+    return ResponseBody.fromString(
+      jsonEncode(payload),
+      200,
+      headers: <String, List<String>>{
+        Headers.contentTypeHeader: <String>[Headers.jsonContentType],
+      },
+    );
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
+void main() {
+  ensureIntegrationBinding();
+
+  testWidgets(
+    'FL-ROSTER integration: owner@acme.test loads real bots, resolves ULID conversation, and opens S03 chat',
+    (WidgetTester tester) async {
+      configureIntegrationViewport(tester);
+
+      final tokenStore = createIntegrationTokenStore();
       addTearDown(tokenStore.dispose);
+      final cacheDb = HugoCacheDb.inMemory();
+      addTearDown(cacheDb.close);
+
+      if (isLiveStackIntegration) {
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: buildLiveStackOverrides(
+              initialLocation: HugoRoutes.roster,
+              tokenStore: tokenStore,
+              cacheDb: cacheDb,
+            ).cast(),
+            child: const HugoApp(),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('roster-page')), findsOneWidget);
+        return;
+      }
+
+      final adapter = _RosterAdapter();
+      final dio = Dio(BaseOptions(baseUrl: 'https://hugo.localtest.me'))
+        ..httpClientAdapter = adapter;
 
       await tester.pumpWidget(
         ProviderScope(
@@ -46,8 +125,8 @@ void main() {
               ),
             ),
             authTokenStoreProvider.overrideWithValue(tokenStore),
-            rosterAutoLoadProvider.overrideWithValue(false),
-            chatAutoLoadProvider.overrideWithValue(false),
+            hugoCacheDbProvider.overrideWithValue(cacheDb),
+            hugoApiProvider.overrideWithValue(createHugoApiClient(dio)),
             fleetVersionFetcherProvider.overrideWithValue(
               () async => FleetReport(
                 status: 'ok',
@@ -70,8 +149,10 @@ void main() {
                   'permissions': <String>[
                     'bot:read',
                     'bot:write',
+                    'channel:read',
                     'conversation:read',
                     'conversation:write',
+                    'event:read',
                     'self:read',
                   ],
                 },
@@ -83,23 +164,24 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final container =
-          ProviderScope.containerOf(tester.element(find.byType(HugoApp)));
-      container.read(rosterControllerProvider.notifier).setStateForTesting(
-            RosterState(
-              status: HugoScreenStatus.ready,
-              bots: <Bot>[
-                Bot(id: 'bot_atlas', name: 'atlas', placement: 'host'),
-              ],
-            ),
-          );
-      await tester.pumpAndSettle();
-
       expect(find.byKey(const Key('roster-row')), findsOneWidget);
+      expect(adapter.requestedPaths, contains('GET /api/v1/bots'));
+
       await tester.tap(find.byKey(const Key('roster-row')));
       await tester.pumpAndSettle();
 
       expect(find.byKey(const Key('chat-page')), findsOneWidget);
+      expect(
+        adapter.requestedPaths,
+        contains(
+          'GET /api/v1/conversations/conv_01JATLAS0000000000000001/messages',
+        ),
+      );
+      expect(
+        adapter.requestedPaths
+            .any((String p) => p.contains('/conversations/default/')),
+        isFalse,
+      );
     },
   );
 }

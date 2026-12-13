@@ -6,6 +6,7 @@ import 'package:hugo_api/events.gen.dart';
 import 'package:hugo_api/hugo_api.dart';
 import 'package:meta/meta.dart';
 
+import '../../app/auth_state.dart';
 import '../../app/screen_state.dart';
 import '../../data/data.dart';
 
@@ -135,6 +136,7 @@ class RosterState {
     this.presenceByBot = const <String, RosterBotPresence>{},
     this.filter = RosterStatusFilter.all,
     this.errorMessage,
+    this.actionError,
     this.isOffline = false,
     this.lastSyncedAt,
   });
@@ -146,6 +148,7 @@ class RosterState {
         presenceByBot = const <String, RosterBotPresence>{},
         filter = RosterStatusFilter.all,
         errorMessage = null,
+        actionError = null,
         isOffline = false,
         lastSyncedAt = null;
 
@@ -155,6 +158,7 @@ class RosterState {
   final Map<String, RosterBotPresence> presenceByBot;
   final RosterStatusFilter filter;
   final String? errorMessage;
+  final String? actionError;
   final bool isOffline;
   final DateTime? lastSyncedAt;
 
@@ -191,6 +195,8 @@ class RosterState {
     RosterStatusFilter? filter,
     String? errorMessage,
     bool clearError = false,
+    String? actionError,
+    bool clearActionError = false,
     bool? isOffline,
     DateTime? lastSyncedAt,
   }) {
@@ -201,6 +207,8 @@ class RosterState {
       presenceByBot: presenceByBot ?? this.presenceByBot,
       filter: filter ?? this.filter,
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
+      actionError:
+          clearActionError ? null : (actionError ?? this.actionError),
       isOffline: isOffline ?? this.isOffline,
       lastSyncedAt: lastSyncedAt ?? this.lastSyncedAt,
     );
@@ -211,7 +219,8 @@ class RosterState {
 ///
 /// Defaults to `true` in production (`HttpOverrides.current == null`) and
 /// disables raw socket opens inside bare `flutter_test` harnesses unless a
-/// test explicitly overrides this provider alongside `allEventsProvider`.
+/// test explicitly overrides this provider alongside `allEventsProvider` or
+/// `eventStreamClientProvider`.
 final rosterRealtimeEnabledProvider = Provider<bool>(
   (ref) => HttpOverrides.current == null,
 );
@@ -222,18 +231,57 @@ final rosterAutoLoadProvider = Provider<bool>((ref) => true);
 /// Riverpod controller powering `S02` Roster (`FL-ROSTER`).
 class RosterController extends Notifier<RosterState> {
   StreamSubscription<CachedSnapshot<List<Bot>>>? _botsSub;
+  StreamSubscription<HugoEvent>? _accountEventsSub;
+  bool _botsSettled = false;
+  bool _channelsSettled = false;
+  int _refreshEpoch = 0;
 
   @override
   RosterState build() {
+    // Watch tenant/auth identity and repositories so sign-out or tenant switch
+    // immediately clears stale bots, channels, and presence maps (`#18`).
+    final auth = ref.watch(authStateProvider);
+    final activeAccountId = ref.watch(activeAccountIdProvider);
+    ref.watch(botRepositoryProvider);
+    ref.watch(channelRepositoryProvider);
+    final permissionsAsync = ref.watch(shellPermissionsProvider);
+
+    final effectiveAccountId =
+        activeAccountId.isNotEmpty ? activeAccountId : auth.accountId;
+
+    _botsSettled = false;
+    _channelsSettled = false;
+    _refreshEpoch++;
+
     ref.onDispose(() {
       unawaited(_botsSub?.cancel());
       _botsSub = null;
+      unawaited(_accountEventsSub?.cancel());
+      _accountEventsSub = null;
     });
 
     if (ref.watch(rosterRealtimeEnabledProvider)) {
       ref.listen<AsyncValue<HugoEvent>>(allEventsProvider, (prev, next) {
         next.whenData(applyEvent);
       });
+      final canReadEvents = permissionsAsync.maybeWhen(
+        data: (ShellPermissions p) => p.can('event', 'read'),
+        orElse: () => true,
+      );
+      if (auth.isSignedIn &&
+          effectiveAccountId.isNotEmpty &&
+          canReadEvents) {
+        final client = ref.read(eventStreamClientProvider);
+        unawaited(_accountEventsSub?.cancel());
+        _accountEventsSub = client
+            .subscribe(EventSubscriptionScope.account(effectiveAccountId))
+            .listen(
+          applyEvent,
+          // Main currently returns 501 for `/api/v1/events`; never push roster
+          // into error/offline solely because the real-time socket failed.
+          onError: (Object _, StackTrace _) {},
+        );
+      }
     }
 
     if (ref.watch(rosterAutoLoadProvider)) {
@@ -246,26 +294,68 @@ class RosterController extends Notifier<RosterState> {
     return const RosterState.loading();
   }
 
+  ShellPermissions? _resolvedPermissions() {
+    return ref.read(shellPermissionsProvider).maybeWhen(
+          data: (ShellPermissions p) => p,
+          orElse: () => null,
+        );
+  }
+
   Future<void> refresh() async {
-    await _botsSub?.cancel();
+    final epoch = ++_refreshEpoch;
+    final prevSub = _botsSub;
+    _botsSub = null;
+    _botsSettled = false;
+    _channelsSettled = false;
+
     state = state.copyWith(
       status: state.bots.isEmpty && state.channels.isEmpty
           ? HugoScreenStatus.loading
           : state.status,
       clearError: true,
+      clearActionError: true,
     );
+    await prevSub?.cancel();
+    if (!ref.mounted || epoch != _refreshEpoch) return;
+
+    final perms = _resolvedPermissions();
+    final canReadBots = perms == null || perms.can('bot', 'read');
+    final canReadChannels = perms == null || perms.can('channel', 'read');
 
     final botRepo = ref.read(botRepositoryProvider);
     final channelRepo = ref.read(channelRepositoryProvider);
 
-    // Fetch channels alongside the cache-first bot stream.
-    unawaited(_loadChannels(channelRepo));
+    if (canReadChannels) {
+      unawaited(_loadChannels(channelRepo, epoch));
+    } else {
+      _channelsSettled = true;
+      state = state.copyWith(channels: const <Channel>[]);
+    }
+
+    if (!canReadBots) {
+      _botsSettled = true;
+      state = state.copyWith(
+        bots: const <Bot>[],
+        status: _resolveStatus(
+          bots: const <Bot>[],
+          channels: state.channels,
+          isOffline: state.isOffline,
+          source: DataSource.network,
+        ),
+      );
+      return;
+    }
 
     _botsSub = botRepo.watchBots().listen(
       (CachedSnapshot<List<Bot>> snapshot) {
-        if (!ref.mounted) return;
+        if (!ref.mounted || epoch != _refreshEpoch) return;
         final nextBots = snapshot.data;
         final nextOffline = snapshot.isOffline;
+        if (snapshot.source == DataSource.network ||
+            nextOffline ||
+            nextBots.isNotEmpty) {
+          _botsSettled = true;
+        }
         final nextStatus = _resolveStatus(
           bots: nextBots,
           channels: state.channels,
@@ -281,7 +371,8 @@ class RosterController extends Notifier<RosterState> {
         );
       },
       onError: (Object error, StackTrace _) {
-        if (!ref.mounted) return;
+        if (!ref.mounted || epoch != _refreshEpoch) return;
+        _botsSettled = true;
         final apiErr = error is HugoApiException ? error : null;
         if (apiErr != null && apiErr.isOffline) {
           state = state.copyWith(
@@ -299,10 +390,11 @@ class RosterController extends Notifier<RosterState> {
     );
   }
 
-  Future<void> _loadChannels(ChannelRepository channelRepo) async {
+  Future<void> _loadChannels(ChannelRepository channelRepo, int epoch) async {
     try {
       final page = await channelRepo.listChannels();
-      if (!ref.mounted) return;
+      if (!ref.mounted || epoch != _refreshEpoch) return;
+      _channelsSettled = true;
       final nextChannels = page.data;
       final nextStatus = state.status == HugoScreenStatus.error
           ? state.status
@@ -317,18 +409,122 @@ class RosterController extends Notifier<RosterState> {
         channels: nextChannels,
       );
     } on HugoApiException catch (err) {
-      if (!ref.mounted) return;
+      if (!ref.mounted || epoch != _refreshEpoch) return;
+      _channelsSettled = true;
       if (err.isOffline) {
         state = state.copyWith(
           isOffline: true,
           status: HugoScreenStatus.offline,
         );
+        return;
       }
-      // Do not clobber a populated bot roster if channels endpoint is
-      // restricted or unavailable.
+      if (state.status == HugoScreenStatus.loading && _botsSettled) {
+        state = state.copyWith(
+          status: _resolveStatus(
+            bots: state.bots,
+            channels: state.channels,
+            isOffline: state.isOffline,
+            source: DataSource.network,
+          ),
+        );
+      }
     } catch (_) {
-      // Ignore secondary channel lookup errors while keeping bot roster live.
+      if (!ref.mounted || epoch != _refreshEpoch) return;
+      _channelsSettled = true;
+      if (state.status == HugoScreenStatus.loading && _botsSettled) {
+        state = state.copyWith(
+          status: _resolveStatus(
+            bots: state.bots,
+            channels: state.channels,
+            isOffline: state.isOffline,
+            source: DataSource.network,
+          ),
+        );
+      }
     }
+  }
+
+  /// Resolves a real ULID conversation for [botId] via `listConversations`
+  /// (and `createConversation` when none exists and the caller has
+  /// `conversation:write`), avoiding hardcoded `/c/default` routes (`#19`).
+  Future<String?> resolveConversationIdForBot(
+    String botId, {
+    required bool canRead,
+    required bool canWrite,
+  }) async {
+    if (botId.isEmpty || !canRead) return null;
+    final cachedId = state.presenceByBot[botId]?.lastConversationId;
+    if (cachedId != null && cachedId.isNotEmpty && cachedId != 'default') {
+      return cachedId;
+    }
+
+    final convRepo = ref.read(conversationRepositoryProvider);
+    String? foundId;
+    try {
+      await for (final snap in convRepo.watchConversations(botId)) {
+        for (final conv in snap.data) {
+          final cid = conv.id?.trim();
+          if (cid != null && cid.isNotEmpty) {
+            foundId = cid;
+            break;
+          }
+        }
+        if (foundId != null || snap.source == DataSource.network || snap.isOffline) {
+          break;
+        }
+      }
+    } on HugoApiException catch (err) {
+      if (!ref.mounted) return null;
+      state = state.copyWith(actionError: _formatError(err));
+      return null;
+    }
+
+    if (foundId != null) {
+      _rememberLastConversation(botId, foundId);
+      return foundId;
+    }
+
+    if (!canWrite) {
+      if (ref.mounted) {
+        state = state.copyWith(
+          actionError:
+              'No existing conversation for this bot and your role lacks conversation:write.',
+        );
+      }
+      return null;
+    }
+
+    try {
+      final created = await convRepo.createConversation(
+        botId,
+        const <String, Object?>{'title': 'New conversation'},
+      );
+      if (!ref.mounted) return null;
+      final createdId = created.id?.trim();
+      if (createdId != null && createdId.isNotEmpty) {
+        _rememberLastConversation(botId, createdId);
+        return createdId;
+      }
+      return null;
+    } on HugoApiException catch (err) {
+      if (!ref.mounted) return null;
+      state = state.copyWith(actionError: _formatError(err));
+      return null;
+    }
+  }
+
+  void _rememberLastConversation(String botId, String conversationId) {
+    if (!ref.mounted) return;
+    final current = state.presenceByBot[botId] ?? const RosterBotPresence();
+    state = state.copyWith(
+      presenceByBot: Map<String, RosterBotPresence>.unmodifiable(
+        <String, RosterBotPresence>{
+          ...state.presenceByBot,
+          botId: current.copyWith(lastConversationId: conversationId),
+        },
+      ),
+      clearActionError: true,
+    );
   }
 
   void setFilter(RosterStatusFilter filter) {
@@ -437,9 +633,10 @@ class RosterController extends Notifier<RosterState> {
   }) {
     if (isOffline) return HugoScreenStatus.offline;
     if (bots.isEmpty && channels.isEmpty) {
-      return source == DataSource.cache
-          ? HugoScreenStatus.loading
-          : HugoScreenStatus.empty;
+      if (!_botsSettled || !_channelsSettled || source == DataSource.cache) {
+        return HugoScreenStatus.loading;
+      }
+      return HugoScreenStatus.empty;
     }
     return HugoScreenStatus.ready;
   }

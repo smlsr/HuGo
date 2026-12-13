@@ -1,6 +1,9 @@
 // Ticket: FL-LOGIN
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hugo_api/hugo_api.dart';
@@ -11,6 +14,56 @@ import 'package:hugo_app/features/login/pkce.dart';
 import 'package:hugo_app/features/login/screen.dart';
 import 'package:hugo_ui/hugo_ui.dart';
 import 'package:material_ui/material_ui.dart';
+
+class _LoginStubAdapter implements HttpClientAdapter {
+  _LoginStubAdapter(this._handler);
+
+  final ResponseBody Function(RequestOptions options) _handler;
+  final List<RequestOptions> requests = <RequestOptions>[];
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    requests.add(options);
+    return _handler(options);
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
+Future<String> _rawLoopbackHttp({
+  required int port,
+  required String method,
+  required String path,
+  Map<String, String> headers = const <String, String>{},
+  String body = '',
+}) async {
+  final socket = await Socket.connect(InternetAddress.loopbackIPv4, port);
+  final bodyBytes = utf8.encode(body);
+  final buf = StringBuffer()
+    ..write('$method $path HTTP/1.1\r\n')
+    ..write('Host: 127.0.0.1:$port\r\n')
+    ..write('Connection: close\r\n');
+  for (final entry in headers.entries) {
+    buf.write('${entry.key}: ${entry.value}\r\n');
+  }
+  if (bodyBytes.isNotEmpty) {
+    buf.write('Content-Length: ${bodyBytes.length}\r\n');
+  }
+  buf.write('\r\n');
+  socket.add(utf8.encode(buf.toString()));
+  if (bodyBytes.isNotEmpty) {
+    socket.add(bodyBytes);
+  }
+  await socket.flush();
+  final raw = await utf8.decoder.bind(socket).join();
+  await socket.close();
+  return raw;
+}
 
 class _FakeLoginAuthGateway implements LoginAuthGateway {
   _FakeLoginAuthGateway(this.tokenStore);
@@ -60,6 +113,7 @@ class _FakeLoginAuthGateway implements LoginAuthGateway {
   final List<AppAuthHandoffExchangeRequest> handoffExchangeRequests =
       <AppAuthHandoffExchangeRequest>[];
   int meCalls = 0;
+  Object? nextHandoffStartError;
 
   Future<void> _persistSession(Session s) async {
     if (s.accessToken != null && s.accessToken!.isNotEmpty) {
@@ -176,6 +230,7 @@ class _FakeLoginAuthGateway implements LoginAuthGateway {
     AppAuthHandoffStartRequest request,
   ) async {
     handoffStartRequests.add(request);
+    if (nextHandoffStartError != null) throw nextHandoffStartError!;
     return nextHandoffStart ??
         AppAuthHandoffStartResponse(
           handoffId: 'hoff_1',
@@ -224,6 +279,7 @@ class _FakeLoginAuthGateway implements LoginAuthGateway {
 Widget _wrapLogin({
   required _FakeLoginAuthGateway gateway,
   required InMemoryAuthTokenStore tokenStore,
+  bool autoLoad = false,
   List<Object> extraOverrides = const <Object>[],
   VoidCallback? onSignedIn,
 }) {
@@ -231,7 +287,7 @@ Widget _wrapLogin({
     overrides: [
       loginAuthGatewayProvider.overrideWithValue(gateway),
       authTokenStoreProvider.overrideWithValue(tokenStore),
-      loginAutoLoadProvidersProvider.overrideWithValue(false),
+      loginAutoLoadProvidersProvider.overrideWithValue(autoLoad),
       loginNonProdTokenEnabledProvider.overrideWithValue(true),
       ...extraOverrides.cast(),
     ],
@@ -377,7 +433,6 @@ void main() {
 
         await controller.startLoopbackHandoff(
           idp: 'google',
-          loopbackPort: 49210,
         );
         await tester.pumpAndSettle();
 
@@ -387,7 +442,11 @@ void main() {
           startReq.codeChallengeMethod,
           equals(AppAuthHandoffStartRequestCodeChallengeMethodEnum.S256),
         );
+        expect(startReq.loopbackPort, isNotNull);
+        expect(startReq.loopbackPort, greaterThan(0));
+        expect(startReq.loopbackPort, isNot(43123));
         expect(launchedUris, hasLength(1));
+        expect(launchedUris.first.queryParameters['idp'], equals('google'));
         expect(
           launchedUris.first.queryParameters.containsKey('handoff_key'),
           isFalse,
@@ -402,7 +461,7 @@ void main() {
         );
         expect(
           isValidLoopbackCallbackUri(
-            Uri.parse('http://127.0.0.1:49210/auth/callback'),
+            Uri.parse('http://127.0.0.1:${startReq.loopbackPort}/auth/callback'),
           ),
           isTrue,
         );
@@ -416,8 +475,8 @@ void main() {
           AppAuthHandoffCompleteResponse(
             handoffId: 'hoff_1',
             callbackMode: AppAuthCallbackMode.AppAuthCallbackModeLoopbackPost,
-            loopbackPort: 49210,
-            callbackUrl: 'http://127.0.0.1:49210/auth/callback',
+            loopbackPort: startReq.loopbackPort,
+            callbackUrl: startReq.callbackUrl,
             exchangeCode: 'EXCH-9988',
             manualCode: 'EXCH-9988',
             state: startReq.state,
@@ -556,7 +615,9 @@ void main() {
               expect(find.text('Error'), findsOneWidget);
             case HugoScreenStatus.offline:
               expect(find.byKey(const Key('offline-banner')), findsOneWidget);
-              expect(find.text('Offline'), findsOneWidget);
+              expect(find.byKey(const Key('login-offline-retry')), findsOneWidget);
+              expect(find.text('Offline'), findsWidgets);
+              expect(find.text('Ready'), findsNothing);
             case HugoScreenStatus.ready:
               expect(
                 find.byKey(const Key('screen-state-ready')),
@@ -569,7 +630,228 @@ void main() {
     );
 
     test(
-      'FL-LOGIN AC6 satisfies NFR constraints (no forbidden auth/telemetry SDKs, no role checks, no cross-feature imports)',
+      'FL-LOGIN AC1/AC2 ApiLoginAuthGateway decodes HTTP 202 ChooserChallenge and builds ssoStart redirect preserving return_to & login_hint',
+      () async {
+        final tokenStore = InMemoryAuthTokenStore();
+        addTearDown(tokenStore.dispose);
+        final adapter = _LoginStubAdapter((RequestOptions req) {
+          if (req.path == '/api/v1/auth/sso/callback' ||
+              req.path == '/api/v1/auth/login') {
+            return ResponseBody.fromString(
+              jsonEncode(<String, Object?>{
+                'chooser_ticket': 'chk_202_real',
+                'expires_in': 300,
+                'expires_at': '2026-12-12T12:15:00Z',
+                'accounts': <Map<String, Object?>>[
+                  <String, Object?>{
+                    'account_id': 'acct_acme',
+                    'account_slug': 'acme',
+                    'user_id': 'usr_owner',
+                    'email': 'owner@acme.test',
+                    'display_name': 'Acme Corp',
+                  },
+                ],
+              }),
+              202,
+              headers: <String, List<String>>{
+                Headers.contentTypeHeader: <String>[Headers.jsonContentType],
+              },
+            );
+          }
+          return ResponseBody.fromString('{}', 200);
+        });
+        final dio = Dio(BaseOptions(baseUrl: 'https://hugo.localtest.me'))
+          ..httpClientAdapter = adapter;
+        final cacheDb = HugoCacheDb.inMemory();
+        addTearDown(cacheDb.close);
+        final api = createHugoApiClient(dio);
+        final gateway = ApiLoginAuthGateway(
+          api: api,
+          authRepository: AuthRepository(
+            api: api,
+            tokenStore: tokenStore,
+            cacheDb: cacheDb,
+            cursorStore: EventCursorStore(cacheDb),
+          ),
+          tokenStore: tokenStore,
+        );
+
+        final cbOutcome = await gateway.ssoCallback(code: 'c1', state: 's1');
+        expect(cbOutcome, isA<LoginChooserOutcome>());
+        expect(
+          (cbOutcome as LoginChooserOutcome).challenge.chooserTicket,
+          equals('chk_202_real'),
+        );
+
+        final tokenOutcome = await gateway.loginWithToken(
+          const <String, Object?>{'token': 'multi-tenant-tok'},
+        );
+        expect(tokenOutcome, isA<LoginChooserOutcome>());
+        expect(
+          (tokenOutcome as LoginChooserOutcome).challenge.chooserTicket,
+          equals('chk_202_real'),
+        );
+
+        // ssoStart returns LoginRedirectOutcome directly preserving return_to &
+        // login_hint so cookies land in the system browser rather than Dio.
+        final ssoOutcome = await gateway.ssoStart(
+          idp: 'okta',
+          returnTo: 'https://hugo.localtest.me/',
+          loginHint: 'owner@acme.test',
+        );
+        expect(ssoOutcome, isA<LoginRedirectOutcome>());
+        final uri = (ssoOutcome as LoginRedirectOutcome).redirectUri;
+        expect(uri.path, equals('/api/v1/auth/sso/start'));
+        expect(uri.queryParameters['idp'], equals('okta'));
+        expect(
+          uri.queryParameters['return_to'],
+          equals('https://hugo.localtest.me/'),
+        );
+        expect(
+          uri.queryParameters['login_hint'],
+          equals('owner@acme.test'),
+        );
+      },
+    );
+
+    test(
+      'FL-LOGIN AC3 LoopbackHandoffServer binds ephemeral 127.0.0.1:0, enforces exact-origin CORS + state_key, and exchanges code',
+      () async {
+        final server = await LoopbackHandoffServer.bind(
+          cloudBaseUri: Uri.parse('https://hugo.localtest.me'),
+          expectedState: 'st_expected_123',
+        );
+        addTearDown(server.close);
+        server.setExpectedHandoffId('hoff_live_1');
+
+        expect(server.port, greaterThan(0));
+        expect(server.port, isNot(43123));
+
+        // Disallowed origin rejected with 403.
+        final badOrigin = await _rawLoopbackHttp(
+          port: server.port,
+          method: 'OPTIONS',
+          path: kLoopbackCallbackPath,
+          headers: const <String, String>{'Origin': 'https://evil.example'},
+        );
+        expect(badOrigin, startsWith('HTTP/1.1 403'));
+
+        // Exact origin OPTIONS succeeds with exact ACAO (never *).
+        final preflight = await _rawLoopbackHttp(
+          port: server.port,
+          method: 'OPTIONS',
+          path: kLoopbackCallbackPath,
+          headers: const <String, String>{'Origin': 'https://hugo.localtest.me'},
+        );
+        expect(preflight, startsWith('HTTP/1.1 204'));
+        expect(
+          preflight.toLowerCase(),
+          contains('access-control-allow-origin: https://hugo.localtest.me'),
+        );
+
+        // Wrong state_key rejected with 403.
+        final badState = await _rawLoopbackHttp(
+          port: server.port,
+          method: 'POST',
+          path: kLoopbackCallbackPath,
+          headers: const <String, String>{
+            'Origin': 'https://hugo.localtest.me',
+            'Content-Type': 'application/json',
+          },
+          body: jsonEncode(<String, Object?>{
+            'exchange_code': 'EXCH-1',
+            'state_key': 'wrong_state',
+            'handoff_id': 'hoff_live_1',
+          }),
+        );
+        expect(badState, startsWith('HTTP/1.1 403'));
+
+        // Valid POST returns 200 {"status":"received"} and completes onCallback.
+        final okResp = await _rawLoopbackHttp(
+          port: server.port,
+          method: 'POST',
+          path: kLoopbackCallbackPath,
+          headers: const <String, String>{
+            'Origin': 'https://hugo.localtest.me',
+            'Content-Type': 'application/json',
+          },
+          body: jsonEncode(<String, Object?>{
+            'exchange_code': 'EXCH-OK',
+            'state_key': 'st_expected_123',
+            'handoff_id': 'hoff_live_1',
+          }),
+        );
+        expect(okResp, startsWith('HTTP/1.1 200'));
+        expect(okResp, contains('{"status":"received"}'));
+
+        final payload = await server.onCallback;
+        expect(payload, isNotNull);
+        expect(payload!.exchangeCode, equals('EXCH-OK'));
+        expect(payload.state, equals('st_expected_123'));
+      },
+    );
+
+    testWidgets(
+      'FL-LOGIN AC1 Google-only providers hide fake login-sso button and 501 loopback handoff degrades gracefully',
+      (WidgetTester tester) async {
+        final tokenStore = InMemoryAuthTokenStore();
+        addTearDown(tokenStore.dispose);
+        final gateway = _FakeLoginAuthGateway(tokenStore)
+          ..providers = <PublicAuthProvider>[
+            PublicAuthProvider(
+              idp: 'google',
+              displayName: 'Sign in with Google',
+              providerPreset: OidcProviderPreset.OidcProviderPresetGoogle,
+              jitProvision: true,
+              startUrl: '/api/v1/auth/sso/start?idp=google',
+            ),
+          ];
+
+        await tester.pumpWidget(
+          _wrapLogin(
+            gateway: gateway,
+            tokenStore: tokenStore,
+            autoLoad: true,
+            extraOverrides: [
+              loginLoopbackHandoffEnabledProvider.overrideWithValue(true),
+              loginLoopbackServerBinderProvider.overrideWithValue(
+                ({
+                  required Uri cloudBaseUri,
+                  required String expectedState,
+                }) => LoopbackHandoffServer.bind(
+                  cloudBaseUri: cloudBaseUri,
+                  expectedState: expectedState,
+                ),
+              ),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('login-google')), findsOneWidget);
+        expect(find.byKey(const Key('login-sso')), findsNothing);
+
+        // Verify HTTP 501 from startAppAuthHandoff degrades gracefully without
+        // leaving an unclosed loopback server or crashing the screen.
+        final container = ProviderScope.containerOf(
+          tester.element(find.byType(LoginScreen)),
+        );
+        final ctrl = container.read(loginControllerProvider.notifier);
+        gateway.nextHandoffStartError = const HugoApiException(
+          statusCode: 501,
+          message: 'Not implemented',
+        );
+        await tester.runAsync(() => ctrl.startLoopbackHandoff(idp: 'google'));
+        await tester.pumpAndSettle();
+        final state = container.read(loginControllerProvider);
+        expect(state.handoff, isNull);
+        expect(state.noticeMessage, contains('not enabled on this server'));
+        expect(state.status, equals(HugoScreenStatus.ready));
+      },
+    );
+
+    test(
+      'FL-LOGIN AC6 satisfies NFR constraints (no forbidden auth/telemetry SDKs, no hardcoded versions, no role checks, no raw HTTP clients, no cross-feature imports)',
       () {
         final dir = Directory('lib/features/login');
         final files = dir
@@ -578,19 +860,27 @@ void main() {
             .where((File f) => f.path.endsWith('.dart'))
             .toList();
         expect(files, isNotEmpty);
-        final forbiddenAuth = RegExp(
-          r'\b(auth0|okta_sdk|msal|firebase_auth|keycloak|clerk|supabase|flutter_appauth)\b',
+        final forbiddenSdks = RegExp(
+          r'\b(auth0|okta_sdk|msal|firebase_auth|keycloak|clerk|supabase|flutter_appauth|datadog|dd_trace|statsd|prometheus|cognito)\b',
           caseSensitive: false,
         );
         final forbiddenRole = RegExp(
           r'\b(role\s*==|role\s*!=|\.role\b|isAdmin\b|isOwner\b|isOperator\b)',
         );
+        final forbiddenVersion = RegExp(r'''['"]0\.1\.0(\.\d+)?['"]''');
+        final forbiddenRawHttp = RegExp(
+          r'''package:http/|\bHttpClient\s*\(|\bDio\s*\(''',
+        );
         final forbiddenDto = RegExp(r'factory\s+\w+\.fromJson\s*\(');
-        final crossFeature = RegExp(r'\.\./(roster|chat|bot_panel|create_bot)/');
+        final crossFeature = RegExp(
+          r'(\.\./|package:hugo_app/features/)(roster|chat|bot_panel|create_bot)/',
+        );
         for (final file in files) {
           final src = file.readAsStringSync();
-          expect(forbiddenAuth.hasMatch(src), isFalse, reason: file.path);
+          expect(forbiddenSdks.hasMatch(src), isFalse, reason: file.path);
           expect(forbiddenRole.hasMatch(src), isFalse, reason: file.path);
+          expect(forbiddenVersion.hasMatch(src), isFalse, reason: file.path);
+          expect(forbiddenRawHttp.hasMatch(src), isFalse, reason: file.path);
           expect(forbiddenDto.hasMatch(src), isFalse, reason: file.path);
           expect(crossFeature.hasMatch(src), isFalse, reason: file.path);
         }

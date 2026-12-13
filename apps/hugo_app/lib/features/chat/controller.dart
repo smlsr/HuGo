@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:hugo_api/events.gen.dart';
 import 'package:hugo_api/hugo_api.dart';
@@ -50,6 +51,25 @@ class ChatPickedFile {
 
 typedef ChatFilePicker = Future<ChatPickedFile?> Function();
 
+/// Uploads raw attachment bytes to the presigned or server-supplied upload URL
+/// returned by step 1 of `POST /api/v1/blobs/uploads` without leaking
+/// cloud bearer credentials (`extra: {'secure': []}`).
+typedef ChatBlobByteUploader = Future<void> Function({
+  required Uri uploadUrl,
+  required String method,
+  required Map<String, String> headers,
+  required List<int> bytes,
+  required String contentType,
+});
+
+/// Validates canonical CR-010 `model_ref` format (`cloud:<provider>/<model>`
+/// or `local:<engine>/<model>`).
+bool isCanonicalModelRef(String? raw) {
+  if (raw == null) return false;
+  final trimmed = raw.trim();
+  return RegExp(r'^(cloud|local):[^/\s]+/[^\s]+$').hasMatch(trimmed);
+}
+
 /// Injectable file picker callback for `Key('attach-file')` so desktop/mobile
 /// pickers and widget tests share one upload pipeline (`createBlobUpload`).
 final chatFilePickerProvider = Provider<ChatFilePicker>(
@@ -59,6 +79,40 @@ final chatFilePickerProvider = Provider<ChatFilePicker>(
         bytes: utf8.encode('Attached context from HUGO chat'),
       ),
 );
+
+/// Default 2nd-step byte uploader routed through [hugoDioProvider] with
+/// `extra: {'secure': []}` so `HugoAuthInterceptor` does not attach a Bearer
+/// token to presigned object-storage URLs.
+final chatBlobByteUploaderProvider = Provider<ChatBlobByteUploader>((ref) {
+  final dio = ref.watch(hugoDioProvider);
+  return ({
+    required Uri uploadUrl,
+    required String method,
+    required Map<String, String> headers,
+    required List<int> bytes,
+    required String contentType,
+  }) async {
+    final normalizedHeaders = <String, Object?>{
+      ...headers,
+      if (!headers.keys.any((String k) => k.toLowerCase() == 'content-type'))
+        'Content-Type': contentType,
+    };
+    try {
+      await dio.requestUri<Object?>(
+        uploadUrl,
+        data: bytes,
+        options: Options(
+          method: method.isEmpty ? 'PUT' : method.toUpperCase(),
+          headers: normalizedHeaders,
+          contentType: contentType,
+          extra: const <String, Object?>{'secure': <Object>[]},
+        ),
+      );
+    } on DioException catch (err) {
+      throw HugoApiException.fromDio(err);
+    }
+  };
+});
 
 /// Controls whether `FL-CHAT` automatically fetches bot details, conversation
 /// list, and inference models on build.
@@ -92,6 +146,8 @@ class ChatScreenState {
     this.stagedAttachments = const <ChatStagedAttachment>[],
     this.modelOptions = const <HugoModelOption>[],
     this.selectedModelId,
+    this.selectedProfileId,
+    this.selectedProfileText,
     this.selectionMode = ModelSelectionModeEnum.cloud,
     this.approvalMode = HugoApprovalMode.ask,
     this.busyAction = false,
@@ -110,6 +166,8 @@ class ChatScreenState {
   final List<ChatStagedAttachment> stagedAttachments;
   final List<HugoModelOption> modelOptions;
   final String? selectedModelId;
+  final String? selectedProfileId;
+  final String? selectedProfileText;
   final ModelSelectionModeEnum selectionMode;
   final HugoApprovalMode approvalMode;
   final bool busyAction;
@@ -156,13 +214,14 @@ class ChatScreenState {
     if (activeModel != null && activeModel.isNotEmpty) {
       return activeModel;
     }
-    if (selectedModelId != null && selectedModelId!.isNotEmpty) {
-      return selectedModelId!;
-    }
     return switch (selectionMode) {
-      ModelSelectionModeEnum.cloud => 'CLOUD · hugo/smart',
-      ModelSelectionModeEnum.profile => 'PROFILE',
-      ModelSelectionModeEnum.manual => 'MANUAL',
+      ModelSelectionModeEnum.cloud => 'CLOUD · Auto',
+      ModelSelectionModeEnum.profile =>
+        'PROFILE · ${selectedProfileText ?? selectedProfileId ?? 'Default'}',
+      ModelSelectionModeEnum.manual =>
+        (selectedModelId != null && selectedModelId!.isNotEmpty)
+            ? selectedModelId!
+            : 'MANUAL',
     };
   }
 
@@ -174,6 +233,11 @@ class ChatScreenState {
     List<ChatStagedAttachment>? stagedAttachments,
     List<HugoModelOption>? modelOptions,
     String? selectedModelId,
+    bool clearSelectedModelId = false,
+    String? selectedProfileId,
+    bool clearSelectedProfileId = false,
+    String? selectedProfileText,
+    bool clearSelectedProfileText = false,
     ModelSelectionModeEnum? selectionMode,
     HugoApprovalMode? approvalMode,
     bool? busyAction,
@@ -194,7 +258,15 @@ class ChatScreenState {
       conversations: conversations ?? this.conversations,
       stagedAttachments: stagedAttachments ?? this.stagedAttachments,
       modelOptions: modelOptions ?? this.modelOptions,
-      selectedModelId: selectedModelId ?? this.selectedModelId,
+      selectedModelId: clearSelectedModelId
+          ? null
+          : (selectedModelId ?? this.selectedModelId),
+      selectedProfileId: clearSelectedProfileId
+          ? null
+          : (selectedProfileId ?? this.selectedProfileId),
+      selectedProfileText: clearSelectedProfileText
+          ? null
+          : (selectedProfileText ?? this.selectedProfileText),
       selectionMode: selectionMode ?? this.selectionMode,
       approvalMode: approvalMode ?? this.approvalMode,
       busyAction: busyAction ?? this.busyAction,
@@ -208,16 +280,14 @@ class ChatScreenState {
   }
 }
 
+/// Sentinel option id for automatic cloud routing (`ModelSelectionModeEnum.cloud`).
+const String kCloudAutoOptionId = 'cloud:auto';
+
 List<HugoModelOption> defaultChatModelOptions() =>
     const <HugoModelOption>[
       HugoModelOption(
-        id: 'hugo/smart',
-        label: 'hugo/smart',
-        roleLabel: 'Cloud',
-      ),
-      HugoModelOption(
-        id: 'hugo/fast',
-        label: 'hugo/fast',
+        id: kCloudAutoOptionId,
+        label: 'CLOUD · Auto',
         roleLabel: 'Cloud',
       ),
       HugoModelOption(
@@ -229,6 +299,11 @@ List<HugoModelOption> defaultChatModelOptions() =>
         id: 'cloud:anthropic/claude-sonnet-4-6',
         label: 'Anthropic · claude-sonnet-4-6',
         roleLabel: 'Cloud',
+      ),
+      HugoModelOption(
+        id: 'local:ollama/llama3.3',
+        label: 'Local · ollama/llama3.3',
+        roleLabel: 'Local',
       ),
     ];
 
@@ -316,7 +391,8 @@ class ChatController extends Notifier<ChatScreenState> {
         status: autoLoad ? HugoScreenStatus.loading : HugoScreenStatus.ready,
         stream: RunStreamState.initial(routeKey.conversationId),
         modelOptions: defaultChatModelOptions(),
-        selectedModelId: 'hugo/smart',
+        selectedModelId: kCloudAutoOptionId,
+        selectionMode: ModelSelectionModeEnum.cloud,
         lockMode: lockMode,
       ),
     );
@@ -330,13 +406,15 @@ class ChatController extends Notifier<ChatScreenState> {
         .listen(
       (CachedSnapshot<List<ChatMessageItem>> snapshot) {
         if (!ref.mounted) return;
-        final merged = state.stream.mergeMessages(
-          snapshot.data,
-          isOffline: snapshot.isOffline,
-          offlineBanner: snapshot.isOffline
-              ? RunStreamState.defaultOfflineBanner
-              : null,
-          lastSyncedAt: snapshot.lastSyncedAt,
+        final merged = _reconcileOptimisticMessages(
+          state.stream.mergeMessages(
+            snapshot.data,
+            isOffline: snapshot.isOffline,
+            offlineBanner: snapshot.isOffline
+                ? RunStreamState.defaultOfflineBanner
+                : null,
+            lastSyncedAt: snapshot.lastSyncedAt,
+          ),
         );
         _applySessionAsync(AsyncValue<RunStreamState>.data(merged));
       },
@@ -357,11 +435,22 @@ class ChatController extends Notifier<ChatScreenState> {
         final bot = snapshot.data;
         if (bot == null) return;
         final defaultSel = bot.defaultSelection;
+        final nextMode = defaultSel?.mode ?? state.selectionMode;
+        final candidateRef = defaultSel?.modelRef ?? _extractMainModel(bot);
+        final resolvedId = nextMode == ModelSelectionModeEnum.cloud
+            ? kCloudAutoOptionId
+            : (isCanonicalModelRef(candidateRef)
+                ? candidateRef
+                : state.selectedModelId);
         state = state.copyWith(
           bot: bot,
           approvalMode: parseApprovalMode(bot.approvalMode),
-          selectionMode: defaultSel?.mode ?? state.selectionMode,
-          selectedModelId: defaultSel?.modelRef ?? _extractMainModel(bot) ?? state.selectedModelId,
+          selectionMode: nextMode,
+          selectedModelId: resolvedId,
+          selectedProfileId: defaultSel?.profileId,
+          clearSelectedProfileId: defaultSel?.profileId == null,
+          selectedProfileText: defaultSel?.profileText,
+          clearSelectedProfileText: defaultSel?.profileText == null,
         );
       },
       onError: (_) {},
@@ -385,21 +474,38 @@ class ChatController extends Notifier<ChatScreenState> {
     try {
       final page = await ref.read(inferenceRepositoryProvider).listModels();
       if (!ref.mounted || page.data.isEmpty) return;
-      final options = <HugoModelOption>[];
+      final options = <HugoModelOption>[
+        const HugoModelOption(
+          id: kCloudAutoOptionId,
+          label: 'CLOUD · Auto',
+          roleLabel: 'Cloud',
+        ),
+      ];
+      final seen = <String>{kCloudAutoOptionId};
       for (final row in page.data) {
-        final id = (row['id'] ?? row['model_ref'] ?? row['model'] ?? '').toString();
-        if (id.isEmpty) continue;
-        final provider = (row['provider'] ?? 'cloud').toString();
-        final label = (row['display_name'] ?? row['name'] ?? id).toString();
+        final rawId =
+            (row['model_ref'] ?? row['id'] ?? row['model'] ?? '').toString().trim();
+        if (rawId.isEmpty) continue;
+        final provider = (row['provider'] ?? 'cloud').toString().trim();
+        final runtime = (row['runtime'] ?? 'cloud').toString().trim().toLowerCase();
+        final canonicalId = isCanonicalModelRef(rawId)
+            ? rawId
+            : (rawId.contains('/')
+                ? '${runtime == 'local' ? 'local' : 'cloud'}:$rawId'
+                : '${runtime == 'local' ? 'local' : 'cloud'}:$provider/$rawId');
+        if (!isCanonicalModelRef(canonicalId) || !seen.add(canonicalId)) {
+          continue;
+        }
+        final label = (row['display_name'] ?? row['name'] ?? canonicalId).toString();
         options.add(
           HugoModelOption(
-            id: id,
+            id: canonicalId,
             label: label,
-            roleLabel: provider,
+            roleLabel: runtime == 'local' ? 'Local' : provider,
           ),
         );
       }
-      if (options.isNotEmpty) {
+      if (options.length > 1) {
         state = state.copyWith(
           modelOptions: List<HugoModelOption>.unmodifiable(options),
         );
@@ -411,7 +517,82 @@ class ChatController extends Notifier<ChatScreenState> {
 
   void _applySessionAsync(AsyncValue<RunStreamState> next) {
     if (!ref.mounted) return;
-    state = _stateFromAsync(next, base: state);
+    final reconciled = next.whenData(_reconcileOptimisticMessages);
+    state = _stateFromAsync(reconciled, base: state);
+  }
+
+  /// Evicts optimistic `local_*` user bubbles once a matching persisted server
+  /// message has arrived via `watchMessages` or `MessageCreatedEvent`, while
+  /// preserving unmatched pending optimistic bubbles.
+  RunStreamState _reconcileOptimisticMessages(RunStreamState incoming) {
+    final pendingOptimistic = <ChatMessageItem>[
+      for (final msg in state.stream.messages)
+        if (_isOptimisticUserMessage(msg) &&
+            !incoming.messages.any((ChatMessageItem m) => m.id == msg.id))
+          msg,
+    ];
+    final combined = pendingOptimistic.isEmpty
+        ? incoming.messages
+        : <ChatMessageItem>[...incoming.messages, ...pendingOptimistic];
+
+    final persistedSignatures = <String, int>{};
+    for (final msg in combined) {
+      if (!_isOptimisticUserMessage(msg) &&
+          msg.role.toLowerCase() == 'user') {
+        final sig = _messageMatchSignature(msg);
+        persistedSignatures[sig] = (persistedSignatures[sig] ?? 0) + 1;
+      }
+    }
+    if (persistedSignatures.isEmpty && pendingOptimistic.isEmpty) {
+      return incoming;
+    }
+
+    final remainingCounts = Map<String, int>.from(persistedSignatures);
+    final deduped = <ChatMessageItem>[];
+    var changed = pendingOptimistic.isNotEmpty;
+    for (final msg in combined) {
+      if (_isOptimisticUserMessage(msg)) {
+        final sig = _messageMatchSignature(msg);
+        final available = remainingCounts[sig] ?? 0;
+        if (available > 0) {
+          remainingCounts[sig] = available - 1;
+          changed = true;
+          continue;
+        }
+      }
+      deduped.add(msg);
+    }
+    if (!changed) return incoming;
+
+    return RunStreamState(
+      conversationId: incoming.conversationId,
+      messages: List<ChatMessageItem>.unmodifiable(deduped),
+      runs: incoming.runs,
+      toolActivities: incoming.toolActivities,
+      approvals: incoming.approvals,
+      questions: incoming.questions,
+      lastSeqByDevice: incoming.lastSeqByDevice,
+      seenEventKeys: incoming.seenEventKeys,
+      compactedFloorByDevice: incoming.compactedFloorByDevice,
+      highestFence: incoming.highestFence,
+      appliedEventCount: incoming.appliedEventCount,
+      isOffline: incoming.isOffline,
+      offlineBanner: incoming.offlineBanner,
+      lastSyncedAt: incoming.lastSyncedAt,
+    );
+  }
+
+  static bool _isOptimisticUserMessage(ChatMessageItem msg) =>
+      msg.id.startsWith('local_') && msg.role.toLowerCase() == 'user';
+
+  static String _messageMatchSignature(ChatMessageItem msg) {
+    final text = msg.plainText.trim();
+    final fileRefs = msg.blocks
+        .where((EventMessageBlock b) => b.kind == 'file' && b.ref != null)
+        .map((EventMessageBlock b) => b.ref!)
+        .toList()
+      ..sort();
+    return '$text||${fileRefs.join(',')}';
   }
 
   ChatScreenState _stateFromAsync(
@@ -497,17 +678,12 @@ class ChatController extends Notifier<ChatScreenState> {
         },
     ];
 
+    final selectionPayload = _buildSelectionPayload();
     final body = <String, Object?>{
       'role': 'user',
       if (trimmed.isNotEmpty) 'text': trimmed,
       'blocks': blocks,
-      if (!state.isCloudAutoLocked && state.selectedModelId != null)
-        'model_selection': ModelSelection(
-          mode: state.selectionMode,
-          modelRef: state.selectionMode == ModelSelectionModeEnum.manual
-              ? state.selectedModelId
-              : null,
-        ).toJson(),
+      'selection': ?selectionPayload,
     };
 
     try {
@@ -642,8 +818,44 @@ class ChatController extends Notifier<ChatScreenState> {
     }
   }
 
-  /// Uploads and stages a file attachment (`attach-file`) via
-  /// `BlobsRepository.createBlobUpload`.
+  /// Builds a backend-valid CR-010 `selection` JSON map (`ValidateModelSelection`).
+  Map<String, Object?>? _buildSelectionPayload() {
+    if (state.isCloudAutoLocked) return null;
+    switch (state.selectionMode) {
+      case ModelSelectionModeEnum.cloud:
+        return <String, Object?>{'mode': 'cloud'};
+      case ModelSelectionModeEnum.profile:
+        final profileId = state.selectedProfileId?.trim();
+        final profileText = state.selectedProfileText?.trim();
+        if (profileId != null && profileId.isNotEmpty) {
+          return <String, Object?>{
+            'mode': 'profile',
+            'profile_id': profileId,
+          };
+        }
+        if (profileText != null && profileText.isNotEmpty) {
+          return <String, Object?>{
+            'mode': 'profile',
+            'profile_text': profileText,
+          };
+        }
+        return null;
+      case ModelSelectionModeEnum.manual:
+        final refValue = state.selectedModelId?.trim();
+        if (!isCanonicalModelRef(refValue)) return null;
+        return <String, Object?>{
+          'mode': 'manual',
+          'model_ref': refValue,
+        };
+    }
+  }
+
+  /// Uploads and stages a file attachment (`attach-file`) via the 3-step
+  /// `/api/v1/blobs/uploads` contract:
+  /// 1. Request upload (`{sha256, size, content_type, filename}`)
+  /// 2. If `!blob.exists`, upload raw bytes to `blob.uploadUrl` using
+  ///    `blob.uploadMethod` & `blob.uploadHeaders` (without cloud auth)
+  /// 3. Finalize (`{..., finalize: true}`) and stage the finalized [Blob].
   Future<bool> attachFile() async {
     final picker = ref.read(chatFilePickerProvider);
     final picked = await picker();
@@ -656,24 +868,58 @@ class ChatController extends Notifier<ChatScreenState> {
     );
 
     final digest = sha256.convert(picked.bytes).toString();
+    final nonce = DateTime.now().microsecondsSinceEpoch;
+    final basePayload = <String, Object?>{
+      'sha256': digest,
+      'size': picked.bytes.length,
+      'content_type': picked.contentType,
+      'filename': picked.name,
+    };
     try {
-      final blob = await ref.read(blobsRepositoryProvider).createBlobUpload(
-        <String, Object?>{
-          'sha256': digest,
-          'size': picked.bytes.length,
-          'content_type': picked.contentType,
-          'filename': picked.name,
-        },
+      final blobsRepo = ref.read(blobsRepositoryProvider);
+      final initiated = await blobsRepo.createBlobUpload(
+        basePayload,
+        idempotencyKey: 'blob_init_${digest}_$nonce',
       );
       if (!ref.mounted) return false;
+
+      var readyBlob = initiated;
+      if (initiated.exists != true) {
+        final rawUploadUrl = initiated.uploadUrl?.trim();
+        if (rawUploadUrl == null || rawUploadUrl.isEmpty) {
+          throw const HugoApiException(
+            message: 'Blob upload URL was not provided by the server.',
+          );
+        }
+        final endpoint = ref.read(hugoEndpointProvider);
+        final targetUri = endpoint.baseUri.resolveUri(Uri.parse(rawUploadUrl));
+        final uploader = ref.read(chatBlobByteUploaderProvider);
+        await uploader(
+          uploadUrl: targetUri,
+          method: initiated.uploadMethod ?? 'PUT',
+          headers: initiated.uploadHeaders ?? const <String, String>{},
+          bytes: picked.bytes,
+          contentType: picked.contentType,
+        );
+        if (!ref.mounted) return false;
+        readyBlob = await blobsRepo.createBlobUpload(
+          <String, Object?>{
+            ...basePayload,
+            'finalize': true,
+          },
+          idempotencyKey: 'blob_fin_${digest}_$nonce',
+        );
+        if (!ref.mounted) return false;
+      }
+
       final sizeKb = (picked.bytes.length / 1024).toStringAsFixed(1);
       final staged = ChatStagedAttachment(
         attachment: HugoAttachment(
-          id: blob.sha256,
+          id: readyBlob.sha256,
           name: picked.name,
           sizeLabel: '$sizeKb KB',
         ),
-        blob: blob,
+        blob: readyBlob,
       );
       state = state.copyWith(
         stagedAttachments: List<ChatStagedAttachment>.unmodifiable(
@@ -701,14 +947,63 @@ class ChatController extends Notifier<ChatScreenState> {
     );
   }
 
+  Future<void> selectCloudMode() async {
+    if (state.isCloudAutoLocked) return;
+    state = state.copyWith(
+      selectionMode: ModelSelectionModeEnum.cloud,
+      selectedModelId: kCloudAutoOptionId,
+      clearSelectedProfileId: true,
+      clearSelectedProfileText: true,
+      actionNotice: 'Model routing set to CLOUD · Auto.',
+      clearActionError: true,
+    );
+  }
+
+  Future<void> selectProfileMode({
+    String? profileId,
+    String? profileText,
+  }) async {
+    if (state.isCloudAutoLocked) return;
+    final cleanId = profileId?.trim();
+    final cleanText = profileText?.trim();
+    if ((cleanId == null || cleanId.isEmpty) &&
+        (cleanText == null || cleanText.isEmpty)) {
+      state = state.copyWith(
+        actionError: 'Provide a profile ID or profile preference text.',
+      );
+      return;
+    }
+    state = state.copyWith(
+      selectionMode: ModelSelectionModeEnum.profile,
+      clearSelectedModelId: true,
+      selectedProfileId: (cleanId != null && cleanId.isNotEmpty) ? cleanId : null,
+      clearSelectedProfileId: cleanId == null || cleanId.isEmpty,
+      selectedProfileText: (cleanId == null || cleanId.isEmpty) ? cleanText : null,
+      clearSelectedProfileText: cleanId != null && cleanId.isNotEmpty,
+      actionNotice:
+          'Model profile set to ${cleanText ?? cleanId}.',
+      clearActionError: true,
+    );
+  }
+
   Future<void> selectModel(HugoModelOption option) async {
     if (state.isCloudAutoLocked) return;
-    final nextMode = option.id.startsWith('hugo/')
-        ? ModelSelectionModeEnum.cloud
-        : ModelSelectionModeEnum.manual;
+    if (option.id == kCloudAutoOptionId) {
+      await selectCloudMode();
+      return;
+    }
+    if (!isCanonicalModelRef(option.id)) {
+      state = state.copyWith(
+        actionError:
+            'Model reference must use cloud:<provider>/<model> or local:<engine>/<model>.',
+      );
+      return;
+    }
     state = state.copyWith(
       selectedModelId: option.id,
-      selectionMode: nextMode,
+      selectionMode: ModelSelectionModeEnum.manual,
+      clearSelectedProfileId: true,
+      clearSelectedProfileText: true,
       actionNotice: 'Model set to ${option.label}.',
       clearActionError: true,
     );
@@ -752,7 +1047,7 @@ class ChatController extends Notifier<ChatScreenState> {
 
   /// Applies a live AsyncAPI [HugoEvent] directly into the chat stream state.
   void applyEvent(HugoEvent event) {
-    final nextStream = state.stream.reduce(event);
+    final nextStream = _reconcileOptimisticMessages(state.stream.reduce(event));
     final nextStatus = nextStream.isOffline
         ? HugoScreenStatus.offline
         : HugoScreenStatus.ready;

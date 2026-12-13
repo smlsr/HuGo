@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show kReleaseMode;
@@ -12,8 +14,9 @@ import '../../data/data.dart';
 import '../../platform/build_info.dart';
 import 'pkce.dart';
 
-/// Outcome of an authentication step: either an active [Session] or a HTTP 202
-/// multi-account [ChooserChallenge] (`AUTH-LOGIN-CHOOSER`).
+/// Outcome of an authentication step: an active [Session], a HTTP 202
+/// multi-account [ChooserChallenge] (`AUTH-LOGIN-CHOOSER`), or an external
+/// browser redirect (`302` from `/api/v1/auth/sso/start`).
 sealed class LoginAuthOutcome {
   const LoginAuthOutcome();
 }
@@ -30,6 +33,13 @@ final class LoginChooserOutcome extends LoginAuthOutcome {
   const LoginChooserOutcome(this.challenge);
 
   final ChooserChallenge challenge;
+}
+
+@immutable
+final class LoginRedirectOutcome extends LoginAuthOutcome {
+  const LoginRedirectOutcome(this.redirectUri);
+
+  final Uri redirectUri;
 }
 
 /// Active web-login PKCE handoff state (`CR-017`, `F30`).
@@ -132,6 +142,12 @@ abstract interface class LoginAuthGateway {
   );
 }
 
+/// Callback that binds an ephemeral loopback callback server on `127.0.0.1:0`.
+typedef LoginLoopbackServerBinder = Future<LoopbackHandoffServer> Function({
+  required Uri cloudBaseUri,
+  required String expectedState,
+});
+
 /// Production gateway wired strictly to generated [HugoApi] and
 /// [AuthRepository].
 class ApiLoginAuthGateway implements LoginAuthGateway {
@@ -140,15 +156,20 @@ class ApiLoginAuthGateway implements LoginAuthGateway {
     required this.authRepository,
     required this.tokenStore,
     DateTime Function()? clock,
-  })  : _authApi = api.getAuthApi(),
+  })  : _dio = api.dio,
+        _authApi = api.getAuthApi(),
         _meApi = api.getMeApi(),
         _clock = clock ?? DateTime.now;
 
+  final Dio _dio;
   final AuthApi _authApi;
   final MeApi _meApi;
   final AuthRepository authRepository;
   final AuthTokenStore tokenStore;
   final DateTime Function() _clock;
+
+  static bool _acceptNonChooser2xx(int? status) =>
+      status != null && status >= 200 && status < 300 && status != 202;
 
   @override
   Future<List<PublicAuthProvider>> listPublicAuthProviders({
@@ -172,18 +193,19 @@ class ApiLoginAuthGateway implements LoginAuthGateway {
     String? returnTo,
     String? loginHint,
   }) async {
-    try {
-      final resp = await _authApi.ssoStart(
-        idp: idp,
-        returnTo: returnTo,
-        loginHint: loginHint,
-      );
-      return await _decodeSessionOrChooser(resp.statusCode, resp.data);
-    } on DioException catch (err) {
-      final chooser = _tryDecodeChooserFromDio(err);
-      if (chooser != null) return LoginChooserOutcome(chooser);
-      throw HugoApiException.fromDio(err);
-    }
+    // Launch `/api/v1/auth/sso/start` directly in the system browser so the
+    // `hugo_sso_return` cookie is set in the browser jar rather than trapped in
+    // Dio, preserving `idp`, `return_to`, and `login_hint` without following
+    // the 302 into IdP HTML inside Dio.
+    final baseUri = Uri.tryParse(_dio.options.baseUrl) ??
+        Uri.parse(HugoApi.basePath);
+    final startUri = buildSsoStartUri(
+      baseUri,
+      idp: idp,
+      returnTo: returnTo,
+      loginHint: loginHint,
+    );
+    return LoginRedirectOutcome(startUri);
   }
 
   @override
@@ -199,6 +221,7 @@ class ApiLoginAuthGateway implements LoginAuthGateway {
         state: state,
         error: error,
         errorDescription: errorDescription,
+        validateStatus: _acceptNonChooser2xx,
       );
       return await _decodeSessionOrChooser(resp.statusCode, resp.data);
     } on DioException catch (err) {
@@ -216,6 +239,7 @@ class ApiLoginAuthGateway implements LoginAuthGateway {
       final resp = await _authApi.login(
         requestBody: requestBody,
         idempotencyKey: resolveIdempotencyKey(null),
+        validateStatus: _acceptNonChooser2xx,
       );
       return await _decodeSessionOrChooser(resp.statusCode, resp.data);
     } on DioException catch (err) {
@@ -305,8 +329,19 @@ class ApiLoginAuthGateway implements LoginAuthGateway {
 
   Future<LoginAuthOutcome> _decodeSessionOrChooser(
     int? statusCode,
-    Session? session,
-  ) async {
+    Session? session, {
+    Object? rawData,
+  }) async {
+    if (statusCode == 202) {
+      final chooser = _tryDecodeChooserPayload(rawData);
+      if (chooser != null) {
+        return LoginChooserOutcome(chooser);
+      }
+      throw const HugoApiException(
+        message: 'Select an account to finish signing in.',
+        statusCode: 202,
+      );
+    }
     if (session != null &&
         session.accessToken != null &&
         session.accessToken!.isNotEmpty) {
@@ -314,18 +349,38 @@ class ApiLoginAuthGateway implements LoginAuthGateway {
       return LoginSessionOutcome(session);
     }
     throw HugoApiException(
-      message: statusCode == 202
-          ? 'Select an account to finish signing in.'
-          : 'Sign-in did not return an active session.',
+      message: 'Sign-in did not return an active session.',
       statusCode: statusCode,
     );
   }
 
   ChooserChallenge? _tryDecodeChooserFromDio(DioException err) {
-    final data = err.response?.data;
-    if (err.response?.statusCode == 202 && data is Map) {
+    if (err.response?.statusCode == 202) {
+      return _tryDecodeChooserPayload(err.response?.data);
+    }
+    return null;
+  }
+
+  ChooserChallenge? _tryDecodeChooserPayload(Object? raw) {
+    final map = _coerceJsonMap(raw);
+    if (map == null) return null;
+    try {
+      return ChooserChallenge.fromJson(map);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Map<String, dynamic>? _coerceJsonMap(Object? raw) {
+    if (raw is Map) {
+      return Map<String, dynamic>.from(raw);
+    }
+    if (raw is String && raw.trim().isNotEmpty) {
       try {
-        return ChooserChallenge.fromJson(Map<String, dynamic>.from(data));
+        final decoded = jsonDecode(raw);
+        if (decoded is Map) {
+          return Map<String, dynamic>.from(decoded);
+        }
       } catch (_) {
         return null;
       }
@@ -453,9 +508,45 @@ final loginAuthGatewayProvider = Provider<LoginAuthGateway>((ref) {
   );
 });
 
+Future<bool> defaultSystemBrowserLauncher(Uri uri) async {
+  // Never spawn an external OS browser inside headless flutter_test runs.
+  if (HttpOverrides.current != null) return true;
+  final scheme = uri.scheme.toLowerCase();
+  if (scheme != 'https' && scheme != 'http') return false;
+  try {
+    if (Platform.isMacOS) {
+      await Process.start('open', <String>[uri.toString()]);
+      return true;
+    }
+    if (Platform.isLinux) {
+      await Process.start('xdg-open', <String>[uri.toString()]);
+      return true;
+    }
+    if (Platform.isWindows) {
+      await Process.start(
+        'cmd',
+        <String>['/c', 'start', '', uri.toString()],
+      );
+      return true;
+    }
+  } catch (_) {
+    return false;
+  }
+  return false;
+}
+
 final loginBrowserLauncherProvider = Provider<LoginBrowserLauncher>(
-  (ref) => (Uri _) async => true,
+  (ref) => defaultSystemBrowserLauncher,
 );
+
+final loginLoopbackServerBinderProvider = Provider<LoginLoopbackServerBinder>(
+  (ref) => LoopbackHandoffServer.bind,
+);
+
+/// Feature gate for CR-017 browser loopback handoff (`CAP-AUTH-WEB-LOOPBACK`).
+/// Even when enabled, `501 not_implemented` from a backend where the capability
+/// has not yet landed degrades gracefully to standard SSO / fallback guidance.
+final loginLoopbackHandoffEnabledProvider = Provider<bool>((ref) => true);
 
 final loginLoopbackRetryProvider = Provider<LoginLoopbackRetry>(
   (ref) => (LoginHandoffSession _) async => true,
@@ -469,8 +560,15 @@ final loginNonProdTokenEnabledProvider = Provider<bool>(
 
 /// Riverpod controller powering `S01` Sign in (`FL-LOGIN`).
 class LoginController extends Notifier<LoginState> {
+  LoopbackHandoffServer? _loopbackServer;
+  int _handoffGeneration = 0;
+
   @override
   LoginState build() {
+    ref.onDispose(() {
+      _handoffGeneration++;
+      unawaited(_closeLoopbackServer());
+    });
     if (ref.watch(loginAutoLoadProvidersProvider)) {
       Future<void>.microtask(() {
         if (!ref.mounted) return;
@@ -482,6 +580,14 @@ class LoginController extends Notifier<LoginState> {
       return LoginState.initial().copyWith(status: HugoScreenStatus.offline);
     }
     return LoginState.initial();
+  }
+
+  Future<void> _closeLoopbackServer() async {
+    final active = _loopbackServer;
+    _loopbackServer = null;
+    if (active != null) {
+      await active.close();
+    }
   }
 
   Future<void> loadProviders({
@@ -581,10 +687,16 @@ class LoginController extends Notifier<LoginState> {
       return completed;
     } on HugoApiException catch (err) {
       if (!ref.mounted) return false;
-      // HTTP 302 redirect location or browser handoff fallback.
-      if (err.statusCode == 302) {
-        final startUri = endpoint.baseUri.resolve(
-          '/api/v1/auth/sso/start?idp=${Uri.encodeQueryComponent(idp)}',
+      // HTTP 302/303/307 redirect fallback opens `/api/v1/auth/sso/start` in
+      // the system browser preserving `return_to` and `login_hint`.
+      if (err.statusCode == 302 ||
+          err.statusCode == 303 ||
+          err.statusCode == 307) {
+        final startUri = buildSsoStartUri(
+          endpoint.baseUri,
+          idp: idp,
+          returnTo: returnTo,
+          loginHint: loginHint,
         );
         await launcher(startUri);
         state = state.copyWith(
@@ -608,37 +720,73 @@ class LoginController extends Notifier<LoginState> {
     }
   }
 
-  /// Initiates a CR-017 PKCE S256 web-login app handoff (`startAppAuthHandoff`).
+  /// Initiates a CR-017 PKCE S256 web-login app handoff (`startAppAuthHandoff`),
+  /// binding an ephemeral `127.0.0.1:0` loopback HTTP receiver when
+  /// [callbackMode] is `loopback_post`, validating `state_key`/`state` and
+  /// `handoff_id`, and passing [idp] to the browser login URL.
   Future<bool> startLoopbackHandoff({
     String? idp,
     AppAuthClientKind clientKind = AppAuthClientKind.AppAuthClientKindDesktop,
     AppAuthCallbackMode callbackMode =
         AppAuthCallbackMode.AppAuthCallbackModeLoopbackPost,
-    int? loopbackPort = 43123,
   }) async {
+    if (!ref.read(loginLoopbackHandoffEnabledProvider)) {
+      state = state.copyWith(
+        busy: false,
+        status: HugoScreenStatus.ready,
+        noticeMessage:
+            'Browser loopback sign-in is disabled. Use SSO sign-in instead.',
+      );
+      return false;
+    }
+
+    final generation = ++_handoffGeneration;
+    await _closeLoopbackServer();
+    if (!ref.mounted || generation != _handoffGeneration) return false;
+
     final gateway = ref.read(loginAuthGatewayProvider);
     final launcher = ref.read(loginBrowserLauncherProvider);
+    final endpoint = ref.read(hugoEndpointProvider);
     final buildInfo = ref.read(buildInfoProvider);
     final pkce = generateLoginPkcePair();
     final correlationState = generateLoginState();
     final handoffKey = generateHandoffKey();
     final handoffKeyHash = computeHandoffKeyHash(handoffKey);
 
-    final callbackUrl = callbackMode ==
-            AppAuthCallbackMode.AppAuthCallbackModeLoopbackPost
-        ? 'http://127.0.0.1:$loopbackPort$kLoopbackCallbackPath'
-        : (callbackMode == AppAuthCallbackMode.AppAuthCallbackModeDeepLink
-            ? kDeepLinkCallbackUrl
-            : null);
+    LoopbackHandoffServer? server;
+    int? boundPort;
+    String? callbackUrl;
+    var effectiveMode = callbackMode;
+
+    if (callbackMode == AppAuthCallbackMode.AppAuthCallbackModeLoopbackPost) {
+      try {
+        final binder = ref.read(loginLoopbackServerBinderProvider);
+        server = await binder(
+          cloudBaseUri: endpoint.baseUri,
+          expectedState: correlationState,
+        );
+        if (!ref.mounted || generation != _handoffGeneration) {
+          await server.close();
+          return false;
+        }
+        _loopbackServer = server;
+        boundPort = server.port;
+        callbackUrl = server.callbackUri.toString();
+      } catch (_) {
+        effectiveMode = AppAuthCallbackMode.AppAuthCallbackModeManualCode;
+      }
+    } else if (callbackMode == AppAuthCallbackMode.AppAuthCallbackModeDeepLink) {
+      callbackUrl = kDeepLinkCallbackUrl;
+    }
 
     try {
       final resp = await gateway.startAppAuthHandoff(
         AppAuthHandoffStartRequest(
           clientKind: clientKind,
-          callbackMode: callbackMode,
-          loopbackPort: callbackMode ==
+          callbackMode: effectiveMode,
+          loopbackPort: effectiveMode ==
                   AppAuthCallbackMode.AppAuthCallbackModeLoopbackPost
-              ? loopbackPort
+              ? boundPort
               : null,
           callbackUrl: callbackUrl,
           codeChallenge: pkce.challenge,
@@ -649,10 +797,22 @@ class LoginController extends Notifier<LoginState> {
           appVersion: buildInfo.version,
         ),
       );
-      if (!ref.mounted) return false;
-      final authorizeUri =
-          buildAuthorizeUriWithFragment(resp.authorizeUrl, handoffKey);
+      if (!ref.mounted || generation != _handoffGeneration) {
+        await _closeLoopbackServer();
+        return false;
+      }
+      server?.setExpectedHandoffId(resp.handoffId);
+
+      final authorizeUri = buildAuthorizeUriWithFragment(
+        resp.authorizeUrl,
+        handoffKey,
+        idp: idp,
+      );
       final launched = await launcher(authorizeUri);
+      if (!ref.mounted || generation != _handoffGeneration) {
+        await _closeLoopbackServer();
+        return false;
+      }
       final session = LoginHandoffSession(
         handoffId: resp.handoffId,
         authorizeUri: authorizeUri,
@@ -661,7 +821,7 @@ class LoginController extends Notifier<LoginState> {
         state: correlationState,
         handoffKey: handoffKey,
         expiresAt: resp.expiresAt,
-        loopbackPort: loopbackPort,
+        loopbackPort: boundPort,
         callbackUrl: callbackUrl,
         loopbackFailed: !launched,
       );
@@ -674,12 +834,39 @@ class LoginController extends Notifier<LoginState> {
             ? 'Finish signing in in your browser, or use the one-time code fallback.'
             : 'Browser could not open automatically. Copy the fallback code or retry loopback.',
       );
+      if (server != null) {
+        unawaited(_awaitLoopbackCallback(server, generation));
+      }
       return true;
     } on HugoApiException catch (err) {
+      await _closeLoopbackServer();
       if (!ref.mounted) return false;
+      if (err.statusCode == 501) {
+        state = state.copyWith(
+          busy: false,
+          status: HugoScreenStatus.ready,
+          clearError: true,
+          noticeMessage:
+              'Browser loopback handoff is not enabled on this server yet (501). Use direct SSO sign-in.',
+        );
+        return false;
+      }
       _recordFailure(err, outcome: 'login_handoff_start_failed');
       return false;
     }
+  }
+
+  Future<void> _awaitLoopbackCallback(
+    LoopbackHandoffServer server,
+    int generation,
+  ) async {
+    final payload = await server.onCallback;
+    if (payload == null || !ref.mounted || generation != _handoffGeneration) {
+      return;
+    }
+    await _closeLoopbackServer();
+    if (!ref.mounted || generation != _handoffGeneration) return;
+    await exchangeHandoffCode(payload.exchangeCode);
   }
 
   /// Records a completed handoff payload (for `/auth/app-complete` manual
@@ -890,6 +1077,17 @@ class LoginController extends Notifier<LoginState> {
           chooserChallenge: challenge,
           clearError: true,
           noticeMessage: 'Select a workspace account to continue.',
+        );
+        return false;
+      case LoginRedirectOutcome(:final redirectUri):
+        final launcher = ref.read(loginBrowserLauncherProvider);
+        await launcher(redirectUri);
+        if (!ref.mounted) return false;
+        state = state.copyWith(
+          busy: false,
+          status: HugoScreenStatus.ready,
+          lastRedirectUri: redirectUri,
+          noticeMessage: 'Redirecting to identity provider...',
         );
         return false;
     }

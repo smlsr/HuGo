@@ -172,6 +172,7 @@ class CreateBotState {
     this.draft,
     this.submitting = false,
     this.errorMessage,
+    this.templatesError,
     this.actionError,
     this.actionNotice,
     this.lastCreated,
@@ -185,6 +186,7 @@ class CreateBotState {
   final BotDraft? draft;
   final bool submitting;
   final String? errorMessage;
+  final String? templatesError;
   final String? actionError;
   final String? actionNotice;
   final CreatedBotNavigation? lastCreated;
@@ -200,6 +202,8 @@ class CreateBotState {
     bool? submitting,
     String? errorMessage,
     bool clearError = false,
+    String? templatesError,
+    bool clearTemplatesError = false,
     String? actionError,
     bool clearActionError = false,
     String? actionNotice,
@@ -215,6 +219,9 @@ class CreateBotState {
       draft: clearDraft ? null : (draft ?? this.draft),
       submitting: submitting ?? this.submitting,
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
+      templatesError: clearTemplatesError
+          ? null
+          : (templatesError ?? this.templatesError),
       actionError:
           clearActionError ? null : (actionError ?? this.actionError),
       actionNotice:
@@ -246,6 +253,7 @@ class CreateBotController extends Notifier<CreateBotState> {
     state = state.copyWith(
       status: state.templates.isEmpty ? HugoScreenStatus.loading : state.status,
       clearError: true,
+      clearTemplatesError: true,
     );
     try {
       final items = await ref
@@ -256,6 +264,8 @@ class CreateBotController extends Notifier<CreateBotState> {
         status: HugoScreenStatus.ready,
         templates: items,
         clearError: true,
+        clearTemplatesError: true,
+        clearActionError: true,
       );
     } on HugoApiException catch (err) {
       if (!ref.mounted) return;
@@ -263,30 +273,45 @@ class CreateBotController extends Notifier<CreateBotState> {
         state = state.copyWith(
           status: HugoScreenStatus.offline,
           errorMessage: err.message,
+          templatesError: err.message,
         );
         return;
       }
-      // Keep the screen usable for Describe/Import while surfacing error on
-      // the Templates tab or full-screen when empty.
+      final formatted = _formatError(err);
       state = state.copyWith(
         status: state.mode == CreateBotMode.templates
             ? HugoScreenStatus.error
             : HugoScreenStatus.ready,
-        errorMessage: _formatError(err),
-        actionError: _formatError(err),
+        errorMessage: formatted,
+        templatesError: formatted,
+        actionError: formatted,
       );
     } catch (_) {
       if (!ref.mounted) return;
+      const msg = 'Unable to load registry templates. Retry to try again.';
       state = state.copyWith(
-        status: HugoScreenStatus.ready,
+        status: state.mode == CreateBotMode.templates
+            ? HugoScreenStatus.error
+            : HugoScreenStatus.ready,
         templates: const <RegistryPlugin>[],
+        errorMessage: msg,
+        templatesError: msg,
+        actionError: msg,
       );
     }
   }
 
   void setMode(CreateBotMode mode) {
+    final nextStatus = mode == CreateBotMode.templates &&
+            state.templatesError != null &&
+            state.templates.isEmpty
+        ? HugoScreenStatus.error
+        : (state.status == HugoScreenStatus.error
+            ? HugoScreenStatus.ready
+            : state.status);
     state = state.copyWith(
       mode: mode,
+      status: nextStatus,
       clearActionError: true,
     );
   }
@@ -326,7 +351,7 @@ class CreateBotController extends Notifier<CreateBotState> {
         instructions: trimmed,
         approvalMode: 'ask',
         placement: 'host',
-        mainModel: 'hugo/smart',
+        mainModel: 'cloud:xai/grok-4',
         computerModel: 'cloud:xai/grok-2-vision-1212',
         idempotencyKey: _newIdempotencyKey('create-bot'),
       ),
@@ -386,7 +411,7 @@ class CreateBotController extends Notifier<CreateBotState> {
         instructions: instructions,
         approvalMode: 'ask',
         placement: 'host',
-        mainModel: 'hugo/smart',
+        mainModel: 'cloud:xai/grok-4',
         computerModel: 'cloud:xai/grok-2-vision-1212',
         idempotencyKey: _newIdempotencyKey('template-bot'),
         sourceTemplate: rawName,
