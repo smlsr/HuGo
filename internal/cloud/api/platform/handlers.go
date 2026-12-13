@@ -181,6 +181,7 @@ type Config struct {
 	IdempotencyRepo     ports.Repo[httpx.IdempotencyRecord]
 	DeviceAccountLookup func(ctx context.Context, deviceID string) (string, error)
 	AccountLookup       func(ctx context.Context, idOrSlug string) (string, error)
+	PlanAccountCounts   func(ctx context.Context) (map[string]int, error)
 	AllowLoopbackHTTP   bool
 	Clock               ports.Clock
 	Logger              *slog.Logger
@@ -203,6 +204,8 @@ type Handler struct {
 	forwarder           ports.Forwarder
 	deviceAccountLookup func(ctx context.Context, deviceID string) (string, error)
 	accountLookup       func(ctx context.Context, idOrSlug string) (string, error)
+	planAccountCounts   func(ctx context.Context) (map[string]int, error)
+	planMutationMu      sync.Mutex
 	idempotency         *httpx.IdempotencyMiddleware
 	allowLoopbackHTTP   bool
 	clock               ports.Clock
@@ -241,6 +244,7 @@ func NewHandler(cfg Config) *Handler {
 		forwarder:           cfg.Forwarder,
 		deviceAccountLookup: cfg.DeviceAccountLookup,
 		accountLookup:       cfg.AccountLookup,
+		planAccountCounts:   cfg.PlanAccountCounts,
 		idempotency: httpx.NewIdempotencyMiddleware(httpx.IdempotencyConfig{
 			Repo:  idemRepo,
 			Clock: clk,
@@ -2999,6 +3003,18 @@ func (s *platformServer) PutPlan(w http.ResponseWriter, r *http.Request, planId 
 	s.handler.PutPlan(w, r, planId, params)
 }
 
+func (s *platformServer) ListPlatformPlans(w http.ResponseWriter, r *http.Request, params gen.ListPlatformPlansParams) {
+	s.handler.ListPlatformPlans(w, r, params)
+}
+
+func (s *platformServer) CreatePlatformPlan(w http.ResponseWriter, r *http.Request, params gen.CreatePlatformPlanParams) {
+	s.handler.CreatePlatformPlan(w, r, params)
+}
+
+func (s *platformServer) UpdatePlatformPlan(w http.ResponseWriter, r *http.Request, planId string, params gen.UpdatePlatformPlanParams) {
+	s.handler.UpdatePlatformPlan(w, r, planId, params)
+}
+
 func (s *platformServer) GetClientVersionPolicy(w http.ResponseWriter, r *http.Request, params gen.GetClientVersionPolicyParams) {
 	s.handler.GetClientVersionPolicy(w, r, params)
 }
@@ -3223,6 +3239,31 @@ func WireApp(a *app.App) {
 						return strings.TrimSpace(id), nil
 					}
 					return "", ports.ErrNotFound
+				}
+			}
+			if cfg.PlanAccountCounts == nil {
+				db := cs.DB()
+				cfg.PlanAccountCounts = func(ctx context.Context) (map[string]int, error) {
+					var rows []struct {
+						PlanID string `gorm:"column:plan_id"`
+						Count  int    `gorm:"column:cnt"`
+					}
+					err := db.WithContext(ctx).
+						Table("accounts").
+						Select("plan_id, COUNT(*) AS cnt").
+						Group("plan_id").
+						Scan(&rows).Error
+					if err != nil {
+						return nil, err
+					}
+					counts := make(map[string]int, len(rows))
+					for _, row := range rows {
+						id := strings.TrimSpace(row.PlanID)
+						if id != "" {
+							counts[id] = row.Count
+						}
+					}
+					return counts, nil
 				}
 			}
 

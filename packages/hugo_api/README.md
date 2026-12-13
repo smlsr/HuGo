@@ -309,6 +309,7 @@ Class | Method | HTTP request | Description
 [*OidcApi*](doc/OidcApi.md) | [**testOidcProvider**](doc/OidcApi.md#testoidcprovider) | **POST** /api/v1/oidc-providers/{providerId}:test | Test oidc provider
 [*OidcApi*](doc/OidcApi.md) | [**updateOidcProvider**](doc/OidcApi.md#updateoidcprovider) | **PATCH** /api/v1/oidc-providers/{providerId} | Update oidc provider
 [*PlatformApi*](doc/PlatformApi.md) | [**createPlatformAdmin**](doc/PlatformApi.md#createplatformadmin) | **POST** /api/v1/platform/admins | Create or promote a Platform Admin
+[*PlatformApi*](doc/PlatformApi.md) | [**createPlatformPlan**](doc/PlatformApi.md#createplatformplan) | **POST** /api/v1/platform/plans | Create a Platform subscription plan
 [*PlatformApi*](doc/PlatformApi.md) | [**createPlatformSecret**](doc/PlatformApi.md#createplatformsecret) | **POST** /api/v1/platform/secrets | Create or replace a Platform secret ref
 [*PlatformApi*](doc/PlatformApi.md) | [**getClientVersionPolicy**](doc/PlatformApi.md#getclientversionpolicy) | **GET** /api/v1/client/version-policy | Get client version policy
 [*PlatformApi*](doc/PlatformApi.md) | [**getFleetDetail**](doc/PlatformApi.md#getfleetdetail) | **GET** /api/v1/admin/fleet | Get fleet detail
@@ -322,6 +323,7 @@ Class | Method | HTTP request | Description
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlans**](doc/PlatformApi.md#listplans) | **GET** /api/v1/admin/plans | List plans
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformAdmins**](doc/PlatformApi.md#listplatformadmins) | **GET** /api/v1/platform/admins | List Platform Admins
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformBifrostProviders**](doc/PlatformApi.md#listplatformbifrostproviders) | **GET** /api/v1/platform/bifrost/providers | List Platform Bifrost provider pools
+[*PlatformApi*](doc/PlatformApi.md) | [**listPlatformPlans**](doc/PlatformApi.md#listplatformplans) | **GET** /api/v1/platform/plans | List Platform subscription plans
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformPromptOverrides**](doc/PlatformApi.md#listplatformpromptoverrides) | **GET** /api/v1/platform/prompt-overrides | List platform prompt overrides
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformSecrets**](doc/PlatformApi.md#listplatformsecrets) | **GET** /api/v1/platform/secrets | List Platform secret metadata
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformTokenPolicies**](doc/PlatformApi.md#listplatformtokenpolicies) | **GET** /api/v1/platform/token-policies | List platform token TTL defaults and hard bounds
@@ -345,6 +347,7 @@ Class | Method | HTTP request | Description
 [*PlatformApi*](doc/PlatformApi.md) | [**rotatePlatformSecret**](doc/PlatformApi.md#rotateplatformsecret) | **POST** /api/v1/platform/secrets/{secretId}/rotate | Rotate a Platform secret
 [*PlatformApi*](doc/PlatformApi.md) | [**testPlatformBifrostProvider**](doc/PlatformApi.md#testplatformbifrostprovider) | **POST** /api/v1/platform/bifrost/providers/{providerId}/test | Test Platform Bifrost provider connectivity
 [*PlatformApi*](doc/PlatformApi.md) | [**updatePlatformAdmin**](doc/PlatformApi.md#updateplatformadmin) | **PATCH** /api/v1/platform/admins/{adminId} | Update Platform Admin metadata
+[*PlatformApi*](doc/PlatformApi.md) | [**updatePlatformPlan**](doc/PlatformApi.md#updateplatformplan) | **PATCH** /api/v1/platform/plans/{planId} | Update a Platform subscription plan
 [*PlatformApi*](doc/PlatformApi.md) | [**validatePlatformBifrostConfig**](doc/PlatformApi.md#validateplatformbifrostconfig) | **POST** /api/v1/platform/bifrost/validate | Validate Platform Bifrost config
 [*PlatformApi*](doc/PlatformApi.md) | [**validatePlatformOtelConfig**](doc/PlatformApi.md#validateplatformotelconfig) | **POST** /api/v1/platform/otel/validate | Validate Platform OTel Collector config
 [*PluginsApi*](doc/PluginsApi.md) | [**getInstalledPlugin**](doc/PluginsApi.md#getinstalledplugin) | **GET** /api/v1/plugins/{name} | Get installed plugin
@@ -592,6 +595,7 @@ Class | Method | HTTP request | Description
  - [CreateCredentialRequest](doc/CreateCredentialRequest.md)
  - [CreateModelProfileRequest](doc/CreateModelProfileRequest.md)
  - [CreatePlatformAdminRequest](doc/CreatePlatformAdminRequest.md)
+ - [CreatePlatformPlanRequest](doc/CreatePlatformPlanRequest.md)
  - [CreatePlatformSecretRequest](doc/CreatePlatformSecretRequest.md)
  - [CreateResearchBundleRequest](doc/CreateResearchBundleRequest.md)
  - [CreateRunTransferRequest](doc/CreateRunTransferRequest.md)
@@ -769,6 +773,12 @@ Class | Method | HTTP request | Description
  - [PlatformOtelRevisionSummary](doc/PlatformOtelRevisionSummary.md)
  - [PlatformOtelStatus](doc/PlatformOtelStatus.md)
  - [PlatformOtelValidationError](doc/PlatformOtelValidationError.md)
+ - [PlatformPlan](doc/PlatformPlan.md)
+ - [PlatformPlanBillingInterval](doc/PlatformPlanBillingInterval.md)
+ - [PlatformPlanKind](doc/PlatformPlanKind.md)
+ - [PlatformPlanListResponse](doc/PlatformPlanListResponse.md)
+ - [PlatformPlanQuotas](doc/PlatformPlanQuotas.md)
+ - [PlatformPlanStatus](doc/PlatformPlanStatus.md)
  - [PlatformSecretExternalStatus](doc/PlatformSecretExternalStatus.md)
  - [PlatformSecretListResponse](doc/PlatformSecretListResponse.md)
  - [PlatformSecretMetadata](doc/PlatformSecretMetadata.md)
@@ -981,6 +991,7 @@ Class | Method | HTTP request | Description
  - [UpdateCredentialRequest](doc/UpdateCredentialRequest.md)
  - [UpdateModelProfileRequest](doc/UpdateModelProfileRequest.md)
  - [UpdatePlatformAdminRequest](doc/UpdatePlatformAdminRequest.md)
+ - [UpdatePlatformPlanRequest](doc/UpdatePlatformPlanRequest.md)
  - [UsageBudget](doc/UsageBudget.md)
  - [UsageExport](doc/UsageExport.md)
  - [UsageSummary](doc/UsageSummary.md)

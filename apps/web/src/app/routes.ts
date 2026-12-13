@@ -51,7 +51,8 @@ export type ScreenId =
   | 'S48'
   | 'S49'
   | 'S50'
-  | 'S51';
+  | 'S51'
+  | 'S52';
 
 export type ShellTheme = 'dark' | 'light' | 'high-contrast';
 
@@ -701,5 +702,13 @@ export const WEB_SCREEN_ROUTES: readonly ScreenRouteDefinition[] = [
       { obj: 'run', act: 'read' },
       { obj: 'attachment', act: 'read' },
     ],
+  },
+  {
+    id: 'S52',
+    path: '/admin/platform/plans',
+    title: 'Platform Plans',
+    description: 'List, create, edit, and archive global subscription plans, pricing, quotas, and HuGo Inference eligibility.',
+    testId: 'screen-platform-plans',
+    requiredPermissions: [{ obj: 'platform_plan', act: 'read' }],
   },
 ] as const;

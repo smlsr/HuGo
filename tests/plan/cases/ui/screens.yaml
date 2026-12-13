@@ -254,3 +254,8 @@ screens:
   title: Run Transfer & Attachments
   clients: FW
   ready: root test id visible and no error state
+- id: S52
+  route: /admin/platform/plans
+  title: Platform Plans
+  clients: W
+  ready: root test id visible and no error state

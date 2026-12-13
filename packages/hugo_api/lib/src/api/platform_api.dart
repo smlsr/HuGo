@@ -12,6 +12,7 @@ import 'package:dio/dio.dart';
 import 'package:hugo_api/src/model/client_platform.dart';
 import 'package:hugo_api/src/model/client_version_policy.dart';
 import 'package:hugo_api/src/model/create_platform_admin_request.dart';
+import 'package:hugo_api/src/model/create_platform_plan_request.dart';
 import 'package:hugo_api/src/model/create_platform_secret_request.dart';
 import 'package:hugo_api/src/model/fleet_report.dart';
 import 'package:hugo_api/src/model/known_directory_entry.dart';
@@ -27,6 +28,8 @@ import 'package:hugo_api/src/model/platform_config_validation_result.dart';
 import 'package:hugo_api/src/model/platform_maintenance_state.dart';
 import 'package:hugo_api/src/model/platform_otel_config.dart';
 import 'package:hugo_api/src/model/platform_otel_status.dart';
+import 'package:hugo_api/src/model/platform_plan.dart';
+import 'package:hugo_api/src/model/platform_plan_list_response.dart';
 import 'package:hugo_api/src/model/platform_secret_list_response.dart';
 import 'package:hugo_api/src/model/platform_secret_metadata.dart';
 import 'package:hugo_api/src/model/platform_token_policy.dart';
@@ -48,6 +51,7 @@ import 'package:hugo_api/src/model/revoke_platform_secret_request.dart';
 import 'package:hugo_api/src/model/rotate_platform_secret_request.dart';
 import 'package:hugo_api/src/model/token_class.dart';
 import 'package:hugo_api/src/model/update_platform_admin_request.dart';
+import 'package:hugo_api/src/model/update_platform_plan_request.dart';
 
 class PlatformApi {
 
@@ -148,6 +152,110 @@ _responseData = rawData == null ? null : deserialize<PlatformAdminRecord, Platfo
     }
 
     return Response<PlatformAdminRecord>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// Create a Platform subscription plan
+  /// Creates a new global subscription plan (&#x60;plans&#x60;) with unique slug/code, human-readable display name, pricing, structured quotas, HuGo Inference eligibility, and default/public flags, writing a hash-chained &#x60;audit_events&#x60; row (&#x60;CR-033&#x60;). When &#x60;is_default: true&#x60;, clears &#x60;is_default&#x60; on any other plan of the same &#x60;kind&#x60;.  - Enforced strictly by Casbin (&#x60;x-authz: {obj: platform_plan, act: write}&#x60;). - Duplicate plan slugs return &#x60;409 Conflict&#x60;. - Supports &#x60;Idempotency-Key&#x60; header deduplication. 
+  ///
+  /// Parameters:
+  /// * [createPlatformPlanRequest] 
+  /// * [idempotencyKey] 
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [PlatformPlan] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<PlatformPlan>> createPlatformPlan({ 
+    required CreatePlatformPlanRequest createPlatformPlanRequest,
+    String? idempotencyKey,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/platform/plans';
+    final _options = Options(
+      method: r'POST',
+      headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      contentType: 'application/json',
+      validateStatus: validateStatus,
+    );
+
+    dynamic _bodyData;
+
+    try {
+      _bodyData = jsonEncode(createPlatformPlanRequest);
+
+    } catch(error, stackTrace) {
+      throw DioException(
+         requestOptions: _options.compose(
+          _dio.options,
+          _path,
+        ),
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    final _response = await _dio.request<Object>(
+      _path,
+      data: _bodyData,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    PlatformPlan? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<PlatformPlan, PlatformPlan>(rawData, 'PlatformPlan', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<PlatformPlan>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,
@@ -1232,6 +1340,102 @@ _responseData = rawData == null ? null : deserialize<PlatformBifrostProviderList
     }
 
     return Response<PlatformBifrostProviderListResponse>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// List Platform subscription plans
+  /// Returns all global subscription plans (active and archived) with live assigned &#x60;account_count&#x60;, pricing, quotas/limits, HuGo Inference eligibility, and default/public flags (&#x60;CR-033&#x60;).  - Enforced strictly by Casbin (&#x60;x-authz: {obj: platform_plan, act: read}&#x60;). - Non-Platform-Admin callers receive &#x60;403 forbidden&#x60;. 
+  ///
+  /// Parameters:
+  /// * [status] - Optional lifecycle filter (`all`, `active`, or `archived`; defaults to `all`).
+  /// * [kind] - Optional account kind filter (`all`, `personal`, or `org`; defaults to `all`).
+  /// * [cursor] 
+  /// * [limit] 
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [PlatformPlanListResponse] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<PlatformPlanListResponse>> listPlatformPlans({ 
+    String? status,
+    String? kind,
+    String? cursor,
+    int? limit = 50,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/platform/plans';
+    final _options = Options(
+      method: r'GET',
+      headers: <String, dynamic>{
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      validateStatus: validateStatus,
+    );
+
+    final _queryParameters = <String, dynamic>{
+      if (status != null) r'status': status,
+      if (kind != null) r'kind': kind,
+      if (cursor != null) r'cursor': cursor,
+      if (limit != null) r'limit': limit,
+    };
+
+    final _response = await _dio.request<Object>(
+      _path,
+      options: _options,
+      queryParameters: _queryParameters,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    PlatformPlanListResponse? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<PlatformPlanListResponse, PlatformPlanListResponse>(rawData, 'PlatformPlanListResponse', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<PlatformPlanListResponse>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,
@@ -3472,6 +3676,112 @@ _responseData = rawData == null ? null : deserialize<PlatformAdminRecord, Platfo
     }
 
     return Response<PlatformAdminRecord>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// Update a Platform subscription plan
+  /// Updates an existing global subscription plan&#39;s display name, description, pricing, quotas/limits, HuGo Inference eligibility, default/public flags, or lifecycle status (&#x60;active&#x60; / &#x60;archived&#x60;), recording a hash-chained &#x60;audit_events&#x60; row (&#x60;CR-033&#x60;). Plans referenced by accounts are never destructively deleted and can be archived or reactivated cleanly. When &#x60;is_default: true&#x60; is set, clears &#x60;is_default&#x60; on any other plan of the same &#x60;kind&#x60;.  - Enforced strictly by Casbin (&#x60;x-authz: {obj: platform_plan, act: write}&#x60;). - Unknown plan IDs return &#x60;404 Not Found&#x60;. - Supports &#x60;Idempotency-Key&#x60; header deduplication. 
+  ///
+  /// Parameters:
+  /// * [planId] - Stable plan identifier / slug (e.g. `free`, `pro`, `team`).
+  /// * [updatePlatformPlanRequest] 
+  /// * [idempotencyKey] 
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [PlatformPlan] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<PlatformPlan>> updatePlatformPlan({ 
+    required String planId,
+    required UpdatePlatformPlanRequest updatePlatformPlanRequest,
+    String? idempotencyKey,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/platform/plans/{planId}'.replaceAll('{' r'planId' '}', Uri.encodeComponent(planId.toString()),);
+    final _options = Options(
+      method: r'PATCH',
+      headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      contentType: 'application/json',
+      validateStatus: validateStatus,
+    );
+
+    dynamic _bodyData;
+
+    try {
+      _bodyData = jsonEncode(updatePlatformPlanRequest);
+
+    } catch(error, stackTrace) {
+      throw DioException(
+         requestOptions: _options.compose(
+          _dio.options,
+          _path,
+        ),
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    final _response = await _dio.request<Object>(
+      _path,
+      data: _bodyData,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    PlatformPlan? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<PlatformPlan, PlatformPlan>(rawData, 'PlatformPlan', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<PlatformPlan>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,

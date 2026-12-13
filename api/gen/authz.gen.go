@@ -328,6 +328,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Obj:         "platform_admin",
 		Act:         "write",
 	},
+	"createPlatformPlan": {
+		OperationID: "createPlatformPlan",
+		Method:      "POST",
+		Path:        "/api/v1/platform/plans",
+		Obj:         "platform_plan",
+		Act:         "write",
+	},
 	"createPlatformSecret": {
 		OperationID: "createPlatformSecret",
 		Method:      "POST",
@@ -1397,6 +1404,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Method:      "GET",
 		Path:        "/api/v1/platform/bifrost/providers",
 		Obj:         "platform_bifrost",
+		Act:         "read",
+	},
+	"listPlatformPlans": {
+		OperationID: "listPlatformPlans",
+		Method:      "GET",
+		Path:        "/api/v1/platform/plans",
+		Obj:         "platform_plan",
 		Act:         "read",
 	},
 	"listPlatformPromptOverrides": {
@@ -2505,6 +2519,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Obj:         "platform_admin",
 		Act:         "write",
 	},
+	"updatePlatformPlan": {
+		OperationID: "updatePlatformPlan",
+		Method:      "PATCH",
+		Path:        "/api/v1/platform/plans/{planId}",
+		Obj:         "platform_plan",
+		Act:         "write",
+	},
 	"updatePlugin": {
 		OperationID: "updatePlugin",
 		Method:      "POST",
@@ -2966,6 +2987,9 @@ var operationAuthzByRoute = map[routeAuthzKey]OperationAuthz{
 	{method: "POST", path: "/api/v1/platform/otel/restart"}:                                        OperationAuthzTable["restartPlatformOtel"],
 	{method: "GET", path: "/api/v1/platform/otel/status"}:                                          OperationAuthzTable["getPlatformOtelStatus"],
 	{method: "POST", path: "/api/v1/platform/otel/validate"}:                                       OperationAuthzTable["validatePlatformOtelConfig"],
+	{method: "GET", path: "/api/v1/platform/plans"}:                                                OperationAuthzTable["listPlatformPlans"],
+	{method: "POST", path: "/api/v1/platform/plans"}:                                               OperationAuthzTable["createPlatformPlan"],
+	{method: "PATCH", path: "/api/v1/platform/plans/{planId}"}:                                     OperationAuthzTable["updatePlatformPlan"],
 	{method: "GET", path: "/api/v1/platform/prompt-overrides"}:                                     OperationAuthzTable["listPlatformPromptOverrides"],
 	{method: "PUT", path: "/api/v1/platform/prompt-overrides/{slotId}"}:                            OperationAuthzTable["putPlatformPromptOverride"],
 	{method: "GET", path: "/api/v1/platform/secrets"}:                                              OperationAuthzTable["listPlatformSecrets"],

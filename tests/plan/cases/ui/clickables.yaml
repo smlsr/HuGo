@@ -2,17 +2,17 @@ clickables:
 - screen: S01
   route: /login
   testid: login-identifier-input
-  expect: accepts username or email for password sign-in
+  expect: accepts username or email for first-party password sign-in (`CR-022`)
   persona: owner@acme.test
 - screen: S01
   route: /login
   testid: login-password-input
-  expect: accepts password for password sign-in
+  expect: accepts password for first-party password sign-in (`CR-022`)
   persona: owner@acme.test
 - screen: S01
   route: /login
   testid: login-password-submit
-  expect: signs in with username or email and password and opens the roster or workspace chooser
+  expect: submits `POST /api/v1/auth/password/login`, issuing a session (`200`) or multi-account chooser (`202`) without refreshing on `401` (`CR-022`)
   persona: owner@acme.test
 - screen: S01
   route: /login
@@ -1764,6 +1764,46 @@ clickables:
   testid: routine-attachments-save
   expect: merges uploaded files with existing standing files (max 20) and saves via `putRoutineAttachments` (gated on `attachment:write`)
   persona: owner@acme.test
+- screen: S52
+  route: /admin/platform/plans
+  testid: platform-plans-create
+  expect: opens the Create Plan form modal with slug, display name, description, tier/kind, pricing, quotas, HuGo Inference toggle, and default/public flags (hidden without `platform_plan:write`)
+  persona: operator@hugo.test
+- screen: S52
+  route: /admin/platform/plans
+  testid: platform-plans-filter
+  expect: filters plans by display name, slug/code, tier, or description
+  persona: operator@hugo.test
+- screen: S52
+  route: /admin/platform/plans
+  testid: platform-plans-status-filter
+  expect: filters plans by lifecycle status (`all`, `active`, `archived`)
+  persona: operator@hugo.test
+- screen: S52
+  route: /admin/platform/plans
+  testid: platform-plan-edit-<id>
+  expect: opens the Edit Plan form pre-filled with the selected plan's display name, pricing, quotas, and status/default flags (hidden without `platform_plan:write`)
+  persona: operator@hugo.test
+- screen: S52
+  route: /admin/platform/plans
+  testid: platform-plan-toggle-status-<id>
+  expect: archives or activates the selected plan via `updatePlatformPlan` without deleting plans referenced by accounts and updates its visible status pill (hidden without `platform_plan:write`)
+  persona: operator@hugo.test
+- screen: S52
+  route: /admin/platform/plans
+  testid: platform-plan-id-toggle-<id>
+  expect: 'toggles and pins the monospace `ID: <id>` readout next to the plan''s display name (reverts on second click, Escape, or outside click)'
+  persona: operator@hugo.test
+- screen: S52
+  route: /admin/platform/plans
+  testid: platform-plan-form-submit
+  expect: validates and saves the Create or Edit Plan form via `createPlatformPlan` or `updatePlatformPlan` and refreshes the plan catalog
+  persona: operator@hugo.test
+- screen: S52
+  route: /admin/platform/plans
+  testid: platform-plan-form-cancel
+  expect: closes the Create or Edit Plan form without saving changes
+  persona: operator@hugo.test
 - screen: S05
   route: /bots/:botId/panel
   testid: bot-handle-edit

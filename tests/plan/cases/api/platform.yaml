@@ -983,3 +983,92 @@ cases:
     expected_json:
       code: validation_failed
     validate_schema: true
+
+  - id: platform-list-platform-plans
+    name: List Platform subscription plans with live account counts and quotas (operator only)
+    operationId: listPlatformPlans
+    area: platform
+    tags: [platform, CR-033, AC-1, AC-2]
+    method: GET
+    path: /api/v1/platform/plans
+    headers:
+      X-Hugo-Account: acme
+    allow:
+      - operator
+    deny:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    cross_tenant: "404"
+
+  - id: platform-create-platform-plan
+    name: Create Platform subscription plan with quotas and audit event (operator only)
+    operationId: createPlatformPlan
+    area: platform
+    tags: [platform, CR-033, AC-1, AC-3]
+    method: POST
+    path: /api/v1/platform/plans
+    headers:
+      X-Hugo-Account: acme
+    body:
+      slug: scale
+      display_name: Scale
+      description: High-throughput organization tier
+      kind: org
+      tier: scale
+      price_cents: 19900
+      currency: USD
+      billing_interval: month
+      status: active
+      is_default: false
+      is_public: true
+      quotas:
+        max_bots: 100
+        max_seats: 50
+        max_companions: 25
+        max_always_on: 10
+        computer_hours_per_mo: 1000
+        max_routines_per_bot: 150
+        monthly_token_limit: 50000000
+        monthly_spend_limit_usd: 500
+        inference_credit_usd: 500
+        storage_gb: 500
+        allowed_sizes: [small, standard, large]
+        allowed_providers: [docker, e2b, fly]
+        hugo_inference_enabled: true
+    allow:
+      - operator
+    deny:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    cross_tenant: "404"
+
+  - id: platform-update-platform-plan
+    name: Update or archive Platform subscription plan non-destructively (operator only)
+    operationId: updatePlatformPlan
+    area: platform
+    tags: [platform, CR-033, AC-1, AC-4]
+    method: PATCH
+    path: /api/v1/platform/plans/{planId}
+    headers:
+      X-Hugo-Account: acme
+    path_params:
+      planId: pro
+    body:
+      display_name: Pro
+      price_cents: 2900
+      status: active
+    allow:
+      - operator
+    deny:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    cross_tenant: "404"

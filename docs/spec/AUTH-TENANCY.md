@@ -123,6 +123,8 @@ Device-link invariants (`AUTH-DEVICE-CRED`, `internal/auth/devices`):
 | `platform_otel` | `admin` | deny | deny | deny | deny | deny | allow | reloadPlatformOtelConfig, restartPlatformOtel |
 | `platform_otel` | `read` | deny | deny | deny | deny | deny | allow | getPlatformOtelStatus, getPlatformOtelConfig |
 | `platform_otel` | `write` | deny | deny | deny | deny | deny | allow | putPlatformOtelConfig, validatePlatformOtelConfig |
+| `platform_plan` | `read` | deny | deny | deny | deny | deny | allow | listPlatformPlans (CR-033) |
+| `platform_plan` | `write` | deny | deny | deny | deny | deny | allow | createPlatformPlan, updatePlatformPlan (CR-033) |
 | `platform_secret` | `admin` | deny | deny | deny | deny | deny | allow | revokePlatformSecret |
 | `platform_secret` | `read` | deny | deny | deny | deny | deny | allow | listPlatformSecrets |
 | `platform_secret` | `write` | deny | deny | deny | deny | deny | allow | createPlatformSecret, rotatePlatformSecret |

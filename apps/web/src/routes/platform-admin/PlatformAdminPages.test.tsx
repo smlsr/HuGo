@@ -132,6 +132,7 @@ describe('CAP-PLAT-ADMIN-WEB S39-S43 Platform Admin Screens', () => {
     expect(screen.queryByTestId('nav-platform-secrets')).not.toBeInTheDocument();
     expect(screen.queryByTestId('nav-platform-otel')).not.toBeInTheDocument();
     expect(screen.queryByTestId('nav-platform-bifrost')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('nav-platform-plans')).not.toBeInTheDocument();
     view.unmount();
 
     // Direct render without platform permissions renders denied state with zero mutation buttons
