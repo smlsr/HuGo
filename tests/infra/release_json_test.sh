@@ -506,6 +506,9 @@ test_AC2_mismatched_version_build_arg_fails_at_assert_line() {
   assert_contains "$go_ignore" "!cmd/**" "go.Dockerfile.dockerignore allow-lists cmd/"
   assert_contains "$go_ignore" "!fixtures/data/**" "go.Dockerfile.dockerignore allow-lists fixtures/data/"
   assert_contains "$go_ignore" "!HUGO/reference/ssokit/ssokit/**" "go.Dockerfile.dockerignore allow-lists HUGO/reference/ssokit/ssokit/"
+  assert_contains "$go_df" "FROM --platform=\$BUILDPLATFORM golang:" "go.Dockerfile uses native BUILDPLATFORM cross-compilation"
+  assert_contains "$go_df" "--mount=type=cache,id=hugo-go-mod,target=/go/pkg/mod" "go.Dockerfile shares BuildKit Go module cache mount"
+  assert_contains "$go_df" "--mount=type=cache,id=hugo-go-build,target=/root/.cache/go-build" "go.Dockerfile shares BuildKit Go build cache mount"
   assert_contains "$go_df" "COPY . ." "go.Dockerfile copies allow-listed build context"
   assert_contains "$go_df" 'ln -s app "/out/usr/local/bin/${BIN}"' "go.Dockerfile creates /usr/local/bin/\${BIN} symlink"
   assert_contains "$go_df" "COPY --from=build /out/usr/local/bin/ /usr/local/bin/" "go.Dockerfile copies /usr/local/bin/ into runtime"
@@ -518,6 +521,8 @@ test_AC2_mismatched_version_build_arg_fails_at_assert_line() {
   assert_contains "$go_df" 'org.opencontainers.image.version="${VERSION}"' "go.Dockerfile OCI version label"
   assert_contains "$go_df" 'org.opencontainers.image.revision="${COMMIT_HASH}"' "go.Dockerfile OCI revision label"
   assert_contains "$go_df" 'org.opencontainers.image.created="${BUILD_DATE}"' "go.Dockerfile OCI created label"
+  assert_contains "$web_df" "FROM --platform=\$BUILDPLATFORM node:" "web.Dockerfile uses native BUILDPLATFORM for static web bundle"
+  assert_contains "$web_df" "--mount=type=cache,id=hugo-pnpm-store,target=/root/.local/share/pnpm/store" "web.Dockerfile shares BuildKit pnpm store cache mount"
   assert_contains "$web_df" 'test "$(scripts/buildinfo.sh --version)" = "$VERSION"' "web.Dockerfile version assert"
 
   # 2. Extract the exact RUN script from deploy/docker/go.Dockerfile and execute it inside
@@ -545,7 +550,7 @@ test_AC2_mismatched_version_build_arg_fails_at_assert_line() {
 
   local run_script="${work}/go-dockerfile-run.sh"
   python3 - "$GO_DOCKERFILE" "$run_script" <<'PY'
-import sys
+import re, sys
 lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
 buf = []
 in_run = False
@@ -561,7 +566,20 @@ for line in lines:
             break
 if not buf:
     sys.exit("failed to extract RUN block from go.Dockerfile")
-script = "\n".join(buf)
+# Strip leading BuildKit --mount=... directives so the verbatim shell body runs unprivileged on host.
+cleaned = []
+stripping_flags = True
+for raw in buf:
+    s = raw.strip()
+    if stripping_flags and s.startswith("--mount="):
+        continue
+    if stripping_flags:
+        s = re.sub(r"^(?:--mount=\S+\s+)+", "", raw.lstrip())
+        stripping_flags = False
+        cleaned.append(s)
+    else:
+        cleaned.append(raw)
+script = "\n".join(cleaned)
 # Redirect /out -> $OUT_DIR and /src -> $PWD so we execute the verbatim Dockerfile logic unprivileged.
 script = script.replace("/out/", "$OUT_DIR/").replace("/src/", "$PWD/")
 with open(sys.argv[2], "w", encoding="utf-8") as f:
@@ -1126,10 +1144,136 @@ except ImportError:
 PY
 }
 
+# AC-5 (CR-025): Parallel multi-image builds (`IMAGE_BUILD_JOBS` / `--jobs N`) overlap concurrently,
+# produce identical deterministic release.json, reject invalid --jobs values, and fail closed without
+# writing partial release.json when any concurrent build fails.
+test_AC5_cr025_parallel_image_builds() {
+  local work="${TMP_ROOT}/ac5-parallel"
+  local fake_bin="${work}/bin" state="${work}/state"
+  mkdir -p "$work" "$fake_bin" "$state"
+  local timing_log="${state}/timing.log"
+  : > "$timing_log"
+
+  cat > "${fake_bin}/docker" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+sub="\${1:-}"; shift || true
+[ "\$sub" = "build" ] || exit 91
+tag="" iid_file=""
+while [ \$# -gt 0 ]; do
+  case "\$1" in
+    --tag|-t) tag="\$2"; shift 2 ;;
+    --iidfile) iid_file="\$2"; shift 2 ;;
+    --file|-f|--build-arg) shift 2 ;;
+    *) shift ;;
+  esac
+done
+name="\${tag##*/}"
+name="\${name%%:*}"
+if [ "\${FAKE_FAIL_IMAGE:-}" = "\$name" ]; then
+  echo "synthetic build failure for \$name" >&2
+  exit 13
+fi
+printf 'start %s %s\n' "\$name" "\$(date +%s)" >> "${timing_log}"
+sleep 1
+printf 'end %s %s\n' "\$name" "\$(date +%s)" >> "${timing_log}"
+digest="\$(printf 'par|%s' "\$tag" | sha256sum | awk '{print "sha256:" \$1}')"
+printf '%s\n' "\$digest" > "\$iid_file"
+EOF
+  chmod +x "${fake_bin}/docker"
+
+  local out_par="${work}/release-par.json"
+  local out_seq="${work}/release-seq.json"
+
+  # 1. Parallel run with --jobs 4 overlaps all 4 images in ~1s instead of >=4s.
+  run_clean_env PATH="${fake_bin}:$PATH" DOCKER_BIN="${fake_bin}/docker" \
+    bash "$IMAGES_SCRIPT" --no-push --jobs 4 \
+      --images "hugo-cloud,hugod,hugo-boxd,web" \
+      --out "$out_par" >/dev/null
+  [ -f "$out_par" ] || fail "parallel images.sh did not write release.json"
+  python3 - "$timing_log" "$out_par" <<'PY'
+import json, sys
+starts, ends = {}, {}
+for line in open(sys.argv[1], encoding="utf-8"):
+    act, name, ts = line.strip().split()
+    (starts if act == "start" else ends)[name] = int(ts)
+assert set(starts) == {"hugo-cloud", "hugod", "hugo-boxd", "web"}, starts
+assert max(starts.values()) <= min(ends.values()), f"expected parallel overlap across 4 images: starts={starts} ends={ends}"
+doc = json.load(open(sys.argv[2], encoding="utf-8"))
+assert sorted(doc["images"].keys()) == ["hugo-boxd", "hugo-cloud", "hugod", "web"], doc["images"]
+PY
+
+  # 2. Sequential --jobs 1 produces identical image digests map.
+  run_clean_env PATH="${fake_bin}:$PATH" DOCKER_BIN="${fake_bin}/docker" \
+    bash "$IMAGES_SCRIPT" --no-push --jobs 1 \
+      --images "hugo-cloud,hugod,hugo-boxd,web" \
+      --out "$out_seq" >/dev/null
+  python3 - "$out_par" "$out_seq" <<'PY'
+import json, sys
+a, b = json.load(open(sys.argv[1])), json.load(open(sys.argv[2]))
+assert a["images"] == b["images"], f"parallel vs sequential release.json mismatch: {a['images']} != {b['images']}"
+PY
+
+  # 3. Fail-closed on concurrent image error: non-zero exit AND no release.json written.
+  local out_fail="${work}/release-fail.json" fail_rc=0 fail_err=""
+  set +e
+  fail_err="$(run_clean_env PATH="${fake_bin}:$PATH" DOCKER_BIN="${fake_bin}/docker" FAKE_FAIL_IMAGE="hugod" \
+    bash "$IMAGES_SCRIPT" --no-push --jobs 4 --images "hugo-cloud,hugod,web" --out "$out_fail" 2>&1)"
+  fail_rc=$?
+  set -e
+  assert_eq "$fail_rc" "13" "parallel failure exit code"
+  assert_contains "$fail_err" "synthetic build failure for hugod" "parallel failure prints failing image log"
+  [ ! -e "$out_fail" ] || fail "release.json must not be written when a parallel image build fails"
+
+  # 4. Invalid --jobs / IMAGE_BUILD_CONCURRENCY values exit 2.
+  local bad_rc=0
+  for bad in 0 -1 abc; do
+    set +e
+    run_clean_env PATH="${fake_bin}:$PATH" DOCKER_BIN="${fake_bin}/docker" \
+      bash "$IMAGES_SCRIPT" --no-push --jobs "$bad" --images "web" --out "${work}/bad.json" >/dev/null 2>&1
+    bad_rc=$?
+    set -e
+    assert_eq "$bad_rc" "2" "invalid --jobs=${bad} must exit 2"
+  done
+
+  set +e
+  run_clean_env PATH="${fake_bin}:$PATH" DOCKER_BIN="${fake_bin}/docker" IMAGE_BUILD_CONCURRENCY="0" \
+    bash "$IMAGES_SCRIPT" --no-push --images "web" --out "${work}/bad-conc.json" >/dev/null 2>&1
+  bad_rc=$?
+  set -e
+  assert_eq "$bad_rc" "2" "invalid IMAGE_BUILD_CONCURRENCY=0 must exit 2"
+
+  # 5. Disk-aware concurrency auto-scaling (CR-025 live dev-deploy telemetry):
+  #    - < 25 GiB free disk (e.g. 14 GiB GitHub ubuntu-latest) auto-caps to 2.
+  #    - < 10 GiB free disk auto-caps to 1.
+  #    - >= 25 GiB free disk defaults to 4.
+  #    - Explicit IMAGE_BUILD_CONCURRENCY / --jobs overrides disk auto-cap.
+  local disk14_out disk8_out disk60_out override_out
+  disk14_out="$(run_clean_env PATH="${fake_bin}:$PATH" DOCKER_BIN="${fake_bin}/docker" HUGO_IMAGES_FREE_DISK_GB=14 \
+    bash "$IMAGES_SCRIPT" --no-push --images "hugo-cloud,hugod,web" --out "${work}/disk14.json" 2>&1)"
+  assert_contains "$disk14_out" "auto-capping concurrency to 2" "14 GiB free disk auto-caps to 2"
+  assert_contains "$disk14_out" "(jobs=2," "14 GiB free disk runs jobs=2"
+
+  disk8_out="$(run_clean_env PATH="${fake_bin}:$PATH" DOCKER_BIN="${fake_bin}/docker" HUGO_IMAGES_FREE_DISK_GB=8 \
+    bash "$IMAGES_SCRIPT" --no-push --images "hugo-cloud,hugod" --out "${work}/disk8.json" 2>&1)"
+  assert_contains "$disk8_out" "auto-capping concurrency to 1" "8 GiB free disk auto-caps to 1"
+  assert_not_contains "$disk8_out" "concurrently" "jobs=1 runs sequentially"
+
+  disk60_out="$(run_clean_env PATH="${fake_bin}:$PATH" DOCKER_BIN="${fake_bin}/docker" HUGO_IMAGES_FREE_DISK_GB=60 \
+    bash "$IMAGES_SCRIPT" --no-push --images "hugo-cloud,hugod,web" --out "${work}/disk60.json" 2>&1)"
+  assert_contains "$disk60_out" "(jobs=4," "60 GiB free disk defaults to jobs=4"
+
+  override_out="$(run_clean_env PATH="${fake_bin}:$PATH" DOCKER_BIN="${fake_bin}/docker" HUGO_IMAGES_FREE_DISK_GB=14 IMAGE_BUILD_CONCURRENCY=3 \
+    bash "$IMAGES_SCRIPT" --no-push --images "hugo-cloud,hugod,web" --out "${work}/override.json" 2>&1)"
+  assert_not_contains "$override_out" "auto-capping" "explicit IMAGE_BUILD_CONCURRENCY skips disk auto-cap"
+  assert_contains "$override_out" "(jobs=3," "explicit IMAGE_BUILD_CONCURRENCY=3 honored"
+}
+
 run_test test_AC1_images_build_push_sign_and_index_resolve_by_hash
 run_test test_AC2_mismatched_version_build_arg_fails_at_assert_line
 run_test test_AC3_index_refuses_overwrite_on_duplicate_commit_and_prints_existing_version
 run_test test_AC4_clean_checkout_contracts_workflow_and_make_hygiene
+run_test test_AC5_cr025_parallel_image_builds
 
 if [ "$FAIL" -ne 0 ]; then
   printf 'FAILED (%d passed, %d failed)\n' "$PASS" "$FAIL" >&2

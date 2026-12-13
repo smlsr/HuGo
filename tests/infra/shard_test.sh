@@ -134,35 +134,59 @@ test_AC1_mcp_only_pr_schedules_go_bot_and_spec_only() {
   git -C "$repo" commit -q -m "feat(mcp): add ping helper"
 
   segs_json="$(cd "$repo" && bash scripts/ci/affected.sh --base origin/main --committed-only --json)"
+  # Run once under default Cloud Build backend (<=16 unpacked/sharded lanes) AND once under
+  # GitHub fallback backend (<=4 combined lanes).
+  local out_file_gh="${repo}/github_output_gh.txt"
   (
     cd "$repo"
     HUGO_SKIP_CI="" INPUT_HUGO_SKIP_CI="" PR_BODY="" PR_LABELS_JSON="[]" \
       python3 "$py_script" "origin/main" "$segs_json" "$out_file" >/dev/null
   )
+  (
+    cd "$repo"
+    VAR_CI_BACKEND="github" HUGO_SKIP_CI="" INPUT_HUGO_SKIP_CI="" PR_BODY="" PR_LABELS_JSON="[]" \
+      python3 "$py_script" "origin/main" "$segs_json" "$out_file_gh" >/dev/null
+  )
 
-  python3 - "$out_file" "$FAST_YML" "$SEGMENT_YML" "$MERGE_QUEUE_YML" <<'PYEOF'
+  python3 - "$out_file" "$out_file_gh" "$FAST_YML" "$SEGMENT_YML" "$MERGE_QUEUE_YML" <<'PYEOF'
 import json, sys, yaml
 import re
 
-out_path, fast_path, seg_path, mq_path = sys.argv[1:5]
+out_path, out_gh_path, fast_path, seg_path, mq_path = sys.argv[1:6]
 kv = {}
 for line in open(out_path, encoding="utf-8"):
     if "=" in line:
         k, v = line.rstrip("\n").split("=", 1)
         kv[k] = v
+kv_gh = {}
+for line in open(out_gh_path, encoding="utf-8"):
+    if "=" in line:
+        k, v = line.rstrip("\n").split("=", 1)
+        kv_gh[k] = v
 
 segments = json.loads(kv["segments"])
 assert segments == ["go-bot", "spec"], f"expected ['go-bot', 'spec'], got {segments}"
 assert kv["run_spec"] == "true", f"expected inline spec execution, got {kv.get('run_spec')!r}"
+assert kv["ci_backend"] == "cloudbuild", f"expected default ci_backend=cloudbuild, got {kv.get('ci_backend')!r}"
 assert json.loads(kv["changed_go_dirs"]) == ["internal/mcp"], f"unexpected changed_go_dirs: {kv.get('changed_go_dirs')!r}"
 
-matrix = json.loads(kv["matrix"])
-assert len(matrix) == 2, f"mcp-only PR must adaptively scale to 2 go-bot shards (not 8+1), got {len(matrix)}: {matrix}"
+# Cloud Build mode (CR-025): single heavy segment scales to 4 parallel shards across 32 vCPUs.
+matrix_cb = json.loads(kv["matrix"])
+assert len(matrix_cb) == 4, f"mcp-only PR on cloudbuild must scale to 4 go-bot shards, got {len(matrix_cb)}: {matrix_cb}"
+cb_entries = [e for lane in matrix_cb for e in json.loads(lane["segments_json"])]
+assert sorted(e["shard"] for e in cb_entries) == [1, 2, 3, 4]
+assert all(e["segment"] == "go-bot" and e["kind"] == "go" and e["total_shards"] == 4 for e in cb_entries)
+assert kv["has_segments"] == "true"
+
+# GitHub fallback mode: single shardable segment still adapts to 2 go-bot shards (<=4 runner lanes).
+assert kv_gh["ci_backend"] == "github"
+matrix = json.loads(kv_gh["matrix"])
+assert len(matrix) == 2, f"mcp-only PR on github fallback must adaptively scale to 2 go-bot shards, got {len(matrix)}: {matrix}"
 lane_entries = [e for lane in matrix for e in json.loads(lane["segments_json"])]
 assert sorted(e["shard"] for e in lane_entries) == [1, 2]
 assert all(e["segment"] == "go-bot" and e["kind"] == "go" and e["total_shards"] == 2 for e in lane_entries)
 assert all(lane["kinds_csv"] == ",go," and lane["segments_csv"] == ",go-bot," and lane["timeout_minutes"] == 18 for lane in matrix)
-assert kv["has_segments"] == "true"
+assert kv_gh["has_segments"] == "true"
 
 fast = yaml.safe_load(open(fast_path, encoding="utf-8"))
 fast_on = fast.get("on") if "on" in fast else fast.get(True)
@@ -260,59 +284,73 @@ assert mq["merge_queue"]["max_entries_to_merge"] == 10
 assert mq["required_status_checks"]["contexts"] == ["fast-required"]
 PYEOF
 
-  # Also verify:
-  #  - docs-only PR (spec only) runs spec inline in `plan` with 0 downstream runner lanes
-  #  - infra-only PR keeps infra single-shard on the PR fast path with spec inline
-  #  - all-10-segments PR packs into AT MOST 4 combined runner lanes covering every non-spec segment
+  # Also verify BOTH backends:
+  #  - GitHub fallback (`VAR_CI_BACKEND=github`): <=4 lanes (docs=0, infra=1, flutter=1, go.mod=2, go.mod+infra=3, all-10<=4)
+  #  - Cloud Build default (`CR-025`): <=16 unpacked/sharded concurrent lanes (docs=0, flutter=1, infra=4, go.mod=14, all-10=16)
   local docs_segs_json docs_out="${repo}/github_output_docs.txt"
   docs_segs_json="$(cd "$repo" && bash scripts/ci/affected.sh --json --files docs/spec/DOMAIN-FLOWS.md)"
   (
     cd "$repo"
-    HUGO_SKIP_CI="" INPUT_HUGO_SKIP_CI="" PR_BODY="" PR_LABELS_JSON="[]" \
+    VAR_CI_BACKEND="github" HUGO_SKIP_CI="" INPUT_HUGO_SKIP_CI="" PR_BODY="" PR_LABELS_JSON="[]" \
       python3 "$py_script" "origin/main" "$docs_segs_json" "$docs_out" >/dev/null
   )
 
-  local infra_segs_json infra_out_file="${repo}/github_output_infra.txt"
+  local infra_segs_json infra_out_file="${repo}/github_output_infra.txt" infra_out_cb="${repo}/github_output_infra_cb.txt"
   infra_segs_json="$(cd "$repo" && bash scripts/ci/affected.sh --json --files scripts/ci/infra-segment.sh)"
   (
     cd "$repo"
-    HUGO_SKIP_CI="" INPUT_HUGO_SKIP_CI="" PR_BODY="" PR_LABELS_JSON="[]" \
+    VAR_CI_BACKEND="github" HUGO_SKIP_CI="" INPUT_HUGO_SKIP_CI="" PR_BODY="" PR_LABELS_JSON="[]" \
       python3 "$py_script" "origin/main" "$infra_segs_json" "$infra_out_file" >/dev/null
   )
-
-  local all_segs_json all_out_file="${repo}/github_output_all.txt"
-  all_segs_json="$(cd "$repo" && bash scripts/ci/affected.sh --all --json)"
   (
     cd "$repo"
     HUGO_SKIP_CI="" INPUT_HUGO_SKIP_CI="" PR_BODY="" PR_LABELS_JSON="[]" \
+      python3 "$py_script" "origin/main" "$infra_segs_json" "$infra_out_cb" >/dev/null
+  )
+
+  local all_segs_json all_out_file="${repo}/github_output_all.txt" all_out_cb="${repo}/github_output_all_cb.txt"
+  all_segs_json="$(cd "$repo" && bash scripts/ci/affected.sh --all --json)"
+  (
+    cd "$repo"
+    VAR_CI_BACKEND="github" HUGO_SKIP_CI="" INPUT_HUGO_SKIP_CI="" PR_BODY="" PR_LABELS_JSON="[]" \
       python3 "$py_script" "origin/main" "$all_segs_json" "$all_out_file" >/dev/null
+  )
+  (
+    cd "$repo"
+    HUGO_SKIP_CI="" INPUT_HUGO_SKIP_CI="" PR_BODY="" PR_LABELS_JSON="[]" \
+      python3 "$py_script" "origin/main" "$all_segs_json" "$all_out_cb" >/dev/null
   )
 
   local flutter_segs_json flutter_out="${repo}/github_output_flutter.txt"
   flutter_segs_json="$(cd "$repo" && bash scripts/ci/affected.sh --json --files apps/hugo_app/lib/main.dart)"
   (
     cd "$repo"
-    HUGO_SKIP_CI="" INPUT_HUGO_SKIP_CI="" PR_BODY="" PR_LABELS_JSON="[]" \
+    VAR_CI_BACKEND="github" HUGO_SKIP_CI="" INPUT_HUGO_SKIP_CI="" PR_BODY="" PR_LABELS_JSON="[]" \
       python3 "$py_script" "origin/main" "$flutter_segs_json" "$flutter_out" >/dev/null
   )
 
-  local gomod_segs_json gomod_out="${repo}/github_output_gomod.txt"
+  local gomod_segs_json gomod_out="${repo}/github_output_gomod.txt" gomod_out_cb="${repo}/github_output_gomod_cb.txt"
   gomod_segs_json="$(cd "$repo" && bash scripts/ci/affected.sh --json --files go.mod)"
   (
     cd "$repo"
-    HUGO_SKIP_CI="" INPUT_HUGO_SKIP_CI="" PR_BODY="" PR_LABELS_JSON="[]" \
+    VAR_CI_BACKEND="github" HUGO_SKIP_CI="" INPUT_HUGO_SKIP_CI="" PR_BODY="" PR_LABELS_JSON="[]" \
       python3 "$py_script" "origin/main" "$gomod_segs_json" "$gomod_out" >/dev/null
+  )
+  (
+    cd "$repo"
+    HUGO_SKIP_CI="" INPUT_HUGO_SKIP_CI="" PR_BODY="" PR_LABELS_JSON="[]" \
+      python3 "$py_script" "origin/main" "$gomod_segs_json" "$gomod_out_cb" >/dev/null
   )
 
   local gomod_infra_segs_json gomod_infra_out="${repo}/github_output_gomod_infra.txt"
   gomod_infra_segs_json="$(cd "$repo" && bash scripts/ci/affected.sh --json --files go.mod scripts/ci/infra-segment.sh)"
   (
     cd "$repo"
-    HUGO_SKIP_CI="" INPUT_HUGO_SKIP_CI="" PR_BODY="" PR_LABELS_JSON="[]" \
+    VAR_CI_BACKEND="github" HUGO_SKIP_CI="" INPUT_HUGO_SKIP_CI="" PR_BODY="" PR_LABELS_JSON="[]" \
       python3 "$py_script" "origin/main" "$gomod_infra_segs_json" "$gomod_infra_out" >/dev/null
   )
 
-  python3 - "$docs_out" "$infra_out_file" "$all_out_file" "$flutter_out" "$gomod_out" "$gomod_infra_out" "${REPO_ROOT}/scripts/ci/plan.py" <<'PYEOF'
+  python3 - "$docs_out" "$infra_out_file" "$all_out_file" "$flutter_out" "$gomod_out" "$gomod_infra_out" "${REPO_ROOT}/scripts/ci/plan.py" "$infra_out_cb" "$all_out_cb" "$gomod_out_cb" <<'PYEOF'
 import json, sys
 
 def load_kv(path):
@@ -333,7 +371,7 @@ infra_kv = load_kv(sys.argv[2])
 assert json.loads(infra_kv["segments"]) == ["infra", "spec"]
 assert infra_kv["run_spec"] == "true"
 infra_matrix = json.loads(infra_kv["matrix"])
-assert len(infra_matrix) == 1, f"expected single-shard infra lane, got {len(infra_matrix)}: {infra_matrix}"
+assert len(infra_matrix) == 1, f"expected single-shard infra lane on github fallback, got {len(infra_matrix)}: {infra_matrix}"
 infra_entries = [e for lane in infra_matrix for e in json.loads(lane["segments_json"])]
 assert infra_entries == [{"segment": "infra", "kind": "infra", "shard": 1, "total_shards": 1}], infra_entries
 assert infra_matrix[0]["timeout_minutes"] == 25
@@ -342,7 +380,7 @@ all_kv = load_kv(sys.argv[3])
 all_segs = json.loads(all_kv["segments"])
 assert len(all_segs) == 10 and all_kv["run_spec"] == "true"
 all_matrix = json.loads(all_kv["matrix"])
-assert 1 <= len(all_matrix) <= 4, f"all-10-segments PR must cap at <=4 runner lanes, got {len(all_matrix)}: {all_matrix}"
+assert 1 <= len(all_matrix) <= 4, f"all-10-segments PR on github fallback must cap at <=4 runner lanes, got {len(all_matrix)}: {all_matrix}"
 covered = []
 all_timeouts = {}
 for lane in all_matrix:
@@ -363,16 +401,39 @@ assert len(flutter_matrix) == 1 and flutter_matrix[0]["lane"] == "flutter" and f
 
 gomod_kv = load_kv(sys.argv[5])
 gomod_matrix = json.loads(gomod_kv["matrix"])
-assert len(gomod_matrix) == 2, f"go.mod must pack into 2 pure-Go lanes, got {gomod_matrix}"
+assert len(gomod_matrix) == 2, f"go.mod on github fallback must pack into 2 pure-Go lanes, got {gomod_matrix}"
 assert all(lane["kinds_csv"] == ",go," and lane["timeout_minutes"] == 35 for lane in gomod_matrix), f"go.mod lanes must be pure Go with 35m timeout: {gomod_matrix}"
 
 gomod_infra_kv = load_kv(sys.argv[6])
 gomod_infra_matrix = json.loads(gomod_infra_kv["matrix"])
-assert len(gomod_infra_matrix) == 3, f"go.mod + infra must use 3 lanes (2 Go + 1 infra), got {gomod_infra_matrix}"
+assert len(gomod_infra_matrix) == 3, f"go.mod + infra on github fallback must use 3 lanes (2 Go + 1 infra), got {gomod_infra_matrix}"
 gi_go = [l for l in gomod_infra_matrix if l["kinds_csv"] == ",go,"]
 gi_infra = [l for l in gomod_infra_matrix if l["kinds_csv"] == ",infra,"]
 assert len(gi_go) == 2 and all(l["timeout_minutes"] == 35 for l in gi_go), f"expected 2 Go lanes @35m: {gi_go}"
 assert len(gi_infra) == 1 and gi_infra[0]["timeout_minutes"] == 25, f"expected 1 infra lane @25m: {gi_infra}"
+
+# CR-025 Cloud Build 16-lane unpacked/sharded plans:
+infra_cb = json.loads(load_kv(sys.argv[8])["matrix"])
+assert len(infra_cb) == 4, f"infra-only PR on cloudbuild must emit 4 shards, got {len(infra_cb)}: {infra_cb}"
+assert sorted(json.loads(l["segments_json"])[0]["shard"] for l in infra_cb) == [1, 2, 3, 4]
+
+all_cb = json.loads(load_kv(sys.argv[9])["matrix"])
+assert len(all_cb) == 16, f"all-10-segments PR on cloudbuild must unpack & shard into 16 lanes, got {len(all_cb)}: {all_cb}"
+# Every Cloud Build lane holds exactly 1 segment entry (zero multi-segment sequential packing).
+assert all(len(json.loads(l["segments_json"])) == 1 for l in all_cb), f"expected zero multi-segment packing on cloudbuild: {all_cb}"
+cb_by_seg = {}
+for l in all_cb:
+    e = json.loads(l["segments_json"])[0]
+    cb_by_seg.setdefault(e["segment"], []).append((e["shard"], e["total_shards"]))
+assert set(cb_by_seg.keys()) == {s for s in all_segs if s != "spec"}, f"cloudbuild plan missing segments: {cb_by_seg}"
+for seg, shards in cb_by_seg.items():
+    tot = shards[0][1]
+    assert sorted(s for s, _ in shards) == list(range(1, tot + 1)), f"broken shard coverage for {seg}: {shards}"
+assert len(cb_by_seg["go-cloud"]) == 4 and len(cb_by_seg["go-bot"]) == 2 and len(cb_by_seg["web"]) == 2 and len(cb_by_seg["infra"]) == 2 and len(cb_by_seg["go-core"]) == 2, cb_by_seg
+
+gomod_cb = json.loads(load_kv(sys.argv[10])["matrix"])
+assert len(gomod_cb) == 14, f"go.mod on cloudbuild must unpack & shard into 14 pure-Go lanes, got {len(gomod_cb)}: {gomod_cb}"
+assert all(len(json.loads(l["segments_json"])) == 1 and l["kinds_csv"] == ",go," for l in gomod_cb)
 
 import importlib.util
 _plan_spec = importlib.util.spec_from_file_location("ci_plan", sys.argv[7])

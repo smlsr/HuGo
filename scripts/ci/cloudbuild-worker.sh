@@ -24,6 +24,10 @@ PLAN_URI="${CLOUDBUILD_PLAN_URI:-}"
 SAVE_CACHE="${CLOUDBUILD_SAVE_CACHE:-true}"
 SKIP_TOOL_SETUP="${CLOUDBUILD_SKIP_TOOL_SETUP:-0}"
 MAX_PARALLEL="${CLOUDBUILD_MAX_PARALLEL:-8}"
+if ! [[ "$MAX_PARALLEL" =~ ^[1-9][0-9]*$ ]]; then
+  MAX_PARALLEL=8
+fi
+UNPACK_LANES="${CLOUDBUILD_UNPACK_LANES:-1}"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -373,6 +377,10 @@ save_gcs_cache() {
 GO_SUM_HASH="$(hash_files_short go.sum)"
 PNPM_LOCK_HASH="$(hash_files_short pnpm-lock.yaml)"
 PUBSPEC_HASH="$(hash_files_short apps/hugo_app/pubspec.lock packages/hugo_api/pubspec.lock packages/hugo_ui/pubspec.lock packages/hugo_chat/pubspec.lock)"
+BASE_SHORT_SHA="$(git -C "$REPO_ROOT" rev-parse --short=12 "${PLAN_BASE_REF:-origin/main}^{commit}" 2>/dev/null || printf 'none')"
+if ! [[ "$BASE_SHORT_SHA" =~ ^[0-9a-f]{7,40}$ ]]; then
+  BASE_SHORT_SHA="none"
+fi
 
 TOOLS_GO_FRESH=0
 TOOLS_NODE_FRESH=0
@@ -457,9 +465,15 @@ setup_toolchains_and_caches() {
     ) &
     restore_pids+=($!)
     (
-      restore_gcs_cache "go-build" "$GOCACHE" \
-        "go-build-v1-${GO_SUM_HASH}.${ext}" \
-        "go-build-v1-latest.${ext}" || true
+      go_build_keys=()
+      if [ "${BASE_SHORT_SHA:-none}" != "none" ]; then
+        go_build_keys+=("go-build-v1-base-${BASE_SHORT_SHA}.${ext}")
+      fi
+      if [ "$GO_SUM_HASH" != "none" ]; then
+        go_build_keys+=("go-build-v1-${GO_SUM_HASH}.${ext}")
+      fi
+      go_build_keys+=("go-build-v1-latest.${ext}")
+      restore_gcs_cache "go-build" "$GOCACHE" "${go_build_keys[@]}" || true
     ) &
     restore_pids+=($!)
   fi
@@ -487,7 +501,12 @@ setup_toolchains_and_caches() {
     ) &
     restore_pids+=($!)
     (
-      restore_gcs_cache "tf-plugins" "$TF_PLUGIN_CACHE_DIR" "tf-plugins-v1-latest.${ext}" || true
+      tf_plugin_keys=()
+      if [ "${BASE_SHORT_SHA:-none}" != "none" ]; then
+        tf_plugin_keys+=("tf-plugins-v1-base-${BASE_SHORT_SHA}.${ext}")
+      fi
+      tf_plugin_keys+=("tf-plugins-v1-latest.${ext}")
+      restore_gcs_cache "tf-plugins" "$TF_PLUGIN_CACHE_DIR" "${tf_plugin_keys[@]}" || true
     ) &
     restore_pids+=($!)
   fi
@@ -877,32 +896,46 @@ run_one_segment() {
         if [[ ! "$go_test_timeout" =~ ^[1-9][0-9]*(s|m|h)$ ]]; then
           go_test_timeout="15m"
         fi
-        local avail_cpus="${GOMAXPROCS:-${TOTAL_CPUS:-6}}"
+        local avail_cpus="${GOMAXPROCS:-}"
         if [[ ! "$avail_cpus" =~ ^[1-9][0-9]*$ ]]; then
-          avail_cpus=6
+          local budget_total="${TOTAL_CPUS:-${CLOUDBUILD_TOTAL_CPUS:-$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || printf '4')}}"
+          if [[ ! "$budget_total" =~ ^[1-9][0-9]*$ ]]; then
+            budget_total=4
+          fi
+          local budget_active="${HUGO_CLOUDBUILD_ACTIVE_LANES:-${CONCURRENT_LANES:-1}}"
+          if [[ ! "$budget_active" =~ ^[1-9][0-9]*$ ]]; then
+            budget_active=1
+          fi
+          if [ "$budget_active" -le 1 ]; then
+            avail_cpus="$budget_total"
+          else
+            avail_cpus=$(( budget_total / budget_active ))
+            [ "$avail_cpus" -lt 2 ] && avail_cpus=2
+            [ "$budget_total" -lt "$avail_cpus" ] && avail_cpus="$budget_total"
+          fi
         fi
         local race_gomaxprocs="${CLOUDBUILD_GO_RACE_GOMAXPROCS:-}"
         if [[ ! "$race_gomaxprocs" =~ ^[1-9][0-9]*$ ]]; then
           race_gomaxprocs=""
         fi
         if [ -z "$race_gomaxprocs" ]; then
-          race_gomaxprocs=6
-          [ "$avail_cpus" -lt "$race_gomaxprocs" ] && race_gomaxprocs="$avail_cpus"
+          race_gomaxprocs="$avail_cpus"
         fi
         local race_p="${CLOUDBUILD_GO_RACE_P:-}"
         if [[ ! "$race_p" =~ ^[1-9][0-9]*$ ]]; then
           race_p=""
         fi
         if [ -z "$race_p" ]; then
-          race_p=4
-          [ "$avail_cpus" -lt "$race_p" ] && race_p="$avail_cpus"
+          race_p=$(( avail_cpus / 2 ))
+          [ "$race_p" -lt 1 ] && race_p=1
         fi
         local race_parallel="${CLOUDBUILD_GO_RACE_PARALLEL:-}"
         if [[ ! "$race_parallel" =~ ^[1-9][0-9]*$ ]]; then
           race_parallel=""
         fi
         if [ -z "$race_parallel" ]; then
-          race_parallel=2
+          race_parallel=$(( avail_cpus / 2 ))
+          [ "$race_parallel" -lt 2 ] && race_parallel=2
           [ "$avail_cpus" -lt "$race_parallel" ] && race_parallel="$avail_cpus"
         fi
         local race_flags=(-race -timeout "$go_test_timeout" -p "$race_p" -parallel "$race_parallel")
@@ -924,8 +957,13 @@ run_one_segment() {
         fi
         if [ "${#std_pkgs[@]}" -gt 0 ]; then
           local std_rc=0
+          local std_p=$(( avail_cpus / 2 ))
+          [ "$std_p" -lt 1 ] && std_p=1
+          local std_parallel=$(( avail_cpus / 2 ))
+          [ "$std_parallel" -lt 2 ] && std_parallel=2
+          [ "$avail_cpus" -lt "$std_parallel" ] && std_parallel="$avail_cpus"
           set +e
-          "${nice_cmd[@]+"${nice_cmd[@]}"}" go test -timeout "$go_test_timeout" -json "${std_pkgs[@]}" >> "$go_json_log"
+          GOMAXPROCS="$avail_cpus" "${nice_cmd[@]+"${nice_cmd[@]}"}" go test -timeout "$go_test_timeout" -p "$std_p" -parallel "$std_parallel" -json "${std_pkgs[@]}" >> "$go_json_log"
           std_rc=$?
           set -e
           if [ "$unit_rc" -eq 0 ] && [ "$std_rc" -ne 0 ]; then
@@ -999,7 +1037,7 @@ PYEOF
       fi
     elif [ "$SEGMENT" = "web" ] && [ "$SHARD_TOTAL" -gt 1 ]; then
       if [ -f pnpm-workspace.yaml ] && [ ! -f node_modules/.modules.yaml ]; then
-        bash scripts/ci/node-segment.sh lint web apps/web >/dev/null 2>&1 || pnpm install --frozen-lockfile
+        pnpm install --frozen-lockfile --prefer-offline
       fi
       local shard_files_raw shard_files=() tf=""
       shard_files_raw="$(bash scripts/ci/shard.sh vitest "${SHARD_INDEX}/${SHARD_TOTAL}" --relative apps/web)"
@@ -1011,9 +1049,18 @@ PYEOF
         printf '[web:unit shard %s/%s] 0 vitest files assigned to this shard; skipping\n' "$SHARD_INDEX" "$SHARD_TOTAL"
         write_empty_junit "$JUNIT_FILE" "${SEGMENT}-shard-${SHARD_INDEX}"
       else
-        printf '=== [web:unit shard %s/%s] vitest (%d files) ===\n' "$SHARD_INDEX" "$SHARD_TOTAL" "${#shard_files[@]}"
+        local vitest_workers="${VITEST_MAX_WORKERS:-}"
+        if ! [[ "$vitest_workers" =~ ^[1-9][0-9]*$ ]]; then
+          vitest_workers="${GOMAXPROCS:-4}"
+          if ! [[ "$vitest_workers" =~ ^[1-9][0-9]*$ ]]; then
+            vitest_workers=4
+          fi
+          [ "$vitest_workers" -gt 8 ] && vitest_workers=8
+        fi
+        printf '=== [web:unit shard %s/%s] vitest (%d files, maxWorkers=%s) ===\n' "$SHARD_INDEX" "$SHARD_TOTAL" "${#shard_files[@]}" "$vitest_workers"
         set +e
         pnpm --dir apps/web exec vitest run \
+          --maxWorkers="${vitest_workers}" \
           --reporter=default \
           --reporter=junit \
           --outputFile="${JUNIT_FILE}" \
@@ -1046,8 +1093,12 @@ PYEOF
 
   # 3. Contract phase (shard 1 only)
   if [ "$overall_rc" -eq 0 ] && [ "$SHARD_INDEX" -eq 1 ]; then
+    local contract_cmd="$CMD_CONTRACT"
+    if [ "$SEGMENT_KIND" = "go" ] && [ -n "$go_dirs_raw" ] && [[ "$CMD_CONTRACT" == *"scripts/ci/go-segment.sh contract"* ]]; then
+      contract_cmd="HUGO_GO_UNIT_ALREADY_RAN=1 HUGO_GO_UNIT_DIRS=$(printf '%q' "$go_dirs_raw") ${CMD_CONTRACT}"
+    fi
     set +e
-    run_phase_recorded "$SEGMENT" "$LANE_DIR" "$PHASES_TSV" "contract" "$CMD_CONTRACT"
+    run_phase_recorded "$SEGMENT" "$LANE_DIR" "$PHASES_TSV" "contract" "$contract_cmd"
     overall_rc=$?
     set -e
   fi
@@ -1060,11 +1111,10 @@ PYEOF
   return "$overall_rc"
 }
 
-# Resolve each lane's concrete segment commands from scripts/ci/segments.yaml, split combined Go
-# lanes into two parallel lanes (`go-cloud` alongside `go` for `go-core`/`go-bot`/`go-box`), and
-# isolate `clients` (Flutter frame-budget benchmarks) onto dedicated cores `0-7` while giving all
-# backend lanes (`go-cloud`, `go`, `openapi`, `infra`) the shared `8-(N-1)` pool (24 vCPUs on
-# E2_HIGHCPU_32) by default (`CLOUDBUILD_TASKSET=clients`; `1` = full disjoint partitions, `0` = off).
+# Resolve each lane's concrete segment commands from scripts/ci/segments.yaml, unpack multi-segment
+# lanes into concurrent isolated lanes (`CLOUDBUILD_UNPACK_LANES=1` default), and default to dynamic
+# unpinned Linux CFS sharing across all 32 vCPUs (`CLOUDBUILD_PIN_CORES=0` / `CLOUDBUILD_TASKSET=0`
+# default so fast lanes release cores immediately; `CLOUDBUILD_TASKSET=clients` and `1` remain opt-in).
 RESOLVED_LANES_DIR="${WORK_TMP}/resolved-lanes"
 mkdir -p "$RESOLVED_LANES_DIR"
 LANES_INDEX_TSV="${WORK_TMP}/lanes-index.tsv"
@@ -1077,24 +1127,32 @@ TOTAL_CPUS="${CLOUDBUILD_TOTAL_CPUS:-$REAL_CPUS}"
 if ! [[ "$TOTAL_CPUS" =~ ^[0-9]+$ ]] || [ "$TOTAL_CPUS" -lt 1 ]; then
   TOTAL_CPUS="$REAL_CPUS"
 fi
-CLOUDBUILD_TASKSET="${CLOUDBUILD_TASKSET:-clients}"
+CLOUDBUILD_PIN_CORES="${CLOUDBUILD_PIN_CORES:-0}"
+if [ -z "${CLOUDBUILD_TASKSET:-}" ]; then
+  case "$CLOUDBUILD_PIN_CORES" in
+    clients) CLOUDBUILD_TASKSET="clients" ;;
+    1) CLOUDBUILD_TASKSET="1" ;;
+    *) CLOUDBUILD_TASKSET="0" ;;
+  esac
+fi
 case "$CLOUDBUILD_TASKSET" in
   clients|1|0) ;;
-  *) CLOUDBUILD_TASKSET="clients" ;;
+  *) CLOUDBUILD_TASKSET="0" ;;
 esac
 TASKSET_BIN_OK=0
 if [ "$CLOUDBUILD_TASKSET" != "0" ] && [ "$TOTAL_CPUS" -ge 16 ] && command -v taskset >/dev/null 2>&1 && taskset -c 0 true 2>/dev/null; then
   TASKSET_BIN_OK=1
 fi
 
-python3 - "$PLAN_JSON_PATH" "$RESOLVED_LANES_DIR" "$LANES_INDEX_TSV" "$TOTAL_CPUS" "$MAX_PARALLEL" "$CLOUDBUILD_TASKSET" "$TASKSET_BIN_OK" <<'PYEOF'
-import json, os, sys
+python3 - "$PLAN_JSON_PATH" "$RESOLVED_LANES_DIR" "$LANES_INDEX_TSV" "$TOTAL_CPUS" "$MAX_PARALLEL" "$CLOUDBUILD_TASKSET" "$TASKSET_BIN_OK" "$UNPACK_LANES" <<'PYEOF'
+import json, os, re, sys
 
 plan_path, out_dir, idx_path = sys.argv[1], sys.argv[2], sys.argv[3]
 total_cpus = int(sys.argv[4])
 max_parallel = max(1, int(sys.argv[5]))
 taskset_mode = sys.argv[6]
 taskset_bin_ok = int(sys.argv[7]) == 1
+unpack_lanes = (sys.argv[8] if len(sys.argv) > 8 else "1") != "0"
 cfg_path = "scripts/ci/segments.yaml"
 
 def parse_yaml_fallback(path):
@@ -1202,17 +1260,28 @@ for lane_idx, lane in enumerate(matrix):
             item[ph] = val
         resolved.append(item)
 
-    # Split combined Go lanes containing `go-cloud` plus other segment(s) into two parallel lanes:
-    # `go-cloud` (longest single Go segment) and the sibling lane (e.g. `go` with go-core/go-bot/go-box).
-    go_cloud_items = [it for it in resolved if it["segment"] == "go-cloud"]
-    other_items = [it for it in resolved if it["segment"] != "go-cloud"]
-    if go_cloud_items and other_items:
-        sibling_name = lane_name if lane_slug != "go-cloud" else "go"
-        sibling_slug = lane_slug if lane_slug != "go-cloud" else "go"
-        expanded_lanes.append(("go-cloud", reserve_slug("go-cloud"), go_cloud_items))
-        expanded_lanes.append((sibling_name, reserve_slug(sibling_slug), other_items))
+    if unpack_lanes and len(resolved) > 1:
+        # Unpack any multi-segment lane into independent concurrent lanes so zero segments wait
+        # sequentially behind another segment when 32 vCPUs are available (CR-025).
+        for it in resolved:
+            if it["total_shards"] > 1:
+                it_name = f"{it['segment']} ({it['shard']}/{it['total_shards']})"
+            else:
+                it_name = str(it["segment"])
+            it_slug = re.sub(r"[^a-z0-9]+", "-", it_name.lower()).strip("-") or "lane"
+            expanded_lanes.append((it_name, reserve_slug(it_slug), [it]))
     else:
-        expanded_lanes.append((lane_name, reserve_slug(lane_slug), resolved))
+        # Legacy mode (CLOUDBUILD_UNPACK_LANES=0): split combined Go lanes containing `go-cloud`
+        # plus other segment(s) into two parallel lanes (`go-cloud` and sibling `go`).
+        go_cloud_items = [it for it in resolved if it["segment"] == "go-cloud"]
+        other_items = [it for it in resolved if it["segment"] != "go-cloud"]
+        if go_cloud_items and other_items:
+            sibling_name = lane_name if lane_slug != "go-cloud" else "go"
+            sibling_slug = lane_slug if lane_slug != "go-cloud" else "go"
+            expanded_lanes.append(("go-cloud", reserve_slug("go-cloud"), go_cloud_items))
+            expanded_lanes.append((sibling_name, reserve_slug(sibling_slug), other_items))
+        else:
+            expanded_lanes.append((lane_name, reserve_slug(lane_slug), resolved))
 
 lanes_meta = []
 for out_idx, (lane_name, lane_slug, resolved) in enumerate(expanded_lanes):
@@ -1258,7 +1327,7 @@ if clients_split_enabled:
             core_counts.append(client_cpus)
         else:
             cpusets.append(f"{client_cpus}-{total_cpus - 1}")
-            core_counts.append(min(backend_cpus, 6) if "go" in kinds_set else backend_other_cpus)
+            core_counts.append(min(backend_cpus, 12) if "go" in kinds_set else backend_other_cpus)
 elif disjoint_pin_enabled:
     core_counts = partition_cores([m[4] for m in lanes_meta], total_cpus)
     cursor = 0
@@ -1268,10 +1337,13 @@ elif disjoint_pin_enabled:
         cpusets.append(f"{start_c}-{end_c}" if end_c > start_c else f"{start_c}")
         cursor = end_c + 1
 else:
-    per_lane = max(2, total_cpus // effective_concurrent) if effective_concurrent > 1 else total_cpus
-    for m in lanes_meta:
+    if effective_concurrent <= 1:
+        cores_per_lane = total_cpus
+    else:
+        cores_per_lane = min(total_cpus, max(2, total_cpus // effective_concurrent))
+    for _m in lanes_meta:
         cpusets.append("-")
-        core_counts.append(min(total_cpus, 6) if "go" in m[5] else per_lane)
+        core_counts.append(cores_per_lane)
 
 with open(idx_path, "w", encoding="utf-8") as idx_fh:
     for (lane_name, lane_slug, lane_json, kinds_csv, _weight, _kinds_set), ncpus, cpuset in zip(lanes_meta, core_counts, cpusets):
@@ -1286,6 +1358,7 @@ fi
 if [ "$CONCURRENT_LANES" -lt 1 ]; then
   CONCURRENT_LANES=1
 fi
+export HUGO_CLOUDBUILD_ACTIVE_LANES="$CONCURRENT_LANES"
 TASKSET_AVAILABLE=0
 if awk -F'\t' '$6 != "-" && $6 != "" { found=1; exit } END { exit (found ? 0 : 1) }' "$LANES_INDEX_TSV" 2>/dev/null; then
   TASKSET_AVAILABLE=1
@@ -1320,32 +1393,47 @@ if [ "$ISOLATE_LANES" -eq 1 ]; then
   fi
 fi
 
+# Prepare isolated lane workspaces: infra `git clone --local --no-hardlinks` jobs run concurrently
+# (read-only against $REPO_ROOT/.git) while `git worktree add` runs sequentially to avoid `.git/worktrees`
+# lock contention, cutting 16-lane workspace setup latency cleanly.
+ws_prep_pids=()
+ws_safe_dirs=()
 while IFS=$'\t' read -r lname lslug ljson lkinds lcpus lcpuset; do
   [ -n "$lslug" ] || continue
   lws="$REPO_ROOT"
   if [ "$ISOLATE_LANES" -eq 1 ]; then
     lws="${WORK_TMP}/lane-ws/${lslug}"
     if [[ "$lkinds" == *",infra,"* ]]; then
-      # infra runs cloudbuild_ci_test.sh which inspects a real .git/ directory (not a linked-worktree .git file).
-      # Use --no-hardlinks because Cloud Build mounts /workspace and /tmp on separate filesystems (EXDEV).
-      git clone --quiet --local --no-hardlinks --no-checkout "$REPO_ROOT" "$lws"
-      if [ -n "$HEAD_SHA" ] && ! git -C "$lws" rev-parse --verify --quiet "${HEAD_SHA}^{commit}" >/dev/null 2>&1; then
-        git -C "$lws" fetch --quiet --no-tags "$REPO_ROOT" "$HEAD_SHA"
-      fi
-      git -C "$lws" checkout --quiet --detach "${HEAD_SHA:-HEAD}"
-      if [ -n "$BASE_REF_SHA" ]; then
-        git -C "$lws" update-ref "refs/remotes/${HUGO_CI_BASE_REF}" "$BASE_REF_SHA" 2>/dev/null || true
-      fi
+      (
+        # infra runs cloudbuild_ci_test.sh which inspects a real .git/ directory (not a linked-worktree .git file).
+        # Use --no-hardlinks because Cloud Build mounts /workspace and /tmp on separate filesystems (EXDEV).
+        git clone --quiet --local --no-hardlinks --no-checkout "$REPO_ROOT" "$lws"
+        if [ -n "$HEAD_SHA" ] && ! git -C "$lws" rev-parse --verify --quiet "${HEAD_SHA}^{commit}" >/dev/null 2>&1; then
+          git -C "$lws" fetch --quiet --no-tags "$REPO_ROOT" "$HEAD_SHA"
+        fi
+        git -C "$lws" checkout --quiet --detach "${HEAD_SHA:-HEAD}"
+        if [ -n "$BASE_REF_SHA" ]; then
+          git -C "$lws" update-ref "refs/remotes/${HUGO_CI_BASE_REF}" "$BASE_REF_SHA" 2>/dev/null || true
+        fi
+      ) &
+      ws_prep_pids+=($!)
     else
       git -C "$REPO_ROOT" worktree add --quiet --detach "$lws" "${HEAD_SHA:-HEAD}"
       printf '%s\n' "$lws" >> "${WORK_TMP}/worktrees.list"
     fi
-    if [ "${HUGO_CLOUDBUILD:-0}" = "1" ]; then
-      git config --global --add safe.directory "$lws" 2>/dev/null || true
-    fi
+    ws_safe_dirs+=("$lws")
   fi
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$lname" "$lslug" "$ljson" "$lkinds" "$lcpus" "$lcpuset" "$lws" >> "$LANE_WS_MAP_TSV"
 done < "$LANES_INDEX_TSV"
+
+for pid in "${ws_prep_pids[@]+"${ws_prep_pids[@]}"}"; do
+  wait "$pid"
+done
+if [ "${HUGO_CLOUDBUILD:-0}" = "1" ]; then
+  for _sdir in "${ws_safe_dirs[@]+"${ws_safe_dirs[@]}"}"; do
+    git config --global --add safe.directory "$_sdir" 2>/dev/null || true
+  done
+fi
 
 # Pre-warm shared dependency caches (GOMODCACHE + per-node-lane node_modules backed by PNPM_STORE_DIR)
 # in parallel before fanning out lanes, keeping $REPO_ROOT 100% clean.
@@ -1423,14 +1511,13 @@ PYEOF
     set +e
     (
       set -euo pipefail
-      if [ "${CONCURRENT_LANES:-1}" -gt 1 ]; then
-        export GOMAXPROCS="${lane_cpus}"
-        export UV_THREADPOOL_SIZE="${lane_cpus}"
-        if [ "${USE_NICE_FOR_HEAVY:-0}" -eq 1 ] && [ "$seg_kind" != "flutter" ]; then
-          export HUGO_NICE_HEAVY="1"
-        else
-          unset HUGO_NICE_HEAVY
-        fi
+      export HUGO_CLOUDBUILD_ACTIVE_LANES="${CONCURRENT_LANES:-1}"
+      export GOMAXPROCS="${lane_cpus}"
+      export UV_THREADPOOL_SIZE="${lane_cpus}"
+      if [ "${CONCURRENT_LANES:-1}" -gt 1 ] && [ "${USE_NICE_FOR_HEAVY:-0}" -eq 1 ] && [ "$seg_kind" != "flutter" ]; then
+        export HUGO_NICE_HEAVY="1"
+      else
+        unset HUGO_NICE_HEAVY
       fi
       run_one_segment "$lane_dir" "$seg" "$seg_kind" "$seg_shard" "$seg_total" "$cmd_lint" "$cmd_unit" "$cmd_contract"
     ) >> "$lane_log" 2>&1
@@ -1453,9 +1540,9 @@ PYEOF
   return "$lane_rc"
 }
 
-# 4. Launch all planned lanes in parallel across their isolated workspaces and pinned CPU slices.
-printf '[cloudbuild-worker] cpu_budget total_cpus=%s concurrent_lanes=%s taskset=%s taskset_mode=%s isolate_lanes=%s nice_heavy=%s\n' \
-  "$TOTAL_CPUS" "$CONCURRENT_LANES" "$TASKSET_AVAILABLE" "$CLOUDBUILD_TASKSET" "$ISOLATE_LANES" "$USE_NICE_FOR_HEAVY"
+# 4. Launch all planned lanes in bounded waves of MAX_PARALLEL across their isolated workspaces.
+printf '[cloudbuild-worker] cpu_budget total_cpus=%s max_parallel=%s resolved_lanes=%s concurrent_lanes=%s taskset=%s taskset_mode=%s isolate_lanes=%s nice_heavy=%s active_lanes=%s\n' \
+  "$TOTAL_CPUS" "$MAX_PARALLEL" "${RESOLVED_LANE_COUNT:-1}" "$CONCURRENT_LANES" "$TASKSET_AVAILABLE" "$CLOUDBUILD_TASKSET" "$ISOLATE_LANES" "$USE_NICE_FOR_HEAVY" "$HUGO_CLOUDBUILD_ACTIVE_LANES"
 
 LANE_NAMES=()
 LANE_SLUGS=()
@@ -1604,14 +1691,31 @@ persist_caches() {
   # Save dependency/build caches only on green runs when SAVE_CACHE=true.
   if [ "$OVERALL_RC" -eq 0 ] && [ "$SAVE_CACHE" = "true" ]; then
     if [ "${CI_EVENT_NAME:-pull_request}" = "pull_request" ]; then
-      # Unmerged PR runs only populate absent lock-hash dependency caches (--no-clobber);
-      # never touch shared mutable *-latest or go-build caches.
-      if [ "$NEED_GO" -eq 1 ] && [ "$GO_SUM_HASH" != "none" ]; then
-        save_gcs_cache --no-clobber "go-mod" "$GOMODCACHE" "go-mod-v1-${GO_SUM_HASH}.${ext}" &
-        save_pids+=($!)
+      # Green same-repo PR runs only populate absent immutable lock-hash / base-SHA caches
+      # (--no-clobber); never overwrite existing caches and never touch shared mutable *-latest.
+      if [ "$NEED_GO" -eq 1 ]; then
+        if [ "$GO_SUM_HASH" != "none" ]; then
+          save_gcs_cache --no-clobber "go-mod" "$GOMODCACHE" "go-mod-v1-${GO_SUM_HASH}.${ext}" &
+          save_pids+=($!)
+        fi
+        local pr_go_build_keys=()
+        if [ "${BASE_SHORT_SHA:-none}" != "none" ]; then
+          pr_go_build_keys+=("go-build-v1-base-${BASE_SHORT_SHA}.${ext}")
+        fi
+        if [ "$GO_SUM_HASH" != "none" ]; then
+          pr_go_build_keys+=("go-build-v1-${GO_SUM_HASH}.${ext}")
+        fi
+        if [ "${#pr_go_build_keys[@]}" -gt 0 ]; then
+          save_gcs_cache --no-clobber "go-build" "$GOCACHE" "${pr_go_build_keys[@]}" &
+          save_pids+=($!)
+        fi
       fi
       if [ "$NEED_PNPM" -eq 1 ] && [ "$PNPM_LOCK_HASH" != "none" ]; then
         save_gcs_cache --no-clobber "pnpm-store" "$PNPM_STORE_DIR" "pnpm-store-v1-${PNPM_LOCK_HASH}.${ext}" &
+        save_pids+=($!)
+      fi
+      if [ "$NEED_INFRA" -eq 1 ] && [ "${BASE_SHORT_SHA:-none}" != "none" ]; then
+        save_gcs_cache --no-clobber "tf-plugins" "$TF_PLUGIN_CACHE_DIR" "tf-plugins-v1-base-${BASE_SHORT_SHA}.${ext}" &
         save_pids+=($!)
       fi
       if [ "$NEED_FLUTTER" -eq 1 ] && [ "$PUBSPEC_HASH" != "none" ]; then
@@ -1619,7 +1723,7 @@ persist_caches() {
         save_pids+=($!)
       fi
     else
-      # Trusted refs (merge_group, push, workflow_dispatch) refresh both hash-scoped and *-latest caches.
+      # Trusted refs (merge_group, push, workflow_dispatch) refresh base-SHA, hash-scoped, and *-latest caches.
       if [ "$NEED_GO" -eq 1 ]; then
         if [ "$GO_SUM_HASH" != "none" ]; then
           save_gcs_cache --no-clobber "go-mod-hash" "$GOMODCACHE" "go-mod-v1-${GO_SUM_HASH}.${ext}" &
@@ -1627,13 +1731,16 @@ persist_caches() {
         fi
         save_gcs_cache "go-mod-latest" "$GOMODCACHE" "go-mod-v1-latest.${ext}" &
         save_pids+=($!)
-        if [ "$GO_SUM_HASH" != "none" ]; then
-          save_gcs_cache "go-build" "$GOCACHE" "go-build-v1-${GO_SUM_HASH}.${ext}" "go-build-v1-latest.${ext}" &
-          save_pids+=($!)
-        else
-          save_gcs_cache "go-build" "$GOCACHE" "go-build-v1-latest.${ext}" &
-          save_pids+=($!)
+        local trusted_go_build_keys=()
+        if [ "${BASE_SHORT_SHA:-none}" != "none" ]; then
+          trusted_go_build_keys+=("go-build-v1-base-${BASE_SHORT_SHA}.${ext}")
         fi
+        if [ "$GO_SUM_HASH" != "none" ]; then
+          trusted_go_build_keys+=("go-build-v1-${GO_SUM_HASH}.${ext}")
+        fi
+        trusted_go_build_keys+=("go-build-v1-latest.${ext}")
+        save_gcs_cache "go-build" "$GOCACHE" "${trusted_go_build_keys[@]}" &
+        save_pids+=($!)
       fi
       if [ "$NEED_PNPM" -eq 1 ]; then
         if [ "$PNPM_LOCK_HASH" != "none" ]; then
@@ -1644,7 +1751,12 @@ persist_caches() {
         save_pids+=($!)
       fi
       if [ "$NEED_INFRA" -eq 1 ]; then
-        save_gcs_cache "tf-plugins" "$TF_PLUGIN_CACHE_DIR" "tf-plugins-v1-latest.${ext}" &
+        local trusted_tf_keys=()
+        if [ "${BASE_SHORT_SHA:-none}" != "none" ]; then
+          trusted_tf_keys+=("tf-plugins-v1-base-${BASE_SHORT_SHA}.${ext}")
+        fi
+        trusted_tf_keys+=("tf-plugins-v1-latest.${ext}")
+        save_gcs_cache "tf-plugins" "$TF_PLUGIN_CACHE_DIR" "${trusted_tf_keys[@]}" &
         save_pids+=($!)
       fi
       if [ "$NEED_FLUTTER" -eq 1 ]; then

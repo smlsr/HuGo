@@ -735,7 +735,10 @@ PYEOF
   python3 - "${state}/captured-plan.json" <<'PYEOF'
 import json, sys
 plan = json.load(open(sys.argv[1], encoding="utf-8"))
-assert len(plan["matrix"]) == 1 and plan["matrix"][0]["lane"] == "infra", f"expected derived infra lane, got {plan['matrix']}"
+assert len(plan["matrix"]) == 4, f"expected 4 derived infra shards on Cloud Build (CR-025), got {plan['matrix']}"
+shards = [json.loads(l["segments_json"])[0] for l in plan["matrix"]]
+assert all(s["segment"] == "infra" and s["total_shards"] == 4 for s in shards), shards
+assert sorted(s["shard"] for s in shards) == [1, 2, 3, 4], shards
 PYEOF
 }
 
@@ -915,23 +918,28 @@ PYEOF
   # Verify cloudbuild-run.sh default wait timeout covers Cloud Build's 3600s timeout.
   assert_contains "$(cat "$RUN_SH")" 'MAX_WAIT_SECONDS="${CLOUDBUILD_MAX_WAIT_SECONDS:-3720}"' "cloudbuild-run.sh MAX_WAIT_SECONDS >= 3600s"
 
-  # Verify cloudbuild-worker.sh defaults go test -race to GOMAXPROCS=6 -p 4 -parallel 2 -timeout 15m,
-  # clamps cleanly on smaller hosts, and honors valid env overrides.
+  # Verify cloudbuild-worker.sh defaults CLOUDBUILD_MAX_PARALLEL=8 and partitions go test -race strictly
+  # from cores_per_lane (`gomaxprocs=cores, -p=max(1, cores/2), -parallel=min(cores, max(2, cores/2))`, CR-027),
+  # clamping cleanly on smaller hosts and honoring valid env overrides.
+  assert_contains "$(cat "$WORKER_SH")" 'MAX_PARALLEL="${CLOUDBUILD_MAX_PARALLEL:-8}"' "cloudbuild-worker.sh defaults CLOUDBUILD_MAX_PARALLEL to 8"
   local race_check_script
   race_check_script="$(sed -n '/local go_test_timeout=/,/local race_flags=/p' "$WORKER_SH")"
   [ -n "$race_check_script" ] || fail "could not extract go test -race flag builder from cloudbuild-worker.sh"
   local got_flags
-  got_flags="$(env -u CLOUDBUILD_GO_RACE_GOMAXPROCS -u CLOUDBUILD_GO_RACE_P -u CLOUDBUILD_GO_RACE_PARALLEL -u CLOUDBUILD_GO_TEST_TIMEOUT -u GOMAXPROCS -u TOTAL_CPUS \
-    bash -c 'run_case() { '"$race_check_script"$'\nprintf "GOMAXPROCS=%s %s\n" "$race_gomaxprocs" "${race_flags[*]}"; }; GOMAXPROCS=6 run_case; GOMAXPROCS=32 run_case; GOMAXPROCS=4 run_case; GOMAXPROCS=2 run_case; GOMAXPROCS=1 run_case; CLOUDBUILD_GO_RACE_GOMAXPROCS=3 CLOUDBUILD_GO_RACE_P=5 CLOUDBUILD_GO_RACE_PARALLEL=3 CLOUDBUILD_GO_TEST_TIMEOUT=20m GOMAXPROCS=6 run_case; CLOUDBUILD_GO_RACE_GOMAXPROCS=0 CLOUDBUILD_GO_RACE_P=0 CLOUDBUILD_GO_RACE_PARALLEL=abc CLOUDBUILD_GO_TEST_TIMEOUT=bogus GOMAXPROCS=6 run_case')"
+  got_flags="$(env -u CLOUDBUILD_GO_RACE_GOMAXPROCS -u CLOUDBUILD_GO_RACE_P -u CLOUDBUILD_GO_RACE_PARALLEL -u CLOUDBUILD_GO_TEST_TIMEOUT -u GOMAXPROCS -u TOTAL_CPUS -u CLOUDBUILD_TOTAL_CPUS -u HUGO_CLOUDBUILD_ACTIVE_LANES -u CONCURRENT_LANES \
+    bash -c 'run_case() { '"$race_check_script"$'\nprintf "GOMAXPROCS=%s %s\n" "$race_gomaxprocs" "${race_flags[*]}"; }; GOMAXPROCS=4 run_case; GOMAXPROCS=8 run_case; GOMAXPROCS=16 run_case; GOMAXPROCS=32 run_case; GOMAXPROCS=6 run_case; GOMAXPROCS=2 run_case; GOMAXPROCS=1 run_case; TOTAL_CPUS=32 HUGO_CLOUDBUILD_ACTIVE_LANES=8 run_case; CLOUDBUILD_GO_RACE_GOMAXPROCS=3 CLOUDBUILD_GO_RACE_P=5 CLOUDBUILD_GO_RACE_PARALLEL=3 CLOUDBUILD_GO_TEST_TIMEOUT=20m GOMAXPROCS=4 run_case; CLOUDBUILD_GO_RACE_GOMAXPROCS=0 CLOUDBUILD_GO_RACE_P=0 CLOUDBUILD_GO_RACE_PARALLEL=abc CLOUDBUILD_GO_TEST_TIMEOUT=bogus GOMAXPROCS=4 run_case')"
   local expected_flags
   expected_flags="$(printf '%s\n' \
-    "GOMAXPROCS=6 -race -timeout 15m -p 4 -parallel 2" \
-    "GOMAXPROCS=6 -race -timeout 15m -p 4 -parallel 2" \
-    "GOMAXPROCS=4 -race -timeout 15m -p 4 -parallel 2" \
-    "GOMAXPROCS=2 -race -timeout 15m -p 2 -parallel 2" \
+    "GOMAXPROCS=4 -race -timeout 15m -p 2 -parallel 2" \
+    "GOMAXPROCS=8 -race -timeout 15m -p 4 -parallel 4" \
+    "GOMAXPROCS=16 -race -timeout 15m -p 8 -parallel 8" \
+    "GOMAXPROCS=32 -race -timeout 15m -p 16 -parallel 16" \
+    "GOMAXPROCS=6 -race -timeout 15m -p 3 -parallel 3" \
+    "GOMAXPROCS=2 -race -timeout 15m -p 1 -parallel 2" \
     "GOMAXPROCS=1 -race -timeout 15m -p 1 -parallel 1" \
+    "GOMAXPROCS=4 -race -timeout 15m -p 2 -parallel 2" \
     "GOMAXPROCS=3 -race -timeout 20m -p 5 -parallel 3" \
-    "GOMAXPROCS=6 -race -timeout 15m -p 4 -parallel 2")"
+    "GOMAXPROCS=4 -race -timeout 15m -p 2 -parallel 2")"
   if [ "$got_flags" != "$expected_flags" ]; then
     fail "unexpected go test -race flags:\nGOT:\n${got_flags}\nWANT:\n${expected_flags}"
   fi
@@ -1116,12 +1124,12 @@ m = re.search(r'python3 - "\$PLAN_JSON_PATH"[^\n]*<<\x27PYEOF\x27\n(.*?)\nPYEOF'
 assert m, "could not extract lane planner python block from cloudbuild-worker.sh"
 planner_code = m.group(1)
 
-def run_planner(plan_path, mode, bin_ok):
-    out_d = os.path.join(work_dir, f"plan-out-{os.path.basename(plan_path)}-{mode}-{bin_ok}")
+def run_planner(plan_path, mode, bin_ok, unpack="1", max_parallel="8"):
+    out_d = os.path.join(work_dir, f"plan-out-{os.path.basename(plan_path)}-{mode}-{bin_ok}-u{unpack}-mp{max_parallel}")
     os.makedirs(out_d, exist_ok=True)
     idx_f = os.path.join(out_d, "lanes-index.tsv")
     subprocess.run(
-        [sys.executable, "-c", planner_code, plan_path, out_d, idx_f, "32", "8", mode, str(bin_ok)],
+        [sys.executable, "-c", planner_code, plan_path, out_d, idx_f, "32", str(max_parallel), mode, str(bin_ok), unpack],
         cwd=repo_dir,
         check=True,
     )
@@ -1131,27 +1139,30 @@ def run_planner(plan_path, mode, bin_ok):
         rows[parts[1]] = (int(parts[4]), parts[5])
     return rows
 
-# 1. Default `clients` mode on 32 vCPUs: clients pinned 0-7 (8 CPUs), all backend lanes 8-31 (24 shared CPUs, Go=6).
-r_clients = run_planner(full_plan, "clients", 1)
+# 1. Default CR-027 mode (`0` unpinned + `unpack=1` + `max_parallel=8`): unpacks all 8 segments into 8 active lanes,
+#    strictly partitioning 32 vCPUs as `cores_per_lane = 32 // 8 = 4` (never half_cores=16).
+r_default = run_planner(full_plan, "0", 0, "1", "8")
+assert set(r_default.keys()) == {"go-core", "go-cloud", "go-bot", "go-box", "web", "flutter", "openapi", "infra"}, r_default
+assert all(cpuset == "-" for _ncpus, cpuset in r_default.values()), f"default mode=0 must unpin all lanes: {r_default}"
+for seg, (ncpus, _cpuset) in r_default.items():
+    assert ncpus == 4, f"unpinned lane {seg} at active_lanes=8 on 32 vCPUs must get cores_per_lane=4: {r_default}"
+
+# 2. Opt-in `clients` mode with legacy packed lanes (`unpack=0`): clients pinned 0-7 (8 CPUs), backend 8-31 (24 CPUs, Go=12).
+r_clients = run_planner(full_plan, "clients", 1, "0", "8")
 assert r_clients == {
-    "go-cloud": (6, "8-31"),
-    "go": (6, "8-31"),
+    "go-cloud": (12, "8-31"),
+    "go": (12, "8-31"),
     "clients": (8, "0-7"),
     "openapi": (6, "8-31"),
     "infra": (6, "8-31"),
 }, f"unexpected clients-split cpusets: {r_clients}"
 
-# 2. Default `clients` mode when no clients lane exists: backend lanes use all CPUs (`-`), Go=6.
-r_go_only = run_planner(go_only_plan, "clients", 1)
-assert r_go_only == {"go-cloud": (6, "-"), "go": (6, "-")}, f"unexpected go-only cpusets: {r_go_only}"
+# 3. Opt-in `clients` mode when no clients lane exists (2 lanes): backend lanes use all CPUs (`-`), 32 // 2 = 16.
+r_go_only = run_planner(go_only_plan, "clients", 1, "0", "8")
+assert r_go_only == {"go-cloud": (16, "-"), "go": (16, "-")}, f"unexpected go-only cpusets: {r_go_only}"
 
-# 3. Opt-out `0`: all lanes unpinned (`-`).
-r_off = run_planner(full_plan, "0", 0)
-assert all(cpuset == "-" for _ncpus, cpuset in r_off.values()), f"mode=0 must unpin all lanes: {r_off}"
-assert r_off["go-cloud"][0] == 6 and r_off["go"][0] == 6, f"mode=0 Go gomaxprocs must be 6: {r_off}"
-
-# 4. Opt-in `1`: disjoint partitions [9, 9, 5, 5, 4].
-r_disjoint = run_planner(full_plan, "1", 1)
+# 4. Opt-in `1` disjoint partitions (`unpack=0`): [9, 9, 5, 5, 4].
+r_disjoint = run_planner(full_plan, "1", 1, "0", "8")
 assert r_disjoint == {
     "go-cloud": (9, "0-8"),
     "go": (9, "9-17"),
@@ -1161,6 +1172,9 @@ assert r_disjoint == {
 }, f"unexpected disjoint cpusets: {r_disjoint}"
 PYEOF
 
+  # End-to-end CR-027 default run: unpinned CFS (`taskset=0`), 8 active lanes partitioned strictly to 4 vCPUs each,
+  # Go lanes get GOMAXPROCS=4 -race -timeout 15m -p 2 -parallel 2, and heavy lanes run at nice -n 5
+  # alongside concurrent Flutter.
   local go_log="${work}/go-split.log" go_out_dir="${work}/go-split-out" go_worker_out=""
   : > "$go_log"
   go_worker_out="$(
@@ -1173,15 +1187,11 @@ PYEOF
     CLOUDBUILD_SKIP_TOOL_SETUP=1 \
       bash scripts/ci/cloudbuild-worker.sh --plan-file "$plan_full_split" --out-dir "$go_out_dir"
   )"
-  if command -v taskset >/dev/null 2>&1 && taskset -c 0 true 2>/dev/null; then
-    assert_contains "$go_worker_out" "concurrent_lanes=5 taskset=1 taskset_mode=clients isolate_lanes=1 nice_heavy=0" "clients mode isolates clients and avoids nice_heavy on Go"
-  else
-    assert_contains "$go_worker_out" "concurrent_lanes=5 taskset=0 taskset_mode=clients isolate_lanes=1" "clients mode degrades cleanly when taskset unavailable"
-  fi
-  assert_contains "$go_worker_out" "START lane=go-cloud (entries=1 " "go-cloud runs in its own isolated lane"
-  assert_contains "$go_worker_out" "gomaxprocs=6 ws=isolated)" "Go lanes default to gomaxprocs=6 in isolated workspaces"
-  assert_contains "$go_worker_out" "START lane=clients (entries=2 " "clients lane runs in isolated workspace"
-  assert_contains "$go_worker_out" "gomaxprocs=8 ws=isolated)" "clients lane receives 8 dedicated cores"
+  assert_contains "$go_worker_out" "max_parallel=8 resolved_lanes=8 concurrent_lanes=8 taskset=0 taskset_mode=0 isolate_lanes=1" "CR-027 default unpacks 8 active lanes unpinned with max_parallel=8"
+  assert_contains "$go_worker_out" "active_lanes=8" "CR-027 logs active_lanes=8"
+  assert_contains "$go_worker_out" "START lane=go-cloud (entries=1 cpus=all gomaxprocs=4 ws=isolated)" "go-cloud runs unpacked unpinned with gomaxprocs=4"
+  assert_contains "$go_worker_out" "START lane=go-bot (entries=1 cpus=all gomaxprocs=4 ws=isolated)" "go-bot runs in its own isolated lane with gomaxprocs=4"
+  assert_contains "$go_worker_out" "START lane=flutter (entries=1 cpus=all gomaxprocs=4 ws=isolated)" "flutter runs in its own isolated lane with gomaxprocs=4"
   assert_eq "$(git -C "$go_repo" worktree list --porcelain | grep -c '^worktree ')" "1" "no leftover linked worktrees after go-split worker"
 
   python3 - "$go_log" "$go_out_dir/summary.json" "$go_repo" <<'PYEOF'
@@ -1201,38 +1211,42 @@ for raw in open(log_path, encoding="utf-8"):
 
 expected_segs = {"go-core", "go-cloud", "go-bot", "go-box"}
 assert set(starts) == expected_segs, f"expected all 4 Go segments to run: {starts}"
-# go-cloud and go-core start concurrently in distinct isolated workspaces.
-assert max(starts["go-cloud"], starts["go-core"]) <= min(ends["go-cloud"], ends["go-core"]), (
-    f"go-cloud and go-core must overlap in parallel: starts={starts} ends={ends}"
+# All 4 unpacked Go segments overlap in parallel across distinct isolated workspaces!
+assert max(starts.values()) <= min(ends.values()), (
+    f"all 4 unpacked Go segments must overlap in parallel: starts={starts} ends={ends}"
 )
-assert cwds["go-cloud"] != cwds["go-core"], f"go-cloud and go must use distinct isolated workspaces: {cwds}"
-assert cwds["go-cloud"] != repo_root and cwds["go-core"] != repo_root, f"Go lanes must not run in shared repo root: {cwds}"
-assert cwds["go-core"] == cwds["go-bot"] == cwds["go-box"], f"sibling go segments share lane workspace: {cwds}"
+assert len(set(cwds.values())) == 4, f"each unpacked Go segment must have its own isolated workspace: {cwds}"
+assert all(p != repo_root for p in cwds.values()), f"Go lanes must not run in shared repo root: {cwds}"
 for seg in expected_segs:
-    assert gomax[seg] == "6", f"{seg} expected GOMAXPROCS=6, got {gomax[seg]}"
-    assert "-race -timeout 15m -p 4 -parallel 2" in args[seg], f"{seg} missing expected -race flags: {args[seg]}"
+    assert gomax[seg] == "4", f"{seg} expected GOMAXPROCS=4, got {gomax[seg]}"
+    assert "-race -timeout 15m -p 2 -parallel 2" in args[seg], f"{seg} missing expected CR-027 -race flags: {args[seg]}"
 
 summary = json.load(open(summary_path, encoding="utf-8"))
 assert summary["status"] == "PASS" and summary["overall_rc"] == 0
 lanes_by_seg = {s["segment"]: s["lane"] for s in summary["segments"]}
-assert lanes_by_seg["go-cloud"] == "go-cloud" and lanes_by_seg["go-core"] == "go" and lanes_by_seg["go-bot"] == "go" and lanes_by_seg["go-box"] == "go", lanes_by_seg
+assert lanes_by_seg["go-cloud"] == "go-cloud" and lanes_by_seg["go-core"] == "go-core" and lanes_by_seg["go-bot"] == "go-bot" and lanes_by_seg["go-box"] == "go-box", lanes_by_seg
 PYEOF
 
-  # Verify opt-out CLOUDBUILD_TASKSET=0 cleanly disables taskset core pinning.
-  local go_unpinned_out=""
-  go_unpinned_out="$(
+  # Verify opt-in CLOUDBUILD_TASKSET=clients + CLOUDBUILD_UNPACK_LANES=0 still preserves legacy 5-lane split + core pinning.
+  local go_pinned_out=""
+  go_pinned_out="$(
     cd "$go_repo"
     PATH="${go_fake_bin}:${PATH}" \
     GCLOUD_BIN="${fake_bin}/gcloud" \
     FAKE_GCLOUD_STATE="$state" \
-    FAKE_GO_LOG="${work}/go-split-unpinned.log" \
+    FAKE_GO_LOG="${work}/go-split-pinned.log" \
     CLOUDBUILD_TOTAL_CPUS=32 \
-    CLOUDBUILD_TASKSET=0 \
+    CLOUDBUILD_TASKSET=clients \
+    CLOUDBUILD_UNPACK_LANES=0 \
     CLOUDBUILD_SKIP_TOOL_SETUP=1 \
-      bash scripts/ci/cloudbuild-worker.sh --plan-file "$plan_go_only" --out-dir "${work}/go-split-unpinned-out"
+      bash scripts/ci/cloudbuild-worker.sh --plan-file "$plan_full_split" --out-dir "${work}/go-split-pinned-out"
   )"
-  assert_contains "$go_unpinned_out" "concurrent_lanes=2 taskset=0 taskset_mode=0 isolate_lanes=1" "opt-out CLOUDBUILD_TASKSET=0 disables taskset"
-  assert_contains "$go_unpinned_out" "START lane=go-cloud (entries=1 cpus=all gomaxprocs=6 ws=isolated)" "unpinned go-cloud uses cpus=all gomaxprocs=6"
+  if command -v taskset >/dev/null 2>&1 && taskset -c 0 true 2>/dev/null; then
+    assert_contains "$go_pinned_out" "concurrent_lanes=5 taskset=1 taskset_mode=clients isolate_lanes=1 nice_heavy=0" "opt-in clients mode isolates clients"
+  else
+    assert_contains "$go_pinned_out" "concurrent_lanes=5 taskset=0 taskset_mode=clients isolate_lanes=1" "opt-in clients mode degrades cleanly when taskset unavailable"
+  fi
+  assert_contains "$go_pinned_out" "START lane=clients (entries=2 " "legacy unpacked=0 keeps clients lane"
 
   # Fail-closed test: failing segment causes non-zero exit AND uploads sanitized JUnit XML + summary.
   local plan_fail="${work}/plan-fail.json"
@@ -1745,8 +1759,9 @@ EOF
   assert_eq "$(cat "${corrupt_dst}/keep.txt")" "preexisting-good-state" "failed extract preserves existing dst untouched"
   assert_eq "$(find "$(dirname "$corrupt_dst")" -maxdepth 1 -name 'corrupt-dst.extract-*' | wc -l | tr -d '[:space:]')" "0" "no leftover extract staging dir"
 
-  # 5. PR cache isolation: pull_request uses --no-clobber on lock-hash caches and NEVER writes *-latest or go-build;
-  #    merge_group writes *-latest and go-build.
+  # 5. PR cache isolation (CR-025): pull_request uses --no-clobber on immutable lock-hash & base-SHA
+  #    caches (seeding missing go-build/tf-plugins base-SHA keys so subsequent PR runs start warm),
+  #    NEVER overwrites existing objects, and NEVER writes mutable *-latest; merge_group refreshes *-latest.
   local pr_cache_root="${work}/pr-caches"
   local gcs_caches="${state}/gcs/hugo-517401-hugo-ci-cache/caches"
   mkdir -p "${pr_cache_root}/gomod" "${pr_cache_root}/gobuild" "${pr_cache_root}/pnpm" "${pr_cache_root}/tf" "${pr_cache_root}/tmp" "$gcs_caches"
@@ -1758,6 +1773,7 @@ EOF
   local ext
   ext="$(command -v zstd >/dev/null 2>&1 && printf 'tar.zst' || printf 'tar.gz')"
   printf 'EXISTING-IMMUTABLE-GOMOD\n' > "${gcs_caches}/go-mod-v1-aabbccdd11223344.${ext}"
+  printf 'EXISTING-IMMUTABLE-GOBUILD\n' > "${gcs_caches}/go-build-v1-aabbccdd11223344.${ext}"
 
   GCLOUD_BIN="${fake_bin}/gcloud" \
   FAKE_GCLOUD_STATE="$state" \
@@ -1771,6 +1787,7 @@ EOF
   PUB_CACHE="${pr_cache_root}/pub" \
   GO_SUM_HASH="aabbccdd11223344" \
   PNPM_LOCK_HASH="9988776655443322" \
+  BASE_SHORT_SHA="deadbeef1234" \
   PUBSPEC_HASH="none" \
   NEED_GO=1 NEED_PNPM=1 NEED_INFRA=1 NEED_FLUTTER=0 \
   TOOLS_GO_FRESH=0 TOOLS_NODE_FRESH=0 TOOLS_INFRA_FRESH=0 TOOLS_OPENAPI_FRESH=0 TOOLS_FLUTTER_FRESH=0 \
@@ -1782,14 +1799,17 @@ EOF
       persist_caches
     ' >/dev/null
 
-  assert_eq "$(cat "${gcs_caches}/go-mod-v1-aabbccdd11223344.${ext}")" "EXISTING-IMMUTABLE-GOMOD" "PR run must NOT overwrite existing lock-hash cache"
-  [ -f "${gcs_caches}/pnpm-store-v1-9988776655443322.${ext}" ] || fail "PR run should seed missing lock-hash cache"
+  assert_eq "$(cat "${gcs_caches}/go-mod-v1-aabbccdd11223344.${ext}")" "EXISTING-IMMUTABLE-GOMOD" "PR run must NOT overwrite existing go-mod lock-hash cache"
+  assert_eq "$(cat "${gcs_caches}/go-build-v1-aabbccdd11223344.${ext}")" "EXISTING-IMMUTABLE-GOBUILD" "PR run must NOT overwrite existing go-build lock-hash cache"
+  [ -f "${gcs_caches}/go-build-v1-base-deadbeef1234.${ext}" ] || fail "PR run should seed missing base-SHA go-build cache (--no-clobber)"
+  [ -f "${gcs_caches}/tf-plugins-v1-base-deadbeef1234.${ext}" ] || fail "PR run should seed missing base-SHA tf-plugins cache (--no-clobber)"
+  [ -f "${gcs_caches}/pnpm-store-v1-9988776655443322.${ext}" ] || fail "PR run should seed missing lock-hash pnpm cache"
   [ ! -e "${gcs_caches}/go-mod-v1-latest.${ext}" ] || fail "PR run must NOT write go-mod-v1-latest"
   [ ! -e "${gcs_caches}/go-build-v1-latest.${ext}" ] || fail "PR run must NOT write go-build-v1-latest"
   [ ! -e "${gcs_caches}/pnpm-store-v1-latest.${ext}" ] || fail "PR run must NOT write pnpm-store-v1-latest"
   [ ! -e "${gcs_caches}/tf-plugins-v1-latest.${ext}" ] || fail "PR run must NOT write tf-plugins-v1-latest"
 
-  # Trusted merge_group run DOES refresh *-latest and go-build caches.
+  # Trusted merge_group run DOES refresh base-SHA, lock-hash, and *-latest caches.
   GCLOUD_BIN="${fake_bin}/gcloud" \
   FAKE_GCLOUD_STATE="$state" \
   WORK_TMP="${pr_cache_root}/tmp" \
@@ -1802,6 +1822,7 @@ EOF
   PUB_CACHE="${pr_cache_root}/pub" \
   GO_SUM_HASH="aabbccdd11223344" \
   PNPM_LOCK_HASH="9988776655443322" \
+  BASE_SHORT_SHA="deadbeef1234" \
   PUBSPEC_HASH="none" \
   NEED_GO=1 NEED_PNPM=1 NEED_INFRA=1 NEED_FLUTTER=0 \
   TOOLS_GO_FRESH=0 TOOLS_NODE_FRESH=0 TOOLS_INFRA_FRESH=0 TOOLS_OPENAPI_FRESH=0 TOOLS_FLUTTER_FRESH=0 \
@@ -1967,6 +1988,604 @@ EOF
   assert_contains "$deploy_mk" "scripts/cloud/adopt-cloudbuild.sh" "make/cloud/deploy.mk invokes adopt-cloudbuild.sh in cloud-up"
 }
 
+# AC5 (CR-025): Verify Go unit/contract deduplication (preserving --build-all and non-unit dirs
+# like tests/parity), parallel infra-segment.sh worker pool (overlapping runs + fail-closed +
+# sequential Docker override), and Flutter --concurrency flags (isolating packages/hugo_chat).
+test_AC5_cr025_go_dedup_parallel_infra_and_flutter_concurrency() {
+  local work="${TMPDIR_BASE}/ac5-cr025"
+  mkdir -p "$work"
+
+  # 1. go-segment.sh contract deduplication: skips unit-covered dirs when HUGO_GO_UNIT_ALREADY_RAN=1,
+  #    STILL runs --build-all and STILL runs uncovered dirs (e.g. tests/parity), and stays unchanged standalone.
+  local go_dir="${work}/go-dedup"
+  mkdir -p "${go_dir}/make/core" "${go_dir}/scripts/ci" "${go_dir}/pkg/ports" "${go_dir}/tests/parity" "${go_dir}/bin"
+  cp "${ROOT}/scripts/ci/go-segment.sh" "${go_dir}/scripts/ci/go-segment.sh"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "${go_dir}/make/core/check-go.sh"
+  chmod +x "${go_dir}/make/core/check-go.sh"
+  printf 'package ports\n' > "${go_dir}/pkg/ports/ports.go"
+  printf 'package ports\n' > "${go_dir}/pkg/ports/ports_test.go"
+  printf 'package parity\n' > "${go_dir}/tests/parity/parity_test.go"
+
+  local go_calls="${work}/fake-go-calls.log"
+  cat > "${go_dir}/bin/go" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "${go_calls}"
+exit 0
+EOF
+  chmod +x "${go_dir}/bin/go"
+
+  # 1a. Covered dir + --build-all with HUGO_GO_UNIT_ALREADY_RAN=1: skips go test, STILL runs go build ./...
+  : > "$go_calls"
+  local dedup_out
+  dedup_out="$(cd "$go_dir" && GO="${go_dir}/bin/go" HUGO_GO_UNIT_ALREADY_RAN=1 HUGO_GO_UNIT_DIRS="pkg/ports internal/auth" \
+    bash scripts/ci/go-segment.sh contract --build-all pkg/ports)"
+  assert_contains "$dedup_out" "skipping redundant go test for unit-covered dir(s): pkg/ports" "logs skipped redundant contract dir"
+  assert_not_contains "$(cat "$go_calls")" "test" "unit-covered dir must not rerun go test"
+  assert_contains "$(cat "$go_calls")" "build ./..." "--build-all must still run go build ./..."
+
+  # 1b. Uncovered dir (tests/parity) MUST still run even when HUGO_GO_UNIT_ALREADY_RAN=1!
+  : > "$go_calls"
+  (cd "$go_dir" && GO="${go_dir}/bin/go" HUGO_GO_UNIT_ALREADY_RAN=1 HUGO_GO_UNIT_DIRS="cmd/hugod internal/bot" \
+    bash scripts/ci/go-segment.sh contract tests/parity) >/dev/null
+  assert_contains "$(cat "$go_calls")" "test ./tests/parity/..." "non-unit dir tests/parity must still execute go test"
+
+  # 1c. Standalone call (without HUGO_GO_UNIT_ALREADY_RAN=1) runs go test on pkg/ports as before.
+  : > "$go_calls"
+  (cd "$go_dir" && GO="${go_dir}/bin/go" \
+    bash scripts/ci/go-segment.sh contract --build-all pkg/ports) >/dev/null
+  assert_contains "$(cat "$go_calls")" "test ./pkg/ports/..." "standalone contract call runs go test"
+  assert_contains "$(cat "$go_calls")" "build ./..." "standalone contract call runs go build ./..."
+
+  # 2. infra-segment.sh parallel execution: 4 sleeping tests overlap when INFRA_TEST_JOBS=4 and fail closed on error.
+  local inf_dir="${work}/infra-par" inf_log="${work}/infra-par.log"
+  mkdir -p "${inf_dir}/scripts/ci" "${inf_dir}/tests/infra"
+  cp "${ROOT}/scripts/ci/infra-segment.sh" "${inf_dir}/scripts/ci/infra-segment.sh"
+  cp "${ROOT}/scripts/ci/shard.sh" "${inf_dir}/scripts/ci/shard.sh"
+  chmod +x "${inf_dir}/scripts/ci/infra-segment.sh" "${inf_dir}/scripts/ci/shard.sh"
+  : > "$inf_log"
+  for n in 1 2 3 4; do
+    cat > "${inf_dir}/tests/infra/p${n}_test.sh" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'start p${n} %s\n' "\$(date +%s)" >> "${inf_log}"
+sleep 1
+printf 'end p${n} %s\n' "\$(date +%s)" >> "${inf_log}"
+echo "PASS p${n}"
+EOF
+    chmod +x "${inf_dir}/tests/infra/p${n}_test.sh"
+  done
+  local inf_out
+  inf_out="$(cd "$inf_dir" && env -u HUGO_CI_SKIP_INFRA_TESTS -u SHARD_INDEX -u SHARD_TOTAL INFRA_TEST_JOBS=4 \
+    bash scripts/ci/infra-segment.sh unit)"
+  assert_contains "$inf_out" "running 4 test(s) in parallel (jobs=4)" "infra-segment logs parallel worker count"
+  assert_contains "$inf_out" "PASS p1" "infra-segment prints buffered test log"
+  assert_contains "$inf_out" "PASS p4" "infra-segment prints all test logs"
+  python3 - "$inf_log" <<'PYEOF'
+import sys
+starts, ends = {}, {}
+for line in open(sys.argv[1], encoding="utf-8"):
+    act, name, ts = line.strip().split()
+    (starts if act == "start" else ends)[name] = int(ts)
+assert len(starts) == 4 and len(ends) == 4, (starts, ends)
+assert max(starts.values()) <= min(ends.values()), f"expected all 4 infra tests to overlap in parallel: starts={starts} ends={ends}"
+PYEOF
+
+  # Fail-closed check: one failing test in parallel mode exits non-zero and prints failure output.
+  cat > "${inf_dir}/tests/infra/p3_test.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "synthetic-p3-failure" >&2
+exit 7
+EOF
+  chmod +x "${inf_dir}/tests/infra/p3_test.sh"
+  local fail_inf_rc=0 fail_inf_out=""
+  set +e
+  fail_inf_out="$(cd "$inf_dir" && env -u HUGO_CI_SKIP_INFRA_TESTS -u SHARD_INDEX -u SHARD_TOTAL INFRA_TEST_JOBS=4 \
+    bash scripts/ci/infra-segment.sh unit 2>&1)"
+  fail_inf_rc=$?
+  set -e
+  assert_eq "$fail_inf_rc" "7" "parallel infra-segment propagates failing test exit code"
+  assert_contains "$fail_inf_out" "synthetic-p3-failure" "parallel infra-segment prints failing test stderr"
+
+  # 3. flutter-segment.sh passes --concurrency=1 for packages/hugo_chat and --concurrency=<N> for apps/hugo_app.
+  local fl_dir="${work}/flutter-conc" fl_calls="${work}/flutter-calls.log"
+  mkdir -p "${fl_dir}/scripts/ci" "${fl_dir}/bin" \
+    "${fl_dir}/apps/hugo_app/test" "${fl_dir}/apps/hugo_app/.dart_tool" \
+    "${fl_dir}/packages/hugo_chat/test" "${fl_dir}/packages/hugo_chat/.dart_tool"
+  cp "${ROOT}/scripts/ci/flutter-segment.sh" "${fl_dir}/scripts/ci/flutter-segment.sh"
+  printf 'name: hugo_app\ndependencies:\n  flutter:\n    sdk: flutter\n' > "${fl_dir}/apps/hugo_app/pubspec.yaml"
+  printf 'name: hugo_chat\ndependencies:\n  flutter:\n    sdk: flutter\n' > "${fl_dir}/packages/hugo_chat/pubspec.yaml"
+  printf '{}\n' > "${fl_dir}/apps/hugo_app/.dart_tool/package_config.json"
+  printf '{}\n' > "${fl_dir}/packages/hugo_chat/.dart_tool/package_config.json"
+  printf 'void main() {}\n' > "${fl_dir}/apps/hugo_app/test/smoke_test.dart"
+  printf 'void main() {}\n' > "${fl_dir}/packages/hugo_chat/test/bench_test.dart"
+  cat > "${fl_dir}/bin/flutter" <<EOF
+#!/usr/bin/env bash
+printf '%s %s\n' "\$(basename "\$PWD")" "\$*" >> "${fl_calls}"
+exit 0
+EOF
+  chmod +x "${fl_dir}/bin/flutter"
+
+  : > "$fl_calls"
+  (cd "$fl_dir" && PATH="${fl_dir}/bin:${PATH}" GOMAXPROCS=8 bash scripts/ci/flutter-segment.sh unit)
+  assert_contains "$(cat "$fl_calls")" "hugo_app test --concurrency=8" "apps/hugo_app runs flutter test with --concurrency=8"
+  assert_contains "$(cat "$fl_calls")" "hugo_chat test --concurrency=1" "packages/hugo_chat isolates frame-budget benchmark at --concurrency=1"
+
+  : > "$fl_calls"
+  (cd "$fl_dir" && PATH="${fl_dir}/bin:${PATH}" FLUTTER_TEST_CONCURRENCY=3 bash scripts/ci/flutter-segment.sh unit)
+  assert_contains "$(cat "$fl_calls")" "hugo_app test --concurrency=3" "FLUTTER_TEST_CONCURRENCY override applies to hugo_app"
+  assert_contains "$(cat "$fl_calls")" "hugo_chat test --concurrency=3" "FLUTTER_TEST_CONCURRENCY override applies to hugo_chat"
+
+  # 4. openapi-segment.sh contract fail-closed behavior (Bugbot R1 regression tests):
+  #    (4a) else-branch invalid YAML exits non-zero even when breaking.sh would pass,
+  #    (4b) overlap path mirrors dirty broken OpenAPI edits into isolated worktree and fails closed,
+  #    (4c) overlap path preserves errexit inside run_in_isolated_workspace if dirty-tree mirror fails.
+  if python3 -c 'import yaml' >/dev/null 2>&1; then
+    local oa_yaml_dir="${work}/openapi-bad-yaml"
+    mkdir -p "${oa_yaml_dir}/scripts/ci" "${oa_yaml_dir}/scripts/openapi" "${oa_yaml_dir}/api/openapi"
+    cp "${ROOT}/scripts/ci/openapi-segment.sh" "${oa_yaml_dir}/scripts/ci/openapi-segment.sh"
+    printf 'openapi: [unclosed\n' > "${oa_yaml_dir}/api/openapi/broken.yaml"
+    cat > "${oa_yaml_dir}/scripts/openapi/breaking.sh" <<EOF
+#!/usr/bin/env bash
+touch "${oa_yaml_dir}/breaking-ran"
+exit 0
+EOF
+    chmod +x "${oa_yaml_dir}/scripts/openapi/breaking.sh"
+
+    local oa_yaml_rc=0
+    set +e
+    (cd "$oa_yaml_dir" && bash scripts/ci/openapi-segment.sh contract) >/dev/null 2>&1
+    oa_yaml_rc=$?
+    set -e
+    [ "$oa_yaml_rc" -ne 0 ] || fail "openapi-segment.sh contract must fail closed on invalid YAML in else branch"
+    [ ! -e "${oa_yaml_dir}/breaking-ran" ] || fail "breaking.sh must not run after validate_yaml_files fails"
+  fi
+
+  local oa_repo="${work}/openapi-overlap"
+  mkdir -p "${oa_repo}/scripts/ci" "${oa_repo}/scripts/openapi" "${oa_repo}/api/openapi" "${oa_repo}/tests/contract"
+  cp "${ROOT}/scripts/ci/openapi-segment.sh" "${oa_repo}/scripts/ci/openapi-segment.sh"
+  cat > "${oa_repo}/scripts/ci/go-segment.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "[stub-go-segment] ran $*"
+exit 0
+EOF
+  chmod +x "${oa_repo}/scripts/ci/go-segment.sh"
+  printf 'package contract\n' > "${oa_repo}/tests/contract/stub_test.go"
+  printf 'openapi: 3.1.0\ninfo:\n  title: clean\n' > "${oa_repo}/api/openapi/spec.yaml"
+  cat > "${oa_repo}/scripts/openapi/sync.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ -n "${SYNC_SENTINEL:-}" ]; then
+  touch "$SYNC_SENTINEL"
+fi
+if grep -q 'BROKEN_DIRTY_EDIT' api/openapi/spec.yaml; then
+  echo "sync detected broken dirty OpenAPI edit" >&2
+  exit 11
+fi
+echo "sync clean"
+EOF
+  chmod +x "${oa_repo}/scripts/openapi/sync.sh"
+  git -C "$oa_repo" init -q -b main
+  git -C "$oa_repo" config user.email "test@acme.test"
+  git -C "$oa_repo" config user.name "Test"
+  git -C "$oa_repo" add -A
+  git -C "$oa_repo" commit -q -m "base clean openapi"
+
+  # 4b. Uncommitted broken edit is mirrored into isolated worktree and fails contract with exit 11.
+  printf '\n# BROKEN_DIRTY_EDIT\n' >> "${oa_repo}/api/openapi/spec.yaml"
+  local oa_dirty_out="" oa_dirty_rc=0
+  set +e
+  oa_dirty_out="$(cd "$oa_repo" && bash scripts/ci/openapi-segment.sh contract 2>&1)"
+  oa_dirty_rc=$?
+  set -e
+  assert_eq "$oa_dirty_rc" "11" "openapi-segment.sh contract propagates sync.sh failure on dirty OpenAPI edit"
+  assert_contains "$oa_dirty_out" "sync detected broken dirty OpenAPI edit" "dirty edit mirrored into isolated worktree"
+  assert_contains "$oa_dirty_out" "[stub-go-segment] ran contract tests/contract" "overlapped tests/contract log still emitted"
+  assert_eq "$(git -C "$oa_repo" worktree list --porcelain | grep -c '^worktree ')" "1" "isolated worktree cleaned up after dirty-edit failure"
+
+  # 4c. Failure during dirty-tree mirror (git diff) aborts BEFORE running sync.sh (never silently falls back to clean HEAD).
+  local oa_fake_bin="${work}/oa-fake-bin"
+  local real_git
+  real_git="$(command -v git)"
+  mkdir -p "$oa_fake_bin"
+  cat > "${oa_fake_bin}/git" <<EOF
+#!/usr/bin/env bash
+for arg in "\$@"; do
+  if [ "\$arg" = "diff" ]; then
+    echo "synthetic git diff failure during mirror" >&2
+    exit 42
+  fi
+done
+exec "${real_git}" "\$@"
+EOF
+  chmod +x "${oa_fake_bin}/git"
+
+  local oa_mirror_sentinel="${work}/oa-mirror-sync-ran"
+  local oa_mirror_rc=0
+  set +e
+  (cd "$oa_repo" && PATH="${oa_fake_bin}:${PATH}" SYNC_SENTINEL="$oa_mirror_sentinel" bash scripts/ci/openapi-segment.sh contract) >/dev/null 2>&1
+  oa_mirror_rc=$?
+  set -e
+  [ "$oa_mirror_rc" -ne 0 ] || fail "openapi-segment.sh contract must fail closed when dirty-tree mirror fails"
+  [ ! -e "$oa_mirror_sentinel" ] || fail "sync.sh must NOT run against clean HEAD when dirty-tree mirror fails"
+  assert_eq "$(git -C "$oa_repo" worktree list --porcelain | grep -c '^worktree ')" "1" "isolated worktree cleaned up after mirror failure"
+}
+
+# AC6 (CR-027): Verify CLOUDBUILD_MAX_PARALLEL=8 default, HUGO_CLOUDBUILD_ACTIVE_LANES=min(lane_count, max_parallel),
+# exact 32-vCPU / 32-GB partitioning for lane_count=16 (active=8 -> cores=4, p=2, parallel=2),
+# lane_count=4 (active=4 -> cores=8, p=4, parallel=4), and lane_count=1 (active=1 -> cores=32, p=16, parallel=16),
+# plus bounded worker concurrency in go-segment.sh, infra-segment.sh, node-segment.sh, and flutter-segment.sh.
+test_AC6_cr027_cloudbuild_active_lane_cap_and_cpu_ram_partitioning() {
+  local work="${TMPDIR_BASE}/ac6-cr027"
+  local fake_bin="${work}/bin" state="${work}/state" repo="${work}/repo"
+  mkdir -p "$fake_bin" "$state" "$repo/scripts/ci"
+  make_fake_gcloud "$fake_bin" "$state"
+
+  cp "$WORKER_SH" "$repo/scripts/ci/cloudbuild-worker.sh"
+  cat > "$repo/scripts/ci/segments.yaml" <<'EOF'
+version: 1
+budget_seconds: 600
+segments:
+  go-cloud:
+    kind: go
+    commands:
+      lint: "true"
+      unit: "bash scripts/ci/go-segment.sh unit ./internal/cloud/..."
+      contract: "true"
+  go-bot:
+    kind: go
+    commands:
+      lint: "true"
+      unit: "bash scripts/ci/go-segment.sh unit ./internal/bot/..."
+      contract: "true"
+  go-core:
+    kind: go
+    commands:
+      lint: "true"
+      unit: "bash scripts/ci/go-segment.sh unit ./internal/core/..."
+      contract: "true"
+  infra:
+    kind: infra
+    commands:
+      lint: "true"
+      unit: "bash scripts/ci/fake-infra-lane.sh"
+      contract: "true"
+EOF
+  cat > "$repo/scripts/ci/shard.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'example.com/hugo/%s/s%s\n' "${SEGMENT:?}" "${SHARD_INDEX:-1}"
+EOF
+  chmod +x "$repo/scripts/ci/shard.sh"
+  cat > "$repo/scripts/ci/go-race-split.py" <<'EOF'
+import argparse, pathlib
+p = argparse.ArgumentParser()
+p.add_argument("--event-name")
+p.add_argument("--changed-dirs-json")
+p.add_argument("--shard-pkgs-file")
+p.add_argument("--race-out")
+p.add_argument("--std-out")
+a = p.parse_args()
+pathlib.Path(a.race_out).write_text(pathlib.Path(a.shard_pkgs_file).read_text(encoding="utf-8"), encoding="utf-8")
+pathlib.Path(a.std_out).write_text("", encoding="utf-8")
+EOF
+  cat > "$repo/scripts/ci/fake-infra-lane.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+slot="${FAKE_ACTIVE_DIR:?}/${SEGMENT}-s${SHARD_INDEX:-1}"
+touch "$slot"
+active_now="$(ls -1 "${FAKE_ACTIVE_DIR}" | wc -l | tr -d '[:space:]')"
+printf 'infra %s/%s active_env=%s gomax=%s concurrent=%s\n' \
+  "${SHARD_INDEX:-1}" "${SHARD_TOTAL:-1}" "${HUGO_CLOUDBUILD_ACTIVE_LANES:-unset}" "${GOMAXPROCS:-unset}" "$active_now" >> "${FAKE_EVENT_LOG:?}"
+sleep 0.3
+rm -f "$slot"
+EOF
+  chmod +x "$repo/scripts/ci/fake-infra-lane.sh"
+
+  local go_bin_dir="${work}/go-bin"
+  mkdir -p "$go_bin_dir"
+  cat > "${go_bin_dir}/go" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "${1:-}" = "test" ]; then
+  slot="${FAKE_ACTIVE_DIR:?}/${SEGMENT}-s${SHARD_INDEX:-1}"
+  touch "$slot"
+  active_now="$(ls -1 "${FAKE_ACTIVE_DIR}" | wc -l | tr -d '[:space:]')"
+  printf 'go %s %s/%s active_env=%s gomax=%s concurrent=%s args=%s\n' \
+    "${SEGMENT:?}" "${SHARD_INDEX:-1}" "${SHARD_TOTAL:-1}" "${HUGO_CLOUDBUILD_ACTIVE_LANES:-unset}" "${GOMAXPROCS:-unset}" "$active_now" "$*" >> "${FAKE_EVENT_LOG:?}"
+  sleep 0.3
+  rm -f "$slot"
+  printf '{"Action":"pass","Package":"example.com/hugo/%s/s%s","Test":"TestBudget","Elapsed":0.01}\n' "${SEGMENT:?}" "${SHARD_INDEX:-1}"
+fi
+EOF
+  chmod +x "${go_bin_dir}/go"
+
+  git -C "$repo" init -q -b main
+  git -C "$repo" config user.email "test@acme.test"
+  git -C "$repo" config user.name "Test"
+  git -C "$repo" add -A
+  git -C "$repo" commit -q -m "init cr027 repo"
+
+  # Helper to generate N-lane plan JSON (16 = 12 Go + 4 infra; 4 = 4 Go; 1 = 1 Go).
+  python3 - "$work" <<'PYEOF'
+import json, os, sys
+
+work = sys.argv[1]
+
+def write_plan(name, lanes):
+    plan = {
+        "version": "0.1.0.99.abcdef123",
+        "base_ref": "origin/main",
+        "caller_event_name": "pull_request",
+        "project_id": "hugo-517401",
+        "region": "us-central1",
+        "run_key": f"cr027-{name}",
+        "artifacts_uri": f"gs://hugo-517401-hugo-ci-cache/artifacts/cr027-{name}",
+        "changed_go_dirs": ["*"],
+        "segments": sorted({l["seg"] for l in lanes}),
+        "matrix": [
+            {
+                "lane": f"{l['seg']} ({l['shard']}/{l['total']})" if l["total"] > 1 else l["seg"],
+                "lane_slug": f"{l['seg']}-s{l['shard']}" if l["total"] > 1 else l["seg"],
+                "segments_json": json.dumps([{"segment": l["seg"], "kind": l["kind"], "shard": l["shard"], "total_shards": l["total"]}]),
+                "segments_csv": f",{l['seg']},",
+                "kinds_csv": f",{l['kind']},",
+                "timeout_minutes": 30,
+            }
+            for l in lanes
+        ],
+    }
+    with open(os.path.join(work, f"plan-{name}.json"), "w", encoding="utf-8") as fh:
+        json.dump(plan, fh, indent=2)
+
+lanes_16 = (
+    [{"seg": "go-cloud", "kind": "go", "shard": i, "total": 4} for i in range(1, 5)]
+    + [{"seg": "go-bot", "kind": "go", "shard": i, "total": 4} for i in range(1, 5)]
+    + [{"seg": "go-core", "kind": "go", "shard": i, "total": 4} for i in range(1, 5)]
+    + [{"seg": "infra", "kind": "infra", "shard": i, "total": 4} for i in range(1, 5)]
+)
+write_plan("16", lanes_16)
+write_plan("4", [{"seg": "go-cloud", "kind": "go", "shard": i, "total": 4} for i in range(1, 5)])
+write_plan("1", [{"seg": "go-cloud", "kind": "go", "shard": 1, "total": 1}])
+PYEOF
+
+  # 1. lane_count=16 with default CLOUDBUILD_MAX_PARALLEL=8 on 32 vCPUs:
+  #    active=8 -> cores_per_lane=4, GOMAXPROCS=4, -p 2, -parallel 2, max concurrent <= 8 across 2 waves.
+  local log16="${work}/events-16.log" act16="${work}/active-16" out16="${work}/out-16" wout16=""
+  mkdir -p "$act16"
+  : > "$log16"
+  wout16="$(
+    cd "$repo"
+    PATH="${go_bin_dir}:${PATH}" \
+    GCLOUD_BIN="${fake_bin}/gcloud" \
+    FAKE_GCLOUD_STATE="$state" \
+    FAKE_EVENT_LOG="$log16" \
+    FAKE_ACTIVE_DIR="$act16" \
+    CLOUDBUILD_TOTAL_CPUS=32 \
+    CLOUDBUILD_SKIP_TOOL_SETUP=1 \
+      bash scripts/ci/cloudbuild-worker.sh --plan-file "${work}/plan-16.json" --out-dir "$out16"
+  )"
+  assert_contains "$wout16" "max_parallel=8 resolved_lanes=16 concurrent_lanes=8" "16 planned lanes capped to 8 active lanes by default"
+  assert_contains "$wout16" "active_lanes=8" "16-lane run logs active_lanes=8"
+  python3 - "$log16" "$out16/summary.json" <<'PYEOF'
+import json, re, sys
+
+lines = [l.strip() for l in open(sys.argv[1], encoding="utf-8") if l.strip()]
+go_lines = [l for l in lines if l.startswith("go ")]
+infra_lines = [l for l in lines if l.startswith("infra ")]
+assert len(go_lines) == 12, f"expected 12 Go shard runs, got {len(go_lines)}: {lines}"
+assert len(infra_lines) == 4, f"expected 4 infra shard runs, got {len(infra_lines)}: {lines}"
+max_conc = 0
+for l in lines:
+    assert "active_env=8 " in l, f"expected HUGO_CLOUDBUILD_ACTIVE_LANES=8 in every lane: {l}"
+    assert "gomax=4 " in l, f"expected GOMAXPROCS=4 in every lane: {l}"
+    m = re.search(r"concurrent=(\d+)", l)
+    assert m, l
+    max_conc = max(max_conc, int(m.group(1)))
+assert max_conc <= 8, f"expected peak concurrency <= 8 (2 waves), observed {max_conc}"
+for l in go_lines:
+    assert "-race -timeout 15m -p 2 -parallel 2" in l, f"expected -p 2 -parallel 2 at 8 active lanes: {l}"
+summary = json.load(open(sys.argv[2], encoding="utf-8"))
+assert summary["status"] == "PASS" and len(summary["segments"]) == 16, summary
+PYEOF
+
+  # 2. lane_count=4 on 32 vCPUs: active=4 -> cores_per_lane=8, GOMAXPROCS=8, -p 4, -parallel 4.
+  local log4="${work}/events-4.log" act4="${work}/active-4" out4="${work}/out-4" wout4=""
+  mkdir -p "$act4"
+  : > "$log4"
+  wout4="$(
+    cd "$repo"
+    PATH="${go_bin_dir}:${PATH}" \
+    GCLOUD_BIN="${fake_bin}/gcloud" \
+    FAKE_GCLOUD_STATE="$state" \
+    FAKE_EVENT_LOG="$log4" \
+    FAKE_ACTIVE_DIR="$act4" \
+    CLOUDBUILD_TOTAL_CPUS=32 \
+    CLOUDBUILD_SKIP_TOOL_SETUP=1 \
+      bash scripts/ci/cloudbuild-worker.sh --plan-file "${work}/plan-4.json" --out-dir "$out4"
+  )"
+  assert_contains "$wout4" "max_parallel=8 resolved_lanes=4 concurrent_lanes=4" "4 planned lanes run with 4 active lanes"
+  python3 - "$log4" <<'PYEOF'
+import sys
+lines = [l.strip() for l in open(sys.argv[1], encoding="utf-8") if l.strip()]
+assert len(lines) == 4, lines
+for l in lines:
+    assert "active_env=4 " in l and "gomax=8 " in l, l
+    assert "-race -timeout 15m -p 4 -parallel 4" in l, l
+PYEOF
+
+  # 3. lane_count=1 on 32 vCPUs: active=1 -> cores_per_lane=32, GOMAXPROCS=32, -p 16, -parallel 16.
+  local log1="${work}/events-1.log" act1="${work}/active-1" out1="${work}/out-1" wout1=""
+  mkdir -p "$act1"
+  : > "$log1"
+  wout1="$(
+    cd "$repo"
+    PATH="${go_bin_dir}:${PATH}" \
+    GCLOUD_BIN="${fake_bin}/gcloud" \
+    FAKE_GCLOUD_STATE="$state" \
+    FAKE_EVENT_LOG="$log1" \
+    FAKE_ACTIVE_DIR="$act1" \
+    CLOUDBUILD_TOTAL_CPUS=32 \
+    CLOUDBUILD_SKIP_TOOL_SETUP=1 \
+      bash scripts/ci/cloudbuild-worker.sh --plan-file "${work}/plan-1.json" --out-dir "$out1"
+  )"
+  assert_contains "$wout1" "max_parallel=8 resolved_lanes=1 concurrent_lanes=1" "1 planned lane runs with 1 active lane"
+  python3 - "$log1" <<'PYEOF'
+import sys
+lines = [l.strip() for l in open(sys.argv[1], encoding="utf-8") if l.strip()]
+assert len(lines) == 1, lines
+assert "active_env=1 " in lines[0] and "gomax=32 " in lines[0], lines[0]
+assert "-race -timeout 15m -p 16 -parallel 16" in lines[0], lines[0]
+PYEOF
+
+  # 4. Explicit CLOUDBUILD_MAX_PARALLEL=16 override on lane_count=16: active=16 -> cores=2, -p 1, -parallel 2.
+  local log16o="${work}/events-16-override.log" act16o="${work}/active-16-override" out16o="${work}/out-16-override"
+  mkdir -p "$act16o"
+  : > "$log16o"
+  (
+    cd "$repo"
+    PATH="${go_bin_dir}:${PATH}" \
+    GCLOUD_BIN="${fake_bin}/gcloud" \
+    FAKE_GCLOUD_STATE="$state" \
+    FAKE_EVENT_LOG="$log16o" \
+    FAKE_ACTIVE_DIR="$act16o" \
+    CLOUDBUILD_TOTAL_CPUS=32 \
+    CLOUDBUILD_MAX_PARALLEL=16 \
+    CLOUDBUILD_SKIP_TOOL_SETUP=1 \
+      bash scripts/ci/cloudbuild-worker.sh --plan-file "${work}/plan-16.json" --out-dir "$out16o" >/dev/null
+  )
+  python3 - "$log16o" <<'PYEOF'
+import sys
+go_lines = [l.strip() for l in open(sys.argv[1], encoding="utf-8") if l.startswith("go ")]
+assert len(go_lines) == 12, go_lines
+for l in go_lines:
+    assert "active_env=16 " in l and "gomax=2 " in l, l
+    assert "-race -timeout 15m -p 1 -parallel 2" in l, l
+PYEOF
+
+  # 5. go-segment.sh standalone Cloud Build partitioning (lint, unit, contract --build-all).
+  local go_seg_dir="${work}/go-seg" go_seg_calls="${work}/go-seg-calls.log"
+  mkdir -p "${go_seg_dir}/make/core" "${go_seg_dir}/scripts/ci" "${go_seg_dir}/pkg/ports" "${go_seg_dir}/bin"
+  cp "${ROOT}/scripts/ci/go-segment.sh" "${go_seg_dir}/scripts/ci/go-segment.sh"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "${go_seg_dir}/make/core/check-go.sh"
+  chmod +x "${go_seg_dir}/make/core/check-go.sh"
+  printf 'package ports\n' > "${go_seg_dir}/pkg/ports/p.go"
+  printf 'package ports\n' > "${go_seg_dir}/pkg/ports/p_test.go"
+  cat > "${go_seg_dir}/bin/go" <<EOF
+#!/usr/bin/env bash
+if [ "\${1:-}" = "env" ] && [ "\${2:-}" = "GOROOT" ]; then
+  printf '/nonexistent\n'
+  exit 0
+fi
+printf 'GOMAXPROCS=%s %s\n' "\${GOMAXPROCS:-unset}" "\$*" >> "${go_seg_calls}"
+exit 0
+EOF
+  chmod +x "${go_seg_dir}/bin/go"
+
+  # 5a. active=8 on 32 vCPUs (even with stale caller GOMAXPROCS=16): clamped to 4, -p 2 -parallel 2.
+  : > "$go_seg_calls"
+  (cd "$go_seg_dir" && GO="${go_seg_dir}/bin/go" HUGO_GO_SKIP_GOFMT=1 CLOUDBUILD_TOTAL_CPUS=32 HUGO_CLOUDBUILD_ACTIVE_LANES=8 GOMAXPROCS=16 \
+    bash scripts/ci/go-segment.sh lint pkg/ports) >/dev/null
+  (cd "$go_seg_dir" && GO="${go_seg_dir}/bin/go" CLOUDBUILD_TOTAL_CPUS=32 HUGO_CLOUDBUILD_ACTIVE_LANES=8 GOMAXPROCS=16 \
+    bash scripts/ci/go-segment.sh unit pkg/ports) >/dev/null
+  (cd "$go_seg_dir" && GO="${go_seg_dir}/bin/go" CLOUDBUILD_TOTAL_CPUS=32 HUGO_CLOUDBUILD_ACTIVE_LANES=8 GOMAXPROCS=16 \
+    bash scripts/ci/go-segment.sh contract --build-all pkg/ports) >/dev/null
+  assert_contains "$(cat "$go_seg_calls")" "GOMAXPROCS=4 vet -p 2 ./pkg/ports/..." "go-segment lint bounds go vet to -p 2 at 8 active lanes"
+  assert_contains "$(cat "$go_seg_calls")" "GOMAXPROCS=4 test -p 2 -parallel 2 ./pkg/ports/..." "go-segment unit/contract bounds go test to GOMAXPROCS=4 -p 2 -parallel 2"
+  assert_contains "$(cat "$go_seg_calls")" "GOMAXPROCS=4 build -p 2 ./..." "go-segment --build-all bounds go build to -p 2"
+
+  # 5b. active=4 on 32 vCPUs -> GOMAXPROCS=8 -p 4 -parallel 4; active=1 -> GOMAXPROCS=32 -p 16 -parallel 16.
+  : > "$go_seg_calls"
+  (cd "$go_seg_dir" && env -u GOMAXPROCS GO="${go_seg_dir}/bin/go" CLOUDBUILD_TOTAL_CPUS=32 HUGO_CLOUDBUILD_ACTIVE_LANES=4 \
+    bash scripts/ci/go-segment.sh unit pkg/ports) >/dev/null
+  (cd "$go_seg_dir" && env -u GOMAXPROCS GO="${go_seg_dir}/bin/go" CLOUDBUILD_TOTAL_CPUS=32 HUGO_CLOUDBUILD_ACTIVE_LANES=1 \
+    bash scripts/ci/go-segment.sh unit pkg/ports) >/dev/null
+  assert_contains "$(cat "$go_seg_calls")" "GOMAXPROCS=8 test -p 4 -parallel 4 ./pkg/ports/..." "go-segment at 4 active lanes uses GOMAXPROCS=8 -p 4 -parallel 4"
+  assert_contains "$(cat "$go_seg_calls")" "GOMAXPROCS=32 test -p 16 -parallel 16 ./pkg/ports/..." "go-segment at 1 active lane uses GOMAXPROCS=32 -p 16 -parallel 16"
+
+  # 6. infra-segment.sh bounds default infra_jobs and GOMAXPROCS to cores_per_lane under HUGO_CLOUDBUILD_ACTIVE_LANES.
+  local inf_dir="${work}/infra-cb"
+  mkdir -p "${inf_dir}/scripts/ci" "${inf_dir}/tests/infra"
+  cp "${ROOT}/scripts/ci/infra-segment.sh" "${inf_dir}/scripts/ci/infra-segment.sh"
+  cp "${ROOT}/scripts/ci/shard.sh" "${inf_dir}/scripts/ci/shard.sh"
+  for n in 1 2 3; do
+    cat > "${inf_dir}/tests/infra/cb${n}_test.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'INFRA_GOMAX=%s\n' "${GOMAXPROCS:-unset}"
+EOF
+    chmod +x "${inf_dir}/tests/infra/cb${n}_test.sh"
+  done
+  local inf_cb16="" inf_cb8=""
+  inf_cb16="$(cd "$inf_dir" && env -u GOMAXPROCS -u INFRA_TEST_JOBS -u HUGO_CI_SKIP_INFRA_TESTS -u SHARD_INDEX -u SHARD_TOTAL \
+    CLOUDBUILD_TOTAL_CPUS=32 HUGO_CLOUDBUILD_ACTIVE_LANES=16 bash scripts/ci/infra-segment.sh unit)"
+  assert_contains "$inf_cb16" "running 3 test(s) in parallel (jobs=2)" "infra-segment caps default jobs to cores_per_lane=2 when active_lanes=16"
+  assert_contains "$inf_cb16" "INFRA_GOMAX=2" "infra-segment exports GOMAXPROCS=2 when active_lanes=16"
+
+  inf_cb8="$(cd "$inf_dir" && env -u GOMAXPROCS -u INFRA_TEST_JOBS -u HUGO_CI_SKIP_INFRA_TESTS \
+    SHARD_INDEX=1 SHARD_TOTAL=2 CLOUDBUILD_TOTAL_CPUS=32 HUGO_CLOUDBUILD_ACTIVE_LANES=8 bash scripts/ci/infra-segment.sh unit)"
+  assert_contains "$inf_cb8" "jobs=3" "sharded infra-segment keeps jobs=3 (<= cores_per_lane=4) when active_lanes=8"
+  assert_contains "$inf_cb8" "INFRA_GOMAX=4" "infra-segment exports GOMAXPROCS=4 when active_lanes=8"
+
+  # 7. node-segment.sh bounds Vitest --maxWorkers and UV_THREADPOOL_SIZE to cores_per_lane under HUGO_CLOUDBUILD_ACTIVE_LANES.
+  local node_dir="${work}/node-cb" node_calls="${work}/node-cb-calls.log"
+  mkdir -p "${node_dir}/scripts/ci" "${node_dir}/bin" "${node_dir}/apps/extension" "${node_dir}/packages/tokens"
+  cp "${ROOT}/scripts/ci/node-segment.sh" "${node_dir}/scripts/ci/node-segment.sh"
+  printf '{"name":"extension","scripts":{"test":"vitest run"}}\n' > "${node_dir}/apps/extension/package.json"
+  printf '{"name":"@hugo/tokens","scripts":{"test":"node build.test.mjs"}}\n' > "${node_dir}/packages/tokens/package.json"
+  cat > "${node_dir}/bin/pnpm" <<EOF
+#!/usr/bin/env bash
+printf 'UV=%s VMW=%s %s\n' "\${UV_THREADPOOL_SIZE:-unset}" "\${VITEST_MAX_WORKERS:-unset}" "\$*" >> "${node_calls}"
+exit 0
+EOF
+  chmod +x "${node_dir}/bin/pnpm"
+
+  : > "$node_calls"
+  (cd "$node_dir" && env -u GOMAXPROCS -u VITEST_MAX_WORKERS -u UV_THREADPOOL_SIZE PATH="${node_dir}/bin:${PATH}" \
+    CLOUDBUILD_TOTAL_CPUS=32 HUGO_CLOUDBUILD_ACTIVE_LANES=8 bash scripts/ci/node-segment.sh unit extension apps/extension)
+  assert_contains "$(cat "$node_calls")" "UV=4 VMW=4 --dir apps/extension run test --maxWorkers=4" "node-segment passes --maxWorkers=4 to Vitest at 8 active lanes"
+  assert_contains "$(cat "$node_calls")" "UV=4 VMW=4 --dir packages/tokens run --if-present test" "node-segment does not pass --maxWorkers to non-Vitest shared package"
+
+  : > "$node_calls"
+  (cd "$node_dir" && env -u GOMAXPROCS -u VITEST_MAX_WORKERS -u UV_THREADPOOL_SIZE PATH="${node_dir}/bin:${PATH}" \
+    CLOUDBUILD_TOTAL_CPUS=32 HUGO_CLOUDBUILD_ACTIVE_LANES=16 bash scripts/ci/node-segment.sh unit extension apps/extension)
+  assert_contains "$(cat "$node_calls")" "UV=2 VMW=2 --dir apps/extension run test --maxWorkers=2" "node-segment passes --maxWorkers=2 to Vitest at 16 active lanes"
+
+  # 8. flutter-segment.sh bounds --concurrency tightly when HUGO_CLOUDBUILD_ACTIVE_LANES >= 4
+  #    (cores >= 4 -> 2, cores < 4 -> 1) while keeping packages/hugo_chat benchmark isolated at 1.
+  local fl_dir="${work}/flutter-cb" fl_calls="${work}/flutter-cb-calls.log"
+  mkdir -p "${fl_dir}/scripts/ci" "${fl_dir}/bin" \
+    "${fl_dir}/apps/hugo_app/test" "${fl_dir}/apps/hugo_app/.dart_tool" \
+    "${fl_dir}/packages/hugo_chat/test" "${fl_dir}/packages/hugo_chat/.dart_tool"
+  cp "${ROOT}/scripts/ci/flutter-segment.sh" "${fl_dir}/scripts/ci/flutter-segment.sh"
+  printf 'name: hugo_app\ndependencies:\n  flutter:\n    sdk: flutter\n' > "${fl_dir}/apps/hugo_app/pubspec.yaml"
+  printf 'name: hugo_chat\ndependencies:\n  flutter:\n    sdk: flutter\n' > "${fl_dir}/packages/hugo_chat/pubspec.yaml"
+  printf '{}\n' > "${fl_dir}/apps/hugo_app/.dart_tool/package_config.json"
+  printf '{}\n' > "${fl_dir}/packages/hugo_chat/.dart_tool/package_config.json"
+  printf 'void main() {}\n' > "${fl_dir}/apps/hugo_app/test/smoke_test.dart"
+  printf 'void main() {}\n' > "${fl_dir}/packages/hugo_chat/test/bench_test.dart"
+  cat > "${fl_dir}/bin/flutter" <<EOF
+#!/usr/bin/env bash
+printf '%s %s\n' "\$(basename "\$PWD")" "\$*" >> "${fl_calls}"
+exit 0
+EOF
+  chmod +x "${fl_dir}/bin/flutter"
+
+  : > "$fl_calls"
+  (cd "$fl_dir" && env -u GOMAXPROCS -u FLUTTER_TEST_CONCURRENCY PATH="${fl_dir}/bin:${PATH}" \
+    CLOUDBUILD_TOTAL_CPUS=32 HUGO_CLOUDBUILD_ACTIVE_LANES=8 bash scripts/ci/flutter-segment.sh unit)
+  assert_contains "$(cat "$fl_calls")" "hugo_app test --concurrency=2" "flutter-segment tightens apps/hugo_app to --concurrency=2 at 8 active lanes (cores=4)"
+  assert_contains "$(cat "$fl_calls")" "hugo_chat test --concurrency=1" "flutter-segment keeps packages/hugo_chat isolated at --concurrency=1"
+
+  : > "$fl_calls"
+  (cd "$fl_dir" && env -u GOMAXPROCS -u FLUTTER_TEST_CONCURRENCY PATH="${fl_dir}/bin:${PATH}" \
+    CLOUDBUILD_TOTAL_CPUS=32 HUGO_CLOUDBUILD_ACTIVE_LANES=16 bash scripts/ci/flutter-segment.sh unit)
+  assert_contains "$(cat "$fl_calls")" "hugo_app test --concurrency=1" "flutter-segment tightens apps/hugo_app to --concurrency=1 at 16 active lanes (cores=2)"
+
+  : > "$fl_calls"
+  (cd "$fl_dir" && env -u GOMAXPROCS -u FLUTTER_TEST_CONCURRENCY PATH="${fl_dir}/bin:${PATH}" \
+    CLOUDBUILD_TOTAL_CPUS=32 HUGO_CLOUDBUILD_ACTIVE_LANES=2 bash scripts/ci/flutter-segment.sh unit)
+  assert_contains "$(cat "$fl_calls")" "hugo_app test --concurrency=8" "flutter-segment allows up to --concurrency=8 when active_lanes=2 (cores=16)"
+}
+
 run_test test_AC1_cloudbuild_config_bootstrap_submit_artifacts_and_fail_closed
 run_test test_AC1_credential_scrubbing_actas_fallback_and_cross_project_sa
 run_test test_AC2_cancellation_workflow_routing_and_secret_redaction
@@ -1974,6 +2593,8 @@ run_test test_AC3_cloudbuild_worker_parallel_lanes_junit_and_fail_closed
 run_test test_AC3_errexit_pr_body_relative_paths_corrupt_cache_pr_noclobber_and_junit
 run_test test_AC4_terraform_cloudbuild_module_fmt_validate_test_and_tflint
 run_test test_AC4_terraform_adopt_cloudbuild_idempotency
+run_test test_AC5_cr025_go_dedup_parallel_infra_and_flutter_concurrency
+run_test test_AC6_cr027_cloudbuild_active_lane_cap_and_cpu_ram_partitioning
 
 if [ "$FAIL" -ne 0 ]; then
   printf 'FAILED (%d passed, %d failed)\n' "$PASS" "$FAIL" >&2

@@ -29,6 +29,49 @@ for dir in "$@"; do
   fi
 done
 
+go_cb_gomaxprocs=""
+go_cb_pkg_parallel=""
+go_cb_test_parallel=""
+if [ "${HUGO_CLOUDBUILD:-0}" = "1" ] || [ -n "${HUGO_CLOUDBUILD_ACTIVE_LANES:-}" ]; then
+  cb_total_cores="${CLOUDBUILD_TOTAL_CPUS:-$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || printf '4')}"
+  if ! [[ "$cb_total_cores" =~ ^[1-9][0-9]*$ ]]; then
+    cb_total_cores=4
+  fi
+  cb_active_lanes="${HUGO_CLOUDBUILD_ACTIVE_LANES:-1}"
+  if ! [[ "$cb_active_lanes" =~ ^[1-9][0-9]*$ ]]; then
+    cb_active_lanes=1
+  fi
+  if [ "$cb_active_lanes" -le 1 ]; then
+    cb_cores_per_lane="$cb_total_cores"
+  else
+    cb_cores_per_lane=$(( cb_total_cores / cb_active_lanes ))
+    [ "$cb_cores_per_lane" -lt 2 ] && cb_cores_per_lane=2
+    [ "$cb_total_cores" -lt "$cb_cores_per_lane" ] && cb_cores_per_lane="$cb_total_cores"
+  fi
+  if [[ "${GOMAXPROCS:-}" =~ ^[1-9][0-9]*$ ]] && [ "$GOMAXPROCS" -lt "$cb_cores_per_lane" ]; then
+    cb_cores_per_lane="$GOMAXPROCS"
+  fi
+
+  go_cb_gomaxprocs="$cb_cores_per_lane"
+  if [[ "${CLOUDBUILD_GO_RACE_GOMAXPROCS:-}" =~ ^[1-9][0-9]*$ ]]; then
+    go_cb_gomaxprocs="${CLOUDBUILD_GO_RACE_GOMAXPROCS}"
+  fi
+  export GOMAXPROCS="$go_cb_gomaxprocs"
+
+  go_cb_pkg_parallel=$(( cb_cores_per_lane / 2 ))
+  [ "$go_cb_pkg_parallel" -lt 1 ] && go_cb_pkg_parallel=1
+  if [[ "${CLOUDBUILD_GO_RACE_P:-}" =~ ^[1-9][0-9]*$ ]]; then
+    go_cb_pkg_parallel="${CLOUDBUILD_GO_RACE_P}"
+  fi
+
+  go_cb_test_parallel=$(( cb_cores_per_lane / 2 ))
+  [ "$go_cb_test_parallel" -lt 2 ] && go_cb_test_parallel=2
+  [ "$cb_cores_per_lane" -lt "$go_cb_test_parallel" ] && go_cb_test_parallel="$cb_cores_per_lane"
+  if [[ "${CLOUDBUILD_GO_RACE_PARALLEL:-}" =~ ^[1-9][0-9]*$ ]]; then
+    go_cb_test_parallel="${CLOUDBUILD_GO_RACE_PARALLEL}"
+  fi
+fi
+
 case "$phase" in
   lint)
     if [ "${#existing_dirs[@]}" -eq 0 ]; then
@@ -57,7 +100,11 @@ case "$phase" in
       echo "[go-segment:lint] no Go packages selected for go vet"
       exit 0
     fi
-    "$go_bin" vet "${vet_patterns[@]}"
+    go_vet_args=()
+    if [ -n "$go_cb_pkg_parallel" ]; then
+      go_vet_args+=("-p" "$go_cb_pkg_parallel")
+    fi
+    "$go_bin" vet "${go_vet_args[@]+"${go_vet_args[@]}"}" "${vet_patterns[@]}"
     ;;
 
   unit)
@@ -69,28 +116,79 @@ case "$phase" in
     if [ -n "${GO_TEST_TIMEOUT:-}" ]; then
       go_test_args+=("-timeout" "${GO_TEST_TIMEOUT}")
     fi
-    GO="$go_bin" "$go_bin" test "${go_test_args[@]}" "${pkg_patterns[@]}"
+    if [ -n "$go_cb_pkg_parallel" ]; then
+      go_test_args+=("-p" "$go_cb_pkg_parallel")
+    fi
+    if [ -n "$go_cb_test_parallel" ]; then
+      go_test_args+=("-parallel" "$go_cb_test_parallel")
+    fi
+    GO="$go_bin" "$go_bin" test "${go_test_args[@]+"${go_test_args[@]}"}" "${pkg_patterns[@]}"
     ;;
 
   contract)
+    unit_dirs_norm=()
+    if [ "${HUGO_GO_UNIT_ALREADY_RAN:-0}" = "1" ] && [ -n "${HUGO_GO_UNIT_DIRS:-}" ]; then
+      read -r -a _raw_unit_dirs <<< "${HUGO_GO_UNIT_DIRS}"
+      for _ud in "${_raw_unit_dirs[@]+"${_raw_unit_dirs[@]}"}"; do
+        _ud="${_ud#./}"
+        _ud="${_ud%/...}"
+        _ud="${_ud%/}"
+        [ -n "$_ud" ] && unit_dirs_norm+=("$_ud")
+      done
+    fi
+
     test_patterns=()
+    skipped_dirs=()
     for dir in "$@"; do
       if [ -d "$dir" ] && [ -n "$(find "$dir" -type f -name '*_test.go' -print -quit 2>/dev/null)" ]; then
+        if [ "${HUGO_GO_UNIT_ALREADY_RAN:-0}" = "1" ]; then
+          if [ "${#unit_dirs_norm[@]}" -eq 0 ]; then
+            skipped_dirs+=("$dir")
+            continue
+          fi
+          _norm_dir="${dir#./}"
+          _norm_dir="${_norm_dir%/...}"
+          _norm_dir="${_norm_dir%/}"
+          _covered=0
+          for _ud in "${unit_dirs_norm[@]}"; do
+            if [ "$_norm_dir" = "$_ud" ] || [[ "$_norm_dir" == "${_ud}/"* ]]; then
+              _covered=1
+              break
+            fi
+          done
+          if [ "$_covered" -eq 1 ]; then
+            skipped_dirs+=("$dir")
+            continue
+          fi
+        fi
         test_patterns+=("./${dir}/...")
       fi
     done
+    if [ "${#skipped_dirs[@]}" -gt 0 ]; then
+      printf '[go-segment:contract] skipping redundant go test for unit-covered dir(s): %s (HUGO_GO_UNIT_ALREADY_RAN=1)\n' "${skipped_dirs[*]}"
+    fi
     if [ "${#test_patterns[@]}" -gt 0 ]; then
       go_test_args=()
       if [ -n "${GO_TEST_TIMEOUT:-}" ]; then
         go_test_args+=("-timeout" "${GO_TEST_TIMEOUT}")
       fi
-      GO="$go_bin" "$go_bin" test "${go_test_args[@]}" "${test_patterns[@]}"
-    else
+      if [ -n "$go_cb_pkg_parallel" ]; then
+        go_test_args+=("-p" "$go_cb_pkg_parallel")
+      fi
+      if [ -n "$go_cb_test_parallel" ]; then
+        go_test_args+=("-parallel" "$go_cb_test_parallel")
+      fi
+      GO="$go_bin" "$go_bin" test "${go_test_args[@]+"${go_test_args[@]}"}" "${test_patterns[@]}"
+    elif [ "${#skipped_dirs[@]}" -eq 0 ]; then
       echo "[go-segment:contract] no contract test packages yet in: $*"
     fi
     if [ "$build_all" -eq 1 ]; then
       if [ -n "$(find . \( -path './.git' -o -path './HUGO' -o -path './node_modules' -o -path './dist' -o -path './.local' -o -path './vendor' \) -prune -o -type f -name '*.go' -print -quit)" ]; then
-        "$go_bin" build ./...
+        go_build_args=()
+        if [ -n "$go_cb_pkg_parallel" ]; then
+          go_build_args+=("-p" "$go_cb_pkg_parallel")
+        fi
+        "$go_bin" build "${go_build_args[@]+"${go_build_args[@]}"}" ./...
       fi
     fi
     ;;
