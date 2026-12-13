@@ -118,7 +118,7 @@ cases:
     domain: approvals
     operationId: answerApproval
     method: POST
-    path: /api/v1/approvals/{{approval_id}}/answer
+    path: /api/v1/approvals/{{answer_approval_id}}/answer
     body:
       answer: allow_once
       note: Approved by parity harness

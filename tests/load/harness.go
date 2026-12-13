@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -169,17 +170,28 @@ func LoadThresholds(path string) (Thresholds, error) {
 	return cfg, nil
 }
 
-// ReadRepoVersion reads root VERSION without hardcoding a version string.
-func ReadRepoVersion(repoRoot string) string {
-	raw, err := os.ReadFile(filepath.Join(repoRoot, "VERSION"))
+// ReadRepoVersion resolves the canonical five-part stamped version
+// (Major.Minor.Rel.Build.Hash) via HUGO_VERSION or scripts/buildinfo.sh.
+// It never falls back to a hard-coded version string (see docs/spec/VERSIONING.md).
+func ReadRepoVersion(repoRoot string) (string, error) {
+	if envV := strings.TrimSpace(os.Getenv("HUGO_VERSION")); envV != "" {
+		return envV, nil
+	}
+	scriptPath := filepath.Join(repoRoot, "scripts", "buildinfo.sh")
+	if _, err := os.Stat(scriptPath); err != nil {
+		return "", fmt.Errorf("resolve stamped version: %w", err)
+	}
+	cmd := exec.Command("bash", scriptPath, "--version")
+	cmd.Dir = repoRoot
+	out, err := cmd.Output()
 	if err != nil {
-		return "0.1.0"
+		return "", fmt.Errorf("run scripts/buildinfo.sh --version: %w", err)
 	}
-	v := strings.TrimSpace(string(raw))
+	v := strings.TrimSpace(string(out))
 	if v == "" {
-		return "0.1.0"
+		return "", fmt.Errorf("scripts/buildinfo.sh --version returned empty version")
 	}
-	return v
+	return v, nil
 }
 
 // Percentile computes the p-th percentile (0..100) of values in milliseconds.
@@ -548,24 +560,15 @@ func RunStreamBenchmark(ctx context.Context, tempDir, version string, spec Herme
 	}
 
 	totalExpected := spec.SeedEvents + spec.LiveEvents
-	latencies := make([]float64, spec.Subscribers)
+	firstEventLatencies := make([]float64, spec.Subscribers)
+	replayLatencies := make([]float64, spec.Subscribers)
 	var errCount atomic.Int64
 
 	subs := make([]*eventlog.Subscription, spec.Subscribers)
-	for i := 0; i < spec.Subscribers; i++ {
-		start := time.Now()
-		sub, err := evLog.Subscribe(acctCtx, eventlog.Filter{
-			ConversationID: loadConvID,
-			SinceSeq:       0,
-		})
-		latencies[i] = float64(time.Since(start).Microseconds()) / 1000.0
-		if err != nil {
-			errCount.Add(1)
-			continue
-		}
-		subs[i] = sub
-	}
+	var subsMu sync.Mutex
 	defer func() {
+		subsMu.Lock()
+		defer subsMu.Unlock()
 		for _, sub := range subs {
 			if sub != nil {
 				sub.Close()
@@ -573,14 +576,49 @@ func RunStreamBenchmark(ctx context.Context, tempDir, version string, spec Herme
 		}
 	}()
 
+	replayTarget := spec.SeedEvents
+	if replayTarget <= 0 {
+		replayTarget = 1
+	}
+
+	var replayWG sync.WaitGroup
 	var wg sync.WaitGroup
-	for i, sub := range subs {
-		if sub == nil {
-			continue
-		}
+	for i := 0; i < spec.Subscribers; i++ {
+		replayWG.Add(1)
 		wg.Add(1)
-		go func(idx int, s *eventlog.Subscription) {
+		go func(idx int) {
 			defer wg.Done()
+			firstRecorded := false
+			replaySignaled := false
+			markFirst := func(startedAt time.Time) {
+				if !firstRecorded {
+					firstEventLatencies[idx] = float64(time.Since(startedAt).Microseconds()) / 1000.0
+					firstRecorded = true
+				}
+			}
+			markReplayDone := func(startedAt time.Time) {
+				markFirst(startedAt)
+				if !replaySignaled {
+					replayLatencies[idx] = float64(time.Since(startedAt).Microseconds()) / 1000.0
+					replaySignaled = true
+					replayWG.Done()
+				}
+			}
+
+			startedAt := time.Now()
+			s, err := evLog.Subscribe(acctCtx, eventlog.Filter{
+				ConversationID: loadConvID,
+				SinceSeq:       0,
+			})
+			if err != nil {
+				errCount.Add(1)
+				markReplayDone(startedAt)
+				return
+			}
+			subsMu.Lock()
+			subs[idx] = s
+			subsMu.Unlock()
+
 			seen := 0
 			var lastSeq int64
 			timer := time.NewTimer(5 * time.Second)
@@ -590,24 +628,37 @@ func RunStreamBenchmark(ctx context.Context, tempDir, version string, spec Herme
 				case ev, ok := <-s.Events():
 					if !ok {
 						errCount.Add(1)
+						markReplayDone(startedAt)
 						return
 					}
 					if ev.Seq <= lastSeq {
 						errCount.Add(1)
+						markReplayDone(startedAt)
 						return
 					}
 					lastSeq = ev.Seq
 					seen++
+					if seen == 1 {
+						markFirst(startedAt)
+					}
+					if seen >= replayTarget {
+						markReplayDone(startedAt)
+					}
 				case <-timer.C:
 					errCount.Add(1)
+					markReplayDone(startedAt)
 					return
 				case <-ctx.Done():
 					errCount.Add(1)
+					markReplayDone(startedAt)
 					return
 				}
 			}
-		}(i, sub)
+			markReplayDone(startedAt)
+		}(i)
 	}
+
+	replayWG.Wait()
 
 	for i := 0; i < spec.LiveEvents; i++ {
 		if err := appendOne(spec.SeedEvents + i); err != nil {
@@ -618,7 +669,8 @@ func RunStreamBenchmark(ctx context.Context, tempDir, version string, spec Herme
 
 	errs := int(errCount.Load())
 	errRate := float64(errs) / float64(max(1, spec.Subscribers))
-	p95 := Percentile(latencies, 95)
+	p95First := Percentile(firstEventLatencies, 95)
+	p95Replay := Percentile(replayLatencies, 95)
 	return SuiteMetrics{
 		Suite:      "stream",
 		Ticket:     "VER-LOAD",
@@ -630,11 +682,14 @@ func RunStreamBenchmark(ctx context.Context, tempDir, version string, spec Herme
 		Metrics: map[string]float64{
 			"subscribers":           float64(spec.Subscribers),
 			"events_per_subscriber": float64(totalExpected),
-			"p50_replay_latency_ms": Percentile(latencies, 50),
-			"p95_replay_latency_ms": p95,
-			"p99_replay_latency_ms": Percentile(latencies, 99),
+			"p50_first_event_ms":    Percentile(firstEventLatencies, 50),
+			"p95_first_event_ms":    p95First,
+			"p99_first_event_ms":    Percentile(firstEventLatencies, 99),
+			"p50_replay_latency_ms": Percentile(replayLatencies, 50),
+			"p95_replay_latency_ms": p95Replay,
+			"p99_replay_latency_ms": Percentile(replayLatencies, 99),
 		},
-		Passed: p95 <= spec.P95ReplayLatencyMS && errRate <= spec.MaxErrorRate,
+		Passed: p95Replay <= spec.P95ReplayLatencyMS && errRate <= spec.MaxErrorRate,
 	}, nil
 }
 

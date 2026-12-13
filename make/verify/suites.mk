@@ -19,5 +19,10 @@ test-load: check-go ## Run hermetic Go load/soak harness (set K6=1 to also execu
 	@set -euo pipefail; \
 	GO="$(GO)" $(GO) test -race ./tests/load/...; \
 	if [ "$${K6:-0}" = "1" ]; then \
-		k6 run tests/load/tunnel.js && k6 run tests/load/stream.js && k6 run tests/load/inference.js; \
+		ver="$${HUGO_VERSION:-$$(bash scripts/buildinfo.sh --version)}"; \
+		out_dir="$${HUGO_LOAD_RESULTS_DIR:-tests/plan/results/$${ver}/load}"; \
+		mkdir -p "$${out_dir}"; \
+		HUGO_VERSION="$${ver}" HUGO_LOAD_RESULTS_DIR="$${out_dir}" k6 run tests/load/tunnel.js && \
+		HUGO_VERSION="$${ver}" HUGO_LOAD_RESULTS_DIR="$${out_dir}" k6 run tests/load/stream.js && \
+		HUGO_VERSION="$${ver}" HUGO_LOAD_RESULTS_DIR="$${out_dir}" k6 run tests/load/inference.js; \
 	fi

@@ -56,12 +56,13 @@ import (
 )
 
 const (
-	parityAccountID  = "01J0000000000000000000ACME"
-	parityActorID    = "01J00000000000000000ACME01"
-	parityActorEmail = "owner@acme.test"
-	parityActorRole  = "owner"
-	parityDeviceID   = "01J0SEED000000000000DEV001"
-	parityApprovalID = "01J0SEED000000000000APR001"
+	parityAccountID       = "01J0000000000000000000ACME"
+	parityActorID         = "01J00000000000000000ACME01"
+	parityActorEmail      = "owner@acme.test"
+	parityActorRole       = "owner"
+	parityDeviceID        = "01J0SEED000000000000DEV001"
+	parityApprovalID      = "01J0SEED000000000000APR001"
+	parityCloudApprovalID = "01J0SEED000000000000APR002"
 )
 
 // ParityCase represents one entry in tests/parity/cases.yaml.
@@ -100,9 +101,14 @@ func LoadCases(path string) ([]ParityCase, error) {
 
 // StackConfig configures live-stack parity mode when HUGO_STACK_URL is set.
 type StackConfig struct {
-	CloudBaseURL string
-	HugodBaseURL string
-	BearerToken  string
+	CloudBaseURL    string
+	HugodBaseURL    string
+	CloudToken      string
+	HugodToken      string
+	BearerToken     string
+	ReadApprovalID  string
+	LocalApprovalID string
+	CloudApprovalID string
 }
 
 // StackConfigFromEnv resolves live stack URLs when HUGO_STACK_URL is set.
@@ -113,12 +119,34 @@ func StackConfigFromEnv() (StackConfig, bool) {
 	}
 	hugodURL := strings.TrimRight(strings.TrimSpace(os.Getenv("HUGO_HUGOD_URL")), "/")
 	if hugodURL == "" {
-		hugodURL = "http://127.0.0.1:17420"
+		hugodURL = "http://" + botapp.DefaultListenAddr
+	}
+	cloudTok := strings.TrimSpace(os.Getenv("HUGO_STACK_TOKEN"))
+	hugodTok := strings.TrimSpace(os.Getenv("HUGO_HUGOD_TOKEN"))
+	if hugodTok == "" {
+		hugodTok = cloudTok
+	}
+	readApr := strings.TrimSpace(os.Getenv("HUGO_APPROVAL_ID"))
+	if readApr == "" {
+		readApr = parityApprovalID
+	}
+	localApr := strings.TrimSpace(os.Getenv("HUGO_LOCAL_APPROVAL_ID"))
+	if localApr == "" {
+		localApr = parityApprovalID
+	}
+	cloudApr := strings.TrimSpace(os.Getenv("HUGO_CLOUD_APPROVAL_ID"))
+	if cloudApr == "" {
+		cloudApr = parityCloudApprovalID
 	}
 	return StackConfig{
-		CloudBaseURL: cloudURL,
-		HugodBaseURL: hugodURL,
-		BearerToken:  strings.TrimSpace(os.Getenv("HUGO_STACK_TOKEN")),
+		CloudBaseURL:    cloudURL,
+		HugodBaseURL:    hugodURL,
+		CloudToken:      cloudTok,
+		HugodToken:      hugodTok,
+		BearerToken:     cloudTok,
+		ReadApprovalID:  readApr,
+		LocalApprovalID: localApr,
+		CloudApprovalID: cloudApr,
 	}, true
 }
 
@@ -487,8 +515,9 @@ func buildParityNode(t *testing.T, label string) *parityNode {
 	return &parityNode{
 		handler: r,
 		vars: map[string]string{
-			"approval_id": parityApprovalID,
-			"seed_run_id": "01J0SEED000000000000RVN001",
+			"approval_id":        parityApprovalID,
+			"answer_approval_id": parityApprovalID,
+			"seed_run_id":        "01J0SEED000000000000RVN001",
 		},
 	}
 }
@@ -631,14 +660,22 @@ func NewParityPair(t *testing.T) (localEP, cloudEP EntryPoint) {
 		client := &http.Client{Timeout: 15 * time.Second}
 		return &remoteEntryPoint{
 				baseURL: cfg.HugodBaseURL,
-				token:   cfg.BearerToken,
+				token:   cfg.HugodToken,
 				client:  client,
-				vars:    map[string]string{"approval_id": parityApprovalID, "seed_run_id": "01J0SEED000000000000RVN001"},
+				vars: map[string]string{
+					"approval_id":        cfg.ReadApprovalID,
+					"answer_approval_id": cfg.LocalApprovalID,
+					"seed_run_id":        "01J0SEED000000000000RVN001",
+				},
 			}, &remoteEntryPoint{
 				baseURL: cfg.CloudBaseURL,
-				token:   cfg.BearerToken,
+				token:   cfg.CloudToken,
 				client:  client,
-				vars:    map[string]string{"approval_id": parityApprovalID, "seed_run_id": "01J0SEED000000000000RVN001"},
+				vars: map[string]string{
+					"approval_id":        cfg.ReadApprovalID,
+					"answer_approval_id": cfg.CloudApprovalID,
+					"seed_run_id":        "01J0SEED000000000000RVN001",
+				},
 			}
 	}
 

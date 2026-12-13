@@ -31,7 +31,13 @@ func TestVerLoad_AC1_AllLoadSuitesMeetThresholdsAndWriteVersionedJSON(t *testing
 	if err != nil {
 		t.Fatalf("LoadThresholds: %v", err)
 	}
-	version := ReadRepoVersion(root)
+	version, err := ReadRepoVersion(root)
+	if err != nil {
+		t.Fatalf("ReadRepoVersion(%q): %v", root, err)
+	}
+	if parts := strings.Split(version, "."); len(parts) < 5 {
+		t.Fatalf("ReadRepoVersion(%q) = %q, want five-part stamped version (Major.Minor.Rel.Build.Hash)", root, version)
+	}
 	ctx := context.Background()
 
 	tunnelRes, err := RunTunnelBenchmark(ctx, version, cfg.Hermetic.Tunnel)
@@ -41,6 +47,12 @@ func TestVerLoad_AC1_AllLoadSuitesMeetThresholdsAndWriteVersionedJSON(t *testing
 	streamRes, err := RunStreamBenchmark(ctx, t.TempDir(), version, cfg.Hermetic.Stream)
 	if err != nil {
 		t.Fatalf("RunStreamBenchmark: %v", err)
+	}
+	if _, ok := streamRes.Metrics["p95_first_event_ms"]; !ok {
+		t.Fatalf("RunStreamBenchmark missing p95_first_event_ms metric: %+v", streamRes.Metrics)
+	}
+	if _, ok := streamRes.Metrics["p95_replay_latency_ms"]; !ok {
+		t.Fatalf("RunStreamBenchmark missing p95_replay_latency_ms metric: %+v", streamRes.Metrics)
 	}
 	inferRes, err := RunInferenceBenchmark(ctx, t.TempDir(), version, cfg.Hermetic.Inference)
 	if err != nil {
@@ -124,11 +136,11 @@ func TestVerLoad_AC3_K6ScriptsValidAndInspectable(t *testing.T) {
 	}{
 		{
 			file:           "tunnel.js",
-			requiredTokens: []string{"export const options", "thresholds:", "tunnel_forward_latency_ms", "handleSummary", "/api/v1/tunnel", "2000", "200"},
+			requiredTokens: []string{"export const options", "thresholds:", "tunnel_forward_latency_ms", "handleSummary", "/api/v1/tunnel", "hugo.tunnel.v1", "01J0SEED000000000000DEV001", "/api/v1/bots/", "challenge", "2000", "200"},
 		},
 		{
 			file:           "stream.js",
-			requiredTokens: []string{"export const options", "thresholds:", "stream_replay_latency_ms", "handleSummary", "/api/v1/events/stream", "5000"},
+			requiredTokens: []string{"export const options", "thresholds:", "stream_replay_latency_ms", "handleSummary", "/api/v1/runs/", "/events?cursor=", "01J0SEED000000000000RVN001", "5000"},
 		},
 		{
 			file:           "inference.js",

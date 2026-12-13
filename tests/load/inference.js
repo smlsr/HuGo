@@ -7,7 +7,7 @@ import { Rate, Trend } from 'k6/metrics';
 
 const BASE_URL = (__ENV.HUGO_STACK_URL || __ENV.HUGO_BASE_URL || 'https://hugo.localtest.me').replace(/\/+$/, '');
 const AUTH_TOKEN = __ENV.HUGO_STACK_TOKEN || __ENV.HUGO_LOAD_TOKEN || '';
-const HUGO_VERSION = __ENV.HUGO_VERSION || '0.1.0';
+const HUGO_VERSION = __ENV.HUGO_VERSION || 'unknown';
 const CONCURRENT_STREAMS = Number(__ENV.HUGO_INFERENCE_VUS || 300);
 const DURATION = __ENV.HUGO_LOAD_DURATION || '60s';
 const MODEL_ID = __ENV.HUGO_INFERENCE_MODEL || 'fake-fast';

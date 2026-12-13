@@ -1,16 +1,25 @@
 // HUGO Event Stream Load Test (Ticket: VER-LOAD)
-// Simulates 5,000 event-stream subscribers with cursor replay (?after=<seq>)
-// verifying replay latency and zero dropped/failed streams.
+// Simulates 5,000 event-stream subscribers with cursor replay on
+// GET /api/v1/runs/{runId}/events?cursor=<seq>&limit=50 verifying replay
+// latency and zero dropped/failed streams.
 import http from 'k6/http';
 import { check, sleep } from 'k6';
 import { Rate, Trend } from 'k6/metrics';
 
 const BASE_URL = (__ENV.HUGO_STACK_URL || __ENV.HUGO_BASE_URL || 'https://hugo.localtest.me').replace(/\/+$/, '');
 const AUTH_TOKEN = __ENV.HUGO_STACK_TOKEN || __ENV.HUGO_LOAD_TOKEN || '';
-const HUGO_VERSION = __ENV.HUGO_VERSION || '0.1.0';
+const HUGO_VERSION = __ENV.HUGO_VERSION || 'unknown';
 const SUBSCRIBERS = Number(__ENV.HUGO_STREAM_SUBSCRIBERS || 5000);
 const DURATION = __ENV.HUGO_LOAD_DURATION || '60s';
-const TARGET_CONV_ID = __ENV.HUGO_TARGET_CONVERSATION_ID || '01J0SEED000000000000C0NV01';
+// Only terminal (status: done) runs replay directly from the cloud event log;
+// active runs require a live tunnel and return 503 bot_offline when offline.
+const SEEDED_TERMINAL_RUNS = [
+  '01J0SEED000000000000RVN001',
+  '01J0SEED000000000000RVN002',
+  '01J0SEED000000000000RVN003',
+  '01J0SEED000000000000RVN004',
+];
+const OVERRIDE_RUN_ID = __ENV.HUGO_TARGET_RUN_ID || '';
 
 const replayLatency = new Trend('stream_replay_latency_ms', true);
 const streamErrors = new Rate('stream_error_rate');
@@ -31,8 +40,11 @@ export const options = {
   },
 };
 
-function authHeaders() {
-  const headers = { Accept: 'text/event-stream' };
+function authHeaders(cursor) {
+  const headers = {
+    Accept: 'text/event-stream',
+    'Last-Event-ID': String(cursor),
+  };
   if (AUTH_TOKEN) {
     headers['Authorization'] = `Bearer ${AUTH_TOKEN}`;
   }
@@ -40,10 +52,11 @@ function authHeaders() {
 }
 
 export function subscribeWithReplay() {
-  const afterSeq = (__ITER % 10);
-  const url = `${BASE_URL}/api/v1/events/stream?conversation_id=${TARGET_CONV_ID}&after=${afterSeq}&limit=50`;
+  const cursor = (__ITER % 10);
+  const runId = OVERRIDE_RUN_ID || SEEDED_TERMINAL_RUNS[(__VU + __ITER) % SEEDED_TERMINAL_RUNS.length];
+  const url = `${BASE_URL}/api/v1/runs/${runId}/events?cursor=${cursor}&limit=50`;
   const res = http.get(url, {
-    headers: authHeaders(),
+    headers: authHeaders(cursor),
     timeout: '5s',
     tags: { scenario: 'event_stream_replay' },
   });

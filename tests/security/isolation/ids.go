@@ -27,6 +27,7 @@ const (
 	UserAcmeViewerID   = "01J00000000000000000ACME04"
 	UserAcmeApproverID = "01J00000000000000000ACME05"
 	UserGlobexOwnerID  = "01J00000000000000000GLOB01"
+	UserGlobexViewerID = "01J00000000000000000GLOB02"
 	UserPlatformOpID   = "01J00000000000000000PLAT01"
 )
 
@@ -37,6 +38,32 @@ type SeededAcmeCatalog struct {
 	ParamIDs   map[string]string
 	LeakTokens []string
 }
+
+// RouteScope classifies how an OpenAPI path-ID operation scopes its path
+// parameters under the real enforcer.Middleware + handler contract.
+type RouteScope string
+
+const (
+	// ScopeExplicitAccount names routes with an explicit `{accountId}` path
+	// selector where enforcer.Middleware rejects cross-tenant callers with 404
+	// BEFORE Casbin RBAC evaluation.
+	ScopeExplicitAccount RouteScope = "explicit_account"
+	// ScopeTenantResource names routes addressed by a tenant-owned resource ID
+	// (botId, conversationId, approvalId, etc.) where same-tenant Casbin runs
+	// first and the account-scoped store/handler returns 404 for foreign IDs.
+	ScopeTenantResource RouteScope = "tenant_resource"
+	// ScopePlatform names platform-operator routes (/api/v1/admin/* without
+	// {accountId}, /api/v1/platform/*, registry admin) where tenant owners
+	// receive 403 Forbidden from Casbin.
+	ScopePlatform RouteScope = "platform"
+	// ScopeCallerImplicit names authenticated routes whose path parameter is a
+	// caller-scoped enum/setting or global catalog key (e.g. tokenClass,
+	// public registry plugin name) rather than another tenant's private ID.
+	ScopeCallerImplicit RouteScope = "caller_implicit"
+	// ScopePublic names unauthenticated routes (`security: []`) guarded by
+	// per-request poll secrets or HMAC webhook signatures.
+	ScopePublic RouteScope = "public"
+)
 
 // PathOperation describes one OpenAPI operation whose path template contains
 // one or more `{param}` path parameters.
@@ -50,6 +77,28 @@ type PathOperation struct {
 	AuthzAct     string
 	PublicReason string
 	IsPublic     bool
+	Scope        RouteScope
+}
+
+// ClassifyRouteScope determines the authorization/tenancy scope of an OpenAPI
+// path-ID operation from its security metadata, path template, and x-authz tuple.
+func ClassifyRouteScope(op PathOperation) RouteScope {
+	if op.IsPublic {
+		return ScopePublic
+	}
+	for _, p := range op.Params {
+		if p == "accountId" {
+			return ScopeExplicitAccount
+		}
+	}
+	if strings.HasPrefix(op.AuthzObj, "platform") {
+		return ScopePlatform
+	}
+	switch op.OperationID {
+	case "putTokenPolicy":
+		return ScopeCallerImplicit
+	}
+	return ScopeTenantResource
 }
 
 var pathParamRe = regexp.MustCompile(`\{([^}]+)\}`)
@@ -98,7 +147,7 @@ func CollectSeededAcmeIDs(repoRoot string) (*SeededAcmeCatalog, error) {
 		"pid":            "1042",
 		"planId":         "pro",
 		"platform":       "macos",
-		"tokenClass":     "session",
+		"tokenClass":     "companion_daemon",
 		"adminId":        UserPlatformOpID,
 		"secretId":       "01J0SEED000000000000SEC001",
 	}
@@ -216,6 +265,11 @@ func (cat *SeededAcmeCatalog) ResolvePath(op PathOperation) (string, error) {
 	var missing []string
 	resolved := pathParamRe.ReplaceAllStringFunc(op.PathTemplate, func(match string) string {
 		param := strings.TrimSuffix(strings.TrimPrefix(match, "{"), "}")
+		if param == "id" && strings.HasPrefix(op.PathTemplate, "/scim/v2/Users/") {
+			if val, ok := cat.ParamIDs["userId"]; ok && val != "" {
+				return val
+			}
+		}
 		val, ok := cat.ParamIDs[param]
 		if !ok || val == "" {
 			missing = append(missing, param)
@@ -299,7 +353,7 @@ func LoadOpenAPIPathIDOperations(repoRoot string) ([]PathOperation, error) {
 				if sec, ok := spec["security"].([]any); ok && len(sec) == 0 {
 					isPublic = true
 				}
-				ops = append(ops, PathOperation{
+				op := PathOperation{
 					OperationID:  opID,
 					Method:       strings.ToUpper(mName),
 					PathTemplate: route,
@@ -309,7 +363,9 @@ func LoadOpenAPIPathIDOperations(repoRoot string) ([]PathOperation, error) {
 					AuthzAct:     act,
 					PublicReason: pubReason,
 					IsPublic:     isPublic,
-				})
+				}
+				op.Scope = ClassifyRouteScope(op)
+				ops = append(ops, op)
 			}
 		}
 	}

@@ -9,7 +9,60 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hugo-ai/hugo/internal/agent/loop"
 )
+
+func waitForRunTerminal(t *testing.T, ctx context.Context, label string, ep EntryPoint, runID string) {
+	t.Helper()
+	if strings.TrimSpace(runID) == "" {
+		t.Fatalf("%s waitForRunTerminal called with empty run_id", label)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		resp, err := ep.Do(ctx, "GET", "/api/v1/runs/"+runID, nil, nil)
+		if err != nil {
+			t.Fatalf("%s poll getRun(%s) failed: %v", label, runID, err)
+		}
+		if resp.Status == 200 {
+			if st, ok := ExtractJSONField(resp.Body, "status"); ok && loop.RunStatus(st).IsTerminal() {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s run %s did not reach a terminal status before deadline (last status=%d body=%s)", label, runID, resp.Status, string(resp.Raw))
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("%s context cancelled waiting for run %s: %v", label, runID, ctx.Err())
+		case <-time.After(15 * time.Millisecond):
+		}
+	}
+}
+
+// normalizeDistinctApprovalCards aligns card-specific descriptive fields
+// (kind, summary, detail) when live-stack mode answers two distinct seeded open
+// approval cards (APR001 on local hugod vs APR002 through hugo-cloud) so both
+// endpoints prove live 200 answered parity without colliding on one shared card.
+// Top-level keys, status ("answered"), answer ("allow_once"), and volatile
+// ID/timestamp structure are still strictly compared.
+func normalizeDistinctApprovalCards(resp ParityResponse) ParityResponse {
+	m, ok := resp.Body.(map[string]any)
+	if !ok {
+		return resp
+	}
+	cp := make(map[string]any, len(m))
+	for k, v := range m {
+		switch k {
+		case "kind", "summary", "detail":
+			cp[k] = "<APPROVAL_FIXTURE_FIELD>"
+		default:
+			cp[k] = v
+		}
+	}
+	resp.Body = cp
+	return resp
+}
 
 // TestRunParity_AC1_AllDomainsMatchLocalAndCloud verifies RUN-PARITY AC-1:
 // every case in cases.yaml returns the same HTTP status and equivalent body
@@ -55,7 +108,14 @@ func TestRunParity_AC1_AllDomainsMatchLocalAndCloud(t *testing.T) {
 					tc.OperationID, localResp.Status, tc.ExpectedStatus, string(localResp.Raw))
 			}
 
-			if err := CompareResponses(tc.OperationID, localResp, cloudResp); err != nil {
+			cmpLocal, cmpCloud := localResp, cloudResp
+			if tc.OperationID == "answerApproval" &&
+				localEP.Vars()["answer_approval_id"] != cloudEP.Vars()["answer_approval_id"] {
+				cmpLocal = normalizeDistinctApprovalCards(localResp)
+				cmpCloud = normalizeDistinctApprovalCards(cloudResp)
+			}
+
+			if err := CompareResponses(tc.OperationID, cmpLocal, cmpCloud); err != nil {
 				t.Fatalf("parity drift for %s (%s %s): %v\nlocal=%s\ncloud=%s",
 					tc.OperationID, tc.Method, tc.Path, err, string(localResp.Raw), string(cloudResp.Raw))
 			}
@@ -81,6 +141,13 @@ func TestRunParity_AC1_AllDomainsMatchLocalAndCloud(t *testing.T) {
 				}
 				localEP.Vars()[varName] = lv
 				cloudEP.Vars()[varName] = cv
+			}
+
+			// Wait for async message runs to reach a terminal status on both
+			// endpoints before the subsequent listMessages check runs.
+			if tc.OperationID == "sendMessage" {
+				waitForRunTerminal(t, ctx, "local", localEP, localEP.Vars()["run_id"])
+				waitForRunTerminal(t, ctx, "cloud", cloudEP, cloudEP.Vars()["run_id"])
 			}
 		})
 	}
@@ -209,13 +276,20 @@ func TestRunParity_AC4_DeterminismAndStackModeConfig(t *testing.T) {
 	}
 
 	t.Setenv("HUGO_STACK_URL", "https://hugo.localtest.me/")
-	t.Setenv("HUGO_HUGOD_URL", "http://127.0.0.1:17420/")
-	t.Setenv("HUGO_STACK_TOKEN", "test-token")
+	t.Setenv("HUGO_HUGOD_URL", "")
+	t.Setenv("HUGO_STACK_TOKEN", "cloud-jwt-token")
+	t.Setenv("HUGO_HUGOD_TOKEN", "hugod-install-token")
 	cfg, ok := StackConfigFromEnv()
 	if !ok {
 		t.Fatalf("expected StackConfigFromEnv() ok=true when HUGO_STACK_URL is set")
 	}
-	if cfg.CloudBaseURL != "https://hugo.localtest.me" || cfg.HugodBaseURL != "http://127.0.0.1:17420" {
-		t.Fatalf("unexpected StackConfigFromEnv: %+v", cfg)
+	if cfg.CloudBaseURL != "https://hugo.localtest.me" || cfg.HugodBaseURL != "http://127.0.0.1:7717" {
+		t.Fatalf("unexpected StackConfigFromEnv URLs: %+v", cfg)
+	}
+	if cfg.CloudToken != "cloud-jwt-token" || cfg.HugodToken != "hugod-install-token" {
+		t.Fatalf("expected distinct cloud/hugod tokens, got %+v", cfg)
+	}
+	if cfg.LocalApprovalID != parityApprovalID || cfg.CloudApprovalID != parityCloudApprovalID || cfg.LocalApprovalID == cfg.CloudApprovalID {
+		t.Fatalf("expected distinct local/cloud approval IDs, got local=%q cloud=%q", cfg.LocalApprovalID, cfg.CloudApprovalID)
 	}
 }

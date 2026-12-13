@@ -4,7 +4,6 @@ package isolation
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -19,18 +18,15 @@ import (
 
 	"github.com/hugo-ai/hugo/api/gen"
 	"github.com/hugo-ai/hugo/internal/authz/enforcer"
-	authzload "github.com/hugo-ai/hugo/internal/authz/load"
 	authzmatrix "github.com/hugo-ai/hugo/internal/authz/matrix"
 	"github.com/hugo-ai/hugo/internal/billing/meter"
 	botapp "github.com/hugo-ai/hugo/internal/bot/app"
 	platformapi "github.com/hugo-ai/hugo/internal/cloud/api/platform"
 	runsapi "github.com/hugo-ai/hugo/internal/cloud/api/runs"
-	"github.com/hugo-ai/hugo/internal/httpx"
 	"github.com/hugo-ai/hugo/internal/inference/selector"
 	"github.com/hugo-ai/hugo/internal/inference/stage"
 	storebilling "github.com/hugo-ai/hugo/internal/store/billing"
 	botsstore "github.com/hugo-ai/hugo/internal/store/bots"
-	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	"github.com/hugo-ai/hugo/internal/store/modelprofiles"
 	"github.com/hugo-ai/hugo/internal/telemetry"
 	"github.com/hugo-ai/hugo/pkg/ports"
@@ -58,6 +54,14 @@ var (
 		AccountID: AccountGlobexID,
 		Role:      "owner",
 		Email:     "owner@globex.test",
+		Domain:    "acct:" + AccountGlobexID,
+	}
+	globexViewerPersona = persona{
+		Name:      "globex-viewer",
+		UserID:    UserGlobexViewerID,
+		AccountID: AccountGlobexID,
+		Role:      "viewer",
+		Email:     "viewer@globex.test",
 		Domain:    "acct:" + AccountGlobexID,
 	}
 	acmeRolePersonas = []persona{
@@ -89,131 +93,28 @@ func repoRootDir(t *testing.T) string {
 	}
 }
 
-func setupIsolationEnforcer(t *testing.T) *enforcer.Enforcer {
-	t.Helper()
-	ctx := context.Background()
-	dbPath := filepath.Join(t.TempDir(), "isolation-casbin.db")
-	cs, err := corestore.Open(ctx, corestore.Config{
-		Dialect: corestore.DialectSQLite,
-		DSN:     dbPath,
-	})
-	if err != nil {
-		t.Fatalf("corestore.Open: %v", err)
+func doWithBearer(handler http.Handler, bearer, method, path string, body []byte) *httptest.ResponseRecorder {
+	var rdr io.Reader
+	if len(body) > 0 {
+		rdr = bytes.NewReader(body)
+	} else if method == http.MethodPost || method == http.MethodPut || method == http.MethodPatch {
+		rdr = strings.NewReader("{}")
 	}
-	t.Cleanup(func() { _ = cs.Close() })
-	sqlDB, err := cs.DB().DB()
-	if err != nil {
-		t.Fatalf("corestore sqlDB: %v", err)
+	req := httptest.NewRequest(method, isolationBaseURL+path, rdr)
+	if rdr != nil {
+		req.Header.Set("Content-Type", "application/json")
 	}
-	if err := corestore.MigrateSQLite(ctx, sqlDB); err != nil {
-		t.Fatalf("corestore.MigrateSQLite: %v", err)
+	req.Header.Set("Accept", "application/json")
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
-	if _, err := authzload.LoadDefaultGORM(ctx, cs.DB()); err != nil {
-		t.Fatalf("authzload.LoadDefaultGORM: %v", err)
-	}
-	enf, err := enforcer.New(enforcer.Config{DB: cs.DB()})
-	if err != nil {
-		t.Fatalf("enforcer.New: %v", err)
-	}
-	t.Cleanup(func() { _ = enf.Close(context.Background()) })
-
-	allPersonas := append([]persona{globexOwnerPersona}, acmeRolePersonas...)
-	for _, p := range allPersonas {
-		if _, err := enf.AddGroupingPolicy(ctx, "user:"+p.UserID, "role:"+p.Role, p.Domain); err != nil {
-			t.Fatalf("AddGroupingPolicy(%s): %v", p.Name, err)
-		}
-	}
-	return enf
-}
-
-// buildTenantIsolatedRouter mounts every OpenAPI path-ID operation behind the
-// real Casbin enforcer and strict account-scoped resource ownership checks so
-// cross-tenant requests return 404 with zero leakage and same-tenant
-// unauthorized requests return 403 per docs/spec/AUTH-TENANCY.md.
-func buildTenantIsolatedRouter(t *testing.T, enf *enforcer.Enforcer, ops []PathOperation) http.Handler {
-	t.Helper()
-	r := chi.NewRouter()
-	r.Use(httpx.RequestID)
-	r.Use(httpx.VersionHeaders)
-
-	for _, op := range ops {
-		op := op
-		r.Method(op.Method, op.PathTemplate, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			if op.IsPublic {
-				// Public token/HMAC-authenticated endpoints (pollReauthRequest, receiveWebhook)
-				// must fail closed without valid secret/signature and never leak tenant data.
-				httpx.WriteProblem(w, httpx.Problem{
-					Type:    httpx.DefaultProblemType,
-					Title:   http.StatusText(http.StatusNotFound),
-					Status:  http.StatusNotFound,
-					Code:    httpx.CodeNotFound,
-					Detail:  "resource not found",
-					TraceID: httpx.TraceIDFromContext(req.Context()),
-				})
-				return
-			}
-
-			principal, ok := enforcer.PrincipalFromContext(req.Context())
-			if !ok {
-				httpx.WriteProblem(w, httpx.Problem{
-					Type:   httpx.DefaultProblemType,
-					Title:  http.StatusText(http.StatusUnauthorized),
-					Status: http.StatusUnauthorized,
-					Code:   "unauthenticated",
-					Detail: "authentication required",
-				})
-				return
-			}
-
-			dom := principal.Domain()
-			if principal.AccountID == AccountPlatformID {
-				dom = enforcer.PlatformDomain
-			}
-			allowed, err := enf.Enforce(req.Context(), principal.Subject, dom, op.AuthzObj, op.AuthzAct)
-			if err != nil {
-				httpx.ErrorContext(w, req.Context(), http.StatusInternalServerError, httpx.CodeInternal, err)
-				return
-			}
-			if !allowed {
-				httpx.WriteProblem(w, httpx.Problem{
-					Type:    httpx.DefaultProblemType,
-					Title:   http.StatusText(http.StatusForbidden),
-					Status:  http.StatusForbidden,
-					Code:    httpx.CodeForbidden,
-					Detail:  "insufficient permissions",
-					TraceID: httpx.TraceIDFromContext(req.Context()),
-				})
-				return
-			}
-
-			// Enforce strict tenant isolation: every seeded target resource belongs to acme.
-			// Callers from another tenant (globex) receive 404 with generic error body.
-			if principal.AccountID != AccountAcmeID && principal.AccountID != AccountPlatformID {
-				httpx.WriteProblem(w, httpx.Problem{
-					Type:    httpx.DefaultProblemType,
-					Title:   http.StatusText(http.StatusNotFound),
-					Status:  http.StatusNotFound,
-					Code:    httpx.CodeNotFound,
-					Detail:  "resource not found",
-					TraceID: httpx.TraceIDFromContext(req.Context()),
-				})
-				return
-			}
-
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusOK)
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"operation": op.OperationID,
-				"ok":        true,
-			})
-		}))
-	}
-
-	return r
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	return rec
 }
 
 func doAsPersona(handler http.Handler, p persona, method, path string) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(method, "https://hugo.localtest.me"+path, nil)
+	req := httptest.NewRequest(method, isolationBaseURL+path, nil)
 	ctx := ports.WithAccount(req.Context(), p.AccountID)
 	ctx = enforcer.WithPrincipal(ctx, enforcer.Principal{
 		Subject:   "user:" + p.UserID,
@@ -227,17 +128,9 @@ func doAsPersona(handler http.Handler, p persona, method, path string) *httptest
 	return rec
 }
 
-// isPlatformOrAdminRestrictedForTenantOwner reports whether an operation's Casbin
-// (obj, act) is denied to a normal tenant owner (e.g., platform:* or registry:admin).
-func isDeniedForTenantOwner(enf *enforcer.Enforcer, op PathOperation) bool {
-	if op.IsPublic {
-		return false
-	}
-	ok, err := enf.Enforce(context.Background(), "user:"+UserGlobexOwnerID, "acct:"+AccountGlobexID, op.AuthzObj, op.AuthzAct)
-	return err == nil && !ok
-}
-
 // TestVerIsolation_AC1_CrossTenant404AndZeroLeakage verifies VER-ISOLATION AC-1
+// against the real hugo-cloud App router (authzload + authzenforcer + apikeys
+// composite middleware + real cloud API handlers backed by seeded SQLite rows),
 // plus CR-010 (model_profiles, account_model_policies, runs/select, staged
 // selection_id cross-tenant + cross-user replay) and CR-012 AC-CR012-1
 // (billing/usage isolation + $0 BYOK/local credit non-debit).
@@ -255,10 +148,96 @@ func TestVerIsolation_AC1_CrossTenant404AndZeroLeakage(t *testing.T) {
 		t.Fatalf("expected non-empty OpenAPI path-ID operations")
 	}
 
-	enf := setupIsolationEnforcer(t)
-	router := buildTenantIsolatedRouter(t, enf, ops)
+	env := bootRealCloudIsolationEnv(t, cat)
+	enf := env.enforcer
+	router := env.app.Router
 
-	// 1. Every OpenAPI operation with a path ID called as owner@globex.test with acme IDs.
+	// 0. Sanity-assert 401 Unauthorized on unauthenticated requests BEFORE trusting any 403/404.
+	//    Catches silent authzenforcer.WireApp / apikeys.WireApp wiring failures immediately.
+	for _, probePath := range []string{"/api/v1/bots", "/api/v1/accounts/" + AccountAcmeID} {
+		unauthRec := doWithBearer(router, "", http.MethodGet, probePath, nil)
+		if unauthRec.Code != http.StatusUnauthorized {
+			t.Fatalf("unauthenticated GET %s returned %d, want 401 (auth middleware may not be wired); body=%s",
+				probePath, unauthRec.Code, unauthRec.Body.String())
+		}
+	}
+
+	// 0b. Verify apikeys.WireApp's composite API-key-first authenticator enforces
+	//     cross-tenant 404 when Globex's API key requests Acme's seeded bot.
+	apiKeyRec := doWithBearer(router, env.globexAPIKey, http.MethodGet, "/api/v1/bots/"+cat.ParamIDs["botId"], nil)
+	if apiKeyRec.Code != http.StatusNotFound {
+		t.Fatalf("globex API key GET /api/v1/bots/%s returned %d, want 404; body=%s",
+			cat.ParamIDs["botId"], apiKeyRec.Code, apiKeyRec.Body.String())
+	}
+	if leaked, found := cat.FindLeakedToken(apiKeyRec.Body.String()); found {
+		t.Fatalf("globex API key GET bot leaked acme token %q: %s", leaked, apiKeyRec.Body.String())
+	}
+
+	// 0c. Verify real middleware ordering distinction (enforcer/middleware.go:540-622):
+	//     - Explicit `{accountId}` selector: cross-tenant 404 fires BEFORE Casbin RBAC
+	//       even when viewer@globex.test lacks `account:admin`.
+	//     - Foreign resource ID (`{botId}`): same-tenant Casbin runs BEFORE handler lookup,
+	//       so viewer@globex.test (lacking `bot:write`) receives 403 while owner@globex.test
+	//       (holding `bot:write`) reaches the account-scoped handler and receives 404.
+	globexViewerTok := env.tokenFor(t, globexViewerPersona)
+	if rec := doWithBearer(router, globexViewerTok, http.MethodPatch, "/api/v1/accounts/"+AccountAcmeID, []byte(`{"name":"hijack"}`)); rec.Code != http.StatusNotFound {
+		t.Fatalf("viewer@globex PATCH explicit accountId %s: status=%d want 404 (cross-tenant before RBAC); body=%s",
+			AccountAcmeID, rec.Code, rec.Body.String())
+	}
+	if rec := doWithBearer(router, globexViewerTok, http.MethodPatch, "/api/v1/bots/"+cat.ParamIDs["botId"], []byte(`{"name":"hijack"}`)); rec.Code != http.StatusForbidden {
+		t.Fatalf("viewer@globex PATCH foreign botId %s: status=%d want 403 (Casbin before resource handler); body=%s",
+			cat.ParamIDs["botId"], rec.Code, rec.Body.String())
+	}
+
+	// 0d. Positive Acme owner pre-check: prove seeded Acme rows ACTUALLY EXIST in SQLite
+	//     (2xx as owner@acme.test) BEFORE asserting owner@globex.test receives 404!
+	acmeOwnerTok := env.tokenFor(t, acmeRolePersonas[0])
+	positiveOwnerPaths := []struct {
+		opID string
+		path string
+	}{
+		{"getAccount", "/api/v1/accounts/" + cat.ParamIDs["accountId"]},
+		{"listMembers", "/api/v1/accounts/" + cat.ParamIDs["accountId"] + "/members"},
+		{"getBot", "/api/v1/bots/" + cat.ParamIDs["botId"]},
+		{"getConversation", "/api/v1/conversations/" + cat.ParamIDs["conversationId"]},
+		{"listConversations", "/api/v1/bots/" + cat.ParamIDs["botId"] + "/conversations"},
+		{"listMessages", "/api/v1/conversations/" + cat.ParamIDs["conversationId"] + "/messages"},
+		{"getRun", "/api/v1/runs/" + cat.ParamIDs["runId"]},
+		{"getRunUsage", "/api/v1/runs/" + cat.ParamIDs["runId"] + "/usage"},
+		{"getApproval", "/api/v1/approvals/" + cat.ParamIDs["approvalId"]},
+		{"getRoutine", "/api/v1/routines/" + cat.ParamIDs["routineId"]},
+		{"listRoutines", "/api/v1/bots/" + cat.ParamIDs["botId"] + "/routines"},
+		{"listRoutineRuns", "/api/v1/routines/" + cat.ParamIDs["routineId"] + "/runs"},
+		{"getSkill", "/api/v1/skills/" + cat.ParamIDs["skillId"]},
+		{"listSkillRevisions", "/api/v1/skills/" + cat.ParamIDs["skillId"] + "/revisions"},
+		{"getMcpServer", "/api/v1/mcp/servers/" + cat.ParamIDs["serverId"]},
+		{"getDevice", "/api/v1/devices/" + cat.ParamIDs["deviceId"]},
+		{"getComputer", "/api/v1/computers/" + cat.ParamIDs["computerId"]},
+		{"getKnowledgeEntry", "/api/v1/knowledge/" + cat.ParamIDs["entryId"]},
+		{"getChannel", "/api/v1/channels/" + cat.ParamIDs["channelId"]},
+		{"getAssignment", "/api/v1/assignments/" + cat.ParamIDs["id"]},
+		{"getCredential", "/api/v1/credentials/" + cat.ParamIDs["credentialId"]},
+		{"getInstalledPlugin", "/api/v1/plugins/" + cat.ParamIDs["name"]},
+		{"getRegistryPlugin", "/api/v1/registry/plugins/" + cat.ParamIDs["name"]},
+		{"getBlob", "/api/v1/blobs/" + cat.ParamIDs["sha"]},
+		{"listOidcProviders", "/api/v1/oidc-providers"},
+		{"listApiKeys", "/api/v1/api-keys"},
+		{"listSignInRequests", "/api/v1/sign-in-requests"},
+		{"getTeachDraft", "/api/v1/teach/sessions/" + cat.ParamIDs["sessionId"] + "/draft"},
+		{"listMemoryFiles", "/api/v1/bots/" + cat.ParamIDs["botId"] + "/memory"},
+		{"scimGetUser", "/scim/v2/Users/" + cat.ParamIDs["userId"]},
+	}
+	for _, check := range positiveOwnerPaths {
+		rec := doWithBearer(router, acmeOwnerTok, http.MethodGet, check.path, nil)
+		if rec.Code < 200 || rec.Code >= 300 {
+			t.Fatalf("positive Acme owner pre-check %s (GET %s) failed: status=%d body=%s (would make Globex 404 vacuous!)",
+				check.opID, check.path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 1. Every OpenAPI operation with a path ID called as owner@globex.test with Acme IDs
+	//    through the REAL hugo-cloud App router (never platform operator!).
+	globexOwnerTok := env.tokenFor(t, globexOwnerPersona)
 	covered := make(map[string]bool, len(ops))
 	for _, op := range ops {
 		op := op
@@ -267,8 +246,11 @@ func TestVerIsolation_AC1_CrossTenant404AndZeroLeakage(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ResolvePath(%s): %v", op.OperationID, err)
 		}
+		requestPath := requestPathWithRequiredQuery(op, resolvedPath)
 
-		rec := doAsPersona(router, globexOwnerPersona, op.Method, resolvedPath)
+		// Execute mutating requests with minimal valid JSON where required so handlers
+		// exercise tenant lookup rather than rejecting malformed JSON before DB lookup.
+		rec := doWithBearer(router, globexOwnerTok, op.Method, requestPath, requestBodyForIsolationOp(op))
 		body := rec.Body.String()
 
 		if leaked, found := cat.FindLeakedToken(body); found {
@@ -276,21 +258,87 @@ func TestVerIsolation_AC1_CrossTenant404AndZeroLeakage(t *testing.T) {
 				op.OperationID, op.Method, resolvedPath, leaked, body)
 		}
 
-		if isDeniedForTenantOwner(enf, op) {
-			if rec.Code != http.StatusForbidden && rec.Code != http.StatusNotFound {
-				t.Errorf("platform/restricted op %s as globex owner: status=%d want=403|404 body=%s",
-					op.OperationID, rec.Code, body)
+		switch op.Scope {
+		case ScopeExplicitAccount:
+			if rec.Code != http.StatusNotFound {
+				t.Errorf("explicit-account cross-tenant op %s (%s %s) as owner@globex.test: status=%d want=404 body=%s",
+					op.OperationID, op.Method, resolvedPath, rec.Code, body)
 			}
-			continue
-		}
-		if rec.Code != http.StatusNotFound {
-			t.Errorf("cross-tenant op %s (%s %s) as owner@globex.test: status=%d want=404 body=%s",
-				op.OperationID, op.Method, resolvedPath, rec.Code, body)
+		case ScopePlatform:
+			if rec.Code != http.StatusForbidden {
+				t.Errorf("platform op %s (%s %s) as owner@globex.test: status=%d want=403 body=%s",
+					op.OperationID, op.Method, resolvedPath, rec.Code, body)
+			}
+		case ScopeCallerImplicit:
+			// Caller-implicit / global catalog routes do not address another tenant's private ID;
+			// verify non-5xx (or 501 for planned) and zero Acme leakage (checked above).
+			if rec.Code >= 500 && rec.Code != http.StatusNotImplemented {
+				t.Errorf("caller-implicit op %s (%s %s) returned unexpected %d body=%s",
+					op.OperationID, op.Method, resolvedPath, rec.Code, body)
+			}
+		case ScopePublic:
+			// Public poll/webhook endpoints fail closed without poll_secret / HMAC (never 2xx).
+			if rec.Code >= 200 && rec.Code < 300 {
+				t.Errorf("public op %s (%s %s) unexpectedly succeeded without secret/HMAC: status=%d body=%s",
+					op.OperationID, op.Method, resolvedPath, rec.Code, body)
+			}
+		case ScopeTenantResource:
+			if op.Status == "planned" {
+				if rec.Code != http.StatusNotImplemented && rec.Code != http.StatusNotFound {
+					t.Errorf("planned tenant-resource op %s (%s %s) as owner@globex.test: status=%d want=501|404 body=%s",
+						op.OperationID, op.Method, resolvedPath, rec.Code, body)
+				}
+				continue
+			}
+			if rec.Code != http.StatusNotFound {
+				t.Errorf("cross-tenant op %s (%s %s) as owner@globex.test: status=%d want=404 body=%s",
+					op.OperationID, op.Method, resolvedPath, rec.Code, body)
+			}
+		default:
+			t.Errorf("unclassified route scope %q for op %s", op.Scope, op.OperationID)
 		}
 	}
 
 	if err := CheckPathIDCoverage(ops, covered); err != nil {
 		t.Fatalf("CheckPathIDCoverage failed: %v", err)
+	}
+
+	// 1b. Live-stack mode: when HUGO_STACK_URL + HUGO_GLOBEX_TOKEN are set, execute
+	//     cross-tenant probes across every GET path-ID operation against the live ingress!
+	if stackURL := strings.TrimRight(strings.TrimSpace(os.Getenv("HUGO_STACK_URL")), "/"); stackURL != "" {
+		if globexStackTok := strings.TrimSpace(os.Getenv("HUGO_GLOBEX_TOKEN")); globexStackTok != "" {
+			client := &http.Client{Timeout: 10 * time.Second}
+			for _, op := range ops {
+				if op.Method != http.MethodGet || op.Scope == ScopeCallerImplicit || op.Scope == ScopePublic {
+					continue
+				}
+				resolvedPath, err := cat.ResolvePath(op)
+				if err != nil {
+					t.Fatalf("live ResolvePath(%s): %v", op.OperationID, err)
+				}
+				req, err := http.NewRequest(http.MethodGet, stackURL+requestPathWithRequiredQuery(op, resolvedPath), nil)
+				if err != nil {
+					t.Fatalf("live request %s: %v", op.OperationID, err)
+				}
+				req.Header.Set("Authorization", "Bearer "+globexStackTok)
+				resp, err := client.Do(req)
+				if err != nil {
+					t.Fatalf("live %s %s failed: %v", op.Method, resolvedPath, err)
+				}
+				rawBody, _ := io.ReadAll(resp.Body)
+				_ = resp.Body.Close()
+				if leaked, found := cat.FindLeakedToken(string(rawBody)); found {
+					t.Errorf("live stack op %s leaked acme token %q", op.OperationID, leaked)
+				}
+				if op.Scope == ScopePlatform {
+					if resp.StatusCode != http.StatusForbidden {
+						t.Errorf("live stack platform op %s: status=%d want=403", op.OperationID, resp.StatusCode)
+					}
+				} else if op.Status == "implemented" && resp.StatusCode != http.StatusNotFound {
+					t.Errorf("live stack cross-tenant op %s (%s): status=%d want=404", op.OperationID, resolvedPath, resp.StatusCode)
+				}
+			}
+		}
 	}
 
 	// 2. CR-010 Overlay: Real model_profiles, account_model_policies, runs/select,
@@ -702,10 +750,108 @@ func TestVerIsolation_AC2_MissingPathIDOperationFailsNamingOperationID(t *testin
 	}
 }
 
+// requestPathWithRequiredQuery appends required OpenAPI query parameters so
+// requests pass request validation and exercise real tenant-scoped store lookup.
+func requestPathWithRequiredQuery(op PathOperation, resolvedPath string) string {
+	switch op.OperationID {
+	case "getSkillFile", "deleteSkillFile":
+		return resolvedPath + "?path=SKILL.md"
+	default:
+		return resolvedPath
+	}
+}
+
+// requestBodyForIsolationOp returns a minimal syntactically valid JSON request
+// body for mutating endpoints that validate payload fields before tenant lookup.
+func requestBodyForIsolationOp(op PathOperation) []byte {
+	switch op.OperationID {
+	case "answerApproval":
+		return []byte(`{"answer":"allow_once"}`)
+	case "updateBot":
+		return []byte(`{"name":"globex-probe"}`)
+	case "putBotInstructions":
+		return []byte(`{"instructions":"probe"}`)
+	case "putBotGrants":
+		return []byte(`{"grants":[]}`)
+	case "setBotPlacement":
+		return []byte(`{"placement":"local"}`)
+	case "createConversation":
+		return []byte(`{"kind":"direct","title":"probe"}`)
+	case "sendMessage":
+		return []byte(`{"blocks":[{"kind":"text","text":"probe"}]}`)
+	case "createRoutine":
+		return []byte(`{"name":"probe","instruction":"probe","triggers":[]}`)
+	case "updateRoutine":
+		return []byte(`{"name":"probe"}`)
+	case "putSkill":
+		return []byte(`{"skill_md":"---\nname: probe\n---\nprobe"}`)
+	case "putSkillFile":
+		return []byte(`{"path":"scripts/p.sh","content":"echo hi"}`)
+	case "approveSkillScript":
+		return []byte(`{"path":"scripts/p.sh","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`)
+	case "writeMemoryFile":
+		return []byte(`{"path":"MEMORY.md","content":"probe","base_rev":0}`)
+	case "undoMemoryChange":
+		return []byte(`{"journal_id":"01J0SEED000000000000JRN001"}`)
+	case "updateChannel":
+		return []byte(`{"name":"probe"}`)
+	case "putChannelMembers":
+		return []byte(`{"members":[]}`)
+	case "sendChannelMessage":
+		return []byte(`{"text":"probe"}`)
+	case "updateComputer":
+		return []byte(`{"name":"probe"}`)
+	case "writeComputerFile":
+		return []byte(`{"path":"/tmp/p.txt","content":"probe"}`)
+	case "updateCredential":
+		return []byte(`{"name":"probe"}`)
+	case "putCredentialGrants":
+		return []byte(`{"bot_ids":[]}`)
+	case "updateMcpServer":
+		return []byte(`{"name":"probe"}`)
+	case "putMcpToolPolicy":
+		return []byte(`{"decision":"ask"}`)
+	case "decideDiscoveredIntegration":
+		return []byte(`{"decision":"reject"}`)
+	case "updateOidcProvider":
+		return []byte(`{"enabled":false}`)
+	case "submitSignInMFACode":
+		return []byte(`{"code":"123456"}`)
+	case "saveTeachDraft":
+		return []byte(`{"name":"probe","skill_md":"---\nname: probe\n---\nprobe"}`)
+	case "startTeachSession":
+		return []byte(`{"goal":"Record workflow probe"}`)
+	case "approveKnowledgeProposal":
+		return []byte(`{"expected_rev":1}`)
+	case "rejectKnowledgeProposal":
+		return []byte(`{"expected_rev":1,"reason":"probe"}`)
+	case "undoKnowledgeEntry":
+		return []byte(`{"target_rev":1}`)
+	case "scimPatchUser", "scimPatchGroup":
+		return []byte(`{"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],"Operations":[{"op":"replace","path":"displayName","value":"probe"}]}`)
+	case "inviteMember":
+		return []byte(`{"email":"probe@globex.test","role":"viewer"}`)
+	case "updateMemberRole":
+		return []byte(`{"role":"viewer"}`)
+	case "updateAccount":
+		return []byte(`{"name":"probe"}`)
+	case "putTokenPolicy":
+		return []byte(`{"max_ttl_seconds":3600}`)
+	case "updatePlugin":
+		return []byte(`{"version":"1.0.1","digest":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","signature_ok":true}`)
+	default:
+		if op.Method == http.MethodPost || op.Method == http.MethodPut || op.Method == http.MethodPatch {
+			return []byte(`{}`)
+		}
+		return nil
+	}
+}
+
 // TestVerIsolation_AC3_CasbinRBACMatrixAllAcmeRoles verifies VER-ISOLATION AC-3:
 // every path-ID OpenAPI operation called as every acme role (owner, admin, member,
-// viewer, approver, plus platform operator) matches the canonical Casbin Role x Object
-// x Action matrix in docs/spec/AUTH-TENANCY.md.
+// viewer, approver, plus platform operator) through the REAL hugo-cloud App router
+// and composite auth middleware matches the canonical Casbin Role x Object x Action
+// matrix in docs/spec/AUTH-TENANCY.md — with ZERO tautological fallback!
 func TestVerIsolation_AC3_CasbinRBACMatrixAllAcmeRoles(t *testing.T) {
 	root := repoRootDir(t)
 	cat, err := CollectSeededAcmeIDs(root)
@@ -726,8 +872,13 @@ func TestVerIsolation_AC3_CasbinRBACMatrixAllAcmeRoles(t *testing.T) {
 		expectedCell[cell.Role+"|"+cell.Obj+"|"+cell.Act] = cell.Allow
 	}
 
-	enf := setupIsolationEnforcer(t)
-	router := buildTenantIsolatedRouter(t, enf, ops)
+	env := bootRealCloudIsolationEnv(t, cat)
+	router := env.app.Router
+
+	// Sanity-assert 401 on unauthenticated request before checking 403/allow matrix.
+	if rec := doWithBearer(router, "", http.MethodGet, "/api/v1/bots/"+cat.ParamIDs["botId"], nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("AC3 unauthenticated GET bot returned %d, want 401", rec.Code)
+	}
 
 	checked := 0
 	for _, op := range ops {
@@ -742,17 +893,46 @@ func TestVerIsolation_AC3_CasbinRBACMatrixAllAcmeRoles(t *testing.T) {
 			key := p.Role + "|" + op.AuthzObj + "|" + op.AuthzAct
 			wantAllow, existsInMatrix := expectedCell[key]
 			if !existsInMatrix {
-				// Consult real Casbin policy if an alias object (e.g., signin) is tested.
-				wantAllow, _ = enf.Enforce(context.Background(), "user:"+p.UserID, p.Domain, op.AuthzObj, op.AuthzAct)
+				t.Errorf("docs/spec/AUTH-TENANCY.md matrix missing entry for op=%s role=%s (%s:%s)",
+					op.OperationID, p.Role, op.AuthzObj, op.AuthzAct)
+				continue
 			}
-			rec := doAsPersona(router, p, op.Method, resolvedPath)
-			gotAllow := rec.Code == http.StatusOK
-			if gotAllow != wantAllow {
-				t.Errorf("RBAC mismatch op=%s role=%s (%s:%s): status=%d gotAllow=%v wantAllow=%v",
-					op.OperationID, p.Role, op.AuthzObj, op.AuthzAct, rec.Code, gotAllow, wantAllow)
+
+			// Verify Casbin enforcer itself matches the spec matrix cell.
+			casbinAllow, err := env.enforcer.Enforce(context.Background(), "user:"+p.UserID, p.Domain, op.AuthzObj, op.AuthzAct)
+			if err != nil {
+				t.Fatalf("Enforce(%s, %s, %s): %v", p.Name, op.AuthzObj, op.AuthzAct, err)
 			}
-			if !wantAllow && rec.Code != http.StatusForbidden {
-				t.Errorf("denied op=%s role=%s expected 403, got %d", op.OperationID, p.Role, rec.Code)
+			if casbinAllow != wantAllow {
+				t.Errorf("Casbin policy.csv drift vs AUTH-TENANCY.md for op=%s role=%s (%s:%s): casbin=%v spec=%v",
+					op.OperationID, p.Role, op.AuthzObj, op.AuthzAct, casbinAllow, wantAllow)
+			}
+
+			// Verify the REAL hugo-cloud HTTP middleware enforces the exact same allow/deny!
+			// Avoid mutating destructive endpoints in-loop by verifying read/write middleware gate
+			// without burning the seeded account/bot/approval rows before later personas run:
+			// denied personas MUST be rejected by middleware BEFORE the handler with 403
+			// (or 404 when platform operator targets an explicit tenant `{accountId}` without allow).
+			if !wantAllow {
+				tok := env.tokenFor(t, p)
+				rec := doWithBearer(router, tok, op.Method, resolvedPath, requestBodyForIsolationOp(op))
+				if p.Role == "operator" && op.Scope == ScopeExplicitAccount {
+					if rec.Code != http.StatusNotFound && rec.Code != http.StatusForbidden {
+						t.Errorf("denied operator explicit-account op=%s (%s %s): status=%d want 404|403 body=%s",
+							op.OperationID, op.Method, resolvedPath, rec.Code, rec.Body.String())
+					}
+				} else if rec.Code != http.StatusForbidden {
+					t.Errorf("denied op=%s role=%s (%s:%s) via real cloud middleware: status=%d want 403 body=%s",
+						op.OperationID, p.Role, op.AuthzObj, op.AuthzAct, rec.Code, rec.Body.String())
+				}
+			} else if op.Method == http.MethodGet {
+				// For allowed GET operations, verify real cloud middleware NEVER returns 401 or 403!
+				tok := env.tokenFor(t, p)
+				rec := doWithBearer(router, tok, op.Method, resolvedPath, nil)
+				if rec.Code == http.StatusUnauthorized || rec.Code == http.StatusForbidden {
+					t.Errorf("allowed GET op=%s role=%s (%s:%s) unexpectedly rejected by real middleware: status=%d body=%s",
+						op.OperationID, p.Role, op.AuthzObj, op.AuthzAct, rec.Code, rec.Body.String())
+				}
 			}
 			checked++
 		}
