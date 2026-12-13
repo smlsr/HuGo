@@ -70,13 +70,13 @@ func runScript(t *testing.T, root, relPath string, env []string, args ...string)
 
 // TestVERDEPLOYDRILLS_AC1_InstallDrillZeroManualStepsAndGuaranteedTeardown
 // verifies AC-1:
-// 1. Default invocation (`bash tests/drills/install.sh --env ci`, matching matrix facet `install`)
-//    runs safely in dry-run mode without invoking make or mutating cloud.
-// 2. Live execution (`DRILL_LIVE=1` / `--live`) refuses shared environments (`dev`, `staging`,
-//    `prod`, `production`, `qa`, `uat`) unless `DRILL_ALLOW_CLOUD_DOWN=1` is also set.
-// 3. With `DRILL_LIVE=1` on an ephemeral env (`ci`), drives `cloud-up -> ready -> verify-smoke ->
-//    cloud-down` with zero manual steps AND guarantees `cloud-down` teardown executes even when
-//    `verify-smoke` fails mid-drill.
+//  1. Default invocation (`bash tests/drills/install.sh --env ci`, matching matrix facet `install`)
+//     runs safely in dry-run mode without invoking make or mutating cloud.
+//  2. Live execution (`DRILL_LIVE=1` / `--live`) refuses shared environments (`dev`, `staging`,
+//     `prod`, `production`, `qa`, `uat`) unless `DRILL_ALLOW_CLOUD_DOWN=1` is also set.
+//  3. With `DRILL_LIVE=1` on an ephemeral env (`ci`), drives `cloud-up -> ready -> verify-smoke ->
+//     cloud-down` with zero manual steps AND guarantees `cloud-down` teardown executes even when
+//     `verify-smoke` fails mid-drill.
 func TestVERDEPLOYDRILLS_AC1_InstallDrillZeroManualStepsAndGuaranteedTeardown(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -489,12 +489,12 @@ func TestVERDEPLOYDRILLS_AC2_SingleServiceDriftShowsDriftAndRestoresParity(t *te
 
 // TestVERDEPLOYDRILLS_AC3_InstallFacetAndRollbackDrillAutomaticRestore verifies
 // AC-3 + automatic rollback drill:
-// 1. Matrix facet `install` exists and invokes `tests/drills/install.sh` (which
-//    exits 0 safely in dry-run mode both with and without `DRILL_DRY_RUN=1`).
-// 2. `tests/drills/rollback.sh --hermetic --json` executes the REAL
-//    `scripts/deploy/deploy.sh` against a failing readiness probe and verifies
-//    automatic `helm rollback` to the previous healthy 5-part version while
-//    reporting both the failed and restored 5-part versions.
+//  1. Matrix facet `install` exists and invokes `tests/drills/install.sh` (which
+//     exits 0 safely in dry-run mode both with and without `DRILL_DRY_RUN=1`).
+//  2. `tests/drills/rollback.sh --hermetic --json` executes the REAL
+//     `scripts/deploy/deploy.sh` against a failing readiness probe and verifies
+//     automatic `helm rollback` to the previous healthy 5-part version while
+//     reporting both the failed and restored 5-part versions.
 func TestVERDEPLOYDRILLS_AC3_InstallFacetAndRollbackDrillAutomaticRestore(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)

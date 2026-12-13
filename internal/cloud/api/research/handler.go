@@ -49,14 +49,14 @@ const (
 	// ServiceName identifies this API module in logs and telemetry.
 	ServiceName = "hugo-cloud"
 
-	defaultPageLimit      = 50
-	maxPageLimit          = 200
-	maxTitleRunes         = 256
-	maxQueryRunes         = 4096
-	maxSubQuestions       = 8
-	maxSubQuestionRunes   = 512
-	ulidLen               = 26
-	defaultDownloadTTL    = 5 * time.Minute
+	defaultPageLimit       = 50
+	maxPageLimit           = 200
+	maxTitleRunes          = 256
+	maxQueryRunes          = 4096
+	maxSubQuestions        = 8
+	maxSubQuestionRunes    = 512
+	ulidLen                = 26
+	defaultDownloadTTL     = 5 * time.Minute
 	maxLedgerItemsPerRead  = 500
 	maxTrackedBundleDevs   = 4096
 	localDevicePinSentinel = "__local__"

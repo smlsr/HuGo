@@ -3014,3 +3014,42 @@ cases:
     id: 01J0RBND000000000000000001
   query:
     format: md
+- operationId: listShowcaseTemplates
+  method: GET
+  path: /api/v1/showcase-templates
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: 'n/a'
+- operationId: getShowcaseTemplate
+  method: GET
+  path: /api/v1/showcase-templates/{templateId}
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: 'n/a'
+  path_params:
+    templateId: home-morning
+- operationId: planShowcaseTemplate
+  method: POST
+  path: /api/v1/showcase-templates/{templateId}/plan
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: 'n/a'
+  path_params:
+    templateId: home-morning
+  body:
+    variables: {}
