@@ -1282,7 +1282,10 @@ export function ChatRoute({
       !botId ||
       !conversationId ||
       !messagesQuery.isSuccess ||
-      !conversationsQuery.isSuccess
+      messagesQuery.isFetching ||
+      messagesQuery.isStale ||
+      !conversationsQuery.isSuccess ||
+      conversationsQuery.isFetching
     ) {
       return;
     }
@@ -1325,6 +1328,8 @@ export function ChatRoute({
     botId,
     conversationId,
     messagesQuery.isSuccess,
+    messagesQuery.isFetching,
+    messagesQuery.isStale,
     messagesQuery.data,
     optimisticMessages.length,
     activeRunId,
@@ -1334,6 +1339,7 @@ export function ChatRoute({
     liveState.streamingText,
     liveState.activities.length,
     conversationsQuery.isSuccess,
+    conversationsQuery.isFetching,
     activeConversation,
     allConversations,
     navigate,

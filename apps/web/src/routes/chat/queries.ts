@@ -394,16 +394,19 @@ export async function fetchChatConversations(
 ): Promise<Conversation[]> {
   const all: Conversation[] = [];
   let cursor: string | undefined;
-  for (let page = 0; page < 10; page += 1) {
+  for (let page = 0; page < 100; page += 1) {
     const { data, response } = await api.GET('/api/v1/bots/{botId}/conversations', {
       params: {
         path: { botId },
-        query: cursor ? { limit: 50, cursor } : { limit: 50 },
+        query: cursor ? { limit: 100, cursor } : { limit: 100 },
       },
       signal,
     });
     if (!response.ok || !data) {
-      return all;
+      if (page === 0 && response.status === 404) {
+        return [];
+      }
+      throw new Error(`Unable to load conversations (HTTP ${response.status}).`);
     }
     const items = Array.isArray(data.items) ? data.items : [];
     for (const item of items) {
@@ -719,8 +722,15 @@ export async function sendConversationMessage(
 
 export function useSendMessageMutation() {
   const api = useApiClient();
+  const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (input: SendMessageInput) => sendConversationMessage(api, input),
+    onSuccess: (_outcome, variables) => {
+      void queryClient.invalidateQueries({
+        queryKey: chatMessagesQueryKey(variables.conversationId),
+        refetchType: 'none',
+      });
+    },
   });
 }
 
