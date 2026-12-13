@@ -59,6 +59,14 @@ func (s *StoreGrantSyncer) EnsurePlatformAdminUser(ctx context.Context, email, d
 	tx := s.store.TxDB(ctx)
 	if !s.store.HasTable(ctx, "users") {
 		if reqUID != "" {
+			if !isValidULID(reqUID) {
+				return "", &ValidationError{
+					Fields: []ValidationField{{
+						Pointer: "/user_id",
+						Message: "must be a valid 26-character Crockford Base32 ULID",
+					}},
+				}
+			}
 			return reqUID, nil
 		}
 		return platformadmin.NewULID(s.clock), nil
@@ -85,10 +93,18 @@ func (s *StoreGrantSyncer) EnsurePlatformAdminUser(ctx context.Context, email, d
 		} else if !errors.Is(idErr, gorm.ErrRecordNotFound) {
 			return "", fmt.Errorf("platform: lookup user by id: %w", idErr)
 		}
+		if !isValidULID(reqUID) {
+			return "", &ValidationError{
+				Fields: []ValidationField{{
+					Pointer: "/user_id",
+					Message: "must be a valid 26-character Crockford Base32 ULID",
+				}},
+			}
+		}
 	}
 
 	uid := reqUID
-	if len(uid) != 26 {
+	if uid == "" {
 		uid = platformadmin.NewULID(s.clock)
 	}
 	now := time.Now().UTC()
@@ -189,4 +205,24 @@ func (s *StoreGrantSyncer) NotifyPolicyChanged(ctx context.Context) {
 func strPtr(v string) *string {
 	s := v
 	return &s
+}
+
+// isValidULID reports whether s is a canonical 26-character Crockford Base32
+// ULID (first character '0'-'7', remaining 25 characters in 0-9A-HJKMNP-TV-Z).
+func isValidULID(s string) bool {
+	if len(s) != 26 {
+		return false
+	}
+	if s[0] < '0' || s[0] > '7' {
+		return false
+	}
+	for i := 1; i < 26; i++ {
+		c := s[i]
+		isDigit := c >= '0' && c <= '9'
+		isUpper := c >= 'A' && c <= 'Z' && c != 'I' && c != 'L' && c != 'O' && c != 'U'
+		if !isDigit && !isUpper {
+			return false
+		}
+	}
+	return true
 }

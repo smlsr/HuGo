@@ -1220,3 +1220,205 @@ func TestBugbotR3_EnsurePlatformAdminUserMismatchFailsClosed(t *testing.T) {
 		t.Fatalf("VerifyChain: %v", err)
 	}
 }
+
+func TestBugbotR4_NonULIDUserIDRejectedAndUpdateAdminNeverMintsDifferentID(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "platform_r4_non_ulid.db")
+	st, err := platformadmin.Open(ctx, platformadmin.DialectSQLite, dbPath)
+	if err != nil {
+		t.Fatalf("platformadmin.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	sqlDB, err := st.DB().DB()
+	if err != nil {
+		t.Fatalf("st.DB().DB(): %v", err)
+	}
+	if err := platformadmin.ApplySQLiteSchema(ctx, sqlDB); err != nil {
+		t.Fatalf("ApplySQLiteSchema: %v", err)
+	}
+	if err := st.DB().Exec(`
+		CREATE TABLE IF NOT EXISTS users (
+			id TEXT PRIMARY KEY,
+			email TEXT NOT NULL UNIQUE,
+			display_name TEXT,
+			auth_type TEXT NOT NULL,
+			idp TEXT,
+			idp_subject TEXT,
+			password_hash TEXT,
+			status TEXT NOT NULL,
+			created_at TIMESTAMP NOT NULL
+		);
+		CREATE TABLE IF NOT EXISTS casbin_rule (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			ptype TEXT, v0 TEXT, v1 TEXT, v2 TEXT, v3 TEXT, v4 TEXT, v5 TEXT
+		);
+	`).Error; err != nil {
+		t.Fatalf("create users/casbin_rule tables: %v", err)
+	}
+
+	wrapper, err := vault.NewLocalKeyRingFromString("test-kms-v1:" + hex.EncodeToString([]byte(strings.Repeat("V", 32))))
+	if err != nil {
+		t.Fatalf("NewLocalKeyRingFromString: %v", err)
+	}
+	cipher, err := vault.NewEnvelopeCipher(wrapper)
+	if err != nil {
+		t.Fatalf("NewEnvelopeCipher: %v", err)
+	}
+	now := time.Date(2026, 12, 12, 21, 30, 0, 0, time.UTC)
+	clk := fakes.NewFakeClock(now)
+
+	syncer := NewStoreGrantSyncer(st, nil, clk)
+	svc, err := NewService(Config{
+		Store:       st,
+		Cipher:      cipher,
+		Clock:       clk,
+		GrantSyncer: syncer,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	// 1. Non-ULID user_id values on CreateOrPromoteAdmin MUST fail closed with *ValidationError at /user_id
+	// and MUST NOT mint any users row, platform_admins row, or casbin_rule grant.
+	invalidIDs := []string{
+		"not-a-ulid",
+		"550e8400-e29b-41d4-a716-446655440000",
+		"01J0000000000000000000000I", // disallowed Crockford char 'I'
+		"80000000000000000000000000", // overflow first char '8'
+		"01j00000000000000000000000", // lowercase
+	}
+	for i, badID := range invalidIDs {
+		var valErr *ValidationError
+		_, err := svc.CreateOrPromoteAdmin(ctx, CreateAdminInput{
+			Actor:  "operator@hugo.test",
+			Email:  "invalid-uid-" + string(rune('a'+i)) + "@hugo.test",
+			UserID: badID,
+		})
+		if !errors.As(err, &valErr) || len(valErr.Fields) == 0 || valErr.Fields[0].Pointer != "/user_id" {
+			t.Fatalf("CreateOrPromoteAdmin(badID=%q) err = %v, want *ValidationError at /user_id", badID, err)
+		}
+	}
+
+	var userCnt, adminCnt, grantCnt int64
+	_ = st.DB().Model(&corestore.User{}).Count(&userCnt).Error
+	_ = st.DB().Model(&platformadmin.PlatformAdmin{}).Count(&adminCnt).Error
+	_ = st.DB().Model(&corestore.CasbinRule{}).Count(&grantCnt).Error
+	if userCnt != 0 || adminCnt != 0 || grantCnt != 0 {
+		t.Fatalf("expected zero rows after invalid user_id creates, got users=%d admins=%d grants=%d", userCnt, adminCnt, grantCnt)
+	}
+
+	// 2. Valid 26-char Crockford Base32 ULID succeeds and creates users row with the exact requested ID.
+	const validUID = "01J00000000000000000000077"
+	created, err := svc.CreateOrPromoteAdmin(ctx, CreateAdminInput{
+		Actor:  "operator@hugo.test",
+		Email:  "valid-ulid@hugo.test",
+		UserID: validUID,
+	})
+	if err != nil {
+		t.Fatalf("CreateOrPromoteAdmin(valid ULID): %v", err)
+	}
+	if created.Admin.UserID != validUID {
+		t.Fatalf("created.Admin.UserID = %q, want %q", created.Admin.UserID, validUID)
+	}
+	var persistedUser corestore.User
+	if err := st.DB().Where("id = ?", validUID).First(&persistedUser).Error; err != nil {
+		t.Fatalf("lookup persisted valid ULID user: %v", err)
+	}
+
+	// 3. UpdateAdmin on an active row with non-ULID platform_admins.user_id MUST fail closed with
+	// *ValidationError at /user_id and MUST NOT mint a mismatched users row under a different ULID!
+	legacyNonULID := platformadmin.PlatformAdmin{
+		ID:            "plat-admin-legacy-non-ulid",
+		UserID:        "legacy-non-ulid-id",
+		Email:         "legacy-non-ulid@hugo.test",
+		CanonicalRole: platformadmin.CanonicalPlatformRole,
+		RoleLabel:     "Platform Admin",
+		Status:        platformadmin.AdminStatusActive,
+		CreatedBy:     "seed",
+		UpdatedBy:     "seed",
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+	if err := st.DB().Create(&legacyNonULID).Error; err != nil {
+		t.Fatalf("seed legacy non-ULID active admin: %v", err)
+	}
+	note := "should fail closed"
+	var valErr *ValidationError
+	if _, err := svc.UpdateAdmin(ctx, UpdateAdminInput{
+		Actor:   "operator@hugo.test",
+		AdminID: "plat-admin-legacy-non-ulid",
+		Note:    &note,
+	}); !errors.As(err, &valErr) || len(valErr.Fields) == 0 || valErr.Fields[0].Pointer != "/user_id" {
+		t.Fatalf("UpdateAdmin(legacy non-ULID active row) err = %v, want *ValidationError at /user_id", err)
+	}
+	var legacyUserCnt int64
+	if err := st.DB().Model(&corestore.User{}).Where("LOWER(email) = ?", "legacy-non-ulid@hugo.test").Count(&legacyUserCnt).Error; err != nil {
+		t.Fatalf("count legacy-non-ulid users: %v", err)
+	}
+	if legacyUserCnt != 0 {
+		t.Fatalf("expected 0 users rows minted for legacy-non-ulid@hugo.test, got %d", legacyUserCnt)
+	}
+	if got, err := st.Admins().Get(ctx, "plat-admin-legacy-non-ulid"); err != nil || got.Note != "" {
+		t.Fatalf("legacy non-ULID row mutated unexpectedly: note=%q err=%v", got.Note, err)
+	}
+
+	// 4. Defense-in-depth: if a custom GrantSyncer returns a different resolvedUID than
+	// platform_admins.user_id on UpdateAdmin, UpdateAdmin rolls back any provisional users write
+	// and fails closed with ErrUserIDEmailMismatch.
+	driftSyncer := &provisionalGrantSyncer{
+		inner:            syncer,
+		st:               st,
+		resolvedUserID:   "01J00000000000000000000088",
+		provisionalEmail: "drifted-mint@hugo.test",
+	}
+	svcDrift, err := NewService(Config{
+		Store:       st,
+		Cipher:      cipher,
+		Clock:       clk,
+		GrantSyncer: driftSyncer,
+	})
+	if err != nil {
+		t.Fatalf("NewService(drift): %v", err)
+	}
+	if _, err := svcDrift.UpdateAdmin(ctx, UpdateAdminInput{
+		Actor:   "operator@hugo.test",
+		AdminID: created.Admin.ID,
+		Note:    &note,
+	}); !errors.Is(err, ErrUserIDEmailMismatch) {
+		t.Fatalf("UpdateAdmin(drifted GrantSyncer resolvedUID) err = %v, want ErrUserIDEmailMismatch", err)
+	}
+	var driftedCnt int64
+	if err := st.DB().Model(&corestore.User{}).Where("LOWER(email) = ?", "drifted-mint@hugo.test").Count(&driftedCnt).Error; err != nil {
+		t.Fatalf("count drifted user: %v", err)
+	}
+	if driftedCnt != 0 {
+		t.Fatalf("expected provisional drifted user rolled back, got %d", driftedCnt)
+	}
+
+	// 5. Confirm invalid_user_id refusal audits (5 create + 1 update) and drift mismatch audit exist on a valid chain.
+	audits, err := st.Audit().List(ctx, 50)
+	if err != nil {
+		t.Fatalf("Audit().List: %v", err)
+	}
+	invalidCreate, invalidUpdate, driftMismatch := 0, 0, 0
+	for _, ev := range audits {
+		if ev.Outcome == "deny" && ev.Reason == "invalid_user_id" {
+			switch ev.Action {
+			case "platform.admin.create":
+				invalidCreate++
+			case "platform.admin.update":
+				invalidUpdate++
+			}
+		}
+		if ev.Outcome == "deny" && ev.Reason == "user_id_email_mismatch" && ev.Action == "platform.admin.update" {
+			driftMismatch++
+		}
+	}
+	if invalidCreate != len(invalidIDs) || invalidUpdate != 1 || driftMismatch != 1 {
+		t.Fatalf("refusal audit counts = (invalidCreate=%d invalidUpdate=%d driftMismatch=%d), want (%d, 1, 1)",
+			invalidCreate, invalidUpdate, driftMismatch, len(invalidIDs))
+	}
+	if _, err := st.Audit().VerifyChain(ctx); err != nil {
+		t.Fatalf("VerifyChain: %v", err)
+	}
+}

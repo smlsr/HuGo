@@ -529,6 +529,9 @@ func (s *Service) CreateOrPromoteAdmin(ctx context.Context, in CreateAdminInput)
 			if err != nil {
 				return err
 			}
+			if userID != "" && strings.TrimSpace(resolvedUID) != userID {
+				return fmt.Errorf("%w: resolved user_id does not match requested user_id", ErrUserIDEmailMismatch)
+			}
 			userID = resolvedUID
 		}
 		if userID == "" {
@@ -610,6 +613,13 @@ func (s *Service) CreateOrPromoteAdmin(ctx context.Context, in CreateAdminInput)
 	}
 	if errors.Is(err, ErrUserIDEmailMismatch) {
 		_, _ = s.recordRefusalAudit(ctx, actor, "platform.admin.create", "platform_admin", mismatchTargetID, "user_id_email_mismatch", platformadmin.JSONMap{
+			"mode": mode,
+		})
+		return AdminView{}, err
+	}
+	var valErr *ValidationError
+	if errors.As(err, &valErr) {
+		_, _ = s.recordRefusalAudit(ctx, actor, "platform.admin.create", "platform_admin", mismatchTargetID, "invalid_user_id", platformadmin.JSONMap{
 			"mode": mode,
 		})
 		return AdminView{}, err
@@ -747,6 +757,9 @@ func (s *Service) UpdateAdmin(ctx context.Context, in UpdateAdminInput) (AdminVi
 					if uErr != nil {
 						return uErr
 					}
+					if userID != "" && strings.TrimSpace(resolvedUID) != userID {
+						return fmt.Errorf("%w: resolved user_id does not match platform admin user_id", ErrUserIDEmailMismatch)
+					}
 					userID = resolvedUID
 				}
 				if userID == "" {
@@ -792,11 +805,15 @@ func (s *Service) UpdateAdmin(ctx context.Context, in UpdateAdminInput) (AdminVi
 				grantOperatorGrant = true
 				grantChanged = true
 			} else if !grantOperatorGrant && s.grantSyncer != nil {
-				// Verify stored user_id still matches the email in `users` so an
-				// inconsistent active record fails closed rather than preserving a
-				// cross-user binding.
-				if _, uErr := s.grantSyncer.EnsurePlatformAdminUser(txCtx, next.Email, "", next.UserID); uErr != nil {
+				// Verify stored user_id still matches the email in `users` and
+				// never silently mints/substitutes a different user_id than
+				// platform_admins.user_id.
+				resolvedUID, uErr := s.grantSyncer.EnsurePlatformAdminUser(txCtx, next.Email, "", next.UserID)
+				if uErr != nil {
 					return uErr
+				}
+				if strings.TrimSpace(resolvedUID) != strings.TrimSpace(next.UserID) {
+					return fmt.Errorf("%w: resolved user_id does not match platform admin user_id", ErrUserIDEmailMismatch)
 				}
 			}
 		}
@@ -867,6 +884,15 @@ func (s *Service) UpdateAdmin(ctx context.Context, in UpdateAdminInput) (AdminVi
 			meta["desired_status"] = desiredStatusForAudit
 		}
 		_, _ = s.recordRefusalAudit(ctx, actor, "platform.admin.update", "platform_admin", adminID, "user_id_email_mismatch", meta)
+		return AdminView{}, err
+	}
+	var valErr *ValidationError
+	if errors.As(err, &valErr) {
+		meta := platformadmin.JSONMap{}
+		if desiredStatusForAudit != "" {
+			meta["desired_status"] = desiredStatusForAudit
+		}
+		_, _ = s.recordRefusalAudit(ctx, actor, "platform.admin.update", "platform_admin", adminID, "invalid_user_id", meta)
 		return AdminView{}, err
 	}
 	if err != nil {
