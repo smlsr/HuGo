@@ -117,6 +117,7 @@ export function PlanLimitsRoute({ forcedState, onCheckoutOpen }: PlanLimitsRoute
   const { permissionsLoaded, hasPermission } = usePermissions();
 
   const canReadEntitlements = hasPermission('entitlement', 'read');
+  const canReadAccount = hasPermission('account', 'read');
   const canAdminBilling = hasPermission('billing', 'admin');
 
   const [checkoutSession, setCheckoutSession] = useState<CheckoutSession | null>(null);
@@ -136,22 +137,18 @@ export function PlanLimitsRoute({ forcedState, onCheckoutOpen }: PlanLimitsRoute
   });
 
   const resolvedAccountId = entitlementsQuery.data?.account_id ?? auth.user?.accountId ?? '';
-  const accountQueryEnabled = queriesEnabled && resolvedAccountId !== '';
+  const accountQueryEnabled = queriesEnabled && canReadAccount && resolvedAccountId !== '';
   const accountQuery = useQuery({
     queryKey: planAccountKey(resolvedAccountId),
     enabled: accountQueryEnabled,
     queryFn: ({ signal }) => fetchPlanAccount(api, resolvedAccountId, signal),
   });
 
-  const currentPlanId = entitlementsQuery.data?.plan_id ?? accountQuery.data?.plan_id ?? null;
+  const currentPlanId = entitlementsQuery.data?.plan_id ?? null;
   const nextUpgradePlan = currentPlanId ? resolveNextUpgradePlan(currentPlanId) : null;
-  const planMetadataPending =
-    entitlementsQuery.isPending || (accountQueryEnabled && accountQuery.isPending);
-  const planMetadataErrored =
-    entitlementsQuery.isError || (accountQueryEnabled && accountQuery.isError);
   const canUpgradePlan =
-    !planMetadataPending &&
-    !planMetadataErrored &&
+    !entitlementsQuery.isPending &&
+    !entitlementsQuery.isError &&
     currentPlanId !== null &&
     nextUpgradePlan !== null;
 
@@ -186,7 +183,7 @@ export function PlanLimitsRoute({ forcedState, onCheckoutOpen }: PlanLimitsRoute
   const handleRetry = () => {
     void Promise.all([
       entitlementsQuery.refetch(),
-      resolvedAccountId ? accountQuery.refetch() : Promise.resolve(),
+      canReadAccount && resolvedAccountId ? accountQuery.refetch() : Promise.resolve(),
     ]);
   };
 

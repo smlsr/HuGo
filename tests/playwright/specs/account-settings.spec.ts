@@ -39,10 +39,14 @@ test.describe('WEB-ACCOUNT-SETTINGS (S22: Account and settings)', () => {
       );
       expect(afterTheme).not.toBe(beforeTheme);
 
-      // Push registration toggle is visible for owner (self:write).
+      // Push registration toggle is visible for owner (self:write); if server returns 501 it degrades cleanly to unavailable.
       const pushToggle = page.getByTestId('settings-push-toggle');
       await expect(pushToggle).toBeVisible();
-      await pushToggle.click();
+      if (await pushToggle.isEnabled()) {
+        await pushToggle.click();
+      } else {
+        await expect(page.getByTestId('settings-push-status')).toHaveText(/unavailable/i);
+      }
 
       // Profile shortcut link navigates to /settings/profile (S44).
       await expect(page.getByTestId('settings-open-profile')).toBeVisible();

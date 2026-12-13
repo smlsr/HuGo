@@ -543,12 +543,29 @@ describe('WEB-BILLING (S23: Billing and usage + CR-012)', () => {
         });
       }
       if (url.pathname === '/api/v1/billing/usage/export') {
-        const row =
-          hostedBy === 'local'
-            ? '01J00000000000000000000U03,2026-12-12T17:30:00Z,local,llama-3.3-70b,5000,0'
-            : '01J00000000000000000000U02,2026-12-12T17:15:00Z,byok,gpt-5,11100,0';
+        const cursor = url.searchParams.get('cursor');
+        expect(Number(url.searchParams.get('limit'))).toBeLessThanOrEqual(200);
+        if (hostedBy === 'byok' && !cursor) {
+          // Return page 1 with Link rel="next" and a server csvSafe-escaped cell (`'=SUM(...)`).
+          return new Response(
+            "id,at,hosted_by,model,total_tokens,billed_cost_micros\n01J00000000000000000000U02,2026-12-12T17:15:00Z,byok,'=SUM(A1:A2),11100,0\n",
+            {
+              status: 200,
+              headers: {
+                'Content-Type': 'text/csv',
+                Link: '</api/v1/billing/usage/export?format=csv&hosted_by=byok&limit=200&cursor=cur_byok_p2>; rel="next"',
+              },
+            },
+          );
+        }
+        if (hostedBy === 'byok' && cursor === 'cur_byok_p2') {
+          return new Response(
+            'id,at,hosted_by,model,total_tokens,billed_cost_micros\n01J00000000000000000000U02B,2026-12-12T17:10:00Z,byok,gpt-5,900,0\n',
+            { status: 200, headers: { 'Content-Type': 'text/csv' } },
+          );
+        }
         return new Response(
-          `id,at,hosted_by,model,total_tokens,billed_cost_micros\n${row}\n`,
+          'id,at,hosted_by,model,total_tokens,billed_cost_micros\n01J00000000000000000000U03,2026-12-12T17:30:00Z,local,llama-3.3-70b,5000,0\n',
           { status: 200, headers: { 'Content-Type': 'text/csv' } },
         );
       }
@@ -597,10 +614,13 @@ describe('WEB-BILLING (S23: Billing and usage + CR-012)', () => {
     await user.click(screen.getByTestId('usage-export'));
     await waitFor(() => expect(downloads).toHaveLength(1));
     const lines = downloads[0]!.body.trim().split('\n');
-    expect(lines).toHaveLength(3);
+    expect(lines).toHaveLength(4);
     expect(lines[0]).toBe('id,at,hosted_by,model,total_tokens,billed_cost_micros');
-    expect(downloads[0]!.body).toContain('01J00000000000000000000U02');
+    // Server csvSafe escaping preserved byte-for-byte across paginated byok + local CSV chunks.
+    expect(downloads[0]!.body).toContain("01J00000000000000000000U02,2026-12-12T17:15:00Z,byok,'=SUM(A1:A2),11100,0");
+    expect(downloads[0]!.body).toContain('01J00000000000000000000U02B');
     expect(downloads[0]!.body).toContain('01J00000000000000000000U03');
+    expect(downloads[0]!.rowCount).toBe(3);
   });
 
   it('AC-CR012-3: Active filter returning 0 events keeps screen in ready state with filter controls interactive', async () => {
@@ -711,13 +731,31 @@ describe('WEB-BILLING (S23: Billing and usage + CR-012)', () => {
       return happy(input);
     });
 
-    // 1. budget === null -> empty input (no fake '500'), Not configured label, saves fractional USD accurately.
+    // 1. budget === null -> empty input (no fake '500'), rejects empty and $0-with-hard-stop, saves fractional USD with base_version=0.
     const { unmount: u1 } = renderBilling({ fetchImpl });
     const limitInput = (await screen.findByTestId('budget-limit-input')) as HTMLInputElement;
     expect(limitInput.value).toBe('');
     expect(screen.getByTestId('billing-budget-card')).toHaveTextContent('No budget configured');
     expect(screen.getByTestId('billing-budget-card')).toHaveTextContent('Not configured');
 
+    // Empty submission is rejected without calling PUT.
+    await user.click(screen.getByTestId('budget-save'));
+    expect(await screen.findByTestId('billing-notice')).toHaveTextContent(
+      /Enter a monthly USD budget/,
+    );
+    expect(budgetPuts).toHaveLength(0);
+
+    // $0 with hard-stop enabled is rejected without calling PUT.
+    await user.type(limitInput, '0');
+    await user.click(screen.getByTestId('budget-hard-stop-toggle'));
+    await user.click(screen.getByTestId('budget-save'));
+    expect(await screen.findByTestId('billing-notice')).toHaveTextContent(
+      /greater than \$0\.00 when hard stop is enabled/,
+    );
+    expect(budgetPuts).toHaveLength(0);
+
+    // Valid fractional USD saves cleanly with base_version: 0 (data.budget?.version ?? 0).
+    await user.clear(limitInput);
     await user.type(limitInput, '12.50');
     await user.click(screen.getByTestId('budget-save'));
     await waitFor(() => expect(budgetPuts).toHaveLength(1));

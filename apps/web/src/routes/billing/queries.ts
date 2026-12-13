@@ -1,26 +1,132 @@
-import type { ApiClient, components, operations } from '@hugo/api-client-ts';
+import type { ApiClient, components } from '@hugo/api-client-ts';
 import { createIdempotencyKey } from '../../app/api';
 
-export type Balance = components['schemas']['Balance'];
+// Types already present in origin/main OpenAPI schema.gen.ts
 export type RunUsageItem = components['schemas']['RunUsageItem'];
 export type UsageTokenCounts = components['schemas']['UsageTokenCounts'];
-export type UsageSummary = components['schemas']['UsageSummary'];
-export type UsageSummaryGroup = components['schemas']['UsageSummaryGroup'];
-export type UsageExport = components['schemas']['UsageExport'];
-export type UsageBudget = components['schemas']['UsageBudget'];
-export type BillingBudgetResponse = components['schemas']['BillingBudgetResponse'];
-export type PutBillingBudgetRequest = components['schemas']['PutBillingBudgetRequest'];
-export type CheckoutRequest = components['schemas']['CheckoutRequest'];
-export type CheckoutSession = components['schemas']['CheckoutSession'];
-export type Invoice = components['schemas']['Invoice'];
 export type PriceListEntry = components['schemas']['PriceListEntry'];
 
-export type BillingGroupBy = NonNullable<
-  NonNullable<operations['getUsageSummary']['parameters']['query']>['group_by']
->;
-export type BillingExportFormat = NonNullable<
-  NonNullable<operations['exportUsage']['parameters']['query']>['format']
->;
+// Local TypeScript interfaces mirroring the INFER-CREDITS OpenAPI contract so
+// packages/api-client-ts/src/schema.gen.ts stays 100% in sync with origin/main
+// until INFER-CREDITS merges.
+export interface Balance {
+  balance_micros: number;
+  reserved_micros: number;
+  available_micros: number;
+  currency: string;
+  updated_at?: string;
+  monthly_cloud_spend_micros?: number;
+  monthly_limit_micros?: number;
+  alert_threshold_pct?: number;
+  hard_stop_enabled?: boolean;
+}
+
+export interface CheckoutRequest {
+  amount_micros: number;
+  currency?: string;
+  success_url?: string;
+  cancel_url?: string;
+  metadata?: Record<string, string>;
+}
+
+export interface CheckoutSession {
+  id: string;
+  url: string;
+  amount_micros: number;
+  currency: string;
+  status: string;
+  expires_at?: string;
+}
+
+export interface Invoice {
+  id: string;
+  period_start: string;
+  period_end: string;
+  total_micros: number;
+  provider_ref?: string;
+  status: string;
+}
+
+export type BillingGroupBy =
+  | 'model'
+  | 'sku'
+  | 'call_kind'
+  | 'kind'
+  | 'provider'
+  | 'hosted_by'
+  | 'bot'
+  | 'run'
+  | 'day';
+
+export type BillingExportFormat = 'csv' | 'json';
+
+export interface UsageSummaryGroup {
+  key: string;
+  hosted_by?: string;
+  billing_mode?: string;
+  event_count: number;
+  tokens: UsageTokenCounts;
+  seconds?: number;
+  bytes?: number;
+  provider_cost_micros: number;
+  markup_micros: number;
+  billed_cost_micros: number;
+  estimated_provider_cost_micros: number;
+}
+
+export interface UsageSummary {
+  group_by: BillingGroupBy;
+  from?: string;
+  to?: string;
+  total_events: number;
+  total_tokens: UsageTokenCounts;
+  total_seconds?: number;
+  total_bytes?: number;
+  total_provider_cost_micros: number;
+  total_markup_micros: number;
+  total_billed_micros: number;
+  total_estimated_provider_micros: number;
+  cloud_billed_micros: number;
+  byok_estimated_micros: number;
+  local_events: number;
+  groups: UsageSummaryGroup[];
+}
+
+export interface UsageExport {
+  exported_at: string;
+  format: BillingExportFormat;
+  count: number;
+  items: RunUsageItem[];
+  next_cursor?: string;
+}
+
+export interface UsageBudget {
+  id: string;
+  bot_id?: string;
+  monthly_limit_micros: number;
+  alert_threshold_pct: number;
+  hard_stop_enabled: boolean;
+  last_alert_period?: string;
+  version: number;
+  updated_at: string;
+  created_at: string;
+}
+
+export interface BillingBudgetResponse {
+  period: string;
+  monthly_cloud_spend_micros: number;
+  budget?: UsageBudget | null;
+  items: UsageBudget[];
+}
+
+export interface PutBillingBudgetRequest {
+  bot_id?: string;
+  monthly_limit_micros: number;
+  alert_threshold_pct?: number;
+  hard_stop_enabled?: boolean;
+  base_version?: number;
+  version?: number;
+}
 
 export type BillingScopeFilter = 'all' | 'hugo_cloud' | 'byok_local';
 export type UsageRangePreset = '7d' | '30d' | '90d' | 'mtd';
@@ -31,6 +137,34 @@ export interface BillingExportResult {
   contentType: string;
   body: string;
   rowCount: number;
+}
+
+const EXPORT_PAGE_LIMIT = 200;
+const MAX_EXPORT_PAGES = 50;
+
+interface BillingClientCallResult<T> {
+  data?: T;
+  error?: unknown;
+  response: Response;
+}
+
+interface RawBillingClient {
+  GET: <T = unknown>(
+    path: string,
+    init?: Record<string, unknown>,
+  ) => Promise<BillingClientCallResult<T>>;
+  PUT: <T = unknown>(
+    path: string,
+    init?: Record<string, unknown>,
+  ) => Promise<BillingClientCallResult<T>>;
+  POST: <T = unknown>(
+    path: string,
+    init?: Record<string, unknown>,
+  ) => Promise<BillingClientCallResult<T>>;
+}
+
+function rawBillingClient(api: ApiClient): RawBillingClient {
+  return api as unknown as RawBillingClient;
 }
 
 export class BillingApiError extends Error {
@@ -88,31 +222,36 @@ export function computeUsageDateWindow(
 }
 
 export function formatMicrosUsd(micros: number | undefined): string {
-  const dollars = (micros ?? 0) / 1_000_000;
+  const value = (micros ?? 0) / 1_000_000;
   return new Intl.NumberFormat('en-US', {
     style: 'currency',
     currency: 'USD',
     minimumFractionDigits: 2,
-    maximumFractionDigits: dollars > 0 && dollars < 0.01 ? 4 : 2,
-  }).format(dollars);
+    maximumFractionDigits: value > 0 && value < 0.01 ? 4 : 2,
+  }).format(value);
 }
 
 export function formatTokenCount(count: number | undefined): string {
   return new Intl.NumberFormat('en-US').format(count ?? 0);
 }
 
-export type HostedByParam = 'hugo_cloud' | 'byok' | 'local';
+type BackendHostedBy = 'hugo_cloud' | 'byok' | 'local';
 
+/**
+ * Maps UI scope filter to the individual `hosted_by` query values accepted by
+ * the billing backend (`normalizeHostedBy` only accepts a single enum value per request).
+ * `byok_local` issues parallel `byok` + `local` requests and merges results client-side.
+ */
 export function scopeHostedByParams(
   scope: BillingScopeFilter,
-): readonly (HostedByParam | undefined)[] {
+): readonly (BackendHostedBy | undefined)[] {
   switch (scope) {
+    case 'all':
+      return [undefined];
     case 'hugo_cloud':
       return ['hugo_cloud'];
     case 'byok_local':
       return ['byok', 'local'];
-    case 'all':
-      return [undefined];
     default: {
       const _exhaustive: never = scope;
       return _exhaustive;
@@ -120,24 +259,63 @@ export function scopeHostedByParams(
   }
 }
 
-export function sumTokenCounts(
-  a?: UsageTokenCounts,
-  b?: UsageTokenCounts,
-): UsageTokenCounts {
-  const embeddingSum = (a?.embedding_tokens ?? 0) + (b?.embedding_tokens ?? 0);
+export function filterUsageItemsByScope(
+  items: readonly RunUsageItem[],
+  scope: BillingScopeFilter,
+): RunUsageItem[] {
+  switch (scope) {
+    case 'all':
+      return [...items];
+    case 'hugo_cloud':
+      return items.filter((item) => item.hosted_by === 'hugo_cloud');
+    case 'byok_local':
+      return items.filter((item) => item.hosted_by === 'byok' || item.hosted_by === 'local');
+    default: {
+      const _exhaustive: never = scope;
+      return _exhaustive;
+    }
+  }
+}
+
+function sumTokenCounts(...entries: readonly (UsageTokenCounts | undefined)[]): UsageTokenCounts {
+  let inputTokens = 0;
+  let uncachedInputTokens = 0;
+  let cacheReadTokens = 0;
+  let cacheWriteTokens = 0;
+  let outputTokens = 0;
+  let reasoningTokens = 0;
+  let totalTokens = 0;
+  let embeddingTokens = 0;
+  let hasEmbedding = false;
+
+  for (const t of entries) {
+    if (!t) continue;
+    inputTokens += t.input_tokens ?? 0;
+    uncachedInputTokens += t.uncached_input_tokens ?? 0;
+    cacheReadTokens += t.cache_read_tokens ?? 0;
+    cacheWriteTokens += t.cache_write_tokens ?? 0;
+    outputTokens += t.output_tokens ?? 0;
+    reasoningTokens += t.reasoning_tokens ?? 0;
+    totalTokens += t.total_tokens ?? 0;
+    if (typeof t.embedding_tokens === 'number') {
+      hasEmbedding = true;
+      embeddingTokens += t.embedding_tokens;
+    }
+  }
+
   return {
-    input_tokens: (a?.input_tokens ?? 0) + (b?.input_tokens ?? 0),
-    uncached_input_tokens: (a?.uncached_input_tokens ?? 0) + (b?.uncached_input_tokens ?? 0),
-    cache_read_tokens: (a?.cache_read_tokens ?? 0) + (b?.cache_read_tokens ?? 0),
-    cache_write_tokens: (a?.cache_write_tokens ?? 0) + (b?.cache_write_tokens ?? 0),
-    output_tokens: (a?.output_tokens ?? 0) + (b?.output_tokens ?? 0),
-    reasoning_tokens: (a?.reasoning_tokens ?? 0) + (b?.reasoning_tokens ?? 0),
-    total_tokens: (a?.total_tokens ?? 0) + (b?.total_tokens ?? 0),
-    ...(embeddingSum > 0 ? { embedding_tokens: embeddingSum } : {}),
+    input_tokens: inputTokens,
+    uncached_input_tokens: uncachedInputTokens,
+    cache_read_tokens: cacheReadTokens,
+    cache_write_tokens: cacheWriteTokens,
+    output_tokens: outputTokens,
+    reasoning_tokens: reasoningTokens,
+    total_tokens: totalTokens,
+    ...(hasEmbedding ? { embedding_tokens: embeddingTokens } : {}),
   };
 }
 
-export function mergeUsageSummaries(
+function mergeUsageSummaries(
   summaries: readonly UsageSummary[],
   fallbackGroupBy: BillingGroupBy,
   window: { from: string; to: string },
@@ -149,7 +327,7 @@ export function mergeUsageSummaries(
   const groupMap = new Map<string, UsageSummaryGroup>();
 
   let totalEvents = 0;
-  let totalTokens: UsageTokenCounts = sumTokenCounts();
+  let totalTokens = sumTokenCounts();
   let totalSeconds = 0;
   let totalBytes = 0;
   let totalProviderCostMicros = 0;
@@ -232,30 +410,69 @@ export function mergeUsageSummaries(
   };
 }
 
-export function filterUsageItemsByScope(
-  items: readonly RunUsageItem[],
-  scope: BillingScopeFilter,
-): RunUsageItem[] {
-  switch (scope) {
-    case 'all':
-      return [...items];
-    case 'hugo_cloud':
-      return items.filter(
-        (item) => item.hosted_by === 'hugo_cloud' || item.billing_mode === 'hugo_cloud',
-      );
-    case 'byok_local':
-      return items.filter(
-        (item) =>
-          item.hosted_by === 'byok' ||
-          item.hosted_by === 'local' ||
-          item.billing_mode === 'byok' ||
-          item.billing_mode === 'local',
-      );
-    default: {
-      const _exhaustive: never = scope;
-      return _exhaustive;
+/**
+ * Parses an RFC 5988 `Link` header and extracts the `cursor` query parameter
+ * from the `rel="next"` link, if present.
+ */
+export function parseNextCursorFromLinkHeader(linkHeader: string | null): string | null {
+  if (!linkHeader) return null;
+  const parts = linkHeader.split(',');
+  for (const part of parts) {
+    const match = /<([^>]+)>/.exec(part);
+    if (!match?.[1]) continue;
+    if (!/;\s*rel="?next"?(?:\s|;|$)/i.test(part)) continue;
+    try {
+      const parsed = new URL(match[1], 'http://localhost');
+      const cursor = parsed.searchParams.get('cursor');
+      if (cursor && cursor.trim() !== '') {
+        return cursor;
+      }
+    } catch {
+      continue;
     }
   }
+  return null;
+}
+
+/**
+ * Merges raw server CSV bodies from multiple paginated / multi-scope export
+ * responses while preserving every server `csvSafe`-escaped cell byte-for-byte
+ * and keeping only the first header line.
+ */
+export function mergeRawCsvChunks(chunks: readonly string[]): { body: string; rowCount: number } {
+  let headerLine = '';
+  const bodySegments: string[] = [];
+  let rowCount = 0;
+
+  for (const raw of chunks) {
+    if (!raw || raw.trim().length === 0) continue;
+    const firstNewline = raw.indexOf('\n');
+    if (firstNewline === -1) {
+      if (!headerLine) {
+        headerLine = raw.replace(/\r$/, '');
+      }
+      continue;
+    }
+    const thisHeader = raw.slice(0, firstNewline).replace(/\r$/, '');
+    if (!headerLine && thisHeader.length > 0) {
+      headerLine = thisHeader;
+    }
+    const remainder = raw.slice(firstNewline + 1);
+    const trimmedTrailing = remainder.replace(/(?:\r?\n)+$/, '');
+    if (trimmedTrailing.length > 0) {
+      bodySegments.push(trimmedTrailing);
+      // Count non-empty data rows without mutating or re-encoding cells.
+      const lines = trimmedTrailing.split(/\r?\n/).filter((l) => l.length > 0);
+      rowCount += lines.length;
+    }
+  }
+
+  if (!headerLine) {
+    return { body: '', rowCount: 0 };
+  }
+  const merged =
+    bodySegments.length > 0 ? `${headerLine}\n${bodySegments.join('\n')}\n` : `${headerLine}\n`;
+  return { body: merged, rowCount };
 }
 
 export const BILLING_BALANCE_KEY = ['billing', 'balance'] as const;
@@ -275,8 +492,14 @@ export function billingSummaryKey(
   return ['billing', 'usage-summary', range, scope, groupBy] as const;
 }
 
-export async function fetchBalance(api: ApiClient, signal?: AbortSignal): Promise<Balance> {
-  const { data, error, response } = await api.GET('/api/v1/billing/balance', { signal });
+export async function fetchBalance(
+  api: ApiClient,
+  signal?: AbortSignal,
+): Promise<Balance> {
+  const { data, error, response } = await rawBillingClient(api).GET<Balance>(
+    '/api/v1/billing/balance',
+    { signal },
+  );
   if (error || !response.ok || !data) {
     throw new BillingApiError(
       extractBillingError(
@@ -300,7 +523,10 @@ export async function fetchUsageLedger(
 
   const pages = await Promise.all(
     hostedByList.map(async (hostedBy) => {
-      const { data, error, response } = await api.GET('/api/v1/billing/usage', {
+      const { data, error, response } = await rawBillingClient(api).GET<{
+        items?: RunUsageItem[];
+        next_cursor?: string;
+      }>('/api/v1/billing/usage', {
         params: {
           query: {
             from,
@@ -361,17 +587,20 @@ export async function fetchUsageSummary(
 
   const summaries = await Promise.all(
     hostedByList.map(async (hostedBy) => {
-      const { data, error, response } = await api.GET('/api/v1/billing/usage/summary', {
-        params: {
-          query: {
-            group_by: opts.groupBy,
-            from: window.from,
-            to: window.to,
-            ...(hostedBy ? { hosted_by: hostedBy } : {}),
+      const { data, error, response } = await rawBillingClient(api).GET<UsageSummary>(
+        '/api/v1/billing/usage/summary',
+        {
+          params: {
+            query: {
+              group_by: opts.groupBy,
+              from: window.from,
+              to: window.to,
+              ...(hostedBy ? { hosted_by: hostedBy } : {}),
+            },
           },
+          signal: opts.signal,
         },
-        signal: opts.signal,
-      });
+      );
       if (error || !response.ok || !data) {
         throw new BillingApiError(
           extractBillingError(
@@ -394,7 +623,10 @@ export async function fetchBillingBudget(
   api: ApiClient,
   signal?: AbortSignal,
 ): Promise<BillingBudgetResponse | null> {
-  const { data, error, response } = await api.GET('/api/v1/billing/budget', { signal });
+  const { data, error, response } = await rawBillingClient(api).GET<BillingBudgetResponse>(
+    '/api/v1/billing/budget',
+    { signal },
+  );
   if (response.status === 404) return null;
   if (error || !response.ok) {
     throw new BillingApiError(
@@ -409,12 +641,15 @@ export async function saveBillingBudget(
   api: ApiClient,
   payload: PutBillingBudgetRequest,
 ): Promise<UsageBudget> {
-  const { data, error, response } = await api.PUT('/api/v1/billing/budget', {
-    params: {
-      header: { 'Idempotency-Key': createIdempotencyKey('budget') },
+  const { data, error, response } = await rawBillingClient(api).PUT<UsageBudget>(
+    '/api/v1/billing/budget',
+    {
+      params: {
+        header: { 'Idempotency-Key': createIdempotencyKey('budget') },
+      },
+      body: payload,
     },
-    body: payload,
-  });
+  );
   if (error || !response.ok || !data) {
     throw new BillingApiError(
       extractBillingError(
@@ -422,7 +657,7 @@ export async function saveBillingBudget(
         response.status === 403
           ? 'Permission denied updating monthly spend budget (HTTP 403).'
           : response.status === 409
-            ? 'Budget was updated concurrently; refresh and try again (HTTP 409).'
+            ? 'Budget was updated concurrently; refreshed latest version (HTTP 409).'
             : `Failed to save monthly spend budget (HTTP ${response.status}).`,
       ),
       response.status,
@@ -435,10 +670,13 @@ export async function fetchInvoices(
   api: ApiClient,
   signal?: AbortSignal,
 ): Promise<Invoice[]> {
-  const { data, error, response } = await api.GET('/api/v1/billing/invoices', {
-    params: { query: { limit: 50 } },
-    signal,
-  });
+  const { data, error, response } = await rawBillingClient(api).GET<{ items?: Invoice[] }>(
+    '/api/v1/billing/invoices',
+    {
+      params: { query: { limit: 50 } },
+      signal,
+    },
+  );
   if (error || !response.ok) {
     throw new BillingApiError(
       extractBillingError(error, `Failed to load invoices (HTTP ${response.status}).`),
@@ -452,7 +690,10 @@ export async function fetchPriceListOptional(
   api: ApiClient,
   signal?: AbortSignal,
 ): Promise<PriceListEntry[]> {
-  const { data, error, response } = await api.GET('/api/v1/billing/price-list', { signal });
+  const { data, error, response } = await rawBillingClient(api).GET<{ items?: PriceListEntry[] }>(
+    '/api/v1/billing/price-list',
+    { signal },
+  );
   if (response.status === 404) return [];
   if (error || !response.ok) {
     throw new BillingApiError(
@@ -466,13 +707,17 @@ export async function fetchPriceListOptional(
 export async function createCreditCheckout(
   api: ApiClient,
   input: CheckoutRequest,
+  idempotencyPrefix = 'checkout',
 ): Promise<CheckoutSession> {
-  const { data, error, response } = await api.POST('/api/v1/billing/checkout', {
-    params: {
-      header: { 'Idempotency-Key': createIdempotencyKey('checkout') },
+  const { data, error, response } = await rawBillingClient(api).POST<CheckoutSession>(
+    '/api/v1/billing/checkout',
+    {
+      params: {
+        header: { 'Idempotency-Key': createIdempotencyKey(idempotencyPrefix) },
+      },
+      body: input,
     },
-    body: input,
-  });
+  );
   if (error || !response.ok || !data) {
     throw new BillingApiError(
       extractBillingError(
@@ -499,57 +744,73 @@ export async function exportUsageLedger(
   const { from, to } = computeUsageDateWindow(opts.range);
   const hostedByList = scopeHostedByParams(opts.scope);
   const filename = `hugo-billing-usage-${opts.range}.${opts.format}`;
-
-  const rawParts = await Promise.all(
-    hostedByList.map(async (hostedBy) => {
-      const { data, error, response } = await api.GET('/api/v1/billing/usage/export', {
-        params: {
-          query: {
-            format: opts.format,
-            from,
-            to,
-            limit: 500,
-            ...(hostedBy ? { hosted_by: hostedBy } : {}),
-          },
-        },
-        headers: {
-          Accept: opts.format === 'json' ? 'application/json' : 'text/csv',
-        },
-        parseAs: opts.format === 'json' ? 'json' : 'text',
-        signal: opts.signal,
-      });
-
-      if (error || !response.ok) {
-        throw new BillingApiError(
-          extractBillingError(
-            error,
-            response.status === 403
-              ? 'Permission denied exporting usage ledger (HTTP 403).'
-              : `Failed to export usage ledger (HTTP ${response.status}).`,
-          ),
-          response.status,
-        );
-      }
-      return data;
-    }),
-  );
+  const client = rawBillingClient(api);
 
   if (opts.format === 'json') {
-    if (rawParts.length === 1) {
-      const payload = rawParts[0] as UsageExport | undefined;
-      return {
-        format: 'json',
-        filename,
-        contentType: 'application/json',
-        body: JSON.stringify(payload ?? { format: 'json', count: 0, items: [] }, null, 2),
-        rowCount: payload?.count ?? payload?.items?.length ?? 0,
-      };
-    }
+    const scopeResults = await Promise.all(
+      hostedByList.map(async (hostedBy) => {
+        const items: RunUsageItem[] = [];
+        let exportedAt: string | undefined;
+        let cursor: string | undefined;
+        const seenCursors = new Set<string>();
+
+        for (let pageIndex = 0; pageIndex < MAX_EXPORT_PAGES; pageIndex += 1) {
+          if (opts.signal?.aborted) break;
+          const { data, error, response } = await client.GET<UsageExport>(
+            '/api/v1/billing/usage/export',
+            {
+              params: {
+                query: {
+                  format: 'json',
+                  from,
+                  to,
+                  limit: EXPORT_PAGE_LIMIT,
+                  ...(hostedBy ? { hosted_by: hostedBy } : {}),
+                  ...(cursor ? { cursor } : {}),
+                },
+              },
+              headers: { Accept: 'application/json' },
+              parseAs: 'json',
+              signal: opts.signal,
+            },
+          );
+          if (error || !response.ok) {
+            throw new BillingApiError(
+              extractBillingError(
+                error,
+                response.status === 403
+                  ? 'Permission denied exporting usage ledger (HTTP 403).'
+                  : `Failed to export usage ledger (HTTP ${response.status}).`,
+              ),
+              response.status,
+            );
+          }
+          if (!exportedAt && data?.exported_at) {
+            exportedAt = data.exported_at;
+          }
+          for (const item of data?.items ?? []) {
+            items.push(item);
+          }
+          const next =
+            data?.next_cursor ??
+            parseNextCursorFromLinkHeader(response.headers.get('Link')) ??
+            undefined;
+          if (!next || seenCursors.has(next)) {
+            break;
+          }
+          seenCursors.add(next);
+          cursor = next;
+        }
+        return { exportedAt, items };
+      }),
+    );
+
     const seenIds = new Set<string>();
     const mergedItems: RunUsageItem[] = [];
-    for (const part of rawParts) {
-      const payload = part as UsageExport | undefined;
-      for (const item of payload?.items ?? []) {
+    let firstExportedAt: string | undefined;
+    for (const part of scopeResults) {
+      if (!firstExportedAt && part.exportedAt) firstExportedAt = part.exportedAt;
+      for (const item of part.items) {
         if (!seenIds.has(item.id)) {
           seenIds.add(item.id);
           mergedItems.push(item);
@@ -557,7 +818,6 @@ export async function exportUsageLedger(
       }
     }
     mergedItems.sort((a, b) => b.at.localeCompare(a.at));
-    const firstExportedAt = (rawParts[0] as UsageExport | undefined)?.exported_at;
     const mergedPayload: UsageExport = {
       exported_at: firstExportedAt ?? new Date().toISOString(),
       format: 'json',
@@ -573,32 +833,67 @@ export async function exportUsageLedger(
     };
   }
 
-  let headerLine = '';
-  const dataLines: string[] = [];
-  for (const part of rawParts) {
-    const csvBody = typeof part === 'string' ? part : '';
-    const lines = csvBody
-      .split(/\r?\n/)
-      .map((line) => line.trimEnd())
-      .filter((line) => line.trim().length > 0);
-    if (lines.length === 0) continue;
-    if (!headerLine && lines[0]) {
-      headerLine = lines[0];
-    }
-    for (let i = 1; i < lines.length; i += 1) {
-      const row = lines[i];
-      if (row) {
-        dataLines.push(row);
+  // CSV export: page at limit <= 200 following Link rel="next", concatenating
+  // raw server CSV bodies with a single header so csvSafe escaping stays intact.
+  const csvChunksPerScope = await Promise.all(
+    hostedByList.map(async (hostedBy) => {
+      const chunks: string[] = [];
+      let cursor: string | undefined;
+      const seenCursors = new Set<string>();
+
+      for (let pageIndex = 0; pageIndex < MAX_EXPORT_PAGES; pageIndex += 1) {
+        if (opts.signal?.aborted) break;
+        const { data, error, response } = await client.GET<string>(
+          '/api/v1/billing/usage/export',
+          {
+            params: {
+              query: {
+                format: 'csv',
+                from,
+                to,
+                limit: EXPORT_PAGE_LIMIT,
+                ...(hostedBy ? { hosted_by: hostedBy } : {}),
+                ...(cursor ? { cursor } : {}),
+              },
+            },
+            headers: { Accept: 'text/csv' },
+            parseAs: 'text',
+            signal: opts.signal,
+          },
+        );
+        if (error || !response.ok) {
+          throw new BillingApiError(
+            extractBillingError(
+              error,
+              response.status === 403
+                ? 'Permission denied exporting usage ledger (HTTP 403).'
+                : `Failed to export usage ledger (HTTP ${response.status}).`,
+            ),
+            response.status,
+          );
+        }
+        if (typeof data === 'string' && data.length > 0) {
+          chunks.push(data);
+        }
+        const next = parseNextCursorFromLinkHeader(response.headers.get('Link')) ?? undefined;
+        if (!next || seenCursors.has(next)) {
+          break;
+        }
+        seenCursors.add(next);
+        cursor = next;
       }
-    }
-  }
-  const mergedCsv = headerLine ? [headerLine, ...dataLines].join('\n') : '';
+      return chunks;
+    }),
+  );
+
+  const flatChunks = csvChunksPerScope.flat();
+  const { body, rowCount } = mergeRawCsvChunks(flatChunks);
   return {
     format: 'csv',
     filename,
     contentType: 'text/csv',
-    body: mergedCsv,
-    rowCount: dataLines.length,
+    body,
+    rowCount,
   };
 }
 

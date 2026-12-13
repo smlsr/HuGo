@@ -27,6 +27,7 @@ import {
   BILLING_BUDGET_KEY,
   BILLING_INVOICES_KEY,
   BILLING_PRICELIST_KEY,
+  BillingApiError,
   billingSummaryKey,
   billingUsageKey,
   createCreditCheckout,
@@ -41,6 +42,7 @@ import {
   formatTokenCount,
   saveBillingBudget,
   triggerBillingDownload,
+  type BillingBudgetResponse,
   type BillingExportFormat,
   type BillingExportResult,
   type BillingGroupBy,
@@ -129,7 +131,6 @@ export function BillingRoute({
   const [budgetLimitUsd, setBudgetLimitUsd] = useState<string>('');
   const [budgetAlertPct, setBudgetAlertPct] = useState<string>('80');
   const [budgetHardStop, setBudgetHardStop] = useState<boolean>(false);
-  const [budgetVersion, setBudgetVersion] = useState<number>(0);
 
   const [checkoutSession, setCheckoutSession] = useState<CheckoutSession | null>(null);
   const [selectedInvoice, setSelectedInvoice] = useState<Invoice | null>(null);
@@ -186,12 +187,10 @@ export function BillingRoute({
       setBudgetLimitUsd(formatMicrosForInput(budget.monthly_limit_micros));
       setBudgetAlertPct(String(budget.alert_threshold_pct));
       setBudgetHardStop(budget.hard_stop_enabled);
-      setBudgetVersion(budget.version);
     } else {
       setBudgetLimitUsd('');
       setBudgetAlertPct('80');
       setBudgetHardStop(false);
-      setBudgetVersion(0);
     }
   }, [budgetQuery.data]);
 
@@ -231,23 +230,40 @@ export function BillingRoute({
       if (!budgetReady) {
         throw new Error('Wait for the current monthly budget to load before saving.');
       }
-      const parsedUsd = Number(budgetLimitUsd);
-      const parsedAlert = Number(budgetAlertPct);
-      if (!Number.isFinite(parsedUsd) || parsedUsd <= 0) {
-        throw new Error('Monthly limit must be a positive USD amount.');
+      const trimmedUsd = budgetLimitUsd.trim();
+      if (trimmedUsd === '') {
+        throw new Error('Enter a monthly USD budget before saving.');
       }
-      if (!Number.isFinite(parsedAlert) || parsedAlert < 1 || parsedAlert > 100) {
+      const parsedUsd = Number(trimmedUsd);
+      if (!Number.isFinite(parsedUsd) || parsedUsd < 0) {
+        throw new Error('Monthly limit must be a non-negative USD amount.');
+      }
+      if (parsedUsd === 0 && budgetHardStop) {
+        throw new Error(
+          'Monthly limit must be greater than $0.00 when hard stop is enabled (a $0 limit blocks all HuGo Cloud inference).',
+        );
+      }
+      const trimmedAlert = budgetAlertPct.trim();
+      const parsedAlert = Number(trimmedAlert);
+      if (
+        trimmedAlert === '' ||
+        !Number.isFinite(parsedAlert) ||
+        parsedAlert < 1 ||
+        parsedAlert > 100
+      ) {
         throw new Error('Alert threshold must be between 1 and 100%.');
       }
       return saveBillingBudget(api, {
         monthly_limit_micros: Math.round(parsedUsd * 1_000_000),
         alert_threshold_pct: Math.round(parsedAlert),
         hard_stop_enabled: budgetHardStop,
-        base_version: activeBudget?.version ?? budgetVersion,
+        base_version: budgetQuery.data?.budget?.version ?? 0,
       });
     },
     onSuccess: (saved) => {
-      setBudgetVersion(saved.version);
+      queryClient.setQueryData<BillingBudgetResponse | null>(BILLING_BUDGET_KEY, (prev) =>
+        prev ? { ...prev, budget: saved } : prev,
+      );
       void queryClient.invalidateQueries({ queryKey: BILLING_BUDGET_KEY });
       void queryClient.invalidateQueries({ queryKey: BILLING_BALANCE_KEY });
       setNotice({
@@ -257,6 +273,9 @@ export function BillingRoute({
       });
     },
     onError: (err) => {
+      if (err instanceof BillingApiError && err.status === 409) {
+        void budgetQuery.refetch();
+      }
       setNotice({
         tone: 'error',
         label: 'Budget save failed',
@@ -962,7 +981,7 @@ export function BillingRoute({
                           No budget configured yet. Enter a monthly USD limit to enable alerts or a hard stop.
                         </p>
                       )}
-                      <form onSubmit={handleSaveBudget} className="space-y-3">
+                      <form onSubmit={handleSaveBudget} noValidate className="space-y-3">
                         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                           <div className="flex flex-col gap-1">
                             <label
@@ -977,7 +996,7 @@ export function BillingRoute({
                             <Input
                               id="budget-limit-input"
                               type="number"
-                              min={0.01}
+                              min={budgetHardStop ? 0.01 : 0}
                               step="any"
                               placeholder="No budget configured"
                               data-testid="budget-limit-input"

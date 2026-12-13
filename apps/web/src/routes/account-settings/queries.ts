@@ -87,11 +87,20 @@ export async function fetchSettingsAccount(
   return data ?? null;
 }
 
+export interface NotificationEndpointsResult {
+  items: NotificationEndpoint[];
+  /** False when the server returns HTTP 501 (planned) or 404 for notification endpoints. */
+  available: boolean;
+}
+
 export async function fetchNotificationEndpoints(
   api: ApiClient,
   signal?: AbortSignal,
-): Promise<NotificationEndpoint[]> {
+): Promise<NotificationEndpointsResult> {
   const { data, error, response } = await api.GET('/api/v1/notifications/endpoints', { signal });
+  if (response.status === 501 || response.status === 404) {
+    return { items: [], available: false };
+  }
   if (error || !response.ok) {
     throw new SettingsApiError(
       extractSettingsError(
@@ -103,7 +112,7 @@ export async function fetchNotificationEndpoints(
       response.status,
     );
   }
-  return data?.items ?? [];
+  return { items: data?.items ?? [], available: true };
 }
 
 export async function registerWebPushEndpoint(
@@ -148,7 +157,10 @@ export async function deleteWebPushEndpoint(api: ApiClient, tokenId: string): Pr
       header: { 'Idempotency-Key': createIdempotencyKey('push-del') },
     },
   });
-  if (error || (!response.ok && response.status !== 204)) {
+  if (response.status === 204 || response.status === 404) {
+    return;
+  }
+  if (error || !response.ok) {
     throw new SettingsApiError(
       extractSettingsError(
         error,
@@ -166,7 +178,7 @@ export async function fetchStorageSummaryOptional(
   signal?: AbortSignal,
 ): Promise<StorageSummary | null> {
   const { data, error, response } = await api.GET('/api/v1/storage/summary', { signal });
-  if (response.status === 404 || response.status === 403) {
+  if (response.status === 404 || response.status === 403 || response.status === 501) {
     return null;
   }
   if (error || !response.ok) {
@@ -183,7 +195,7 @@ export async function fetchMfaSitePoliciesOptional(
   signal?: AbortSignal,
 ): Promise<MFASitePolicy[]> {
   const { data, error, response } = await api.GET('/api/v1/mfa/site-policies', { signal });
-  if (response.status === 404 || response.status === 403) {
+  if (response.status === 404 || response.status === 403 || response.status === 501) {
     return [];
   }
   if (error || !response.ok) {
@@ -193,6 +205,56 @@ export async function fetchMfaSitePoliciesOptional(
     );
   }
   return data?.items ?? [];
+}
+
+export function normalizeMfaDomain(raw: string): string {
+  return raw.trim().toLowerCase().replace(/\.+$/, '');
+}
+
+/**
+ * Builds an `MFASitePolicyInput` payload strictly restricted to the OpenAPI
+ * schema properties (`additionalProperties: false` — never copying read-only
+ * fields such as `has_vault_totp` or `updated_at` from GET rows).
+ */
+export function buildMfaSitePolicyPayload(
+  existing: MFASitePolicy | undefined,
+  edits: {
+    domain: string;
+    prefer_local_host_profile: boolean;
+    allow_mail_otp_match: boolean;
+    allow_sms_otp_match: boolean;
+  },
+): MFASitePolicyInput {
+  const normalizedDomain = normalizeMfaDomain(edits.domain);
+  const matchesExisting =
+    existing !== undefined &&
+    !existing.bot_id &&
+    normalizeMfaDomain(existing.domain) === normalizedDomain;
+
+  const payload: MFASitePolicyInput = {
+    domain: normalizedDomain,
+    prefer_local_host_profile: edits.prefer_local_host_profile,
+    allow_mail_otp_match: edits.allow_mail_otp_match,
+    allow_sms_otp_match: edits.allow_sms_otp_match,
+  };
+
+  if (matchesExisting && existing) {
+    if (existing.id) payload.id = existing.id;
+    if (existing.vault_totp_secret_id) {
+      payload.vault_totp_secret_id = existing.vault_totp_secret_id;
+    }
+    if (existing.otp_sender_allowlist !== undefined) {
+      payload.otp_sender_allowlist = [...existing.otp_sender_allowlist];
+    }
+    if (existing.otp_window_sec !== undefined) {
+      payload.otp_window_sec = existing.otp_window_sec;
+    }
+    if (existing.max_attempts !== undefined) {
+      payload.max_attempts = existing.max_attempts;
+    }
+  }
+
+  return payload;
 }
 
 export async function upsertMfaSitePolicy(

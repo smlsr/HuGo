@@ -25,6 +25,7 @@ import {
   SETTINGS_MFA_POLICIES_KEY,
   SETTINGS_PROFILE_KEY,
   SETTINGS_STORAGE_KEY,
+  buildMfaSitePolicyPayload,
   deleteWebPushEndpoint,
   fetchMfaSitePoliciesOptional,
   fetchNotificationEndpoints,
@@ -32,10 +33,12 @@ import {
   fetchSettingsProfile,
   fetchStorageSummaryOptional,
   formatBytes,
+  normalizeMfaDomain,
   registerWebPushEndpoint,
   settingsAccountKey,
   upsertMfaSitePolicy,
   type MFASitePolicy,
+  type NotificationEndpointsResult,
 } from './queries';
 
 const THEME_CYCLE: readonly ShellTheme[] = ['dark', 'light', 'high-contrast'];
@@ -130,7 +133,6 @@ export function AccountSettingsRoute({
   const [localWebPushTokenId, setLocalWebPushTokenId] = useState<string | null>(() =>
     readStoredWebPushTokenId(),
   );
-  const [locallyDisabledPush, setLocallyDisabledPush] = useState(false);
   const [feedback, setFeedback] = useState<{
     tone: StatusTone;
     label: string;
@@ -194,38 +196,43 @@ export function AccountSettingsRoute({
     queryFn: ({ signal }) => fetchMfaSitePoliciesOptional(api, signal),
   });
 
-  const endpoints = endpointsQuery.data ?? [];
+  const endpointsResult = endpointsQuery.data;
+  const pushEndpointsAvailable = endpointsResult?.available ?? true;
+  const endpoints = endpointsResult?.items ?? [];
   const serverWebEndpoints = endpoints.filter(
     (ep) => ep.endpoint_kind === 'web' && ep.push_registered && Boolean(ep.push_token_id),
   );
 
-  // Clear stale locally stored token ID if the server no longer lists it (e.g., externally revoked).
+  // Clear stale locally stored token ID if the server lists endpoints and no longer includes it (e.g., externally revoked).
   useEffect(() => {
-    if (!endpointsQuery.isSuccess || !localWebPushTokenId) return;
+    if (!endpointsQuery.isSuccess || !pushEndpointsAvailable || !localWebPushTokenId) return;
     const stillPresent = serverWebEndpoints.some(
       (ep) => ep.push_token_id === localWebPushTokenId,
     );
     if (!stillPresent) {
-      setLocallyDisabledPush(true);
       setLocalWebPushTokenId(null);
       writeStoredWebPushTokenId(null);
     }
-  }, [endpointsQuery.isSuccess, endpointsQuery.dataUpdatedAt, localWebPushTokenId, serverWebEndpoints]);
+  }, [
+    endpointsQuery.isSuccess,
+    endpointsQuery.dataUpdatedAt,
+    pushEndpointsAvailable,
+    localWebPushTokenId,
+    serverWebEndpoints,
+  ]);
 
-  const matchedLocalWebEndpoint = localWebPushTokenId
-    ? serverWebEndpoints.find((ep) => ep.push_token_id === localWebPushTokenId)
-    : undefined;
-  // Only adopt an unowned server web endpoint when exactly one web endpoint exists and this session has not disabled push.
-  const adoptedSingleWebEndpoint =
-    !localWebPushTokenId && !locallyDisabledPush && serverWebEndpoints.length === 1
-      ? serverWebEndpoints[0]
+  const matchedLocalWebEndpoint =
+    pushEndpointsAvailable && localWebPushTokenId
+      ? serverWebEndpoints.find((ep) => ep.push_token_id === localWebPushTokenId)
       : undefined;
-  const currentPushTokenId =
-    matchedLocalWebEndpoint?.push_token_id ?? adoptedSingleWebEndpoint?.push_token_id ?? null;
-  const webPushEnabled = currentPushTokenId !== null;
+  const currentPushTokenId = matchedLocalWebEndpoint?.push_token_id ?? null;
+  const webPushEnabled = pushEndpointsAvailable && currentPushTokenId !== null;
 
   const pushMutation = useMutation({
     mutationFn: async (currentlyEnabled: boolean) => {
+      if (!pushEndpointsAvailable) {
+        throw new Error('Notification endpoints are not enabled on this server.');
+      }
       if (currentlyEnabled && currentPushTokenId) {
         await deleteWebPushEndpoint(api, currentPushTokenId);
         return { enabled: false, tokenId: null as string | null, removedTokenId: currentPushTokenId };
@@ -240,31 +247,35 @@ export function AccountSettingsRoute({
     onSuccess: async (res) => {
       if (res.enabled && res.tokenId) {
         const registeredTokenId = res.tokenId;
-        setLocallyDisabledPush(false);
         setLocalWebPushTokenId(registeredTokenId);
         writeStoredWebPushTokenId(registeredTokenId);
-        queryClient.setQueryData<typeof endpoints>(SETTINGS_ENDPOINTS_KEY, (prev) => {
-          const list = prev ?? [];
-          if (list.some((ep) => ep.push_token_id === registeredTokenId)) return list;
-          return [
-            ...list,
-            {
-              push_token_id: registeredTokenId,
-              device_name: 'Web Browser',
-              endpoint_kind: 'web',
-              eligible_for_notifications: true,
-              push_registered: true,
-            },
-          ];
+        queryClient.setQueryData<NotificationEndpointsResult>(SETTINGS_ENDPOINTS_KEY, (prev) => {
+          const list = prev?.items ?? [];
+          if (list.some((ep) => ep.push_token_id === registeredTokenId)) {
+            return { items: list, available: true };
+          }
+          return {
+            available: true,
+            items: [
+              ...list,
+              {
+                push_token_id: registeredTokenId,
+                device_name: 'Web Browser',
+                endpoint_kind: 'web',
+                eligible_for_notifications: true,
+                push_registered: true,
+              },
+            ],
+          };
         });
       } else {
-        setLocallyDisabledPush(true);
         setLocalWebPushTokenId(null);
         writeStoredWebPushTokenId(null);
         if (res.removedTokenId) {
-          queryClient.setQueryData<typeof endpoints>(SETTINGS_ENDPOINTS_KEY, (prev) =>
-            (prev ?? []).filter((ep) => ep.push_token_id !== res.removedTokenId),
-          );
+          queryClient.setQueryData<NotificationEndpointsResult>(SETTINGS_ENDPOINTS_KEY, (prev) => ({
+            available: prev?.available ?? true,
+            items: (prev?.items ?? []).filter((ep) => ep.push_token_id !== res.removedTokenId),
+          }));
         }
       }
       await queryClient.invalidateQueries({ queryKey: SETTINGS_ENDPOINTS_KEY });
@@ -302,12 +313,12 @@ export function AccountSettingsRoute({
   });
 
   const mfaPolicies = mfaPoliciesQuery.data ?? [];
-  const normalizedMfaDomain = mfaDomain.trim().toLowerCase();
-  const matchedMfaPolicy =
-    mfaPolicies.find(
-      (p) => !p.bot_id && p.domain.trim().toLowerCase() === normalizedMfaDomain,
-    ) ??
-    mfaPolicies.find((p) => p.domain.trim().toLowerCase() === normalizedMfaDomain);
+  const accountMfaPolicies = mfaPolicies.filter((p) => !p.bot_id);
+  const normalizedMfaDomain = normalizeMfaDomain(mfaDomain);
+  // Hydrate strictly from tenant-level policies (bot_id absent); per-bot rows share the domain.
+  const matchedMfaPolicy = accountMfaPolicies.find(
+    (p) => normalizeMfaDomain(p.domain) === normalizedMfaDomain,
+  );
 
   // Hydrate form switches whenever the matched server policy changes (load or domain selection).
   useEffect(() => {
@@ -322,24 +333,15 @@ export function AccountSettingsRoute({
 
   const mfaPolicyMutation = useMutation({
     mutationFn: async () =>
-      upsertMfaSitePolicy(api, {
-        ...(matchedMfaPolicy?.id ? { id: matchedMfaPolicy.id } : {}),
-        ...(matchedMfaPolicy?.bot_id ? { bot_id: matchedMfaPolicy.bot_id } : {}),
-        domain: normalizedMfaDomain,
-        prefer_local_host_profile: preferLocalHostProfile,
-        allow_mail_otp_match: allowMailOtp,
-        allow_sms_otp_match: allowSmsOtp,
-        ...(matchedMfaPolicy?.vault_totp_secret_id
-          ? { vault_totp_secret_id: matchedMfaPolicy.vault_totp_secret_id }
-          : {}),
-        ...(matchedMfaPolicy
-          ? {
-              otp_sender_allowlist: matchedMfaPolicy.otp_sender_allowlist,
-              otp_window_sec: matchedMfaPolicy.otp_window_sec,
-              max_attempts: matchedMfaPolicy.max_attempts,
-            }
-          : {}),
-      }),
+      upsertMfaSitePolicy(
+        api,
+        buildMfaSitePolicyPayload(matchedMfaPolicy, {
+          domain: normalizedMfaDomain,
+          prefer_local_host_profile: preferLocalHostProfile,
+          allow_mail_otp_match: allowMailOtp,
+          allow_sms_otp_match: allowSmsOtp,
+        }),
+      ),
     onSuccess: (saved: MFASitePolicy) => {
       setLastHydratedPolicyKey(`${saved.id}:${saved.updated_at}`);
       void queryClient.invalidateQueries({ queryKey: SETTINGS_MFA_POLICIES_KEY });
@@ -382,11 +384,12 @@ export function AccountSettingsRoute({
 
   const handleSaveMfaPolicy = (event: FormEvent) => {
     event.preventDefault();
-    if (!mfaDomain.trim()) {
+    const cleaned = normalizeMfaDomain(mfaDomain);
+    if (!cleaned || cleaned.includes('://') || cleaned.includes('/')) {
       setFeedback({
         tone: 'error',
         label: 'Invalid domain',
-        message: 'Enter a domain such as apple.com or facebook.com.',
+        message: 'Enter a bare hostname such as apple.com or facebook.com (without scheme or path).',
       });
       return;
     }
@@ -622,8 +625,14 @@ export function AccountSettingsRoute({
                 <div className="flex items-center justify-between gap-2">
                   <CardTitle>Human notification endpoints</CardTitle>
                   <StatusPill
-                    tone={webPushEnabled ? 'ok' : 'idle'}
-                    label={webPushEnabled ? 'Push enabled' : 'Push off'}
+                    tone={!pushEndpointsAvailable ? 'idle' : webPushEnabled ? 'ok' : 'idle'}
+                    label={
+                      !pushEndpointsAvailable
+                        ? 'Push unavailable'
+                        : webPushEnabled
+                          ? 'Push enabled'
+                          : 'Push off'
+                    }
                     data-testid="settings-push-status"
                   />
                 </div>
@@ -632,6 +641,15 @@ export function AccountSettingsRoute({
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-3">
+                {!pushEndpointsAvailable && (
+                  <p
+                    className="m-0 text-xs"
+                    data-testid="settings-push-unavailable-note"
+                    style={{ color: 'var(--hugo-ink-secondary)' }}
+                  >
+                    Notification endpoint management is not yet enabled on this server (HTTP 501).
+                  </p>
+                )}
                 <PermissionGate
                   require={{ obj: 'self', act: 'write' }}
                   fallback={
@@ -644,14 +662,16 @@ export function AccountSettingsRoute({
                     type="button"
                     variant={webPushEnabled ? 'default' : 'primary'}
                     data-testid="settings-push-toggle"
-                    disabled={!online || pushMutation.isPending}
+                    disabled={!pushEndpointsAvailable || !online || pushMutation.isPending}
                     onClick={() => pushMutation.mutate(webPushEnabled)}
                   >
-                    {pushMutation.isPending
-                      ? 'Updating push…'
-                      : webPushEnabled
-                        ? 'Disable web push'
-                        : 'Enable web push'}
+                    {!pushEndpointsAvailable
+                      ? 'Web push unavailable'
+                      : pushMutation.isPending
+                        ? 'Updating push…'
+                        : webPushEnabled
+                          ? 'Disable web push'
+                          : 'Enable web push'}
                   </Button>
                 </PermissionGate>
 
@@ -704,9 +724,10 @@ export function AccountSettingsRoute({
                       variant="default"
                       size="sm"
                       data-testid="settings-open-storage"
-                      onClick={() => void navigate({ to: '/storage' as never })}
+                      disabled
+                      title="Full Storage & Local Cache console (S36) arrives in W17-WEB-08."
                     >
-                      Open storage
+                      Manage storage (coming soon)
                     </Button>
                   </div>
                 )}
@@ -715,21 +736,23 @@ export function AccountSettingsRoute({
                   require={{ obj: 'mfa_policy', act: 'admin' }}
                   fallback={
                     <p className="m-0 text-xs" style={{ color: 'var(--hugo-ink-secondary)' }}>
-                      {mfaPolicies.length > 0
-                        ? `${mfaPolicies.length} MFA site policies configured (read-only).`
+                      {accountMfaPolicies.length > 0
+                        ? `${accountMfaPolicies.length} MFA site policies configured (read-only).`
                         : 'MFA site-policy editing requires mfa_policy:admin.'}
                     </p>
                   }
                 >
-                  {mfaPolicies.length > 0 && (
+                  {accountMfaPolicies.length > 0 && (
                     <div className="flex flex-wrap gap-1.5" data-testid="settings-mfa-policy-list">
-                      {mfaPolicies.map((pol) => (
+                      {accountMfaPolicies.map((pol) => (
                         <Button
                           key={pol.id}
                           type="button"
                           size="sm"
                           variant={
-                            pol.domain.toLowerCase() === normalizedMfaDomain ? 'primary' : 'outline'
+                            normalizeMfaDomain(pol.domain) === normalizedMfaDomain
+                              ? 'primary'
+                              : 'outline'
                           }
                           data-testid={`settings-mfa-select-${pol.domain}`}
                           onClick={() => handleSelectMfaPolicy(pol)}

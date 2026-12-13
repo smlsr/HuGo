@@ -665,45 +665,10 @@ export function createAppRouter({
     },
   });
 
-  // CR-009 S36 Storage & Local Cache Manager route (placeholder until W17-WEB-08 wires full screen).
-  const storageRoute = createRoute({
-    getParentRoute: () => protectedLayoutRoute,
-    path: '/storage',
-    component: () => (
-      <PermissionGate
-        require={{ obj: 'storage', act: 'read' }}
-        fallback={
-          <section data-testid="screen-storage">
-            <div data-testid="shell-forbidden">
-              <ScreenState
-                state="error"
-                errorMessage="You do not have permission to view storage settings (missing storage:read)."
-              />
-            </div>
-          </section>
-        }
-      >
-        <section data-testid="screen-storage" className="space-y-4">
-          <Card>
-            <CardHeader>
-              <div className="flex items-center justify-between gap-2">
-                <CardTitle>Storage &amp; Local Cache</CardTitle>
-                <StatusPill tone="ok" label="Ready" />
-              </div>
-              <CardDescription>
-                Cloud-first storage tiers, local cache caps, and protected browser auth profiles (S36).
-              </CardDescription>
-            </CardHeader>
-          </Card>
-        </section>
-      </PermissionGate>
-    ),
-  });
-
   const routeTree = rootRoute.addChildren([
     loginRoute,
     healthRoute,
-    protectedLayoutRoute.addChildren([...protectedRoutes, adminHealthRoute, storageRoute]),
+    protectedLayoutRoute.addChildren([...protectedRoutes, adminHealthRoute]),
   ]);
 
   return createRouter({

@@ -1,5 +1,5 @@
 import type { ApiClient, components } from '@hugo/api-client-ts';
-import { createIdempotencyKey } from '../../app/api';
+import { createCreditCheckout, type CheckoutSession } from '../billing/queries';
 
 export type Entitlements = components['schemas']['Entitlements'];
 export type EntitlementLimits = components['schemas']['EntitlementLimits'];
@@ -7,7 +7,7 @@ export type EntitlementUsage = components['schemas']['EntitlementUsage'];
 export type EntitlementOverrideEntry = components['schemas']['EntitlementOverrideEntry'];
 export type MemberAllocation = components['schemas']['MemberAllocation'];
 export type Account = components['schemas']['Account'];
-export type CheckoutSession = components['schemas']['CheckoutSession'];
+export type { CheckoutSession };
 
 export const PLAN_ENTITLEMENTS_KEY = ['plan', 'entitlements'] as const;
 
@@ -87,34 +87,28 @@ export async function startPlanUpgradeCheckout(
 ): Promise<CheckoutSession> {
   const origin =
     typeof window !== 'undefined' ? window.location.origin : 'https://hugo.localtest.me';
-  const { data, error, response } = await api.POST('/api/v1/billing/checkout', {
-    params: {
-      header: { 'Idempotency-Key': createIdempotencyKey('plan-upgrade') },
-    },
-    body: {
-      amount_micros: 49_000_000,
-      currency: 'usd',
-      success_url: `${origin}/portal/plan?upgrade=success`,
-      cancel_url: `${origin}/portal/plan?upgrade=cancel`,
-      metadata: {
-        action: 'plan_upgrade',
-        from_plan: opts.currentPlanId,
-        target_plan: opts.targetPlanId,
+  try {
+    return await createCreditCheckout(
+      api,
+      {
+        amount_micros: 49_000_000,
+        currency: 'usd',
+        success_url: `${origin}/portal/plan?upgrade=success`,
+        cancel_url: `${origin}/portal/plan?upgrade=cancel`,
+        metadata: {
+          action: 'plan_upgrade',
+          from_plan: opts.currentPlanId,
+          target_plan: opts.targetPlanId,
+        },
       },
-    },
-  });
-  if (error || !response.ok || !data) {
-    throw new PlanLimitsApiError(
-      extractPlanError(
-        error,
-        response.status === 403
-          ? 'Permission denied starting plan upgrade checkout (HTTP 403).'
-          : `Failed to open plan upgrade checkout (HTTP ${response.status}).`,
-      ),
-      response.status,
+      'plan-upgrade',
     );
+  } catch (err) {
+    if (err instanceof Error && 'status' in err && typeof err.status === 'number') {
+      throw new PlanLimitsApiError(err.message, err.status);
+    }
+    throw err;
   }
-  return data;
 }
 
 export function resolveNextUpgradePlan(currentPlanId: string): string | null {

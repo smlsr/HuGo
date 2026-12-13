@@ -428,6 +428,19 @@ describe('WEB-ACCOUNT-SETTINGS (S22: Account and settings)', () => {
     const pushDeletes: string[] = [];
     const seenPaths: string[] = [];
     let hasThisBrowserToken = false;
+    let mfaApplePolicy: Record<string, unknown> = {
+      id: 'mfa_existing_apple',
+      domain: 'apple.com',
+      prefer_local_host_profile: true,
+      has_vault_totp: true,
+      vault_totp_secret_id: 'vsec_totp_apple',
+      allow_mail_otp_match: true,
+      allow_sms_otp_match: false,
+      otp_sender_allowlist: ['noreply@apple.com'],
+      otp_window_sec: 180,
+      max_attempts: 5,
+      updated_at: '2026-12-12T18:00:00Z',
+    };
 
     const multiFetch = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
       const req = input instanceof Request ? input : new Request(String(input));
@@ -538,20 +551,21 @@ describe('WEB-ACCOUNT-SETTINGS (S22: Account and settings)', () => {
         return new Response(
           JSON.stringify({
             items: [
+              // Per-bot override on the same domain must NOT be hydrated into account-level defaults.
               {
-                id: 'mfa_existing_apple',
+                id: 'mfa_bot_override_apple',
                 bot_id: 'bot_atlas',
                 domain: 'apple.com',
-                prefer_local_host_profile: true,
-                has_vault_totp: true,
-                vault_totp_secret_id: 'vsec_totp_apple',
-                allow_mail_otp_match: true,
-                allow_sms_otp_match: false,
-                otp_sender_allowlist: ['noreply@apple.com'],
-                otp_window_sec: 180,
-                max_attempts: 5,
-                updated_at: '2026-12-12T18:00:00Z',
+                prefer_local_host_profile: false,
+                has_vault_totp: false,
+                allow_mail_otp_match: false,
+                allow_sms_otp_match: true,
+                otp_sender_allowlist: ['bot@apple.com'],
+                otp_window_sec: 60,
+                max_attempts: 2,
+                updated_at: '2026-12-12T17:00:00Z',
               },
+              mfaApplePolicy,
             ],
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -560,7 +574,16 @@ describe('WEB-ACCOUNT-SETTINGS (S22: Account and settings)', () => {
       if (url.pathname === '/api/v1/mfa/site-policies' && req.method === 'PUT') {
         const body = (await req.json()) as Record<string, unknown>;
         mfaPuts.push(body);
-        return new Response(JSON.stringify({ ...body, has_vault_totp: true, updated_at: '2026-12-12T18:05:00Z' }), {
+        const saved = {
+          id: typeof body.id === 'string' ? body.id : 'mfa_new_policy',
+          ...body,
+          has_vault_totp: Boolean(body.vault_totp_secret_id),
+          updated_at: '2026-12-12T18:05:00Z',
+        };
+        if (body.domain === 'apple.com') {
+          mfaApplePolicy = saved;
+        }
+        return new Response(JSON.stringify(saved), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
         });
@@ -600,15 +623,15 @@ describe('WEB-ACCOUNT-SETTINGS (S22: Account and settings)', () => {
     });
     expect(pushDeletes).toEqual(['pt_web_this_browser']);
 
-    // #7: MFA policy hydrated from server preserves id, bot_id, vault_totp_secret_id, allowlist, window, max_attempts.
+    // #7: MFA policy hydrated strictly from tenant-level row (!bot_id), preserves allowed schema fields ONLY
+    // (no has_vault_totp / updated_at due to additionalProperties: false), and clears id when domain changes.
     const mailSwitch = screen.getByTestId('settings-mfa-mail-otp');
     await waitFor(() => expect(mailSwitch).toHaveAttribute('aria-checked', 'true'));
     await user.click(screen.getByTestId('settings-mfa-sms-otp'));
     await user.click(screen.getByTestId('settings-mfa-policy-save'));
     await waitFor(() => expect(mfaPuts).toHaveLength(1));
-    expect(mfaPuts[0]).toMatchObject({
+    expect(mfaPuts[0]).toEqual({
       id: 'mfa_existing_apple',
-      bot_id: 'bot_atlas',
       domain: 'apple.com',
       prefer_local_host_profile: true,
       vault_totp_secret_id: 'vsec_totp_apple',
@@ -618,6 +641,23 @@ describe('WEB-ACCOUNT-SETTINGS (S22: Account and settings)', () => {
       otp_window_sec: 180,
       max_attempts: 5,
     });
+    expect(mfaPuts[0]).not.toHaveProperty('has_vault_totp');
+    expect(mfaPuts[0]).not.toHaveProperty('updated_at');
+    expect(mfaPuts[0]).not.toHaveProperty('bot_id');
+
+    // Editing domain to a new host omits id so the existing apple.com policy is not overwritten.
+    const domainInput = screen.getByTestId('settings-mfa-domain');
+    await user.clear(domainInput);
+    await user.type(domainInput, 'github.com.');
+    await user.click(screen.getByTestId('settings-mfa-policy-save'));
+    await waitFor(() => expect(mfaPuts).toHaveLength(2));
+    expect(mfaPuts[1]).toEqual({
+      domain: 'github.com',
+      prefer_local_host_profile: true,
+      allow_mail_otp_match: true,
+      allow_sms_otp_match: true,
+    });
+    expect(mfaPuts[1]).not.toHaveProperty('id');
 
     // #11: TopBar shell-theme-toggle stays in lockstep with settings-theme-value.
     await user.click(screen.getByTestId('shell-theme-toggle'));
@@ -631,11 +671,35 @@ describe('WEB-ACCOUNT-SETTINGS (S22: Account and settings)', () => {
       expect(screen.getByTestId('shell-theme-toggle')).toHaveTextContent('High contrast');
     });
 
-    // #9: settings-open-storage navigates to registered /storage screen (not 404).
-    await user.click(screen.getByTestId('settings-open-storage'));
-    expect(await screen.findByTestId('screen-storage')).toBeInTheDocument();
-    expect(history.location.pathname).toBe('/storage');
-    expect(screen.queryByTestId('shell-not-found')).not.toBeInTheDocument();
+    // #9: settings-open-storage is cleanly disabled until S36 /storage lands in W17-WEB-08 (no dead 404 link).
+    const storageBtn = screen.getByTestId('settings-open-storage');
+    expect(storageBtn).toBeDisabled();
+    expect(storageBtn).toHaveTextContent('Manage storage (coming soon)');
+    expect(history.location.pathname).toBe('/settings');
+  });
+
+  it('AC-501: Given listNotificationEndpoints returns HTTP 501, /settings stays ready and degrades Web Push card to unavailable', async () => {
+    const baseFetch = createHappyFetch();
+    const fetch501 = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
+      const req = input instanceof Request ? input : new Request(String(input));
+      const url = new URL(req.url, 'http://localhost');
+      if (url.pathname === '/api/v1/notifications/endpoints') {
+        return new Response(
+          JSON.stringify({ title: 'Not Implemented', detail: 'Planned endpoint', status: 501 }),
+          { status: 501, headers: { 'Content-Type': 'application/problem+json' } },
+        );
+      }
+      return baseFetch(input);
+    });
+
+    renderSettingsShell({ fetchImpl: fetch501 });
+
+    expect(await screen.findByTestId('settings-account-card')).toBeInTheDocument();
+    expect(document.querySelector('[data-state="error"]')).not.toBeInTheDocument();
+    expect(screen.getByTestId('settings-status-pill')).toHaveTextContent('Ready');
+    expect(screen.getByTestId('settings-push-status')).toHaveTextContent('Push unavailable');
+    expect(screen.getByTestId('settings-push-unavailable-note')).toBeInTheDocument();
+    expect(screen.getByTestId('settings-push-toggle')).toBeDisabled();
   });
 
   it('AC5 & AC6: Renders loading and empty states cleanly with visible status labels', async () => {

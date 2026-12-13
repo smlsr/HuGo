@@ -15,6 +15,7 @@ import { PlanLimitsRoute, type CheckoutSession, type Entitlements } from './inde
 
 const OWNER_PERMS: readonly PermissionCheck[] = [
   { obj: 'entitlement', act: 'read' },
+  { obj: 'account', act: 'read' },
   { obj: 'billing', act: 'admin' },
   { obj: 'self', act: 'read' },
 ];
