@@ -38,6 +38,17 @@ Reserved for the bounded `CR-014` implementation tickets once the backing schema
 | `271-platform-secrets.yaml` | metadata-only seeded `platform_secrets` refs for Bifrost providers, OTel collector, and Google AI Studio / Vertex mode examples (never plaintext secret values) | `CAP-PLAT-ADMIN-STORE-API` |
 | `272-platform-observability.yaml` | seeded OTel / Bifrost config revisions, health snapshots, and clean-log allowlist fixtures for verification | `CAP-PLAT-OTEL-SUPERVISOR` / `CAP-CLEAN-LOG-SWEEP` |
 
+### Planned CR-017 auth, profile & universal notification seed manifests (`280`–`289`)
+
+Reserved for the bounded `CR-017` implementation tickets (`seed/manifests/000-index.yaml` band `280-289`; default verification project `acme`, bot `atlas`, persona `owner@acme.test`):
+
+| File | Creates | Owner ticket |
+| --- | --- | --- |
+| `280-auth-token-policies.yaml` | default `platform_token_policies` bounds and `acme` tenant `token_policies` rows for all 5 classes (`web_session`, `interactive_app`, `companion_daemon`, `subagent_worker`, `api_key`), plus one sample pending companion `reauth_requests` fixture | `CAP-AUTH-TOKEN-TTL` |
+| `281-google-oidc-preset.yaml` | seeded Google/Gmail `ssokit` OIDC provider preset (`idp: "google"`, `provider_preset: "google"`, `issuer: "https://hugo.localtest.me/fake/idp/google"`, `jit_provision: true`) and deterministic fake Google IdP fixtures (`fixtures/data/idp/google_users.yaml`: existing `owner@acme.test`, net-new JIT `newgoogle@gmail.test`, unverified `unverified@gmail.test`) | `CAP-AUTH-GMAIL-JIT` |
+| `282-user-profiles.yaml` | seeded `users` profile metadata (`avatar_url`, `locale`, `timezone`, `bio`, `job_title`, `notification_preferences`) for `owner@acme.test`, `admin@acme.test`, `member@acme.test`, and `owner@globex.test` | `CAP-USER-PROFILE` |
+| `283-notification-endpoints.yaml` | seeded human-attended notification endpoints for `owner@acme.test` (`ios` iPhone, `macos` MacBook, `windows` Workstation, `android` Pixel, `web` Chrome) alongside existing headless `companion` device (`Atlas box`) to verify account-wide companion skipping and direct-companion `422 companion_target_unsupported` rejection | `CAP-NOTIFY-UNIVERSAL` |
+
 ### Planned CR-003 capability seed manifests (`D-041`..`D-044`)
 
 Added alongside `CAP-DB-SCHEMA`, `SEED-BOTS`, and `SEED-OPS` so every CR-003 capability is usable on first login (`acme` / `atlas` / `owner@acme.test`, with cross-tenant isolation against `globex`):

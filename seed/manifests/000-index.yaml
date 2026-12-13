@@ -14,6 +14,7 @@
 #   110-160  SEED-BOTS  (110-bots, 120-conversations, 130-skills, 140-routines, 150-mcp, 160-memory)
 #   210-260  SEED-OPS   (210-devices, 220-computers, 230-approvals, 240-audit, 250-billing, 260-registry)
 #   270-279  CR-014     (reserved for platform-admin, platform-secrets, platform-observability)
+#   280-289  CR-017     (reserved for auth-token-policies, google-oidc-preset, user-profiles, notification-endpoints)
 version: 1
 manifests:
   - file: 010-plans.yaml

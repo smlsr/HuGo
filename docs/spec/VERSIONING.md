@@ -1076,3 +1076,16 @@ To support security hotfixes, breaking protocol changes, and zero-drift rollouts
 - **Client UX:**
   - **Soft update (`current < recommended_version`, `>= min_supported_version`):** dismissible update banner + background download (Desktop Sparkle/Velopack/AppImage + `hugod` lockstep, Web SW update prompt).
   - **Force update (`426` / `4426` / `current < min_supported_version`):** non-dismissible `ForceUpdateScreen` (`force-update-screen`) that suspends API/WS traffic and presents the platform-native action (`Install & Restart` on Desktop, App Store / Play Immediate on Mobile, Service Worker cache bust + reload on Web PWA).
+
+---
+
+### V12. Universal Build Version Surfacing Across All Client Surfaces (`CR-017`, `CAP-UI-VERSION-FOOTER`)
+
+Every HuGo client, service, extension, and CLI MUST display the exact 5-part stamped build version (`Major.Minor.Rel.Build.Hash`) derived strictly at build time from root `VERSION` + `scripts/buildinfo.sh` / `tooling/buildinfo.mjs` (never hard-coded, never reading git or CI env at runtime):
+
+| Client / Surface | Where version is surfaced | Required elements / test IDs / headers | Stamp mechanism |
+| --- | --- | --- | --- |
+| **Web App & Portal (`apps/web/`)** | Persistent small footer rendered on every route (including `/login`, `/auth/app-complete`, `/settings/profile`, `/health`, portal, and admin routes) + clickable `About HuGo` dialog | `data-testid="app-version-footer"`, `data-testid="ui-version"`, `data-testid="about-dialog-open"`, `data-testid="about-dialog"`, `data-testid="about-version-copy"`, `data-testid="about-open-health"`, `data-testid="ui-version-update"` | Vite `define` via `tooling/buildinfo.mjs` → `UI_BUILD_INFO` |
+| **Flutter Desktop & Mobile (`apps/hugo_app/`)** | Persistent compact footer in Settings (`S22`) / shell drawer + native `About HuGo` dialog/screen (macOS App menu → About, Windows/Linux Help → About, iOS/Android Settings → About) showing app version, build number, short commit hash, build date, OS platform, connected `hugod` version, and fleet API parity (`MATCH`/`DRIFT`) | `Key('app-version-footer')`, `Key('ui-version')`, `Key('about-dialog-open')`, `Key('about-dialog')`, `Key('about-version-copy')`, `Key('about-open-health')`, `Key('ui-version-update')` | `apps/hugo_app/tool/buildinfo.dart` (`scripts/buildinfo.sh --json` → `--dart-define`) → `UiBuildInfo.fromEnvironment()` |
+| **Browser Extension (`apps/extension/`)** | Compact footer in extension popup + `About` section in extension options page | `data-testid="ext-version-footer"`, `data-testid="ext-about-version"`, `data-testid="ext-version-copy"` | Build-time injection from `tooling/buildinfo.mjs` → `globalThis.__HUGO_BUILD_INFO__` |
+| **CLI & Daemons (`hugo`, `hugod`, `hugo-cloud`, `hugo-boxd`, `hugo-healthshim`, `hugo-fakes`)** | `--version` / `hugo version` output, `GET /healthz`, `GET /version`, and HTTP response headers on every API response | `X-Hugo-Version`, `X-Hugo-Commit`, `X-Hugo-Client-Version`, `X-Hugo-Platform` | Go `-ldflags` from `scripts/buildinfo.sh --ldflags` → `internal/buildinfo` |

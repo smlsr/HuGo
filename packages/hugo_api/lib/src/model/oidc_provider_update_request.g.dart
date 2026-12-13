@@ -19,6 +19,14 @@ abstract class _$OidcProviderUpdateRequestCWProxy {
 
   OidcProviderUpdateRequest enabled(bool? enabled);
 
+  OidcProviderUpdateRequest providerPreset(OidcProviderPreset? providerPreset);
+
+  OidcProviderUpdateRequest jitProvision(bool? jitProvision);
+
+  OidcProviderUpdateRequest jitDefaultPlanId(String? jitDefaultPlanId);
+
+  OidcProviderUpdateRequest allowedDomains(List<String>? allowedDomains);
+
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `OidcProviderUpdateRequest(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
   ///
   /// Usage
@@ -32,6 +40,10 @@ abstract class _$OidcProviderUpdateRequestCWProxy {
     List<String>? redirectUris,
     String? secretRef,
     bool? enabled,
+    OidcProviderPreset? providerPreset,
+    bool? jitProvision,
+    String? jitDefaultPlanId,
+    List<String>? allowedDomains,
   });
 }
 
@@ -64,6 +76,23 @@ class _$OidcProviderUpdateRequestCWProxyImpl
   OidcProviderUpdateRequest enabled(bool? enabled) => this(enabled: enabled);
 
   @override
+  OidcProviderUpdateRequest providerPreset(
+    OidcProviderPreset? providerPreset,
+  ) => this(providerPreset: providerPreset);
+
+  @override
+  OidcProviderUpdateRequest jitProvision(bool? jitProvision) =>
+      this(jitProvision: jitProvision);
+
+  @override
+  OidcProviderUpdateRequest jitDefaultPlanId(String? jitDefaultPlanId) =>
+      this(jitDefaultPlanId: jitDefaultPlanId);
+
+  @override
+  OidcProviderUpdateRequest allowedDomains(List<String>? allowedDomains) =>
+      this(allowedDomains: allowedDomains);
+
+  @override
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `OidcProviderUpdateRequest(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
   ///
   /// Usage
@@ -77,6 +106,10 @@ class _$OidcProviderUpdateRequestCWProxyImpl
     Object? redirectUris = const $CopyWithPlaceholder(),
     Object? secretRef = const $CopyWithPlaceholder(),
     Object? enabled = const $CopyWithPlaceholder(),
+    Object? providerPreset = const $CopyWithPlaceholder(),
+    Object? jitProvision = const $CopyWithPlaceholder(),
+    Object? jitDefaultPlanId = const $CopyWithPlaceholder(),
+    Object? allowedDomains = const $CopyWithPlaceholder(),
   }) {
     return OidcProviderUpdateRequest(
       idp: idp == const $CopyWithPlaceholder()
@@ -103,6 +136,22 @@ class _$OidcProviderUpdateRequestCWProxyImpl
           ? _value.enabled
           // ignore: cast_nullable_to_non_nullable
           : enabled as bool?,
+      providerPreset: providerPreset == const $CopyWithPlaceholder()
+          ? _value.providerPreset
+          // ignore: cast_nullable_to_non_nullable
+          : providerPreset as OidcProviderPreset?,
+      jitProvision: jitProvision == const $CopyWithPlaceholder()
+          ? _value.jitProvision
+          // ignore: cast_nullable_to_non_nullable
+          : jitProvision as bool?,
+      jitDefaultPlanId: jitDefaultPlanId == const $CopyWithPlaceholder()
+          ? _value.jitDefaultPlanId
+          // ignore: cast_nullable_to_non_nullable
+          : jitDefaultPlanId as String?,
+      allowedDomains: allowedDomains == const $CopyWithPlaceholder()
+          ? _value.allowedDomains
+          // ignore: cast_nullable_to_non_nullable
+          : allowedDomains as List<String>?,
     );
   }
 }
@@ -134,6 +183,19 @@ OidcProviderUpdateRequest _$OidcProviderUpdateRequestFromJson(
       ),
       secretRef: $checkedConvert('secret_ref', (v) => v as String?),
       enabled: $checkedConvert('enabled', (v) => v as bool?),
+      providerPreset: $checkedConvert(
+        'provider_preset',
+        (v) => $enumDecodeNullable(_$OidcProviderPresetEnumMap, v),
+      ),
+      jitProvision: $checkedConvert('jit_provision', (v) => v as bool?),
+      jitDefaultPlanId: $checkedConvert(
+        'jit_default_plan_id',
+        (v) => v as String?,
+      ),
+      allowedDomains: $checkedConvert(
+        'allowed_domains',
+        (v) => (v as List<dynamic>?)?.map((e) => e as String).toList(),
+      ),
     );
     return val;
   },
@@ -141,6 +203,10 @@ OidcProviderUpdateRequest _$OidcProviderUpdateRequestFromJson(
     'clientId': 'client_id',
     'redirectUris': 'redirect_uris',
     'secretRef': 'secret_ref',
+    'providerPreset': 'provider_preset',
+    'jitProvision': 'jit_provision',
+    'jitDefaultPlanId': 'jit_default_plan_id',
+    'allowedDomains': 'allowed_domains',
   },
 );
 
@@ -153,4 +219,16 @@ Map<String, dynamic> _$OidcProviderUpdateRequestToJson(
   'redirect_uris': ?instance.redirectUris,
   'secret_ref': ?instance.secretRef,
   'enabled': ?instance.enabled,
+  'provider_preset': ?_$OidcProviderPresetEnumMap[instance.providerPreset],
+  'jit_provision': ?instance.jitProvision,
+  'jit_default_plan_id': ?instance.jitDefaultPlanId,
+  'allowed_domains': ?instance.allowedDomains,
+};
+
+const _$OidcProviderPresetEnumMap = {
+  OidcProviderPreset.OidcProviderPresetCustom: 'custom',
+  OidcProviderPreset.OidcProviderPresetGoogle: 'google',
+  OidcProviderPreset.OidcProviderPresetOkta: 'okta',
+  OidcProviderPreset.OidcProviderPresetEntra: 'entra',
+  OidcProviderPreset.OidcProviderPresetFake: 'fake',
 };

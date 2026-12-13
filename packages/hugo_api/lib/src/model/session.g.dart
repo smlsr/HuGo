@@ -29,6 +29,20 @@ abstract class _$SessionCWProxy {
 
   Session displayName(String? displayName);
 
+  Session tokenClass(TokenClass? tokenClass);
+
+  Session maxExpiresAt(DateTime? maxExpiresAt);
+
+  Session idleExpiresAt(DateTime? idleExpiresAt);
+
+  Session reauthRequired(bool? reauthRequired);
+
+  Session reauthReason(String? reauthReason);
+
+  Session provisioned(bool? provisioned);
+
+  Session deviceId(String? deviceId);
+
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `Session(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
   ///
   /// Usage
@@ -47,6 +61,13 @@ abstract class _$SessionCWProxy {
     String? userId,
     String? email,
     String? displayName,
+    TokenClass? tokenClass,
+    DateTime? maxExpiresAt,
+    DateTime? idleExpiresAt,
+    bool? reauthRequired,
+    String? reauthReason,
+    bool? provisioned,
+    String? deviceId,
   });
 }
 
@@ -91,6 +112,31 @@ class _$SessionCWProxyImpl implements _$SessionCWProxy {
   Session displayName(String? displayName) => this(displayName: displayName);
 
   @override
+  Session tokenClass(TokenClass? tokenClass) => this(tokenClass: tokenClass);
+
+  @override
+  Session maxExpiresAt(DateTime? maxExpiresAt) =>
+      this(maxExpiresAt: maxExpiresAt);
+
+  @override
+  Session idleExpiresAt(DateTime? idleExpiresAt) =>
+      this(idleExpiresAt: idleExpiresAt);
+
+  @override
+  Session reauthRequired(bool? reauthRequired) =>
+      this(reauthRequired: reauthRequired);
+
+  @override
+  Session reauthReason(String? reauthReason) =>
+      this(reauthReason: reauthReason);
+
+  @override
+  Session provisioned(bool? provisioned) => this(provisioned: provisioned);
+
+  @override
+  Session deviceId(String? deviceId) => this(deviceId: deviceId);
+
+  @override
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `Session(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
   ///
   /// Usage
@@ -109,6 +155,13 @@ class _$SessionCWProxyImpl implements _$SessionCWProxy {
     Object? userId = const $CopyWithPlaceholder(),
     Object? email = const $CopyWithPlaceholder(),
     Object? displayName = const $CopyWithPlaceholder(),
+    Object? tokenClass = const $CopyWithPlaceholder(),
+    Object? maxExpiresAt = const $CopyWithPlaceholder(),
+    Object? idleExpiresAt = const $CopyWithPlaceholder(),
+    Object? reauthRequired = const $CopyWithPlaceholder(),
+    Object? reauthReason = const $CopyWithPlaceholder(),
+    Object? provisioned = const $CopyWithPlaceholder(),
+    Object? deviceId = const $CopyWithPlaceholder(),
   }) {
     return Session(
       sessionId: sessionId == const $CopyWithPlaceholder()
@@ -155,6 +208,34 @@ class _$SessionCWProxyImpl implements _$SessionCWProxy {
           ? _value.displayName
           // ignore: cast_nullable_to_non_nullable
           : displayName as String?,
+      tokenClass: tokenClass == const $CopyWithPlaceholder()
+          ? _value.tokenClass
+          // ignore: cast_nullable_to_non_nullable
+          : tokenClass as TokenClass?,
+      maxExpiresAt: maxExpiresAt == const $CopyWithPlaceholder()
+          ? _value.maxExpiresAt
+          // ignore: cast_nullable_to_non_nullable
+          : maxExpiresAt as DateTime?,
+      idleExpiresAt: idleExpiresAt == const $CopyWithPlaceholder()
+          ? _value.idleExpiresAt
+          // ignore: cast_nullable_to_non_nullable
+          : idleExpiresAt as DateTime?,
+      reauthRequired: reauthRequired == const $CopyWithPlaceholder()
+          ? _value.reauthRequired
+          // ignore: cast_nullable_to_non_nullable
+          : reauthRequired as bool?,
+      reauthReason: reauthReason == const $CopyWithPlaceholder()
+          ? _value.reauthReason
+          // ignore: cast_nullable_to_non_nullable
+          : reauthReason as String?,
+      provisioned: provisioned == const $CopyWithPlaceholder()
+          ? _value.provisioned
+          // ignore: cast_nullable_to_non_nullable
+          : provisioned as bool?,
+      deviceId: deviceId == const $CopyWithPlaceholder()
+          ? _value.deviceId
+          // ignore: cast_nullable_to_non_nullable
+          : deviceId as String?,
     );
   }
 }
@@ -188,6 +269,22 @@ Session _$SessionFromJson(Map<String, dynamic> json) => $checkedCreate(
       userId: $checkedConvert('user_id', (v) => v as String?),
       email: $checkedConvert('email', (v) => v as String?),
       displayName: $checkedConvert('display_name', (v) => v as String?),
+      tokenClass: $checkedConvert(
+        'token_class',
+        (v) => $enumDecodeNullable(_$TokenClassEnumMap, v),
+      ),
+      maxExpiresAt: $checkedConvert(
+        'max_expires_at',
+        (v) => v == null ? null : DateTime.parse(v as String),
+      ),
+      idleExpiresAt: $checkedConvert(
+        'idle_expires_at',
+        (v) => v == null ? null : DateTime.parse(v as String),
+      ),
+      reauthRequired: $checkedConvert('reauth_required', (v) => v as bool?),
+      reauthReason: $checkedConvert('reauth_reason', (v) => v as String?),
+      provisioned: $checkedConvert('provisioned', (v) => v as bool?),
+      deviceId: $checkedConvert('device_id', (v) => v as String?),
     );
     return val;
   },
@@ -202,6 +299,12 @@ Session _$SessionFromJson(Map<String, dynamic> json) => $checkedCreate(
     'accountSlug': 'account_slug',
     'userId': 'user_id',
     'displayName': 'display_name',
+    'tokenClass': 'token_class',
+    'maxExpiresAt': 'max_expires_at',
+    'idleExpiresAt': 'idle_expires_at',
+    'reauthRequired': 'reauth_required',
+    'reauthReason': 'reauth_reason',
+    'deviceId': 'device_id',
   },
 );
 
@@ -217,4 +320,19 @@ Map<String, dynamic> _$SessionToJson(Session instance) => <String, dynamic>{
   'user_id': ?instance.userId,
   'email': ?instance.email,
   'display_name': ?instance.displayName,
+  'token_class': ?_$TokenClassEnumMap[instance.tokenClass],
+  'max_expires_at': ?instance.maxExpiresAt?.toIso8601String(),
+  'idle_expires_at': ?instance.idleExpiresAt?.toIso8601String(),
+  'reauth_required': ?instance.reauthRequired,
+  'reauth_reason': ?instance.reauthReason,
+  'provisioned': ?instance.provisioned,
+  'device_id': ?instance.deviceId,
+};
+
+const _$TokenClassEnumMap = {
+  TokenClass.TokenClassWebSession: 'web_session',
+  TokenClass.TokenClassInteractiveApp: 'interactive_app',
+  TokenClass.TokenClassCompanionDaemon: 'companion_daemon',
+  TokenClass.TokenClassSubagentWorker: 'subagent_worker',
+  TokenClass.TokenClassApiKey: 'api_key',
 };

@@ -1,0 +1,299 @@
+/api/v1/token-policies:
+  get:
+    operationId: listTokenPolicies
+    tags:
+    - tokens
+    summary: List tenant token TTL policies
+    description: |
+      Returns the effective token lifetime policies for all 5 token classes
+      (`web_session`, `interactive_app`, `companion_daemon`, `subagent_worker`,
+      `api_key`) in the caller's active tenant account, including inherited
+      platform min/max bounds (`F31`, `S45`).
+    x-audience: external
+    x-status: planned
+    x-ticket: CAP-AUTH-TOKEN-TTL
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: token_policy
+      act: read
+    responses:
+      '200':
+        description: Effective tenant token TTL policies for all classes.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/TokenPolicyList'
+            examples:
+              acmePolicies:
+                summary: Effective Acme Robotics token TTL policies
+                value:
+                  items:
+                  - token_class: companion_daemon
+                    access_ttl_seconds: 3600
+                    max_lifetime_seconds: 2592000
+                    idle_expiry_seconds: 604800
+                    reauth_notify_before_seconds: 300
+                    reauth_grace_sec: 300
+                    platform_min_access_ttl_seconds: 300
+                    platform_max_access_ttl_seconds: 86400
+                    min_max_lifetime_sec: 3600
+                    platform_max_lifetime_seconds: 7776000
+                    min_idle_expiry_sec: 300
+                    max_idle_expiry_sec: 2592000
+                    updated_at: '2026-12-12T12:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/token-policies/{tokenClass}:
+  put:
+    operationId: putTokenPolicy
+    tags:
+    - tokens
+    summary: Update tenant token TTL policy for a token class
+    description: |
+      Upserts the tenant's manageable TTL, max-lifetime, idle-expiry, and
+      re-auth lead-time settings for one `TokenClass`. Values outside platform
+      min/max bounds are rejected with `422 validation_failed`.
+    x-audience: external
+    x-status: planned
+    x-ticket: CAP-AUTH-TOKEN-TTL
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: token_policy
+      act: admin
+    parameters:
+    - name: tokenClass
+      in: path
+      required: true
+      description: Token class to configure.
+      schema:
+        $ref: '../hugo.v1.yaml#/components/schemas/TokenClass'
+      example: companion_daemon
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/TokenPolicyPutRequest'
+          examples:
+            companionPolicy:
+              summary: Tighten companion daemon token lifetime for Acme
+              value:
+                access_ttl_seconds: 1800
+                max_lifetime_seconds: 1209600
+                idle_expiry_seconds: 259200
+                reauth_notify_before_seconds: 600
+                reauth_grace_sec: 300
+    responses:
+      '200':
+        description: Updated tenant token TTL policy.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/TokenPolicy'
+            examples:
+              updatedCompanionPolicy:
+                summary: Saved Acme companion daemon token policy
+                value:
+                  token_class: companion_daemon
+                  access_ttl_seconds: 1800
+                  max_lifetime_seconds: 1209600
+                  idle_expiry_seconds: 259200
+                  reauth_notify_before_seconds: 600
+                  reauth_grace_sec: 300
+                  platform_min_access_ttl_seconds: 300
+                  platform_max_access_ttl_seconds: 86400
+                  min_max_lifetime_sec: 3600
+                  platform_max_lifetime_seconds: 7776000
+                  min_idle_expiry_sec: 300
+                  max_idle_expiry_sec: 2592000
+                  updated_at: '2026-12-12T12:05:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/platform/token-policies:
+  get:
+    operationId: listPlatformTokenPolicies
+    tags:
+    - tokens
+    - platform
+    summary: List platform token TTL defaults and hard bounds
+    description: |
+      Returns platform-wide default lifetimes and hard min/max bounds for all 5
+      token classes. Enforced by `x-authz: {obj: platform, act: read}`.
+    x-audience: external
+    x-status: planned
+    x-ticket: CAP-AUTH-TOKEN-TTL
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform
+      act: read
+    responses:
+      '200':
+        description: Platform token TTL policies and hard bounds.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformTokenPolicyList'
+            examples:
+              platformDefaults:
+                summary: Default platform token bounds
+                value:
+                  items:
+                  - token_class: subagent_worker
+                    default_access_ttl_seconds: 900
+                    default_max_lifetime_seconds: 86400
+                    default_idle_expiry_seconds: 3600
+                    min_access_ttl_seconds: 60
+                    max_access_ttl_seconds: 3600
+                    min_max_lifetime_sec: 900
+                    max_lifetime_ceiling_seconds: 604800
+                    min_idle_expiry_sec: 300
+                    max_idle_expiry_sec: 86400
+                    reauth_grace_sec: 300
+                    updated_at: '2026-12-12T12:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/platform/token-policies/{tokenClass}:
+  put:
+    operationId: putPlatformTokenPolicy
+    tags:
+    - tokens
+    - platform
+    summary: Update platform token TTL defaults and hard bounds
+    description: |
+      Updates platform-wide default lifetimes and hard min/max bounds for one
+      `TokenClass`. Enforced by `x-authz: {obj: platform, act: admin}` and writes
+      an immutable platform audit row.
+    x-audience: external
+    x-status: planned
+    x-ticket: CAP-AUTH-TOKEN-TTL
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform
+      act: admin
+    parameters:
+    - name: tokenClass
+      in: path
+      required: true
+      description: Token class to configure at platform scope.
+      schema:
+        $ref: '../hugo.v1.yaml#/components/schemas/TokenClass'
+      example: subagent_worker
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/PlatformTokenPolicyPutRequest'
+          examples:
+            updatePlatformSubagent:
+              summary: Update platform bounds for subagent worker tokens
+              value:
+                default_access_ttl_seconds: 900
+                default_max_lifetime_seconds: 86400
+                default_idle_expiry_seconds: 3600
+                min_access_ttl_seconds: 60
+                max_access_ttl_seconds: 3600
+                min_max_lifetime_sec: 900
+                max_lifetime_ceiling_seconds: 604800
+                min_idle_expiry_sec: 300
+                max_idle_expiry_sec: 86400
+                reauth_grace_sec: 300
+    responses:
+      '200':
+        description: Updated platform token TTL policy.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformTokenPolicy'
+            examples:
+              savedPlatformSubagent:
+                summary: Saved platform subagent policy
+                value:
+                  token_class: subagent_worker
+                  default_access_ttl_seconds: 900
+                  default_max_lifetime_seconds: 86400
+                  default_idle_expiry_seconds: 3600
+                  min_access_ttl_seconds: 60
+                  max_access_ttl_seconds: 3600
+                  min_max_lifetime_sec: 900
+                  max_lifetime_ceiling_seconds: 604800
+                  min_idle_expiry_sec: 300
+                  max_idle_expiry_sec: 86400
+                  reauth_grace_sec: 300
+                  updated_at: '2026-12-12T12:05:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'

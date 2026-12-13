@@ -240,3 +240,43 @@ Expand-only cloud Postgres 17 migration (`db/migrations/0017_usage_metering_tags
 - **Implementation (`CAP-BIL-METER`):**
   - `db/migrations/0017_usage_metering_tags.sql` and `db/migrations/bot/0007_local_usage_tags.sql` are embedded in `internal/store/migrate`, which enables `goose.WithAllowOutofOrder(true)` so `0017` and `bot/0007` apply cleanly both before and after parallel `0011..0016` / `bot/0004..0006` migrations merge.
   - `internal/billing/meter.ApplySQLiteSchema` applies the SQLite-compatible additive `0017` columns, partial unique index, analytical indexes, and `usage_budgets` table idempotently on top of `internal/store/billing.Store.MigrateSQLite` for fast offline tests without CGO.
+
+## Planned CR-017 Expand-Only Migrations (`0018`..`0022`, out-of-order safe via `goose.WithAllowOutofOrder(true)`)
+
+Each `CR-017` backend implementation ticket owns its own isolated, expand-only PostgreSQL 17 migration (with RLS enabled on every tenant table and SQLite test parity) so parallel implementation VMs never collide on migration numbers:
+
+### 0018_auth_web_loopback (`CAP-AUTH-WEB-LOOPBACK`)
+
+| Table | Scope | Columns (type, flags) |
+| --- | --- | --- |
+| `auth_handoffs` | global | `id` ulid pk, `client_kind` text nn (`desktop\|cli\|ios\|android\|extension`), `callback_mode` text nn (`loopback_post\|deep_link\|manual_code`), `loopback_port` int, `callback_url` text, `code_challenge` text nn, `code_challenge_method` text nn default `'S256'`, `state` text nn (non-secret CSRF/correlation nonce echoed on completion), `handoff_key_hash` text nn, `exchange_code_hash` text uq, `manual_code_hash` text uq, `token_class` text nn default `'interactive_app'`, `device_name` text, `endpoint_kind` text, `app_version` text, `account_id` ulid fk=accounts, `user_id` ulid fk=users, `status` text nn (`pending\|completed\|consumed\|expired`), `expires_at` ts nn/ix, `completed_at` ts, `consumed_at` ts, `created_at` ts nn |
+
+### 0019_token_policies_and_reauth (`CAP-AUTH-TOKEN-TTL`)
+
+| Table | Scope | Columns (type, flags) |
+| --- | --- | --- |
+| `sessions` (additive `ALTER`) | global | adds `token_class` text nn default `'web_session'`, `max_expires_at` ts, `idle_expires_at` ts, `last_used_at` ts, `device_id` ulid, `client_label` text, `reauth_required` bool nn default `false`, `reauth_reason` text |
+| `platform_token_policies` | global | `token_class` text pk (`web_session\|interactive_app\|companion_daemon\|subagent_worker\|api_key`), `min_access_ttl_sec` int nn, `max_access_ttl_sec` int nn, `default_access_ttl_sec` int nn, `min_max_lifetime_sec` int nn, `max_max_lifetime_sec` int nn, `default_max_lifetime_sec` int nn, `min_idle_expiry_sec` int nn, `max_idle_expiry_sec` int nn, `default_idle_expiry_sec` int nn, `reauth_grace_sec` int nn default `300`, `updated_by` text nn, `updated_at` ts nn |
+| `token_policies` | tenant | `id` ulid pk, `account_id` ulid nn/fk=accounts, `token_class` text nn (`web_session\|interactive_app\|companion_daemon\|subagent_worker\|api_key`), `access_ttl_sec` int nn, `max_lifetime_sec` int nn, `idle_expiry_sec` int nn, `reauth_notify_before_sec` int nn default `300`, `reauth_grace_sec` int nn default `300`, `version` bigint nn default `1`, `updated_by` ulid, `updated_at` ts nn; unique `(account_id, token_class)` |
+| `reauth_requests` | tenant | `id` ulid pk, `account_id` ulid nn/fk=accounts/ix, `user_id` ulid nn/fk=users, `token_class` text nn (`companion_daemon\|subagent_worker`), `device_id` ulid fk=devices, `bot_id` ulid, `run_id` ulid, `challenge_hash` text nn, `reason` text nn, `status` text nn (`pending\|approved\|denied\|consumed\|expired`), `approved_by` ulid, `approved_at` ts, `expires_at` ts nn/ix, `consumed_at` ts, `created_at` ts nn |
+
+### 0020_google_jit_oidc (`CAP-AUTH-GMAIL-JIT`)
+
+| Table | Scope | Columns (type, flags) |
+| --- | --- | --- |
+| `oidc_providers` (additive `ALTER`) | tenant | adds `provider_preset` text nn default `'custom'` (`custom\|google\|okta\|entra\|fake`), `jit_provision` bool nn default `false`, `jit_default_plan_id` text nn default `'free'`, `allowed_domains` jsonb nn default `'[]'` |
+| `users` (additive `ALTER`, `IF NOT EXISTS`) | global | adds `avatar_url` text, `locale` text, `email_verified_at` ts |
+
+### 0021_user_profiles (`CAP-USER-PROFILE`)
+
+| Table | Scope | Columns (type, flags) |
+| --- | --- | --- |
+| `users` (additive `ALTER`, `IF NOT EXISTS`) | global | adds `avatar_url` text, `locale` text, `timezone` text, `bio` text, `job_title` text, `notification_preferences` jsonb nn default `'{}'`, `profile_version` bigint nn default `1`, `updated_at` ts nn default `now()` |
+
+### 0022_universal_notifications (`CAP-NOTIFY-UNIVERSAL`)
+
+| Table | Scope | Columns (type, flags) |
+| --- | --- | --- |
+| `push_tokens` (additive `ALTER`) | tenant | adds `device_id` ulid fk=devices, `endpoint_kind` text nn default `'web'` (`ios\|macos\|windows\|android\|web`, CHECK excludes `companion`), `device_label` text, `last_seen_at` ts, `disabled_at` ts |
+| `notifications` | tenant | `id` ulid pk, `account_id` ulid nn/fk=accounts/ix, `scope` text nn (`account\|device`), `target_user_id` ulid fk=users, `target_device_id` ulid fk=devices, `sender_actor` text nn, `title` text nn, `body` text nn, `icon_url` text, `image_url` text, `action_url` text, `metadata` jsonb nn default `'{}'`, `priority` text nn default `'normal'` (`low\|normal\|high\|urgent`), `category` text, `idempotency_key` text, `delivered_count` int nn default `0`, `failed_count` int nn default `0`, `skipped_companion_count` int nn default `0`, `read_at` ts, `created_at` ts nn/ix; partial unique `(account_id, idempotency_key) WHERE idempotency_key IS NOT NULL` |
+| `notification_deliveries` | tenant | `id` ulid pk, `account_id` ulid nn/fk=accounts/ix, `notification_id` ulid nn/fk=notifications/ix, `push_token_id` ulid fk=push_tokens, `device_id` ulid fk=devices, `user_id` ulid fk=users (nullable when `endpoint_kind = 'companion'` / `status = 'skipped_companion'`), `endpoint_kind` text nn (`ios\|macos\|windows\|android\|web\|companion`), `platform` text (`apns\|fcm\|web\|desktop`, nullable when `endpoint_kind = 'companion'` / `status = 'skipped_companion'`), `status` text nn (`queued\|sent\|delivered\|failed\|skipped_companion\|read`), `provider_receipt_id` text, `error_code` text, `delivered_at` ts, `read_at` ts, `attempted_at` ts nn; `CHECK ((endpoint_kind <> 'companion' AND status <> 'skipped_companion' AND user_id IS NOT NULL AND platform IS NOT NULL) OR (endpoint_kind = 'companion' AND status = 'skipped_companion' AND push_token_id IS NULL))` |

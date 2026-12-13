@@ -1817,3 +1817,227 @@ cases:
   - viewer
   - approver
   cross_tenant: '404'
+- operationId: listPublicAuthProviders
+  method: GET
+  path: /api/v1/auth/providers
+  allow:
+  - anonymous
+  deny: []
+  cross_tenant: n/a
+- operationId: startAppAuthHandoff
+  method: POST
+  path: /api/v1/auth/app/handoffs
+  allow:
+  - anonymous
+  deny: []
+  cross_tenant: n/a
+- operationId: completeAppAuthHandoff
+  method: POST
+  path: /api/v1/auth/app/handoffs/{handoffId}/complete
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: '404'
+- operationId: exchangeAppAuthHandoff
+  method: POST
+  path: /api/v1/auth/app/handoffs/exchange
+  allow:
+  - anonymous
+  deny: []
+  cross_tenant: n/a
+- operationId: createReauthRequest
+  method: POST
+  path: /api/v1/auth/reauth/requests
+  allow:
+  - anonymous
+  deny: []
+  cross_tenant: n/a
+- operationId: listReauthRequests
+  method: GET
+  path: /api/v1/auth/reauth/requests
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: n/a
+- operationId: approveReauthRequest
+  method: POST
+  path: /api/v1/auth/reauth/requests/{requestId}/approve
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: '404'
+- operationId: pollReauthRequest
+  method: POST
+  path: /api/v1/auth/reauth/requests/{requestId}/poll
+  allow:
+  - anonymous
+  deny: []
+  cross_tenant: n/a
+- operationId: getMyProfile
+  method: GET
+  path: /api/v1/me/profile
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: n/a
+- operationId: updateMyProfile
+  method: PATCH
+  path: /api/v1/me/profile
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: n/a
+- operationId: listMyAuthMethods
+  method: GET
+  path: /api/v1/me/auth-methods
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: n/a
+- operationId: listMyTokens
+  method: GET
+  path: /api/v1/me/tokens
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: n/a
+- operationId: revokeMyToken
+  method: DELETE
+  path: /api/v1/me/tokens/{tokenId}
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: '404'
+- operationId: listTokenPolicies
+  method: GET
+  path: /api/v1/token-policies
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: n/a
+- operationId: putTokenPolicy
+  method: PUT
+  path: /api/v1/token-policies/{tokenClass}
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: listPlatformTokenPolicies
+  method: GET
+  path: /api/v1/platform/token-policies
+  allow:
+  - operator
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: putPlatformTokenPolicy
+  method: PUT
+  path: /api/v1/platform/token-policies/{tokenClass}
+  allow:
+  - operator
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: sendNotification
+  method: POST
+  path: /api/v1/notifications/send
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: listNotifications
+  method: GET
+  path: /api/v1/notifications
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: n/a
+- operationId: listNotificationEndpoints
+  method: GET
+  path: /api/v1/notifications/endpoints
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: n/a
+- operationId: getNotification
+  method: GET
+  path: /api/v1/notifications/{notificationId}
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: '404'
+- operationId: markNotificationRead
+  method: POST
+  path: /api/v1/notifications/{notificationId}/read
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: '404'

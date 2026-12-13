@@ -6,6 +6,11 @@ clickables:
   persona: owner@acme.test
 - screen: S01
   route: /login
+  testid: login-google
+  expect: redirects through ssokit Google/Gmail OIDC
+  persona: owner@acme.test
+- screen: S01
+  route: /login
   testid: login-account-pick
   expect: selects an account and opens the roster
   persona: owner@acme.test
@@ -13,6 +18,16 @@ clickables:
   route: /login
   testid: login-error-retry
   expect: returns to the provider list
+  persona: owner@acme.test
+- screen: S01
+  route: /login
+  testid: app-complete-manual-copy
+  expect: copies the one-time manual fallback code on /auth/app-complete
+  persona: owner@acme.test
+- screen: S01
+  route: /login
+  testid: app-complete-retry-loopback
+  expect: retries the 127.0.0.1 loopback POST handoff from /auth/app-complete
   persona: owner@acme.test
 - screen: S02
   route: /
@@ -414,6 +429,16 @@ clickables:
   testid: ui-version-update
   expect: reloads the app
   persona: owner@acme.test
+- screen: S21
+  route: /health
+  testid: app-version-footer
+  expect: displays stamped 5-part version footer on every screen
+  persona: owner@acme.test
+- screen: S22
+  route: /settings
+  testid: settings-open-profile
+  expect: opens S44 User Profile & Linked Auth (/settings/profile)
+  persona: owner@acme.test
 - screen: S22
   route: /settings
   testid: settings-theme
@@ -428,6 +453,21 @@ clickables:
   route: /settings
   testid: settings-push-toggle
   expect: push registered or removed
+  persona: owner@acme.test
+- screen: S22
+  route: /settings
+  testid: about-dialog-open
+  expect: opens the About HuGo dialog with 5-part stamped build version and fleet parity
+  persona: owner@acme.test
+- screen: S22
+  route: /settings
+  testid: about-version-copy
+  expect: copies the stamped 5-part build version string from About HuGo dialog
+  persona: owner@acme.test
+- screen: S22
+  route: /settings
+  testid: about-open-health
+  expect: navigates from About HuGo dialog to /health
   persona: owner@acme.test
 - screen: S23
   route: /portal/billing
@@ -523,4 +563,79 @@ clickables:
   route: /link
   testid: link-code-submit
   expect: device linked message
+  persona: owner@acme.test
+- screen: S44
+  route: /settings/profile
+  testid: profile-display-name
+  expect: edits user display name
+  persona: owner@acme.test
+- screen: S44
+  route: /settings/profile
+  testid: profile-avatar-url
+  expect: edits HTTPS avatar image URL with preview and validation
+  persona: owner@acme.test
+- screen: S44
+  route: /settings/profile
+  testid: profile-locale
+  expect: selects BCP-47 locale
+  persona: owner@acme.test
+- screen: S44
+  route: /settings/profile
+  testid: profile-timezone
+  expect: selects IANA timezone
+  persona: owner@acme.test
+- screen: S44
+  route: /settings/profile
+  testid: profile-bio
+  expect: edits short user bio
+  persona: owner@acme.test
+- screen: S44
+  route: /settings/profile
+  testid: profile-job-title
+  expect: edits job title or role description
+  persona: owner@acme.test
+- screen: S44
+  route: /settings/profile
+  testid: profile-save
+  expect: persists profile changes via updateMyProfile and shows confirmation
+  persona: owner@acme.test
+- screen: S44
+  route: /settings/profile
+  testid: profile-token-revoke
+  expect: revokes selected active token via revokeMyToken and removes it
+  persona: owner@acme.test
+- screen: S44
+  route: /settings/profile
+  testid: profile-device-revoke
+  expect: revokes selected linked device via revokeDevice after confirmation
+  persona: owner@acme.test
+- screen: S44
+  route: /settings/profile
+  testid: profile-reauth-approve
+  expect: approves pending companion or subagent re-auth request via approveReauthRequest
+  persona: owner@acme.test
+- screen: S45
+  route: /portal/token-policies
+  testid: token-policy-class-select
+  expect: selects one of the five canonical token_class rows
+  persona: owner@acme.test
+- screen: S45
+  route: /portal/token-policies
+  testid: token-policy-access-ttl
+  expect: edits access token TTL within platform bounds
+  persona: owner@acme.test
+- screen: S45
+  route: /portal/token-policies
+  testid: token-policy-max-lifetime
+  expect: edits absolute max lifetime before mandatory re-auth
+  persona: owner@acme.test
+- screen: S45
+  route: /portal/token-policies
+  testid: token-policy-idle-expiry
+  expect: edits inactivity expiry duration
+  persona: owner@acme.test
+- screen: S45
+  route: /portal/token-policies
+  testid: token-policy-save
+  expect: saves class policy via putTokenPolicy and shows confirmation
   persona: owner@acme.test
