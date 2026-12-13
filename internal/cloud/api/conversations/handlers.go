@@ -1232,6 +1232,11 @@ func (h *Handler) handleLookupError(
 	act, op, botID string,
 	err error,
 ) {
+	if errors.Is(err, context.Canceled) {
+		h.logEvent(r.Context(), slog.LevelInfo, principal.AccountID, botID, "", "client_canceled", op, http.StatusRequestTimeout)
+		httpx.FromError(w, r, err)
+		return
+	}
 	if errors.Is(err, ports.ErrNotFound) {
 		if !h.localMode {
 			authzenforcer.RejectCrossTenant(w, r, principal, "conversation", act, h.auditor, h.enforcer, h.logger)

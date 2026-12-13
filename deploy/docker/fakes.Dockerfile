@@ -5,10 +5,13 @@ WORKDIR /src
 
 COPY VERSION go.mod go.su[m] ./
 COPY scripts/buildinfo.sh ./scripts/buildinfo.sh
-COPY internal/buildinfo ./internal/buildinfo
-COPY pkg/ports ./pkg/ports
+COPY api ./api
+COPY db ./db
+COPY internal ./internal
+COPY pkg ./pkg
 COPY cmd/hugo-fakes ./cmd/hugo-fakes
 COPY fixtures/data ./fixtures/data
+COPY HUGO/reference/ssokit/ssokit ./HUGO/reference/ssokit/ssokit
 
 ARG VERSION
 ARG BASE_VERSION

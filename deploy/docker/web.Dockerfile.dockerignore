@@ -9,6 +9,13 @@
 !deploy/docker/web-entrypoint.sh
 !apps/web
 !apps/web/**
+!packages
+!packages/api-client-ts
+!packages/api-client-ts/**
+!packages/tokens
+!packages/tokens/**
+packages/**/node_modules
+packages/**/node_modules/**
 apps/web/node_modules
 apps/web/node_modules/**
 apps/web/dist

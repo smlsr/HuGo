@@ -141,7 +141,7 @@ export function VersionFooter({
       className="mt-auto flex flex-wrap items-center justify-between gap-3 border-t px-4 py-3 text-xs"
       style={{
         borderColor: 'var(--hugo-fill-border, #1e293b)',
-        backgroundColor: 'var(--hugo-surface-panel, #0f172a)',
+        backgroundColor: 'var(--hugo-surface-sidebar, var(--hugo-surface-card))',
         color: 'var(--hugo-ink-secondary, #94a3b8)',
       }}
     >

@@ -2369,6 +2369,94 @@ func TestWireAppRegistersHandlerOnCloudApp(t *testing.T) {
 	}
 }
 
+// TestBugbotR1_CanceledLookupReturns408AndIsNotCachedByIdempotency verifies
+// that a client-canceled lookup in handleLookupError writes HTTP 408
+// (request_canceled) instead of returning implicitly as 200 OK, so
+// httpx.IdempotencyMiddleware never caches an empty 200 OK response on retries
+// carrying the same Idempotency-Key.
+func TestBugbotR1_CanceledLookupReturns408AndIsNotCachedByIdempotency(t *testing.T) {
+	t.Parallel()
+	env := setupTestEnv(t, envOptions{})
+	const idemKey = "idem-canceled-lookup-r1-001"
+	body := []byte(`{"title":"Retry After Cancel"}`)
+
+	idempRepo := fakes.NewMemoryRepo(httpx.IdempotencyRecordID, fakes.WithClone(httpx.CloneIdempotencyRecord))
+	idempMW := httpx.Idempotency(httpx.IdempotencyConfig{
+		Repo:  idempRepo,
+		Clock: env.clock,
+	})
+
+	principal := authzenforcer.Principal{
+		Subject:   authzenforcer.SubjectForUser(acmeOwnerID),
+		UserID:    acmeOwnerID,
+		AccountID: acmeAccountID,
+	}
+
+	var cancelNext atomic.Bool
+	r := chi.NewRouter()
+	r.Use(httpx.RequestID)
+	r.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			ctx := authzenforcer.WithPrincipal(req.Context(), principal)
+			ctx = ports.WithAccount(ctx, acmeAccountID)
+			next.ServeHTTP(w, req.WithContext(ctx))
+		})
+	})
+	r.Use(idempMW)
+	// Simulate client disconnect occurring after Idempotency-Key lookup and authz
+	// have started, right before CreateConversation runs its bot lookup (`h.bots.Get`).
+	r.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if cancelNext.Swap(false) {
+				cctx, cancel := context.WithCancel(req.Context())
+				cancel()
+				req = req.WithContext(cctx)
+			}
+			next.ServeHTTP(w, req)
+		})
+	})
+	gen.HandlerFromMux(conversations.WrapServer(nil, env.handler), r)
+
+	// First request disconnects mid-lookup -> handleLookupError receives context.Canceled
+	// and MUST write HTTP 408 (never implicit 200 OK).
+	cancelNext.Store(true)
+	req1 := httptest.NewRequest(http.MethodPost, "/api/v1/bots/"+atlasBotID+"/conversations", bytes.NewReader(body))
+	req1.Header.Set("Content-Type", "application/json")
+	req1.Header.Set("Idempotency-Key", idemKey)
+	rec1 := httptest.NewRecorder()
+	r.ServeHTTP(rec1, req1)
+
+	if rec1.Code != http.StatusRequestTimeout {
+		t.Fatalf("canceled request status = %d, want 408 (never implicit 200); body=%s", rec1.Code, rec1.Body.String())
+	}
+	var prob gen.Problem
+	if err := json.Unmarshal(rec1.Body.Bytes(), &prob); err != nil {
+		t.Fatalf("decode 408 problem: %v (body=%s)", err, rec1.Body.String())
+	}
+	if prob.Code != httpx.CodeRequestCanceled {
+		t.Fatalf("canceled problem code = %q, want %q", prob.Code, httpx.CodeRequestCanceled)
+	}
+
+	// Retry with the exact same Idempotency-Key and a live context must execute
+	// normally and return 200 with a created conversation (not replay an empty 200).
+	req2 := httptest.NewRequest(http.MethodPost, "/api/v1/bots/"+atlasBotID+"/conversations", bytes.NewReader(body))
+	req2.Header.Set("Content-Type", "application/json")
+	req2.Header.Set("Idempotency-Key", idemKey)
+	rec2 := httptest.NewRecorder()
+	r.ServeHTTP(rec2, req2)
+
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("retry after canceled lookup status = %d, want 200; body=%s", rec2.Code, rec2.Body.String())
+	}
+	var created gen.Conversation
+	if err := json.Unmarshal(rec2.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode retry conversation: %v (body=%s)", err, rec2.Body.String())
+	}
+	if created.Id == nil || *created.Id == "" {
+		t.Fatalf("retry conversation missing id: %+v", created)
+	}
+}
+
 // TestWireAppSkipsNonAPIRolesWithoutWarning verifies G-076: scheduler and
 // worker roles (which use Postgres but do not mount authz.enforcer) skip
 // conversations.WireApp cleanly without emitting an enforcer_missing warning.

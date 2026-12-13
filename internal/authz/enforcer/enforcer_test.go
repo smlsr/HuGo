@@ -1566,3 +1566,126 @@ func TestCR022_PlatformOperatorSelfAllowedAndCrossTenantReturns404WithAudit(t *t
 		}
 	}
 }
+
+// TestBugbotR1_OperatorSelfReadAllowedOwnAccountDeniedCrossTenant404 verifies
+// that granting role:operator `self:read` (D-106) lets operator@hugo.test load
+// its own session identity on GET /api/v1/me while NEVER allowing a foreign
+// X-Hugo-Account header or ?account= query parameter to bypass cross-tenant 404
+// isolation on `self:read`. Platform objects (`platform:read`) continue to allow
+// legitimate cross-tenant operator inspection.
+func TestBugbotR1_OperatorSelfReadAllowedOwnAccountDeniedCrossTenant404(t *testing.T) {
+	ctx := context.Background()
+	fx := setupSeededFixture(t, nil)
+
+	const (
+		platformAcctID = "01J0000000000000000000PLAT"
+		operatorUserID = "01J00000000000000000000099"
+	)
+	if err := fx.store.Accounts().Put(ctx, corestore.Account{
+		ID:     platformAcctID,
+		Slug:   "platform",
+		Name:   "HuGo Platform",
+		PlanID: "team",
+	}); err != nil {
+		t.Fatalf("seed platform account: %v", err)
+	}
+	opName := "Platform Operator"
+	if err := fx.store.Users().Put(ctx, corestore.User{
+		ID:          operatorUserID,
+		Email:       "operator@hugo.test",
+		DisplayName: &opName,
+		AuthType:    "sso",
+		Status:      "active",
+	}); err != nil {
+		t.Fatalf("seed operator user: %v", err)
+	}
+	if _, err := fx.enforcer.AddGroupingPolicy(ctx, enforcer.SubjectForUser(operatorUserID), "role:operator", enforcer.PlatformDomain); err != nil {
+		t.Fatalf("grant role:operator in *: %v", err)
+	}
+
+	chainAuditor := enforcer.NewAuditChainAdapter(fx.auditChain)
+	mw, err := enforcer.NewMiddleware(enforcer.MiddlewareConfig{
+		Enforcer:      fx.enforcer,
+		Authenticator: fx.authenticator,
+		AccountLookup: enforcer.NewCoreAccountLookup(fx.store.Accounts()),
+		Auditor:       multiAuditRecorder{recorders: []enforcer.AuditRecorder{fx.auditor, chainAuditor}},
+		Logger:        fx.logger,
+	})
+	if err != nil {
+		t.Fatalf("NewMiddleware: %v", err)
+	}
+
+	var meCalls atomic.Int32
+	var plansCalls atomic.Int32
+	r := chi.NewRouter()
+	r.Use(mw.Handler)
+	r.Get("/api/v1/me", func(w http.ResponseWriter, _ *http.Request) {
+		meCalls.Add(1)
+		_ = httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})
+	r.Get("/api/v1/admin/plans", func(w http.ResponseWriter, _ *http.Request) {
+		plansCalls.Add(1)
+		_ = httpx.WriteJSON(w, http.StatusOK, map[string]any{"plans": []string{"team"}})
+	})
+
+	opToken := mintTestToken(t, "operator@hugo.test", "platform")
+
+	// 1. Own-account GET /api/v1/me -> 200 OK.
+	reqOwn := httptest.NewRequest(http.MethodGet, "/api/v1/me", nil)
+	reqOwn.Header.Set("Authorization", "Bearer "+opToken)
+	recOwn := httptest.NewRecorder()
+	r.ServeHTTP(recOwn, reqOwn)
+	if recOwn.Code != http.StatusOK {
+		t.Fatalf("operator own GET /api/v1/me status = %d, want 200; body=%s", recOwn.Code, recOwn.Body.String())
+	}
+	if meCalls.Load() != 1 {
+		t.Fatalf("meCalls after own /api/v1/me = %d, want 1", meCalls.Load())
+	}
+
+	// 2. Foreign tenant X-Hugo-Account header on GET /api/v1/me -> 404 + audit.
+	reqHdr := httptest.NewRequest(http.MethodGet, "/api/v1/me", nil)
+	reqHdr.Header.Set("Authorization", "Bearer "+opToken)
+	reqHdr.Header.Set(enforcer.HeaderTargetAccount, "acme")
+	recHdr := httptest.NewRecorder()
+	r.ServeHTTP(recHdr, reqHdr)
+	if recHdr.Code != http.StatusNotFound {
+		t.Fatalf("operator cross-tenant header GET /api/v1/me status = %d, want 404; body=%s", recHdr.Code, recHdr.Body.String())
+	}
+
+	// 3. Foreign tenant ?account=acme query param on GET /api/v1/me -> 404 + audit.
+	reqQuery := httptest.NewRequest(http.MethodGet, "/api/v1/me?account=acme", nil)
+	reqQuery.Header.Set("Authorization", "Bearer "+opToken)
+	recQuery := httptest.NewRecorder()
+	r.ServeHTTP(recQuery, reqQuery)
+	if recQuery.Code != http.StatusNotFound {
+		t.Fatalf("operator cross-tenant query GET /api/v1/me?account=acme status = %d, want 404; body=%s", recQuery.Code, recQuery.Body.String())
+	}
+	if meCalls.Load() != 1 {
+		t.Fatalf("meCalls after cross-tenant attempts = %d, want 1 (never invoked)", meCalls.Load())
+	}
+
+	// Verify both cross-tenant refusals were audited cleanly in platform's chain.
+	platCtx := ports.WithAccount(ctx, platformAcctID)
+	if err := fx.auditChain.Verify(platCtx, platformAcctID); err != nil {
+		t.Fatalf("AuditChain.Verify(platform): %v", err)
+	}
+	var rows []approvals.AuditEvent
+	if err := fx.store.DB().Table("audit_events").Where("account_id = ?", platformAcctID).Order("id ASC").Find(&rows).Error; err != nil {
+		t.Fatalf("query platform audit_events: %v", err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("platform cross-tenant refusal audit rows = %d, want 2", len(rows))
+	}
+
+	// 4. Legitimate platform object (`platform:read`) addressing foreign account -> 200 OK.
+	reqPlans := httptest.NewRequest(http.MethodGet, "/api/v1/admin/plans?account=acme", nil)
+	reqPlans.Header.Set("Authorization", "Bearer "+opToken)
+	recPlans := httptest.NewRecorder()
+	r.ServeHTTP(recPlans, reqPlans)
+	if recPlans.Code != http.StatusOK {
+		t.Fatalf("operator GET /api/v1/admin/plans?account=acme status = %d, want 200; body=%s", recPlans.Code, recPlans.Body.String())
+	}
+	if plansCalls.Load() != 1 {
+		t.Fatalf("plansCalls = %d, want 1", plansCalls.Load())
+	}
+}

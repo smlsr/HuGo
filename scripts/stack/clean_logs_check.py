@@ -75,6 +75,9 @@ ZAP_TSV_LEVEL_RE = re.compile(r"^\S+\t([A-Za-z]+)\t")
 NGINX_LEVEL_RE = re.compile(
     r"^\d{4}/\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2}\s+\[([a-zA-Z]+)\]\s+\d+#\d+:"
 )
+NGINX_ACCESS_LOG_RE = re.compile(
+    r'^\S+\s+\S+\s+\S+\s+\[\d{2}/[A-Za-z]{3}/\d{4}:\d{2}:\d{2}:\d{2}\s+[+-]\d{4}\]\s+"[A-Z]+\s+[^"]*\s+HTTP/[0-9.]+"\s+(\d{3})\s+(?:\d+|-)(?:\s|$)'
+)
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[a-zA-Z]")
 _CTRL_WS_RE = re.compile(r"[\r\n\t]+")
@@ -1032,6 +1035,13 @@ def _classify_structured_text_line(line: str) -> tuple[str | None, bool]:
         if explicit:
             return sev, True
 
+    nginx_access_match = NGINX_ACCESS_LOG_RE.match(stripped)
+    if nginx_access_match:
+        status_code = int(nginx_access_match.group(1))
+        if status_code >= 500:
+            return "ERROR", True
+        return None, True
+
     logfmt_match = LOGFMT_LEVEL_RE.search(stripped)
     if logfmt_match:
         token = logfmt_match.group(1).strip("\"'")
@@ -1090,6 +1100,49 @@ def parse_line_record(source: str, line: str) -> Record | None:
     return records[0] if records else None
 
 
+_LOCAL_REDIS_SOURCE_RE = re.compile(r"^docker:(?:[a-z0-9_-]+-)?redis(?:-\d+)?$")
+_LOCAL_POSTGRES_SOURCE_RE = re.compile(r"^docker:(?:[a-z0-9_-]+-)?postgres(?:-\d+)?$")
+_LOCAL_CADDY_SOURCE_RE = re.compile(r"^docker:(?:[a-z0-9_-]+-)?caddy(?:-\d+)?$")
+_LOCAL_BIFROST_SOURCE_RE = re.compile(r"^docker:(?:[a-z0-9_-]+-)?hugo-bifrost(?:-\d+)?$")
+_POSTGRES_LOCALE_WARN_RE = re.compile(r"WARNING:\s+no usable system locales were found")
+_POSTGRES_INITDB_TRUST_WARN_RE = re.compile(
+    r'initdb:\s+warning:\s+enabling "trust" authentication for local connections'
+)
+
+
+def is_expected_local_upstream_startup_notice(record: Record) -> bool:
+    """Classify unavoidable local Compose third-party container init/kernel WARNs.
+
+    Never suppresses ERRORs, never applies to OTel or Cloud Logging records,
+    and never matches first-party HuGo services.
+    """
+    if record.severity != "WARN":
+        return False
+    source = record.source.strip()
+    if not source.startswith("docker:"):
+        return False
+    msg = record.message.strip()
+    if _LOCAL_REDIS_SOURCE_RE.match(source):
+        return "WARNING Memory overcommit must be enabled!" in msg
+    if _LOCAL_POSTGRES_SOURCE_RE.match(source):
+        return bool(
+            _POSTGRES_LOCALE_WARN_RE.search(msg)
+            or _POSTGRES_INITDB_TRUST_WARN_RE.search(msg)
+        )
+    if _LOCAL_CADDY_SOURCE_RE.match(source):
+        if msg != "stapling OCSP":
+            return False
+        payload, _ = _parse_embedded_json_dict(record.raw)
+        return (
+            isinstance(payload, dict)
+            and payload.get("logger") == "tls"
+            and payload.get("msg") == "stapling OCSP"
+        )
+    if _LOCAL_BIFROST_SOURCE_RE.match(source):
+        return msg == "git binary not found — Claude Code / Codex marketplace routes disabled"
+    return False
+
+
 def collect_docker_records(
     since_seconds: int,
     *,
@@ -1141,7 +1194,9 @@ def collect_docker_records(
             if left.strip():
                 service = f"docker:{left.strip()}"
             rest = right.strip()
-        records.extend(parse_line_records(service, rest))
+        for rec in parse_line_records(service, rest):
+            if not is_expected_local_upstream_startup_notice(rec):
+                records.append(rec)
     return records, scanned
 
 
@@ -2236,6 +2291,62 @@ def run_selftest() -> int:
     allowlist = read_allowlist([r"cache warming"], env={})
     findings = unexpected_findings([warn_rec, err_rec], allowlist)
     assert len(findings) == 1 and findings[0].severity == "ERROR"
+
+    # Tightly-scoped local third-party startup notices pass ONLY for exact WARN
+    # signatures on their owning third-party containers; ERRORs and first-party
+    # services always fail closed.
+    expected_notices = [
+        parse_line_record(
+            "docker:redis-1",
+            "1:C 13 Dec 2026 13:52:45.475 # WARNING Memory overcommit must be enabled! Without it, a background save may fail.",
+        ),
+        parse_line_record(
+            "docker:postgres-1",
+            "2026-12-13 13:52:45.812 UTC [34] WARNING:  no usable system locales were found",
+        ),
+        parse_line_record(
+            "docker:postgres-1",
+            'initdb: warning: enabling "trust" authentication for local connections',
+        ),
+        parse_line_record(
+            "docker:caddy-1",
+            '{"level":"warn","ts":1797169965.5499704,"logger":"tls","msg":"stapling OCSP","identifiers":["hugo.localtest.me"]}',
+        ),
+        parse_line_record(
+            "docker:hugo-bifrost-1",
+            '{"level":"warn","time":"2026-12-13T13:53:00Z","message":"git binary not found — Claude Code / Codex marketplace routes disabled"}',
+        ),
+    ]
+    for notice in expected_notices:
+        assert notice is not None and is_expected_local_upstream_startup_notice(notice), f"expected startup notice: {notice}"
+
+    must_not_exempt = [
+        parse_line_record(
+            "docker:postgres-1",
+            '2026-12-13 13:54:03.119 UTC [195] ERROR:  duplicate key value violates unique constraint "uq_usage_budgets_account_bot"',
+        ),
+        parse_line_record(
+            "docker:caddy-1",
+            '{"level":"error","logger":"http.log.error","msg":"dial tcp 172.18.0.6:8080: connect: connection refused"}',
+        ),
+        parse_line_record(
+            "docker:hugo-bifrost-1",
+            '{"level":"warn","time":"2026-12-13T13:53:00Z","message":"config file /app/data/config.json does not include a \\"$schema\\" location"}',
+        ),
+        parse_line_record(
+            "docker:hugo-cloud-api-1",
+            '{"level":"warn","msg":"git binary not found — Claude Code / Codex marketplace routes disabled"}',
+        ),
+        Record(
+            source="gcp:hugo-bifrost",
+            severity="WARN",
+            message="git binary not found — Claude Code / Codex marketplace routes disabled",
+            raw="git binary not found — Claude Code / Codex marketplace routes disabled",
+        ),
+    ]
+    for rec in must_not_exempt:
+        assert rec is not None and not is_expected_local_upstream_startup_notice(rec), f"must NOT exempt: {rec}"
+
     print("selftest: ok")
     return 0
 

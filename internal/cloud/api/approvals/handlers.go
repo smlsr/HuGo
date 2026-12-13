@@ -704,7 +704,7 @@ func (h *Handler) AnswerApproval(ctx context.Context, req gen.AnswerApprovalRequ
 				problemResp(ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, "audit log unavailable"),
 			), nil
 		}
-		h.log(ctx, slog.LevelWarn, acctID, "", "", "denied_untrusted")
+		h.log(ctx, slog.LevelInfo, acctID, "", "", "denied_untrusted")
 		_ = reason
 		return answerProblemResp(http.StatusForbidden,
 			problemResp(ctx, http.StatusForbidden, httpx.CodeForbidden, "only a human may answer an approval card"),
