@@ -826,14 +826,19 @@ void main() {
         equals('cloud:anthropic/claude-sonnet-4-5'),
       );
 
-      // 4. Even when disallowed local candidate is FIRST and passed as initialSelection.modelRef,
-      // ModelPickerSheet never initializes or emits the disallowed modelRef.
+      // 4. Unmount Step 3 and mount a distinctly keyed ModelPickerSheet so initState
+      // genuinely runs: even when disallowed local candidate is FIRST and passed as
+      // initialSelection.modelRef, initState never initializes or emits it.
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+
       ModelSelection? pickedFromDisallowedInitial;
       await tester.pumpWidget(
         MaterialApp(
           theme: HugoTheme.dark(),
           home: Scaffold(
             body: ModelPickerSheet(
+              key: const ValueKey<String>('picker-disallowed-initial'),
               initialSelection: ModelSelection(
                 mode: ModelSelectionModeEnum.cloud,
                 modelRef: 'local:ollama/qwen3-32b',
@@ -875,6 +880,195 @@ void main() {
         pickedFromDisallowedInitial?.modelRef,
         equals('cloud:anthropic/claude-sonnet-4-5'),
       );
+    },
+  );
+
+  testWidgets(
+    'CAP-MDL-FL AC7 supports glob and case-insensitive local: policy matching and blocks invalid empty manual/profile emissions',
+    (WidgetTester tester) async {
+      // 1. Glob & case-insensitive allowlist matching (mirrors selector/policy.go)
+      final globPolicy = EffectiveModelPolicy(
+        lockMode: ModelLockMode.curated,
+        allowedModes: const <ModelRoutingMode>[
+          ModelRoutingMode.cloud,
+          ModelRoutingMode.profile,
+          ModelRoutingMode.manual,
+        ],
+        allowedCloudModels: const <String>[
+          'OpenAI/*',
+          'cloud:anthropic/claude-sonnet-4-?',
+        ],
+        allowedLocalProviders: const <String>[
+          'LOCAL:Ollama/*',
+          'LMStudio',
+        ],
+        allowLocalByok: true,
+        allowCustomProfileText: true,
+        maxReasoningEffort: ModelReasoningEffort.high,
+        maxCostTier: ModelCostTier.flagship,
+        appliedPolicyIds: const <String>['pol_glob'],
+      );
+
+      final emitted = <ModelSelection>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: HugoTheme.dark(),
+          home: Scaffold(
+            body: ModelPickerSheet(
+              key: const ValueKey<String>('picker-glob-policy'),
+              initialSelection: ModelSelection(
+                mode: ModelSelectionModeEnum.manual,
+                reasoningEffort: ModelSelectionReasoningEffortEnum.auto,
+              ),
+              effectivePolicy: globPolicy,
+              profiles: _seededProfiles(),
+              candidates: <SelectionCandidate>[
+                SelectionCandidate(
+                  modelRef: 'cloud:google/gemini-2-5-pro',
+                  providerScope: ModelProviderScope.cloud,
+                  provider: 'google',
+                  modelId: 'gemini-2-5-pro',
+                  displayName: 'Gemini 2.5 Pro',
+                  costTier: ModelCostTier.standard,
+                  supportsTools: true,
+                ),
+                SelectionCandidate(
+                  modelRef: 'cloud:openai/gpt-5',
+                  providerScope: ModelProviderScope.cloud,
+                  provider: 'openai',
+                  modelId: 'gpt-5',
+                  displayName: 'GPT-5 Cloud',
+                  costTier: ModelCostTier.standard,
+                  supportsTools: true,
+                ),
+                SelectionCandidate(
+                  modelRef: 'cloud:anthropic/claude-sonnet-4-5',
+                  providerScope: ModelProviderScope.cloud,
+                  provider: 'anthropic',
+                  modelId: 'claude-sonnet-4-5',
+                  displayName: 'Claude Sonnet 4.5',
+                  costTier: ModelCostTier.standard,
+                  supportsTools: true,
+                ),
+                SelectionCandidate(
+                  modelRef: 'local:ollama/qwen3-32b',
+                  providerScope: ModelProviderScope.local,
+                  provider: 'ollama',
+                  modelId: 'qwen3-32b',
+                  displayName: 'Qwen3 32B Ollama',
+                  costTier: ModelCostTier.economy,
+                  supportsTools: true,
+                ),
+                SelectionCandidate(
+                  modelRef: 'local:lmstudio/llama-3',
+                  providerScope: ModelProviderScope.local,
+                  provider: 'lmstudio',
+                  modelId: 'llama-3',
+                  displayName: 'Llama 3 LMStudio',
+                  costTier: ModelCostTier.economy,
+                  supportsTools: true,
+                ),
+                SelectionCandidate(
+                  modelRef: 'local:vllm/mistral',
+                  providerScope: ModelProviderScope.local,
+                  provider: 'vllm',
+                  modelId: 'mistral',
+                  displayName: 'Mistral vLLM',
+                  costTier: ModelCostTier.economy,
+                  supportsTools: true,
+                ),
+              ],
+              onSelectionChanged: emitted.add,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Allowed glob/case-insensitive candidates render; disallowed ones are hidden.
+      expect(find.textContaining('GPT-5 Cloud'), findsOneWidget);
+      expect(find.textContaining('Claude Sonnet 4.5'), findsOneWidget);
+      expect(find.textContaining('Qwen3 32B Ollama'), findsOneWidget);
+      expect(find.textContaining('Llama 3 LMStudio'), findsOneWidget);
+      expect(find.textContaining('Gemini 2.5 Pro'), findsNothing);
+      expect(find.textContaining('Mistral vLLM'), findsNothing);
+
+      // 2. Empty manual candidates and empty profile selection MUST NOT emit invalid ModelSelection.
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+
+      emitted.clear();
+      final strictEmptyPolicy = EffectiveModelPolicy(
+        lockMode: ModelLockMode.curated,
+        allowedModes: const <ModelRoutingMode>[
+          ModelRoutingMode.cloud,
+          ModelRoutingMode.profile,
+          ModelRoutingMode.manual,
+        ],
+        allowedCloudModels: const <String>['cloud:openai/nonexistent'],
+        allowLocalByok: false,
+        allowCustomProfileText: true,
+        maxReasoningEffort: ModelReasoningEffort.high,
+        maxCostTier: ModelCostTier.standard,
+        appliedPolicyIds: const <String>['pol_empty'],
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: HugoTheme.dark(),
+          home: Scaffold(
+            body: ModelPickerSheet(
+              key: const ValueKey<String>('picker-empty-guard'),
+              initialSelection: ModelSelection(
+                mode: ModelSelectionModeEnum.cloud,
+                reasoningEffort: ModelSelectionReasoningEffortEnum.auto,
+              ),
+              effectivePolicy: strictEmptyPolicy,
+              profiles: const <ModelProfile>[],
+              candidates: <SelectionCandidate>[
+                SelectionCandidate(
+                  modelRef: 'cloud:anthropic/claude-sonnet-4-5',
+                  providerScope: ModelProviderScope.cloud,
+                  provider: 'anthropic',
+                  modelId: 'claude-sonnet-4-5',
+                  displayName: 'Claude Sonnet 4.5',
+                  costTier: ModelCostTier.standard,
+                  supportsTools: true,
+                ),
+              ],
+              onSelectionChanged: emitted.add,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Switching to manual when no candidates match policy must not emit null modelRef.
+      await tester.tap(find.byKey(const ValueKey<String>('model-mode-manual')));
+      await tester.pumpAndSettle();
+      expect(emitted, isEmpty);
+
+      // Switching to profile with zero profiles and empty text must not emit empty profile.
+      await tester.tap(find.byKey(const ValueKey<String>('model-mode-profile')));
+      await tester.pumpAndSettle();
+      expect(emitted, isEmpty);
+
+      // Typing custom profile text emits valid profile selection; clearing it does NOT emit empty profile.
+      await tester.enterText(
+        find.byKey(const ValueKey<String>('model-profile-custom-input')),
+        'Prefer concise responses',
+      );
+      await tester.pumpAndSettle();
+      expect(emitted.length, equals(1));
+      expect(emitted.single.mode, equals(ModelSelectionModeEnum.profile));
+      expect(emitted.single.profileId, isNull);
+      expect(emitted.single.profileText, equals('Prefer concise responses'));
+
+      await tester.enterText(
+        find.byKey(const ValueKey<String>('model-profile-custom-input')),
+        '   ',
+      );
+      await tester.pumpAndSettle();
+      expect(emitted.length, equals(1));
     },
   );
 

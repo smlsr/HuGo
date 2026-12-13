@@ -33,6 +33,7 @@ class _FakeBrowserApi implements BrowserApi {
     String botId,
     PutBrowserRoutingRequest req,
   )? putBotRoutingHandler;
+  Completer<BrowserBackend>? createBackendCompleter;
 
   Response<T> _ok<T>(T data, String path) => Response<T>(
         data: data,
@@ -79,6 +80,11 @@ class _FakeBrowserApi implements BrowserApi {
   }) async {
     lastCreateRequest = createBrowserBackendRequest;
     lastSubmittedSecret = createBrowserBackendRequest.secret;
+    if (createBackendCompleter != null) {
+      final created = await createBackendCompleter!.future;
+      backends.add(created);
+      return _ok(created, '/api/v1/browser/backends');
+    }
     final now = DateTime.utc(2026, 12, 12, 12, 0);
     final created = BrowserBackend(
       id: 'brw_${backends.length + 1}',
@@ -937,6 +943,111 @@ void main() {
         find.byKey(const ValueKey<String>('screen-handback')),
       );
       expect(handbackBtn.onPressed, isNull);
+    },
+  );
+
+  test(
+    'CAP-BRW-FL AC8 load() and setRoutingScope() never wedge isMutating during in-flight mutations',
+    () async {
+      final now = DateTime.utc(2026, 12, 12, 12, 0);
+      final createCompleter = Completer<BrowserBackend>();
+      final saveBotACompleter = Completer<BrowserRoutingPolicy>();
+      final api = _FakeBrowserApi(initialBackends: _seededBackends());
+      api.createBackendCompleter = createCompleter;
+      api.putBotRoutingHandler = (String botId, PutBrowserRoutingRequest req) {
+        if (botId == '01J0000000000000000000000A') {
+          return saveBotACompleter.future;
+        }
+        return Future<BrowserRoutingPolicy>.value(
+          BrowserRoutingPolicy(
+            id: 'pol_$botId',
+            scope: BrowserRoutingPolicyScopeEnum.bot,
+            botId: botId,
+            inheritsOrgDefault: false,
+            mode: req.mode,
+            offlineFallback: req.offlineFallback,
+            snapshotFirst: true,
+            screenshotMode: BrowserScreenshotMode.onDemand,
+            rules: req.rules ?? const <BrowserRoutingRule>[],
+            version: 1,
+            updatedAt: now,
+          ),
+        );
+      };
+
+      final container = ProviderContainer(
+        overrides: [
+          browserApiProvider.overrideWithValue(api),
+        ],
+      );
+      addTearDown(container.dispose);
+      final notifier =
+          container.read(browserBackendsControllerProvider.notifier);
+      await notifier.load();
+
+      // 1. Start in-flight createBackend(), then trigger load() and setRoutingScope().
+      // Neither may abort createBackend or wedge isMutating: true.
+      final createFuture = notifier.createBackend(
+        name: 'Async Stealth',
+        kind: BrowserBackendKind.browserbaseMcp,
+        runsOn: BrowserRunsOn.cloud,
+      );
+      expect(container.read(browserBackendsControllerProvider).isMutating, isTrue);
+
+      await notifier.load();
+      await notifier.setRoutingScope('01J0000000000000000000000A');
+      expect(container.read(browserBackendsControllerProvider).isMutating, isTrue);
+
+      createCompleter.complete(
+        BrowserBackend(
+          id: 'brw_async_1',
+          name: 'Async Stealth',
+          kind: BrowserBackendKind.browserbaseMcp,
+          tier: BrowserTier.tier3CloudStealth,
+          runsOn: BrowserRunsOn.cloud,
+          enabled: true,
+          credentialSource: BrowserCredentialSource.none,
+          hasSecret: false,
+          health: BrowserBackendHealthState.healthy,
+          version: 1,
+          createdAt: now,
+          updatedAt: now,
+        ),
+      );
+      expect(await createFuture, isTrue);
+      var s = container.read(browserBackendsControllerProvider);
+      expect(s.isMutating, isFalse);
+      expect(s.backends.any((b) => b.id == 'brw_async_1'), isTrue);
+
+      // 2. Start in-flight saveRoutingPolicy() on botA, then switch scope to botB.
+      // isMutating must clear immediately and stay false after stale botA save resolves.
+      final saveAFuture = notifier.saveRoutingPolicy();
+      expect(container.read(browserBackendsControllerProvider).isMutating, isTrue);
+
+      await notifier.setRoutingScope('01J0000000000000000000000B');
+      expect(container.read(browserBackendsControllerProvider).isMutating, isFalse);
+
+      saveBotACompleter.complete(
+        BrowserRoutingPolicy(
+          id: 'pol_stale_save_A',
+          scope: BrowserRoutingPolicyScopeEnum.bot,
+          botId: '01J0000000000000000000000A',
+          inheritsOrgDefault: false,
+          mode: BrowserRoutingMode.cloudStealth,
+          offlineFallback: BrowserOfflineFallback.fallbackCloudStealth,
+          snapshotFirst: true,
+          screenshotMode: BrowserScreenshotMode.onDemand,
+          rules: const <BrowserRoutingRule>[],
+          version: 99,
+          updatedAt: now,
+        ),
+      );
+      await saveAFuture;
+
+      s = container.read(browserBackendsControllerProvider);
+      expect(s.isMutating, isFalse);
+      expect(s.routingScopeBotId, equals('01J0000000000000000000000B'));
+      expect(s.policy?.botId, equals('01J0000000000000000000000B'));
     },
   );
 

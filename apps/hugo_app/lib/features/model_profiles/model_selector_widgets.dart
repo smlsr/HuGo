@@ -84,6 +84,90 @@ class ModelSelectorPill extends StatelessWidget {
   }
 }
 
+/// Glob matcher mirroring `internal/inference/selector/policy.go`'s `globMatch`:
+/// supports `*` (matching any sequence including `/`) and `?` (matching one rune).
+bool modelPolicyGlobMatch(String pattern, String value) {
+  if (pattern == '*') return true;
+  if (!pattern.contains('*') && !pattern.contains('?')) {
+    return pattern == value;
+  }
+  final p = pattern.runes.toList(growable: false);
+  final v = value.runes.toList(growable: false);
+  var pi = 0;
+  var vi = 0;
+  var starIdx = -1;
+  var matchIdx = 0;
+  while (vi < v.length) {
+    if (pi < p.length && (p[pi] == 0x3F /* ? */ || p[pi] == v[vi])) {
+      pi++;
+      vi++;
+    } else if (pi < p.length && p[pi] == 0x2A /* * */) {
+      starIdx = pi;
+      matchIdx = vi;
+      pi++;
+    } else if (starIdx != -1) {
+      pi = starIdx + 1;
+      matchIdx++;
+      vi = matchIdx;
+    } else {
+      return false;
+    }
+  }
+  while (pi < p.length && p[pi] == 0x2A /* * */) {
+    pi++;
+  }
+  return pi == p.length;
+}
+
+bool _matchesAllowedCloudModel(
+  SelectionCandidate candidate,
+  List<String> patterns,
+) {
+  final normRef = candidate.modelRef.trim().toLowerCase();
+  final strippedRef =
+      normRef.startsWith('cloud:') ? normRef.substring('cloud:'.length) : normRef;
+  final normModelId = candidate.modelId.trim().toLowerCase();
+  var hasNonEmpty = false;
+  for (final raw in patterns) {
+    final p = raw.trim().toLowerCase();
+    if (p.isEmpty) continue;
+    hasNonEmpty = true;
+    if (modelPolicyGlobMatch(p, normRef)) return true;
+    if (!p.startsWith('cloud:') &&
+        (modelPolicyGlobMatch(p, strippedRef) ||
+            modelPolicyGlobMatch(p, normModelId))) {
+      return true;
+    }
+  }
+  return !hasNonEmpty;
+}
+
+bool _matchesAllowedLocalProvider(
+  SelectionCandidate candidate,
+  List<String> patterns,
+) {
+  final normProvider = candidate.provider.trim().toLowerCase();
+  final normRef = candidate.modelRef.trim().toLowerCase();
+  var hasNonEmpty = false;
+  for (final raw in patterns) {
+    final p = raw.trim().toLowerCase();
+    if (p.isEmpty) continue;
+    hasNonEmpty = true;
+    if (p.startsWith('local:')) {
+      if (modelPolicyGlobMatch(p, normRef)) return true;
+      var stripped = p.substring('local:'.length);
+      final slashIdx = stripped.indexOf('/');
+      if (slashIdx >= 0) {
+        stripped = stripped.substring(0, slashIdx);
+      }
+      if (modelPolicyGlobMatch(stripped, normProvider)) return true;
+      continue;
+    }
+    if (modelPolicyGlobMatch(p, normProvider)) return true;
+  }
+  return !hasNonEmpty;
+}
+
 int _effortRank(ModelSelectionReasoningEffortEnum effort) => switch (effort) {
       ModelSelectionReasoningEffortEnum.auto => 0,
       ModelSelectionReasoningEffortEnum.none => 0,
@@ -200,17 +284,19 @@ class _ModelPickerSheetState extends State<ModelPickerSheet> {
     final maxCostRank = _costTierRank(policy.maxCostTier);
     return widget.candidates.where((c) {
       if (c.providerScope == ModelProviderScope.local) {
-        if (!policy.allowLocalByok) return false;
+        if (!policy.allowLocalByok ||
+            policy.lockMode == ModelLockMode.cloudAutoOnly) {
+          return false;
+        }
         if (allowedLocal != null &&
             allowedLocal.isNotEmpty &&
-            !allowedLocal.contains(c.provider)) {
+            !_matchesAllowedLocalProvider(c, allowedLocal)) {
           return false;
         }
       } else {
         if (allowedCloud != null &&
             allowedCloud.isNotEmpty &&
-            !allowedCloud.contains(c.modelRef) &&
-            !allowedCloud.contains(c.modelId)) {
+            !_matchesAllowedCloudModel(c, allowedCloud)) {
           return false;
         }
       }
@@ -299,17 +385,38 @@ class _ModelPickerSheetState extends State<ModelPickerSheet> {
         !_isProfileLocked &&
         widget.effectivePolicy.allowCustomProfileText &&
         customText.isNotEmpty;
-    final effectiveProfileId = _mode == ModelSelectionModeEnum.profile
+    final rawProfileId = _mode == ModelSelectionModeEnum.profile
         ? (_isProfileLocked
             ? (widget.effectivePolicy.lockedProfileId ?? _selectedProfileId)
             : (useCustomText ? null : _selectedProfileId))
         : null;
-    final effectiveModelRef = _mode == ModelSelectionModeEnum.manual
+    final effectiveProfileId =
+        rawProfileId != null && rawProfileId.trim().isNotEmpty
+            ? rawProfileId.trim()
+            : null;
+    final rawModelRef = _mode == ModelSelectionModeEnum.manual
         ? _resolveAllowedModelRef(_selectedModelRef, _visibleCandidates())
         : null;
+    final effectiveModelRef =
+        rawModelRef != null && rawModelRef.trim().isNotEmpty
+            ? rawModelRef.trim()
+            : null;
     if (_mode == ModelSelectionModeEnum.manual) {
       _selectedModelRef = effectiveModelRef;
     }
+
+    // Enforce backend ModelSelection.Validate() invariants before emitting:
+    // manual requires a non-empty allowed modelRef; profile requires either a
+    // saved profileId or non-empty custom profileText.
+    if (_mode == ModelSelectionModeEnum.manual && effectiveModelRef == null) {
+      return;
+    }
+    if (_mode == ModelSelectionModeEnum.profile &&
+        effectiveProfileId == null &&
+        !useCustomText) {
+      return;
+    }
+
     widget.onSelectionChanged(
       ModelSelection(
         mode: _mode,

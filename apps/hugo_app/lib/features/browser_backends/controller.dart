@@ -265,8 +265,38 @@ class BrowserBackendsState {
 
 class BrowserBackendsController extends Notifier<BrowserBackendsState> {
   static const Uuid _uuid = Uuid();
-  int _generation = 0;
-  int _buildToken = 0;
+  int _accountGen = 0;
+  int _loadGen = 0;
+  int _scopeGen = 0;
+  int _nextMutationId = 0;
+  final Set<int> _inFlightBackendMutations = <int>{};
+  final Set<int> _inFlightScopeMutations = <int>{};
+
+  bool get _hasActiveMutations =>
+      _inFlightBackendMutations.isNotEmpty || _inFlightScopeMutations.isNotEmpty;
+
+  int _beginMutation({required bool scopeBound}) {
+    final id = ++_nextMutationId;
+    if (scopeBound) {
+      _inFlightScopeMutations.add(id);
+    } else {
+      _inFlightBackendMutations.add(id);
+    }
+    return id;
+  }
+
+  void _endMutation(int id, {required int accountGen, required bool scopeBound}) {
+    if (!ref.mounted || _accountGen != accountGen) return;
+    if (scopeBound) {
+      _inFlightScopeMutations.remove(id);
+    } else {
+      _inFlightBackendMutations.remove(id);
+    }
+    final stillMutating = _hasActiveMutations;
+    if (state.isMutating != stillMutating) {
+      state = state.copyWith(isMutating: stillMutating);
+    }
+  }
 
   static ({
     List<BrowserRoutingRule> inheritedOrgRules,
@@ -313,11 +343,14 @@ class BrowserBackendsController extends Notifier<BrowserBackendsState> {
   BrowserBackendsState build() {
     final activeAccountId = ref.watch(activeAccountIdProvider);
     final auth = ref.watch(authStateProvider);
-    final buildToken = ++_buildToken;
-    final initGen = ++_generation;
+    final accountGen = ++_accountGen;
+    final initLoadGen = ++_loadGen;
+    ++_scopeGen;
+    _inFlightBackendMutations.clear();
+    _inFlightScopeMutations.clear();
 
     ref.listen<ConnectivityStatus>(connectivityStatusProvider, (prev, next) {
-      if (!ref.mounted || _buildToken != buildToken) return;
+      if (!ref.mounted || _accountGen != accountGen) return;
       if (next == ConnectivityStatus.offline) {
         state = state.copyWith(status: HugoScreenStatus.offline);
       } else if (prev == ConnectivityStatus.offline &&
@@ -330,7 +363,9 @@ class BrowserBackendsController extends Notifier<BrowserBackendsState> {
         ref.read(connectivityStatusProvider) == ConnectivityStatus.offline;
     if (auth.isSignedIn || activeAccountId.isEmpty) {
       Future<void>.microtask(() {
-        if (ref.mounted && _generation == initGen) {
+        if (ref.mounted &&
+            _accountGen == accountGen &&
+            _loadGen == initLoadGen) {
           load();
         }
       });
@@ -342,7 +377,8 @@ class BrowserBackendsController extends Notifier<BrowserBackendsState> {
   }
 
   Future<void> load({String? botId, bool explicitScope = false}) async {
-    final gen = ++_generation;
+    final accountGen = _accountGen;
+    final loadGen = ++_loadGen;
     final api = ref.read(browserApiProvider);
     final connectivity = ref.read(connectivityStatusProvider);
     final effectiveBotId =
@@ -360,7 +396,9 @@ class BrowserBackendsController extends Notifier<BrowserBackendsState> {
       final policyResp = (effectiveBotId != null && effectiveBotId.isNotEmpty)
           ? await api.getBotBrowserRouting(botId: effectiveBotId)
           : await api.getOrgBrowserRouting();
-      if (!ref.mounted || _generation != gen) return;
+      if (!ref.mounted || _accountGen != accountGen || _loadGen != loadGen) {
+        return;
+      }
       final items = listResp.data?.items ?? const <BrowserBackend>[];
       final policy = policyResp.data;
       BrowserBackend? devtoolsBackend;
@@ -410,7 +448,9 @@ class BrowserBackendsController extends Notifier<BrowserBackendsState> {
         clearError: true,
       );
     } catch (err) {
-      if (!ref.mounted || _generation != gen) return;
+      if (!ref.mounted || _accountGen != accountGen || _loadGen != loadGen) {
+        return;
+      }
       if (_isOfflineError(err)) {
         state = state.copyWith(
           status: HugoScreenStatus.offline,
@@ -443,7 +483,8 @@ class BrowserBackendsController extends Notifier<BrowserBackendsState> {
     String? secretRef,
     String? secret,
   }) async {
-    final gen = _generation;
+    final accountGen = _accountGen;
+    final mutationId = _beginMutation(scopeBound: false);
     final api = ref.read(browserApiProvider);
     state = state.copyWith(
       isMutating: true,
@@ -475,7 +516,7 @@ class BrowserBackendsController extends Notifier<BrowserBackendsState> {
           secret: hasSecret ? secret : null,
         ),
       );
-      if (!ref.mounted || _generation != gen) return false;
+      if (!ref.mounted || _accountGen != accountGen) return false;
       final created = resp.data;
       if (created != null) {
         final next = <BrowserBackend>[...state.backends, created];
@@ -489,24 +530,24 @@ class BrowserBackendsController extends Notifier<BrowserBackendsState> {
                   : state.devtoolsOrgEnabled,
           statusMessage:
               'Saved backend ${created.name} (${created.hasSecret ? "BYOK secret stored — never displayed" : "metadata only"})',
-          isMutating: false,
         );
         return true;
       }
-      state = state.copyWith(isMutating: false);
       return false;
     } catch (err) {
-      if (!ref.mounted || _generation != gen) return false;
+      if (!ref.mounted || _accountGen != accountGen) return false;
       state = state.copyWith(
-        isMutating: false,
         errorMessage: _describeError(err),
       );
       return false;
+    } finally {
+      _endMutation(mutationId, accountGen: accountGen, scopeBound: false);
     }
   }
 
   Future<void> toggleBackendEnabled(BrowserBackend backend) async {
-    final gen = _generation;
+    final accountGen = _accountGen;
+    final mutationId = _beginMutation(scopeBound: false);
     final api = ref.read(browserApiProvider);
     state = state.copyWith(
       isMutating: true,
@@ -522,7 +563,7 @@ class BrowserBackendsController extends Notifier<BrowserBackendsState> {
           enabled: !backend.enabled,
         ),
       );
-      if (!ref.mounted || _generation != gen) return;
+      if (!ref.mounted || _accountGen != accountGen) return;
       final updated = resp.data;
       if (updated != null) {
         final isDevtools =
@@ -535,25 +576,24 @@ class BrowserBackendsController extends Notifier<BrowserBackendsState> {
               isDevtools ? updated.enabled : state.devtoolsOrgEnabled,
           statusMessage:
               '${updated.name} is now ${updated.enabled ? "Enabled" : "Disabled"}',
-          isMutating: false,
         );
-      } else {
-        state = state.copyWith(isMutating: false);
       }
     } catch (err) {
-      if (!ref.mounted || _generation != gen) return;
+      if (!ref.mounted || _accountGen != accountGen) return;
       state = state.copyWith(
-        isMutating: false,
         conflictMessage: _isConflictError(err)
             ? 'Version conflict (409) updating ${backend.name}. Reload to sync.'
             : null,
         errorMessage: _isConflictError(err) ? null : _describeError(err),
       );
+    } finally {
+      _endMutation(mutationId, accountGen: accountGen, scopeBound: false);
     }
   }
 
   Future<void> testBackend(BrowserBackend backend) async {
-    final gen = _generation;
+    final accountGen = _accountGen;
+    final mutationId = _beginMutation(scopeBound: false);
     final api = ref.read(browserApiProvider);
     state = state.copyWith(
       isMutating: true,
@@ -562,21 +602,21 @@ class BrowserBackendsController extends Notifier<BrowserBackendsState> {
     );
     try {
       final resp = await api.testBrowserBackend(backendId: backend.id);
-      if (!ref.mounted || _generation != gen) return;
+      if (!ref.mounted || _accountGen != accountGen) return;
       final result = resp.data;
       state = state.copyWith(
         lastTestResult: result,
         statusMessage: result != null
             ? 'Probe ${backend.name}: ${result.health.value} (${result.latencyMs ?? 0} ms)'
             : 'Probe completed',
-        isMutating: false,
       );
     } catch (err) {
-      if (!ref.mounted || _generation != gen) return;
+      if (!ref.mounted || _accountGen != accountGen) return;
       state = state.copyWith(
-        isMutating: false,
         errorMessage: _describeError(err),
       );
+    } finally {
+      _endMutation(mutationId, accountGen: accountGen, scopeBound: false);
     }
   }
 
@@ -585,7 +625,8 @@ class BrowserBackendsController extends Notifier<BrowserBackendsState> {
   /// (`BROWSER_CHROME_DEVTOOLS_ENABLED`) and per-tab consent revocation are
   /// device-local on `hugod`.
   Future<void> toggleDevtoolsOrgAvailability() async {
-    final gen = _generation;
+    final accountGen = _accountGen;
+    final mutationId = _beginMutation(scopeBound: false);
     final api = ref.read(browserApiProvider);
     final existing = state.devtoolsBackend;
     final nextEnabled = !state.devtoolsOrgEnabled;
@@ -604,7 +645,7 @@ class BrowserBackendsController extends Notifier<BrowserBackendsState> {
             enabled: nextEnabled,
           ),
         );
-        if (!ref.mounted || _generation != gen) return;
+        if (!ref.mounted || _accountGen != accountGen) return;
         final updated = resp.data;
         state = state.copyWith(
           backends: updated != null
@@ -616,7 +657,6 @@ class BrowserBackendsController extends Notifier<BrowserBackendsState> {
           statusMessage: nextEnabled
               ? 'Chrome DevTools MCP enabled for org (requires host-local BROWSER_CHROME_DEVTOOLS_ENABLED=1 on hugod).'
               : 'Chrome DevTools MCP disabled at org level.',
-          isMutating: false,
         );
       } else if (nextEnabled) {
         final resp = await api.createBrowserBackend(
@@ -629,7 +669,7 @@ class BrowserBackendsController extends Notifier<BrowserBackendsState> {
             credentialSource: BrowserCredentialSource.none,
           ),
         );
-        if (!ref.mounted || _generation != gen) return;
+        if (!ref.mounted || _accountGen != accountGen) return;
         final created = resp.data;
         state = state.copyWith(
           status: HugoScreenStatus.ready,
@@ -639,29 +679,30 @@ class BrowserBackendsController extends Notifier<BrowserBackendsState> {
           devtoolsOrgEnabled: created?.enabled ?? true,
           statusMessage:
               'Chrome DevTools MCP enabled for org (requires host-local BROWSER_CHROME_DEVTOOLS_ENABLED=1 on hugod).',
-          isMutating: false,
         );
       } else {
         state = state.copyWith(
           devtoolsOrgEnabled: false,
           statusMessage: 'Chrome DevTools MCP disabled at org level.',
-          isMutating: false,
         );
       }
     } catch (err) {
-      if (!ref.mounted || _generation != gen) return;
+      if (!ref.mounted || _accountGen != accountGen) return;
       state = state.copyWith(
-        isMutating: false,
         conflictMessage: _isConflictError(err)
             ? 'Version conflict (409) updating Chrome DevTools MCP backend. Reload and retry.'
             : null,
         errorMessage: _isConflictError(err) ? null : _describeError(err),
       );
+    } finally {
+      _endMutation(mutationId, accountGen: accountGen, scopeBound: false);
     }
   }
 
   Future<void> setRoutingScope(String? botId) async {
-    ++_generation;
+    ++_loadGen;
+    ++_scopeGen;
+    _inFlightScopeMutations.clear();
     final normalized =
         (botId != null && botId.trim().isNotEmpty) ? botId.trim() : null;
     state = state.copyWith(
@@ -670,6 +711,7 @@ class BrowserBackendsController extends Notifier<BrowserBackendsState> {
       clearConflict: true,
       clearStatusMessage: true,
       clearError: true,
+      isMutating: _hasActiveMutations,
     );
     await load(botId: normalized, explicitScope: true);
   }
@@ -747,7 +789,9 @@ class BrowserBackendsController extends Notifier<BrowserBackendsState> {
       return;
     }
 
-    final gen = _generation;
+    final accountGen = _accountGen;
+    final scopeGen = _scopeGen;
+    final mutationId = _beginMutation(scopeBound: true);
     final api = ref.read(browserApiProvider);
     // Initial create contract uses version: 0 when no policy is stored yet.
     final currentVersion = state.policy?.version ?? 0;
@@ -801,7 +845,11 @@ class BrowserBackendsController extends Notifier<BrowserBackendsState> {
               idempotencyKey: _uuid.v4(),
               putBrowserRoutingRequest: req,
             );
-      if (!ref.mounted || _generation != gen) return;
+      if (!ref.mounted ||
+          _accountGen != accountGen ||
+          _scopeGen != scopeGen) {
+        return;
+      }
       final saved = resp.data;
       final partitioned = _partitionRoutingRules(
         isBotScope: isBotScope,
@@ -818,17 +866,21 @@ class BrowserBackendsController extends Notifier<BrowserBackendsState> {
         draftRules: partitioned.draftRules,
         statusMessage:
             'Saved routing policy v${saved?.version ?? currentVersion + 1} (${partitioned.draftRules.length} rules)',
-        isMutating: false,
       );
     } catch (err) {
-      if (!ref.mounted || _generation != gen) return;
+      if (!ref.mounted ||
+          _accountGen != accountGen ||
+          _scopeGen != scopeGen) {
+        return;
+      }
       state = state.copyWith(
-        isMutating: false,
         conflictMessage: _isConflictError(err)
             ? 'Optimistic version conflict (409) saving routing policy v$currentVersion. Reload and retry.'
             : null,
         errorMessage: _isConflictError(err) ? null : _describeError(err),
       );
+    } finally {
+      _endMutation(mutationId, accountGen: accountGen, scopeBound: true);
     }
   }
 
@@ -836,7 +888,9 @@ class BrowserBackendsController extends Notifier<BrowserBackendsState> {
     required String url,
     required bool hostOnline,
   }) async {
-    final gen = _generation;
+    final accountGen = _accountGen;
+    final scopeGen = _scopeGen;
+    final mutationId = _beginMutation(scopeBound: true);
     final api = ref.read(browserApiProvider);
     state = state.copyWith(isMutating: true, clearError: true);
     try {
@@ -847,17 +901,25 @@ class BrowserBackendsController extends Notifier<BrowserBackendsState> {
           hostOnline: hostOnline,
         ),
       );
-      if (!ref.mounted || _generation != gen) return;
+      if (!ref.mounted ||
+          _accountGen != accountGen ||
+          _scopeGen != scopeGen) {
+        return;
+      }
       state = state.copyWith(
         previewResult: resp.data,
-        isMutating: false,
       );
     } catch (err) {
-      if (!ref.mounted || _generation != gen) return;
+      if (!ref.mounted ||
+          _accountGen != accountGen ||
+          _scopeGen != scopeGen) {
+        return;
+      }
       state = state.copyWith(
-        isMutating: false,
         errorMessage: _describeError(err),
       );
+    } finally {
+      _endMutation(mutationId, accountGen: accountGen, scopeBound: true);
     }
   }
 
