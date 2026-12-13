@@ -133,7 +133,7 @@ class _CompanionsScreenState extends ConsumerState<CompanionsScreen> {
             'Create a companion computer to give your bots an isolated browser and terminal.',
         errorMessage: state.errorMessage ?? 'Unable to load companion computers.',
         animateSkeleton: widget.animateSkeleton,
-        onRetry: controller.load,
+        onRetry: () => controller.load(force: true),
         emptyAction: emptyAction,
         readyChild: LayoutBuilder(
           builder: (BuildContext context, BoxConstraints constraints) {
@@ -147,7 +147,7 @@ class _CompanionsScreenState extends ConsumerState<CompanionsScreen> {
                     state: state,
                     canWrite: canWrite,
                     onNewPressed: controller.openCreateForm,
-                    onRefreshPressed: controller.load,
+                    onRefreshPressed: () => controller.load(force: true),
                   ),
                   if (state.entitlements != null) ...<Widget>[
                     const SizedBox(height: 14),

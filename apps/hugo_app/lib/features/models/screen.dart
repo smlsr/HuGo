@@ -128,7 +128,7 @@ class _ModelsScreenState extends ConsumerState<ModelsScreen> {
 
           final catalogWidget = showEmptyCatalogBanner
               ? _EmptyCatalogCard(
-                  onRefresh: controller.load,
+                  onRefresh: () => controller.load(force: true),
                 )
               : _ModelCatalogSection(
                   models: state.models,
@@ -144,7 +144,7 @@ class _ModelsScreenState extends ConsumerState<ModelsScreen> {
                 _ModelsHeader(
                   formattedBalance: state.formattedBalance,
                   showProfilesTab: showProfilesTab,
-                  onRefresh: controller.load,
+                  onRefresh: () => controller.load(force: true),
                   onOpenProfiles: _openProfiles,
                   isSubmitting: state.isSubmitting,
                 ),
@@ -212,7 +212,7 @@ class _ModelsScreenState extends ConsumerState<ModelsScreen> {
               errorMessage:
                   state.errorMessage ?? 'Unable to load models catalog.',
               animateSkeleton: widget.animateSkeleton,
-              onRetry: controller.load,
+              onRetry: () => controller.load(force: true),
               readyChild: buildWorkspace(showEmptyCatalogBanner: false),
             ),
     );

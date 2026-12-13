@@ -453,7 +453,7 @@ class CompanionsController extends Notifier<CompanionsState> {
     }
   }
 
-  Future<void> load() async {
+  Future<void> load({bool force = false}) async {
     final gen = ++_loadGeneration;
     final previousComputers = state.computers;
     final previousEntitlements = state.entitlements;
@@ -467,7 +467,7 @@ class CompanionsController extends Notifier<CompanionsState> {
     }
 
     final connectivity = ref.read(connectivityStatusProvider);
-    if (connectivity == ConnectivityStatus.offline) {
+    if (!force && connectivity == ConnectivityStatus.offline) {
       state = state.copyWith(
         status: HugoScreenStatus.offline,
         computers: previousComputers,
@@ -502,6 +502,11 @@ class CompanionsController extends Notifier<CompanionsState> {
         clearErrorMessage: true,
         clearErrorStatusCode: true,
       );
+      if (ref.read(connectivityStatusProvider) == ConnectivityStatus.offline) {
+        ref
+            .read(connectivityStatusProvider.notifier)
+            .setStatus(ConnectivityStatus.online);
+      }
       _emitLog(
         level: 'info',
         msg: 'companions loaded',

@@ -326,7 +326,7 @@ class DevicesController extends Notifier<DevicesState> {
     }
   }
 
-  Future<void> load() async {
+  Future<void> load({bool force = false}) async {
     final gen = ++_loadGeneration;
     final previousDevices = state.devices;
     final previousReauth = state.reauthRequests;
@@ -339,7 +339,8 @@ class DevicesController extends Notifier<DevicesState> {
       );
     }
 
-    if (ref.read(connectivityStatusProvider) == ConnectivityStatus.offline) {
+    if (!force &&
+        ref.read(connectivityStatusProvider) == ConnectivityStatus.offline) {
       state = state.copyWith(
         status: HugoScreenStatus.offline,
         devices: previousDevices,
@@ -372,6 +373,11 @@ class DevicesController extends Notifier<DevicesState> {
         clearErrorMessage: true,
         clearErrorStatusCode: true,
       );
+      if (ref.read(connectivityStatusProvider) == ConnectivityStatus.offline) {
+        ref
+            .read(connectivityStatusProvider.notifier)
+            .setStatus(ConnectivityStatus.online);
+      }
       _emitLog(
         level: 'info',
         msg: 'devices loaded',

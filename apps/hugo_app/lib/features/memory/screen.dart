@@ -87,7 +87,7 @@ class _MemoryScreenState extends ConsumerState<MemoryScreen> {
             'This bot has not recorded any memory files or knowledge entries in ${state.activeLayer.value} yet.',
         errorMessage: state.errorMessage ?? 'Unable to load bot memory.',
         animateSkeleton: widget.animateSkeleton,
-        onRetry: controller.load,
+        onRetry: () => controller.load(force: true),
         emptyAction: Wrap(
           spacing: 8,
           runSpacing: 8,
@@ -102,7 +102,7 @@ class _MemoryScreenState extends ConsumerState<MemoryScreen> {
             HugoButton(
               label: 'Refresh',
               variant: HugoButtonVariant.secondary,
-              onPressed: controller.load,
+              onPressed: () => controller.load(force: true),
             ),
           ],
         ),
@@ -118,6 +118,7 @@ class _MemoryScreenState extends ConsumerState<MemoryScreen> {
                     state: state,
                     canToggleMemory: canToggleMemory,
                     isOffline: isOffline,
+                    onRefresh: () => controller.load(force: true),
                     onToggleMemory: controller.toggleMemoryEnabled,
                     onToggleJournal: controller.toggleJournal,
                   ),
@@ -224,7 +225,7 @@ class _MemoryScreenState extends ConsumerState<MemoryScreen> {
                             label: 'Reload latest',
                             variant: HugoButtonVariant.secondary,
                             size: HugoButtonSize.sm,
-                            onPressed: controller.load,
+                            onPressed: () => controller.load(force: true),
                           ),
                         ],
                       ),
@@ -337,6 +338,7 @@ class _MemoryHeader extends StatelessWidget {
     required this.state,
     required this.canToggleMemory,
     required this.isOffline,
+    required this.onRefresh,
     required this.onToggleMemory,
     required this.onToggleJournal,
   });
@@ -344,6 +346,7 @@ class _MemoryHeader extends StatelessWidget {
   final MemoryState state;
   final bool canToggleMemory;
   final bool isOffline;
+  final VoidCallback onRefresh;
   final ValueChanged<bool> onToggleMemory;
   final VoidCallback onToggleJournal;
 
@@ -410,6 +413,13 @@ class _MemoryHeader extends StatelessWidget {
                   ),
                 ],
               ),
+            HugoButton(
+              label: 'Refresh',
+              leadingIcon: Icons.refresh,
+              variant: HugoButtonVariant.secondary,
+              size: HugoButtonSize.sm,
+              onPressed: onRefresh,
+            ),
             HugoButton(
               key: const ValueKey<String>('memory-journal-open'),
               label: state.journalOpen

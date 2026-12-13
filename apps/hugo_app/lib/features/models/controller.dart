@@ -500,7 +500,7 @@ class ModelsController extends Notifier<ModelsState> {
         );
   }
 
-  Future<void> load() async {
+  Future<void> load({bool force = false}) async {
     final gen = ++_loadGeneration;
     final previousModels = state.models;
 
@@ -515,7 +515,8 @@ class ModelsController extends Notifier<ModelsState> {
       state = state.copyWith(clearLastCreatedApiKey: true);
     }
 
-    if (ref.read(connectivityStatusProvider) == ConnectivityStatus.offline) {
+    if (!force &&
+        ref.read(connectivityStatusProvider) == ConnectivityStatus.offline) {
       state = state.copyWith(status: HugoScreenStatus.offline);
       return;
     }
@@ -570,6 +571,11 @@ class ModelsController extends Notifier<ModelsState> {
         clearErrorMessage: true,
         clearErrorStatusCode: true,
       );
+      if (ref.read(connectivityStatusProvider) == ConnectivityStatus.offline) {
+        ref
+            .read(connectivityStatusProvider.notifier)
+            .setStatus(ConnectivityStatus.online);
+      }
       _emitLog(
         level: 'info',
         msg: 'models catalog loaded',

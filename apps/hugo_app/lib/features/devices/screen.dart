@@ -88,7 +88,7 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
             'Link a desktop host, companion, phone, or browser extension to connect it to this account.',
         errorMessage: state.errorMessage ?? 'Unable to load devices.',
         animateSkeleton: widget.animateSkeleton,
-        onRetry: controller.load,
+        onRetry: () => controller.load(force: true),
         emptyAction: canWrite
             ? Column(
                 mainAxisSize: MainAxisSize.min,
@@ -139,7 +139,7 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
                   _DevicesHeader(
                     canWrite: canWrite,
                     isSubmitting: state.isSubmitting,
-                    onRefresh: controller.load,
+                    onRefresh: () => controller.load(force: true),
                     onOpenLinkPage: () =>
                         GoRouter.maybeOf(context)?.go(HugoRoutes.link),
                   ),

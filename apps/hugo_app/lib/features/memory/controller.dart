@@ -636,7 +636,7 @@ class MemoryController extends Notifier<MemoryState> {
     }
   }
 
-  Future<void> load() async {
+  Future<void> load({bool force = false}) async {
     final gen = ++_loadGeneration;
     final previousFiles = state.files;
     final previousEntries = state.knowledgeEntries;
@@ -649,7 +649,8 @@ class MemoryController extends Notifier<MemoryState> {
       );
     }
 
-    if (ref.read(connectivityStatusProvider) == ConnectivityStatus.offline) {
+    if (!force &&
+        ref.read(connectivityStatusProvider) == ConnectivityStatus.offline) {
       state = state.copyWith(status: HugoScreenStatus.offline);
       return;
     }
@@ -761,6 +762,11 @@ class MemoryController extends Notifier<MemoryState> {
         clearErrorStatusCode: true,
         editorRevisionEpoch: state.editorRevisionEpoch + 1,
       );
+      if (ref.read(connectivityStatusProvider) == ConnectivityStatus.offline) {
+        ref
+            .read(connectivityStatusProvider.notifier)
+            .setStatus(ConnectivityStatus.online);
+      }
       _emitLog(
         level: 'info',
         msg: 'memory loaded',

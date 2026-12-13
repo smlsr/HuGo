@@ -794,5 +794,65 @@ void main() {
         }
       },
     );
+
+    testWidgets(
+      'FL-MODELS manual Refresh recovers from transient offline error and restores connectivityStatusProvider to online',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final ds = _FakeModelsDataSource(
+          loadError: const HugoApiException(
+            message: 'network unreachable',
+            isOffline: true,
+          ),
+        );
+        final container = ProviderContainer(
+          overrides: [
+            buildInfoProvider.overrideWithValue(_testBuildInfo),
+            modelsDataSourceProvider.overrideWithValue(ds),
+            shellPermissionsProvider.overrideWith(
+              (ref) async => _ownerPermissions(),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp(
+              theme: HugoTheme.light(),
+              home: const Scaffold(
+                body: ModelsScreen(animateSkeleton: false),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('screen-state-offline')), findsOneWidget);
+        expect(
+          container.read(connectivityStatusProvider),
+          equals(ConnectivityStatus.offline),
+        );
+        final callsBeforeRefresh = ds.listCalls;
+
+        ds.loadError = null;
+        await tester.tap(find.text('Refresh'));
+        await tester.pumpAndSettle();
+
+        expect(ds.listCalls, equals(callsBeforeRefresh + 1));
+        expect(
+          container.read(connectivityStatusProvider),
+          equals(ConnectivityStatus.online),
+        );
+        expect(find.byKey(const Key('screen-state-ready')), findsOneWidget);
+      },
+    );
   });
 }

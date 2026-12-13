@@ -330,5 +330,90 @@ void main() {
         }
       },
     );
+
+    testWidgets(
+      'FL-DEVICE-LINK connectivity transitions preserve in-progress and approved controller state without rebuilding notifier',
+      (WidgetTester tester) async {
+        final ds = _FakeDeviceLinkDataSource();
+        final container = ProviderContainer(
+          overrides: [
+            buildInfoProvider.overrideWithValue(_testBuildInfo),
+            deviceLinkDataSourceProvider.overrideWithValue(ds),
+            shellPermissionsProvider.overrideWith(
+              (ref) async => _ownerPermissions(),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp(
+              theme: HugoTheme.light(),
+              home: const Scaffold(
+                body: DeviceLinkScreen(
+                  initialCode: 'KEEP-1234',
+                  animateSkeleton: false,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Approve a code so controller holds non-default state (`approvedResponse`).
+        await tester.tap(find.byKey(const Key('link-code-submit')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('link-success-banner')), findsOneWidget);
+        expect(
+          container.read(deviceLinkControllerProvider).approvedResponse?.userCode,
+          equals('KEEP-1234'),
+        );
+
+        // Transition connectivity online -> offline -> online; state MUST NOT be wiped.
+        container
+            .read(connectivityStatusProvider.notifier)
+            .setStatus(ConnectivityStatus.offline);
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('screen-state-offline')), findsOneWidget);
+        expect(
+          container.read(deviceLinkControllerProvider).approvedResponse?.userCode,
+          equals('KEEP-1234'),
+        );
+
+        container
+            .read(connectivityStatusProvider.notifier)
+            .setStatus(ConnectivityStatus.online);
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('screen-state-ready')), findsOneWidget);
+        expect(find.byKey(const Key('link-success-banner')), findsOneWidget);
+        expect(
+          container.read(deviceLinkControllerProvider).approvedResponse?.userCode,
+          equals('KEEP-1234'),
+        );
+
+        // Also verify QR input mode survives online -> offline -> online.
+        await tester.tap(find.byKey(const Key('link-qr-mode')));
+        await tester.pumpAndSettle();
+        expect(
+          container.read(deviceLinkControllerProvider).inputMode,
+          equals(DeviceLinkInputMode.qrScan),
+        );
+        container
+            .read(connectivityStatusProvider.notifier)
+            .setStatus(ConnectivityStatus.offline);
+        await tester.pumpAndSettle();
+        container
+            .read(connectivityStatusProvider.notifier)
+            .setStatus(ConnectivityStatus.online);
+        await tester.pumpAndSettle();
+        expect(
+          container.read(deviceLinkControllerProvider).inputMode,
+          equals(DeviceLinkInputMode.qrScan),
+        );
+        expect(find.byKey(const Key('screen-state-empty')), findsOneWidget);
+      },
+    );
   });
 }

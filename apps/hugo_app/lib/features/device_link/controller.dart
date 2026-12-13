@@ -140,12 +140,16 @@ class DeviceLinkController extends Notifier<DeviceLinkState> {
           state = state.copyWith(status: HugoScreenStatus.offline);
         } else if (next == ConnectivityStatus.online &&
             state.status == HugoScreenStatus.offline) {
-          state = state.copyWith(status: HugoScreenStatus.ready);
+          state = state.copyWith(
+            status: state.inputMode == DeviceLinkInputMode.qrScan
+                ? HugoScreenStatus.empty
+                : HugoScreenStatus.ready,
+          );
         }
       },
     );
 
-    final connectivity = ref.watch(connectivityStatusProvider);
+    final connectivity = ref.read(connectivityStatusProvider);
     return DeviceLinkState(
       status: connectivity == ConnectivityStatus.offline
           ? HugoScreenStatus.offline
