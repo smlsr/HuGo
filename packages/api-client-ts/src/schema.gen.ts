@@ -991,10 +991,10 @@ export interface paths {
          *       `hugo.events.v1` when offered.
          *     - Each accepted subscription performs a gapless, deduplicated replay of
          *       matching rows from `device_events` strictly after `since` (integer `seq`,
-         *       `<device_id>:<seq>`, or composite `<devA>:<seqA>,<devB>:<seqB>` cursor)
-         *       followed by live `ports.Bus` fan-out (including `bot.presence` and
-         *       `computer.state` events), then sends a `subscribed` frame carrying the
-         *       caught-up cursor.
+         *       `<device_id>:<seq>`, or composite `[*:<floor>,]<devA>:<seqA>,<devB>:<seqB>`
+         *       cursor) followed by live `ports.Bus` fan-out (including `bot.presence`
+         *       and `computer.state` events), then sends a `subscribed` frame carrying
+         *       the caught-up cursor.
          *     - Slow consumers whose outbound send queue saturates are evicted without
          *       blocking other subscribers: the server emits a terminal
          *       `{"type":"error","code":"slow_consumer","cursor":...}` frame and closes
@@ -3415,7 +3415,7 @@ export interface components {
             bot_id?: string;
             /** @description Optional conversation ULID to subscribe to. */
             conversation_id?: string;
-            /** @description Optional non-negative replay cursor (scalar `seq` integer, `<device_id>:<seq>`, or composite `<devA>:<seqA>,<devB>:<seqB>`); server replays matching events strictly after `since` before live fan-out. */
+            /** @description Optional non-negative replay cursor (scalar `seq` integer, `<device_id>:<seq>`, or composite `[*:<floor>,]<devA>:<seqA>,<devB>:<seqB>`); server replays matching events strictly after `since` before live fan-out. */
             since?: unknown;
         };
         /** @description Client-to-server WebSocket control frame sent on `GET /api/v1/events` to cancel an active subscription scope. */
@@ -3452,7 +3452,7 @@ export interface components {
             code: "not_found" | "forbidden" | "invalid_request" | "slow_consumer" | "internal_error";
             message: string;
             stream_key?: string;
-            /** @description Resumable sequence cursor reported on `slow_consumer` eviction (scalar integer for single-device scalar subscriptions or composite `<devA>:<seqA>,<devB>:<seqB>` string for multi-device/composite subscriptions). */
+            /** @description Resumable sequence cursor reported on `slow_consumer` eviction (scalar integer for single-device scalar subscriptions or composite `[*:<floor>,]<devA>:<seqA>,<devB>:<seqB>` string for multi-device/composite subscriptions). */
             cursor?: unknown;
         };
         /** @description Projection of table `channels` (secret and tenant columns never returned). */
@@ -7253,7 +7253,7 @@ export interface operations {
                  */
                 conversation_id?: string;
                 /**
-                 * @description Optional non-negative replay cursor (`seq` integer, `<device_id>:<seq>`, or composite `<devA>:<seqA>,<devB>:<seqB>`) applied when an initial `bot_id` or `conversation_id` scope is supplied at connect time.
+                 * @description Optional non-negative replay cursor (`seq` integer, `<device_id>:<seq>`, or composite `[*:<floor>,]<devA>:<seqA>,<devB>:<seqB>`) applied when an initial `bot_id` or `conversation_id` scope is supplied at connect time.
                  * @example 0
                  */
                 since?: string;

@@ -31,10 +31,10 @@
         `hugo.events.v1` when offered.
       - Each accepted subscription performs a gapless, deduplicated replay of
         matching rows from `device_events` strictly after `since` (integer `seq`,
-        `<device_id>:<seq>`, or composite `<devA>:<seqA>,<devB>:<seqB>` cursor)
-        followed by live `ports.Bus` fan-out (including `bot.presence` and
-        `computer.state` events), then sends a `subscribed` frame carrying the
-        caught-up cursor.
+        `<device_id>:<seq>`, or composite `[*:<floor>,]<devA>:<seqA>,<devB>:<seqB>`
+        cursor) followed by live `ports.Bus` fan-out (including `bot.presence`
+        and `computer.state` events), then sends a `subscribed` frame carrying
+        the caught-up cursor.
       - Slow consumers whose outbound send queue saturates are evicted without
         blocking other subscribers: the server emits a terminal
         `{"type":"error","code":"slow_consumer","cursor":...}` frame and closes
@@ -68,7 +68,7 @@
     - name: since
       in: query
       required: false
-      description: Optional non-negative replay cursor (`seq` integer, `<device_id>:<seq>`, or composite `<devA>:<seqA>,<devB>:<seqB>`) applied when an initial `bot_id` or `conversation_id` scope is supplied at connect time.
+      description: Optional non-negative replay cursor (`seq` integer, `<device_id>:<seq>`, or composite `[*:<floor>,]<devA>:<seqA>,<devB>:<seqB>`) applied when an initial `bot_id` or `conversation_id` scope is supplied at connect time.
       schema:
         type: string
       example: '0'

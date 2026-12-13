@@ -1468,7 +1468,7 @@ components:
           type: string
           description: Optional conversation ULID to subscribe to.
         since:
-          description: Optional non-negative replay cursor (scalar `seq` integer, `<device_id>:<seq>`, or composite `<devA>:<seqA>,<devB>:<seqB>`); server replays matching events strictly after `since` before live fan-out.
+          description: Optional non-negative replay cursor (scalar `seq` integer, `<device_id>:<seq>`, or composite `[*:<floor>,]<devA>:<seqA>,<devB>:<seqB>`); server replays matching events strictly after `since` before live fan-out.
     EventStreamUnsubscribeFrame:
       type: object
       description: Client-to-server WebSocket control frame sent on `GET /api/v1/events` to cancel an active subscription scope.
@@ -1545,7 +1545,7 @@ components:
         stream_key:
           type: string
         cursor:
-          description: Resumable sequence cursor reported on `slow_consumer` eviction (scalar integer for single-device scalar subscriptions or composite `<devA>:<seqA>,<devB>:<seqB>` string for multi-device/composite subscriptions).
+          description: Resumable sequence cursor reported on `slow_consumer` eviction (scalar integer for single-device scalar subscriptions or composite `[*:<floor>,]<devA>:<seqA>,<devB>:<seqB>` string for multi-device/composite subscriptions).
     Channel:
       type: object
       description: Projection of table `channels` (secret and tenant columns never returned).

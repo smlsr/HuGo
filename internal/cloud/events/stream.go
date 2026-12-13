@@ -115,19 +115,38 @@ type BotTenantLookup func(ctx context.Context, botID string) (accountID string, 
 // SinceCursor identifies the replay starting position supplied on a subscribe
 // frame or connect query parameter.
 //
-// When PerDevice is non-empty (from `"<device_id>:<seq>"` or composite
-// `"<devA>:<seqA>,<devB>:<seqB>"`), each listed device replays strictly after
-// its recorded sequence while unlisted devices replay strictly after Seq (0
-// for pure composite cursors). When PerDevice and DeviceID are empty, replay
-// delivers every matching event with Seq > Seq.
+// When PerDevice is non-empty (from `"<device_id>:<seq>"`,
+// `"<devA>:<seqA>,<devB>:<seqB>"`, or `"*:<floor>,<devA>:<seqA>,<devB>:<seqB>"`),
+// each listed device replays strictly after its recorded sequence while
+// unlisted devices replay strictly after FallbackSeq (0 unless an explicit
+// `"*:<floor>"` entry was supplied). When PerDevice and DeviceID are empty,
+// replay delivers every matching event with Seq > Seq.
 type SinceCursor struct {
-	DeviceID  string
-	Seq       int64
-	PerDevice map[string]int64
+	DeviceID    string
+	Seq         int64
+	PerDevice   map[string]int64
+	HasFallback bool
+	FallbackSeq int64
+}
+
+func parseWildcardToken(token string) (int64, bool, error) {
+	if !strings.HasPrefix(token, "*:") {
+		return 0, false, nil
+	}
+	seqPart := strings.TrimSpace(token[2:])
+	if seqPart == "" {
+		return 0, true, fmt.Errorf("%w: wildcard since cursor requires non-negative integer", ports.ErrInvalidInput)
+	}
+	seq, err := strconv.ParseInt(seqPart, 10, 64)
+	if err != nil || seq < 0 {
+		return 0, true, fmt.Errorf("%w: wildcard since cursor must be a non-negative integer", ports.ErrInvalidInput)
+	}
+	return seq, true, nil
 }
 
 // ParseSinceString parses a string cursor (`""`, `"0"`, `"42"`,
-// `"<device_id>:<seq>"`, or composite `"<devA>:<seqA>,<devB>:<seqB>"`).
+// `"<device_id>:<seq>"`, `"<devA>:<seqA>,<devB>:<seqB>"`, or
+// `"*:<floor>,<devA>:<seqA>,<devB>:<seqB>"`).
 // Negative or malformed cursors return ports.ErrInvalidInput.
 func ParseSinceString(raw string) (SinceCursor, error) {
 	s := strings.TrimSpace(raw)
@@ -137,16 +156,31 @@ func ParseSinceString(raw string) (SinceCursor, error) {
 	if strings.ContainsRune(s, ',') {
 		parts := strings.Split(s, ",")
 		perDev := make(map[string]int64, len(parts))
-		var singleDev string
-		var singleSeq int64
+		var (
+			singleDev   string
+			singleSeq   int64
+			hasFallback bool
+			fallbackSeq int64
+		)
 		for _, part := range parts {
 			token := strings.TrimSpace(part)
 			if token == "" {
 				return SinceCursor{}, fmt.Errorf("%w: composite since cursor contains empty entry", ports.ErrInvalidInput)
 			}
+			if fb, isWildcard, werr := parseWildcardToken(token); isWildcard {
+				if werr != nil {
+					return SinceCursor{}, werr
+				}
+				if hasFallback {
+					return SinceCursor{}, fmt.Errorf("%w: duplicate wildcard floor in composite since cursor", ports.ErrInvalidInput)
+				}
+				hasFallback = true
+				fallbackSeq = fb
+				continue
+			}
 			devID, seq, ok := devices.ParseSeqID(token)
 			if !ok {
-				return SinceCursor{}, fmt.Errorf("%w: composite since cursor entries must be <device_id>:<seq>", ports.ErrInvalidInput)
+				return SinceCursor{}, fmt.Errorf("%w: composite since cursor entries must be <device_id>:<seq> or *:<floor>", ports.ErrInvalidInput)
 			}
 			if _, dup := perDev[devID]; dup {
 				return SinceCursor{}, fmt.Errorf("%w: duplicate device_id %q in composite since cursor", ports.ErrInvalidInput, devID)
@@ -155,10 +189,32 @@ func ParseSinceString(raw string) (SinceCursor, error) {
 			singleDev = devID
 			singleSeq = seq
 		}
-		if len(perDev) == 1 {
-			return SinceCursor{DeviceID: singleDev, Seq: singleSeq, PerDevice: perDev}, nil
+		if len(perDev) == 0 {
+			if hasFallback {
+				return SinceCursor{Seq: fallbackSeq, HasFallback: true, FallbackSeq: fallbackSeq}, nil
+			}
+			return SinceCursor{}, fmt.Errorf("%w: empty composite since cursor", ports.ErrInvalidInput)
 		}
-		return SinceCursor{PerDevice: perDev}, nil
+		if len(perDev) == 1 {
+			return SinceCursor{
+				DeviceID:    singleDev,
+				Seq:         singleSeq,
+				PerDevice:   perDev,
+				HasFallback: hasFallback,
+				FallbackSeq: fallbackSeq,
+			}, nil
+		}
+		return SinceCursor{
+			PerDevice:   perDev,
+			HasFallback: hasFallback,
+			FallbackSeq: fallbackSeq,
+		}, nil
+	}
+	if fb, isWildcard, werr := parseWildcardToken(s); isWildcard {
+		if werr != nil {
+			return SinceCursor{}, werr
+		}
+		return SinceCursor{Seq: fb, HasFallback: true, FallbackSeq: fb}, nil
 	}
 	if devID, seq, ok := devices.ParseSeqID(s); ok {
 		return SinceCursor{
@@ -175,7 +231,8 @@ func ParseSinceString(raw string) (SinceCursor, error) {
 }
 
 // ParseSinceRaw parses a JSON `since` field accepting null/omitted, integer >= 0,
-// or string cursor (`"N"`, `"<device_id>:<N>"`, or `"<devA>:<N>,<devB>:<M>"`).
+// or string cursor (`"N"`, `"<device_id>:<N>"`, `"<devA>:<N>,<devB>:<M>"`, or
+// `"*:<floor>,<devA>:<N>,<devB>:<M>"`).
 func ParseSinceRaw(raw json.RawMessage) (SinceCursor, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
@@ -213,14 +270,17 @@ func (c SinceCursor) deviceMap() map[string]int64 {
 
 func (c SinceCursor) fallbackSeq() int64 {
 	if len(c.PerDevice) > 0 || c.DeviceID != "" {
+		if c.HasFallback {
+			return c.FallbackSeq
+		}
 		return 0
 	}
 	return c.Seq
 }
 
 func (c SinceCursor) maxSeq() int64 {
+	m := c.fallbackSeq()
 	if perDev := c.deviceMap(); len(perDev) > 0 {
-		var m int64
 		for _, seq := range perDev {
 			if seq > m {
 				m = seq
@@ -228,7 +288,10 @@ func (c SinceCursor) maxSeq() int64 {
 		}
 		return m
 	}
-	return c.Seq
+	if c.Seq > m {
+		return c.Seq
+	}
+	return m
 }
 
 func (c SinceCursor) allows(deviceID string, seq int64) bool {
@@ -242,6 +305,22 @@ func (c SinceCursor) allows(deviceID string, seq int64) bool {
 		return seq > c.fallbackSeq()
 	}
 	return seq > c.Seq
+}
+
+func formatCompositeCursor(scalarFloor int64, perDevice map[string]int64) string {
+	devs := make([]string, 0, len(perDevice))
+	for dev := range perDevice {
+		devs = append(devs, dev)
+	}
+	sort.Strings(devs)
+	parts := make([]string, 0, len(devs)+1)
+	if scalarFloor > 0 {
+		parts = append(parts, fmt.Sprintf("*:%d", scalarFloor))
+	}
+	for _, dev := range devs {
+		parts = append(parts, fmt.Sprintf("%s:%d", dev, perDevice[dev]))
+	}
+	return strings.Join(parts, ",")
 }
 
 // CursorValue serializes as a JSON integer (`int64`) for single-device/scalar
@@ -1247,8 +1326,9 @@ func (a *accountBusHub) onPresenceDelivery(d PresenceDelivery) {
 
 type outboundFrame struct {
 	payload         []byte
-	durableDeviceID string // source device_id for durable sequenced frames
-	durableSeq      int64  // > 0 only for persisted/sequenced device events advancing resumable cursor
+	durableDeviceID string       // source device_id (only set when durableSeq > 0)
+	durableSeq      int64        // > 0 only for persisted/sequenced durable device events advancing resumable cursor
+	durableSubs     []*streamSub // subscriptions whose written cursor advances once this frame is written
 }
 
 type seqKey struct {
@@ -1261,6 +1341,19 @@ type liveEvent struct {
 	rawJSON    []byte
 	computerID string
 	ephemeral  bool
+}
+
+type subCursorSnapshot struct {
+	hasComposite bool
+	scalarFloor  int64
+	perDevice    map[string]int64
+}
+
+func (st subCursorSnapshot) effective(deviceID string) int64 {
+	if seq, ok := st.perDevice[deviceID]; ok {
+		return seq
+	}
+	return st.scalarFloor
 }
 
 type streamSub struct {
@@ -1278,19 +1371,81 @@ type streamSub struct {
 	ephemeralRing [][32]byte
 	ephemeralSeen map[[32]byte]struct{}
 	cursor        int64
+
+	// Per-subscription durable written cursor state (leaf lock: never acquires
+	// any other mutex while held).
+	cursorMu         sync.Mutex
+	hasComposite     bool
+	scalarFloor      int64
+	writtenPerDevice map[string]int64
 }
 
 func newStreamSub(streamKey, botID, convID, computerID string, since SinceCursor) *streamSub {
+	perDev := since.deviceMap()
+	written := make(map[string]int64, len(perDev))
+	for dev, seq := range perDev {
+		written[dev] = seq
+	}
+	hasComposite := len(perDev) > 0
 	return &streamSub{
-		streamKey:      streamKey,
-		botID:          botID,
-		conversationID: convID,
-		computerID:     computerID,
-		since:          since,
-		replaying:      true,
-		seenSeq:        make(map[seqKey]struct{}),
-		ephemeralSeen:  make(map[[32]byte]struct{}),
-		cursor:         since.maxSeq(),
+		streamKey:        streamKey,
+		botID:            botID,
+		conversationID:   convID,
+		computerID:       computerID,
+		since:            since,
+		replaying:        true,
+		seenSeq:          make(map[seqKey]struct{}),
+		ephemeralSeen:    make(map[[32]byte]struct{}),
+		cursor:           since.maxSeq(),
+		hasComposite:     hasComposite,
+		scalarFloor:      since.fallbackSeq(),
+		writtenPerDevice: written,
+	}
+}
+
+func (s *streamSub) noteDevice(deviceID string) {
+	if deviceID == "" {
+		return
+	}
+	s.cursorMu.Lock()
+	if _, ok := s.writtenPerDevice[deviceID]; !ok {
+		s.writtenPerDevice[deviceID] = s.scalarFloor
+	}
+	s.cursorMu.Unlock()
+}
+
+func (s *streamSub) advanceWritten(deviceID string, seq int64) {
+	if seq <= 0 {
+		return
+	}
+	s.cursorMu.Lock()
+	defer s.cursorMu.Unlock()
+	if deviceID == "" {
+		if seq > s.scalarFloor {
+			s.scalarFloor = seq
+		}
+		return
+	}
+	cur, ok := s.writtenPerDevice[deviceID]
+	if !ok {
+		cur = s.scalarFloor
+	}
+	if seq > cur {
+		s.writtenPerDevice[deviceID] = seq
+	}
+}
+
+func (s *streamSub) snapshotCursor() subCursorSnapshot {
+	s.cursorMu.Lock()
+	defer s.cursorMu.Unlock()
+	cp := make(map[string]int64, len(s.writtenPerDevice))
+	for dev, seq := range s.writtenPerDevice {
+		cp[dev] = seq
+	}
+	return subCursorSnapshot{
+		hasComposite: s.hasComposite,
+		scalarFloor:  s.scalarFloor,
+		perDevice:    cp,
 	}
 }
 
@@ -1340,8 +1495,21 @@ func (s *streamSub) recordEphemeralLocked(sig [32]byte) bool {
 
 func (s *streamSub) acceptLiveLocked(ev liveEvent) (accept bool, durableSeq int64) {
 	sig := eventSignature(ev.envelope)
-	if _, dup := s.ephemeralSeen[sig]; dup {
-		return false, 0
+
+	if ev.ephemeral {
+		// Ephemeral PresenceHub deliveries (`bot.presence`, `computer.state`)
+		// include producers like tunnelhub.Hub and lifecycle.Manager that stamp
+		// process-local in-memory eventSeq counters alongside DeviceID without
+		// persisting to device_events. Keep them strictly isolated from durable
+		// device_events cursors: never gate on `since`, never insert into
+		// `seenSeq`, and never advance `writtenPerDevice`. Deduplicate strictly
+		// by full envelope content signature so duplicate ephemeral deliveries
+		// or dual-topic echoes of a committed envelope are still suppressed
+		// without colliding with durable (device_id, seq) events.
+		if !s.recordEphemeralLocked(sig) {
+			return false, 0
+		}
+		return true, 0
 	}
 
 	if ev.envelope.Seq > 0 {
@@ -1353,15 +1521,16 @@ func (s *streamSub) acceptLiveLocked(ev liveEvent) (accept bool, durableSeq int6
 			return false, 0
 		}
 		s.seenSeq[key] = struct{}{}
-		s.recordEphemeralLocked(sig)
 		if ev.envelope.Seq > s.cursor {
 			s.cursor = ev.envelope.Seq
+		}
+		if !s.recordEphemeralLocked(sig) {
+			return false, 0
 		}
 		return true, ev.envelope.Seq
 	}
 
-	// Unsequenced live event (e.g. cloud-minted bot.presence, computer.state,
-	// or run.interrupted with seq == 0).
+	// Durable-topic cloud-generated unsequenced event (e.g. run.interrupted, seq == 0).
 	if !s.recordEphemeralLocked(sig) {
 		return false, 0
 	}
@@ -1383,12 +1552,6 @@ type clientConn struct {
 	evictCh   chan struct{}
 	evicted   atomic.Bool
 
-	cursorMu           sync.Mutex
-	cursorInitialized  bool
-	cursorHasComposite bool
-	cursorScalarFloor  int64
-	writtenPerDevice   map[string]int64
-
 	subsMu sync.RWMutex
 	subs   map[string]*streamSub
 }
@@ -1398,7 +1561,9 @@ func (c *clientConn) enqueue(frame outboundFrame) bool {
 		return false
 	}
 	if frame.durableSeq > 0 && frame.durableDeviceID != "" {
-		c.noteDurableDevice(frame.durableDeviceID)
+		for _, sub := range frame.durableSubs {
+			sub.noteDevice(frame.durableDeviceID)
+		}
 	}
 	select {
 	case c.sendCh <- frame:
@@ -1414,7 +1579,9 @@ func (c *clientConn) enqueueBlocking(frame outboundFrame) bool {
 		return false
 	}
 	if frame.durableSeq > 0 && frame.durableDeviceID != "" {
-		c.noteDurableDevice(frame.durableDeviceID)
+		for _, sub := range frame.durableSubs {
+			sub.noteDevice(frame.durableDeviceID)
+		}
 	}
 	select {
 	case c.sendCh <- frame:
@@ -1477,103 +1644,69 @@ func (c *clientConn) closeGoingAway(reason string) {
 	}
 }
 
-func (c *clientConn) seedCursor(since SinceCursor) {
-	c.cursorMu.Lock()
-	defer c.cursorMu.Unlock()
-	if c.writtenPerDevice == nil {
-		c.writtenPerDevice = make(map[string]int64)
-	}
-	if perDev := since.deviceMap(); len(perDev) > 0 {
-		c.cursorHasComposite = true
-		if !c.cursorInitialized {
-			c.cursorInitialized = true
-			c.cursorScalarFloor = since.fallbackSeq()
-			for dev, seq := range perDev {
-				c.writtenPerDevice[dev] = seq
-			}
-			return
-		}
-		if fb := since.fallbackSeq(); fb < c.cursorScalarFloor {
-			c.cursorScalarFloor = fb
-		}
-		for dev, seq := range perDev {
-			if cur, ok := c.writtenPerDevice[dev]; !ok || seq < cur {
-				c.writtenPerDevice[dev] = seq
-			}
-		}
-		return
-	}
-	if !c.cursorInitialized {
-		c.cursorInitialized = true
-		c.cursorScalarFloor = since.Seq
-		return
-	}
-	if since.Seq < c.cursorScalarFloor {
-		c.cursorScalarFloor = since.Seq
-	}
-}
-
-func (c *clientConn) noteDurableDevice(deviceID string) {
-	if deviceID == "" {
-		return
-	}
-	c.cursorMu.Lock()
-	if c.writtenPerDevice == nil {
-		c.writtenPerDevice = make(map[string]int64)
-	}
-	if _, ok := c.writtenPerDevice[deviceID]; !ok {
-		c.writtenPerDevice[deviceID] = c.cursorScalarFloor
-	}
-	c.cursorMu.Unlock()
-}
-
-func (c *clientConn) advanceWrittenCursor(deviceID string, seq int64) {
-	if seq <= 0 {
-		return
-	}
-	c.cursorMu.Lock()
-	defer c.cursorMu.Unlock()
-	if c.writtenPerDevice == nil {
-		c.writtenPerDevice = make(map[string]int64)
-	}
-	if deviceID == "" {
-		if seq > c.cursorScalarFloor {
-			c.cursorScalarFloor = seq
-		}
-		return
-	}
-	if cur, ok := c.writtenPerDevice[deviceID]; !ok || seq > cur {
-		c.writtenPerDevice[deviceID] = seq
-	}
-}
-
 func (c *clientConn) snapshotResumeCursor() CursorValue {
-	c.cursorMu.Lock()
-	defer c.cursorMu.Unlock()
+	c.subsMu.RLock()
+	subs := make([]*streamSub, 0, len(c.subs))
+	for _, sub := range c.subs {
+		subs = append(subs, sub)
+	}
+	c.subsMu.RUnlock()
 
-	if len(c.writtenPerDevice) == 0 {
-		return CursorValue{Scalar: c.cursorScalarFloor}
+	if len(subs) == 0 {
+		return CursorValue{Scalar: 0}
 	}
 
-	if len(c.writtenPerDevice) == 1 && !c.cursorHasComposite {
-		for _, seq := range c.writtenPerDevice {
-			if seq < c.cursorScalarFloor {
-				seq = c.cursorScalarFloor
+	snaps := make([]subCursorSnapshot, len(subs))
+	allDevs := make(map[string]struct{})
+	anyComposite := false
+	minFloor := int64(0)
+	for i, sub := range subs {
+		st := sub.snapshotCursor()
+		snaps[i] = st
+		if st.hasComposite {
+			anyComposite = true
+		}
+		if i == 0 || st.scalarFloor < minFloor {
+			minFloor = st.scalarFloor
+		}
+		for dev := range st.perDevice {
+			allDevs[dev] = struct{}{}
+		}
+	}
+
+	if len(allDevs) == 0 {
+		return CursorValue{Scalar: minFloor}
+	}
+
+	aggPerDevice := make(map[string]int64, len(allDevs))
+	allEqualFloor := true
+	for dev := range allDevs {
+		minDev := snaps[0].effective(dev)
+		for _, st := range snaps[1:] {
+			if v := st.effective(dev); v < minDev {
+				minDev = v
+			}
+		}
+		aggPerDevice[dev] = minDev
+		if minDev != minFloor {
+			allEqualFloor = false
+		}
+	}
+
+	if !anyComposite && allEqualFloor {
+		return CursorValue{Scalar: minFloor}
+	}
+
+	if len(aggPerDevice) == 1 && !anyComposite && len(subs) == 1 {
+		for _, seq := range aggPerDevice {
+			if seq < minFloor {
+				seq = minFloor
 			}
 			return CursorValue{Scalar: seq}
 		}
 	}
 
-	devs := make([]string, 0, len(c.writtenPerDevice))
-	for dev := range c.writtenPerDevice {
-		devs = append(devs, dev)
-	}
-	sort.Strings(devs)
-	parts := make([]string, 0, len(devs))
-	for _, dev := range devs {
-		parts = append(parts, fmt.Sprintf("%s:%d", dev, c.writtenPerDevice[dev]))
-	}
-	return CursorValue{Composite: strings.Join(parts, ",")}
+	return CursorValue{Composite: formatCompositeCursor(minFloor, aggPerDevice)}
 }
 
 func (c *clientConn) writeLoop() {
@@ -1620,7 +1753,9 @@ func (c *clientConn) writeLoop() {
 				return
 			}
 			if frame.durableSeq > 0 {
-				c.advanceWrittenCursor(frame.durableDeviceID, frame.durableSeq)
+				for _, sub := range frame.durableSubs {
+					sub.advanceWritten(frame.durableDeviceID, frame.durableSeq)
+				}
 			}
 		case <-pingCh:
 			pctx, cancel := context.WithTimeout(c.ctx, c.h.writeTimeout)
@@ -1781,7 +1916,6 @@ func (c *clientConn) handleSubscribe(frame ControlFrame) {
 }
 
 func (c *clientConn) activateSubscription(streamKey, botID, convID, computerID string, since SinceCursor) {
-	c.seedCursor(since)
 	sub := newStreamSub(streamKey, botID, convID, computerID, since)
 
 	// Register the subscription in `replaying` mode BEFORE querying
@@ -1800,7 +1934,9 @@ func (c *clientConn) activateSubscription(streamKey, botID, convID, computerID s
 	acctCtx := ports.WithAccount(c.ctx, c.accountID)
 	replayed, err := c.h.collectReplayEvents(acctCtx, c.accountID, sub)
 	if err != nil {
-		c.removeSubIfMatch(streamKey, sub)
+		if !c.evicted.Load() {
+			c.removeSubIfMatch(streamKey, sub)
+		}
 		outcome := "replay_error"
 		msg := "failed to replay events"
 		if errors.Is(err, ErrReplayTruncated) {
@@ -1836,12 +1972,16 @@ func (c *clientConn) activateSubscription(streamKey, botID, convID, computerID s
 				replayCursor = ev.envelope.Seq
 			}
 		}
-		if !c.enqueueBlocking(outboundFrame{
-			payload:         ev.rawJSON,
-			durableDeviceID: ev.envelope.DeviceID,
-			durableSeq:      ev.envelope.Seq,
-		}) {
-			c.removeSubIfMatch(streamKey, sub)
+		frame := outboundFrame{payload: ev.rawJSON}
+		if ev.envelope.Seq > 0 {
+			frame.durableDeviceID = ev.envelope.DeviceID
+			frame.durableSeq = ev.envelope.Seq
+			frame.durableSubs = []*streamSub{sub}
+		}
+		if !c.enqueueBlocking(frame) {
+			if !c.evicted.Load() {
+				c.removeSubIfMatch(streamKey, sub)
+			}
 			sub.mu.Lock()
 			sub.replaying = false
 			sub.cancelled = true
@@ -1882,11 +2022,13 @@ func (c *clientConn) activateSubscription(streamKey, botID, convID, computerID s
 				if !ok {
 					continue
 				}
-				frames = append(frames, outboundFrame{
-					payload:         live.rawJSON,
-					durableDeviceID: live.envelope.DeviceID,
-					durableSeq:      durableSeq,
-				})
+				frame := outboundFrame{payload: live.rawJSON}
+				if durableSeq > 0 {
+					frame.durableDeviceID = live.envelope.DeviceID
+					frame.durableSeq = durableSeq
+					frame.durableSubs = []*streamSub{sub}
+				}
+				frames = append(frames, frame)
 			}
 			sub.mu.Unlock()
 			for _, frame := range frames {
@@ -1896,7 +2038,9 @@ func (c *clientConn) activateSubscription(streamKey, botID, convID, computerID s
 					sub.cancelled = true
 					sub.liveBuffer = nil
 					sub.mu.Unlock()
-					c.removeSubIfMatch(streamKey, sub)
+					if !c.evicted.Load() {
+						c.removeSubIfMatch(streamKey, sub)
+					}
 					return false
 				}
 			}
@@ -1930,7 +2074,9 @@ func (c *clientConn) activateSubscription(streamKey, botID, convID, computerID s
 		sub.cancelled = true
 		sub.liveBuffer = nil
 		sub.mu.Unlock()
-		c.removeSubIfMatch(streamKey, sub)
+		if !c.evicted.Load() {
+			c.removeSubIfMatch(streamKey, sub)
+		}
 		return
 	}
 
@@ -2012,8 +2158,9 @@ func (c *clientConn) deliverLive(ev liveEvent) {
 	c.subsMu.RUnlock()
 
 	var (
-		shouldSend bool
-		durableSeq int64
+		shouldSend  bool
+		durableSeq  int64
+		durableSubs []*streamSub
 	)
 	for _, sub := range subs {
 		if !sub.matches(ev.envelope, ev.computerID) {
@@ -2039,18 +2186,23 @@ func (c *clientConn) deliverLive(ev liveEvent) {
 		sub.mu.Unlock()
 		if ok {
 			shouldSend = true
-			if dSeq > durableSeq {
-				durableSeq = dSeq
+			if dSeq > 0 {
+				if dSeq > durableSeq {
+					durableSeq = dSeq
+				}
+				durableSubs = append(durableSubs, sub)
 			}
 		}
 	}
 
 	if shouldSend {
-		c.enqueue(outboundFrame{
-			payload:         ev.rawJSON,
-			durableDeviceID: ev.envelope.DeviceID,
-			durableSeq:      durableSeq,
-		})
+		frame := outboundFrame{payload: ev.rawJSON}
+		if durableSeq > 0 {
+			frame.durableDeviceID = ev.envelope.DeviceID
+			frame.durableSeq = durableSeq
+			frame.durableSubs = durableSubs
+		}
+		c.enqueue(frame)
 	}
 }
 

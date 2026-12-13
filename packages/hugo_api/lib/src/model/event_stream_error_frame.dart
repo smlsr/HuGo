@@ -79,7 +79,7 @@ class EventStreamErrorFrame {
 
 
 
-      /// Resumable sequence cursor reported on `slow_consumer` eviction (scalar integer for single-device scalar subscriptions or composite `<devA>:<seqA>,<devB>:<seqB>` string for multi-device/composite subscriptions).
+      /// Resumable sequence cursor reported on `slow_consumer` eviction (scalar integer for single-device scalar subscriptions or composite `[*:<floor>,]<devA>:<seqA>,<devB>:<seqB>` string for multi-device/composite subscriptions).
   @JsonKey(
     
     name: r'cursor',

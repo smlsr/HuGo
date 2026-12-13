@@ -82,7 +82,7 @@ class EventStreamSubscribeFrame {
 
 
 
-      /// Optional non-negative replay cursor (scalar `seq` integer, `<device_id>:<seq>`, or composite `<devA>:<seqA>,<devB>:<seqB>`); server replays matching events strictly after `since` before live fan-out.
+      /// Optional non-negative replay cursor (scalar `seq` integer, `<device_id>:<seq>`, or composite `[*:<floor>,]<devA>:<seqA>,<devB>:<seqB>`); server replays matching events strictly after `since` before live fan-out.
   @JsonKey(
     
     name: r'since',
