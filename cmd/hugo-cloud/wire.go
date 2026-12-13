@@ -30,6 +30,7 @@ import (
 	cloudknowledge "github.com/hugo-ai/hugo/internal/cloud/api/knowledge"
 	apimcp "github.com/hugo-ai/hugo/internal/cloud/api/mcp"
 	cloudmemory "github.com/hugo-ai/hugo/internal/cloud/api/memory"
+	notificationsapi "github.com/hugo-ai/hugo/internal/cloud/api/notifications"
 	platformapi "github.com/hugo-ai/hugo/internal/cloud/api/platform"
 	pluginsapi "github.com/hugo-ai/hugo/internal/cloud/api/plugins"
 	policiesapi "github.com/hugo-ai/hugo/internal/cloud/api/policies"
@@ -61,6 +62,7 @@ import (
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	mcpskills "github.com/hugo-ai/hugo/internal/store/mcp-skills"
 	"github.com/hugo-ai/hugo/internal/store/modelprofiles"
+	notificationsstore "github.com/hugo-ai/hugo/internal/store/notifications"
 	prodcapstore "github.com/hugo-ai/hugo/internal/store/prodcap"
 	synccommands "github.com/hugo-ai/hugo/internal/sync/commands"
 	tunnelforward "github.com/hugo-ai/hugo/internal/tunnel/forward"
@@ -163,4 +165,6 @@ func init() {
 	register(cloudauthproviders.WireApp)
 	register(authloopback.WireApp)
 	register(tokenpolicyapi.WireApp)
+	register(notificationsstore.WireCloud)
+	register(notificationsapi.WireApp)
 }
