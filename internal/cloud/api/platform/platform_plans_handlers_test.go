@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -571,4 +572,138 @@ func TestAC5_WireAppSQLitePlanAccountCountsAndTx(t *testing.T) {
 
 func bytesReader(b []byte) *bytes.Reader {
 	return bytes.NewReader(b)
+}
+
+func TestAC6_PlatformPlanReasonValidationAuditAndPreRegisteredPlanRepoTx(t *testing.T) {
+	env := setupPlatformTestEnv(t)
+	ctx := context.Background()
+
+	// Oversized reason (> 500 chars) must fail validation with 422 on POST and PATCH.
+	tooLong := strings.Repeat("r", 501)
+	badCreate := sampleCreatePlanPayload("reason-too-long", "Reason Too Long", gen.PlatformPlanKindOrg, 1000, false)
+	badCreate.Reason = &tooLong
+	reqBadPost, recBadPost := env.do(http.MethodPost, "/api/v1/platform/plans", "operator@hugo.test", nil, badCreate)
+	if recBadPost.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("POST oversized reason = %d, want 422 (body=%s)", recBadPost.Code, recBadPost.Body.String())
+	}
+	env.assertOpenAPIResponse(reqBadPost, recBadPost)
+
+	reqBadPatch, recBadPatch := env.do(http.MethodPatch, "/api/v1/platform/plans/pro", "operator@hugo.test", nil, gen.UpdatePlatformPlanRequest{
+		Reason: &tooLong,
+	})
+	if recBadPatch.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("PATCH oversized reason = %d, want 422 (body=%s)", recBadPatch.Code, recBadPatch.Body.String())
+	}
+	env.assertOpenAPIResponse(reqBadPatch, recBadPatch)
+
+	// Valid reason is persisted in tamper-evident audit_events.target.
+	goodReason := "Annual Q4 enterprise pricing rollout"
+	goodCreate := sampleCreatePlanPayload("enterprise-q4", "Enterprise Q4", gen.PlatformPlanKindOrg, 29900, false)
+	goodCreate.Reason = &goodReason
+	reqGood, recGood := env.do(http.MethodPost, "/api/v1/platform/plans", "operator@hugo.test", nil, goodCreate)
+	if recGood.Code != http.StatusCreated {
+		t.Fatalf("POST with reason = %d, want 201 (body=%s)", recGood.Code, recGood.Body.String())
+	}
+	env.assertOpenAPIResponse(reqGood, recGood)
+
+	events, err := env.approvalsStore.AuditEvents().List(ports.WithAccount(ctx, acmeAccountID), ports.ListOpts{Limit: 100})
+	if err != nil {
+		t.Fatalf("list audit events: %v", err)
+	}
+	foundReason := false
+	for _, ev := range events.Items {
+		if ev.Action == "platform.plan.create" && ev.Target != nil && strings.Contains(*ev.Target, goodReason) {
+			foundReason = true
+			break
+		}
+	}
+	if !foundReason {
+		t.Fatalf("expected audit_events.target to record reason %q", goodReason)
+	}
+
+	// Verify WireApp wraps a pre-registered *computers.PlanRepository (like entitlements.WireApp)
+	// in the transactional dbPlanRepo wrapper so mutations write atomic audit rows.
+	now := time.Date(2026, 12, 13, 13, 0, 0, 0, time.UTC)
+	clk := fakes.NewFakeClock(now)
+	dbPath := filepath.Join(t.TempDir(), "wire_prereg_plans.db")
+	runner, err := migrate.OpenBot(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("migrate.OpenBot: %v", err)
+	}
+	if _, err := runner.Up(ctx); err != nil {
+		_ = runner.Close()
+		t.Fatalf("migrate.OpenBot Up: %v", err)
+	}
+	_ = runner.Close()
+
+	store, err := corestore.Open(ctx, corestore.Config{Dialect: corestore.DialectSQLite, DSN: dbPath})
+	if err != nil {
+		t.Fatalf("corestore.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("corestore.Migrate: %v", err)
+	}
+	if err := store.DB().WithContext(ctx).Exec(`
+		CREATE TABLE IF NOT EXISTS plans (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			entitlements TEXT NOT NULL
+		)
+	`).Error; err != nil {
+		t.Fatalf("create plans table: %v", err)
+	}
+	compStore, err := computers.NewStore(store.DB(), computers.DialectSQLite)
+	if err != nil {
+		t.Fatalf("computers.NewStore: %v", err)
+	}
+
+	a, err := app.New(ctx, app.Config{Role: app.RoleAPI, Env: "local", ServiceName: "hugo-cloud-api"})
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	t.Cleanup(func() { _ = a.Close(context.Background()) })
+	a.Clock = clk
+	a.Repos.Register("core.store", store)
+	// Simulate entitlements.WireApp registering *computers.PlanRepository before platformapi.WireApp.
+	a.Repos.Register(platformapi.RepoKeyPlans, compStore.Plans())
+
+	enf, err := enforcer.New(enforcer.Config{DB: store.DB(), Clock: clk})
+	if err != nil {
+		t.Fatalf("enforcer.New: %v", err)
+	}
+	t.Cleanup(func() { _ = enf.Close(context.Background()) })
+	_, _ = enf.AddPolicy(ctx, "role:operator", "*", "platform_plan", "write", "allow")
+	_, _ = enf.AddGroupingPolicy(ctx, enforcer.SubjectForUser(operatorUserID), "role:operator", enforcer.PlatformDomain)
+	a.Enforcer = enf
+
+	platformapi.WireApp(a)
+
+	bodyBytes, err := json.Marshal(sampleCreatePlanPayload("wired-tx", "Wired Tx", gen.PlatformPlanKindOrg, 5000, true))
+	if err != nil {
+		t.Fatalf("marshal wired-tx: %v", err)
+	}
+	reqPost := httptest.NewRequest(http.MethodPost, "/api/v1/platform/plans", bytesReader(bodyBytes))
+	reqPost.Header.Set("Content-Type", "application/json")
+	reqPost = reqPost.WithContext(enforcer.WithPrincipal(reqPost.Context(), enforcer.Principal{
+		Subject: enforcer.SubjectForUser(operatorUserID),
+		UserID:  operatorUserID,
+	}))
+	recPost := httptest.NewRecorder()
+	a.Server.CreatePlatformPlan(recPost, reqPost, gen.CreatePlatformPlanParams{})
+	if recPost.Code != http.StatusCreated {
+		t.Fatalf("pre-registered repo CreatePlatformPlan = %d, want 201 (body=%s)", recPost.Code, recPost.Body.String())
+	}
+
+	appStore, err := approvals.OpenGORM(store.DB(), approvals.WithClock(clk))
+	if err != nil {
+		t.Fatalf("approvals.OpenGORM: %v", err)
+	}
+	audPage, err := appStore.AuditEvents().List(ports.WithAccount(ctx, "00000000000000000000000000"), ports.ListOpts{Limit: 20})
+	if err != nil {
+		t.Fatalf("list sqlite audit: %v", err)
+	}
+	if len(audPage.Items) == 0 || audPage.Items[0].Action != "platform.plan.create" {
+		t.Fatalf("expected atomic transactional audit row platform.plan.create, got %+v", audPage.Items)
+	}
 }

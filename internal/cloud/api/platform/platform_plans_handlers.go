@@ -24,6 +24,7 @@ import (
 
 const (
 	maxPlanDescriptionLen = 500
+	maxPlanReasonLen      = 500
 	maxPlanTierLen        = 64
 	planListBatchLimit    = 500
 )
@@ -205,7 +206,7 @@ func (h *Handler) CreatePlatformPlan(w http.ResponseWriter, r *http.Request, _ g
 		}
 
 		now := h.clock.Now().UTC()
-		candidate, err := validateCreatePlatformPlanRequest(req, now)
+		candidate, reason, err := validateCreatePlatformPlanRequest(req, now)
 		if err != nil {
 			h.logOutcome(r.Context(), "validation_failed")
 			httpx.FromError(w, r, err)
@@ -228,6 +229,7 @@ func (h *Handler) CreatePlatformPlan(w http.ResponseWriter, r *http.Request, _ g
 
 		var created gen.PlatformPlan
 		var auditID string
+		auditTarget := formatPlanAuditTarget(candidate.Id, reason)
 
 		applyCreate := func(txCtx context.Context, plansRepo ports.PlanRepo[computers.Plan], txAuditor AuditAppender) error {
 			if _, getErr := plansRepo.Get(txCtx, candidate.Id); getErr == nil {
@@ -257,7 +259,7 @@ func (h *Handler) CreatePlatformPlan(w http.ResponseWriter, r *http.Request, _ g
 				}
 			}
 
-			evID, err := h.recordAuditEventWith(txCtx, txAuditor, principal, "platform.plan.create", "plan:"+candidate.Id, "allow")
+			evID, err := h.recordAuditEventWith(txCtx, txAuditor, principal, "platform.plan.create", auditTarget, "allow")
 			if err != nil {
 				return fmt.Errorf("audit plan create: %w", err)
 			}
@@ -283,7 +285,7 @@ func (h *Handler) CreatePlatformPlan(w http.ResponseWriter, r *http.Request, _ g
 		if txPlans, ok := h.plans.(planUpdateTxRepo); ok {
 			err = txPlans.RunPlanUpdateTx(r.Context(), applyCreate)
 		} else {
-			err = h.createPlatformPlanWithRollback(r.Context(), principal, candidate, now, &created)
+			err = h.createPlatformPlanWithRollback(r.Context(), principal, candidate, reason, now, &created)
 		}
 		if err != nil {
 			h.logOutcome(r.Context(), "create_platform_plan_error")
@@ -359,7 +361,7 @@ func (h *Handler) UpdatePlatformPlan(w http.ResponseWriter, r *http.Request, pla
 			existingMap := decodeEntitlementsMap(existingRow.Entitlements)
 			current := computerPlanToPlatformPlan(existingRow, 0, "")
 
-			merged, err := mergeUpdatePlatformPlanRequest(current, req, now)
+			merged, reason, err := mergeUpdatePlatformPlanRequest(current, req, now)
 			if err != nil {
 				return err
 			}
@@ -385,7 +387,7 @@ func (h *Handler) UpdatePlatformPlan(w http.ResponseWriter, r *http.Request, pla
 				}
 			}
 
-			evID, err := h.recordAuditEventWith(txCtx, txAuditor, principal, "platform.plan.update", "plan:"+merged.Id, "allow")
+			evID, err := h.recordAuditEventWith(txCtx, txAuditor, principal, "platform.plan.update", formatPlanAuditTarget(merged.Id, reason), "allow")
 			if err != nil {
 				return fmt.Errorf("audit plan update: %w", err)
 			}
@@ -436,6 +438,7 @@ func (h *Handler) createPlatformPlanWithRollback(
 	ctx context.Context,
 	principal authzenforcer.Principal,
 	candidate gen.PlatformPlan,
+	reason string,
 	now time.Time,
 	out *gen.PlatformPlan,
 ) error {
@@ -475,9 +478,11 @@ func (h *Handler) createPlatformPlanWithRollback(
 
 	writtenSibs := 0
 	rollback := func() {
-		_ = h.plans.Delete(ctx, candidate.Id)
+		rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = h.plans.Delete(rbCtx, candidate.Id)
 		for i := 0; i < writtenSibs; i++ {
-			_ = h.plans.Put(ctx, priorSiblings[i])
+			_ = h.plans.Put(rbCtx, priorSiblings[i])
 		}
 	}
 
@@ -493,7 +498,7 @@ func (h *Handler) createPlatformPlanWithRollback(
 		return err
 	}
 
-	evID, err := h.recordAuditEventWith(ctx, h.auditor, principal, "platform.plan.create", "plan:"+candidate.Id, "allow")
+	evID, err := h.recordAuditEventWith(ctx, h.auditor, principal, "platform.plan.create", formatPlanAuditTarget(candidate.Id, reason), "allow")
 	if err != nil {
 		rollback()
 		return fmt.Errorf("audit plan create: %w", err)
@@ -517,7 +522,7 @@ func (h *Handler) updatePlatformPlanWithRollback(
 	}
 	existingMap := decodeEntitlementsMap(existingRow.Entitlements)
 	current := computerPlanToPlatformPlan(existingRow, 0, "")
-	merged, err := mergeUpdatePlatformPlanRequest(current, req, now)
+	merged, reason, err := mergeUpdatePlatformPlanRequest(current, req, now)
 	if err != nil {
 		return err
 	}
@@ -552,9 +557,11 @@ func (h *Handler) updatePlatformPlanWithRollback(
 
 	writtenSibs := 0
 	rollback := func() {
-		_ = h.plans.Put(ctx, existingRow)
+		rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = h.plans.Put(rbCtx, existingRow)
 		for i := 0; i < writtenSibs; i++ {
-			_ = h.plans.Put(ctx, priorSiblings[i])
+			_ = h.plans.Put(rbCtx, priorSiblings[i])
 		}
 	}
 
@@ -570,7 +577,7 @@ func (h *Handler) updatePlatformPlanWithRollback(
 		return err
 	}
 
-	evID, err := h.recordAuditEventWith(ctx, h.auditor, principal, "platform.plan.update", "plan:"+merged.Id, "allow")
+	evID, err := h.recordAuditEventWith(ctx, h.auditor, principal, "platform.plan.update", formatPlanAuditTarget(merged.Id, reason), "allow")
 	if err != nil {
 		rollback()
 		return fmt.Errorf("audit plan update: %w", err)
@@ -654,10 +661,33 @@ func listAllPlans(ctx context.Context, repo ports.PlanRepo[computers.Plan]) ([]c
 	return all, nil
 }
 
-func validateCreatePlatformPlanRequest(req gen.CreatePlatformPlanRequest, now time.Time) (gen.PlatformPlan, error) {
+func validatePlanReason(raw *string) (string, error) {
+	if raw == nil {
+		return "", nil
+	}
+	trimmed := strings.TrimSpace(*raw)
+	if len(trimmed) > maxPlanReasonLen {
+		return "", &httpx.FieldError{
+			Field:   "/reason",
+			Message: fmt.Sprintf("reason must be at most %d characters", maxPlanReasonLen),
+		}
+	}
+	return trimmed, nil
+}
+
+func formatPlanAuditTarget(planID, reason string) string {
+	base := "plan:" + planID
+	if reason == "" {
+		return base
+	}
+	sanitized := strings.Join(strings.Fields(reason), " ")
+	return base + " | reason: " + sanitized
+}
+
+func validateCreatePlatformPlanRequest(req gen.CreatePlatformPlanRequest, now time.Time) (gen.PlatformPlan, string, error) {
 	slug, err := validatePlanID(req.Slug)
 	if err != nil {
-		return gen.PlatformPlan{}, &httpx.FieldError{
+		return gen.PlatformPlan{}, "", &httpx.FieldError{
 			Field:   "/slug",
 			Message: err.Error(),
 		}
@@ -665,7 +695,7 @@ func validateCreatePlatformPlanRequest(req gen.CreatePlatformPlanRequest, now ti
 
 	displayName := strings.TrimSpace(req.DisplayName)
 	if displayName == "" || len(displayName) > maxPlanNameLen {
-		return gen.PlatformPlan{}, &httpx.FieldError{
+		return gen.PlatformPlan{}, "", &httpx.FieldError{
 			Field:   "/display_name",
 			Message: "display_name must be 1 to 128 characters",
 		}
@@ -675,7 +705,7 @@ func validateCreatePlatformPlanRequest(req gen.CreatePlatformPlanRequest, now ti
 	if req.Description != nil {
 		trimmed := strings.TrimSpace(*req.Description)
 		if len(trimmed) > maxPlanDescriptionLen {
-			return gen.PlatformPlan{}, &httpx.FieldError{
+			return gen.PlatformPlan{}, "", &httpx.FieldError{
 				Field:   "/description",
 				Message: fmt.Sprintf("description must be at most %d characters", maxPlanDescriptionLen),
 			}
@@ -685,16 +715,21 @@ func validateCreatePlatformPlanRequest(req gen.CreatePlatformPlanRequest, now ti
 		}
 	}
 
+	reason, err := validatePlanReason(req.Reason)
+	if err != nil {
+		return gen.PlatformPlan{}, "", err
+	}
+
 	kind, err := validatePlanKind(req.Kind)
 	if err != nil {
-		return gen.PlatformPlan{}, err
+		return gen.PlatformPlan{}, "", err
 	}
 
 	tier := slug
 	if req.Tier != nil && strings.TrimSpace(*req.Tier) != "" {
 		tier = strings.TrimSpace(*req.Tier)
 		if len(tier) > maxPlanTierLen {
-			return gen.PlatformPlan{}, &httpx.FieldError{
+			return gen.PlatformPlan{}, "", &httpx.FieldError{
 				Field:   "/tier",
 				Message: fmt.Sprintf("tier must be at most %d characters", maxPlanTierLen),
 			}
@@ -704,7 +739,7 @@ func validateCreatePlatformPlanRequest(req gen.CreatePlatformPlanRequest, now ti
 	var priceCents int64
 	if req.PriceCents != nil {
 		if *req.PriceCents < 0 {
-			return gen.PlatformPlan{}, &httpx.FieldError{
+			return gen.PlatformPlan{}, "", &httpx.FieldError{
 				Field:   "/price_cents",
 				Message: "price_cents must be >= 0",
 			}
@@ -716,7 +751,7 @@ func validateCreatePlatformPlanRequest(req gen.CreatePlatformPlanRequest, now ti
 	if req.Currency != nil && strings.TrimSpace(*req.Currency) != "" {
 		currency = strings.ToUpper(strings.TrimSpace(*req.Currency))
 		if !planCurrencyPattern.MatchString(currency) {
-			return gen.PlatformPlan{}, &httpx.FieldError{
+			return gen.PlatformPlan{}, "", &httpx.FieldError{
 				Field:   "/currency",
 				Message: "currency must be a 3-letter ISO-4217 code (e.g. USD)",
 			}
@@ -727,7 +762,7 @@ func validateCreatePlatformPlanRequest(req gen.CreatePlatformPlanRequest, now ti
 	if req.BillingInterval != nil && strings.TrimSpace(string(*req.BillingInterval)) != "" {
 		interval, err = validateBillingInterval(*req.BillingInterval)
 		if err != nil {
-			return gen.PlatformPlan{}, err
+			return gen.PlatformPlan{}, "", err
 		}
 	}
 
@@ -735,7 +770,7 @@ func validateCreatePlatformPlanRequest(req gen.CreatePlatformPlanRequest, now ti
 	if req.Status != nil && strings.TrimSpace(string(*req.Status)) != "" {
 		status, err = validatePlanStatus(*req.Status)
 		if err != nil {
-			return gen.PlatformPlan{}, err
+			return gen.PlatformPlan{}, "", err
 		}
 	}
 
@@ -744,7 +779,7 @@ func validateCreatePlatformPlanRequest(req gen.CreatePlatformPlanRequest, now ti
 		isDefault = *req.IsDefault
 	}
 	if status == gen.PlatformPlanStatusArchived && isDefault {
-		return gen.PlatformPlan{}, &httpx.FieldError{
+		return gen.PlatformPlan{}, "", &httpx.FieldError{
 			Field:   "/is_default",
 			Message: "archived plan cannot be marked as default",
 		}
@@ -757,7 +792,7 @@ func validateCreatePlatformPlanRequest(req gen.CreatePlatformPlanRequest, now ti
 
 	quotas, err := validatePlatformPlanQuotas(req.Quotas)
 	if err != nil {
-		return gen.PlatformPlan{}, err
+		return gen.PlatformPlan{}, "", err
 	}
 
 	ts := now.UTC()
@@ -778,16 +813,21 @@ func validateCreatePlatformPlanRequest(req gen.CreatePlatformPlanRequest, now ti
 		Quotas:          quotas,
 		CreatedAt:       &ts,
 		UpdatedAt:       &ts,
-	}, nil
+	}, reason, nil
 }
 
-func mergeUpdatePlatformPlanRequest(current gen.PlatformPlan, req gen.UpdatePlatformPlanRequest, now time.Time) (gen.PlatformPlan, error) {
+func mergeUpdatePlatformPlanRequest(current gen.PlatformPlan, req gen.UpdatePlatformPlanRequest, now time.Time) (gen.PlatformPlan, string, error) {
 	next := current
+
+	reason, err := validatePlanReason(req.Reason)
+	if err != nil {
+		return gen.PlatformPlan{}, "", err
+	}
 
 	if req.DisplayName != nil {
 		displayName := strings.TrimSpace(*req.DisplayName)
 		if displayName == "" || len(displayName) > maxPlanNameLen {
-			return gen.PlatformPlan{}, &httpx.FieldError{
+			return gen.PlatformPlan{}, "", &httpx.FieldError{
 				Field:   "/display_name",
 				Message: "display_name must be 1 to 128 characters",
 			}
@@ -798,7 +838,7 @@ func mergeUpdatePlatformPlanRequest(current gen.PlatformPlan, req gen.UpdatePlat
 	if req.Description != nil {
 		trimmed := strings.TrimSpace(*req.Description)
 		if len(trimmed) > maxPlanDescriptionLen {
-			return gen.PlatformPlan{}, &httpx.FieldError{
+			return gen.PlatformPlan{}, "", &httpx.FieldError{
 				Field:   "/description",
 				Message: fmt.Sprintf("description must be at most %d characters", maxPlanDescriptionLen),
 			}
@@ -813,7 +853,7 @@ func mergeUpdatePlatformPlanRequest(current gen.PlatformPlan, req gen.UpdatePlat
 	if req.Kind != nil {
 		kind, err := validatePlanKind(*req.Kind)
 		if err != nil {
-			return gen.PlatformPlan{}, err
+			return gen.PlatformPlan{}, "", err
 		}
 		next.Kind = kind
 	}
@@ -821,7 +861,7 @@ func mergeUpdatePlatformPlanRequest(current gen.PlatformPlan, req gen.UpdatePlat
 	if req.Tier != nil {
 		tier := strings.TrimSpace(*req.Tier)
 		if tier == "" || len(tier) > maxPlanTierLen {
-			return gen.PlatformPlan{}, &httpx.FieldError{
+			return gen.PlatformPlan{}, "", &httpx.FieldError{
 				Field:   "/tier",
 				Message: fmt.Sprintf("tier must be 1 to %d characters", maxPlanTierLen),
 			}
@@ -831,7 +871,7 @@ func mergeUpdatePlatformPlanRequest(current gen.PlatformPlan, req gen.UpdatePlat
 
 	if req.PriceCents != nil {
 		if *req.PriceCents < 0 {
-			return gen.PlatformPlan{}, &httpx.FieldError{
+			return gen.PlatformPlan{}, "", &httpx.FieldError{
 				Field:   "/price_cents",
 				Message: "price_cents must be >= 0",
 			}
@@ -842,7 +882,7 @@ func mergeUpdatePlatformPlanRequest(current gen.PlatformPlan, req gen.UpdatePlat
 	if req.Currency != nil {
 		currency := strings.ToUpper(strings.TrimSpace(*req.Currency))
 		if !planCurrencyPattern.MatchString(currency) {
-			return gen.PlatformPlan{}, &httpx.FieldError{
+			return gen.PlatformPlan{}, "", &httpx.FieldError{
 				Field:   "/currency",
 				Message: "currency must be a 3-letter ISO-4217 code (e.g. USD)",
 			}
@@ -853,7 +893,7 @@ func mergeUpdatePlatformPlanRequest(current gen.PlatformPlan, req gen.UpdatePlat
 	if req.BillingInterval != nil {
 		interval, err := validateBillingInterval(*req.BillingInterval)
 		if err != nil {
-			return gen.PlatformPlan{}, err
+			return gen.PlatformPlan{}, "", err
 		}
 		next.BillingInterval = interval
 	}
@@ -861,7 +901,7 @@ func mergeUpdatePlatformPlanRequest(current gen.PlatformPlan, req gen.UpdatePlat
 	if req.Status != nil {
 		status, err := validatePlanStatus(*req.Status)
 		if err != nil {
-			return gen.PlatformPlan{}, err
+			return gen.PlatformPlan{}, "", err
 		}
 		next.Status = status
 	}
@@ -875,7 +915,7 @@ func mergeUpdatePlatformPlanRequest(current gen.PlatformPlan, req gen.UpdatePlat
 	}
 
 	if next.Status == gen.PlatformPlanStatusArchived && next.IsDefault {
-		return gen.PlatformPlan{}, &httpx.FieldError{
+		return gen.PlatformPlan{}, "", &httpx.FieldError{
 			Field:   "/is_default",
 			Message: "archived plan cannot be marked as default",
 		}
@@ -888,7 +928,7 @@ func mergeUpdatePlatformPlanRequest(current gen.PlatformPlan, req gen.UpdatePlat
 	if req.Quotas != nil {
 		quotas, err := validatePlatformPlanQuotas(*req.Quotas)
 		if err != nil {
-			return gen.PlatformPlan{}, err
+			return gen.PlatformPlan{}, "", err
 		}
 		next.Quotas = quotas
 	}
@@ -898,7 +938,7 @@ func mergeUpdatePlatformPlanRequest(current gen.PlatformPlan, req gen.UpdatePlat
 		next.CreatedAt = &ts
 	}
 	next.UpdatedAt = &ts
-	return next, nil
+	return next, reason, nil
 }
 
 func validatePlanKind(raw gen.PlatformPlanKind) (gen.PlatformPlanKind, error) {

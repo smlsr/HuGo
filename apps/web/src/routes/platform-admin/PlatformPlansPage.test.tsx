@@ -548,4 +548,53 @@ describe('CR-033 S52 Platform Plans Screen', () => {
       expect(document.querySelector('[data-state="offline"]')).toBeInTheDocument();
     });
   });
+
+  it('AC6: prevents modal dismissal while create mutation is in flight so API errors are displayed and never swallowed', async () => {
+    const user = userEvent.setup();
+    let resolvePost!: (resp: Response) => void;
+    const base = createMockPlansFetch(makeInitialPlans());
+    const delayedFetch: typeof fetch = async (input, init) => {
+      const req = input instanceof Request ? input : null;
+      const url = req ? req.url : String(input);
+      const method = (init?.method ?? req?.method ?? 'GET').toUpperCase();
+      if (url.includes('/api/v1/platform/plans') && method === 'POST') {
+        return new Promise<Response>((resolve) => {
+          resolvePost = resolve;
+        });
+      }
+      return base.mockFetch(input, init);
+    };
+
+    renderPlansPage({ permissions: PLAN_PERMS, customFetch: delayedFetch });
+    await waitFor(() => {
+      expect(screen.getByTestId('platform-plans-create')).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByTestId('platform-plans-create'));
+    await user.type(screen.getByTestId('platform-plan-input-display-name'), 'Duplicate Pro');
+    await user.type(screen.getByTestId('platform-plan-input-slug'), 'pro');
+    await user.click(screen.getByTestId('platform-plan-form-submit'));
+
+    // While in flight: Escape and backdrop clicks must NOT close the modal, and Create button is disabled.
+    await waitFor(() => {
+      expect(screen.getByTestId('platform-plan-form-submit')).toBeDisabled();
+      expect(screen.getByTestId('platform-plans-create')).toBeDisabled();
+    });
+    await user.keyboard('{Escape}');
+    await user.click(screen.getByTestId('platform-plan-modal'));
+    expect(screen.getByTestId('platform-plan-modal')).toBeInTheDocument();
+
+    // Resolve with 409 Conflict and verify error surfaces inside the still-open modal.
+    resolvePost(
+      new Response(
+        JSON.stringify({ status: 409, title: 'Conflict', detail: 'plan "pro" already exists' }),
+        { status: 409, headers: { 'Content-Type': 'application/problem+json' } },
+      ),
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('platform-plan-form-error')).toHaveTextContent(
+        'plan "pro" already exists',
+      );
+    });
+  });
 });

@@ -402,6 +402,9 @@ func (h *Handler) PutPlan(w http.ResponseWriter, r *http.Request, planId string,
 			return
 		}
 
+		h.planMutationMu.Lock()
+		defer h.planMutationMu.Unlock()
+
 		if txPlans, ok := h.plans.(planUpdateTxRepo); ok {
 			err = txPlans.RunPlanUpdateTx(r.Context(), func(txCtx context.Context, plansRepo ports.PlanRepo[computers.Plan], txAuditor AuditAppender) error {
 				if err := h.recordAuditWith(txCtx, txAuditor, principal, "platform.plan.put", "plan:"+id, "allow"); err != nil {
@@ -2620,11 +2623,21 @@ type dbPlanRepo struct {
 	logger  *slog.Logger
 }
 
+// planMutationAdvisoryLockKey is a fixed 64-bit PostgreSQL transaction-scoped
+// advisory lock key serializing global subscription plan mutations (duplicate
+// slug checks and single-default-per-kind swaps) across API replicas.
+const planMutationAdvisoryLockKey int64 = 7384910256418293041
+
 func (r *dbPlanRepo) RunPlanUpdateTx(
 	ctx context.Context,
 	fn func(txCtx context.Context, txPlans ports.PlanRepo[computers.Plan], txAuditor AuditAppender) error,
 ) error {
 	return r.db.WithContext(ctx).Transaction(func(txDB *gorm.DB) error {
+		if r.dialect == computers.DialectPostgres {
+			if err := txDB.Exec("SELECT pg_advisory_xact_lock(?)", planMutationAdvisoryLockKey).Error; err != nil {
+				return fmt.Errorf("platform: acquire plan mutation lock: %w", err)
+			}
+		}
 		txCompStore, err := computers.NewStore(txDB, r.dialect, computers.WithLogger(r.logger))
 		if err != nil {
 			return err
@@ -3323,11 +3336,11 @@ func WireApp(a *app.App) {
 				}
 			}
 
+			compDialect := computers.DialectPostgres
+			if cs.Dialect() == corestore.DialectSQLite {
+				compDialect = computers.DialectSQLite
+			}
 			if cfg.Plans == nil {
-				compDialect := computers.DialectPostgres
-				if cs.Dialect() == corestore.DialectSQLite {
-					compDialect = computers.DialectSQLite
-				}
 				if compStore, err := computers.NewStore(cs.DB(), compDialect, computers.WithLogger(a.Logger)); err == nil {
 					if shareDBAudit {
 						cfg.Plans = &dbPlanRepo{
@@ -3339,6 +3352,16 @@ func WireApp(a *app.App) {
 						}
 					} else {
 						cfg.Plans = compStore.Plans()
+					}
+				}
+			} else if shareDBAudit {
+				if _, isDBRepo := cfg.Plans.(*computers.PlanRepository); isDBRepo {
+					cfg.Plans = &dbPlanRepo{
+						PlanRepo: cfg.Plans,
+						db:       cs.DB(),
+						dialect:  compDialect,
+						clock:    a.Clock,
+						logger:   a.Logger,
 					}
 				}
 			}

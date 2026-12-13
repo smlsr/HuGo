@@ -313,22 +313,6 @@ export function PlatformPlansPage() {
     };
   }, [pinnedIdPlanId]);
 
-  // Close Create/Edit modal on Escape.
-  useEffect(() => {
-    if (modalMode === 'closed') {
-      return;
-    }
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setModalMode('closed');
-        setEditingPlan(null);
-        setFormError(null);
-      }
-    };
-    document.addEventListener('keydown', handleKeyDown);
-    return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [modalMode]);
-
   const listQuery = useQuery({
     queryKey: PLANS_QUERY_KEY,
     enabled: canRead && online,
@@ -372,7 +356,7 @@ export function PlatformPlansPage() {
     },
   });
 
-  const updateMutation = useMutation({
+  const editMutation = useMutation({
     mutationFn: async ({
       planId,
       body,
@@ -404,18 +388,65 @@ export function PlatformPlansPage() {
       void queryClient.invalidateQueries({ queryKey: PLANS_QUERY_KEY });
     },
     onError: (err) => {
-      const msg = extractError(err, 'Unable to update subscription plan.');
-      if (modalMode !== 'closed') {
-        setFormError(msg);
-      } else {
-        setBanner({
-          tone: 'error',
-          statusLabel: 'Update Failed',
-          text: msg,
-        });
-      }
+      setFormError(extractError(err, 'Unable to update subscription plan.'));
     },
   });
+
+  const toggleStatusMutation = useMutation({
+    mutationFn: async ({
+      planId,
+      body,
+    }: {
+      planId: string;
+      body: UpdatePlatformPlanRequest;
+    }): Promise<PlatformPlan> => {
+      const { data, error, response } = await api.PATCH('/api/v1/platform/plans/{planId}', {
+        params: { path: { planId } },
+        body,
+      });
+      if (error || !response.ok || !data) {
+        throw new PlanApiError(
+          response.status,
+          extractError(error, 'Unable to update plan status.'),
+        );
+      }
+      return data;
+    },
+    onSuccess: (updated) => {
+      setBanner({
+        tone: 'ok',
+        statusLabel: updated.status === 'archived' ? 'Plan Archived' : 'Plan Activated',
+        text: `Updated "${updated.display_name}" to ${updated.status}.`,
+      });
+      void queryClient.invalidateQueries({ queryKey: PLANS_QUERY_KEY });
+    },
+    onError: (err) => {
+      setBanner({
+        tone: 'error',
+        statusLabel: 'Update Failed',
+        text: extractError(err, 'Unable to update plan status.'),
+      });
+    },
+  });
+
+  const isModalSaving = createMutation.isPending || editMutation.isPending;
+  const isSaving = isModalSaving || toggleStatusMutation.isPending;
+
+  // Close Create/Edit modal on Escape only when no modal mutation is in flight.
+  useEffect(() => {
+    if (modalMode === 'closed') {
+      return;
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !isModalSaving) {
+        setModalMode('closed');
+        setEditingPlan(null);
+        setFormError(null);
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [modalMode, isModalSaving]);
 
   const allPlans = canRead ? (listQuery.data?.items ?? []) : [];
 
@@ -485,6 +516,9 @@ export function PlatformPlansPage() {
   };
 
   const closeModal = () => {
+    if (isModalSaving) {
+      return;
+    }
     setModalMode('closed');
     setEditingPlan(null);
     setFormError(null);
@@ -511,7 +545,7 @@ export function PlatformPlansPage() {
   const handleToggleStatus = (plan: PlatformPlan) => {
     const nextStatus: PlatformPlanStatus = plan.status === 'archived' ? 'active' : 'archived';
     setBanner(null);
-    updateMutation.mutate({
+    toggleStatusMutation.mutate({
       planId: plan.id,
       body: {
         status: nextStatus,
@@ -622,7 +656,7 @@ export function PlatformPlansPage() {
     }
 
     if (modalMode === 'edit' && editingPlan) {
-      updateMutation.mutate({
+      editMutation.mutate({
         planId: editingPlan.id,
         body: {
           display_name: displayName,
@@ -641,8 +675,6 @@ export function PlatformPlansPage() {
       });
     }
   };
-
-  const isSaving = createMutation.isPending || updateMutation.isPending;
 
   return (
     <section
@@ -673,7 +705,7 @@ export function PlatformPlansPage() {
             variant="primary"
             data-testid="platform-plans-create"
             style={BTN_STANDARD_STYLE}
-            disabled={!online}
+            disabled={!online || isSaving}
             onClick={openCreateModal}
           >
             Create Plan
@@ -1401,7 +1433,7 @@ export function PlatformPlansPage() {
                   variant="outline"
                   data-testid="platform-plan-form-cancel"
                   style={BTN_STANDARD_STYLE}
-                  disabled={isSaving}
+                  disabled={isModalSaving}
                   onClick={closeModal}
                 >
                   Cancel
@@ -1411,9 +1443,9 @@ export function PlatformPlansPage() {
                   variant="primary"
                   data-testid="platform-plan-form-submit"
                   style={BTN_STANDARD_STYLE}
-                  disabled={isSaving || !online}
+                  disabled={isModalSaving || !online}
                 >
-                  {isSaving
+                  {isModalSaving
                     ? 'Saving…'
                     : modalMode === 'create'
                       ? 'Create Plan'
